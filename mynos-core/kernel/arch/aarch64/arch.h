@@ -125,6 +125,20 @@ static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) 
   (void)space;
   arch_flush_page(laddr);
 }
+/* npages pages from laddr of the current space changed (a protection,
+   regcalls.c): every processor's translations of them forgotten, the
+   barriers once (page by page if they are few, else every translation:
+   vmalle1is) */
+static inline void arch_flush_range(unsigned long laddr, unsigned long npages) {
+  unsigned long i;
+  __asm__ volatile ("dsb ishst" : : : "memory");
+  if (npages <= 64)
+    for (i = 0; i < npages; i++)
+      __asm__ volatile ("tlbi vaae1is, %0" : : "r"((laddr >> 12) + i) : "memory");
+  else
+    __asm__ volatile ("tlbi vmalle1is" : : : "memory");
+  __asm__ volatile ("dsb ish; isb" : : : "memory");
+}
 static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("dsb nshst; tlbi vaae1, %0; dsb nsh; isb"
                     : : "r"(laddr >> 12) : "memory");
@@ -152,6 +166,9 @@ static inline void arch_dma_uncached_va(void * kva, unsigned long len) {
 
 /* (the kernel's view of physical P: paging.h's, where it is used) */
 #define arch_dma_uncached(P, N) arch_dma_uncached_va(PHYS_TO_VIRT(P), (N))
+/* a frame of a process's made executable (regcalls.c): what the process
+   wrote in it seen by the instruction fetches */
+#define arch_sync_icache_frame(F) arch_sync_icache(PHYS_TO_VIRT(F), PAGE_SIZE)
 
 static inline void arch_sync_icache(void * kva, unsigned long len) {
   unsigned long ctr, a, line, start = (unsigned long)kva, end = start + len;

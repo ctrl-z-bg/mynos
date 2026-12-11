@@ -34,3 +34,15 @@ intrinsics among them). Pictures bit-exact with the plain C build's.
 On i386 (the same day): config/x86/ from its configure for
 --target=x86-linux-gcc --as=nasm (run-time detection), sources-x86.txt and
 asm-x86.txt; vpx_ports/emms_mmx.c (-mmmx). Bit-exact.
+
+VP8's encoder (2026-12-10, mynos-3a9g.116.3, rtcd's: calls' video sent):
+the same tag's encoder files, unchanged; configure with
+--enable-vp8-encoder --disable-vp9-encoder --disable-vp8-decoder
+--disable-vp9-decoder --enable-realtime-only and the options above, for
+each of the four targets (generic-gnu, x86_64-linux-gcc and
+x86-linux-gcc with --as=nasm, arm64-linux-gcc as above): its headers in
+config-vp8enc/ (the generic's) and config-vp8enc/{x86_64,x86,arm64}/, its
+lists in vp8enc-sources*.txt and vp8enc-asm-{x86_64,x86}.txt (as the
+decoder's). The headers' configure options reproduce config/'s exactly
+when the encoder is left out. Built by services/rtc/Makefile, apart from
+mediad's decoders (their own config/).

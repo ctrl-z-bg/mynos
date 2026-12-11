@@ -21,6 +21,7 @@
 
 #include <sys/utsname.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/wait.h>
@@ -324,6 +325,24 @@ CAMLprim value caml_mynos_set_time(value t)
 CAMLprim value caml_mynos_klog_position(value unit)
 {
   return Val_int(mynos_klog(0, NULL, 0));
+}
+
+/* a PC's ACPI table (Mynos.acpi_table): number i in the XSDT's order,
+   -1 the DSDT; "" where there is none (native call 107: x86-64's, the io
+   privilege; elsewhere none) */
+CAMLprim value caml_mynos_acpi_table(value i)
+{
+  CAMLparam1(i);
+  CAMLlocal1(r);
+  long n = mynos_acpiTable(Int_val(i), NULL, 0);
+  char * buf;
+  if (n <= 0 || n > (16 << 20)) CAMLreturn(caml_alloc_string(0));
+  buf = malloc(n);
+  if (buf == NULL) caml_raise_out_of_memory();
+  if (mynos_acpiTable(Int_val(i), buf, n) != n) { free(buf); CAMLreturn(caml_alloc_string(0)); }
+  r = caml_alloc_initialized_string(n, buf);
+  free(buf);
+  CAMLreturn(r);
 }
 
 /* the kernel's log from a position, at most max bytes (Mynos.log_read) */
@@ -811,4 +830,38 @@ CAMLprim value caml_mynos_trace_info(value unit)
   int ret = mynos_trace(MYNOS_TRACE_INFO, w, 0);
   if (ret < 0) mynos_error("trace", ret);
   return caml_alloc_initialized_string(sizeof w, (char *)w);
+}
+
+/* each processor's idle time (Cpus.times, mynos-vva4): the kernel's
+   counters (mynos-core/kernel/kstat.h, read whole by MYNOS_TRACE_COUNTERS),
+   of which the cycles now and each processor's cycles in its idle thread,
+   as floats (exact to 2^53: a 32-bit OCaml's ints are too small). Only
+   the counters' head and the processors' part are read: as kstat.h. */
+#define KSTAT_CPUS 8
+struct kstat_head {
+  uint64_t size, ncpus, cycles, ticks;
+  uint64_t wakes, wake_local, wake_local_cycles, wake_remote, wake_remote_cycles;
+  uint64_t shoot_kernel, shoot_user, shoot_cycles;
+  struct {
+    uint64_t lock_enter, lock_wait, lock_cycles;
+    uint64_t ipi_sent, ipi_tlb, ipi_recv;
+    uint64_t switches, to_idle, idle_cycles, migrated, wakee, idle_since, kind;
+  } cpu[KSTAT_CPUS];
+};
+
+CAMLprim value caml_mynos_cpu_times(value unit)
+{
+  CAMLparam1(unit);
+  CAMLlocal2(r, idle);
+  struct kstat_head k;
+  int n = mynos_trace(MYNOS_TRACE_COUNTERS, &k, sizeof k), i, cpus;
+  if (n < 0) mynos_error("cpu_times", n);
+  if (n < (int)sizeof k) mynos_error("cpu_times", MYNOS_ERR_INVALID);
+  cpus = k.ncpus < 1 ? 1 : k.ncpus > KSTAT_CPUS ? KSTAT_CPUS : (int)k.ncpus;
+  idle = caml_alloc_float_array(cpus);
+  for (i = 0; i < cpus; i++) Store_double_flat_field(idle, i, (double)k.cpu[i].idle_cycles);
+  r = caml_alloc_tuple(2);
+  Store_field(r, 0, caml_copy_double((double)k.cycles));
+  Store_field(r, 1, idle);
+  CAMLreturn(r);
 }

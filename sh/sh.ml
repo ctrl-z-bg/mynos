@@ -7,8 +7,9 @@
    The language is POSIX sh's, the part scripts use (module Syntax reads it,
    Script runs it): if, while, for, case, functions, $(...), $((...)),
    ${NAME:-...}, <<, 2>, set -e... A pipe's commands run side by side,
-   between them a pipe of tmpfs's. Built in here: cd, pwd, cat, ls, cp, mv,
-   rm, mkdir, rmdir, touch, env, which, free, date, sleep, clear, help;
+   between them a pipe of tmpfs's. Built in here: cd, pwd, cat, head, tail,
+   ls, cp, mv, rm, mkdir, rmdir, touch, env, which, free, date, sleep, clear,
+   help;
    jobs, fg, bg, kill; service (the services init supervises: listed,
    started, stopped, restarted); wifi (a Raspberry Pi's Wi-Fi: its networks,
    joining one); ask REQUEST (a language model proposes a command, run once
@@ -140,9 +141,10 @@ let inherited_redirs =
       | _ -> None)
     [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]
 
-(* the kernel gives a new program its arguments and its variables in one page
-   of 4 KB, with a pointer to each (mynos-h71q) *)
-let program_room = 4096 - 600
+(* the kernel gives a new program 256 KB for its arguments and its variables,
+   with a pointer to each (its initstack.h); a little less, for what
+   libmynos adds (PWD) *)
+let program_room = 262144 - 1024
 let bytes = List.fold_left (fun n s -> n + String.length s + 9) 0
 
 (* a program's: the variables, those before it on its line, and where it
@@ -256,6 +258,24 @@ let wait_foreground ?job pid cmd =
     end;
     status_code st
 
+(* a package's program crashed: said, and pkg says why if it was built for
+   another MyNOS (its window never came, and nothing else tells) *)
+let crashed file status =
+  let in_package = String.starts_with ~prefix:"/disk/pkg/" file in
+  (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (mynos-skyl) *)
+  if status = 128 + 31 && !interactive_sh then
+    error "%s: built for an older MyNOS (1.0), it cannot run on this one: %s"
+      (Filename.basename file)
+      (if in_package then "pkg upgrade replaces it" else "it needs building again for this one")
+  else
+  match String.split_on_char '/' file with
+  | "" :: "disk" :: "pkg" :: package :: _ :: _
+    when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
+    error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
+    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/pkg.byte"; "check"; package |]))
+     with Mynos.Error _ -> ())
+  | _ -> ()
+
 let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
   match interpreter file with
   | Some (p, pargs, with_file) ->
@@ -269,7 +289,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
     if is_elf file then (file, file :: args)
     else ("ocamlrun", "ocamlrun" :: file :: args) in
   if bytes argv > program_room - 200 then begin
-    error "%s: its arguments are too long (about 3 KB in all)" (Filename.basename file); 126
+    error "%s: its arguments are too long (256 KB in all at most)" (Filename.basename file); 126
   end else
   let env, temp = environment env io argv in
   match Mynos.spawn ~env prog (Array.of_list argv) with
@@ -284,14 +304,16 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
     0
   | pid ->
     flush stdout;
-    Fun.protect (fun () -> wait_foreground pid cmd)
-      ~finally:(fun () -> Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) temp)
+    let status = Fun.protect (fun () -> wait_foreground pid cmd)
+        ~finally:(fun () -> Option.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) temp) in
+    crashed file status;
+    status
   | exception Mynos.Error (_, code) ->
     error "%s: cannot start (%s)" file (Mynos.error_name code); 126
 
 (* ---- built-in commands ---- *)
 
-let builtins = [ "cd"; "pwd"; "cat"; "ls"; "cp"; "mv"; "rm"; "mkdir";
+let builtins = [ "cd"; "pwd"; "cat"; "head"; "tail"; "ls"; "cp"; "mv"; "rm"; "mkdir";
                  "rmdir"; "touch"; "env"; "which"; "sleep";
                  "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
@@ -327,7 +349,9 @@ let size f =
   | ic -> let n = in_channel_length ic in close_in ic; n
   | exception Sys_error _ -> 0
 
-let ls out args =
+(* ls: on the terminal (not into a file, a pipe or $(...)), its names
+   coloured as Linux's ls does: directories blue, programs green *)
+let ls ?(colour = false) out args =
   let opts, paths = List.partition (fun a -> a = "-l" || a = "-a" || a = "-la" || a = "-al") args in
   let long = List.exists (fun o -> String.contains o 'l') opts in
   let all = List.exists (fun o -> String.contains o 'a') opts in
@@ -336,8 +360,16 @@ let ls out args =
   let show dir f =
     let p = if dir = "" then f else Filename.concat dir f in
     let d = Sys.is_directory p in
-    if long then Printf.fprintf out "%8s  %s%s\n" (if d then "dir" else human (size p)) f (if d then "/" else "")
-    else Printf.fprintf out "%s%s\n" f (if d then "/" else "") in
+    let name = f ^ (if d then "/" else "") in
+    let name =
+      if not colour then name
+      else if d then "\027[1;34m" ^ name ^ "\027[0m"
+      else if (Filename.check_suffix f ".byte" || Filename.check_suffix f ".opt"
+               || not (String.contains f '.')) && is_command p
+      then "\027[1;32m" ^ name ^ "\027[0m"
+      else name in
+    if long then Printf.fprintf out "%8s  %s\n" (if d then "dir" else human (size p)) name
+    else Printf.fprintf out "%s\n" name in
   List.iter (fun p ->
       if not (Sys.file_exists p) then (error "ls: %s: no such file" p; status := 1)
       else if Sys.is_directory p then begin
@@ -352,12 +384,20 @@ let ls out args =
 let copy src dst =
   let dst = if Sys.file_exists dst && Sys.is_directory dst
     then Filename.concat dst (Filename.basename src) else dst in
-  let data = In_channel.with_open_bin src In_channel.input_all in
-  Out_channel.with_open_bin dst (fun oc -> output_string oc data)
+  (* 64 KB at a time, not the whole file in a string: on the i386 a string
+     holds 16 MB at most (cp of a 55 MB file failed: input_all) *)
+  In_channel.with_open_bin src (fun ic ->
+      Out_channel.with_open_bin dst (fun oc ->
+          let buf = Bytes.create 65536 in
+          let rec go () =
+            let n = input ic buf 0 65536 in
+            if n > 0 then (output oc buf 0 n; go ()) in
+          go ()))
 
 let help out =
   output_string out
-    "MyNOS sh. Built in: cd pwd echo cat ls [-l] [-a] cp mv rm mkdir rmdir touch\n\
+    "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
+     mkdir rmdir touch \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -530,7 +570,8 @@ let ask_context () =
      while case, functions, $(...), $((...)), ${VAR:-...}, < > >> 2> 2>&1, \
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
-    "Built in: cd pwd echo cat ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
+    "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
      export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
@@ -616,7 +657,42 @@ let rec builtin name args (io : Script.io) out =
       | Some t when t >= 0. -> flush out; Mynos.sleep t
       | _ -> fail "sleep: %s: not a number of seconds" n)
    | "cat", _ -> each (fun f -> output_string out (In_channel.with_open_bin f In_channel.input_all))
-   | "ls", _ -> ok := ls out args
+   (* the first or the last N lines (10; -n N or -N): of the files, or of
+      the input (a pipe's: log | tail -40) *)
+   | ("head" | "tail"), _ ->
+     let n, files = match args with
+       | "-n" :: k :: rest -> int_of_string_opt k, rest
+       | k :: rest when String.length k > 1 && k.[0] = '-' ->
+         int_of_string_opt (String.sub k 1 (String.length k - 1)), rest
+       | rest -> Some 10, rest in
+     (match n with
+      | None -> fail "%s: -n takes a number of lines" name
+      | Some n ->
+        let text = if files = [] then
+            (match io.inp with
+             | File r ->
+               let t = Lazy.force r.text in
+               let rest = String.sub t r.pos (String.length t - r.pos) in
+               r.pos <- String.length t; rest
+             | Stream s ->
+               let b = Buffer.create 4096 in
+               Buffer.add_string b s.rest; s.rest <- "";
+               let rec go t = if t <> "" then (Buffer.add_string b t; go (s.fill ())) in
+               go (s.fill ()); Buffer.contents b
+             | Console -> read_all_stdin ())
+          else String.concat "" (List.filter_map (fun f ->
+              try Some (In_channel.with_open_bin f In_channel.input_all)
+              with Sys_error e -> fail "%s: %s" name e; None) files) in
+        let lines = String.split_on_char '\n' text in
+        let lines = match List.rev lines with "" :: r -> List.rev r | _ -> lines in
+        let len = List.length lines in
+        let keep = if name = "head" then List.filteri (fun i _ -> i < n) lines
+          else List.filteri (fun i _ -> i >= len - n) lines in
+        List.iter (fun l -> output_string out l; output_char out '\n') keep)
+   | "ls", _ ->
+     let colour = (match io.out with Script.Out -> true | _ -> false)
+                  && Sys.getenv_opt "MYNOS_STDOUT" = None in
+     ok := ls ~colour out args
    | "cp", [ s; d ] -> (try copy s d with Sys_error e -> fail "cp: %s" e)
    | "mv", [ s; d ] ->
      let d = if Sys.file_exists d && Sys.is_directory d
@@ -1043,7 +1119,8 @@ let run_file f args =
    The interactive shell reads the console key by key (raw mode) and edits
    the line itself, as bash does with readline: Tab completes commands and
    file names, Up and Down recall the history (kept in /disk/.sh_history),
-   and the usual keys move and edit. *)
+   Ctrl-R searches it, Ctrl-Left and Ctrl-Right move by a word, and the
+   usual keys move and edit. *)
 
 let history_file = "/disk/.sh_history"
 let history_max = 200
@@ -1077,6 +1154,7 @@ let history_add line =
 type key =
   | Char of char | Text of string | Enter | Backspace | Delete | Tab
   | Left | Right | Up | Down | Home | End_ | Ctrl of char | Eof
+  | Word_left | Word_right             (* Ctrl-Left, Ctrl-Right; Alt-B, Alt-F *)
 
 let pending = Buffer.create 16
 
@@ -1137,11 +1215,15 @@ let rec key () =
         | 'A' -> Up | 'B' -> Down | 'C' -> Right | 'D' -> Left
         | 'H' -> Home | 'F' -> End_
         | '0' .. '9' as d ->
+          (* (to the sequence's final byte: ~, a letter; ESC [ 1 ; 2 A,
+             ESC [ 61 ; 5 u read whole, not up to a ~ to come) *)
           let rec upto acc = match byte () with
-            | '~' -> acc | c -> upto (acc ^ String.make 1 c) in
+            | c when c >= '@' && c <= '~' -> (acc, c) | c -> upto (acc ^ String.make 1 c) in
           (match upto (String.make 1 d) with
-           | "1" | "7" -> Home | "4" | "8" -> End_ | "3" -> Delete | _ -> key ())
+           | ("1;5" | "1;3"), 'D' -> Word_left | ("1;5" | "1;3"), 'C' -> Word_right
+           | ("1" | "7"), '~' -> Home | ("4" | "8"), '~' -> End_ | "3", '~' -> Delete | _ -> key ())
         | _ -> key ())
+     | 'b' -> Word_left | 'f' -> Word_right      (* Meta, as bash's *)
      | _ -> key ()
      | exception End_of_file -> Eof)
   | c when c < ' ' -> Ctrl (Char.chr (Char.code c + 64))
@@ -1309,9 +1391,66 @@ let read_line_edited prompt =
           names;
         if List.length names mod per_line <> 0 then print_string "\n"
       end in
+  (* words, as bash's: letters, digits, _ and any character beyond ASCII *)
+  let in_word c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                  || c = '_' || Char.code c >= 0x80 in
+  let word_left () =
+    let t = text () in
+    let i = ref !pos in
+    while !i > 0 && not (in_word t.[!i - 1]) do decr i done;
+    while !i > 0 && in_word t.[!i - 1] do decr i done;
+    pos := !i in
+  let word_right () =
+    let t = text () and n = Buffer.length line in
+    let i = ref !pos in
+    while !i < n && not (in_word t.[!i]) do incr i done;
+    while !i < n && in_word t.[!i] do incr i done;
+    pos := !i in
+  (* Ctrl-R, as bash's reverse-i-search: what is typed is looked for in the
+     history, the most recent first; Ctrl-R again an older one; Backspace
+     takes back a character. Enter runs the line found, Ctrl-G or Ctrl-C
+     go back to the line as it was, any other key edits the line found
+     (and is that key's). The key that ended it, and the line found *)
+  let search () =
+    let h = Array.of_list !history in
+    let query = Buffer.create 16 in
+    let found = ref (-1) and failed = ref false in
+    let contains l q =
+      let n = String.length l and m = String.length q in
+      let rec at i = i + m <= n && (String.sub l i m = q || at (i + 1)) in
+      at 0 in
+    let look from =
+      let q = Buffer.contents query in
+      let rec go i = if i >= Array.length h then None else if contains h.(i) q then Some i else go (i + 1) in
+      if q = "" then (found := -1; failed := false)
+      else match go (max 0 from) with
+        | Some i -> found := i; failed := false
+        | None -> failed := true in
+    let show () =
+      let l = if !found >= 0 then h.(!found) else "" in
+      let s = (if !failed then "(failed reverse-i-search)`" else "(reverse-i-search)`")
+              ^ Buffer.contents query ^ "': " ^ l in
+      (* on one line: as many characters as fit *)
+      let i = ref 0 and c = ref 0 in
+      while !i < String.length s && !c < columns - 1 do i := next_char s !i; incr c done;
+      print_string ("\r" ^ String.sub s 0 !i ^ "\027[K"); flush stdout in
+    show ();
+    let rec go () =
+      match key () with
+      | Ctrl 'R' -> look (!found + 1); show (); go ()
+      | Char c -> Buffer.add_char query c; look !found; show (); go ()
+      | Text t -> Buffer.add_string query t; look !found; show (); go ()
+      | Backspace ->
+        let q = Buffer.contents query in
+        if q <> "" then begin
+          Buffer.clear query; Buffer.add_string query (String.sub q 0 (prev_char q (String.length q)))
+        end;
+        look 0; show (); go ()
+      | k -> k, (if !found >= 0 then Some !found else None) in
+    go () in
   print_string prompt; flush stdout;
-  let rec loop () =
-    let k = key () in
+  let rec loop ?k () =
+    let k = match k with Some k -> k | None -> key () in
     let was_tab = !last_tab in
     last_tab := false;
     match k with
@@ -1320,6 +1459,17 @@ let read_line_edited prompt =
     | Ctrl 'D' when text () = "" -> print_string "\n"; None
     | Ctrl 'C' when prompt = more_prompt -> print_string "^C\n"; raise Interrupted
     | Ctrl 'C' -> print_string "^C\n"; set "" 0; print_string prompt; flush stdout; loop ()
+    | Ctrl 'R' ->
+      (match search () with
+       | (Ctrl 'G' | Ctrl 'C'), _ -> redraw (); loop ()
+       | k, None -> redraw (); loop ~k ()     (* nothing found: the line as it was *)
+       | k, Some i ->
+         if !hist = -1 then saved := text ();
+         hist := i;
+         let l = (Array.of_list !history).(i) in
+         set l (String.length l);
+         redraw ();
+         loop ~k ())
     | k ->
       (match k with
        | Char c -> insert (String.make 1 c)
@@ -1329,6 +1479,8 @@ let read_line_edited prompt =
          if !pos < Buffer.length line then delete_range !pos (next_char (text ()) !pos)
        | Left -> if !pos > 0 then pos := prev_char (text ()) !pos
        | Right -> if !pos < Buffer.length line then pos := next_char (text ()) !pos
+       | Word_left -> word_left ()
+       | Word_right -> word_right ()
        | Home | Ctrl 'A' -> pos := 0
        | End_ | Ctrl 'E' -> pos := Buffer.length line
        | Ctrl 'K' -> delete_range !pos (Buffer.length line)

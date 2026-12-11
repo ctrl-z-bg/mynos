@@ -41,7 +41,11 @@
  * Recording (mynos-o7p, sound.md's 8; a virtio card's input): one
  * program at a time, told to whoever asks (input); its samples wait here,
  * the last RECORD_SECONDS, resampled to its rate, until it reads them.
- * The card's input runs only meanwhile.
+ * The card's input runs only meanwhile. A microphone may also be another
+ * process's (uaudiod: a USB one; doc/decisions/usb.md, choice 5), which
+ * offers it as a source: a ring as open_shared's, the other way round,
+ * filled only while soundd wants it. A source, the last one offered,
+ * comes before the card's own input.
  *
  * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
@@ -91,6 +95,7 @@
 #define LAGMAX 8                   /* buffers mixed ahead of the card, at most */
 #define MAXTONE 4
 #define RECORD_SECONDS 2           /* of a recording not read yet, kept */
+#define MAXSOURCE 4
 /* 20 s of silence: pause. Not less: under QEMU with a real audio
    backend (PipeWire...) each pause and resume opens and closes the
    host's stream, and the machine stood still a moment each time (a
@@ -181,6 +186,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream streams[MAXSTREAM];
 static struct tone tones[MAXTONE];
 static int next_id = 1, volume = 80;
+/* the microphone's level (input_volume): a USB one's driver makes it the
+   device's own volume; a card's microphone is scaled, 75 as it hears */
+static int in_level = 75;
 static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
@@ -494,8 +502,20 @@ static void * hdmi_thread(void * arg)
 
 /* ---- recording (under the lock) ---- */
 
+/* a microphone that another process offers */
+struct source {
+  int used, id, owner, rate, channels, cap;
+  mynos_msg_t * shm;               /* its ring: stereo frames at its rate */
+  struct mynos_sound_ring_header * hdr;
+  const short * q;
+  int waiting, told;               /* wanted's channel that waits, or -1; what it knows */
+};
+static struct source sources[MAXSOURCE];
+static pthread_cond_t source_wanted = PTHREAD_COND_INITIALIZER;
+
 static struct {
   int used, id, owner, rate;
+  struct source * src;             /* the source it hears, or NULL: the card */
   short * q;                       /* the frames not read yet, a ring of cap */
   int cap, head, count;
   unsigned int lost;               /* frames dropped since the last read (not read in time) */
@@ -527,15 +547,52 @@ static void reply_frames(int ch, int n)
   send_reply(ch, &w);
 }
 
-/* the recording's end: the microphone off */
-static void rec_end(void)
+/* a source told whether its frames are wanted */
+static void source_want(struct source * s, int on)
+{
+  __atomic_store_n(&s->hdr->wanted, on, __ATOMIC_RELEASE);
+  if (s->waiting >= 0 && s->told != on) { reply_int(s->waiting, on); s->waiting = -1; }
+  if (on) pthread_cond_signal(&source_wanted);
+}
+
+/* the recording's end, for that reason: the microphone off */
+static void rec_end_for(const char * why)
 {
   if (!rec.used) return;
-  vsnd_rec_stop();
-  if (rec.waiting >= 0) reply_error(rec.waiting, "the recording was stopped");
+  if (rec.src) source_want(rec.src, 0);
+  else vsnd_rec_stop();
+  if (rec.waiting >= 0) reply_error(rec.waiting, why);
   free(rec.q);
   memset(&rec, 0, sizeof rec);
   rec.waiting = -1;
+}
+
+static void rec_end(void) { rec_end_for("the recording was stopped"); }
+
+/* a source's end (unplugged, or its process ended): a recording that
+   hears it ends too, with an error, not with silence */
+static void source_end(struct source * s)
+{
+  if (!s->used) return;
+  if (rec.used && rec.src == s) rec_end_for("the microphone was unplugged");
+  if (s->waiting >= 0) { reply_error(s->waiting, "the source ended"); s->waiting = -1; }
+  if (s->shm) mynos_freeMsg(&s->shm);
+  memset(s, 0, sizeof *s);
+  s->waiting = -1;
+}
+
+/* the source to record from: the last one offered, or NULL */
+static struct source * source(void)
+{
+  struct source * best = NULL;
+  int i;
+  for (i = 0; i < MAXSOURCE; i++) {
+    struct source * s = &sources[i];
+    if (!s->used || !s->shm) continue;
+    if (!owner_alive(s->owner)) { source_end(s); continue; }
+    if (!best || s->id > best->id) best = s;
+  }
+  return best;
 }
 
 /* whether a program records now (one that ended does not) */
@@ -564,6 +621,11 @@ static void rec_take(const short * in, int frames)
   int f;
   for (f = 0; f < frames; f++) {
     int l = in[2 * f], r = in[2 * f + 1];
+    if (!rec.src && in_level != 75) {              /* a card's microphone: its level */
+      l = l * in_level / 75; r = r * in_level / 75;
+      l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+      r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+    }
     if (!rec.begun) {                              /* the first: nothing before it */
       rec.begun = 1;
       rec.l = l;
@@ -586,13 +648,41 @@ static void rec_take(const short * in, int frames)
   }
 }
 
+/* a source's frames, every 10 ms while a recording hears it */
+static void * source_thread(void * arg)
+{
+  unsigned int turns = 0;
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  for (;;) {
+    struct source * s;
+    unsigned int held, at, run;
+    while (!rec.used || !rec.src) pthread_cond_wait(&source_wanted, &lock);
+    s = rec.src;
+    held = __atomic_load_n(&s->hdr->written, __ATOMIC_ACQUIRE) - s->hdr->read;
+    if (held > (unsigned int)s->cap) held = s->cap;
+    while (held > 0) {                             /* (in at most two runs) */
+      at = s->hdr->read % s->cap;
+      run = s->cap - at < held ? s->cap - at : held;
+      rec_take(s->q + 2 * at, (int)run);
+      __atomic_store_n(&s->hdr->read, s->hdr->read + run, __ATOMIC_RELEASE);
+      held -= run;
+    }
+    if (++turns % 100 == 0 && recording() && !owner_alive(s->owner)) source_end(s);
+    pthread_mutex_unlock(&lock);
+    mynos_sleep(10000);
+    pthread_mutex_lock(&lock);
+  }
+  return NULL;
+}
+
 /* the input's periods that the card has filled: taken, offered again; with
    nobody recording, kept for the next recording, what they hold unread */
 static void rec_interrupt(void)
 {
   int p, frames;
   while ((p = vsnd_recorded(&frames)) >= 0) {
-    if (!rec.used) { rec_free[rec_nfree++] = p; continue; }
+    if (!rec.used || rec.src) { rec_free[rec_nfree++] = p; continue; }
     if (rec.skip > 0) rec.skip--;
     else rec_take(vsnd_rec_period(p), frames);
     vsnd_rec_offer(p);
@@ -667,6 +757,18 @@ static const wire_request_doc requests[] = {
   { 0, "read", "(stream:I,frames:I)", "(samples:S,lost:I)",
     "A recording's next frames (a second's at most; stereo, 16-bit): waits for them. And "
     "how many were lost before them: the last two seconds are kept." },
+  { 0, "source", "(rate:I,channels:I,frames:I)", "I",
+    "A microphone that the caller, one of init's services, drives (uaudiod: a USB one): its "
+    "rate and channels. The same connection then carries a ring as open_shared's (stereo "
+    "frames at that rate, a power of 2 of them), that the caller fills while its header's "
+    "wanted is 1. Its number." },
+  { 0, "wanted", "(source:I,known:I)", "I",
+    "Waits until whether the source's frames are wanted is no longer as known: 1 or 0." },
+  { 0, "withdraw", "source:I", "U",
+    "The source is no more (unplugged): a recording that hears it ends with an error." },
+  { 0, "input_volume", "level:I", "I",
+    "The microphone's level, 0 to 100 (-1: unchanged): the one in use. A USB microphone's "
+    "driver makes it the device's own volume; a card's microphone is scaled (75: as it hears)." },
 };
 
 static void describe(int ch)
@@ -676,7 +778,7 @@ static void describe(int ch)
   wire_reply_description(&w, PROTOCOL,
     "Sound (soundd, in C): streams of samples mixed and played by a virtio sound card, "
     "a Sound Blaster 16 (or HDMI, on a Raspberry Pi 4), tones, the volume; recording from "
-    "a virtio card's microphone.",
+    "a virtio card's microphone, or a USB one (uaudiod).",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -912,20 +1014,24 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 14: {                                       /* input */
     wire_writer o;
     int in = vsnd && vsnd_has_input();
+    struct source * src;
     END();
+    src = source();
     wire_writer_init(&o);
     wire_reply_ok(&o);
-    wire_put_int(&o, in ? RATE : 0);
-    wire_put_int(&o, in ? 2 : 0);
+    wire_put_int(&o, src ? src->rate : in ? RATE : 0);
+    wire_put_int(&o, src ? src->channels : in ? 2 : 0);
     wire_put_int(&o, recording() ? rec.owner : 0);
     send_reply(ch, &o);
     break;
   }
   case 15: {                                       /* record */
     int rate = wire_get_int(&r);
+    struct source * src;
     END();
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
-    if (!vsnd || !vsnd_has_input()) { reply_error(ch, "no microphone"); return; }
+    src = source();
+    if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
     if (recording()) {
       char m[64];
       snprintf(m, sizeof m, "process %d is recording", rec.owner);
@@ -936,12 +1042,19 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!rec.q) { reply_error(ch, "out of memory"); return; }
     rec.cap = rate * RECORD_SECONDS;
     rec.rate = rate;
-    rec.step = (unsigned int)(((unsigned long long)RATE << 16) / rate);
+    rec.step = (unsigned int)(((unsigned long long)(src ? src->rate : RATE) << 16) / rate);
     rec.id = next_id++;
     rec.owner = caller;
     rec.waiting = -1;
     rec.skip = 1;                                  /* (it may hold what the card heard before) */
     rec.used = 1;
+    if (src) {                                     /* from now on: what its ring held goes */
+      rec.src = src;
+      src->hdr->read = __atomic_load_n(&src->hdr->written, __ATOMIC_ACQUIRE);
+      source_want(src, 1);
+      reply_int(ch, rec.id);
+      return;
+    }
     while (rec_nfree > 0) vsnd_rec_offer(rec_free[--rec_nfree]);
     if (vsnd_rec_start() < 0) { rec_end(); reply_error(ch, "the microphone does not start"); return; }
     reply_int(ch, rec.id);
@@ -956,6 +1069,76 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (frames < 1 || frames > rec.rate) { reply_error(ch, "from a frame to a second's"); return; }
     if (rec.count >= frames) reply_frames(ch, frames);
     else { rec.waiting = ch; rec.want = frames; }  /* answered by the card's interrupts */
+    break;
+  }
+  case 17: {                                       /* source */
+    mynos_msg_t * m = NULL;
+    int rate = wire_get_int(&r), channels = wire_get_int(&r), frames = wire_get_int(&r), sid, got;
+    static int thread;
+    pthread_t t;
+    struct source * src;
+    END();
+    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be a source"); return; }
+    if (rate < MIN_RATE || rate > MAX_RATE || channels < 1) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 256 frames or more, a power of 2"); return; }
+    source();                                      /* (those whose process ended go) */
+    for (i = 0; i < MAXSOURCE && sources[i].used; i++) ;
+    if (i == MAXSOURCE) { reply_error(ch, "too many sources"); return; }
+    src = &sources[i];
+    memset(src, 0, sizeof *src);
+    src->used = 1;
+    src->owner = caller;
+    src->id = sid = next_id++;
+    src->waiting = -1;
+    pthread_mutex_unlock(&lock);                   /* (as open_shared) */
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if (got < 0 || !m || m->size < MYNOS_SOUND_RING_HEADER + (unsigned int)frames * 4 ||
+        (!thread && pthread_create(&t, NULL, source_thread, NULL) != 0)) {
+      if (m) mynos_freeMsg(&m);
+      src->used = 0;
+      reply_error(ch, "source: no ring of that size");
+      return;
+    }
+    thread = 1;
+    src->rate = rate;
+    src->channels = channels;
+    src->cap = frames;
+    src->hdr = m->start;
+    src->q = (const short *)((char *)m->start + MYNOS_SOUND_RING_HEADER);
+    src->hdr->wanted = 0;
+    __atomic_store_n(&src->hdr->level, (unsigned int)in_level, __ATOMIC_RELEASE);
+    src->shm = m;
+    mynos_log("soundd: a microphone from process %d, %d Hz, %d channel%s\n", caller, rate,
+              channels, channels == 1 ? "" : "s");
+    reply_int(ch, sid);
+    break;
+  }
+  case 18:                                         /* wanted */
+  case 19: {                                       /* withdraw */
+    int sid = wire_get_int(&r), known = kind == 18 ? (int)wire_get_int(&r) : 0, now;
+    struct source * src = NULL;
+    END();
+    for (i = 0; i < MAXSOURCE; i++)
+      if (sources[i].used && sources[i].shm && sources[i].id == sid && sources[i].owner == caller) src = &sources[i];
+    if (!src) { reply_error(ch, "no such source of yours"); return; }
+    if (kind == 19) { source_end(src); reply_unit(ch); return; }
+    now = rec.used && rec.src == src;
+    if (now != known) { reply_int(ch, now); return; }
+    if (src->waiting >= 0) { reply_error(ch, "asked already"); return; }
+    src->told = known;
+    src->waiting = ch;
+    break;
+  }
+  case 20: {                                       /* input_volume */
+    int v = wire_get_int(&r);
+    END();
+    if (v >= 0) {
+      in_level = v > 100 ? 100 : v;
+      for (i = 0; i < MAXSOURCE; i++)              /* (each source's driver reads it) */
+        if (sources[i].used && sources[i].hdr) __atomic_store_n(&sources[i].hdr->level, (unsigned int)in_level, __ATOMIC_RELEASE);
+    }
+    reply_int(ch, in_level);
     break;
   }
   default:

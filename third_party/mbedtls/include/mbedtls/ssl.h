@@ -1247,6 +1247,10 @@ typedef struct {
 #define MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32     ((uint16_t) 0x0002)
 #define MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_80          ((uint16_t) 0x0005)
 #define MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_32          ((uint16_t) 0x0006)
+/* MyNOS: RFC 7714's AEAD profiles (rtcd: Meet's media servers take only
+   AES-256-GCM); the SRTP itself is rtcd's */
+#define MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM           ((uint16_t) 0x0007)
+#define MBEDTLS_TLS_SRTP_AEAD_AES_256_GCM           ((uint16_t) 0x0008)
 /* This one is not iana defined, but for code readability. */
 #define MBEDTLS_TLS_SRTP_UNSET                      ((uint16_t) 0x0000)
 

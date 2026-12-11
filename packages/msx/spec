@@ -1,7 +1,7 @@
 # The package msx (tools/pkg-build.sh): an MSX1 and an MSX2, MyNOS's own emulator
 # (doc/decisions/retro-emulators.md), and its service emu/1
 NAME=msx
-VERSION=2.5
+VERSION=2.7
 DESCRIPTION='An MSX1 or an MSX2, in a window and as a service (emu/1: msx<pid>, msx2<pid>): cartridges (MegaROMs too), the TMS9918A or the V9938, the PSG and the Konami SCC, on the MSX2 a memory mapper and the clock; C-BIOS with it, a real BIOS if you have one; a game with it (msx westen); type msx or msx2 [cartridge.rom]'
 CATEGORY=emulators
 LICENSE='MIT; C-BIOS: BSD; the game: Apache-2.0'

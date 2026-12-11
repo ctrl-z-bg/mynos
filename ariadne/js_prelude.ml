@@ -188,7 +188,7 @@ let source = {js|
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
-    $evalScript = privateName("__evalScript"), $event = privateName("__event"),
+    $evalScript = privateName("__evalScript"), $event = privateName("__event"), $byWindow = privateName("__byWindow"),
     $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
     $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"),
     $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
@@ -204,7 +204,8 @@ let source = {js|
     $resolveModule = privateName("__resolveModule"), $runModule = privateName("__runModule"),
     $runModuleScript = privateName("__runModuleScript"), $runTimers = privateName("__runTimers"),
     $scrolled = privateName("__scrolled"), $sid = privateName("__sid"), $submitFrom = privateName("__submitFrom"),
-    $unhandledRejection = privateName("__unhandledRejection"), $wheel = privateName("__wheel"),
+    $unhandledRejection = privateName("__unhandledRejection"), $reportError = privateName("__reportError"), $fetched = privateName("__fetched"),
+    $streamed = privateName("__streamed"), $wasmBlock = privateName("__wasmBlock"), $wheel = privateName("__wheel"), $wheelStops = privateName("__wheelStops"),
     $windowLoad = privateName("__windowLoad"), $workerError = privateName("__workerError"),
     $workerMessage = privateName("__workerMessage");
   // Object.assign and Object.defineProperties, the private names' too
@@ -295,9 +296,21 @@ let source = {js|
   const parentOf = n => cachedTree(n, "p", () => one(D("parent", n[$h])));
   const nextOf = n => cachedTree(n, "n", () => one(D("next", n[$h])));
   const prevOf = n => cachedTree(n, "v", () => one(D("prev", n[$h])));
-  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => kidsRead(n, nodesOf(D("children", n[$h]))), "tree"));
+  const kidsOf = n => n[$cn] || (n[$cn] = collection(NodeList, () => {
+    const l = kidsRead(n, nodesOf(D("children", n[$h])));
+    cachedTree(n, "e", () => [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]);
+    return l;
+  }, "tree"));
+  // a node's first and last children: with all of them when they are few
+  // (kidsRead's), else the two alone (a long list's first child after each
+  // change of the tree was all of it read; mynos-3a9g.89.8)
+  const endsOf = n => cachedTree(n, "e", () => {
+    const r = D("ends", n[$h]), l = nodesOf(r.slice(1));
+    if (r[0] === "a") { kidsRead(n, l); return [l.length ? l[0] : null, l.length ? l[l.length - 1] : null]; }
+    return [l[0] || null, l[1] || null];
+  });
   const elKidsOf = n => n[$ch] || (n[$ch] = liveTreeList(HTMLCollection, () => D("elements", n[$h])));
-  const firstOf = n => kidsOf(n).item(0);
+  const firstOf = n => endsOf(n)[0];
   const elNext = n => { for (n = nextOf(n); n && n.nodeType !== 1; n = nextOf(n)); return n; };
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
   let treeRoot;   // getRootNode's (below)
@@ -1058,6 +1071,18 @@ let source = {js|
     const d = t && t.nodeType === 1 && t.ownerDocument;
     return !!d && (t === d.documentElement || t === d.body);
   }
+  // whether [t]'s wheel listeners may stop the scroll (one not passive):
+  // Ariadne told when that changes (a page busy: the scroll waits for them
+  // only where there is one)
+  const wheelTold = t => {
+    const n = t === g ? g.document : t;
+    if (!n || typeof n[$h] !== "string") return;
+    const l = t[$listeners] && t[$listeners].wheel;
+    const may = !!(l && l.some(x => !x.passive)) || !!(t[$on] && t[$on].wheel && !defaultPassive("wheel", t));
+    if (may === !!t[$wheelStops]) return;
+    Object.defineProperty(t, $wheelStops, { value: may, configurable: true });
+    D("wheelStops", n[$h], t === g ? "window" : "node", may ? "1" : "0");
+  };
   // an object's slots (an event's target, phase...): what its attributes
   // read, and what Ariadne's own steps write (a page's own property of
   // that name on it is the page's: ShadyDOM's currentTarget getter, put on
@@ -1079,6 +1104,7 @@ let source = {js|
       const passive = o.passive === undefined ? defaultPassive(type, this) : !!o.passive;
       const entry = { f: callback, capture, once: !!o.once, passive, removed: false };
       list.push(entry);
+      if (type === "wheel") wheelTold(this);
       if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, callback, { capture }));
     }
     removeEventListener(type, callback, options) {
@@ -1087,6 +1113,7 @@ let source = {js|
       if (!l) return;
       for (const x of l) if (x.f === callback && x.capture === capture) x.removed = true;
       this[$listeners][type] = l.filter(x => !x.removed);
+      if (type === "wheel") wheelTold(this);
     }
     dispatchEvent(ev) {
       // an Event (any realm's: their brand)
@@ -1109,9 +1136,14 @@ let source = {js|
       const path = [this];
       if (this !== g) for (let n = eventParent(this, ev, tRoot); n; n = eventParent(n, ev, tRoot)) path.push(n);
       ev[$path] = path; ev[$target] = target;
-      // a script's click (a MouseEvent): its activation target
+      // a click (a MouseEvent), a script's or the user's: its activation
+      // target (the DOM Standard's dispatch: its legacy-pre-activation
+      // behavior before the listeners, a check box ticked as they see it;
+      // its activation behavior after, unless canceled). Whatever is drawn:
+      // an invisible check box over a styled one (Material's, Google
+      // sign-in's Show password), a label (its control clicked)
       let act = null, actState = null;
-      if (ev.type === "click" && !ev[$byUser] && (ev instanceof MouseEvent || ev[$isMouse])) {
+      if (ev.type === "click" && (ev instanceof MouseEvent || ev[$isMouse])) {
         for (const n of path) if (isNodeObject(n) && hasActivation(n)) { act = n; break; }
         if (act) actState = preActivate(act);
       }
@@ -1803,7 +1835,7 @@ let source = {js|
     get parentNode() { return parentOf(this); }
     get childNodes() { return kidsOf(this); }
     get firstChild() { return firstOf(this); }
-    get lastChild() { const c = kidsOf(this); return c.item(c.length - 1); }
+    get lastChild() { return endsOf(this)[1]; }
     get nextSibling() { return nextOf(this); }
     get previousSibling() { return prevOf(this); }
   }
@@ -2391,56 +2423,69 @@ let source = {js|
   }
 
   // ---- the window ----
+  // the timers (the HTML Standard's 8.6), by the real clock: each due its
+  // time after it is set, never before; one set by a timer set by a timer,
+  // five deep, waits 4 ms at least
   const timers = [];
-  let timerId = 0, now = 0;
-  g.setTimeout = (f, ms, ...a) => { const id = ++timerId; timers.push({ id, f, at: now + (+ms || 0), a }); return id; };
-  g.setInterval = (f, ms, ...a) => { const id = ++timerId; timers.push({ id, f, at: now + Math.max(+ms || 0, 1), every: Math.max(+ms || 0, 1), a }); return id; };
+  let timerId = 0, nesting = 0;
+  const clockStart = Date.now(), dateNow = Date.now;
+  const now = typeof g.performance === "object" ? g.performance.now.bind(g.performance) : () => dateNow() - clockStart;
+  const setTimer = (f, ms, every, a) => {
+    ms = Math.max(0, ms | 0);
+    const deep = nesting + 1, wait = deep > 5 && ms < 4 ? 4 : ms;
+    const id = ++timerId;
+    timers.push({ id, f, at: now() + wait, every: every ? ms : -1, deep, a });
+    return id;
+  };
+  g.setTimeout = (f, ms, ...a) => setTimer(f, ms, false, a);
+  g.setInterval = (f, ms, ...a) => setTimer(f, ms, true, a);
   g.clearTimeout = g.clearInterval = id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
-  g.requestAnimationFrame = f => g.setTimeout(() => f(now), 16);
+  g.requestAnimationFrame = f => g.setTimeout(() => f(now()), 16);
   g.cancelAnimationFrame = g.clearTimeout;
   g.queueMicrotask = f => Promise.resolve().then(f);
-  // the timers due within [ms] of the page's time, in order (Ariadne calls it)
-  // a run's worth (10 callbacks at most: each run of jsd is limited in
-  // time): the window is [ms] from now, or the last one's (ms = 0, its
-  // rest); "due waiting": those still due in the window, and in all
-  // The clock follows real time: a callback's own running time moves it
-  // on too (counted once: the next window, which Ariadne measures in real
-  // time, less what the callbacks already moved it), and an interval's
-  // next run is its interval after this one ended. So a slow interval
-  // (a 10 ms one whose callback takes 150 ms) runs back to back but lets
-  // the other timers, due meanwhile, have their turn, as in browsers.
-  let until = 0, advanced = 0;
-  g[$pendingTimers] = () => timers.length;
-  g[$runTimers] = function (ms) {
+  // the timers due, in order (Ariadne calls it when the next one is): a
+  // run's worth, 10 callbacks at most, and 100 ms (the tree is held
+  // meanwhile); those due now, not those the callbacks make due. Then
+  // "due waiting next": those due still, all of them, and the time to the
+  // next one (ms; -1: none). An interval's next run is its interval after
+  // this one ended: a slow one (10 ms, its callback 150) lets the others
+  // have their turn. [pace]: how often the window shows the page's
+  // changes (ms), the animation frames'
+  let framePace = 16;
+  const timersState = () => {
+    const t = now();
+    let due = 0, next = -1;
+    for (const x of timers) {
+      if (x.at <= t) due++;
+      if (next < 0 || x.at - t < next) next = Math.max(0, x.at - t);
+    }
+    return due + " " + timers.length + " " + (next < 0 ? -1 : Math.ceil(next * 10) / 10);
+  };
+  g[$pendingTimers] = timersState;
+  // the requests under way, by number: an answer in (Ariadne's word), its
+  // poll at once
+  const fetchPolls = new Map();
+  g[$fetched] = id => { const f = fetchPolls.get(String(id)); if (f) f(); return timersState(); };
+  g[$runTimers] = function (pace) {
+    if (pace > 0) framePace = pace;
     if (g[$refreshNames]) g[$refreshNames]();
-    if (ms > 0) { const more = Math.max(0, ms - advanced); advanced = 0; until = Math.max(until, now) + more; }
-    else if (until < now) until = now;
-    let n = 0;
-    const began = Date.now();
-    // (10 callbacks at most, and 100 ms: the tree is held meanwhile)
-    while (n < 10 && (n === 0 || Date.now() - began < 100)) {
-      timers.sort((a, b) => a.at - b.at || a.id - b.id);
-      const t = timers[0];
-      if (!t || t.at > until) break;
-      now = Math.max(now, t.at);
-      if (t.every) t.at = now + t.every; else timers.shift();
-      const t0 = Date.now();
+    const began = now();
+    for (let n = 0; n < 10 && (n === 0 || now() - began < 100); n++) {
+      let t = null;
+      for (const x of timers) if (x.at <= began && (!t || x.at < t.at || (x.at === t.at && x.id < t.id))) t = x;
+      if (!t) break;
+      if (t.every >= 0) t.at = Infinity; else timers.splice(timers.indexOf(t), 1);
+      nesting = t.deep;
       try { typeof t.f === "function" ? t.f(...t.a) : (0, realEval)(String(t.f)); }
       catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
       // (each callback a task: the microtask checkpoint after it, before
-      // the next one, as HTML's event loop has it)
+      // the next one, as HTML's event loop has it; its nesting the
+      // callback's alone)
+      nesting = 0;
       if (typeof g[$microtaskCheckpoint] === "function") g[$microtaskCheckpoint]();
-      const spent = Date.now() - t0;
-      if (spent > 0) {
-        now += spent; advanced += spent;
-        if (until < now) until = now;
-        if (t.every) t.at = now + t.every;
-      }
-      n++;
+      if (t.every >= 0) { t.deep++; t.at = now() + (t.deep > 5 ? Math.max(4, t.every) : t.every); }
     }
-    const due = timers.filter(t => t.at <= until).length;
-    if (due === 0) now = Math.max(now, until);
-    return due + " " + timers.length;
+    return timersState();
   };
 
   // ---- the network: fetch, XMLHttpRequest (the browser's, through __dom) ----
@@ -2788,18 +2833,20 @@ let source = {js|
   g[$downloadHyperlink] = (href, name) => downloadHyperlink(href, name);
   function activate(el, ev, s) {
     const ln = el.localName;
+    // (the window's click: it follows links and submits forms itself)
+    const win = !!ev[$byWindow];
     if (ln === "input") {
       if (el.type === "checkbox" || (el.type === "radio" && s && !s.was)) {
         if (!el.isConnected) return;
         el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         el.dispatchEvent(new Event("change", { bubbles: true }));
-      } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) submitForm(f, el, false); }
+      } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
       const f = el.form;
-      if (f && el.isConnected) { if (el.type === "submit") submitForm(f, el, false); else if (el.type === "reset") f.reset(); }
+      if (f && el.isConnected) { if (el.type === "submit") { if (!win) submitForm(f, el, false); } else if (el.type === "reset") f.reset(); }
       popoverTargetActivation(el);
     } else if (ln === "label") {
       const c = el.control;
@@ -2807,6 +2854,7 @@ let source = {js|
       for (let n = ev[$target]; n && n !== el; n = n.parentNode) if (n === c || interactive(n)) return;
       c.click();
     } else if (ln === "a" || ln === "area") {
+      if (win) return;
       const href = el.href, target = el.getAttribute("target") || "";
       if (!href) return;
       // a download attribute: the hyperlink downloaded (same origin, blob:
@@ -3147,12 +3195,22 @@ let source = {js|
       resolvedOptions() { return { locale, type: this[$type],
         pluralCategories: this[$type] === "ordinal" ? ["few", "one", "two", "other"] : ["one", "other"] }; }
     }
+    const $cmp = privateName("__cmp");
     class Collator {
       constructor(locales, options) { this[$o] = Object.assign({ sensitivity: "variant", numeric: false }, options); }
-      compare(a, b) {
+      /* (ECMA-402: compare a getter, a function bound to its collator, as
+         sort(collator.compare) takes it; one a collator) */
+      get compare() {
+        const o = this[$o];
+        if (!o) throw new TypeError("Intl.Collator.prototype.compare: not a Collator");
+        return this[$cmp] || (this[$cmp] = (a, b) => collatorCompare(o, a, b));
+      }
+      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
+    }
+    function collatorCompare(o, a, b) {
         a = String(a); b = String(b);
-        if (this[$o].sensitivity === "base" || this[$o].sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
-        if (this[$o].numeric) {
+        if (o.sensitivity === "base" || o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (o.numeric) {
           const re = /(\d+)|(\D+)/g, xa = a.match(re) || [], xb = b.match(re) || [];
           for (let i = 0; i < Math.min(xa.length, xb.length); i++) {
             const na = /^\d/.test(xa[i]) && /^\d/.test(xb[i]);
@@ -3163,8 +3221,6 @@ let source = {js|
         }
         const c = a.localeCompare(b);
         return c < 0 ? -1 : c > 0 ? 1 : 0;
-      }
-      resolvedOptions() { return Object.assign({ locale, usage: "sort", collation: "default" }, this[$o]); }
     }
     class RelativeTimeFormat {
       constructor(locales, options) { this[$o] = Object.assign({ numeric: "always", style: "long" }, options); }
@@ -4377,15 +4433,19 @@ let source = {js|
     const id = D("fetchStart", ...wireArgs(method, url, headers, body, mode, true))[0];
     // polled, less and less often (the page's other work, and the window's
     // own, take the tree meanwhile)
+    // (and as soon as an answer is in: Ariadne's __fetched)
     const poll = () => {
       if (cancelled) return;
       const r = D("fetchPoll", id);
+      if (r.length) fetchPolls.delete(id);
       if (!r.length) { timer = g.setTimeout(poll, wait); wait = Math.min(50, wait * 2); return; }
       if (r[0] === "!") done(new TypeError(r[1]), null);
       else done(null, answerOf(r, true));
     };
+    const soon = () => { g.clearTimeout(timer); timer = g.setTimeout(poll, 0); };
+    fetchPolls.set(id, soon);
     timer = g.setTimeout(poll, 0);
-    return () => { cancelled = true; g.clearTimeout(timer); };
+    return () => { cancelled = true; fetchPolls.delete(id); g.clearTimeout(timer); };
   }
   const baseUrl = () => (g.document && g.document.baseURI) || g.location.href;
   const nullBodyStatus = [101, 103, 204, 205, 304];
@@ -4395,7 +4455,8 @@ let source = {js|
     get bodyUsed() { return !!this[$used]; },
     get body() { return null; },
     [$consume]() {
-      if (this[$used]) return Promise.reject(new TypeError("the body is read already"));
+      if (this[$used] || (this[$stream] && this[$stream].locked)) return Promise.reject(new TypeError("the body is read already, or being read"));
+      if (this[$streamed]) return wholeStream(this[$stream]);
       if (this[$bytes] === null) return Promise.resolve(new Uint8Array(0));
       this[$used] = true;
       // a body cut (past what Ariadne reads): a network error, as one that
@@ -4431,6 +4492,13 @@ let source = {js|
       this[$headers] = guarded(init.headers, "response");
       if (body !== null && body !== undefined) {
         if (nullBodyStatus.includes(status)) throw new TypeError("Response: a body with the status " + status);
+        // (a stream: the page's own, read as it is asked for)
+        if (body instanceof ReadableStream) {
+          if (body.locked || body[$disturbed]) throw new TypeError("Response: the stream is read already, or being read");
+          this[$bytes] = new Uint8Array(0); this[$streamed] = true;
+          bodyStream(this, body);
+          return;
+        }
         const b = extractBody(body);
         this[$bytes] = b.bytes;
         if (b.type !== null && !this[$headers].has("content-type")) this[$headers][$list].push(["content-type", b.type]);
@@ -4465,6 +4533,11 @@ let source = {js|
     // offline"); unusable, read or locked, it throws)
     clone() {
       if (this[$used] || (this[$stream] && this[$stream].locked)) throw new TypeError("Response.clone: the body is read already");
+      if (this[$streamed]) {
+        const [a, b] = this[$stream].tee();
+        bodyStream(this, a);
+        return bodyStream(makeResponse(assignAll({}, this, { [$headers]: guarded(this[$headers], this[$headers][$guard]), [$used]: false, [$stream]: undefined })), b);
+      }
       if (this[$stream]) {
         this[$stream].getReader();
         this[$stream] = undefined;
@@ -4478,6 +4551,40 @@ let source = {js|
     const r = Object.create(Response.prototype);
     return assignAll(r, { [$status]: 200, [$statusText]: "", [$type]: "default", [$url]: "", [$redirected]: false,
                               [$used]: false, [$bytes]: null, [$headers]: new Headers() }, fields);
+  }
+
+  // ---- WebAssembly from a response (WebAssembly Web API, "compile a
+  // potential WebAssembly response"), where the engine has WebAssembly and
+  // leaves this to the browser (V8; QuickJS has none: nothing here). The
+  // response's type application/wasm, no parameters; this origin's to
+  // read; its status ok: else a TypeError, its body not read. The body
+  // read whole, then compiled ----
+  if (typeof g.WebAssembly === "object" && typeof g.WebAssembly.compileStreaming !== "function") {
+    const W = g.WebAssembly, { compile, instantiate } = W, { arrayBuffer } = Response.prototype, { get: header } = Headers.prototype;
+    const bytesOf = async (source, what) => {
+      const r = await source, refuse = why => { throw new TypeError("WebAssembly." + what + ": " + why); };
+      // (a Response by its slots, another window's too)
+      if (Object(r) !== r || !Object.prototype.hasOwnProperty.call(r, $status)) refuse("not a Response, nor a promise of one");
+      const type = header.call(r[$headers], "content-type");
+      if (type === null || type.replace(/^[\t ]+|[\t ]+$/g, "").toLowerCase() !== "application/wasm")
+        refuse("the response's type is " + (type ? type : "not given") + ", not application/wasm");
+      if (["opaque", "opaqueredirect", "error"].includes(r[$type])) refuse("the response is not this origin's to read");
+      if (r[$status] < 200 || r[$status] > 299) refuse("the response's status is " + r[$status]);
+      return arrayBuffer.call(r);
+    };
+    const streaming = {
+      async compileStreaming(source, options = undefined) {
+        return compile.call(W, await bytesOf(source, "compileStreaming"), options);
+      },
+      async instantiateStreaming(source, importObject = undefined, options = undefined) {
+        // (WebIDL: an object or nothing, looked at before the response)
+        if (importObject !== undefined && Object(importObject) !== importObject)
+          throw new TypeError("WebAssembly.instantiateStreaming: the imports are not an object");
+        return instantiate.call(W, await bytesOf(source, "instantiateStreaming"), importObject, options);
+      },
+    };
+    for (const k of ["compileStreaming", "instantiateStreaming"])
+      Object.defineProperty(W, k, { value: streaming[k], writable: true, enumerable: true, configurable: true });
   }
 
   // Request (the Fetch Standard): its method (normalized; forbidden ones
@@ -4557,12 +4664,22 @@ let source = {js|
       // (its cache mode for the HTTP cache: the Fetch Standard's)
       const cancel = requestAsync(req.method, req.url, req.headers, req[$bytes],
         (["no-cors", "same-origin"].includes(req.mode) ? req.mode : "cors") + "|" + req.credentials
-        + (req.cache && req.cache !== "default" ? "|cache=" + req.cache : ""), (err, r) => {
+        + (req.cache && req.cache !== "default" ? "|cache=" + req.cache : "")
+        + (["manual", "error"].includes(req.redirect) ? "|redirect=" + req.redirect : ""), (err, r) => {
         if (finished) return;
         finished = true;
         if (err) { reject(new TypeError("Failed to fetch: " + err.message)); return; }
+        // (opaque, opaqueredirect: a status of 0, nothing else of the answer)
+        if (r.status === 0) {
+          if (g[$perfResource]) g[$perfResource](req.url, "fetch", perfStart, { status: 0, size: 0, type: "" });
+          resolve(makeResponse({ [$status]: 0, [$url]: r.url, [$type]: r.statusText, [$headers]: guarded(null, "immutable") }));
+          return;
+        }
         if (g[$perfResource]) g[$perfResource](r.url, "fetch", perfStart, { status: r.status, size: r.body ? r.body.length : 0, type: r.headers.get("content-type") || "" });
-        resolve(makeResponse({ [$status]: r.status, [$statusText]: r.statusText, [$url]: r.url, [$type]: "basic",
+        const mine = String(g[$docOrigin] || g.location.origin);
+        const foreign = u => /^https?:/i.test(u) && new URL(u).origin !== mine;
+        resolve(makeResponse({ [$status]: r.status, [$statusText]: r.statusText, [$url]: r.url,
+                               [$type]: foreign(req.url) || foreign(r.url) ? "cors" : "basic",
                                [$redirected]: r.url.split("#")[0] !== req.url.split("#")[0],
                                [$bytes]: nullBodyStatus.includes(r.status) || req.method === "HEAD" ? null : r.body,
                                [$headers]: guarded(r.headers, "immutable"), [$cut]: !!r.truncated }));
@@ -5432,14 +5549,31 @@ let source = {js|
   // a cut body: what came, then (read past it) a network error
   const cutStream = bytes => new ReadableStream({ type: "bytes", start(c) { if (bytes.length) c.enqueue(bytes.slice()); },
     pull(c) { c.error(new TypeError("NetworkError: the body is larger than Ariadne reads")); } });
+  // a body's stream: reading it is the body's use
+  function bodyStream(r, s) {
+    r[$stream] = s;
+    Object.defineProperty(r, $used, { configurable: true, enumerable: true, get() { return s[$disturbed]; }, set(v) { if (v) s[$disturbed] = true; } });
+    return r;
+  }
+  // a stream's bytes, all of them (the Fetch Standard's "fully read"; a
+  // chunk that is not a Uint8Array, a TypeError)
+  const { read: readChunk, cancel: cancelReader } = ReadableStreamDefaultReader.prototype;
+  async function wholeStream(s) {
+    const reader = makeReader(ReadableStreamDefaultReader, s), parts = [];
+    for (;;) {
+      const { done, value } = await readChunk.call(reader);
+      if (done) return joinBytes(parts);
+      if (!(value instanceof Uint8Array)) {
+        const e = new TypeError("the body's stream gave what is not a Uint8Array");
+        cancelReader.call(reader, e).catch(() => {});
+        throw e;
+      }
+      parts.push(value.slice());
+    }
+  }
   for (const C of [Response, Request]) Object.defineProperty(C.prototype, "body", { configurable: true, get() {
     if (this[$bytes] === null) return null;
-    if (!this[$stream]) {
-      this[$stream] = this[$cut] ? cutStream(this[$bytes]) : bytesStream(this[$bytes]);
-      const s = this[$stream];
-      // reading it is the body's use
-      Object.defineProperty(this, $used, { configurable: true, get() { return s[$disturbed]; }, set(v) { if (v) s[$disturbed] = true; } });
-    }
+    if (!this[$stream]) bodyStream(this, this[$cut] ? cutStream(this[$bytes]) : bytesStream(this[$bytes]));
     return this[$stream];
   } });
   Blob.prototype.stream = function () { return bytesStream(this[$bytes]); };
@@ -5679,9 +5813,20 @@ let source = {js|
   g[$relaid] = function () {
     if (g[$flushAutofocus]) g[$flushAutofocus]();
     if (!roLate) roStep();
-    if (!observers.size) return;
-    for (const o of [...observers]) o[$check]();
+    ioStep(true);
   };
+  // the IntersectionObservers' part of a rendering update (the HTML
+  // Standard's, after the animation frames' callbacks and the
+  // ResizeObservers): looked at again if the page changed or scrolled
+  // since, or its layout was made anew
+  let ioStamp = "";
+  function ioStep(always) {
+    if (!observers.size) return;
+    const s = D("layoutStamp")[0];
+    if (!always && s === ioStamp) return;
+    ioStamp = s;
+    for (const o of [...observers]) o[$check]();
+  }
   // the page scrolled: the observers, and scroll events (the document's,
   // bubbling to the window)
   g[$scrolled] = function () {
@@ -6214,6 +6359,65 @@ let source = {js|
   const mediaApplyVolume = (el) => {
     const s = mediaOf(el);
     if (s.res !== null) MR("mediaVolume", s.res, String(mediaMuted(el) ? 0 : Math.round(s.volume * 100)));
+    if (s.sgain) s.sgain.gain.value = mediaMuted(el) ? 0 : s.volume;
+  };
+  // a MediaStream as the media provider (srcObject): its audio heard
+  // through an AudioContext of the element's own (the stream's tracks'
+  // sound, mediad's), while it plays; its volume, muted, a gain
+  const streamAudio = (el, s, on) => {
+    if (!(s.provider instanceof g.MediaStream) || !s.provider.getAudioTracks().length || typeof g.AudioContext !== "function") return;
+    if (on) {
+      if (!s.sctx) {
+        try {
+          s.sctx = new g.AudioContext();
+          s.sgain = s.sctx.createGain();
+          s.sctx.createMediaStreamSource(s.provider).connect(s.sgain);
+          s.sgain.connect(s.sctx.destination);
+        } catch (e) { s.sctx = s.sgain = null; return; }
+      }
+      s.sgain.gain.value = mediaMuted(el) ? 0 : s.volume;
+      s.sctx.resume();
+    } else if (s.sctx) s.sctx.suspend();
+  };
+  const streamEnd = (s) => { if (s.sctx) { try { s.sctx.close(); } catch (e) {} s.sctx = s.sgain = null; } };
+  // a MediaStream's call video (its first video track a call's received
+  // one: rtcd's stream, its token at mediad), shown by a video element:
+  // a session of mediad's attached to it, live (0: none)
+  const streamVideoToken = (el, stream) => {
+    if (el.localName !== "video") return 0;
+    const t = stream.getVideoTracks()[0], T = t && t[privateName("__trk")];
+    return T && T.remote > 0 && !T.ended ? T.remote : 0;
+  };
+  // (or the camera's pictures: a getUserMedia video track, live and
+  // enabled; the track stopped or disabled, its session dropped, the
+  // camera off when nothing else shows or sends it)
+  const streamCamTrack = (el, stream) => {
+    if (el.localName !== "video") return null;
+    const t = stream.getVideoTracks()[0], T = t && t[privateName("__trk")];
+    return T && T.camera && !T.ended ? t : null;
+  };
+  const streamVideo = (el, s) => {
+    const cam = streamCamTrack(el, s.provider);
+    const token = cam ? 0 : streamVideoToken(el, s.provider);
+    if (!token && !cam) return false;
+    let r;
+    if (cam) {
+      const sinks = cam[privateName("__trackSinks")], gen = s.gen;
+      if (!s.camSink) {
+        const sink = s.camSink = {
+          mute: m => { if (s.gen !== gen) { sinks.delete(sink); return; } if (m) mediaDropRes(s); else if (s.res === null) streamVideo(el, s); },
+          end: () => { if (s.gen === gen) mediaDropRes(s); } };
+        sinks.add(sink);
+      }
+      if (!cam.enabled) return true;
+    }
+    try { r = cam ? MR("mediaOpenCam", el[$h]) : MR("mediaOpenRtc", String(token), el[$h]); } catch (e) { return false; }
+    if (!r[0]) return false;
+    s.res = r[0]; s.rtc = true; s.rtcWait = true;
+    mediaWithRes.set(s, el); s.connected = el.isConnected;
+    if (!s.paused) MR("mediaPlay", s.res);
+    mediaPolling(el);
+    return true;
   };
   // the fetch ended (or never began): the resource dropped
   // the elements with a resource (a removal looks at them)
@@ -6238,6 +6442,7 @@ let source = {js|
     const el = mediaWithRes.get(s);
     if (el && (s.vw || s.vh)) { s.vw = s.vh = 0; try { D("mediaVideo", el[$h], "0", "0"); } catch (e) {} }
     s.hasAudio = false;
+    s.rtc = s.rtcWait = false;
     if (s.res !== null) { try { MR("mediaDrop", s.res); } catch (e) {} s.res = null; mediaWithRes.delete(s); }
     if (s.timer) { g.clearTimeout(s.timer); s.timer = 0; }
     // (a MediaSource attached: detached)
@@ -6250,7 +6455,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
-    s.gen++; s.waitNone = null; s.waitSource = null;
+    s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
     if (s.ttList && s.ttList[$items].length) ttMarch(el, false, true);
@@ -6261,6 +6466,7 @@ let source = {js|
     if (s.network !== 0) {
       mediaTask(el, () => mfire(el, "emptied"));
       mediaDropRes(s);
+      streamEnd(s);
       s.ready = 0;
       if (!s.paused) { s.paused = true; rejectPlayPromises(el, takePlayPromises(s), playAborted()); }
       s.seeking = false;
@@ -6284,6 +6490,28 @@ let source = {js|
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
       let mode = null, candidate = null;
+      // (a media provider object, srcObject: a MediaStream at once, live,
+      // its duration infinite; a Blob, a MediaSource: through a URL of its
+      // own, as src)
+      if (s.provider) {
+        s.mode = "object";
+        s.network = 2;
+        mediaTask(el, () => mfire(el, "loadstart"));
+        if (s.provider instanceof g.MediaStream) {
+          s.src = "";
+          s.duration = Infinity;
+          s.network = 1;
+          // (a call's video: ready once its first picture is decoded,
+          // its size known at loadedmetadata, as browsers have it)
+          if (!streamVideo(el, s)) mediaReady(el, s, 4);
+          if (!s.paused) streamAudio(el, s, true);
+          return;
+        }
+        const url = s.providerUrl || (s.providerUrl = g.URL.createObjectURL(s.provider));
+        s.src = "";
+        mediaFetch(el, url, "", why => { if (s.gen === gen) mediaSrcFailure(el, "the media could not be loaded or played" + (why ? ": " + why : "")); });
+        return;
+      }
       if (el.hasAttributeNS(null, "src")) mode = "attribute";
       else {
         for (let c = el.firstChild; c; c = c.nextSibling) if (c.nodeType === 1 && c.localName === "source" && c.namespaceURI === XHTML_NS) { candidate = c; break; }
@@ -6467,7 +6695,7 @@ let source = {js|
       let r;
       try { r = MR("mediaPoll", s.res); } catch (e) { r = ["status", "4", "0", String(e && e.message)]; }
       mediaPolled(el, s, r);
-      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2)) mediaPolling(el);
+      if (s.gen === gen && s.res !== null && (!s.paused || s.seeking || s.network === 2 || s.rtcWait)) mediaPolling(el);
     }, s.paused && !s.seeking ? 250 : 100);
   };
   const mediaPolled = (el, s, r) => {
@@ -6490,6 +6718,7 @@ let source = {js|
           try { D("mediaVideo", el[$h], String(w), String(h)); } catch (e) {}
           if (later) mediaTask(el, () => mfire(el, "resize"));
         }
+        if (s.rtcWait && w > 0 && h > 0) { s.rtcWait = false; mediaReady(el, s, 4); }
       }
       else if (k === "meta") {
         const ms = +r[i + 1]; s.hasAudio = r[i + 3] !== ""; i += 6;
@@ -6527,6 +6756,9 @@ let source = {js|
       } else if (k === "status") {
         const st = +r[i + 1], t = +r[i + 2] / 1000, err = r[i + 3]; i += 4;
         if (st === 4) {
+          // (a call's video ended, its stream gone: its last picture
+          // stays, no error: a MediaStream's track's own end)
+          if (s.rtc) { mediaDropRes(s); return; }
           if (s.ready === 0) { const f = s.fail; mediaDropRes(s); if (f) f(err); return; }
           // corrupted (or not playable after all): MEDIA_ERR_DECODE
           mediaDropRes(s);
@@ -6631,6 +6863,7 @@ let source = {js|
     s.autoplayOk = false;
     if (s.waitNone) s.waitNone();
     if (s.res !== null) { mediaHolding(el, s, false); MR("mediaPlay", s.res); mediaPolling(el); }
+    streamAudio(el, s, true);
   };
   const mediaInternalPause = (el) => {
     const s = mediaOf(el);
@@ -6642,6 +6875,7 @@ let source = {js|
       mediaTask(el, () => { mfire(el, "timeupdate"); mfire(el, "pause"); msettle(p, playAborted()); }, p, () => msettle(p, playAborted()));
       s.official = s.time;
       if (s.res !== null) MR("mediaPause", s.res);
+      streamAudio(el, s, false);
     }
   };
   Object.assign(media.prototype, {
@@ -6665,6 +6899,16 @@ let source = {js|
     fastSeek(t) { mediaSeekTo(this, Number(t), true); },
     getStartDate() { return new Date(NaN); } });
   Object.defineProperties(media.prototype, {
+    // (the media provider object: setting it runs the load algorithm)
+    srcObject: { configurable: true, enumerable: true, get() { return mediaOf(this).provider || null; },
+      set(v) {
+        if (v !== null && !(v instanceof g.MediaStream) && !(v instanceof Blob) && !(g.MediaSource && v instanceof g.MediaSource))
+          throw new TypeError("srcObject: a MediaStream, a MediaSource or a Blob");
+        const s = mediaOf(this);
+        if (s.providerUrl) { try { g.URL.revokeObjectURL(s.providerUrl); } catch (e) {} s.providerUrl = null; }
+        s.provider = v;
+        mediaLoad(this);
+      } },
     paused: { configurable: true, enumerable: true, get() { return mediaOf(this).paused; } },
     // (ended playback: at its end, forwards, not looping)
     ended: { configurable: true, enumerable: true, get() {
@@ -8944,7 +9188,10 @@ let source = {js|
   g.ImageData = ImageData;
   // ---- pictures to draw: an img's (its pixels from Ariadne, once in),
   // a canvas's, an ImageBitmap's: {w, h, d} (RGBA); null: nothing to draw
-  // (not in yet); errors as HTML's "check the usability of the image" ----
+  // (not in yet); errors as HTML's "check the usability of the image".
+  // [tainted]: not origin-clean, another origin's pixels, to show, not to
+  // read: what they are drawn on is so too ----
+  const readable = (o, what) => { if (o && o[$clean] === false) throw new g.DOMException(what + ": the canvas has another origin's picture", "SecurityError"); };
   function pictureOf(img, self) {
     const HI = ifaces.HTMLImageElement, HC = ifaces.HTMLCanvasElement, HV = ifaces.HTMLVideoElement;
     if ((HI && img instanceof HI) || (g.SVGImageElement && img instanceof g.SVGImageElement)) {
@@ -8955,14 +9202,14 @@ let source = {js|
         if (!src || +st[1] > 0 || +st[2] > 0) return null;
         throw new g.DOMException("drawImage: a broken image", "InvalidStateError");
       }
-      const url = st[3] || src;
+      const url = (st[3] || src) + " " + img.getAttribute("crossorigin");
       let p = img[$pixels];
       if (!p || p.url !== url) {
         const r = D("imagePixels", img[$h]);
         if (r.length < 3) return null;
         const w = +r[0], h = +r[1], s = r[2], d = new Uint8ClampedArray(w * h * 4);
         for (let i = 0; i < d.length; i++) d[i] = s.charCodeAt(i);
-        p = { url, w, h, d };
+        p = { url, w, h, d, tainted: r[3] === "0" };
         Object.defineProperty(img, $pixels, { value: p, writable: true, configurable: true });
       }
       return p;
@@ -8972,11 +9219,11 @@ let source = {js|
       if (!w || !h) throw new g.DOMException("drawImage: a canvas of no size", "InvalidStateError");
       const c = img[$ctx];
       const d = c && c[$buf] ? c[$buf]() : new Uint8ClampedArray(w * h * 4);
-      return { w, h, d: c === self ? d.slice() : d };
+      return { w, h, d: c === self ? d.slice() : d, tainted: !!c && c[$clean] === false };
     }
     if (img instanceof ImageBitmapI) {
       if (!img[$d]) throw new g.DOMException("drawImage: a closed ImageBitmap", "InvalidStateError");
-      return { w: img[$w], h: img[$h], d: img[$d] };
+      return { w: img[$w], h: img[$h], d: img[$d], tainted: img[$clean] === false };
     }
     if (HV && img instanceof HV) return null;
     if (g.VideoFrame && img instanceof g.VideoFrame) return null;
@@ -9037,6 +9284,7 @@ let source = {js|
       this[$w] = w; this[$h] = h;
       this[$huge] = w * h > 64 * 1024 * 1024;
       this[$px] = new Uint8ClampedArray(this[$huge] ? 0 : Math.max(0, w * h * 4));
+      this[$clean] = true;
       if (this[$opaque]) for (let i = 3; i < this[$px].length; i += 4) this[$px][i] = 255;
     }
     [$reset]() {
@@ -9369,7 +9617,7 @@ let source = {js|
         throw new g.DOMException("createPattern: not a repetition: " + rep, "SyntaxError");
       if (!p) return null;
       const pat = Object.create(CanvasPatternI.prototype);
-      definePropertiesAll(pat, { [$img]: { value: { w: p.w, h: p.h, d: p.d.slice() } }, [$rep]: { value: rep }, [$m]: { value: null, writable: true } });
+      definePropertiesAll(pat, { [$img]: { value: { w: p.w, h: p.h, d: p.d.slice() } }, [$clean]: { value: !p.tainted }, [$rep]: { value: rep }, [$m]: { value: null, writable: true } });
       return pat;
     }
     // ---- images ----
@@ -9385,6 +9633,7 @@ let source = {js|
       if (n !== 9) { sw = p.w; sh = p.h; if (n === 3) { dw = sw; dh = sh; } }
       if (!fin(sx, sy, sw, sh, dx, dy, dw, dh)) return;
       if (!sw || !sh || !dw || !dh) return;
+      if (p.tainted) { this[$buf](); this[$clean] = false; }
       if (sw < 0) { sx += sw; sw = -sw; } if (sh < 0) { sy += sh; sh = -sh; }
       if (dw < 0) { dx += dw; dw = -dw; } if (dh < 0) { dy += dh; dh = -dh; }
       // the source rectangle within the picture: the destination as cut
@@ -9413,7 +9662,9 @@ let source = {js|
       x = Math.trunc(+x) || 0; y = Math.trunc(+y) || 0; w = Math.trunc(+w) || 0; h = Math.trunc(+h) || 0;
       if (!w || !h) throw new g.DOMException("getImageData: a zero size", "IndexSizeError");
       if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
-      const px = this[$buf](), W = this[$huge] ? 0 : this[$w], H = this[$huge] ? 0 : this[$h], out = new ImageData(w, h), d = out.data;
+      const buf = this[$buf]();
+      readable(this, "getImageData");
+      const px = buf, W = this[$huge] ? 0 : this[$w], H = this[$huge] ? 0 : this[$h], out = new ImageData(w, h), d = out.data;
       const i0 = Math.max(0, x), i1 = Math.min(W, x + w), j0 = Math.max(0, y), j1 = Math.min(H, y + h);
       if (i1 > i0)
         for (let j = j0; j < j1; j++) d.set(px.subarray(4 * (j * W + i0), 4 * (j * W + i1)), 4 * ((j - y) * w + (i0 - x)));
@@ -9467,7 +9718,10 @@ let source = {js|
     function (v) { v = +v; if (Number.isFinite(v) && ok(v)) this[$s][key] = v; });
   const styleAttr = (name, key) => ctxAttr(name, function () { return styleValue(this[$s][key]); },
     function (v) {
-      if (v instanceof CanvasGradientI || v instanceof CanvasPatternI) { this[$s][key] = v; return; }
+      if (v instanceof CanvasGradientI || v instanceof CanvasPatternI) {
+        if (v[$clean] === false) { this[$buf](); this[$clean] = false; }
+        this[$s][key] = v; return;
+      }
       const c = canvasColor(v, this[$canvas]);
       if (c) this[$s][key] = c;
     });
@@ -9505,7 +9759,8 @@ let source = {js|
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
     get canvas() { return this[$canvas]; }
   }
-  for (const k of Object.getOwnPropertyNames(CanvasRenderingContext2D.prototype))
+  // (the members of Ariadne's own too, under their private names)
+  for (const k of [...Object.getOwnPropertyNames(CanvasRenderingContext2D.prototype), ...privateKeys(CanvasRenderingContext2D.prototype)])
     if (k !== "constructor" && k !== "canvas") Object.defineProperty(OffscreenCanvasRenderingContext2D.prototype, k, Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, k));
   g.OffscreenCanvasRenderingContext2D = OffscreenCanvasRenderingContext2D;
   const pngBlob = (w, h, px) => dataUrlBlob(w && h ? pngOf(w, h, px) : "data:image/png;base64,");
@@ -9532,6 +9787,7 @@ let source = {js|
     }
     convertToBlob() {
       const w = this[$cw], h = this[$ch];
+      try { if (this[$ctx]) this[$ctx][$buf](); readable(this[$ctx], "convertToBlob"); } catch (e) { return Promise.reject(e); }
       if (!w || !h) return Promise.reject(new g.DOMException("convertToBlob: no size", "IndexSizeError"));
       return Promise.resolve(pngBlob(w, h, this[$ctx] ? this[$ctx][$buf]() : new Uint8ClampedArray(w * h * 4)));
     }
@@ -9539,14 +9795,15 @@ let source = {js|
       const w = this[$cw], h = this[$ch];
       if (!w || !h) throw new g.DOMException("transferToImageBitmap: no size", "InvalidStateError");
       const d = this[$ctx] ? this[$ctx][$buf]().slice() : new Uint8ClampedArray(w * h * 4);
+      const clean = !this[$ctx] || this[$ctx][$clean] !== false;
       if (this[$ctx]) this[$ctx][$reset]();
-      return newBitmap(w, h, d);
+      return newBitmap(w, h, d, clean);
     }
   }
   g.OffscreenCanvas = OffscreenCanvas;
-  function newBitmap(w, h, d) {
+  function newBitmap(w, h, d, clean = true) {
     const b = Object.create(ImageBitmapI.prototype);
-    definePropertiesAll(b, { [$w]: { value: w, writable: true }, [$h]: { value: h, writable: true }, [$d]: { value: d, writable: true } });
+    definePropertiesAll(b, { [$w]: { value: w, writable: true }, [$h]: { value: h, writable: true }, [$d]: { value: d, writable: true }, [$clean]: { value: clean } });
     return b;
   }
   Object.defineProperties(ImageBitmapI.prototype, {
@@ -9592,7 +9849,7 @@ let source = {js|
           const s = 4 * (y * p.w + x), o = 4 * ((flip ? oh - 1 - j : j) * ow + i);
           d[o] = p.d[s]; d[o + 1] = p.d[s + 1]; d[o + 2] = p.d[s + 2]; d[o + 3] = p.d[s + 3];
         }
-      return newBitmap(ow, oh, d);
+      return newBitmap(ow, oh, d, !p.tainted);
     })();
   };
   // Notifications API: none shown here, the permission denied (as a user
@@ -9651,6 +9908,7 @@ let source = {js|
       const w = this.width, h = this.height;
       if (!w || !h || w * h > 64 * 1024 * 1024) return "data:,";
       const px = this[$ctx] ? this[$ctx][$buf]() : new Uint8ClampedArray(w * h * 4);
+      readable(this[$ctx], "toDataURL");
       return pngOf(w, h, px);
     },
     toBlob(cb) {
@@ -9809,6 +10067,7 @@ let source = {js|
       get top() { return windowOf(step("top")) || (target === "opened" ? p : proxyFor("top")); },
       get parent() { return windowOf(step("parent")) || (target === "opened" ? p : proxyFor("top")); },
     };
+    const getters = new Map();
     // (undefined: a symbol of Ariadne's own, not the page's to ask)
     const own = k => {
       if (isArrayIndex(k)) {
@@ -9818,8 +10077,12 @@ let source = {js|
       }
       if (typeof k === "string" && crossOriginKeys.has(k)) {
         if (crossOriginMethods.has(k)) return { value: w[k], writable: false, enumerable: false, configurable: true };
-        if (k === "location") return { get: () => loc, set: go, enumerable: false, configurable: true };
-        return { get: () => k === "window" || k === "self" || k === "frames" ? p : w[k], set: undefined, enumerable: false, configurable: true };
+        // (each accessor's functions made once: the standard's
+        // [[CrossOriginPropertyDescriptorMap]])
+        let get = getters.get(k);
+        if (!get) getters.set(k, get = k === "location" ? () => loc
+          : () => k === "window" || k === "self" || k === "frames" ? p : w[k]);
+        return { get, set: k === "location" ? go : undefined, enumerable: false, configurable: true };
       }
       if (crossOriginFallback.includes(k)) return { value: undefined, writable: false, enumerable: false, configurable: true };
       if (typeof k === "symbol" && !wellKnownSymbols.has(k)) return undefined;
@@ -10037,6 +10300,7 @@ let source = {js|
       if (v instanceof CryptoKey) { const k = v[$s]; return ["k", k.type, k.extractable, enc(k.alg), enc(k.usages), enc(k.handle)]; }
       const G = geometryTypes().findIndex(C => protoOf(v) === C.prototype);
       if (G >= 0) return ["G", G, enc(v.toJSON())];
+      if (v instanceof ImageBitmapI && v[$clean] === false) throw notCloned("an ImageBitmap of another origin's picture");
       if (v instanceof ImageBitmapI && v[$d]) return ["M", v[$w], v[$h], enc(v[$d])];
       if (isPort(v) || v instanceof EventTarget || isPlatformObject(v) || ["[object WeakMap]", "[object WeakSet]", "[object WeakRef]", "[object Promise]"].includes(tagOf(v)))
         throw notCloned("a " + tagOf(v).slice(8, -1));
@@ -10378,6 +10642,11 @@ let source = {js|
   g.EventSource = EventSource;
   // a platform object: one of an interface's (the prelude's end fills the set)
   const interfacePrototypes = new WeakSet();
+  // (WebAssembly's too, where the engine has it: none cloned; a Module may
+  // be, in its agent cluster: not here yet)
+  if (typeof g.WebAssembly === "object")
+    for (const k of ["Module", "Instance", "Memory", "Table", "Global", "Tag", "Exception"])
+      if (typeof g.WebAssembly[k] === "function") interfacePrototypes.add(g.WebAssembly[k].prototype);
   const isPlatformObject = v => {
     for (let p = Object.getPrototypeOf(v); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) if (interfacePrototypes.has(p)) return true;
     return false;
@@ -10428,6 +10697,7 @@ let source = {js|
       // DataCloneError)
       else if (v instanceof ImageBitmapI) {
         if (!v[$d]) throw new g.DOMException("structuredClone: a closed ImageBitmap", "DataCloneError");
+        if (v[$clean] === false) throw new g.DOMException("structuredClone: an ImageBitmap of another origin's picture", "DataCloneError");
         r = newBitmap(v[$w], v[$h], v[$d].slice());
       }
       // (the HTML Standard's StructuredSerializeInternal: any other platform
@@ -10493,6 +10763,7 @@ let source = {js|
     ev.error = e; ev.message = String(e && e.message || e); ev.filename = ""; ev.lineno = 0; ev.colno = 0;
     if (g.dispatchEvent(ev)) console.error(String(e) + (e && e.stack ? "\n" + e.stack : ""));
   };
+  g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)
   g.crossOriginIsolated = false;
   g.closed = false; g.opener = null;
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
@@ -12464,12 +12735,19 @@ let source = {js|
     if (typeof f !== "function") throw new TypeError("requestAnimationFrame: not a function");
     const id = ++rafSeq;
     rafs.push({ id, f });
-    if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16);
+    g[$wantFrame]();
     return id;
   };
   g.cancelAnimationFrame = id => { const i = rafs.findIndex(r => r.id === id); if (i >= 0) rafs.splice(i, 1); };
   // a frame wanted without a callback (the fullscreen steps, a resize)
-  g[$wantFrame] = () => { if (!rafTimer) rafTimer = g.setTimeout(runFrame, 16); };
+  // (a pace after the last one's start: the window's, which shows no more,
+  // if that one changed the page; else 60 a second)
+  let lastFrame = 0, frameShows = false, frameStamp = "";
+  g[$wantFrame] = () => {
+    if (rafTimer) return;
+    const pace = frameShows ? framePace : 16;
+    rafTimer = g.setTimeout(runFrame, Math.max(1, Math.min(pace, lastFrame + pace - now())));
+  };
   // the viewport resized (the window's): the resize steps, at the next frame
   let resizePending = false;
   g[$resized] = () => { resizePending = true; g[$wantFrame](); };
@@ -12481,6 +12759,7 @@ let source = {js|
   };
   function runFrame() {
     rafTimer = 0;
+    lastFrame = now();
     frameStable = false;
     // (the rendering's update: autofocus candidates flushed before the
     // animations and the frame's callbacks)
@@ -12515,6 +12794,12 @@ let source = {js|
     } finally { frameHeld--; }
     roLate = false;
     if (roWanted) roStep();
+    ioStep(false);
+    const stamp = D("layoutStamp")[0];
+    frameShows = stamp !== frameStamp;
+    frameStamp = stamp;
+    // (the next one, asked for by a callback before this was known)
+    if (rafTimer) { g.clearTimeout(rafTimer); rafTimer = 0; g[$wantFrame](); }
   }
   // ---- CSS Animations 2, CSS Transitions 2: their Web Animations objects
   // (CSSAnimation, CSSTransition), the cascade's animations as Ariadne
@@ -14775,7 +15060,10 @@ let source = {js|
   }
   const handler = name => ({ configurable: true, enumerable: true,
     get() { return (this[$on] && this[$on][name]) || null; },
-    set(v) { (this[$on] || (this[$on] = {}))[name] = typeof v === "function" ? v : null; } });
+    set(v) {
+      (this[$on] || (this[$on] = {}))[name] = typeof v === "function" ? v : null;
+      if (name === "wheel") wheelTold(this);
+    } });
   for (const h of handlerNames) {
     for (const C of [Element, Document]) Object.defineProperty(C.prototype, "on" + h, handler(h));
     // <body>'s and <frameset>'s Window-reflecting ones: the window's (below)
@@ -15149,6 +15437,254 @@ let source = {js|
     } });
   g.navigator = new Navigator();
   g.clientInformation = g.navigator;
+  // ---- Media Capture and Streams: the microphone and the camera.
+  // navigator.mediaDevices ([SecureContext]); getUserMedia's audio and
+  // video once the user allows them (the window asks, per origin and
+  // device; a sign while a track is live); a track's sound is mediad's
+  // (Web Audio's MediaStreamAudioSourceNode, an audio element's srcObject
+  // through one), the microphone recorded only while something hears it;
+  // the camera's pictures mediad's too (a video element's srcObject, a
+  // call's video sent), the camera on only while something shows or
+  // sends them (640x360 at 15 a second: webrtc.md, choice 13)
+  const $trackSinks = privateName("__trackSinks"), $micAnswer = privateName("__micAnswer"),
+    $trk = privateName("__trk"), $strm = privateName("__strm");
+  const capKey = {};
+  let liveTracks = 0;
+  const liveChange = d => {
+    const was = liveTracks > 0;
+    liveTracks += d;
+    if (was !== liveTracks > 0) D("micLive", liveTracks > 0 ? "1" : "0");
+  };
+  let camTracks = 0;
+  const camChange = d => {
+    const was = camTracks > 0;
+    camTracks += d;
+    if (was !== camTracks > 0) D("camLive", camTracks > 0 ? "1" : "0");
+  };
+  const CAM = { width: 640, height: 360, frameRate: 15 };
+  // the microphone's id for this origin (enumerateDevices', getSettings')
+  const micId = () => "default";
+  class MediaStreamTrack extends EventTarget {
+    constructor(key, init) {
+      if (key !== capKey) throw new TypeError("Illegal constructor");
+      super();
+      Object.defineProperty(this, $trk, { value: Object.assign({ id: g.crypto.randomUUID(), label: "Microphone", enabled: true,
+        ended: false, constraints: {}, hint: "" }, init) });
+      Object.defineProperty(this, $trackSinks, { value: new Set() });
+      // (a call's remote track, init.remote its ring's token at mediad;
+      // a MediaStreamAudioDestinationNode's, init.feed: not the
+      // microphone's, no sign for them)
+      if (!this[$trk].remote && !this[$trk].feed) (this[$trk].camera ? camChange : liveChange)(1);
+    }
+    get kind() { return this[$trk].kind || "audio"; }
+    get id() { return this[$trk].id; }
+    get label() { return this[$trk].label; }
+    get enabled() { return this[$trk].enabled; }
+    set enabled(v) {
+      const T = this[$trk];
+      v = !!v;
+      if (T.enabled === v) return;
+      T.enabled = v;
+      // (a sink's failure is not the page's: enabled set all the same)
+      if (!T.ended) for (const k of [...this[$trackSinks]]) { try { k.mute(!v); } catch (e) {} }
+    }
+    get muted() { return !!this[$trk].muted; }
+    get readyState() { return this[$trk].ended ? "ended" : "live"; }
+    get contentHint() { return this[$trk].hint; }
+    set contentHint(v) {
+      v = String(v);
+      if ((this.kind === "video" ? ["", "motion", "detail", "text"] : ["", "speech", "speech-recognition", "music"]).includes(v)) this[$trk].hint = v;
+    }
+    // (the track ended: its sinks silent, the microphone theirs no more;
+    // no ended event for stop(), the Standard's)
+    stop() {
+      const T = this[$trk];
+      if (T.ended) return;
+      T.ended = true;
+      for (const k of [...this[$trackSinks]]) { try { k.end(); } catch (e) {} }
+      this[$trackSinks].clear();
+      if (!T.remote && !T.feed) (T.camera ? camChange : liveChange)(-1);
+    }
+    clone() {
+      const T = this[$trk];
+      const c = new MediaStreamTrack(capKey, { label: T.label, enabled: T.enabled, constraints: T.constraints, hint: T.hint,
+                                               remote: T.remote, feed: T.feed, kind: T.kind, muted: T.muted, camera: T.camera });
+      if (T.ended) c.stop();
+      return c;
+    }
+    getCapabilities() {
+      if (this[$trk].camera)
+        return { deviceId: "camera", groupId: "", width: { min: 16, max: CAM.width }, height: { min: 16, max: CAM.height },
+                 frameRate: { min: 1, max: CAM.frameRate }, aspectRatio: { min: 16 / 360, max: CAM.width / 16 },
+                 facingMode: ["user"], resizeMode: ["none"] };
+      return { deviceId: micId(), groupId: "", sampleRate: { min: 48000, max: 48000 }, sampleSize: { min: 16, max: 16 },
+               channelCount: { min: 1, max: 2 }, echoCancellation: [false], autoGainControl: [false], noiseSuppression: [false],
+               latency: { min: 0.02, max: 0.1 } };
+    }
+    getConstraints() { return Object.assign({}, this[$trk].constraints); }
+    getSettings() {
+      if (this[$trk].camera)
+        return { deviceId: "camera", groupId: "", width: CAM.width, height: CAM.height, frameRate: CAM.frameRate,
+                 aspectRatio: CAM.width / CAM.height, facingMode: "user", resizeMode: "none" };
+      return { deviceId: micId(), groupId: "", sampleRate: 48000, sampleSize: 16, channelCount: 2,
+               echoCancellation: false, autoGainControl: false, noiseSuppression: false, latency: 0.02 };
+    }
+    applyConstraints(c) {
+      if (c !== undefined && (c === null || typeof c !== "object")) return Promise.reject(new TypeError("constraints: not a dictionary"));
+      this[$trk].constraints = Object.assign({}, c || {});
+      return Promise.resolve();
+    }
+  }
+  Object.defineProperty(MediaStreamTrack.prototype, Symbol.toStringTag, { configurable: true, value: "MediaStreamTrack" });
+  for (const h of ["mute", "unmute", "ended"]) onProp(MediaStreamTrack, h);
+  g.MediaStreamTrack = MediaStreamTrack;
+  class MediaStreamTrackEvent extends Event {
+    constructor(type, init) {
+      if (!init || !(init.track instanceof MediaStreamTrack)) throw new TypeError("MediaStreamTrackEvent: a track is required");
+      super(type, init);
+      Object.defineProperty(this, $trk, { value: init.track });
+    }
+    get track() { return this[$trk]; }
+  }
+  g.MediaStreamTrackEvent = MediaStreamTrackEvent;
+  class OverconstrainedError extends g.DOMException {
+    constructor(constraint, message) { super(message === undefined ? "" : String(message), "OverconstrainedError"); Object.defineProperty(this, $trk, { value: String(constraint) }); }
+    get constraint() { return this[$trk]; }
+  }
+  g.OverconstrainedError = OverconstrainedError;
+  class MediaStream extends EventTarget {
+    constructor(arg) {
+      super();
+      const tracks = arg === undefined ? [] : arg instanceof MediaStream ? arg.getTracks()
+        : Array.isArray(arg) || (arg && typeof arg[Symbol.iterator] === "function") ? [...arg] : null;
+      if (tracks === null || tracks.some(t => !(t instanceof MediaStreamTrack))) throw new TypeError("MediaStream: a stream or a sequence of tracks");
+      Object.defineProperty(this, $strm, { value: { id: g.crypto.randomUUID(), tracks: [...new Set(tracks)] } });
+    }
+    get id() { return this[$strm].id; }
+    get active() { return this[$strm].tracks.some(t => t.readyState === "live"); }
+    getTracks() { return this[$strm].tracks.slice(); }
+    getAudioTracks() { return this[$strm].tracks.filter(t => t.kind === "audio"); }
+    getVideoTracks() { return this[$strm].tracks.filter(t => t.kind === "video"); }
+    getTrackById(id) { id = String(id); return this[$strm].tracks.find(t => t.id === id) || null; }
+    addTrack(t) {
+      if (!(t instanceof MediaStreamTrack)) throw new TypeError("addTrack: not a MediaStreamTrack");
+      if (!this[$strm].tracks.includes(t)) this[$strm].tracks.push(t);
+    }
+    removeTrack(t) {
+      if (!(t instanceof MediaStreamTrack)) throw new TypeError("removeTrack: not a MediaStreamTrack");
+      this[$strm].tracks = this[$strm].tracks.filter(x => x !== t);
+    }
+    clone() { return new MediaStream(this[$strm].tracks.map(t => t.clone())); }
+  }
+  Object.defineProperty(MediaStream.prototype, Symbol.toStringTag, { configurable: true, value: "MediaStream" });
+  for (const h of ["addtrack", "removetrack", "active", "inactive"]) onProp(MediaStream, h);
+  g.MediaStream = MediaStream;
+  // the window's answers to getUserMedia's asks: by their number
+  const micAsks = new Map();
+  g[$micAnswer] = (id, answer) => {
+    const k = micAsks.get(+id);
+    if (!k) return;
+    micAsks.delete(+id);
+    k(String(answer));
+  };
+  let micGranted = false, camGranted = false;
+  // (for webrtc.js: whether the page may tell the machine's address, its
+  // host candidates, and a call's remote tracks made)
+  g[privateName("__micGranted")] = () => micGranted;
+  // (asked when used: the prelude is run before any page)
+  g[privateName("__rtcLive")] = on => { try { D("rtcLive", on ? "1" : "0"); } catch (e) {} };
+  g[privateName("__debugging")] = () => { try { return D("debugging").length > 0; } catch (e) { return false; } };
+  g[privateName("__remoteTrack")] = token => new MediaStreamTrack(capKey, { label: "remote audio", remote: token });
+  // (a call's video line's: negotiated, no media, muted)
+  g[privateName("__remoteVideoTrack")] = token => new MediaStreamTrack(capKey, { label: "remote video", kind: "video", remote: token > 0 ? token : -1, muted: true });
+  // (a remote track's media flowing, or not: muted, its event)
+  g[privateName("__trackMuted")] = (t, on) => {
+    const T = t[privateName("__trk")];
+    if (T.ended || !!T.muted === on) return;
+    T.muted = on;
+    t.dispatchEvent(new g.Event(on ? "mute" : "unmute"));
+  };
+  // (for webaudio.js: a MediaStreamAudioDestinationNode's track, feed(token,
+  // on) its node's sound into a call's ring, or no more)
+  g[privateName("__feedTrack")] = feed => new MediaStreamTrack(capKey, { label: "MediaStreamAudioDestinationNode", feed });
+  class MediaDevices extends EventTarget {
+    constructor(key) { if (key !== capKey) throw new TypeError("Illegal constructor"); super(); }
+    // (before the permission: the kinds there are, without labels or
+    // ids; after: the microphone's)
+    enumerateDevices() {
+      // (a frame's: no microphone, as its getUserMedia has none: the
+      // Permissions Policy's "microphone" not allowed to frames yet)
+      const has = g.top === g && D("micHas")[0] === "1", cam = g.top === g && D("camHas")[0] === "1";
+      const dev = (kind, label, granted, id) => Object.defineProperty(Object.create((kind === "audiooutput" ? MediaDeviceInfo : g.InputDeviceInfo).prototype),
+                                                                      $trk, { value: { kind, label, id: granted ? id : "" } });
+      const l = [];
+      if (has) l.push(dev("audioinput", micGranted ? "Microphone" : "", micGranted, "default"));
+      if (cam) l.push(dev("videoinput", camGranted ? "Camera" : "", camGranted, "camera"));
+      l.push(dev("audiooutput", micGranted ? "Speakers" : "", micGranted, "default"));
+      return Promise.resolve(l);
+    }
+    getSupportedConstraints() {
+      const k = ["deviceId", "groupId", "sampleRate", "sampleSize", "channelCount", "echoCancellation", "autoGainControl",
+                 "noiseSuppression", "latency", "width", "height", "frameRate", "aspectRatio", "facingMode", "resizeMode"];
+      return Object.fromEntries(k.map(x => [x, true]));
+    }
+    getUserMedia(c) {
+      if (c === undefined) c = {};
+      if (c === null || typeof c !== "object") return Promise.reject(new TypeError("getUserMedia: constraints are a dictionary"));
+      const want = v => v !== undefined && v !== false;
+      if (!want(c.audio) && !want(c.video)) return Promise.reject(new TypeError("getUserMedia: neither audio nor video asked for"));
+      const audio = want(c.audio), video = want(c.video);
+      const what = audio && video ? "both" : video ? "video" : "audio", dev = video ? (audio ? "camera or microphone" : "camera") : "microphone";
+      // (a frame's: not yet, its iframe's allow="microphone" not looked at:
+      // Permissions Policy's default, 'self', not followed; refused)
+      if (g.top !== g) return Promise.reject(new g.DOMException("the " + dev + " is not allowed in a frame", "NotAllowedError"));
+      return new Promise((resolve, reject) => {
+        const id = +(video ? D("micAsk", what) : D("micAsk"))[0];
+        if (!id) { reject(new g.DOMException("the " + dev + " is not allowed here", "NotAllowedError")); return; }
+        micAsks.set(id, answer => {
+          if (answer === "granted") {
+            const l = [];
+            if (audio) {
+              micGranted = true;
+              l.push(new MediaStreamTrack(capKey, { constraints: typeof c.audio === "object" ? Object.assign({}, c.audio) : {} }));
+            }
+            if (video) {
+              camGranted = true;
+              l.push(new MediaStreamTrack(capKey, { kind: "video", label: "Camera", camera: true,
+                                                    constraints: typeof c.video === "object" ? Object.assign({}, c.video) : {} }));
+            }
+            resolve(new MediaStream(l));
+          } else if (answer === "none") reject(new g.DOMException("there is no " + dev, "NotFoundError"));
+          else if (answer === "busy") reject(new g.DOMException("another program records from the microphone", "NotReadableError"));
+          else reject(new g.DOMException("the user did not allow the " + dev, "NotAllowedError"));
+        });
+      });
+    }
+  }
+  Object.defineProperty(MediaDevices.prototype, Symbol.toStringTag, { configurable: true, value: "MediaDevices" });
+  onProp(MediaDevices, "devicechange");
+  g.MediaDevices = MediaDevices;
+  class MediaDeviceInfo {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get deviceId() { return this[$trk].id; }
+    get kind() { return this[$trk].kind; }
+    get label() { return this[$trk].label; }
+    get groupId() { return ""; }
+    toJSON() { return { deviceId: this.deviceId, kind: this.kind, label: this.label, groupId: this.groupId }; }
+  }
+  Object.defineProperty(MediaDeviceInfo.prototype, Symbol.toStringTag, { configurable: true, value: "MediaDeviceInfo" });
+  g.MediaDeviceInfo = MediaDeviceInfo;
+  g.InputDeviceInfo = class InputDeviceInfo extends MediaDeviceInfo {};
+  // (WebIDL: operations and attributes enumerable on the prototypes)
+  for (const C of [MediaStreamTrack, MediaStreamTrackEvent, OverconstrainedError, MediaStream, MediaDevices, MediaDeviceInfo])
+    for (const k of Object.getOwnPropertyNames(C.prototype)) {
+      if (k === "constructor") continue;
+      const d = Object.getOwnPropertyDescriptor(C.prototype, k);
+      if (d.configurable && !d.enumerable) { d.enumerable = true; Object.defineProperty(C.prototype, k, d); }
+    }
+  let mediaDevices = null;
+  Object.defineProperty(Navigator.prototype, "mediaDevices", { configurable: true, enumerable: true,
+    get() { return mediaDevices || (mediaDevices = new MediaDevices(capKey)); } });
   g.devicePixelRatio = 1;
   // (CSSOM View: outerWidth, outerHeight the browser window's, its tabs
   // and toolbar with the viewport; the window's own size, else the
@@ -15881,6 +16417,8 @@ let source = {js|
       || D("trustworthy", here.origin).length > 0;
     // ([SecureContext]: Web Cryptography's subtle, SubtleCrypto, CryptoKey)
     if (!g.isSecureContext) { delete Crypto.prototype.subtle; delete g.SubtleCrypto; delete g.CryptoKey; }
+    // ([SecureContext]: Media Capture's mediaDevices, MediaDevices)
+    if (!g.isSecureContext) { delete Navigator.prototype.mediaDevices; delete g.MediaDevices; }
     cspCheck();
     g.document = one(D("document"));
     // (its permission to be fullscreen, as its iframe says now)
@@ -16664,6 +17202,14 @@ let source = {js|
     if (!on) return;
     g.__ariadneTestDriver = () => true;
     g.__ariadneClick = testClick;
+    // (set_permission: the microphone's, the origin's choice as the
+    // window's Allow or Block would make it; the camera's, nothing: there
+    // is none, getUserMedia's video not found)
+    g.__ariadneSetPermission = (name, state) => {
+      if (name !== "microphone" && name !== "camera") throw new Error("set_permission: no permission " + name + " in Ariadne");
+      if (!["granted", "denied", "prompt"].includes(state)) throw new TypeError("set_permission: granted, denied or prompt");
+      if (name === "microphone") D("testMicPermission", state);
+    };
   };
   // (the activation notification, the HTML Standard's: the element's
   // window, its ancestors' and its same-origin descendants', those this
@@ -16716,17 +17262,12 @@ let source = {js|
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;
+    // (a click: its activation behavior in the dispatch, but for links and
+    // submit buttons, which the window follows and submits)
+    if (what === "click") ev[$byWindow] = true;
     // the user's edit (too long, too short count only after one)
     if (what === "input") n[$userEdited] = true;
-    const ok = n.dispatchEvent(ev);
-    // (a user's click on a popovertarget button: its activation, which
-    // the window does not know)
-    if (ok && what === "click") {
-      let b = n;
-      while (b && !(b.nodeType === 1 && (b.localName === "button" || b.localName === "input"))) b = b.parentNode;
-      if (b) popoverTargetActivation(b);
-    }
-    return ok;
+    return n.dispatchEvent(ev);
   };
   // the user's edit of a text control (Input Events 2, UI Events): before
   // it, beforeinput (cancelable: canceled, no edit), after it, input; each
@@ -17169,7 +17710,24 @@ let source = {js|
     // till the pointer is up; Pointer Events 11)
     if (kind === "down") pointer.suppressMouse = prevented;
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
-    if (kind === "down" && button === 2) prevented = !userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 })) || prevented;
+    // (the secondary button pressed: contextmenu, its default the
+    // browser's menu: "m" told back unless canceled; a button other than
+    // the main one let go over the element it was pressed on, or within
+    // it: auxclick (UI Events), its default a middle click's: "a")
+    let menu = false, aux = false;
+    if (kind === "down" && button === 2) {
+      const ok = userDispatch(target, new PointerEvent("contextmenu", { ...base, buttons: 0 }));
+      prevented = !ok || prevented; menu = ok;
+    }
+    if (kind === "down" && button > 0) pointer.auxDown = target;
+    if (kind === "up" && button > 0 && pointer.auxDown) {
+      const d = pointer.auxDown;
+      pointer.auxDown = null;
+      let common = target;
+      while (common && !(common === d || (common.contains && common.contains(d)))) common = common.parentNode;
+      if (common && common.nodeType === 1)
+        aux = userDispatch(common, new PointerEvent("auxclick", { ...base, buttons }));
+    }
     // (a press in an editing host, not canceled: its caret, the default action)
     if (kind === "down" && button === 0 && hit && !prevented && g[$editPress]) g[$editPress](hit, x, y, m);
     // (a drag from a press in an editing host: the selection's focus follows)
@@ -17189,7 +17747,7 @@ let source = {js|
         userDispatch(c, new PointerEvent("lostpointercapture", { ...base, bubbles: true, cancelable: false }));
       }
     }
-    return prevented ? "1" : "0";
+    return (prevented ? "1" : "0") + (menu ? "m" : "") + (aux ? "a" : "");
   };
   // pointer capture (Pointer Events 10): the mouse's pointer, id 1
   Object.assign(Element.prototype, {
@@ -17210,13 +17768,15 @@ let source = {js|
     hasPointerCapture(id) { return +id === 1 && pointer.capture === this; },
   });
   // the wheel (UI Events 5): its event before the scroll, which it may stop
-  g[$wheel] = function (h, type, name, x, y, dx, dy, mods) {
+  // ([late]: scrolled already, the scripts busy then: not cancelable, as
+  // UI Events has the wheel's events of a scroll under way)
+  g[$wheel] = function (h, type, name, x, y, dx, dy, mods, late) {
     g[$refreshNames]();
     const hit = h ? wrap(h, type, name) : null;
     const target = hit || g.document.body || g.document.documentElement;
     if (!target) return "0";
     const m = String(mods || "");
-    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
+    const ev = new WheelEvent("wheel", { bubbles: true, cancelable: !late, composed: true, view: g, clientX: x, clientY: y, screenX: x, screenY: y,
                                          deltaX: dx, deltaY: dy, deltaMode: 0, buttons: 0,
                                          shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") });
     return userDispatch(target, ev) ? "0" : "1";
@@ -17275,7 +17835,9 @@ let source = {js|
   // response's Content-Security-Policy headers, its <meta http-equiv>s in
   // its head); script-src's (else default-src's) 'unsafe-eval' enforced:
   // without it, a string compiled as script (eval, the Function
-  // constructors, a string timer) is refused ----
+  // constructors, a string timer) is refused; without it and
+  // 'wasm-unsafe-eval', a WebAssembly module (the engine's to refuse, with
+  // a CompileError: __wasmBlock, if it has it) ----
   const cspParse = text => text.split(",").map(policy => {
     const dirs = new Map();
     for (const part of policy.split(";")) {
@@ -17286,7 +17848,7 @@ let source = {js|
     }
     return dirs;
   });
-  let evalBlocked = false;
+  let evalBlocked = false, wasmBlocked = false;
   function cspPolicies() {
     const texts = [...D("csp")];
     const d = g.document, head = d && d.head;
@@ -17296,11 +17858,13 @@ let source = {js|
     return texts.flatMap(cspParse);
   }
   function cspCheck() {
-    if (evalBlocked) return;
+    if (evalBlocked && (wasmBlocked || typeof g[$wasmBlock] !== "function")) return;
     let policies;
     try { policies = cspPolicies(); } catch (e) { return; }
     const blocks = p => { const l = p.get("script-src") || p.get("default-src"); return l !== undefined && !l.includes("'unsafe-eval'"); };
-    if (!policies.some(blocks)) return;
+    const blocksWasm = p => blocks(p) && !(p.get("script-src") || p.get("default-src")).includes("'wasm-unsafe-eval'");
+    if (!wasmBlocked && typeof g[$wasmBlock] === "function" && policies.some(blocksWasm)) { wasmBlocked = true; g[$wasmBlock](); }
+    if (evalBlocked || !policies.some(blocks)) return;
     evalBlocked = true;
     const refuse = () => {
       try {
@@ -17436,7 +18000,8 @@ let source = {js|
         if (!Object.prototype.hasOwnProperty.call(input, i)) return INVALID;
         const k = toKey(input[i], seen);
         if (k === INVALID) return INVALID;
-        out.push(k);
+        // (not push: it calls a setter a page put on a prototype)
+        Object.defineProperty(out, i, { __proto__: null, value: k, writable: true, enumerable: true, configurable: true });
       }
       seen.delete(input);
       return { t: 5, v: out };

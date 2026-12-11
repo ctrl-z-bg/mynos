@@ -45,7 +45,12 @@
    whether the region may be written */
 #define PF_PAGER           PF_SHARED
 #define IS_PAGER_ENTRY(E) \
-  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW)) == PF_PAGER)
+  (((E) & (PF_PRESENT | PF_PAGER | PF_LOGICAL_PRESENT | PF_COW | PF_NOACCESS)) == PF_PAGER)
+/* an entry not present that keeps its frame: a page of a region with no
+   access (PROT_NONE), its contents kept until access comes back. The
+   processor ignores a non-present entry's other bits: bit 8 (global, in
+   a present one; never set in a process's) marks it */
+#define PF_NOACCESS        0x100
 #define PF_PRESENT         0x1
 #define PF_ACCESSED        0x20     /* set by the processor at a use */
 #define PF_DIRTY           0x40     /* set by the processor at a write */
@@ -54,7 +59,20 @@
    uncached RAM's (its DMA is coherent) */
 #define PF_DEVICE          0x0
 #define PF_UNCACHED        0x0
+/* write-combining, for a framebuffer (mapPhysical's flag): x86-64's PAT
+   entry 1, which gdt.c makes WC, chosen by PWT; the i386 has none */
+#ifdef ARCH_PAT_WC
+#define PF_WC              (1<<3)
+#else
+#define PF_WC              0x0
 #endif
+#endif
+
+/* a page with no access that keeps its frame (PF_NOACCESS), and an
+   entry that holds a frame (present, or such a page): what frees, copies
+   and counts a process's frames looks for */
+#define IS_NOACCESS_ENTRY(E) (((E) & (PF_PRESENT | PF_NOACCESS)) == PF_NOACCESS)
+#define HAS_FRAME(E)       (((E) & PF_PRESENT) || IS_NOACCESS_ENTRY(E))
 
 /* this is used to allocate kernel pages in user space */
 #define PF_SUPERVISOR_IN_USER_SPACE 0x1000
@@ -91,6 +109,8 @@ void mem_reserveAtBoot(paddr_t start, uint32_t len);
    'NULL'     if some problem occours
 */
 void * __OS_mapPhysical(paddr_t phys, uint32_t npages);
+/* the same, write-combining where the processor has it (a framebuffer) */
+void * __OS_mapPhysicalWC(paddr_t phys, uint32_t npages);
 #define DMA_AREA_SIZE 0x10000
 extern uint32_t __dma_area;
 void * __OS_mapDmaArea(void);
@@ -130,6 +150,16 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame);
 paddr_t __mem_copyPageToCOWSpace(vaddr_t addr);
 void __mem_cowManager(vaddr_t addr);
 void __mem_allocateOnUse(vaddr_t addr);
+/* the entry of the current process's page at addr, made (to be allocated
+   on use) if the page is a committed region's with none yet: for the
+   kernel's own uses of a process's pages, without a touch (IPC's page
+   transfer, the pager); NULL if the page is none of the process's */
+pte_t * __mem_userPage(vaddr_t addr);
+/* a process's page's bits for a region's protection (RG_READ, RG_WRITE,
+   RG_EXEC, not none): PF_USER, PF_READWRITE, PF_NX */
+pte_t mem_protFlags(int prot);
+/* may the current process send its page (IPC), shared or not? */
+int __mem_sendablePage(uint32_t page, int shared);
 
 /* Pointers from processes. The user part of a process's linear space runs
    from USERMINPAGE to the bottom of its kernel stack (process.c: the
@@ -159,8 +189,7 @@ int copy_from_user(void * kernel, const void * user, uint32_t n);
 /* the length of the string at s if all of it (and its final 0) is user
    memory and it is shorter than max, else -1 */
 int __mem_userString(const char * s, uint32_t max);
-/* a NULL-terminated vector of strings (argv): 0 if all of it is user
-   memory, else -1 */
-int __mem_userVector(char ** v, uint32_t max_entries, uint32_t max_len);
+
+extern paddr_t mem_ram_top;           /* the end of all the RAM (main.c) */
 
 #endif

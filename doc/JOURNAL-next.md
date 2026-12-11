@@ -2375,3 +2375,68 @@ tests/abi does those steps on purpose: on regions it failed every time.
 **Lesson.** What a pointer names may change in any wait, the kernel's own
 too: after one, start again from the id. The fault was years old; a change
 in the size of something else made it show.
+
+---
+
+## 2026-12-09 — The SD card on a Pi 3's SDHOST, and QEMU's way of choosing it
+
+**Symptom.** None yet: a choice to make. A Zero 2 W's Wi-Fi is wired to GPIO
+34-39, which only the Arasan SDHCI reaches, and `sdhcid` held that controller
+for the SD card on every Pi 3.
+
+**Diagnosis.** Linux puts a Pi 3's card on the other controller, Broadcom's
+SDHOST, and leaves the Arasan to the Wi-Fi. The SDHOST is not an SDHCI: its
+own registers, a 16-word FIFO whose fill the debug register (SDEDM) gives,
+no stop of its own after a multi-block transfer, no word when a busy card is
+done, and an R2 response with its CRC still in it (an SDHCI's drops it, so
+the CSD's bits lie 8 lower). QEMU's raspi3b emulates both controllers and
+gives the card to one by GPIO 48-53's function, but not as the board does:
+ALT0 moves it to the SDHOST, and function 0 (an input) moves it back to the
+SDHCI; ALT3, the SDHCI's on the board, leaves it where it was.
+
+**Fix.** `sdhcid` split: the card's protocol (`sdcard.c`) on a `struct
+sd_host` (`sd.h`), the SDHCI (`sdhci.c`, the code of before) and the SDHOST
+(`sdhost.c`, as Linux's `bcm2835.c`: the reset, the FIFO's thresholds, the
+divider from the firmware's core clock, CMD12 sent after a multi-block
+transfer, CMD13 asked until the card no longer programs, the R2 shifted to
+an SDHCI's layout, ACMD41's CRC7 error ignored). On a Pi 3 the SDHOST
+always, the Arasan only if it finds no card and the device tree has no
+Wi-Fi: so QEMU's raspi3b checks the SDHOST and raspi4b the SDHCI.
+
+**Lesson.** An emulator's switch between two controllers is its author's
+guess at the board: read its source before believing either. Whether the
+SDHOST holds on a real card (its timings, the FIFO's thresholds) only the
+Zero will say.
+
+
+## 2026-12-10 — usbd apart from its xHCI, and a Pi 3's DWC2 under it
+
+**Symptom.** None: a Zero 2 W's (and a Pi 3's) USB is a Synopsys DWC2, and
+usbd was written around one xHCI: its slots, input contexts and rings ran
+through the whole file, the keyboard's code and usb/1's included.
+
+**Diagnosis.** What the common part really asks of a controller is small: a
+device made reachable, a control transfer, an endpoint opened, an interrupt
+IN transfer queued and its end told, a bulk transfer waited for, an
+isochronous endpoint's packets, its root ports. An xHCI does much of it by
+itself; a DWC2 does almost none of it: one transaction a channel, the data
+toggle the driver's, an interrupt endpoint polled again after each NAK.
+
+**Fix.** `struct usb_hc` (`services/usb/usbhc.h`): endpoints named by their
+address, never an xHCI DCI; the common part's buffers ordinary memory, each
+controller copying through its own DMA memory (a Pi 3's DWC2 sees memory
+through the VideoCore's alias at 0xC0000000, a Pi 4's xHCI through its
+PCIe); a transfer's end in xHCI's completion codes, whatever the controller.
+`xhci.c` is the code of before (lane j's USB check, an x86_64 boot and a
+stick through umsd unchanged); `dwc2.c` is new: the core powered by the
+firmware, reset, forced into host mode, buffer DMA, channel 0 for the
+transfers waited for, one channel for each interrupt endpoint. On QEMU's
+raspi3b and raspi3ap it found QEMU's full-speed hub, a keyboard and a mouse
+behind it, and a stick's bulk transfers (umsd's usb0, fatfs on it) the first
+time; lane j now types a line on raspi3ap's USB keyboard.
+
+**Lesson.** A split is cheaper with its second user written at once: the
+DWC2 showed which of the xHCI's habits had leaked into the common part (the
+slot in the TT's place, the DCI in the reports, DMA buffers handed down).
+QEMU's DWC2 has no split transactions and no FIFOs; a real hub, a real
+keyboard (low speed) and the board's own timing are still untried.

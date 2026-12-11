@@ -1,0 +1,136 @@
+<!doctype html><title>Call with another browser</title>
+<body style="font:18px sans-serif;margin:20px">
+<button id=go style="font-size:20px">Call</button>
+<pre id=out style="font:15px monospace"></pre>
+<script>
+const q = new URLSearchParams(location.search), me = q.get("me"), role = q.get("role"), N = +(q.get("n") || 12);
+const out = document.getElementById("out");
+const log = s => { out.textContent += s + "\n"; fetch("/log/" + me, { method: "POST", body: s }).catch(() => {}); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const poll = async name => { for (;;) { const r = await fetch("/box/" + name); if (r.status === 200) return JSON.parse(await r.text()); await sleep(250); } };
+const gathered = pc => new Promise(r => { if (pc.iceGatheringState === "complete") return r(); pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") r(); }); setTimeout(r, 5000); });
+log(me + " " + role + ": " + navigator.userAgent);
+async function call() {
+  try {
+    // (?video: each sends its camera's pictures too (Chrome's fake one,
+    // Ariadne's testcam), each shows the other's: its size, the pictures
+    // shown, the track's mute events; the camera and the microphone asked
+    // for at once: one question)
+    const video = q.has("video");
+    let s, cam = null, vid = null;
+    if (q.get("src") === "osc") {
+      const c = new AudioContext(), o = c.createOscillator(), d = c.createMediaStreamDestination();
+      o.frequency.value = 550; o.connect(d); o.start(); s = d.stream;
+      if (video) cam = (await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } })).getVideoTracks()[0];
+    } else {
+      s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+                                                      video: video ? { width: 640, height: 480 } : false });
+      if (video) cam = s.getVideoTracks()[0];
+    }
+    log("microphone " + s.getAudioTracks()[0].label);
+    if (cam) log("camera " + cam.label + " " + JSON.stringify(cam.getSettings()));
+    const pc = new RTCPeerConnection();
+    pc.onconnectionstatechange = () => log("connection " + pc.connectionState);
+    pc.oniceconnectionstatechange = () => log("ice " + pc.iceConnectionState);
+    // (?dc: data channels too: "chat" by DCEP from the offerer, "neg"
+    // negotiated by both (id 5, unordered, 3 retransmissions); text, then
+    // 100,000 bytes checked; "chat" closed near the end)
+    let chat = null;
+    if (q.has("dc")) {
+      const setup = ch => {
+        ch.binaryType = "arraybuffer";
+        ch.onopen = () => {
+          log("dc open " + ch.label + " id " + ch.id);
+          ch.send("hello from " + me + " on " + ch.label);
+          const b = new Uint8Array(100000);
+          for (let i = 0; i < b.length; i++) b[i] = i * 7 & 255;
+          if (ch.label === "chat") ch.send(b);
+        };
+        ch.onmessage = e => {
+          if (typeof e.data === "string") return log("dc message " + ch.label + ": " + e.data);
+          const u = new Uint8Array(e.data);
+          let ok = u.length === 100000;
+          for (let i = 0; ok && i < u.length; i++) ok = u[i] === (i * 7 & 255);
+          log("dc binary " + ch.label + ": " + u.length + " bytes, " + (ok ? "intact" : "CORRUPT"));
+        };
+        ch.onclose = () => log("dc close " + ch.label);
+        if (ch.label === "chat") chat = ch;
+      };
+      if (role === "offer") setup(pc.createDataChannel("chat"));
+      pc.ondatachannel = e => { log("datachannel " + e.channel.label + " id " + e.channel.id); setup(e.channel); };
+      setup(pc.createDataChannel("neg", { negotiated: true, id: 5, ordered: false, maxRetransmits: 3 }));
+    }
+    pc.ontrack = e => {
+      log("track " + e.track.kind + ", streams " + e.streams.length + ", muted " + e.track.muted);
+      if (e.track.kind === "video") {
+        e.track.onunmute = () => log("video track unmuted");
+        e.track.onmute = () => log("video track muted");
+        vid = document.createElement("video");
+        vid.autoplay = true; vid.muted = true;
+        vid.style.cssText = "position:fixed;right:10px;top:10px;width:320px;height:240px;background:#000";
+        vid.onloadedmetadata = () => log("video metadata " + vid.videoWidth + "x" + vid.videoHeight);
+        vid.onresize = () => log("video resize " + vid.videoWidth + "x" + vid.videoHeight);
+        vid.srcObject = new MediaStream([e.track]);
+        document.body.appendChild(vid);
+        vid.play().catch(err => log("video play: " + err));
+        return;
+      }
+      const st = e.streams[0] || new MediaStream([e.track]);
+      if (/Chrome/.test(navigator.userAgent)) { const el = new Audio(); el.muted = true; el.srcObject = st; el.play().catch(() => {}); }
+      const ctx = new AudioContext(), src = ctx.createMediaStreamSource(st), an = ctx.createAnalyser();
+      an.fftSize = 4096; src.connect(an);
+      const td = new Float32Array(an.fftSize), fd = new Float32Array(an.frequencyBinCount);
+      let n = 0;
+      const iv = setInterval(async () => {
+        an.getFloatTimeDomainData(td); an.getFloatFrequencyData(fd);
+        let rms = 0; for (const v of td) rms += v * v; rms = Math.sqrt(rms / td.length);
+        let k = 0; for (let i = 1; i < fd.length; i++) if (fd[i] > fd[k]) k = i;
+        let sent = 0, got = 0, lost = 0, pair = "", q = "", q2 = "", vin = "", vout = "";
+        const stats = await pc.getStats(), byId = {};
+        stats.forEach(r => { byId[r.id] = r; });
+        stats.forEach(r => {
+          if (r.type === "outbound-rtp") sent = r.packetsSent;
+          if (r.type === "inbound-rtp" && r.kind === "video") { vin = " in: frames " + (r.framesDecoded || r.framesReceived) + " keys " + r.keyFramesDecoded + " " + r.frameWidth + "x" + r.frameHeight + " lost " + r.packetsLost + " nack " + r.nackCount + " pli " + r.pliCount + " fir " + r.firCount; return; }
+          if (r.type === "outbound-rtp" && r.kind === "video") { vout = " out: frames " + (r.framesSent || r.framesEncoded) + " keys " + r.keyFramesEncoded + " " + r.frameWidth + "x" + r.frameHeight + " bytes " + r.bytesSent + " nack " + r.nackCount + " pli " + r.pliCount + " fir " + r.firCount + " resent " + r.retransmittedPacketsSent; return; }
+          if (r.type === "inbound-rtp") { got = r.packetsReceived; lost = r.packetsLost; if (r.totalSamplesReceived) q += " concealed " + r.concealedSamples + " of " + r.totalSamplesReceived + ", jitter " + r.jitter + " s, buffer " + (r.jitterBufferDelay / r.jitterBufferEmittedCount * 1000).toFixed(0) + " ms"; }
+          if (r.type === "transport" && r.dtlsState) q += " dtls " + r.dtlsState + " " + r.tlsVersion + " " + r.dtlsCipher + " srtp " + r.srtpCipher + " role " + r.dtlsRole;
+          if (r.type === "codec") q += " codec " + r.mimeType + "/" + r.clockRate + "/" + r.channels + " " + (r.sdpFmtpLine || "");
+          if (r.type === "local-candidate" && n === 2) log("local candidate " + r.candidateType + " " + (r.address || r.ip) + ":" + r.port);
+          if (r.type === "candidate-pair" && r.nominated && r.state === "succeeded") { const l = byId[r.localCandidateId] || {}, m = byId[r.remoteCandidateId] || {}; pair = " pair " + l.candidateType + " " + (l.address || l.ip) + ":" + l.port + " - " + m.candidateType + " " + (m.address || m.ip) + ":" + m.port; }
+        });
+        if (vid) { const vq = vid.getVideoPlaybackQuality ? vid.getVideoPlaybackQuality() : {}; q2 = " video " + vid.videoWidth + "x" + vid.videoHeight + " shown " + vq.totalVideoFrames + " dropped " + vq.droppedVideoFrames + (vid.srcObject ? " muted " + vid.srcObject.getVideoTracks()[0].muted : ""); }
+        log("hears " + rms.toFixed(3) + ", peak " + Math.round(k * ctx.sampleRate / an.fftSize) + " Hz; sent " + sent + ", got " + got + ", lost " + lost + pair + q2);
+        if (vin || vout) log("video" + vin + ";" + vout);
+        if (++n === N - 1 || n === 3) log("stats:" + q);
+        if (n === N - 4 && chat && role === "offer") { log("dc closing chat"); chat.close(); }
+        if (n === N) { clearInterval(iv); pc.close(); log("closed"); }
+      }, 1000);
+    };
+    if (role === "offer") {
+      pc.addTrack(s.getAudioTracks()[0], s);
+      if (cam) pc.addTrack(cam, s);
+      else if (video) pc.addTransceiver("video", { direction: "recvonly" });
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      fetch("/box/offer", { method: "POST", body: JSON.stringify(pc.localDescription) });
+      log("offer sent:\n" + pc.localDescription.sdp);
+      const a = await poll("answer");
+      log("answer got:\n" + a.sdp);
+      await pc.setRemoteDescription(a);
+      log("remote set, " + pc.signalingState);
+    } else {
+      const o = await poll("offer");
+      log("offer got:\n" + o.sdp);
+      await pc.setRemoteDescription(o);
+      pc.addTrack(s.getAudioTracks()[0], s);
+      if (cam) pc.addTrack(cam, s);
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered(pc);
+      fetch("/box/answer", { method: "POST", body: JSON.stringify(pc.localDescription) });
+      log("answer sent:\n" + pc.localDescription.sdp);
+    }
+  } catch (e) { log("error: " + e.name + ": " + e.message + "\n" + e.stack); }
+}
+document.getElementById("go").onclick = call;
+if (q.has("auto")) call();
+</script>

@@ -9,9 +9,12 @@ MYNOS_LDFLAGS ?= -static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code \
                  -Wl,--build-id=none
 
 # stdio over libmynos (mynos-lib/src/stdio.c): musl's internal I/O
-# functions, taken from libmynos instead of the C library
+# functions, taken from libmynos instead of the C library; and Linux's
+# calls MyNOS answers as library functions (mynos-lib/src/linux.c: man 3,
+# not the kernel's), the whole object by its __mynos_linux_calls
 MYNOS_LDFLAGS += -Wl,-u,__stdio_read -Wl,-u,__stdio_write \
-                 -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close
+                 -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close \
+                 -Wl,-u,__mynos_linux_calls
 
 # memcpy and memmove from libmynos on x86 (mynos-lib/src/memcpy.c: SSE2,
 # AVX2), instead of the C library's

@@ -267,6 +267,9 @@ rt_pt3_stop:
 
 ;@@ rt_pt3_update
 ;@deps rt_pt3_vars rt_pt3_load rt_pt3_stop
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; one frame of the song (VBLANK hook). Uses AF BC DE HL IX.
 rt_pt3_update:
     ld a,(rv_pt3_on)
@@ -378,6 +381,9 @@ rt_pt3_update:
     ld a,8
     out (PSG_ADDR),a
     ld a,e
+;@if SNDATT
+    call rt_snd_att0        ; (music volume n)
+;@endif
     out (PSG_WR),a
 .o0:
     ld ix,rv_pt3_ch+PT3_CHSZ
@@ -410,6 +416,9 @@ rt_pt3_update:
     ld a,9
     out (PSG_ADDR),a
     ld a,e
+;@if SNDATT
+    call rt_snd_att1        ; (music volume n)
+;@endif
     out (PSG_WR),a
 .o1:
     ld ix,rv_pt3_ch+2*PT3_CHSZ
@@ -442,6 +451,9 @@ rt_pt3_update:
     ld a,10
     out (PSG_ADDR),a
     ld a,e
+;@if SNDATT
+    call rt_snd_att2        ; (music volume n)
+;@endif
     out (PSG_WR),a
 .o2:
 ; ---- noise, mixer (owned channels keep their bits), envelope

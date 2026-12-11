@@ -295,7 +295,7 @@ let busy t = t.kind <> Idle
 (* status register 2's bits of the engine's: TR (7), BD (4), CE (0) *)
 let status2 t = (if t.tr then 0x80 else 0) lor (if t.bd then 0x10 else 0) lor (if busy t then 1 else 0)
 
-(* a state: 48 bytes (a state of msx 2.4 and before: the first 16, no
+(* a state: 48 bytes (a state of msx 2.6 and before: the first 16, no
    command running then) *)
 let state_size = 48
 let old_state_size = 16

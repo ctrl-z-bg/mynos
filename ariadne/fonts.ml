@@ -157,7 +157,8 @@ let glyph_run font s =
     (List.rev !out, !x)
   | Some t ->
     let scale = float font.size /. float t.Ttf.upem in
-    let out = ref [] and x = ref 0. and prev = ref (-1) in
+    (* each code point's glyph: the font's (k 0), or a fallback face's *)
+    let items = ref [] in
     decode s (fun _ _ cp ->
         let g = Ttf.glyph_index t cp in
         let rec fb k =
@@ -168,15 +169,36 @@ let glyph_run font s =
         let fb = if g = 0 && cp > 0x20 && not (ignorable cp) then fb 1 else None in
         if g = 0 && ignorable cp then ()
         else match fb with
-        | Some (k, f, g') ->
-          out := (g', !x, k) :: !out;
-          x := !x +. float (Ttf.advance f g') *. float font.size /. float f.Ttf.upem;
+          | Some (k, f, g') -> items := (g', k, f) :: !items
+          | None -> items := (g, 0, t) :: !items);
+    let items = List.rev !items in
+    (* (the font's ligatures over its runs of glyphs: a web font's icons,
+       Material Symbols' "expand_more" one glyph) *)
+    let items =
+      if Array.length t.Ttf.ligatures = 0 then items
+      else begin
+        let out = ref [] and run = ref [] in
+        let flush () =
+          if !run <> [] then begin
+            Array.iter (fun g -> out := (g, 0, t) :: !out) (Ttf.ligate t (Array.of_list (List.rev !run)));
+            run := []
+          end in
+        List.iter (fun ((g, k, _) as it) -> if k = 0 then run := g :: !run else (flush (); out := it :: !out)) items;
+        flush ();
+        List.rev !out
+      end in
+    let out = ref [] and x = ref 0. and prev = ref (-1) in
+    List.iter (fun (g, k, f) ->
+        if k > 0 then begin
+          out := (g, !x, k) :: !out;
+          x := !x +. float (Ttf.advance f g) *. float font.size /. float f.Ttf.upem;
           prev := -1
-        | None ->
+        end else begin
           if !prev >= 0 then x := !x +. float (Ttf.kern t !prev g) *. scale;
           out := (g, !x, 0) :: !out;
           x := !x +. float (Ttf.advance t g) *. scale;
-          prev := g);
+          prev := g
+        end) items;
     (List.rev !out, !x)
 
 let widths : (string, int) Hashtbl.t = Hashtbl.create 4096
@@ -355,10 +377,43 @@ let pick faces ~weight ~italic =
 
 let web_fonts : (string, font) Hashtbl.t = Hashtbl.create 16
 
+(* a web font's name in its key: its URL; a long one's (a data: URL: the
+   font itself, some 100 KB), a number. The key is in those of the caches,
+   each word's width, each element's font: with the URL, a copy of the font
+   in each (npr.org's charts: 117 MB a layout, and the widths' kept) *)
+let long_names : (string, string) Hashtbl.t = Hashtbl.create 4
+let name_of_url url =
+  if String.length url <= 256 then url
+  else match Hashtbl.find_opt long_names url with
+    | Some n -> n
+    | None -> let n = Printf.sprintf "#%d" (Hashtbl.length long_names + 1) in Hashtbl.replace long_names url n; n
+
 let font_of_face key t size =
   let s v = float v *. float size /. float t.Ttf.upem in
   { ttf = Some t; key; size; ascent = int_of_float (Float.ceil (s t.ascent)); descent = int_of_float (Float.ceil (s (- t.descent)));
     line = int_of_float (Float.round (s (t.ascent - t.descent + t.line_gap))) }
+
+(* a font zoomed (page zoom): the same face at z times its size; its key
+   the same with that size (the same as a font asked for at that size) *)
+let zoomed_fonts : (string, font) Hashtbl.t = Hashtbl.create 64
+let zoomed (f : font) z =
+  if z = 1. then f
+  else begin
+    let size = max 1 (int_of_float (Float.round (float f.size *. z))) in
+    let stem = match String.rindex_opt f.key ' ' with Some i -> String.sub f.key 0 i | None -> f.key in
+    let key = Printf.sprintf "%s %d" stem size in
+    locked (fun () ->
+        match Hashtbl.find_opt zoomed_fonts key with
+        | Some g -> g
+        | None ->
+          let g = match f.ttf with
+            | Some t -> font_of_face key t size
+            | None ->
+              let k v = max 1 (int_of_float (Float.round (float v *. z))) in
+              { f with key; size; ascent = k f.ascent; descent = k f.descent; line = k f.line } in
+          Hashtbl.replace zoomed_fonts key g;
+          g)
+  end
 
 (* a style's font: the first of its families its document declared (and
    loaded: one still to come is wanted, and the next family stands in),
@@ -419,7 +474,7 @@ and font_for_named (st : Style.t) declared =
                 | Some (url, _) ->
                   match Hashtbl.find_opt web url with
                   | Some (Some t) ->
-                    let key = Printf.sprintf "web:%s %d" url size in
+                    let key = Printf.sprintf "web:%s %d" (name_of_url url) size in
                     (match Hashtbl.find_opt web_fonts key with
                      | Some f -> Some f
                      | None -> let f = font_of_face key t size in Hashtbl.replace web_fonts key f; Some f)

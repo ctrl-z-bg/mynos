@@ -84,6 +84,43 @@
 /* End with Ctrl and Alt (ESC [ 1 ; 7 F, as xterm: displayd ends the
    graphical session, for a screen without a mouse) */
 #define CTRL_ALT 0x4000000
+/* a key with Alt (left, without Ctrl): in raw mode ESC before it, as
+   xterm's metaSendsEscape (Meta: Emacs's M-x) */
+#define META 0x10000000
+/* a function key, F1 to F12 (its number in the low byte), Shift with it
+   too (SHIFTED): ESC [ n ~ as a VT220's and xterm's (F1 11, F2 12, ...,
+   F5 15, F6 17, ..., F10 21, F11 23, F12 24), ESC [ n ; 2 ~ with Shift */
+#define FKEY 0x8000000
+/* Ctrl with a symbol the layout gives (its character in the low byte):
+   = + - 0, the keys browsers zoom by, which sent nothing (or Ctrl-_) as
+   control characters; ESC [ code ; 5 u (with Shift ; 6 u), as fixterms
+   and xterm's CSI u, and their releases */
+#define CTRL_SYM 0x20000000
+/* Alt+Tab (with Shift: SHIFTED), to a reader of releases (displayd):
+   ESC [ 9 ; 3 u (; 4 u), as CSI u, which displayd takes for its windows'
+   focus (mynos-jiee); to any other reader ESC Tab, as Meta */
+#define ALT_TAB 0x40000000
+/* an arrow, Home or End with Ctrl (without Alt, Shift): ESC [ 1 ; 5 C...,
+   as xterm (sh moves by a word with Ctrl-Left, Ctrl-Right) */
+#define CTRLED 0x80000000u
+static const unsigned char fkey_num[13] = { 0, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24 };
+/* a scan code's function key (set 1: F1..F10 0x3B..0x44, F11 0x57, F12
+   0x58), 0 if it is not one */
+/* the zoom's symbols with Ctrl: the layout's character of the key
+   (the keypad's + and - too), if it is one of = + - 0 */
+static unsigned int layout_char(unsigned int key);
+static unsigned int ctrl_sym(unsigned int key)
+{
+  unsigned int ch = key == 0x4E ? '+' : key == 0x4A ? '-' : layout_char(key);
+  return (ch == '=' || ch == '+' || ch == '-' || ch == '0') ? ch : 0;
+}
+static int fkey_of(unsigned int key)
+{
+  if (key >= 0x3B && key <= 0x44) return key - 0x3B + 1;
+  if (key == 0x57) return 11;
+  if (key == 0x58) return 12;
+  return 0;
+}
 
 /* the line being edited (keyboard thread only), and the cursor in it
    (a byte offset, at the start of a character) */
@@ -517,11 +554,59 @@ static void raw_key(unsigned int c)
 {
   const char * seq = NULL;
   char b;
+  if (c & META) {
+    queue_input("\033", 1, 0);
+    c &= ~META;
+  }
+  if (c & ALT_TAB) {
+    queue_input((c & SHIFTED) ? "\033[9;4u" : "\033[9;3u", 6, 0);
+    return;
+  }
+  if (c & CTRL_SYM) {
+    char s[16];
+    unsigned int ch = c & 0x7F;
+    int n = 0;
+    s[n++] = '\033';
+    s[n++] = '[';
+    if (ch >= 100) s[n++] = '0' + ch / 100;
+    s[n++] = '0' + ch / 10 % 10;
+    s[n++] = '0' + ch % 10;
+    s[n++] = ';';
+    s[n++] = (c & SHIFTED) ? '6' : '5';
+    s[n++] = 'u';
+    queue_input(s, n, 0);
+    return;
+  }
+  if (c & FKEY) {                     /* (no C library: the keyboard thread) */
+    char s[12];
+    unsigned int num = fkey_num[c & 0x0F];
+    int n = 0;
+    s[n++] = '\033';
+    s[n++] = '[';
+    s[n++] = '0' + num / 10;
+    s[n++] = '0' + num % 10;
+    if (c & SHIFTED) { s[n++] = ';'; s[n++] = '2'; }
+    s[n++] = '~';
+    queue_input(s, n, 0);
+    return;
+  }
   if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 */
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
     if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
     if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
+    return;
+  }
+  if (c & CTRLED) {                    /* as xterm: the modifier 5 */
+    switch (c & ~CTRLED) {
+    case KEY_UP:    seq = "\033[1;5A"; break;
+    case KEY_DOWN:  seq = "\033[1;5B"; break;
+    case KEY_RIGHT: seq = "\033[1;5C"; break;
+    case KEY_LEFT:  seq = "\033[1;5D"; break;
+    case KEY_HOME:  seq = "\033[1;5H"; break;
+    case KEY_END:   seq = "\033[1;5F"; break;
+    }
+    if (seq) queue_input(seq, strlen(seq), 0);
     return;
   }
   if (c & SHIFTED) {                   /* as xterm: the modifier 2 */
@@ -546,6 +631,7 @@ static void raw_key(unsigned int c)
   case KEY_PGUP:   seq = "\033[5~"; break;
   case KEY_PGDN:   seq = "\033[6~"; break;
   case KEY_INSERT: seq = "\033[2~"; break;
+  case 0x0F00: seq = "\033[Z"; break;    /* Shift-Tab, as xterm's */
   case KEY_DELETE: seq = "\033[3~"; break;
   }
   if (seq) {
@@ -562,7 +648,9 @@ static void raw_key(unsigned int c)
   if (c > 0xFF) return;
   b = (char)c;
   if (b == '\n') b = '\r';
-  else if (b == 0x08) b = 0x7F;
+  /* Backspace sends DEL, as terminals do; Ctrl-H stays itself (help, in
+     Emacs's) */
+  else if (b == 0x08 && !(control_keys & CK_CTRL)) b = 0x7F;
   queue_input(&b, 1, 0);
   if (echo && b >= ' ' && b < 0x7F) raw_write(&b, 1);
 }
@@ -595,8 +683,32 @@ static void queue_release(unsigned int num, char final)
 static void release_key(unsigned int c)
 {
   if (canon || !releases) return;
+  c &= ~META;                          /* (its ESC came with the press) */
+  if (c & FKEY) {
+    queue_release_mod(fkey_num[c & 0x0F], (c & SHIFTED) ? 2 : 1, '~');
+    return;
+  }
+  if (c & ALT_TAB) {
+    queue_release_mod(9, (c & SHIFTED) ? 4 : 3, 'u');
+    return;
+  }
+  if (c & CTRL_SYM) {
+    queue_release_mod(c & 0x7F, (c & SHIFTED) ? 6 : 5, 'u');
+    return;
+  }
   if (c & CTRL_ALT) {
     if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
+    return;
+  }
+  if (c & CTRLED) {
+    switch (c & ~CTRLED) {
+    case KEY_UP:    queue_release_mod(1, 5, 'A'); return;
+    case KEY_DOWN:  queue_release_mod(1, 5, 'B'); return;
+    case KEY_RIGHT: queue_release_mod(1, 5, 'C'); return;
+    case KEY_LEFT:  queue_release_mod(1, 5, 'D'); return;
+    case KEY_HOME:  queue_release_mod(1, 5, 'H'); return;
+    case KEY_END:   queue_release_mod(1, 5, 'F'); return;
+    }
     return;
   }
   if (c & SHIFTED) {
@@ -670,7 +782,7 @@ static void key_typed(unsigned int c)
     raw_key(c);
     return;
   }
-  c &= ~(SHIFTED | CTRL_ALT);          /* line editing: an arrow is an arrow */
+  c &= ~(SHIFTED | CTRL_ALT | META | CTRLED);   /* line editing: an arrow is an arrow */
   if (c == KEY_UP || c == CTRL_P) {
     if (echo) history_move(-1);        /* (unseen, no history: a password) */
   } else if (c == KEY_DOWN || c == CTRL_N) {
@@ -809,6 +921,14 @@ static void scancode(unsigned int key)
 			key == 0x4D || key == 0x47 || key == 0x4F ||
 			key == 0x49 || key == 0x51 || key == 0x52 || key == 0x53))
     c = key << 8;
+  else if (!extended && fkey_of(key & 0x7F))
+    c = FKEY | fkey_of(key & 0x7F);
+  else if (!extended && (key & 0x7F) == 0x0F && !canon && releases &&
+           (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT && !altgr_key)
+    c = ALT_TAB | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
+  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_CTRL && !altgr_key &&
+           ctrl_sym(key))
+    c = CTRL_SYM | ctrl_sym(key) | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
   else if (!extended && key < 0x80 &&
 	   ((control_keys & (CK_CTRL | CK_ALT)) == 0 ||
 	    (control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT)) &&
@@ -816,13 +936,20 @@ static void scancode(unsigned int key)
     /* Ctrl + Alt is AltGr too, for keyboards without it (key 0x53, Delete,
        is left to Ctrl + Alt + Delete) */
     c = c >= 0x80 ? (UNI | c) : c;
-  else
+  else if (!extended && key < 0x80 && (control_keys & (CK_CTRL | CK_ALT)) == CK_ALT &&
+           !altgr_key && (c = layout_char(key)) != 0) {
+    keymap_translate(key);             /* (its state: the locks) */
+    c = META | (c >= 0x80 ? (UNI | c) : c);
+  } else
     c = keymap_translate(key);
   ext = extended;
   extended = 0;
   if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
-				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END || (c & FKEY)))
     c |= SHIFTED;
+  else if ((control_keys & (CK_CTRL | CK_ALT | CK_SHIFT)) == CK_CTRL &&
+           (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
+    c |= CTRLED;
   else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
            (c == KEY_END || c == KEY_PGUP || c == KEY_PGDN))
     c |= CTRL_ALT;

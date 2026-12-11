@@ -2,7 +2,7 @@
 # owner's ~/projects/vibe/msx/landfall) in Zeta, the whole game: the title
 # and the ending here (title.py, ending.py, common.py: screen 8 pictures in
 # RLE in the MegaROM's banks, the scores on Descent's HUD strip in its
-# digit cells, PUSH SPACE blinking from two copies kept in page 1, the
+# digit cells, PRESS SPACE blinking from two copies kept in page 1, the
 # BIOS font's glyphs drawn over the pictures); Descent, the vertical
 # shooter in screen 8 (descent.zt); Caves, the platformer on a hardware
 # scroller (caves.zt); Base, the top-down adventure in screen 5 (base.zt);
@@ -15,8 +15,8 @@
 # scenario: descent
 # Descent from the title, driven by LANDFALL's whole-game run's Descent
 # keys (tests/runs/game_full.txt, from Descent's first update), the frame
-# counter set as msxdsl's. Under msx 2.4 both ROMs lost the game with 490
-# (the run held the lives at 3 with pokes); msx 2.5's V9938 commands take
+# counter set as msxdsl's. Before msx 2.7 both ROMs lost the game with 490
+# (the run held the lives at 3 with pokes); msx 2.7's V9938 commands take
 # their time and the runs part (msxdsl's no longer loses either): Zeta's
 # own result is kept, two lives lost by 395, the extra one at 500, the
 # boss down with 750 and Caves with 2 lives. Descent's cells are raw, as
@@ -169,12 +169,12 @@ var start_phase: u8 = 0
 # ---------------------------------------------------------------- the strip (title.py)
 # lines 188..211 of both pictures are Descent's HUD strip: SC's number at
 # x 22, HI's at 106 (six cells: five digits, then a fixed 0), the labels and
-# the digits on its line 6, PUSH SPACE a line under them
+# the digits on its line 6, PRESS SPACE a line under them
 const STRIP_Y = 212 - 24
 const TEXT_Y = STRIP_Y + HUD_DY
 const WORDS_Y = TEXT_Y + 9
-const WORDS_X = 128 - 40
-const DIGITS_Y = 0                  # page 1: the digit cells, then PUSH SPACE on
+const WORDS_X = 128 - 44
+const DIGITS_Y = 0                  # page 1: the digit cells, then PRESS SPACE on
 const ON_Y = 8                      # the strip and the strip without it
 const OFF_Y = 16
 const BLINK = 32
@@ -200,24 +200,24 @@ proc blanks6(x: u8):
 
 proc picture_on(which: u8):
     # after screen 8: no split, page 0 shown; the digit cells in page 1;
-    # the picture in page 0; PUSH SPACE's two copies made in page 1
+    # the picture in page 0; PRESS SPACE's two copies made in page 1
     vdp.line_irq(off)
     vdp.reg(7, 0)
     vdp.display_page(0)
     digits.load(1, DIGITS_Y)
     if which == 0: picture.load(0, 0)
     else: ending_pic.load(0, 0)
-    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, OFF_Y, 80, 8, 0, 1)
+    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, OFF_Y, 88, 8, 0, 1)
     vdp.cmd.wait()
-    vdp.print(WORDS_X, WORDS_Y, "PUSH SPACE", HUD_INK, 0)
-    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, ON_Y, 80, 8, 0, 1)
-    vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
+    vdp.print(WORDS_X, WORDS_Y, "PRESS SPACE", HUD_INK, 0)
+    vdp.cmd.copy(WORDS_X, WORDS_Y, WORDS_X, ON_Y, 88, 8, 0, 1)
+    vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 88, 8, 1, 0)
 
 proc blink(t: u16):
-    # PUSH SPACE on for BLINK frames, off for BLINK
+    # PRESS SPACE on for BLINK frames, off for BLINK
     let k: u8 = u8(t) & (2 * BLINK - 1)
-    if k == 0: vdp.cmd.copy(WORDS_X, ON_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
-    elif k == BLINK: vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 80, 8, 1, 0)
+    if k == 0: vdp.cmd.copy(WORDS_X, ON_Y, WORDS_X, WORDS_Y, 88, 8, 1, 0)
+    elif k == BLINK: vdp.cmd.copy(WORDS_X, OFF_Y, WORDS_X, WORDS_Y, 88, 8, 1, 0)
 
 proc new_game():
     score = 0

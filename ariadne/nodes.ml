@@ -114,6 +114,11 @@ let selectedness (n : Dom.node) =
    its scripts' focus steps left it (the window's clicks run them too) ---- *)
 let focused : (int, Dom.node) Hashtbl.t = Hashtbl.create 4
 
+(* the focus moved by the keyboard last (Tab), not by a pointer's press:
+   :focus-visible matches then whatever is focused (the HTML Standard leaves
+   it to the browser: browsers show the ring for the keyboard's focus) *)
+let focus_by_key = ref false
+
 let is_focused (n : Dom.node) =
   match Dom.node_document n with
   | Some d -> (match Hashtbl.find_opt focused d.id with Some f -> f == n | None -> false)
@@ -807,6 +812,7 @@ let rec replace_data (n : Dom.node) offset count data =
 (* character data replaced: its record *)
 and set_data (n : Dom.node) data =
   Dom.mutated ();
+  if Dom.in_style n then Dom.sheets_changed ();
   match n.kind with
   | Text r -> queue_record ~old:r.data "characterData" n; r.data <- data
   | Comment r -> queue_record ~old:r.data "characterData" n; r.data <- data
@@ -1214,7 +1220,11 @@ let intersects r (n : Dom.node) =
 
 (* ---- a document gone (its page closed): what the tables above keep of
    its nodes forgotten (one node kept keeps its whole tree) ---- *)
+(* [forget_also]: the other modules' tables, given whether an id is one
+   of its nodes' (a node kept there keeps its whole tree: mynos-mjac) *)
+let forget_also : ((int -> bool) -> unit) list ref = ref []
 let forget (doc : Dom.node) =
+  Dom.forget_lost doc;
   let ids = Hashtbl.create 1024 in
   let rec walk (n : Dom.node) =
     Hashtbl.replace ids n.id ();
@@ -1223,9 +1233,22 @@ let forget (doc : Dom.node) =
     Option.iter walk n.shadow in
   walk doc;
   let drop t = Hashtbl.filter_map_inplace (fun k v -> if Hashtbl.mem ids k then None else Some v) t in
+  (* (a node taken out of the page, and kept in a table, points to its
+     document: the page's all the same) *)
+  let mine (n : Dom.node) = Hashtbl.mem ids n.id || (match Dom.node_document n with Some d -> Hashtbl.mem ids d.id | None -> false) in
+  let dropn t = Hashtbl.filter_map_inplace (fun _ n -> if mine n then None else Some n) t
+  and dropl t = Hashtbl.filter_map_inplace (fun _ l -> match List.filter (fun n -> not (mine n)) l with [] -> None | l -> Some l) t in
+  (* (the element the pointer was over as the page closed) *)
+  Atomic.set hovered (List.filter (fun (_, n) -> not (mine n)) (Atomic.get hovered));
+  dropn inert; dropn parser_form; dropn fullscreen; dropn focused; dropl manual; dropl autofocus_candidates;
   drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop inert;
   drop parser_form; drop face; drop shadows; drop manual;
+  drop popover_open; drop dialog_modal; drop fullscreen; drop autofocus_candidates; drop Dom.scripted;
+  List.iter (fun f -> f (Hashtbl.mem ids)) !forget_also;
   Hashtbl.remove focused doc.id;
-  Mutex.protect mo_lock (fun () -> drop registered; drop watched);
+  Mutex.protect mo_lock (fun () ->
+      Hashtbl.iter (fun id n -> if mine n then Hashtbl.remove registered id) watched;
+      drop registered; dropn watched; dropl reg_nodes;
+      Hashtbl.filter_map_inplace (fun _ q -> Some (List.filter (fun r -> not (mine r.target)) q)) queues);
   Mutex.protect ranges_lock (fun () ->
-      Hashtbl.filter_map_inplace (fun _ r -> if Hashtbl.mem ids r.sc.id || Hashtbl.mem ids r.ec.id then None else Some r) ranges)
+      Hashtbl.filter_map_inplace (fun _ r -> if mine r.sc || mine r.ec then None else Some r) ranges)

@@ -73,6 +73,12 @@ type _ request =
   | Put : int * ((int * int) * (int * int) * string) list -> unit request
       (** an attach_copy window's rectangles: ((x, y), (w, h), 32-bit pixels) *)
   | Resize_copy : int * int * int -> unit request
+  | Wait_idle : int -> bool request
+      (** nobody at the keyboard or the mouse for so many seconds: [true],
+          then; a full-screen window counts as somebody there. [false]: the
+          session ended, or another program waits instead (one at a time) *)
+  | Screen_off : unit request
+      (** the screen off, until a key, the pointer or the wheel *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

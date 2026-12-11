@@ -295,7 +295,7 @@ screen Title music title_m:
     text 4, 16, "UP/SPACE        GAS"
     text 4, 17, "DOWN            BRAKE"
     text 4, 19, "FUEL: TAKE THE CANS"
-    blink 10, 11, "PUSH SPACE" every 16
+    blink 10, 11, "PRESS SPACE" every 16
     on fire:
         new game
         go Play

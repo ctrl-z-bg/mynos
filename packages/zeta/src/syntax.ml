@@ -258,6 +258,7 @@ and ddesc =
   | Actor of actor
   | Scene of scene
   | Tiles of string * string * string * (string * expr option) list   (* name, kind (txt), file, options *)
+  | Font of font                                         (* font T [from "name"] [chars "…"] (SPEC B1) *)
   | Asset of string * string * string * string * (string * expr option) list
       (* image I = png "f" cells (w, h) palette P; palette P = pal "f.pal": keyword, name, kind, file, options *)
   | World of world
@@ -273,7 +274,7 @@ and ddesc =
 and world = {
   wname : string;
   wfile : string;
-  wkind : string;                       (* txt, tiled *)
+  wkind : string;                       (* txt, tiled; iso (SPEC C14) *)
   wopts : (string * expr option) list;  (* tiles T, top N *)
   legend : (int * tok list * int) list; (* the character, the rest of its line, its line *)
   named : (string * tok list * int) list;   (* a tile by its name (tiled): its flags, its action *)
@@ -285,12 +286,14 @@ and scene = {
   sopts : (string * expr option) list;  (* music M, world W *)
   svars : (string * ty * expr option) list;
   smethods : proc list;                 (* enter:, update: *)
+  sfont : font option;                  (* its own font (font T … in its body) *)
   shows : stmt list;                    (* a screen's statements, at its start *)
   handlers : (string * expr option * stmt list) list;   (* on fire / after N *)
   timers : (string * expr * expr option * stmt list * int) list;
       (* a scene's every N [while C]: / after N:, their line *)
 }
 and sprite_src = Art of string list | File of string * string   (* the kind (txt), the path *)
+and font = { ftiles : string; fopts : (string * expr option) list; fline : int }   (* font T from "x" chars "…" *)
 and actor = {
   aname : string;
   amax : int option;                    (* None: a singleton *)
@@ -711,6 +714,14 @@ and simple_stmt st src _indent =
     let st = { toks = rest; no } in
     let e = expr st in finish st;
     mk (Cmd ("say", [ { e = Str txt; at = no } ], [ "for", Some e ]))
+  | TName "music" :: TName "volume" :: rest ->
+    (* music volume n [channel c] (0-15): the AY's songs that loud from
+       now on, all three channels or one *)
+    let st = { toks = rest; no } in
+    let e = expr st in
+    let ch = if is_name st "channel" then (advance st; [ "channel", Some (expr st) ]) else [] in
+    finish st;
+    mk (Cmd ("music volume", [ e ], ch))
   | TName "music" :: TName "tempo" :: rest ->
     (* music tempo d (SPEC B3): d added to the song's tempo *)
     let st = { toks = rest; no } in
@@ -790,6 +801,8 @@ and simple_stmt st src _indent =
     mk (Restart (Some e, n))
   | [ TName "update"; TName "all"; TName n ] -> mk (Cmd ("update_all", [ { e = Name n; at = no } ], []))
   | [ TName "flush"; TName "sprites" ] -> mk (Cmd ("flush_sprites", [], []))
+  | [ TName "backdrop" ] -> mk (Cmd ("backdrop", [], []))   (* the large sprites' background: the screen now *)
+  | [ TName "backdrop"; TName "tiles" ] -> mk (Cmd ("backdrop", [], [ "tiles", None ]))   (* … the screen's tiles and text *)
   | TName "draw" :: rest ->
     (* draw [SHEET] [frame F] [flip] [color C] *)
     let st = { toks = rest; no } in
@@ -877,7 +890,7 @@ let actor_lines = [ "anims"; "jump"; "hurt"; "moves"; "harms"; "stomps"; "rides"
 let formation_lines = [ "each"; "march"; "emits" ]
 
 (* the actor's options that take no value *)
-let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer" ]
+let actor_flags = [ "platformer"; "topdown"; "body"; "twinstick"; "ship"; "racer"; "turns" ]   (* turns: an iso walker's (SPEC C14) *)
 
 (* the lines of a block below line l, tokenized *)
 let block_lines src (l : line) =
@@ -951,9 +964,19 @@ let actor_body ?(formation = false) src (l : line) aname amax aopts =
 
 (* a scene's lines: var, enter:, update:; a screen's: statements, and
    on fire: / after N: *)
+(* font T [from "name"] [chars "…"]: the rest of the line after "font" *)
+let font_of st =
+  let t = name st in
+  let rec options acc =
+    match peek st with
+    | None -> List.rev acc
+    | Some (TName (("from" | "chars") as w)) -> advance st; let e = expr st in options ((w, Some e) :: acc)
+    | Some k -> err st.no "font %s: from \"a tile\" and chars \"…\", not %s" t (show k) in
+  { ftiles = t; fopts = options []; fline = st.no }
+
 let scene_body src (l : line) scname screen_ keep sopts =
   skip_blank src;
-  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] and timers = ref [] in
+  let vars = ref [] and methods = ref [] and shows = ref [] and handlers = ref [] and timers = ref [] and font = ref None in
   (match cur src with
    | Some l2 when l2.indent > l.indent ->
      let bi = l2.indent in
@@ -963,6 +986,10 @@ let scene_body src (l : line) scname screen_ keep sopts =
        | Some m when m.indent = bi ->
          let toks = tokenize m.no m.text in
          (match toks with
+          | TName "font" :: TName _ :: _ ->
+            src.i <- src.i + 1;
+            if !font <> None then err m.no "a second font in scene %s" scname;
+            font := Some (font_of { toks = List.tl toks; no = m.no })
           | TName "var" :: _ ->
             src.i <- src.i + 1;
             let st = { toks = List.tl toks; no = m.no } in
@@ -1012,13 +1039,13 @@ let scene_body src (l : line) scname screen_ keep sopts =
             finish st;
             timers := (kind, n, c, stmt_block src m.indent rest m.no, m.no) :: !timers
           | _ when screen_ -> shows := List.rev_append (stmt_line src) !shows
-          | _ -> err m.no "a scene holds var, enter:, update:, on over:, every N: and after N:");
+          | _ -> err m.no "a scene holds var, font, enter:, update:, on over:, every N: and after N:");
          go ()
        | Some m when m.indent > bi -> err m.no "this line is indented more than the scene's"
        | _ -> () in
      go ()
    | _ -> ());
-  { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods;
+  { scname; screen_; keep; sopts; svars = List.rev !vars; smethods = List.rev !methods; sfont = !font;
     shows = List.rev !shows; handlers = List.rev !handlers; timers = List.rev !timers }
 
 let rec decl ?(at = 0) src =
@@ -1128,7 +1155,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" | "overlap" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" as w)) -> advance st; options ((w, None) :: acc)
         (* turn [N]: N quarter turns clockwise (1 without N) *)
         | Some (TName "turn") ->
           advance st;
@@ -1207,6 +1234,9 @@ let rec decl ?(at = 0) src =
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Asset (kw, n, kind, path, options []))
+    | TName "font" :: TName _ :: _ ->
+      advance st;
+      mk (Font (font_of st))
     | TName "tiles" :: _ ->
       advance st;
       let n = name st in
@@ -1255,13 +1285,16 @@ let rec decl ?(at = 0) src =
       let kind =
         if kw = "map" then (match next st with TName k -> k | t -> err no "map %s = txt \"FILE\", not %s" n (show t))
         else begin
-          expect_name st "rooms";
-          match peek st with Some (TName k) -> advance st; k | _ -> "txt"
+          match next st with
+          | TName "iso" -> "iso"                 (* world W = iso "rooms.txt" … (SPEC C14) *)
+          | TName "rooms" -> (match peek st with Some (TName k) -> advance st; k | _ -> "txt")
+          | t -> err no "world %s = rooms \"FILE\" or iso \"FILE\", not %s" n (show t)
         end in
       let path = match next st with TStr p -> p | t -> err no "a file name in quotes, not %s" (show t) in
       let rec options acc =
         match peek st with
         | None -> List.rev acc
+        | Some (TName "once") -> advance st; options (("once", None) :: acc)   (* (a flag: iso's pictures stored once) *)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let wopts = options [] in

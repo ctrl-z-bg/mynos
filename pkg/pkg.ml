@@ -14,13 +14,17 @@
      pkg remove [-f] NAME...   uninstall, with the packages installed only
                                because NAME needed them; not one that
                                others need (-f: all the same)
-     pkg optimize NAME...      compile an installed package's programs to
+     pkg optimize [-f] NAME... compile an installed package's programs to
                                native code here (/disk/ocaml's ocamlopt:
-                               a Raspberry Pi's card with TOOLCHAIN=1)
+                               a Raspberry Pi's card with TOOLCHAIN=1);
+                               not again if it is already (-f: again)
      pkg optimize -u NAME...   back to its bytecode
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
                                (or the same version built again)
+     pkg check NAME            whether an installed package's native programs
+                               are for this MyNOS; if not, it says so (sh
+                               asks when one has crashed)
      pkg boot                  pkg upgrade if /disk/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
@@ -369,8 +373,19 @@ let mark_native name on =
 let point_commands m prog =
   List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
 
-let optimize name =
+(* optimized already: marked native for this generation (an install, an
+   upgrade write the installed file again: the mark goes), every program's
+   .opt there *)
+let optimized name m =
+  native name && outdated name = None && m.progs <> []
+  && List.for_all (fun p -> Sys.file_exists (Filename.concat bin (native_file p))) m.progs
+
+let optimize ?(force = false) name =
   if installed name = None then fail "%s: not installed (%s)" name (why_not_installed name);
+  match manifest name with
+  | Some m when not force && optimized name m ->
+    say "pkg: %s: optimized already (pkg optimize -f %s compiles it again)\n%!" name name
+  | _ ->
   if not (Sys.file_exists ocamlopt) then
     fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
           on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
@@ -436,6 +451,19 @@ let service_lines name =
       else None) (String.split_on_char '\n' text)
   | exception Sys_error _ -> []
 
+(* the services it is a provider of: each with its command line *)
+let provider_lines name =
+  match read (services_file name) with
+  | text -> List.filter_map (fun l ->
+      match String.split_on_char ' ' l with
+      | "provide" :: n :: (_ :: _ as argv) -> Some (n, String.concat " " argv)
+      | _ -> None) (String.split_on_char '\n' text)
+  | exception Sys_error _ -> []
+
+(* the provider chosen by hand (pkg use), which init reads *)
+let choice_file service = Printf.sprintf "%s/%s.use" services_dir service
+let choice service = try String.trim (read (choice_file service)) with Sys_error _ -> ""
+
 let service_name line =
   let f = Filename.basename (List.hd (String.split_on_char ' ' line)) in
   Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
@@ -455,7 +483,34 @@ let stop_services name =
         | Error _ -> false in
       match ask_init Supervisor.stop l with
       | Ok _ when running -> say "pkg: %s: service %s stopped\n%!" name (service_name l)
-      | _ -> ()) (service_lines name)
+      | _ -> ()) (service_lines name);
+  (* a provider: the next one serves, the system's at last *)
+  List.iter (fun (n, l) ->
+      let running = List.find_opt (fun (i : Supervisor.info) -> i.name = n && i.pid <> 0) in
+      let before = match ask_init (fun _ -> Supervisor.list ()) l with
+        | Ok infos -> running infos | Error _ -> None in
+      match ask_init Supervisor.stop l with
+      | Ok infos when (match before with Some b -> b.package = name | None -> false) ->
+        (match running infos with
+         | Some i -> say "pkg: %s is provided by %s now\n%!" n (provider i)
+         | None -> say "pkg: %s: no provider is running (log says why)\n%!" n)
+      | _ -> ()) (provider_lines name)
+
+(* how a service is provided, after a change, as init answered *)
+let say_provided service wanted infos =
+  match List.find_opt (fun (i : Supervisor.info) -> provider i = wanted) infos with
+  | Some { state = "running"; _ } -> say "pkg: %s is provided by %s now\n%!" service wanted
+  | Some { state = "next"; _ } ->
+    say "pkg: %s is in use (open pages would lose their scripts): provided by %s from the next \
+         boot, or after service restart %s\n%!" service wanted service
+  | Some { state = "failed"; _ } ->
+    say "pkg: %s: %s does not work here (log says why): %s\n%!" service wanted
+      (match List.find_opt (fun (i : Supervisor.info) -> i.pid <> 0) infos with
+       | Some i -> "still provided by " ^ provider i | None -> "nothing provides it")
+  | Some _ ->
+    say "pkg: %s: %s was chosen by hand (pkg use %s %s changes it)\n%!" service (choice service)
+      service wanted
+  | None -> ()
 
 (* those of a package just installed: from their files as they are now *)
 let start_services name =
@@ -463,7 +518,11 @@ let start_services name =
       let s = service_name l in
       match ask_init Supervisor.restart l with
       | Ok _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name s
-      | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name)
+      | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name);
+  List.iter (fun (n, l) ->
+      match ask_init Supervisor.start l with
+      | Ok infos -> say_provided n name infos
+      | Error m -> say "pkg: %s does not provide %s: %s\n%!" name n m) (provider_lines name)
 
 (* the package's services, for init: the .rc *)
 let write_services name dir m =
@@ -475,11 +534,19 @@ let write_services name dir m =
         let path = Filename.concat dir prog in
         if not (Sys.file_exists path) then fail "%s: %s is not in the package" name prog;
         path :: args
-      | [] -> fail "%s: an empty service" name) m.services in
-  if lines <> [] then begin
+      | [] -> fail "%s: an empty service" name) in
+  let provided = List.map (fun l ->
+      match String.index_opt (String.trim l) ' ' with
+      | Some i -> let l = String.trim l in
+        (String.sub l 0 i, String.sub l i (String.length l - i))
+      | None -> fail "%s: provides: no program: %s" name l) m.provides in
+  let text =
+    List.map (fun a -> "start " ^ String.concat " " a ^ "\n") (lines m.services)
+    @ List.map2 (fun (n, _) a -> Printf.sprintf "provide %s %s\n" n (String.concat " " a))
+      provided (lines (List.map snd provided)) in
+  if text <> [] then begin
     mkdir_p services_dir;
-    write (services_file name)
-      (String.concat "" (List.map (fun a -> "start " ^ String.concat " " a ^ "\n") lines))
+    write (services_file name) (String.concat "" text)
   end
 
 (* {1 Scripts}
@@ -571,7 +638,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   let e = find name in
   List.iter (fun d ->
       match installed d with
-      | Some (v, _) when v = (find d).version && outdated d = None ->
+      | Some (v, _) when compare_versions v (find d).version >= 0 && outdated d = None ->
         (* there: its services too, if they were stopped *)
         List.iter (fun l -> ignore (ask_init Supervisor.start l)) (service_lines d)
       | _ ->
@@ -674,6 +741,10 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
         delete name (Some m);
         fail "%s: its install script failed: not installed" name
       end) m.on_install;
+  (* installed, a provider is the one that serves, whichever was chosen by
+     hand before; an upgrade leaves the choice as it is *)
+  if old = "" then List.iter (fun (n, _) ->
+      if choice n <> "" then remove_file (choice_file n)) (provider_lines name);
   if mark_auto then write (auto_file name) "";
   write (Filename.concat dir "installed") (e.version ^ "\n" ^ how ^ "\n" ^ e.hash ^ "\n");
   start_services name;
@@ -700,8 +771,34 @@ let remove_one name =
        say "pkg: %s: its remove script failed\n%!" name
    | _ -> ());
   stop_services name;
+  List.iter (fun (n, _) -> if choice n = name then remove_file (choice_file n))
+    (provider_lines name);
   delete name m;
   say "pkg: %s removed\n%!" name
+
+(* who provides a service; or the one to, chosen by hand, kept for the
+   next boots (as Linux's update-alternatives) *)
+let use service wanted =
+  if not (List.mem service (providable ())) then
+    fail "%s: not a service with a choice of providers (%s)" service
+      (String.concat ", " (providable ()));
+  let ask f = match ask_init f service with
+    | Ok infos -> List.filter (fun (i : Supervisor.info) -> i.name = service) infos
+    | Error m -> fail "%s" m in
+  let providers = ask (fun _ -> Supervisor.list ()) in
+  match wanted with
+  | None ->
+    List.iter (fun (i : Supervisor.info) ->
+        say "%-10s %-20s %s%s\n" (provider i) (provider_state i.state)
+          (if i.package = "" then "the system's" else "a package")
+          (if choice service = provider i then ", chosen by hand" else "")) providers
+  | Some w ->
+    if not (List.exists (fun i -> provider i = w) providers) then
+      fail "%s: not a provider of %s (%s)" w service
+        (String.concat ", " (List.map provider providers));
+    mkdir_p services_dir;
+    write (choice_file service) (w ^ "\n");
+    say_provided service w (ask Supervisor.start)
 
 (* a package's directory that cannot be read as an installed one (a disk's
    error, an installation cut short): what it needs is not known *)
@@ -749,8 +846,9 @@ let remove ~force names =
   go names;
   remove_unneeded ()
 
-(* the index read again, then every installed package it has another
-   version of, or the same version built again (another archive: a
+(* the index read again, then every installed package it has a later
+   version of (never an older one: said, and left), or the same version
+   built again (another archive: a
    repository of packages being made, PKG=local tools/run-demo.sh; or the
    native packages of a new generation). One this MyNOS cannot run is
    left as it is, said. The programs pkg optimize made on a MyNOS of
@@ -761,7 +859,7 @@ let upgrade () =
   let kept = ref false in
   let old = List.filter_map (fun n ->
       match installed n, List.find_opt (fun e -> e.name = n) index with
-      | Some (v, _), Some e when v <> e.version || installed_hash n <> e.hash ->
+      | Some (v, _), Some e when upgrades e ->
         (match try check_runs n; None with Fail m -> Some m with
          | None -> Some (n, `Install)
          | Some why ->
@@ -773,6 +871,10 @@ let upgrade () =
         kept := true;
         say "pkg: %s %s, and the index has no other\n%!" n
           (Option.value (refusal (outdated n) "") ~default:"");
+        None
+      | Some (v, _), Some e when compare_versions e.version v < 0 ->
+        kept := true;
+        say "pkg: %s: %s stays: the index has %s, an older one\n%!" n v e.version;
         None
       | _ -> None) (installed_names ()) in
   if old = [] then (if not !kept then say_line "pkg: every installed package is the index's")
@@ -830,16 +932,8 @@ let category_of word =
   | None -> fail "%s: no such category (pkg categories lists them)" word
 
 let search word =
-  let w = String.lowercase_ascii word in
-  let has s =
-    let s = String.lowercase_ascii s in
-    let n = String.length w in
-    let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
-    go 0 in
   let cs = index_categories () in
-  let title e = match List.find_opt (fun c -> c.id = e.category) cs with
-    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
-  match List.filter (fun e -> has e.name || has e.description || has (title e)) (index ()) with
+  match List.filter (about cs word) (index ()) with
   | [] -> say "pkg: no package about %s\n" word
   | es -> List.iter (fun e -> say "%-10s %-8s %s\n" e.name e.version e.description) es
 
@@ -881,10 +975,17 @@ let list_installed () =
             runs newer) (installed name)) names;
   if names = [] then say_line "pkg: no package is installed"
 
+(* why an installed package's programs do not run on this MyNOS, if they do
+   not (sh asks, when one of them crashed) *)
+let check name =
+  Option.iter (fun g ->
+      raise (Fail (Printf.sprintf "%s was built for MyNOS %s and does not run on this one: pkg upgrade"
+                     name g))) (outdated name)
+
 let info name =
   let e = find name in
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
-    e.name e.version e.description e.license e.archive e.size
+    e.name (version_text e.version e.revision) e.description e.license e.archive e.size
     (if e.compression = "none" then "" else ", " ^ e.compression) e.mynos;
   (match List.find_opt (fun c -> c.id = e.category) (index_categories ()) with
    | Some c -> say "category: %s\n" c.title
@@ -904,12 +1005,19 @@ let info name =
     (match service_lines name with
      | [] -> ()
      | ls -> say "services: %s\n" (String.concat " " (List.map service_name ls)));
+    List.iter (fun (n, l) ->
+        say "provides: %s%s\n" n
+          (match ask_init (fun _ -> Supervisor.list ()) l with
+           | Ok infos ->
+             (match List.find_opt (fun (i : Supervisor.info) -> i.command = l) infos with
+              | Some i -> Printf.sprintf " (%s)" (provider_state i.state) | None -> "")
+           | Error _ -> "")) (provider_lines name);
     Option.iter (fun m -> Option.iter (fun d ->
         say "documentation: %s/%s/%s\n" root name d) m.doc) (manifest name)
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u] NAME... | update | upgrade";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade | check NAME";
   exit 2
 
 let () =
@@ -927,10 +1035,14 @@ let () =
     | "remove" :: "-f" :: names -> remove ~force:true names
     | "remove" :: names -> remove ~force:false names
     | "optimize" :: ("-u" | "--undo") :: names -> each unoptimize names
-    | "optimize" :: names -> each optimize names
+    | "optimize" :: ("-f" | "--force") :: names -> each (optimize ~force:true) names
+    | "optimize" :: names -> each (fun n -> optimize n) names
+    | [ "use"; service ] -> use service None
+    | [ "use"; service; provider ] -> use service (Some provider)
     | [ "update" ] -> update ()
     | [ "upgrade" ] -> upgrade ()
     | [ "boot" ] -> boot ()
+    | [ "check"; name ] -> check name
     | [ "search"; word ] -> search word
     | _ -> usage ()
   with

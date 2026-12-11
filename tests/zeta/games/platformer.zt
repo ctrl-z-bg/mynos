@@ -282,7 +282,7 @@ screen Title music title_m:
     text 18, 8, "0"
     text 5, 16, "CURSORS WALK  SPACE JUMP"
     text 5, 17, "HOLD M TO RUN"
-    blink 10, 11, "PUSH SPACE" every 16
+    blink 10, 11, "PRESS SPACE" every 16
     on fire:
         new game
         coins = 0

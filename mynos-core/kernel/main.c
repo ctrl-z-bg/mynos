@@ -129,6 +129,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   int i;
 
   arch_cpu_boot();                /* this processor's struct cpu (percpu.h) */
+#ifdef ARCH_FB_EARLY
+  ARCH_FB_EARLY(boot_info);       /* (the console's cells in RAM: a framebuffer) */
+#endif
   int nmodules;
 
   arch_irq_disable();
@@ -146,6 +149,18 @@ void mynos_main(multiboot_info_t *boot_info) {
     for (i = 0; s[i] && i < (int)sizeof(kernel_cmdline) - 1; i++)
       kernel_cmdline[i] = s[i];
     kernel_cmdline[i] = 0;
+  }
+  /* where the RAM ends, above the first 4 GB too (multiboot's memory map):
+     no device's memory is mapped for a driver there (__OS_mapPhysical) */
+  if (boot_info->flags & 0x40) {
+    vaddr_t a = boot_info->mmap_addr, end = a + boot_info->mmap_length;
+    while (a < end) {
+      memory_map_t * m = (memory_map_t *)a;
+      paddr_t top = (((paddr_t)m->base_addr_high << 16) << 16) + m->base_addr_low +
+        (((paddr_t)m->length_high << 16) << 16) + m->length_low;
+      if (m->type == 1 && top > mem_ram_top) mem_ram_top = top;
+      a += m->size + 4;
+    }
   }
   module = (module_t *)(vaddr_t)boot_info->mods_addr;
   nmodules = boot_info->mods_count;
@@ -177,6 +192,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   printk("Welcome to MyNOS " MYNOS_VERSION " (" ARCH_MACHINE ")\n\n");
 
   init_memory();
+#ifdef ARCH_FB_LATE
+  ARCH_FB_LATE();                 /* the framebuffer mapped, the text drawn there */
+#endif
 
 #ifdef RAMDISK
   /* modules above 4MB are readable only after init_memory has mapped them */
@@ -342,7 +360,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 	  !kmemcmp((char*)modinfo[i].start + 1, "ELF", 3)) {
 	if (createProcess(modinfo[i].start, modinfo[i].len,
 			  i < MAXMODULES ? module_args(i) : NULL, NULL, 0,
-			  MYNOS_PRIV_IO) < 0)
+			  MYNOS_PRIV_IO, 0) < 0)
 	  printk("module is not a valid MyNOS program\n");
       }
     }

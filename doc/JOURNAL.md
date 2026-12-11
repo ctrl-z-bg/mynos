@@ -4183,6 +4183,75 @@ disk) and reused for a larger one (a path through directories) keeps
 the first thing's size. Where a limit lives in a format (the RAM disk's
 entries) it needs a name of its own, so that the protocol's can move.
 
+---
+
+## 2026-12-03 — WireGuard in netd, and Linux's wg that could not open its own socket
+
+**Symptom.** Two, on the way to MyNOS's WireGuard (mynos-o6qh). First,
+in the container meant to be the other end (Debian, wireguard-go, since
+a rootless container cannot load the kernel's module), `wg set wg0
+private-key /root/k` answered `fopen: Permission denied` and `wg show`
+`Unable to list interfaces: Permission denied`, as root, with the file
+its own and the container unconfined. Second, a design question: the
+issue planned `wgd`, a service in OCaml that would hand `netd` an
+interface as `wifid` does.
+
+**Diagnosis.** The host is Ubuntu, and Ubuntu ships an AppArmor profile
+for `/usr/bin/wg` (`/etc/apparmor.d/wg`): it allows `/etc/wireguard/**`
+and netlink, not a key file elsewhere nor wireguard-go's Unix socket in
+`/var/run/wireguard`. Profiles attach by the program's path, and inside
+a container the path is the same: the host's profile confined the
+container's `wg`. For the design: every packet of a `wgd` would be two
+IPC messages, while netd already holds lwIP and mbedTLS (X25519,
+ChaCha20-Poly1305).
+
+**Fix.** The test image (`tools/containers/wg`) installs `wg` also as
+`/usr/local/bin/wgt`, which no profile names (the first attempt was
+refused by the session's guard as a way around a security policy, and
+done after the owner's go: it changes nothing on the host, only which
+of the container's paths runs). WireGuard is in netd, `wg.c`: a second
+lwIP interface, routed by lwIP's `LWIP_HOOK_IP4_ROUTE_SRC`; BLAKE2s
+written after RFC 7693. One choice came from lwIP itself: a datagram
+decrypted in the UDP callback is not handed to `ip4_input` there, since
+the callback runs inside `ip4_input` for the card's packet and lwIP
+keeps the current packet in globals (`ip_data`); the packets wait in a
+queue that netd's loop empties (`wg_poll`). Against wireguard-go and
+Linux's `wg`, both roles, TCP both ways and 3 MB intact at the first
+attempt that got past the harness's own timing (a command typed while
+`ping` still printed).
+
+**Lesson.** A security profile follows a program's path into
+containers: a permission error that root cannot explain is worth an
+`aa-status` look, or a look in `/etc/apparmor.d`. And a protocol whose
+packets are what a stack sends belongs inside that stack's process when
+one exists: the boundary is the configuration, not every packet.
+
+
+## 2026-12-04 — Two branches, one request number: WireGuard's 17 and HTTP/2's 17
+
+**Symptom.** Merging `next` into `wireguard` conflicted in `netd.c` and
+`net.ml`: on `next`, HTTP/2 (mynos-3a9g.97) had made net/1's requests 17
+`connect_h2` and 18 `alpn`; on `wireguard`, 17 to 19 were `wg_up`,
+`wg_show`, `wg_down`. Both branches had taken the next free number of
+`main`'s protocol.
+
+**Diagnosis.** Nothing checks a number across branches; only the merge
+shows it. And `netd`'s description (`wire_reply_description`) numbers
+its requests by their place in the table, not by a number of their own:
+`next` had left `connect_h2` and `alpn` out of the description, which was
+right while they were the last; a request after them would have been
+described under the wrong number.
+
+**Fix.** WireGuard's requests are 19 to 21, after HTTP/2's; `connect_h2`
+and `alpn` are in the description now, in `netd.c`'s table and in
+`net.ml`'s, so that `wg_up` is described as 19. The branch has `next`
+merged in, and goes into `next`, not `main`.
+
+**Lesson.** A new request of a shared protocol is a number other
+branches may take as well: look at `next`'s `net.ml` (and the other
+open branches) before choosing one. A description numbered by position
+must describe every request, the last ones included.
+
 ## 2026-12-04 — A whole directory for one entry
 
 **Symptom.** bench's `/disk: 1 MB written` gave 0.65 MB/s under KVM on
@@ -4879,6 +4948,39 @@ their own now.
 where the shared part ends. And a format carried by a fixed-size record
 needs its length checked when it grows.
 
+## 2026-12-10 — An "unknown request" that WireGuard made known
+
+**Symptom.** After `next` was merged into `wireguard` (mynos-o6qh), lane
+e's net test ended in the middle with `Fatal error: exception
+Ipc.Protocol_error(": message too short")`, right after "both serve";
+the llm and agent checks after it were never run. With that fixed, one
+more failed: "tools: 24 requests of 2 services, as tools".
+
+**Diagnosis.** The check "malformed requests get an error" sends four
+bad messages and expects an error reply to each. One of them,
+`"\010net/1\040"`, is meant as a request number netd does not know. The
+wire's integers are zigzag-encoded, so `\040` is request 20. On `next`
+that number is free; on `wireguard` it is `wg_show`, which takes no
+argument and answers with a string. netd answered it properly, and the
+test read the string as a reply to `Config`. The second failure is a
+count: the test counts the requests that the services describe, and
+`wireguard` describes 22 of net/1's (with HTTP/2's `connect_h2` and
+`alpn`, which `next` handles but does not describe, and WireGuard's
+three) where `next` describes 17.
+
+**Cause.** The test's "unknown" number was the next free one, so it
+stopped being unknown as soon as the protocol grew. The Dec 4 merge that
+moved WireGuard's requests to 19-21 was not followed by a full suite.
+
+**Fix.** The unknown request is 60 (`\120`), far from the last ones,
+with a comment on the encoding; the count is 29 (net/1's 22, llm/1's
+7).
+
+**Lesson.** A test of "an unknown request" must pick a number far from
+the protocol's end, not the first free one. And a merge that renumbers
+a protocol needs the whole suite, not only the checks of the feature
+that moved.
+
 ## 2026-12-10 — QEmacs on the text console: B0 at every redraw, an é and a wait at start
 
 **Symptom.** QEmacs (`qe`, on next) works in the Terminal window. On the
@@ -4912,3 +5014,115 @@ after `ESC ( B ESC ) 0` (it would be `5;9R` if they were printed), and
 An emulator that only draws them leaves the program waiting for an
 answer that cannot come.
 
+
+## 2026-12-10 — Each processor's load: a new primitive leaves no fallback
+
+**Symptom.** `top`, `htop` and `sysmonitor` showed the processors only
+together. The request (mynos-vva4) asked for each processor's load, from
+a new runtime primitive, with a fallback to the total on an older MyNOS
+and no `MIN_MYNOS`.
+
+**Diagnosis.** The kernel already keeps each processor's time in its
+idle thread, in cycles (`kstat.cpu[i].idle_cycles`), and
+`MYNOS_TRACE_COUNTERS` reads it whole, adding the time of a processor
+idling now. Only C read it (tests/smp/kcount.c). The fallback is the
+problem. A bytecode file names every primitive of the modules it links,
+and `ocamlrun` looks each one up when it loads the file: one it lacks
+stops the program before its first line. A program cannot try the
+primitive and fall back to the total. And `utils` is one program, so
+`grep`, `wc` and the rest would not start either.
+
+**Cause.** OCaml's bytecode resolves primitives by name at load time,
+not at the call (the same as `Machine`, JOURNAL 2026-11-28).
+
+**Fix.** The owner, asked: no backward compatibility, everything is in
+development. The primitive goes in a module of its own, `Cpus`, so that
+only the programs that use it need it. utils 1.4 and sysmonitor 1.2 are
+built against this tree's primitives (`PRIMITIVES=tree`), with
+`MIN_MYNOS`, so that an older MyNOS's `pkg` refuses them instead of
+installing a program that does not start. `MIN_MYNOS` is `1.0.1+N`, the
+commit that brings the primitive: main's builds are `1.0.1+N-...`, and a
+`1.0.2` would refuse them. The cycles reach OCaml as floats, because a
+32-bit OCaml's int has 31 bits. The total load is the average of the
+processors' loads, in cycles, no longer the idle process's ticks.
+
+**Lesson.** A bytecode package cannot ask whether a primitive exists. A
+new primitive therefore goes in a module of its own, and every package
+that links that module needs `MIN_MYNOS`.
+## 2026-12-10 — Two exceptions with nowhere to go
+
+**Symptom.** None seen in use. Writing the kernel tutorial's step on
+interrupts (branch `tutorial`, mynos-eq6p), `init_idt` read: vectors 0
+to 10 and 12 to 16 are set, 11 is not, though `_int11` exists; vectors
+17 to 255 go to `int_null`, an `iret` (mynos-sz9z).
+
+**Diagnosis.** Two cases, each made to happen:
+- **11, segment not present.** In gdb, a data descriptor marked not
+  present written into the GDT and loaded into FS: the processor found
+  vector 11's gate empty, which is itself a fault while delivering one,
+  and the kernel said `int8: Double fault`, with no address. After the
+  fix: `int11: Segment not present in the kernel at` the instruction.
+  No program can make one (MyNOS's descriptors are all present, and a
+  zeroed one is a general protection fault): only a kernel bug can.
+- **19, SIMD floating-point exception.** `fpu_init` turns on
+  CR4.OSXMMEXCPT where the processor has SSE, so a program that unmasks
+  an exception in MXCSR and divides by zero gets vector 19. Its gate was
+  `int_null`: the `iret` went back to the faulting instruction, which
+  faulted again. tests/abi now does it in a child: under KVM, before the
+  fix, the system went no further (40 s without a line after the check
+  began, the parent never woke to end the child); after, `process N
+  killed: int19: SIMD floating-point exception`, as x86-64 already
+  did. QEMU's emulation (TCG, the suite's) raises no SIMD exception at
+  all: the division only sets MXCSR's flag. The check says so, and is
+  real only under KVM or on a PC.
+
+**Cause.** The IDT of 2002 listed the exceptions of the 386 one by one,
+and skipped 11; 19 came with SSE, years later, and the kernel that
+enabled SSE's exceptions never gave them a handler.
+
+**Fix.** Vector 11 to `_int11`, vector 19 to a new `_int19`; both
+through `exception()`, which ends a program or stops the kernel with
+the address. (Vectors 17, 18 and 20 need CR0.AM, CR4.MCE or
+virtualization, which MyNOS does not turn on. x86-64 installs all 32
+exceptions; AArch64's table has an entry for each of its 16 vectors.)
+
+**Lesson.** Turning on a processor feature that raises exceptions
+(CR4.OSXMMEXCPT) is half the work: the other half is the gate. And a
+table written out by hand ("0, 1, 2... 10, 12") is worth reading against
+its list.
+
+## 2026-12-11 — 300 microseconds taken for "the thread is waiting"
+
+**Symptom.** tests/abi's check "a channel freed while a thread waits on
+it: told, nothing else touched" (mynos-85zk.2.5) failed now and then on
+64 bits under load (mynos-pzu8): on main with three suites at once, on
+next with AArch64's suite alone. The other abi checks passed, and it
+passed on an idle machine. The check printed only FAIL.
+
+**Diagnosis.** The check starts a thread that waits in `recv` on a
+channel, frees the channel's end from the main thread, then has the
+other side free its own, which wakes the waiter: 150 rounds, each must
+end in `MYNOS_ERR_BROKEN`. Between starting the thread and freeing the
+channel it waited `mynos_sleep(300)`: microseconds, not milliseconds
+(one tick at most). A thread placed on another processor that the host
+had not running then (three QEMUs, sixteen threads of them) reached
+`recv` after the end was freed: `recv` found no channel and said
+`MYNOS_ERR_INVALID`, which is right, but not what the round counts. The
+kernel side holds: the big kernel lock serializes the calls, the
+waiter's channel stays locked while it waits, and an id carries a
+generation, so a freed channel's id names no later one. Not reproduced
+on demand: 25 runs of the old check, QEMU pinned to one host core with
+and without two spinners on it, all passed; the diagnosis is the
+code's.
+
+**Fix.** The main thread now waits until the thread is in `recv`: it
+tries a `recv` of its own with a timeout of one millisecond, and
+`MYNOS_ERR_BUSY` means the channel is locked, by the waiter. The
+waiter, which may find the channel busy with that try, tries again.
+The check also requires that every round saw the thread waiting, and,
+if it fails, prints the rounds, the results other than broken, and the
+child's status. 8 runs, 5 of them on one contended core: all passed.
+
+**Lesson.** A sleep that stands for "the other thread has got there"
+fails under load sooner or later, whatever its length: wait for a sign
+of it. And a check that fails now and then should say what it saw.

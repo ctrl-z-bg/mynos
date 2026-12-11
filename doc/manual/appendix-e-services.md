@@ -191,7 +191,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `supervisor` | `init/init.ml` | OCaml | io | boot module (`ocamlrun`) | supervisor/1 |
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
-| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (the text copied last, for every program) |
+| `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
@@ -253,8 +253,13 @@ with `allocPortP`). Protocol **registry/1**
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
 | 1 | `lookup` | `name:S` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
+| 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 
-Errors start with `not_found`, `exists` or `invalid`; names are at most
+`keep` is for a process with the `io` privilege: `init` keeps the names of
+the services that a package may provide (`js`), so that no other program
+takes one while a provider gives way to the next.
+
+Errors start with `not_found`, `exists`, `denied` or `invalid`; names are at most
 63 bytes (`MAXNAMELEN`: 20 from 2002 to 2026, then 63 for the proxy names
 of remote IPC, `classroom-pi-12/fatfs`).
 
@@ -666,6 +671,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
 | 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
 | 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
+| 29 | `wait_idle` | `seconds:I` | `B`: true once no key was pressed and the pointer did not move for so long (a full-screen window counts as somebody there); false if the session ended, or another program waits instead |
+| 30 | `screen_off` | `U` | `U`: the screen off, until a key, the pointer or the wheel |
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's
@@ -714,7 +721,26 @@ speak HID's boot protocol, keyboards and mice, become keys for `keys`
 (a mouse in its report protocol when its report descriptor is
 understood: its wheel too)
 (a held key repeated: 500 ms, then 30 a second) and reports for
-`pointer`. Without an xHCI it ends at once.
+`pointer`. Without an xHCI it ends at once. Other devices are left to
+drivers of their own kind, ordinary processes without privilege, which
+ask usbd for them through its service `usb` (protocol usb/1:
+`doc/decisions/usb.md`); the command `usb` lists the devices and who
+drives each.
+
+**umsd** (USB drives: sticks, card readers, disks) serves each medium
+it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
+`ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
+a Raspberry Pi started from a USB drive, whose SD card, if any, is then
+`sd1`. Without USB it ends at once. A drive that goes for a moment and
+comes back (the same one) is served again under its old name.
+
+**hidpadd** (game controllers: USB joysticks and pads that speak HID)
+serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
+(each controller's number, name, axes, whether it has a D-pad, buttons),
+1 `state` (its version, buttons as bits, its D-pad 0 up to 7 clockwise or
+-1, its axes from -32767 to 32767), 2 `changed` (the same once it differs
+from a version, or after a time). `hidpadd watch` prints the state at
+each change. Without USB it ends at once.
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
@@ -919,6 +945,13 @@ services is installed, upgraded or removed, `sh`'s `service` for the user
 and the packages' scripts. Any process may ask, but a driver is left
 alone, and a service of `init.rc` is restarted, never stopped.
 
+A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
+provide in the system's place (`js`: `jsd`, or a package's;
+`doc/decisions/service-providers.md`). `init` starts the one chosen with `pkg
+use`, else a package's, else the system's, and goes on to the next if one
+fails or does not answer the requests this MyNOS makes. The providers are in
+`list` under the service's name; a request on one is answered with all.
+
 ## E.18 emu/1: the emulators
 
 **emu/1** (`packages/retro/emu_proto.mli`) is served by each emulator a
@@ -983,7 +1016,7 @@ OCaml bytecode program with the `io` privilege.
   decision (a single-user system: doc/decisions/identity-and-permissions.md).
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
-- memrofs and tmpfs are flat; paths inside a service are at most 255
+- memrofs is flat; paths inside a service are at most 255
   characters (the RAM disk's names, 63); `rename` works within one service.
 - The registry and memrofs are boot modules: if either ends, nobody
   starts it again.

@@ -81,15 +81,17 @@ and the built-ins that go with them: `test` and `[` (`-e -f -d -s` FILE,
 It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
 `<( )`. Only the files 0, 1 and 2 can be redirected. `&` leaves a built-in of the language
 (`echo`) in the foreground. All variables are passed to the programs the
-shell starts, as many as fit: MyNOS gives a program 4 KB for its
+shell starts, as many as fit: MyNOS gives a program 256 KB for its
 arguments and its variables together, and the longest variables are left
-out (too many arguments, as `grep x *` may make, are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
+out (too many arguments are an error). Initially: `PATH=/disk/bin:/`, `HOME=/disk`, `OCAMLLIB=/`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
+Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a word;
 Backspace and Delete erase; Ctrl-K erases to the end, Ctrl-U to the
 start, Ctrl-W the word before; Ctrl-L clears the screen; Ctrl-C abandons
 the line; Ctrl-D on an empty line leaves the shell. Up and Down recall
-earlier lines, kept in `/disk/.sh_history` (the last 200). Tab completes
+earlier lines, kept in `/disk/.sh_history` (the last 200); Ctrl-R
+searches them, as bash's reverse-i-search. Tab completes
 a command's name or a file's; a second Tab lists the choices. While a
 program runs, Ctrl-C ends it and Ctrl-Z stops it (FG); Shift+Page Up and Page Down scroll the
 console back.
@@ -417,7 +419,7 @@ cat a.txt b.txt > both.txt
 cat /disk/notes.txt | cat
 ```
 
-**See also** ECHO, EDIT; chapter 7.
+**See also** ECHO, EDIT, HEAD, TAIL; chapter 7.
 
 ---
 
@@ -738,6 +740,29 @@ of its protocol with the library's (for the tests).
 
 ---
 
+### HEAD, TAIL
+
+**Purpose** Print the first or the last lines.
+
+**Syntax** `head [-n N | -N] [FILE...]`, `tail [-n N | -N] [FILE...]`
+
+**Type** Built in.
+
+**Description** `head` writes the first N lines (10 if not said) of the
+files, one after the other, or of its input (from `<` or a pipe);
+`tail` the last N.
+
+**Examples**
+
+```
+log | tail -40
+head -n 3 /init.rc
+```
+
+**See also** CAT, LOG.
+
+---
+
 ### HELLO
 
 **Purpose** The smallest OCaml program.
@@ -965,6 +990,9 @@ fatfs: FAT32, 129022 clusters of 512 bytes, service fs/1 as fatfs
 default), sorted, directories followed by `/`; names starting with `.`
 are not shown. A file is listed by its name. With `-l`, each line starts
 with the size (in bytes below 10,000, else in KB, `397K`) or `dir`.
+On the terminal the names are coloured, as Linux's `ls` does:
+directories blue, programs green. Into a file, a pipe or `$(...)`, they
+are plain text.
 
 **Examples** `ls`, `ls -l /disk`, `ls /*.cma`
 
@@ -1008,8 +1036,7 @@ out and in, written back.
 
 **Type** Built in.
 
-**Description** Only `/disk` has directories: `/` is read-only and
-`/tmp` is one flat directory.
+**Description** In `/disk` and in `/tmp`; `/` is read-only.
 
 **See also** RMDIR.
 
@@ -1128,9 +1155,11 @@ pkg search WORD
 pkg info NAME
 pkg install [-s] NAME...
 pkg remove [-f] NAME...
-pkg optimize [-u] NAME...
+pkg optimize [-u | -f] NAME...
+pkg use SERVICE [PROVIDER]
 pkg update
 pkg upgrade
+pkg check NAME
 pkg boot
 ```
 
@@ -1166,6 +1195,12 @@ scripts `#!!PROGRAM ARGS` that run the program where it is, in
 (only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
+A package may *provide* a service in the place of the system's own: JavaScript
+(`js`), the system's `jsd` unless another is installed. Installed, it serves
+at once if no page is open, else from the next boot or after `service restart
+js`; removed, or if it keeps failing, the system's serves again. `use js`
+lists the providers and which is in use; `use js PROVIDER` chooses one, for the
+next boots too.
 A package may need a MyNOS of some version or later (`info` says which),
 and native programs run only on the MyNOS *generation* they were built for:
 each generation has its own list of them, and `pkg` refuses a package this
@@ -1175,7 +1210,7 @@ longer run, and `upgrade` installs them again, built for it (those made by
 `optimize` go back to their bytecode, and are compiled again if they can
 be).
 `upgrade` reads the index and installs the newer versions (and a
-version built again, another archive); `boot`, run by `init`, upgrades
+version built again, another archive), never an older one than is installed; `boot`, run by `init`, upgrades
 when `/disk/pkg/autoupgrade` is there (`PKG=local tools/run-demo.sh`,
 appendix H.9); `search`
 looks in names, descriptions and categories. Each package has a
@@ -1189,14 +1224,21 @@ packages, with their version when it is older than the index's;
 network. `optimize` compiles an installed package's programs to native
 code, here, from the sources it keeps in `/disk/pkg/NAME/src`, with
 MyNOS's own native compiler, `/disk/ocaml/bin/ocamlopt` (on a Raspberry
-Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64, put on the
-disk by `tools/toolchain-to-disk.sh`; appendix H. Not on the i386):
+Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64 and AArch64
+in QEMU, on the disk the build makes, unless built with `TOOLCHAIN=0`;
+appendix H. Not on the i386):
 `PROG.opt` beside
 `PROG.byte` in `/disk/bin`, which `sh` prefers, and the commands'
 scripts name it; tens of seconds on a Pi 4, a program several times as
-fast. `optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
+fast. A package optimized already, for this MyNOS, is not compiled
+again (`optimize -f` compiles it all the same: after a new compiler);
+`optimize -u` (or `--undo`) goes back to the bytecode; an upgrade
 compiles a native package again. Status 0
 on success, 1 on an error (`pkg: REASON`), 2 for a bad command line.
+
+`check` says whether an installed package's native programs were built for
+this MyNOS (`pkg upgrade` replaces those that were not); the shell asks it
+when a package's program has crashed.
 
 **Examples**
 
@@ -1374,17 +1416,46 @@ removed with `rmdir`. Nothing can be removed from `/`.
 
 ---
 
+### SCREENSAVER
+
+**Purpose** Shows the Labyrinth when nobody is there, then turns the
+screen off.
+
+**Syntax** `screensaver` | `screensaver X Y` | `screensaver off` |
+`screensaver when`
+
+**Type** Program (`/screensaver.byte`), graphical.
+
+**Description** Alone, shows the Labyrinth now. `X Y`: the Labyrinth
+after `X` minutes without a key or the mouse, the screen off after `Y`
+(more than `X`; `0.5` is half a minute), from now on and at the next
+sessions: kept in `/disk/.screensaver`. Until then, 10 and 20. `off`:
+neither. `when`: what is set. Any key or the mouse brings the screen
+back; that key goes to no program.
+
+**Example**
+
+```
+mynos:/$ screensaver 5 15
+screensaver: the Labyrinth after 5 minutes, the screen off after 15
+```
+
+**See also** GUI; chapter 10.18.
+
+---
+
 ### SCREENSHOT
 
 **Purpose** Saves the graphical session's screen as a PNG.
 
-**Syntax** `screenshot [-d SECONDS] [FILE]`
+**Syntax** `screenshot [-d SECONDS] [-c | FILE]`
 
 **Type** Program (`/screenshot.byte`).
 
 **Description** Reads the screen as the display composed it (a viewer of
 display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
-after `-d` seconds if given: 8-bit RGB, not compressed (2.3 MB at
+after `-d` seconds if given; with `-c`, on the clipboard instead, to paste
+(in Files: a new file). 8-bit RGB, not compressed (2.3 MB at
 1024x768). While it reads, the top bar says SHARED. Outside the
 graphical session it says so and ends with status 1.
 
@@ -1419,7 +1490,11 @@ service start|stop|restart NAME...
 command line. `start` starts one that is not running and waits until it
 is ready; `stop` ends a package's, until it is started again or the next
 boot; `restart` ends one and starts it again from its file. The system's
-services can be restarted, not stopped; the drivers, neither. A package's
+services can be restarted, not stopped; the drivers, neither. A service with
+more than one provider (`js`: PKG, `pkg use`) has a line for each: one is
+`running`, the others `standby`, or `next` (its turn, once the service is
+restarted); `restart js` changes to it, and the pages open lose their
+scripts. A package's
 scripts use it too. Status 1 if `init` refuses, with its reason.
 
 **Examples**

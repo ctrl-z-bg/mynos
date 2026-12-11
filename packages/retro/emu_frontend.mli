@@ -63,6 +63,9 @@ module type MACHINE = sig
   val set_watch : t -> (int -> bool -> bool) option -> unit
 
   val press : t -> key -> bool -> unit
+  val set_pad : t -> dirs:int -> buttons:int -> unit
+  (** a game controller (gamepad/1): [dirs] up 1, down 2, left 4, right 8;
+      [buttons] its buttons, bit 0 the first *)
   val keys_of : string -> key list option
   (** A key the window gives ([Gui]'s held keys: "a", "\027[A"...), as
       the machine's keys; [None]: none of its. *)

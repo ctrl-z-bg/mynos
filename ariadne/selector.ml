@@ -252,6 +252,42 @@ let rec uses_has (c : complex) =
       | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.exists uses_has l
       | _ -> false)) c.comps
 
+(* each :has() of a selector: the keys of its anchor (the element it is
+   on: a class "c:", an id "i:", a type "t:"; None: it may be any), and
+   the keys of what it looks for, its argument's subjects (None: its match
+   may change otherwise than by such an element in a change's subtree: a
+   sibling combinator, a structural pseudo-class, a subject without keys,
+   a :has() within). Style's rechecks of a change's ancestors *)
+let has_uses (c : complex) =
+  let keys comp = List.filter_map (function
+      | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) comp in
+  let opt = function [] -> None | l -> Some l in
+  let rec plain_simple = function
+    | Universal | Type _ | Id _ | Class _ | Attr _ -> true
+    | Not l | Is l | Where l -> List.for_all (fun (x : complex) -> Array.length x.comps = 1 && List.for_all plain_simple x.comps.(0)) l
+    | _ -> false in
+  let plain (x : complex) =
+    Array.for_all (fun cb -> cb = Descendant || cb = Child) x.combs && Array.for_all (List.for_all plain_simple) x.comps in
+  let arg l =
+    if List.for_all (fun (comb, (x : complex)) -> (comb = Descendant || comb = Child) && plain x) l then
+      (* (each argument's subject needs one of its keys: any of them) *)
+      let ks = List.map (fun (_, (x : complex)) -> keys x.comps.(Array.length x.comps - 1)) l in
+      if List.exists (fun k -> k = []) ks then None else Some (List.concat ks)
+    else None in
+  let out = ref [] in
+  let rec in_comp ~anchor comp =
+    List.iter (function
+        | Has l -> out := (anchor, arg l) :: !out
+        | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
+          List.iter (fun (x : complex) ->
+              (* (within a :not() of one compound: the same anchor; else
+                 any element's) *)
+              let anchor = if Array.length x.comps = 1 then anchor else None in
+              Array.iter (in_comp ~anchor) x.comps) l
+        | _ -> ()) comp in
+  Array.iter (fun comp -> in_comp ~anchor:(opt (keys comp)) comp) c.comps;
+  !out
+
 (* where :hover sits in a selector (the elements a change of the hovered
    element may restyle): 1 its subject, 2 before a descendant or child
    combinator (the subtree), 4 before a sibling combinator (later
@@ -296,6 +332,21 @@ let subject_keys (c : complex) =
   let keys = List.filter_map (function
       | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) last in
   match keys with [] -> None | k :: _ -> Some k
+
+(* whether a selector's subject may match or not by its place among its
+   siblings: a structural pseudo-class in its compound (or within a :not(),
+   :is(), :where() there; a :has() that looks at the next siblings), or
+   reached through + or ~. A child inserted or removed: its siblings'
+   styles rechecked only if such a rule may be theirs (Style.sibling_keys) *)
+let rec structural_simple = function
+  | First_child | Last_child | Only_child | First_of_type | Last_of_type | Only_of_type | Nth_child _ | Nth_of_type _ -> true
+  | Not l | Is l | Where l -> List.exists (fun (c : complex) -> sibling_sensitive c || Array.exists (List.exists structural_simple) c.comps) l
+  | Has l -> List.exists (fun (comb, (c : complex)) -> comb = Next || comb = Subsequent || sibling_sensitive c) l
+  | _ -> false
+and sibling_sensitive (c : complex) =
+  let n = Array.length c.comps in
+  List.exists structural_simple c.comps.(n - 1)
+  || (n >= 2 && (match c.combs.(n - 2) with Next | Subsequent -> true | _ -> false))
 
 let ancestor_keys (c : complex) =
   let keys = ref [] in
@@ -430,7 +481,7 @@ let rec simple_matches (n : Dom.node) s =
   | Hover -> Nodes.is_hovered n
   (* :focus-visible: a focused text control (a pointer's focus elsewhere shows no ring) *)
   | Focus_visible ->
-    Nodes.is_focused n && (Dom.is_html n "textarea" || (Dom.is_html n "input"
+    Nodes.is_focused n && (!Nodes.focus_by_key || Dom.is_html n "textarea" || (Dom.is_html n "input"
                                                          && not (List.mem (String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"text"))
                                                                    [ "checkbox"; "radio"; "button"; "submit"; "reset"; "image"; "file"; "range"; "color" ])))
   | Never -> false

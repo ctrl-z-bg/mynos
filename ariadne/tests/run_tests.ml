@@ -130,6 +130,14 @@ let fonts () =
     check "ttf: advances" (Ttf.advance t 36 = 1366 && Ttf.advance t 68 = 1139);
     check "ttf: kerning (A V)" (Ttf.kern t 36 57 = -152);
     check "ttf: a composite glyph has contours" (Ttf.contours t 171 <> []);
+    (* GSUB's ligatures (fontd's, by lookup): "fi" one glyph, a longer one
+       first in its list taken when its components follow, others left *)
+    let lig = Hashtbl.create 4 in
+    Hashtbl.replace lig 10 [ ([| 11; 12 |], 90); ([| 11 |], 91) ];
+    let lt = Ttf.of_remote ~ligatures:[| lig |] ~upem:1000 ~ascent:800 ~descent:(-200) ~line_gap:0 ~glyphs:100
+        ~cmap:(fun _ -> 0) ~kerning:(Hashtbl.create 1) ~advance:(fun _ -> 500) ~raster:(fun _ _ -> Ttf.empty) () in
+    check "ttf: ligatures (10 11 12 -> 90, 10 11 -> 91, others kept)"
+      (Ttf.ligate lt [| 10; 11; 12; 5; 10; 11; 7; 10 |] = [| 90; 5; 91; 7; 10 |]);
     let b = Ttf.rasterize t 36 ~size:16 in
     let inked = String.fold_left (fun k c -> if Char.code c < 128 then k + 1 else k) 0 b.grey in
     check "ttf: A at 16 px is 11 x 12 (its top: 11.008 px), partly inked" (b.width = 11 && b.height = 12 && inked > 10 && inked < 100);
@@ -1654,7 +1662,52 @@ let generated () =
      && y_of "k" s0 = 3100);
   check "sticky: bottom 0, at the viewport's bottom till the page reaches it"
     (y_of "b" s0 = 550 && y_of "b" s500 = 1050 && y_of "b" (Layout.scrolled page ~sx:0 ~sy:5750) = 6300
-     && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false))
+     && (match Layout.element_at (Layout.index s0) s0 ~x:10 ~y:560 with Some n -> n == by_id doc "b" | None -> false));
+  (* (one with nothing to paint: an observer's sentinel; one in another) *)
+  let doc, page = laid (base ^ "<div style='height:60px'></div><div id=e style='position:sticky;top:0;height:40px'></div>"
+                        ^ "<div id=z style='position:sticky;top:5px;height:0'></div>"
+                        ^ "<div id=o style='position:sticky;top:20px;height:100px'><div id=i style='position:sticky;top:30px;height:10px'></div></div>"
+                        ^ "<div style='height:3000px'></div>") in
+  let y_of id p = match Layout.element_box (Layout.index p) (by_id doc id) with Some r -> r.ry | None -> -1 in
+  let s0 = Layout.scrolled page ~sx:0 ~sy:0 and s500 = Layout.scrolled page ~sx:0 ~sy:500 in
+  check "sticky: an empty box sticks" (y_of "e" s0 = 60 && y_of "e" s500 = 500);
+  check "sticky: one of no height sticks" (y_of "z" s0 = 100 && y_of "z" s500 = 505);
+  check "sticky: empty, one in another" (y_of "o" s500 = 520 && y_of "i" s500 = 530)
+
+(* a page closed (what Ariadne does then: Nodes.forget, Dom_api.disown):
+   nothing keeps its document, of all the modules' tables (mynos-mjac: 50 MB
+   a page kept). Made in a function of its own, so that no stack slot does *)
+let forgotten () =
+  let kept = Weak.create 1 in
+  let open_and_close () =
+    let doc = Html.parse {|<style>@keyframes k{from{margin-left:0}to{margin-left:100px}}.a{animation:k 9s infinite}
+      .t{transition:color 9s;color:red}.t.on{color:blue}</style><body><div id=a class=a>a</div><div id=t class=t>t</div>
+      <input id=i autofocus><video id=v></video><div id=h></div><form id=f><input></form>|} in
+    let t = Dom_api.create ~clock:Sys.time doc in
+    let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+    let call op args = ignore (Dom_api.call t op args) in
+    let h id = Dom_api.handle t (el id) in
+    let sheets = List.filter_map (function Style.Inline_sheet (x, media) -> Some (Style.parse_sheet ?media x) | _ -> None) (Style.sources doc) in
+    let at c = Style.clock := (fun () -> c); Style.compute ~width:800 ~height:600 sheets doc in
+    ignore (at 1.);
+    call "setAttr" [ h "t"; "class"; "t on" ];
+    ignore (at 2.);
+    call "popoverOpen" [ h "h"; "1" ];
+    Nodes.set_hovered doc (Some (el "a"));
+    Nodes.set_attribute (el "h") "inert" "";
+    (* an observer, on an element then taken out of the page *)
+    let gone = el "f" in
+    Nodes.note_reg 1 gone; Hashtbl.replace Nodes.watched gone.Dom.id gone;
+    Nodes.remove gone;
+    call "byId" [ Dom_api.handle t doc; "a" ];
+    ignore (Layout.layout ~width:800 ~height:600 (at 3.) doc);
+    check "a page open: its animations are known" (Style.running_animations doc <> []);
+    Weak.set kept 0 (Some doc);
+    Nodes.forget doc;
+    Dom_api.disown t in
+  (Sys.opaque_identity open_and_close) ();
+  Gc.full_major (); Gc.full_major ();
+  check "a page closed: its document is not kept" (not (Weak.check kept 0))
 
 (* rule 3: a tree far deeper than any stack would allow a recursion *)
 let deep () =
@@ -1693,6 +1746,62 @@ let webvtt () =
   let t = Webvtt.cue_text_flat "<v Bob>Hi <c.a.b>&amp;</c> <00:00:01.500><ruby>x<rt>y</ruby>" in
   check "webvtt: a cue's text" (t = [ "E"; "v"; ""; "Bob"; ""; "T"; "Hi "; "E"; "c"; "a b"; ""; ""; "T"; "&"; "/"; "T"; " ";
                                       "P"; "00:00:01.500"; "E"; "ruby"; ""; ""; ""; "T"; "x"; "E"; "rt"; ""; ""; ""; "T"; "y"; "/"; "/"; "/" ])
+
+(* find in page (Find): the laid-out text's matches, across elements,
+   capitals and white space as one; blocks apart *)
+let finds () =
+  let page html =
+    let doc = Html.parse html in
+    Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 [] doc) doc in
+  let p = page "<body><p>one two<b>three</b> Four</p><p>Citt\xc3\xa0  \xc3\x88 ok</p><div>ab</div><div>cd</div>" in
+  let n q = Array.length (Find.matches p q) in
+  check "find: across elements (two<b>three</b>), in two pieces" (match Find.matches p "twothree" with [| [ (a, _, _); (b, _, _) ] |] -> a <> b | _ -> false);
+  check "find: capitals as small letters" (n "FOUR" = 1 && n "four" = 1);
+  check "find: Latin-1's capitals too (\xc3\x80..\xc3\x9e)" (n "CITT\xc3\x80" = 1 && n "\xc3\xa8 OK" = 1);
+  check "find: white space runs one space" (n "one   two" = 1 && n "citt\xc3\xa0 \xc3\xa8" = 1);
+  check "find: nothing, or no match" (n "" = 0 && n " " = 0 && n "five" = 0);
+  check "find: two blocks apart (a space between)" (n "bc" = 0 && n "b c" = 1);
+  check "find: every match, not overlapping" (Array.length (Find.matches (page "<p>aaaa a</p>") "aa") = 2);
+  check "find: a match's box within its word's" (match Find.matches p "two" with
+      | [| [ part ] |] ->
+        (match Find.rect p part, Find.matches p "one" with
+         | Some (x, _, w, h), [| [ o ] |] ->
+           (match Find.rect p o with Some (ox, _, ow, _) -> x > ox + ow && w > 0 && h > 0 | None -> false)
+         | _ -> false)
+      | _ -> false)
+
+(* history and bookmarks (Places): visits counted, titles learnt later,
+   the files read back, the address bar's suggestions in their order *)
+let places () =
+  let now = 1_000_000_000. in
+  ignore (Places.visit ~now "https://www.repubblica.it/" "la Repubblica");
+  ignore (Places.visit ~now:(now +. 10.) "https://www.repubblica.it/#top" "");
+  ignore (Places.visit ~count:false ~now "https://news.ycombinator.com/" "Hacker News");
+  ignore (Places.visit ~now:(now -. 86400. *. 60.) "https://example.org/repubblica-old" "An old page");
+  check "places: about: and data: pages not kept" (Places.visit ~now "about:start" "" = None && Places.visit ~now "data:text/html,x" "" = None);
+  let v = Hashtbl.find Places.visits "https://www.repubblica.it/" in
+  check "places: a page's visits counted, its fragment not another page" (v.visits = 2 && v.title = "la Repubblica");
+  check "places: a title learnt later (no visit counted)" ((Hashtbl.find Places.visits "https://news.ycombinator.com/").visits = 0);
+  (match Places.suggest ~now:(now +. 20.) "repub" with
+   | (u, _, _) :: _ -> check "places: the host typed first" (u = "https://www.repubblica.it/")
+   | [] -> check "places: the host typed first" false);
+  check "places: every word matched, in the address or the title" (List.length (Places.suggest ~now "old page") = 1 && Places.suggest ~now "nothing-like-it" = []);
+  Places.bookmark ~now "https://example.org/repubblica-old#x" "Old, bookmarked";
+  (match Places.suggest ~now:(now +. 20.) "a" with
+   | _ -> ());
+  (match List.filter (fun (u, _, _) -> u <> "https://www.repubblica.it/") (Places.suggest ~now:(now +. 20.) "repubblica") with
+   | (u, _, star) :: _ -> check "places: a bookmark before pages visited about as often" (u = "https://example.org/repubblica-old" && star)
+   | [] -> check "places: a bookmark before pages visited about as often" false);
+  let h = Places.history_text () and b = Places.bookmarks_text () in
+  Hashtbl.reset Places.visits; Places.bookmarks := [];
+  Places.load_history h; Places.load_bookmarks b;
+  check "places: the history read back (a rewrite)" ((Hashtbl.find Places.visits "https://www.repubblica.it/").visits = 2 && Hashtbl.length Places.visits = 3);
+  check "places: the bookmarks read back" (Places.bookmarked "https://example.org/repubblica-old" && not (Places.bookmarked "https://news.ycombinator.com/"));
+  Places.load_history "V\t5\thttps://a.example/\tA\nV\t9\thttps://a.example/\t\nT\t9\thttps://a.example/\tA, later\n";
+  let a = Hashtbl.find Places.visits "https://a.example/" in
+  check "places: the history's lines (visits, a title after)" (a.visits = 2 && a.last = 9. && a.title = "A, later");
+  Places.unbookmark "https://example.org/repubblica-old";
+  check "places: a bookmark taken away" (not (Places.bookmarked "https://example.org/repubblica-old"))
 
 let () =
   match List.tl (Array.to_list Sys.argv) with
@@ -1741,7 +1850,10 @@ let () =
     svg ();
     generated ();
     deep ();
+    forgotten ();
     pages ();
     layouts ();
+    finds ();
+    places ();
     if !failures = 0 then print_endline "ariadne: all checks passed"
     else (Printf.printf "ariadne: FAIL (%d)\n%!" !failures; exit 1)

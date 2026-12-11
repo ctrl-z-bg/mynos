@@ -1,0 +1,11 @@
+# A provider of js that works: the system's own jsd, as a package
+# (doc/decisions/service-providers.md; tools/run-tests.sh, lane g)
+NAME=pkgjs
+VERSION=1.0
+DESCRIPTION='A test of packages: a provider of js that works'
+CATEGORY=system
+LICENSE='GPL-2.0-or-later; jsd: MIT'
+FILES='services/js/jsd:bin/pkgjs'
+BINARIES='pkgjs:bin/pkgjs'
+PROVIDES='js bin/pkgjs'
+SOURCE='in the MyNOS repository'

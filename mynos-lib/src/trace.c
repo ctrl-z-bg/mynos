@@ -12,6 +12,8 @@
 
 /* The event recorder's system call (native 32): see mynos.h. */
 
+#include <unistd.h>
+#include <stdlib.h>
 #include <mynos.h>
 #include "syscall.h"
 
@@ -22,6 +24,19 @@ int mynos_trace(int op, void * arg1, unsigned int arg2) {
 /* processes (native 33) */
 int mynos_processes(mynos_process_t * buf, int max) {
   return __mynos_syscall(33, (long)buf, max, 0, 0, 0);
+}
+
+int mynos_isSibling(int pid) {
+  mynos_process_t * ps = malloc(1000 * sizeof *ps);
+  int n, i, ours = -1, its = -2, self = (int)getpid();
+  if (!ps) return 0;
+  n = mynos_processes(ps, 1000);
+  for (i = 0; i < n; i++) {
+    if (ps[i].pid == self) ours = ps[i].ppid;
+    if (ps[i].pid == pid) its = ps[i].ppid;
+  }
+  free(ps);
+  return ours == its;
 }
 
 /* kill (native 34) */
@@ -73,12 +88,52 @@ void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int w
   return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
 }
 
+/* (the kernel tells the page's number, 32 bits as the rest: its address
+   may be above 4 GB, mynos-ydxe) */
 int mynos_pagerNext(mynos_pager_fault_t * f) {
-  return __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)f, 0, 0, 0);
+  unsigned int e[4];
+  int r = __mynos_syscall(37, MYNOS_PAGER_NEXT, (long)e, 0, 0, 0);
+  if (r == 1) { f->pid = (int)e[0]; f->addr = (unsigned long)e[1] << 12; f->token = e[2]; f->write = (int)e[3]; }
+  return r;
 }
 
 int mynos_pagerSupply(int pid, void * addr, void * src) {
   return __mynos_syscall(37, MYNOS_PAGER_SUPPLY, pid, (long)addr, (long)src, 0);
+}
+
+/* regions (native 43) */
+void * mynos_regionReserve(void * hint, unsigned long size, int flags) {
+  long page = __mynos_syscall(43, MYNOS_REGION_RESERVE, (long)hint, (long)size, flags, 0);
+  return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
+}
+
+int mynos_regionCommit(void * addr, unsigned long size, int prot) {
+  return __mynos_syscall(43, MYNOS_REGION_COMMIT, (long)addr, (long)size, prot, 0);
+}
+
+int mynos_regionDecommit(void * addr, unsigned long size) {
+  return __mynos_syscall(43, MYNOS_REGION_DECOMMIT, (long)addr, (long)size, 0, 0);
+}
+
+int mynos_regionProtect(void * addr, unsigned long size, int prot) {
+  return __mynos_syscall(43, MYNOS_REGION_PROTECT, (long)addr, (long)size, prot, 0);
+}
+
+int mynos_regionDiscard(void * addr, unsigned long size) {
+  return __mynos_syscall(43, MYNOS_REGION_DISCARD, (long)addr, (long)size, 0, 0);
+}
+
+int mynos_regionRelease(void * addr, unsigned long size, int flags) {
+  return __mynos_syscall(43, MYNOS_REGION_RELEASE, (long)addr, (long)size, flags, 0);
+}
+
+int mynos_regionInherit(void * addr, unsigned long size, int inherit) {
+  return __mynos_syscall(43, MYNOS_REGION_INHERIT, (long)addr, (long)size, inherit != 0, 0);
+}
+
+int mynos_regionMapped(void * addr, unsigned long size) {
+  long r = __mynos_syscall(43, MYNOS_REGION_QUERY, (long)addr, (long)size, 0, 0);
+  return r == 0 ? 1 : r == MYNOS_ERR_FULL ? 0 : (int)r;
 }
 
 /* a process's statistics (native 38) */

@@ -155,15 +155,22 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 #else
   // TO TEST THE LINEAR SPACE MAP!!!
   if ((flags & PF_USER) || (flags & PF_SUPERVISOR_IN_USER_SPACE)) {
-    uint32_t start = __lmt_allocArea(&(processTable[currProcess]->lmemmap),
-				     npages);
+    uint32_t start = rg_alloc(&(processTable[currProcess]->regions),
+			      npages, RG_COMMITTED, RG_READ | RG_WRITE,
+			      /* (the i386's thread stacks: the kernel's) */
+			      (flags & PF_SUPERVISOR_IN_USER_SPACE) ? RG_KERNEL : 0);
     void * ret;
     if (start < USERMINPAGE) return NULL;   /* no room */
     flags &= (~PF_SUPERVISOR_IN_USER_SPACE); // remove, if present
+    if (flags & PF_USER) flags |= PF_NX;   /* (data, never run) */
+    /* the program's memory, not wanted at once: the region alone, its
+       pages' entries made at their first touch (the fault handler reads
+       the region: doc/decisions/address-space-regions.md) */
+    if (!alloc_now && (flags & PF_USER)) return (void *)((vaddr_t)start << 12);
     //printk("====   "); print_uint_hex(start);
     ret = __OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, alloc_now, flags);
     if (ret == NULL)   /* give the linear area back */
-      __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+      rg_remove(&(processTable[currProcess]->regions), start, npages);
     return ret;
   }
 #endif
@@ -186,7 +193,18 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 /* physical memory that is not RAM (a device's: a frame buffer), mapped
    into the current process: its address, or NULL. The pages are shared
    (PF_SHARED: a fork keeps them as they are) and never counted as RAM. */
+/* the end of the RAM, all of it (main.c, from multiboot's memory map): 0
+   if not told */
+paddr_t mem_ram_top;
+
+static void * map_physical(paddr_t phys, uint32_t npages, pte_t type);
 void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
+  return map_physical(phys, npages, PF_DEVICE);
+}
+void * __OS_mapPhysicalWC(paddr_t phys, uint32_t npages) {
+  return map_physical(phys, npages, PF_DEVICE | PF_WC);
+}
+static void * map_physical(paddr_t phys, uint32_t npages, pte_t type) {
   uint32_t start, i;
   if (npages == 0 || (phys & 0xFFF))
     return NULL;
@@ -195,21 +213,26 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
      RAM's numbering does not share) */
   if (!ARCH_DEVICE_PHYS_OK(phys, npages)) return NULL;
 #else
-  /* not RAM, below 4 GB */
-  if ((phys >> 12) < __total_phy_pages || (phys >> 12) + npages > 0x100000)
-    return NULL;
+  /* not RAM: below 4 GB, or (64-bit) above every RAM's end: with 4 GB and
+     more, a PC's devices may have their windows up there (QEMU's 64-bit
+     BARs: mynos-9bjv) */
+  if ((phys >> 12) < __total_phy_pages) return NULL;
+  if ((phys >> 12) + npages > 0x100000) {
+    if (sizeof(paddr_t) < 8 || (phys >> 12) < 0x100000 || phys < mem_ram_top) return NULL;
+  }
 #endif
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
-    pte_set(pte, (phys + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
-            PF_DEVICE);
+    pte_set(pte, (phys + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+            type | PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }
   return (void *)((vaddr_t)start << 12);
@@ -221,17 +244,19 @@ void * __OS_mapPhysical(paddr_t phys, uint32_t npages) {
 void * __OS_mapDmaArea(void) {
   uint32_t start, i, npages = DMA_AREA_SIZE / PAGE_SIZE;
   if (__dma_area == 0) return NULL;
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
     pte_t * pte = arch_pte((vaddr_t)page << 12);
     pmem_set((__dma_area >> 12) + i);
-    pte_set(pte, (__dma_area + (i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED);
+    pte_set(pte, (__dma_area + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+            PF_NX);
     INVALIDATE_THE_CACHE((vaddr_t)page << 12);
   }
   return (void *)((vaddr_t)start << 12);
@@ -247,10 +272,11 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   /* the linear pages first: their page tables, if new, take physical
      pages, which must not be in the piece chosen next (2026-11-24: one
      was, and zeroing the piece zeroed its own page table) */
-  start = __lmt_allocArea(&(processTable[currProcess]->lmemmap), npages);
+  start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
+                   RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
   if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
-    __lmt_freeArea(&(processTable[currProcess]->lmemmap), start, npages);
+    rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
 #ifndef ARCH_DMA_LIMIT_PAGE
@@ -271,9 +297,9 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   for (i = 0; i < npages; i++) {
     pte_t * pte = arch_pte((vaddr_t)(start + i) << 12);
     pmem_set(first + i);
-    pte_set(pte, ((first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
-                 (uncached ? PF_UNCACHED : 0));
-    INVALIDATE_THE_CACHE((start + i) << 12);
+    pte_set(pte, ((paddr_t)(first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
+                 PF_NX | (uncached ? PF_UNCACHED : 0));
+    INVALIDATE_THE_CACHE((vaddr_t)(start + i) << 12);
   }
   kbzero((void *)((vaddr_t)start << 12), npages * PAGE_SIZE);
   *phys = ARCH_BUS_ADDR((paddr_t)first << 12);   /* as the device sees it */
@@ -340,11 +366,11 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
   uint32_t i;
 
 #ifdef NEWMEM
-  if ((addr >> 12) >= USERMINPAGE) // if it's user space
-    if (__lmt_freeArea(&(processTable[currProcess]->lmemmap),
-		       (addr >> 12),
-		       npages) != 0)
-    {
+  if ((addr >> 12) >= USERMINPAGE) { // if it's user space
+    /* (checked: every page in a region, or nothing done) */
+    if (rg_remove(&(processTable[currProcess]->regions),
+		  (addr >> 12), npages) != 0) {
+      if (check) return NULL;
       /* part of the area is free already */
       printk("Problems releasing pages at ");
       print_uint_hex(addr);
@@ -352,6 +378,10 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
       print_uint(npages);
       printk(" pages\n");
     }
+    /* the regions said they are the process's: pages never touched have
+       no entry, and need none to go */
+    check = 0;
+  }
 #endif
 
   for (i = 0; i < npages; i++) {
@@ -377,7 +407,7 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
     print_uint_hex(addr);
 #endif
     /* free the physical page only if the page is really allocated */
-    if (free && (*pte & PF_PRESENT)) {
+    if (free && HAS_FRAME(*pte)) {
       phyaddr = PTE_FRAME(*pte);
       pmem_unset(phyaddr>>12);
       //__RESET_MEMORY_BITMAP_PAGE_BIT(phyaddr>>12);
@@ -427,7 +457,7 @@ uint32_t __pg_free_pages_from_page(uint32_t first_page, uint32_t npages,
 	new_pts++;
       }
     } else
-      if (*pte & (PF_LOGICAL_PRESENT | PF_PRESENT | PF_PAGER)) { /* page is not free */
+      if ((*pte & (PF_LOGICAL_PRESENT | PF_PRESENT | PF_PAGER)) || HAS_FRAME(*pte)) { /* page is not free */
 	*new_pts_required = new_pts;
 	return (page - first_page);
       }
@@ -455,6 +485,44 @@ void __mem_allocateOnUse(vaddr_t addr) {
   __allocateOnUse(pte, addr);
 }
 
+/* a process's page's bits for a region's protection (RG_READ, RG_WRITE,
+   RG_EXEC; not none): writable with RG_WRITE, never executed without
+   RG_EXEC (where the processor can tell: PF_NX is 0 on the i386).
+   doc/decisions/address-space-regions.md, step 3 */
+pte_t mem_protFlags(int prot) {
+  return PF_USER | ((prot & RG_WRITE) ? PF_READWRITE : 0) | ((prot & RG_EXEC) ? 0 : PF_NX);
+}
+
+/* the entry of a committed region's page not touched yet: a frame at
+   its first touch, with the region's protection; none (0) in a region
+   with no access, whose pages are never touched */
+static inline pte_t committedEntry(region_t * r) {
+  return r->prot ? mem_protFlags(r->prot) | PF_LOGICAL_PRESENT : 0;
+}
+
+pte_t * __mem_userPage(vaddr_t addr) {
+  pte_t * pte = arch_pte(addr);
+  if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    if (r && r->state == RG_COMMITTED && r->prot) {
+      if (pte == NULL) pte = arch_pte_make(addr);
+      if (pte != NULL)
+	pte_set(pte, committedEntry(r));
+    }
+  }
+  return pte;
+}
+
+
+/* may the current process send its page [page] (IPC's long messages:
+   __OS_mapPagesTo)? One of a committed region of its own with access
+   (not the kernel's); shared, a writable one's: the receiver writes in
+   it (a read-only page's frame may be a forked child's too) */
+int __mem_sendablePage(uint32_t page, int shared) {
+  region_t * r = rg_find(&processTable[currProcess]->regions, page);
+  return r && r->state == RG_COMMITTED && r->prot && !(r->flags & RG_KERNEL) &&
+    (!shared || (r->prot & RG_WRITE));
+}
 
 paddr_t __mem_copyPageToCOWSpace(vaddr_t addr) {
     paddr_t frame;
@@ -539,6 +607,18 @@ static void __allocateOnUse(pte_t * pte, vaddr_t addr) {
 }
 
 //#define DEBUG
+/* __mem_userArea's page that is not there: one that comes at its touch? No
+   entry yet: a committed region's, with access; else by its entry */
+static __attribute__((noinline)) int userPageToCome(pte_t pte, uint32_t page) {
+  if (pte == 0) {
+    region_t * r = rg_find(&processTable[currProcess]->regions, page);
+    return r && r->state == RG_COMMITTED && r->prot;
+  }
+  if (!(pte & PF_USER)) return 0;        /* a kernel stack of a thread */
+  if (IS_NOACCESS_ENTRY(pte)) return 0;  /* a page with no access */
+  return (pte & (PF_LOGICAL_PRESENT | PF_COW)) != 0;
+}
+
 /* an invalid access from user mode terminates the process (SIGSEGV) */
 int __mem_userArea(const void * start, uint32_t size) {
   vaddr_t a = (vaddr_t)start, end, page;
@@ -546,11 +626,10 @@ int __mem_userArea(const void * start, uint32_t size) {
   end = a + size;
   if (end < a || a < USER_AREA_START || end > USER_AREA_END) return 0;
   for (page = a >> 12; page <= (end - 1) >> 12; page++) {
-    pte_t pte, * e = arch_pte((vaddr_t)page << 12);
-    if (e == NULL) return 0;
-    pte = *e;
-    if (!(pte & PF_USER)) return 0;      /* a kernel stack of a thread */
-    if (!(pte & (PF_PRESENT | PF_LOGICAL_PRESENT | PF_COW))) return 0;
+    pte_t * e = arch_pte((vaddr_t)page << 12);
+    /* (almost always: a page of the process's, there) */
+    if (e && (*e & (PF_USER | PF_PRESENT)) == (PF_USER | PF_PRESENT)) continue;
+    if (!userPageToCome(e ? *e : 0, (uint32_t)page)) return 0;
   }
   return 1;
 }
@@ -563,17 +642,6 @@ int __mem_userString(const char * s, uint32_t max) {
 	!__mem_userArea(s + i, 1))
       return -1;
     if (s[i] == 0) return i;
-  }
-  return -1;
-}
-
-int __mem_userVector(char ** v, uint32_t max_entries, uint32_t max_len) {
-  uint32_t i;
-  if (v == NULL) return 0;
-  for (i = 0; i < max_entries; i++) {
-    if (!__mem_userArea(&v[i], sizeof(char *))) return -1;
-    if (v[i] == NULL) return 0;
-    if (__mem_userString(v[i], max_len) < 0) return -1;
   }
   return -1;
 }
@@ -640,6 +708,44 @@ void __mem_outOfMemory(vaddr_t addr) {
 /* the faults resolved since boot, by kind (mynos-0ho) */
 uint32_t mem_faultsAlloc, mem_faultsCow;
 
+/* a fault's error code (x86's; AArch64's idt.c makes the same): the page
+   was present, a write, from user mode, an instruction fetch */
+#define FAULT_PRESENT  1
+#define FAULT_WRITE    2
+#define FAULT_USER     4
+#define FAULT_EXEC     0x10
+
+/* an access the page does not allow (none there, a write on a read-only
+   page, a fetch from one never executed, a page with no access): from
+   user mode the process ends; in copy_user the copy fails (returns, its
+   fix-up made: the caller returns too); in a system call on the
+   process's memory the process ends; anywhere else the kernel stops */
+static void deniedAccess(vaddr_t addr, uint32_t errcode, unsigned long * frame, pte_t * pte)
+{
+  if (errcode & FAULT_USER) __mem_userSegfault(addr);
+  if (pte && (errcode & (FAULT_PRESENT | FAULT_WRITE)) == (FAULT_PRESENT | FAULT_WRITE)) {
+    /* the kernel wrote on a read-only page */
+    printk("kernel write to a read-only page at ");
+    print_ulong_hex(addr);
+    printk(", pte ");
+    print_ulong_hex(*pte);
+    printk(", eip ");
+    print_ulong_hex(frame[ARCH_FRAME_IP]);
+    print_char('\n');
+  }
+  if (copy_user_fixup(frame)) return;
+  /* the kernel, in a system call, on a bad pointer of the process: end
+     the process, not the system */
+  if (addr >= USER_AREA_START && addr < USER_AREA_END) __mem_userSegfault(addr);
+  kernel_on_screen = 1;
+  printk("kernel page fault at ");
+  print_ulong_hex(addr);
+  printk(", process ");
+  print_ulong(CURRPID);
+  print_char('\n');
+  KPANIC(pte ? "page fault" : "page fault (?)");
+}
+
 void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) {
   pte_t * pte;
   fault_ip = frame[ARCH_FRAME_IP];
@@ -676,19 +782,20 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
 
   /* check if the page table is allocated */
   pte = arch_pte(addr);
+  /* a page of a committed region with no entry yet: its entry made now,
+     to be allocated on use below (the regions are the authority, the
+     entries come at the first touch: doc/decisions/address-space-regions.md) */
+  if ((pte == NULL || *pte == 0) && addr >= USER_AREA_START && addr < USER_AREA_END) {
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    if (r && r->state == RG_COMMITTED) {
+      if (pte == NULL) pte = arch_pte_make(addr);
+      if (pte == NULL) __mem_outOfMemory(addr);
+      pte_set(pte, committedEntry(r));
+    }
+  }
   if (pte == NULL) {
-    if (errcode & 4) __mem_userSegfault(addr);
-    if (copy_user_fixup(frame)) return;
-    /* the kernel, in a system call, on a bad pointer of the process: end
-       the process, not the system */
-    if (addr >= USER_AREA_START && addr < USER_AREA_END) __mem_userSegfault(addr);
-    kernel_on_screen = 1;
-    printk("kernel page fault at ");
-    print_ulong_hex(addr);
-    printk(", process ");
-    print_ulong(CURRPID);
-    print_char('\n');
-    KPANIC("page fault (?)");
+    deniedAccess(addr, errcode, frame, NULL);
+    return;
   }
 
   /* the access is allowed now: another processor resolved the same fault
@@ -696,8 +803,9 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
      allocated, the copy made) between the fault and this handler. This
      processor's TLB may hold the old entry: forgotten, and the access is
      tried again (doc/decisions/smp.md) */
-  if ((*pte & PF_PRESENT) && (!(errcode & 2) || (*pte & PF_READWRITE)) &&
-      (!(errcode & 4) || (*pte & PF_USER))) {
+  if ((*pte & PF_PRESENT) && (!(errcode & FAULT_WRITE) || (*pte & PF_READWRITE)) &&
+      (!(errcode & FAULT_USER) || (*pte & PF_USER)) &&
+      (!(errcode & FAULT_EXEC) || !(*pte & PF_NX))) {
     /* (or, on AArch64, the first access since the pager forgot the
        page's use, or the first write since it wrote the page back: the
        accessed and dirty bits kept by these faults) */
@@ -717,31 +825,28 @@ void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) 
      for it (pager.c). A system call's access to one ends below, as an
      invalid one (copy_user fails): the kernel does not wait in a call. */
   if (IS_PAGER_ENTRY(*pte) && (errcode & 4)) {
-    __pager_fault(*pte, addr, errcode);
+    /* (not one whose region has no access now: mprotect PROT_NONE) */
+    region_t * r = rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12));
+    if (r && r->prot) {
+      __pager_fault(*pte, addr, errcode);
+      return;
+    }
+    deniedAccess(addr, errcode, frame, pte);
     return;
   }
 
-  if (!((*pte) & PF_LOGICAL_PRESENT) &&
-      !((*pte) & PF_COW)) { // not allocated & not cow
-    if (errcode & 4) __mem_userSegfault(addr);
-    if ((errcode & 3) == 3) {   /* the kernel wrote on a read-only page */
-      printk("kernel write to a read-only page at ");
-      print_ulong_hex(addr);
-      printk(", pte ");
-      print_ulong_hex(*pte);
-      printk(", eip ");
-      print_ulong_hex(frame[ARCH_FRAME_IP]);
-      print_char('\n');
-    }
-    if (copy_user_fixup(frame)) return;
-    if (addr >= USER_AREA_START && addr < USER_AREA_END) __mem_userSegfault(addr);
-    kernel_on_screen = 1;
-    printk("kernel page fault at ");
-    print_ulong_hex(addr);
-    printk(", process ");
-    print_ulong(CURRPID);
-    print_char('\n');
-    KPANIC("page fault");
+  /* what the page's region does not allow (its protection is the
+     entry's: doc/decisions/address-space-regions.md, step 3): a page
+     with no access; a fetch from a page never executed; a write on a
+     read-only page, present or not touched yet (a copy-on-write page is
+     always one of a writable region: the copy is due) */
+  if (IS_NOACCESS_ENTRY(*pte) ||
+      ((errcode & FAULT_EXEC) && (*pte & PF_NX)) ||
+      ((errcode & FAULT_WRITE) && !(*pte & (PF_READWRITE | PF_COW)) &&
+       (*pte & (PF_PRESENT | PF_LOGICAL_PRESENT))) ||
+      (!((*pte) & PF_LOGICAL_PRESENT) && !((*pte) & PF_COW))) {
+    deniedAccess(addr, errcode, frame, pte);
+    return;
   }
   /* no frame left: the process whose page it is ends, not the system
      (doc/decisions/program-memory.md, step 4) */

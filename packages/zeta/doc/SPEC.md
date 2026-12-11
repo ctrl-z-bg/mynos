@@ -381,7 +381,7 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
   `image I = png "f.png" mode 8 [opaque] [raw] [cells (w, h)]` (each pixel the
   nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
-  lines in RLE, a line two runs of 128 bytes, loaded in chunks; `raw`, in
+  lines in RLE, a line two runs of 128 bytes, loaded in chunks; `raw` (v0.8), in
   screen 5 too, as msxdsl's `compress=None`: the lines unpacked, a little
   more ROM, faster to load); the
   `vdp.cmd` copies take pixels as in screen 5. `vdp.putc(x, y, c, ink, paper, page)` (one opaque glyph, the
@@ -709,7 +709,7 @@ spaces: **Not yet**), `T.count` how many there are.
 ```
 tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]   # zt today: reduce on the ZX only
 tiles T = txt "f.txt" names "…" palette {'R': dark_red, …}       # art in text
-font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # not yet
+font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 ```
 
 - **`txt`:** one character per pixel; the tiles sit side by side,
@@ -739,7 +739,14 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # 
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
-  machine's is used. **Not yet** (`font` is not a declaration).
+  machine's is used. A glyph is its tile's pixels not of the paper `.`
+  (colour 1); `from` names a tile (the first by default), `chars` are
+  characters 32 to 127 (default the line above's). **Built**
+  (2026-12-10, mynos-4zav.11): the game's font as `main` begins and after
+  each `screen`, a scene's (or the game's, or the machine's) at its
+  `enter` (the machine's characters put back, then the font's): on the
+  Spectrum into the glyph pages, on the MSX into the patterns of screens
+  0 to 4. **zt today:** screens 5 to 8 (bitmap) draw the machine's.
 
 The tiles and sprites of a scene are loaded at the `enter` of the scene
 that uses them. **zt today:** a world loads its tiles at its `start`;
@@ -786,6 +793,32 @@ sprites masked                                          # ZX: masked, timed agai
 - **A bank** (a single name for many files, or for the entries of an
   `.afb`, §B3) is a namespace like a tile sheet: `spr.hero` does not
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
+- **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
+  runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
+  figure (w, h) [mirror] [shifts N]` (or the art below the line): one
+  sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
+  ink, `-` paper inside the figure, `.` nothing; frames side by side.
+  `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
+  loop flushes them too), and `backdrop`: the screen as it is now, the
+  background they move over (its copy in a bank). Each flush, a figure
+  that changed is drawn again with what it covers: the rectangle of its
+  old and new places (overlapping ones merged) composed in a buffer
+  (the backdrop's bytes, then every figure through its mask, in their
+  actors' order) and copied to the screen: no flicker. Their frames
+  live in the banks the program does not name (1, 3, 4, 6, from the
+  last), stored once and shifted to the pixel as drawn (tables at the
+  top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
+  by zt (x in steps of 8 / N; drawn as they are, faster). The program
+  must end under 0xC000 (their banks are mapped there). `S.turn()`
+  (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
+  `mirror`): its frames mirrored in place, drawn the other way from then
+  on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  each line's bytes taken backwards and their bits reversed, through a
+  table built in a page of the figures' buffer: about 35 T a byte (9 KB of
+  frames, a sixth of a second), the figures showing them drawn again at
+  the next flush. Cost, two 48 x
+  64 figures both moving every frame: about 3 frames a step with
+  `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
@@ -870,9 +903,18 @@ sfx crash = beep noise frames 8 [ms 3]
 ```
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
-  `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+  `music tempo d`, `music volume n [channel c]`. Every `sound S` of the vocabulary
+  accepts `priority N` and `volume n`.
   `play`, `stop music`: **Not yet** (**zt today:** `music
-  S`, `music stop`, `sound S [priority p] [channel c]`). `music tempo d`
+  S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
+  **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
+  [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
+  that loud from then on, on every channel or on channel c (0-2: a part
+  of the song alone, its bass swelling under its tune), each volume less
+  15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
+  that loud (the same effect at any volume: n an expression). An
+  envelope's volume is left as it is. **zt today:** not the SCC's songs;
+  the beeper (the 48K) has one loudness. `music tempo d`
   (built 2026-12-03): d (signed, a value of the game) added to the MML
   song's tempo, msxdsl's `music.tempo` (the arcade march speeding up);
   nothing for a PT3 song or without music. **zt today:** a
@@ -1261,7 +1303,7 @@ hud top:                                      # or: bottom, at (x, y), pages 2 (
 screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles; not yet
     text center 8, "THE ROOMS"
     number 20, 2, best digits 6                      # best: not yet; zt today: digits 1 to 5
-    blink center 20, "PUSH SPACE" every 32
+    blink center 20, "PRESS SPACE" every 32
     on fire: new game; go Play
     after 900: demo                                  # §C12; not yet
 screen Over keep:                                    # over the last room
@@ -1584,6 +1626,123 @@ later start (C-BIOS). Not built: assertions on RAM and VRAM, budgets per
 frame, the log of the scene joins.
 
 ---
+
+## C14. Isometric worlds (Filmation)
+
+**Built so far** (mynos-ovtn.1, branch `iso`; the Spectrum's;
+`isoroom.zt`): `world W = iso` with its blocks (`flat` ones: the floor,
+drawn first) and rooms, `objects "FILE"` (pictures, `object NAME [foot
+N] [base N] [width N]`, pre-shifted 8 ways; `base`: its bottom line that many lines
+above its footprint's front corner, a figure standing in the middle of
+its footprint; `width`: as wide as that (it is centred on its width:
+pictures that make one figure placed together, Knossos's Theseus's top
+half and his legs, the same width); `object NAME mirror OTHER`: OTHER's picture the other way
+round, facing the other way); `W.draw(room)` (the room, back to front,
+through the blocks' masks), `W.place(k, picture, x, y, z)` (up to 8
+objects), `W.hide(k)`, `W.update()` (what moved drawn again in a buffer,
+in depth order, then copied: a step in about 3 frames on the 48K);
+`W.free(x, y, z, w, d, h)` (1 if the box is in the room and in no solid
+block) and `W.floor(x, y, z, w, d)` (the highest block top under the
+footprint at or below z, else 0): walking, falling, jumping onto blocks,
+written in the game (`isoroom.zt`); and the same by the vocabulary,
+`actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
+[speed n] [jump j] [slot k] [turns] [steps n] [stride s]:` (a singleton: its place `wx`, `wy`, `wz`;
+`turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
+-y (down-left, down-right, up-left, up-right on the screen); `steps n`:
+each the first of n, in turn as it walks, a frame every 6; `stride s`:
+the first of the n standing, the others the walk, the next every s units
+walked (the feet keep to the ground, and stay still against a wall); `place`'s
+picture may be an expression with pictures' names in it, `P + look * 2
++ step`;
+`act_()`, its default update: the stick, `free`, fire jumps, it falls,
+it is placed in the world when it moved; the game calls `W.update()`
+once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
+the block in a cell (by its number in blocks.txt; 0 empty). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+after Gunfright's Filmation II): each object's picture stored once (its
+lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
+step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
+through tables in the bank of those pictures); a figure in two parts
+(`top`) and its mirrors keep their shifted copies, placed at every step
+(composed as now: no slower). Knossos: its seven others in 616 bytes, not
+3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
+blocks.txt, after the others, `block NAME face BASE left|right` and 12
+lines of 16 (X ink, - paper): BASE with that picture painted on its left
+or right face (its lines 1 to 12, along the face's slope), the engine
+painting it over BASE as it draws it (zi_fpaint): 24 bytes a block, not
+224 (Knossos's bull-leaping fresco: six of them, a 48 x 24 picture on a
+wall). On the 128K the blocks' pictures are in a bank (ZI_BLKB), mapped
+as they are drawn: the home's room kept. `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
+(after `W.draw(255)` a `W.set` writes it) drawn again at the next
+`W.update()`, marked on object k's record, not the whole room (a stone
+landing as rubble: Knossos). **Knossos**
+(`knossos.zt`, once Lore; mynos-4zav): the demonstration, Theseus in the
+labyrinth: six rooms in a map of 2 x 3 (doorways by the game, from a
+table), a labrys in each, larnakes, spikes; Theseus facing the way he
+walks, two steps each way; the blocks drawn along the isometric faces
+(`knossos/art/*.py` make the pictures). To come: the Minotaur, the
+fight, Ariadne's thread, the escape, music (128K).
+**Not yet:** `pushable`,
+`carryable`, `moves patrol`, objects standing on objects, exits, the
+MSX2. The worlds of
+Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
+over Heels, 1987): rooms of blocks in three dimensions, seen from a
+fixed corner, objects that walk, fall, are stood on, pushed and carried.
+The Spectrum first: it draws everything in software, and so do these
+worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
+
+```
+game "Lore" for zx48, zx128
+
+world castle = iso "lore/rooms.txt" blocks "lore/blocks.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone                             # the legend: a character, a block of blocks.txt
+    '^': spikes hazard
+    'D': door exit
+    'b': spawn Box
+actor Hero iso walker speed 1 jump 12 sprite hero_s size (12, 12, 18)
+actor Box max 6 iso pushable carryable falls sprite box_s size (14, 14, 14)
+actor Guard max 4 iso moves patrol harms Hero sprite guard_s size (12, 12, 16)
+```
+
+- **Blocks.** `blocks.txt`: `block NAME`, then its picture, 28 lines of
+  32 characters (`X` or `#` ink, `-` paper, `.` or a space nothing: the
+  mask comes from it): its top, a diamond 32 × 16, and its sides, 12
+  lines. At most 255 blocks.
+- **Space.** A room is a box of cells, `cols X rows Y layers Z` (X + Y at
+  most 16, the screen's width): X to the right
+  and down the screen, Y to the left and down, Z up. A cell is 16 × 16
+  units across and 12 high; an object's position is in units (`x`, `y`,
+  `z`, `ufix`), its box `size (w, d, h)` from its lowest, nearest corner.
+- **The picture.** Isometric: a point (x, y, z) is shown at column
+  `ox + x − y`, line `oy + (x + y) / 2 − z`; a block is 32 pixels wide,
+  its top a diamond 32 × 16 and its sides 12 high, so its columns fall on
+  whole bytes. A room is drawn once, on entry, back to front, each block
+  through its mask; then each frame redraws only where objects moved: the
+  rectangle around an object's old and new places, every block and object
+  in it again in depth order, clipped to it, in a buffer, then copied to
+  the screen (no flicker, no tearing). An object's depth: x + y of its
+  box's centre, then its z; blocks the same by their cell.
+- **Colour.** A room has one ink and one paper (the Spectrum's
+  attributes are 8 × 8 cells: as Filmation, the room's colours, not each
+  object's); its HUD has its own.
+- **`rooms.txt`.** Rooms one after the other, each its layers from the
+  floor up, a layer Y lines of X characters (`.` empty), a blank line
+  between layers, `room N exits n: 3, e: 4` before them (the rooms on
+  its four sides; a door's cell, in a wall, is the way through).
+- **Movement.** Boxes against boxes: a block's cell, an object's box. An
+  object `falls` until something is under it; it stands on blocks and on
+  objects (one carried on a moving one moves with it). `walker`: the
+  stick moves along X and Y (the screen's diagonals), `jump` height in
+  units; `pushable` is moved by a walker that walks into it, if nothing
+  is behind; `carryable` is picked up (`fire2`) and put down where the
+  carrier stands. `moves patrol` turns at a wall; `harms`, `hazard`,
+  `hp` as for flat worlds (C6, C11).
+- **Leaving a room.** Walking out through an exit enters the next room
+  at the opposite side; the room is drawn again (on the 128K on the
+  second screen, then shown).
+- **What it costs.** On entry the room's drawing (`--report` says how
+  long); each frame, the rectangles of what moved: Knight Lore's speed,
+  a few objects at 12-25 frames a second on the Spectrum.
+
 
 # Part E — Outside v0.4
 

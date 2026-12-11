@@ -26,7 +26,7 @@
 # The same on the MSX2, its rooms in screen 5 (drawn by the VDP behind
 # the palette's fades: a room change takes ~33 frames, the actors still
 # while it is drawn): its own run, found by the same search.
-# Kept off (# on: none) since msx 2.5's V9938 commands take their time:
+# Kept off (# on: none) since msx 2.7's V9938 commands take their time:
 # this run was found with instant ones and no longer wins (mynos-qe3k).
 # on: none
 # frames: 1354
@@ -451,8 +451,8 @@ scene Title music title_m:
         t = 0
     update:
         t += 1
-        if t & 31 == 0: text 11, 13, "PUSH SPACE"
-        elif t & 31 == 20: text 11, 13, "          "
+        if t & 31 == 0: text 10, 13, "PRESS SPACE"
+        elif t & 31 == 20: text 10, 13, "           "
         if pressed fire:
             seed(t)
             new game

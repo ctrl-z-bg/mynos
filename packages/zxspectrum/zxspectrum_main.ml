@@ -91,6 +91,9 @@ module Machine (P : sig val m128 : bool end) = struct
   let step t = conv (Spectrum.step t)
   let set_watch = Spectrum.set_watch
   let press = Spectrum.press
+  (* a game controller: its buttons 1 and 3 fire, 2 and 4 the second button *)
+  let set_pad t ~dirs ~buttons =
+    Spectrum.set_pad t ~dirs ~fire:(buttons land 0b0101 <> 0) ~fire2:(buttons land 0b1010 <> 0)
   let keys_of = keys_of
   let queue_keys t s = Spectrum.queue_keys t (Keyboard.parse s)
   let keys_pending = Spectrum.keys_pending

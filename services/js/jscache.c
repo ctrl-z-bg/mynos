@@ -4,10 +4,13 @@
    changed script never meets stale bytecode), at most CACHE_MAX bytes,
    the least recently used dropped first. A script met again is read
    (JS_ReadObject), not parsed and compiled: a big SPA's bundle (YouTube's
-   9.7 MB) on a reload, another page of its site. */
+   9.7 MB) on a reload, another page of its site. Every page's thread's
+   (jsd.c): under [lk]; an entry read meanwhile (refs) is freed by its last
+   reader. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 #include <mynos.h>
 #include "quickjs.h"
 #include "jscache.h"
@@ -21,7 +24,10 @@ struct entry {
   uint8_t * code;                        /* its bytecode */
   size_t size;
   struct entry * prev, * next;           /* most recently used first */
+  int refs;                              /* threads reading its bytecode */
+  int dropped;                           /* out of the list: freed with its last reader */
 };
+static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
 static struct entry * head, * tail;
 static size_t total;
 static unsigned long hits, misses;
@@ -48,24 +54,37 @@ static void push_front(struct entry * e) {
 static struct entry * find(uint64_t h1, uint64_t h2, size_t len) {
   struct entry * e;
   for (e = head; e; e = e->next)
-    if (e->h1 == h1 && e->h2 == h2 && e->len == len) { unlink_e(e); push_front(e); return e; }
+    if (e->h1 == h1 && e->h2 == h2 && e->len == len) { unlink_e(e); push_front(e); e->refs++; return e; }
   return NULL;
+}
+static void drop(struct entry * e) { free(e->code); free(e); }
+static void done(struct entry * e) {
+  pthread_mutex_lock(&lk);
+  if (--e->refs == 0 && e->dropped) drop(e);
+  pthread_mutex_unlock(&lk);
 }
 static void keep(uint64_t h1, uint64_t h2, size_t len, uint8_t * code, size_t size) {
   struct entry * e;
   if (size > CACHE_MAX / 2) { free(code); return; }
   e = malloc(sizeof *e);
-  if (!e) return;
+  if (!e) { free(code); return; }
   e->h1 = h1; e->h2 = h2; e->len = len; e->code = code; e->size = size; e->prev = e->next = NULL;
+  e->refs = 0; e->dropped = 0;
+  pthread_mutex_lock(&lk);
+  {
+    struct entry * x;                    /* (another thread compiled it meanwhile) */
+    for (x = head; x; x = x->next)
+      if (x->h1 == h1 && x->h2 == h2 && x->len == len) { pthread_mutex_unlock(&lk); drop(e); return; }
+  }
   push_front(e);
   total += size;
   while (total > CACHE_MAX && tail && tail != e) {
     struct entry * old = tail;
     unlink_e(old);
     total -= old->size;
-    free(old->code);
-    free(old);
+    if (old->refs) old->dropped = 1; else drop(old);
   }
+  pthread_mutex_unlock(&lk);
 }
 
 JSValue jscache_eval(JSContext * cx, const char * src, size_t len, const char * name) {
@@ -74,17 +93,21 @@ JSValue jscache_eval(JSContext * cx, const char * src, size_t len, const char * 
   JSValue fn;
   if (len < CACHE_MIN) return JS_Eval(cx, src, len, name, JS_EVAL_TYPE_GLOBAL);
   hash(src, len, &h1, &h2);
+  pthread_mutex_lock(&lk);
   e = find(h1, h2, len);
+  pthread_mutex_unlock(&lk);
   if (e) {
-    fn = JS_ReadObject(cx, e->code, e->size, JS_READ_OBJ_BYTECODE);
+    size_t size = e->size;
+    fn = JS_ReadObject(cx, e->code, size, JS_READ_OBJ_BYTECODE);
+    done(e);
     if (!JS_IsException(fn)) {
-      hits++;
-      if (len > 256 * 1024) mynos_log("jsd: %s from the cache (%zu KB of source, %zu KB of bytecode)\n", name, len / 1024, e->size / 1024);
+      __atomic_add_fetch(&hits, 1, __ATOMIC_RELAXED);
+      if (len > 256 * 1024) mynos_log("jsd: %s from the cache (%zu KB of source, %zu KB of bytecode)\n", name, len / 1024, size / 1024);
       return JS_EvalFunction(cx, fn);
     }
     JS_FreeValue(cx, JS_GetException(cx));
   }
-  misses++;
+  __atomic_add_fetch(&misses, 1, __ATOMIC_RELAXED);
   fn = JS_Eval(cx, src, len, name, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
   if (JS_IsException(fn)) return fn;
   {
@@ -117,4 +140,8 @@ JSValue jscache_eval_js(JSContext * cx, JSValueConst this_val, int argc, JSValue
   return r;
 }
 
-void jscache_stats(unsigned long * h, unsigned long * m, size_t * bytes) { *h = hits; *m = misses; *bytes = total; }
+void jscache_stats(unsigned long * h, unsigned long * m, size_t * bytes) {
+  pthread_mutex_lock(&lk);
+  *h = hits; *m = misses; *bytes = total;
+  pthread_mutex_unlock(&lk);
+}

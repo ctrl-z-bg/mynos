@@ -40,9 +40,9 @@
 # build's); "variants" and "word_size" (its bytecode's, this OCaml's) in
 # its package.json and the index: a pkg of another word size compiles the
 # sources, each variant its own word size's (mynos-nqm5), an older one on
-# the i386 leaves it out (Ariadne's). MIN_MYNOS=1.1.2: the oldest MyNOS it
+# the i386 leaves it out (Ariadne's). MIN_MYNOS=2.0.2: the oldest MyNOS it
 # runs on (in the index only, as CATEGORY), where an older one's pkg refuses
-# it, if it is 1.0.2's or later (those before do not know the field).
+# it, if it is dbdc045c's or later (those before do not know the field).
 #
 # OUTDIR/docs/NAME.md is a package's DOC, for the repository's page; a
 # package with pictures (SRC/images, made by tools/pkg-shots.sh) has a
@@ -92,10 +92,10 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
+    SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
-        { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (1.1.2)" >&2; exit 1; }
+        { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then
@@ -191,7 +191,7 @@ $pjson
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
   "depends": [$(jlist "$DEPENDS")],
-  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$scripts
+  "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$provides$scripts
   "mynos": "$(json "$mynos")"
 }
 JSON

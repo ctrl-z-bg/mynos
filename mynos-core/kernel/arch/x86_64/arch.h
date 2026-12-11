@@ -19,6 +19,21 @@
 
 /* the machine, as uname says it */
 #define ARCH_MACHINE "x86_64"
+/* the memory map's holes (boot.c: under UEFI, the RAM to its end) */
+void x86_64_reserve_holes(void);
+#define ARCH_RESERVE_HOLES() x86_64_reserve_holes()
+/* the text console: VGA's, or on the firmware's framebuffer under UEFI
+   (fbcon.c: the cells in RAM, drawn after each change) */
+#define ARCH_TEXT_ON_FB
+#define ARCH_TEXT_CELLS_MOVE
+/* the clocks where the PIT does not count (clock.c) */
+#define ARCH_CLOCK_WITHOUT_PIT
+/* write-combining by the PAT (gdt.c, mem.h's PF_WC) */
+#define ARCH_PAT_WC
+/* the devices' memory a driver may map: not RAM by the memory map
+   (boot.c) */
+int x86_64_device_phys_ok(unsigned long phys, unsigned int npages);
+#define ARCH_DEVICE_PHYS_OK(P, N) x86_64_device_phys_ok((P), (N))
 
 /* ---- interrupts ---- */
 
@@ -98,10 +113,27 @@ static inline void arch_flush_page_in(unsigned long space, unsigned long laddr) 
 static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("invlpg (%0)" : : "r"(laddr) : "memory");
 }
+/* npages pages from laddr of the current space changed (a protection,
+   regcalls.c): this processor's translations of them forgotten (page by
+   page if they are few, else all of the process's: CR3 again), and the
+   other processors running the space told once, not once a page */
+static inline void arch_flush_range(unsigned long laddr, unsigned long npages) {
+  unsigned long i;
+  if (npages <= 32)
+    for (i = 0; i < npages; i++)
+      __asm__ volatile ("invlpg (%0)" : : "r"(laddr + (i << 12)) : "memory");
+  else {
+    unsigned long cr3;
+    __asm__ volatile ("movq %%cr3, %0; movq %0, %%cr3" : "=r"(cr3) : : "memory");
+  }
+  if (ncpus > 1) smp_tlb_shootdown(laddr);
+}
 
 /* code the kernel wrote into a page (a program loaded, a copy-on-write
    copy), seen by the instruction fetches: x86's caches are coherent */
 static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
+/* (a frame made executable: regcalls.c; nothing to do on x86) */
+#define arch_sync_icache_frame(F) ((void)(F))
 /* (x86's DMA is coherent: nothing to clean before an uncached mapping) */
 static inline void arch_dma_uncached(unsigned long phys, unsigned long len) { (void)phys; (void)len; }
 

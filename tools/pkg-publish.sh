@@ -14,9 +14,7 @@
 # index and in the release). They are of one native generation, which
 # their entries say, and each generation has an index and a release of its
 # own (tools/pkg-generation.sh): 1.0's are index-1.0.json and "native",
-# 1.1's index-1.1.json and "native-1.1". index-2.json is a copy of
-# index-1.0.json, for the systems built between 1.0.1 and 1.0.2, whose pkgs
-# ask for that name: once none is left, the copy can go. Publishing a generation's packages
+# 2.0's index-2.0.json and "native-2.0". Publishing a generation's packages
 # leaves the others' as they are: a MyNOS 1.0 goes on finding those that
 # run on it. Their archives go to the release as assets, those it has not
 # got yet only (uploaded here, at once, before the index that names them is
@@ -100,15 +98,11 @@ gens=$( { [ -z "$ngen" ] || echo "$ngen"
           for f in "$clone"/index-*.json; do
               [ -f "$f" ] || continue
               g=${f##*/index-}; g=${g%.json}
-              if [ "$g" = 2 ]; then echo 1.0; else echo "$g"; fi   # (1.0's copy)
+              echo "$g"
           done; } | sort -uV)
 counts=
 for g in $gens; do
     index=$clone/$(index_of "$g") new=
-    # (1.0's index before it had its name)
-    if [ "$g" = 1.0 ] && [ ! -f "$index" ] && [ -f "$clone/index-2.json" ]; then
-        cp "$clone/index-2.json" "$index"
-    fi
     [ "$g" = "$ngen" ] && new=$native
     python3 - "$index" "$src/index.json" "$new" "${assets:-}" "$g" <<'PY' > "$index.new"
 import json, os, sys
@@ -126,7 +120,7 @@ if native:
     natives = [p for p in natives if p["name"] not in names] + new
 for p in natives:
     assert p.get("generation", "1.0") == generation, p["name"]
-# a native package kept from the previous index-2.json, made before the
+# a native package kept from the previous index, made before the
 # categories (mynos-944j): its spec's (ports/NAME/package) CATEGORY
 for p in natives:
     if "category" not in p:
@@ -149,7 +143,6 @@ for p in json.load(open(sys.argv[1]))["packages"]:
         done
     fi
     mv "$index.new" "$index"
-    if [ "$g" = 1.0 ]; then cp "$index" "$clone/index-2.json"; fi
     counts="$counts, $(python3 -c 'import json, sys
 print(sum(1 for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "native"))' "$index") native for MyNOS $g"
 done

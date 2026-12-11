@@ -92,9 +92,29 @@ val set_shadow : node -> node -> unit
     module. *)
 val mutations : int Atomic.t
 val mutated : unit -> unit
+(* the changes that may change a document's style sheets: a <style> or
+   <link> inserted or removed (or a subtree holding one), a <style>'s text,
+   their attributes, a script's CSSOM edits (Style.sources) *)
+val sheet_changes : int Atomic.t
+val sheets_changed : unit -> unit
+(* whether a node is inside a <style> (its text a part of a sheet's) *)
+val in_style : node -> bool
+(* the parents that lost a child (a removal, a move) since their
+   document's layout last took them: those [take_lost] keeps, taken; its
+   table forgotten when it grew too large, [lost_gen] moved on then *)
+val lost_gen : int Atomic.t
+val take_lost : node -> (node -> bool) -> node list
+(* a document closed: its parents that lost a child forgotten *)
+val forget_lost : node -> unit
 
 (** An id attribute's changes (set, changed, removed): a count. *)
 val id_changes : int Atomic.t
+(** The subtrees inserted and the elements whose id changed since the
+    [n]th (the count now, {!ids_logged}), and the count now; [None]: some
+    of them no longer told (too many since). For an index of ids kept up
+    to date (Dom_api.by_id). *)
+val ids_logged : unit -> int
+val ids_since : int -> (node list * int) option
 val attr_changes : int Atomic.t
 (** One more at each change of an element's attributes ([set_attrs]) *)
 (** [set_shadow host root]: a shadow root (a fragment) attached *)

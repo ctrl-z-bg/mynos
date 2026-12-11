@@ -1,5 +1,5 @@
 (* htop [-d SECS] [-s COLUMN] [-t]: top in a whole screen that you move
-   around in. Above, the processors' load and the memory as bars, the
+   around in. Above, each processor's load and the memory as bars, the
    processes and threads, how long MyNOS has been up; below, a table of
    the processes that scrolls, a selected one, sorted by a column or as
    the tree of who started whom; a process can be searched for, the
@@ -44,7 +44,7 @@ type mode =
 type state = {
   mutable rows : (row * string) list;   (* as shown: each with its tree prefix *)
   mutable all : row list;
-  mutable busy : float;
+  mutable load : load;
   mutable k : Mynos.process_stats;
   mutable selected : int;               (* a pid; -1: the first row *)
   mutable top : int;                    (* the first row on the screen *)
@@ -95,10 +95,10 @@ let arrange st =
 
 let refresh st prev =
   let now = sample () in
-  let busy, rs = Procs.rows ~services:true !prev now in
+  let load, rs = Procs.rows ~services:true !prev now in
   prev := now;
-  st.k <- fst now;
-  st.busy <- busy;
+  st.k <- now.k;
+  st.load <- load;
   st.all <- rs;
   st.rows <- arrange st
 
@@ -155,12 +155,26 @@ let meter w label share text col =
   colour "36;1" label ^ "[" ^ colour col (String.make bars '|') ^ String.make gap ' '
   ^ colour "1" text ^ "]"
 
+(* the processors' meters, as Linux's htop: one, CPU; several, one each
+   (0, 1, ...), in two columns from three on, the first half on the left *)
+let cpu_meters st cols =
+  let each = st.load.each in
+  let n = Array.length each in
+  let m w i = meter w (Printf.sprintf "%2d" i) (each.(i) /. 100.)
+      (Printf.sprintf "%.1f%%" each.(i)) "32" in
+  if n <= 1 then [ meter cols "CPU" (st.load.busy /. 100.) (Printf.sprintf "%.1f%%" st.load.busy) "32" ]
+  else if n = 2 then [ m cols 0; m cols 1 ]
+  else begin
+    let left = (n + 1) / 2 and w = (cols - 1) / 2 in
+    List.init left (fun r ->
+        m w r ^ (if r + left < n then " " ^ m w (r + left) else ""))
+  end
+
 let header st cols =
   let total, used = memory st.k in
   let threads = List.fold_left (fun n r -> n + r.threads) 0 st.all in
-  let cpu_label = if processors > 1 then Printf.sprintf "CPU x%d" processors else "CPU" in
-  [ meter cols cpu_label (st.busy /. 100.) (Printf.sprintf "%.1f%%" st.busy) "32";
-    meter cols "Mem" (float used /. float (max 1 total))
+  cpu_meters st cols @
+  [ meter cols "Mem" (float used /. float (max 1 total))
       (Printf.sprintf "%d/%dM" (used / 1024) (total / 1024)) "33";
     Printf.sprintf "%s %d, %s %d; %s %s"
       (colour "36;1" "Processes:") (List.length st.all)
@@ -203,9 +217,10 @@ let help = [
   "  h  ?           this help; q or Esc goes back";
   "  q              quit";
   "";
-  "CPU is the processors' load, all of them together; a process's %CPU is";
-  "of one processor, so a process whose threads run on several can pass";
-  "100. MEM is its pages in memory (shared copy-on-write pages too); FLT/s";
+  "Above, each processor's load (0, 1, ...: its time out of its idle";
+  "thread); a process's %CPU is of one processor, so a process whose";
+  "threads run on several can pass 100. MEM is its pages in memory";
+  "(shared copy-on-write pages too); FLT/s";
   "its page faults a second; in brackets, the services it serves.";
   "The numbers are the kernel's (system call 38), as top's and sysmonitor's.";
 ]
@@ -284,9 +299,9 @@ let key secs =
   | 0 -> []
   | n -> split_keys (Bytes.sub_string buf 0 n)
 
-let page () =
+let page st =
   let _, lines = Console.size () in
-  max 1 (lines - 7)
+  max 1 (lines - 6 - List.length (cpu_meters st 80))
 
 (* one key; false: quit *)
 let handle st k =
@@ -332,8 +347,8 @@ let handle st k =
   | Table, "\027" -> if st.filter <> "" then (st.filter <- ""; st.rows <- arrange st); true
   | Table, ("\027[A" | "\027OA") -> move (-1); true
   | Table, ("\027[B" | "\027OB") -> move 1; true
-  | Table, "\027[5~" -> move (- page ()); true
-  | Table, "\027[6~" -> move (page ()); true
+  | Table, "\027[5~" -> move (- page st); true
+  | Table, "\027[6~" -> move (page st); true
   | Table, ("\027[H" | "\027[1~" | "\027OH") -> select_index st 0; true
   | Table, ("\027[F" | "\027[4~" | "\027OF") -> select_index st max_int; true
   | Table, "P" -> sort_by Cpu; true
@@ -377,7 +392,8 @@ let main () =
   if Sys.getenv_opt "MYNOS_STDOUT" <> None then
     die "its output is not a console: top -b prints the table";
   let prev = ref (sample ()) in
-  let st = { rows = []; all = []; busy = 0.; k = fst !prev; selected = -1; top = 0;
+  let st = { rows = []; all = []; load = { busy = 0.; each = [||] }; k = (!prev).k;
+             selected = -1; top = 0;
              sort; reverse = false; tree = flag set 't'; search = ""; filter = "";
              mode = Table; message = "" } in
   let restore () =

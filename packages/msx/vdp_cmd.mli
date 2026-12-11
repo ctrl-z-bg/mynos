@@ -44,7 +44,7 @@ val status2 : t -> int
 
 val state_size : int
 val old_state_size : int
-(** A state's size; an older one's (msx 2.4 and before), still read. *)
+(** A state's size; an older one's (msx 2.6 and before), still read. *)
 
 val save : t -> string
 val restore : t -> string -> unit

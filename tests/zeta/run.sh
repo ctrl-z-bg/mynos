@@ -1,6 +1,8 @@
 #!/bin/sh
 # Zeta's tests on the host, in the dev container (bd mynos-3rsx):
 #   tests/zeta/run.sh [CORPUS]      (ONLY=NAME: of the games, games/NAME.zt only)
+#   (SCENARIOS=N: at most N scenarios of a game at once, all by default:
+#   JOBS x N emulators at most; a shared machine: JOBS=8 SCENARIOS=1)
 # The games run JOBS at once (the cores by default), each in a directory
 # of its own for each machine (tests/zeta/game.sh): _t/NAME@MACHINE
 # (_t_NAME/… with ONLY=NAME, so that a game run alone does not delete a
@@ -64,6 +66,7 @@ done
 exec "$root/tools/in-container.sh" dev sh -euc '
 only="'"${ONLY:-}"'"
 jobs="'"${JOBS:-}"'"; [ -n "$jobs" ] || jobs=$(nproc)
+scenarios="'"${SCENARIOS:-0}"'"
 work="'"$work"'"
 cd tests/zeta
 rm -rf $work && mkdir $work
@@ -119,7 +122,7 @@ while read -r g t; do
   s=$(awk -v u="$(basename "$g" .zt)@$t" "\$2 == u { print \$1 }" ../_times/units.txt)
   echo "${s:-99999} $g $t"
 done <units.txt | sort -s -k1,1nr | cut -d" " -f2- >order.txt
-ZT_WORK=$T xargs -P "$jobs" -L1 sh ../game.sh <order.txt
+ZT_WORK=$T ZT_SCENARIOS=$scenarios xargs -P "$jobs" -L1 sh ../game.sh <order.txt
 if [ -z "$only" ]; then
   for f in *.time; do echo "$(cat "$f") ${f%.time}"; done >../_times/units.txt
 fi

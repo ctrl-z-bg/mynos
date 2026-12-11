@@ -1,0 +1,26 @@
+/*
+ * igfx (mynos-gx3x.10): Intel's Gen9 display engine (HD/UHD 620/630,
+ * HD 500/505, UHD 600/605) beside the firmware's framebuffer: its mode
+ * kept; a hardware cursor, the backlight. See igfx.c.
+ */
+#ifndef IGFX_H
+#define IGFX_H
+
+/* the engine found (a Gen9 Intel at 00:02.0 driving a w x h picture):
+   0, else -1 (nothing done) */
+int igfx_init(int w, int h);
+
+/* the cursor at (x, y) (its top left), shape kind (rows: ph strings of
+   pw characters, ' ' clear, 'X' its outline, others its inside) */
+void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph);
+void igfx_cursor_hide(void);
+
+/* the hardware cursor is the pointer (checked at its first showing): the
+   display server draws none of its own */
+int igfx_cursor_live(void);
+
+/* the backlight a step (10%) up (+1) or down (-1): its level in %, or -1
+   (none to drive) */
+int igfx_backlight(int step);
+
+#endif

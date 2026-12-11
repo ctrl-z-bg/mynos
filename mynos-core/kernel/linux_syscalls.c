@@ -28,6 +28,8 @@
 #include "kutils.h"
 #include "linux_syscalls.h"
 #include "mem/dynalloc.h"
+#include "mem/regions.h"
+#include "mem/regcalls.h"
 #include "sched.h"
 #include "sem.h"
 #include "time.h"
@@ -251,23 +253,47 @@ int _linux_syscall_uname(struct new_utsname * u) {
   return 0;
 }
 
-/* mremap (163): a mapping is never grown or moved in place; -ENOMEM, and
-   musl's realloc allocates anew and copies, as it does on Linux when a
-   mapping cannot grow (answered quietly: not an unknown call) */
-int _linux_syscall_mremap() {
-  return -12;
-}
+/* mmap, munmap, mprotect, madvise, mremap: not the kernel's. MyNOS is a
+   microkernel, and Linux's memory calls are libmynos's functions
+   (mynos-lib/src/linux.c) over the kernel's mechanism, native call 43:
+   doc/decisions/address-space-regions.md, the revision (mynos-85zk.2.3) */
 
-/* mprotect (125): no page protections beyond read/write yet, accept it */
-int _linux_syscall_mprotect(void * addr, size_t len, int prot) {
+
+/* Linux's memory calls (mmap, mmap2, munmap, mprotect, mremap, madvise),
+   by their numbers here: a program that makes one is built for MyNOS 1.0
+   (before the regions: its libmynos left them to the kernel; since 2.0 they
+   are libmynos's own, musl's inner names too). No fallback saves it: its
+   first malloc failed, it died later of an "out of memory" with gigabytes
+   free (mynos-skyl). Ended at once instead, with SIGSYS, Linux's "bad
+   system call": init and sh tell the user which program, and what to run */
+#define SIGSYS 31
+static int older_generation_call(uint32_t n) {
+#if defined(__i386__)
+  return n == 90 || n == 91 || n == 125 || n == 163 || n == 192 || n == 219;
+#elif defined(__x86_64__)
+  return n == 9 || n == 10 || n == 11 || n == 25 || n == 28;
+#elif defined(__aarch64__)
+  return n == 215 || n == 216 || n == 222 || n == 226 || n == 233;
+#else
+  (void)n;
   return 0;
+#endif
 }
-
 
 /* unknown Linux system call: fail with -ENOSYS, as Linux does, so that
-   libcs and runtimes can fall back. Report each number once. */
+   libcs and runtimes can fall back. Report each number once. A memory
+   call, an older MyNOS's program's: ended (SIGSYS), said each time */
 int32_t _linux_syscall_NOTIMPLEMENTED(uint32_t syscall_id) {
   static uint32_t reported[512 / 32];
+  if (older_generation_call(syscall_id)) {
+    printk("process ");
+    print_uint(CURRPID);
+    printk(": Linux memory call ");
+    print_uint(syscall_id);
+    printk(", an older MyNOS's (built for 1.0): ended (SIGSYS)\n");
+    killProcess(SIGNAL_STATUS(SIGSYS));
+    sched();
+  }
   if (syscall_id >= 512 ||
       !(reported[syscall_id / 32] & (1u << (syscall_id % 32)))) {
     if (syscall_id < 512)
@@ -517,68 +543,6 @@ int _linux_syscall_getppid() {
   return processTable[currProcess]->ppid;
 }
 
-int _linux_syscall_munmap(void *start, size_t length) {
-  uint32_t npages;
-#ifdef DEBUG
-  printk("munmap: ");
-  print_ulong_hex((long32_t)start);
-  print_char(' ');
-  print_long((long32_t)length);
-  print_char('\n');
-#endif
-  if (length == 0 || (vaddr_t)start < USER_AREA_START ||
-      (vaddr_t)start + length < (vaddr_t)start ||
-      (vaddr_t)start + length > USER_AREA_END)
-    return -22;
-  npages = (length - 1) / PAGE_SIZE + 1;
-  /* the RAM disk is every process's: not to be unmapped (mynos-q5b) */
-  if (__OS_touchesRamdisk((vaddr_t)start, npages * PAGE_SIZE))
-    return -22;
-  if (__OS_releasePages(start, npages, 1, 1) == NULL)
-    return -1;
-  return 0;
-}
-
-/* mmap2 (192) passes the arguments in registers: args points to them on
-   the kernel stack (the system call entry pushed them); the old mmap (90)
-   passes a pointer to a struct in the process's memory */
-void * _linux_syscall_mmap(struct mmap_args * args);
-
-void * _linux_syscall_old_mmap(struct mmap_args * args) {
-  if (!__mem_userArea(args, sizeof *args)) return (void *)-14;
-  return _linux_syscall_mmap(args);
-}
-
-void * _linux_syscall_mmap(struct mmap_args * args) {
-  uint32_t npages;
-  void * ret;
-
-  if (args->length == 0) return (void *)-22;
-  npages = (args->length - 1) / PAGE_SIZE + 1;
-  ret =__OS_askPages(npages, 0, PF_READWRITE | PF_USER);
-  if (ret == NULL)
-    ret = (void *)-12; /* -ENOMEM: libcs test for -4095..-1, not NULL */
-
-#ifdef DEBUG
-  printk("mmap: ");
-  print_long((long32_t)args->start);
-  print_char(' ');
-  print_long((long32_t)args->length);
-  print_char(' ');
-  print_long((long32_t)args->prot);
-  print_char(' ');
-  print_long((long32_t)args->flags);
-  print_char(' ');
-  print_long((long32_t)args->fd);
-  print_char(' ');
-  print_long((long32_t)args->offset);
-  printk(" = ");
-  print_uint_hex(ret);
-  print_char('\n');
-#endif //DEBUG
-
-  return ret;
-}
 
 /* the child's only thread: a copy of the calling one */
 static tss_t * copyThread(process_descriptor_t * ddest,
@@ -607,9 +571,9 @@ int _linux_syscall_fork() {
 	  processTable[currProcess],
 	  sizeof(process_descriptor_t));
 
-  /* copy the linear space map */
-  processTable[PSLOT(new_pid)]->lmemmap = 
-    __lmt_copyList(processTable[currProcess]->lmemmap);
+  /* the parent's regions (kmalloc failing: the child gets none, its
+     faults end it; the system goes on) */
+  rg_copy(&processTable[PSLOT(new_pid)]->regions, &processTable[currProcess]->regions);
 
   /* initialize the channel and port lists */
   listInit(processTable[PSLOT(new_pid)]->channelList);
@@ -626,6 +590,11 @@ int _linux_syscall_fork() {
   TRACE(TRACE_SPAWN, CURRPID, new_pid, -1, 0, 0, processTable[PSLOT(new_pid)]->name,
 	kstrlen(processTable[PSLOT(new_pid)]->name));
   processTable[PSLOT(new_pid)]->isAlive = 1;
+  /* the pages of the parent's regions marked MADV_DONTFORK: not the
+     child's (its map has none of them; the fork copied their entries).
+     (Its pid and isAlive set: the external entries need them; the child
+     has not run yet, its frame is made below) */
+  region_forkDrop(new_pid);
   processTable[PSLOT(new_pid)]->exitStatus = 0;
   processTable[PSLOT(new_pid)]->cpuTicks = 0;
   processTable[PSLOT(new_pid)]->faultsAlloc = 0;

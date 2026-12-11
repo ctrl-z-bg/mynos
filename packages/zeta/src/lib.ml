@@ -401,6 +401,111 @@ let emit_spawn em x y =
 (* a chance of 1 in n: rand's low bits for a power of 2 *)
 let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) else Printf.sprintf "rand(%d) == 0" n
 
+(* an actor of an isometric world (SPEC C14, mynos-ovtn.1): `actor Hero
+   iso walker picture P [height h] [foot f] [x X y Y z Z] [speed n]
+   [jump j] [slot k]`: its place in the world's units (wx, wy, wz), and
+   act_(): the stick moves it along x and y where its box is free, fire
+   jumps it (j frames, 2 units each) from what it stands on, it falls
+   onto what is under it, and it is placed in the world (object k) when
+   it moved. Its own update, if it has one, calls act_(); the game calls
+   W.update() once a frame, after its actors' *)
+let iso_actor decls dline (a : actor) =
+  let w = match List.find_map (fun d -> match d.d with World w when w.wkind = "iso" -> Some w.wname | _ -> None) decls with
+    | Some w -> w | None -> err dline "%s: an iso actor needs a world W = iso" a.aname in
+  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps"; "stride" ] in
+  let num k d = match List.assoc_opt k a.aopts with Some (Some e) -> int_of dline e | Some None -> err dline "%s: %s N" a.aname k | None -> d in
+  (match List.assoc_opt "iso" a.aopts with
+   | Some (Some { e = Name "walker"; _ }) -> ()
+   | _ -> err dline "%s: iso walker (the others: not yet)" a.aname);
+  if a.amax <> None then err dline "%s: an iso walker is a singleton, for now" a.aname;
+  let pic = match List.assoc_opt "picture" a.aopts with
+    | Some (Some { e = Name p; _ }) -> p | _ -> err dline "%s: iso walker picture P (an object's picture of %s)" a.aname w in
+  let h = num "height" 20 and f = num "foot" 12 and speed = num "speed" 1 and jump = num "jump" 10 and slot = num "slot" 0 in
+  if slot < 0 || slot > 7 then err dline "%s: slot 0 to 7" a.aname;
+  (* turns: P is the first of four pictures, one for each way it faces: +y
+     (down-left on the screen), +x (down-right), -x (up-left), -y
+     (up-right); steps N: each of them the first of N, in turn as it walks
+     (a frame every 6; stride S: the first standing, the others the walk,
+     the next every S units walked, the feet keeping to the ground, still
+     when it pushes against a wall) *)
+  let turns = match List.assoc_opt "turns" a.aopts with
+    | Some None -> true | None -> false | Some (Some _) -> err dline "%s: turns (no value)" a.aname in
+  let steps = num "steps" 1 in
+  if steps < 1 || steps > 8 then err dline "%s: steps 1 to 8" a.aname;
+  let stride = num "stride" 0 in
+  if stride < 0 || stride > 32 then err dline "%s: stride 1 to 32" a.aname;
+  if stride > 0 && steps < 2 then err dline "%s: stride S with steps N (2 or more)" a.aname;
+  let paced = if stride > 0 then "; pace += 1" else "" in
+  let picture = Printf.sprintf "%s%s%s" pic
+      (if turns then Printf.sprintf " + look * %d" steps else "")
+      (if steps > 1 then " + step" else "") in
+  let facing = if not turns && steps = 1 then "" else Printf.sprintf {|
+        let was: u8 = look * %d + step
+        if move.y > 0: look = 0
+        elif move.y < 0: look = 3
+        elif move.x > 0: look = 1
+        elif move.x < 0: look = 2
+%s
+        if look * %d + step != was: moved = true|} steps
+      (if stride > 0 then Printf.sprintf {|
+        if pace >= %d:
+            pace -= %d
+            step += 1
+            if step >= %d: step = 1
+        if move.x == 0 and move.y == 0:
+            pace = 0
+            step = 0|} stride stride steps
+       else Printf.sprintf {|
+        if move.x != 0 or move.y != 0:
+            pace += 1
+            if pace >= 6:
+                pace = 0
+                step += 1
+                if step >= %d: step = 0
+        else:
+            pace = 0
+            step = 0|} steps) steps in
+  let text = Printf.sprintf {|actor %s:
+    wx: u8 = %d
+    wy: u8 = %d
+    wz: u8 = %d
+    up: u8
+    shown: bool
+    moved: bool
+    look: u8
+    step: u8
+    pace: u8
+    proc act_():
+        moved = not shown
+        repeat %d:
+            if move.x > 0 and %s.free(wx + 1, wy, wz, %d, %d, %d): wx += 1; moved = true%s
+            if move.x < 0 and %s.free(wx - 1, wy, wz, %d, %d, %d): wx -= 1; moved = true%s
+            if move.y > 0 and %s.free(wx, wy + 1, wz, %d, %d, %d): wy += 1; moved = true%s
+            if move.y < 0 and %s.free(wx, wy - 1, wz, %d, %d, %d): wy -= 1; moved = true%s
+        if pressed fire and up == 0 and wz == %s.floor(wx, wy, wz, %d, %d): up = %d
+        if up > 0:
+            up -= 1
+            if %s.free(wx, wy, wz + 2, %d, %d, %d): wz += 2; moved = true
+            else: up = 0
+        elif wz > %s.floor(wx, wy, wz, %d, %d):
+            wz -= 1
+            moved = true%s
+        if moved:
+            %s.place(%d, %s, wx, wy, wz)
+            shown = true
+    update:
+        act_()
+|} a.aname (num "x" 16) (num "y" 16) (num "z" 0) speed w f f h paced w f f h paced w f f h paced w f f h paced w f f jump w f f h w f f facing w slot picture in
+  match parse_text text with
+  | [ { d = Actor g; _ } ] ->
+    let mine m = List.exists (fun (x : proc) -> x.name = m) a.methods in
+    let declared n = List.exists (fun (x, _, _) -> x = n) a.fields in
+    { dline; d = Actor { a with
+        aopts = List.filter (fun (k, _) -> not (List.mem k ours)) a.aopts;
+        fields = List.filter (fun (n, _, _) -> not (declared n)) g.fields @ a.fields;
+        methods = List.filter (fun (m : proc) -> not (mine m.name)) g.methods @ a.methods } }
+  | _ -> err dline "%s: the iso walker's text" a.aname
+
 let expand_actor ctx (dline : int) (a : actor) =
   let flags = List.filter_map (fun (k, v) -> if v = None then Some k else None) a.aopts in
   let platformer = List.mem "platformer" flags in
@@ -4081,7 +4186,8 @@ let expand ?(target = "msx1") (decls : decl list) =
         k
       | (_, l) :: _ -> err l "tick every N (one line)");
   let world = List.find_map (fun d -> match d.d with
-      | World w -> Some w.wname | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
+      | World w when w.wkind <> "iso" -> Some w.wname
+      | Object (n, ("BitmapWorld" | "BitmapScroll"), _, _) -> Some n | _ -> None) decls in
   let pal_files = List.filter_map (fun d -> match d.d with
       | Asset ("palette", n, "pal", f, _) -> Some (n, f) | _ -> None) decls in
   let mirrored = List.filter_map (fun d -> match d.d with
@@ -4454,6 +4560,7 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Object (n, "HudLayer", _, opts) -> parse_text (hud_layer_text d.dline n opts)
       | Block ("effect", t, _) -> parse_text (effect_text d.dline t)
       | Actor f when List.mem_assoc "__formation" f.aopts -> formation_text decls d.dline f
+      | Actor a when List.mem_assoc "iso" a.aopts -> [ iso_actor decls d.dline a ]
       | Actor a ->
         let a = fire_rewrite aims newaims a in
         let a', extra = expand_actor ctx d.dline a in

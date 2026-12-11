@@ -308,6 +308,27 @@ static int mse_mode(int argc, char ** argv)
       printf("\n");
     }
   }
+  /* played again, each one removed meanwhile: the sound and the video end
+     (mediad read the removed tracks at the next seek); a new session's */
+  memset(&m, 0, sizeof m);
+  if (mse_attach(&m, ms, &err) == 0 && media_open(&m, "") == MEDIA_OK) {
+    struct vpacket pk;
+    size_t need;
+    int ra, rv;
+    for (i = 0; i < nsb; i++) {
+      out_free(&o);
+      nums[0] = sbs[i]; a.nn = 1; a.nb = 0;
+      mse_call(1, 1, "sbRemove", &a, &o);
+    }
+    media_seek(&m, 0, 1, &need);
+    ra = m.codec ? media_decode(&m) : MEDIA_END;
+    memset(&pk, 0, sizeof pk);
+    rv = m.fmt->video ? m.fmt->video(&m, &pk) : MEDIA_END;
+    printf("mse: SourceBuffers removed while played: sound %s, video %s\n",
+           ra == MEDIA_END ? "ended" : "not ended", rv == MEDIA_END ? "ended" : "not ended");
+    if (ra != MEDIA_END || rv != MEDIA_END) bad = 1;
+    media_close(&m);
+  }
   out_free(&o);
   return bad;
 }

@@ -122,7 +122,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h webaudio.h
+HEADERS = media.h webaudio.h camera.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
 
 all: mediad obj/mediatool obj/watest obj/vtest
 
@@ -200,8 +200,9 @@ $(eval $(call LIBRARIES,obj,$(CC),$(CXX_MYNOS)))
 $(eval $(call LIBRARIES,host,cc,$(CXX_HOST)))
 
 # (and the Web Audio API's graph: webaudio.c, webaudio/1)
-mediad: obj/mediad.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
-	$(CC) obj/mediad.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
+# (and the camera: camera.c, camera/1's client)
+mediad: obj/mediad.o obj/webaudio.o obj/camera.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediad.o obj/webaudio.o obj/camera.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
 
 # a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's
 obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a

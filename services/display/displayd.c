@@ -67,6 +67,8 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXWIN 32
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
+#include "igfx.h"
+
 #define FONT "/terminus16.psf"
 #define FONT_BOLD "/terminus16-bold.psf"
 
@@ -285,8 +287,12 @@ static void vgpu_off(void)
    here, the picture drawn straight in it; given back at the end, the
    kernel's text console drawn again ---- */
 
-static int pifb = 0;                     /* the screen is a Pi's */
-#ifdef __aarch64__
+static int pifb = 0;                     /* the screen is a Pi's (or a PC's firmware's) */
+/* a PC's firmware's framebuffer (UEFI's GOP, Multiboot2's: mynos-gx3x.1;
+   arch/x86_64/fbcon.c), through the same call: its mode is the
+   firmware's, fixed (op 3 says it), the session at that size */
+static int pifb_fixed = 0;
+#if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
 
@@ -301,7 +307,7 @@ static int pifb_mode(void)
     return -1;
   }
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
-    void * m = mynos_mapPhysical(out[0], (out[1] + 4095) / 4096);
+    void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
     if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
     pifb_map = m;
     pifb_phys = out[0];
@@ -311,10 +317,34 @@ static int pifb_mode(void)
 }
 
 static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
+
+/* the screen's own size, if it is fixed (a PC's firmware's): 0 */
+static int pifb_size(int * w, int * h)
+{
+  unsigned long out[3];
+  if (mynos_piScreen(3, 0, 0, out) != 0) return -1;
+  *w = (int)out[0];
+  *h = (int)out[1];
+  return 0;
+}
+
+#ifdef __aarch64__
+/* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
+   config.txt says hdmi_blanking=1; refused, the picture is black */
+static void pifb_blank(int on)
+{
+  unsigned int b[7] = { sizeof b, 0, 0x40002, 4, 0, on ? 1 : 0, 0 };
+  mynos_piFirmware(b, sizeof b);
+}
+#else
+static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
+#endif
 #else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
+static void pifb_blank(int on) { (void)on; }
+static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
 #endif
 
@@ -530,6 +560,21 @@ static long now_ms(void)
   return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
 
+/* nobody at the keyboard or the mouse (wait_idle, mynos-o31g): when the
+   last one touched them, in seconds (milliseconds wrap on i386 after 24
+   days); one program waits, for idle_for seconds. The screen off
+   (screen_off): the picture is composed, for the viewers, not shown */
+static long last_input = 0;
+static int idle_waiter = -1, idle_for = 0;
+static int screen_dark = 0;
+
+static long now_s(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
+}
+
 static struct window * find(int id)
 {
   int i;
@@ -569,6 +614,7 @@ static const struct menu_item menu[] = {
   { "Ask MyNOS", "/ask.byte" },
   { "Approvals", "/approvals.byte" },
   { "Agents", "/agents.byte" },
+  { "Clipboard", "/copied.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Reboot", "/shutdown.byte", "-r" },
@@ -614,13 +660,16 @@ static int drawn_shape;
 /* the volume (soundd's), left of the clock, when there is sound */
 #define VOL_W 64
 #define VOL_X (W - 8 * 8 - 24 - VOL_W)
-#define VP_W 88
+/* its panel: the volume's slider; the microphone's beside it when there
+   is a microphone (sound/1's input_volume) */
+#define VP_W (mic_level >= 0 ? 176 : 88)
 #define VP_X (VOL_X + VOL_W / 2 - VP_W / 2)
 #define VP_H 176
 #define VP_T0 (TOP + 36)                 /* the slider: from 100 at the top */
 #define VP_T1 (TOP + VP_H - 28)          /* to 0 at the bottom */
 static int volume_level = -1;            /* -1: no sound service */
-static int volume_open = 0, volume_drag = 0;
+static int mic_level = -1;               /* -1: no microphone */
+static int volume_open = 0, volume_drag = 0;   /* volume_drag: 1 the volume's, 2 the microphone's */
 /* the network (mynos-7l5y), left of the volume (or of the clock): an
    icon that says whether MyNOS is on the Internet, on a local network
    only, or on none; a click, a panel with the details. A thread of its
@@ -884,24 +933,31 @@ static void draw_desktop(void)
   }
 }
 
-/* the volume's panel, under the bar: a slider */
-static void draw_volume(void)
+/* the volume's panel, under the bar: a slider, the microphone's beside it */
+static void slider(int cx, int level, const char * label)
 {
-  int y = VP_T1 - (VP_T1 - VP_T0) * volume_level / 100, cx = VP_X + VP_W / 2;
+  int y = VP_T1 - (VP_T1 - VP_T0) * level / 100;
   char v[16];
-  fill(VP_X, TOP, VP_X + VP_W, TOP + VP_H, C_MENU);
-  fill(VP_X, TOP + VP_H, VP_X + VP_W, TOP + VP_H + 1, C_BORDER);
-  text(VP_X + 12, TOP + 8, "Volume", 8, C_MENU_TEXT, 1);
+  text(cx - 4 * (int)strlen(label), TOP + 8, label, 8, C_MENU_TEXT, 1);
   fill(cx - 3, VP_T0, cx + 3, VP_T1, 0xC0C8D0);
   fill(cx - 3, y, cx + 3, VP_T1, C_TITLE_ON);
   fill(cx - 12, y - 4, cx + 12, y + 4, C_ACCENT);
-  snprintf(v, sizeof v, "%d%%", volume_level);
+  snprintf(v, sizeof v, "%d%%", level);
   text(cx - 4 * (int)strlen(v), VP_T1 + 6, v, 5, C_MENU_TEXT, 0);
 }
 
-/* sound/1's volume (case 6): set it (0 to 100) or ask it (-1); -1 when
-   there is no sound service, or it does not answer within half a second */
-static int sound_volume(int level)
+static void draw_volume(void)
+{
+  fill(VP_X, TOP, VP_X + VP_W, TOP + VP_H, C_MENU);
+  fill(VP_X, TOP + VP_H, VP_X + VP_W, TOP + VP_H + 1, C_BORDER);
+  slider(VP_X + 44, volume_level, "Volume");
+  if (mic_level >= 0) slider(VP_X + 132, mic_level, "Mic");
+}
+
+/* a sound/1 request with one int or none (14, input: its channels
+   answered): its first int (14: its second); -1 when there is no sound
+   service, or it does not answer within half a second */
+static int sound_ask(int kind, int level)
 {
   wire_writer w;
   wire_reader r;
@@ -911,8 +967,8 @@ static int sound_volume(int level)
   if (port < 0) return -1;
   wire_writer_init(&w);
   wire_put_cstring(&w, "sound/1");
-  wire_put_int(&w, 6);
-  wire_put_int(&w, level);
+  wire_put_int(&w, kind);
+  if (kind != 14) wire_put_int(&w, level);
   if (w.error || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(&w); return -1; }
   mynos_send(ch, w.buf, w.len, 0);
   wire_writer_free(&w);
@@ -921,11 +977,20 @@ static int sound_volume(int level)
   wire_reader_init(&r, msg->start, msg->size);
   if (wire_get_int(&r) == 0) {
     v = wire_get_int(&r);
+    if (kind == 14) v = wire_get_int(&r);
     if (!r.error) res = (int)v;
   }
   mynos_freeMsg(&msg);
   return res;
 }
+
+/* sound/1's volume (case 6): set it (0 to 100) or ask it (-1); -1 when
+   there is no sound service */
+static int sound_volume(int level) { return sound_ask(6, level); }
+
+/* the microphone's level (input_volume, case 20), when there is a
+   microphone (input, case 14: its channels): -1 when there is none */
+static int mic_volume(int level) { return sound_ask(14, 0) > 0 ? sound_ask(20, level) : -1; }
 
 /* a request to a service, its reply within ms: 0 and *m (to free), or
    -1 (no such service, no answer) */
@@ -1174,6 +1239,8 @@ static void draw_pointer(void)
 {
   int r, c, k0 = pointer_kind();
   drawn_shape = k0;
+  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's) */
+  if (igfx_cursor_live()) return;      /* (the hardware's is the pointer) */
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
       char k = pointer_shapes[k0][r][c];
@@ -1216,6 +1283,7 @@ static void compose(int x0, int y0, int x1, int y1)
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
+    igfx_cursor_hide();                  /* (its own pointer, if any) */
     full_geometry(w, &k, &ox, &oy);
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
@@ -1280,10 +1348,32 @@ static void compose(int x0, int y0, int x1, int y1)
   if (net_open) draw_net();
   draw_pointer();
   }
-  for (y = y0; y < y1; y++)
-    memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
-  if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  if (!screen_dark) {
+    for (y = y0; y < y1; y++)
+      memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
+    if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  }
   viewers_damage(x0, y0, x1, y1);
+}
+
+static void set_dark(int on)
+{
+  if (!active || on == screen_dark) return;
+  screen_dark = on;
+  if (on) igfx_cursor_hide();
+  if (on) {
+    memset(fb, 0, (size_t)W * H * 4);
+    if (vgpu) vgpu_flush(0, 0, W, H);
+  }
+  if (pifb) pifb_blank(on);
+  if (!on) compose(0, 0, W, H);
+}
+
+/* a key, the pointer or the wheel: somebody is there */
+static void input_seen(void)
+{
+  last_input = now_s();
+  if (screen_dark) set_dark(0);
 }
 
 static void compose_window(struct window * w)
@@ -1521,9 +1611,11 @@ static int release_text(const unsigned char * s, int n, char * text);
    CONSOLE_SCANCODES): to the focused window (under the lock). 1: the
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
+static void cycle_focus(int back);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
+  input_seen();
   /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the session
      ends, as the menu's last item (a screen without a mouse: a
      Raspberry Pi's, for now) */
@@ -1531,6 +1623,18 @@ static int deliver_key(const unsigned char * k, int len)
     end_session();
     return 1;
   }
+  /* Alt+Tab, Alt+Shift+Tab (consoled's and vncd's ESC [ 9 ; 3 u, ; 4 u,
+     CSI u): another window's focus (mynos-jiee); their releases nothing */
+  if (len == 6 && (!memcmp(k, "\033[9;3u", 6) || !memcmp(k, "\033[9;4u", 6))) {
+    cycle_focus(k[4] == '4');
+    return 0;
+  }
+  if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
+  /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
+     where displayd drives it (Intel's Gen9, mynos-gx3x.10) */
+  if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
+      igfx_backlight(k[5] == 'A' ? 1 : -1) >= 0)
+    return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -1585,6 +1689,31 @@ static void set_focus(int slot)
     compose_window(&win[slot]);
   }
   BAR_CHANGED();
+}
+
+/* Alt+Tab: the top window sent to the bottom, the one under it raised
+   and focused (each Alt+Tab another, every window in turn); with Shift
+   (back) the bottom one raised. Windows not shown yet are passed over;
+   nothing while a window has the whole screen. */
+static void cycle_focus(int back)
+{
+  int i, n, top, down;
+  if (fullscreen >= 0 || norder == 0) return;
+  if (back) {
+    for (i = 0; i < norder; i++)
+      if (win[order[i]].shown) { set_focus(order[i]); return; }
+    return;
+  }
+  down = order[norder - 1];
+  for (n = 0; n < norder; n++) {
+    top = order[norder - 1];
+    for (i = norder - 1; i > 0; i--) order[i] = order[i - 1];
+    order[0] = top;
+    if (win[order[norder - 1]].shown) break;
+  }
+  if (order[norder - 1] == down) return;   /* one window shown: itself */
+  set_focus(order[norder - 1]);
+  if (win[down].used && win[down].shown) compose_window(&win[down]);   /* now under the others */
 }
 
 static void remove_window(int slot)
@@ -1672,6 +1801,7 @@ static void start_session(int w, int h)
     pthread_mutex_lock(&lock);
   }
   if (active) return;
+  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -1697,11 +1827,26 @@ static void start_session(int w, int h)
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
   active = 1;
+  screen_dark = 0;
+  last_input = now_s();
   menu_open = 0;
   compose(0, 0, W, H);
   viewers_all();
   keys_running = 1;
   pthread_create(&t, NULL, keys_thread, NULL);
+}
+
+/* wait_idle's answer: 1 nobody there for so long; 0 the session ended,
+   or another program waits instead */
+static void idle_answer(int idle)
+{
+  wire_writer o;
+  if (idle_waiter < 0) return;
+  wire_writer_init(&o);
+  wire_reply_ok(&o);
+  wire_put_bool(&o, idle);
+  send_reply(idle_waiter, &o);
+  idle_waiter = -1;
 }
 
 static void end_session(void)
@@ -1710,14 +1855,26 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   fullscreen = -1;
+  if (screen_dark) set_dark(0);
+  idle_answer(0);
   active = 0;
   viewers_all();
+  igfx_cursor_hide();
   if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
 
 /* ---- resizing ---- */
+
+/* the largest window a program may ask for: the screen less its frame, but
+   never less than 1280 x 960: programs are written for 1024 x 768 and more,
+   and on a netbook's smaller screen (the N510's: GRUB's VBE mode, 800 x 600
+   or less) a window bigger than the screen is shown cropped, at the top
+   left, moved by its title, not refused ("bad size": every program but the
+   Clock died there, 12-10) */
+#define WIN_MAX_W (W - 2 > 1280 ? W - 2 : 1280)
+#define WIN_MAX_H (H - TOP - TITLE - 2 > 960 ? H - TOP - TITLE - 2 : 960)
 
 /* the largest content a window can have where it stands */
 static int max_w(struct window * w) { return W - 1 - w->x; }
@@ -1779,15 +1936,17 @@ static void set_zoom(struct window * w, int k)
   compose_window(w);
 }
 
-#define VOLUME_CHANGED() compose(VP_X < VOL_X ? VP_X : VOL_X, 0, VP_X + VP_W + 1, TOP + VP_H + 2)
+#define VOLUME_CHANGED() compose(VOL_X + VOL_W / 2 - 88, 0, VOL_X + VOL_W / 2 + 89, TOP + VP_H + 2)
 
-/* the volume from the slider's height */
-static void volume_at(int y)
+/* the volume (which 1) or the microphone's level (2) from its slider's
+   height */
+static void volume_at(int which, int y)
 {
   int v = (VP_T1 - y) * 100 / (VP_T1 - VP_T0), got;
   if (v < 0) v = 0;
   if (v > 100) v = 100;
-  if ((got = sound_volume(v)) >= 0) volume_level = got;
+  if (which == 2) { if ((got = mic_volume(v)) >= 0) mic_level = got; }
+  else if ((got = sound_volume(v)) >= 0) volume_level = got;
   VOLUME_CHANGED();
 }
 
@@ -1796,6 +1955,7 @@ static void volume_at(int y)
 static void pointer_to(int x, int y, int buttons)
 {
   int ox = px, oy = py, changed = buttons ^ pbuttons, slot;
+  if (active && (x != px || y != py || changed)) input_seen();
   if (x < 0) x = 0;
   if (y < 0) y = 0;
   if (x > W - 1) x = W - 1;
@@ -1880,12 +2040,15 @@ static void pointer_to(int x, int y, int buttons)
 
   /* the volume's panel: the slider follows the pointer while held */
   if (volume_drag) {
-    if (buttons & 1) { if (y != oy) volume_at(y); }
+    if (buttons & 1) { if (y != oy) volume_at(volume_drag, y); }
     else volume_drag = 0;
   }
   if ((changed & 1) && (buttons & 1) && volume_open) {
     if (x >= VP_X && x < VP_X + VP_W && y >= TOP && y < TOP + VP_H) {
-      if (y >= VP_T0 - 10 && y <= VP_T1 + 10) { volume_drag = 1; volume_at(y); }
+      if (y >= VP_T0 - 10 && y <= VP_T1 + 10) {
+        volume_drag = mic_level >= 0 && x >= VP_X + VP_W / 2 ? 2 : 1;
+        volume_at(volume_drag, y);
+      }
       return;
     }
     volume_open = 0;                               /* a click elsewhere: closed */
@@ -1895,6 +2058,7 @@ static void pointer_to(int x, int y, int buttons)
              y < TOP && x >= VOL_X && x < VOL_X + VOL_W) {
     int got = sound_volume(-1);
     if (got >= 0) volume_level = got;
+    mic_level = mic_volume(-1);
     volume_open = 1;
     VOLUME_CHANGED();
     return;
@@ -1976,6 +2140,12 @@ static void pointer_to(int x, int y, int buttons)
     was_inside = inside;
   }
   if (menu_open) compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
+  if (igfx_cursor_live()) {            /* a move: the cursor's register, no redraw */
+    int k0 = pointer_kind();
+    drawn_shape = k0;
+    igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
+    return;
+  }
   compose(ox - PHX, oy, ox - PHX + PW, oy + PH);
   compose(px - PHX, py, px - PHX + PW, py + PH);
 }
@@ -1986,12 +2156,15 @@ static void wheel(int dz)
 {
   int slot;
   if (!active || dz == 0) return;
+  input_seen();
   if (volume_level >= 0 && ((py < TOP && px >= VOL_X && px < VOL_X + VOL_W) ||
       (volume_open && px >= VP_X && px < VP_X + VP_W && py < TOP + VP_H))) {
-    int v = volume_level - 5 * dz, got;
+    int mic = volume_open && py >= TOP && mic_level >= 0 && px >= VP_X + VP_W / 2;
+    int v = (mic ? mic_level : volume_level) - 5 * dz, got;
     if (v < 0) v = 0;
     if (v > 100) v = 100;
-    if ((got = sound_volume(v)) >= 0) volume_level = got;
+    if (mic) { if ((got = mic_volume(v)) >= 0) mic_level = got; }
+    else if ((got = sound_volume(v)) >= 0) volume_level = got;
     VOLUME_CHANGED();
     return;
   }
@@ -2314,7 +2487,7 @@ static int utf8_put(unsigned int u, char * out)
 
 /* a release (ESC [ n ; mod:3 final, CONSOLE_RELEASES): the text its key's
    press sent, into text; 0 if the key is not a release. mod 1: none, 2:
-   Shift (an arrow, Home, End: ESC [ 1 ; 2 A...) */
+   Shift (an arrow, Home, End: ESC [ 1 ; 2 A...; a function key: ESC [ 13 ; 2 ~) */
 static int release_text(const unsigned char * s, int n, char * text)
 {
   unsigned int num = 0;
@@ -2331,6 +2504,8 @@ static int release_text(const unsigned char * s, int n, char * text)
   else if (mod == 1 && final == '~') snprintf(text, 32, "\033[%u~", num);
   else if (mod == 1 && final >= 'A' && final <= 'H') snprintf(text, 32, "\033[%c", final);
   else if (final >= 'A' && final <= 'H') snprintf(text, 32, "\033[1;%d%c", mod, final);
+  else if (final == '~') snprintf(text, 32, "\033[%u;%d~", num, mod);   /* (Shift-F3...) */
+  else if (final == 'u') snprintf(text, 32, "\033[%u;%du", num, mod);   /* (Ctrl-+...: CSI u) */
   else return 0;
   return 1;
 }
@@ -2381,6 +2556,13 @@ static void * keys_thread(void * arg)
   }
   mynos_consoleKeyScancodes(0);
   mynos_consoleKeyReleases(0);
+  /* what was still queued for the session, Ctrl-Alt-End's own releases:
+     left there, the shell took "184k" as typed, now and then (mynos-0bvw.8).
+     Until nothing comes for 0.1 s (VTIME), or for a second: a key held */
+  {
+    long until = now_ms() + 1000;
+    while (read(0, buf, sizeof buf) > 0 && now_ms() < until) ;
+  }
   saved.c_lflag |= ICANON | ECHO;
   tcsetattr(0, TCSANOW, &saved);
   /* the console given back: now the session's end may be told */
@@ -2420,6 +2602,9 @@ static void * timer_thread(void * arg)
 	w->waiting = -1;
       }
     }
+    /* a window with the whole screen (a video, a game) is looked at */
+    if (fullscreen >= 0) last_input = now_s();
+    else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) idle_answer(1);
     for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
       if (views[i].used && views[i].waiting >= 0 && views[i].deadline && now >= views[i].deadline)
         reply_changes(&views[i]);
@@ -2452,9 +2637,13 @@ static void * timer_thread(void * arg)
     /* asked without the lock: soundd may take its time (up to half a
        second), and the pointer and the windows must not wait for it */
     if (ask_volume) {
-      int v = sound_volume(-1);
+      int v = sound_volume(-1), mv = v >= 0 ? mic_volume(-1) : -1;
       ask_volume = 0;
       pthread_mutex_lock(&lock);
+      if (mv != mic_level && !volume_drag) {        /* (a microphone came or went) */
+        mic_level = mv;
+        if (volume_open) VOLUME_CHANGED();
+      }
       if (v != volume_level && !volume_drag) {
         int was = volume_level;
         volume_level = v;
@@ -2550,6 +2739,13 @@ static const wire_request_doc requests[] = {
     "pixels, 0xRRGGBB, row after row; shown at once." },
   { 0, "resize_copy", "(window:I,width:I,height:I)", "U",
     "An attach_copy window's new size: its pixels white again, to put." },
+  { 0, "wait_idle", "seconds:I", "B",
+    "Wait until no key was pressed and the pointer did not move for so many seconds (a "
+    "window with the whole screen counts as somebody there): true; false if the session "
+    "ended, or another program waits instead (one at a time). Waits." },
+  { 0, "screen_off", "U", "U",
+    "The screen off, until a key, the pointer or the wheel (which goes where it would "
+    "have gone)." },
 };
 
 static void describe(int ch)
@@ -2611,7 +2807,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) {
       reply_error(ch, "no graphical session: start it with gui"); return;
     }
-    if (ww < 16 || hh < 16 || ww > W - 2 || hh > H - TOP - TITLE - 2) {
+    if (ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
       reply_error(ch, "bad size"); return;
     }
     for (i = 0; i < MAXWIN && win[i].used; i++) ;
@@ -2771,7 +2967,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     full = fullscreen >= 0 && w == &win[fullscreen];
-    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+    if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
     /* the pixels of the new size: the next message, shared */
@@ -3034,7 +3230,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     if (w->pix) { reply_error(ch, "resize_copy: not an attach_copy window"); return; }
     full = fullscreen >= 0 && w == &win[fullscreen];
-    if (ww < 16 || hh < 16 || ww > (full ? W : W - 2) || hh > (full ? H : H - TOP - TITLE - 2)) {
+    if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
     if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
@@ -3058,6 +3254,22 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
+  case 29: {                                       /* wait_idle */
+    int s = wire_get_int(&r);
+    END();
+    if (s < 1) { reply_error(ch, "wait_idle: from 1 second"); return; }
+    idle_answer(0);                      /* the one that waited before */
+    idle_waiter = ch;
+    idle_for = s;
+    if (!active) idle_answer(0);
+    break;
+  }
+  case 30:                                         /* screen_off */
+    END();
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    set_dark(1);
+    break;
   case 10: {                                       /* move */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
     int ox, oy;
@@ -3118,11 +3330,19 @@ int main(void)
     lfb = 0;
     vram = 16UL << 20;          /* what dmaAlloc gives in one piece */
   } else if (pifb_present()) {
+    int fw, fh;
     pifb = 1;
     lfb = 0;
     vram = 64UL << 20;          /* (the firmware says no if it has less) */
+    if (pifb_size(&fw, &fh) == 0) {        /* a PC's: the firmware's mode */
+      pifb_fixed = 1;
+      W = fw; H = fh;
+      vram = (unsigned long)fw * fh * 4;
+      mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
+      igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
+    }
   } else {
-    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's screen: no graphics\n");
+    mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
   back = malloc(W * H * 4);
@@ -3166,7 +3386,7 @@ int main(void)
     return 1;
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
-            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
+            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
 	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
 	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 

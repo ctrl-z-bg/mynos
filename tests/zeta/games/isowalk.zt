@@ -1,0 +1,36 @@
+# isowalk.zt: an isometric world's walker as the vocabulary has it (SPEC
+# C14, mynos-ovtn.1): `actor Hero iso walker`, the same moves as
+# isoroom.zt's game-written figure (the stick, against the blocks; falls;
+# fire jumps), in isoroom's room.
+# frames: 100
+# expect log: ready
+# scenario: blocked
+# On the pillar's row the hero walks right into the pillar: it stops with
+# its box against it, at x 52.
+# frames: 300
+# input: 30:DOWN 120:RIGHT 290:
+# expect log: at x 52 y 48 z 0
+# scenario: jump
+# Down to the step, blocked at y 52; a jump, moving on, onto it: z 12.
+# frames: 400
+# input: 30:DOWN 300:SPACE+DOWN 306:DOWN 330:
+# expect log: z 12
+game "Isowalk" for zx48, zx128
+
+world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" objects "isoroom/objects.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone
+    'f': tile
+
+actor Hero iso walker picture hero height 20 x 20 y 18 jump 10:
+    steps: u16                              # (its own fields and methods beside the walker's)
+
+main:
+    castle.draw(0)
+    spawn Hero()
+    log "ready"
+    loop:
+        wait frame
+        update all Hero
+        castle.update()
+        if ticks == 290: log "at x {} y {} z {}", hero.wx, hero.wy, hero.wz
+        if ticks == 390: log "z {}", hero.wz

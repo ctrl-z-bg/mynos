@@ -15,6 +15,10 @@
 #ifndef __WIFINET_H__
 #define __WIFINET_H__
 
+/* the services to use: wifid's ("wifi", "wifirx"), the default, or a USB
+   Ethernet adapter's (ucdcd: "usbnet", "usbnetrx"), the same protocol */
+void wifi_services(const char * service, const char * rx);
+
 /* wifid found (waited for up to wait_s seconds), its MAC address; wake
    is called (from another thread) when frames have come: 0, or -1 */
 int wifi_init(unsigned char mac[6], int wait_s, void (*wake)(void));

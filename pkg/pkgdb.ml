@@ -63,9 +63,9 @@ let size_text n =
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
    the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "1.0"
+let generation = "2.0"
 
-(* the index of its packages: index-1.0.json, index-1.1.json *)
+(* the index of its packages: index-1.0.json, index-2.0.json *)
 let index_name = "index-" ^ generation ^ ".json"
 
 (* a version's numbers, to compare: "1.0.1+977-next-f0de406a" (977 commits
@@ -84,7 +84,7 @@ let version_numbers v =
   | _ -> []
 
 (* whether this MyNOS is [v] or later: by its version, or by its
-   generation (a build of 1.1 before its tag calls itself 1.0.2+N) *)
+   generation (a build of 2.0 before its tag calls itself 1.0.1+N) *)
 let at_least v =
   let have = max (version_numbers (Mynos.version ())) (version_numbers generation) in
   match version_numbers v with [] -> false | want -> compare want have <= 0
@@ -108,7 +108,9 @@ let refusal gen min =
 
 type entry = {
   name : string;
-  version : string;
+  version : string;       (* a port's: the version it was ported from *)
+  revision : int;         (* a port's: MyNOS's changes to that version,
+                             1, 2...; 0: none (mynos-pjz1) *)
   description : string;
   license : string;
   archive : string;       (* its path, from the repository's root, or (a
@@ -127,6 +129,16 @@ type entry = {
 
 (* the processor this MyNOS runs on: "i386", "x86_64", "aarch64" *)
 let machine () = Machine.name ()
+
+(* a port's revision (mynos-pjz1): "revision", 0 when it is not there *)
+let revision_of v = match Json.member "revision" v with
+  | Json.Null -> 0
+  | r -> Json.to_int r
+
+(* a version as it is shown: a port's revision after its version, never
+   in it ("6.5.2, MyNOS revision 1"): the version stays its authors' *)
+let version_text v r =
+  if r > 0 then Printf.sprintf "%s, MyNOS revision %d" v r else v
 
 (* an optional list of strings: [] when the field is not there *)
 let strings k v =
@@ -156,7 +168,7 @@ let entries text =
     member "packages" v |> to_list |> List.filter_map (fun p ->
         let s k = member k p |> to_string_value in
         let so k = match member k p with Null -> "" | x -> to_string_value x in
-        let base = { name = s "name"; version = s "version"; description = s "description";
+        let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
                      native = false; compression = "none"; category = so "category";
@@ -242,6 +254,20 @@ let group cs category_of items =
       | [] -> []
       | xs -> [ (other, xs) ])
 
+(* the package is about WORD: in its name, its description or its
+   category's name or title, in any case (pkg search, the Packages
+   window's search field, mynos-c332) *)
+let about cs word e =
+  let w = String.lowercase_ascii word in
+  let has s =
+    let s = String.lowercase_ascii s in
+    let n = String.length w in
+    let rec go i = i + n <= String.length s && (String.sub s i n = w || go (i + 1)) in
+    go 0 in
+  let title = match List.find_opt (fun c -> c.id = e.category) cs with
+    | Some c -> c.id ^ " " ^ c.title | None -> e.category in
+  has e.name || has e.description || has title
+
 (* a category named by its name or its title, in any case *)
 let find_category cs word =
   let w = String.lowercase_ascii word in
@@ -298,6 +324,7 @@ type manifest = {
   needs : string list;         (* "depends" *)
   run : string list;           (* the window to start, and its arguments *)
   doc : string option;         (* a file of the package: its documentation *)
+  revision : int;              (* a port's revision (mynos-pjz1): 0, none *)
   native_kind : bool;          (* "kind": "native" *)
   native_for : string;         (* ... its programs' generation *)
   binaries : (string * string * string list * bool) list;
@@ -312,6 +339,9 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+  provides : string list;
+  (* the services it is a provider of: "NAME PROGRAM ARGS" lines (PROGRAM in
+     the package), in the system's place (doc/decisions/service-providers.md) *)
   on_install : string option;
   on_remove : string option;
   (* "scripts": {"install": FILE, "remove": FILE}, sh's, run by pkg once its
@@ -356,6 +386,7 @@ let manifest_of text =
     commands = (if native_kind then [] else strings "commands" v);
     libraries = strings "libraries" v; needs = strings "depends" v; run;
     doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d));
+    revision = revision_of v;
     native_kind; native_for = made_for v;
     binaries = (match member "binaries" v with
         | Null -> []
@@ -364,6 +395,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
+    provides = strings "provides" v;
     on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }
@@ -395,6 +427,65 @@ let outdated name =
        | exception Sys_error _ -> None)
     | _ -> None in
   match gen with Some g when g <> generation -> gen | _ -> None
+
+(* {1 Services with more than one provider}
+   (doc/decisions/service-providers.md) *)
+
+(* a provider's name: its package, or the system's program *)
+let provider (i : Supervisor.info) =
+  if i.package <> "" then i.package
+  else
+    let f = Filename.basename (List.hd (String.split_on_char ' ' i.command)) in
+    Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
+
+(* the services a package may provide: init.rc's provide lines *)
+let providable () =
+  match read "/init.rc" with
+  | text -> List.filter_map (fun l ->
+      match String.split_on_char ' ' l with "provide" :: n :: _ -> Some n | _ -> None)
+      (String.split_on_char '\n' text)
+  | exception Sys_error _ -> []
+
+(* what a provider's state means, for the user *)
+let provider_state = function
+  | "running" -> "in use"
+  | "next" -> "from the next boot"
+  | "standby" -> "not in use"
+  | s -> s
+
+(* two packages' versions, the later the greater: their numbers and their
+   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
+   2026.4.0 after 2026.4) *)
+let compare_versions a b =
+  let digit c = c >= '0' && c <= '9' in
+  let parts s =
+    let n = String.length s in
+    let rec go i acc =
+      if i >= n then List.rev acc
+      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
+        let j = ref i in
+        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
+        while !j < n && same s.[!j] do incr j done;
+        let w = String.sub s i (!j - i) in
+        go !j ((match int_of_string_opt ("0u" ^ w) with
+            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
+      end else go (i + 1) acc in
+    go 0 [] in
+  compare (parts a) (parts b)
+
+(* whether the index's [e] is an upgrade of the installed package of its
+   name: a later version; the same one built again (another archive); any,
+   if it is a native package whose programs do not run on this MyNOS. Not an
+   older one: a package may be newer than the index (put on a card with the
+   system; mynos-g7ft). Whether it runs here is e.refused's to say *)
+let upgrades (e : entry) =
+  match installed e.name with
+  | None -> false
+  | Some (v, _) ->
+    (outdated e.name <> None && not (native e.name))
+    || (match compare_versions e.version v with
+        | 0 -> installed_hash e.name <> e.hash
+        | c -> c > 0)
 
 (* a program to start, as a package's "run" names it: in /disk/bin, or
    (a native package's) its absolute path *)

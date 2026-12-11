@@ -8,6 +8,7 @@ type _ request =
   | Realm : int -> int request
   | Call : int * string * string -> (bool * string * string) request
   | Sweep : unit request
+  | Contexts : int request
 
 let context_f = Wire.(field "context" int)
 let dom_f = Wire.(field "dom" string)
@@ -41,7 +42,11 @@ module Protocol = struct
       request 5 "sweep"
         "Free the contexts of programs that have ended, and their media at mediad, now (jsd's own main \
          thread asks it once it sees one gone; any request does it at most once a second)."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request ~safe:true 6 "contexts"
+        "How many contexts are open, once those of programs that have ended are freed (0: nobody uses \
+         the service: init may put another provider in its place)."
+        Wire.unit Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -55,6 +60,7 @@ module Protocol = struct
     | Realm c -> case 3; Wire.write w context_f c
     | Call (c, e, a) -> case 4; Wire.write w call_args (c, e, a)
     | Sweep -> case 5; Wire.write w Wire.unit ()
+    | Contexts -> case 6; Wire.write w Wire.unit ()
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -64,6 +70,7 @@ module Protocol = struct
     | 3 -> Request (Realm (Wire.read r context_f))
     | 4 -> let c, e, a = Wire.read r call_args in Request (Call (c, e, a))
     | 5 -> Wire.read r Wire.unit; Request Sweep
+    | 6 -> Wire.read r Wire.unit; Request Contexts
     | n -> raise (Wire.Error (Printf.sprintf "js: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -73,6 +80,7 @@ module Protocol = struct
     | Realm _ -> context_f
     | Call _ -> eval_reply
     | Sweep -> Wire.unit
+    | Contexts -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)
@@ -81,6 +89,10 @@ type t = I.client
 
 let connect () = I.connect "js"
 let call = I.call
+
+let contexts ?timeout () =
+  let s = I.open_session (connect ()) in
+  Fun.protect ~finally:(fun () -> I.close_session s) (fun () -> I.session_call ?timeout s Contexts)
 
 type context = { js : t; id : int }
 
@@ -100,4 +112,10 @@ let run c entry args =
   let ok, value, console = call c.js (Call (c.id, entry, args)) in
   { ok; value; console }
 
-let destroy c = try call c.js (Destroy c.id) with Ipc.Remote_error _ -> ()
+(* (busy: the service has as many requests waiting as it can have, as when a
+   page of twenty frames closes: asked again, or nobody ever frees it, nor the
+   runtime it shares with its page, mynos-lqqb) *)
+let rec destroy c =
+  match call c.js (Destroy c.id) with
+  | () | exception Ipc.Remote_error _ -> ()
+  | exception Mynos.Error (_, code) when Mynos.error_name code = "busy" -> Mynos.sleep 0.1; destroy c

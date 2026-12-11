@@ -1,6 +1,6 @@
 (* tmpfs: a writable filesystem in memory, the first MyNOS service written
    in OCaml. Programs see it as /tmp (the file functions of libmynos route
-   /tmp/NAME here as NAME). One flat directory; the files are lost when the
+   /tmp/NAME here as NAME, or DIR/NAME). The files are lost when the
    machine stops.
 
    Protocol: fs/1 (module Fs, mynos-lib/include/mynos_fs.h), typed IPC:
@@ -29,6 +29,7 @@ and waiting_read = { ch : int; fd : int; max : int; all : bool }
 
 type node = File of file | Pipe of pipe
           | Nowhere                 (* .null: sh's /dev/null *)
+          | Dir                     (* its entries: the names that start with its own *)
 
 (* an open file: its owner, its access and position *)
 type desc = {
@@ -41,15 +42,28 @@ type desc = {
   mutable last : string;           (* a pipe's: what its last read got *)
 }
 
+(* by their whole path from /tmp: "a.txt", "docs", "docs/b.txt" *)
 let files : (string, node) Hashtbl.t = Hashtbl.create 16
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 let () = Hashtbl.replace files ".null" Nowhere
 let pipes = ref false                        (* there may be some: look *)
 
-(* a name in the flat directory *)
-let valid_name n =
-  n <> "" && String.length n < 256 && not (String.contains n '/')
+(* the directory of a path, "" the first one *)
+let parent n = match String.rindex_opt n '/' with Some i -> String.sub n 0 i | None -> ""
+
+let is_dir n = n = "" || Hashtbl.find_opt files n = Some Dir
+
+(* a path that may be made: its parts are names, its directory is there *)
+let check_new n =
+  if n = "" || String.length n >= 256
+     || List.exists (fun p -> p = "" || p = "." || p = "..") (String.split_on_char '/' n)
+  then Fs.fail Fs.invalid;
+  if not (is_dir (parent n)) then
+    Fs.fail (if Hashtbl.mem files (parent n) then Fs.not_dir else Fs.not_found)
+
+let inside dir n = String.starts_with ~prefix:(dir ^ "/") n
+let below dir = Hashtbl.fold (fun n f l -> if inside dir n then (n, f) :: l else l) files []
 
 (* the open file fd of the caller *)
 let owned me fd =
@@ -87,7 +101,7 @@ let new_fd () =
 
 let do_open me name flags =
   let writable = flags land Fs.o_write <> 0 in
-  if not (valid_name name) then Fs.fail (if name = "" then Fs.is_dir else Fs.invalid);
+  if is_dir name then Fs.fail Fs.is_dir;
   let node =
     match Hashtbl.find_opt files name with
     | Some (Pipe _) when flags land Fs.o_mkpipe <> 0 -> Fs.fail Fs.exists
@@ -98,6 +112,7 @@ let do_open me name flags =
       Some n
     | Some p -> Some p
     | None when flags land Fs.o_creat <> 0 ->
+      check_new name;
       let f =
         if flags land Fs.o_mkpipe <> 0 then begin
           sweep ();
@@ -236,42 +251,68 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Read (fd, max) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> do_read d f max | Nowhere -> "" | Pipe _ -> Fs.fail Fs.invalid)
+       | File f -> do_read d f max | Nowhere -> "" | Pipe _ | Dir -> Fs.fail Fs.invalid)
     | Fs.Write (fd, data) ->
       let d = owned me fd in
       (match d.node with
        | File f -> do_write d f data | Nowhere -> String.length data
-       | Pipe _ -> Fs.fail Fs.read_only)
+       | Pipe _ | Dir -> Fs.fail Fs.read_only)
     | Fs.Seek (fd, offset, whence) ->
       let d = owned me fd in
       (match d.node with
        | File f -> do_seek d f offset whence
-       | Nowhere -> 0
+       | Nowhere | Dir -> 0
        | Pipe p -> let n = pipe_seek p d offset whence in serve_pipe d.node p; n)
-    | Fs.List "" ->                               (* one flat directory *)
-      List.sort compare (Hashtbl.fold (fun n f acc -> match f with
-          | File f -> (n, f.size) :: acc | _ -> acc) files [])
-    | Fs.List _ -> Fs.fail Fs.not_found
+    | Fs.List dir ->
+      if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
+      List.sort compare (Hashtbl.fold (fun n f acc ->
+          if parent n <> dir then acc
+          else match f with
+            | File f -> (Filename.basename n, f.size) :: acc
+            | Dir -> (Filename.basename n, -1) :: acc
+            | Pipe _ | Nowhere -> acc) files [])
     | Fs.Remove name ->
       (* files still open stay readable through their descriptors *)
       (match Hashtbl.find_opt files name with
-       | None -> Fs.fail Fs.not_found
+       | None -> Fs.fail (if name = "" then Fs.is_dir else Fs.not_found)
        | Some Nowhere -> Fs.fail Fs.denied
+       | Some Dir -> Fs.fail Fs.is_dir
        | Some _ -> Hashtbl.remove files name)
     | Fs.Rename (name, target) ->
       (match Hashtbl.find_opt files name with
-       | None -> Fs.fail Fs.not_found
-       | Some _ when not (valid_name target) -> Fs.fail Fs.invalid
+       | None -> Fs.fail (if name = "" then Fs.invalid else Fs.not_found)
        | Some Nowhere -> Fs.fail Fs.denied
-       | Some _ when Hashtbl.find_opt files target = Some Nowhere -> Fs.fail Fs.denied
+       | Some _ when target = name -> ()
        | Some f ->
+         check_new target;
+         (match f, Hashtbl.find_opt files target with
+          | _, Some Nowhere -> Fs.fail Fs.denied
+          | Dir, _ when inside name target -> Fs.fail Fs.invalid      (* into itself *)
+          | Dir, Some Dir -> if below target <> [] then Fs.fail Fs.not_empty
+          | Dir, Some _ -> Fs.fail Fs.not_dir
+          | _, Some Dir -> Fs.fail Fs.is_dir
+          | _, (Some _ | None) -> ());
+         let moved = if f = Dir then below name else [] in
          Hashtbl.remove files name;
-         Hashtbl.replace files target f)          (* replaces an existing one *)
-    | Fs.Mkdir _ | Fs.Rmdir _ -> Fs.fail Fs.invalid   (* flat *)
+         Hashtbl.replace files target f;          (* replaces an existing one *)
+         let from = String.length name in
+         List.iter (fun (n, _) -> Hashtbl.remove files n) moved;
+         List.iter (fun (n, f) ->
+             Hashtbl.replace files (target ^ String.sub n from (String.length n - from)) f) moved)
+    | Fs.Mkdir name ->
+      if is_dir name || Hashtbl.mem files name then Fs.fail Fs.exists;
+      check_new name;
+      Hashtbl.replace files name Dir
+    | Fs.Rmdir name ->
+      if name = "" then Fs.fail Fs.denied;
+      (match Hashtbl.find_opt files name with
+       | None -> Fs.fail Fs.not_found
+       | Some Dir -> if below name <> [] then Fs.fail Fs.not_empty else Hashtbl.remove files name
+       | Some _ -> Fs.fail Fs.not_dir)
     | Fs.Space ->
       (* in memory: what its files take, and the machine's free memory *)
       let used = Hashtbl.fold (fun _ f acc ->
-          acc + ((match f with File f -> f.size | Pipe p -> p.size | Nowhere -> 0) + 1023) / 1024)
+          acc + ((match f with File f -> f.size | Pipe p -> p.size | Nowhere | Dir -> 0) + 1023) / 1024)
           files 0 in
       let free = try (Mynos.stats ()).Mynos.free_pages * 4 with _ -> 0 in
       (used + free, free)

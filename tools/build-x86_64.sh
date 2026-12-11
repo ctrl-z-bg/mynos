@@ -2,7 +2,7 @@
 # MyNOS for x86-64 (doc/decisions/x86-64.md), built apart from the i386
 # build: the tracked sources copied into build/x86_64/tree, built there by
 # the dev-x86_64 container, so that the two architectures' objects never
-# mix. Usage: tools/build-x86_64.sh [make targets, as directories...]
+# mix. Usage: [TOOLCHAIN=0] tools/build-x86_64.sh [make targets, as directories...]
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$root/build/x86_64/tree
@@ -35,6 +35,15 @@ else
     script=$(sed -n "/^exec \"\$root\/tools\/in-container.sh\" dev sh -euc '/,/^'\$/p" "$root/tools/build-all.sh" |
              sed '1d;$d' | sed 's@^make -C mynos-core/kernel$@sh tools/build-kernel-x86_64.sh@')
 fi
-exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
+podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
     ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     mynos-dev-x86_64 sh -euc "$script"
+# a whole build: then the native compiler for pkg optimize (/disk/ocaml),
+# as a Raspberry Pi's card has it, built (about 15 minutes the first time,
+# binutils and OCaml downloaded; then only relinked) and put on the tree's
+# disk, unless it is there already (tools/toolchain-to-disk.sh);
+# TOOLCHAIN=0 leaves it out
+if [ $# -eq 0 ] && [ "${TOOLCHAIN:-1}" != 0 ]; then
+    ARCH=x86_64 "$root/tools/build-toolchain-mynos.sh"
+    ARCH=x86_64 BUILD=1 "$root/tools/toolchain-to-disk.sh"
+fi

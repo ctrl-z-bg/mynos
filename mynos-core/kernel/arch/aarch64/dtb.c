@@ -28,7 +28,7 @@
 #include "mem/mem.h"
 #include "kutils.h"
 #ifdef MYNOS_RASPI
-extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present;
+extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present, raspi_usb_boot;
 /* RAM's regions (raspi.c): a Pi 4's are several, around the VideoCore's
    memory and the peripherals (btq.13) */
 #define RASPI_RAM_MAX 8
@@ -69,7 +69,7 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
 		     uint64_t * rd_end)
 {
   const uint8_t * s = fdt + be32(fdt + 8), * strings = fdt + be32(fdt + 12);
-  int depth = 0, in_memory = 0, in_chosen = 0;
+  int depth = 0, in_memory = 0, in_chosen = 0, in_bootloader = 0;
   uint32_t acells = 2, scells = 1;              /* the root's (its #...-cells) */
   for (;;) {
     uint32_t token = be32(s);
@@ -81,8 +81,11 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
         in_memory = !kmemcmp((char *)name, "memory", 6);
         in_chosen = !kmemcmp((char *)name, "chosen", 6);
       }
+      if (depth == 3 && in_chosen)
+        in_bootloader = !kmemcmp((char *)name, "bootloader", 11);
       s += (kstrlen((char *)name) + 4) & ~3;
     } else if (token == 2) {                       /* it ends */
+      if (depth == 3) in_bootloader = 0;
       if (depth == 2) in_memory = in_chosen = 0;
       depth--;
     } else if (token == 3) {                       /* a property */
@@ -120,6 +123,11 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
       if (streq(pname, "compatible") && len >= 17 &&
           !kmemcmp((char *)v, "brcm,bcm4329-fmac", 17))
         raspi_wifi_present = 1;                    /* the Wi-Fi on the Arasan SDHCI */
+      /* the device the firmware started from (a Pi 4's bootloader:
+         its BOOT_ORDER's codes; 4 USB through the VL805, 5 the USB-C
+         port's) */
+      if (in_bootloader && streq(pname, "boot-mode") && len == 4)
+        raspi_usb_boot = be32(v) == 4 || be32(v) == 5;
 #endif
       if (in_chosen && streq(pname, "linux,initrd-start"))
         *rd_start = be_cells(v, len);
@@ -181,7 +189,7 @@ void arch_boot(uint64_t dtb)
   const uint8_t * fdt = PHYS_TO_VIRT(0);
   uint64_t mem = 0, rd_start = 0, rd_end = 0;
 #ifdef MYNOS_RASPI
-  raspi_detect();                           /* a Pi 3 or a Pi 4 (raspi.c) */
+  raspi_detect();                           /* a Pi 3, 4 or 5 (raspi.c) */
   raspi_uart_init();
   fdt = dtb && dtb < 0x3F000000UL ? PHYS_TO_VIRT(dtb) : 0;
   if (fdt && be32(fdt) == 0xd00dfeed) read_fdt(fdt, &mem, &rd_start, &rd_end);

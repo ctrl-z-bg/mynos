@@ -53,16 +53,15 @@ int32_t _mynos_syscall_WRONGSYSCALL(uint32_t syscall_id) {
    It used to only store a wake-up time nobody read, in the wrong unit. */
 /* spawn (30): start a new process, child of the caller, from an ELF image
    in the caller's memory, with arguments and environment (NULL-terminated
-   vectors, either may be NULL). Returns the pid or a MYNOS_ERR_* code. */
+   vectors, either may be NULL), 256 KB of them in all at most
+   (initstack.h). Returns the pid or a MYNOS_ERR_* code. */
 int _mynos_syscall_spawn(uint32_t * elf, uint32_t len, char ** argv,
 			 char ** envp, uint32_t privileges) {
-  if (!__mem_userArea(elf, len) || __mem_userVector(argv, 1024, 4096) < 0 ||
-      __mem_userVector(envp, 1024, 4096) < 0)
-    return MYNOS_ERR_INVALID;
+  if (!__mem_userArea(elf, len)) return MYNOS_ERR_INVALID;
   /* a child gets at most its parent's privileges */
   if (privileges & ~processTable[currProcess]->privileges)
     return MYNOS_ERR_DENY;
-  return createProcess(elf, len, argv, envp, CURRPID, privileges);
+  return createProcess(elf, len, argv, envp, CURRPID, privileges, 1);
 }
 
 /* channelPeer (26): the pid of the process at the other end of one of the
@@ -77,12 +76,15 @@ int _mynos_syscall_channelPeer(int32_t c) {
 
 /* mapPhysical (28): npages of a device's memory (not RAM: a frame
    buffer) from physical address phys, mapped into the caller: their
-   address. Drivers only (the io privilege). */
+   address. Drivers only (the io privilege). npages' top bit: write-
+   combining where the processor has it (a framebuffer: x86-64's PAT;
+   mynos-gx3x.1), else as without it */
 long _mynos_syscall_mapPhysical(paddr_t phys, uint32_t npages) {
   void * a;
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
-  a = __OS_mapPhysical(phys, npages);
+  if (npages & 0x80000000u) a = __OS_mapPhysicalWC(phys, npages & 0x7FFFFFFFu);
+  else a = __OS_mapPhysical(phys, npages);
   return a ? (long)a : MYNOS_ERR_INVALID;
 }
 

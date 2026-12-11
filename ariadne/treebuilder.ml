@@ -358,6 +358,7 @@ let insert_chars p s =
         let old = t.data in
         t.data <- t.data ^ s;
         Dom.mutated ();
+        if Dom.in_style tn then Dom.sheets_changed ();
         if Nodes.observing () then Nodes.queue_record ~old "characterData" tn
       | _ -> insert_at (parent, before) (Dom.text s)
   end

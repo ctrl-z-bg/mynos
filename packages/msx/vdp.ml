@@ -684,7 +684,7 @@ let changed t = t.changed
    the VRAM ---- *)
 
 (* the V9938's after the command engine's: the field, text 2's (and the
-   bitmaps' pages') blinking, its count (none in a state of msx 2.4's and
+   bitmaps' pages') blinking, its count (none in a state of msx 2.6's and
    before, whose VRAM is in Graphics 6 and 7 as the CPU saw it) *)
 let extra = 4
 

@@ -60,6 +60,7 @@ let () =
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
        Gui.spawn "/welcome.byte";
+       Gui.spawn ~args:[ "watch" ] "/screensaver.byte";
        Display.call d Display.Wait_session;
        print_endline "gui: the graphical session ended")
   | _ -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2

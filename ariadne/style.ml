@@ -2747,6 +2747,57 @@ let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
   c
+(* the subjects' keys of the rules whose subjects may match by their place
+   among their siblings (Selector.sibling_sensitive): an element none of
+   them names keeps its style when a sibling is inserted or removed (a row
+   inserted in a list of 1500: each of the others' styles made again and
+   compared, 9 ms; mynos-3a9g.89.8); a rule whose subject may be any
+   element (".menu :first-child"), a key one of its ancestors must have
+   (Selector.ancestor_keys: "#id", ".class", a type): YouTube's one such
+   rule had every sibling rechecked. None: a rule with neither. Kept for
+   the last list of sheets *)
+type sibling_keys = { sk_keys : (string, unit) Hashtbl.t; sk_ancs : string list }
+let sibling_memo : (sheet list * sibling_keys option) option ref = ref None
+let sibling_lock = Mutex.create ()
+let sibling_keys sheets =
+  match Mutex.protect sibling_lock (fun () -> match !sibling_memo with
+      | Some (s, k) when s == sheets -> Some k
+      | _ -> None) with
+  | Some k -> k
+  | None ->
+    let keys = Hashtbl.create 16 and ancs = ref [] and all = ref false in
+    List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
+        if not !all && Selector.sibling_sensitive r.sel then
+          match Selector.subject_keys r.sel, r.anc with
+          | Some k, _ -> Hashtbl.replace keys k ()
+          | None, a :: _ -> if not (List.mem a !ancs) then ancs := a :: !ancs
+          | None, [] -> all := true) sh.rules) sheets;
+    let k = if !all then None else Some { sk_keys = keys; sk_ancs = !ancs } in
+    Mutex.protect sibling_lock (fun () -> sibling_memo := Some (sheets, k));
+    k
+
+(* an element one of these rules may name: by its type, id or a class, or
+   by an ancestor's *)
+let named_by sk (n : Dom.node) =
+  let has_key (x : Dom.node) k = match x.kind with
+    | Dom.Element { name; _ } ->
+      if k = "" then false
+      else if k.[0] = '#' then Dom.attr x "id" = Some (String.sub k 1 (String.length k - 1))
+      else if k.[0] = '.' then List.mem (String.sub k 1 (String.length k - 1)) (Dom.classes x)
+      else String.lowercase_ascii name = k
+    | _ -> false in
+  (match n.kind with
+   | Dom.Element { name; _ } ->
+     Hashtbl.mem sk.sk_keys ("t:" ^ String.lowercase_ascii name)
+     || (match Dom.attr n "id" with Some i -> Hashtbl.mem sk.sk_keys ("i:" ^ i) | None -> false)
+     || List.exists (fun c -> Hashtbl.mem sk.sk_keys ("c:" ^ c)) (Dom.classes n)
+   | _ -> false)
+  || (sk.sk_ancs <> [] &&
+      let rec up (x : Dom.node) = match x.parent with
+        | Some p -> List.exists (has_key p) sk.sk_ancs || up p
+        | None -> false in
+      up n)
+
 let indexes ~width ~height sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect index_lock (fun () ->
@@ -2893,11 +2944,61 @@ let effect_progress a t =
       | _ -> simple in
     (Some (a.sa_easing directed), live)
 
+(* when each running element's animations were last computed (the clock's
+   time) *)
+let sampled : (int, float) Hashtbl.t = Hashtbl.create 16
+(* those of them whose animations all wait for their delay's end: nothing
+   to compute again before it *)
+let waiting : (int, unit) Hashtbl.t = Hashtbl.create 8
+
+(* whether one of an element's animations or transitions began, or ended,
+   after [since] and by [now]: its style is another, at once. The lock held *)
+let turned id ~since ~now =
+  let passed t = since < t && t <= now in
+  let of_table t = Option.value (Hashtbl.find_opt t id) ~default:[] in
+  List.exists (fun (name, i, start, paused) ->
+      paused = None
+      && List.exists (fun (nm, j, dur, delay, iters, _, _, _) ->
+          nm = name && j = i && (passed (start +. delay) || passed (start +. delay +. dur *. iters))) (of_table anim_info))
+    (of_table anim_starts)
+  || List.exists (fun (_, _, _, start, dur, _) -> passed start || passed (start +. dur)) (of_table trans_running)
+  || List.exists (fun a -> match a.sa_hold, a.sa_start with
+      | None, Some st ->
+        let at t = let p, live = effect_progress a ((t *. 1000. -. st) *. a.sa_rate) in (p = None, live) in
+        at since <> at now
+      | _ -> false) (of_table script_anims)
+
+(* of [n] and its ancestors (whose values it inherits, in whose boxes it
+   is), those whose running animations were computed [age] seconds ago or
+   more, before this run of the scripts ([run]: its start), or have turned
+   since: to compute again before a script reads [n]'s style or box (Web
+   Animations 1: an animated value is the timeline's current time's, which
+   does not move while a script runs) *)
+let stale_animations ~age ~run (doc : Dom.node) (n : Dom.node) =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t when Hashtbl.length t > 0 ->
+        let now = !clock () in
+        let rec up acc (x : Dom.node) =
+          let acc =
+            if not (Hashtbl.mem t x.id) then acc
+            else match Hashtbl.find_opt sampled x.id with
+              | Some since when (now -. since < age || since >= run || Hashtbl.mem waiting x.id) && not (turned x.id ~since ~now) -> acc
+              | _ -> Hashtbl.replace sampled x.id now; x :: acc in
+          match Nodes.flat_parent x with Some p -> up acc p | None -> acc in
+        up [] n
+      | _ -> [])
+
 let running_animations (doc : Dom.node) =
   Mutex.protect anim_lock (fun () ->
       match Hashtbl.find_opt animating doc.id with
-      | Some t -> Hashtbl.fold (fun _ n acc -> n :: acc) t []
-      | None -> [])
+      | Some t when Hashtbl.length t > 0 ->
+        let now = !clock () in
+        Hashtbl.fold (fun id n acc ->
+            if Hashtbl.mem waiting id
+            && (match Hashtbl.find_opt sampled id with Some since -> not (turned id ~since ~now) | None -> false) then acc
+            else n :: acc) t []
+      | _ -> [])
 
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
@@ -2967,6 +3068,18 @@ let sheets_hover sheets =
    sheets *)
 let has_memo : (sheet list * bool) option ref = ref None
 let has_lock = Mutex.create ()
+(* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
+let has_uses_memo : (sheet list * (string list option * string list option) list) option ref = ref None
+let sheets_has_uses sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
+  | Some u -> u
+  | None ->
+    let u = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules) sheets in
+    let u = List.sort_uniq compare u in
+    Mutex.protect has_lock (fun () -> has_uses_memo := Some (sheets, u));
+    u
+
 let sheets_use_has sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect has_lock (fun () -> !has_memo) with
@@ -3175,6 +3288,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
    | _ -> ());
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
+  let attr_changes = match prev with Some (_, _, _, ch) -> ch | None -> Hashtbl.create 1 in
   let prev = match prev with
     | Some (ps, (roots : (int, Dom.node) Hashtbl.t), checks, (changes : (int, Dom.node * (string * string option) list) Hashtbl.t)) ->
       let roots = Hashtbl.copy roots in
@@ -3214,24 +3328,91 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     | None -> None in
   (match prev with
    | Some (_, (roots : (int, Dom.node) Hashtbl.t), _) when has ->
-     let rec up (n : Dom.node) =
-       let p = match n.parent with Some p -> Some p | None -> n.host in
-       match p with
-       | Some p when not (Hashtbl.mem recheck p.id) ->
-         Hashtbl.replace recheck p.id p;
-         let rec before (x : Dom.node option) = match x with
-           | Some x -> Hashtbl.replace recheck x.id x; before x.prev
-           | None -> () in
-         before p.prev;
-         up p
+     (* (only the :has()s a change may flip: those whose argument's subject
+        may be in its subtree, by its keys now or, a class or id changed,
+        before; and of its ancestors and their earlier siblings, only those
+        such a :has()'s anchor may be (YouTube's 50 :has() rules had 20 of
+        them rechecked at each change, a quarter of its forced restyles).
+        A :has() whose argument or anchor may be anything: all, as before *)
+     let uses = sheets_has_uses sheets in
+     (* (keys as three tables: types, ids, classes; an element looked up in
+        them without a string made) *)
+     let tables ks =
+       let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
+       List.iter (fun k ->
+           let v = String.sub k 2 (String.length k - 2) in
+           match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
+       (t, i, c) in
+     let lower n = if String.exists (fun ch -> ch >= 'A' && ch <= 'Z') n then String.lowercase_ascii n else n in
+     (* the keys of [x] in these tables, each given to [f] *)
+     let named (t, i, c) (x : Dom.node) f = match x.kind with
+       | Dom.Element { name; _ } ->
+         let name = lower name in
+         if Hashtbl.mem t name then f ("t:" ^ name);
+         if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
+         if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
+     let all_args = List.sort_uniq compare (List.concat_map (fun (_, a) -> Option.value a ~default:[]) uses) in
+     let args = tables all_args and n_args = List.length all_args in
+     let any_arg = List.exists (fun (_, a) -> a = None) uses in
+     (* the anchors' keys of the :has()s [n]'s change may flip; None: any element *)
+     let anchors_for (n : Dom.node) =
+       let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
+       let note k = Hashtbl.replace found k () in
+       (* (all of them found: no need to look further; a subtree of more
+          than 2000 nodes: not looked at, any anchor) *)
+       (try Dom.walk n ~leave:ignore ~enter:(fun x ->
+            named args x note;
+            incr visited;
+            if !visited > 2000 then (big := true; raise Exit);
+            if not any_arg && Hashtbl.length found >= n_args then raise Exit;
+            true)
+        with Exit -> ());
+       (match Hashtbl.find_opt attr_changes n.id with
+        | Some (_, l) ->
+          let (_, ai, ac) = args in
+          List.iter (fun (name, old) -> match name, old with
+              | "class", Some v -> List.iter (fun c -> if Hashtbl.mem ac c then note ("c:" ^ c)) (String.split_on_char ' ' v)
+              | "id", Some v -> if Hashtbl.mem ai v then note ("i:" ^ v)
+              | _ -> ()) l
+        | None -> ());
+       let flipped = List.filter (fun (_, a) -> match a with
+           | None -> true
+           | Some ks -> List.exists (Hashtbl.mem found) ks) uses in
+       if !big || List.exists (fun (an, _) -> an = None) flipped then None
+       else Some (List.sort_uniq compare (List.concat_map (fun (an, _) -> Option.value an ~default:[]) flipped)) in
+     (* (the elements looked at, by the anchors' keys asked for: a walk up
+        stops where one of the same keys went) *)
+     let seen_by : (string list option, (int, unit) Hashtbl.t) Hashtbl.t = Hashtbl.create 4 in
      Hashtbl.iter (fun _ n ->
          if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
-           let rec before (x : Dom.node option) = match x with
-             | Some x -> Hashtbl.replace recheck x.id x; before x.prev
-             | None -> () in
-           before n.Dom.prev;
-           up n
+           let anchors = anchors_for n in
+           if anchors <> Some [] then begin
+             let seen = match Hashtbl.find_opt seen_by anchors with
+               | Some t -> t
+               | None -> let t = Hashtbl.create 64 in Hashtbl.replace seen_by anchors t; t in
+             let anchor_tables = Option.map tables anchors in
+             let add (x : Dom.node) = match anchor_tables with
+               | None -> Hashtbl.replace recheck x.id x
+               | Some tb ->
+                 let hit = ref false in
+                 named tb x (fun _ -> hit := true);
+                 if !hit then Hashtbl.replace recheck x.id x in
+             let rec before (x : Dom.node option) = match x with
+               | Some x -> add x; before x.prev
+               | None -> () in
+             let rec up (n : Dom.node) =
+               let p = match n.parent with Some p -> Some p | None -> n.host in
+               match p with
+               | Some p when not (Hashtbl.mem seen p.id) ->
+                 Hashtbl.replace seen p.id ();
+                 add p;
+                 before p.prev;
+                 up p
+               | _ -> () in
+             before n.Dom.prev;
+             up n
+           end
          end) roots
    | _ -> ());
   match prev with
@@ -3428,7 +3609,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
               (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
                nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
-      let any_running = ref false in
+      let any_running = ref false and any_waiting = ref false in
       List.iter (fun (name, i, start, paused_at) ->
           match Hashtbl.find_opt keyframes name with
           | None -> ()
@@ -3469,12 +3650,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   if phase = max_int then ev "animationend" active
                 end);
             let applies = match phase with
-              | -1 -> fill = "backwards" || fill = "both"
+              | -1 -> if paused_at = None then any_waiting := true; fill = "backwards" || fill = "both"
               | x when x = max_int -> fill = "forwards" || fill = "both"
               | _ -> any_running := true; true in
             if applies then apply_frames n s parent ctx decls frames p timing) starts;
       Mutex.protect anim_lock (fun () ->
-          if !any_running then Hashtbl.replace running n.id n else Hashtbl.remove running n.id)
+          (* (one in its delay too: it begins at the delay's end, whatever
+             else the page does) *)
+          if !any_running || !any_waiting then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now)
+          else (Hashtbl.remove running n.id; Hashtbl.remove sampled n.id);
+          if !any_waiting && not !any_running then Hashtbl.replace waiting n.id () else Hashtbl.remove waiting n.id)
     end
   (* Web Animations: the scripts' animations, over CSS's (their composite
      order), each at its time now; one whose time moves keeps its element
@@ -3498,7 +3683,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               if a.sa_hold = None && a.sa_rate <> 0. && live then moving := true;
               Option.iter (fun p -> apply_frames n s parent ctx decls a.sa_frames p Fun.id) p) l;
         Mutex.protect anim_lock (fun () ->
-            if !moving then Hashtbl.replace running n.id n
+            if !moving then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id (now /. 1000.); Hashtbl.remove waiting n.id)
             else if not (Hashtbl.mem anim_starts n.id) && not (Hashtbl.mem trans_running n.id) then Hashtbl.remove running n.id)
   (* CSS Transitions 1: a transitioned property whose cascaded value
      changed since the last style starts a transition, from where it was
@@ -3571,7 +3756,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         if !seen' = [] then Hashtbl.remove trans_seen n.id else Hashtbl.replace trans_seen n.id !seen';
         if still = [] then Hashtbl.remove trans_running n.id else Hashtbl.replace trans_running n.id still;
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running;
-        if still <> [] then Hashtbl.replace running n.id n
+        if still <> [] then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now; Hashtbl.remove waiting n.id)
         else if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id)
   (* the keyframes' values at progress [p]: each property between the
      keyframes around it (the element's own value where 0% or 100% has
@@ -3989,12 +4174,13 @@ let source_of_style (n : Dom.node) =
   let over = Mutex.protect overrides_lock (fun () -> Hashtbl.find_opt overrides n.Dom.id) in
   Inline_sheet ((match over with Some (was, now) when was = t -> now | _ -> t), Dom.attr n "media")
 
-(* (by document: the tree's changes then, the sources; walking the whole
-   tree for them at each restyle took 1.3 ms of radio24's frames) *)
+(* (by document: the changes that may change its sheets then
+   (Dom.sheet_changes), the sources; walking the whole tree for them at
+   each restyle took 1.3 ms of radio24's frames) *)
 let sources_memo : (int, int * source list) Hashtbl.t = Hashtbl.create 4
 let sources_lock = Mutex.create ()
 let rec sources (doc : Dom.node) =
-  let stamp = Atomic.get Dom.mutations in
+  let stamp = Atomic.get Dom.sheet_changes in
   match Mutex.protect sources_lock (fun () -> Hashtbl.find_opt sources_memo doc.id) with
   | Some (st, r) when st = stamp -> r
   | _ ->
@@ -4010,3 +4196,19 @@ and sources_walk (doc : Dom.node) =
       else if Dom.is_html n "link" then out := List.rev_append (sources_of_link n) !out) doc;
   let extra = Mutex.protect overrides_lock (fun () -> Option.value (Hashtbl.find_opt adopted doc.id) ~default:[]) in
   List.rev !out @ List.map (fun t -> Inline_sheet (t, None)) extra
+
+(* a closed page's: its nodes' and documents' entries in the tables above
+   gone (Nodes.forget) *)
+let () = Nodes.forget_also := (fun mine ->
+    let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t
+    and drop3 t = Hashtbl.filter_map_inplace (fun (id, _, _) v -> if mine id then None else Some v) t in
+    Mutex.protect anim_lock (fun () ->
+        drop animating; drop sampled; drop waiting; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
+        drop doc_keyframes; drop3 anim_phases; drop3 css_holds;
+        let events = List.filter (fun ((n : Dom.node), _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
+        Queue.clear anim_events; List.iter (fun e -> Queue.push e anim_events) events;
+        script_n := Hashtbl.length script_anims;
+        anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
+    Mutex.protect overrides_lock (fun () -> drop overrides; drop override_rules; drop adopted);
+    Mutex.protect faces_lock (fun () -> drop faces_by_scope);
+    Mutex.protect sources_lock (fun () -> drop sources_memo)) :: !Nodes.forget_also

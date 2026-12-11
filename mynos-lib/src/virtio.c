@@ -139,8 +139,9 @@ static volatile unsigned char * map_bar(virtio_dev_t * d, int bar,
   if (lo & 1) return NULL;                       /* I/O space: legacy only */
   if (((lo >> 1) & 3) == 2)                      /* 64 bits */
     hi = pci_read32(d->bus, d->dev, d->fn, 0x14 + 4 * bar);
-  if (hi != 0) return NULL;                      /* above 4 GB: not on i386 */
-  base = (lo & ~0xFu) + offset;
+  /* (above 4 GB: a PC's with 4 GB and more; not on the i386) */
+  if (hi != 0 && sizeof(unsigned long) < 8) return NULL;
+  base = (((unsigned long long)hi << 32) | (lo & ~0xFu)) + offset;
   start = base & ~0xFFFul;
   end = (base + length + 0xFFF) & ~0xFFFul;
   p = mynos_mapPhysical(start, (end - start) >> 12);

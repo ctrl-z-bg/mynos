@@ -35,6 +35,9 @@ type t = {
   cmap : int -> int;                         (* code point -> glyph *)
   kerning : (int, int) Hashtbl.t;            (* left lsl 16 lor right -> adjustment (as Fontd's; on a
                                                  32-bit OCaml, left glyphs 32768 apart share a key) *)
+  ligatures : (int, (int array * int) list) Hashtbl.t array;
+                                             (* GSUB's (liga, clig, rlig), by lookup in order: a first
+                                                glyph's (other components, ligature); fontd's faces' *)
 }
 
 exception Bad of string
@@ -132,14 +135,36 @@ let load data =
   { remote = None; data = d; tables; upem = u16 d (head + 18); long_loca = i16 d (head + 50) = 1;
     ascent = i16 d (hhea + 4); descent = i16 d (hhea + 6); line_gap = i16 d (hhea + 8);
     metrics = u16 d (hhea + 34); glyphs = u16 d (maxp + 4);
-    cmap = read_cmap d cmap; kerning = read_kern d tables }
+    cmap = read_cmap d cmap; kerning = read_kern d tables; ligatures = [||] }
 
 let glyph_index t cp = t.cmap cp
 
 (* a face from another reader's tables *)
-let of_remote ~upem ~ascent ~descent ~line_gap ~glyphs ~cmap ~kerning ~advance ~raster =
+let of_remote ?(ligatures = [||]) ~upem ~ascent ~descent ~line_gap ~glyphs ~cmap ~kerning ~advance ~raster () =
   { remote = Some { r_advance = advance; r_raster = raster }; data = ""; tables = Hashtbl.create 1;
-    upem; ascent; descent; line_gap; glyphs; long_loca = false; metrics = 0; cmap; kerning }
+    upem; ascent; descent; line_gap; glyphs; long_loca = false; metrics = 0; cmap; kerning; ligatures }
+
+(* a run of the face's glyphs with its ligatures: each lookup in order
+   over the run, at each glyph the first of its ligatures whose
+   components follow (OpenType's ligature substitution; the components
+   replaced by the ligature) *)
+let ligate t (gs : int array) =
+  Array.fold_left (fun gs table ->
+      let n = Array.length gs and out = ref [] and i = ref 0 in
+      while !i < n do
+        let g = gs.(!i) in
+        let hit = match Hashtbl.find_opt table g with
+          | None -> None
+          | Some cands ->
+            List.find_opt (fun (rest, _) ->
+                let m = Array.length rest in
+                !i + m < n && (let ok = ref true in
+                               for k = 0 to m - 1 do if gs.(!i + 1 + k) <> rest.(k) then ok := false done; !ok)) cands in
+        (match hit with
+         | Some (rest, lig) -> out := lig :: !out; i := !i + 1 + Array.length rest
+         | None -> out := g :: !out; incr i)
+      done;
+      Array.of_list (List.rev !out)) gs t.ligatures
 
 let advance t g =
   match t.remote with Some r -> r.r_advance g | None ->

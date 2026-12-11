@@ -109,6 +109,7 @@ Click **MyNOS**, top left. The menu opens:
 | Ask MyNOS | MyNOS itself, answering in the first person (10.12, chapter 21.7) |
 | Approvals | what agents ask before they change things, answered with a click (12.6) |
 | Agents | the agents of the network of machines at work, live (12.12) |
+| Clipboard | what was copied, to choose from (10.4) |
 | Exit | ends the session: back to the text console (10.17) |
 | Reboot | restarts the machine (10.17) |
 | Shut down | turns the machine off (10.17) |
@@ -133,6 +134,11 @@ right:
 - **Focus.** A click in a window brings it to the front and gives it the
   keyboard. Everything typed goes to that window, Ctrl-C included.
 - **Moving.** Drag a window by its title bar.
+- **Changing window.** Alt+Tab gives the keyboard to the window under
+  the one in front and raises it; the one in front goes to the back, so
+  pressing it again goes through every window in turn. Alt+Shift+Tab
+  brings back the window at the very back. It works the same from a VNC
+  client; not while a window has the whole screen.
 - **Closing.** Press the close box and release on it: the window closes.
   If you slip off it before releasing, nothing happens.
 - **Zoom.** The button left of the close box shows each of the window's
@@ -150,7 +156,12 @@ right:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
   right click pastes. From `sh`, the package `utils`'s `clip` prints it
-  or copies (`ls | clip`).
+  or copies (`ls | clip`). It holds files and pictures too: Files copies
+  and pastes them (10.9), `screenshot -c` copies the screen.
+- **What was copied before.** The menu's **Clipboard** shows the last 20
+  things copied (8 MB at most); the first is what Paste gives, and a click
+  on another copies it again. They are in memory until the machine stops:
+  after you copied a password, **Forget all** empties it.
 - **Editing a field.** A one-line field (the agent's question, Find,
   a file's name) has a cursor: a click places it, Left and Right move
   it, Home and End (or Ctrl-A, Ctrl-E) go to its ends, Backspace and
@@ -206,6 +217,19 @@ The terminal is itself a small console service, registered as
 `term` followed by its pid: `sh` and the programs it starts read their
 keys from it and write to it, not to the text console. Full-screen
 programs such as `edit` run in it too.
+
+- **What terminal it is.** A VT100, with what xterm added: `TERM` is
+  `xterm-256color`, and everything that terminfo entry promises works:
+  the scrolling region, insert mode, tab stops, line drawing, bold, dim,
+  italic, underline, blink, reverse, invisible and crossed-out text,
+  8, 16, 256 and 24-bit colours, the alternate screen, the cursor keys'
+  application mode, bracketed paste, the mouse for programs that ask
+  for it, answers to the cursor's position and the device's kind. The
+  function keys, Shift-Tab and Alt (as Meta: ESC before the key) send
+  what xterm sends. So programs written for Unix terminals (an editor
+  such as mg or GNU Emacs, or one written with curses) work as they
+  would in xterm. It is checked against another terminal emulator
+  (`tests/vt`).
 
 - **Scrolling back.** The last 1000 lines that went off the top are
   kept. The wheel, or a drag on the bar at the right, scrolls back; a key
@@ -281,9 +305,9 @@ windows' consoles), each one about its protocol: `ata0`, `clipboard`,
 
 The menu's **Files** is a file manager:
 
-![Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do](../screenshots/files.png)
+![Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen](../screenshots/files.png)
 
-*Figure 10-6. Files on `/disk`: on the left, the process that serves it; a program chosen, and what Open will do.*
+*Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen.*
 
 **Step 1.** Click a place on the left: `/` (the RAM disk), `/tmp` (in
 memory) or `/disk` (the FAT disk). Under the places, the window says
@@ -300,16 +324,40 @@ it:
 | a folder | enters it (Up, or Backspace, goes back up) |
 | a program, `.byte` | starts it |
 | a recording, `.trc` or `.trace` | shows it in the Recordings window |
-| a `.pgm` image | shows it in the window |
-| text | shows it in the window (Back returns to the list) |
-| anything else | says it is not text |
+| a picture: PNG, JPEG, GIF, BMP, SVG, PGM | shows it in the window; `<` and `>`, or the arrows, go to the folder's others; Copy puts it on the clipboard |
+| a web page | opens it in Ariadne |
+| music, a video | plays it in Orpheus |
+| a story (`.z5`), a Game Boy, Spectrum or MSX game | starts its package |
+| text, and anything else | shows it in the window if it is text (Edit opens it in Text) |
 
-**Step 3.** To change things: **New folder** and **Rename** ask for a
-name at the bottom (Enter or OK); **Delete** asks first ("It cannot be
-undone"); **Copy** or **Cut**, then go to another folder and **Paste**.
-Moving a file between `/tmp` and `/disk` is a copy then a removal, since
-two different services keep them. Folders cannot be copied yet. `/` is
-read-only: changes there fail with the service's message.
+If a package is needed and not installed, the window says which one.
+
+**Step 3.** To choose several: click the little boxes at the left, or
+click with **Ctrl** held; with **Shift** held, all those between two
+clicks. Ctrl-A chooses them all.
+
+**Step 4.** To change things, use the buttons, the **right button**'s
+menu or the keys:
+
+- **Copy** or **Cut** (Ctrl-C, Ctrl-X), then go to another folder, or to
+  another Files window, and **Paste** (Ctrl-V). Folders go with all that
+  is in them. If a name is already there, Files asks: keep both (the new
+  one is called `notes 2.txt`), replace, or cancel. A long copy shows how
+  far it is, and can be stopped: no half file stays, and what was not yet
+  moved is still where it was.
+- A text or a picture on the clipboard is pasted as a new file,
+  `pasted.txt` or `pasted.png`.
+- **New folder** and **Rename** ask for a name at the bottom.
+- **Delete** (the Delete key) asks first, and says how many things are in
+  the folders. "It cannot be undone."
+
+`/` is read-only: changes there fail with the service's message.
+
+**Step 5.** To find things: a click on **Name**, **Kind** or **Size**
+sorts by it, a second click the other way. Type in **Search** (Ctrl-F) to
+see only the names with those letters; Enter looks in the folders below
+too. Escape shows all again. There is no sorting by date: MyNOS's file
+services do not keep one.
 
 Names starting with `.` are shown, unlike in `ls`.
 
@@ -394,7 +442,12 @@ on the left has every package of the index, under the categories'
 headings (Productivity, Internet, Games...: a click on a heading hides or
 shows its packages; a category with no package yet is greyed), with
 `installed` beside those on your disk (`newer` when the index has a
-newer version). On the right,
+newer version). Above the list, a **search** field keeps only the
+packages whose name, description or category has the words typed, as
+`pkg search WORD` (9.8), the categories open and those with nothing
+found left out: typing anywhere in the window types there, **Enter**
+chooses the first package found, **Esc** empties the field and the whole
+list comes back. On the right,
 the chosen one: its description, licence, size, the MyNOS it was built
 on, the packages it needs and the commands it brings, and whether it is
 installed, with buttons:
@@ -404,7 +457,7 @@ installed, with buttons:
 | Install | downloads, checks and installs it (`pkg install NAME`) |
 | Upgrade | the same, when the index has a newer version |
 | Run | starts the installed program, in a window of its own (only for packages that open one) |
-| Optimize | compiles it to native code (`pkg optimize NAME`; where the disk has the compiler: a Raspberry Pi's card, an x86-64 disk); then Bytecode goes back (`pkg optimize -u NAME`) |
+| Optimize | compiles it to native code (`pkg optimize NAME`; where the disk has the compiler: a Raspberry Pi's card, the disk of an x86-64 or AArch64 build); then Bytecode goes back (`pkg optimize -u NAME`) |
 | Remove | uninstalls it (`pkg remove NAME`) |
 | Update index | reads the index again (`pkg update`) |
 
@@ -599,3 +652,28 @@ running? vncd waits for the session before it answers.
 `shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
 it.
+
+## 10.18 When nobody is there: the Labyrinth
+
+After 10 minutes without a key or the mouse, the screen goes dark and a
+labyrinth builds itself around the Minotaur. Ariadne's thread comes in
+from the edge, tries the corridors, winds back from the dead ends, and
+finds him. Then all crumbles, and another labyrinth begins, never the
+same. After 20 minutes the screen goes off.
+
+![Figure 10-8. The Labyrinth](../screenshots/screensaver.png)
+
+*Figure 10-8. The Labyrinth, and Ariadne's thread.*
+
+Any key or the mouse brings the session back as it was; that key is not
+typed in your window. While a window has the whole screen (a video, a
+game), neither comes.
+
+```
+mynos:/$ screensaver 5 15      the Labyrinth after 5 minutes, off after 15
+mynos:/$ screensaver off       neither
+mynos:/$ screensaver           the Labyrinth, now
+```
+
+It is for the graphical session only: the text console stays on. Nothing
+is locked: whoever moves the mouse has the session.

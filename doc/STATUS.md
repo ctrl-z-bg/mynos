@@ -634,7 +634,12 @@ Planned work, in order. Details live in the beads issues.
    in OCaml, `/disk` in the shell.
 5. Typed IPC (mynos-tc3, done) and networking (mynos-4f6, done): lwIP
    and an NE2000 driver in netd, `Net` over "net/1", `httpd`; TLS
-   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`.
+   (mynos-dhp, done): `https://` clients, `Http`, `Json`, `fetch`;
+   WireGuard (mynos-o6qh, phase 1 done on the branch `wireguard`): `wg0`
+   in netd (`services/net/wg.c`, `doc/decisions/wireguard.md`), `wg` in
+   nettools 1.11; checked against Linux's wg and wireguard-go and
+   against mynoshelper's kernel WireGuard over Tailscale
+   (`tools/wg-hub-test.sh`). Next: the hub and `net join` (phase 2).
 6. Language models (mynos-wsd, `doc/decisions/llm.md`): `llmd` and `llm/1`
    (done), `ask` in `sh` (done), protocols that describe themselves (done), an agent
    loop with the recorder on (done).
@@ -3808,6 +3813,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-03** — basic 1.1 published (mynos-packages): `STICK` and
   `STRIG`, the two games in `/disk/pkg/basic/games`, the manual's
   chapter 13, `basic FILE.bas` and `SYSTEM` at a stop.
+- **2026-12-03** — WireGuard, phase 1 (mynos-o6qh, branch `wireguard`,
+  `doc/decisions/wireguard.md`): netd's second lwIP interface `wg0`
+  (`wg.c`: Noise IKpsk2 with mbedTLS's X25519 and ChaCha20-Poly1305,
+  BLAKE2s of our own, the paper's timers, cookies answered), configured
+  by wg-quick's file through net/1's `wg_up`/`wg_show`/`wg_down`
+  (19-21: next's HTTP/2 took 17 and 18); `wg` in nettools 1.4 (up,
+  down, show, genkey, pubkey).
+  Against Linux's wg and wireguard-go (`tools/wg-linux-test.sh`,
+  `tools/containers/wg`): both handshakes, ping and TCP both ways, a 3
+  MB file intact, the 120 s rekey. The suite's `sec_wg` (lane c)
+  against `tools/wg-peer.py`. Manual 9.11 (When something does not
+  work is 9.12 now).
 - **2026-12-03** — Zeta, the racer polished as msxdsl's (mynos-3rsx.51.3):
   `crash dying n` and `on respawn:` (LIBRARY L16: the wreck, n frames
   gone, the road still, then the car again at a stop, blinking); a txt
@@ -4461,17 +4478,146 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fixes as 1.9); next's nettools is 1.10, main's 1.9 plus sshd's Ctrl-Z
   (Alessandro's 1.7 on next). pkg tells versions apart by equality, so
   1.10 after 1.9 is fine.
-- **2026-12-08** — MyNOS 1.0.2: `next` merged into `main` and tagged, the
-  last version before the kernel's regions (1.1). Fixed in it, found while
+- **2026-12-08** — `next` merged into `main` (dbdc045c), the last before the
+  kernel's regions (2.0). (Tagged v1.0.2 for a few hours; the tag deleted:
+  1.0.N is the book's version's alone, versions.md.) Fixed in it, found while
   those were tested: a fault of the kernel's (recv went on using a channel
   freed while it waited, mynos-85zk.2.5), and three checks of the suite
   that failed at times with nothing wrong (the sound recorded, the
   emulators' prompts, the recording's marks).
+- **2026-12-08** — MyNOS 2.0.0: the branch `regions` becomes `next`
+  (doc/decisions/address-space-regions.md). The kernel keeps a map of each
+  process's regions, with their protections enforced, in a balanced tree
+  (mynos-85zk.2.4); Linux's memory calls are libmynos's, over native call
+  43; messages' records reused. A program's arguments and variables:
+  256 KB (mynos-h71q). A service with more than one provider
+  (service-providers.md, mynos-85zk.9). The native generation is 2.0:
+  native packages are built again, index-2.0.json (mynos-dlno). (Tagged
+  v1.1.0 at first, for a few hours; the same but for the name.)
+- **2026-12-08** — a screensaver, the Labyrinth (mynos-o31g): after 10
+  minutes without input a labyrinth, the Minotaur and Ariadne's thread;
+  after 20 the screen off; `screensaver X Y`, `off`. display/1 has
+  `wait_idle` and `screen_off`.
 - **2026-12-09** — doc/decisions/remote-display.md brought up to date:
   its three roads are all built (the browser, mynos-c9g3.4; remote
   windows, mynos-c9g3.5 by mynos-3vfk.3), and its "Not yet" says what
   remote windows still lack (the pointer's shape, the clipboard, the
   sound, speed, a window on two displays with two people's input).
+- **2026-12-09** — MyNOS 2.0.1 (tag on the branch `v2.0.x`): 2.0.0 and two
+  fixes `next` has already: the kernel's messages from above 4 GB
+  (mynos-85zk.13), a closed page's contexts freed (mynos-lqqb). jsd-v8's
+  package needs it.
+- **2026-12-09** — Files and the clipboard (mynos-0bvw): the clipboard
+  holds files and pictures too, and the last 20 things copied (the menu's
+  Clipboard, `screenshot -c`); Files copies, moves and deletes folders and
+  several files at once, between windows, shows PNG and JPEG, opens each
+  kind with its program, sorts, searches, has a right-click menu. /tmp has
+  folders. fatfs no longer lets a folder be moved inside itself (it was
+  lost).
+- **2026-12-09** — the Terminal window is a VT100 and an xterm-256color
+  (mynos-17kh): `gui/vt.ml`, every capability of that terminfo entry,
+  checked against pyte (`tests/vt`); `TERM=xterm-256color`. consoled
+  sends Shift-Tab, Alt as Meta and Ctrl-H; console/1
+  has CONSOLE_RAWOUT (a program without ONLCR: LF moves down only).
+- **2026-12-09** — JOE 4.8, an editor with syntax highlighting, as a
+  native package (`ports/joe`, `pkg install joe`): jmacs (Emacs's keys),
+  jstar, jpico, joe, in the Terminal window; i386, x86-64, AArch64.
+  Patched for musl and the console (stdin by freopen, typeahead by
+  poll), and `--as=NAME`, a package's commands sharing one program.
+- **2026-12-09** — Alt+Tab in the graphical session (mynos-jiee): the
+  window in front goes to the back and the next one is raised and gets
+  the keyboard; Alt+Shift+Tab brings back the one at the back. displayd
+  decides; consoled (to a reader of releases) and vncd send it as CSI u,
+  `ESC [ 9 ; 3 u` (`; 4 u` with Shift); elsewhere Alt+Tab stays ESC Tab.
+  Checked by rfbtest over VNC.
+- **2026-12-09** — sh: Ctrl-R searches the history as bash's
+  reverse-i-search; Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a
+  word. consoled and vncd send Ctrl with an arrow, Home or End as xterm
+  does (`ESC [ 1 ; 5 D`...).
+- **2026-12-09** — JOE highlights Zeta (`ports/joe/files/zeta.jsf`,
+  `*.zt`): the declarations, the types, the commands and the vocabulary,
+  strings, numbers and comments. Package joe 4.8-1.
+- **2026-12-09** — `pkg optimize` skips a package optimized already
+  (marked native for this generation, its `.opt` programs there): it
+  says so; `-f` compiles it again all the same.
+- **2026-12-09** — QEmacs on MyNOS (`ports/qemacs`, mynos-gk8b): an Emacs
+  in C, 1.3 MB, in the Terminal window; Emacs's keys, buffers, windows,
+  M-x; some 55 languages highlighted (OCaml, C...) and Zeta, by a mode of
+  MyNOS's own (`files/zeta.c`). Native package qemacs 6.5.2 (`qe`,
+  `qemacs`), i386, x86-64, AArch64. Nothing of MyNOS's changed for it.
+- **2026-12-10** — `wireguard` brought up to `next` (mynos-o6qh): its
+  WireGuard requests stay net/1's 19-21 (next added none after HTTP/2's
+  17 and 18); `wg` goes in nettools 1.11, the version after next's 1.10
+  (1.4, the branch's, was published without it); `sec_wg` stays in lane
+  c, after next's `sec_jobs` and `sec_script`; lwIP's UDP pcbs are
+  next's 32, wg0's one among them.
+- **2026-12-10** — WireGuard's phase 1 done (mynos-o6qh): MyNOS in QEMU
+  against mynoshelper's kernel WireGuard over Tailscale
+  (`tools/wg-hub-test.sh`, new): handshakes both ways, ping both ways,
+  TCP both ways (the hub's page, MyNOS's httpd from the hub), a 3 MB
+  file intact, the 120 s rekey. Two of the suite's net checks fixed for
+  the new requests: "malformed requests" sent request 20 as an unknown
+  one (wg_show now; 60 instead), and the agent's tools are 29 (net/1's
+  22 described, llm/1's 7) (journal). The suite on `wireguard`: all
+  passed but Ariadne's two `transform: rotate` checks, which fail on
+  `next` (390eab48) as well, inside MyNOS (they pass on the host).
+- **2026-12-10** — WireGuard's phase 2 designed (mynos-o6qh.2,
+  `doc/decisions/wireguard.md`): `tools/mynos-hubd` on the hub
+  (`mynos0`, members, invitations) and as the relay (`ponte`), `net
+  join CODE` on MyNOS with SPAKE2 (RFC 9382, edwards25519) on a
+  one-time code, the members' commands over the tunnel, names in
+  `/disk/hosts`, `wg0` up at boot. Work in mynos-o6qh.3 and .4.
+- **2026-12-10** — `tools/mynos-hubd` (mynos-o6qh.3): the hub (`serve`:
+  `mynos0`, its members file, invitations, join over SPAKE2, the
+  members' commands), the relay (`ponte`), and `join` for a member that
+  is not a MyNOS. `mynos-hubd selftest` (RFC 8032's key, RFC 9382's M
+  and N, SPAKE2 both sides, the box); tried on the host without an
+  interface (join, a spent code, a wrong code, a name taken, five
+  guesses spending an invitation, members, remove), in the `wg`
+  container with wireguard-go (the interface and its peer, the members
+  again after a restart), and through a relay in a second container.
+  MyNOS's side (`net join`) is mynos-o6qh.4.
+- **2026-12-10** — `net` in nettools 1.11 (mynos-o6qh.4): `net join CODE
+  [HUB]` (SPAKE2 in OCaml with nettools's own Ed25519 points, SHA-2,
+  ChaCha20-Poly1305; the hub found on the LAN, or 10.0.2.2, or given),
+  `invite`, `members`, `remove`, `leave`; `/disk/wg0.conf` and the
+  members in `/disk/hosts`. netd brings `wg0` up at boot from
+  `/disk/wg0.conf` once it has an address. `tools/wg-join-test.sh` (hub
+  in the `wg` container, MyNOS in QEMU): 15 of 15. Manual 9.11.
+- **2026-12-10** — The MyNOS network's hub on mynoshelper (mynos-o6qh.5):
+  `mynos-hubd` as a systemd unit there (`mynos0`, 10.77.0.1); a MyNOS in
+  QEMU joined it straight over Tailscale (`net join CODE 100.68.75.28`),
+  pinged `hub.mynos` (~25 ms) and was pinged back, then left. Two fixes
+  from it: `net leave` timed out (the hub took the peer away before its
+  answer went back through it: now after), and netd's boot reader
+  brought up a `/disk/wg0.conf` that `net join` had just written (it
+  stops now when the disk is there without the file, and skips a wg0
+  already up). `tools/wg-join-test.sh`: 17 of 17.
+- **2026-12-10** — Members reach each other through the hub: `mynos-hubd`
+  turns on forwarding for `mynos0` only (mynoshelper had
+  `ip_forward` 0: a second member would have reached the hub and not the
+  first). `tools/wg-join-test.sh` has a second MyNOS, `b`, joining with
+  the code the first gave (`net invite`), pinging it by name and
+  serving it a page through the hub: 20 of 20.
+- **2026-12-10** — The MyNOS network's window (`net window`; nettools's
+  RUN, so **MyNOS network** in Applications): this machine, the hub's
+  last handshake and transfer, the members pinged every 5 s (green and
+  the round trip, red silent); Join (a code, the hub's address), Invite,
+  Refresh, Turn off/on, Leave with a question. `Net_main` split into a
+  core that raises `Failure` (the window's) and the command. Tried in
+  QEMU's graphical session against the `wg` container: joined, a silent
+  member, Invite, Leave, Join from the window. The guide
+  `doc/guides/mynos-network.md` (the hub as a service, codes, joining,
+  using it, the relay, what to do when it fails), with the window's
+  picture.
+- **2026-12-10** — The suite's `sec_wg` keeps its configuration as
+  `/disk/wg-test.conf`: as `/disk/wg0.conf` netd brought it up at boot,
+  and the test's `wg up` began new sessions (its handshakes counted one
+  more). `next`: `wireguard` merged (WireGuard's phases 1 and 2, the
+  window, the guide), after the three builds and the suite (all but
+  Ariadne's two `transform: rotate` checks, which fail on `next` as
+  well), `tools/wg-join-test.sh` 20 of 20 and `tools/wg-linux-test.sh`
+  7 of 7.
 - **2026-12-10** — The kernel's terminal answers programs' questions, as
   the Terminal window does (mynos-racb): `ESC [ 6n` (the cursor's place),
   `ESC [ 5n`, `ESC [ c` and `ESC [ > c`, kept for consoled, which takes
@@ -4480,7 +4626,144 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ESC` with intermediates (`ESC ( B`, `ESC ) 0`). QEmacs on the text
   console no longer shows `B0` at each redraw, nor an `é` and a wait for
   a key at its start. Checked by stdio-test in the seventh boot.
-- **2026-12-10** — msx 2.5 and zxspectrum 1.4 (mynos-ccb.1-5): the
+- **2026-12-10** — `v2.0.x` merged into `next` (its tag `v2.0.1` behind
+  it): a MyNOS built from `next` says 2.0.1+N, not 2.0.0+N, and `pkg`
+  installs on it what needs 2.0.1 (jsd-v8: it refused it, 2.0.0+N being
+  older for it). The two fixes were on `next` already.
+- **2026-12-09** — Raspberry Pi Zero 2 W, first steps (epic mynos-b66o,
+  branch zero2w). QEMU's Pi 3 A+ (`MACHINE=raspi3ap`, 512 MB: 448 the
+  ARM's, as a Zero's with `gpu_mem=64`; 362 MB free at the shell): lane j
+  runs the Pi 3's section there too, the console, the graphical session,
+  the SD card, the power off (mynos-b66o.1). `sdhcid` split into the card
+  (`services/sd/sdcard.c`) and its controllers (`sd.h`'s `struct
+  sd_host`: `sdhci.c`, `sdhost.c`): a Pi 3's or Zero's card on the Broadcom
+  SDHOST, as on Linux, the Arasan SDHCI left to the Wi-Fi (the SDHCI if
+  the SDHOST finds no card and there is no Wi-Fi); checked on QEMU raspi3b
+  and raspi3ap, the Pi 4's still on the SDHCI (mynos-b66o.3; the board
+  still to try).
+- **2026-12-09** — `sdhcid` says which step of the card's identification
+  failed, and the controller's registers then (`struct sd_host`'s `diag`),
+  for the first boot on a Zero 2 W (mynos-b66o.2). Suites not yet green on
+  zero2w: i386 and x86_64 failed ariadne, spawn, pkgjs (x86_64 also trace,
+  files, sh) and aarch64's lane h hung in the IPC pair, under a machine
+  loaded by three suites and another QEMU; to run again before merging
+  into next.
+- **2026-12-10** — USB on a Pi 3 and Zero 2 W, the design
+  (doc/decisions/usb.md, choice 8): usbd split into a common part and
+  one per controller (`struct usb_hc`: xHCI, DWC2), more than one
+  controller at a time; the DWC2's steps (mynos-b66o.5-.7).
+- **2026-12-10** — usbd split (mynos-b66o.5): the common part
+  (`services/usb/usbd.c`) and its controllers through `struct usb_hc`
+  (`usbhc.h`): `xhci.c` (the code of before) and `dwc2.c`, a Pi 3's and
+  Zero 2 W's DWC2 (control, interrupt and bulk transfers, its port; no
+  split transactions, no isochronous yet). QEMU raspi3b/raspi3ap: a
+  keyboard and a mouse behind QEMU's hub, a stick through umsd; lane j
+  types a line on raspi3ap's USB keyboard. The board still to try.
+- **2026-12-10** — The suite's Ariadne section has its own limit,
+  `WAIT_ARIADNE` (40 s), and stops at its last line: on x86_64 its checks
+  took 13.9 s on an idle machine, past `WAIT`'s 15 under the lanes, and
+  the section failed though every check passed.
+- **2026-12-10** — Remote IPC across the MyNOS network (mynos-o6qh.7):
+  the owner's demo with Alessandro found that `ipc trust` cannot see a
+  member (ipcd's broadcast does not cross `wg0`). Now `net join` and
+  `net members` give the hub the machine's ipc key, the hub hands the
+  members' keys out, and `net` writes them in `/disk/ipc/peers` (its
+  own block); ipcd announces itself to the trusted machines' addresses
+  too. The MyNOS network window: a member's exports with Import, Share
+  files and Share screen. `tools/wg-join-test.sh`: b shares its files,
+  qemu lists and imports them with no `ipc trust`, 27 of 27; tried in
+  the graphical session with two MyNOS. Checked: the three builds,
+  lanes c and e.
+- **2026-12-10** — The native compiler on the 64-bit builds' disks by
+  default (the owner): a whole `tools/build-x86_64.sh` or
+  `build-aarch64.sh` ends with `tools/build-toolchain-mynos.sh` and
+  `tools/toolchain-to-disk.sh`, which copies `/disk/ocaml` only when it
+  changed (`/disk/ocaml/.sum`), makes a disk under 256 MB larger first,
+  and leaves a disk in use as it is; `TOOLCHAIN=0` without it. So
+  `pkg optimize` and the Packages window's Optimize work on x86-64 and
+  AArch64 in QEMU after a build (doc/decisions/ocaml-native.md).
+- **2026-12-10** — Lane h's IPC pair no longer waits 40 minutes when
+  the two machines are not paired (mynos-bi6o): the cause, in agent1's
+  logs, was keys lost while B's console was busy ("ipc trust" without
+  its " a" only listed the machines). `ipc trust` is typed again once if
+  its question does not come; not paired, or B refusing A's first link,
+  is a FAIL and the rest of the section is skipped. And
+  `ARCH=x86_64|aarch64 tools/run-tests.sh` from the sources runs in that
+  architecture's tree, the scripts synced, as run-tests-all.sh does:
+  from the sources it gave QEMU the i386's ocamlrun (the 64-bit kernel
+  refused it, init never started, the lane waited without end) and made
+  its disks where QEMU did not look. Checked: lane g on i386 and x86_64,
+  lane h on aarch64.
+- **2026-12-10** — Each processor's load (mynos-vva4): a runtime
+  primitive, `caml_mynos_cpu_times`, over the kernel's counters
+  (kstat.h, `MYNOS_TRACE_COUNTERS`: the cycles now and each processor's
+  cycles in its idle thread), behind a module of its own, `Cpus` (as
+  `Machine`: a bytecode program names the primitives of every module it
+  links). `top` prints a line `CPU0 12%  CPU1 3% ...`, `htop` a meter for
+  each processor (two columns from three on, as Linux's htop),
+  `sysmonitor` a bar for each under the processors' graph; the total is
+  their average, in cycles, no longer the idle process's ticks. utils 1.4
+  and sysmonitor 1.2 (not published) are linked against this tree's
+  primitives with a `MIN_MYNOS`: no fallback for an older MyNOS (the
+  owner: everything is in development). Lane g checks it on x86-64 and
+  AArch64: with a loop of sh's in the background, one processor of four
+  at 85% or more and the other three at 25% or less. Lane g's media
+  command line now waits for up to 240 s, not 90: on the emulated i386
+  Ariadne's checks and mediatool's took more, and the boot ended before
+  ringtest's and the sound's checks (they failed on main too).
+- **2026-12-10** — i386's IDT: vector 11 (segment not present) gets its
+  handler, which it never had (a #NP became a double fault), and vector
+  19 (SIMD floating-point exception, enabled by `fpu_init`) one of its
+  own instead of `int_null`'s `iret`, which ran the faulting instruction
+  again: under KVM a program dividing by zero with the exception
+  unmasked stopped the system. tests/abi checks it (real under KVM;
+  QEMU's emulation raises no SIMD exception) (mynos-sz9z).
+- **2026-12-10** — `top` counts the rows its lines take on the screen,
+  as wide as they are: its first line, longer than 80 columns with four
+  processors, went on in a second row, the screen scrolled and the line
+  was lost at each redraw (utils 1.4, not published). sh's `ls` colours
+  its names on the terminal, as Linux's `ls`: directories blue, programs
+  green; into a file, a pipe or `$(...)` plain text (the owner; manual 7
+  and 13). With v1.x's IDT fix merged (mynos-sz9z), the whole suite on
+  the three architectures passes.
+- **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
+  af198bc, from 94132a01): each processor's load, top's first line kept
+  on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — A MyNOS whose clock is a week behind still joins the
+  MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
+  before WireGuard's handshake is refused for an old TAI64N; checked by
+  `tools/wg-join-test.sh` (QEMU started with `-rtc` a week ago, /disk/ntp
+  on the host's NTP server: the clock set, then a handshake and a ping),
+  27 of 27. `net join CODE HUB:PORT` takes the hub's join port (the
+  WireGuard port is the one before it). The test is the suite's lane k
+  (mynos-o6qh.8: podman, the mynos-wg image and /dev/net/tun; skipped
+  without them). The guide and the manual name the Applications entry
+  "nettools".
+- **2026-12-11** — The Packages window searches (mynos-c332): a field
+  above the list keeps the packages whose name, description or category
+  has the words, as `pkg search` (both through `Pkgdb.about`), the
+  categories open and the empty ones left out; typing anywhere in the
+  window types there, Enter chooses the first found, Esc empties it.
+  Lane i types "windtree", installs it with the window's Install and
+  checks `pkg list -i`. Manual 10.14.
+- **2026-12-11** — Whole suite on next (1666d56e), the first periodic
+  run: i386 374/376, x86_64 374/377, aarch64 399/401. Fixed in the
+  suite: the Files window's copy check read `ls`'s colours (main's,
+  merged: `ab/` in blue was not `ab/`), the escapes taken away first;
+  lane d waits for the Files window's content ("/ RAM disk" chosen among
+  its places: loaded, the window stayed white for seconds, and the
+  System window under it has a header where Files has its); a `waitpx`
+  that runs out says so in the log and keeps the screen (SHOTS); lane i
+  types `pkg list -i` with the index's `cat` on one line (keys typed
+  while it printed were lost on x86_64). Then: i386 375/375 alone,
+  aarch64 406/408 (abi's freed channel under load, mynos-pzu8).
+- **2026-12-11** — tests/abi's freed-channel check waits for its thread
+  to be in `recv` (the channel busy) instead of 300 microseconds: under
+  load the thread came late and its `recv` found the channel already
+  gone, invalid rather than broken (mynos-pzu8). The check prints what
+  it saw when it fails. The kernel unchanged.
+- **2026-12-10** — msx 2.7 and zxspectrum 1.6 (mynos-ccb.1-5; made as
+  2.5 and 1.4 on retro, numbers next had published meanwhile): the
   V9938 finished, each part compared with openMSX 21 on the host. The
   commands take their time, a byte or a pixel at a time as the machine's
   clock goes, CE set until the end, at the speeds openMSX gives (the
@@ -4507,4 +4790,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   descent scenario is on again, anchored on Zeta's own result under msx
   2.5 (the boss down with 750, Caves with 2 lives): msxdsl's ROM no
   longer loses the game at 490 either (mynos-eohz). Adventure's and
-  archipelago's plays are still off (mynos-qe3k).
+  archipelago's plays are still off (mynos-qe3k). zeta 0.8 for `raw`.
+  retro merged into next (the owner, 2026-12-11: the packages are
+  published from next now, main being behind it): msx 2.7, zxspectrum
+  1.6, zeta 0.8 over next's 2.6, 1.5, 0.7.

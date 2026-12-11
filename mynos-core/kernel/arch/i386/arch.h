@@ -22,6 +22,18 @@
 /* the machine, as uname says it */
 #define ARCH_MACHINE "i386"
 
+/* the text console: VGA's, or on GRUB's framebuffer (VBE, a BIOS PC's:
+   fbcon.c, the cells in RAM drawn after each change; mynos-gx3x.11) */
+#define ARCH_TEXT_ON_FB
+#define ARCH_TEXT_CELLS_MOVE
+/* write-combining by the PAT (fbcon.c sets it, mem.h's PF_WC) */
+#define ARCH_PAT_WC
+void i386_fb_early(const void * multiboot_info);
+void i386_fb_map(void);
+void i386_fb_say(void);
+#define ARCH_FB_EARLY(I) i386_fb_early(I)
+#define ARCH_FB_LATE() (i386_fb_map(), i386_fb_say())
+
 /* ---- interrupts ---- */
 
 static inline void arch_irq_disable(void) { __asm__ volatile ("cli" ::: "memory"); }
@@ -96,10 +108,21 @@ static inline void arch_flush_page(unsigned long laddr) {
 static inline void arch_flush_page_local(unsigned long laddr) {
   arch_flush_page(laddr);
 }
+/* npages pages from laddr changed (a protection, regcalls.c): page by
+   page if they are few, else the whole TLB (CR3 again) */
+static inline void arch_flush_range(unsigned long laddr, unsigned long npages) {
+  unsigned long i;
+  if (npages <= 32)
+    for (i = 0; i < npages; i++) arch_flush_page(laddr + (i << 12));
+  else
+    __asm__ volatile ("movl %%cr3, %%eax; movl %%eax, %%cr3" : : : "eax", "memory");
+}
 
 /* code the kernel wrote into a page (a program loaded, a copy-on-write
    copy), seen by the instruction fetches: x86's caches are coherent */
 static inline void arch_sync_icache(void * kva, unsigned long len) { (void)kva; (void)len; }
+/* (a frame made executable: regcalls.c; nothing to do on x86) */
+#define arch_sync_icache_frame(F) ((void)(F))
 /* (x86's DMA is coherent: nothing to clean before an uncached mapping) */
 static inline void arch_dma_uncached(unsigned long phys, unsigned long len) { (void)phys; (void)len; }
 /* a page of another address space: one processor, which holds none of it

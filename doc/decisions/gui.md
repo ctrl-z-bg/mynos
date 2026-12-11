@@ -389,6 +389,91 @@ none), display/1 has viewers (mynos-c9g3.2):
   PNG, not compressed, its CRC and Adler in Int32 (an int is 31 bits on
   the i386). `tests/viewer` checks all of it from inside (lane c).
 
+## The screensaver (2026-12-08, the owner's idea; mynos-o31g)
+
+After X minutes a picture, after Y > X the screen off.
+
+- displayd has the mechanism, two requests. `wait_idle` answers when
+  nobody touched the keyboard or the mouse for so many seconds: the
+  program that asks sleeps until then, it does not ask again and again.
+  `screen_off` shows nothing until the next input. When, what is shown
+  and where that is kept are `screensaver`'s, an OCaml program `gui`
+  starts with the session.
+- One program waits at a time, a new one in the place of the old:
+  `screensaver 5 15` starts another, and the one that waited for the old
+  time ends.
+- A window with the whole screen counts as somebody there (a video). A
+  video in a window does not: the Labyrinth comes over it.
+- The picture is a full-screen window like any other, so the input that
+  ends it goes to it, not to the window below. It stays there, black,
+  while the screen is off, for the same reason. Shift alone ends it when
+  it is let go: ended at its first scan code, the letter's own event
+  would go to the window below.
+- Off: black, on a PC's screen and a virtio GPU; on a Raspberry Pi also
+  the firmware's "blank screen". The HDMI signal stays, unless config.txt
+  has `hdmi_blanking=1`: not put there, as it was not tried on a real Pi
+  and would take HDMI's sound away too. The viewers (vncd) still see what
+  is composed.
+- The Labyrinth (`gui/labyrinth.ml`): rings of cells, carved by a
+  depth-first walk; soft discs stamped with Gfx's masks, in C, so the
+  bytecode has few things to do in a frame (3 ms of 33, 1024x768, i386
+  under KVM). A frame shows what changed, one rectangle for each band of
+  64 rows. Each one is a little aside, so that the same pixels are not lit
+  for hours.
+
+## Files and the clipboard (2026-12-09; mynos-0bvw)
+
+The clipboard held one text; Files copied one file at a time, no folders,
+inside one window.
+
+- clipboard/1 has an item: a text, files (their paths, copied or cut) or a
+  picture (a PNG's bytes). `get` and `set` are as before, so that packages
+  built before go on working: files are their paths, one a line.
+- Files are paths, not their contents: a copy costs nothing until it is
+  pasted, and a file changed meanwhile is pasted as it is then. Files that
+  were cut are for one paste, and not kept in the history.
+- The history is the service's: 20 things, 8 MB in all. It is not `safe`
+  (an agent asks before it reads it): a password may be in it.
+- `gui/fileops.ml` does the work a step at a time, in the window's own
+  frames: no thread, and the window answers, shows how far it is, stops it.
+  A file is written beside its place (`~copy1.tmp`) and renamed when whole;
+  one it replaces steps aside until then. Moving removes a source only
+  after that. `tests/clipboard` runs it on the host over random trees too.
+- What opens a file is a table in Files (`gui/kinds.ml`), not in the
+  packages: a package that says what it opens is better, when there are
+  more.
+- `/tmp` has folders (tmpfs): a folder could not be pasted there.
+- Found on the way: fatfs let a folder be moved inside itself, and lost it.
+
+## The Terminal, a VT100 and an xterm-256color (2026-12-09; mynos-17kh)
+
+The owner: "make it vt100 compliant, ANSI escapes and all".
+
+- The spec is a list, not a feeling: terminfo's xterm-256color, every
+  capability it says a terminal has (infocmp), and the keys it says a
+  terminal sends. `TERM=xterm-256color` is set only because of that.
+- The emulator is a module of its own, `gui/vt.ml`, without a window:
+  `tests/vt` runs it on the host and compares it with pyte, another
+  emulator: every capability as tput writes it, then random streams.
+  Where pyte is no VT100 (CBT, REP, SU/SD, NEL, the alternate screen, the
+  DEC character sets, DECSTR, origin mode, a region's odd parameters,
+  the cursor after the last column) the cases say what xterm shows
+  instead. One difference is left on purpose: LF after the last column
+  forgets the pending wrap, as VTE and st do.
+- MyNOS has no tty between a program and its terminal, and its C
+  library says ONLCR is on: the Terminal writes LF as CR LF, as a tty
+  would. A program that turns it off (Emacs, curses) means LF as a move
+  down: libmynos tells the console service so, console/1's mode bit
+  CONSOLE_RAWOUT. (Without it, Emacs's Tetris fell at the screen's left
+  edge.)
+- Keys come from consoled through displayd: Shift-Tab, Alt (ESC before
+  the key, xterm's metaSendsEscape) and Ctrl-H (not Backspace) are
+  consoled's, and its function keys are ESC [ n ~ (11 to 24, Ariadne's
+  too). The Terminal sends F1 to F4 as its terminfo entry has them
+  (ESC O P to S), and the cursor keys in their application mode.
+- Not done: double-width characters (CJK, emoji), left and right margins
+  (DECLRMM), the palette set by OSC 4, a printer.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

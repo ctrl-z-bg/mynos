@@ -23,7 +23,7 @@ export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib STRIP=$t-strip
 # stdio in place of musl's
 ldflags="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none \
  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek \
- -Wl,-u,__stdio_close"
+ -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
 mkdir -p $stage $deps
 jobs=$(nproc)
 

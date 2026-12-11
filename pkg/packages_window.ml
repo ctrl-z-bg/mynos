@@ -6,8 +6,12 @@
    drawing while pkg works, and shows pkg's output as it comes, and a
    bar while it downloads (the file MYNOS_PKG_PROGRESS names). The list
    is under the index's categories (mynos-944j), each heading closed or
-   opened by a click, one with no package yet greyed. An
-   installed package is started from here, or by its name in a Terminal. *)
+   opened by a click, one with no package yet greyed. A field above it
+   searches (mynos-c332): the packages whose name, description or
+   category has the words, as pkg search, the list filtered as one types
+   (typing anywhere in the window types there; Esc clears it, Enter
+   picks the first). An installed package is started from here, or by
+   its name in a Terminal. *)
 
 open Pkgdb
 
@@ -29,10 +33,16 @@ type state = {
   mutable outdated : (string * string) list;
     (* name, the MyNOS its native programs are for, not this one
        (Pkgdb.outdated): read with [installed] *)
+  mutable provides : (string * string) list;
+    (* name, the service it provides and whether it is in use: read with
+       [installed] *)
   mutable natives : (string * (bool * bool)) list;
     (* name, (has programs, compiled native): read with [installed] *)
+  mutable revisions : (string * int) list;
+    (* name, its revision (a port's, mynos-pjz1): read with [installed] *)
   mutable cats : category list;     (* the index's; none: a list without headings *)
   mutable closed : string list;     (* the categories whose packages are hidden *)
+  mutable search : string;          (* the search field's words; "": all *)
   mutable selected : string;        (* a package's name *)
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
@@ -50,6 +60,19 @@ let reload st =
       (n, match manifest n with Some m -> m.run | None -> [])) st.installed;
   st.outdated <- List.filter_map (fun (n, _) -> Option.map (fun g -> (n, g)) (outdated n))
       st.installed;
+  st.provides <-
+    (if List.exists (fun (n, _) -> match manifest n with
+         | Some m -> m.provides <> [] | None -> false) st.installed then
+       let all = providable () in
+       match Supervisor.list () with
+       | infos -> List.filter_map (fun (i : Supervisor.info) ->
+           if i.package <> "" && List.mem i.name all then
+             Some (i.package, Printf.sprintf "%s (%s)" i.name (provider_state i.state))
+           else None) infos
+       | exception _ -> []
+     else []);
+  st.revisions <- List.map (fun (n, _) ->
+      (n, match manifest n with Some m -> m.revision | None -> 0)) st.installed;
   st.natives <- List.map (fun (n, _) ->
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
@@ -76,16 +99,32 @@ let packages st =
    without categories, the packages alone *)
 type row = Heading of category * int | Package of string * entry option
 
+(* a package the search field's words find (an installed one the index
+   lacks: by its name) *)
+let found st (n, e) =
+  let w = String.trim st.search in
+  w = "" || (match e with
+      | Some e -> about st.cats w e
+      | None ->
+        let w = String.lowercase_ascii w and n = String.lowercase_ascii n in
+        let k = String.length w in
+        let rec go i = i + k <= String.length n && (String.sub n i k = w || go (i + 1)) in
+        go 0)
+
 let rows st =
-  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) (packages st)
+  let ps = List.filter (found st) (packages st) in
+  let searching = String.trim st.search <> "" in
+  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) ps
   else
+    (* searching: every category open, those with nothing found left out *)
     List.concat_map (fun (c, ps) ->
+        if searching && ps = [] then []
+        else
         Heading (c, List.length ps)
-        :: (if List.mem c.id st.closed then []
+        :: (if List.mem c.id st.closed && not searching then []
             else List.map (fun (n, e) -> Package (n, e))
                 (List.sort (fun (a, _) (b, _) -> compare a b) ps)))
-      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "")
-         (packages st))
+      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "") ps)
 
 (* a heading's mark: pointing right when closed, down when open *)
 let triangle g x y closed colour =
@@ -179,7 +218,8 @@ let details ui st x =
   | Some e ->
     let name = st.selected in
     let inst = List.assoc_opt name st.installed in
-    let title = match e with Some e -> name ^ " " ^ e.version | None -> name in
+    let title = match e with Some e -> name ^ " " ^ version_text e.version e.revision | None -> name in
+    let rev = Option.value (List.assoc_opt name st.revisions) ~default:0 in
     Gui.label ~bold:true ui x 16 title;
     (* its category, beside *)
     (match e with
@@ -219,12 +259,20 @@ let details ui st x =
       | Some (v, _), Some { refused = None; _ } when List.mem_assoc name st.outdated ->
         Printf.sprintf "%s, for MyNOS %s: to install again" v (List.assoc name st.outdated), true
       | Some (v, how), Some { refused = Some _; _ } -> Printf.sprintf "%s (%s)" v how, false
+      | Some (v, how), Some e when compare_versions e.version v < 0 ->
+        Printf.sprintf "%s (%s), later than the index's %s" v how e.version, false
       | Some (v, how), Some e when v <> e.version ->
         Printf.sprintf "%s (%s); the index has %s" v how e.version, true
-      | Some (v, how), _ -> Printf.sprintf "%s (%s)" v how, false in
+      (* the same version, a later revision of its port *)
+      | Some (v, how), Some e when e.revision > rev ->
+        Printf.sprintf "%s (%s); the index has revision %d" (version_text v rev) how e.revision, true
+      | Some (v, how), _ -> Printf.sprintf "%s (%s)" (version_text v rev) how, false in
     let has_progs, is_native =
       Option.value (List.assoc_opt name st.natives) ~default:(false, false) in
     let status = if is_native then status ^ ", native" else status in
+    let status = match List.assoc_opt name st.provides with
+      | Some p when inst <> None -> Printf.sprintf "%s; provides %s" status p
+      | _ -> status in
     Gui.label ~colour:Gui.muted ui x y "Installed";
     Gui.label ui (x + 96) y status;
     let y = y + 30 in
@@ -255,7 +303,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; outdated = []; natives = []; cats = []; closed = [];
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = []; search = "";
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
@@ -267,14 +315,28 @@ let () =
       (* the list *)
       Gfx.fill g 0 0 side height 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Packages";
+      (* the search field: typing anywhere in the window types there *)
+      if ui.Gui.field < 0
+      && List.exists (fun k -> String.length k = 1 && k.[0] >= ' ' && k.[0] <> '\127') ui.Gui.keys
+      then ui.Gui.field <- 1;
+      st.search <- Gui.text_field ui 1 8 32 (side - 16) st.search;
+      if ui.Gui.field = 1 && List.mem "\027" ui.Gui.keys then st.search <- "";
+      if String.trim st.search = "" && ui.Gui.field <> 1 then
+        Gui.label ~colour:Gui.muted ui 14 36 "Search";
       let rs = rows st in
+      (* Enter in the field: the first package found *)
+      if ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys then
+        Option.iter (fun n -> st.selected <- n)
+          (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
       (* at first, the first package shown *)
       if st.selected = "" then
         Option.iter (fun n -> st.selected <- n)
           (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
       (* under headings, the packages a little to the right *)
       let indent = if st.cats = [] then 0 else 12 in
-      Gui.scroll ~colour:0xE6EBF0 ui 1 4 34 (side - 8) (height - 90) (fun top ->
+      Gui.scroll ~colour:0xE6EBF0 ui 1 4 60 (side - 8) (height - 116) (fun top ->
+          if rs = [] && String.trim st.search <> "" then
+            Gui.label ~colour:Gui.muted ui 8 (top + 4) ("No package about " ^ String.trim st.search);
           List.iteri (fun i r ->
               let y = top + i * 24 in
               match r with
@@ -289,7 +351,9 @@ let () =
               let mark = match List.assoc_opt name st.installed, e with
                 | None, _ -> ""
                 | Some _, Some { refused = None; _ } when List.mem_assoc name st.outdated -> "newer"
-                | Some (v, _), Some { refused = None; version; _ } when v <> version -> "newer"
+                | Some (v, _), Some { refused = None; version; _ } when compare_versions version v > 0 -> "newer"
+                | Some (v, _), Some { refused = None; version; revision; _ }
+                  when version = v && revision > Option.value (List.assoc_opt name st.revisions) ~default:0 -> "newer"
                 | Some _, _ -> "installed" in
               Gui.label ~colour:(if name = st.selected then 0xD8E6F2 else Gui.muted) ui
                 (side - 16 - Gfx.char_w * String.length mark - 6) (y + 3) mark)

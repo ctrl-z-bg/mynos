@@ -1,0 +1,24 @@
+# JOE's native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md): ports/joe/build.sh ARCH first, for
+# each processor. Its data (rc files, syntax, colours, charmaps) are the
+# same for all three: listed from whichever build is there.
+NAME=joe
+VERSION=4.8
+REVISION=1
+DESCRIPTION="JOE 4.8, Joe's Own Editor, in the Terminal window: jmacs with Emacs's keys, jstar with WordStar's, jpico with pico's, joe; syntax highlighting for some 70 languages (OCaml, C, sh, Python, Makefiles...) and for Zeta (.zt)"
+CATEGORY=productivity
+LICENSE=GPL-2.0-only
+ARCHS='i386 x86_64 aarch64'
+joe_data=
+for joe_a in i386 x86_64 aarch64; do
+    [ -d build/joe-$joe_a/stage/disk/pkg/joe/share/joe ] && { joe_data=build/joe-$joe_a/stage/disk/pkg/joe; break; }
+done
+FILES='build/joe-$ARCH/stage/disk/pkg/joe/bin/joe:bin/joe'
+if [ -n "$joe_data" ]; then
+    for joe_f in $(cd $joe_data && find etc/joe share/joe -type f | LC_ALL=C sort); do
+        FILES="$FILES $joe_data/$joe_f:$joe_f"
+    done
+fi
+BINARIES='jmacs:bin/joe:--as=jmacs jstar:bin/joe:--as=jstar jpico:bin/joe:--as=jpico joe:bin/joe'
+DOC=ports/joe/README.md
+SOURCE="JOE 4.8: https://sourceforge.net/projects/joe-editor/files/JOE%20sources/joe-4.8/joe-4.8.tar.gz (sha256 6995b28ee20dcdbbcb5a45a4c110642dc96d67748aea27450c74cdb4dd07cc20); MyNOS patch and build: ports/joe in MyNOS (https://github.com/ctrl-z-bg/mynos)"

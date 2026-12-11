@@ -204,8 +204,10 @@ let () =
     r in
   let refused m = match NI.read_reply (raw m) Net.Config with
     | _ -> false | exception Ipc.Remote_error _ -> true in
+  (* (integers zigzag-encoded: "\120" is request 60, far from the last
+     ones: "\040", request 20, was unknown until WireGuard's wg_show) *)
   ok &&& check "malformed requests get an error"
-    (List.for_all refused [ "\255"; "\010net/2\000"; "\010net/1\040";
+    (List.for_all refused [ "\255"; "\010net/2\000"; "\010net/1\120";
                             "\010net/1\002\200" ]);
   ok &&& check "and netd goes on" ((Net.call n Net.Config).address = c.address);
   (* language models (doc/decisions/llm.md): llmd with four profiles on
@@ -381,8 +383,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 24 requests of 2 services, as tools"
-    (List.length tools = 24
+  ok &&& check "tools: 29 requests of 2 services, as tools"
+    (List.length tools = 29
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"

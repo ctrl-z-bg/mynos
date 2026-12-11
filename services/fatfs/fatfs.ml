@@ -38,29 +38,56 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
 
 (* ---- the volume ---- *)
 
-(* the disk: ata's (ata0), a virtio disk's (vblk0, vblkd) or a
-   Raspberry Pi's SD card (sd0, sdhcid) *)
-let rec device tries =
-  match Block.connect () with
-  | d -> d
-  | exception Mynos.Error _ ->
-    match Block.connect ~service:"vblk0" () with
-    | d -> d
-    | exception Mynos.Error _ ->
-      match Block.connect ~service:"sd0" () with
-      | d -> d
-      | exception (Mynos.Error _ as e) ->
-        if tries > 0 then (Mynos.sleep 0.1; device (tries - 1)) else raise e
+(* the disk: ata's (ata0), a virtio disk's (vblk0, vblkd), a Raspberry
+   Pi's SD card (sd0, sdhcid) or a USB drive's medium (usb0, umsd: a Pi
+   started from a USB drive; sdhcid then leaves sd0 alone) *)
+let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
 
-(* no block service after 10 s: no disk (ata found none, or is not there).
-   Ending with 0 says so to init, which then does not start fatfs again
-   five times (mynos-f2d) *)
+(* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
+   laptop's own disk, NTFS, before the USB stick in the list: the Samsung
+   N510's, mynos-gx3x.11) *)
+let has_fat d =
+  match Bytes.of_string (Block.read d 0 1) with
+  | s0 ->
+    (u16 s0 11 = 512 && List.mem (u8 s0 13) [1; 2; 4; 8; 16; 32; 64; 128]
+     && (u8 s0 16 = 1 || u8 s0 16 = 2))
+    || (u16 s0 510 = 0xAA55
+        && List.exists (fun i -> List.mem (u8 s0 (446 + 16 * i + 4)) [0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E])
+             [0; 1; 2; 3])
+  | exception _ -> false
+
+let connected () =
+  List.filter_map (fun s ->
+      match Block.connect ~service:s () with
+      | d -> Some d
+      | exception Mynos.Error _ -> None) disks
+
+(* the first disk with a FAT volume *)
+let rec device tries =
+  match List.find_opt has_fat (connected ()) with
+  | Some d -> d
+  | None ->
+    if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
+    else raise (Mynos.Error ("no disk", -1))
+
+(* no block service after 10 s, 30 s if there is USB (a drive's medium is
+   found a few seconds after usbd starts, later for a card reader's slots):
+   no disk (ata found none, or is not there). Ending with 0 says so to
+   init, which then does not start fatfs again five times (mynos-f2d) *)
 let dev =
-  match device 100 with
-  | d -> d
-  | exception Mynos.Error _ ->
-    Mynos.log "fatfs: no disk (no block service): no /disk\n";
-    exit 0
+  let found tries = match device tries with d -> Some d | exception Mynos.Error _ -> None in
+  let usb_here () = match Mynos.lookup "usb" with _ -> true | exception Mynos.Error _ -> false in
+  match found 100 with
+  | Some d -> d
+  | None ->
+    match (if usb_here () then found 200 else None) with
+    | Some d -> d
+    | None ->
+      match connected () with
+      | d :: _ -> d                     (* none with FAT: the first, as before *)
+      | [] ->
+        Mynos.log "fatfs: no disk (no block service): no /disk\n";
+        exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
    on the whole disk: MyNOS's disk images), else the first FAT
@@ -382,6 +409,17 @@ let parent path =
           | None -> raise (Status not_found))
         root (List.rev rev_dirs) in
     (d, last)
+
+(* whether the way to a path goes through this directory (its first
+   cluster): an entry of that path is inside it, however deep *)
+let through first path =
+  let rec go d = function
+    | [] | [ _ ] -> false
+    | name :: rest ->
+      match find (load d) name with
+      | Some e when e.attr land attr_dir <> 0 -> e.first = first || go (entry_dir e) rest
+      | _ -> false in
+  go root (List.filter (fun s -> s <> "") (String.split_on_char '/' path))
 
 (* the directory named by a path ("" is the root) *)
 let directory path =
@@ -741,15 +779,16 @@ let do_rename name target =
     if d = d2 && same last last2 && last = last2 then ()
     else begin
       let moving_dir = e.attr land attr_dir <> 0 in
+      (* a directory moved inside itself, at any depth, would be lost with
+         all it holds: nothing would lead to it (mynos-0bvw.7; only its own
+         entries were looked at) *)
+      if moving_dir && through e.first target then raise (Status invalid);
       (match find (load d2) last2 with
        | Some t when d = d2 && t.slot = e.slot -> ()   (* only the case *)
        | Some t when t.attr land attr_dir <> 0 -> raise (Status is_dir)
        | Some _ when moving_dir -> raise (Status not_dir)
        | Some _ -> remove target ~want_dir:false
        | None -> ());
-      (* moving a directory: it must not go inside itself *)
-      if moving_dir && (match d2 with Chain c -> c = e.first | Root16 -> false) then
-        raise (Status invalid);
       let e = match find (load d) last with Some e -> e | None -> raise (Status not_found) in
       let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 e.attr e.first in
       let l = load d2 in

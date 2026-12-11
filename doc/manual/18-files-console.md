@@ -14,7 +14,7 @@ services themselves are described in appendix E.6 to E.11; how
 | Path | Service | What it is |
 |---|---|---|
 | `/` | `memrofs` (C) | the RAM disk: the system's programs and files; read-only, flat |
-| `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable, flat |
+| `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable |
 | `/disk/PATH` | `fatfs` (OCaml) | the FAT16 or FAT32 disk: directories, files that stay |
 
 `libmynos` makes a path absolute against the current directory, cleans
@@ -439,7 +439,7 @@ has input, and kill its `Foreground` program on Ctrl-C, as
 
 ## 18.9 Known limits
 
-- memrofs and tmpfs are flat; only fatfs has directories. No owners,
+- memrofs is flat; tmpfs and fatfs have directories. No owners,
   permissions, links or file locks.
 - A process has at most 64 open files; a path inside a service is at
   most 255 bytes (63 until December 2026); a name on the RAM disk, 63.

@@ -405,7 +405,7 @@ hand:
 - SCREEN 7 and 8 address the VRAM's two banks interleaved (bit 0 of an
   address the bank): the CPU's accesses, the picture, the sprites and the
   commands in those modes; the VRAM is kept as the chip's, so a picture
-  written in one mode shows in another as on an MSX2. A state of msx 2.4
+  written in one mode shows in another as on an MSX2. A state of msx 2.6
   (the VRAM as the CPU saw it) is converted when it is read.
 - `tests/msx/rom` (sjasmplus): test ROMs whose results `openmsx.sh` takes
   from openMSX (`NAME.expect`, kept); `tests/msx/msxtest.ml` runs them on

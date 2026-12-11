@@ -7,19 +7,27 @@
                                IRQs: doc/decisions/identity-and-permissions.md)
      respawn PROGRAM ARGS...   start it, and again whenever it ends (the
                                shell)
+     provide NAME PROGRAM ARGS...
+                               as start: the system's provider of the
+                               service NAME, which a package may provide
+                               instead (doc/decisions/service-providers.md)
 
    A bytecode program (.byte) runs on ocamlrun. Then init waits for its
    children: it restarts the ones marked respawn whenever they end, and
    services that crash or are killed (not more than 5 times a minute).
    The services of the packages installed on /disk (pkg's
-   /disk/pkg/services/NAME.rc: start lines only, programs of /disk/pkg;
+   /disk/pkg/services/NAME.rc: start lines, and provide lines of the names
+   init.rc provides; programs of /disk/pkg;
    doc/decisions/binary-packages.md) are started too, once /disk is
    there. It serves supervisor/1 (Supervisor): the services listed,
    started, stopped and restarted at a request, pkg's and sh's
    (doc/decisions/package-services.md). Its messages go to the kernel log
    (Mynos.log). *)
 
-type entry = { respawn : bool; io : bool; argv : string list }
+type entry = {
+  respawn : bool; io : bool; argv : string list;
+  provides : string;              (* the service it is a provider of; "": none *)
+}
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("init: " ^ s)) fmt
 
@@ -30,9 +38,11 @@ let parse_line line =
   match words with
   | [] -> None
   | w :: _ when w.[0] = '#' -> None
-  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; argv }
-  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; argv }
-  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; argv }
+  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; argv; provides = "" }
+  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; argv; provides = "" }
+  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; argv; provides = "" }
+  | "provide" :: provides :: (_ :: _ as argv) ->
+    Some { respawn = false; io = false; argv; provides }
   | _ -> log "init.rc: cannot read %S" line; None
 
 let read_config file =
@@ -66,10 +76,63 @@ let power_off () =
    | exception Mynos.Error _ -> ());
   Mynos.sleep 0.3
 
+(* ACPI's soft off (sleep state 5) as the firmware's tables say it
+   (mynos-gx3x.6: a PC's, the BMAX Y11's): PM1a's and PM1b's control
+   ports and SMI_CMD, ACPI_ENABLE (the FADT), _S5_'s SLP_TYPa and SLP_TYPb
+   (the DSDT: a package of numbers after its name, read from its bytes);
+   None where there are no tables (i386, AArch64) *)
+(* a PC's ACPI table: number i in the firmware's XSDT, -1 its DSDT; ""
+   where there is none (the runtime's, the system's own: not in Mynos,
+   which packages link against the released runtimes' primitives) *)
+external acpi_table : int -> string = "caml_mynos_acpi_table"
+
+let acpi_s5 () =
+  let u8 s o = Char.code s.[o] in
+  let u32 s o = u8 s o lor (u8 s (o + 1) lsl 8) lor (u8 s (o + 2) lsl 16) lor (u8 s (o + 3) lsl 24) in
+  let rec fadt i =
+    let t = acpi_table i in
+    if t = "" then None else if String.sub t 0 4 = "FACP" then Some t else fadt (i + 1) in
+  try
+    match fadt 0 with
+    | None -> None
+    | Some f ->
+      let dsdt = acpi_table (-1) in
+      let rec find i =
+        if i + 8 >= String.length dsdt then raise Not_found
+        else if String.sub dsdt i 4 = "_S5_" && u8 dsdt (i + 4) = 0x12 then i + 5
+        else find (i + 1) in
+      let p = find 36 in
+      (* the package's length (1 to 4 bytes), its count, then its numbers *)
+      let p = p + 1 + (u8 dsdt p lsr 6) + 1 in
+      let number p = match u8 dsdt p with
+        | 0x0A -> u8 dsdt (p + 1), p + 2
+        | 0x0B -> u8 dsdt (p + 1) lor (u8 dsdt (p + 2) lsl 8), p + 3
+        | 0x00 -> 0, p + 1
+        | 0x01 -> 1, p + 1
+        | n when n < 0x0A -> n, p + 1
+        | _ -> raise Not_found in
+      let a, p = number p in
+      let b, _ = number p in
+      Some (u32 f 64, u32 f 68, u32 f 48, u8 f 52, a land 7, b land 7)
+  with _ -> None
+
 let shutdown () =
   log "shutting down";
   power_off ();
   print_endline "\nMyNOS: turning the machine off.";
+  (match acpi_s5 () with
+   | Some (pm1a, pm1b, smi, enable, typa, typb) when pm1a > 0 && pm1a < 0x10000 ->
+     log "ACPI: PM1a %x, PM1b %x, S5 %d %d" pm1a pm1b typa typb;
+     (* in ACPI's mode first (SCI_EN), as the FADT says to ask it *)
+     if Mynos.inw pm1a land 1 = 0 && smi > 0 && smi < 0x10000 && enable > 0 then begin
+       Mynos.outb smi enable;
+       let rec wait n = if n > 0 && Mynos.inw pm1a land 1 = 0 then (Mynos.sleep 0.01; wait (n - 1)) in
+       wait 300
+     end;
+     Mynos.outw pm1a ((typa lsl 10) lor 0x2000);
+     if pm1b > 0 && pm1b < 0x10000 then Mynos.outw pm1b ((typb lsl 10) lor 0x2000);
+     Mynos.sleep 1.0
+   | _ -> ());
   (* ACPI's PM1a control, sleep state 5: QEMU's PIIX4 (0x604), older QEMU
      and Bochs (0xB004), VirtualBox (0x4004) *)
   Mynos.outw 0x604 0x2000;
@@ -111,7 +174,8 @@ let power_service () =
 (* ---- the services, and who supervises them: this table ---- *)
 
 type service = {
-  name : string;                  (* its program's file, without .byte *)
+  name : string;                  (* its program's file, without .byte; a
+                                     provider's: the service it provides *)
   entry : entry;
   package : string;               (* "": init.rc's *)
   mutable pid : int;              (* 0: not running *)
@@ -122,6 +186,8 @@ type service = {
   mutable since : float;
   mutable last : Mynos.status option;    (* how it ended last *)
   mutable restarts : float list;         (* when it was restarted *)
+  mutable unfit : bool;           (* a provider that failed: passed over until
+                                     it is asked for, or the next boot *)
 }
 
 let services : service list ref = ref []
@@ -130,11 +196,15 @@ let services : service list ref = ref []
 let lock = Mutex.create ()
 let locked f = Mutex.protect lock f
 
+let program e =
+  let file = Filename.basename (List.hd e.argv) in
+  Option.value (Filename.chop_suffix_opt ~suffix:".byte" file) ~default:file
+
 let service package entry =
-  let file = Filename.basename (List.hd entry.argv) in
-  let name = Option.value (Filename.chop_suffix_opt ~suffix:".byte" file) ~default:file in
-  { name; entry; package; pid = 0; wanted = true; stopped = false; starting = false; since = 0.;
-    last = None; restarts = [] }
+  { name = (if entry.provides = "" then program entry else entry.provides); entry; package; pid = 0;
+    (* (a package's provider: started if it is the one chosen, by settle) *)
+    wanted = entry.provides = "" || package = ""; stopped = false; starting = false; since = 0.;
+    last = None; restarts = []; unfit = false }
 
 let launch s =
   locked (fun () ->
@@ -147,9 +217,9 @@ let launch s =
 
 let services_dir = "/disk/pkg/services"
 
-(* /disk/pkg/services/*.rc: each package's services, as start lines of
-   programs in /disk/pkg; anything else (a driver: the io privilege) is
-   refused *)
+(* /disk/pkg/services/*.rc: each package's services, as start or provide
+   lines of programs in /disk/pkg; anything else (a driver: the io
+   privilege) is refused *)
 let read_packages () =
   match Sys.readdir services_dir with
   | exception Sys_error _ -> []
@@ -164,22 +234,46 @@ let read_packages () =
         let ok = not e.io && not e.respawn
                  && String.starts_with ~prefix:"/disk/pkg/" (List.hd e.argv)
                  && not (List.mem ".." (String.split_on_char '/' (List.hd e.argv))) in
-        if not ok then log "%s: refused (start PROGRAM, in /disk/pkg, only)" (describe e);
+        if not ok then log "%s: refused (start or provide, a program in /disk/pkg, only)" (describe e);
         ok)
 
-(* whose the name is already: the system's, or another package's *)
+(* whose the name is already: the system's, or another package's. A
+   service has several providers only if init.rc says it may: the name is
+   never a package's to choose (who provides js sees all that is in the
+   pages) *)
 let taken s =
-  List.find_opt (fun o -> o.name = s.name && o.package <> s.package) !services
-  |> Option.map (fun o ->
-      if o.package = "" then "the system has its own, which stays"
-      else Printf.sprintf "package %s has one of that name, which stays" o.package)
+  let mine = s.entry.provides in
+  if mine <> "" then
+    if List.exists (fun o -> o.package = "" && o.entry.provides = mine) !services then None
+    else Some "not a service that a package may provide"
+  else
+    List.find_opt (fun o -> (o.name = s.name || program o.entry = s.name) && o.package <> s.package)
+      !services
+    |> Option.map (fun o ->
+        if o.package = "" then "the system has its own, which stays"
+        else Printf.sprintf "package %s has one of that name, which stays" o.package)
+
+(* the providers chosen by hand (pkg use: /disk/pkg/services/NAME.use), by
+   service; read with the packages' files, never under the lock: a read of
+   /disk waits for fatfs, which main could not restart meanwhile *)
+let by_hand : (string * string) list ref = ref []
+
+let read_choices () =
+  locked (fun () -> !services)
+  |> List.filter_map (fun s ->
+      if s.package <> "" || s.entry.provides = "" then None
+      else match In_channel.with_open_text (Printf.sprintf "%s/%s.use" services_dir s.name)
+                   In_channel.input_line with
+        | Some l -> Some (s.name, String.trim l)
+        | None | exception Sys_error _ -> None)
 
 (* the table brought up to the packages' files as they are now: the new
    services (not started), those gone and not running dropped; and those
    whose name is another's, with the reason: never in the table *)
 let refresh () =
-  let found = read_packages () in
+  let found = read_packages () and choices = read_choices () in
   locked (fun () ->
+      by_hand := choices;
       let same a b = a.package = b.package && a.entry = b.entry in
       services := List.filter (fun s ->
           s.package = "" || s.pid <> 0 || List.exists (same s) found) !services;
@@ -189,6 +283,122 @@ let refresh () =
             | Some why -> Some (s, why)
             | None -> services := !services @ [ s ]; None) found)
 
+(* ---- a service with more than one provider
+   (doc/decisions/service-providers.md) ---- *)
+
+(* a provider's name, for the user: its package, or the system's program *)
+let provider s = if s.package = "" then program s.entry else s.package
+
+(* the providers of a service, the first to serve first: the one chosen by
+   hand, the packages', the system's *)
+let ranked name =
+  let mine = Option.value (List.assoc_opt name !by_hand) ~default:"" in
+  let rank s = if provider s = mine then 0 else if s.package <> "" then 1 else 2 in
+  List.filter (fun s -> s.entry.provides = name) !services
+  |> List.stable_sort (fun a b -> compare (rank a) (rank b))
+
+let chosen name = List.find_opt (fun s -> not s.unfit && not s.stopped) (ranked name)
+
+let failf fmt = Printf.ksprintf failwith fmt
+
+(* [ok ()] within [seconds], looked at every 20 ms *)
+let rec wait_for seconds ok =
+  ok () || (seconds > 0. && (Mynos.sleep 0.02; wait_for (seconds -. 0.02) ok))
+
+(* ended, as kill does, and collected by main; not started again *)
+let halt s =
+  let pid = locked (fun () -> s.wanted <- false; s.pid) in
+  if pid <> 0 then begin
+    (try Mynos.kill pid with Mynos.Error _ -> ());        (* it ended meanwhile *)
+    if not (wait_for 5. (fun () -> locked (fun () -> s.pid = 0))) then
+      failf "%s: pid %d does not end" s.name pid
+  end
+
+(* why what answers as [name] cannot serve this MyNOS's programs, if it
+   cannot: it must answer every request they make, as they write it. (A
+   provider installed before the system was upgraded may not.) *)
+let misfit name =
+  let shape (r : Ipc.request_doc) = (r.case, r.name, r.args, r.reply) in
+  let speaks id requests =
+    match Ipc.describe ~timeout:5. name with
+    | d ->
+      let has = List.map shape d.Ipc.requests in
+      if d.protocol <> id then Some (Printf.sprintf "it speaks %s, not %s" d.protocol id)
+      else
+        List.find_opt (fun r -> not (List.mem (shape r) has)) requests
+        |> Option.map (fun (r : Ipc.request_doc) ->
+            Printf.sprintf "it does not answer %s's %s as this MyNOS asks it" id r.name)
+    | exception _ -> Some (Printf.sprintf "it does not say what it speaks (%s)" id) in
+  match name with
+  | "js" -> speaks Js.Protocol.id Js.Protocol.requests
+  | _ -> None
+
+(* whether something would be lost if another provider took its place now:
+   open pages live inside js's (no answer: a script is running) *)
+let in_use name =
+  match name with
+  | "js" ->
+    (match Js.contexts ~timeout:2. () with
+     | n -> n > 0
+     | exception Mynos.Error _ ->
+       (match Mynos.lookup "js" with _ -> true | exception Mynos.Error _ -> false)
+     | exception _ -> true)
+  | _ -> false
+
+(* a provider started: None once it serves, or why it does not (a large
+   one is read from an SD card: half a minute at most) *)
+let serve_with s =
+  let name = s.entry.provides in
+  locked (fun () -> s.wanted <- true; s.starting <- true; s.last <- None);
+  launch s;
+  let pid = locked (fun () -> s.pid) in
+  let serves () =
+    try List.exists (fun (n, _, owner) -> n = name && owner = pid) (Mynos.registered ())
+    with Mynos.Error _ -> false in
+  ignore (wait_for 30. (fun () -> locked (fun () -> s.pid = 0) || serves ()));
+  let why =
+    if locked (fun () -> s.pid = 0) then None
+    else if not (serves ()) then Some (Printf.sprintf "it does not serve %s" name)
+    else misfit name in
+  locked (fun () ->
+      s.starting <- false;
+      if s.pid <> 0 then why
+      else match s.last with
+        | Some st -> Some ("it ended at once: " ^ status_text st)
+        | None -> Some "it cannot be started")
+
+(* one change of provider at a time: pkg's and sh's requests, a provider
+   that failed, the boot *)
+let settling = Mutex.create ()
+
+(* the service [name] served by the provider that is its turn. Another one
+   serving now, and in use: left until the next boot or a restart, unless
+   [force]. One that fails, or does not fit, is passed over *)
+let rec settle_now force name =
+  let first, running = locked (fun () ->
+      (chosen name, List.find_opt (fun s -> s.pid <> 0) (ranked name))) in
+  match first, running with
+  | None, _ -> log "%s: no provider left" name
+  | Some s, Some r when s == r -> ()
+  | Some s, Some r when not force && in_use name ->
+    log "%s: in use, with %s: %s from the next boot, or service restart %s" name (provider r)
+      (provider s) name
+  | Some s, r ->
+    Option.iter halt r;
+    match serve_with s with
+    | None -> log "%s: provided by %s" name (provider s)
+    | Some why ->
+      log "%s: %s passed over: %s" name (provider s) why;
+      locked (fun () -> s.unfit <- true);
+      halt s;
+      settle_now true name
+
+let settle ?(force = false) name = Mutex.protect settling (fun () -> settle_now force name)
+
+(* (a failure to end a process: said, not the end of the domain) *)
+let settle_apart ?force name =
+  ignore (Domain.spawn (fun () -> try settle ?force name with Failure m -> log "%s" m))
+
 (* at boot, once /disk is there (fatfs, which init.rc starts, takes a
    moment to come; without a disk, 15 s and no more) *)
 let boot_packages () =
@@ -196,7 +406,14 @@ let boot_packages () =
     Sys.file_exists "/disk" || (n > 0 && (Mynos.sleep 0.5; disk (n - 1))) in
   if disk 30 then begin
     List.iter (fun (s, why) -> log "%s: not started: %s" (describe s.entry) why) (refresh ());
-    List.iter launch (locked (fun () -> List.filter (fun s -> s.package <> "") !services))
+    List.iter launch (locked (fun () -> List.filter (fun s -> s.package <> "") !services));
+    (* the system's providers serve since the start; an installed one takes
+       their place now, before anybody uses them *)
+    List.iter (fun n -> try settle n with Failure m -> log "%s" m)
+      (locked (fun () ->
+           List.filter_map (fun s ->
+               if s.package <> "" && s.entry.provides <> "" then Some s.name else None) !services)
+       |> List.sort_uniq compare)
   end
 
 (* ---- supervisor/1 (Supervisor): any process may ask, as for kill ---- *)
@@ -205,25 +422,17 @@ let info s = {
   Supervisor.name = s.name; command = describe s.entry; package = s.package; pid = s.pid;
   state = (if s.pid <> 0 then "running"
            else if s.stopped then "stopped"
+           else if s.entry.provides <> "" then
+             if s.unfit then "failed"
+             else match chosen s.name with
+               | Some c when c == s -> "next"
+               | _ -> "standby"
            else match s.last with
              | Some (Mynos.Exited 0) -> "ended"
              | None -> "stopped"                      (* never started *)
              | Some _ -> "failed") }
 
-let failf fmt = Printf.ksprintf failwith fmt
-
-(* [ok ()] within [seconds], looked at every 20 ms *)
-let rec wait_for seconds ok =
-  ok () || (seconds > 0. && (Mynos.sleep 0.02; wait_for (seconds -. 0.02) ok))
-
-(* ended, as kill does, and collected by main *)
-let stop s =
-  let pid = locked (fun () -> s.wanted <- false; s.stopped <- true; s.pid) in
-  if pid <> 0 then begin
-    (try Mynos.kill pid with Mynos.Error _ -> ());        (* it ended meanwhile *)
-    if not (wait_for 5. (fun () -> locked (fun () -> s.pid = 0))) then
-      failf "%s: pid %d does not end" s.name pid
-  end
+let stop s = locked (fun () -> s.stopped <- true); halt s
 
 (* started, and ready: a name registered (its clients find it), or ended
    with 0 (its work done), or running for two seconds without a name *)
@@ -259,22 +468,42 @@ let supervisor () =
       List.iter (fun s -> if s.entry.io then failf "%s: a driver: not allowed" s.name) ss;
       ss in
   let infos ss = locked (fun () -> List.map info ss) in
+  (* a request on providers: what it does to them, then the service settled;
+     the reply is all its providers *)
+  let provided ss = match ss with s :: _ when s.entry.provides <> "" -> Some s.name | _ -> None in
+  let again ss = locked (fun () -> List.iter (fun s ->
+      s.unfit <- false; s.stopped <- false; s.restarts <- []) ss) in
+  let providers name = locked (fun () -> List.map info (ranked name)) in
   Supervisor.serve { Supervisor.handle = fun (type a) caller (r : a Supervisor.request) : a ->
       let asked what n = log "%s %s: asked by pid %d" what n caller.Ipc.pid in
       match r with
       | Supervisor.List -> ignore (refresh ()); infos (locked (fun () -> !services))
       | Supervisor.Start n ->
         let ss = named n in
-        asked "start" n; List.iter start_ready ss; infos ss
+        asked "start" n;
+        (match provided ss with
+         | Some name -> again ss; settle name; providers name
+         | None -> List.iter start_ready ss; infos ss)
       | Supervisor.Stop n ->
         let ss = named n in
         List.iter (fun s -> if s.package = "" then
                       failf "%s: a service of the system: it can be restarted, not stopped" s.name) ss;
-        asked "stop" n; List.iter stop ss; infos ss
+        asked "stop" n;
+        (match provided ss with
+         | Some name ->
+           (* it steps aside: the next one serves *)
+           locked (fun () -> List.iter (fun s -> s.stopped <- true) ss);
+           settle ~force:true name; providers name
+         | None -> List.iter stop ss; infos ss)
       | Supervisor.Restart n ->
         let ss = named n in
         asked "restart" n;
-        List.iter (fun s -> stop s; start_ready s) ss; infos ss }
+        (match provided ss with
+         | Some name ->
+           again ss;
+           Mutex.protect settling (fun () -> List.iter halt ss; settle_now true name);
+           providers name
+         | None -> List.iter (fun s -> stop s; start_ready s) ss; infos ss) }
 
 (* ---- a service ended ---- *)
 
@@ -282,7 +511,26 @@ let ended s pid status =
   let since, wanted, starting = locked (fun () ->
       s.pid <- 0; s.last <- Some status; (s.since, s.wanted, s.starting)) in
   log "%s (pid %d) ended: %s" (describe s.entry) pid (status_text status);
-  if wanted && not starting then
+  (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (its memory
+     calls, before the regions): built for an older MyNOS, it would only
+     fail again. Said plainly, not restarted; pkg upgrade replaces it and
+     starts it again (pkg boot does at once, with /disk/pkg/autoupgrade) *)
+  let older = status = Mynos.Signaled 31 in
+  if older then begin
+    log "%s: built for an older MyNOS (1.0), it cannot run on this one: not restarted; \
+         pkg upgrade replaces it%s" (describe s.entry)
+      (if Sys.file_exists "/disk/pkg/autoupgrade" then " (pkg boot is doing it)" else "");
+    if s.entry.provides = "" then locked (fun () -> s.wanted <- false)
+  end;
+  (* a provider that does not come back: the next one's turn *)
+  let pass_over why =
+    if s.entry.provides <> "" then begin
+      log "%s: %s passed over: %s" s.name (provider s) why;
+      locked (fun () -> s.unfit <- true; s.wanted <- false);
+      settle_apart ~force:true s.name
+    end in
+  if older then pass_over "built for an older MyNOS"
+  else if wanted && not starting then
     if s.entry.respawn then begin
       (* a program that keeps failing at once must not take the CPU *)
       if Mynos.uptime () -. since < 1.0 then Mynos.sleep 1.0;
@@ -293,19 +541,29 @@ let ended s pid status =
          five times a minute at most; its clients find it again by name *)
       let now = Mynos.uptime () in
       let recent = List.filter (fun t -> now -. t < 60.) s.restarts in
-      if List.length recent >= 5 then
-        log "%s: not restarted, it ended 5 times in a minute" (describe s.entry)
-      else begin
+      if List.length recent >= 5 then begin
+        log "%s: not restarted, it ended 5 times in a minute" (describe s.entry);
+        pass_over "it keeps ending"
+      end else begin
         s.restarts <- now :: recent;
         Mynos.sleep 0.3;
         log "restarting %s" (describe s.entry);
-        launch s
+        launch s;
+        if locked (fun () -> s.wanted && s.pid = 0) then pass_over "it cannot be started"
       end
-    end
+    end else pass_over "it ended by itself"
 
 let () =
   ignore (Domain.spawn power_service);
   services := List.map (service "") (read_config "init.rc");
+  (* the names with providers: no other program may register one, between a
+     provider and the next either *)
+  List.iter (fun s ->
+      if s.entry.provides <> "" then
+        try Registry.call (Registry.Keep s.name)
+        with Ipc.Remote_error (_, m) -> log "%s: not kept: %s" s.name m
+           | Mynos.Error (_, code) -> log "%s: not kept: %s" s.name (Mynos.error_name code))
+    !services;
   List.iter launch !services;
   ignore (Domain.spawn supervisor);
   (* (the packages' services are launched from another domain) *)

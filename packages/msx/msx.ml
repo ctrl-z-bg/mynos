@@ -44,6 +44,7 @@ type t = {
   mutable sslot : int;                  (* MSX2: slot 3's secondary slots (0xFFFF) *)
   mapper : int array;                   (* MSX2: the segment of each page (ports 0xFC-0xFF) *)
   mutable port_c : int;
+  joy : int ref;                        (* joystick 1: up 1, down 2, left 4, right 8, A 16, B 32 *)
   vdp : Vdp.t;
   psg : Ay8910.t;
   scc : Scc.t;                          (* a Konami SCC cartridge's *)
@@ -221,13 +222,15 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
      Bytes.blit_string s 0 b 0xC000 0x4000
    | None -> ());
   let psg = Ay8910.create ~clock:(cpu_clock / 2) ~cpu_clock in
-  (* the joysticks: nothing held (bits 0-5), the international layout (6) *)
-  Ay8910.set_port_in psg (fun p -> if p = 0 then 0x7F else 0xFF);
+  (* the joysticks (bits 0-5, a 0 held: joystick 1's, a game controller's
+     through set_joystick, on both ports), the international layout (6) *)
+  let joy = ref 0 in
+  Ay8910.set_port_in psg (fun p -> if p = 0 then 0x40 lor (lnot !joy land 0x3F) else 0xFF);
   let t = { msx2; bios = b; has_logo = logo <> None;
             ram = Bytes.make (if msx2 then segments * 0x4000 else 0x10000) '\000';
             empty = Bytes.make 0x2000 '\xFF'; cart = None; cart_name = ""; cart_digest = "";
             rbuf = Array.make 8 (Bytes.create 0); roff = Array.make 8 0; wmode = Array.make 8 0;
-            pslot = 0; sslot = 0; mapper = [| 3; 2; 1; 0 |]; port_c = 0;
+            pslot = 0; sslot = 0; mapper = [| 3; 2; 1; 0 |]; port_c = 0; joy;
             vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
             keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; flen = frame_t; plen = frame_t; base = 0; line = 0; line_at = 0;
@@ -549,3 +552,7 @@ let load t file =
     load_state t data;
     Printf.sprintf "state %s" (Filename.basename file)
   | e -> failwith ("not a cartridge (.rom, .mx1, .mx2) nor a .state: " ^ e)
+
+(* a game controller as joystick 1 (both ports read it): up 1, down 2,
+   left 4, right 8, trigger A 16, trigger B 32 *)
+let set_joystick t bits = t.joy := bits land 0x3F

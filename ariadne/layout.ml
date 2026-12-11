@@ -29,7 +29,7 @@ open Style
 
 (* (ARIADNE_DEBUG) time spent in some of the layout's parts, told with a
    slow layout's profile: calls, and inclusive CPU seconds *)
-let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None
+let prof_on = Sys.getenv_opt "ARIADNE_DEBUG" <> None || Sys.getenv_opt "ARIADNE_STATS" <> None
 let prof_acc : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 8
 (* (the same over the layouts since take_window_profile: ARIADNE_DEBUG's
    every 10 s) *)
@@ -175,6 +175,8 @@ type page = {
   view : int * int;                  (* the viewport's size it was laid out for *)
   base : page option;                (* {!scrolled}: the page as laid out *)
   mutable shifted : (int * int * page) option;   (* the last {!scrolled} *)
+  mutable zoomed : (float * page) option;        (* the last {!zoom} of it *)
+  zoom_of : (float * page) option;   (* {!zoom}: the factor, and the page as laid out *)
 }
 
 (* the boxes fixed to the viewport (position: fixed: CSS 2 §9.6.1, their
@@ -267,6 +269,10 @@ end = struct
   let iter f b = for i = 0 to b.len - 1 do f (Array.unsafe_get b.arr i) done
   let fold_left f acc b = let r = ref acc in for i = 0 to b.len - 1 do r := f !r (Array.unsafe_get b.arr i) done; !r
 end
+
+(* an inline svg's picture (Svg.data_url), at its size; clean: nothing in
+   it changed since *)
+type svg_kept = { mutable sw : int; mutable sh : int; s_url : string; mutable s_clean : bool }
 
 type recorded = {
   r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
@@ -370,6 +376,8 @@ type out = {
   replay : (int, recorded) Hashtbl.t;                 (* the last layout's boxes, for those whose subtree is clean *)
   dirty : (int, unit) Hashtbl.t option;               (* ... the elements whose subtree changed (None: all) *)
   recorded_ : (int, recorded) Hashtbl.t;              (* this layout's, for the next *)
+  svgs : (int, svg_kept) Hashtbl.t;                   (* the inline svgs' pictures, by element, kept while clean *)
+  svg_was : (string, string) Hashtbl.t;               (* a picture's element's one before it *)
   (* the outermost stacking contexts ended so far, the last first: in
      items_, hits_, frags_ *)
   mutable sealed_i : range list; mutable sealed_h : range list; mutable sealed_f : range list;
@@ -744,12 +752,18 @@ let rec has_sticky = function
   | Group { items; _ } -> Array.exists has_sticky items
   | _ -> false
 
+(* (the fonts zoomed lately: a page has a few, its words alternate them) *)
+let zfont_seen : (Fonts.font * float * Fonts.font) array ref = ref [||]
+
 (* the page as the viewport shows it scrolled to (sx, sy): its boxes fixed
    to the viewport moved with it (CSS 2 §9.6.1: they stay where they are
    in the viewport), its sticky boxes where they stick, the rest as laid
    out; the same page again for the same scroll *)
-let scrolled page ~sx ~sy =
+let rec scrolled page ~sx ~sy =
   let b = Option.value page.base ~default:page in
+  match b.zoom_of with
+  | Some (z, ub) -> zoom_scrolled z ub b ~sx ~sy
+  | None ->
   let p = b.pins and k = b.sticks in
   if p.pitems = [||] && p.phits = [||] && p.pfrags = [||] && p.plinks = [||] && p.pscrollers = [] && k.pitems = [||] then b
   else match b.shifted with
@@ -773,15 +787,19 @@ let scrolled page ~sx ~sy =
       let port (kk : sticky) = match kk.kport with
         | None -> Some (sx, sy, vw, vh)
         | Some id -> Option.map (fun (sc : scroller) -> (sc.spx, sc.spy, sc.spw, sc.sph)) (List.assoc_opt id scrollers) in
-      let rec stick (ax, ay) it = match it with
+      (* ([outer]: the boxes it is in, each one's port and offset: a moved
+         group's items keep their coordinates, so the port is seen moved
+         back by those that stick in the same one) *)
+      let rec stick ?(outer = []) (ax, ay) it = match it with
         | Group { sticky = Some kk; _ } ->
-          let dx, dy = match port kk with Some pt -> sticky_offset kk ~port:pt | None -> (0, 0) in
-          let ax = ax + dx and ay = ay + dy in
+          let bx, by = List.fold_left (fun (x, y) (p, dx, dy) -> if p = kk.kport then (x + dx, y + dy) else (x, y)) (0, 0) outer in
+          let dx, dy = match port kk with Some (x, y, w, h) -> sticky_offset kk ~port:(x - bx, y - by, w, h) | None -> (0, 0) in
+          let ax = ax + dx and ay = ay + dy and outer = (kk.kport, dx, dy) :: outer in
           Hashtbl.replace offsets kk.kid (ax, ay);
           (match move_item dx dy it with
-           | Group gr -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+           | Group gr -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
            | it -> it)
-        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick (ax, ay)) gr.items }
+        | Group gr when has_sticky it -> Group { gr with items = Array.map (stick ~outer (ax, ay)) gr.items }
         | it -> it in
       let items = if k.pitems = [||] then items else (let a = if items == b.items then Array.copy items else items in
                                                       Array.iter (fun i -> a.(i) <- stick (0, 0) a.(i)) k.pitems; a) in
@@ -791,9 +809,116 @@ let scrolled page ~sx ~sy =
       let hits = restick hits k.phits (fun b -> b.hits) (fun h -> by h.hstick move_hit h) in
       let frags = restick frags k.pfrags (fun b -> b.frags) (fun h -> by h.hstick move_hit h) in
       let links = restick links k.plinks (fun b -> b.links) (fun l -> by l.lstick move_link l) in
-      let q = { b with items; hits; frags; links; scrollers; base = Some b; shifted = None } in
+      let q = { b with items; hits; frags; links; scrollers; base = Some b; shifted = None; zoomed = None } in
       b.shifted <- Some (sx, sy, q);
       q
+
+(* ---- page zoom: the CSS pixel z of the screen's (browsers' zoom, CSS
+   Values 4 §6.2: the reference pixel's size is the user agent's). The page
+   is laid out in CSS pixels, for a viewport z times smaller; the window
+   draws and hit-tests a copy with every coordinate and size z times its
+   own, its text in fonts z times the size (drawn sharp, not a picture
+   scaled). Made once a layout; while it scrolls, only its fixed and sticky
+   boxes again ---- *)
+and zoom_scrolled z ub zb ~sx ~sy =
+  let p = ub.pins and k = ub.sticks in
+  if p.pitems = [||] && p.phits = [||] && p.pfrags = [||] && p.plinks = [||] && p.pscrollers = [] && k.pitems = [||] then zb
+  else match zb.shifted with
+    | Some (x, y, q) when x = sx && y = sy -> q
+    | _ ->
+      (* the fixed ones: moved by the scroll, the screen's pixels (as the
+         page under them); the sticky ones: where they stick at the scroll
+         in CSS pixels, zoomed *)
+      let move_clip dx dy = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
+      let move_hit dx dy h = { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip dx dy h.hclip; hu = move_hu dx dy h.hu } in
+      let move_link dx dy l = { l with lx = l.lx + dx; ly = l.ly + dy } in
+      let uq = if k.pitems = [||] then ub
+        else scrolled ub ~sx:(int_of_float (Float.round (float sx /. z))) ~sy:(int_of_float (Float.round (float sy /. z))) in
+      let redo a fixed sticky f g =
+        if fixed = [||] && sticky = [||] then a
+        else (let a = Array.copy a in Array.iter (fun i -> a.(i) <- f a.(i)) fixed; Array.iter (fun i -> a.(i) <- g i) sticky; a) in
+      let items = redo zb.items p.pitems k.pitems (move_item sx sy) (fun i -> zoom_item z uq.items.(i)) in
+      let hits = redo zb.hits p.phits k.phits (move_hit sx sy) (fun i -> zoom_hit z uq.hits.(i)) in
+      let frags = redo zb.frags p.pfrags k.pfrags (move_hit sx sy) (fun i -> zoom_hit z uq.frags.(i)) in
+      let links = redo zb.links p.plinks k.plinks (move_link sx sy) (fun i -> zoom_link z uq.links.(i)) in
+      let scrollers = List.map (fun (id, (sc : scroller)) ->
+          if List.mem id p.pscrollers then (id, { sc with spx = sc.spx + sx; spy = sc.spy + sy }) else (id, sc)) zb.scrollers in
+      let q = { zb with items; hits; frags; links; scrollers; base = Some zb; shifted = None; zoomed = None } in
+      zb.shifted <- Some (sx, sy, q);
+      q
+
+and zl z v = int_of_float (Float.round (float v *. z))
+(* (a font zoomed: one of those zoomed lately, most often; else
+   Fonts.zoomed, by its key) *)
+and zfont z (f : Fonts.font) =
+  let seen = !zfont_seen in
+  let n = Array.length seen in
+  let rec find i = if i >= n then None else let f', z', g = seen.(i) in if f' == f && z' = z then Some g else find (i + 1) in
+  match find 0 with
+  | Some g -> g
+  | None ->
+    let g = Fonts.zoomed f z in
+    zfont_seen := Array.append [| (f, z, g) |] (if n >= 32 then Array.sub seen 0 31 else seen);
+    g
+(* a box: its edges zoomed (two boxes side by side stay so) *)
+and zbox z x w = let x0 = zl z x in (x0, zl z (x + w) - x0)
+and zclip z = Option.map (fun (a, b, c, d) -> (zl z a, zl z b, zl z c, zl z d))
+and zrrect z (r : rrect) =
+  let rx, rw = zbox z r.rx r.rw and ry, rh = zbox z r.ry r.rh in
+  { rx; ry; rw; rh; rr = Array.map (fun v -> v *. z) r.rr }
+and zoom_item z it = match it with
+  | Fill f ->
+    if f.w = 0 && f.h = 0 then it
+    else let x, w = zbox z f.x f.w and y, h = zbox z f.y f.h in Fill { f with x; y; w; h }
+  | Text t -> Text { t with x = zl z t.x; y = zl z t.y; font = zfont z t.font }
+  | Image i -> let x, w = zbox z i.x i.w and y, h = zbox z i.y i.h in Image { i with x; y; w; h; clip = zclip z i.clip }
+  | Bg b -> let x, w = zbox z b.x b.w and y, h = zbox z b.y b.h in Bg { b with x; y; w; h; clip = zclip z b.clip }
+  | Control c ->
+    let x, w = zbox z c.x c.w and y, h = zbox z c.y c.h in
+    Control { c with x; y; w; h; font = zfont z c.font; pt = zl z c.pt; pb = zl z c.pb }
+  | Gradient g -> let x, w = zbox z g.x g.w and y, h = zbox z g.y g.h in Gradient { g with x; y; w; h; clip = zclip z g.clip }
+  | Frame f -> let x, w = zbox z f.x f.w and y, h = zbox z f.y f.h in Frame { f with x; y; w; h; clip = zclip z f.clip }
+  | Round r ->
+    let x, w = zbox z r.x r.w and y, h = zbox z r.y r.h in
+    Round { r with x; y; w; h; r = Array.map (fun v -> v *. z) r.r; hole = Option.map (zrrect z) r.hole; clip = zclip z r.clip }
+  | Group g ->
+    (* (x' = a x + c y + e: the items' coordinates and e, f zoomed) *)
+    let m = Array.copy g.m in
+    m.(4) <- m.(4) *. z; m.(5) <- m.(5) *. z;
+    let gx, gw = zbox z g.gx g.gw and gy, gh = zbox z g.gy g.gh in
+    Group { g with m; items = Array.map (zoom_item z) g.items; gx; gy; gw; gh; clip = zclip z g.clip;
+                   round = Option.map (zrrect z) g.round; mask = Option.map (Array.map (zoom_item z)) g.mask }
+and zoom_hit z h =
+  let hx, hw = zbox z h.hx h.hw and hy, hh = zbox z h.hy h.hh in
+  { h with hx; hy; hw; hh; hclip = zclip z h.hclip;
+           hu = Option.map (fun (x, y, w, hh) -> let x, w = zbox z x w and y, hh = zbox z y hh in (x, y, w, hh)) h.hu;
+           (* (its text's font as laid out: its widths zoomed by those
+              who measure, {!text_width}; a copy less a word) *)
+           htext = h.htext }
+and zoom_link z l = let lx, lw = zbox z l.lx l.lw and ly, lh = zbox z l.ly l.lh in { l with lx; ly; lw; lh }
+and zoom_scroller z (sc : scroller) =
+  let spx, spw = zbox z sc.spx sc.spw and spy, sph = zbox z sc.spy sc.sph in
+  { sc with spx; spy; spw; sph; sext_w = zl z sc.sext_w; sext_h = zl z sc.sext_h; sleft = zl z sc.sleft; stop = zl z sc.stop }
+
+(* the page zoomed (z 1: the page itself); kept with it for the next ask *)
+let zoom z page =
+  if z = 1. then page
+  else
+    let b = Option.value page.base ~default:page in
+    if b.zoom_of <> None then page
+    else match b.zoomed with
+      | Some (z', q) when z' = z -> q
+      | _ ->
+        let vw, vh = b.view in
+        let items = Array.map (zoom_item z) b.items and links = Array.map (zoom_link z) b.links
+        and hits = Array.map (zoom_hit z) b.hits and frags = Array.map (zoom_hit z) b.frags in
+        let q = { b with items; links;
+                         height = zl z b.height; anchors = List.map (fun (n, y) -> (n, zl z y)) b.anchors;
+                         hits; frags;
+                         scrollers = List.map (fun (id, sc) -> (id, zoom_scroller z sc)) b.scrollers;
+                         view = (zl z vw, zl z vh); base = None; shifted = None; zoomed = None; zoom_of = Some (z, b) } in
+        b.zoomed <- Some (z, q);
+        q
 
 (* an item's box (x, y, w, h): a text's from its font; a group's after
    its transform *)
@@ -1150,7 +1275,14 @@ let round_group ?key o m rr =
 let sticky_group o m (k : sticky) =
   let n = Buf.length o.items_ in
   if o.dry = 0 then begin
-    if m.mi < n then begin
+    (* (nothing painted, an empty box: a group of nothing, for where the
+       box sticks: what a script reads of it, an observer's sentinel) *)
+    let empty okey items =
+      Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = k.kx; gy = k.ky; gw = 0; gh = 0;
+                                     clip = None; round = None; sticky = Some k; mask = None });
+      Buf.add_last o.okeys_ okey; Buf.add_last o.zkeys_ o.zkey in
+    if m.mi >= n then empty (o.oprefix @ [ o.oseq ]) [||]
+    else begin
       let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
     let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
       Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
@@ -1166,7 +1298,7 @@ let sticky_group o m (k : sticky) =
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
                                             clip = None; round = None; sticky = Some k; mask = None });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
-      end
+      end else empty okey0 items
     end;
     for i = m.mh to Buf.length o.hits_ - 1 do
       let h = Buf.get o.hits_ i in if h.hstick = 0 then Buf.set o.hits_ i { h with hstick = k.kid }
@@ -1761,7 +1893,19 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
       | None, None, None -> (300, 150) in
     if w <= 0 || h <= 0 || not st.visible then None
     else Some (Box { ins = no_ins; w; h; label = ""; frame = false; ctl = None; nested = None;
-                     img = (if o.dry > 0 then Some "" else Some (Svg.data_url o.styles ~w ~h n)) })
+                     img = (if o.dry > 0 then Some "" else
+                              (* (the one it was, if nothing in it changed: a chart's is some
+                                 megabytes, made anew at each layout of its page) *)
+                              match Hashtbl.find_opt o.svgs n.id with
+                              | Some k when k.s_clean && k.sw = w && k.sh = h -> Some k.s_url
+                              | was ->
+                                let u = Svg.data_url o.styles ~w ~h n in
+                                (match was with
+                                 | Some k when k.s_url = u -> k.s_clean <- true; k.sw <- w; k.sh <- h; Some k.s_url
+                                 | _ ->
+                                   Option.iter (fun k -> Hashtbl.replace o.svg_was u k.s_url) was;
+                                   Hashtbl.replace o.svgs n.id { sw = w; sh = h; s_url = u; s_clean = true };
+                                   Some u)) })
   | _ -> None
 
 (* a picture laid out as a block (a flex or grid item, display: block):
@@ -2819,10 +2963,13 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    (* (where it was: recorded anew, it would be this record again, its
-       items copied and their keys made once more; an animation's frames
-       replay most of a page there, mynos-3a9g.83) *)
-    if y = r.r_y then Hashtbl.replace o.recorded_ n.id r else record r.r_result;
+    (* (its record kept, wherever it is now: recorded anew, its items would
+       be copied and their keys made once more, and a replay moves them
+       from where the record has them anyway; the rows below a row
+       inserted in a long list, each recorded anew at each forced layout,
+       mynos-3a9g.89.8. An animation's frames replay most of a page,
+       mynos-3a9g.83) *)
+    Hashtbl.replace o.recorded_ n.id r;
     r.r_result
   | None ->
     let abs0 = List.map (fun l -> List.length !l) o.abs in
@@ -5046,6 +5193,8 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
 type cache = {
   c_measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
   c_intrinsics : (int, int * int) Hashtbl.t;
+  c_svgs : (int, svg_kept) Hashtbl.t;                 (* its inline svgs' pictures *)
+  c_svg_was : (string, string) Hashtbl.t;             (* ... each one's element's before it: shown till it is decoded *)
   mutable c_styles : Style.styles option;
   mutable c_size : int * int;
   c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
@@ -5063,6 +5212,8 @@ type cache = {
   mutable c_nodes_at : int;
   mutable c_imgs : Dom.node list;
   mutable c_uses : Dom.node list;   (* its SVG <use>s *)
+  mutable c_added : int;            (* nodes the tree's changes added to c_nodes since the last walk of all *)
+  mutable c_lost_gen : int;         (* Dom.lost_gen then *)
 }
 
 (* a node's shape: what changes when nodes are inserted in it or removed
@@ -5073,16 +5224,16 @@ let shape (n : Dom.node) =
   | Dom.Text { data } -> String.length data
   | _ -> Hashtbl.hash (List.map (fun (k : Dom.node) -> k.id) (Nodes.flat_children n))
 
-let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_styles = None; c_size = (0, 0);
+let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_svgs = Hashtbl.create 16; c_svg_was = Hashtbl.create 4; c_styles = None; c_size = (0, 0);
                      c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
-                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = [] }
+                     c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = []; c_added = 0; c_lost_gen = -1 }
 
 let reset_cache c =
-  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.reset c.c_pics; c.c_styles <- None;
+  Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.iter (fun _ k -> k.s_clean <- false) c.c_svgs; Hashtbl.reset c.c_pics; c.c_styles <- None;
   c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
-  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []
+  Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0; c.c_lost_gen <- -1
 
 (* the last layout's kept measurements: [changed], the nodes the scripts
    changed (None: anything may have) *)
@@ -5102,7 +5253,7 @@ let first_unequal_field (a : Style.t) (b : Style.t) =
       else "field " ^ string_of_int i in
   go 0
 
-let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
+let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
@@ -5111,6 +5262,13 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
      nodes' shapes not looked at, nor the fonts of elements whose style is
      the same. Walking them took two thirds of this, on every layout) *)
   let mutations = Atomic.get Dom.mutations and font_gen = Fonts.locked (fun () -> !Fonts.web_gen) in
+  (* (the parents in this document that lost a child since: taken now,
+     whatever the way the dirty nodes are found below; none if the tree
+     did not change, not looked for then) *)
+  let lost_gen = Atomic.get Dom.lost_gen in
+  let lost = if c.c_mutations = mutations then [] else
+    let rec root (n : Dom.node) = match n.parent with Some p -> root p | None -> (match n.host with Some h -> root h | None -> n) in
+    Dom.take_lost doc (fun p -> root p == doc) in
   let tree_same = c.c_mutations = mutations and fonts_same = c.c_font_gen = font_gen in
   (* (an img whose box its picture's size does not decide: both its width
      and height attributes, or a width and a height in absolute lengths or
@@ -5151,7 +5309,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
   (* (the tree's nodes, imgs and <use>s, as this walk finds them) *)
   let nodes_seen = ref false in
   let see (n : Dom.node) =
-    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_uses <- []);
+    if not !nodes_seen then (nodes_seen := true; Hashtbl.reset c.c_nodes; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0);
     Hashtbl.replace c.c_nodes n.id n;
     if Dom.is_html n "img" then c.c_imgs <- n :: c.c_imgs
     else if (match n.kind with Dom.Element _ -> Dom.name n = "use" | _ -> false) then c.c_uses <- n :: c.c_uses in
@@ -5225,7 +5383,52 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
+  (* the tree changed, all of it by the scripts ([tracked]: the page
+     parsed, its changes in their list, an insertion's parent and a removal's
+     among them): the nodes new since found under the changed ones, added to
+     the table; the rest as above, the changed nodes and the restyled looked
+     at alone. The walk of every node to find what changed took 7-8 ms of
+     each forced layout on a page of 9000 elements (mynos-3a9g.89.8). A
+     walk of all again once a quarter of the table is new (removed nodes
+     stay in it till then) *)
+  | Some prev, Some changed_ids when tracked && not tree_same && c.c_size = (width, height) && fonts_same
+                                && c.c_nodes_at = c.c_mutations && Hashtbl.length Nodes.shadows = 0
+                                && c.c_added <= Hashtbl.length c.c_nodes / 4 && lost_gen = c.c_lost_gen
+                                && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
+    let dirty = Hashtbl.create 64 in
+    let look (n : Dom.node) =
+      if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
+        up dirty n;
+        (match Style.get styles n with
+         | Some st when st.display <> None_ -> ()
+         | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
+      end in
+    let fresh = ref [] in
+    Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with
+        | Some n ->
+          List.iter (fun (k : Dom.node) -> if not (Hashtbl.mem c.c_nodes k.id) then fresh := k :: !fresh) (Dom.children n);
+          Hashtbl.replace c.c_shapes id (shape n)
+        | None -> ()) changed_ids;
+    List.iter (fun (k : Dom.node) ->
+        Nodes.flat_walk k ~leave:ignore ~enter:(fun x ->
+            Hashtbl.replace c.c_nodes x.id x; c.c_added <- c.c_added + 1;
+            if Dom.is_html x "img" then c.c_imgs <- x :: c.c_imgs
+            else if (match x.kind with Dom.Element _ -> Dom.name x = "use" | _ -> false) then c.c_uses <- x :: c.c_uses;
+            Hashtbl.replace c.c_shapes x.id (shape x);
+            true)) !fresh;
+    (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
+    Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
+    List.iter look !fresh;
+    List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
+    List.iter look c.c_imgs;
+    uses_pass dirty;
+    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
+    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
+    c.c_dirty <- Some dirty;
+    c.c_nodes_at <- mutations
   | Some prev, Some changed when c.c_size = (width, height) ->
     let dirty = Hashtbl.create 64 in
     (* a node's subtree is clean if its style is the one it was, the
@@ -5282,6 +5485,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
     uses_pass dirty;
     Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
     Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | _ ->
     if prof_on then dirty_note (match c.c_styles, changed with
@@ -5295,7 +5499,7 @@ let prepare_cache c ~image ~width ~height (styles : Style.styles) (doc : Dom.nod
       List.iter walk (Nodes.flat_children n) in
     walk doc);
   (* (read before the walk: a change meanwhile is seen next time) *)
-  c.c_mutations <- mutations; c.c_font_gen <- font_gen;
+  c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
 
 (* an item's opacity in the dump, if it has one *)
@@ -5326,7 +5530,7 @@ let dump ?(deep = false) p =
         (* a data: URL (an inline svg's): its type and length *)
         let src = if String.starts_with ~prefix:"data:" src then
             Printf.sprintf "%s (%d bytes)" (List.hd (String.split_on_char ';' (List.hd (String.split_on_char ',' src))))
-              (String.length src)
+              (String.length src - if String.starts_with ~prefix:Svg.inline_prefix src then String.length ";inline" else 0)
           else src in
         Printf.bprintf b "image %d,%d %dx%d %s%s\n" x y w h src (op_note op)
       | Control { x; y; w; h; node; paint; _ } ->
@@ -5370,7 +5574,7 @@ let dump ?(deep = false) p =
    program has it (the core has no Unix) *)
 let phase_clock : (unit -> float) ref = ref Sys.time
 let phases : (string * float) list ref = ref []
-let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
   let ph_t = ref (!phase_clock ()) in phases := [];
   let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
@@ -5381,18 +5585,18 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
       let seen = Hashtbl.create 64 in
       fun u -> match Hashtbl.find_opt seen u with Some v -> v | None -> let v = image u in Hashtbl.replace seen u v; v
     end else image in
-  let measures, intrinsics, replay, dirty = match cache with
+  let measures, intrinsics, svgs, svg_was, replay, dirty = match cache with
     | Some c ->
-      prepare_cache c ~image ~width ~height styles doc changed;
+      prepare_cache ?tracked c ~image ~width ~height styles doc changed;
       c.c_styles <- Some styles; c.c_size <- (width, height);
-      (c.c_measures, c.c_intrinsics, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
-    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 1, None) in
+      (c.c_measures, c.c_intrinsics, c.c_svgs, c.c_svg_was, (if replaying then c.c_boxes else Hashtbl.create 1), c.c_dirty)
+    | None -> (Hashtbl.create 1024, Hashtbl.create 1024, Hashtbl.create 16, Hashtbl.create 1, Hashtbl.create 1, None) in
   let o = { items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create (); frags_ = Buf.create ();
             anchors_ = []; styles;
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
+            svgs; svg_was; replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
@@ -5556,7 +5760,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?(scroll_of = f
                    |> List.map fst) !fixed } in
   let page = { items; links = links_a; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
-    frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None } in
+    frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None; zoomed = None; zoom_of = None } in
   ph "arrays";
   (match cache with
    | Some c ->
@@ -5597,7 +5801,12 @@ and first_difference a b =
 
 (* where a background (or mask) picture of its own size [natural] goes in
    the box x, y, w, h: its tiles, x, y, w, h each (the box clips them) *)
-let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
+let tiles ?(zoom = 1.) ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
+  (* (zoomed: the picture's natural size, the lengths' pixels) *)
+  let nw, nh = if zoom = 1. then (nw, nh) else (zl zoom nw, zl zoom nh) in
+  let px (l : length) ~of_ = match l with
+    | Len (p, pct) when zoom <> 1. -> px (Len (p *. zoom, pct)) ~of_
+    | l -> px l ~of_ in
   if w <= 0 || h <= 0 || nw <= 0 || nh <= 0 then []
   else begin
     let fw = float w and fh = float h and fnw = float nw and fnh = float nh in
@@ -5612,7 +5821,7 @@ let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
     let tw = max 1 (int_of_float (Float.round tw)) and th = max 1 (int_of_float (Float.round th)) in
     (* a percentage: of the box less the picture (50%: centred) *)
     let off (l : length) avail = match l with
-      | Len (p, pct) -> int_of_float (Float.round (p +. pct *. float avail /. 100.)) | Auto -> 0 in
+      | Len (p, pct) -> int_of_float (Float.round (p *. zoom +. pct *. float avail /. 100.)) | Auto -> 0 in
     let ox = x + off l.pos_x (w - tw) and oy = y + off l.pos_y (h - th) in
     (* the tiles' starts: from before the box's start, if repeated *)
     let starts o t lo hi rep =
@@ -5636,7 +5845,10 @@ let tiles ~x ~y ~w ~h (l : Style.layer) ~natural:(nw, nh) =
    their neighbours, none before the one before), each segment between two
    stops a band of one colour if they are the same, else one every 3 px
    (96 at most) *)
-let bands ~x ~y ~w ~h (g : Style.gradient) =
+let bands ?(zoom = 1.) ~x ~y ~w ~h (g : Style.gradient) =
+  let px (l : length) ~of_ = match l with
+    | Len (p, pct) when zoom <> 1. -> px (Len (p *. zoom, pct)) ~of_
+    | l -> px l ~of_ in
   match g.stops with
   | [] -> []
   | [ (c, _) ] -> [ (x, y, w, h, c) ]
@@ -5839,6 +6051,12 @@ let next_char s i =
 (* the text position nearest a point of the page: a word's (or space's)
    text node and the byte of its data there, the nearer side of the
    character under the point; the fragments on the point's line first *)
+(* a piece of a frag's text's width on a page: zoomed as the page is *)
+let text_width (page : page) font s =
+  match page.zoom_of with
+  | Some (z, _) -> zl z (Fonts.width font s)
+  | None -> Fonts.width font s
+
 let caret_at (page : page) ~x ~y =
   let best = ref None and bd = ref max_int in
   (* (a fragment its overflow clip hides wholly: not a place to go) *)
@@ -5862,7 +6080,7 @@ let caret_at (page : page) ~x ~y =
       if i >= n then n
       else
         let j = next_char s i in
-        let w = Fonts.width t.tfont (String.sub s 0 j) in
+        let w = text_width page t.tfont (String.sub s 0 j) in
         if rel < (prev_w + w) / 2 then i else go j w in
     let k = if rel <= 0 then 0 else go 0 0 in
     let len = t.tend - t.tstart in
@@ -5889,7 +6107,7 @@ let caret_rect (page : page) (node : Dom.node) off =
     (* (on a character's start) *)
     let k = let k = ref (max 0 (min k (String.length s))) in
       while !k > 0 && !k < String.length s && Char.code s.[!k] land 0xC0 = 0x80 do decr k done; !k in
-    Some (h.hx + Fonts.width t.tfont (String.sub s 0 k), h.hy, h.hh)
+    Some (h.hx + text_width page t.tfont (String.sub s 0 k), h.hy, h.hh)
   | None ->
     let el = match node.kind with Dom.Element _ -> Some node | _ -> node.parent in
     match el with
@@ -5924,7 +6142,7 @@ let text_spans (page : page) (node : Dom.node) s e =
           let k = if String.length sh = len then k else if len = 0 then 0 else k * String.length sh / len in
           let k = max 0 (min k (String.length sh)) in
           let k = let k = ref k in while !k > 0 && !k < String.length sh && Char.code sh.[!k] land 0xC0 = 0x80 do decr k done; !k in
-          Fonts.width t.tfont (String.sub sh 0 k) in
+          text_width page t.tfont (String.sub sh 0 k) in
         let x0 = h.hx + at (max s t.tstart) and x1 = h.hx + at (min e t.tend) in
         if x1 > x0 then (x0, h.hy, x1 - x0, h.hh) :: acc else acc
       | _ -> acc) [] page.frags

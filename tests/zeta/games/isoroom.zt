@@ -1,0 +1,75 @@
+# isoroom.zt: an isometric room (SPEC C14, mynos-ovtn.1): its blocks drawn
+# from the back to the front through their masks; a figure walked with the
+# stick among them, drawn in depth order, only what moved drawn again; it
+# does not walk through blocks (free), falls to what is under it (floor),
+# jumps (fire).
+# frames: 120
+# expect log: drawn
+# scenario: walk
+# The figure walks to the right (along x) to the room's side, then down
+# (along y), its steps timed (a step in 3 to 4 frames, for now).
+# frames: 520
+# input: 60:RIGHT 330:DOWN 500:
+# expect log: walked 100 steps
+# scenario: behind
+# The figure stops behind the pillar's right edge, at (50, 18): the pillar
+# covers its left half.
+# frames: 220
+# input: 60:RIGHT 150:
+# scenario: blocked
+# On the pillar's row (y 48) the figure walks right into the pillar (x 64
+# to 79): it stops with its box's right side against it, at x 52.
+# frames: 300
+# input: 30:DOWN 120:RIGHT 290:
+# expect log: at x 52 y 48 z 0
+# scenario: jump
+# Down to the step (the block at x 16-31, y 64-79, under the figure's
+# column): blocked at y 52; a jump, moving on, onto it: it stands on its
+# top, z 12.
+# frames: 400
+# input: 30:DOWN 300:SPACE+DOWN 306:DOWN 330:
+# expect log: z 12
+game "Isoroom" for zx48, zx128
+
+world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" objects "isoroom/objects.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
+    '#': stone
+    'f': tile
+
+const W = 12                                # the figure's box
+const H = 20
+
+var hx: u8 = 20
+var hy: u8 = 18
+var hz: u8 = 0
+var up: u8 = 0                              # frames of a jump left
+var steps: u16 = 0
+var moved: bool = false
+
+main:
+    castle.draw(0)
+    castle.place(0, hero, hx, hy, hz)
+    castle.update()
+    log "drawn"
+    loop:
+        wait frame
+        moved = false
+        if move.x > 0 and castle.free(hx + 1, hy, hz, W, W, H): hx += 1; moved = true
+        if move.x < 0 and castle.free(hx - 1, hy, hz, W, W, H): hx -= 1; moved = true
+        if move.y > 0 and castle.free(hx, hy + 1, hz, W, W, H): hy += 1; moved = true
+        if move.y < 0 and castle.free(hx, hy - 1, hz, W, W, H): hy -= 1; moved = true
+        if pressed fire and up == 0 and hz == castle.floor(hx, hy, hz, W, W): up = 10
+        if up > 0:
+            up -= 1
+            if castle.free(hx, hy, hz + 2, W, W, H): hz += 2; moved = true
+            else: up = 0
+        elif hz > castle.floor(hx, hy, hz, W, W):
+            hz -= 1
+            moved = true
+        if moved:
+            castle.place(0, hero, hx, hy, hz)
+            castle.update()
+            steps += 1
+            if steps < 6 or steps % 20 == 0: log "step {} at {} x {} y {}", steps, ticks, hx, hy
+            if steps == 100: log "walked {} steps in {} frames", steps, ticks
+        if ticks == 290: log "at x {} y {} z {}", hx, hy, hz
+        if ticks == 390: log "z {}", hz

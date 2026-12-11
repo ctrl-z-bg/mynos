@@ -20,7 +20,7 @@
 # held, each state in a fresh machine; no poke). Its frames less the
 # harness's offset for an MSX2-only game (81: the MSX1's start of the same
 # ROM is the frames' origin).
-# Kept off (# on: none) since msx 2.5's V9938 commands take their time:
+# Kept off (# on: none) since msx 2.7's V9938 commands take their time:
 # this run was found with instant ones and no longer wins (mynos-qe3k).
 # on: none
 # frames: 9600
@@ -456,7 +456,7 @@ screen Title:
         bosses_i.draw(2, 180, sea.vram_y(6), 1)
         vdp.cmd.wait()
         title_text(84, 76, 11, "ARCHIPELAGO")
-        title_text(88, 104, 10, "PUSH SPACE")
+        title_text(84, 104, 11, "PRESS SPACE")
         title_text(76, 172, 13, "MSX2 SCC 2026")
         vdp.cmd.wait()
         vdp.line_irq(on)

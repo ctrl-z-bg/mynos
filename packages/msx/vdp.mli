@@ -107,7 +107,7 @@ val save : t -> string
 val restore : t -> string -> unit
 (** The chip's state (registers, address, palette, VRAM, the running
     command...), as a string of known length ([state_size]); [restore]
-    reads an older one too ([old_state_size], msx 2.4's and before). *)
+    reads an older one too ([old_state_size], msx 2.6's and before). *)
 
 val state_size : t -> int
 val old_state_size : t -> int

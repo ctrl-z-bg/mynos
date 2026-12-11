@@ -4,7 +4,7 @@
 # OUTDIR/native/NAME-VERSION-ARCH-HASH.tar.gz (HASH: the first 12
 # hexadecimal digits of the archive's BLAKE2b-256), then the index of this
 # tree's native generation (tools/pkg-generation.sh: OUTDIR/index-1.0.json
-# for 1.0, index-1.1.json for 1.1; format 2): OUTDIR/index.json's packages
+# for 1.0, index-2.0.json for 2.0; format 2): OUTDIR/index.json's packages
 # (tools/pkg-build.sh, format 1, which MyNOS 1.0's pkg reads and which
 # stays as it is), and these.
 #
@@ -16,7 +16,10 @@
 # relative to the repository, as the tests' server serves it; publishing
 # gives the release's URL).
 #
-# A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
+# A spec (shell assignments) names: NAME, VERSION (a port's: the version
+# it was ported from, as its authors number it), DESCRIPTION, LICENSE;
+# REVISION, a port's: MyNOS's changes to it, 1, 2... (none: 0), for the
+# same VERSION (pkg upgrades to it: another archive);
 # CATEGORY, one of packages/categories's (in the index only); ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
@@ -29,11 +32,13 @@
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
 # where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
-# as drivers); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
+# as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
+# system's that the package provides in its place, if init.rc lets it (js:
+# doc/decisions/service-providers.md); ON_INSTALL and ON_REMOVE, scripts of sh's (files) that pkg
 # runs when it is installed and removed (doc/decisions/package-services.md);
 # DEPENDS; DOC, its documentation (kept as README.md); MIN_MYNOS, the
 # oldest MyNOS it runs on, if it needs one newer than the first of its
-# generation (1.1.2: pkg refuses it on an older one); GENERATION, for
+# generation (2.0.2: pkg refuses it on an older one); GENERATION, for
 # pkg's tests only, a generation that is not this tree's;
 # SOURCE, where its sources are (text, kept as SOURCES.txt: what the
 # licence asks of a binary).
@@ -72,8 +77,8 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
-    MIN_MYNOS= GENERATION=
+    SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
+    MIN_MYNOS= GENERATION= REVISION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build-native: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
@@ -84,7 +89,7 @@ for spec in "$@"; do
     GENERATION=${GENERATION:-$generation}
     MIN_MYNOS=${MIN_MYNOS:-$GENERATION}
     is_version "$MIN_MYNOS" ||
-        { echo "pkg-build-native: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (1.1.2)" >&2; exit 1; }
+        { echo "pkg-build-native: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
     if [ -z "$ARCHS" ]; then
         set -- $BINARIES; first=${1:-}; first=${first#*:}; first=${first%%:*}
         for f in $FILES; do
@@ -132,7 +137,7 @@ for spec in "$@"; do
         cat > "$d/package.json" <<JSON
 {
   "name": "$(json "$NAME")",
-  "version": "$(json "$VERSION")",
+  "version": "$(json "$VERSION")",$( [ -n "$REVISION" ] && printf '\n  "revision": %d,' "$REVISION" )
   "description": "$(json "$DESCRIPTION")",
   "license": "$(json "$LICENSE")",
   "kind": "native",
@@ -142,7 +147,7 @@ for spec in "$@"; do
   "binaries": [$bins],
   "run": [$(jlist "$RUN")],
   "config": [$conf],
-  "services": [$svcs],$scripts
+  "services": [$svcs],$provides$scripts
   "depends": [$(jlist "$DEPENDS")],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )
   "mynos": "$(json "$mynos")"
 }
@@ -160,8 +165,8 @@ JSON
         rm -rf "$d"
     done
     [ -z "$archives" ] && continue
-    entry=$(printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
-        "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
+    entry=$(printf '    {"name": "%s", "version": "%s",%s "description": "%s",\n     "license": "%s", "kind": "native", "mynos": "%s", "category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n%s\n     }}' \
+        "$(json "$NAME")" "$(json "$VERSION")" "$( [ -n "$REVISION" ] && printf ' "revision": %d,' "$REVISION" )" "$(json "$DESCRIPTION")" "$(json "$LICENSE")" \
         "$(json "$mynos")" "$(json "$CATEGORY")" "$GENERATION" "$MIN_MYNOS" "$(jlist "$DEPENDS")" "$(jlist "$commands")" "$archives")
     entries=${entries:+$entries,
 }$entry

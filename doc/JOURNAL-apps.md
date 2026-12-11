@@ -4466,7 +4466,7 @@ original there may not on the machine.
 
 ## 2026-12-11 — Descent's cells: RLE saves ROM, not time (mynos-eohz)
 
-**Symptom.** With msx 2.5's timed V9938 commands, Zeta's LANDFALL
+**Symptom.** With msx 2.7's timed V9938 commands, Zeta's LANDFALL
 reached Descent's first update 12 frames after msxdsl's (msx: 64
 against 54; openMSX: 65 against 53), and the descent scenario, msxdsl's
 recorded keys replayed, no longer ended where it used to.
@@ -4486,7 +4486,7 @@ add up.
 half-line one literal token, 129 bytes of ROM for 128. descent.zt's
 terrain is `raw`: 49.5 KB of ROM, and Descent's first update comes 51
 frames after its enter (msxdsl's 54). The replay no longer matches
-msxdsl's frame for frame: msxdsl's own ROM, on msx 2.5, does not lose
+msxdsl's frame for frame: msxdsl's own ROM, on msx 2.7, does not lose
 the game at 490 either, and the keys shifted by any number of frames
 part from it after some 6,000 frames (the collisions are the game's own
 software, and a frame's difference anywhere moves them). By the owner's
