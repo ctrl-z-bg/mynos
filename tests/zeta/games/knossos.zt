@@ -374,6 +374,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if duel_hp > FULL: duel_hp = FULL
         go Fight
         return
+    let was: u8 = far()                     # (his distance from the room left)
     room = r
     ex = x
     ey = y
@@ -408,6 +409,9 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if first and r == ENTRANCE: say(M_PALACE)
         elif first and has_fresco(r): say(M_FRESCO)
         elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
+        # farther from him, nearer: the sound, now and then remarked
+        elif r != OUTSIDE and far() > was and rand(2) == 0: say(M_QUIETER)
+        elif r != OUTSIDE and far() < was and rand(2) == 0: say(M_LOUDER)
     hud()
     if msg != 0: show_msg()
     log "room {} at {} {}", r, x, y
@@ -582,6 +586,8 @@ const M_FALLING = 10
 const M_STONE = 11
 const M_SOUND = 12                          # (his call, faint, now and then)
 const FAINT = 7                             # rooms away: his call faint
+const M_QUIETER = 13                        # (a room farther from him, one in two)
+const M_LOUDER = 14                         # (a room nearer him, one in two)
 const MSG_T = 150
 var msg: u8 = 0
 var msg_end: u16 = 0
@@ -626,6 +632,12 @@ proc show_msg():
     elif msg == M_SOUND:
         text 19, 22, "THIS SOUND..."
         text 22, 23, "THE BEAST?"
+    elif msg == M_QUIETER:
+        text 20, 22, "THE SOUND IS"
+        text 20, 23, "QUIETER HERE"
+    elif msg == M_LOUDER:
+        text 16, 22, "...IS IT GETTING"
+        text 25, 23, "LOUDER?"
     elif msg == M_STONE:
         text 12, 23, "A STONE STRIKES YOU!"
 

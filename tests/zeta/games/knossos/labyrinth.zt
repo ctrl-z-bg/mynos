@@ -286,6 +286,8 @@ proc furnish(r: u8, put: bool) bank 4:
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
         elif r % 5 == 4: palace.set(0, 5, 1, MAZE)
+    # (the random numbers random again: the stones, the remarks)
+    seed(ticks)
 
 # a cell off the middle cross not taken yet (its number in QUART x QUART)
 proc free() -> u8 bank 4:
