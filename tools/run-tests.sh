@@ -992,16 +992,23 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
     cat "$log7" >> "$part"
     # what the sound card played: half a second at 440 Hz, then 0.3 s at
     # 1320 Hz (windows of 0.1 s, their zero crossings)
+    # (the WAV read by hand: QEMU, stopped, leaves the RIFF and data
+    # sizes at 0, which Python 3.14's wave refuses; each tone within 5%,
+    # as QEMU's recording runs up to 4% off on a loaded host: mynos-m1kl)
     python3 - "$tmp/sound7.wav" <<'PY' && sound_ok=yes
-import sys, wave, struct
-w = wave.open(sys.argv[1]); n = w.getnframes(); rate = w.getframerate()
-s = struct.unpack('<%dh' % (n * w.getnchannels()), w.readframes(n))[::w.getnchannels()]
+import sys, struct
+b = open(sys.argv[1], "rb").read()
+if len(b) < 44: sys.exit(1)
+ch, rate = struct.unpack("<HI", b[22:28]); i = 12
+while i + 8 <= len(b) and b[i:i + 4] != b"data": i += 8 + struct.unpack("<I", b[i + 4:i + 8])[0]
+d = b[i + 8:]; d = d[:len(d) // (2 * ch) * 2 * ch]
+s = struct.unpack("<%dh" % (len(d) // 2), d)[::ch]
 step = rate // 10; hz = []
 for i in range(0, len(s) - step, step):
     seg = s[i:i + step]
     if max(abs(v) for v in seg) > 1000:
         hz.append(sum(1 for a, b in zip(seg, seg[1:]) if (a < 0) != (b < 0)) / 2 / 0.1)
-low = sum(1 for f in hz if 430 <= f <= 450); high = sum(1 for f in hz if 1300 <= f <= 1340)
+low = sum(1 for f in hz if 418 <= f <= 462); high = sum(1 for f in hz if 1254 <= f <= 1386)
 sys.exit(0 if low >= 3 and high >= 2 else 1)
 PY
     if [ -f tests/fat/run-shell.img ]; then

@@ -109,7 +109,7 @@ cascade.
 2. `init_idt`:
    - every vector from 16 to 255 goes to `int_null`, which is only an
      `iret`;
-   - the exceptions go to their handlers;
+   - the exceptions go to their handlers: 0 to 16, and 19, the SSE's;
    - `0x80` and `0x90`, the system calls, go to traps of later steps
      (stubs for now);
    - `__OS_initExternalIRQs` (`irq.c`) sets the IRQs' gates;
@@ -125,6 +125,16 @@ cascade.
    error code, `eip` and `cs` are the first and second arguments. These
    functions never return: `exception()` stops the system, or, in a
    later step, ends the program that faulted.
+
+   Until December 2026 two exceptions had nowhere to go, and this
+   tutorial found them. Vector 11 (segment not present) had a handler,
+   `_int11`, but no gate: an empty gate is itself a fault, and the
+   kernel said "Double fault". Vector 19, the SSE's floating-point
+   exception, went to `int_null`. Its `iret` went back to the faulting
+   instruction, which faulted again, for ever: a program could stop
+   the system. `doc/JOURNAL.md`, 2026-12-10, "Two exceptions with
+   nowhere to go", tells how each was made to happen. A table written
+   out by hand is worth reading against its list.
 
 **The wrappers** (`idt.h`). A C function cannot be a hardware
 interrupt's handler: it must save every register and end with `iret`,
