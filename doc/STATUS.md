@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 ---
 
@@ -2063,3 +2063,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   again: under KVM a program dividing by zero with the exception
   unmasked stopped the system. tests/abi checks it (real under KVM;
   QEMU's emulation raises no SIMD exception) (mynos-sz9z).
+- **2026-12-11** — run-tests.sh, lane e: the sound check reads QEMU's
+  WAV by hand (a stopped QEMU leaves its sizes at 0, which the host's
+  Python 3.14 `wave` refuses: the check failed with the sound there) and
+  takes each tone within 5% (QEMU's recording runs up to 4% off on a
+  loaded host), as main does (tests/sound/recorded.py, mynos-m1kl).
