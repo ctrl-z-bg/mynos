@@ -37,6 +37,9 @@ let acts_at_once t op args =
         | Dom.Element { name; _ } -> List.mem (String.lowercase_ascii name) at_once
         | _ -> false) n <> None in
   match op, args with
+  (* (a template: its contents and their owner document made with it, the
+     latter once a document, Ariadne's to make; the copy may not know of it) *)
+  | "create", [ _; name ] -> String.lowercase_ascii name = "template"
   | "insert", _ :: c :: _ | "removeChild", [ _; c ] | "remove", [ c ] ->
     (match Dom_api.node t c with n -> acts n | exception _ -> true)
   | _ -> false
