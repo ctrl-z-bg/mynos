@@ -79,6 +79,7 @@ services/sd/sdhcid
 system/sdhcid
 services/usb/usbd
 services/uaudio/uaudiod
+services/uvc/uvcd
 services/umsd/umsd
 services/hidpad/hidpadd
 services/pistat/pistatd
@@ -86,6 +87,7 @@ services/wifi/wifid
 services/wifi/mbedtls/
 system/usbd
 system/uaudiod
+system/uvcd
 system/umsd
 system/hidpadd
 system/pistatd

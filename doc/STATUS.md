@@ -4829,3 +4829,23 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
 
+- **2026-12-11** — The file system's names decided
+  (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
+  the mount table a service, `mountd`, with a namespace per process
+  that covers the registry's names too; Unix's hierarchy (`/etc`,
+  `/etc/secrets`, `/home/user`, `/var`, `/usr/local`, `/mnt`, `/net`),
+  `/disk` gone; no compatibility (development disks, rebuilt on an
+  agreed day); and five things only MyNOS has, all in the first version:
+  an agent's namespace widened on approval, the MyNOS network as
+  folders, every typed service a folder (svcfs), secrets with a keeper
+  (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
+- **2026-12-11** — Linux mounts MyNOS's `/disk` with sshfs (mynos-rvp5,
+  part 1): `tools/sshfs-test.sh` (the suite's lane k, where sshfs and
+  /dev/fuse are) mounts it from the host through nettools' sshd and
+  checks reading, writing, appending, cutting short, folders, renaming
+  (over a file too), removing and a megabyte, then mounts again; 18 of
+  18. Found: an SFTP read answered with what one `input` gave, short in
+  the middle of a file, which sshfs took for the file's bytes there; the
+  read is now filled to the length asked unless the file ends. MyNOS
+  mounting another machine (sshfsd) is the file system's step 3,
+  mynos-ewyy.3.

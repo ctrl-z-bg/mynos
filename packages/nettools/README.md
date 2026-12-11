@@ -134,7 +134,13 @@ OpenSSH server. From the host, with the forwarding above:
 scp -P 2222 notes.txt alice@127.0.0.1:          into /disk
 scp -P 2222 -r alice@127.0.0.1:/disk/web .      a folder out
 sftp -P 2222 alice@127.0.0.1                    a session of commands
+sshfs -p 2222 alice@127.0.0.1:/disk ~/mynos     /disk as a folder of the host
 ```
+
+With `sshfs` (Linux, FUSE) MyNOS's `/disk` is a folder of the host:
+files read, written, cut short (`truncate`), renamed (over another too,
+as editors save), folders made and removed; `fusermount -u ~/mynos`
+lets it go. `tools/sshfs-test.sh` checks it (the suite's lane k).
 
 From MyNOS:
 

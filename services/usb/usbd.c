@@ -358,19 +358,41 @@ static void stream_put(struct stream * st, const unsigned char * p, unsigned int
   __atomic_store_n(&st->h->written, written + n, __ATOMIC_RELEASE);
 }
 
+/* a packet kept whole (a framed stream's): its header (its length, and
+   MYNOS_USB_PACKET_LOST for one lost), then its bytes; both or nothing */
+static void stream_packet(struct stream * st, const unsigned char * p, unsigned int n, unsigned int flags)
+{
+  unsigned int written = st->h->written, held, hdr = n | flags, i;
+  unsigned char b[4];
+  held = written - __atomic_load_n(&st->h->read, __ATOMIC_ACQUIRE);
+  if (held > st->size || 4 + n > st->size - held) { st->h->dropped += 4 + n; return; }
+  for (i = 0; i < 4; i++) b[i] = (unsigned char)(hdr >> (8 * i));
+  for (i = 0; i < 4; i++) st->data[(written + i) & (st->size - 1)] = b[i];
+  written += 4;
+  if (n) {
+    unsigned int at = written & (st->size - 1), run = st->size - at < n ? st->size - at : n;
+    memcpy(st->data + at, p, run);
+    memcpy(st->data, p + run, n - run);
+  }
+  __atomic_store_n(&st->h->written, written + n, __ATOMIC_RELEASE);
+}
+
 void usb_iso_packet(struct stream * st, const unsigned char * p, int len)
 {
   if (!st->shm) return;
   st->h->packets++;
-  if (len > 0 && len <= st->max) stream_put(st, p, (unsigned int)len);
+  if (st->framed) { if (len >= 0 && len <= st->max) stream_packet(st, p, (unsigned int)len, 0); }
+  else if (len > 0 && len <= st->max) stream_put(st, p, (unsigned int)len);
 }
 
-/* a packet lost: replaced with silence, so that time does not slip */
+/* a packet lost: replaced with silence, so that time does not slip; in
+   a framed stream, marked (a video's frame then has a hole) */
 void usb_iso_lost(struct stream * st)
 {
   if (!st->shm) return;
   st->h->lost++;
-  stream_put(st, NULL, (unsigned int)st->nominal);
+  if (st->framed) stream_packet(st, NULL, 0, MYNOS_USB_PACKET_LOST);
+  else stream_put(st, NULL, (unsigned int)st->nominal);
 }
 
 /* ---- interrupt IN reports for a class driver (usb/1's reports: a game
@@ -822,7 +844,8 @@ static const wire_request_doc requests[] = {
   { 0, "stream", "(id:I,interface:I,packet:I,size:I)", "U",
     "The packets of the interface's endpoint, from now on, into a ring shared with the caller "
     "(mynos_usb.h): the same connection then carries it, a 64-byte header and size bytes, a "
-    "power of 2. packet: the bytes a packet usually has, put as silence for one lost." },
+    "power of 2. packet: the bytes a packet usually has, put as silence for one lost; -1: "
+    "each packet kept whole, after a 4-byte header, its length (and 1 << 31 for one lost)." },
   { 0, "bulk", "(id:I,interface:I,endpoint:I,data:S,length:I,timeout:I)", "S",
     "A transfer on a bulk endpoint of a claimed interface: data sent (OUT), or up to length "
     "bytes read (IN), at most 64 KB, within timeout ms (up to 60000). A stall is an error "
@@ -1204,12 +1227,13 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     for (i = 0; d && i < MAXSTREAM; i++)
       if (streams[i].used && streams[i].d == d && streams[i].iface == n) st = &streams[i];
     if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !st || st->shm ||
-        d->holder[n] != caller || packet < 0 || packet > st->max) {
+        d->holder[n] != caller || packet < -1 || packet > st->max) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or no endpoint ready for it");
       return;
     }
-    st->nominal = packet;
+    st->framed = packet < 0;
+    st->nominal = packet < 0 ? 0 : packet;
     st->size = (unsigned int)size;
     st->data = (unsigned char *)m->start + MYNOS_USB_RING_HEADER;
     st->h = m->start;

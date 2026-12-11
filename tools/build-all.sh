@@ -176,6 +176,7 @@ make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/uaudio
+make -C services/uvc
 make -C services/umsd
 make -C services/hidpad
 make -C services/pistat
