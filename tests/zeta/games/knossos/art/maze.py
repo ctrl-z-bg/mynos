@@ -74,6 +74,16 @@ class Maze:
             if cell[r] & UNSEEN > cell[lair] & UNSEEN: lair = r
         self.lair = lair
         self.search(lair)
+        # the frescoes: a third of the way in, and anywhere
+        f = ENTRANCE
+        for _ in range(max(1, (cell[ENTRANCE] & UNSEEN) // 3)):
+            w = self.way(f)
+            f = {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}.get(w, f)
+        self.frescoes = [f, 255, 255]
+        for k in range(1, 3):
+            o = g.randn(64)
+            while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
+            self.frescoes[k] = o
         cand = [0] * 64
         for r in range(64):
             if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
@@ -95,6 +105,15 @@ class Maze:
         if r >= N and c[r - N] & SOUTH: d |= 4
         if c[r] & SOUTH or r == ENTRANCE: d |= 8
         return d
+    def way(self, r):
+        c = self.cell; d = c[r] & UNSEEN
+        if d == 0: return 0
+        ds = self.doors(r)
+        if ds & 1 and c[r - 1] & UNSEEN < d: return 1
+        if ds & 2 and c[r + 1] & UNSEEN < d: return 2
+        if ds & 4 and c[r - N] & UNSEEN < d: return 3
+        if ds & 8 and r < 56 and c[r + N] & UNSEEN < d: return 4
+        return 0
     def search(self, f):
         c = self.cell
         for r in range(64): c[r] = (c[r] & (EAST | SOUTH)) | UNSEEN
@@ -112,7 +131,7 @@ class Maze:
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
         g = Rng(); g.seed(self.base + r * 251)
-        used = [0]
+        used = [0xCC if r in self.frescoes else 0]
         def free():
             c = g.randn(16)
             while used[0] & (1 << c): c = (c + 1) & 15
@@ -149,7 +168,7 @@ class Maze:
             for x in range(N):
                 r = y * N + x
                 row += (' ' if self.doors(r) & 1 else '|')
-                row += 'MM' if r == self.lair else 'LL' if r in self.labs else 'EE' if r == ENTRANCE else '%2d' % (self.cell[r] & UNSEEN)
+                row += 'MM' if r == self.lair else 'LL' if r in self.labs else 'EE' if r == ENTRANCE else 'FF' if r in self.frescoes else '%2d' % (self.cell[r] & UNSEEN)
             out.append(row + '|')
         out.append(''.join('+' + ('  ' if self.doors(56 + x) & 8 else '--') for x in range(N)) + '+')
         return '\n'.join(out)
@@ -168,4 +187,4 @@ if __name__ == '__main__':
                 print(s); print(m.draw()); break
     else:
         m = Maze(int(sys.argv[1]))
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes)

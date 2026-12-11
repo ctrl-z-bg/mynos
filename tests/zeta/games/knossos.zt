@@ -133,6 +133,16 @@
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: the thread runs out
 # expect log: room 55 at 50 96
+# scenario: fresco
+# Room 23 (seed 1782's: a third of the way to the Minotaur): the
+# bull-leaping fresco on its north wall, right of the door.
+# frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:23
+# input: 60:SPACE 66:
+# expect log: fresco
+# expect log: room 23 at 50 82
 # scenario: thread
 # Room 0 first entered by its south door (start_came 4), the escape
 # begun there: the thread from that door on through the middle (Theseus

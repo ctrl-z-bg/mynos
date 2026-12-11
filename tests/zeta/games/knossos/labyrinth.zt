@@ -21,6 +21,11 @@
 # it, to be jumped; the labyrinth of the coins carved in some back walls,
 # four in the Minotaur's chamber. The eight labryses on larnakes, spread:
 # each in the room farthest from the others and the entrance.
+#
+# Things to discover (mynos-4zav.21): the bull-leaping fresco, on the
+# north wall right of its door (FRESCO, painted blocks), in FRESCOES rooms:
+# one a third of the way from the entrance to the Minotaur (on the way
+# there: seen), the others anywhere; nothing tall in front of it.
 
 const N = 8                                 # rooms a side
 const ENTRANCE = 63                         # the room nearest us
@@ -32,6 +37,8 @@ const UNSEEN = 63                           # its distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] bank 4 # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4] bank 4   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3] bank 4
+const FRESCO = 18                           # blocks.txt's painted ones: the top course, the lower
+const FRESCOES = 3
 const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768] bank 4
 
 var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a test's poke: this one)
@@ -44,6 +51,7 @@ var top_x: u8 = 255                         # furnish's first larnax free on top
 var top_y: u8 = 0
 var top_z: u8 = 0
 var used: u16 = 0                           # furnish's cells taken (QUART x QUART)
+var fresco_room: u8[3]                      # the rooms with the fresco
 
 # the labyrinth made (came[] its scratch: the walk's stack, the search's queue)
 proc labyrinth() bank 4:
@@ -90,6 +98,22 @@ proc labyrinth() bank 4:
     if cell[35] & UNSEEN > cell[lair] & UNSEEN: lair = 35
     if cell[36] & UNSEEN > cell[lair] & UNSEEN: lair = 36
     search(lair)
+    # the frescoes: a third of the way in, and anywhere
+    let f: u8 = ENTRANCE
+    let steps: u8 = (cell[ENTRANCE] & UNSEEN) // 3
+    if steps == 0: steps = 1
+    for i in 0 .. steps:
+        let w: u8 = way(f)
+        if w == 1: f -= 1
+        elif w == 2: f += 1
+        elif w == 3: f -= N
+        elif w == 4: f += N
+    fresco_room[0] = f
+    for k in 1 .. FRESCOES: fresco_room[k] = 255
+    for k in 1 .. FRESCOES:
+        let o: u8 = rand(64)
+        while o == ENTRANCE or o == lair or has_fresco(o): o = (o + 1) & 63
+        fresco_room[k] = o
     # the labryses: each in the room farthest from the others and the
     # entrance (rooms apart, across and down), the farther from him the
     # better; on a larnax (came[r]: 1 if the room has one free on top)
@@ -116,6 +140,12 @@ proc labyrinth() bank 4:
     for r in 0 .. 65: came[r] = 0
     seed(ticks)
     log "labyrinth {} lair {}", base, lair
+
+# room r has the fresco
+proc has_fresco(r: u8) -> bool bank 4:
+    for k in 0 .. FRESCOES:
+        if fresco_room[k] == r: return true
+    return false
 
 # rooms r and m apart: across, and down
 proc apart(r: u8, m: u8) -> u8 bank 4:
@@ -208,6 +238,15 @@ proc furnish(r: u8, put: bool) bank 4:
     if r == ENTRANCE: return
     seed(base + u16(r) * 251)
     used = 0
+    let fr: bool = has_fresco(r)
+    if fr:
+        # the fresco: nothing tall before it (the cells off the cross under it)
+        used = 0xCC
+        if put:
+            for k in 0 .. 3:
+                palace.set(4 + k, 0, 2, FRESCO + k)
+                palace.set(4 + k, 0, 1, FRESCO + 3 + k)
+            log "fresco"
     # columns: none, one or two
     let n: u8 = rand(4)
     if n == 3: n = 1
@@ -244,7 +283,7 @@ proc furnish(r: u8, put: bool) bank 4:
         let b: u8 = SPIKES if rand(2) == 0 else 0
         if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
     # the coins' labyrinth carved in a back wall
-    if put:
+    if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
         elif r % 5 == 4: palace.set(0, 5, 1, MAZE)
 

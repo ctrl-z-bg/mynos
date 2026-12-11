@@ -978,6 +978,7 @@ let scrollers : scroller list ref = ref []
    the floor up, each layer by rows) *)
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
+                  i_faces : (int * int * string) list;   (* the painted blocks (after the others): their base, side (0 left, 1 right), face (12 lines of 2 bytes) *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
                   i_tops : (int * int) list }  (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
@@ -995,6 +996,7 @@ let iso_oy i = (192 - (8 * (i.i_x + i.i_y) + 12 * i.i_z)) / 2 + 12 * i.i_z
    one; zi_robjs maps its bank as it draws it (mynos-4zav.3). The table
    stays in the home: its eighth byte the picture's bank, 255 the home *)
 let iso_banks : (int * Buffer.t) list ref = ref []
+let iso_blk_bank : int option ref = ref None     (* the blocks' pictures' bank (the 128K) *)
 let iso_rom (_, i) =
   let b = Buffer.create 8192 in
   let bytes_to b s =
@@ -1029,8 +1031,24 @@ let iso_rom (_, i) =
            cur := Some (bk, size); bk
          | [] -> err 0 "the isometric pictures: no bank of the 128K left (1, 3, 4, 6, 7, less those the program, the large sprites and the songs take)")
     end in
-  Buffer.add_string b "zi_blocks:\n";
-  List.iter bytes i.i_blocks;
+  (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
+     are drawn: zi_block, zi_rect), the home's room kept *)
+  (if banked then begin
+     let bk = place (224 * List.length i.i_blocks) in
+     iso_blk_bank := Some bk;
+     let out = List.assoc bk !iso_banks in
+     Buffer.add_string out "zi_blocks:\n";
+     List.iter (bytes_to out) i.i_blocks
+   end else begin
+     Buffer.add_string b "zi_blocks:\n";
+     List.iter bytes i.i_blocks
+   end);
+  (* the painted blocks: each its base, its side, its face's 24 bytes *)
+  if i.i_faces <> [] then begin
+    Buffer.add_string b "zi_faces:\n";
+    List.iteri (fun k (base, side, _) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_face_%d\n" base side k)) i.i_faces;
+    List.iteri (fun k (_, _, d) -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
+  end;
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
                          (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
   if i.i_pics <> [] then begin
@@ -3619,12 +3637,37 @@ let load_iso line (w : Syntax.world) =
           cur := Some (n, l :: rows)
         | None -> err line "%s: a block begins with \"block NAME\"" bfile) (String.split_on_char '\n' (read_rel line bfile));
   close ();
-  (* "block NAME flat": a floor's slab, drawn before the objects *)
-  let blocks = List.map (fun (n, rows) -> match String.split_on_char ' ' n |> List.filter (( <> ) "") with
-      | [ n ] -> (n, false), rows
-      | [ n; "flat" ] -> (n, true), rows
-      | _ -> err line "%s: block NAME [flat], not block %s" bfile n) (List.rev !blocks) in
-  if blocks = [] || List.length blocks > 255 then err line "%s: 1 to 255 blocks" bfile;
+  (* "block NAME flat": a floor's slab, drawn before the objects; "block
+     NAME face BASE left|right": BASE (a block above) with a picture
+     painted on its left or right face, 12 lines of 16 (X ink, - paper:
+     the face's own lines 1 to 12, the slope its: each two across a line
+     lower), after the others (the engine paints it over BASE as it is
+     drawn: 24 bytes, not a block's 224) *)
+  let all = List.map (fun (n, rows) -> match String.split_on_char ' ' n |> List.filter (( <> ) "") with
+      | [ n ] -> ((n, false), rows), None
+      | [ n; "flat" ] -> ((n, true), rows), None
+      | [ n; "face"; b; ("left" | "right" as sd) ] -> ((n, false), rows), Some (b, if sd = "left" then 0 else 1)
+      | _ -> err line "%s: block NAME [flat], or block NAME face BASE left|right, not block %s" bfile n) (List.rev !blocks) in
+  let rec plain_first seen_face = function
+    | [] -> ()
+    | (((n, _), _), None) :: _ when seen_face -> err line "%s: block %s after a painted block: the painted ones last" bfile n
+    | (_, f) :: r -> plain_first (seen_face || f <> None) r in
+  plain_first false all;
+  let blocks = List.filter_map (fun (b, f) -> if f = None then Some b else None) all in
+  let faces = List.filter_map (fun (((n, _), rows), f) -> match f with
+      | None -> None
+      | Some (b, side) ->
+        let base = match List.find_index (fun ((x, _), _) -> x = b) blocks with
+          | Some i -> i + 1 | None -> err line "%s: block %s face %s: no block %s above" bfile n b b in
+        if List.length rows <> 12 then err line "%s: block %s face: 12 lines (of 16), not %d" bfile n (List.length rows);
+        let d = Bytes.make 24 '\000' in
+        List.iteri (fun r l ->
+            if String.length (String.trim l) > 16 then err line "%s: block %s face: lines of 16 at most" bfile n;
+            String.iteri (fun x c -> if x < 16 && (c = 'X' || c = '#') then
+                             let k = 2 * r + x / 8 in
+                             Bytes.set d k (Char.chr (Char.code (Bytes.get d k) lor (0x80 lsr (x mod 8))))) l) rows;
+        Some ((n, base), side, Bytes.to_string d)) all in
+  if blocks = [] || List.length blocks + List.length faces > 255 then err line "%s: 1 to 255 blocks" bfile;
   let picture rows =
     let b = Bytes.make 224 '\000' in
     List.iteri (fun r l ->
@@ -3647,7 +3690,10 @@ let load_iso line (w : Syntax.world) =
     done;
     Bytes.to_string b in
   let block_no l n = match List.find_index (fun ((b, _), _) -> b = n) blocks with
-    | Some i -> i + 1 | None -> err l "%s is not a block of %s" n bfile in
+    | Some i -> i + 1
+    | None -> match List.find_index (fun ((f, _), _, _) -> f = n) faces with
+      | Some i -> List.length blocks + i + 1
+      | None -> err l "%s is not a block of %s" n bfile in
   let cmap = List.map (fun (c, toks, l) -> match toks with
       | Syntax.TName n :: _ -> Char.chr c, block_no l n
       | _ -> err l "an iso world's legend: 'c': BLOCK") w.legend in
@@ -3781,7 +3827,9 @@ let load_iso line (w : Syntax.world) =
     | None -> [] in
   if List.length pics > 128 then err line "world %s = iso: 128 objects' pictures at most" w.wname;
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
-    i_rooms = List.mapi cells rooms; i_flat = List.map (fun ((_, f), _) -> f) blocks; i_pics = pics; i_shifts = iso_shifts;
+    i_rooms = List.mapi cells rooms;
+    i_flat = List.map (fun ((_, f), _) -> f) blocks @ List.map (fun ((_, b), _, _) -> snd (fst (List.nth blocks (b - 1)))) faces;
+    i_faces = List.map (fun ((_, b), side, d) -> (b, side, d)) faces; i_pics = pics; i_shifts = iso_shifts;
     i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out) }
 
 let load_world line (w : Syntax.world) =
@@ -6834,6 +6882,7 @@ let check (decls : Syntax.decl list) : game =
   (* the large sprites' banks first (the audio bank takes another) *)
   let fig_rom, fig_banks = fig_layout ~second_screen:!bank7 in
   iso_banks := [];
+  iso_blk_bank := None;
   (* the audio bank: every song and effect, or none (the players read one
      bank); the first with room, after the images (SPEC B3, B9) *)
   (match !audio, !audio_not with
@@ -6919,6 +6968,10 @@ let check (decls : Syntax.decl list) : game =
       @ (if !iso_banks <> [] then [ "ZI_BANKED", 1 ] else [])
       @ (if List.exists (fun (_, i) -> i.i_shifts = 4) !iso_worlds then [ "ZI_SH4", 1 ] else [])
       @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
+      @ (match !iso_blk_bank with Some bk -> [ "ZI_BLKB", bk ] | None -> [])
+      @ (match List.find_opt (fun (_, i) -> i.i_faces <> []) !iso_worlds with
+         | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
+         | None -> [])
       @ (if !uses_volume then [ "ZT_SNDATT", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

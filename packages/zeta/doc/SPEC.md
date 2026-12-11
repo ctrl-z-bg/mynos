@@ -1655,7 +1655,14 @@ picture may be an expression with pictures' names in it, `P + look * 2
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
+the block in a cell (by its number in blocks.txt; 0 empty). Painted blocks (2026-12-11, mynos-4zav.21): in
+blocks.txt, after the others, `block NAME face BASE left|right` and 12
+lines of 16 (X ink, - paper): BASE with that picture painted on its left
+or right face (its lines 1 to 12, along the face's slope), the engine
+painting it over BASE as it draws it (zi_fpaint): 24 bytes a block, not
+224 (Knossos's bull-leaping fresco: six of them, a 48 x 24 picture on a
+wall). On the 128K the blocks' pictures are in a bank (ZI_BLKB), mapped
+as they are drawn: the home's room kept. `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
 (after `W.draw(255)` a `W.set` writes it) drawn again at the next
 `W.update()`, marked on object k's record, not the whole room (a stone
 landing as rubble: Knossos). **Knossos**
