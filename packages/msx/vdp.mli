@@ -12,7 +12,8 @@
     registers 0 to 9, text of 80 columns, Graphics 3 (SCREEN 4) and the
     bitmaps of Graphics 4 to 7 (SCREEN 5 to 8), sprites of mode 2 (eight
     on a line, a colour a line), 212 lines, the vertical scroll, a line
-    interrupt, and a command engine (copies, fills, lines: {!Vdp_cmd}).
+    interrupt, and a command engine (copies, fills, lines: {!Vdp_cmd}),
+    taking the time it takes on the chip.
 
     The picture is drawn a line at a time as the beam reaches it
     ({!line}), with the VRAM and the registers of that moment: a split
@@ -66,8 +67,18 @@ val irq : t -> bool
 val set_clock : t -> (unit -> int) -> unit
 (** How the chip knows the T-states into the line now (S2's HR). *)
 
+val set_time : t -> (unit -> int) -> unit
+(** How the chip knows the machine's T-states (from any start, never
+    going back): the V9938's commands then take their time, run as it
+    goes (at each port's access and each line). Without it a command is
+    done at once. *)
+
+val frame_lines : t -> int
+(** The frame's lines: 262 (NTSC, 60 frames a second), or with register
+    9's NT (the V9938's PAL) 313 (50 a second). *)
+
 val line : t -> int -> unit
-(** The frame's line [y] begins (0 to 261, the machine calls each): the
+(** The frame's line [y] begins (0 to 261, or 312, the machine calls each): the
     picture's lines (192, or the V9938's 212) are drawn, then at the
     first after them the frame's picture is done and F set. *)
 
@@ -94,7 +105,9 @@ val changed : t -> bool array
 
 val save : t -> string
 val restore : t -> string -> unit
-(** The chip's state (registers, address, palette, VRAM...), as a string
-    of known length ([state_size]). *)
+(** The chip's state (registers, address, palette, VRAM, the running
+    command...), as a string of known length ([state_size]); [restore]
+    reads an older one too ([old_state_size], msx 2.6's and before). *)
 
 val state_size : t -> int
+val old_state_size : t -> int

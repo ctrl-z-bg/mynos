@@ -74,12 +74,17 @@ val hovered : ui -> int -> int -> int -> int -> bool
 (** The pointer is in the rectangle, and in the clip in force (a widget
     scrolled out of sight is not hovered). *)
 
-val scroll : ?colour:int -> ui -> int -> int -> int -> int -> int -> (int -> int) -> unit
+val bar_w : int
+(** A {!scroll} box's bar's width: its content's clip is [x + 1], [y + 1],
+    [w - 2 - bar_w], [h - 2]. *)
+
+val scroll : ?colour:int -> ?fill:bool -> ui -> int -> int -> int -> int -> int -> (int -> int) -> unit
 (** [scroll ui id x y w h content]: a box whose content may be taller than
     it. [content top] draws the content from [top] (the box's top, less
     how far it is scrolled), clipped to the box, and returns its height.
     The wheel over the box, and its bar (clicked or dragged), scroll it.
-    [id] tells a window's boxes apart. *)
+    [id] tells a window's boxes apart. [~fill:false]: the box not filled
+    with [colour] first ([content] draws all of it). *)
 
 val scroll_to_end : ui -> int -> unit
 
@@ -175,7 +180,7 @@ val menu_open : int -> bool
 
 exception Quit
 
-val run : ?title:string -> ?tick:float -> ?settle:float -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
+val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
   ?back:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
     event (and every [tick] seconds, if given), until it is closed (its
@@ -188,7 +193,16 @@ val run : ?title:string -> ?tick:float -> ?settle:float -> ?resizable:int * int 
     {!settled} and no frame shows anything new (no event, no pixel
     changed), the ticks come further apart, twice as far each time, up
     to [settle] seconds; an event, a changed pixel, {!set_tick} or
-    [settled] false bring back [tick] at once. *)
+    [settled] false bring back [tick] at once. With [~clear:false] the
+    window is not filled with {!background} before each frame: [frame]
+    draws all of it (with [~back:true], what it does not draw keeps the
+    last frame's pixels). *)
+
+val unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref
+(** Set by [frame] ([run ~back:true]): [Some (r, parts)], in rectangle
+    [r] nothing differs from the last frame but in [parts] (what it drew
+    there; nothing else drawn in [r] since): the frame's changes looked
+    for there alone. Back to [None] after each frame. *)
 
 val settled : bool ref
 (** Set by [frame]: nothing it shows can change unless an event (a

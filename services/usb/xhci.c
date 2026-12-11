@@ -37,6 +37,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_virtio.h>
 #include "usbhc.h"
@@ -934,15 +935,62 @@ static void root_port_change(int p, unsigned int v)
   }
 }
 
+/* the root ports as the controller sees them (mynos-gx3x.2): each one's
+   PORTSC (bit 0 a connection, 1 enabled, 9 powered, 5-8 the link's
+   state, 10-13 the speed), eight a line; at start, the protocol of each
+   range of ports too (its Supported Protocol capability, ID 2). For a
+   port where nothing appears: the Y11's USB-C hub said nothing (12-11) */
+static void say_ports(const char * when)
+{
+  char line[200];
+  int n, k;
+  for (n = 1; n <= (int)max_ports; ) {
+    k = snprintf(line, sizeof line, "usbd: ports %s:", when);
+    for (; n <= (int)max_ports && k < (int)sizeof line - 16; n++) {
+      k += snprintf(line + k, sizeof line - k, " %d:%08x", n, R32(op, PORTSC(n)));
+      if (n % 8 == 0) { n++; break; }
+    }
+    mynos_log("%s\n", line);
+  }
+  if (strcmp(when, "at start")) return;
+  {
+    unsigned int off = (R32(mmio, HCCPARAMS1) >> 16) << 2, guard = 0, next;
+    while (off && off + 12 <= mmio_len && ++guard <= 64) {
+      volatile unsigned int * cap = (volatile unsigned int *)(mmio + off);
+      if ((cap[0] & 0xFF) == 2 && ((cap[2] >> 8) & 0xFF))
+        mynos_log("usbd: USB %x.%x on ports %u-%u\n", cap[0] >> 24, (cap[0] >> 20) & 0xF,
+                  cap[2] & 0xFF, (cap[2] & 0xFF) + ((cap[2] >> 8) & 0xFF) - 1);
+      next = ((cap[0] >> 8) & 0xFF) << 2;
+      off = next ? off + next : 0;
+    }
+  }
+}
+
+static long seconds_now(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec;
+}
+
+/* (each controller's, swapped by XSTATE: a Pi 5's two RP1 DWC3s) */
 static int ports_scanned;              /* (its root ports seen once) */
+static int ports_said_later;           /* (its ports logged again after 20 s) */
+static long ports_started;
 static void ports(struct usb_hc * h)
 {
   int n;
   sel(h);
   if (!ports_scanned) {
     ports_scanned = 1;
+    say_ports("at start");
+    ports_started = seconds_now();
     for (n = 1; n <= (int)max_ports; n++) port_scan(n);
     return;
+  }
+  if (!ports_said_later && seconds_now() - ports_started >= 20) {   /* (a slow link, a late hub) */
+    ports_said_later = 1;
+    say_ports("after 20 s");
   }
   while (port_pending) {                           /* the root ports that changed */
     int p;
@@ -1137,6 +1185,12 @@ static int start_at(unsigned long bar, int dwc3)
   for (ms = 0; ms < 1000 && (R32(op, USBCMD) & CMD_HCRST); ms++) mynos_sleep(1000);
   for (ms = 0; ms < 1000 && (R32(op, USBSTS) & STS_CNR); ms++) mynos_sleep(1000);
   if (R32(op, USBSTS) & STS_CNR) { mynos_log("usbd: the controller is not ready\n"); return -1; }
+  /* the ports' power ours (HCCPARAMS1's PPC): off after the reset until
+     PP is set (xHCI 4.19.4; a PC's ports may be such) */
+  if (R32(mmio, HCCPARAMS1) & 8) {
+    for (i = 1; i <= max_ports; i++) R32(op, PORTSC(i)) = PS_PP;
+    mynos_sleep(20000);
+  }
   R32(op, CONFIG) = max_slots;
   /* the device context base array (entry 0: the scratchpad's array) */
   dcbaa = dma(1, &dcbaa_bus);
@@ -1172,9 +1226,10 @@ static int start_at(unsigned long bar, int dwc3)
   if (!ctl_dma) return -1;
   R32(op, USBCMD) |= CMD_RS;
   for (ms = 0; ms < 100 && (R32(op, USBSTS) & STS_HCH); ms++) mynos_sleep(1000);
-  mynos_log("usbd: xHCI %x.%02x, %u ports, %u slots%s\n", R32(mmio, 0) >> 24,
+  mynos_log("usbd: xHCI %x.%02x, %u ports, %u slots%s%s\n", R32(mmio, 0) >> 24,
             (R32(mmio, 0) >> 16) & 0xFF, max_ports, max_slots,
-            ctx_size == 64 ? ", 64-byte contexts" : "");
+            ctx_size == 64 ? ", 64-byte contexts" : "",
+            (R32(mmio, HCCPARAMS1) & 8) ? ", the ports' power ours" : "");
   return 0;
 }
 
@@ -1202,7 +1257,8 @@ static struct usb_hc hc = {
 /* this file's state, one controller's: kept while another is selected */
 #define XSTATE(F) F(mmio) F(mmio_len) F(op) F(rt) F(db) F(max_slots) F(max_ports) \
   F(ctx_size) F(ev) F(ev_bus) F(ev_i) F(ev_cycle) F(cmd) F(xdevs) F(dcbaa) F(port_pending) \
-  F(xstreams) F(ctl_dma) F(ctl_bus) F(bulk_dma) F(bulk_bus) F(ports_scanned)
+  F(xstreams) F(ctl_dma) F(ctl_bus) F(bulk_dma) F(bulk_bus) F(ports_scanned) \
+  F(ports_said_later) F(ports_started)
 #define X_DECL(N) __typeof__(N) N;
 #define X_SAVE(N) memcpy(&xsaved[xcur].N, (const void *)&N, sizeof N);
 #define X_LOAD(N) memcpy((void *)&N, &xsaved[k].N, sizeof N);
