@@ -357,7 +357,6 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     let first: bool = not escaping and came[r] == 0
-    if first and r != OUTSIDE: explored += 1
     if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
         came[r] = side
         if r != OUTSIDE:
@@ -520,10 +519,9 @@ proc nearness() bank 4:
 proc call() bank 4:
     sound roar priority 1 volume 15 - ((far() * 5) >> 3)
     log "the minotaur calls {}", far()
-    # a couple of rooms in, the first time: what is it?
-    if not heard and explored >= 3:
-        heard = true
-        say(M_SOUND)
+    # now and then, while he is still faint (FAINT rooms away or more):
+    # what is it? (the player made to listen)
+    if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
     next_call = ticks + CALL + u16(rand(200))
 
 # the thread across a pit or through spikes on its way (no slab there to
@@ -582,11 +580,10 @@ const M_PIT = 8
 const M_SPIKES = 9
 const M_FALLING = 10
 const M_STONE = 11
-const M_SOUND = 12                          # (the first call heard, a couple of rooms in)
+const M_SOUND = 12                          # (his call, faint, now and then)
+const FAINT = 7                             # rooms away: his call faint
 const MSG_T = 150
 var msg: u8 = 0
-var explored: u8 = 0                        # rooms of the palace entered
-var heard: bool = false                     # his call remarked
 var msg_end: u16 = 0
 
 proc say(k: u8) bank 4:
@@ -688,8 +685,6 @@ screen Title music labyrinth_m bank 4:
         lives = 3
         escaping = false
         msg = 0
-        explored = 0
-        heard = false
         labyrinth()
         spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
         log "spool {}", spool
