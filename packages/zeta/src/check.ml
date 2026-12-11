@@ -741,9 +741,11 @@ let images : (string * image_info) list ref = ref []
 (* large sprites on the Spectrum (sprite S = … figure (w, h), SPEC B2,
    zxfig.asm, mynos-4zav.9): a sheet's frames in fig_frames, from its first;
    an actor that draws them, its slots *)
-type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrored : bool }
+type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrored : bool; fg_shifts : int }
 let figs : (string * fig) list ref = ref []
-let fig_frames : (int * int * int * string list * int * int) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels, the crop's place *)
+let fig_frames : (int * int * int * string list * int * int * int) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels, the crop's place, its x mirrored (S.turn) *)
+let fig_turn = ref false         (* S.turn(): zf_turn *)
+let fig_spare : (int * int) option ref = ref None   (* the figures' bank with the most room, its next address: the isometric pictures' first *)
 let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first slot, how many *)
 let fig_tiles = ref false        (* backdrop tiles: the background from the screen's cells *)
 let fig_copy = ref false         (* backdrop: a copy of the screen, in the first figure bank *)
@@ -759,8 +761,18 @@ let fig_layout ~second_screen =
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     (* the shift tables only for frames shifted as drawn (no shifts N):
        else the banks are the frames' up to the interrupt's table *)
-    let tabled = List.exists (fun (_, _, sh, _, _, _) -> sh land 127 = 0) !fig_frames in
+    let tabled = List.exists (fun (_, _, sh, _, _, _, _) -> sh land 127 = 0) !fig_frames in
     let top = if tabled then 0xED00 else 0xFDFD in
+    (* S.turn(): each figure bank begins with the table of the bits
+       reversed (page 0xC0; the backdrop's bank, after its copy: 0xD8) *)
+    let rev_table t =
+      for row = 0 to 15 do
+        Buffer.add_string t "    db ";
+        Buffer.add_string t (String.concat "," (List.init 16 (fun i ->
+            let v = 16 * row + i in
+            string_of_int (List.fold_left (fun a k -> if v land (1 lsl k) <> 0 then a lor (1 lsl (7 - k)) else a) 0 (List.init 8 Fun.id)))));
+        Buffer.add_char t '\n'
+      done in
     (* the frames placed largest first, each into the first bank with
        room (first fit, decreasing): the banks filled close to full *)
     let banks = ref [] and used = Hashtbl.create 8 in
@@ -769,9 +781,11 @@ let fig_layout ~second_screen =
         let t = Buffer.create 16384 in
         let copy = !banks = [] && not !fig_tiles in
         if copy then Buffer.add_string t "zf_backdrop_area:\n    ds 6144, 0\n";
-        banks := !banks @ [ (b, t) ]; Hashtbl.replace used b (if copy then 0xC000 + 6144 else 0xC000); b
+        if !fig_turn then rev_table t;
+        banks := !banks @ [ (b, t) ];
+        Hashtbl.replace used b ((if copy then 0xC000 + 6144 else 0xC000) + (if !fig_turn then 256 else 0)); b
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, 7, less those the program names)" in
-    let size_of (_, _, shf, copies, _, _) =
+    let size_of (_, _, shf, copies, _, _, _) =
       let shifts = shf land 127 in
       List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
     let frames = Array.of_list !fig_frames in
@@ -779,7 +793,7 @@ let fig_layout ~second_screen =
     let bank_of = Array.make (Array.length frames) 0 in
     ignore (open_bank ());
     List.iter (fun k ->
-        let (_, _, shf, copies, _, _) as fr = frames.(k) in
+        let (_, _, shf, copies, _, _, _) as fr = frames.(k) in
         let shifts = shf land 127 in
         let size = size_of fr in
         if size > top - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (top - 0xC000);
@@ -799,9 +813,9 @@ let fig_layout ~second_screen =
                 Buffer.add_string t (string_of_int (Char.code ch))) bytes;
             Buffer.add_char t '\n') copies) order;
     let entries = Buffer.create 1024 in
-    Array.iteri (fun k (wb, h, shf, _, x0, y0) ->
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,0\n    db %d,%d\n" bank_of.(k) k wb h (shf land 127)
-          (shf lsr 7) x0 y0) frames;
+    Array.iteri (fun k (wb, h, shf, _, x0, y0, xm) ->
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(k) k wb h (shf land 127)
+          (shf lsr 7) xm x0 y0) frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
@@ -813,8 +827,15 @@ let fig_layout ~second_screen =
     done;
     let slots = max 1 (List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots) in
     reserved_banks := List.sort_uniq compare (!reserved_banks @ List.map fst !banks);
-    let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\n%szf_frames:\n%s" slots (fst (List.hd !banks))
-        (if !fig_tiles then "ZF_TILES equ 1\n" else "") (Buffer.contents entries) in
+    let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\n%s%szf_frames:\n%s" slots (fst (List.hd !banks))
+        (if !fig_tiles then "ZF_TILES equ 1\n" else "")
+        (if !fig_turn then Printf.sprintf "ZF_TURN equ 1\nZF_REVP equ 0xC0\nZF_REVB equ 0x%02X\n" (if !fig_tiles then 0xC0 else 0xD8) else "")
+        (Buffer.contents entries) in
+    (* the bank with the most room left: the isometric pictures may go on
+       there (not with the shift tables, at its top) *)
+    fig_spare := (if tabled then None else
+                    match List.sort (fun (_, a) (_, b) -> compare a b) (List.map (fun (b, _) -> b, Hashtbl.find used b) !banks) with
+                    | (b, u) :: _ -> Some (b, u) | [] -> None);
     home, List.map (fun (b, t) ->
         b, if tabled then Printf.sprintf "%s    ASSERT $ <= 0xED00, \"bank %d: the large sprites' frames reach the shift tables\"\n    ds 0xED00 - $, 0\n%s"
              (Buffer.contents t) b (Buffer.contents tables)
@@ -983,7 +1004,13 @@ let iso_rom (_, i) =
         if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
   let bytes = bytes_to b in
   let banked = !build_target = "zx128" in
-  let cur = ref None in
+  (* (the large sprites' bank with room first: the pictures after its frames) *)
+  let cur = ref (match !fig_spare with
+      | Some (bk, u) when banked ->
+        fig_spare := None;
+        if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
+        Some (bk, u - 0xC000)
+      | _ -> None) in
   let place size =
     if not banked then 255 else begin
       let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
@@ -2706,6 +2733,21 @@ and stmt sc (st : Syntax.stmt) : st list =
     @ erase_cells sc line a (self_ex sc line)
     @ [ SSetIx (a.alive, self_ex sc line, mk (K 0) U8) ] @ hide_fixed a (self_ex sc line)
     @ [ SReturn (if sc.proc.ret = Void then None else Some (mk (K 0) sc.proc.ret)) ]
+  | Expr { e = Call ({ e = Field ({ e = Name t; _ }, "turn"); _ }, args); _ }
+    when List.mem_assoc t !figs && not (List.mem_assoc t sc.vars) ->
+    (* a large sprite's frames turned the other way, mirrored in place
+       (zf_turn): drawn so from now on, at no cost; again: back. With f,
+       n: its frames f .. f + n - 1 only (a turn spread over steps) *)
+    let fg = List.assoc t !figs in
+    if fg.fg_shifts <> 1 then err line "%s.turn(): a sheet with shifts 1, for now" t;
+    if fg.fg_mirrored then err line "%s.turn(): a sheet without mirror (draw … flip has its frames turned)" t;
+    fig_turn := true;
+    let u8 e = convert line U8 (elab sc (Some U8) e) in
+    let a, b = match args with
+      | [] -> mk (K fg.fg_first) U8, mk (K fg.fg_frames) U8
+      | [ Pos f; Pos n ] -> (if fg.fg_first = 0 then u8 f else mk (B ("+", u8 f, mk (K fg.fg_first) U8)) U8), u8 n
+      | _ -> err line "%s.turn(), or %s.turn(f, n): its frames f .. f + n - 1" t t in
+    [ SExpr (mk (Rt ("zf_turn", [ "a", a; "b", b ])) Void) ]
   | Expr { e = Call ({ e = Field ({ e = Name i; _ }, (("load" | "draw" | "draw_t") as m)); _ }, _); _ }
     when List.mem_assoc i !images && not (List.mem_assoc i sc.vars) && String.starts_with ~prefix:"zx" !build_target ->
     err line "%s.%s: the MSX2's VRAM pages; on the Spectrum a Canvas's blit(%s, i, x, y)" i m i
@@ -4951,7 +4993,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5235,8 +5277,8 @@ let check (decls : Syntax.decl list) : game =
                 done;
                 Buffer.contents b in
               let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
-              (wb, ch, (if nomask then 128 else 0) lor shifts, copies, x0, y0)) all;
-          figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored }) :: !figs;
+              (wb, ch, (if nomask then 128 else 0) lor shifts, copies, x0, y0, max 0 (w - x0 - cw))) all;
+          figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored; fg_shifts = shifts }) :: !figs;
           raise_notrace Exit
         end;
         (* palette P: the colours of an MSX2 palette (its 0..255 RGB); a
@@ -6830,11 +6872,13 @@ let check (decls : Syntax.decl list) : game =
     fixed_top = !fixed_top;
     bank7 = !bank7; sc8 = !sc8; tbtext = !tbtext;
     globals = by_name globals_l; tables = by_name tables; strings = List.rev !strings;
-    (* a font's tiles: their tables, read by nothing else most often (the
-       font's own table has its glyphs): gen leaves them out if so *)
+    (* the tiles' tables: those nothing reads (a font's tiles, its own
+       table has their glyphs; on the Spectrum the MSX's patterns and
+       colours, its own load and cells reading others): gen leaves them out *)
     prunable = List.concat_map (fun t -> [ "t_" ^ t ^ "_pat"; "t_" ^ t ^ "_col"; "t_" ^ t ^ "_map" ])
-        ((match !game_font with Some f -> [ f.Syntax.ftiles ] | None -> [])
-         @ List.filter_map (fun x -> Option.map (fun (f : Syntax.font) -> f.ftiles) x.sc_decl.Syntax.sfont) !scenes);
+        (List.sort_uniq compare (List.map fst !tilesets
+                                 @ (match !game_font with Some f -> [ f.Syntax.ftiles ] | None -> [])
+                                 @ List.filter_map (fun x -> Option.map (fun (f : Syntax.font) -> f.ftiles) x.sc_decl.Syntax.sfont) !scenes));
     procs = main :: (match vblank with Some v -> [ v ] | None -> [])
             @ List.sort (fun a b -> compare a.pname b.pname) (!typed @ !helpers);
     vblank; uses_ticks = !uses_ticks || vblank <> None;
@@ -6852,7 +6896,10 @@ let check (decls : Syntax.decl list) : game =
                  if List.length splits > 1 then splits else []);
     sprite_bytes = !sprite_bytes; sprite_groups = List.map (fun (g, (_, b)) -> g, !b) !sprite_groups;
     sprite_group_banks = !group_banks; uses_input = !uses_input; controls = !Controls.custom; uses_dl = !uses_dl;
-    fig_rom; fig_banks = fig_banks @ List.map (fun (bk, t) -> bk, Buffer.contents t) !iso_banks;
+    fig_rom; fig_banks = (let iso = List.map (fun (bk, t) -> bk, Buffer.contents t) !iso_banks in
+                          (* a bank shared (the figures', then the pictures): one text *)
+                          List.map (fun (bk, t) -> bk, t ^ (try List.assoc bk iso with Not_found -> "")) fig_banks
+                          @ List.filter (fun (bk, _) -> not (List.mem_assoc bk fig_banks)) iso);
     extra_rom = String.concat "" (List.map (fun (_, w) -> world_rom w) !worlds @ List.map scroller_rom (List.filter (fun s -> s.s_pfx = "") !scrollers)
                                   @ iso_roms);
     scroll_b = List.exists (fun s -> s.s_pfx <> "") !scrollers;

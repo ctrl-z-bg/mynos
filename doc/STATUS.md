@@ -4750,7 +4750,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   run: i386 374/376, x86_64 374/377, aarch64 399/401. Fixed in the
   suite: the Files window's copy check read `ls`'s colours (main's,
   merged: `ab/` in blue was not `ab/`), the escapes taken away first;
-  lane d waits for the Files window's header, not only its frame (under
-  every lane at once it came later); lane i types `pkg list -i` with the
-  index's `cat` on one line (keys typed while it printed were lost on
-  x86_64).
+  lane d waits for the Files window's content ("/ RAM disk" chosen among
+  its places: loaded, the window stayed white for seconds, and the
+  System window under it has a header where Files has its); a `waitpx`
+  that runs out says so in the log and keeps the screen (SHOTS); lane i
+  types `pkg list -i` with the index's `cat` on one line (keys typed
+  while it printed were lost on x86_64). Then: i386 375/375 alone,
+  aarch64 406/408 (abi's freed channel under load, mynos-pzu8).

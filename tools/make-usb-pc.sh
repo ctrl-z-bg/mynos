@@ -63,16 +63,18 @@ CFG
 # they load it (the i386's 1024x600x32: none on the N510's BIOS, then
 # 'auto', 640x480 there; x86-64's 'any': 800x600 on the Y11 booted the
 # BIOS's way), so a gfxpayload set before was lost (12-10)
-bios64=1920x1080x32,1366x768x32,1280x800x32,1280x720x32,1024x768x32,800x600x32,auto
+modes64=1920x1080x32,1366x768x32,1280x800x32,1280x720x32,1024x768x32,800x600x32,auto
 cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
-# UEFI: the firmware's own mode (the panel's, 32 bits), not one GRUB would
-# pick (QEMU's standard VGA: 24 bits, which the console does not draw).
-# A BIOS: a VBE mode of 32 bits, the common panels' first, for the
-# x86-64's console and windows; a processor without long mode (cpuid -l)
-# starts the i386's
+# The x86-64's screen, UEFI's (GOP) or a BIOS's (VBE): a mode of 32 bits,
+# the common panels' first, set after the multiboot2 line. Not 'keep'
+# under UEFI: the menu is on the firmware's text console, GRUB's video
+# never set up, so it kept nothing and the kernel got no framebuffer
+# (922c41ed to 12-11); nor the kernel header's 'any': GRUB picked 800x600
+# on the Y11's 1920x1080 panel (its GOP gives no EDID). A processor
+# without long mode (cpuid -l) starts the i386's
 if [ "\$grub_platform" = pc ]; then
     if ! cpuid -l; then set default=2; fi
 fi
@@ -82,7 +84,7 @@ menuentry "MyNOS $version (x86-64)" {
     module2 /boot/mynos/registry registry
     module2 /boot/mynos/memrofsd memrofsd
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
-    if [ "\$grub_platform" = pc ]; then set gfxpayload=$bios64; else set gfxpayload=keep; fi
+    set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
@@ -91,7 +93,7 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
     module2 /boot/mynos/registry registry
     module2 /boot/mynos/memrofsd memrofsd
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
-    if [ "\$grub_platform" = pc ]; then set gfxpayload=$bios64; else set gfxpayload=keep; fi
+    set gfxpayload=$modes64
     boot
 }
 CFG
@@ -119,7 +121,7 @@ CFG
 fi
 tools/in-container.sh dev-x86_64 sh -euc "
   grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
-    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video' \
+    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video test cpuid' \
     --locales= --fonts= 'boot/grub/grub.cfg=$w/embedded.cfg'
   # a BIOS's GRUB: its core (the modules it needs in it, the same
   # embedded configuration) for the gap before the partition
