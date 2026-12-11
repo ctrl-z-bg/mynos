@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 ---
 
@@ -4500,3 +4500,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-qe3k: their searches again), and landfall's descent, whose
   Descent starts 12 frames later than msxdsl's on openMSX (65 frames
   against 53; mynos-eohz). doc/decisions/retro-emulators.md, section 15.
+- **2026-12-11** — Zeta: an image option `raw` (msxdsl's
+  `compress=None`), the lines unpacked, a little more ROM and faster to
+  load. LANDFALL's Descent cells are `raw`, as msxdsl's: Descent's first
+  update 51 frames after its enter (msxdsl's 54, Zeta's RLE 64). The
+  descent scenario is on again, anchored on Zeta's own result under msx
+  2.5 (the boss down with 750, Caves with 2 lives): msxdsl's ROM no
+  longer loses the game at 490 either (mynos-eohz). Adventure's and
+  archipelago's plays are still off (mynos-qe3k).

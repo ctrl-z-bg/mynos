@@ -379,9 +379,11 @@ inline proc near(a: u8, b: u8) -> bool: return dist(a, b) < 8   # zt today: inli
   are all fixed or all in the display list.
 - **Screen 8 (v0.5):** `screen bitmap256` (MSX2: 212 lines of a byte a
   pixel, GRB332, two 64 KB pages; the runtime's SC78/SC678 variants);
-  `image I = png "f.png" mode 8 [opaque] [cells (w, h)]` (each pixel the
+  `image I = png "f.png" mode 8 [opaque] [raw] [cells (w, h)]` (each pixel the
   nearest GRB332 byte as msxdsl's `grb332`, black 1 unless `opaque`; the
-  lines in RLE, a line two runs of 128 bytes, loaded in chunks); the
+  lines in RLE, a line two runs of 128 bytes, loaded in chunks; `raw`, in
+  screen 5 too, as msxdsl's `compress=None`: the lines unpacked, a little
+  more ROM, faster to load); the
   `vdp.cmd` copies take pixels as in screen 5. `vdp.putc(x, y, c, ink, paper, page)` (one opaque glyph, the
   character c a value), `vdp.print(x, y, "TEXT",
   ink [, page])`: the BIOS font's glyphs at a pixel of a bitmap page, their

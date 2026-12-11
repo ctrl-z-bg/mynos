@@ -15,14 +15,13 @@
 # scenario: descent
 # Descent from the title, driven by LANDFALL's whole-game run's Descent
 # keys (tests/runs/game_full.txt, from Descent's first update), the frame
-# counter set as msxdsl's: msxdsl's screens, frame for frame, to GAME OVER
-# with the same 490 (the run held the lives at 3 with pokes; without them
-# both ROMs lose the game on the way)
-# Kept off (# on: none) since msx 2.5's V9938 commands take their time:
-# Zeta's Descent then starts 12 frames later than msxdsl's (openMSX: 65
-# against 53) and the replay ends at 390 (mynos-eohz).
-# on: none
-# frames: 9300
+# counter set as msxdsl's. Under msx 2.4 both ROMs lost the game with 490
+# (the run held the lives at 3 with pokes); msx 2.5's V9938 commands take
+# their time and the runs part (msxdsl's no longer loses either): Zeta's
+# own result is kept, two lives lost by 395, the extra one at 500, the
+# boss down with 750 and Caves with 2 lives. Descent's cells are raw, as
+# msxdsl's, or Descent starts 12 frames later (mynos-eohz).
+# frames: 11700
 # poke: 360:sys_frame:201
 # input: 300:SPACE 302: 434:SPACE 522:LEFT+SPACE 720:RIGHT+SPACE
 # input: 944:LEFT+SPACE 1084:RIGHT+SPACE 1336:LEFT+SPACE 1532:RIGHT+SPACE
@@ -74,7 +73,7 @@
 # input: 12272:LEFT+SPACE 12304:RIGHT+SPACE 12336:LEFT+SPACE
 # input: 12368:RIGHT+SPACE 12400:LEFT+SPACE 12432:
 # expect log: descent 1000
-# expect log: over 490
+# expect log: caves 2
 # scenario: caves
 # LANDFALL's recorded run down the shaft (tests/runs/caves_full.txt, 12
 # frames a line, from Caves' first update), to the airlock and the ending

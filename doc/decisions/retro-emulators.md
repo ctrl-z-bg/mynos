@@ -412,11 +412,12 @@ hand:
   msx's MSX2 and compares. `vdp.rom` runs in lane c too, through emu/1
   (`emutest_msx.byte msx2`).
 - What it cost: three of Zeta's recorded MSX2 plays relied on instant
-  commands and are kept off until they are found again (mynos-qe3k) or
-  the game is as fast as its original (landfall's Descent: 65 frames
-  from its enter to its first update on openMSX, msxdsl's 53;
-  mynos-eohz). A recording made on the emulator holds only as long as
-  the emulator's timing does.
+  commands. Two are kept off until they are found again (mynos-qe3k).
+  landfall's Descent was slower than its original (65 frames from its
+  enter to its first update on openMSX, msxdsl's 53): its cells are now
+  unpacked, as msxdsl's (Zeta's image option `raw`), and the scenario
+  keeps Zeta's own result (mynos-eohz). A recording made on the
+  emulator holds only as long as the emulator's timing does.
 
 ## Not now
 

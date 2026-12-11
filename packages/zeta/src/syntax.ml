@@ -1203,7 +1203,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName ("opaque" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName (("opaque" | "raw") as w)) -> advance st; options ((w, None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Asset (kw, n, kind, path, options []))

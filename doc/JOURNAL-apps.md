@@ -4463,3 +4463,37 @@ again where it matters, against the reference you trust, and measure
 where the thing runs (in the picture, not in the blank). And a play
 recorded on an emulator holds only its timing: a port that matches its
 original there may not on the machine.
+
+## 2026-12-11 — Descent's cells: RLE saves ROM, not time (mynos-eohz)
+
+**Symptom.** With msx 2.5's timed V9938 commands, Zeta's LANDFALL
+reached Descent's first update 12 frames after msxdsl's (msx: 64
+against 54; openMSX: 65 against 53), and the descent scenario, msxdsl's
+recorded keys replayed, no longer ended where it used to.
+**Diagnosis.** Both ROMs load the 178 terrain cells with the same
+decoder (Zeta's `rt_img_load_di`, msxdsl's `rt_img_load2`): a literal
+token sends its bytes with `otir`, about 21 T a byte; a run token with
+`out`/`djnz`, about 25 T a byte; each token costs some 80-95 T more.
+A run is never faster to load than the same bytes as literals. msxdsl's
+Descent asks for `compress=None` (descent.py: "entering Descent is 8
+frames shorter"); Zeta's port compressed the cells, and Zeta's
+`rle_line` makes a token of every run of two, where msxdsl's waits for
+no literal to be pending. Estimated on tiles.png: Zeta's RLE 1.87 M T,
+msxdsl's RLE 1.47, raw 1.10. With the commands instant the difference
+was hidden; with their time, the CPU's extra work and the waits on CE
+add up.
+**Fix.** An image option `raw` (SPEC, Screen 8; screen 5 too): each
+half-line one literal token, 129 bytes of ROM for 128. descent.zt's
+terrain is `raw`: 49.5 KB of ROM, and Descent's first update comes 51
+frames after its enter (msxdsl's 54). The replay no longer matches
+msxdsl's frame for frame: msxdsl's own ROM, on msx 2.5, does not lose
+the game at 490 either, and the keys shifted by any number of frames
+part from it after some 6,000 frames (the collisions are the game's own
+software, and a frame's difference anywhere moves them). By the owner's
+goal for Zeta (not a copy of msxdsl's ROMs, LANDFALL a test game with
+its scenarios), the scenario keeps Zeta's own result: two lives lost by
+395, the extra life at 500, the boss down with 750, Caves with 2 lives.
+**Lesson.** Compression is a trade of ROM against time, and for RLE on
+a Z80 the time always goes the same way: unpacked data loads faster.
+When a port is slower than its original, compare what the original
+chose not to do.
