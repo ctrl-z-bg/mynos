@@ -1983,6 +1983,12 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
          parsed (); drive () in
      drive ();
      if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (* the parse done: the page shown before the defer ones run, as
+        browsers paint while those are fetched (the HTML Standard's "the
+        end": the event loop spun until each is ready). Without a script
+        out of the head it was shown after them all: Bluesky's splash, in
+        its HTML, 10 s late behind its three deferred bundles (AArch64) *)
+     shown ();
      (* a page without scripts that has media elements: their steps (the
         prelude's) need the session all the same, as their controls do *)
      if !made = None && has_media () then ignore (setup ());
