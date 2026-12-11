@@ -409,6 +409,7 @@ static int status_of(int cc)
 
 struct xstream {
   int used, dci;
+  int mps, burst;                     /* a transaction's bytes; transactions a packet, less one */
   struct stream * st;
   struct ring ring;
   unsigned char * buf;                /* ISO_RING buffers of ISO_MAX */
@@ -426,11 +427,16 @@ static void iso_start(struct stream * st)
   if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (want < 2) want = 2;
   if (xs->queued >= want) return;
+  /* (a packet of several transactions, a high-speed camera's: xHCI
+     1.1's 4.11.2.3, its bursts less one (TBC) and its last burst's
+     transactions less one (TLBPC)) */
+  int pkts = (st->max + xs->mps - 1) / xs->mps;
+  int tbc = (pkts + xs->burst) / (xs->burst + 1) - 1, tlbpc = pkts - tbc * (xs->burst + 1) - 1;
   for (; xs->queued < want; xs->queued++) {
     int i = xs->ring.i;
     cache_drop(xs->buf + i * ISO_MAX, st->max);
     ring_put(&xs->ring, xs->buf_bus + (unsigned long)i * ISO_MAX, (unsigned int)st->max,
-             TRB_TYPE(T_ISOCH) | C_IOC | C_ISP | C_SIA);
+             TRB_TYPE(T_ISOCH) | C_IOC | C_ISP | C_SIA | (unsigned int)tbc << 7 | (unsigned int)tlbpc << 16);
   }
   db[X(st->d)->slot] = (unsigned int)xs->dci;
 }
@@ -481,6 +487,9 @@ static int iso_open(struct stream * st, const unsigned char * e, const char ** w
   ring_clear(&xs->ring, ISO_RING);
   xs->st = st;
   xs->dci = dci;
+  xs->mps = e[4] | (e[5] & 7) << 8;
+  if (xs->mps < 1) xs->mps = 1;
+  xs->burst = d->speed == 3 ? e[5] >> 3 & 3 : 0;
   xs->tail = xs->queued = 0;
   x->ready[dci] = 1;
   x->type[dci] = 1;
