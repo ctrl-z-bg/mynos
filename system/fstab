@@ -13,3 +13,5 @@ bind /mnt/disk0/etc    /etc
 bind /mnt/disk0/home   /home
 bind /mnt/disk0/var    /var
 bind /mnt/disk0/local  /usr/local
+# keys and passwords: secretsd's (the disk's etc/secrets is its alone)
+secrets  /etc/secrets

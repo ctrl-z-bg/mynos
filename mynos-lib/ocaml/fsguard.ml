@@ -42,6 +42,11 @@ let check caller ~service name ~write =
     end
   end
 
+let reaches pid ~service =
+  let ns = ns_of pid in
+  ns <= 0 || (let confined, folders = seen pid service ns in
+              not confined || List.exists (fun (_, _, hidden) -> not hidden) folders)
+
 let changes = Fs.(o_write lor o_creat lor o_trunc lor o_append)
 
 let guard (type a) caller ~service (r : a Fs.request) =

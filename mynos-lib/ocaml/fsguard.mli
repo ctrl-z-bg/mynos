@@ -17,5 +17,10 @@ val guard : Ipc.caller -> service:string -> 'a Fs.request -> unit
     @raise the reply [denied] (a name the namespace does not show, or
     hides), [read_only] (a change where it is read-only) *)
 
+val reaches : int -> service:string -> bool
+(** Whether process [pid] reaches the service at all: not confined, or its
+    namespace shows some folder of it (ipcd's proxies of another machine's
+    file services, which it does not read the requests of). *)
+
 val clean : string -> string
 (** {!Mount.clean}. *)

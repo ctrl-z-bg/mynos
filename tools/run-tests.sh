@@ -1652,8 +1652,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # fs/1 spoken to fatfs directly, past the mount table (fsdirect):
     # fatfs's own check refuses the same (Fsguard); unconfined, allowed
     ck() { tools/type-keys.py "$tmp/mon-ipc" "$1"; sleep $((2 * slow)); }
-    ck 'echo s3cret > /etc/secrets/x; echo here > /home/user/proj/in.txt\n'
-    ck 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?\n'
+    ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt\n'
+    # a confined read of a secret asks a person (secretsd, mynos-ewyy.7):
+    # yes, then no
+    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
+    ck 'approve 1 y\n'; sleep $((2 * slow))
+    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
+    ck 'approve 2 n\n'; sleep $((2 * slow))
     ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?\n'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x\n'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x\n'
@@ -1680,10 +1685,17 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     while [ $i -lt $((120 * slow)) ] && ! grep -aq 'ipctest: done' "$tmp/logipc"; do
         sleep 1; i=$((i + 1))
     done
+    # the imports are mounts too (mynos-ewyy.5): self's fatfs at
+    # /net/self/disk, its tmpfs at /net/self/tmp
+    tools/type-keys.py "$tmp/mon-ipc" 'cat /net/self/disk/etc/ipc/hello.txt; ls /net/self > /tmp/net.txt; echo net-ls-$?; cat /tmp/net.txt; echo netmounts-done\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'netmounts-done'; do
+        sleep 1; i=$((i + 1))
+    done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3355,17 +3367,21 @@ PY
     expect "sftp-42"                                  # written there, read here
     expect "unmounted-42"                             # sshfs -u: /net/self gone
     # confined (ns -p task: an agent's task's namespace; mynos-ewyy.4)
-    expect "sec-1"                                     # /etc/secrets not there
+    expect "s3cret-42"                                 # a person said yes (secretsd)
+    expect "sec-0"
+    expect "sec-1"                                     # then no
     expect "prj-0"                                     # its project
-    expect "fsdirect: etc/secrets/x: denied"           # fatfs's own check
+    expect "fsdirect: etc/secrets/x: denied"           # the disk's etc/secrets: secretsd's
     expect "fsdirect: home/user/proj/../../../etc/secrets/x: denied"
     expect "fsdirect: home/user/proj/in.txt: ok"
     expect "fsdirect: home/user/proj/new.txt: ok"      # written there
     expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
+    expect "net-ls-0"                                  # /net/self: disk and tmp
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
-    if expect_count "fsdirect: etc/secrets/x: ok" 1; then echo "ok    fsdirect: unconfined, the secret read"
-    else echo "FAIL  fsdirect: unconfined, the secret read"; fail=1; fi
+    if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
+    else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
     expect "wg: wg genkey | wg pubkey: a key"

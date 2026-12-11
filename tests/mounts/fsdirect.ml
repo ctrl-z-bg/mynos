@@ -9,5 +9,5 @@ let () =
     let c = Fs.connect service in
     (match Fs.call c (Fs.Open (name, flags)) with
      | fd -> Fs.call c (Fs.Close fd); Printf.printf "fsdirect: %s: ok\n" name
-     | exception Ipc.Remote_error (e, _) -> Printf.printf "fsdirect: %s: %s\n" name e)
+     | exception Ipc.Remote_error (_, m) -> Printf.printf "fsdirect: %s: %s\n" name (Fs.error_name (Fs.error_of m)))
   | _ -> prerr_endline "usage: fsdirect SERVICE NAME [w]"; exit 2

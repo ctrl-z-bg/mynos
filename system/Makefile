@@ -91,7 +91,7 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc mountd oc
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/agentd/agentbench.byte ../services/board/boardd.byte ../services/board/board.byte \
 	../third_party/ca-certificates/cacert.pem \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../editor/edit.byte ../sh/sh.byte \
+	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../editor/edit.byte ../sh/sh.byte \
 	../shell/shell.byte ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	$(wildcard $(STDLIB)/*.cmi) \
 	$(STDLIB)/stdlib.cma $(STDLIB)/std_exit.cmo $(STDLIB)/runtime-launch-info \

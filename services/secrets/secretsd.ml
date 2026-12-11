@@ -1,0 +1,150 @@
+(* secretsd: the keeper of /etc/secrets (mynos-ewyy.7,
+   doc/decisions/filesystem.md, proposal D). Keys and passwords
+   (llm.env, wifi.env, telegram.env, wg.key, approvals.key, ssh/) are
+   files of the disk's etc/secrets, which fatfs gives to no one but this
+   service (nor to ipcd's bridge: never exported); secretsd serves them,
+   fs/1, mounted at /etc/secrets (/etc/fstab), to the programs its rules
+   name. A rule is a secret (a file, or a folder with its "/") and who
+   may read and write it: PROGRAM, the kernel's name of the process
+   ("llmd", "sh"), PROGRAM@PARENT its parent's too, @init init's own
+   children (a program that only calls itself llmd is not one of them).
+   The rules: /etc/secrets/rules, if there is one; else these:
+
+     llm.env        llmd@init
+     wifi.env       wifid@init
+     telegram.env   telegramd@init
+     approvals.key  httpd@init
+     wg.key         netd@init nettools
+     ssh/           nettools
+     *              sh@init sh@terminal sh@nettools
+
+   A confined process (an agent's task, mynos-ewyy.4) asks a person
+   instead (approvalsd), each time. *)
+
+let fatfs () = Fs.connect "fatfs"
+let on_disk name = if name = "" then "etc/secrets" else "etc/secrets/" ^ name
+
+let log m = Mynos.log ("secretsd: " ^ m)
+
+let default_rules = [
+  "llm.env", [ "llmd@init" ];
+  "wifi.env", [ "wifid@init" ];
+  "telegram.env", [ "telegramd@init" ];
+  "approvals.key", [ "httpd@init" ];
+  "wg.key", [ "netd@init"; "nettools" ];
+  "ssh/", [ "nettools" ];
+  "*", [ "sh@init"; "sh@terminal"; "sh@nettools" ];
+]
+
+(* /etc/secrets/rules, read at each check (small; the user may change it) *)
+let rules () =
+  match
+    let c = fatfs () in
+    let fd = Fs.call c (Fs.Open (on_disk "rules", 0)) in
+    let b = Buffer.create 512 in
+    let rec go () = match Fs.call c (Fs.Read (fd, Fs.io_max)) with
+      | "" -> () | d -> Buffer.add_string b d; go () in
+    go (); Fs.call c (Fs.Close fd); Buffer.contents b
+  with
+  | text ->
+    List.filter_map (fun l ->
+        match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+        | w :: who when w.[0] <> '#' && who <> [] -> Some (w, who)
+        | _ -> None) (String.split_on_char '\n' text)
+  | exception _ -> default_rules
+
+(* init's pid: the process that serves supervisor/1 *)
+let init_pid () =
+  match List.find_opt (fun (n, _, _) -> n = "supervisor") (Registry.call Registry.List) with
+  | Some (_, _, owner) -> owner
+  | None -> -1
+  | exception _ -> -1
+
+(* a caller: its name, its parent's pid and name *)
+let who pid =
+  let ps = Mynos.processes () in
+  let find p = List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps in
+  match find pid with
+  | None -> ("", -1, "")
+  | Some me ->
+    (me.name, me.parent, match find me.parent with Some p -> p.name | None -> "")
+
+let allowed_by rule (name, ppid, pname) =
+  match String.index_opt rule '@' with
+  | None -> rule = name
+  | Some i ->
+    let prog = String.sub rule 0 i and parent = String.sub rule (i + 1) (String.length rule - i - 1) in
+    prog = name && (if parent = "init" then ppid = init_pid () else parent = pname)
+
+(* the rule of a secret: its file's, its folder's, else "*" *)
+let rule_of rs secret =
+  let first = match String.index_opt secret '/' with
+    | Some i -> String.sub secret 0 (i + 1) | None -> secret in
+  match List.assoc_opt secret rs with
+  | Some r -> r
+  | None -> match List.assoc_opt (if String.contains secret '/' then first else secret ^ "/") rs with
+    | Some r -> r
+    | None -> Option.value ~default:[] (List.assoc_opt "*" rs)
+
+let confined pid =
+  match Mount.call (Mount.View (pid, "secrets")) with
+  | c, _ -> c
+  | exception _ -> false
+
+let ask pid secret what =
+  match Approvals.call (Approvals.connect ())
+          (Approvals.Ask (Printf.sprintf "a confined program (pid %d)" pid, "a secret",
+                          Printf.sprintf "%s /etc/secrets/%s" what secret, 120.)) with
+  | Some ((Approvals.Yes | Approvals.All), _) -> true
+  | _ -> false
+  | exception _ -> false
+
+let check (caller : Ipc.caller) name ~write =
+  let secret = Mount.clean name in
+  let pid = caller.pid in
+  let ok =
+    if confined pid then ask pid secret (if write then "write" else "read")
+    else
+      let w = who pid in
+      List.exists (fun r -> allowed_by r w) (rule_of (rules ()) secret) in
+  if not ok then begin
+    let n, _, p = who pid in
+    log (Printf.sprintf "refused: /etc/secrets/%s to %s (pid %d, of %s)" secret n pid p);
+    Fs.fail Fs.denied
+  end
+
+(* the descriptors given, each its client's (fatfs's: this service's) *)
+let owners : (int, int) Hashtbl.t = Hashtbl.create 16
+let lock = Mutex.create ()
+
+let owned (caller : Ipc.caller) fd =
+  if Mutex.protect lock (fun () -> Hashtbl.find_opt owners fd) <> Some caller.pid then
+    Fs.fail Fs.not_open
+
+let changes = Fs.(o_write lor o_creat lor o_trunc lor o_append)
+
+let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
+    let c = fatfs () in
+    match r with
+    | Fs.Open (name, flags) ->
+      check caller name ~write:(flags land changes <> 0);
+      let fd = Fs.call c (Fs.Open (on_disk (Mount.clean name), flags)) in
+      Mutex.protect lock (fun () -> Hashtbl.replace owners fd caller.pid);
+      fd
+    | Fs.Close fd -> owned caller fd; Mutex.protect lock (fun () -> Hashtbl.remove owners fd);
+      Fs.call c (Fs.Close fd)
+    | Fs.Read (fd, n) -> owned caller fd; Fs.call c (Fs.Read (fd, n))
+    | Fs.Write (fd, d) -> owned caller fd; Fs.call c (Fs.Write (fd, d))
+    | Fs.Seek (fd, o, w) -> owned caller fd; Fs.call c (Fs.Seek (fd, o, w))
+    | Fs.List name -> check caller name ~write:false; Fs.call c (Fs.List (on_disk (Mount.clean name)))
+    | Fs.Remove name -> check caller name ~write:true; Fs.call c (Fs.Remove (on_disk (Mount.clean name)))
+    | Fs.Mkdir name -> check caller name ~write:true; Fs.call c (Fs.Mkdir (on_disk (Mount.clean name)))
+    | Fs.Rmdir name -> check caller name ~write:true; Fs.call c (Fs.Rmdir (on_disk (Mount.clean name)))
+    | Fs.Rename (a, b) ->
+      check caller a ~write:true; check caller b ~write:true;
+      Fs.call c (Fs.Rename (on_disk (Mount.clean a), on_disk (Mount.clean b)))
+    | Fs.Space -> Fs.call c Fs.Space }
+
+let () =
+  log "service fs/1 as secrets: /etc/secrets";
+  Fs.serve "secrets" handle

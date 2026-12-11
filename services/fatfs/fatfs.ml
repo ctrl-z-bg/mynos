@@ -827,6 +827,28 @@ let do_rename name target =
 
 (* ---- the service: fs/1 (module Fs), typed IPC ---- *)
 
+(* the disk's etc/secrets is secretsd's alone (mynos-ewyy.7): it serves
+   it at /etc/secrets to the programs its rules name; to anyone else
+   here, ipcd's bridge too, it is not there. secretsd: the process that
+   registered "secrets" *)
+let secretsd = ref (-1)
+
+let secrets_check (caller : Ipc.caller) name =
+  let n = Mount.clean name in
+  if n = "etc/secrets" || String.starts_with ~prefix:"etc/secrets/" n then begin
+    if caller.pid <> !secretsd then
+      secretsd := (match List.find_opt (fun (s, _, _) -> s = "secrets") (Registry.call Registry.List) with
+          | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1);
+    if caller.pid <> !secretsd then Fs.fail Fs.denied
+  end
+
+let secrets_guard (type a) caller (r : a Fs.request) =
+  match r with
+  | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name ->
+    secrets_check caller name
+  | Fs.Rename (a, b) -> secrets_check caller a; secrets_check caller b
+  | _ -> ()
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
@@ -835,6 +857,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     (* a confined caller (an agent's task): its namespace's folders only
        (mynos-ewyy.4) *)
     Fsguard.guard caller ~service:service_name q;
+    if only = None then secrets_guard caller q;
     try
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name

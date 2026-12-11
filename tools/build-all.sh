@@ -146,6 +146,7 @@ make -C services/pager
 make -C tests/libs
 make -C services/ata
 make -C services/fatfs
+make -C services/secrets
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat

@@ -22,6 +22,9 @@ start clipboard.byte
 driver ata.byte
 driver vblkd
 start fatfs.byte
+# the keeper of /etc/secrets (secretsd: keys and passwords to the programs
+# its rules name; mynos-ewyy.7), before the programs that read them
+start secretsd.byte
 driver pagerd.byte
 driver netd
 driver displayd

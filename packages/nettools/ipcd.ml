@@ -920,12 +920,46 @@ let program_of pid =
   | None -> "?"
   | exception _ -> "?"
 
+let proxy_name machine service = machine ^ "/" ^ service
+
+(* an import of a file service is a mount too (mynos-ewyy.5,
+   doc/decisions/filesystem.md, proposal B): MACHINE's fatfs at
+   /net/MACHINE/disk, its tmpfs at /net/MACHINE/tmp, its RAM disk at
+   /net/MACHINE/system, another (an sshfs) by its name; read-only or not
+   as the other machine's bridge has it (its exports) *)
+let file_services = [ "fatfs", "disk"; "tmpfs", "tmp"; "memrofs", "system" ]
+
+let mount_point machine service =
+  match List.assoc_opt service file_services with
+  | Some folder -> Some ("/net/" ^ machine ^ "/" ^ folder)
+  | None when String.starts_with ~prefix:"fatfs-" service || String.starts_with ~prefix:"sshfs-" service ->
+    Some ("/net/" ^ machine ^ "/" ^ service)
+  | None -> None
+
+let mount_import machine service =
+  match mount_point machine service with
+  | None -> ()
+  | Some at ->
+    (try Mount.call (Mount.Mount (at, proxy_name machine service, false)); log ("mounted " ^ at)
+     with e -> warn (at ^ ": not mounted: " ^ message e))
+
+let umount_import machine service =
+  match mount_point machine service with
+  | None -> ()
+  | Some at -> (try Mount.call (Mount.Umount at) with _ -> ())
+
 (* one program's channel to a proxy name *)
 let serve_client machine service pc =
   let id = fresh () in
   let pid = try Mynos.channel_peer pc with Mynos.Error _ -> -1 in
   let cl = { pc; pid; service; creating = false; opened = false; refused = None; closed = false;
              waiting = 0 } in
+  (* a confined program (an agent's task: mynos-ewyy.4) reaches another
+     machine's file service only if its namespace shows it (a bind a
+     person allowed): its requests are not read here *)
+  if mount_point machine service <> None
+     && not (Fsguard.reaches pid ~service:(proxy_name machine service)) then
+    cl.refused <- Some "denied: a confined program: not in its namespace";
   let conn = ref None in
   let fail why = try Mynos.send pc (error_reply why) with Mynos.Error _ -> () in
   let rec loop () =
@@ -969,8 +1003,6 @@ let serve_client machine service pc =
 let imports : (string * (string * string)) list ref = ref []   (* proxy, (machine, service) *)
 let import_ports : (string, int) Hashtbl.t = Hashtbl.create 8  (* proxy, its port *)
 
-let proxy_name machine service = machine ^ "/" ^ service
-
 let import machine service =
   let name = proxy_name machine service in
   if String.contains machine '/' || String.contains machine ' ' || machine = "" then
@@ -993,6 +1025,7 @@ let import machine service =
           | exception e -> if live () then (warn (name ^ ": " ^ message e); Thread.delay 1.0)
         done) ());
     log ("imported " ^ name);
+    mount_import machine service;
     name
   end
 
@@ -1009,6 +1042,7 @@ let unimport machine service =
         Hashtbl.remove import_ports name;
         imports := List.remove_assoc name !imports);
     (try Mynos.free_port port with Mynos.Error _ -> ());
+    umount_import machine service;
     let keep = List.filter (fun l -> Ipc_disc.words l <> [ machine; service ]) (Ipc_disc.read_lines imports_file) in
     if List.length keep <> List.length (Ipc_disc.read_lines imports_file) then
       (try Out_channel.with_open_bin imports_file (fun oc ->

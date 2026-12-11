@@ -1,12 +1,13 @@
 # /etc/profiles/task: an agent's task (mynos-ewyy.4,
 # doc/decisions/filesystem.md, proposal A), for mountd's confine. Its
 # project's folder read-write, the system and what pkg installed
-# read-only, the configuration read-only without its secrets, /tmp
-# (tmpfs has no folders: shared). More is a bind asked of a person.
+# read-only, the configuration read-only, its secrets each asked of a
+# person (secretsd), /tmp (tmpfs has no folders: shared). More is a bind
+# asked of a person.
 # $PROJECT: the task's folder.
 memrofs  /           ro
 bind /etc            /etc          ro
-hide /etc/secrets
+bind /etc/secrets    /etc/secrets  ro
 bind /usr/local      /usr/local    ro
 bind $PROJECT        $PROJECT
 tmpfs    /tmp
