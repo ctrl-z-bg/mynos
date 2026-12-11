@@ -86,7 +86,7 @@ global	_start
     dd CHECKSUM
     dd 0, 0, 0, 0, 0            ; (the addresses: the ELF's, flags bit 16 not set)
     dd 0                        ; a linear framebuffer
-    dd 1024, 600, 32            ; its size and depth preferred (the N510's panel)
+    dd 1024, 600, 32            ; its size and depth preferred (small netbooks' panels; the stick's menu asks for its own)
 
 
 _start:
