@@ -34,6 +34,8 @@ SOUND=alsa,in.dev=pulse,out.dev=pulse MIC=1 SOUNDCARD=virtio VIRTIO=1 DISK="$d/d
   -- -display none -serial null -serial "file:$d/log" -monitor "unix:$d/mon,server,nowait" > "$d/qemu.out" 2>&1 &
 qemu=$!
 waitfor() { i=0; while [ $i -lt "$2" ] && ! grep -aqF -- "$1" "$d/log" 2>/dev/null; do sleep 1; i=$((i + 1)); done; grep -aqF -- "$1" "$d/log"; }
+# (a background command ends in "& :": run() adds "; M=...", and "&;" is
+# not sh's, which says "unexpected ;" since 8d0f2aef)
 run() { tools/type-keys.py "$d/mon" "$1; M=$2; echo mark-\$M:\\n"; waitfor "mark-$2:" "$3" || { echo "record-check: no end of: $1"; tail -20 "$d/log"; exit 1; }; }
 waitfor 'mynos:/' 120 || { echo "record-check: no boot"; tail -5 "$d/log" "$d/qemu.out"; exit 1; }
 # the host's side: whether QEMU's stream hears the microphone (with ALSA it
@@ -44,7 +46,7 @@ t0=$(date +%s%N)
 run 'record /disk/a.wav 3' 2 90
 t1=$(date +%s%N)
 run 'record -r 16000 /disk/b.wav 2' 3 90
-run 'record /disk/c.wav &' 4 60
+run 'record /disk/c.wav & :' 4 60
 sleep 3
 paused no "while one records"
 run 'record -i' 5 60
@@ -61,7 +63,7 @@ waitfor 'recording into /disk/g.wav' 60 || { echo "record-check: no recording to
 sleep 2; paused no "while the one to interrupt records"
 tools/type-keys.py "$d/mon" '{ctrl-c}'
 sleep 3; paused yes "after Ctrl-C"
-run 'record /disk/f.wav 4 &' 10 60            # (while the card plays, too)
+run 'record /disk/f.wav 4 & :' 10 60            # (while the card plays, too)
 run 'play -t 880 1000; play -t 990 500' 11 60
 waitfor '4.0 s in /disk/f.wav' 20 || { echo "record-check: no recording while it plays"; exit 1; }
 printf 'quit\n' | socat - "UNIX-CONNECT:$d/mon" >/dev/null || true
