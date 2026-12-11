@@ -137,6 +137,7 @@ long raspi_devices_call(void)
    holes are marked used at boot, and pages there are devices' (arch.h). */
 #define RASPI_RAM_MAX 8
 #define RAM_TOP_MAX 0x180000000UL           /* 6 GB: the bitmap's 200 KB */
+#define RAM_DM_END  0x3F000000UL            /* the direct map's end in the first GB (start.S) */
 unsigned long raspi_ram_base[RASPI_RAM_MAX], raspi_ram_len[RASPI_RAM_MAX];
 int raspi_ram_n;
 static unsigned long ram_first_end;         /* the first region's end: the quick test */
@@ -147,6 +148,13 @@ unsigned long raspi_ram_top(void)
   int i;
   for (i = 0; i < raspi_ram_n; i++) {
     if (raspi_ram_base[i] >= RAM_TOP_MAX) { raspi_ram_len[i] = 0; continue; }
+    /* the first GB's RAM: as far as the direct map goes (start.S: 504
+       blocks of 2 MB, to a Pi 3's peripherals). A Pi 5's firmware says
+       RAM to 0x3F400000 (its framebuffer's start): the pages above
+       0x3F000000, given out, were not mapped (a kernel's page fault at
+       FFFF80003F000000, a 57 MB file written through sshd) */
+    if (raspi_ram_base[i] < RAM_DM_END && raspi_ram_base[i] + raspi_ram_len[i] > RAM_DM_END)
+      raspi_ram_len[i] = RAM_DM_END - raspi_ram_base[i];
     if (raspi_ram_base[i] + raspi_ram_len[i] > RAM_TOP_MAX)
       raspi_ram_len[i] = RAM_TOP_MAX - raspi_ram_base[i];
     if (raspi_ram_base[i] + raspi_ram_len[i] > top) top = raspi_ram_base[i] + raspi_ram_len[i];
