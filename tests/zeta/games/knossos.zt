@@ -654,7 +654,14 @@ proc msg_tick() bank 0:
 # low, and where then): the pictures as this Minotaur fights (foe); each
 # scroll its piece
 const SCX = 52                              # a scroll's place: the room's middle
-const SC_GREY = 0x07                        # white without BRIGHT, on black
+# a tile's colours, its yellow grey (white without BRIGHT): ink or paper,
+# whichever the tile made it (a tile mostly lit has the yellow as its paper)
+proc greyed(a: u8) -> u8 bank 4:
+    let ink: u8 = a & 7
+    let paper: u8 = (a >> 3) & 7
+    if ink == 6: ink = 7
+    if paper == 6: paper = 7
+    return ink | (paper << 3)
 proc draw_scrolls() bank 4:
     for k in 0 .. 4:
         if scrolls_got & BIT[k] != 0:
@@ -668,7 +675,7 @@ proc draw_scrolls() bank 4:
             for j in 0 .. 3:
                 for i in 0 .. 4:
                     tile c0 + i, r0 + j, SC_TILE + 12 * pic + 4 * j + i
-                    if k >= 2: ula.attr(c0 + i, r0 + j, SC_GREY)
+                    if k >= 2: ula.attr(c0 + i, r0 + j, greyed(ula.attr_at(c0 + i, r0 + j)))
 
 # the HUD, two lines, in the top corners (the room's back corner between
 # them): the axes left, the thread and the lives right; each icon its 2 x
