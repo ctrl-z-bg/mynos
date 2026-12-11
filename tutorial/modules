@@ -2,9 +2,19 @@
 # number, then a program of tutorial/programs and its arguments. A step
 # boots the programs of the last step, up to it, that has some.
 #
+# A program with a / in its name is a file of the repository, built by
+# tools/build-all.sh (step 9: MyNOS's own); a line that starts with - is
+# an option for QEMU; "wait N": check-step.sh lets it run N seconds.
+#
 # n  program and arguments
 6    letters A
 6    letters B
 7    hello world
 8    echo
 8    client
+9    mynos-runtime/ocamlrun
+9    services/registry/registry
+9    services/fs/memrofs/memrofsd
+9    system/ramdisk.dsk
+9    -m 256
+9    wait 15

@@ -286,7 +286,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 
   __OS_service_initServicesRegistry();
 /* @end */
-/* @step later */
+/* @step system */
 
 #ifdef RAMDISK
   if (!ramdisk_present)
@@ -408,7 +408,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 
   initIPC();
 /* @end */
-/* @step later */
+/* @step system */
 
   printk("\n-----------------------\n");
 
@@ -439,7 +439,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   enable_irq(0);
 #endif
 /* @end */
-/* @step later */
+/* @step system */
 
 #ifdef RAMDISK
   if (ramdisk_present) {

@@ -2130,3 +2130,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   kernel's tables, and the long message's frames in both address spaces
   (QEMU's `xp`, from a gdb command in Python). Step 9, the system, will
   close the tutorial (mynos-eq6p).
+- **2026-12-11** — Tutorial, step 9: the system (`tutorial/09-system.md`,
+  with a screenshot): the tutorial's kernel, now every source of
+  `mynos-core/kernel` but the unused `3parts/vga.c`, boots the standard
+  system (ocamlrun, the registry, memrofsd, `system/ramdisk.dsk`, built
+  by `tools/build-all.sh`) up to the shell's prompt; the chapter follows
+  the chain kernel, registry, memrofs, ocamlrun, init, services, sh. Its
+  tour lets the system boot 15 s before gdb attaches (`wait N` in
+  `tutorial/modules`), then lists from the kernel's tables the
+  processes, their CPU time, the ports and the open channels. The
+  tutorial's nine steps are complete (mynos-eq6p).

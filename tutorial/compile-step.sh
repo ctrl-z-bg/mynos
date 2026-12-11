@@ -88,7 +88,7 @@ echo "$k/kernel.elf ($(wc -l < "$out/missing") stubs)"
 # a program's first comment adds flags (letters.c: no C library; -lmynos:
 # MyNOS's library, built first, for the native calls)
 mkdir -p "$out/programs"
-for p in $(awk '{print $1}' "$out/modules" | sort -u); do
+for p in $(awk '!/^-/ && $1 != "wait" && $1 !~ /\// {print $1}' "$out/modules" | sort -u); do
     flags=$(sed -n 's/^ \* build: //p' "tutorial/programs/$p.c")
     case " $flags " in
         *" -lmynos "*) mkdir -p mynos-lib/lib; make -s -C mynos-lib >/dev/null 2>&1 ;;

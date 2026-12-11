@@ -7,7 +7,8 @@
 #
 # Usage: tutorial/check-step.sh N [BUG]
 #   BUILD=0  boot the kernel already built
-#   WAIT     seconds to wait (default 5)
+#   WAIT     seconds to let it run (default: the step's "wait N" in
+#            tutorial/modules, or 5)
 set -eu
 n=${1:?usage: tutorial/check-step.sh N [BUG]}
 bug=${2:-}
@@ -20,16 +21,22 @@ mkdir -p tutorial/out
 log=$out.log
 rm -f "$log"
 # the programs, as multiboot modules: "file arguments", separated by commas
-mods=$(awk -v d="$out/programs" '{$1 = d "/" $1; printf "%s%s", s, $0; s = ","}' "$out/modules")
+# a program of tutorial/programs, or with a /, a file of the repository
+# (tools/build-all.sh builds them); a line starting with - is QEMU's
+mods=$(awk -v d="$out/programs" '!/^-/ && $1 != "wait" {if ($1 !~ /\//) $1 = d "/" $1
+                                         printf "%s%s", s, $0; s = ","}' "$out/modules")
+qopts=$(awk '/^-/' "$out/modules" | tr '\n' ' ')
+# how long to let it run: WAIT, or the step's "wait N", or 5 seconds
+wait=${WAIT:-$(awk '$1 == "wait" {print $2}' "$out/modules")}
 set --; [ -z "$mods" ] || set -- -initrd "$mods"
 {
-    sleep "${WAIT:-5}"
+    sleep "${wait:-5}"
     [ -z "${MON:-}" ] || printf '%s\n' "$MON" | tr ';' '\n'
     sleep 1; echo "info registers"
     sleep 1; echo quit
 } | qemu-system-i386 -kernel "$out/mynos-core/kernel/kernel.elf" -m 32 \
         -display none -no-reboot -serial null -serial "file:$log" \
-        -monitor stdio "$@" 2>&1 | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' |
+        -monitor stdio $qopts "$@" 2>&1 | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' |
     grep -v '^(qemu)\|^QEMU .* monitor' > "$out.monitor"
 tr -d '\r' < "$log"
 [ -z "$(tail -c 1 "$log")" ] || echo     # a log that ends in the middle of a line

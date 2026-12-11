@@ -4,7 +4,7 @@
 # N-M instead of a number: only steps N to M (what a later step changes).
 1 Welcome to MyNOS
 3 Allocating the first 255 PTs... done
-3 Physical Memory : 31 MB
+3-8 Physical Memory : 31 MB
 2-6 CR0=80000011
 4 Initializing the 8259 Programmable Interrupt Controller... done.
 4 Loading Interrupt Descriptor Table... done.
@@ -20,9 +20,15 @@
 7-7 hello: the child, pid 2, of pid 1
 7-7 process 2 exited with code 7
 7-7 hello: child 2 ended with 7
-8 echo: pid 1, listening on port 5
-8 echo: pid 2 connected
-8 client: echo said "HELLO"
-8 client: echo sent back 12288 bytes
-8 echo: the client has gone, after 2 messages
-8 client: the recording
+8-8 echo: pid 1, listening on port 5
+8-8 echo: pid 2 connected
+8-8 client: echo said "HELLO"
+8-8 client: echo sent back 12288 bytes
+8-8 echo: the client has gone, after 2 messages
+8-8 client: the recording
+9 Physical Memory : 255 MB
+9 RAMDISK found (module 3)
+9 Registry: waiting requests
+9 init: started consoled
+9 init: started sh.byte
+9 mynos:/$

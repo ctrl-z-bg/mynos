@@ -111,9 +111,7 @@ one. When every check says `ok`, your `video.c` works.
 | 7 | [System calls](07-syscalls.md) | runs a C program built for Linux: `printf`, a thread, `fork`, `wait`, `exit` |
 | | [Bug hunt: a backward copy over the GDT](bugs/direction-flag.md) | |
 | 8 | [Messages between processes](08-ipc.md) | carries messages between a server and a client, and records them: the kernel is whole |
-
-Planned: step 9, the system. Your kernel boots MyNOS's own programs:
-the registry, `init`, the services.
+| 9 | [The system](09-system.md) | boots MyNOS's own programs, the registry, `init`, the services, up to the shell |
 
 ## The commands
 
@@ -157,7 +155,9 @@ real kernel's sources (`mynos-core/kernel`).
 - `tutorial/expect` holds the lines each step's check looks for.
 - `tutorial/modules` lists the programs a step boots, from step 6:
   their sources are in `tutorial/programs`, built with the step, and
-  given to QEMU as multiboot modules (`-initrd`).
+  given to QEMU as multiboot modules (`-initrd`). Step 9 boots MyNOS's
+  own, built by `tools/build-all.sh`; the file also takes QEMU's options
+  and how long a check lets the system run.
 - `tutorial/tours/stepN.gdb` are the tours' gdb scripts.
 - `tutorial/bugs/BUG.patch` puts a bug back; `BUG.md` is its hunt.
 

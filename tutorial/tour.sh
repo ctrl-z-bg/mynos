@@ -17,12 +17,21 @@ k=$out/mynos-core/kernel/kernel.elf
 [ -f "$k" ] || tutorial/build-step.sh "$n" $bug > /dev/null
 # out of 47000-47999, which the test suite wants free (tools/run-tests.sh)
 port=$((46000 + $$ % 900))
-mods=$(awk -v d="$out/programs" '{$1 = d "/" $1; printf "%s%s", s, $0; s = ","}' "$out/modules")
+# a program of tutorial/programs, or with a /, a file of the repository
+# (tools/build-all.sh builds them); a line starting with - is QEMU's
+mods=$(awk -v d="$out/programs" '!/^-/ && $1 != "wait" {if ($1 !~ /\//) $1 = d "/" $1
+                                         printf "%s%s", s, $0; s = ","}' "$out/modules")
+qopts=$(awk '/^-/' "$out/modules" | tr '\n' ' ')
 set --; [ -z "$mods" ] || set -- -initrd "$mods"
+# a step that says "wait N" (tutorial/modules: the whole system) runs N
+# seconds first, and gdb finds it booted; the others start stopped
+wait=$(awk '$1 == "wait" {print $2}' "$out/modules")
+stopped=-S; [ -z "$wait" ] || stopped=
 qemu-system-i386 -kernel "$k" -m 32 -display none -no-reboot \
-    -serial null -serial null -monitor none -gdb tcp::$port -S "$@" &
+    -serial null -serial null -monitor none -gdb tcp::$port $stopped $qopts "$@" &
 qemu=$!
 trap 'kill $qemu 2>/dev/null || true' EXIT
+[ -z "$wait" ] || sleep "$wait"
 tour() {
     gdb -q "$@" -nx -ex "set confirm off" -ex "set pagination off" \
         -ex "file $k" -ex "target remote :$port" ${script:+-x "$script"}
