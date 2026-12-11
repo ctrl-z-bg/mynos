@@ -583,6 +583,13 @@ static void prof_sample_(JSContext * cx, long long d)
         if (!q || !q->ours) break;
         b++;
       }
+      /* (the outermost an anonymous wrapper, a brand check's: the function
+         inside it, the getter or method itself, named or by its line) */
+      pb = prof_func(cx, keys[b], names[b], files[b], lines[b]);
+      if (pb && !strncmp(pb->name, "(anonymous)", 11) && b >= 1) {
+        struct pfunc * in = prof_func(cx, keys[b - 1], names[b - 1], files[b - 1], lines[b - 1]);
+        if (in) nm = in->name;
+      }
       for (k = b; k >= 0 && !nm; k--) {
         pb = prof_func(cx, keys[k], names[k], files[k], lines[k]);
         if (pb && strncmp(pb->name, "(anonymous)", 11)) nm = pb->name;
