@@ -2,7 +2,7 @@
 # Publish the packages built in tmp/packages (tools/pkg-build.sh) into a
 # clone of the packages' repository (ctrl-z-bg/mynos-packages): the new
 # index.json, its archives and the packages' documentation. The archives
-# the clone's index named until now stay, one generation: GitHub's raw
+# the clone's indexes named until now stay, one generation: GitHub's raw
 # files are cached for 5 minutes, and a cached index must still find the
 # archives it names (a new archive has a new name: pkg-build.sh puts its
 # hash in it). Older ones go. Then commit and push the clone.
@@ -18,19 +18,34 @@
 # leaves the others' as they are: a MyNOS 1.0 goes on finding those that
 # run on it. Their archives go to the release as assets, those it has not
 # got yet only (uploaded here, at once, before the index that names them is
-# pushed); the assets the generation's previous index named stay, one
-# generation of archives (a cached index finds them), older ones are
-# deleted. A generation's index: index.json's packages, the native packages
-# it had, NATIVE's in place of those of the same name. Every generation's
-# is written again each time, NATIVE or not: it always lists index.json's
-# packages as they are now. tmp/packages's own index (the tests' native
-# packages) is never published.
+# pushed); of the packages published, the assets the generation's
+# previous index named stay, one generation of archives (a cached index
+# finds them), older ones are deleted; other packages' assets are never
+# touched (mynos-g9m1: a publication of msx deleted ariadne's and
+# qemacs's). tmp/packages's own index (the tests' native packages) is
+# never published.
+#
+# A generation's index: its native packages (NATIVE's in place of those of
+# the same name), and the bytecode packages of index.json that run on that
+# generation; for one that does not, the entry the generation's index had
+# (an older version, its archive kept), else none (mynos-g9m1: ariadne
+# 0.11, linked with 2.0.1's primitives, had replaced 0.10 in
+# index-1.0.json, and 0.10's archive, which 1.0 still named, was
+# deleted). A bytecode package runs on generation G if its "min_mynos"
+# (when it has one) is not of a newer generation, and the primitives its
+# programs name (their bytecode's PRIM section) are all in
+# tools/primitives-G.txt, when there is one: that MyNOS's runtime's list.
 #
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
 # PKG_SRC: where the bytecode packages come from (tmp/packages); a copy of
 # the clone's own (its index.json, packages/, docs/) publishes the native
 # packages alone, the bytecode ones as they were.
+# DRY_RUN=1: nothing published, nothing changed in CLONE: the publication
+# done in a copy of it (tmp/pkg-publish-dry), gh only asked (the uploads
+# and deletions it would make printed), then what changed in each index,
+# the archives added and removed. tests/pkgpublish/run.sh checks the rules
+# above on a made-up repository, gh stubbed.
 set -eu
 clone=${1:?usage: tools/pkg-publish.sh CLONE [NATIVE]}
 native=${2:-}
@@ -42,22 +57,28 @@ if [ -n "$native" ]; then
     [ -f "$native/native.json" ] ||
         { echo "pkg-publish.sh: no $native/native.json (tools/pkg-build-native.sh $native ports/*/package)" >&2; exit 1; }
 fi
-archives() {   # the archives an index names, one per line
-    python3 -c 'import json, sys
-for p in json.load(open(sys.argv[1]))["packages"]: print(p["archive"])' "$1"
+dry=${DRY_RUN:-}
+if [ -n "$dry" ]; then
+    # a copy, its origin the clone's (gh reads the release from it)
+    real=$clone clone=${DRY_DIR:-tmp/pkg-publish-dry}
+    rm -rf "$clone"; mkdir -p "$(dirname "$clone")"
+    git clone -q --no-hardlinks "$real" "$clone"
+    git -C "$clone" remote set-url origin "$(git -C "$real" remote get-url origin)"
+    echo "pkg-publish.sh: DRY_RUN: in $clone, a copy of $real at $(git -C "$real" rev-parse --short HEAD)" >&2
+fi
+gh_change() {   # gh's uploads and deletions: printed only in a dry run
+    if [ -n "$dry" ]; then echo "pkg-publish.sh: DRY_RUN: would run: gh $*"; else gh "$@"; fi
 }
-previous=$( [ -f "$clone/index.json" ] && archives "$clone/index.json" || true)
-current=$(archives "$src/index.json")
+archives() {   # the bytecode archives indexes name, one per line
+    python3 -c 'import json, os, sys
+for f in sys.argv[1:]:
+    if os.path.exists(f):
+        for p in json.load(open(f))["packages"]:
+            if "archive" in p: print(p["archive"])' "$@"
+}
+previous=$(archives "$clone"/index.json "$clone"/index-*.json | sort -u)
 mkdir -p "$clone/packages" "$clone/docs"
 cp "$src"/packages/*.tar "$clone/packages/"
-kept=0 removed=0
-for f in "$clone"/packages/*.tar; do
-    a=packages/$(basename "$f")
-    if printf '%s\n' "$current" | grep -qxF "$a"; then :
-    elif printf '%s\n' "$previous" | grep -qxF "$a"; then kept=$((kept + 1))
-    else rm -f "$f"; removed=$((removed + 1))
-    fi
-done
 rm -rf "$clone"/docs/*
 cp -r "$src"/docs/. "$clone/docs/"
 cp "$src/index.json" "$clone/index.json"
@@ -84,14 +105,14 @@ print(" ".join(sorted({p.get("generation", "1.0") for p in json.load(open(sys.ar
     release=$(release_of "$ngen")
     assets=https://github.com/$repo/releases/download/$release/
     gh release view "$release" -R "$repo" >/dev/null 2>&1 ||
-        gh release create "$release" -R "$repo" --latest=false --title "Native packages (MyNOS $ngen)" \
+        gh_change release create "$release" -R "$repo" --latest=false --title "Native packages (MyNOS $ngen)" \
            --notes "The archives of the native packages for MyNOS $ngen ($(index_of "$ngen") names them; doc/decisions/binary-packages.md)."
-    have=$(gh release view "$release" -R "$repo" --json assets -q '.assets[].name')
+    have=$(gh release view "$release" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null || true)
     up=
     for f in "$native"/native/*.tar.gz; do
         printf '%s\n' "$have" | grep -qxF "$(basename "$f")" || up="$up $f"
     done
-    [ -n "$up" ] && gh release upload "$release" -R "$repo" $up
+    [ -n "$up" ] && gh_change release upload "$release" -R "$repo" $up
 fi
 # the generations: those the clone has an index of, and NATIVE's
 gens=$( { [ -z "$ngen" ] || echo "$ngen"
@@ -104,13 +125,60 @@ counts=
 for g in $gens; do
     index=$clone/$(index_of "$g") new=
     [ "$g" = "$ngen" ] && new=$native
-    python3 - "$index" "$src/index.json" "$new" "${assets:-}" "$g" <<'PY' > "$index.new"
-import json, os, sys
-old, index1, native, assets, generation = sys.argv[1:6]
-packages = json.load(open(index1))["packages"]
-categories = json.load(open(index1)).get("categories", [])
-natives = ([p for p in json.load(open(old))["packages"] if p.get("kind") == "native"]
-           if os.path.exists(old) else [])
+    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" <<'PY' > "$index.new"
+import json, os, struct, sys, tarfile
+old, clone, native, assets, generation, gens = sys.argv[1:7]
+index1 = json.load(open(os.path.join(clone, "index.json")))
+categories = index1.get("categories", [])
+before = json.load(open(old))["packages"] if os.path.exists(old) else []
+natives = [p for p in before if p.get("kind") == "native"]
+
+def key(v):   # 2.0, 2.0.2, 1.0.1+977, compared
+    base, _, build = v.partition("+")
+    n = [int(x) for x in base.split(".")] + [0, 0]
+    return n[:3] + [int(build or 0)]
+gens = sorted(gens.split(), key=key)
+def gen_of(v):   # the generation a MyNOS version is of
+    g = [x for x in gens if key(x) <= key(v)]
+    return g[-1] if g else gens[0]
+
+def prims(b):   # the primitives a bytecode executable names (its PRIM section)
+    if len(b) < 16 or not b[-12:].startswith(b"Caml1999X"): return None
+    n = struct.unpack(">I", b[-16:-12])[0]
+    tab = b[-16 - 8 * n:-16]
+    secs = [(tab[i * 8:i * 8 + 4], struct.unpack(">I", tab[i * 8 + 4:i * 8 + 8])[0]) for i in range(n)]
+    pos = len(b) - 16 - 8 * n - sum(l for _, l in secs)
+    for name, l in secs:
+        if name == b"PRIM": return {x.decode() for x in b[pos:pos + l].split(b"\0") if x}
+        pos += l
+    return set()
+
+listf = os.path.join("tools", "primitives-%s.txt" % generation)
+known = set(open(listf).read().split()) if os.path.exists(listf) else None
+
+def runs_here(p):
+    m = p.get("min_mynos")
+    if m and key(gen_of(m)) > key(generation):
+        print("pkg-publish.sh: %s %s is for MyNOS %s or later: %s keeps its entry"
+              % (p["name"], p["version"], m, os.path.basename(old)), file=sys.stderr)
+        return False
+    if known is None: return True
+    with tarfile.open(os.path.join(clone, p["archive"])) as t:
+        for member in t.getmembers():
+            if member.isfile():
+                ps = prims(t.extractfile(member).read())
+                if ps is not None and not ps <= known:
+                    print("pkg-publish.sh: %s %s needs primitives MyNOS %s lacks (%s...): %s keeps its entry"
+                          % (p["name"], p["version"], generation, ", ".join(sorted(ps - known)[:3]),
+                             os.path.basename(old)), file=sys.stderr)
+                    return False
+    return True
+
+was = {p["name"]: p for p in before if p.get("kind") != "native"}
+packages = []
+for p in index1["packages"]:
+    if was.get(p["name"]) == p or runs_here(p): packages.append(p)
+    elif p["name"] in was: packages.append(was[p["name"]])
 if native:
     new = json.load(open(os.path.join(native, "native.json")))
     for p in new:
@@ -133,17 +201,68 @@ json.dump({"format": 2, "generation": generation, "categories": categories,
 print()
 PY
     if [ -n "$new" ]; then
-        # the release's assets: the new index's and the previous one's stay
+        # the release's assets of the packages published: the new index's
+        # and the previous one's stay, older ones go; others' are not ours
         names() { [ -f "$1" ] && python3 -c 'import json, os, sys
 for p in json.load(open(sys.argv[1]))["packages"]:
     for a in p.get("archives", {}).values(): print(os.path.basename(a["url"]))' "$1" || true; }
         keep=$( (names "$index.new"; names "$index") | sort -u)
-        for a in $(gh release view "$release" -R "$repo" --json assets -q '.assets[].name'); do
-            printf '%s\n' "$keep" | grep -qxF "$a" || gh release delete-asset "$release" "$a" -R "$repo" -y
+        ours=$(python3 -c 'import json, sys
+for p in json.load(open(sys.argv[1])): print(p["name"])' "$new/native.json")
+        for a in $(gh release view "$release" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null || true); do
+            printf '%s\n' "$keep" | grep -qxF "$a" && continue
+            # NAME-VERSION-ARCH-HASH.tar.gz: one of the packages published?
+            for n in $ours; do
+                case $a in
+                    "$n"-[0-9]*) gh_change release delete-asset "$release" "$a" -R "$repo" -y; break ;;
+                esac
+            done
         done
     fi
     mv "$index.new" "$index"
     counts="$counts, $(python3 -c 'import json, sys
 print(sum(1 for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "native"))' "$index") native for MyNOS $g"
 done
-echo "pkg-publish.sh: $(printf '%s\n' "$current" | wc -l) packages$counts; $kept archives of the previous index kept, $removed older ones removed; now commit and push $clone"
+# the archives: those the indexes name now, those they named before (one
+# generation, kept), the others go
+current=$(archives "$clone"/index.json "$clone"/index-*.json | sort -u)
+python3 - "$clone" $current <<'PY'
+import os, sys
+c = sys.argv[1]
+for a in sys.argv[2:]:
+    assert os.path.exists(os.path.join(c, a)), "an index names %s, not in %s" % (a, c)
+PY
+kept=0 removed=0
+for f in "$clone"/packages/*.tar; do
+    a=packages/$(basename "$f")
+    if printf '%s\n' "$current" | grep -qxF "$a"; then :
+    elif printf '%s\n' "$previous" | grep -qxF "$a"; then kept=$((kept + 1))
+    else rm -f "$f"; removed=$((removed + 1))
+    fi
+done
+echo "pkg-publish.sh: $(archives "$clone/index.json" | wc -l) packages$counts; $kept archives of the previous indexes kept, $removed older ones removed"
+if [ -z "$dry" ]; then
+    echo "pkg-publish.sh: now commit and push $clone"
+    exit 0
+fi
+# a dry run: what changed, index by index, against the clone's HEAD
+python3 - "$clone" <<'PY'
+import json, os, subprocess, sys
+c = sys.argv[1]
+for f in sorted(x for x in os.listdir(c) if x.startswith("index") and x.endswith(".json")):
+    head = subprocess.run(["git", "-C", c, "show", "HEAD:" + f], capture_output=True, text=True)
+    old = json.loads(head.stdout)["packages"] if head.returncode == 0 else []
+    new = json.load(open(os.path.join(c, f)))["packages"]
+    k = lambda p: (p["name"], p.get("kind", "bytecode"))
+    o, n = {k(p): p for p in old}, {k(p): p for p in new}
+    changed = sorted(x for x in set(o) | set(n) if o.get(x) != n.get(x))
+    print("%s: %s" % (f, "unchanged" if not changed else ""))
+    for x in changed:
+        a, b = o.get(x, {}).get("version", "-"), n.get(x, {}).get("version", "-")
+        print("  %-14s %-8s %s -> %s%s" % (x[0], x[1], a, b, "" if a != b else " (rebuilt)"))
+st = subprocess.run(["git", "-C", c, "status", "--short", "--", "packages"], capture_output=True, text=True).stdout
+for l in st.splitlines():
+    what = "added" if l.startswith("??") else "removed" if "D" in l[:2] else "changed"
+    print("  archive %s: %s" % (what, l[3:]))
+PY
+echo "pkg-publish.sh: DRY_RUN: nothing published; the result is in $clone"

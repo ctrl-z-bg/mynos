@@ -555,7 +555,10 @@ connects to it is served by the Pi's `fatfs`: in the toplevel,
 `Fs.call (Fs.connect "pi400/fatfs") (Fs.List "")` lists the Pi's disk;
 the service explorer and the agent see it as any service.
 `/disk/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
-`ipc peers`, `ipc exports` and `ipc imports` show the rest.
+`ipc unimport pi400 fatfs` takes an import back: the name is given back
+to the registry (programs already connected go on until they end) and
+its line leaves `/disk/ipc/imports`. `ipc peers`, `ipc exports` and
+`ipc imports` show the rest.
 
 **Windows on another machine's screen.** A program can open its
 windows on another MyNOS: that machine exports its display for windows,

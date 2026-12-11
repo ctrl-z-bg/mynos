@@ -754,7 +754,8 @@ sec_emu() {
 # and drives it through emu/1: the ROM's message read from the screen,
 # PRINT 2+2 typed and its 4 read back, registers, memory, a disassembly,
 # a screenshot, breakpoints, watchpoints, waits, a state saved and loaded;
-# then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same way
+# then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same
+# way, and the MSX2 (emutest_msx.byte msx2: a test ROM against openMSX)
 if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     cp tests/emu/emu.img "$tmp/emu.img"
     : > "$tmp/logemu"
@@ -802,6 +803,18 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     # a minute alone, more on a loaded machine, mynos-at59)
     i=0
     while [ $i -lt 300 ] && ! grep -aq 'emu-msx: all checks passed\|emu-msx: some checks FAILED\|PANIC' "$tmp/logemu"; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 1        # (the prompt back)
+    # the MSX2: C-BIOS's and a test ROM of tests/msx/rom, its results
+    # compared with openMSX's (mynos-ccb.4); the MSX1 paused meanwhile
+    tools/type-keys.py "$tmp/mon-emu" '/disk/msx/msx.byte --msx2 --headless vdp.rom &\n'
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'msx: msx2' "$tmp/logemu"; do sleep 1; i=$((i + 1)); done
+    sleep 1
+    tools/type-keys.py "$tmp/mon-emu" '/disk/msx/emutest_msx.byte msx2\n'
+    i=0
+    while [ $i -lt 300 ] && ! grep -aq 'emu-msx2: all checks passed\|emu-msx2: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-emu" >/dev/null || true
@@ -1915,6 +1928,11 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((10 * slow))
     tk b '/disk/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
+    # an import taken back (mynos-txii): a/whoami unregistered here, the
+    # name free for an import again. Lines "ipcunimport: ..."
+    tk b '/disk/nettools.byte ipc unimport a whoami; /disk/nettools.byte ipc imports; echo unimp-listed\n'
+    upto b 60 '^unimp-listed'
+    tk b '/disk/nettools.byte ipc import a whoami; echo reimp-done\n'; upto b 60 '^reimp-done'
     fi   # B refused A's link
     fi   # not paired
     for m in a b; do
@@ -1923,6 +1941,16 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     for p in $qpids; do wait "$p" || true; done
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'ipctest: .*' | sed 's/^ipctest:/ipcpair:/' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" | grep -ao 'whotest: .*' | sed 's/^whotest:/ipcwho:/' >> "$part"
+    tr -d '\r' < "$tmp/logipc-b" | python3 -c '
+import sys
+s = sys.stdin.read()
+if "a/whoami: not imported any more" not in s or "unimp-listed" not in s:
+    print("ipcunimport: FAIL ipc unimport a whoami"); sys.exit()
+listed = s[s.index("a/whoami: not imported any more"):s.index("\nunimp-listed")]
+print("ipcunimport: " + ("FAIL a/whoami still imported" if "\na/whoami" in listed else "ok a/whoami taken back"))
+after = s[s.index("\nunimp-listed"):]
+print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FAIL not imported again"))
+' >> "$part"
     if [ -n "${KEEP:-}" ]; then
         tools/in-container.sh dev sh -c "mcopy -n -i $w/b.img ::/m.trace ::/m.json ::/d.trace ::/c.trace ::/o.trace ::/f.trace ::/g.trace ::/n.trace $w/" ;
             cp "$w"/*.trace "$w/m.json" "$tmp/" 2>/dev/null || true
@@ -3256,6 +3284,8 @@ PY
     expect "ipctrace: /disk/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
     expect "ipcproof: the board is empty"              # a new link's first call, before its proof
+    expect "ipcunimport: ok a/whoami taken back"       # ipc unimport (mynos-txii)
+    expect "ipcunimport: ok imported again"
     # the same task in three ways, measured (mynos-hhmr.14), and a model
     # that coordinates (mynos-hhmr.15)
     expect "ipcagents: agentbench: delegate, 4 parts"
@@ -3472,6 +3502,10 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx: watch write FC9E (JIFFY), frames 3                ok"
     expect "emu-msx: state saved, 30 frames, loaded: JIFFY back        ok"
     expect "emu-msx: all checks passed"
+    expect "emu-msx2: vdp.rom: its results there                       ok"
+    expect "emu-msx2: vdp.rom: S#2's EO, TR, BD, CE as openMSX's       ok"
+    expect "emu-msx2: vdp.rom: Graphics 7's VRAM interleaved, as openMSX's ok"
+    expect "emu-msx2: all checks passed"
 fi
 reject "PANIC"
 reject "page fault (?)"

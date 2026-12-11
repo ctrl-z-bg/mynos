@@ -6,7 +6,9 @@
 # canyon, the curtains, then Caves. The HUD is a BitmapHud (LIBRARY L18);
 # the derived tables are computed below, as descent.py does.
 
-image terrain = png "descent/tiles.png" mode 8 opaque cells (16, 16) count 178
+# raw (msxdsl's compress=None): the cells unpacked, 49.5 KB of ROM, load in
+# msxdsl's time (RLE: ~12 frames more entering Descent, mynos-eohz)
+image terrain = png "descent/tiles.png" mode 8 opaque raw cells (16, 16) count 178
 image d_digits = png "descent/digits.png" mode 8 opaque cells (8, 8)
 object world = BitmapScroll(map "descent/level.csv", cells terrain, flags "descent/tiles.csv", page 1, bottom 24, hud_y 212, hud_page 0, bank auto)
 const TRACK = 1                     # tiles.csv's flag: a cell a crawler may drive on

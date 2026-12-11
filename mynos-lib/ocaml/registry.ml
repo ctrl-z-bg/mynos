@@ -5,6 +5,7 @@ type _ request =
   | Lookup : string -> int request
   | List : (string * int * int) list request
   | Keep : string -> unit request
+  | Unregister : string -> unit request
 
 let name = Wire.(field "name" string)
 let entries = Wire.(list (triple (field "name" string) (field "port" int) (field "owner" int)))
@@ -24,7 +25,10 @@ module Protocol = struct
       request 3 "keep"
         "Keep a name: from now on only the caller's children may register it (init's, for a \
          service with more than one provider). For a process with the io privilege."
-        name Wire.unit ]
+        name Wire.unit;
+      request 4 "unregister"
+        "Give a name back: only the process that registered it; its port stays the \
+         caller's (to free)." name Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -35,6 +39,7 @@ module Protocol = struct
     | Lookup n -> Wire.write w Wire.int 1; Wire.write w name n
     | List -> Wire.write w Wire.int 2; Wire.write w Wire.unit ()
     | Keep n -> Wire.write w Wire.int 3; Wire.write w name n
+    | Unregister n -> Wire.write w Wire.int 4; Wire.write w name n
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -42,6 +47,7 @@ module Protocol = struct
     | 1 -> Request (Lookup (Wire.read r name))
     | 2 -> Wire.read r Wire.unit; Request List
     | 3 -> Request (Keep (Wire.read r name))
+    | 4 -> Request (Unregister (Wire.read r name))
     | n -> raise (Wire.Error (Printf.sprintf "registry: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -49,6 +55,7 @@ module Protocol = struct
     | Lookup _ -> Wire.int
     | List -> entries
     | Keep _ -> Wire.unit
+    | Unregister _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
