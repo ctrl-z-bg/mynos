@@ -292,6 +292,11 @@ static int pifb = 0;                     /* the screen is a Pi's (or a PC's firm
    arch/x86_64/fbcon.c), through the same call: its mode is the
    firmware's, fixed (op 3 says it), the session at that size */
 static int pifb_fixed = 0;
+/* a Pi 5 whose firmware gave no screen at boot (the display off then: it
+   sets one up only if it finds one): displayd stays, and asks again at
+   each session's start, so that gui works once the display is on
+   (mynos-lm9z) */
+static int pifb_late = 0;
 #if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
@@ -399,9 +404,11 @@ static void fkms_probe(void)
               ids[i], v[2], v[3], v[4], v[5], v[1], r);
   }
 }
+static int pi5_screenless(void) { return (mynos_piDevices() & MYNOS_PI_RP1) != 0; }
 #else
 static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
 static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 #endif
 #else
 static int pifb_present(void) { return 0; }
@@ -409,6 +416,7 @@ static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
 static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
 static int pifb16;
@@ -1875,7 +1883,15 @@ static void start_session(int w, int h)
     pthread_mutex_lock(&lock);
   }
   if (active) return;
-  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
+  if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
+    int fw, fh;
+    if (pifb_size(&fw, &fh) != 0) {
+      mynos_log("displayd: still no screen from the Pi's firmware\n");
+      return;
+    }
+    w = fw; h = fh;
+    vram = (unsigned long)fw * fh * 4;
+  } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -2986,7 +3002,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
-  case 7: END(); start_session(1024, 768); reply_unit(ch); break;   /* start */
+  case 7:                                          /* start */
+    END();
+    start_session(1024, 768);
+    if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
+    else reply_unit(ch);
+    break;
   case 14: {                                       /* sizes */
     static const int usual[][2] = {
       { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 },
@@ -3416,6 +3437,13 @@ int main(void)
       mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
       igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
     }
+  } else if (pi5_screenless()) {
+    pifb = 1;
+    pifb_fixed = 1;
+    pifb_late = 1;
+    lfb = 0;
+    vram = 64UL << 20;
+    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): asked again at each gui\n");
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
