@@ -453,7 +453,7 @@ screen Title:
         bosses_i.draw(2, 180, sea.vram_y(6), 1)
         vdp.cmd.wait()
         title_text(84, 76, 11, "ARCHIPELAGO")
-        title_text(88, 104, 10, "PUSH SPACE")
+        title_text(84, 104, 11, "PRESS SPACE")
         title_text(76, 172, 13, "MSX2 SCC 2026")
         vdp.cmd.wait()
         vdp.line_irq(on)

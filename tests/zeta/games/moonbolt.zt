@@ -280,7 +280,7 @@ screen Title:
         music title_m
         log "title"
     text center 1, "SPACE JUMP    M FIRE"
-    text center 21, "PUSH SPACE"
+    text center 21, "PRESS SPACE"
     text center 22, "ART KENNEY.NL CC0"
     text center 23, "MUSIC AUREOLUSOMICRON CC0"
     on fire:

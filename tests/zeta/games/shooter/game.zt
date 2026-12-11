@@ -230,7 +230,7 @@ screen Title music title_m:
     text 18, 9, "0"
     text 5, 16, "CURSORS/STICK  MOVE"
     text 5, 17, "SPACE/TRIGGER  FIRE"
-    blink 10, 12, "PUSH SPACE" every 16
+    blink 10, 12, "PRESS SPACE" every 16
     on fire:
         new game
         stage = 0

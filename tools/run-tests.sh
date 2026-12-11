@@ -20,7 +20,7 @@
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i", and j on AArch64: the checks
+# lanes to run (default "a b c d e f g h i k", and j on AArch64: the checks
 # of the others fail);
 # KEEP keeps the temporary files (logs, screens) and says where
 set -eu
@@ -59,7 +59,7 @@ esac
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
-lanes_all="a b c d e f g h i${raspi:+ j}"
+lanes_all="a b c d e f g h i k${raspi:+ j}"
 # the host's ports the suite's servers take (net-peer.py's, QEMU's
 # forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
 # another suite runs here, or a stopped one's servers were left behind and
@@ -100,7 +100,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1038,8 +1038,9 @@ if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     wait $qemu || true
     rm -f tests/fat/run-files.img
     python3 - "$tmp/logfw" <<'PY' >> "$part" 2>&1 && filewin_ok=yes
-import sys
+import re, sys
 s = open(sys.argv[1], "rb").read().decode("utf-8", "replace").replace("\r", "")
+s = re.sub("\x1b\\[[0-9;]*m", "", s)   # ls's colours (directories blue)
 assert "\nfw-tmp-0\n" in s and "\nfw-disk-0\n" in s, "tests/clipboard"
 assert s.count("cliptest: the service asked") == 2, "the clipboard service"
 disk, tmp = s[s.rindex("\n/disk:\n"):s.rindex("\nfw-end")].split("\n/tmp:\n")
@@ -1301,7 +1302,9 @@ PY
     # Copy; /disk, Paste, Open (viewed); Back, New folder "newdir". The
     # copy and the folder are checked from text mode
     click 20 10; sleep 1; click 40 193
-    waitpx 15 'px(500, 59) == 0x2D6CA2'; sleep 1
+    # (its header drawn too: on a machine loaded by every lane, the frame
+    # came seconds before the window's content)
+    waitpx 30 'px(500, 59) == 0x2D6CA2 and px(340, 80) == 0x1B3A57'; sleep 1
     mon "screendump $tmp/gui18.ppm"
     click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
     click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
@@ -1674,6 +1677,23 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
 fi
 }
 
+# the MyNOS network (mynos-o6qh.8; doc/guides/mynos-network.md):
+# tools/wg-join-test.sh, mynos-hubd in the wg container (wireguard-go),
+# two MyNOS joining with codes, names, a page and remote IPC through the
+# hub, a reboot, a clock a week behind (timed), leaving. Where podman,
+# its image mynos-wg and /dev/net/tun are (not inside run-tests-all's
+# containers); lane k, alone: two boots and a container for some 10 min
+wgnet_ok() {
+    command -v podman >/dev/null 2>&1 && podman image exists mynos-wg 2>/dev/null &&
+        [ -c /dev/net/tun ]
+}
+sec_wgnet() {
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && wgnet_ok; then
+    timeout 1200 tools/wg-join-test.sh > "$tmp/wgnet.log" 2>&1 || true
+    grep -a '^wg-join: ' "$tmp/wgnet.log" >> "$part"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -1968,7 +1988,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok=
+pkgwin_ok= pkgsearch_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -2024,6 +2044,12 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # repository /disk/pkg/url names (the host's copy)
     click 20 10; sleep 1; click 40 259; sleep 15
     mon "screendump $tmp/gui22.ppm"
+    # its search field (mynos-c332): typed into without a click, Enter
+    # chooses the first package found (windtree), its Install button
+    # installs it (pkg list -i says so at the end)
+    tools/type-keys.py "$tmp/mon-g2" 'windtree\n'; sleep 2
+    mon "screendump $tmp/gui22s.ppm"
+    click 515 486; sleep 12
     # Text, the session's text editor (the menu's thirteenth item, mynos-y87):
     # a line typed, Ctrl-S, the name it offers (/disk/untitled.txt) taken;
     # the file is read back from text mode
@@ -2039,7 +2065,8 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click 265 91; sleep 20
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /disk/untitled.txt; ls /disk/studio\n'; sleep 3
-    tools/type-keys.py "$tmp/mon-g2" 'cat /disk/pkg/index.json\n'; sleep 3
+    # (one line: keys typed while the index is printed may be lost)
+    tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /disk/pkg/index.json\n'; sleep 4
     tools/type-keys.py "$tmp/mon-g2" 'shutdown\n'
     i=0
     while [ $i -lt 20 ] && kill -0 $qemu 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
@@ -2047,6 +2074,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     wait $qemu || true
     kill $filesg_pid 2>/dev/null; wait $filesg_pid 2>/dev/null || true
     grep -aq '"name": "windtree"' "$tmp/logg2" && pkgwin_ok=yes
+    tr -d '\r' < "$tmp/logg2" | grep -aqE '^windtree +1\.0 ' && pkgsearch_ok=yes
     cat "$tmp/logg2" >> "$part"
     rm -f "$gdisk"
 fi
@@ -2678,6 +2706,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
+            k) timed sec_wgnet ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3061,6 +3090,14 @@ if [ -f system/ramdisk.dsk ]; then
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         expect "record-check: ok"
     fi
+    if wgnet_ok; then                                 # the MyNOS network (lane k)
+        expect "wg-join: ok   net join: an address"
+        expect "wg-join: ok   b pings qemu by its name, through the hub"
+        expect "wg-join: ok   ipc import b fatfs: b/fatfs here"
+        expect "wg-join: ok   a week behind: the hub takes the handshake once the clock is right"
+        expect "wg-join: ok   net leave"
+        expect "wg-join: done 0 failed"
+    fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
         expect "soundd: virtio sound (stream 0 of"
@@ -3295,6 +3332,11 @@ PY
         echo "ok    files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"
     else
         echo "FAIL  files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"; fail=1
+    fi
+    if [ -n "$pkgsearch_ok" ]; then
+        echo "ok    gui: the Packages window's search found windtree, Install installed it"
+    else
+        echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"

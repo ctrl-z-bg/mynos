@@ -181,7 +181,7 @@ screen Title music title_m:
     text 3, 12, "THE GLOOMS PUT OUT THE LAMPS"
     text 3, 13, "STOMP THEM, LIGHT THE LAMPS"
     text 5, 16, "CURSORS WALK  SPACE JUMP"
-    blink 10, 20, "PUSH SPACE" every 8
+    blink 10, 20, "PRESS SPACE" every 8
     on fire:
         new game
         wave = 1

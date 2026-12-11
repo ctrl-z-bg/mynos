@@ -707,7 +707,7 @@ spaces: **Not yet**), `T.count` how many there are.
 ```
 tiles T = png "f.png" [at N] [names "a b c" | names csv "f.csv"] [dedupe] [reduce]   # zt today: reduce on the ZX only
 tiles T = txt "f.txt" names "…" palette {'R': dark_red, …}       # art in text
-font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # not yet
+font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
 ```
 
 - **`txt`:** one character per pixel; the tiles sit side by side,
@@ -737,7 +737,14 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]   # 
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the
-  machine's is used. **Not yet** (`font` is not a declaration).
+  machine's is used. A glyph is its tile's pixels not of the paper `.`
+  (colour 1); `from` names a tile (the first by default), `chars` are
+  characters 32 to 127 (default the line above's). **Built**
+  (2026-12-10, mynos-4zav.11): the game's font as `main` begins and after
+  each `screen`, a scene's (or the game's, or the machine's) at its
+  `enter` (the machine's characters put back, then the font's): on the
+  Spectrum into the glyph pages, on the MSX into the patterns of screens
+  0 to 4. **zt today:** screens 5 to 8 (bitmap) draw the machine's.
 
 The tiles and sprites of a scene are loaded at the `enter` of the scene
 that uses them. **zt today:** a world loads its tiles at its `start`;
@@ -887,9 +894,18 @@ sfx crash = beep noise frames 8 [ms 3]
 ```
 
 - **Statements:** `play S [priority N]` (music or effect), `stop music`,
-  `music tempo d`. Every `sound S` of the vocabulary accepts `priority N`.
+  `music tempo d`, `music volume n [channel c]`. Every `sound S` of the vocabulary
+  accepts `priority N` and `volume n`.
   `play`, `stop music`: **Not yet** (**zt today:** `music
-  S`, `music stop`, `sound S [priority p] [channel c]`). `music tempo d`
+  S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
+  **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
+  [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
+  that loud from then on, on every channel or on channel c (0-2: a part
+  of the song alone, its bass swelling under its tune), each volume less
+  15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
+  that loud (the same effect at any volume: n an expression). An
+  envelope's volume is left as it is. **zt today:** not the SCC's songs;
+  the beeper (the 48K) has one loudness. `music tempo d`
   (built 2026-12-03): d (signed, a value of the game) added to the MML
   song's tempo, msxdsl's `music.tempo` (the arcade march speeding up);
   nothing for a PT3 song or without music. **zt today:** a
@@ -1278,7 +1294,7 @@ hud top:                                      # or: bottom, at (x, y), pages 2 (
 screen Title picture "title.png" music theme:        # picture: MSX2 bitmap, or tiles; not yet
     text center 8, "THE ROOMS"
     number 20, 2, best digits 6                      # best: not yet; zt today: digits 1 to 5
-    blink center 20, "PUSH SPACE" every 32
+    blink center 20, "PRESS SPACE" every 32
     on fire: new game; go Play
     after 900: demo                                  # §C12; not yet
 screen Over keep:                                    # over the last room
@@ -1632,7 +1648,10 @@ picture may be an expression with pictures' names in it, `P + look * 2
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). **Knossos**
+the block in a cell (by its number in blocks.txt; 0 empty). `W.refresh(cx, cy, cz, k)`: a cell set in the room shown
+(after `W.draw(255)` a `W.set` writes it) drawn again at the next
+`W.update()`, marked on object k's record, not the whole room (a stone
+landing as rubble: Knossos). **Knossos**
 (`knossos.zt`, once Lore; mynos-4zav): the demonstration, Theseus in the
 labyrinth: six rooms in a map of 2 x 3 (doorways by the game, from a
 table), a labrys in each, larnakes, spikes; Theseus facing the way he

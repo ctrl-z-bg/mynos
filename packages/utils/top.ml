@@ -37,6 +37,14 @@ let table ?(max_rows = max_int) (k : Mynos.process_stats) load rs =
         Printf.bprintf b "%5d %5.1f %9d %4d %7.0f  %s\n" r.pid r.cpu r.mem_kb r.threads r.faults r.pname) rs;
   Buffer.contents b
 
+(* the rows text takes on a screen [cols] wide: a line longer than that
+   goes on in the next row (the first line, with four processors and
+   2 GB, is longer than 80 columns) *)
+let screen_rows cols text =
+  let ls = String.split_on_char '\n' text in
+  let ls = match List.rev ls with "" :: r -> List.rev r | _ -> ls in
+  List.fold_left (fun n l -> n + max 1 ((String.length l + cols - 1) / max 1 cols)) 0 ls
+
 (* a key within [secs] seconds, on the console in raw mode: VTIME tenths *)
 let key secs =
   let buf = Bytes.create 16 in
@@ -77,7 +85,6 @@ let main () =
   end else begin
     let rounds = int_value set 'n' max_int in
     let cols, lines = Console.size () in
-    ignore cols;
     let restore () =
       (try Mynos.console_mode ~canon:true ~echo:true () with _ -> ());
       print_string "\027[?25h"; flush stdout in
@@ -92,8 +99,10 @@ let main () =
               let now = sample () in
               let load, rs = rows !prev now in
               prev := now;
-              let head = if Array.length load.each > 1 then 5 else 4 in
-              print_string ("\027[H\027[2J" ^ table ~max_rows:(max 1 (lines - head)) now.k load rs
+              (* as many processes as the screen has rows for under the
+                 lines above them, as wide as they are, and "q quits" *)
+              let head = screen_rows cols (table ~max_rows:0 now.k load rs) in
+              print_string ("\027[H\027[2J" ^ table ~max_rows:(max 1 (lines - head - 1)) now.k load rs
                             ^ "q quits");
               flush stdout;
               loop (i + 1) in

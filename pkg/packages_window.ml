@@ -6,8 +6,12 @@
    drawing while pkg works, and shows pkg's output as it comes, and a
    bar while it downloads (the file MYNOS_PKG_PROGRESS names). The list
    is under the index's categories (mynos-944j), each heading closed or
-   opened by a click, one with no package yet greyed. An
-   installed package is started from here, or by its name in a Terminal. *)
+   opened by a click, one with no package yet greyed. A field above it
+   searches (mynos-c332): the packages whose name, description or
+   category has the words, as pkg search, the list filtered as one types
+   (typing anywhere in the window types there; Esc clears it, Enter
+   picks the first). An installed package is started from here, or by
+   its name in a Terminal. *)
 
 open Pkgdb
 
@@ -38,6 +42,7 @@ type state = {
     (* name, its revision (a port's, mynos-pjz1): read with [installed] *)
   mutable cats : category list;     (* the index's; none: a list without headings *)
   mutable closed : string list;     (* the categories whose packages are hidden *)
+  mutable search : string;          (* the search field's words; "": all *)
   mutable selected : string;        (* a package's name *)
   mutable job : job option;
   mutable output : string list;     (* the last job's lines *)
@@ -94,16 +99,32 @@ let packages st =
    without categories, the packages alone *)
 type row = Heading of category * int | Package of string * entry option
 
+(* a package the search field's words find (an installed one the index
+   lacks: by its name) *)
+let found st (n, e) =
+  let w = String.trim st.search in
+  w = "" || (match e with
+      | Some e -> about st.cats w e
+      | None ->
+        let w = String.lowercase_ascii w and n = String.lowercase_ascii n in
+        let k = String.length w in
+        let rec go i = i + k <= String.length n && (String.sub n i k = w || go (i + 1)) in
+        go 0)
+
 let rows st =
-  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) (packages st)
+  let ps = List.filter (found st) (packages st) in
+  let searching = String.trim st.search <> "" in
+  if st.cats = [] then List.map (fun (n, e) -> Package (n, e)) ps
   else
+    (* searching: every category open, those with nothing found left out *)
     List.concat_map (fun (c, ps) ->
+        if searching && ps = [] then []
+        else
         Heading (c, List.length ps)
-        :: (if List.mem c.id st.closed then []
+        :: (if List.mem c.id st.closed && not searching then []
             else List.map (fun (n, e) -> Package (n, e))
                 (List.sort (fun (a, _) (b, _) -> compare a b) ps)))
-      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "")
-         (packages st))
+      (group st.cats (fun (_, e) -> match e with Some e -> e.category | None -> "") ps)
 
 (* a heading's mark: pointing right when closed, down when open *)
 let triangle g x y closed colour =
@@ -282,7 +303,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = [];
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = []; search = "";
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];
@@ -294,14 +315,28 @@ let () =
       (* the list *)
       Gfx.fill g 0 0 side height 0xE6EBF0;
       Gui.label ~bold:true ui 12 10 "Packages";
+      (* the search field: typing anywhere in the window types there *)
+      if ui.Gui.field < 0
+      && List.exists (fun k -> String.length k = 1 && k.[0] >= ' ' && k.[0] <> '\127') ui.Gui.keys
+      then ui.Gui.field <- 1;
+      st.search <- Gui.text_field ui 1 8 32 (side - 16) st.search;
+      if ui.Gui.field = 1 && List.mem "\027" ui.Gui.keys then st.search <- "";
+      if String.trim st.search = "" && ui.Gui.field <> 1 then
+        Gui.label ~colour:Gui.muted ui 14 36 "Search";
       let rs = rows st in
+      (* Enter in the field: the first package found *)
+      if ui.Gui.field = 1 && List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys then
+        Option.iter (fun n -> st.selected <- n)
+          (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
       (* at first, the first package shown *)
       if st.selected = "" then
         Option.iter (fun n -> st.selected <- n)
           (List.find_map (function Package (n, _) -> Some n | Heading _ -> None) rs);
       (* under headings, the packages a little to the right *)
       let indent = if st.cats = [] then 0 else 12 in
-      Gui.scroll ~colour:0xE6EBF0 ui 1 4 34 (side - 8) (height - 90) (fun top ->
+      Gui.scroll ~colour:0xE6EBF0 ui 1 4 60 (side - 8) (height - 116) (fun top ->
+          if rs = [] && String.trim st.search <> "" then
+            Gui.label ~colour:Gui.muted ui 8 (top + 4) ("No package about " ^ String.trim st.search);
           List.iteri (fun i r ->
               let y = top + i * 24 in
               match r with

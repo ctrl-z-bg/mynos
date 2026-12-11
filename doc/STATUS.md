@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 ---
 
@@ -4711,3 +4711,46 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   command line now waits for up to 240 s, not 90: on the emulated i386
   Ariadne's checks and mediatool's took more, and the boot ended before
   ringtest's and the sound's checks (they failed on main too).
+- **2026-12-10** — i386's IDT: vector 11 (segment not present) gets its
+  handler, which it never had (a #NP became a double fault), and vector
+  19 (SIMD floating-point exception, enabled by `fpu_init`) one of its
+  own instead of `int_null`'s `iret`, which ran the faulting instruction
+  again: under KVM a program dividing by zero with the exception
+  unmasked stopped the system. tests/abi checks it (real under KVM;
+  QEMU's emulation raises no SIMD exception) (mynos-sz9z).
+- **2026-12-10** — `top` counts the rows its lines take on the screen,
+  as wide as they are: its first line, longer than 80 columns with four
+  processors, went on in a second row, the screen scrolled and the line
+  was lost at each redraw (utils 1.4, not published). sh's `ls` colours
+  its names on the terminal, as Linux's `ls`: directories blue, programs
+  green; into a file, a pipe or `$(...)` plain text (the owner; manual 7
+  and 13). With v1.x's IDT fix merged (mynos-sz9z), the whole suite on
+  the three architectures passes.
+- **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
+  af198bc, from 94132a01): each processor's load, top's first line kept
+  on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — A MyNOS whose clock is a week behind still joins the
+  MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
+  before WireGuard's handshake is refused for an old TAI64N; checked by
+  `tools/wg-join-test.sh` (QEMU started with `-rtc` a week ago, /disk/ntp
+  on the host's NTP server: the clock set, then a handshake and a ping),
+  27 of 27. `net join CODE HUB:PORT` takes the hub's join port (the
+  WireGuard port is the one before it). The test is the suite's lane k
+  (mynos-o6qh.8: podman, the mynos-wg image and /dev/net/tun; skipped
+  without them). The guide and the manual name the Applications entry
+  "nettools".
+- **2026-12-11** — The Packages window searches (mynos-c332): a field
+  above the list keeps the packages whose name, description or category
+  has the words, as `pkg search` (both through `Pkgdb.about`), the
+  categories open and the empty ones left out; typing anywhere in the
+  window types there, Enter chooses the first found, Esc empties it.
+  Lane i types "windtree", installs it with the window's Install and
+  checks `pkg list -i`. Manual 10.14.
+- **2026-12-11** — Whole suite on next (1666d56e), the first periodic
+  run: i386 374/376, x86_64 374/377, aarch64 399/401. Fixed in the
+  suite: the Files window's copy check read `ls`'s colours (main's,
+  merged: `ab/` in blue was not `ab/`), the escapes taken away first;
+  lane d waits for the Files window's header, not only its frame (under
+  every lane at once it came later); lane i types `pkg list -i` with the
+  index's `cat` on one line (keys typed while it printed were lost on
+  x86_64).

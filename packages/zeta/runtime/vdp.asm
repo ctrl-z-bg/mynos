@@ -358,6 +358,80 @@ rt_load_font:
     call rt_vfill
     jp rt_txt_clear
 
+;@@ rt_font
+;@deps rt_vcopy rt_vcopy3
+; font T (SPEC B1), screens 0 to 4: HL = a font's table (a character's
+; code, its 8 rows ... 0) or 0 (none), DE = every font's codes (... 0):
+; those characters the BIOS font's again, then the font's over them (in
+; the three banks in screens 2 and 4). At a scene's enter. (Screens 5 to
+; 8, drawn by text's own routines: the machine's font)
+rt_font:
+    ld a,(SCRMOD)
+    cp 5
+    ret nc
+    push hl
+    ex de,hl
+.r: ld a,(hl)
+    or a
+    jr z,.f
+    inc hl
+    push hl
+    call .addr
+    ld bc,(CGTABL)
+    add hl,bc               ; the BIOS's glyph
+    call .put
+    pop hl
+    jr .r
+.f: pop hl
+    ld a,h
+    or l
+    ret z
+.c: ld a,(hl)
+    or a
+    ret z
+    inc hl
+    push hl
+    call .addr
+    pop hl
+    push hl
+    call .put
+    pop hl
+    ld bc,8
+    add hl,bc
+    jr .c
+; A = a code: HL = 8 A, DE = CGPBAS + 8 A
+.addr:
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    push hl
+    ld de,(CGPBAS)
+    add hl,de
+    ex de,hl
+    pop hl
+    ret
+; the 8 bytes at HL to DE in the VRAM
+.put:
+    ld bc,8
+    ld a,(SCRMOD)
+    cp 2
+    jr z,.p3
+;@if MSX2
+    cp 4
+    jr z,.p3
+;@endif
+    di
+    call rt_vcopy
+    ei
+    ret
+.p3:
+    di
+    call rt_vcopy3
+    ei
+    ret
+
 ;@@ rt_load_fontc
 ;@deps rt_load_font rt_vcopy rt_vcopy3
 ;@if MSX2

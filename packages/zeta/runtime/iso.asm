@@ -1229,6 +1229,71 @@ zi_clip:
     ld a,192
     ret
 
+;@@ zi_refresh
+;@deps zi_ovars zi_clip zi_mark
+; W.refresh(cx, cy, cz, k): A = cx, B = cy, C = cz, D = an object (0-7):
+; the cell's block's place (its 4 columns, its 28 lines, as zi_bpic puts
+; it) marked on that object's record, drawn again at the next update: a
+; block set in the room shown (W.set after W.draw(255) writes the room
+; shown) without the whole room drawn again
+zi_refresh:
+    push bc
+    push af
+    ld l,d                  ; IX = object D's record: zi_objs + 20 D
+    ld h,0
+    add hl,hl
+    add hl,hl
+    ld e,l
+    ld d,h
+    add hl,hl
+    add hl,hl
+    add hl,de
+    ld de,zi_objs
+    add hl,de
+    push hl
+    pop ix
+    pop af                  ; A = cx
+    pop bc                  ; B = cy, C = cz
+    ld e,a                  ; E = cx
+    sub b
+    add a,a
+    add a,ZI_OXB-2          ; its first column
+    push af                 ; (the columns: kept for the end)
+    ld a,e
+    add a,b                 ; cx + cy
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,ZI_OY
+    add hl,de
+    ld a,c
+    inc a
+    ld b,a
+    ld de,12
+.dz:
+    or a
+    sbc hl,de
+    djnz .dz                ; HL: its first line
+    push hl
+    ld de,28
+    add hl,de
+    call zi_clip
+    ld d,a                  ; D: the line after it
+    pop hl
+    call zi_clip
+    ld e,a                  ; E: its first line
+    pop af
+    ld c,a                  ; C: its first column
+    add a,4
+    cp 33
+    jr c,.c1
+    ld a,32
+.c1:
+    ld b,a                  ; B: the column after it
+    jp zi_mark
+
 ;@@ zi_mark
 ;@deps zi_ovars
 ; the rectangle columns [C, B), lines [E, D) marked on IX's record (with
