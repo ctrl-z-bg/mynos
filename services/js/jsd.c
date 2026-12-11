@@ -418,7 +418,15 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
 #define PROF_FUNCS 4096
 #define PROF_KINDS 32
 #define PROF_DEPTH 48
-struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; };
+struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samples; char file[48]; int ours; };
+/* (the time by script file: the frame on top's (a native function's
+   time its JavaScript caller's), and any frame's; ours: the prelude's
+   files, the rest the page's. A page's callback the prelude calls is the
+   page's; a prelude getter a page calls, ours) */
+#define PROF_FILES 64
+struct pfile { char file[48]; long long top_us, any_us; };
+static struct pfile pfiles[PROF_FILES];
+static long long prof_ours_top, prof_ours_any, prof_all_us;
 static struct pfunc * pfuncs;
 static int prof_on = 0;
 static __thread long long prof_last, prof_dom_last, prof_gc_last;
@@ -454,6 +462,8 @@ static struct pfunc * prof_func(JSContext * cx, void * key, JSAtom name, JSAtom 
       const char * fb = f ? strrchr(f, '/') : NULL;
       snprintf(pfuncs[i].name, sizeof pfuncs[i].name, "%s %s:%d", n && *n ? n : "(anonymous)",
                fb ? fb + 1 : (f ? f : "?"), line);
+      snprintf(pfuncs[i].file, sizeof pfuncs[i].file, "%s", fb ? fb + 1 : (f && *f ? f : "(no name)"));
+      pfuncs[i].ours = !strcmp(pfuncs[i].file, "prelude.js") || !strcmp(pfuncs[i].file, "url.js");
       if (n) JS_FreeCString(cx, n);
       if (f) JS_FreeCString(cx, f);
       pfuncs[i].key = key;
@@ -535,6 +545,32 @@ static void prof_sample_(JSContext * cx, long long d)
     p->incl_us += d;
     if (i == 0) { p->self_us += d; p->samples++; }
   }
+  /* by file */
+  {
+    const char * seen[PROF_DEPTH];
+    int ns = 0, ours_any = 0, j, f;
+    prof_all_us += d;
+    for (i = 0; i < n; i++) {
+      struct pfunc * p = prof_func(cx, keys[i], names[i], files[i], lines[i]);
+      if (!p) continue;
+      if (p->ours) ours_any = 1;
+      if (i == 0 && p->ours) prof_ours_top += d;
+      for (j = 0; j < ns && strcmp(seen[j], p->file); j++) ;
+      if (j < ns && i > 0) continue;
+      if (j == ns) seen[ns++] = p->file;
+      for (f = 0; f < PROF_FILES && pfiles[f].file[0] && strcmp(pfiles[f].file, p->file); f++) ;
+      if (f == PROF_FILES) continue;
+      if (!pfiles[f].file[0]) snprintf(pfiles[f].file, sizeof pfiles[f].file, "%s", p->file);
+      if (i == 0) pfiles[f].top_us += d;
+      pfiles[f].any_us += d;
+    }
+    if (ours_any) prof_ours_any += d;
+  }
+}
+static int pfile_by_top(const void * a, const void * b)
+{
+  long long x = ((const struct pfile *)a)->top_us, y = ((const struct pfile *)b)->top_us;
+  return x < y ? 1 : x > y ? -1 : 0;
 }
 
 /* a sample: the time since the last, but the DOM's and the collector's */
@@ -617,6 +653,12 @@ static void prof_tick_(void)
         mynos_log("jsd profile: site %s %ld+%ld, %lld ms: %s\n", psites[j].op, psites[j].calls, psites[j].cached,
                   psites[j].us / 1000, psites[j].where);
     }
+    /* by file: the prelude's (ours) and the page's */
+    mynos_log("jsd profile: sampled %lld ms of JavaScript: ours (the prelude's files on top) %lld ms, on the stack %lld ms; the page's on top %lld ms\n",
+              prof_all_us / 1000, prof_ours_top / 1000, prof_ours_any / 1000, (prof_all_us - prof_ours_top) / 1000);
+    qsort(pfiles, PROF_FILES, sizeof *pfiles, pfile_by_top);
+    for (i = 0; i < 10 && pfiles[i].file[0]; i++)
+      mynos_log("jsd profile: file %.40s: on top %lld ms, on the stack %lld ms\n", pfiles[i].file, pfiles[i].top_us / 1000, pfiles[i].any_us / 1000);
     qsort(pfuncs, PROF_FUNCS, sizeof *pfuncs, by_self);
     for (i = 0; i < 15 && pfuncs[i].self_us > 0; i++)
       mynos_log("jsd profile: self %lld ms (%ld): %s\n", pfuncs[i].self_us / 1000, pfuncs[i].samples, pfuncs[i].name);
@@ -626,6 +668,7 @@ static void prof_tick_(void)
   }
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
   if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
+  memset(pfiles, 0, sizeof pfiles); prof_ours_top = prof_ours_any = prof_all_us = 0;
   memset(pkinds, 0, sizeof pkinds);
   prof_on = access("/disk/jsd-profile", F_OK) == 0;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
