@@ -30,6 +30,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66: 80:UP 600:
+# expect log: say 1
 # expect log: room 55 at 50 96
 # scenario: hint
 # H: the way to the Minotaur, the key that walks to it (from the
@@ -355,14 +356,18 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    let first: bool = not escaping and came[r] == 0
     if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
         came[r] = side
         if r != OUTSIDE:
             spool -= 1
             if spool == 0:
                 log "the thread runs out"
-                text 17, 0, "NO THREAD"
-                hint_t = 100
+                msg = M_SPENT
+                msg_end = ticks + MSG_T
+            elif spool == 3:
+                msg = M_SHORT
+                msg_end = ticks + MSG_T
     if r == lair and not escaping:
         hero.kill()
         duel_hp = 48 + 6 * axes
@@ -397,8 +402,14 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             if lab_room[k] == r and got & BIT[k] == 0 and not escaping: lab = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
         if escaping: thread_over(r, side)
-    if not escaping: nearness()
+    if not escaping:
+        nearness()
+        # what he finds, the first time
+        if first and r == ENTRANCE: say(M_PALACE)
+        elif first and has_fresco(r): say(M_FRESCO)
+        elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
     hud()
+    if msg != 0: show_msg()
     log "room {} at {} {}", r, x, y
 
 # the courtyard before the palace (outside): an open field of grass; north
@@ -552,6 +563,74 @@ proc thread_cell(x: u8, y: u8, b: u8) bank 4:
 proc bare(x: u8, y: u8) -> bool bank 4:
     return palace.cell(x, y, 0) == SLAB
 
+# messages (mynos-4zav.21): what Theseus finds, bottom right, in the corner
+# the rooms never draw on (rows 22-23), right-aligned; a while (MSG_T
+# ticks), a new one in its place; shown again when a room is drawn
+const M_PALACE = 1
+const M_AXE = 2
+const M_AXES = 3
+const M_FRESCO = 4
+const M_NEAR = 5
+const M_SHORT = 6
+const M_SPENT = 7
+const M_PIT = 8
+const M_SPIKES = 9
+const M_FALLING = 10
+const M_STONE = 11
+const MSG_T = 150
+var msg: u8 = 0
+var msg_end: u16 = 0
+
+proc say(k: u8) bank 4:
+    msg = k
+    msg_end = ticks + MSG_T
+    show_msg()
+    log "say {}", k
+
+# (in the home: bank 4 is full)
+proc show_msg():
+    msg_clear()
+    color white on black
+    if msg == M_PALACE:
+        text 5, 22, "THE HOUSE OF THE DOUBLE AXE"
+        text 4, 23, "THE BEAST WAITS AT ITS HEART"
+    elif msg == M_AXE:
+        text 19, 22, "A DOUBLE AXE!"
+        text 9, 23, "YOUR ARM GROWS STRONGER"
+    elif msg == M_AXES:
+        text 17, 22, "ALL EIGHT AXES!"
+        text 5, 23, "YOU ARE AS STRONG AS A BULL"
+    elif msg == M_FRESCO:
+        text 11, 22, "A FRESCO: YOUTHS LEAP"
+        text 12, 23, "OVER A CHARGING BULL"
+    elif msg == M_NEAR:
+        text 16, 22, "THE WALLS SHAKE."
+        text 16, 23, "HE IS VERY NEAR."
+    elif msg == M_SHORT:
+        text 11, 23, "THE SPOOL GROWS LIGHT"
+    elif msg == M_SPENT:
+        text 12, 22, "THE THREAD IS SPENT:"
+        text 11, 23, "NO WAY BACK FROM HERE"
+    elif msg == M_PIT:
+        text 12, 23, "YOU FALL INTO A PIT!"
+    elif msg == M_SPIKES:
+        text 16, 23, "THE SPIKES BITE!"
+    elif msg == M_FALLING:
+        text 10, 22, "THE PALACE IS FALLING!"
+        text 11, 23, "FOLLOW THE THREAD OUT"
+    elif msg == M_STONE:
+        text 12, 23, "A STONE STRIKES YOU!"
+
+proc msg_clear():
+    text 0, 22, "                                "
+    text 0, 23, "                                "
+
+# its while over: gone
+proc msg_tick() bank 4:
+    if msg != 0 and ticks - msg_end < 1000:
+        msg = 0
+        msg_clear()
+
 # the HUD, two lines: each icon its 2 x 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
     tile c, 0, t
@@ -597,6 +676,7 @@ screen Title music labyrinth_m bank 4:
         axes = 0
         lives = 3
         escaping = false
+        msg = 0
         labyrinth()
         spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
         log "spool {}", spool
@@ -611,6 +691,7 @@ scene Play music labyrinth_m bank 4:
         else: enter_room(start_room, 50, 82, 4)
     update:
         palace.update()
+        msg_tick()
         if step(): return
         # his call, when due (ticks past next_call, within a while)
         if ticks - next_call < 1000: call()
@@ -678,9 +759,13 @@ proc step() -> bool bank 4:
             palace.hide(1)
             hud()
             log "labrys {}", axes
+            if axes == LABS: say(M_AXES)
+            else: say(M_AXE)
     # spikes underfoot, or a pit
     let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
     if hero.wz == 0 and (under == SPIKES or under == 0):
+        if under == SPIKES: say(M_SPIKES)
+        else: say(M_PIT)
         fallen()
         return true
     return false
@@ -734,12 +819,15 @@ scene Escape music escape_m bank 4:
         last_t = ticks
         if not hero.alive: spawn Hero()
         log "escape"
+        msg = M_FALLING
+        msg_end = ticks + MSG_T
         if start_escape != 0 and start_room != OUTSIDE:
             if start_came != 0: came[start_room] = start_came
             enter_room(start_room, 50, 50, 0)
         else: enter_room(lair, 50, 50, 0)
     update:
         palace.update()
+        msg_tick()
         if step(): return
         if room == OUTSIDE:
             # out: the clock stopped, no stones; Ariadne waiting
@@ -795,6 +883,7 @@ proc land(k: u8) bank 4:
     sound rumble priority 1
     if hero.wz < 12 and hero.wx + W > cx * 16 and hero.wx < cx * 16 + 16 and hero.wy + W > cy * 16 and hero.wy < cy * 16 + 16:
         log "knocked out"
+        say(M_STONE)
         sound uh priority 3
         border white
         hero.knock()

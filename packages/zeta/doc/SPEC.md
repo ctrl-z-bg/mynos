@@ -811,6 +811,8 @@ sprites masked                                          # ZX: masked, timed agai
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
   on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  (A game with an isometric world too: the figures' 2 KB buffer is the
+  world's, zi_buf, the two never drawn at once: 2 KB of RAM.)
   each line's bytes taken backwards and their bits reversed, through a
   table built in a page of the figures' buffer: about 35 T a byte (9 KB of
   frames, a sixth of a second), the figures showing them drawn again at
