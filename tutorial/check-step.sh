@@ -36,7 +36,9 @@ tr -d '\r' < "$log"
 [ -z "${MON:-}" ] || { echo "--- QEMU's monitor ($MON):"
                        awk '/^(CPU#0|EAX=)/ {exit} {print}' "$out.monitor"; }
 fail=0
-awk -v n="$n" '!/^#/ && NF && $1 <= n {sub(/^[0-9]+ /, ""); print}' tutorial/expect |
+# a line's steps: "N" (N and later) or "N-M" (N to M)
+awk -v n="$n" '!/^#/ && NF {split($1, r, "-"); if (r[1] <= n && (r[2] == "" || n <= r[2])) {
+                   sub(/^[0-9-]+ /, ""); print}}' tutorial/expect |
 while read -r line; do
     if cat "$log" "$out.monitor" | grep -qF "$line"; then echo "ok    $line"; else echo "FAIL  $line"; fi
 done > "$out.checks"

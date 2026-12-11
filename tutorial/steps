@@ -10,3 +10,4 @@
 4    interrupts pic.c idt.c irq.c pit.c 3parts/delay.c
 5    time     time.c random.c
 6    processes process.c procqueue.c sched.c softtaskswitch.c sem.c
+7    syscalls linux_syscalls.c lthreads.c threads.c

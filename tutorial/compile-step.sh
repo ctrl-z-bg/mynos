@@ -84,10 +84,12 @@ ld "$k/start.o" $objs "$k/stubs.o" --oformat elf32-i386 -Ttext 0x200000 \
 echo "$k/kernel.elf ($(wc -l < "$out/missing") stubs)"
 
 # the programs it boots: static, at 0x40000000, where the kernel loads a
-# program (process.c), with no C library
+# program (process.c), with musl (mynos.mk); a " * build: FLAGS" line in
+# a program's first comment adds flags (letters.c: no C library)
 mkdir -p "$out/programs"
 for p in $(awk '{print $1}' "$out/modules" | sort -u); do
-    gcc -ffreestanding -nostdlib -static -fno-pie -no-pie -fno-stack-protector \
+    flags=$(sed -n 's/^ \* build: //p' "tutorial/programs/$p.c")
+    musl-gcc $flags -static -fno-pie -no-pie -fno-stack-protector \
         -g -Wall -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code \
         -Wl,--build-id=none "tutorial/programs/$p.c" -o "$out/programs/$p"
     echo "$out/programs/$p"

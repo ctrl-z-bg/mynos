@@ -108,9 +108,10 @@ one. When every check says `ok`, your `video.c` works.
 | | [Bug hunt: the timer's handler in `.bss`](bugs/timer-bss.md) | |
 | 5 | [Time](05-time.md) | starts the timer at 1000 Hz, reads the date from the CMOS clock, seeds the random pool |
 | 6 | [Processes and the scheduler](06-processes.md) | starts two programs, which take turns every 10 ms |
+| 7 | [System calls](07-syscalls.md) | runs a C program built for Linux: `printf`, a thread, `fork`, `wait`, `exit` |
+| | [Bug hunt: a backward copy over the GDT](bugs/direction-flag.md) | |
 
 Planned, following the order in which the kernel starts:
-- system calls;
 - IPC (ports, messages, channels);
 - the services' registry and the first service;
 - `init`.
@@ -124,6 +125,7 @@ Planned, following the order in which the kernel starts:
 | `tutorial/tour.sh N` | the guided tour of step N, in gdb (`STAY=1`: gdb stays open at the end) |
 | `tutorial/mine.sh [-n] FILE` | starts your own FILE in `tutorial/mine/` (`-n`: empty) |
 | `tutorial/check-step.sh N BUG` | step N with a bug hunt's bug (`tutorial/bugs/BUG.md`) |
+| `tutorial/tour.sh N BUG` | gdb on the bug hunt's kernel, waiting for your commands |
 | `MON="info mem" tutorial/check-step.sh N` | also shows QEMU's monitor commands, after the boot |
 | `tutorial/build-step.sh N` | only builds (`check-step.sh` does it too) |
 

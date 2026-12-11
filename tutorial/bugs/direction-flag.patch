@@ -1,0 +1,10 @@
+--- a/mynos-core/kernel/pit.c
++++ b/mynos-core/kernel/pit.c
+@@ -44,7 +44,6 @@
+ __asm__ (".pushsection .text\n" \
+ 	 ".globl pit_ISR         \n"\
+ 	 "pit_ISR:               \n"\
+-	 "   cld                 \n"     /* the interrupted code may have DF = 1 */\
+ 	 "   pushal              \n"\
+ 	 "   call pit_handler    \n"     /* call the ISR handler */\
+ 	 "   popal               \n"\

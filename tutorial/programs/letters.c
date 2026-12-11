@@ -6,6 +6,8 @@
  * No system calls yet, and no C library: the kernel starts modules with
  * the right to use the I/O ports (MYNOS_PRIV_IO: IOPL 3 in EFLAGS), so
  * the program writes on the port itself, as the kernel's stubs do.
+ *
+ * build: -ffreestanding -nostdlib
  */
 
 #define COM2 0x2F8

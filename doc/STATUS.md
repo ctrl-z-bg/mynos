@@ -2108,3 +2108,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   take turns every 10 ms. Its tour follows the first switch into ring 3,
   a tick that interrupts a program, and a timeline of the switches
   (mynos-eq6p).
+- **2026-12-11** — Tutorial, step 7: system calls
+  (`tutorial/07-syscalls.md`: `linux_syscalls.c`, `lthreads.c`,
+  `threads.c`; the trap, user pointers, fork's copy-on-write, exit and
+  wait, clone and futexes, TLS; `main.c`'s CR0.WP block). Its program,
+  `hello`, is ordinary C built with musl: printf, a thread, fork, sleep,
+  wait, exit. Its tour lists hello's system calls as strace would (a
+  breakpoint on every `_linux_syscall_*` called from the trap); a bug
+  hunt from the JOURNAL, the direction flag (`bugs/direction-flag.md`:
+  without the timer's `cld`, `tls_load` copies backwards over the GDT
+  while hello's memmove runs with DF set), with `tour.sh N BUG` for its
+  watchpoint. `tutorial/expect` takes N-M for lines that a later step
+  changes (mynos-eq6p).
