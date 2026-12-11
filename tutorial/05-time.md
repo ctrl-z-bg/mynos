@@ -17,7 +17,7 @@ the host's clock.
 - in `main.c`, the block marked `time`;
 - in `pit.c`, `pit_ISR` and `pit_handler`, which step 4 compiled but
   did not use. The handler's last lines, which call the scheduler, are
-  marked `scheduler`: they come in a later step.
+  marked `processes`: they come in step 6.
 
 ## The concepts
 
@@ -86,7 +86,7 @@ time. `pit_handler`:
 2. gives the random pool an event;
 3. sends the EOI;
 4. calls the scheduler every 10 ticks, or sooner when a sleeping thread
-   is due (the part marked `scheduler`).
+   is due (the part marked `processes`, step 6).
 
 **`time.c`:**
 1. `cmos_read`, `bcd` and `days_from_civil`. The last counts the days from

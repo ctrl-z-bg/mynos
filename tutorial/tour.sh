@@ -12,8 +12,11 @@ k=tutorial/out/step$n/mynos-core/kernel/kernel.elf
 [ -f "$k" ] || tutorial/build-step.sh "$n" > /dev/null
 # out of 47000-47999, which the test suite wants free (tools/run-tests.sh)
 port=$((46000 + $$ % 900))
+out=tutorial/out/step$n
+mods=$(awk -v d="$out/programs" '{$1 = d "/" $1; printf "%s%s", s, $0; s = ","}' "$out/modules")
+set --; [ -z "$mods" ] || set -- -initrd "$mods"
 qemu-system-i386 -kernel "$k" -m 32 -display none -no-reboot \
-    -serial null -serial null -monitor none -gdb tcp::$port -S &
+    -serial null -serial null -monitor none -gdb tcp::$port -S "$@" &
 qemu=$!
 trap 'kill $qemu 2>/dev/null || true' EXIT
 tour() {

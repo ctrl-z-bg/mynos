@@ -113,8 +113,10 @@ void switchTo(tss_t * old, tss_t * new) {
 
   tss->esp0 = next->esp0;
 
+/* @step syscalls */
   /* the incoming thread's TLS segment, reloaded when %gs is popped below */
   tls_load(next);
+/* @end */
 
   /* save some register */
   asm volatile(\

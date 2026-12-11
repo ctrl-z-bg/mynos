@@ -107,9 +107,9 @@ one. When every check says `ok`, your `video.c` works.
 | 4 | [Interrupts](04-interrupts.md) | remaps the PICs, loads the IDT, takes its first timer ticks to calibrate a delay loop |
 | | [Bug hunt: the timer's handler in `.bss`](bugs/timer-bss.md) | |
 | 5 | [Time](05-time.md) | starts the timer at 1000 Hz, reads the date from the CMOS clock, seeds the random pool |
+| 6 | [Processes and the scheduler](06-processes.md) | starts two programs, which take turns every 10 ms |
 
 Planned, following the order in which the kernel starts:
-- threads, processes and the scheduler;
 - system calls;
 - IPC (ports, messages, channels);
 - the services' registry and the first service;
@@ -141,7 +141,9 @@ real kernel's sources (`mynos-core/kernel`).
 - `tutorial/steps` lists the steps: a number, a tag, the files the step
   adds.
 - In a file that several steps share (`start.asm`, `main.c`), a step's
-  code sits between `@step TAG` and `@end` markers in comments.
+  code sits between `@step TAG` and `@end` markers in comments. The
+  same markers keep a few lines out of a step's own file until the step
+  that needs them (in `pit.c`, the call to the scheduler, until step 6).
   `build-step.sh N` removes the blocks of the steps after N.
 - For everything the later steps write, `compile-step.sh` (run by
   `build-step.sh` in the dev container) generates **stubs**:
@@ -152,11 +154,16 @@ real kernel's sources (`mynos-core/kernel`).
   reference. The stubs write their message by themselves, on the log
   port and the screen's last line, since `printk` may be missing too.
 - `tutorial/expect` holds the lines each step's check looks for.
+- `tutorial/modules` lists the programs a step boots, from step 6:
+  their sources are in `tutorial/programs`, built with the step, and
+  given to QEMU as multiboot modules (`-initrd`).
 - `tutorial/tours/stepN.gdb` are the tours' gdb scripts.
 - `tutorial/bugs/BUG.patch` puts a bug back; `BUG.md` is its hunt.
 
-From the scheduler on, the tours can also read the kernel's own trace
-(`trace.c`) as timelines.
+The kernel's trace (`trace.c`) records IPC: messages, connections,
+processes born and ended. It comes with the IPC step, and its tours
+will read it as timelines. Step 6's tour makes its timeline of the
+scheduler with a breakpoint on `switchTo`.
 
 Open points:
 - `video.c` comes whole in step 1, but most of it is a VT100 terminal

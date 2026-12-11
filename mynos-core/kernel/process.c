@@ -564,7 +564,9 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   desc->pid = pid;
   desc->ppid = ppid;
   desc->privileges = privileges;
+/* @step ipc */
   trace_setName(desc->name, argv);
+/* @end */
   {                                    /* OCaml bytecode, on ocamlrun? */
     const char * a = argv && argv[0] ? argv[0] : "", * base = a;
     for (; *a; a++) if (*a == '/') base = a + 1;

@@ -1,0 +1,7 @@
+# The programs the kernel of a step starts, as boot modules: a step
+# number, then a program of tutorial/programs and its arguments. A step
+# boots the programs of the last step, up to it, that has some.
+#
+# n  program and arguments
+6    letters A
+6    letters B

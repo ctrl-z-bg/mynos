@@ -4,7 +4,8 @@
 # the code of later steps taken out of them (between "@step TAG" and
 # "@end"), and stubs for what the later steps write (compile-step.sh).
 # With BUG, tutorial/bugs/BUG.patch is applied to that code first: a bug
-# hunt (tutorial/bugs/BUG.md).
+# hunt (tutorial/bugs/BUG.md). From step 6, the kernel also starts
+# programs (tutorial/modules, tutorial/programs), built in OUT/programs.
 #
 # Your own files: a file you write, in tutorial/mine/ at the same path as
 # in mynos-core/kernel (tutorial/mine/video.c, tutorial/mine/mem/...),
@@ -57,5 +58,11 @@ for pat in $(steps | awk '{for (i = 3; i <= NF; i++) if ($i != "-") print $i}');
     done
 done
 [ -z "$bug" ] || patch -s -p1 -d "$out" < "tutorial/bugs/$bug.patch"
+
+# the programs it boots (tutorial/modules): those of the last step up to N
+# that has some, one "program arguments" a line
+m=$(awk -v n="$n" '!/^#/ && NF && $1 <= n {m = $1} END {print m}' tutorial/modules)
+awk -v m="${m:-0}" '!/^#/ && NF && $1 == m {$1 = ""; sub(/^ +/, ""); print}' \
+    tutorial/modules > "$out/modules"
 
 exec tools/in-container.sh dev sh tutorial/compile-step.sh "$out"

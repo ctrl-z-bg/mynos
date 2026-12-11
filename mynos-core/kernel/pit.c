@@ -63,7 +63,7 @@ void pit_handler() {
 
   outportb(0x20, 0x20);
 
-/* @step scheduler */
+/* @step processes */
   /* a new round every SCHED_TICKS; in between, only to wake a thread
      whose sleep is over, or when the idle thread runs */
   if (timerTicks % SCHED_TICKS == 0 || currThread->pid == 0 || timerQueueDue())

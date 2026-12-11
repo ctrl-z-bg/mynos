@@ -2097,5 +2097,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-11** — Tutorial, step 5: time (`tutorial/05-time.md`: the
   PIT at 1000 Hz and its handler, the CMOS clock read once at boot, the
   random pool; `main.c`'s block marked `time`, and `pit_handler`'s call
-  to the scheduler marked `scheduler`, for a later step); its tour
+  to the scheduler marked `processes`, for step 6); its tour
   unmasks IRQ 0 by hand and follows the first thousand ticks (mynos-eq6p).
+- **2026-12-11** — Tutorial, step 6: processes and the scheduler
+  (`tutorial/06-processes.md`: `process.c`, the switch, the round robin,
+  the semaphores; `main.c`'s blocks marked `processes`). From this step
+  a step boots programs, as multiboot modules (`tutorial/modules`,
+  `tutorial/programs`): `letters`, with no C library and no system calls,
+  writes its letter on the log port (modules get IOPL 3), and two of them
+  take turns every 10 ms. Its tour follows the first switch into ring 3,
+  a tick that interrupts a program, and a timeline of the switches
+  (mynos-eq6p).

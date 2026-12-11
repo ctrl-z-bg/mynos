@@ -185,7 +185,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   __asm__("cli");
 
   /* initialize the FPU, and record its clean state for new threads */
-/* @step later */
+/* @step processes */
   __asm__("finit");
   fpu_init();
 
@@ -245,7 +245,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 #endif
 /* @end */
 
-/* @step later */
+/* @step processes */
   initProcessTable();
   initScheduler();
 /* @end */
@@ -279,8 +279,10 @@ void mynos_main(multiboot_info_t *boot_info) {
   time_init();
   random_init();
 /* @end */
-/* @step later */
+/* @step processes */
   __OS_sem_initSemaphores();
+/* @end */
+/* @step later */
 
   __OS_service_initServicesRegistry();
 
@@ -369,6 +371,8 @@ void mynos_main(multiboot_info_t *boot_info) {
     __asm__ volatile("movl %%cr0, %0" : "=r"(cr0));
     __asm__ volatile("movl %0, %%cr0" :: "r"(cr0 | 0x10000));
   }
+/* @end */
+/* @step processes */
   tsksw();
 
   /* start the elf modules */
@@ -395,6 +399,8 @@ void mynos_main(multiboot_info_t *boot_info) {
       }
     }
   }
+/* @end */
+/* @step later */
 
   initIPC();
 
@@ -405,7 +411,8 @@ void mynos_main(multiboot_info_t *boot_info) {
   if (!cmdline_has("verbose"))
     kernel_on_screen = 0;
 
-
+/* @end */
+/* @step processes */
 #if 0
   /* testing the external mem  */
   {
@@ -425,6 +432,8 @@ void mynos_main(multiboot_info_t *boot_info) {
 #else
   enable_irq(0);
 #endif
+/* @end */
+/* @step later */
 
 #ifdef RAMDISK
   if (ramdisk_present) {
@@ -432,6 +441,8 @@ void mynos_main(multiboot_info_t *boot_info) {
     //__OS_ipc_send(1, (char*)&ramdisk, sizeof(uint32_t), 1);
   }
 #endif
+/* @end */
+/* @step processes */
 
   // this is the idle process: wait for the next interrupt
   while(1) {

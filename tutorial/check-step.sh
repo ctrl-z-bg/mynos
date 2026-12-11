@@ -19,6 +19,9 @@ mkdir -p tutorial/out
 [ "${BUILD:-1}" = 0 ] || grep '^  yours: ' "$out.build" || true
 log=$out.log
 rm -f "$log"
+# the programs, as multiboot modules: "file arguments", separated by commas
+mods=$(awk -v d="$out/programs" '{$1 = d "/" $1; printf "%s%s", s, $0; s = ","}' "$out/modules")
+set --; [ -z "$mods" ] || set -- -initrd "$mods"
 {
     sleep "${WAIT:-5}"
     [ -z "${MON:-}" ] || printf '%s\n' "$MON" | tr ';' '\n'
@@ -26,9 +29,10 @@ rm -f "$log"
     sleep 1; echo quit
 } | qemu-system-i386 -kernel "$out/mynos-core/kernel/kernel.elf" -m 32 \
         -display none -no-reboot -serial null -serial "file:$log" \
-        -monitor stdio 2>&1 | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' |
+        -monitor stdio "$@" 2>&1 | tr -d '\r' | sed 's/\x1b\[[0-9;]*[A-Za-z]//g' |
     grep -v '^(qemu)\|^QEMU .* monitor' > "$out.monitor"
 tr -d '\r' < "$log"
+[ -z "$(tail -c 1 "$log")" ] || echo     # a log that ends in the middle of a line
 [ -z "${MON:-}" ] || { echo "--- QEMU's monitor ($MON):"
                        awk '/^(CPU#0|EAX=)/ {exit} {print}' "$out.monitor"; }
 fail=0
