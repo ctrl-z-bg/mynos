@@ -1186,6 +1186,10 @@ sys.exit(0 if (w, h) == (1024, 768) and eval(sys.argv[2]) else 1)
 PY
             sleep 0.4; n=$((n - 1))
         done
+        # not seen in time: said, and the screen kept (SHOTS) to look at
+        waits=$((${waits:-0} + 1))
+        echo "waitpx: not within $1 s: $cond" >> "$part"
+        [ -n "${SHOTS:-}" ] && cp "$tmp/w.ppm" "$SHOTS/waitpx-$waits.ppm"
         return 0
     }
     tools/type-keys.py "$tmp/mon-g" 'gui check\n'; sleep 3
@@ -1302,9 +1306,10 @@ PY
     # Copy; /disk, Paste, Open (viewed); Back, New folder "newdir". The
     # copy and the folder are checked from text mode
     click 20 10; sleep 1; click 40 193
-    # (its header drawn too: on a machine loaded by every lane, the frame
-    # came seconds before the window's content)
-    waitpx 30 'px(500, 59) == 0x2D6CA2 and px(340, 80) == 0x1B3A57'; sleep 1
+    # (its content drawn too, "/ RAM disk" chosen among the places: on a
+    # machine loaded by every lane, or aarch64's, the window was white for
+    # seconds; the System window under it has a header where Files has its)
+    waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 150) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
     click 100 175; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
     click 100 199; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
