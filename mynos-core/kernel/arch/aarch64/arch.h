@@ -54,6 +54,11 @@ void raspi_reserve_holes(void);
 #define ARCH_PAGE_IS_RAM(P) raspi_page_is_ram(P)
 #define ARCH_RESERVE_HOLES() raspi_reserve_holes()
 #define ARCH_DMA_LIMIT_PAGE 0x40000UL
+/* the pages' bitmap at boot: at 1 MB, 512 KB of room (16 GB of pages),
+   below the kernel at 2 MB. Not global.h's 0x32000: a Pi 5's firmware
+   keeps its secure monitor (BL31) in RAM's first 512 KB (its device
+   tree's /reserved-memory/atf@0), and 8 GB's bitmap is 256 KB */
+#define ARCH_MEMORY_BITMAP_PHY_ADDRESS (0x100000)
 #else
 #define ARCH_DEVICE_PHYS_OK(P, N) \
   ((((P) >= 0x08000000UL && (P) + ((unsigned long)(N) << 12) <= 0x3F000000UL) || \
