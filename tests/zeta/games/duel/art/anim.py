@@ -39,8 +39,8 @@ MK['m_stag2'] = dict(neck=(36, 30), head=(43, 23), hip=(29, 57), fel=(46, 40), f
 TK['t_wf1'] = dict(fft=(31, 77), nft=(31, 73))
 TK['t_wf2'] = dict(fft=(27, 77), nft=(37, 75))
 TK['t_wf3'] = dict(fft=(23, 77), nft=(39, 77))
-TK['t_wb1'] = dict(fft=(23, 73), nft=(23, 77))
-TK['t_wb2'] = dict(fft=(17, 75), nft=(27, 77))
+TK['t_wb1'] = dict(fft=(19, 73), nft=(23, 77), crouch=2)
+TK['t_wb2'] = dict(fft=(13, 74), nft=(27, 77), crouch=2)
 TK['t_wb3'] = dict(fft=(15, 77), nft=(31, 77))
 # a frame: (key a, key b, t, dx, active); a sequence: its name and frames
 def F(a, b=None, t=1.0, dx=0, act=False): return (a, b or a, t if b else 1.0, dx, act)
