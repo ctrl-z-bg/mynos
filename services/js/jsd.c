@@ -427,6 +427,11 @@ struct pfunc { void * key; char name[120]; long long self_us, incl_us; long samp
 struct pfile { char file[48]; long long top_us, any_us; };
 static struct pfile pfiles[PROF_FILES];
 static long long prof_ours_top, prof_ours_any, prof_all_us;
+/* (ours on top, by the entry the page called: the outermost of the
+   prelude's frames over a page's, named by the first named one inside it) */
+#define PROF_ENTRIES 128
+struct pentry { char name[120]; long long us; long samples; };
+static struct pentry pentries[PROF_ENTRIES];
 static struct pfunc * pfuncs;
 static int prof_on = 0;
 static __thread long long prof_last, prof_dom_last, prof_gc_last;
@@ -566,6 +571,35 @@ static void prof_sample_(JSContext * cx, long long d)
     }
     if (ours_any) prof_ours_any += d;
   }
+  /* by entry */
+  if (n > 0) {
+    struct pfunc * p0 = prof_func(cx, keys[0], names[0], files[0], lines[0]);
+    if (p0 && p0->ours) {
+      int b = 0, k, e;
+      struct pfunc * pb;
+      const char * nm = NULL;
+      while (b + 1 < n) {
+        struct pfunc * q = prof_func(cx, keys[b + 1], names[b + 1], files[b + 1], lines[b + 1]);
+        if (!q || !q->ours) break;
+        b++;
+      }
+      for (k = b; k >= 0 && !nm; k--) {
+        pb = prof_func(cx, keys[k], names[k], files[k], lines[k]);
+        if (pb && strncmp(pb->name, "(anonymous)", 11)) nm = pb->name;
+      }
+      if (!nm) { pb = prof_func(cx, keys[b], names[b], files[b], lines[b]); nm = pb ? pb->name : "?"; }
+      for (e = 0; e < PROF_ENTRIES && pentries[e].name[0] && strcmp(pentries[e].name, nm); e++) ;
+      if (e < PROF_ENTRIES) {
+        if (!pentries[e].name[0]) snprintf(pentries[e].name, sizeof pentries[e].name, "%s%s", nm, b + 1 >= n ? " (no page frame under)" : "");
+        pentries[e].us += d; pentries[e].samples++;
+      }
+    }
+  }
+}
+static int pentry_by_us(const void * a, const void * b)
+{
+  long long x = ((const struct pentry *)a)->us, y = ((const struct pentry *)b)->us;
+  return x < y ? 1 : x > y ? -1 : 0;
 }
 static int pfile_by_top(const void * a, const void * b)
 {
@@ -656,6 +690,9 @@ static void prof_tick_(void)
     /* by file: the prelude's (ours) and the page's */
     mynos_log("jsd profile: sampled %lld ms of JavaScript: ours (the prelude's files on top) %lld ms, on the stack %lld ms; the page's on top %lld ms\n",
               prof_all_us / 1000, prof_ours_top / 1000, prof_ours_any / 1000, (prof_all_us - prof_ours_top) / 1000);
+    qsort(pentries, PROF_ENTRIES, sizeof *pentries, pentry_by_us);
+    for (i = 0; i < 15 && pentries[i].name[0]; i++)
+      mynos_log("jsd profile: ours by entry %lld ms (%ld): %.100s\n", pentries[i].us / 1000, pentries[i].samples, pentries[i].name);
     qsort(pfiles, PROF_FILES, sizeof *pfiles, pfile_by_top);
     for (i = 0; i < 10 && pfiles[i].file[0]; i++)
       mynos_log("jsd profile: file %.40s: on top %lld ms, on the stack %lld ms\n", pfiles[i].file, pfiles[i].top_us / 1000, pfiles[i].any_us / 1000);
@@ -668,7 +705,7 @@ static void prof_tick_(void)
   }
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
   if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
-  memset(pfiles, 0, sizeof pfiles); prof_ours_top = prof_ours_any = prof_all_us = 0;
+  memset(pfiles, 0, sizeof pfiles); memset(pentries, 0, sizeof pentries); prof_ours_top = prof_ours_any = prof_all_us = 0;
   memset(pkinds, 0, sizeof pkinds);
   prof_on = access("/disk/jsd-profile", F_OK) == 0;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
