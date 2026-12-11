@@ -18,12 +18,19 @@
  * reads at `read`. Both count bytes since the start, modulo 2^32, so size
  * is a power of 2; each side reads the other's counter with acquire and
  * writes its own with release.
+ *
+ * A framed stream's (usb/1's stream with packet -1: a camera's, whose
+ * packets each begin with a header of their own): each packet is a
+ * 4-byte header, little-endian, its length in the low 16 bits and
+ * MYNOS_USB_PACKET_LOST for a packet lost (no bytes then), then its
+ * bytes; put whole or not at all.
  */
 
 #ifndef MYNOS_USB_H
 #define MYNOS_USB_H
 
 #define MYNOS_USB_RING_HEADER 64
+#define MYNOS_USB_PACKET_LOST 0x80000000u
 
 struct mynos_usb_ring_header {
   unsigned int written;          /* bytes put in, mod 2^32 */
