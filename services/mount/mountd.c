@@ -222,14 +222,22 @@ static const char * do_mount(struct ns * s, const char * path, const char * serv
   return add(s, p, service, "", ro);
 }
 
-static const char * do_bind(struct ns * s, const char * from, const char * to, int ro)
+/* to, in s, is what from is in src (s itself, or the system's table for
+   a bind a person allowed in a confined namespace: what it could not see
+   yet) */
+static const char * bind_from(struct ns * src, struct ns * s, const char * from, const char * to, int ro)
 {
   char f[MOUNT_PATHMAX], t[MOUNT_PATHMAX], name[MOUNT_PATHMAX];
   struct entry * e;
   if (clean(from, f, sizeof f) < 0 || clean(to, t, sizeof t) < 0)
     return "invalid: the path is too long";
-  if ((e = resolve(s, f, name, sizeof name)) == NULL) return "not_found: nothing mounted there";
+  if ((e = resolve(src, f, name, sizeof name)) == NULL) return "not_found: nothing mounted there";
   return add(s, t, e->service, name, ro || e->ro);
+}
+
+static const char * do_bind(struct ns * s, const char * from, const char * to, int ro)
+{
+  return bind_from(s, s, from, to, ro);
 }
 
 static const char * do_umount(struct ns * s, const char * path)
@@ -552,7 +560,7 @@ static void * ask_thread(void * arg)
     s = find_ns(q->ns);
     if (!s) reply_error(q->channel, "not_found: the namespace is gone");
     else reply_done(q->channel, s, q->kind == MOUNT_MOUNT ? do_mount(s, q->a, q->b, q->ro)
-                                                         : do_bind(s, q->a, q->b, q->ro));
+                                                         : bind_from(&spaces[0], s, q->a, q->b, q->ro));
     pthread_mutex_unlock(&tables);
   }
   mynos_freeChannel(q->channel);

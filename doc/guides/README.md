@@ -11,3 +11,6 @@ it says so: the suite keeps it true.
 |---|---|
 | [Using one MyNOS from another](remote-ipc.md) | a Pi's files read from a PC, a PC's program with its window on the Pi's screen (remote IPC) |
 | [A MyNOS network between houses](mynos-network.md) | MyNOS machines in different houses reaching each other by name over WireGuard, joined with a code (a hub, `net join`, the MyNOS network window); `tools/wg-join-test.sh` runs its steps against a hub in a container |
+| [Mounting a stick or another machine](mounts.md) | a USB stick at `/mnt/usb0`, another computer's folder at `/net/NAME` (sshfs), another MyNOS's disk at `/net/NAME/disk`; the suite's lanes b and j run its steps |
+| [An agent in its fence](agent-fence.md) | an agent's task that sees only its folder; a folder or a key given when you say yes (`ns -p`, `bind`, `approve`, secretsd's rules); the suite's lane b runs its steps |
+
