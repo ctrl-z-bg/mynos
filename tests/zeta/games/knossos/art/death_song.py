@@ -30,12 +30,24 @@ def mml_note(name, rows):
     ls = LEN[rows].split('&')
     return '&'.join('O%s%s%s' % (o, n, l) for l in ls)
 
-def voice(bs):
+# the last chord dying away, as the cue's own player has it (no abrupt
+# cut, no buzz held to the end): its notes tied an eighth at a time, the
+# volume stepping down to nothing
+def fade(name, rows, v):
+    n, o = name[:-1], name[-1]
+    n = n[0] + {'b': '-', '#': '#'}.get(n[1:], '')
+    steps = [max(1, v - round(i * v / rows)) for i in range(rows)]
+    return ' & '.join('V%d O%s%s8' % (st, o, n) for st in steps) + ' V%d' % v
+
+def voice(bs, v):
     out = []
     rows = 0
-    for b in bs:
+    last = max(i for i, b in enumerate(bs) if b & 31)
+    for i, b in enumerate(bs):
         r, p = b >> 5, b & 31
-        out.append(' '.join('R' + l for l in LEN[r].split('&')) if p == 0 else mml_note(PITCH[p - 1], r))
+        if p == 0: out.append(' '.join('R' + l for l in LEN[r].split('&')))
+        elif i == last: out.append(fade(PITCH[p - 1], r, v))
+        else: out.append(mml_note(PITCH[p - 1], r))
         rows += r
     return out, rows
 
@@ -43,11 +55,11 @@ lines = ['; KNOSSOS, a death: "The Thread Falls Silent", the owner\'s cue (30 s,
          '; three voices; art/death_song.py from its score). 72 a minute, once.',
          'loop: no', '']
 for ch, bs in zip('ABC', VOICES):
-    notes, rows = voice(bs)
+    notes, rows = voice(bs, VOL['ABC'.index(ch)])
     assert rows == 72, (ch, rows)
     lines.append('%s: T72 V%d L8' % (ch, VOL['ABC'.index(ch)]))
     for i in range(0, len(notes), 8):
         lines.append('%s: %s' % (ch, ' '.join(notes[i:i + 8])))
     lines.append('')
 open(os.path.join(here, '..', 'sound', 'death.mml'), 'w').write('\n'.join(lines))
-for ch, bs in zip('ABC', VOICES): print(ch, voice(bs)[1], 'rows')
+for k, (ch, bs) in enumerate(zip('ABC', VOICES)): print(ch, voice(bs, VOL[k])[1], 'rows')
