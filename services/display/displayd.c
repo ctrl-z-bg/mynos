@@ -332,10 +332,13 @@ static int pifb_size(int * w, int * h)
 
 #ifdef __aarch64__
 /* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
-   config.txt says hdmi_blanking=1; refused, the picture is black */
+   config.txt says hdmi_blanking=1; refused, the picture is black. Not a
+   Pi 5's: its firmware never answered it (the screensaver's screen_off
+   froze the Pi 500, the kernel waiting on its mailbox, mynos-lm9z) */
 static void pifb_blank(int on)
 {
   unsigned int b[7] = { sizeof b, 0, 0x40002, 4, 0, on ? 1 : 0, 0 };
+  if (mynos_piDevices() & MYNOS_PI_RP1) return;
   mynos_piFirmware(b, sizeof b);
 }
 #else

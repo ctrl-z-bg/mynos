@@ -273,15 +273,31 @@ static void dcache_clean_inval(void * p, unsigned long len)
 /* a property request: buf (16-byte aligned, in the kernel's image: its
    address is its physical one) sent on channel 8, the answer in it.
    0 if the firmware answered */
+static uint64_t mbox_ticks(void)
+{
+  uint64_t v;
+  __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+}
+
+/* (a second at most: a request the firmware never answers, a Pi 5's
+   "blank screen", froze the whole system, the kernel's lock held while
+   it waited; an answer that comes later is read and dropped by the next
+   request, as another's) */
 int raspi_mbox(volatile uint32_t * buf)
 {
   uint32_t msg = (uint32_t)(((unsigned long)buf + ARCH_RAM_BASE) | 0xC0000000u) | 8;
+  uint64_t f, end;
   int tries;
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(f));
+  end = mbox_ticks() + f;
   dcache_clean_inval((void *)buf, buf[0]);
-  while (R(MBOX + MBOX_STATUS) & MBOX_FULL) ;
+  while (R(MBOX + MBOX_STATUS) & MBOX_FULL)
+    if (mbox_ticks() > end) return -1;
   R(MBOX + MBOX_WRITE) = msg;
   for (tries = 0; tries < 10000000; tries++) {
-    while (R(MBOX + MBOX_STATUS) & MBOX_EMPTY) ;
+    while (R(MBOX + MBOX_STATUS) & MBOX_EMPTY)
+      if (mbox_ticks() > end) return -1;
     if (R(MBOX + MBOX_READ) == msg) {
       dcache_clean_inval((void *)buf, buf[0]);
       return buf[1] == 0x80000000u ? 0 : -1;
