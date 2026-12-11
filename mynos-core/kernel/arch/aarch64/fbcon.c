@@ -263,6 +263,7 @@ void raspi_fb_report(void)
   printk(", pitch "); print_uint(fb_pitch);
   printk(", text x"); print_uint(scale);
   printk(" at "); print_uint(off_x); printk(","); print_uint(off_y);
+  printk(", "); print_uint(bpp); printk(" bits at "); print_ulong_hex((ulong32_t)fb_phys);
   printk("\n");
 }
 

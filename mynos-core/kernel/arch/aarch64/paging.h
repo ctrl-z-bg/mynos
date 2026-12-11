@@ -35,9 +35,13 @@ typedef uint64_t pte_t;
 /* a device's page: device memory; on a Pi, the VideoCore's memory (the
    framebuffer, below the peripherals) normal non-cacheable memory
    (MAIR's 2: start.S), where programs' copies may be unaligned (device
-   memory faults them) */
+   memory faults them). A Pi 5's peripherals are far above its first GB,
+   which is all RAM: its firmware's framebuffer may be anywhere in it
+   (displayd's memcpy into one at 0x3Fxxxxxx faulted, mynos-lm9z) */
 #ifdef MYNOS_RASPI
-#define ARCH_DEVICE_ATTR(E) (((E) & PTE_ADDR) < 0x3F000000UL ? PTE_ATTR_NC : PTE_ATTR_DEVICE)
+extern int raspi_pi5;
+#define ARCH_DEVICE_ATTR(E) \
+  (((E) & PTE_ADDR) < (raspi_pi5 ? 0x40000000UL : 0x3F000000UL) ? PTE_ATTR_NC : PTE_ATTR_DEVICE)
 #else
 #define ARCH_DEVICE_ATTR(E) PTE_ATTR_DEVICE
 #endif
