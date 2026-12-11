@@ -416,7 +416,10 @@ int hdmi_open(char * what, int len)
   R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH | CTL_DLATE | CTL_ERRORE | CTL_ERRORF;
   R(hd, hd_off + MAI_SMP) = mai_smp(AUDIO_CLOCK, OUT_RATE);
   R(hd, hd_off + MAI_FMT) = 8 << 8 | 2 << 16;            /* 44.1 kHz (code 8), PCM */
-  if (!pi5) R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
+  /* (the FIFO's DREQ and panic levels: vc6's at vc5's place, Linux's
+     vc4_hdmi_audio_prepare writes it there too; without it a Pi 5's
+     DMA may never be asked) */
+  R(hd, hd_off + MAI_THR) = 8 << 24 | 8 << 16 | 6 << 8 | 8;
   R(hdmi, MAI_CONFIG) = 1u << 27 | 1u << 26 | 0x3;       /* format, bit reversed; 2 channels */
   R(hdmi, MAI_CHANNEL_MAP) = 0x10;                       /* channel 0 to 0, 1 to 1 */
   R(hdmi, AUDIO_PACKET_CONFIG) = 1u << 29 | 1u << 24 | 0xF << 10 | 0x3;
@@ -436,6 +439,16 @@ int hdmi_open(char * what, int len)
     R(hd, hd_off + MAI_CTL) = 2 << 4 | CTL_WHOLSMP | CTL_CHALIGN | CTL_ENABLE;
     mynos_sleep(100000);
     a = R(dma, DMA5_CHAN + D40_CS);
+    {
+      /* whether the DMA moves (HDMI's DREQ answered): its control
+         block and the MAI's state, now and a second later (mynos-lm9z.6) */
+      unsigned int cb1 = R(dma, DMA5_CHAN + D40_CB), ctl1 = R(hd, hd_off + MAI_CTL), cb2;
+      mynos_sleep(1000000);
+      cb2 = R(dma, DMA5_CHAN + D40_CB);
+      mynos_log("soundd: HDMI%d: DMA cs %08x, its block %08x then %08x (ours %08x %08x), "
+                "MAI_CTL %08x then %08x; VERTA0 %08x VERTB0 %08x\n", n, a, cb1, cb2,
+                cb_bus[0], cb_bus[1], ctl1, R(hd, hd_off + MAI_CTL), va, vb);
+    }
     snprintf(what, len, "HDMI%d, %lux%lu at %lu.%03lu Hz (pixel clock %lu Hz, N %d, CTS %lu)%s",
              n, htotal, vtotal, rate / 1000, rate % 1000, pix, OUT_N, cts,
              (a & D40_ERR) ? ", DMA error" : !(a & D40_ACTIVE) ? ", DMA stopped" : "");
