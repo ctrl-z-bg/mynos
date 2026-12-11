@@ -31,7 +31,14 @@
 ; ZF_BBANK (the backdrop's bank) and zf_frames (each frame: db its bank,
 ; dw its address, db its bytes a line, its lines, its copies (0: shifted
 ; through the tables), 1 if it has no mask (nomask: its spans' bytes the
-; picture's alone, drawn by OR), 0, db its crop's x and y: 10 bytes).
+; picture's alone, drawn by OR), its crop's x mirrored (w - x - its
+; width), db its crop's x and y: 10 bytes).
+;
+; S.turn() (zf_turn, ZFTURN; shifts 1): a sheet's frames mirrored in place,
+; drawn the other way from then on at no cost (each line's bytes
+; backwards, their bits reversed, its first byte counted from the other
+; end; the crop's x and its mirrored x swapped). The bits reversed by a
+; table at the start of each figure bank (the compiler's).
 
 ;@@ zf_vars
 ;@deps zt_bank_vars
@@ -273,11 +280,17 @@ zf_flush:
     cp (ix+ZFS_OY)
     jr z,.next
 .changed:
-    ld (ix+ZFS_DIRTY),1
+;@if ZFTURN
+    ld a,(ix+ZFS_DIRTY)     ; (a turned sheet's: its old place already in)
+    or a
+    jr nz,.kept
+;@endif
     ld (ix+ZFS_C0),32       ; (nothing yet)
     ld (ix+ZFS_C1),0
     ld (ix+ZFS_L0),255
     ld (ix+ZFS_L1),0
+.kept:
+    ld (ix+ZFS_DIRTY),1
     ld a,(ix+ZFS_SHOWN)     ; where it was
     or a
     jr z,.new
@@ -993,3 +1006,223 @@ zf_blit:
     ld (zf_rows),a
     jp nz,.pline
     ret
+
+;@@ zf_turn
+;@deps zf_vars zf_map zf_fe zf_unite
+; S.turn([f, n]): frames A .. A + B - 1 mirrored in place (shifts 1: each
+; line's spans), drawn the other way from now on (a sheet's all, or some
+; of them: a turn spread over steps); the figures that show one of them
+; drawn again at the next flush (their old places taken now, while the
+; crops are as they were). The bits reversed through the table at the
+; start of each figure bank (ZF_REVP; the backdrop's, ZF_REVB). About 225 T a line and 47 a byte: a
+; frame of 80 lines, 250 bytes, 30000 T.
+zf_turn:
+    ld (zf_i0),a            ; the first
+    ld c,a
+    ld a,b
+    ld (zf_k),a             ; how many
+    add a,c
+    ld (zf_fin),a           ; past the last
+    ld ix,zf_slots
+    ld b,ZF_N
+.sl:
+    push bc
+    ld a,(ix+ZFS_SHOWN)
+    or a
+    jr z,.sn
+    ld a,(zf_i0)
+    ld c,a
+    ld a,(ix+ZFS_OF)
+    cp c
+    jr c,.sn
+    ld hl,zf_fin
+    cp (hl)
+    jr nc,.sn
+    ld a,(ix+ZFS_DIRTY)
+    or a
+    jr nz,.sd
+    ld (ix+ZFS_C0),32
+    ld (ix+ZFS_C1),0
+    ld (ix+ZFS_L0),255
+    ld (ix+ZFS_L1),0
+.sd:
+    ld (ix+ZFS_DIRTY),1
+    ld a,(ix+ZFS_OF)
+    ld c,(ix+ZFS_OX)
+    ld b,(ix+ZFS_OY)
+    call zf_unite
+    ld (ix+ZFS_SHOWN),0
+.sn:
+    ld de,ZFS_SIZE
+    add ix,de
+    pop bc
+    djnz .sl
+    ld a,(rv_bank)
+    ld (zf_home),a
+.fr:
+    ld a,(zf_i0)
+    call zf_fe
+    push hl
+    pop iy
+    ld a,(iy+7)             ; its crop's x and its mirrored x, swapped
+    ld c,(iy+8)
+    ld (iy+8),a
+    ld (iy+7),c
+    ld a,(iy+3)
+    ld ixh,a                ; IXH: its bytes a line
+    ld a,(iy+4)
+    ld ixl,a                ; IXL: its lines
+    ld a,(iy+0)
+    call zf_map
+    ld l,(iy+1)             ; its copy (the one: shifts 1)
+    ld h,(iy+2)
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
+    ld b,ZF_REVP            ; the bits reversed: this bank's table
+    ld a,(iy+0)
+    cp ZF_BBANK
+    jr nz,.rp
+    ld b,ZF_REVB            ; (the backdrop's bank: after its copy)
+.rp:
+    ld a,(iy+6)
+    or a
+    jr z,.mln
+.ln:
+    ; no mask: a line's first byte (wb - s - n), its n bytes backwards
+    ld a,ixh
+    sub (hl)
+    inc hl
+    ld c,(hl)
+    sub c
+    dec hl
+    ld (hl),a
+    inc hl
+    inc hl
+    ld a,c
+    or a
+    jr z,.lnx
+    ld d,h
+    ld e,l
+    dec a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: its last
+    push de
+    ld a,c
+    srl a
+    jr z,.nm
+    ld iyl,a                ; the pairs, swapped
+.np:
+    ld c,(hl)
+    ld a,(bc)
+    ld iyh,a
+    ld a,(de)
+    ld c,a
+    ld a,(bc)
+    ld (hl),a
+    ld a,iyh
+    ld (de),a
+    inc hl
+    dec de
+    dec iyl
+    jr nz,.np
+.nm:
+    ld a,l                  ; (n odd: the middle one, in place)
+    cp e
+    jr nz,.nd
+    ld c,(hl)
+    ld a,(bc)
+    ld (hl),a
+.nd:
+    pop hl
+    inc hl                  ; the next line
+.lnx:
+    dec ixl
+    jr nz,.ln
+    jr .frn
+.mln:
+    ; masked: each of the n a mask byte and a picture byte
+    ld a,ixh
+    sub (hl)
+    inc hl
+    ld c,(hl)
+    sub c
+    dec hl
+    ld (hl),a
+    inc hl
+    inc hl
+    ld a,c
+    or a
+    jr z,.mlnx
+    ld d,h
+    ld e,l
+    dec a
+    add a,a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: its last (its mask byte)
+    inc de
+    push de
+    dec de
+    ld a,c
+    srl a
+    jr z,.mm
+    ld iyl,a
+.mp:
+    ld c,(hl)               ; the masks
+    ld a,(bc)
+    ld iyh,a
+    ld a,(de)
+    ld c,a
+    ld a,(bc)
+    ld (hl),a
+    ld a,iyh
+    ld (de),a
+    inc hl
+    inc de
+    ld c,(hl)               ; the pictures
+    ld a,(bc)
+    ld iyh,a
+    ld a,(de)
+    ld c,a
+    ld a,(bc)
+    ld (hl),a
+    ld a,iyh
+    ld (de),a
+    inc hl
+    dec de
+    dec de
+    dec de
+    dec iyl
+    jr nz,.mp
+.mm:
+    ld a,l
+    cp e
+    jr nz,.md
+    ld c,(hl)
+    ld a,(bc)
+    ld (hl),a
+    inc hl
+    ld c,(hl)
+    ld a,(bc)
+    ld (hl),a
+.md:
+    pop hl
+    inc hl
+.mlnx:
+    dec ixl
+    jr nz,.mln
+.frn:
+    ld hl,zf_i0
+    inc (hl)
+    ld hl,zf_k
+    dec (hl)
+    jp nz,.fr
+    ld a,(zf_home)
+    jp zf_map

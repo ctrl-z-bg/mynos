@@ -807,7 +807,14 @@ sprites masked                                          # ZX: masked, timed agai
   last), stored once and shifted to the pixel as drawn (tables at the
   top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
   by zt (x in steps of 8 / N; drawn as they are, faster). The program
-  must end under 0xC000 (their banks are mapped there). Cost, two 48 x
+  must end under 0xC000 (their banks are mapped there). `S.turn()`
+  (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
+  `mirror`): its frames mirrored in place, drawn the other way from then
+  on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  each line's bytes taken backwards and their bits reversed, through a
+  table built in a page of the figures' buffer: about 35 T a byte (9 KB of
+  frames, a sixth of a second), the figures showing them drawn again at
+  the next flush. Cost, two 48 x
   64 figures both moving every frame: about 3 frames a step with
   `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
