@@ -544,6 +544,12 @@ static unsigned int be32(const unsigned char * p)
 struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group; };
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
+static int assoc_ie_asked;              /* the association's RSN element asked (assoc_rsn) */
+/* the network remembered is wanted (at the start, wifi on, a join that
+   worked): while not connected, joined again every 20 s (retry_join);
+   wifi disconnect and wifi off say it is not */
+static int want_join;
+static long next_join;
 /* the last join's outcome: E_SET_SSID's status (-1 none yet), the reason
    of the last deauthentication or disassociation (0 none) */
 static int ssid_status = -1, last_reason;
@@ -620,7 +626,11 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_LINK:
     link_up = flags & 1;
-    mynos_log("wifid: [%lds] link %s (reason %u)\n", secs(), link_up ? "up" : "down", reason);
+    if (link_up) assoc_ie_asked = 0;   /* (a new association: its element asked again) */
+    /* (the event's address, at 24: the access point's, which of a
+       network's several the firmware chose) */
+    mynos_log("wifid: [%lds] link %s (reason %u, %02x:%02x:%02x:%02x:%02x:%02x)\n", secs(),
+              link_up ? "up" : "down", reason, ev[24], ev[25], ev[26], ev[27], ev[28], ev[29]);
     if (!link_up) keyed = 0;
     break;
   case E_PSK_SUP:
@@ -666,6 +676,31 @@ static int set_key(int index, const unsigned char * key, int len, const unsigned
   return set_var("wsec_key", k, sizeof k);
 }
 
+/* the RSN element of the association just made, as the firmware sent
+   it (brcmfmac's brcmf_get_assoc_ies: "assoc_info", the request's IEs'
+   length, then "assoc_req_ies"), for message 2 (wpa_assoc_ie); logged,
+   once an association (assoc_ie_asked: above) */
+static void assoc_rsn(void)
+{
+  unsigned char info[512], ies[512];
+  int n, i;
+  assoc_ie_asked = 1;
+  /* (the firmware's wl_assoc_info is longer than its two lengths: asked
+     with a short buffer it answers -14, too short; brcmfmac asks 512) */
+  if (get_var("assoc_info", info, sizeof info) < 0) return;
+  n = (int)(info[0] | info[1] << 8 | info[2] << 16 | (unsigned int)info[3] << 24);
+  if (n <= 0 || n > (int)sizeof ies || get_var("assoc_req_ies", ies, n) < 0) return;
+  for (i = 0; i + 2 <= n && i + 2 + ies[i + 1] <= n; i += 2 + ies[i + 1])
+    if (ies[i] == 0x30) {
+      char hex[3 * 64 + 1];
+      int j, l = 2 + ies[i + 1];
+      for (j = 0; j < l && j < 64; j++) snprintf(hex + 3 * j, 4, " %02x", ies[i + j]);
+      mynos_log("wifid: the association's RSN element:%s\n", hex);
+      wpa_assoc_ie(ies + i, l);
+      return;
+    }
+}
+
 static void handle_eapol(void)
 {
   static unsigned char reply[300], f[600];
@@ -680,6 +715,7 @@ static void handle_eapol(void)
     }
     neapol--;
     memset(&k, 0, sizeof k);
+    if (!assoc_ie_asked) assoc_rsn();
     r = wpa_eapol(f, fl, reply, &n, &k);
     if (r & WPA_REPLY) send_data(reply, n);
     {
@@ -1201,8 +1237,11 @@ static void do_operation(void)
       mynos_log("wifid: the Wi-Fi turned on\n");
       if (env_ssid[0] && join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
       err[0] = 0;
+      want_join = env_ssid[0] != 0;
+      next_join = secs() + 20;
     }
   } else if (what == OP_OFF) {
+    want_join = 0;
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
@@ -1214,12 +1253,14 @@ static void do_operation(void)
     }
   } else if (what == OP_SCAN) scan(0);
   else {
+    want_join = 0;                       /* (disconnect; a join says again below) */
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
     pthread_mutex_unlock(&qlock);
     if (what == OP_JOIN) {
       r = join(ssid, pass, err, sizeof err);
+      if (r == 0) { want_join = 1; next_join = secs() + 20; }
       if (r == 0 && (strcmp(env_ssid, ssid) || strcmp(env_pass, pass))) {
         snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
         snprintf(env_pass, sizeof env_pass, "%s", pass);
@@ -1265,6 +1306,17 @@ static void service_loop(void)
     if (neapol) handle_eapol();
     send_queued();
     do_operation();
+    /* the network remembered, not connected (the start's tries refused,
+       an access point that dropped us, rebooted): joined again every
+       20 s, as wpa_supplicant goes on trying (the Pi 500's router held
+       its previous connection more than 90 s after a reboot) */
+    if (want_join && enabled && env_ssid[0] && !CONNECTED() && secs() >= next_join) {
+      char err[96];
+      mynos_log("wifid: \"%s\" not connected: joining it again\n", env_ssid);
+      leave();
+      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      next_join = secs() + 20;
+    }
     deadline(&t, 5);
     pthread_mutex_lock(&qlock);
     if (!txq.n && op == OP_NONE) pthread_cond_timedwait(&work, &qlock, &t);
@@ -1274,7 +1326,9 @@ static void service_loop(void)
 
 /* ---- the board ---- */
 
-/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4 */
+/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4;
+   0x17 a Pi 5, 0x18 a CM5, 0x19 a 500 (their CYW43455 the same, on the
+   BCM2712's SDIO2: sdio.c) */
 static int board_type(void)
 {
   unsigned int rev;
@@ -1292,8 +1346,9 @@ int main(void)
   char name[64], ver[256];
   const char * chip;
   struct core * arm, * d11;
-  if (type != 0x11 && type != 0x13 && type != 0x14) {
-    mynos_log("wifid: not a Raspberry Pi 4, 400 or CM4: no Wi-Fi driven\n");
+  if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
+      type != 0x19) {
+    mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500 or CM5: no Wi-Fi driven\n");
     return 0;                          /* by choice: init does not start it again */
   }
   /* (the device tree's word: QEMU's raspi4b, whose firmware gives none,
@@ -1422,7 +1477,24 @@ int main(void)
     scan(1);
     if (env_ssid[0]) {
       char err[96];
-      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      int tries;
+      /* the network remembered: as wifi connect joins it (leave first),
+         again if refused, for a minute and a half. After a reboot an
+         access point may still hold this Pi's previous connection (it
+         was not ended: the power cut, the system restarted): it drops
+         the new one after the handshake's message 2 ("the previous
+         authentication no longer valid", reason 2) until it lets the
+         old one go, some 30 s on the Pi 500's network; a passphrase
+         that is wrong is refused as long */
+      mynos_log("wifid: /disk/wifi.env: \"%s\", a passphrase of %d characters\n",
+                env_ssid, (int)strlen(env_pass));
+      for (tries = 0; tries < 6; tries++) {
+        if (tries) { leave(); mynos_sleep(3000000); }
+        if (join(env_ssid, env_pass, err, sizeof err) == 0) break;
+        mynos_log("wifid: %s\n", err);
+      }
+      want_join = 1;                     /* (then every 20 s, service_loop) */
+      next_join = secs() + 20;
     } else
       mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
                 "SSID=, PASSPHRASE=, COUNTRY=)\n");

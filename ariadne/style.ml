@@ -2369,7 +2369,43 @@ let rule_memo_lock = Mutex.create ()
 let scripted_text : (string -> bool) ref = ref (fun _ -> false)
 let scripted_rules : (string -> string array option) ref = ref (fun _ -> None)
 
-let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
+(* Large sheets' parses kept from page to page, by their text (base,
+   media and origin with it): a page loaded again, or another of the same
+   site, parses them no more (YouTube's 4 MB, 2 s of each load before its
+   first screen on AArch64). The oldest dropped past [sheet_cache_max]
+   bytes of text. Not a sheet a script changes (rule_memo's). A parse
+   shared by pages: nothing changes a sheet once parsed (number makes new
+   rules). ARIADNE_SHEET_CACHE=0: none, for a comparison *)
+let sheet_cache_min = 64 * 1024
+let sheet_cache_max = if Sys.getenv_opt "ARIADNE_SHEET_CACHE" = Some "0" then 0 else 8 * 1024 * 1024
+let sheet_cache : (string, sheet) Hashtbl.t = Hashtbl.create 16
+let sheet_cache_keys : string Queue.t = Queue.create ()
+let sheet_cache_bytes = ref 0
+let sheet_cache_lock = Mutex.create ()
+
+let rec parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
+  if memo <> None || String.length text < sheet_cache_min || sheet_cache_max = 0 || !scripted_text text
+  then parse_sheet_unnumbered_ ~origin ?base ?media ?memo text
+  else begin
+    let key = (match origin with Author -> "a" | _ -> "u") ^ Option.value base ~default:"" ^ "\000"
+              ^ Option.value media ~default:"" ^ "\000" ^ text in
+    match Mutex.protect sheet_cache_lock (fun () -> Hashtbl.find_opt sheet_cache key) with
+    | Some s -> s
+    | None ->
+      let s = parse_sheet_unnumbered_ ~origin ?base ?media text in
+      Mutex.protect sheet_cache_lock (fun () ->
+          if not (Hashtbl.mem sheet_cache key) then begin
+            Hashtbl.replace sheet_cache key s; Queue.push key sheet_cache_keys;
+            sheet_cache_bytes := !sheet_cache_bytes + String.length key;
+            while !sheet_cache_bytes > sheet_cache_max && not (Queue.is_empty sheet_cache_keys) do
+              let k = Queue.pop sheet_cache_keys in
+              Hashtbl.remove sheet_cache k; sheet_cache_bytes := !sheet_cache_bytes - String.length k
+            done
+          end);
+      s
+  end
+
+and parse_sheet_unnumbered_ ?(origin = Author) ?base ?media ?memo text =
   let media_s = media in
   let media = match media with
     | Some m when String.trim m <> "" -> [ Css.parse_values m ]

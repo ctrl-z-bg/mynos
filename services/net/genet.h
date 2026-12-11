@@ -10,7 +10,8 @@
 */
 
 /* A Raspberry Pi 4's Ethernet, GENET (genet.c), with the same calls as
-   the NE2000's (ne2k.h): netd uses whichever card it finds. */
+   the NE2000's (ne2k.h): netd uses whichever card it finds. On a Pi 5
+   the same calls drive the RP1's Cadence GEM (gem.c). */
 
 #ifndef __GENET_H__
 #define __GENET_H__
@@ -34,5 +35,17 @@ int genet_recv(void * buf);
 
 /* the GENET interrupted: acknowledged, its line unmasked again */
 void genet_ack(void);
+
+/* without an interrupt (*irq -1: a Pi 5's GEM): whether a received frame
+   waits, for netd's poller */
+int genet_pending(void);
+
+/* the RP1's GEM (gem.c): the same calls, a Pi 5's */
+int gem_init(unsigned char mac[6], int * irq);
+int gem_link(void);
+int gem_check_link(void);
+int gem_send(const void * frame, unsigned int len);
+int gem_recv(void * buf);
+int gem_pending(void);
 
 #endif

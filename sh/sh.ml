@@ -314,7 +314,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
 (* ---- built-in commands ---- *)
 
 let builtins = [ "cd"; "pwd"; "cat"; "head"; "tail"; "ls"; "cp"; "mv"; "rm"; "mkdir";
-                 "rmdir"; "touch"; "env"; "which"; "sleep";
+                 "rmdir"; "touch"; "md5sum"; "env"; "which"; "sleep";
                  "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
 let is_builtin name = List.mem name builtins
@@ -397,7 +397,7 @@ let copy src dst =
 let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
-     mkdir rmdir touch \
+     mkdir rmdir touch md5sum \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -457,15 +457,36 @@ let resolve n host = if is_address host then host else Net.call n (Net.Resolve h
 
      wifi                              connected or not, to which network
      wifi scan                         the networks in range
-     wifi connect NAME [PASSPHRASE]    join one (WPA2; open without a
-                                       passphrase), remembered in
-                                       /disk/wifi.env for the next start
+     wifi connect NAME [PASSPHRASE]    join one (WPA2), remembered in
+                                       /disk/wifi.env for the next start;
+                                       without PASSPHRASE it is asked, not
+                                       shown (out of the shell's reach and
+                                       of its history; Enter: an open one)
      wifi disconnect                   leave it
      wifi off, wifi on                 the Wi-Fi turned off (nothing joined:
                                        a cable plugged in is taken), or on
                                        (the network remembered joined) *)
 
 let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]"
+
+(* the passphrase asked, not shown: what is typed goes to wifid as it is
+   (no $, quotes, spaces read by the shell) and stays out of
+   .sh_history; "" for an open network *)
+let read_passphrase ssid =
+  Printf.printf "passphrase for %s (Enter: an open network): %!" ssid;
+  let line =
+    if Sys.getenv_opt "MYNOS_STDIN" <> None then In_channel.input_line stdin
+    else begin
+      Mynos.console_mode ~canon:true ~echo:false ();
+      Fun.protect ~finally:(fun () -> Mynos.console_mode ~canon:true ~echo:true ())
+        (fun () -> In_channel.input_line stdin)
+    end in
+  print_newline ();
+  match line with
+  | None -> ""
+  | Some l ->
+    let n = String.length l in
+    if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l
 
 let wifi out args =
   let run w = match args with
@@ -506,7 +527,7 @@ let wifi out args =
            l);
       0
     | "connect" :: ssid :: ([] | [ _ ] as rest) ->
-      let pass = match rest with [ p ] -> p | _ -> "" in
+      let pass = match rest with [ p ] -> p | _ -> read_passphrase ssid in
       if pass <> "" && (String.length pass < 8 || String.length pass > 63) then begin
         error "wifi: a WPA2 passphrase is 8 to 63 characters"; 2
       end else begin
@@ -571,8 +592,8 @@ let ask_context () =
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
     "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
-     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
-     export unset env which source free nproc clear help exit true false; \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch md5sum (FILE...: \
+     each one's MD5, as Linux's md5sum) export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
@@ -720,6 +741,11 @@ let rec builtin name args (io : Script.io) out =
    | "rmdir", _ -> each Sys.rmdir
    | "touch", _ ->
      each (fun f -> close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
+   | "md5sum", _ :: _ ->
+     (* each file's MD5, as Linux's md5sum prints it ("HASH  FILE"):
+        a copy checked against its original, on another machine too
+        (Digest: OCaml's, in C) *)
+     each (fun f -> Printf.fprintf out "%s  %s\n" (Digest.to_hex (Digest.file f)) f)
    | "env", _ ->
      let l = Hashtbl.fold (fun k v acc -> (k ^ "=" ^ v) :: acc) vars [] in
      List.iter (fun s -> output_string out (s ^ "\n")) (List.sort compare l)

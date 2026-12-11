@@ -16,7 +16,9 @@
 #     the kernel looks, the UART on;
 #   - kernel8.img (tools/build-aarch64.sh), README.TXT;
 #   - wifi/: the Pi 400's Wi-Fi chip's (CYW43456) firmware, its CLM and
-#     its board's NVRAM, for wifid (btq.9), from github.com/RPi-Distro/
+#     its board's NVRAM, for wifid (btq.9), and the Pi 4 B's, 5's and
+#     500's (CYW43455: the files their raspberrypi,* names link to, the
+#     "standard" firmware), from github.com/RPi-Distro/
 #     firmware-nonfree at WIFI_COMMIT, checked against the sums below,
 #     kept in build/raspi-firmware/wifi-WIFI_COMMIT. Synaptics's licence
 #     (that repository's debian/copyright, "Synaptics"): reproduced and
@@ -56,7 +58,16 @@ FW_TAG=1.20260915
 fw=$root/build/raspi-firmware/$FW_TAG
 WIFI_COMMIT=b1833f18a816cf8fd73ca86e27f9eecea11bf991
 wifi=$root/build/raspi-firmware/wifi-$WIFI_COMMIT
-wifi_files="brcmfmac43456-sdio.bin brcmfmac43456-sdio.txt brcmfmac43456-sdio.clm_blob"
+wifi_files="brcmfmac43456-sdio.bin brcmfmac43456-sdio.txt brcmfmac43456-sdio.clm_blob
+brcmfmac43455-sdio.bin brcmfmac43455-sdio.txt brcmfmac43455-sdio.clm_blob"
+# a file's place in that repository (debian/added-firmware/)
+wifi_src() {
+    case $1 in
+    brcmfmac43455-sdio.bin) echo cypress/cyfmac43455-sdio-standard.bin ;;
+    brcmfmac43455-sdio.clm_blob) echo cypress/cyfmac43455-sdio.clm_blob ;;
+    *) echo "brcm/$1" ;;
+    esac
+}
 files="bootcode.bin start.elf fixup.dat bcm2710-rpi-3-b.dtb bcm2710-rpi-3-b-plus.dtb
 bcm2710-rpi-zero-2-w.dtb start4.elf fixup4.dat bcm2711-rpi-4-b.dtb bcm2711-rpi-400.dtb
 bcm2712-rpi-5-b.dtb bcm2712d0-rpi-5-b.dtb bcm2712-rpi-500.dtb overlays/disable-bt.dtbo"
@@ -101,13 +112,16 @@ for f in $wifi_files; do
     [ -s "$wifi/$f" ] && continue
     echo "make-sd-raspi.sh: downloading $f (RPi-Distro firmware-nonfree)" >&2
     curl -fsSL -o "$wifi/$f.part" \
-        "https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/$WIFI_COMMIT/debian/added-firmware/brcm/$f"
+        "https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/$WIFI_COMMIT/debian/added-firmware/$(wifi_src "$f")"
     mv "$wifi/$f.part" "$wifi/$f"
 done
 (cd "$wifi" && sha256sum -c --quiet) <<'SUMS'
 dc4429f13b59f8c271e940c28b2a197455a8e02270fcc7a2f9036aa1e4c739fb  brcmfmac43456-sdio.bin
 44e0bb322dc1f39a4b0a89f30ffdd28bc93f7d7aaf534d06d229fe56f6198194  brcmfmac43456-sdio.txt
 2dbd7d22fc9af0eb560ceab45b19646d211bc7b34a1dd00c6bfac5dd6ba25e8a  brcmfmac43456-sdio.clm_blob
+eaff8d2b6d2501bb5c477ba343900c7487af915898eac13bc91b33b1285dadce  brcmfmac43455-sdio.bin
+ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d  brcmfmac43455-sdio.txt
+9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1  brcmfmac43455-sdio.clm_blob
 SUMS
 
 # (the work in the repository's tmp/: the build container sees it)
@@ -133,6 +147,9 @@ hdmi_force_hotplug=1
 # the PCIe to the RP1 (its USB: the keyboard) left up by the firmware for
 # MyNOS (mynos-lm9z.3)
 pciex4_reset=0
+# its own screen 32 bits a pixel (its default 16): MyNOS cannot change
+# it once booted, and draws on it as the firmware leaves it (mynos-lm9z)
+framebuffer_depth=32
 [all]
 CFG
 printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /disk.\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"

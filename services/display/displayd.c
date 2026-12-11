@@ -298,11 +298,13 @@ static unsigned int * pifb_map;
 
 static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
 
+static int pifb16;                       /* a Pi 5's firmware's: 16 bits a pixel */
 static int pifb_mode(void)
 {
   unsigned long out[3];
   if (mynos_piScreen(0, W, H, out) != 0) return -1;
-  if (out[2] != (unsigned long)W * 4) {    /* rows padded: not this simple drawing */
+  pifb16 = out[2] == (unsigned long)W * 2; /* (a Pi 5's, RGB565: converted at the copy) */
+  if (out[2] != (unsigned long)W * 4 && !pifb16) {   /* rows padded: not this simple drawing */
     mynos_piScreen(1, 0, 0, NULL);
     return -1;
   }
@@ -330,10 +332,13 @@ static int pifb_size(int * w, int * h)
 
 #ifdef __aarch64__
 /* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
-   config.txt says hdmi_blanking=1; refused, the picture is black */
+   config.txt says hdmi_blanking=1; refused, the picture is black. Not a
+   Pi 5's: its firmware never answered it (the screensaver's screen_off
+   froze the Pi 500, the kernel waiting on its mailbox, mynos-lm9z) */
 static void pifb_blank(int on)
 {
   unsigned int b[7] = { sizeof b, 0, 0x40002, 4, 0, on ? 1 : 0, 0 };
+  if (mynos_piDevices() & MYNOS_PI_RP1) return;
   mynos_piFirmware(b, sizeof b);
 }
 #else
@@ -346,6 +351,7 @@ static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
+static int pifb16;
 #endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
@@ -1348,7 +1354,15 @@ static void compose(int x0, int y0, int x1, int y1)
   if (net_open) draw_net();
   draw_pointer();
   }
-  if (!screen_dark) {
+  if (!screen_dark && pifb16 && fb == pifb_map) {
+    for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
+      unsigned short * d = (unsigned short *)fb + y * W + x0;
+      const unsigned int * p = back + y * W + x0;
+      int x;
+      for (x = x0; x < x1; x++, p++)
+        *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
+    }
+  } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
       memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
@@ -1362,7 +1376,7 @@ static void set_dark(int on)
   screen_dark = on;
   if (on) igfx_cursor_hide();
   if (on) {
-    memset(fb, 0, (size_t)W * H * 4);
+    memset(fb, 0, (size_t)W * H * (pifb16 && fb == pifb_map ? 2 : 4));
     if (vgpu) vgpu_flush(0, 0, W, H);
   }
   if (pifb) pifb_blank(on);
@@ -3334,7 +3348,7 @@ int main(void)
     pifb = 1;
     lfb = 0;
     vram = 64UL << 20;          /* (the firmware says no if it has less) */
-    if (pifb_size(&fw, &fh) == 0) {        /* a PC's: the firmware's mode */
+    if (pifb_size(&fw, &fh) == 0) {        /* a PC's, a Pi 5's: the firmware's mode */
       pifb_fixed = 1;
       W = fw; H = fh;
       vram = (unsigned long)fw * fh * 4;

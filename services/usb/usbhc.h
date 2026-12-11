@@ -61,6 +61,12 @@ struct dev {
      bytes. Offsets in bits from the report's start (its id's byte
      included) */
   int m_ok, m_id, m_btn, m_nbtn, m_x, m_xs, m_y, m_ys, m_w, m_ws;
+  int m_abs;                          /* its X absolute (a tablet's, a digitizer's) */
+  /* a keyboard's pointer on another of its interfaces (a wireless
+     keyboard's trackpad, on the same receiver): its endpoint (0 none),
+     its report's bytes, its last report, its last transfer's failure */
+  int ep2_addr, intr2_len, halted2;
+  unsigned char * report2;
   struct dev * hub;                   /* the hub it is on (NULL: a root port) */
   int hub_port;                       /* its port there */
   int gone;                           /* unplugged (or never attached): its entry free */
@@ -72,6 +78,7 @@ struct dev {
   unsigned char * cfg;                /* its configuration's descriptors */
   int cfg_len, config, configured;
   int own_iface;                      /* the interface usbd itself uses, or -1 */
+  int own_iface2;                     /* and a keyboard's pointer's, or -1 */
   int holder[32];                     /* an interface's process, by its number; 0 none */
   int alt[32];                        /* an interface's alternate setting now */
   int nconfigs;                       /* its configurations (the device descriptor's) */
