@@ -984,11 +984,31 @@ static void thread_time_checks(void) {
 #define FC_ROUNDS 150
 #define FC_PAGES 24
 static int fc_chan, fc_result;
+/* the main thread looks for this thread in recv (the channel then busy,
+   below), and while it looks the channel is busy for this thread: it
+   tries again */
 static void * fc_wait(void * arg) {
   mynos_msg_t * m = NULL;
-  fc_result = mynos_recv(fc_chan, &m, 0, 0);
+  while ((fc_result = mynos_recv(fc_chan, &m, 0, 0)) == MYNOS_ERR_BUSY)
+    mynos_sleep(1000);
   if (m) mynos_freeMsg(&m);
   return arg;
+}
+/* the thread is in recv when the channel is locked: a recv with a short
+   timeout then says busy. Until mynos-pzu8 a fixed 300 microseconds
+   stood for this: under load the thread came later, its recv found the
+   channel gone (invalid, not broken) and the check failed */
+static int fc_waiting(void) {
+  int r, tries;
+  for (tries = 0; tries < 5000; tries++) {
+    mynos_msg_t * m = NULL;
+    r = mynos_recv(fc_chan, &m, 0, 1);
+    if (m) mynos_freeMsg(&m);
+    if (r == MYNOS_ERR_BUSY) return 1;
+    if (r != MYNOS_ERR_EXPIRED) return 0;
+    mynos_sleep(1000);
+  }
+  return 0;
 }
 static int fc_hear(int c) {
   mynos_msg_t * m = NULL;
@@ -999,6 +1019,7 @@ static int fc_hear(int c) {
 
 static void freed_channel_checks(void) {
   int ctl = mynos_allocPort(), port = mynos_allocPort(), i, k, cc, broken = 0, st = -1;
+  int late = 0, other = 0, last = 0;
   pid_t child = fork();
   if (child == 0) {
     cc = mynos_connectToPort(ctl);
@@ -1029,19 +1050,23 @@ static void freed_channel_checks(void) {
     if ((fc_chan = mynos_listenPort(port)) < 0 || fc_hear(fc_chan) < 0) break;
     fc_result = 1;
     pthread_create(&t, NULL, fc_wait, NULL);
-    mynos_sleep(300);
+    if (!fc_waiting()) late++;
     mynos_freeChannel(fc_chan);
     mynos_send(cc, "x", 1, 0);
     pthread_join(t, NULL);
     if (fc_result == MYNOS_ERR_BROKEN) broken++;
+    else { other++; last = fc_result; }
     if (fc_hear(cc) < 0) break;
   }
   waitpid(child, &st, 0);
   mynos_freeChannel(cc);
   mynos_freePort(port);
   mynos_freePort(ctl);
+  if (i != FC_ROUNDS || broken != FC_ROUNDS || late || st != 0)
+    printf("abi: freed channel: %d rounds, %d broken, %d other (last %d), "
+           "%d not seen waiting, child %d\n", i, broken, other, last, late, st);
   check("a channel freed while a thread waits on it: told, nothing else touched",
-        i == FC_ROUNDS && broken == FC_ROUNDS && st == 0);
+        i == FC_ROUNDS && broken == FC_ROUNDS && !late && st == 0);
 }
 
 #if defined(__i386__) || defined(__x86_64__)

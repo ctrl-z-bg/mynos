@@ -129,7 +129,12 @@ trusted).
 
 The **MyNOS network** window shows the hub (its last handshake, what
 went each way) and each member, pinged every 5 seconds: green and its
-round trip, or red, silent.
+round trip, or red, silent. A click on a member shows what it shares,
+each service with **Import** (`ipc import`), **Remove** once imported
+(`ipc unimport`); **Share files** and **Share screen** share this
+machine's (they start `sshd` and `ipcd`; a click on a member starts only
+`ipcd`). The Services window lists an imported service as `NAME/SERVICE`
+once it answers (another machine's may take a few seconds: **Refresh**).
 
 ## 5. Invite, remove, leave
 

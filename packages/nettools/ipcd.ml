@@ -967,6 +967,7 @@ let serve_client machine service pc =
   (try Mynos.free_channel pc with Mynos.Error _ -> ())
 
 let imports : (string * (string * string)) list ref = ref []   (* proxy, (machine, service) *)
+let import_ports : (string, int) Hashtbl.t = Hashtbl.create 8  (* proxy, its port *)
 
 let proxy_name machine service = machine ^ "/" ^ service
 
@@ -980,16 +981,40 @@ let import machine service =
   else begin
     let port = try Mynos.register name
       with Mynos.Error _ -> failwith ("exists: the name " ^ name ^ " is taken") in
-    locked lock (fun () -> imports := (name, (machine, service)) :: !imports);
+    locked lock (fun () ->
+        imports := (name, (machine, service)) :: !imports;
+        Hashtbl.replace import_ports name port);
+    let live () = locked lock (fun () -> Hashtbl.find_opt import_ports name = Some port) in
     ignore (Thread.create (fun () ->
-        while true do
+        (* until unimport frees the port *)
+        while live () do
           match Mynos.listen port with
           | pc -> ignore (Thread.create (fun () -> serve_client machine service pc) ())
-          | exception e -> warn (name ^ ": " ^ message e); Thread.delay 1.0
+          | exception e -> if live () then (warn (name ^ ": " ^ message e); Thread.delay 1.0)
         done) ());
     log ("imported " ^ name);
     name
   end
+
+(* an import taken back (mynos-txii): the name given back to the registry,
+   its port freed (no new client; those connected go on until they end),
+   its line gone from /disk/ipc/imports *)
+let unimport machine service =
+  let name = proxy_name machine service in
+  match locked lock (fun () -> Hashtbl.find_opt import_ports name) with
+  | None -> failwith (Printf.sprintf "not_found: %s is not imported here" name)
+  | Some port ->
+    (try Registry.call (Registry.Unregister name) with _ -> ());
+    locked lock (fun () ->
+        Hashtbl.remove import_ports name;
+        imports := List.remove_assoc name !imports);
+    (try Mynos.free_port port with Mynos.Error _ -> ());
+    let keep = List.filter (fun l -> Ipc_disc.words l <> [ machine; service ]) (Ipc_disc.read_lines imports_file) in
+    if List.length keep <> List.length (Ipc_disc.read_lines imports_file) then
+      (try Out_channel.with_open_bin imports_file (fun oc ->
+           List.iter (fun l -> output_string oc (l ^ "\n")) keep)
+       with Sys_error _ -> ());
+    log ("unimported " ^ name)
 
 (* the windows of programs that ended, closed on their machines *)
 let reaper () =
@@ -1042,6 +1067,7 @@ type _ request =
   | Me : (string * string) request
   | Trust : string -> (string * string) request
   | Accept : string -> unit request
+  | Unimport : string * string -> unit request
 
 module Protocol = struct
   let id = "ipc/1"
@@ -1073,7 +1099,9 @@ module Protocol = struct
                          code both machines show, and its key's fingerprint."
         Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
       request 7 "accept" "Pairing, second half, once the code was the same on both: the \
-                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit ]
+                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit;
+      request 8 "unimport" "Take an import back: the proxy name MACHINE/SERVICE unregistered \
+                            here (programs connected go on until they end)." import_a Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -1092,6 +1120,7 @@ module Protocol = struct
     | Me -> case 5
     | Trust m -> case 6; Wire.write w Wire.string m
     | Accept m -> case 7; Wire.write w Wire.string m
+    | Unimport (m, sv) -> case 8; Wire.write w import_a (m, sv)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -1103,6 +1132,7 @@ module Protocol = struct
     | 5 -> Request Me
     | 6 -> Request (Trust (Wire.read r Wire.string))
     | 7 -> Request (Accept (Wire.read r Wire.string))
+    | 8 -> let m, sv = Wire.read r import_a in Request (Unimport (m, sv))
     | n -> raise (Wire.Error (Printf.sprintf "ipc: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -1114,6 +1144,7 @@ module Protocol = struct
     | Me -> Wire.(pair string string)
     | Trust _ -> Wire.(pair string string)
     | Accept _ -> Wire.unit
+    | Unimport _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -1143,6 +1174,7 @@ let handle : I.handler = { handle = fun (type a) _caller (r : a request) : a ->
     | Accept m -> accept m
     | Exports -> List.map (fun (s, m) -> s, mode_name m) (exports ())
     | Import (m, s) -> import m s
+    | Unimport (m, s) -> unimport m s
     | List m -> list m
     | Imports ->
       List.rev_map (fun (n, (m, s)) -> n, m, s) (locked lock (fun () -> !imports)) }
