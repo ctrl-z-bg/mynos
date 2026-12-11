@@ -270,27 +270,37 @@ def rock():
     return g
 
 # decorations (mynos-4zav.23): what the labyrinth keeps. A skeleton on the
-# floor: a hero before Theseus, lying across the cell (its long diagonal,
-# the screen's level), drawn by hand: the skull and its eyes, the ribs, the
-# spine, the legs, an arm flung out; its bones lit on the dark slab, head
-# left (or right: turned)
+# floor: a hero before Theseus, on his back, head at the slab's far point
+# (the owner's: human, not a fish's bones): the skull and its eyes and
+# teeth, the neck, a ribcage (its ribs across), the spine, the pelvis, an
+# arm raised by the head, the other flung out, a leg straight, one bent;
+# its bones lit on the dark slab. Drawn by hand on the slab's lines 12 to
+# 27; the second as in a mirror
 SKELETON = [
-".XXX....................",
-"XXXXX..X.X.X............",
-"X-X-X.X.X.X.X.XX........",
-"XXXXXXXXXXXXXXXXXXXXXX..",
-".X.X..X.X.X.X.XX..XXXXX.",
-".......X.X.X........XX.X",
-"..XXXXX..........XX.....",
-".X...............X.X...."]
+"................................",  # 12
+"..............XXXX..............",  # 13 skull
+".............XXXXXX.............",  # 14
+"........X....X-XX-X.............",  # 15 eyes; a hand raised
+"........X.....X--X..............",  # 16 jaw, teeth
+".........X.....XX...............",  # 17 neck
+"..........XXXXXXXXXXXXX.........",  # 18 shoulders; the other arm out
+"............XX-X-XX....XX.......",  # 19 ribs
+"............X-X-X-X......XX.....",  # 20
+".............XX-XX..............",  # 21
+"...............X................",  # 22 spine
+".............XXXXX..............",  # 23 pelvis
+"............X.....XX............",  # 24 thighs: one straight, one bent
+"............X.......X...........",  # 25 shins
+".............X....X.............",  # 26 feet
+"................................"]  # 27
 def skeleton(turn=False):
     g = floor(stipple=False)
-    for y, row in enumerate(SKELETON):
+    for k, row in enumerate(SKELETON):
         for x, c in enumerate(row):
-            px = 31 - (x + 6) if turn else x + 6
-            if c == 'X':
-                assert g[y + 16][px] != '.', (x, y)      # all of him on the slab
-                g[y + 16][px] = 'X'
+            if c == '.': continue
+            px = 31 - x if turn else x
+            assert g[12 + k][px] != '.', (px, 12 + k)    # all of him on the slab
+            g[12 + k][px] = c
     return g
 
 # a pithos: one of the palace's great storage jars, standing on the floor:

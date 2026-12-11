@@ -1038,19 +1038,20 @@ proc duel_over(won: bool) bank 4:
         if lives == 0: go Over
         else: go Fight
 
-# the owner's cards (2026-12-11), red on black: his chamber's threshold,
+# the owner's cards (2026-12-11), bright yellow on black (red read poorly), their call white: his chamber's threshold,
 # before the duel; the palace trembling, before the escape (her thread's
 # line only if it reaches his chamber), in the home. SPACE, or a while,
 # goes on
 screen Chamber:
     after 1: log "chamber"
-    color light_red on black
+    color light_yellow on black
     text center 4, "AS THESEUS CROSSES"
     text center 5, "THE THRESHOLD OF THE CHAMBER,"
     text center 6, "THE NOISE, THE SMELL, THE FEAR"
     text center 7, "BECOME OVERWHELMING."
     text center 10, "THIS IS THE DOMAIN OF ASTERION,"
     text center 11, "THE MINOTAUR OF KNOSSOS!"
+    color white on black
     text center 15, "PREPARE FOR THE FIGHT"
     color white on black
     after 300 or fire after 25: go Fight
@@ -1058,15 +1059,16 @@ screen Chamber:
 screen Shaking:
     enter:
         if not short:
-            color light_red on black
+            color light_yellow on black
             text center 16, "FOLLOW ARIADNE'S THREAD."
             color white on black
     after 1: log "shaking"
-    color light_red on black
+    color light_yellow on black
     text center 4, "WITH THE DEATH OF ASTERION,"
     text center 5, "THE VERY FOUNDATIONS OF"
     text center 6, "THE PALACE BEGIN TO TREMBLE."
     text center 10, "THE LABYRINTH IS COLLAPSING!"
+    color white on black
     text center 18, "RUN, THESEUS, RUN!"
     color white on black
     after 300 or fire after 25: go Escape
