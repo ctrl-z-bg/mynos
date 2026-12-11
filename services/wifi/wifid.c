@@ -834,15 +834,6 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
       if (!strcmp((char *)bsses[i].ssid, ssid) && bsses[i].group) { group = bsses[i].group; break; }
     if (group != 4) mynos_log("wifid: the network's group cipher is %d, not CCMP\n", group);
     wpa_start(ssid, pass, own_mac, group);
-    /* management frames unprotected, as brcmfmac sets it without them
-       ("mfp" 0): the firmware's own RSN element for the association
-       then says so, as ours in the handshake's message 2 does. A network
-       of several access points, some WPA3's transition mode: the
-       firmware's MFP capable element went with ours saying not, and
-       those dropped the Pi after message 2 (reason 2), the others took
-       it: a join at the start failed or not by the one chosen */
-    if (set_var("mfp", (const unsigned char *)"\0\0\0\0", 4) < 0)
-      mynos_log("wifid: mfp not set (an older firmware)\n");
     set_int(C_SET_WSEC, 4);            /* AES */
     set_int(C_SET_WPA_AUTH, 0x80);     /* WPA2-PSK */
     rsn = wpa_ie(&rl);
