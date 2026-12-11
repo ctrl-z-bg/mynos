@@ -1424,7 +1424,21 @@ static void copy_compare(JSContext * cx, int argc, JSValueConst * argv, JSValueC
 }
 #endif
 
+/* jsd's own time in the DOM's calls, the waits for Ariadne apart: its C,
+   the copy's OCaml (reads answered, writes applied, replies taken in); and
+   the calls made, those answered here with them (jsd totals) */
+static long long tot_native_us;
+static long tot_native_calls;
+static JSValue dom_call_(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv);
 static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
+{
+  long long t0 = now_us(), w0 = dom_us;
+  JSValue r = dom_call_(cx, this, argc, argv);
+  __atomic_fetch_add(&tot_native_us, (now_us() - t0) - (dom_us - w0), __ATOMIC_RELAXED);
+  __atomic_fetch_add(&tot_native_calls, 1, __ATOMIC_RELAXED);
+  return r;
+}
+static JSValue dom_call_(JSContext * cx, JSValueConst this, int argc, JSValueConst * argv)
 {
   struct context * c = JS_GetContextOpaque(cx);
   wire_writer w;
@@ -2448,9 +2462,9 @@ static void watch_owners(int port)
     mynos_sleep(1000UL * 1000);
     if (++tick % 10 == 0 && access("/disk/jsd-totals", F_OK) == 0 && tot_runs != last_runs) {
       last_runs = tot_runs;
-      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes; Ariadne's work on them %lld ms, jsd's %lld ms; %ld writes kept back\n",
+      mynos_log("jsd totals: %ld runs %lld ms: DOM %lld ms (%ld calls to the browser); the copy: %ld reads answered, %ld syncs (%lld ms), %ld changes with a call's answer, %ld nodes; Ariadne's work on them %lld ms, jsd's %lld ms; %ld writes kept back; in the calls, jsd's own %lld ms (%ld calls)\n",
                 tot_runs, tot_run_us / 1000, tot_dom_us / 1000, tot_calls, tot_answered, tot_syncs, tot_sync_us / 1000, tot_piggy, tot_entries,
-                tot_ariadne_us / 1000, tot_apply_us / 1000, tot_batched);
+                tot_ariadne_us / 1000, tot_apply_us / 1000, tot_batched, tot_native_us / 1000, tot_native_calls);
     }
     for (i = 0; i < MAXCTX && !gone; i++) {
       int info, owner = 0;
