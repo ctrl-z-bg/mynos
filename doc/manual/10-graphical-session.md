@@ -24,7 +24,7 @@ service (displayd: QEMU's standard VGA is needed)`.
 
 **A bigger screen.** `gui 1280x800` (or `1600x900`, `1920x1080`...)
 starts the session with the screen at that size, and keeps it in
-`/disk/.display` for the next `gui`; `gui 1600x900 once` does not keep
+`/home/user/.display` for the next `gui`; `gui 1600x900 once` does not keep
 it. `gui sizes` lists the usual sizes this machine holds. A width is a
 multiple of 8, from 800 x 600 up to what the video
 memory holds (QEMU's standard VGA has 16 MB: 1920 x 1080 fits; displayd
@@ -246,9 +246,9 @@ with `&`) opens its window in the session. Games and demos come as
 packages (9.8): `pkg install 2048`, then `2048`, a game written for
 OCaml's `Graphics` (20.6): h, j, k and l slide the tiles, q quits.
 
-![Figure 10-4. A Terminal window: `ls /disk`, then the OCaml toplevel](../screenshots/terminal.png)
+![Figure 10-4. A Terminal window: `ls /home/user`, then the OCaml toplevel](../screenshots/terminal.png)
 
-*Figure 10-4. A Terminal window: `ls /disk`, then the OCaml toplevel.*
+*Figure 10-4. A Terminal window: `ls /home/user`, then the OCaml toplevel.*
 
 ## 10.7 The Clock
 
@@ -305,12 +305,12 @@ windows' consoles), each one about its protocol: `ata0`, `clipboard`,
 
 The menu's **Files** is a file manager:
 
-![Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen](../screenshots/files.png)
+![Figure 10-6. Files on `/home/user`: on the left, the process that serves it; two folders and a file chosen](../screenshots/files.png)
 
-*Figure 10-6. Files on `/disk`: on the left, the process that serves it; two folders and a file chosen.*
+*Figure 10-6. Files on `/home/user`: on the left, the process that serves it; two folders and a file chosen.*
 
 **Step 1.** Click a place on the left: `/` (the RAM disk), `/tmp` (in
-memory) or `/disk` (the FAT disk). Under the places, the window says
+memory) or `/home/user` (the FAT disk). Under the places, the window says
 **which process serves the files you see**, its pid, and whether it is
 written in OCaml or in C: in MyNOS a file is what a service gives over
 IPC.
@@ -366,7 +366,7 @@ opens a picker over their window, to choose a recording:
 
 ```
  ┌─ Open a recording ─────────────────────────────────┐
- │ [/] [/tmp] [/disk] [Up]                 [Filtered] │
+ │ [/] [/tmp] [/home/user] [Up]                 [Filtered] │
  │ / › tmp                                            │
  │   agent.trc                               47 KB    │
  │   last.trace                              12 KB    │
@@ -466,12 +466,12 @@ command of chapter 9, as a process of its own, and shows its output
 under the buttons as it comes; while a package's archive is downloaded
 (the packages it needs too, each in turn), a bar fills there, with the
 package's name and how much of it has arrived. The window keeps answering meanwhile, and
-the result is the same as at `sh`: the programs go to `/disk/bin`, where
+the result is the same as at `sh`: the programs go to `/usr/local/bin`, where
 a Terminal finds them by name. The first time, when there is no copy of
 the index on the disk yet, the window reads it by itself.
 
 To use another repository, write its address in the file
-`/disk/pkg/url` (one line): the window and `pkg` both read it.
+`/usr/local/pkg/url` (one line): the window and `pkg` both read it.
 
 The menu's **Applications** lists the installed packages that open a
 window, under their categories, each with its description: a click
@@ -582,8 +582,8 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
    before the session:
 
    ```
-   mynos:/$ mkdir /disk/ssh
-   mynos:/$ echo alice secret > /disk/ssh/passwd
+   mynos:/$ mkdir /etc/secrets/ssh
+   mynos:/$ echo alice secret > /etc/secrets/ssh/passwd
    mynos:/$ sshd &
    mynos:/$ vncd &
    mynos:/$ gui

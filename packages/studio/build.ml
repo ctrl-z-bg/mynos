@@ -90,8 +90,8 @@ let target ?machine file =
     Filename.remove_extension (zeta_root file) ^ (if first then "" else "-" ^ m) ^ ext m
 
 (* zt, the zeta package's program, as its command zt starts it *)
-let zt_program = "/disk/bin/zeta.byte"
-let zt_argv args = "ocamlrun" :: zt_program :: "/disk/bin/zt" :: args
+let zt_program = "/usr/local/bin/zeta.byte"
+let zt_argv args = "ocamlrun" :: zt_program :: "/usr/local/bin/zt" :: args
 
 (* the compiler, as a process: its messages into [out]; [args] what it
    is asked (by default: build [file] beside it) *)

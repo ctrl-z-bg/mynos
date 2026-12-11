@@ -18,8 +18,8 @@
 #   tools/pkg-build-ocaml-native.sh OUTDIR NAME...
 # (OUTDIR/native/*.tar.gz, OUTDIR/native.json: tools/pkg-publish.sh
 # CLONE OUTDIR publishes them). The program finds its files as its
-# bytecode did (beside it, else in /disk/pkg/NAME): installed in
-# /disk/pkg/NAME/bin, it finds them in /disk/pkg/NAME. Its commands are
+# bytecode did (beside it, else in /usr/local/pkg/NAME): installed in
+# /usr/local/pkg/NAME/bin, it finds them in /usr/local/pkg/NAME. Its commands are
 # given the script's path, as the bytecode's were (SCRIPT_COMMANDS: #!).
 set -eu
 out=${1:?usage: tools/pkg-build-ocaml-native.sh OUTDIR NAME...}

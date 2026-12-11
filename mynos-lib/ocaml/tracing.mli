@@ -19,7 +19,7 @@
     {[
       let t = Tracing.record ~machines:[ "pc" ] ~at_start:ignore
           (fun () -> Mynos.uptime () > until) in
-      Tracing.save "/disk/both.trace" t;
+      Tracing.save "/home/user/both.trace" t;
       print_string (Tracing.to_json t)
     ]} *)
 
@@ -28,7 +28,7 @@
 type _ request =
   | Start : float -> string request
       (** a recording of this whole machine started, lasting at most these
-          seconds: this machine's name (its [/disk/ipc/name]) *)
+          seconds: this machine's name (its [/etc/ipc/name]) *)
   | Stop : unit -> (int * float * int) request
       (** the recording stopped: its size in bytes, the clock's rate
           (kHz), the events lost *)
@@ -49,7 +49,7 @@ type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : spawn:((unit -> unit) -> unit) -> string -> handler -> 'b
 
 val own_name : unit -> string
-(** This machine's name, as the bridge gives it ([/disk/ipc/name]), or
+(** This machine's name, as the bridge gives it ([/etc/ipc/name]), or
     ["here"]. *)
 
 (** {2 Recordings joined} *)

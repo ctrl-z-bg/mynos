@@ -25,7 +25,7 @@ box on the right while they run. Escape quits.
 - *system*: a system call (getpid), an IPC round trip to another
   process (4 bytes and 4 KB), a switch between two threads, a program
   started and waited for, 1 MB written and read on `/tmp` (the RAM file
-  system) and on `/disk` (FAT), a file made and removed.
+  system) and on `/home/user` (FAT), a file made and removed.
 - *net*: a request to the network service (netd), a ping to the
   gateway, TCP through netd to ourselves; the time of a DNS lookup and
   of the packages' index fetched over HTTPS, shown but not scored: they
@@ -43,7 +43,7 @@ apart. The reference: MyNOS 1.0.1 (i386) in QEMU 10.2 with KVM, 2 GB of
 memory, on the PC MyNOS is developed on (x86-64, Linux), the mean of
 three runs.
 
-**The runs** are kept in `/disk/bench/history.json` (the last 50): each
+**The runs** are kept in `/var/bench/history.json` (the last 50): each
 measure shows its change since the last run (`+12%` faster, `-5%`
 slower). `--no-save` keeps none.
 

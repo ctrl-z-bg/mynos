@@ -4884,4 +4884,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   x86_64 381/384, the failures two of this work's (utils 1.5 expected,
   the recorder's open flags), fixed and checked again with lanes e and
   g, and x86_64's spawn, which runs out of its 120 s on `next` too.
+- **2026-12-11** — The hierarchy (mynos-ewyy.2, doc/decisions/filesystem.md
+  step 2, on branch `fs`): the disk is mounted whole at `/mnt/disk0`, its
+  folders bound to `/etc` (`/etc/secrets`), `/home` (`/home/user`, the
+  user's and `HOME`), `/var` and `/usr/local` (`pkg`'s `bin` and `pkg`,
+  the native compiler, the Wi-Fi firmware); `/disk` is gone from every
+  program, script, test, guide and the manual (the book is frozen;
+  JOURNAL, STATUS's log and the decisions keep their history). Where
+  each file went: the decision's table. `tools/disk-folders.sh` makes a
+  disk's folders (`system/disk.img`, the suite's FAT images, the Pi's
+  card, the PC's stick). The Files window, the file picker, sysmonitor,
+  `df` and the FAT case rule read the mount table instead of a list of
+  their own. A disk made before this has none of the folders: the day
+  of the change makes new disks and publishes the packages again.
 

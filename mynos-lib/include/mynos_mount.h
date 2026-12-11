@@ -18,7 +18,7 @@
    Where a path lives: a file service (one that speaks fs/1) and the path
    inside it. Each namespace has its table (a process's namespace is a
    number, its parent's at spawn: mynos_namespace); a request changes or
-   reads the caller's. Paths are absolute ("/disk", "/"); a service's
+   reads the caller's. Paths are absolute ("/home/user", "/"); a service's
    root is "" or one of its folders ("etc").
 
    The reply Ok and the value, or Error and a message starting with

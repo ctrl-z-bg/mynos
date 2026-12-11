@@ -194,7 +194,7 @@ bytecode compiler `ocamlc.byte`, the standard library's `.cmi` files and
 its modules, and the `primitives` list.
 
 **The disk image** `system/disk.img` is the demo's hard disk, mounted at
-`/disk` by `fatfs`:
+`/home/user` by `fatfs`:
 
 ```
   mkfs.fat -C -F 32 -n MYNOS disk.img 262144     a 256 MB FAT32 image
@@ -241,7 +241,7 @@ for a real Pi 3, Zero 2 W, 4 or 400 (`tmp/mynos-raspi.img`, 2 GB;
 `SIZE_MB` for another size): the
 Pi's firmware (downloaded once, at a fixed version, checked), its
 `config.txt`, the kernel and the modules, on one FAT32 partition that is
-also `/disk`. Written to a card (`dd`), it boots on the Pi; its terminal
+also `/home/user`. Written to a card (`dd`), it boots on the Pi; its terminal
 is the UART on GPIO 14 (TX) and 15 (RX), 115200 baud, 3.3 V.
 
 **Native OCaml.** The dev-aarch64 container has a cross `ocamlopt`
@@ -253,8 +253,8 @@ builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
 `ld` (binutils 2.44, downloaded and checked), the native libraries, the
 C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
 15 minutes the first time, seconds after). `tools/make-sd-raspi.sh` runs it
-and puts it on the card's `/disk/ocaml` (`TOOLCHAIN=0`: a card without it); then, on the Pi,
-`/disk/ocaml/bin/ocamlopt prog.ml -o prog`. On x86-64 and on AArch64 in
+and puts it on the card's `/usr/local/ocaml` (`TOOLCHAIN=0`: a card without it); then, on the Pi,
+`/usr/local/ocaml/bin/ocamlopt prog.ml -o prog`. On x86-64 and on AArch64 in
 QEMU the same, by default: a whole `tools/build-x86_64.sh` (whose
 container has a native OCaml for musl) or `tools/build-aarch64.sh` ends
 by building it (`ARCH=x86_64 tools/build-toolchain-mynos.sh`, in
@@ -295,7 +295,7 @@ made anew every time with `system/Makefile`'s recipe (an empty FAT32 and a
 `README.TXT`), never a copy of the developer's `system/disk.img`, which
 holds `llm.env` and their files. They boot as a real PC would:
 `qemu-system-i386 -boot d -cdrom tmp/mynos.iso -m 256`, with
-`-drive file=tmp/mynos-disk.img,format=raw,if=ide,index=0` for `/disk` and
+`-drive file=tmp/mynos-disk.img,format=raw,if=ide,index=0` for `/home/user` and
 `-netdev user,id=n0 -device ne2k_isa,netdev=n0,iobase=0x300,irq=9` for
 the network (`-boot d`: a FAT disk is not bootable, and the BIOS would
 stop on it). GRUB passes a module's arguments after its file name, so
@@ -355,7 +355,7 @@ tests. Its environment:
 **`llm.env`** is a file on the host, in the repository's root, with the
 configuration of the language model providers (`llm.env.example`
 describes it). If it exists and there is a disk, `run-demo.sh` copies it
-into the disk image as `/disk/llm.env`, where `llmd` reads it. It is
+into the disk image as `/etc/secrets/llm.env`, where `llmd` reads it. It is
 listed in `.gitignore`: it holds keys, and never enters the repository.
 
 **The log.** Once user space starts, the kernel writes its messages, and
@@ -554,7 +554,7 @@ a new `VERSION`, so that `pkg list` shows the installed one as older.
 **Trying packages before publishing them.** `PKG=local tools/run-demo.sh`
 serves `tmp/packages` (what `tools/build-all.sh` just built) to MyNOS
 from the host, on port 47120 (`PKG_PORT` another), and writes on the
-disk `/disk/pkg/url`, which names it, and `/disk/pkg/autoupgrade`. At
+disk `/usr/local/pkg/url`, which names it, and `/usr/local/pkg/autoupgrade`. At
 boot `init` runs `pkg boot`, which then does a `pkg upgrade`: every
 installed package whose archive is not the index's (a new version, or
 the same version built again: `installed` keeps the archive's hash) is
@@ -574,7 +574,7 @@ is then a folder, `docs/NAME/` (the README and the pictures); the archive
 keeps the text only, which MyNOS's Markdown viewer shows without them.
 The pictures are made by a script, not by hand: `tools/pkg-shots.sh
 NAME` starts MyNOS headless on a clean disk (with the files of
-`packages/NAME/shots/` in `/disk/NAME/`), installs the package from
+`packages/NAME/shots/` in `/home/user/NAME/`), installs the package from
 `tmp/packages`, opens the graphical session and follows
 `packages/NAME/shots.sh`, which types, clicks and takes the screen with
 the functions the tool's comment lists. A script that sets `AGENT=1`

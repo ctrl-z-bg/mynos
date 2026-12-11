@@ -27,7 +27,7 @@ The kernel does not know what a file is, or a name, or a keyboard
 layout. It moves messages between processes that do.
 
 > **THE MyNOS FACTOR — The kernel does not know what a file is.**
-> In MyNOS, `open("/disk/notes.txt")` is not a system call. The C library
+> In MyNOS, `open("/home/user/notes.txt")` is not a system call. The C library
 > turns it into a message to `fatfs`, an OCaml program, which asks
 > another OCaml program, `ata`, for the disk's sectors. The kernel only
 > carried the messages. Replace `fatfs` with another program that speaks

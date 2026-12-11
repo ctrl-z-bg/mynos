@@ -51,15 +51,15 @@ let build src m =
   o, img
 
 (* the emulator's program (its native build if pkg optimize made one), as
-   its command starts it: [program; /disk/bin/COMMAND; args] *)
+   its command starts it: [program; /usr/local/bin/COMMAND; args] *)
 let spawn ?out m args =
   (* [out]: its output there, not in ours (a headless one says "no window") *)
   let set = "OCAMLLIB=/" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
   let env = Array.of_list (List.filter (fun kv ->
       not (List.exists (fun s -> String.starts_with ~prefix:(String.sub s 0 (String.index s '=' + 1)) kv) set))
       (Array.to_list (Mynos.environment ())) @ set) in
-  let script = "/disk/bin/" ^ m.command in
-  let opt = "/disk/bin/" ^ m.program ^ ".opt" and byte = "/disk/bin/" ^ m.program ^ ".byte" in
+  let script = "/usr/local/bin/" ^ m.command in
+  let opt = "/usr/local/bin/" ^ m.program ^ ".opt" and byte = "/usr/local/bin/" ^ m.program ^ ".byte" in
   if Sys.file_exists opt then Mynos.spawn ~env opt (Array.of_list (opt :: script :: args))
   else if Sys.file_exists byte then Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: byte :: script :: args))
   else die "the %s package is not installed (pkg install %s)" m.program m.program

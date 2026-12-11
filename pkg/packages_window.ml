@@ -78,7 +78,7 @@ let reload st =
       st.installed
 
 (* pkg optimize's compiler, on a Raspberry Pi's card made with TOOLCHAIN=1 *)
-let can_optimize = Sys.file_exists "/disk/ocaml/bin/ocamlopt"
+let can_optimize = Sys.file_exists "/usr/local/ocaml/bin/ocamlopt"
 
 (* a program to run: its native code if pkg optimize made it *)
 let program p =

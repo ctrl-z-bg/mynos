@@ -6,8 +6,8 @@ An MSX1 or an MSX2 in a window: MyNOS's own emulator, written in OCaml
 ```
 mynos:/$ pkg install msx
 mynos:/$ msx westen                   the game that comes with it (MSX1)
-mynos:/$ msx /disk/roms/msx/game.rom  an MSX1
-mynos:/$ msx2 /disk/roms/msx/game.rom an MSX2 (or msx --msx2)
+mynos:/$ msx /home/user/roms/msx/game.rom  an MSX1
+mynos:/$ msx2 /home/user/roms/msx/game.rom an MSX2 (or msx --msx2)
 ```
 
 The MSX1: a Z80 at 3.58 MHz, the TMS9918A (16 KB of VRAM: Graphics I
@@ -33,26 +33,26 @@ Manbow or King's Valley 2, plays its five waveform channels beside the
 PSG, as loud against it as openMSX makes them. The VDP draws each line as the beam reaches it, so split screens
 (a register changed in the middle of a frame) show as they would.
 
-**The game that comes with it** (in `/disk/pkg/msx/games`): `westen`,
+**The game that comes with it** (in `/usr/local/pkg/msx/games`): `westen`,
 Westen House (Santiago Ontañón, 2021-2023, Apache 2.0), an isometric
 adventure: the arrows walk, Space and M are a joystick's buttons.
 
 **Other games and ROMs.** C-BIOS starts cartridges only: no MSX-BASIC,
 no cassette, no disk. Cartridges (`.rom`, `.mx1`, `.mx2`) of your own:
-copy them to `/disk/roms/msx/` (not into `/disk/pkg/msx`, which `pkg`
+copy them to `/home/user/roms/msx/` (not into `/usr/local/pkg/msx`, which `pkg`
 empties when it updates the package) and give the path. Many free
 homebrew games are on https://www.msxdev.org.
 
 A real MSX1's BIOS, proprietary (Microsoft and ASCII's MSX-BASIC), can
 take C-BIOS's place if you own one: its main ROM, 32 KB (a dump of
 your own machine's; one with the international keyboard matches the
-keys here), copied as `/disk/roms/msx/msx1.rom`.
+keys here), copied as `/home/user/roms/msx/msx1.rom`.
 Then `msx` without a cartridge starts MSX-BASIC. Nothing else is
 needed: the MSX1 has no other ROM.
 
 A real MSX2's, the same way: its main ROM (32 KB) as
-`/disk/roms/msx/msx2.rom` and its SUB-ROM (16 KB, the BASIC's MSX2
-part) as `/disk/roms/msx/msx2ext.rom`; both are needed. A machine's
+`/home/user/roms/msx/msx2.rom` and its SUB-ROM (16 KB, the BASIC's MSX2
+part) as `/home/user/roms/msx/msx2ext.rom`; both are needed. A machine's
 disk ROM, Kanji ROM or MSX-MUSIC are not used.
 
 **Keys.** Letters, digits and the punctuation as on a PC (the MSX's

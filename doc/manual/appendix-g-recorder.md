@@ -26,7 +26,7 @@ messages pass through `send` and `recv` in `kernel/ipc/ipc.c`. A few
 hooks there, and at the birth and death of processes, record everything.
 
 > **THE MyNOS FACTOR — The whole system, from one vantage point.**
-> `trace cat /disk/hello.txt` shows `sh` asking `fatfs` for the file, and,
+> `trace cat /home/user/hello.txt` shows `sh` asking `fatfs` for the file, and,
 > nested inside that request, `fatfs` asking the disk driver `ata` for
 > four sectors, with the time each took. No service was changed, rebuilt
 > or told: the kernel saw the messages go by. The same recording shows
@@ -160,7 +160,7 @@ the toplevel links already have a module of that name.
 
 ```ocaml
 Tracer.start ();
-ignore (Sys.readdir "/disk");
+ignore (Sys.readdir "/home/user");
 let r = Tracer.stop_and_get () in
 Tracer.print_calls stdout r
 ```
@@ -316,7 +316,7 @@ Files window and the file pickers of Recordings and System accept both.
 | `s`, `f` | a flow arrow from the request to its handling |
 
 Times are in microseconds; a call whose end is not in the recording is
-drawn to the last event. `httpd` serves `/disk/web`, so a JSON file
+drawn to the last event. `httpd` serves `/var/www`, so a JSON file
 written there can be downloaded by the host's browser through the forwarded
 port (H.6) and opened in Perfetto.
 
@@ -349,7 +349,7 @@ is part of what the command costs, and the recording does not hide it.
 
 ## G.13 A recording
 
-`trace -o /tmp/h.trc cat /disk/hello.txt`, the first command after a
+`trace -o /tmp/h.trc cat /home/user/hello.txt`, the first command after a
 boot (so `fatfs`'s cache is cold), then `trace calls /tmp/h.trc`. This
 is the real output of the build of 2026-11-18, cut where marked:
 
@@ -430,13 +430,13 @@ longer exist are drawn as ghosts. Calls to and from `displayd`, its
 spawns and exits, and IRQ 12 (the mouse) are left out of the steps.
 
 **The tour** (`gui/tour.ml`, `gui/lesson.ml`) runs lessons from
-`/tour.txt` (`gui/tour.txt` in the source) and `/disk/tour.txt` if
+`/tour.txt` (`gui/tour.txt` in the source) and `/home/user/tour.txt` if
 there is one. A lesson is a block of `key: value` lines, then its text;
 lessons are separated by `---` lines:
 
 ```
 title: A directory from the disk
-command: ls /disk
+command: ls /home/user
 show: sh, fatfs, ata, registry
 note: Lookup "fatfs" | sh needs the file service of the disk: ...
 note: block/1 Read | fatfs does not touch the disk: it asks the driver...

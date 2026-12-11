@@ -161,12 +161,12 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
   again after 0.3 s, unless it was already restarted five times in the
   last sixty seconds; then `init` logs that it gives up, for good.
 
-**The packages' services.** Once `/disk` is there (fatfs comes a
+**The packages' services.** Once `/home/user` is there (fatfs comes a
 moment after `init.rc` started it; without a disk, `init` waits 15 s and
-no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
+no more), `init` reads `/usr/local/pkg/services/*.rc`, which `pkg` writes for
 the packages that have services (doc/decisions/package-services.md),
 and starts their lines as `init.rc`'s, supervised alike, from a domain
-of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
+of its own. Only `start` lines of a program in `/usr/local/pkg` are taken: a
 `driver` line (the io privilege) or another program is refused and
 logged; a package cannot give itself privileges.
 
@@ -205,8 +205,8 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `agent` | `services/agentd/agentd.ml` | OCaml | — | by hand | agent/1: tasks handed to this machine's agent (card, delegate, events, status, tasks, cancel); a contract net (call, accept, reject); stop everything (stop, passed on); tell |
 | `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
-| `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
-| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/disk/ntp`) when the network is up, then each hour |
+| `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/etc/secrets/telegram.env`) |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/etc/ntp`) when the network is up, then each hour |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
@@ -220,15 +220,15 @@ The first column is the name in the registry. Who talks to whom:
   every process ──registry/1──► registry  (well-known port 0)
 
   sh ──console/1──► consoled ──► keyboard (IRQ 1), COM2 (IRQ 3)
-   │                   └──fs/1──► fatfs          (/disk/.history, /disk/.keymap)
+   │                   └──fs/1──► fatfs          (/home/user/.history, /etc/keymap)
    ├──fs/1──► memrofs ──► the RAM disk, mapped read-only
    ├──fs/1──► tmpfs   ──► its own memory
    └──fs/1──► fatfs ──block/1──► ata ("ata0") ──► the disk (ports 0x1F0-0x1F7)
 
   httpd ──net/1──► netd ──► NE2000 (port 0x300, IRQ 9) ──► the network
-    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/cacert.pem, /disk/ca.pem)
+    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/cacert.pem, /home/user/ca.pem)
   llmd ──net/1──► netd                            (HTTPS to the model's API)
-    └──fs/1──► fatfs                              (/disk/llm.env)
+    └──fs/1──► fatfs                              (/etc/secrets/llm.env)
 
   gui programs ──display/1──► displayd ──► frame buffer, mouse (IRQ 12)
                                  ├──console/1──► consoled  (keys, raw mode)
@@ -240,7 +240,7 @@ The first column is the name in the registry. Who talks to whom:
 
 Services are clients of each other through the same library as any
 program: netd opens `/cacert.pem` with `open`, consoled appends to
-`/disk/.history` with `write`.
+`/home/user/.history` with `write`.
 
 ## E.5 registry: names
 
@@ -408,10 +408,11 @@ Without a virtio disk it logs it and ends with code 0, as `ata` does.
 ## E.9 fatfs: the disk's file system
 
 The FAT file system of the disk (`services/fatfs/fatfs.ml`, OCaml, no
-privilege), mounted at `/disk`. Protocol **fs/1**; it reads and writes
+privilege), mounted at `/mnt/disk0`, its folders at `/etc`, `/home`,
+`/var` and `/usr/local` (`/etc/fstab`). Protocol **fs/1**; it reads and writes
 sectors through `ata0`, or `vblk0` when there is no ATA disk, which it
 waits for at start (100 attempts, 0.1 s apart). If none comes there is no disk: fatfs logs it and ends with
-code 0, and there is no `/disk`.
+code 0, and there is no `/home/user`.
 
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
   directories, 8.3 names with Windows NT's lower-case flags, VFAT long
@@ -426,7 +427,7 @@ code 0, and there is no `/disk`.
   `..`. Descriptors start at 3 and only grow.
 
 > **THE MyNOS FACTOR — The disk stack is two OCaml programs.**
-> A `cat /disk/notes.txt` is three processes and two protocols: libmynos
+> A `cat /home/user/notes.txt` is three processes and two protocols: libmynos
 > in `cat` sends fs/1 to fatfs, which sends block/1 to ata, which talks
 > to the controller's ports. Both are ordinary bytecode programs: a bug
 > in either ends a process, which `init` starts again, not the system.
@@ -440,7 +441,7 @@ C programs and the OCaml runtime call `open`, `read`, `lseek`, `stat`,
 these functions at link time and turns them into fs/1 requests:
 
 ```
-  open("/disk/src/a.ml", O_RDONLY)
+  open("/home/user/src/a.ml", O_RDONLY)
       │  made absolute against the current directory (PWD) and cleaned
       ▼  ("." and ".." resolved, "//" removed)
   "disk/src/a.ml"
@@ -504,7 +505,7 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
 - *Line editing in the service*: UTF-8, Left, Right, Home and End,
   Backspace and Delete, Ctrl-D for end of file, the last 64 lines
   recalled with Up and Down (kept in
-  `/disk/.history`), the layout kept in `/disk/.keymap`. In raw mode the
+  `/home/user/.history`), the layout kept in `/etc/keymap`. In raw mode the
   arrows are VT100 sequences.
 - *A raw mode belongs to its caller.* When another process reads while
   the console is raw, consoled returns to line mode: the program that
@@ -526,7 +527,7 @@ give is kept, with its channel, until a key comes: `decode` and `reply`
 of E.2), the other handles the display's events. `keymap` answers 0 and
 changes nothing: the keys reach displayd already translated by consoled.
 Its line mode edits as consoled does, and Up and Down bring back the
-same lines, `/disk/.history`. Closing the window kills `sh` and what it started.
+same lines, `/home/user/.history`. Closing the window kills `sh` and what it started.
 
 **keys/1.** consoled serves a second service, `keys`, on a thread of its
 own: request 0 `keys` (codes:S), a keyboard's keys pressed and released
@@ -587,14 +588,14 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
   closed, so a restarted server can listen on its port again.
 - *TLS for clients*: the server's certificate is checked against
   Mozilla's authorities (`/cacert.pem`, on the RAM disk) and the user's
-  (`/disk/ca.pem`), read at the first `connect_tls` and again when it
+  (`/home/user/ca.pem`), read at the first `connect_tls` and again when it
   changes; `send` and `recv`
   then carry the clear bytes.
 - Without a card netd logs it and ends with code 0.
 
 **httpd** (`httpd/httpd.ml`, OCaml, no privilege) registers no name: it
 is a client of net/1 and of the file services. `httpd [-w] [DIR [PORT]]`
-serves `/disk/web` on port 80 by default (made at its first start),
+serves `/var/www` on port 80 by default (made at its first start),
 HTTP/1.0: files and directory
 listings, not hidden or `.env` files (a path with `..` gets `403`);
 `PUT` and a form's `POST` write files, from the host only unless `-w`. Its main domain `accept`s; 8 worker domains serve the
@@ -624,11 +625,11 @@ A message is a role and a list of blocks: `text`, `tool_call`,
 carried back unchanged, or `image`, a picture (its type and bytes: PNG,
 JPEG, GIF or WebP; after a `tool_result`, that result's), refused for a
 profile whose model does not take pictures. The stop reason is `end`, `tool_use`,
-`max_tokens`, `refusal` or `other`. The configuration, `/disk/llm.env`, is a `.env` file of profiles
+`max_tokens`, `refusal` or `other`. The configuration, `/etc/secrets/llm.env`, is a `.env` file of profiles
 (`LLM_<NAME>_API`, `_MODEL`, `_KEY`, `_URL`, `_MAX_TOKENS`, `_EFFORT`,
 `_FALLBACKS`, `_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`,
 `_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE`, `_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
-past a daily limit is refused, the day's use kept in `/disk/llm.usage`), read again at every request, so it can
+past a daily limit is refused, the day's use kept in `/home/user/llm.usage`), read again at every request, so it can
 be edited while the system runs; without it, `chat` fails with `no model
 configured`. A profile speaks one of two HTTP APIs: `anthropic` (the
 Messages API) or `openai` (Chat Completions, also spoken by vLLM, Ollama,
@@ -742,7 +743,7 @@ drives each.
 
 **umsd** (USB drives: sticks, card readers, disks) serves each medium
 it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
-`ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
+`ata0`'s. fatfs takes `usb0` for `/home/user` when there is no other disk:
 a Raspberry Pi started from a USB drive, whose SD card, if any, is then
 `sd1`. Without USB it ends at once. A drive that goes for a moment and
 comes back (the same one) is served again under its old name.
@@ -758,7 +759,7 @@ each change. Without USB it ends at once.
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
 chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
-firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
+firmware, loads its firmware and NVRAM from `/usr/local/firmware/wifi` (put there by
 `tools/make-sd-raspi.sh`), starts it and logs its version and MAC
 address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
 once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
@@ -771,9 +772,9 @@ frames: 5 scan (the networks in range, the strongest first, each name
 once: name, channel, signal in dBm, security 0 open, 1 other, 2 WPA2),
 6 join (a name and a passphrase, empty for an open network: the current
 network left first; up to 15 s, an error saying why it failed; joined,
-it is written in `/disk/wifi.env`), 7 disconnect, 8 on (1: the network
+it is written in `/etc/secrets/wifi.env`), 7 disconnect, 8 on (1: the network
 remembered joined again) or off (0: left, nothing joined, scans refused;
-`ENABLED=0` in `/disk/wifi.env`), its state back; 2, 4 and 8 with -1
+`ENABLED=0` in `/etc/secrets/wifi.env`), its state back; 2, 4 and 8 with -1
 (asked) as on `wifi`. Its main thread does them, one at a time. netd
 asks `wifi`'s status every second: it follows the link, and asks DHCP
 again when the Wi-Fi connects to a network; while the Wi-Fi is not
@@ -927,7 +928,7 @@ read. A region lasts until its owner unmaps it or ends.
   a program touches m.{i} ──fault──► kernel ──V──► pagerd (its pages thread)
                                          ◄──evict── │ the budget reached: the clock
                                                     │ reads the page:
-                                                    └──fs/1──► /disk/swap, or its file
+                                                    └──fs/1──► /var/swap, or its file
   the program goes on ◄──the page, moved── kernel ◄──supply── pagerd
 ```
 
@@ -1056,7 +1057,7 @@ OCaml bytecode program with the `io` privilege.
 ## E.21 Known limits
 
 - fatfs and ata answer one request at a time: two programs reading
-  `/disk` wait for each other (mynos-cui). So does consoled, whose main
+  `/home/user` wait for each other (mynos-cui). So does consoled, whose main
   loop is held by a `read` until a line comes; it also waits without a
   timeout for the request of a client that has connected (mynos-f2d).
 - TLS is for clients only, without revocation checks; C programs'

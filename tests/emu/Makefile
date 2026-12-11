@@ -61,18 +61,19 @@ emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte msx.byte emut
   ../../third_party/cbios/cbios_sub.rom ../msx/rom/vdp.rom ../msx/rom/vdp.expect
 	rm -f $@
 	mkfs.fat -C -F 32 $@ 65536 >/dev/null
-	mmd -i $@ ::/zx ::/zx/games
-	mcopy -i $@ zxspectrum.byte emutest.byte ../../packages/zxspectrum/48.rom ::/zx/
-	mcopy -i $@ ../../third_party/glazx/glazx48.tap ::/zx/games/glazx.tap
-	mmd -i $@ ::/gb ::/gb/games
-	mcopy -i $@ camlboy.byte emutest_gb.byte ::/gb/
-	mcopy -i $@ ../../third_party/tobutobugirl/tobutobugirl.gb ::/gb/games/
-	mmd -i $@ ::/msx ::/msx/games
+	../../tools/disk-folders.sh $@
+	mmd -i $@ ::/home/user/zx ::/home/user/zx/games
+	mcopy -i $@ zxspectrum.byte emutest.byte ../../packages/zxspectrum/48.rom ::/home/user/zx/
+	mcopy -i $@ ../../third_party/glazx/glazx48.tap ::/home/user/zx/games/glazx.tap
+	mmd -i $@ ::/home/user/gb ::/home/user/gb/games
+	mcopy -i $@ camlboy.byte emutest_gb.byte ::/home/user/gb/
+	mcopy -i $@ ../../third_party/tobutobugirl/tobutobugirl.gb ::/home/user/gb/games/
+	mmd -i $@ ::/home/user/msx ::/home/user/msx/games
 	mcopy -i $@ msx.byte emutest_msx.byte ../../third_party/cbios/cbios_main_msx1.rom \
 	  ../../third_party/cbios/cbios_logo_msx1.rom ../../third_party/cbios/cbios_main_msx2.rom \
 	  ../../third_party/cbios/cbios_logo_msx2.rom ../../third_party/cbios/cbios_sub.rom \
-	  ../msx/rom/vdp.expect ::/msx/
-	mcopy -i $@ ../../third_party/westen/westen.rom ../msx/rom/vdp.rom ::/msx/games/
+	  ../msx/rom/vdp.expect ::/home/user/msx/
+	mcopy -i $@ ../../third_party/westen/westen.rom ../msx/rom/vdp.rom ::/home/user/msx/games/
 
 clean:
 	rm -rf zx et cb eg mx em zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte msx.byte emutest_msx.byte emu.img

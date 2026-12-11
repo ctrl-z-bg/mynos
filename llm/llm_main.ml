@@ -5,7 +5,7 @@
      llm -p PROFILE QUESTION...       another profile's (see llm -l)
      llm -s SYSTEM QUESTION...        with a system prompt
      llm -v QUESTION...               the model and the tokens too
-     llm -l                           the profiles in /disk/llm.env
+     llm -l                           the profiles in /etc/secrets/llm.env
      llm -u                           what each profile used today, and
                                       its limits (mynos-hhmr.5)
      llm                              the question from the input *)

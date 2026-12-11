@@ -36,7 +36,7 @@ msx2 [CARTRIDGE]              an MSX2 (msx2 --headless, as msx)
 (`pkg install zxspectrum`, `pkg install camlboy`, `pkg install msx`;
 each comes with games: `zxspectrum glazx`, `zxspectrum snake`, `camlboy
 tobutobugirl`, `msx westen`. Your own tapes and cartridges go in
-`/disk/roms/zx`, `/disk/roms/gb`, `/disk/roms/msx`: the
+`/home/user/roms/zx`, `/home/user/roms/gb`, `/home/user/roms/msx`: the
 packages' READMEs say which ROMs a machine can use.) The window's status line says
 the service's name. A program finds the emulators running with
 `Emu_proto.find`, which lists the registered names made of a prefix and

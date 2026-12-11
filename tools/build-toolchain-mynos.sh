@@ -2,10 +2,10 @@
 # OCaml's native compiler for use inside MyNOS on AArch64 (btq.4.1) and
 # x86-64 (mynos-p47q; doc/decisions/ocaml-native.md): ocamlopt, GNU as and ld, the native
 # standard library (with Mynos, Num, unix, threads, str), the C start
-# files and libraries, laid out for the card's /disk/ocaml:
+# files and libraries, laid out for the card's /usr/local/ocaml:
 #   bin/ocamlopt  bin/as  bin/ld  bin/tm   lib/ (OCaml)   c/ (C)
-# then, in MyNOS:  /disk/ocaml/bin/ocamlopt prog.ml -o prog
-# (the standard library is found in /disk/ocaml/lib; OCAMLLIB_NATIVE moves
+# then, in MyNOS:  /usr/local/ocaml/bin/ocamlopt prog.ml -o prog
+# (the standard library is found in /usr/local/ocaml/lib; OCAMLLIB_NATIVE moves
 # it: not OCAMLLIB, which MyNOS sets to the bytecode library).
 #
 # Usage: tools/build-toolchain-mynos.sh      (after tools/build-aarch64.sh)

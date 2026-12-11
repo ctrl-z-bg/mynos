@@ -1,6 +1,6 @@
 (* The tour (doc/decisions/gui.md): lessons on how an operating system
    works, with MyNOS as the specimen. Each lesson (gui/lesson.ml; the
-   lessons are /tour.txt, and /disk/tour.txt if there is one) says what to
+   lessons are /tour.txt, and /home/user/tour.txt if there is one) says what to
    look at, then runs a command under the event recorder and opens the
    System window on its recording: the lesson's processes only, the steps
    it explains told in words.
@@ -56,7 +56,7 @@ let run st (l : Lesson.t) =
       Mutex.unlock lock))
 
 let () =
-  let lessons = Array.of_list (Lesson.load "/tour.txt" @ Lesson.load "/disk/tour.txt") in
+  let lessons = Array.of_list (Lesson.load "/tour.txt" @ Lesson.load "/home/user/tour.txt") in
   let st = { lessons; sel = 0; message = ""; running = false } in
   Gui.run ~title:"Tour of MyNOS" ~tick:0.5 ~resizable:(600, 400) width height () (fun ui () ->
       (* resizable: the size as it is now *)

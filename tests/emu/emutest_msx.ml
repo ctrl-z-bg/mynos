@@ -45,7 +45,7 @@ let msx2 () =
   wait 40;
   ok "vdp.rom: its results there" (done_ ());
   (* as tests/msx/msxtest.ml: 4 words within 1%, then 22 bytes *)
-  let expect = match String.split_on_char '\n' (read "/disk/msx/vdp.expect") with
+  let expect = match String.split_on_char '\n' (read "/home/user/msx/vdp.expect") with
     | _ :: hex :: _ -> Array.of_list (List.map (fun h -> int_of_string ("0x" ^ h))
                                         (String.split_on_char ' ' (String.trim hex)))
     | _ -> [||] in

@@ -8,7 +8,7 @@ Inform. It plays story files of versions 1 to 5, 7 and 8 (`.z3`, `.z5`,
 ```
 mynos:/$ pkg install zork1        (zmachine comes with it)
 mynos:/$ zork1                    (or: zmachine zork1)
-mynos:/$ zmachine /disk/games/curses.z5
+mynos:/$ zmachine /home/user/games/curses.z5
 mynos:/$ zmachine -t zork1        (in the terminal, in the graphical session too)
 ```
 
@@ -20,10 +20,10 @@ story, it asks for one. Outside the graphical session, or with `-t`, it
 plays in the terminal.
 
 `save` and `restore` ask for a file name; Enter takes the default,
-`/disk/STORY.sav`. `undo` works in the games that offer it (version 5
+`/home/user/STORY.sav`. `undo` works in the games that offer it (version 5
 and later).
 
 Infocom's Zork I, II and III, under the MIT licence since 2025, are
 packages: `zork1`, `zork2`, `zork3`. Free stories are on the IF Archive
 (https://www.ifarchive.org/indexes/if-archive/games/zcode/): copy one to
-`/disk` and give its name to `zmachine`.
+`/home/user` and give its name to `zmachine`.

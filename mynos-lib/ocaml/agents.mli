@@ -46,7 +46,7 @@ type status = {
 }
 
 type card = {
-  machine : string;         (** its name (/disk/ipc/name), "" if it has none *)
+  machine : string;         (** its name (/etc/ipc/name), "" if it has none *)
   processor : string;       (** {!Machine.name} *)
   profiles : (string * bool) list;   (** its llmd's profiles, and whether each sees *)
   running : int;            (** its tasks running now *)
@@ -88,7 +88,7 @@ type _ request =
   | Cancel : int -> unit request
   | Call : call -> bid request
       (** a call for offers: this machine's, by its owner's rules
-          ([/disk/agent.env]), or why not *)
+          ([/etc/agent.env]), or why not *)
   | Accept : int * task -> int request
       (** [(offer, task)]: the task given against the offer (by its
           caller, held still), its budget no larger than called for; it

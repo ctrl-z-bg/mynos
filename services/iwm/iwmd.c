@@ -33,7 +33,7 @@
  * iwmd: a PC's Intel Wi-Fi, the Wireless-AC 3165 (the BMAX Y11's,
  * mynos-gx3x.8), as OpenBSD's iwm(4) drives it: the 7000 family, its
  * firmware iwlwifi-7265D-29.ucode (linux-firmware's, Intel's licence:
- * not in MyNOS; make-usb-pc.sh puts it in /disk/wifi). A soft MAC: the
+ * not in MyNOS; make-usb-pc.sh puts it in /usr/local/firmware/wifi). A soft MAC: the
  * host loads the firmware into the chip by DMA and then speaks to it with
  * commands on a TX queue; the chip's answers and notifications come back
  * in an RX ring. Polled: no interrupt (PCI's INTx disabled, CSR_INT read
@@ -47,7 +47,7 @@
  *   3. the INIT firmware's calibrations (the PHY database kept);
  *   4. the RT (regular) firmware loaded, alive, given the PHY database,
  *      the antennas, the PHY's configuration, Bluetooth coexistence.
- * Each step logged, and into /disk/hwinfo/<processor>/iwm.txt; a
+ * Each step logged, and into /var/hwinfo/<processor>/iwm.txt; a
  * firmware's error, its error table.
  * Next: the scan (stage 2), joining with WPA2 (wpa.c, the Pi's), the
  * frames to netd as wifi/1 (as wifid serves it: netd's wifinet.c).
@@ -65,7 +65,7 @@
 #include "iwmcompat.h"
 #include "iwmreg.h"
 
-#define FW_FILE "/disk/wifi/iwlwifi-7265D-29.ucode"
+#define FW_FILE "/usr/local/firmware/wifi/iwlwifi-7265D-29.ucode"
 #define PAGE 4096
 
 /* if_iwmvar.h's, the driver's own */
@@ -354,7 +354,7 @@ static int read_firmware(void)
   FILE * f;
   struct stat st;
   int i;
-  for (i = 0; i < 60 && stat(FW_FILE, &st) != 0; i++) sleep(1);   /* (/disk: some seconds after boot) */
+  for (i = 0; i < 60 && stat(FW_FILE, &st) != 0; i++) sleep(1);   /* (/home/user: some seconds after boot) */
   f = fopen(FW_FILE, "rb");
   if (!f) { say("no %s: put Intel's firmware there (linux-firmware)", FW_FILE); return -1; }
   fseek(f, 0, SEEK_END);

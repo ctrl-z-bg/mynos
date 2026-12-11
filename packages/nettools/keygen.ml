@@ -1,6 +1,6 @@
 (* ssh-keygen: Ed25519 keys in OpenSSH's format.
 
-     ssh-keygen [-f FILE] [-C COMMENT]   a new key (default /disk/ssh/id_ed25519)
+     ssh-keygen [-f FILE] [-C COMMENT]   a new key (default /etc/secrets/ssh/id_ed25519)
      ssh-keygen -y [-f FILE]             the public line of a private key
      ssh-keygen -l [-f FILE]             a key's fingerprint
      ssh-keygen --selftest [-v]          the cryptography against known vectors *)

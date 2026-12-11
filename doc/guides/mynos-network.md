@@ -73,8 +73,8 @@ A code works once, for ten minutes; five wrong tries spend it.
 On the MyNOS, once:
 
 ```
-mynos:/$ mkdir /disk/ipc
-mynos:/$ echo pc > /disk/ipc/name
+mynos:/$ mkdir /etc/ipc
+mynos:/$ echo pc > /etc/ipc/name
 ```
 
 (lower-case letters, digits, `-`: the others will reach it as
@@ -83,7 +83,7 @@ mynos:/$ echo pc > /disk/ipc/name
 ```
 mynos:/$ net join GYVS-Y6D4-Q9C9 100.68.75.28
 net: joining through 100.68.75.28 as pc...
-net: pc is 10.77.0.2/24 in the network; its members in /disk/hosts
+net: pc is 10.77.0.2/24 in the network; its members in /etc/hosts
 netd: wg0 up, 10.77.0.2/24, UDP port 49154, 1 peer
 netd: wg0: a session with JuaELpGO... (100.68.75.28:51820)
 ```
@@ -109,14 +109,14 @@ reply from 10.77.0.1: time 25 ms
 ```
 
 From now on netd brings `wg0` up at each boot (`netd: wg0 up at boot`),
-as long as `/disk/wg0.conf` is there.
+as long as `/etc/wg0.conf` is there.
 
 ## 4. Use it
 
 With two members, `pc` and `pi400`:
 
 ```
-pi400:/$ echo "hello from the Pi" > /disk/web/index.html
+pi400:/$ echo "hello from the Pi" > /var/www/index.html
 pc:/$ fetch http://pi400.mynos/
 hello from the Pi
 pc:/$ nc -l 5000                 # and on the Pi: nc pc.mynos 5000
@@ -141,9 +141,9 @@ once it answers (another machine's may take a few seconds: **Refresh**).
 | On a member | What it does |
 |---|---|
 | `net invite` | a code for another machine |
-| `net members` | the machines, and `/disk/hosts` brought up to date |
+| `net members` | the machines, and `/etc/hosts` brought up to date |
 | `net remove NAME` | takes a machine out (any member may: a network is people who trust each other) |
-| `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
+| `net leave` | takes this one out: `wg0` down, `/etc/wg0.conf` deleted |
 
 On the hub: `mynos-hubd members`, `mynos-hubd remove NAME`.
 
@@ -170,8 +170,8 @@ To keep it running, a user service:
 | `no answer from ...:51821` | The hub is not reached: is `mynos-hubd` running (`systemctl status mynos-hubd`)? Try its other address (local, Tailscale). |
 | `no hub or relay answers here` | `net join CODE` alone found nothing on this network: give the hub's address. |
 | `the hub does not know this code` | Mistyped, used, or older than ten minutes: a new code. |
-| `the name ... is taken` | Another member has it: another name in `/disk/ipc/name`, or `mynos-hubd remove NAME`. |
+| `the name ... is taken` | Another member has it: another name in `/etc/ipc/name`, or `mynos-hubd remove NAME`. |
 | `... is there: this machine is in a network already` | `net leave` first. |
 | joined, but another member is silent | Is it on (`net members`, the window)? Both need a recent handshake with the hub (`wg`). On the hub, forwarding for `mynos0` is turned on by `mynos-hubd`: `cat /proc/sys/net/ipv4/conf/mynos0/forwarding` is `1`. |
-| `host not found` just after joining | netd reads `/disk/hosts` every 2 s: again. |
+| `host not found` just after joining | netd reads `/etc/hosts` every 2 s: again. |
 | a Raspberry Pi, after a reboot, no handshake | Its clock started at 1970, and the hub refuses an older timestamp: mynos-e451 (`sntp` that sets the clock). |

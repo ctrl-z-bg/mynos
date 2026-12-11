@@ -33,4 +33,4 @@ let of_name name =
 (* a package's program, its native code if pkg optimize made it *)
 let installed package =
   List.find_opt Sys.file_exists
-    [ "/disk/bin/" ^ package ^ ".opt"; "/disk/bin/" ^ package ^ ".byte" ]
+    [ "/usr/local/bin/" ^ package ^ ".opt"; "/usr/local/bin/" ^ package ^ ".byte" ]

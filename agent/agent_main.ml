@@ -118,7 +118,7 @@ let () =
         (* asked of approvalsd (mynos-hhmr.7): this machine's name, as the
            IPC bridge announces it, and this process *)
         let machine =
-          match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+          match In_channel.with_open_bin "/etc/ipc/name" In_channel.input_all with
           | n when String.trim n <> "" -> " on " ^ String.trim n
           | _ | exception Sys_error _ -> "" in
         let asker = Printf.sprintf "agent (pid %d)%s" (Mynos.getpid ()) machine in

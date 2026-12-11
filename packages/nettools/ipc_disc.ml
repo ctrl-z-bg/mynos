@@ -1,6 +1,6 @@
 (* Finding machines and pairing them (doc/decisions/remote-ipc.md, "Names
    of machines", phase 1b): the datagrams ipcd broadcasts and sends, the
-   code both machines show, the keys of /disk/ipc/peers. The broadcast
+   code both machines show, the keys of /etc/ipc/peers. The broadcast
    only finds: a machine is trusted by its key, written in peers by `ipc
    trust` once the user has compared the code on both screens.
 
@@ -19,7 +19,7 @@ open Ssh_wire
 let magic = "mynos-ipc-disc/1"
 let port = 7419                        (* UDP: datagrams; TCP: ipcd's links *)
 
-let dir = "/disk/ipc"
+let dir = "/etc/ipc"
 let peers_file = Filename.concat dir "peers"
 let group_file = Filename.concat dir "group"
 
@@ -94,7 +94,7 @@ let code a b =
   let n = ((Char.code h.[0] lsl 16) lor (Char.code h.[1] lsl 8) lor Char.code h.[2]) mod 1_000_000 in
   Printf.sprintf "%03d %03d" (n / 1000) (n mod 1000)
 
-(* /disk/ipc/peers: lines "NAME ssh-ed25519 KEY [ADDRESS [PORT]]" (a
+(* /etc/ipc/peers: lines "NAME ssh-ed25519 KEY [ADDRESS [PORT]]" (a
    trusted machine), or, as phase 1 wrote them, "NAME ADDRESS [SSHPORT
    [USER]]" (the key in known_hosts); "#" a comment *)
 type peer = {

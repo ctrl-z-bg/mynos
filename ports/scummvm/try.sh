@@ -1,18 +1,18 @@
 #!/bin/sh
 # Try ScummVM (ports/scummvm) in MyNOS: a clean disk of its own (never
 # system/disk.img; SIZE MB, 256 by default: games pass the 64 MB of the
-# system's), build/scummvm-ARCH/stage/scummvm as /disk/scummvm (the
-# program, the engines' data in /disk/scummvm/data), games in
-# /disk/games, MyNOS in a QEMU window. The games: GAMEDIR, a folder of
+# system's), build/scummvm-ARCH/stage/scummvm as /home/user/scummvm (the
+# program, the engines' data in /home/user/scummvm/data), games in
+# /home/user/games, MyNOS in a QEMU window. The games: GAMEDIR, a folder of
 # the host's (one folder a game), or else three freeware ones that
 # ScummVM's site gives (Lure of the Temptress, Beneath a Steel Sky's
 # floppy version, Flight of the Amazon Queen's), fetched once into
 # build/scummvm-src/games, their hashes fixed here. In MyNOS, start the
 # graphical session (gui), open a Terminal, and type:
-#   /disk/scummvm/scummvm --add --recursive --path=/disk/games
-#   /disk/scummvm/scummvm                (the launcher)
-#   /disk/scummvm/scummvm -p /disk/games/lure lure    (a game at once)
-# Saved games and scummvm.ini go under $HOME, /disk.
+#   /home/user/scummvm/scummvm --add --recursive --path=/home/user/games
+#   /home/user/scummvm/scummvm                (the launcher)
+#   /home/user/scummvm/scummvm -p /home/user/games/lure lure    (a game at once)
+# Saved games and scummvm.ini go under $HOME, /home/user.
 # Usage: ports/scummvm/try.sh [ARCH]   (x86_64, the default; aarch64;
 # i386); KVM=1 by default; MEM in MB (1024, the i386 512); SOUND as
 # run-demo.sh's.
@@ -58,7 +58,7 @@ else
     rm -f $w/games/lure/*.pdf $w/games/lure/*.PDF
 fi
 size=${SIZE:-256}
-tools/in-container.sh dev sh -c "mkfs.fat -C -F 32 -n MYNOS $w/disk.img $((size * 1024)) >/dev/null && mcopy -s -i $w/disk.img $s/scummvm ::/scummvm && mmd -i $w/disk.img ::/games && mcopy -s -i $w/disk.img $w/games/* ::/games/"
+tools/in-container.sh dev sh -c "mkfs.fat -C -F 32 -n MYNOS $w/disk.img $((size * 1024)) >/dev/null && tools/disk-folders.sh $w/disk.img && mcopy -s -i $w/disk.img $s/scummvm ::/home/user/scummvm && mmd -i $w/disk.img ::/home/user/games && mcopy -s -i $w/disk.img $w/games/* ::/home/user/games/"
 # NOBOOT=1: the disk only (ports/scummvm/check.sh boots it its own way)
 [ -z "${NOBOOT:-}" ] || exit 0
 # sound, as run-demo.sh chooses it: the host's audio, by a backend this

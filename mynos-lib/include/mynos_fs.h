@@ -14,7 +14,7 @@
  * fs/1, the protocol of the file services: memrofs, the read-only RAM disk
  * (services/fs/memrofs, C); tmpfs, files in memory (services/tmpfs, OCaml),
  * mounted at /tmp; fatfs, the FAT file system of the disk (services/fatfs,
- * OCaml), mounted at /disk: where each one is, the mount table says
+ * OCaml), mounted at /home/user: where each one is, the mount table says
  * (mountd, /etc/fstab: mynos_mount.h). Programs use them through the file functions of
  * libmynos (mynos-lib/src/fileio.c); OCaml programs can also speak it typed
  * (module Fs, mynos-lib/ocaml/fs.mli, which defines it).

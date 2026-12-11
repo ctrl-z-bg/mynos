@@ -1,7 +1,7 @@
 (* llmd: language models as a service (doc/decisions/llm.md). Protocol
    "llm/1" (mynos-lib/ocaml/llm.ml), registered as "llm".
 
-     llmd.byte [CONFIG]          CONFIG: /disk/llm.env by default
+     llmd.byte [CONFIG]          CONFIG: /etc/secrets/llm.env by default
 
    The configuration is a .env file of profiles (llm.env.example at the
    root of MyNOS's sources), read again at every request. Each profile
@@ -12,7 +12,7 @@
    seconds. *)
 
 let config_path =
-  if Array.length Sys.argv > 1 then Sys.argv.(1) else "/disk/llm.env"
+  if Array.length Sys.argv > 1 then Sys.argv.(1) else "/etc/secrets/llm.env"
 
 (* to the kernel log, as the other services: not to the screen *)
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("llmd: " ^ s)) fmt

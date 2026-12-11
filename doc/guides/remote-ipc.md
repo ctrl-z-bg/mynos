@@ -24,8 +24,8 @@ The details of each step are in the manual: 9.9 (SSH), 9.10 (`ipcd`,
 On each, once:
 
 ```
-mynos:/$ mkdir /disk/ipc
-mynos:/$ echo pi400 > /disk/ipc/name
+mynos:/$ mkdir /etc/ipc
+mynos:/$ echo pi400 > /etc/ipc/name
 ```
 
 (and `pc` on the other). Without a name, a machine calls itself
@@ -36,8 +36,8 @@ mynos:/$ echo pi400 > /disk/ipc/name
 One service a line, with what the other may do with it:
 
 ```
-mynos:/$ echo fatfs read-only > /disk/ipc/exports
-mynos:/$ echo display windows >> /disk/ipc/exports
+mynos:/$ echo fatfs read-only > /etc/ipc/exports
+mynos:/$ echo display windows >> /etc/ipc/exports
 mynos:/$ sshd &
 mynos:/$ ipcd &
 ```
@@ -85,14 +85,14 @@ pc: key SHA256:3j+19v80oNcrqFrrJ9snAKTmQBWfnEc/RVHTS+20Ps0
 code: 845 438
 On pc, ipc trust pi400 must show the same code.
 The same (yes/no)? yes
-pc trusted (/disk/ipc/peers)
+pc trusted (/etc/ipc/peers)
 ```
 
 The code is made from the two machines' keys: if the two screens show
 the same, nobody is in the middle. Answer `yes` on both. If they differ,
 answer `no` on both, and look for the machine that is pretending.
 
-Each key is now in the other's `/disk/ipc/peers`. The machines log in
+Each key is now in the other's `/etc/ipc/peers`. The machines log in
 to each other's `sshd` as the user `ipc`, which only those keys may
 use, and only to reach `ipcd`: trusting a machine gives it no shell and
 no files beyond what step 2 exported.
@@ -165,7 +165,7 @@ each with a disk of its own. QEMU's usual network gives each MyNOS a
 private network of its own, where the other's broadcast never arrives:
 so each installs `nettools` there first, then both start on one network
 of their own, a QEMU segment, where nobody gives addresses by DHCP: each
-has a fixed one, in `/disk/address` (manual 9.2).
+has a fixed one, in `/etc/address` (manual 9.2).
 
 1. Two disks (FAT32, 64 MB; `mkfs.vfat` is in dosfstools):
 
@@ -180,9 +180,9 @@ has a fixed one, in `/disk/address` (manual 9.2).
    ```
    you@computer:~/mynos$ DISK=a.img tools/run-demo.sh
    mynos:/$ pkg install nettools
-   mynos:/$ mkdir /disk/ipc
-   mynos:/$ echo pi400 > /disk/ipc/name
-   mynos:/$ echo 10.0.9.1/24 > /disk/address
+   mynos:/$ mkdir /etc/ipc
+   mynos:/$ echo pi400 > /etc/ipc/name
+   mynos:/$ echo 10.0.9.1/24 > /etc/address
    mynos:/$ shutdown
    ```
 
@@ -207,7 +207,7 @@ the packets between the two machines and answers them as if they went
 to the Internet, with a reset, and the connections fail.
 
 `tools/run-tests.sh` does the same in lane h (`sec_ipc_pair`: the
-addresses in `/disk/address`, steps 2 to 7): if this guide stops
+addresses in `/etc/address`, steps 2 to 7): if this guide stops
 working, the suite says so.
 
 ## If something does not work
@@ -215,23 +215,23 @@ working, the suite says so.
 | You see | What to do |
 |---|---|
 | `ipc: ipcd is not running` | `ipcd &` on that machine |
-| the Pi is not in `ipc peers` | its `ipcd` must run and export something (step 2); both on the same network (a broadcast does not cross a router; in QEMU, the same segment and addresses of one network, `10.0.9.x/24`); the same group, if one has `/disk/ipc/group` |
+| the Pi is not in `ipc peers` | its `ipcd` must run and export something (step 2); both on the same network (a broadcast does not cross a router; in QEMU, the same segment and addresses of one network, `10.0.9.x/24`); the same group, if one has `/etc/ipc/group` |
 | `connection reset` or `connection refused` in QEMU | QEMU's usual network is on the segment (`-net user`): take it away |
-| the Pi imports from the PC and gets `pc: connection refused` | the importer opens the link, to the exporter's `sshd`: the PC needs step 2 too (its `/disk/ipc/exports` and `sshd &`), not only the Pi |
+| the Pi imports from the PC and gets `pc: connection refused` | the importer opens the link, to the exporter's `sshd`: the PC needs step 2 too (its `/etc/ipc/exports` and `sshd &`), not only the Pi |
 | `ipc: not_found: no machine called pi400 heard` | as above: `ipc trust` needs the machine heard |
 | `pi400: pi400 does not trust this machine yet` | `ipc trust pc` on the Pi (step 4) |
-| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers there: the Pi was installed again, or it is another machine. Take its line out of `/disk/ipc/peers` and pair again |
+| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers there: the Pi was installed again, or it is another machine. Take its line out of `/etc/ipc/peers` and pair again |
 | `read_only: fatfs is exported read-only; ...` | the Pi lets its files be read only (step 2) |
 | with `MYNOS_DISPLAY` set, `no graphical session: start it with gui` | the program comes from a package built before 2026-12-02: it does not know `MYNOS_DISPLAY` and asks the PC's own display. Use the system's programs (`clock`, `terminal`) until its package is published again |
 | `denied: display is exported for windows only; ...` | the program tried to read the Pi's screen: `windows` does not allow it |
-| `sshd: nobody may log in` | write `/disk/ipc/exports` before starting `sshd` (step 2) |
+| `sshd: nobody may log in` | write `/etc/ipc/exports` before starting `sshd` (step 2) |
 
 More in the manual, 9.12.
 
 ## Machines on other networks
 
 The broadcast reaches the local network only. A machine elsewhere is
-written into `/disk/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`,
+written into `/etc/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`,
 and reached with an SSH key (manual 9.10, *By hand*). WireGuard and a
 tailnet, for reaching your machines from anywhere, are planned
 (mynos-o6qh, mynos-ihkx).

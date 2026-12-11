@@ -4,14 +4,14 @@ The arcades of the early 1980s had two kinds of game that everyone
 knew: a swarm coming down at your ship, and a maze where you eat dots
 while something hunts you. MyNOS BASIC comes with one of each, of its
 own (its own names, figures, mazes and tunes), in
-`/disk/pkg/basic/games`: `swarm.bas` and `maze.bas`. Play them first:
+`/usr/local/pkg/basic/games`: `swarm.bas` and `maze.bas`. Play them first:
 
 ```
-RUN "/disk/pkg/basic/games/swarm"
-RUN "/disk/pkg/basic/games/maze"
+RUN "/usr/local/pkg/basic/games/swarm"
+RUN "/usr/local/pkg/basic/games/maze"
 ```
 
-or, from MyNOS's shell, `basic /disk/pkg/basic/games/swarm.bas`. Esc
+or, from MyNOS's shell, `basic /usr/local/pkg/basic/games/swarm.bas`. Esc
 stops them, and `LIST` shows them. This chapter gives Swarm whole, to
 read and to type, and Maze by its ideas: how a maze is written as text,
 and how the four sparks choose their way. They use the keys held of

@@ -1,5 +1,5 @@
 (* fatfs: the FAT filesystem of the disk, written in OCaml. Programs see it
-   as /disk (libmynos sends /disk/PATH here as PATH). It reads and writes
+   as /home/user (libmynos sends /home/user/PATH here as PATH). It reads and writes
    the disk through the block service of the ATA driver (module Block), and
    speaks fs/1, the protocol of the file services (module Fs,
    mynos-lib/include/mynos_fs.h), over typed IPC.
@@ -86,7 +86,7 @@ let dev =
       match connected () with
       | d :: _ -> d                     (* none with FAT: the first, as before *)
       | [] ->
-        Mynos.log "fatfs: no disk (no block service): no /disk\n";
+        Mynos.log "fatfs: no disk (no block service): no /mnt/disk0\n";
         exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat

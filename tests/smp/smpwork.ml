@@ -11,7 +11,7 @@
 
 let self () =
   let a = Sys.argv.(0) in
-  if Sys.file_exists a then a else "/disk/smpwork.byte"
+  if Sys.file_exists a then a else "/home/user/smpwork.byte"
 
 let spawn_self args =
   Mynos.spawn "ocamlrun" (Array.of_list ("ocamlrun" :: self () :: args))

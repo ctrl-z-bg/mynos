@@ -5200,3 +5200,40 @@ when there is no RAM disk) becomes the answer for every case the old
 structure used to keep away from it: before removing a table, list what
 each of its absences meant. And the boots of the suite with less than a
 whole system are where such assumptions show.
+
+## 2026-12-11 — /disk out of a hundred and eighty files: what a sed would have missed
+
+**Symptom.** Step 2 of the file system's decision (mynos-ewyy.2) moves
+everything that was in `/disk` into a Unix hierarchy: `/home/user`,
+`/etc`, `/etc/secrets`, `/var`, `/usr/local`. A thousand occurrences in
+about 180 files (programs, services in C and OCaml, the suite, the
+tools that make disks, the manual), each going to one of five places.
+
+**Diagnosis.** A mapping script (each first component of a `/disk/`
+path looked up in a table: `llm.env` to `/etc/secrets`, `pkg` to
+`/usr/local`, the rest to `/home/user`) did most of it, but its first
+pass got some wrong in ways worth listing: `PATH=/disk/bin:/` became
+`/home/user/bin` (the colon taken as part of the name); paths after an
+escape in an OCaml string (`"\n/disk/b.ogg"`, `ls ~dir:\"/disk\"`) were
+not seen at all; a shell prompt in the manual, `mynos:/disk$`, neither.
+And three places were not paths to rename but lists of mounts of their
+own: the Files window, the file picker and sysmonitor knew `/`, `/tmp`
+and `/disk`; `gui/fileops.ml`'s rule that FAT ignores case knew only
+`/disk/`.
+
+**Cause.** A path is not always followed by a space or a quote; and a
+program that keeps its own list of where things are mounted is the
+fixed table of step 1 again, in a smaller place.
+
+**Fix.** A second pass for the names with a place of their own followed
+by any character that cannot be in a name; a search for every `/disk`
+left (`(^|[^A-Za-z0-9_.-])/disk([^0-9A-Za-z_.]|$)`), each looked at; the
+four lists replaced by the mount table (`Mount.List`). The disks the
+suite and the tools make get their folders from one script,
+`tools/disk-folders.sh`; the suite's FAT images keep their test files
+in `home/user`, so that the same image is a fat test and a system's
+disk.
+
+**Lesson.** After a mechanical rename, search for the old name with the
+loosest pattern, not the one the rename used; and grep for lists of the
+thing being moved, not only its name.

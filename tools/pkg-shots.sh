@@ -7,7 +7,7 @@
 # writes its pictures in packages/NAME/images (commit them, after a look).
 #
 # The disk is a clean one made here, never system/disk.img; the files of
-# packages/NAME/shots/ are copied to it, in /disk/NAME/. A script that sets
+# packages/NAME/shots/ are copied to it, in /home/user/NAME/. A script that sets
 # AGENT=1 gets a copy of llm.env on that disk (if there is one) for the
 # agent's pictures: the work directory, disk included, is removed at the
 # end in any case.
@@ -44,13 +44,13 @@ grep -q '^AGENT=1' "$src/shots.sh" && AGENT=1
 # llm.env if the agent is in the pictures
 port=47110
 printf 'http://10.0.2.2:%s/\n' $port > "$w/url"
-copy="mmd -i $w/disk.img ::/pkg && mcopy -i $w/disk.img $w/url ::/pkg/url"
+copy="mmd -i $w/disk.img ::/local/pkg && mcopy -i $w/disk.img $w/url ::/local/pkg/url"
 if [ -d "$src/shots" ]; then
     copy="$copy && mmd -i $w/disk.img ::/$name && mcopy -s -i $w/disk.img $src/shots/* ::/$name/"
 fi
 if [ $AGENT = 1 ] && [ -f llm.env ]; then
     cp llm.env "$w/llm.env"
-    copy="$copy && mcopy -i $w/disk.img $w/llm.env ::/llm.env"
+    copy="$copy && mcopy -i $w/disk.img $w/llm.env ::/etc/secrets/llm.env"
 fi
 tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && $copy"
 rm -f "$w/llm.env"

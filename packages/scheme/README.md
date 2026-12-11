@@ -10,7 +10,7 @@ mynos:/$ scheme
 > (fact 30)
 265252859812191058636308480000000
 > (exit)
-mynos:/$ scheme /disk/prog.scm         (a file, run)
+mynos:/$ scheme /home/user/prog.scm         (a file, run)
 ```
 
 Numbers are exact where Scheme wants them (integers without limit,

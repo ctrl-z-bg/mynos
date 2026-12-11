@@ -12,7 +12,7 @@
       msx --bench N [--no-service] [FILE|GAME]
     ]}
 
-    A GAME is one of the package's (/disk/pkg/<program>/games), named
+    A GAME is one of the package's (/usr/local/pkg/<program>/games), named
     without its directory or extension. Page Up pauses, Page Down turns
     the sound on and off, Escape quits. *)
 
@@ -25,7 +25,7 @@ module type MACHINE = sig
   type key
 
   val program : string
-  (** The command's name: its games in /disk/pkg/[program]/games. *)
+  (** The command's name: its games in /usr/local/pkg/[program]/games. *)
 
   val service : string
   (** The service's prefix: "msx" makes msx<pid>. *)

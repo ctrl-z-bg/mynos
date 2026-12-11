@@ -11,8 +11,8 @@ all: mounts ramdisk.dsk
 mounts: mounts.o ../../mynos-lib/lib/libmynos.a
 	$(CC) mounts.o -o mounts $(LDFLAGS)
 
-ramdisk.dsk: mounts ../../system/fstab
-	../../services/fs/memrofs/tool/createDisk mounts etc/fstab=../../system/fstab >/dev/null
+ramdisk.dsk: mounts fstab
+	../../services/fs/memrofs/tool/createDisk mounts etc/fstab=fstab >/dev/null
 
 clean:
 	rm -f *~ *.o mounts ramdisk.dsk

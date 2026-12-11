@@ -53,7 +53,7 @@ trap cleanup EXIT
 
 cp tests/fat/fat16.img "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
-tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/nettools.byte && mcopy -i $w/disk.img $w/wg0.conf ::/wg0.conf"
+tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/disk.img $w/wg0.conf ::/etc/wg0.conf"
 NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
@@ -76,29 +76,29 @@ count() { tr -d '\r' < "$w/log" | grep -ac -- "$1" || true; }
 
 upto 60 'mynos:/'
 start=$(date +%s)
-type_ '/disk/nettools.byte wg up\n'
+type_ '/home/user/nettools.byte wg up\n'
 upto 30 'wg0: a session with'
 check "a handshake, MyNOS the initiator" console 'wg0: a session with'
 type_ 'ping 10.77.0.1 2\n'; upto 20 'reply from 10.77.0.1'; sleep 3
 check "MyNOS pings the hub" console 'reply from 10.77.0.1'
 type_ 'fetch http://10.77.0.1:8080/\n'; upto 20 'hello over WireGuard'
 check "MyNOS fetches the hub's page (TCP)" console 'hello over WireGuard'
-type_ 'fetch -o /disk/big.bin http://10.77.0.1:8080/big.bin\n'; sleep 40
+type_ 'fetch -o /home/user/big.bin http://10.77.0.1:8080/big.bin\n'; sleep 40
 # the rekey: a new handshake 120 s after the first, at the next packet
 now=$(date +%s); [ $((now - start)) -lt 135 ] && sleep $((135 - (now - start)))
 type_ 'ping 10.77.0.1 2\n'; sleep 8
 check "a ping after 130 s" test "$(count 'reply from 10.77.0.1')" -ge 3
-type_ '/disk/nettools.byte wg\n'; sleep 3
+type_ '/home/user/nettools.byte wg\n'; sleep 3
 ago=$(tr -d '\r' < "$w/log" | sed -n 's/.*latest handshake: \([0-9]*\) second.*/\1/p' | tail -1)
 check "the 120 s rekey: the latest handshake ${ago:-?} s ago" test "${ago:-999}" -lt 60
 if [ "${HOLD:-0}" -gt 0 ]; then
     echo "wg-hub: MyNOS (10.77.0.2) up for ${HOLD} s: the hub's checks now"
     sleep "$HOLD"
 fi
-type_ '/disk/nettools.byte wg\n'; sleep 3
+type_ '/home/user/nettools.byte wg\n'; sleep 3
 printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
 sleep 2
-tools/in-container.sh dev sh -c "mcopy -o -i $w/disk.img ::/big.bin $w/big.bin" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $w/disk.img ::/home/user/big.bin $w/big.bin" || true
 got=$(sha256sum "$w/big.bin" 2>/dev/null | cut -d' ' -f1)
 if [ -n "$want" ]; then check "a 3 MB file from the hub, intact" test "$want" = "$got"
 else echo "wg-hub: big.bin's sha256: ${got:-none} (no SHA256 given)"; fi

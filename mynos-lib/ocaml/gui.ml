@@ -823,7 +823,7 @@ let file_picker ui id =
         let by = y + 36 in
         List.iteri (fun i (label, dir) ->
             if button ui (x + 10 + i * 78) by 72 label then go p dir)
-          [ "/", "/"; "/tmp", "/tmp"; "/disk", "/disk" ];
+          [ "Home", "/home/user"; "/", "/"; "/tmp", "/tmp" ];
         if button ui (x + 244) by 56 "Up" then go p (parent p.dir);
         if button ui (x + w - 130) by 120 (if p.all then "All files" else "Filtered") then
           p.all <- not p.all;

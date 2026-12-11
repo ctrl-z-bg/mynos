@@ -78,7 +78,7 @@ the name `mynos_bytecode` comes from the 2002 `main.c`, which replaced
 the command line with `{ "test", "mynos_bytecode" }` whatever it was.
 
 After boot, programs are started by name. `sh` looks a command up in
-`PATH` (`/disk/bin:/`), also as `NAME.byte`, and if the file is not an
+`PATH` (`/usr/local/bin:/`), also as `NAME.byte`, and if the file is not an
 ELF image runs `ocamlrun FILE args…`; a bare name such as `ocamlrun` is
 taken from the root of the RAM disk (`mynos-lib/src/spawn.c`). The kernel
 marks a process whose `argv[0]` is `ocamlrun` as an OCaml program, for
@@ -362,7 +362,7 @@ program with threads, compiled and run inside MyNOS (from
 
 ```
 $ ocamlc -use-prims /primitives mynos.cma unix.cma threads.cma \
-    -noautolink -o /disk/th.byte /disk/th.ml && /disk/th.byte
+    -noautolink -o /home/user/th.byte /home/user/th.ml && /home/user/th.byte
 ```
 
 The OCaml toplevel (`ocaml` at `sh`, `shell.byte`) compiles the same way,

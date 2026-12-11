@@ -44,6 +44,8 @@ let human kb =
   else if b >= 1048576. then Printf.sprintf "%.1fM" (b /. 1048576.)
   else Printf.sprintf "%dK" kb
 
+(* each service mounted, not its folders bound elsewhere (the disk at
+   /mnt/disk0, not /etc, /home...) *)
 let df h =
   let show kb = if h then human kb else string_of_int kb in
   Printf.printf "%-10s %9s %9s %9s %5s  %s\n" "Service" (if h then "Size" else "1K-blocks")
@@ -55,7 +57,7 @@ let df h =
         Printf.printf "%-10s %9s %9s %9s %4d%%  %s\n" e.service (show size) (show used)
           (show free) (if size > 0 then (used * 100 + size - 1) / size else 0) e.path
       | exception _ -> Printf.eprintf "df: %s (%s): no answer\n" e.service e.path)
-    (call Mount.List)
+    (List.filter (fun (e : Mount.entry) -> e.root = "") (call Mount.List))
 
 (* a command of sh's in the new namespace (a shell without one); its exit
    status ours *)

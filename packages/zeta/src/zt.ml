@@ -15,7 +15,7 @@
                                     T-states a frame by routine
 
    run, test and profile are MyNOS's (zt_emu.ml); zt_main.ml starts zt.
-   The runtime is found beside zt, in /disk/pkg/zeta/runtime, or where
+   The runtime is found beside zt, in /usr/local/pkg/zeta/runtime, or where
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
@@ -457,7 +457,7 @@ let asm args =
 
 let main () =
   (match Sys.getenv_opt "ZETA_RUNTIME" with Some d -> Gen.runtime_dir := d | None -> ());
-  (* in MyNOS a command is a script of one line: zeta.byte /disk/bin/zt ARGS *)
+  (* in MyNOS a command is a script of one line: zeta.byte /usr/local/bin/zt ARGS *)
   let args = match List.tl (Array.to_list Sys.argv) with
     | s :: rest when String.contains s '/' && List.mem (Filename.basename s) [ "zt"; "zasm" ] ->
       if Filename.basename s = "zasm" then "asm" :: rest else rest

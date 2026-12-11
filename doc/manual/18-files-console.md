@@ -15,20 +15,22 @@ services themselves are described in appendix E.6 to E.11; how
 |---|---|---|
 | `/` | `memrofs` (C) | the RAM disk: the system's programs and files; read-only |
 | `/tmp/NAME` | `tmpfs` (OCaml) | files in memory, lost at shutdown; writable |
-| `/disk/PATH` | `fatfs` (OCaml) | the FAT16 or FAT32 disk: directories, files that stay |
+| `/mnt/disk0/PATH` | `fatfs` (OCaml) | the FAT16 or FAT32 disk, whole: directories, files that stay |
+| `/home`, `/etc`, `/var`, `/usr/local` | `fatfs` | the disk's folders `home`, `etc`, `var`, `local` (binds) |
 
 Where each one is, the mount table says (7.10; `/etc/fstab`, kept by
 `mountd`: E.19). `libmynos` makes a path absolute against the current
 directory, cleans it (`.`, `..`, doubled `/`), and looks it up in its
 process's table: the longest mounted path that holds it gives the
 service, and the rest, after the folder of the service mounted there, is
-the path inside it, at most 255 bytes. The table is `mountd`'s, of the
+the path inside it, at most 255 bytes: `/home/user/a.txt` is
+`home/user/a.txt` on `fatfs`. The table is `mountd`'s, of the
 process's namespace (`mount/1`'s `list`): libmynos keeps a copy and reads
 it again only when the kernel says it changed (two system calls at each
 path: the namespace's generation, and the namespace, `mynos_namespace`).
 A mount read-only refuses writes (`EROFS`). Listing a folder shows its
-entries and, after them, the mount points in it (`tmp` and `disk` in `/`;
-`mnt` in `/` for `/mnt/usb0`). Until `mountd` has started (the boots of
+entries and, after them, the mount points in it (`tmp`, `home`, `var`,
+`usr`, `mnt` in `/`; `local` in `/usr`). Until `mountd` has started (the boots of
 the suite without it), `/` is the RAM disk and nothing else. Nothing
 else is shared: there are no owners, permissions or links, and a
 descriptor belongs to the process that opened it.
@@ -218,7 +220,7 @@ reads at the first use of descriptor 0, 1 or 2 and opens. A pipeline
 file as input. A redirected program's output then goes to the file:
 
 ```
-mynos:/$ /disk/hi.byte z > /tmp/o.txt; cat /tmp/o.txt
+mynos:/$ /home/user/hi.byte z > /tmp/o.txt; cat /tmp/o.txt
 hello from pid 22, parent 13
 11 processes, up for 112.66 s
 argument 1: z
@@ -339,7 +341,7 @@ mode and the reads it waits in, and gives them back when the shell names
 it again (`fg`), which also continues it:
 
 ```
-mynos:/$ /disk/worker.byte forever
+mynos:/$ /home/user/worker.byte forever
 worker 18: GREETING=(none), args [forever]
 ^C
 mynos:/$ echo status $?

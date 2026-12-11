@@ -3,8 +3,8 @@
 - **Issues:** mynos-ewyy (epic), its children below; mynos-rvp5 (sshfs)
 - **Date:** 2026-12-11
 - **Status:** accepted (the owner, on the RFC written with him,
-  2026-12-10/11); step 1 built (mynos-ewyy.1, 2026-12-11: decisions 2-5),
-  the rest not yet
+  2026-12-10/11); steps 1 and 2 built on branch `fs` (mynos-ewyy.1, .2,
+  2026-12-11: decisions 2-6), the rest not yet
 - **Replaces:** libmynos's fixed table (`mynos-lib/src/fileio.c`,
   `resolve`: `/tmp` tmpfs, `/disk` fatfs, the rest memrofs) and the
   configuration scattered in `/disk`
@@ -221,4 +221,45 @@ the whole suite on the three architectures after step 2.
   a namespace of its own, it is the system's file of that path. A
   restarted `mountd` has only the system's table. The read-only rule is
   libmynos's, not the service's.
+
+
+## Step 2: where each file goes (mynos-ewyy.2)
+
+The disk (FAT, fatfs) is mounted whole at `/mnt/disk0`; its folders are
+bound to the hierarchy (`/etc/fstab`):
+
+```
+memrofs  /           ro
+tmpfs    /tmp
+fatfs    /mnt/disk0
+bind /mnt/disk0/etc    /etc
+bind /mnt/disk0/home   /home
+bind /mnt/disk0/var    /var
+bind /mnt/disk0/local  /usr/local
+```
+
+`/etc` on the disk hides the RAM disk's `/etc` (its `fstab` is read at
+boot, before). The files that were in `/disk` (decided in step 2, on
+decision 6's table):
+
+| Before | Now | |
+|---|---|---|
+| `/disk` (`HOME`, the user's files: notes, `media`, `Music`, `Downloads`, `projects`, `basic`, `roms`, games' saves, `fonts`) | `/home/user` | the user's |
+| `.history`, `.sh_history`, `.display`, `.screensaver`, `.dosbox`, `tour.txt`, Ariadne's history and cookies | `/home/user/...` | a user's settings stay in its home, as on Unix |
+| `bin/`, `pkg/` | `/usr/local/bin`, `/usr/local/pkg` | what `pkg` installs |
+| `ocaml/` | `/usr/local/ocaml` | the native compiler |
+| `wifi/` (firmware) | `/usr/local/firmware/wifi` | put there by the card's or stick's maker |
+| `hosts`, `address`, `ntp`, `wg0.conf`, `ipc/`, `i2chid.conf`, `agent.env`, `autostart` | `/etc/...` | configuration |
+| `.keymap` | `/etc/keymap` | the console's layout: the machine's |
+| `llm.env`, `wifi.env`, `telegram.env`, `wg.key`, `approvals.key`, `ssh/` | `/etc/secrets/...` | keys and passwords (`ssh/` whole: its private keys, `passwd`, `known_hosts`) |
+| `hwinfo/`, `swap` | `/var/hwinfo`, `/var/swap` | the programs' state |
+| `web/` | `/var/www` | httpd's files, as on Unix |
+| `bench/`, `.cache`, traces written by default | `/var/bench`, `/var/cache`, `/var/trace` | |
+
+The paths are the programs' own: no program names `/disk` or
+`/mnt/disk0` except `fstab` and what looks at the whole disk (`df`).
+
+Known limit of step 2: once the disk's `etc` is bound to `/etc`, the RAM
+disk's `/etc/fstab` is hidden (`mount -r memrofs /system` shows it); a
+disk's own `/etc/fstab` is not read.
 

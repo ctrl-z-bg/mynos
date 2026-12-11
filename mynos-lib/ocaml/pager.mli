@@ -6,7 +6,7 @@
     ["pager/1"].
 
     {[
-      let m = Pager.map_file "/disk/docs/big.bin" in
+      let m = Pager.map_file "/home/user/docs/big.bin" in
       print_char (Char.chr m.{0});      (* the first page read now *)
       let a = Pager.alloc 1000 in       (* 4 MB, kept to the budget's size in RAM *)
       a.{0} <- 42
@@ -15,7 +15,7 @@
     [pagerd] keeps at most a budget of its pages in memory (in all its
     mappings): past it, it takes a page back (the least recently used, by
     the clock algorithm) and keeps it on the disk: memory of {!alloc} and
-    a {!Private} mapping's changes in [/disk/swap], a {!Shared} mapping's
+    a {!Private} mapping's changes in [/var/swap], a {!Shared} mapping's
     changes in its file. A page is read when first touched. The bytes
     stay valid until {!unmap}; after it, touching them ends the program. *)
 

@@ -27,7 +27,7 @@ the kernel, which loads them as a new process (appendix A.9).
   own, not `spawn`'s.
 - **The program** must be an ELF image. A bytecode file is started
   through the runtime, with the file as its first argument:
-  `spawn "ocamlrun" [| "ocamlrun"; "/disk/prog.byte"; "arg" |]`.
+  `spawn "ocamlrun" [| "ocamlrun"; "/home/user/prog.byte"; "arg" |]`.
 - **`argv.(0)`** is by convention the program's name.
 - **The result** is the child's pid. The child starts in the caller's
   current directory. A missing file, or a file that is not an ELF image,
@@ -226,7 +226,7 @@ Some variables mean something to MyNOS:
 | `MYNOS_STDOUT`, `MYNOS_STDERR` | libmynos | a file for descriptor 1 or 2; `>>path` appends |
 | `MYNOS_CONSOLE` | libmynos | the console service to use instead of `console`: a terminal window (chapter 18) |
 | `OCAMLLIB` | `ocamlc`, the toplevel | where the standard library is: `/` inside MyNOS |
-| `PATH`, `HOME` | `sh` | where commands are looked for (`/disk/bin:/`); `~` |
+| `PATH`, `HOME` | `sh` | where commands are looked for (`/usr/local/bin:/`); `~` |
 
 `sh` gives every program all its variables. `NAME=value prog` gives one
 more to that program only; `export` and `unset` change the shell's own.
@@ -255,16 +255,16 @@ is still alive. At `sh`, `&` does it, `$!` is the pid, and `kill` takes a
 pid or the name a service registered:
 
 ```
-mynos:/$ /disk/kv.byte &
+mynos:/$ /home/user/kv.byte &
 [1] 14
 mynos:/$ echo started $!
 started 14
-mynos:/$ /disk/kv.byte set colour green
-mynos:/$ /disk/kv.byte get colour
+mynos:/$ /home/user/kv.byte set colour green
+mynos:/$ /home/user/kv.byte get colour
 green
 mynos:/$ kill kv
-mynos:/$ GREETING=hi /disk/worker.byte 0
-[1] 14 done, status 137  /disk/kv.byte
+mynos:/$ GREETING=hi /home/user/worker.byte 0
+[1] 14 done, status 137  /home/user/kv.byte
 worker 17: GREETING=hi, args [0]
 ```
 

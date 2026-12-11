@@ -1,8 +1,8 @@
 # 7. Files and disks
 
 MyNOS keeps files in three places: the RAM disk, a disk in memory, and
-the hard disk. They look like one tree of directories, but each is
-served by a different program and behaves differently. This chapter
+the hard disk. They look like one tree of directories, Unix's, but each
+is served by a different program and behaves differently. This chapter
 explains what each is for, how to name files and move among them, how
 `sh` sends a program's output to a file or to another program, and what
 is still there after the machine restarts.
@@ -16,20 +16,30 @@ is still there after the machine restarts.
   ├── ...
   ├── tmp/           in memory            tmpfs     writable, lost at shutdown
   │   └── notes.txt
-  └── disk/          the hard disk        fatfs     writable, kept
-      ├── README.TXT
-      └── notes/
-          └── todo.txt
+  ├── home/user/     your files     ┐
+  │   └── notes/todo.txt            │
+  ├── etc/           configuration  │
+  │   └── secrets/   keys, passwords│     the hard disk   fatfs   writable, kept
+  ├── var/           programs' state│
+  ├── usr/local/     what pkg installs
+  └── mnt/disk0/     the whole disk ┘
 ```
 
-| | `/` | `/tmp` | `/disk` |
+| | `/` | `/tmp` | `/home/user`, `/etc`, `/var`, `/usr/local` |
 |---|---|---|---|
-| What it is | the system RAM disk | a disk in memory | the hard disk (`system/disk.img`) |
+| What it is | the system RAM disk | a disk in memory | folders of the hard disk (`system/disk.img`) |
 | Served by | `memrofs` (C) | `tmpfs` (OCaml) | `fatfs` (OCaml), over `ata` (OCaml) |
 | Writable | no | yes | yes |
 | Directories | a few (`/etc`) | no: one flat list | yes |
 | After a restart | the same (it is the system) | empty | as you left it |
-| Size | the system's files | as much as memory allows | 64 MB |
+| Size | the system's files | as much as memory allows | the disk's, 256 MB |
+
+The disk's folders are the Unix names: `/home/user` is yours, `/etc`
+holds the configuration (`/etc/secrets` its keys and passwords),
+`/var` what programs keep for themselves (traces, the hardware's
+description, the swap file), `/usr/local` what `pkg` installs. The
+whole disk is `/mnt/disk0`; which folder goes where is written in
+`/etc/fstab` (7.10).
 
 ## 7.2 `/`: the RAM disk
 
@@ -43,8 +53,8 @@ start, and nobody can change it while MyNOS runs:
   sh: /x.txt: Read-only file system
 ```
 
-It has no directories: `ls /` lists its files, and among them `tmp/`
-and `disk/`, the places where the other two services are mounted. One file is older
+`ls /` lists its files, its folder `etc/`, and the places where the
+other services are mounted: `tmp/`, `home/`, `var/`, `usr/`, `mnt/`. One file is older
 than the rest: `AUTOEXEC.BAT`, the test file of the RAM disk in 2002.
 
 ## 7.3 `/tmp`: a disk in memory
@@ -55,15 +65,17 @@ when the machine stops or restarts. It is one flat list of files:
 `mkdir` there fails (`/tmp has no directories`). `sh` itself uses it for pipes
 (7.8).
 
-## 7.4 `/disk`: the hard disk
+## 7.4 `/home/user` and the hard disk
 
-`/disk` is the place for your work. It is a FAT32 file system, the kind
-used by memory cards and by MS-DOS and Windows, on the disk image of
-chapter 5. It has directories, and long names with spaces and lower case:
+`/home/user` is the place for your work. It is a folder of the hard
+disk, a FAT32 file system, the kind used by memory cards and by MS-DOS
+and Windows, on the disk image of chapter 5; so are `/etc`, `/var` and
+`/usr/local`. It has directories, and long names with spaces and lower
+case:
 
 ```
-  mynos:/disk$ echo fine > "A rather long file name.txt"
-  mynos:/disk$ ls
+  mynos:/home/user$ echo fine > "A rather long file name.txt"
+  mynos:/home/user$ ls
   A rather long file name.txt
   README.TXT
 ```
@@ -71,11 +83,13 @@ chapter 5. It has directories, and long names with spaces and lower case:
 As on any FAT disk, names are compared without regard to case:
 `readme.txt` and `README.TXT` are the same file.
 
-MyNOS keeps a few files of its own there, with names starting with a
+MyNOS keeps a few files of yours there, with names starting with a
 dot, which `ls` does not show: `.sh_history` and `.history` (6.7),
-`.keymap` (6.5); and `llm.env`, if you have one (5.7). It is also your
-**home directory**: `cd` without a directory goes to `/disk`. MyNOS's
-web server, `httpd`, shows the files of `/disk/web` to a browser
+`.display`. The machine's own are in `/etc`: the keyboard layout
+(`/etc/keymap`, 6.5), the network's addresses, and in `/etc/secrets`
+the language model's key (`llm.env`, 5.7). `/home/user` is your **home
+directory**: `cd` without a directory goes there. MyNOS's
+web server, `httpd`, shows the files of `/var/www` to a browser
 (chapter 9).
 
 ## 7.5 Paths and the current directory
@@ -85,40 +99,40 @@ A file is named by its **path**. A path that starts with `/` is
 starts at the current directory, which the prompt shows.
 
 ```
-  mynos:/$ cd /disk
-  mynos:/disk$ mkdir notes
-  mynos:/disk$ cd notes
-  mynos:/disk/notes$ pwd
-  /disk/notes
-  mynos:/disk/notes$ cd ..
-  mynos:/disk$ cd
-  mynos:/disk$
+  mynos:/$ cd /home/user
+  mynos:/home/user$ mkdir notes
+  mynos:/home/user$ cd notes
+  mynos:/home/user/notes$ pwd
+  /home/user/notes
+  mynos:/home/user/notes$ cd ..
+  mynos:/home/user$ cd
+  mynos:/home/user$
 ```
 
 `.` is the current directory and `..` the one above it. Every program
 starts in the directory `sh` is in, and gets it in its environment
 (`PWD`).
 
-Inside `/tmp` or `/disk`, a path may be at most 255 characters long,
-counted from the place's own root: `/disk/notes/todo.txt` counts
-`notes/todo.txt`. A longer one is refused with `Filename too long`.
+Inside `/tmp` or `/home/user`, a path may be at most 255 characters long,
+counted from the service's own root: `/home/user/notes/todo.txt` counts
+`home/user/notes/todo.txt`, the path on the disk. A longer one is refused with `Filename too long`.
 
 ## 7.6 Working with files
 
-A short session, step by step, in `/disk`:
+A short session, step by step, in `/home/user`:
 
 ```
-  mynos:/disk$ cd notes
-  mynos:/disk/notes$ echo first line > todo.txt
-  mynos:/disk/notes$ echo second line >> todo.txt
-  mynos:/disk/notes$ cat todo.txt
+  mynos:/home/user$ cd notes
+  mynos:/home/user/notes$ echo first line > todo.txt
+  mynos:/home/user/notes$ echo second line >> todo.txt
+  mynos:/home/user/notes$ cat todo.txt
   first line
   second line
-  mynos:/disk/notes$ ls -l
+  mynos:/home/user/notes$ ls -l
         23  todo.txt
-  mynos:/disk/notes$ cp todo.txt /tmp
-  mynos:/disk/notes$ mv /tmp/todo.txt /disk/notes/copy.txt
-  mynos:/disk/notes$ rm copy.txt
+  mynos:/home/user/notes$ cp todo.txt /tmp
+  mynos:/home/user/notes$ mv /tmp/todo.txt /home/user/notes/copy.txt
+  mynos:/home/user/notes$ rm copy.txt
 ```
 
 | Command | What it does |
@@ -132,12 +146,12 @@ A short session, step by step, in `/disk`:
 | `touch FILE...` | make an empty file, if it does not exist |
 
 `cp` and `mv` take one file at a time; there is no copy of a whole
-directory. `mv` from one place to another, from `/tmp` to `/disk`
+directory. `mv` from one place to another, from `/tmp` to `/home/user`
 for example, copies the file and removes the original, since the two
 places are two different services.
 
 **Changing only the case of a name.** `mv Notes.txt notes.txt` on
-`/disk` renames the file: the names are the same file to FAT, and the
+`/home/user` renames the file: the names are the same file to FAT, and the
 new spelling replaces the old one. (Until November 2026 this lost the
 file: mynos-qaw.)
 
@@ -146,15 +160,15 @@ and `?` for one, and the word is replaced by the names that match, in
 order:
 
 ```
-  mynos:/disk/notes$ ls *.txt
+  mynos:/home/user/notes$ ls *.txt
   todo.txt
-  mynos:/disk/notes$ cat t*
+  mynos:/home/user/notes$ cat t*
   first line
   second line
 ```
 
 A pattern that matches nothing stays as it is (`echo *.ml` prints
-`*.ml`). Patterns match the names of one directory: `/disk/*/x` is not
+`*.ml`). Patterns match the names of one directory: `/home/user/*/x` is not
 expanded. Names starting with a dot match only a pattern that starts
 with a dot.
 
@@ -173,7 +187,7 @@ They work for built-in commands and for programs alike:
 
 ```
   mynos:/$ hello > /tmp/h.txt
-  mynos:/$ cat < /disk/notes/todo.txt
+  mynos:/$ cat < /home/user/notes/todo.txt
   first line
   second line
   mynos:/$ echo "1 + 2;;" > /tmp/s.ml
@@ -221,7 +235,7 @@ before it writes as it comes:
 
 shows each new message of `netd`'s until Ctrl-C (`grep` is in the package
 `utils`). When a command has read enough, those before it end: `cat
-/disk/big.txt | head -n 1` does not read the whole file. `$?` is the last
+/home/user/big.txt | head -n 1` does not read the whole file. `$?` is the last
 command's status. Ctrl-Z stops them all, and `&` after a pipe leaves them
 all in the background.
 
@@ -235,8 +249,8 @@ the kernel knows about pipes (appendix E, E.7).
 
 | What | After `shutdown -r`, or a new `tools/run-demo.sh` |
 |---|---|
-| files in `/disk` | kept |
-| `sh`'s history, the console's history, the keyboard layout | kept (they are on `/disk`) |
+| files in `/home/user`, `/etc`, `/var`, `/usr/local` | kept (the disk's) |
+| `sh`'s history, the console's history, the keyboard layout | kept (in `/home/user` and `/etc`) |
 | files in `/tmp` | gone |
 | variables set with `export`, the current directory | gone (they live in the running `sh`) |
 | programs left running with `&` | gone |
@@ -245,34 +259,35 @@ the kernel knows about pipes (appendix E, E.7).
 To see it for yourself:
 
 ```
-  mynos:/$ echo tmp > /tmp/keep.txt; echo disk > /disk/keep.txt
+  mynos:/$ echo tmp > /tmp/keep.txt; echo disk > /home/user/keep.txt
   mynos:/$ shutdown -r
   ...
-  mynos:/$ cat /tmp/keep.txt /disk/keep.txt
+  mynos:/$ cat /tmp/keep.txt /home/user/keep.txt
   sh: cat: /tmp/keep.txt: No such file or directory
   disk
 ```
 
 `fatfs` writes every change to the disk at once, so a file is safe on
-`/disk` as soon as the command that wrote it has ended.
+`/home/user` as soon as the command that wrote it has ended.
 
 > **THE MyNOS FACTOR — A file is whatever a process gives you over IPC.**
 > The kernel of MyNOS knows nothing about files. When a program opens
-> `/disk/notes/todo.txt`, the MyNOS library inside it looks at the path
-> in its mount table (7.10), finds `/disk` there, and sends a message,
-> "open `notes/todo.txt`", to the process registered as `fatfs`; `fatfs` asks the service `ata0` for the
+> `/home/user/notes/todo.txt`, the MyNOS library inside it looks at the path
+> in its mount table (7.10), finds `/home` there, the disk's folder
+> `home`, and sends a message, "open `home/user/notes/todo.txt`", to the
+> process registered as `fatfs`; `fatfs` asks the service `ata0` for the
 > disk's sectors, and `ata` reads them from the controller. For `/tmp`
 > the message goes to `tmpfs`, which keeps files in an OCaml hash table;
 > for anything else, to `memrofs`. Three programs, written in two
 > languages, store files in three different ways, and `cat` cannot tell
 > them apart: to it, a file is whatever answers the file protocol. Kill
-> `fatfs` and `init` starts it again; the next `ls /disk` finds the new
+> `fatfs` and `init` starts it again; the next `ls /home/user` finds the new
 > one by its name.
 >
 > ```
->   cat ──"open notes/todo.txt"──► fatfs ──"read sectors"──► ata ──► disk
->    │                              (OCaml)                  (OCaml)
->    └──"open notes.txt"──────────► tmpfs   (for /tmp/notes.txt)
+>   cat ──"open home/user/notes/todo.txt"──► fatfs ──"read sectors"──► ata ──► disk
+>    │                                        (OCaml)                  (OCaml)
+>    └──"open notes.txt"────────────────────► tmpfs   (for /tmp/notes.txt)
 > ```
 
 ## 7.10 Mounts: what is where
@@ -283,12 +298,18 @@ before anything else. At boot `mountd` reads `/etc/fstab`, on the RAM
 disk:
 
 ```
-  mynos:/$ cat /etc/fstab
-  ...
-  memrofs  /      ro
+  memrofs  /           ro
   tmpfs    /tmp
-  fatfs    /disk
+  fatfs    /mnt/disk0
+  bind /mnt/disk0/etc    /etc
+  bind /mnt/disk0/home   /home
+  bind /mnt/disk0/var    /var
+  bind /mnt/disk0/local  /usr/local
 ```
+
+Once read, the disk's `etc` takes `/etc`'s place, so the file is no
+longer there; to read it, mount the RAM disk somewhere else:
+`mount -r memrofs /system; cat /system/etc/fstab`.
 
 Each line is a file service and where it goes, `ro` if read-only; a line
 `bind FROM TO` makes `TO` what `FROM` is. Any service that speaks the
@@ -298,12 +319,16 @@ file protocol can be mounted, while MyNOS runs:
   mynos:/$ mount
   memrofs on / (ro)
   tmpfs on /tmp
-  fatfs on /disk
+  fatfs on /mnt/disk0
+  fatfs:etc on /etc
+  fatfs:home on /home
+  fatfs:var on /var
+  fatfs:local on /usr/local
   mynos:/$ mount -r memrofs /system
   mynos:/$ ls /system/etc
   fstab
   mynos:/$ umount /system
-  mynos:/$ bind /disk/notes /n
+  mynos:/$ bind /home/user/notes /n
   mynos:/$ cat /n/todo.txt
   mynos:/$ df -h
   Service         Size      Used      Free  Use%  Mounted on
@@ -331,7 +356,7 @@ not see:
 ```
   mynos:/$ ns new
   ns: namespace 1 (exit: back to the one before)
-  mynos:/$ bind /disk/notes /tmp
+  mynos:/$ bind /home/user/notes /tmp
   mynos:/$ ls /tmp                   (the notes: only in here)
   mynos:/$ exit
   mynos:/$ ls /tmp                   (the memory disk again)

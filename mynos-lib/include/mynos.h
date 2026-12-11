@@ -346,8 +346,8 @@ void * mynos_mapFramebuffer(unsigned long phys, int npages);
 long mynos_acpiTable(int i, void * buf, unsigned long max);
 
 /* the folder for what a program found about this machine, brought back on
-   the USB stick: /disk/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
-   if /disk/hwinfo is there; its path in out: 0, or -1 (not asked) */
+   the USB stick: /var/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
+   if /var/hwinfo is there; its path in out: 0, or -1 (not asked) */
 int mynos_hwinfoDir(char * out, int max);
 /* a Raspberry Pi's screen (native call 104; drivers only: displayd):
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its

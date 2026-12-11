@@ -28,11 +28,11 @@ trap '[ -n "$qemu" ] && kill $qemu 2>/dev/null; true' EXIT
 # a clean disk, with the examples
 tools/in-container.sh dev sh -c "
     make -s -C system DISK=../$w/disk.img ../$w/disk.img &&
-    printf 'Things to try in MyNOS\n- gui, and the Tour\n- trace ls /disk\n' > $w/notes.txt &&
-    mcopy -o -i $w/disk.img doc/manual/examples/20/life.ml ::/life.ml &&
-    mcopy -o -i $w/disk.img $w/notes.txt ::/notes.txt &&
-    mmd -i $w/disk.img ::/projects &&
-    mcopy -o -i $w/disk.img doc/manual/examples/20/counter.ml ::/projects/counter.ml"
+    printf 'Things to try in MyNOS\n- gui, and the Tour\n- trace ls /home/user\n' > $w/notes.txt &&
+    mcopy -o -i $w/disk.img doc/manual/examples/20/life.ml ::/home/user/life.ml &&
+    mcopy -o -i $w/disk.img $w/notes.txt ::/home/user/notes.txt &&
+    mmd -i $w/disk.img ::/home/user/projects &&
+    mcopy -o -i $w/disk.img doc/manual/examples/20/counter.ml ::/home/user/projects/counter.ml"
 
 boot() {   # DISK
     rm -f "$w/log" "$w/mon"
@@ -86,7 +86,7 @@ quit
 # the manual's: one session, window after window
 boot "$w/disk.img"
 # Life, compiled inside MyNOS (chapter 20)
-keys 'ocamlc -use-prims /primitives mynos.cma -o /disk/life.byte /disk/life.ml\n'; sleep 25
+keys 'ocamlc -use-prims /primitives mynos.cma -o /home/user/life.byte /home/user/life.ml\n'; sleep 25
 keys 'gui\n'; sleep 12
 # the menu (10-2): a Terminal first, then the menu open on Files
 menu 0; sleep 2
@@ -96,7 +96,7 @@ click 600 650; sleep 1
 # the Terminal (10-4): ls, then the toplevel
 click 400 300
 keys 'clear\n'; sleep 1
-keys 'ls /disk\n'; sleep 2
+keys 'ls /home/user\n'; sleep 2
 keys 'ocaml\n'; sleep 15
 keys 'List.map (fun x -> x * x) [1; 2; 3];;\n'; sleep 4
 keys 'Mynos.version ();;\n'; sleep 3
@@ -108,7 +108,7 @@ keys 'screensaver\n'; sleep 32
 shot screensaver
 keys ' '; sleep 2
 # Life (20-1), with the glider gun
-keys '/disk/life.byte &\n'; sleep 12
+keys '/home/user/life.byte &\n'; sleep 12
 click 462 174; sleep 20
 to 900 690; sleep 1
 shot life
@@ -117,7 +117,7 @@ menu 2; sleep 6
 menu 7; sleep 8
 to 900 700; sleep 1
 shot tabs
-# Files (10-6): /disk, a program chosen
+# Files (10-6): /home/user, a program chosen
 click 240 332; sleep 3
 click 420 357; sleep 2
 to 900 720; sleep 1
@@ -149,7 +149,7 @@ to 1000 750; sleep 1
 shot service-back
 # Recordings (11-2): a command recorded, a call chosen
 menu 5; sleep 8
-click 628 178; sleep 1; keys 'cat /disk/notes.txt'; sleep 1
+click 628 178; sleep 1; keys 'cat /home/user/notes.txt'; sleep 1
 click 970 178; sleep 15
 click 255 276; sleep 3                    # memrofsd's first call: always at the start
 to 1000 750; sleep 1
@@ -159,12 +159,12 @@ quit
 # the agent (12-1, 12-2): a second boot, with a model
 if [ -f llm.env ]; then
     cp "$w/disk.img" "$w/disk-agent.img"
-    tools/in-container.sh dev mcopy -o -i "$w/disk-agent.img" llm.env ::/llm.env
+    tools/in-container.sh dev mcopy -o -i "$w/disk-agent.img" llm.env ::/etc/secrets/llm.env
     boot "$w/disk-agent.img"
     keys 'gui\n'; sleep 12
     menu 4; sleep 10
     click 355 638
-    keys 'Read /disk/notes.txt and save it with numbered lines as /disk/numbered.txt\n'
+    keys 'Read /home/user/notes.txt and save it with numbered lines as /home/user/numbered.txt\n'
     sleep 60
     to 1000 750; sleep 1
     shot agent-confirm

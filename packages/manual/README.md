@@ -1,7 +1,7 @@
 # manual
 
 The MyNOS Reference Manual, inside MyNOS: its chapters and appendices,
-as Markdown, in `/disk/pkg/manual`.
+as Markdown, in `/usr/local/pkg/manual`.
 
 ```
 mynos:/$ man pkg          a command's entry (chapter 13)

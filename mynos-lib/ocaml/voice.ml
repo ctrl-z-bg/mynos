@@ -102,7 +102,7 @@ let watch_me seconds =
 
 (* ---- the manual (the package manual) ---- *)
 
-let manual_dir = "/disk/pkg/manual"
+let manual_dir = "/usr/local/pkg/manual"
 
 let manual_files () =
   match Sys.readdir manual_dir with
@@ -232,7 +232,8 @@ let system_prompt () =
      interpreter runs as an ordinary process, and so most of your services and \
      programs are OCaml. Drivers and file systems are processes (services) \
      that talk over IPC: typed protocols, each of which describes itself. / is \
-     your RAM disk (read-only), /tmp is in memory, /disk is the FAT disk. You \
+     your RAM disk (read-only), /tmp is in memory, /home/user, /etc, /var and \
+     /usr/local are on the FAT disk. You \
      have a shell (sh), a graphical session (displayd and its windows), a \
      network stack, an event recorder that records the messages between your \
      processes, packages (pkg), and an agent.";

@@ -22,7 +22,7 @@
    - a task handed on more than Agents.max_depth times is refused.
 
    Between peers (mynos-hhmr.10): a call for offers (Call) is answered
-   by the owner's rules, in /disk/agent.env (read at each call):
+   by the owner's rules, in /etc/agent.env (read at each call):
 
      AGENT_TASKS=3           tasks at once, offers held counted
      AGENT_LEND=all          the profiles other machines' tasks may use:
@@ -39,7 +39,7 @@
    refuses new ones for 30 s, and is passed on to every other machine's
    agent reachable from here, once.
 
-     agentd.byte [CONFIG]    the service; CONFIG: /disk/agent.env
+     agentd.byte [CONFIG]    the service; CONFIG: /etc/agent.env
      agentd.byte tasks       the tasks here
      agentd.byte stop        stop everything, here and on the peers
 
@@ -99,7 +99,7 @@ let status j =
     tokens_in = fst j.tokens; tokens_out = snd j.tokens }
 
 let machine_name () =
-  match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+  match In_channel.with_open_bin "/etc/ipc/name" In_channel.input_all with
   | n -> String.trim n
   | exception Sys_error _ -> ""
 
@@ -112,12 +112,12 @@ let card () =
         List.length (List.filter (fun j -> j.state = Agents.Running) !jobs));
     free_mb = (Mynos.stats ()).Mynos.free_pages / 256 }
 
-(* --- the owner's rules: /disk/agent.env --- *)
+(* --- the owner's rules: /etc/agent.env --- *)
 
 let config_path =
   match List.tl (Array.to_list Sys.argv) with
   | [ p ] when p <> "tasks" && p <> "stop" -> p
-  | _ -> "/disk/agent.env"
+  | _ -> "/etc/agent.env"
 
 let vars () =
   match In_channel.with_open_bin config_path In_channel.input_all with

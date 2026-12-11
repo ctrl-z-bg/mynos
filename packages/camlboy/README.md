@@ -6,7 +6,7 @@ linoscope (MIT licence), with a window of MyNOS's.
 ```
 mynos:/$ pkg install camlboy
 mynos:/$ camlboy tobutobugirl         the game that comes with it
-mynos:/$ camlboy /disk/roms/gb/game.gb
+mynos:/$ camlboy /home/user/roms/gb/game.gb
 ```
 
 Arrows: the cross; X: A; Z: B; Enter: Start; Space: Select; P pauses;
@@ -24,13 +24,13 @@ QEMU without KVM gives about a third. A button is down exactly while its
 key is held, several at once: Right held and X, and the jump goes on
 running.
 
-**The game that comes with it** (in `/disk/pkg/camlboy/games`):
+**The game that comes with it** (in `/usr/local/pkg/camlboy/games`):
 `tobutobugirl`, Tobu Tobu Girl (Tangram Games, 2017; its code MIT, its
 art and music CC BY 4.0), an arcade platformer.
 
 **Other games and ROMs.** No boot ROM is needed (the machine starts
 where Nintendo's would leave it). Cartridges (`.gb`) of your own: copy
-them to `/disk/roms/gb/` (not into `/disk/pkg/camlboy`, which `pkg`
+them to `/home/user/roms/gb/` (not into `/usr/local/pkg/camlboy`, which `pkg`
 empties when it updates the package) and give the path. The cartridges
 it knows: no mapper, MBC1, MBC2, MBC3 (without its clock); not MBC5, nor
 the Game Boy Color's. Many free homebrew games are on

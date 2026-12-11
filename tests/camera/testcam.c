@@ -21,7 +21,7 @@
    lost, and how late they arrive). Up to 1280x720 at 30 pictures a
    second (or the size given: testcam [WIDTH HEIGHT [FPS]]). Only mediad
    may open it. Run it as a package's service
-   (/disk/pkg/services/testcam.rc: start /disk/pkg/testcam/testcam). */
+   (/usr/local/pkg/services/testcam.rc: start /usr/local/pkg/testcam/testcam). */
 
 #include <stdio.h>
 #include <stdlib.h>

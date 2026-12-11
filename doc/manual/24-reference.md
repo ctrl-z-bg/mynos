@@ -18,7 +18,7 @@ holds all the modules below, and the runtime's list of primitives:
 ```
 build machine:  ocamlc -use-prims mynos-runtime/primitives -I mynos-lib/ocaml \
                   mynos.cma -o prog.byte prog.ml
-inside MyNOS:   ocamlc -use-prims /primitives mynos.cma -o /disk/prog.byte prog.ml
+inside MyNOS:   ocamlc -use-prims /primitives mynos.cma -o /home/user/prog.byte prog.ml
 ```
 
 C programs include `<mynos.h>` (`-I mynos-lib/include`) and link with
@@ -540,7 +540,7 @@ dotted IPv4; sockets are numbers owned by their process. `Recv` returns
 at most `max` (≤ 16384) bytes, `""` at the end; `Recv`, `Accept` and
 `Recv_from` wait, bounded by `Set_timeout (socket, ms)` (0: forever).
 `Connect_tls (host, port)` checks the server's certificate against
-`/cacert.pem` and `/disk/ca.pem`; `Send` and `Recv` then carry clear
+`/cacert.pem` and `/home/user/ca.pem`; `Send` and `Recv` then carry clear
 bytes. `Udp_bind 0` takes any port; a datagram is at most 8192 bytes.
 `Poll` waits for sockets to be ready (19.1).
 

@@ -26,7 +26,7 @@ At power on: text white (1) on night blue (13), the border night blue
 (13), errors orange (5).
 
 The palette is the text file `palette.txt`, beside the program
-(`/disk/pkg/basic`): a line per colour, then the colours at power on.
+(`/usr/local/pkg/basic`): a line per colour, then the colours at power on.
 Change a value, and the machine has it at its next start:
 
 ```

@@ -4,7 +4,7 @@
 # does (keys, the pointer, screen dumps), the Sound Blaster recorded.
 # In the graphical session's terminal: the games added (--add), then
 # Lure of the Temptress started (-p), clicked through; ScummVM's log
-# (/disk/.cache/scummvm/logs) and scummvm.ini read back from the disk.
+# (/var/cache/scummvm/logs) and scummvm.ini read back from the disk.
 # The screens go to build/scummvm-ARCH/shots (PNG), the sound to
 # build/scummvm-ARCH/shots/sound.wav.
 # Usage: ports/scummvm/check.sh [ARCH]   (x86_64, the default; i386, in
@@ -66,17 +66,17 @@ close() {
 
 keys 'gui\n'; z 12
 terminal
-keys '/disk/scummvm/scummvm --add --recursive --path=/disk/games\n'; z ${ADD_WAIT:-30}
+keys '/home/user/scummvm/scummvm --add --recursive --path=/home/user/games\n'; z ${ADD_WAIT:-30}
 shot add
 close; z 2
 # the launcher: the games added, listed
 terminal
-keys '/disk/scummvm/scummvm\n'; z ${GAME_WAIT:-25}
+keys '/home/user/scummvm/scummvm\n'; z ${GAME_WAIT:-25}
 shot launcher
 close; z 5; close; z 2
 # Lure of the Temptress at once: its intro, a click, Esc to the game
 terminal
-keys '/disk/scummvm/scummvm -p /disk/games/lure lure\n'; z ${GAME_WAIT:-25}
+keys '/home/user/scummvm/scummvm -p /home/user/games/lure lure\n'; z ${GAME_WAIT:-25}
 shot lure1
 click 400 300; z 8
 shot lure2
@@ -87,7 +87,7 @@ close; z 5; close; z 2
 # Amazon Queen (queen.tbl), by their targets in scummvm.ini
 for g in sky queen; do
     terminal
-    keys "/disk/scummvm/scummvm $g\n"; z ${GAME_WAIT:-25}
+    keys "/home/user/scummvm/scummvm $g\n"; z ${GAME_WAIT:-25}
     shot ${g}1
     mon "sendkey esc"; z 8
     shot ${g}2
@@ -96,5 +96,5 @@ done
 mon quit; qemu=; sleep 2
 cd "$root"
 # what ScummVM wrote on the disk
-tools/in-container.sh dev sh -c "mcopy -o -i $(echo $w | sed "s|^$root/||")/disk.img ::/.cache/scummvm/logs/scummvm.log build/scummvm-$arch/shots/scummvm.log; mcopy -o -i $(echo $w | sed "s|^$root/||")/disk.img ::/.config/scummvm/scummvm.ini build/scummvm-$arch/shots/scummvm.ini" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $(echo $w | sed "s|^$root/||")/home/user.img ::/var/cache/scummvm/logs/scummvm.log build/scummvm-$arch/shots/scummvm.log; mcopy -o -i $(echo $w | sed "s|^$root/||")/home/user.img ::/home/user/.config/scummvm/scummvm.ini build/scummvm-$arch/shots/scummvm.ini" || true
 ls -l "$out"

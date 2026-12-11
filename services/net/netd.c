@@ -255,13 +255,13 @@ static void check_address(void) {
   ready = 1;
 }
 
-/* a fixed address, /disk/address: one line "ADDRESS/BITS [GATEWAY [DNS]]"
+/* a fixed address, /etc/address: one line "ADDRESS/BITS [GATEWAY [DNS]]"
    ("10.0.9.1/24"; # a comment), in place of DHCP (a network without a
    DHCP server: two MyNOS on one QEMU segment, a cable between two
    machines). Read by a thread of its own every 2 s (the file system may
    come after netd), applied by lwIP's thread when it changes; the file
    gone, or without an address: DHCP again */
-#define ADDRESS_FILE "/disk/address"
+#define ADDRESS_FILE "/etc/address"
 static pthread_mutex_t fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static int fixed_version, fixed_applied, fixed_valid, fixed_on;
 static ip4_addr_t fixed_a, fixed_m, fixed_g, fixed_d;
@@ -758,12 +758,12 @@ static void ping_timeouts(void) {
 
 /* ---------------------------------------------------------------- DNS */
 
-/* the hosts file, /disk/hosts: lines of an IPv4 address and its names
+/* the hosts file, /etc/hosts: lines of an IPv4 address and its names
    ("10.0.2.2 web-platform.test www.web-platform.test"; # a comment), the
    names answered before DNS (lwIP's local host list). Read by a thread of
    its own (every 2 s: a file system may take its time, or not be there),
    its table taken by lwIP's thread when it changed */
-#define HOSTS_FILE "/disk/hosts"
+#define HOSTS_FILE "/etc/hosts"
 #define HOSTS_MAX 64
 struct host_entry { char name[DNS_LOCAL_HOSTLIST_MAX_NAMELEN + 1]; ip_addr_t addr; };
 static struct host_entry hosts_read[HOSTS_MAX];   /* the reader's, under hosts_lock */
@@ -882,11 +882,11 @@ static void do_wg_up(int ch, const char * text, unsigned int n) {
   else reply_unit(ch);
 }
 
-/* wg0 at boot (mynos-o6qh.4): once netd has an address, /disk/wg0.conf
+/* wg0 at boot (mynos-o6qh.4): once netd has an address, /etc/wg0.conf
    (net join writes it) brought up as wg up would. A thread reads it (the
    disk's service may come later than netd: a try a second, 30 s), lwIP's
    thread sets it up. The file there is the switch: net leave deletes it. */
-#define WG_CONF_FILE "/disk/wg0.conf"
+#define WG_CONF_FILE "/etc/wg0.conf"
 static char * wg_boot_text;           /* the reader's, under wg_boot_lock */
 static unsigned int wg_boot_len;
 static int wg_boot_state;             /* 0 not started, 1 reading, 2 done */
@@ -899,7 +899,7 @@ static void * wg_conf_reader(void * arg) {
     if (f == NULL) {
       /* the disk there and no file: nothing to bring up (a file that
          net join writes later is its own to bring up) */
-      DIR * d = opendir("/disk");
+      DIR * d = opendir("/etc");
       if (d) { closedir(d); return NULL; }
     }
     if (f) {
@@ -975,7 +975,7 @@ static void do_connect(int ch, const char * host, long long port) {
 /* The authorities netd trusts: the system's list (Mozilla's, on the RAM
    disk) and the user's own, if any. Read at the first Connect_tls. */
 #define CA_SYSTEM "/cacert.pem"
-#define CA_USER   "/disk/ca.pem"
+#define CA_USER   "/home/user/ca.pem"
 
 static struct altcp_tls_config * tls_conf;
 /* the same, its handshake offering HTTP/2 first (ALPN, RFC 7301:
@@ -1000,7 +1000,7 @@ static char * append_file(const char * path, char * buf, size_t * len) {
   return buf;
 }
 
-/* /disk/ca.pem: its size and date, to notice a new one */
+/* /home/user/ca.pem: its size and date, to notice a new one */
 static long user_ca_signature(void) {
   struct stat st;
   if (stat(CA_USER, &st) != 0) return -1;
@@ -1008,7 +1008,7 @@ static long user_ca_signature(void) {
 }
 
 /* the trusted certificates, read at the first TLS connection, and again
-   when /disk/ca.pem changes (the configuration it replaces is kept: a
+   when /home/user/ca.pem changes (the configuration it replaces is kept: a
    connection may still use it) */
 static struct altcp_tls_config * tls_config(void) {
   static long signature = -2;
@@ -1732,7 +1732,7 @@ int main(void) {
   int irq = NE2K_IRQ;
   /* a Pi with a Wi-Fi: the service first. Its card may be known only
      after 5 s (the cable's link) and a minute and a half more (wifid:
-     its firmware read from /disk, late on a Zero 2 W), and
+     its firmware read from /home/user, late on a Zero 2 W), and
      programs give up after 5 s; requests wait for an address anyway */
   if ((mynos_piDevices() & MYNOS_PI_WIFI) && (port = mynos_registryRegister(SERVICE)) >= 0 &&
       pthread_create(&t, NULL, listener, ARG(port)) == 0)

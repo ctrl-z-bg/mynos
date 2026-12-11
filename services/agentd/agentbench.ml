@@ -25,8 +25,8 @@
    all, SECONDS at most (300). It marks the recording "bench: WAY, N
    parts" and "bench end: ...", from which trace measure measures:
 
-     trace -m pc -o /disk/b.trace agentbench.byte -m here,pc delegate TASK
-     trace measure /disk/b.trace
+     trace -m pc -o /home/user/b.trace agentbench.byte -m here,pc delegate TASK
+     trace measure /home/user/b.trace
 
    What a part's actions need confirmed is confirmed by the owner of the
    machine that runs it, as always. *)

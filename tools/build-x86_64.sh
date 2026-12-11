@@ -38,7 +38,7 @@ fi
 podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
     ${KERNEL_OPT:+-e KERNEL_OPT="$KERNEL_OPT"} \
     mynos-dev-x86_64 sh -euc "$script"
-# a whole build: then the native compiler for pkg optimize (/disk/ocaml),
+# a whole build: then the native compiler for pkg optimize (/usr/local/ocaml),
 # as a Raspberry Pi's card has it, built (about 15 minutes the first time,
 # binutils and OCaml downloaded; then only relinked) and put on the tree's
 # disk, unless it is there already (tools/toolchain-to-disk.sh);

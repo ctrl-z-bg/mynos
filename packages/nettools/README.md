@@ -16,7 +16,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 | `portscan HOST [PORTS]` | which TCP ports answer (`22,80`, `1-1024`; common ones by default) |
 | `ipcd [-p PORT] [-s SSHPORT] [-v]` | the bridge to other MyNOS: their services called as if local, over SSH; it finds them on the local network |
 | `ipc peers\|exports\|imports`, `ipc trust MACHINE`, `ipc list MACHINE`, `ipc import MACHINE SERVICE...`, `ipc unimport MACHINE SERVICE...` | asks ipcd: the machines (trusted, heard), pairing with one, what is exported, what another machine exports, proxy names |
-| `wg up [FILE]`, `wg down`, `wg [show]`, `wg genkey`, `wg pubkey` | WireGuard: MyNOS in a private network with Linux, macOS, phones; `FILE` in wg-quick's format (`/disk/wg0.conf`) |
+| `wg up [FILE]`, `wg down`, `wg [show]`, `wg genkey`, `wg pubkey` | WireGuard: MyNOS in a private network with Linux, macOS, phones; `FILE` in wg-quick's format (`/etc/wg0.conf`) |
 
 The agent gets the tool `dns_lookup` (dig).
 
@@ -37,16 +37,16 @@ long as it has no passphrase (not supported yet).
 ### Logging in to MyNOS
 
 ```
-mkdir /disk/ssh
-echo alice secret > /disk/ssh/passwd
+mkdir /etc/secrets/ssh
+echo alice secret > /etc/secrets/ssh/passwd
 sshd &
 ```
 
 Then, from another machine: `ssh alice@MYNOS`. Who may log in:
 
-- `/disk/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear,
+- `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear,
   for now: anyone who can read the disk can read them.
-- `/disk/ssh/authorized_keys`: OpenSSH's lines of public keys
+- `/etc/secrets/ssh/authorized_keys`: OpenSSH's lines of public keys
   (`ssh-ed25519 AAAA... comment`), good for any user name. MyNOS has one
   user: whoever logs in has the whole system.
 
@@ -56,11 +56,11 @@ your key, put your public line (`~/.ssh/id_ed25519.pub`) into
 starts, with mtools:
 
 ```
-mmd -i system/disk.img ::/ssh                  (once)
-mcopy -i system/disk.img ~/.ssh/id_ed25519.pub ::/ssh/authorized_keys
+mmd -i system/disk.img ::/etc/secrets/ssh                  (once)
+mcopy -i system/disk.img ~/.ssh/id_ed25519.pub ::/etc/secrets/ssh/authorized_keys
 ```
 
-`sshd` makes its key, `/disk/ssh/ssh_host_ed25519_key`, the first time,
+`sshd` makes its key, `/etc/secrets/ssh/ssh_host_ed25519_key`, the first time,
 and prints its fingerprint; `sshd -v` also prints each connection,
 login and session. A session runs `sh` (or `sh -c COMMAND`) with a
 console of its own, as a terminal window does. With a terminal (what
@@ -113,31 +113,31 @@ again, its key changes and OpenSSH refuses it: `ssh-keygen -R
 ### Logging in from MyNOS
 
 ```
-ssh-keygen                         makes /disk/ssh/id_ed25519 and .pub
+ssh-keygen                         makes /etc/secrets/ssh/id_ed25519 and .pub
 ssh alice@example.org
 ssh -p 2222 alice@10.0.2.2 ls      a command
 ```
 
-`ssh` tries `/disk/ssh/id_ed25519` and the keys given with `-i`, then asks
+`ssh` tries `/etc/secrets/ssh/id_ed25519` and the keys given with `-i`, then asks
 for the password. The first time it meets a server, it shows the server's
 key and asks whether to trust it. If you answer yes, the key goes into
-`/disk/ssh/known_hosts`. A server whose key has changed is refused. In a
+`/etc/secrets/ssh/known_hosts`. A server whose key has changed is refused. In a
 shell, `~.` at the start of a line closes the connection.
 
 ### Copying files: scp
 
 OpenSSH's `scp` has spoken SFTP since version 9.0, and so does MyNOS's,
-both ways: `sshd` serves SFTP (from `/disk`), and `scp` speaks it to any
+both ways: `sshd` serves SFTP (from `/home/user`), and `scp` speaks it to any
 OpenSSH server. From the host, with the forwarding above:
 
 ```
-scp -P 2222 notes.txt alice@127.0.0.1:          into /disk
-scp -P 2222 -r alice@127.0.0.1:/disk/web .      a folder out
+scp -P 2222 notes.txt alice@127.0.0.1:          into /home/user
+scp -P 2222 -r alice@127.0.0.1:/var/www .      a folder out
 sftp -P 2222 alice@127.0.0.1                    a session of commands
-sshfs -p 2222 alice@127.0.0.1:/disk ~/mynos     /disk as a folder of the host
+sshfs -p 2222 alice@127.0.0.1:/home/user ~/mynos     /home/user as a folder of the host
 ```
 
-With `sshfs` (Linux, FUSE) MyNOS's `/disk` is a folder of the host:
+With `sshfs` (Linux, FUSE) MyNOS's `/home/user` is a folder of the host:
 files read, written, cut short (`truncate`), renamed (over another too,
 as editors save), folders made and removed; `fusermount -u ~/mynos`
 lets it go. `tools/sshfs-test.sh` checks it (the suite's lane k).
@@ -145,9 +145,9 @@ lets it go. `tools/sshfs-test.sh` checks it (the suite's lane k).
 From MyNOS:
 
 ```
-scp alice@example.org:report.pdf /disk/         from a server
-scp -r /disk/web alice@example.org:backup/      a folder to it
-scp -P 2222 /disk/a.txt /disk/b.txt alice@10.0.2.2:/tmp/
+scp alice@example.org:report.pdf /home/user/         from a server
+scp -r /var/www alice@example.org:backup/      a folder to it
+scp -P 2222 /home/user/a.txt /home/user/b.txt alice@10.0.2.2:/tmp/
 ```
 
 A remote path is from the user's home folder unless it starts with `/`.
@@ -161,31 +161,31 @@ Every MyNOS service speaks a typed protocol; `ipcd` carries its messages
 to another MyNOS, so that `pi400/fatfs`, here, is the Pi 400's files
 (doc/decisions/remote-ipc.md in MyNOS's sources; the manual's 9.10).
 
-On the machine that offers: `/disk/ipc/exports`, one service a line,
+On the machine that offers: `/etc/ipc/exports`, one service a line,
 `full` or `read-only` (only the requests that change nothing, and fs/1's
 open for reading); `sshd &` and `ipcd &`. Nothing else is reachable.
 
 Finding and trusting: an ipcd that exports announces its machine on the
-local network (a UDP broadcast, port 7419: its name, `/disk/ipc/name`,
+local network (a UDP broadcast, port 7419: its name, `/etc/ipc/name`,
 and its key, sshd's host key, signed). On the other machine, `ipcd &`
 and `ipc peers` list it as new; `ipc trust NAME`, on both machines,
 shows a code made from the two keys: if it is the same, each key goes
-into the other's `/disk/ipc/peers`. sshd lets those keys log in as the
-user `ipc`, only to reach ipcd (no shell, no files). `/disk/ipc/group`
+into the other's `/etc/ipc/peers`. sshd lets those keys log in as the
+user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
 
 Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
 now in this machine's registry, and a program connecting to it is served
-by the other's fatfs. `/disk/ipc/imports` (lines `MACHINE SERVICE`)
+by the other's fatfs. `/etc/ipc/imports` (lines `MACHINE SERVICE`)
 imports at ipcd's start. A machine the broadcast does not reach goes
-into `/disk/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`, logged
-in to with `/disk/ssh/id_ed25519` as an SSH user, its key in
-`/disk/ssh/known_hosts`.
+into `/etc/ipc/peers` by hand, `NAME ADDRESS [SSHPORT [USER]]`, logged
+in to with `/etc/secrets/ssh/id_ed25519` as an SSH user, its key in
+`/etc/secrets/ssh/known_hosts`.
 
 How: the importing ipcd logs in to the other's sshd (with
-`/disk/ssh/id_ed25519`, the other's key checked in
-`/disk/ssh/known_hosts`) and opens a forwarded channel (ssh -L's) to
+`/etc/secrets/ssh/id_ed25519`, the other's key checked in
+`/etc/secrets/ssh/known_hosts`) and opens a forwarded channel (ssh -L's) to
 the other's ipcd, on 127.0.0.1:7419, which takes links from 127.0.0.1
 only. One connection per machine carries numbered channels: open, a
 message, close, refused. Calls are at most once: if the connection
@@ -194,7 +194,7 @@ request is not sent again. While another machine calls, the top bar
 says IPC.
 
 Each machine proves its key to the other's ipcd when the connection
-opens (a signature of a challenge, by the key of `/disk/ipc/peers`), and
+opens (a signature of a challenge, by the key of `/etc/ipc/peers`), and
 an exports line may end with machines' names (`board full pc`): only
 those may call. A request that comes before the proof waits for it, 5 s
 at most (since 1.8: before, the first request of a new connection was
@@ -223,9 +223,9 @@ MyNOS whose netd has it: next, from 2026-12-10), from a file in the
 format of Linux's `wg-quick`:
 
 ```
-mynos:/$ wg genkey > /disk/wg.key
-mynos:/$ wg pubkey < /disk/wg.key       # for the other machines' files
-mynos:/$ wg up                          # /disk/wg0.conf
+mynos:/$ wg genkey > /etc/secrets/wg.key
+mynos:/$ wg pubkey < /etc/secrets/wg.key       # for the other machines' files
+mynos:/$ wg up                          # /etc/wg0.conf
 mynos:/$ wg                             # the peers, their handshakes
 mynos:/$ wg down
 ```
@@ -239,8 +239,8 @@ The manual's 9.11 has a whole file and what each line means;
 `tools/mynos-hubd`, with a code instead of keys: `net join CODE [HUB]`,
 then `net invite`, `net members`, `net remove NAME`, `net leave`, and
 `net window` (its window, **MyNOS network**; Applications: **nettools**). It
-writes `/disk/wg0.conf` (which netd brings up at each boot) and the
-members' names in `/disk/hosts`. Joining is SPAKE2 (RFC 9382) on the
+writes `/etc/wg0.conf` (which netd brings up at each boot) and the
+members' names in `/etc/hosts`. Joining is SPAKE2 (RFC 9382) on the
 code. The manual's 9.11 shows a session; `doc/guides/mynos-network.md`
 the whole way; `doc/decisions/wireguard.md` ("Phase 2") the protocol.
 

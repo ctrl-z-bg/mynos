@@ -18,7 +18,7 @@ for building MyNOS from its sources and for its tests.
 | Program | What for | To try a release | To build |
 |---|---|---|---|
 | `qemu-system-i386` | runs MyNOS | **needed** | **needed** |
-| `mtools` (`mcopy`) | copies `llm.env` into the disk image | optional: without it, write `/disk/llm.env` inside MyNOS | optional: the build container's is used |
+| `mtools` (`mcopy`) | copies `llm.env` into the disk image | optional: without it, write `/etc/secrets/llm.env` inside MyNOS | optional: the build container's is used |
 | `python3` | checks that port 8080 is free (`run-mynos.sh`, `run-demo.sh`); the tests | optional: without it, `run-mynos.sh` forwards 8080 without checking, and if the port is taken QEMU stops at once (then `--http 0`, or another port) | needed for the tests |
 | `podman` | builds MyNOS, in a container | — | **needed** |
 | `socat` | the test suite talks to QEMU's monitor | — | for the tests |
@@ -42,7 +42,7 @@ runs the latest release in the browser, on v86, a PC emulated in
 JavaScript and WebAssembly. The shell, the files, the OCaml toplevel, the
 graphical session and its Tour work there; the network does not, and so
 neither do the language models, the agent and the Tour's lessons on the
-network and on models; what is saved on `/disk` is lost when the page is
+network and on models; what is saved on `/home/user` is lost when the page is
 closed. The whole system needs QEMU, as follows.
 
 The quickest way to run all of MyNOS needs only QEMU. Each release on the
@@ -67,7 +67,7 @@ The archive holds:
 | `llm.env.example` | the model configuration's template (5.7) |
 | `licenses/` | MyNOS's licences (the system's GPL 2, the libraries' LGPL 2.1, the applications' MIT, the documentation's CC BY 4.0; `MyNOS-COPYING.txt` says what has which) and those of the software it contains |
 
-The first run copies `disk-clean.img` to `disk.img`, which is `/disk`
+The first run copies `disk-clean.img` to `disk.img`, which is `/home/user`
 from then on: what you save there stays between runs. `run-mynos.sh`
 takes the options of `run-demo.sh` (5.5), spelled as options:
 
@@ -77,7 +77,7 @@ takes the options of `run-demo.sh` (5.5), spelled as options:
 | `--no-net` | no network card |
 | `--http PORT` | the host port forwarded to the web server (default 8080, if free; 0: none) |
 | `--mem MB` | the memory (default 2048; MyNOS uses at most 3583: see `MEM` in 5.5) |
-| `--reset-disk` | `/disk` empty again (`disk.img` replaced) |
+| `--reset-disk` | `/home/user` empty again (`disk.img` replaced) |
 | `--no-kvm` | the processor emulated, even with KVM |
 | `--no-sound` | no sound card (by default a Sound Blaster 16, through the host's audio) |
 | `--udp PORT` | this machine's UDP port forwarded to MyNOS's (GavML's network game: `--udp 7145`; `tools/run-demo.sh`: `UDP=7145`) |
@@ -85,7 +85,7 @@ takes the options of `run-demo.sh` (5.5), spelled as options:
 | `-- OPTIONS` | passed to QEMU, e.g. `-- -display none` with `--serial` |
 
 A `llm.env` beside the script is copied into the disk at every start
-when `mcopy` (mtools) is installed; without it, write `/disk/llm.env`
+when `mcopy` (mtools) is installed; without it, write `/etc/secrets/llm.env`
 inside MyNOS with `edit`. If QEMU is missing, the script says how to
 install it.
 
@@ -197,13 +197,13 @@ the RAM disk; `init` reads its list, `init.rc`, and starts the rest:
                                 ├── consoled    keyboard, screen, second serial port
                                 ├── tmpfs       /tmp
                                 ├── clipboard   copy and paste, for the windows
-                                ├── ata         the hard disk ──► fatfs  /disk
+                                ├── ata         the hard disk ──► fatfs  /mnt/disk0
                                 ├── pagerd      files mapped into memory, swap
                                 ├── netd        the network card
                                 ├── displayd    the screen, for the windows
                                 ├── soundd      the sound card
                                 ├── llmd        language models
-                                ├── httpd       a web server on /disk/web
+                                ├── httpd       a web server on /var/www
                                 └── sh          the command shell
 ```
 
@@ -213,17 +213,17 @@ started again by `init` whenever it ends.
 On the host, `run-demo.sh` may print a few lines of its own:
 
 ```
-  run-demo.sh: llm.env copied to /disk/llm.env
+  run-demo.sh: llm.env copied to /etc/secrets/llm.env
   run-demo.sh: http://localhost:8080/ is MyNOS's httpd
 ```
 
 The second means that a browser on your computer can open
-`http://localhost:8080/` and see the files of `/disk/web`, served by
+`http://localhost:8080/` and see the files of `/var/www`, served by
 MyNOS's web server (chapter 9). If port 8080 is taken, the script says
 so and boots without it.
 
 Without `llm.env` (5.7), the log (not the screen) says `llmd: no model
-configured: write /disk/llm.env (see llm.env.example in MyNOS's
+configured: write /etc/secrets/llm.env (see llm.env.example in MyNOS's
 sources)`. It is a remark, not an error: everything else works.
 
 **Stopping.** Type `shutdown`: MyNOS turns the machine off, and QEMU
@@ -279,12 +279,12 @@ without modules it boots the same system. Appendix H describes it.
 `system/disk.img` is MyNOS's hard disk: a file of 256 MB on your
 computer (a sparse one: on the computer it takes only what is written
 in it), holding a FAT32 file system with the label `MYNOS`. Inside
-MyNOS it is `/disk` (chapter 7).
+MyNOS it is `/home/user` (chapter 7).
 
 - **It is made once.** The first `tools/build-all.sh` creates it, empty
   but for a `README.TXT`. Later builds leave it alone, and so does
   `tools/clean-all.sh`.
-- **It is kept between runs.** What you save under `/disk` is still
+- **It is kept between runs.** What you save under `/home/user` is still
   there at the next `tools/run-demo.sh`. MyNOS also keeps there the
   shell's history (`.sh_history`), the history of the lines typed to
   other programs (`.history`) and the keyboard layout (`.keymap`).
@@ -303,7 +303,7 @@ with mtools while MyNOS is stopped:
 
 ```
 mdir -i system/disk.img ::/
-mcopy -i system/disk.img ::/notes.txt .
+mcopy -i system/disk.img ::/home/user/notes.txt .
 ```
 
 Change it from the host only while MyNOS is not running: MyNOS's file
@@ -328,7 +328,7 @@ cp llm.env.example llm.env
 your own keys where the example has placeholders.
 
 **Step 3.** Run `tools/run-demo.sh` as usual. Before starting QEMU it
-copies `llm.env` into the disk image as `/disk/llm.env`, and says so.
+copies `llm.env` into the disk image as `/etc/secrets/llm.env`, and says so.
 Inside MyNOS, `llmd` reads that file again at every request.
 
 `llm.env.example` explains the format, a `.env` file of **profiles**.
@@ -357,12 +357,12 @@ Three things to know about this file:
 
 - **It is never part of the sources.** `.gitignore` lists `llm.env`; only
   `llm.env.example`, which holds no key, is in the repository.
-- **The copy is made at every start.** `/disk/llm.env` is overwritten by
+- **The copy is made at every start.** `/etc/secrets/llm.env` is overwritten by
   the host's `llm.env` each time `run-demo.sh` runs. Edit the host's
   file, not the copy.
 - **MyNOS has no users yet.** Any program inside MyNOS can read
-  `/disk/llm.env` (the web server `httpd` does not serve it: it serves
-  `/disk/web`, and never a `.env` file). To
+  `/etc/secrets/llm.env` (the web server `httpd` does not serve it: it serves
+  `/var/www`, and never a `.env` file). To
   keep a key out of MyNOS altogether, `llm.env.example` suggests pointing
   `LLM_<NAME>_URL` at a proxy on the host that adds the key
   (`http://10.0.2.2:PORT/v1`), and leaving `LLM_<NAME>_KEY` empty.

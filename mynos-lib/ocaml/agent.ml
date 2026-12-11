@@ -56,7 +56,7 @@ let own_tools = [
                    the terminal (escape sequences, keys) is for the user to run.";
     schema = string_schema [ "code", "the program: an OCaml compilation unit (let () = ...)";
                       "output", "the program's file, ending in .byte, such as \
-                                 /disk/life.byte" ] };
+                                 /home/user/life.byte" ] };
   { name = "ocaml_signature";
     description = "The signature of an OCaml module of MyNOS or of the standard \
                    library (its types and functions), as the toplevel shows it: \
@@ -197,7 +197,7 @@ let run_ocaml ~emit ~confirm code =
 (* a program into a file: compiled (the type checker's word), not run *)
 let build_ocaml ~emit ~confirm code output =
   if not (Filename.check_suffix output ".byte") then
-    ("The output must end in .byte, such as /disk/life.byte.", true)
+    ("The output must end in .byte, such as /home/user/life.byte.", true)
   else begin
     let base = Filename.chop_suffix output ".byte" in
     let src = base ^ ".ml" in
@@ -289,13 +289,13 @@ let list_directory path =
 
 (* ---- the tools of installed packages ---- *)
 
-(* /disk/pkg/NAME/tool.json: {"name", "description", "parameters": {NAME:
+(* /usr/local/pkg/NAME/tool.json: {"name", "description", "parameters": {NAME:
    DESCRIPTION...}, "command": [WORD...] where "{NAME}" is replaced by an
    argument, "safe": true if it changes nothing (run without asking) *)
 type package_tool = { ptool : Llm.tool; command : string list; safe : bool }
 
 let package_tools ?(warn = prerr_endline) () =
-  let root = "/disk/pkg" in
+  let root = "/usr/local/pkg" in
   (try Array.to_list (Sys.readdir root) with Sys_error _ -> [])
   |> List.sort compare
   |> List.filter_map (fun pkg ->
@@ -443,9 +443,10 @@ let system_prompt ?machine services =
      'Name: value'] [-d DATA] URL (HTTP and HTTPS), ocamlc, llm QUESTION, \
      trace COMMAND. Each command runs in a new sh: cd does not carry over \
      to the next one.";
-    "Files: / is the RAM disk (read-only), /tmp is in memory, /disk is the \
-     FAT disk (kept across reboots). Paths are up to 63 characters in a \
-     directory.";
+    "Files: / is the RAM disk (read-only), /tmp is in memory, /home/user holds \
+     the user's files, /etc the configuration, /var the programs' state, \
+     /usr/local what pkg installs: all four on the FAT disk, kept across \
+     reboots. Paths are up to 63 characters in a directory.";
     "run_ocaml compiles OCaml 5 against MyNOS's libraries: the compiler \
      checks your program's types before anything runs, so prefer it when a \
      typed interface helps (Net.call n (Net.Resolve \"example.com\"), \
@@ -457,7 +458,7 @@ let system_prompt ?machine services =
      draw with Gfx on ui.Gui.g (Gfx.fill g x y w h colour, Gfx.line, \
      Gfx.rect, Gfx.text g x y text colour; colours 0xRRGGBB), widgets \
      with Gui.button, Gui.label...; check Gui and Gfx with ocaml_signature \
-     first. Start a window with run_command \"/disk/prog.byte &\": it \
+     first. Start a window with run_command \"/home/user/prog.byte &\": it \
      appears in the graphical session (gui). A program for the terminal \
      writes VT100 escape sequences: \\027[2J clears, \\027[ROW;COLH moves \
      the cursor (from 1;1), \\027[?25l hides it, \\027[31m colours, \

@@ -3,7 +3,7 @@
 "Web platform coverage"): the steps after extract.js.
 
   coverage.py probe CHECKLIST PROBE.js ITEMS.json
-      the probe (for /disk/ariadne-probe.js, run on about:test/js with
+      the probe (for /home/user/ariadne-probe.js, run on about:test/js with
       ARIADNE_DEBUG) checking each item exposed on the window
   coverage.py bits LOG BITS.txt
       the probe's answer, from the serial log of that run

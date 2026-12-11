@@ -61,7 +61,7 @@ cd $ns
 make -s TARGET=framebuffer \
   NETSURF_USE_CURL=NO NETSURF_USE_OPENSSL=NO NETSURF_USE_JPEG=YES NETSURF_USE_PNG=YES \
   NETSURF_USE_WEBP=NO NETSURF_USE_JPEGXL=NO NETSURF_USE_ROSPRITE=NO NETSURF_USE_HARU_PDF=NO \
-  NETSURF_FB_FONTLIB=freetype NETSURF_FB_FONTPATH=/disk/ns/fonts \
+  NETSURF_FB_FONTLIB=freetype NETSURF_FB_FONTPATH=/home/user/ns/fonts \
   NETSURF_USE_DUKTAPE=YES WITH_EXPAT_BINDING=yes \
   NETSURF_USE_NSSVG=YES > $w/build.log 2>&1 || { tail -30 $w/build.log; exit 1; }
 
@@ -92,7 +92,7 @@ printf 'enable_javascript:1\n' > $s/home/.netsurf/Choices
 { printf 'Google|www.google.com|http://www.google.com/search?q=%%s|http://www.google.com/favicon.ico|\n'
   printf 'DuckDuckGo|lite.duckduckgo.com|https://lite.duckduckgo.com/lite/?q=%%s|https://duckduckgo.com/favicon.ico|\n'
   grep -v '^Google|' resources/SearchEngines; } > $s/res/SearchEngines
-# the fonts NetSurf looks for (NETSURF_FB_FONTPATH: /disk/ns/fonts)
+# the fonts NetSurf looks for (NETSURF_FB_FONTPATH: /home/user/ns/fonts)
 mkdir -p $s/fonts
 for f in DejaVuSans DejaVuSans-Bold DejaVuSans-Oblique DejaVuSans-BoldOblique \
          DejaVuSerif DejaVuSerif-Bold DejaVuSansMono DejaVuSansMono-Bold; do

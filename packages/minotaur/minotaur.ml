@@ -47,12 +47,12 @@ let item_words = function
   | Leaflet -> [ "leaflet"; "paper" ]
 
 let describe_item = function
-  | Request -> "A request, written in the typed words of the fs/1 protocol: \"read /disk/notes.txt, from byte 0, up to 512 bytes\". It is what you are."
+  | Request -> "A request, written in the typed words of the fs/1 protocol: \"read /home/user/notes.txt, from byte 0, up to 512 bytes\". It is what you are."
   | Reply -> "A reply channel: the end of a channel that leads back to sh, who waits on the other end. Without it, an answer would have nowhere to go."
   | Slip -> "A slip from the registry: \"fatfs: port 7\". With it, a message knows which door to knock at."
   | Block_request -> "fatfs's own request, for the disk driver: \"sector 2048, one sector\". fatfs knows files; the disk knows only sectors."
   | Sector -> "512 bytes, warm from the disk. To you they mean nothing; to fatfs they are part of a file."
-  | Contents -> "The contents of /disk/notes.txt, as fatfs cut them out of the sector:\n  Things to try in MyNOS\n  - gui, and the Tour\n  - trace ls /disk"
+  | Contents -> "The contents of /home/user/notes.txt, as fatfs cut them out of the sector:\n  Things to try in MyNOS\n  - gui, and the Tour\n  - trace ls /home/user"
   | Leaflet -> "A leaflet, printed in the gallery: \"MyNOS: My! Not another Operating System. 2002, and again 2026.\""
 
 let exits st = function
@@ -73,7 +73,7 @@ let exits st = function
 
 let description st = function
   | Workshop ->
-    "A workshop full of half-typed lines. sh sits at its bench, its cursor blinking after \"cat /disk/notes.txt\". It made you a moment ago, and it is waiting: a shell waits for its programs, and you are, in a way, its program now. A door leads east, to the kernel."
+    "A workshop full of half-typed lines. sh sits at its bench, its cursor blinking after \"cat /home/user/notes.txt\". It made you a moment ago, and it is waiting: a shell waits for its programs, and you are, in a way, its program now. A door leads east, to the kernel."
   | Gate ->
     "A narrow gate, the only way out of a process: every message to another passes here. Across it lies the Minotaur, the guardian of the kernel's ports, horned, patient, older than anything else in the system. The workshop is west; the hall of ports, east."
   | Hall ->
@@ -209,7 +209,7 @@ let talk st words =
     para "\"I do not know what a file is,\" says the Minotaur. \"Nor a window, nor a network. Those are the services' business, out there in their own rooms. I keep the ports, I copy the messages, I wake whoever waits. A microkernel, they call me. Small, they say. I say: enough.\""
   else if (has "sh" || has "shell") && st.room = Workshop then
     para (if List.mem Contents st.carrying then "\"You have it? Give it to me,\" says sh."
-          else "\"Bring me /disk/notes.txt,\" says sh. \"Take the request and the reply channel; ask the registry where fatfs lives.\"")
+          else "\"Bring me /home/user/notes.txt,\" says sh. \"Take the request and the reply channel; ask the registry where fatfs lives.\"")
   else if has "registry" && st.room = Registry then
     para "\"Ask me for a name,\" says the registry. \"Ask about fatfs, for instance.\""
   else if has "fatfs" && st.room = Archive then
@@ -244,7 +244,7 @@ let rec give st words =
         st.carrying <- Contents :: List.filter (fun x -> x <> Sector) st.carrying;
         award st "contents" 20
       end else begin
-        para "fatfs reads your request. \"/disk/notes.txt: cluster 5, sector 2048. I do not have it in memory.\" It writes a block request and hands it to you. \"Take this to ata, south of the hall. I would go, but I have other requests; and a message is what carries a request.\"";
+        para "fatfs reads your request. \"/home/user/notes.txt: cluster 5, sector 2048. I do not have it in memory.\" It writes a block request and hands it to you. \"Take this to ata, south of the hall. I would go, but I have other requests; and a message is what carries a request.\"";
         if not (List.mem Block_request st.carrying) then st.carrying <- Block_request :: st.carrying;
         award st "block" 10
       end
@@ -255,7 +255,7 @@ let rec give st words =
       st.carrying <- List.filter (( <> ) Block_request) st.carrying;
       st.disk_spinning <- 2
     | Workshop, Contents ->
-      para "sh takes the file contents and prints them:\n\n  Things to try in MyNOS\n  - gui, and the Tour\n  - trace ls /disk\n\nThe cursor blinks again after a fresh prompt. Your work is done: a message, sent, answered, and gone, as messages go. Somewhere in the hall the Minotaur copies the next one.";
+      para "sh takes the file contents and prints them:\n\n  Things to try in MyNOS\n  - gui, and the Tour\n  - trace ls /home/user\n\nThe cursor blinks again after a fresh prompt. Your work is done: a message, sent, answered, and gone, as messages go. Somewhere in the hall the Minotaur copies the next one.";
       st.carrying <- List.filter (( <> ) Contents) st.carrying;
       award st "home" 40; st.done_ <- true
     | Gate, _ -> para "\"I take nothing,\" says the Minotaur. \"I copy.\""

@@ -1782,7 +1782,7 @@ static int window_at(int x, int y)
 /* arg: its argument, or NULL */
 static void spawn_program(const char * path, const char * arg)
 {
-  static char * envp[] = { "PATH=/disk/bin:/", "HOME=/disk", "OCAMLLIB=/", NULL };
+  static char * envp[] = { "PATH=/usr/local/bin:/", "HOME=/home/user", "OCAMLLIB=/", NULL };
   char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
   if (mynos_spawnPriv("/ocamlrun", argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);

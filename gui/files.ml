@@ -1,5 +1,5 @@
 (* Files: a file manager (doc/decisions/gui.md). On the left, the places
-   (/, /tmp, /disk) and which service serves the one shown: a file in
+   (/, /tmp, /home/user) and which service serves the one shown: a file in
    MyNOS is what a process gives over IPC. In the middle, the entries: a
    click chooses one, a second click (or Open, or Enter) opens it; Ctrl or
    the box at its left adds another, Shift all those between. A folder is
@@ -70,12 +70,29 @@ let first_row = ref 0
 
 (* ---- what serves a place ---- *)
 
-let places = [ "/", "memrofs"; "/tmp", "tmpfs"; "/disk", "fatfs" ]
+(* the mount table (Mount, mountd: mynos-ewyy.2): what serves a folder is
+   the longest mounted path that holds it, read again at each look *)
+let root_entry = { Mount.path = "/"; service = "memrofs"; root = ""; ro = true }
 
-let place_of dir =
-  List.fold_left (fun acc (p, s) ->
-      if p <> "/" && (dir = p || String.starts_with ~prefix:(p ^ "/") dir) then (p, s) else acc)
-    ("/", "memrofs") places
+let table () = try Mount.call Mount.List with _ -> [ root_entry ]
+
+let holds (e : Mount.entry) dir =
+  e.path = "/" || dir = e.path || String.starts_with ~prefix:(e.path ^ "/") dir
+
+let entry_of dir =
+  List.fold_left (fun (acc : Mount.entry) (e : Mount.entry) ->
+      if holds e dir && String.length e.path > String.length acc.path then e else acc)
+    root_entry (table ())
+
+(* where to go: home, the RAM disk, the memory, and what is mounted in
+   /mnt and /net (sticks, other machines) *)
+let places () =
+  [ "/home/user", "Home  your files"; "/", "/  RAM disk"; "/tmp", "/tmp  memory" ]
+  @ List.filter_map (fun (e : Mount.entry) ->
+      if String.starts_with ~prefix:"/mnt/" e.path || String.starts_with ~prefix:"/net/" e.path
+      then Some (e.path, e.path ^ "  " ^ e.service) else None) (table ())
+
+let place_of dir = let e = entry_of dir in (e.path, e.service)
 
 let served st dir =
   let place, service = place_of dir in
@@ -85,22 +102,24 @@ let served st dir =
        | Some p -> Printf.sprintf "%s (pid %d, %s)" name pid (if p.bytecode then "OCaml" else "C")
        | None -> Printf.sprintf "%s (pid %d)" name pid)
     | None -> name ^ " (not running)" in
-  match place with
-  | "/tmp" -> "/tmp: in memory, lost at shutdown. Served by " ^ who service ^ "."
-  | "/disk" -> "/disk: the FAT disk, kept across boots. Served by " ^ who service
+  match service with
+  | "tmpfs" -> place ^ ": in memory, lost at shutdown. Served by " ^ who service ^ "."
+  | "fatfs" -> place ^ ": on the FAT disk, kept across boots. Served by " ^ who service
                ^ "; its blocks come from " ^ who "ata0" ^ "."
-  | _ -> "/: the RAM disk, read-only, loaded at boot. Served by " ^ who service ^ "."
+  | "memrofs" -> place ^ ": the RAM disk, read-only, loaded at boot. Served by " ^ who service ^ "."
+  | _ -> place ^ ": served by " ^ who service ^ "."
 
 (* ---- the entries ---- *)
 
 (* names and sizes in one request, from the service (Gui.entries opens each
    file); / also shows the other places: libmynos's *)
 let entries dir =
-  match place_of dir with
-  | ("/", _) -> Gui.entries dir
-  | (place, service) ->
+  match entry_of dir with
+  | { path = "/"; _ } -> Gui.entries dir
+  | { path = place; service; root; _ } ->
     let n = String.length place in
-    let inside = if dir = place then "" else String.sub dir (n + 1) (String.length dir - n - 1) in
+    let rest = if dir = place then "" else String.sub dir (n + 1) (String.length dir - n - 1) in
+    let inside = if root = "" then rest else if rest = "" then root else root ^ "/" ^ rest in
     match Fs.call (Fs.connect service) (Fs.List inside) with
     | l -> List.map (fun (name, size) -> { Gui.name; is_dir = size < 0; size = max 0 size }) l
     | exception _ -> Gui.entries dir
@@ -731,13 +750,12 @@ let () =
       (* the places, and what serves the one shown *)
       Gui.panel ui 8 40 (side_w - 8) (height - 48);
       Gui.label ~colour:Gui.muted ~bold:true ui 18 48 "Places";
-      let here, _ = place_of st.dir in
-      List.iteri (fun i (p, _) ->
-          let label = match p with "/" -> "/  RAM disk" | "/tmp" -> "/tmp  memory"
-                                 | _ -> "/disk  FAT disk" in
+      let here = st.dir and ps = places () in
+      List.iteri (fun i (p, label) ->
           if Gui.list_item ui 10 (70 + i * 24) (side_w - 12) ~selected:(p = here) label && not busy then
-            go st p) places;
-      ignore (Gui.paragraph ~colour:Gui.muted ui 18 160 (side_w - 28) (served st st.dir));
+            go st p) ps;
+      ignore (Gui.paragraph ~colour:Gui.muted ui 18 (max 160 (82 + List.length ps * 24)) (side_w - 28)
+                (served st st.dir));
       if st.copied <> "" then begin
         ignore (Gfx.text g 18 (height - 64) "Clipboard:" Gui.muted);
         ignore (Gfx.text ~max:19 g 18 (height - 46) st.copied Gui.foreground)

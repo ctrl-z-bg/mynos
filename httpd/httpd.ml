@@ -1,11 +1,11 @@
 (* httpd: a small web server for MyNOS, in OCaml, over the network service
    (module Net). It serves the files of a directory over HTTP/1.0, with 8
-   worker domains, and lists directories. The directory is /disk/web,
+   worker domains, and lists directories. The directory is /var/www,
    made at the first start if there is none: only what is put there is
    on the web, not the rest of the disk. Hidden files (".name") and
    ".env" files (configuration, keys) are neither served nor listed.
 
-     httpd [-w] [DIR [PORT]]   DIR: /disk/web by default, PORT: 80
+     httpd [-w] [DIR [PORT]]   DIR: /var/www by default, PORT: 80
 
    It also receives files: PUT writes one (curl -T FILE URL), and a
    directory's listing has a form that sends several (POST, multipart),
@@ -23,20 +23,20 @@
 
    The agents' questions (mynos-hhmr.7): /approvals lists what agents ask
    approvalsd before they change things, with buttons and a note, for a
-   phone or another computer. Off until /disk/approvals.key holds a key
+   phone or another computer. Off until /etc/secrets/approvals.key holds a key
    (12 characters or more); the page asks for it once, then keeps it in a
    cookie (SameSite=Strict). Its forms, as writes, must name this server
    in Host and Origin. Plain HTTP: over WireGuard or an SSH tunnel, or a
    network you trust.
 
    init starts it at boot; tools/run-demo.sh forwards the host's port 8080
-   to it: http://localhost:8080/ shows /disk/web. *)
+   to it: http://localhost:8080/ shows /var/www. *)
 
 let open_writes, args =
   match List.tl (Array.to_list Sys.argv) with
   | "-w" :: rest -> true, rest
   | rest -> false, rest
-let root = match args with d :: _ -> d | [] -> "/disk/web"
+let root = match args with d :: _ -> d | [] -> "/var/www"
 let port = match args with _ :: p :: _ -> int_of_string p | _ -> 80
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("httpd: " ^ s ^ "\n")) fmt
@@ -312,7 +312,7 @@ let may_write n peer =
 (* {1 The agents' questions: /approvals} *)
 
 let approvals_key () =
-  match In_channel.with_open_bin "/disk/approvals.key" In_channel.input_all with
+  match In_channel.with_open_bin "/etc/secrets/approvals.key" In_channel.input_all with
   | k -> String.trim k
   | exception Sys_error _ -> ""
 
@@ -356,7 +356,7 @@ let approvals_page n c r =
   let address = match config n with Some cfg -> cfg.Net.address | None -> "" in
   if String.length key < 12 then
     text "404 Not Found"
-      "no approvals page: write a key of 12 characters or more in /disk/approvals.key"
+      "no approvals page: write a key of 12 characters or more in /etc/secrets/approvals.key"
   else
     let signed = cookie r "approvals" = Some key in
     let body () =
@@ -393,7 +393,7 @@ let approvals_page n c r =
     | _ when not signed ->
       page "The key"
         "<form method=\"post\" action=\"/approvals\"><p>The key of this machine's \
-         approvals (/disk/approvals.key):</p><input type=\"password\" name=\"key\"> \
+         approvals (/etc/secrets/approvals.key):</p><input type=\"password\" name=\"key\"> \
          <button>Enter</button></form>"
     | _ ->
       match Approvals.call (Approvals.connect ()) Approvals.Pending with

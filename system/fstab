@@ -1,8 +1,15 @@
 # /etc/fstab: the system's mount table, read by mountd at boot
-# (mynos-ewyy.1, doc/decisions/filesystem.md; manual: mount).
+# (mynos-ewyy.1, doc/decisions/filesystem.md; manual 7.10).
 #   SERVICE PATH [ro]         the file service's root at PATH, read-only
 #                             if ro (any service that speaks fs/1)
 #   bind FROM TO [ro]         TO is what FROM is (a folder of a service)
-memrofs  /      ro
+# The disk (fatfs) whole at /mnt/disk0, its folders in the hierarchy
+# (mynos-ewyy.2): its etc hides the RAM disk's /etc, this file's, once
+# read.
+memrofs  /           ro
 tmpfs    /tmp
-fatfs    /disk
+fatfs    /mnt/disk0
+bind /mnt/disk0/etc    /etc
+bind /mnt/disk0/home   /home
+bind /mnt/disk0/var    /var
+bind /mnt/disk0/local  /usr/local

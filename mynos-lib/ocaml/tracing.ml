@@ -67,7 +67,7 @@ type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 let serve ~spawn name h = I.serve_sessions ~spawn name h
 
 let own_name () =
-  match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+  match In_channel.with_open_bin "/etc/ipc/name" In_channel.input_all with
   | n when String.trim n <> "" -> String.trim n
   | _ | exception Sys_error _ -> "here"
 

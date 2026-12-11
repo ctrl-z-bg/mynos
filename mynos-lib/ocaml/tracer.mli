@@ -9,7 +9,7 @@
 
     {[
       Tracer.start ();
-      ignore (Sys.readdir "/disk");
+      ignore (Sys.readdir "/home/user");
       let r = Tracer.stop_and_get () in
       Tracer.print_calls stdout r
     ]} *)

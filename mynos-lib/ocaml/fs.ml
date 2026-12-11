@@ -52,7 +52,8 @@ module Protocol = struct
   let id = "fs/1"
   let summary =
     "Files: open, read, write, list and change the files of a file service \
-     (memrofs: /, read-only; tmpfs: /tmp; fatfs: /disk). Paths are inside the \
+     (memrofs: /, read-only; tmpfs: /tmp; fatfs: the disk, /mnt/disk0 and its \
+     folders /etc, /home, /var, /usr/local). Paths are inside the \
      service: \"docs/a.txt\", no leading slash. Errors start with a name: \
      not_found, denied, read_only, is_dir, exists, not_empty..."
   let requests = Ipc.[

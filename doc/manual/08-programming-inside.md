@@ -3,7 +3,7 @@
 MyNOS carries its own programming tools: the OCaml toplevel, where you
 type OCaml and see the answer at once; two text editors; and the OCaml
 bytecode compiler, `ocamlc`. A program can be written, compiled, run
-and kept on `/disk` without leaving MyNOS. This chapter shows how, one
+and kept on `/home/user` without leaving MyNOS. This chapter shows how, one
 tool at a time, then puts them together.
 
 Everything here is on the RAM disk: the toplevel (`shell.byte`), the
@@ -49,7 +49,7 @@ Things to know:
 
 - **Line editing is the console's** (6.6): Left and Right, Home and End to
   move, Backspace and Delete, and Up and Down for the phrases typed
-  before, kept in `/disk/.history` across restarts.
+  before, kept in `/home/user/.history` across restarts.
 - **To leave**, type `#quit;;` or press Ctrl-D: you are back in `sh`.
 - **Ctrl-C ends the whole toplevel**, not only the phrase that is
   running, and what you defined is lost; `sh`'s prompt comes back
@@ -65,8 +65,8 @@ functions can be called by their names. `help ();;` lists them.
 | Phrase | What it does |
 |---|---|
 | `help ();;` | the list of commands |
-| `ls ();;`, `ls ~dir:"/disk" ();;` | list a directory, with sizes (dot files included) |
-| `cd "/disk";;`, `pwd ();;` | change, print the current directory |
+| `ls ();;`, `ls ~dir:"/home/user" ();;` | list a directory, with sizes (dot files included) |
+| `cd "/home/user";;`, `pwd ();;` | change, print the current directory |
 | `cat "FILE";;` | print a file |
 | `write "FILE" "TEXT";;` | make FILE contain TEXT |
 | `rm "FILE";;` | remove a file |
@@ -87,8 +87,8 @@ current directory, then at the root of the RAM disk. A name ending in
   - : Mynos.status = Mynos.Exited 0
 ```
 
-Note the difference with `sh`: in `/disk`, `run "hello.byte" []` runs
-`/disk/hello.byte` if there is one, while `sh`'s `hello` always runs
+Note the difference with `sh`: in `/home/user`, `run "hello.byte" []` runs
+`/home/user/hello.byte` if there is one, while `sh`'s `hello` always runs
 `/hello.byte` (6.3).
 
 All of OCaml's standard library is there too, and the whole of MyNOS:
@@ -114,7 +114,7 @@ The last answer is the size of the hard disk, in sectors of 512 bytes:
 `sh`:
 
 ```
-  mynos:/disk$ edit hello.ml
+  mynos:/home/user$ edit hello.ml
 ```
 
 (from the toplevel, `edit "hello.ml";;`). The file is shown on the whole
@@ -153,7 +153,7 @@ in `edit`: Ctrl-Q quits.
 built for MyNOS. It colours C programs.
 
 ```
-  mynos:/disk$ kilo notes.txt
+  mynos:/home/user$ kilo notes.txt
 ```
 
 | Key | Effect |
@@ -174,30 +174,29 @@ any other system. A first program, step by step:
 **Step 1.** Write it. With `edit hello.ml`, or in one line from `sh`:
 
 ```
-  mynos:/$ cd /disk
-  mynos:/disk$ echo 'let () = print_endline "Hello from /disk"' > hello.ml
+  mynos:/$ cd /home/user
+  mynos:/home/user$ echo 'let () = print_endline "Hello from /home/user"' > hello.ml
 ```
 
 **Step 2.** Compile it, and run it if the compilation succeeded:
 
 ```
-  mynos:/disk$ ocamlc -o hello.byte hello.ml && ./hello
-  Hello from /disk
+  mynos:/home/user$ ocamlc -o hello.byte hello.ml && ./hello
+  Hello from /home/user
 ```
 
 The compiler takes several seconds in QEMU. Besides `hello.byte`, the
 program, it leaves `hello.cmi` and `hello.cmo`, the compiled interface
 and module, which can be removed.
 
-**Step 3.** Run it again later as `./hello` or `/disk/hello.byte`. To
-call it by its name from anywhere, put it in `/disk/bin`, which is in
+**Step 3.** Run it again later as `./hello` or `/home/user/hello.byte`. To
+call it by its name from anywhere, put it in `/usr/local/bin`, which is in
 `PATH`:
 
 ```
-  mynos:/disk$ mkdir /disk/bin
-  mynos:/disk$ cp hello.byte /disk/bin/greet.byte
-  mynos:/disk$ greet
-  Hello from /disk
+  mynos:/home/user$ cp hello.byte /usr/local/bin/greet.byte
+  mynos:/home/user$ greet
+  Hello from /home/user
 ```
 
 `sh` finds `.byte` files and gives them to `ocamlrun`, the bytecode
@@ -209,8 +208,8 @@ A program that uses the MyNOS library needs two more things on the
 compiler's command line:
 
 ```
-  mynos:/disk$ echo 'let () = print_endline ("I am process " ^ string_of_int (Mynos.getpid ()))' > me.ml
-  mynos:/disk$ ocamlc -use-prims /primitives mynos.cma -o me.byte me.ml && ./me
+  mynos:/home/user$ echo 'let () = print_endline ("I am process " ^ string_of_int (Mynos.getpid ()))' > me.ml
+  mynos:/home/user$ ocamlc -use-prims /primitives mynos.cma -o me.byte me.ml && ./me
   I am process 24
 ```
 
@@ -232,8 +231,8 @@ OCaml's threads (modules `Thread`, `Mutex`, `Condition`, `Event`) need
 the `unix` and `threads` libraries, and one more option:
 
 ```
-  mynos:/disk$ echo 'let () = Thread.join (Thread.create print_endline "from a thread")' > th.ml
-  mynos:/disk$ ocamlc -use-prims /primitives unix.cma threads.cma -noautolink -o th.byte th.ml && ./th
+  mynos:/home/user$ echo 'let () = Thread.join (Thread.create print_endline "from a thread")' > th.ml
+  mynos:/home/user$ ocamlc -use-prims /primitives unix.cma threads.cma -noautolink -o th.byte th.ml && ./th
   from a thread
 ```
 
@@ -265,16 +264,16 @@ source names:
 The result goes next to the source:
 
 ```
-  # write "/disk/aaa.ml" "let () = print_endline (String.make 3 'A')";;
+  # write "/home/user/aaa.ml" "let () = print_endline (String.make 3 'A')";;
   - : unit = ()
-  # compile "/disk/aaa.ml";;
+  # compile "/home/user/aaa.ml";;
   - : Mynos.status = Mynos.Exited 0
-  # run "/disk/aaa.byte" [];;
+  # run "/home/user/aaa.byte" [];;
   AAA
   - : Mynos.status = Mynos.Exited 0
 ```
 
-`compile ~output:"/disk/bin/x.byte" "/disk/a.ml"` chooses the program's
+`compile ~output:"/usr/local/bin/x.byte" "/home/user/a.ml"` chooses the program's
 name. A failed compilation prints the compiler's message and returns
 `Mynos.Exited 2`.
 
@@ -283,7 +282,7 @@ name. A failed compilation prints the compiler's message and returns
 ```
             edit a.ml                       ocamlc ... -o a.byte a.ml
    ┌──────────────────────┐            ┌──────────────────────────────┐
-   │ edit / kilo          │──Ctrl-S──► │ /disk/a.ml  ──►  /disk/a.byte│
+   │ edit / kilo          │──Ctrl-S──► │ /home/user/a.ml  ──►  /home/user/a.byte│
    └──────────────────────┘            └──────────────┬───────────────┘
               ▲                                       │ ./a
               │      the error, the wrong output      ▼
@@ -293,12 +292,12 @@ name. A failed compilation prints the compiler's message and returns
 A session that goes round it once, from `sh`:
 
 ```
-  mynos:/$ cd /disk
-  mynos:/disk$ edit a.ml                 (write, Ctrl-S, Ctrl-Q)
-  mynos:/disk$ ocamlc -o a.byte a.ml && ./a
+  mynos:/$ cd /home/user
+  mynos:/home/user$ edit a.ml                 (write, Ctrl-S, Ctrl-Q)
+  mynos:/home/user$ ocamlc -o a.byte a.ml && ./a
 ```
 
-and again (Up recalls them); `#use "/disk/a.ml";;` tries it in the toplevel.
+and again (Up recalls them); `#use "/home/user/a.ml";;` tries it in the toplevel.
 
 > **THE MyNOS FACTOR — The compiler lives on the system it compiles for.**
 > `ocamlc` is an OCaml bytecode program like any other, run by MyNOS's

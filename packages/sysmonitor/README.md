@@ -6,7 +6,7 @@ The system at work, in a window, updated once a second:
   Raspberry Pis MyNOS runs on several, and the title says how many) and
   the memory in use, each with a graph of its last two minutes; under
   the processors' graph, each one's load (`CPU0`, `CPU1`, ...) as a bar;
-- the file systems, `/` (the RAM disk), `/tmp` and `/disk`: used and
+- the file systems, `/` (the RAM disk), `/tmp` and `/home/user`: used and
   total space;
 - on a Raspberry Pi, its ARM clock (now, of its maximum), its temperature
   and whether it throttled: under-voltage, the clock capped, throttling,

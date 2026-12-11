@@ -15,7 +15,7 @@
  * No privilege: usbd (usb/1) moves its bytes on the drive's bulk
  * endpoints. Each medium found is served as a block service, "usb0",
  * "usb1", ... in the order found, protocol block/1, as ata0, vblk0 and
- * sd0: fatfs takes usb0 for /disk when there is no other disk (a
+ * sd0: fatfs takes usb0 for /home/user when there is no other disk (a
  * Raspberry Pi started from a USB drive: sdhcid leaves its card's name,
  * sd0, free then).
  *

@@ -11,7 +11,7 @@
 
 /*
  * The folder where a program writes what it found about this machine, for
- * the owner to bring back on the USB stick (mynos-gx3x): /disk/hwinfo, if
+ * the owner to bring back on the USB stick (mynos-gx3x): /var/hwinfo, if
  * it is there (the switch), then a folder named by the processor (its
  * brand string without the maker, the trademarks and the speed:
  * Celeron-N4120, Atom-N270), so that one stick carries several machines'
@@ -55,9 +55,9 @@ int mynos_hwinfoDir(char * out, int max)
 {
   struct stat st;
   char name[64];
-  if (stat("/disk/hwinfo", &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
+  if (stat("/var/hwinfo", &st) != 0 || !S_ISDIR(st.st_mode)) return -1;
   machine_name(name, sizeof name);
-  snprintf(out, max, "/disk/hwinfo/%s", name);
+  snprintf(out, max, "/var/hwinfo/%s", name);
   mkdir(out, 0755);
   return stat(out, &st) == 0 && S_ISDIR(st.st_mode) ? 0 : -1;
 }

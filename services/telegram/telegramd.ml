@@ -5,7 +5,7 @@
    (the service telegram/1: telegramd.byte send TEXT). init starts it; it
    ends at once, quietly, without a token.
 
-     telegramd.byte [CONFIG]          CONFIG: /disk/telegram.env
+     telegramd.byte [CONFIG]          CONFIG: /etc/secrets/telegram.env
      telegramd.byte send TEXT...      a message to the person, through it
 
    CONFIG holds TELEGRAM_TOKEN=... (from @BotFather), and after the pairing
@@ -19,7 +19,7 @@
 let config_path =
   match List.tl (Array.to_list Sys.argv) with
   | p :: _ when p <> "send" -> p
-  | _ -> "/disk/telegram.env"
+  | _ -> "/etc/secrets/telegram.env"
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("telegramd: " ^ s ^ "\n")) fmt
 

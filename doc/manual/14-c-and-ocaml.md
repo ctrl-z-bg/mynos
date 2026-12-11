@@ -36,7 +36,7 @@ appendix H.
 Everything in the left column is linked into one static file, loaded by
 the kernel at `0x40000000`. `libmynos` is linked **before** musl, so its
 `open`, `read`, `write` and the other file functions replace musl's at
-link time (appendix D.4): a call to `open("/disk/a.txt")` is an IPC
+link time (appendix D.4): a call to `open("/home/user/a.txt")` is an IPC
 request to the file service, written by a library inside the program.
 The OCaml runtime gets the same functions, so the standard library's
 `open_in` reaches the same services.
@@ -232,8 +232,8 @@ The compiler is on the RAM disk, with the standard library, `unix.cma`,
 the root (appendix F.9). At `sh`:
 
 ```
-mynos:/$ ocamlc -use-prims /primitives mynos.cma -o /disk/hi.byte /disk/hello.ml
-mynos:/$ /disk/hi.byte x y
+mynos:/$ ocamlc -use-prims /primitives mynos.cma -o /home/user/hi.byte /home/user/hello.ml
+mynos:/$ /home/user/hi.byte x y
 hello from pid 21, parent 13
 11 processes, up for 106.02 s
 argument 1: x
@@ -246,11 +246,11 @@ the same way, without `-I +unix` (`unix.cma` is at the root too):
 
 ```
 mynos:/$ ocamlc -use-prims /primitives mynos.cma unix.cma threads.cma \
-           -noautolink -o /disk/th.byte /disk/othreads.ml && /disk/th.byte
+           -noautolink -o /home/user/th.byte /home/user/othreads.ml && /home/user/th.byte
 ```
 
-In the toplevel (`ocaml`), `compile "/disk/hello.ml";;` does the first
-command and writes `/disk/hello.byte`. The compiler is slow on an
+In the toplevel (`ocaml`), `compile "/home/user/hello.ml";;` does the first
+command and writes `/home/user/hello.byte`. The compiler is slow on an
 emulated processor: count tens of seconds. There is no C compiler inside
 MyNOS; C programs are built outside, in the container.
 
@@ -260,22 +260,21 @@ A program runs from any file service. Where to put it:
 
 | Where | Seen as | How it gets there |
 |---|---|---|
-| the disk image `system/disk.img` (FAT32) | `/disk/...`; it stays | from the host, with QEMU stopped: `mcopy` |
-| `/disk/bin` | a command, by name | the same; `sh`'s `PATH` is `/disk/bin:/` |
+| the disk image `system/disk.img` (FAT32) | `/home/user/...`; it stays | from the host, with QEMU stopped: `mcopy` |
+| `/usr/local/bin` | a command, by name | the same; `sh`'s `PATH` is `/usr/local/bin:/` |
 | the RAM disk | `/NAME`, read-only | in the tree: add it to `FILES` in `system/Makefile` |
 | `/tmp` | `/tmp/NAME`, until shutdown | from inside: `cp`, the compiler, `fetch -o` |
 
 From the host, with the mtools of the container:
 
 ```
-$ tools/in-container.sh dev mmd -i system/disk.img ::/bin
-$ tools/in-container.sh dev mcopy -i system/disk.img hello ::/bin/hello
-$ tools/in-container.sh dev mcopy -i system/disk.img hello.byte ::/bin/
+$ tools/in-container.sh dev mcopy -i system/disk.img hello ::/local/bin/hello
+$ tools/in-container.sh dev mcopy -i system/disk.img hello.byte ::/local/bin/
 ```
 
 The image must not be in use: QEMU and mtools would each write the FAT
 without knowing of the other. From inside a running system, `fetch -o
-/disk/bin/hello http://10.0.2.2:8000/hello` copies a file from a web
+/usr/local/bin/hello http://10.0.2.2:8000/hello` copies a file from a web
 server on the host (QEMU's user network makes the host `10.0.2.2`;
 chapter 19).
 
@@ -288,7 +287,7 @@ for bytecode and started as `ocamlrun FILE ARGS...` (`sh/sh.ml`,
 `run_program`):
 
 ```
-mynos:/$ /disk/hello a b
+mynos:/$ /home/user/hello a b
 hello from pid 19, parent 13
 11 processes, 27 threads, 194444 KB free
 argument 1: a
@@ -300,7 +299,7 @@ mynos:/$ echo $?
 `$?` is the exit code, or 128 plus the signal for a program that was
 ended from outside (130 after Ctrl-C, 137 after `kill`). An OCaml program that ends with an uncaught
 exception prints it and exits with code 2. In the toplevel,
-`run "/disk/hello.byte" ["a"; "b"];;` starts a program and returns its
+`run "/home/user/hello.byte" ["a"; "b"];;` starts a program and returns its
 `Mynos.status`.
 
 **As a boot module.** For a test, or a program that needs no file

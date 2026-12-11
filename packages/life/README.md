@@ -7,6 +7,6 @@ gun, the R-pentomino, the acorn, diehard), four speeds.
 
 Click or drag on the board to draw. A pattern's button, then a click on
 the board, places it (Escape: no). **Save** writes the board as
-`/disk/life-N.rle`, in the RLE format of Life's collections (LifeWiki,
+`/home/user/life-N.rle`, in the RLE format of Life's collections (LifeWiki,
 Golly); **Open** places a pattern read from such a file. Space runs and
 pauses, S steps, R fills at random, C clears, Q quits.

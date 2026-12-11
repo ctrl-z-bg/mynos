@@ -6,7 +6,7 @@
    the window; on the whole screen (fullscreen), no top bar but REMOTE
    still, the clicks to the window; the zoom (Ctrl-Alt-PgUp), its clicks,
    the whole screen zoomed to fit; a viewer without input may not inject. Then screenshot
-   (from the RAM disk) writes /disk/shot.png, and the session ends. Each
+   (from the RAM disk) writes /home/user/shot.png, and the session ends. Each
    check is a line "viewer: ok ..." or "viewer: FAIL ..." in the kernel's
    log, then "viewer: done N failed". *)
 
@@ -149,12 +149,12 @@ let () =
      | () -> false | exception Ipc.Remote_error _ -> true);
   Display.screen_close ro;
   Display.screen_close v;
-  let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/screenshot.byte"; "/disk/shot.png" |]) with
+  let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/screenshot.byte"; "/home/user/shot.png" |]) with
     | Mynos.Exited n -> n | _ -> 255 in
-  check "screenshot: written" (code = 0 && Sys.file_exists "/disk/shot.png");
+  check "screenshot: written" (code = 0 && Sys.file_exists "/home/user/shot.png");
   (* compressed by imaged (mynos-hhmr.3), and the agent's own (mynos-hhmr.4):
      a PNG of the whole screen *)
-  let shot = In_channel.with_open_bin "/disk/shot.png" In_channel.input_all in
+  let shot = In_channel.with_open_bin "/home/user/shot.png" In_channel.input_all in
   check "screenshot: a compressed PNG of the screen"
     (match Images.size shot with
      | w, h -> w = c.width && h = c.height && String.length shot < w * h

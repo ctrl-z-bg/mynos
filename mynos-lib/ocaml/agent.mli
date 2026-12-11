@@ -9,7 +9,7 @@
     pictures the picture itself: {!Llm.Models}), and
     every request of the typed services given, from their descriptions
     (module {!Tools}), and the tools of the installed packages
-    ([/disk/pkg/NAME/tool.json]: a command whose words take the tool's
+    ([/usr/local/pkg/NAME/tool.json]: a command whose words take the tool's
     arguments, "{NAME}"; run without asking if marked "safe"). What changes things (commands, writes, programs,
     requests not marked safe) is done only once [confirm] agrees. The
     event recorder runs during each task (its file: [trace calls FILE]). *)
@@ -17,7 +17,7 @@
 type event =
   | Task of string                 (** the user's request *)
   | Said of string                 (** the model's text *)
-  | Action of string               (** what a tool does: "read /disk/a",
+  | Action of string               (** what a tool does: "read /home/user/a",
                                        "run: ls" (once allowed)... *)
   | Result of { text : string; error : bool }   (** a tool's result *)
   | Note of string                 (** the recording, a stop *)

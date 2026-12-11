@@ -8,7 +8,7 @@
     here. *)
 
 type entry = {
-  path : string;        (** where: "/disk" *)
+  path : string;        (** where: "/home/user" *)
   service : string;     (** its file service: "fatfs" *)
   root : string;        (** the folder of it mounted there: "" its root *)
   ro : bool;            (** read-only *)

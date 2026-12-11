@@ -13,9 +13,17 @@ let join dir name = if dir = "/" then "/" ^ name else dir ^ "/" ^ name
 
 let is_dir path = try Sys.is_directory path with Sys_error _ -> false
 
-(* FAT knows no capitals: /disk/A is /disk/a *)
+(* FAT knows no capitals: /home/user/A is /home/user/a, on every path
+   fatfs serves (the mount table: /home, /etc, /var, /usr/local,
+   /mnt/disk0; mynos-ewyy.2) *)
+let fat_paths = lazy (
+  match Mount.call Mount.List with
+  | l -> List.filter_map (fun (e : Mount.entry) -> if e.service = "fatfs" then Some e.path else None) l
+  | exception _ -> [])
+
 let same_case path =
-  if String.starts_with ~prefix:"/disk/" path then String.lowercase_ascii path else path
+  if List.exists (fun p -> path = p || String.starts_with ~prefix:(p ^ "/") path) (Lazy.force fat_paths)
+  then String.lowercase_ascii path else path
 
 (* [path] is [dir], or in it *)
 let within dir path =

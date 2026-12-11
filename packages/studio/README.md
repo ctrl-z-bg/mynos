@@ -10,10 +10,10 @@ program with the event recorder.
 ```
 mynos:/$ pkg install studio
 mynos:/$ studio                     (or the menu's Applications)
-mynos:/$ studio /disk/life.ml       (files to open)
+mynos:/$ studio /home/user/life.ml       (files to open)
 ```
 
-Its files go in `/disk/studio/` (the first program, `hello.ml`, New,
+Its files go in `/home/user/studio/` (the first program, `hello.ml`, New,
 New service, Open's folder); a path names any other place.
 
 ## The editor
@@ -100,13 +100,13 @@ written: `GUIDE.md` of the zeta package first, then its SPEC and LIBRARY,
 its examples; the zeta package's tool (`tool.json`) lets it test and
 profile the game. A Terminal, a script or the Services
 window can use `ide/1` too. The agent needs a language model
-(`/disk/llm.env`).
+(`/etc/secrets/llm.env`).
 
 ![The agent asked to fix shapes.ml: the change it proposes, waiting for Allow](images/agent.png)
 
 ## A service of your own
 
-**New service** asks a name, and writes `/disk/studio/NAME.ml`: a typed
+**New service** asks a name, and writes `/home/user/studio/NAME.ml`: a typed
 service with two requests, its protocol describing itself. **Run as
 service** builds it and starts it; the **Services** window shows it,
 with a form for each request. After a change, **Restart** replaces it:

@@ -329,7 +329,7 @@ def start_wptserve():
     global STASH
     STASH = stash.StashServer(("127.0.0.1", 0), authkey=os.urandom(16), mp_context=multiprocessing.get_context("fork"))
     STASH.__enter__()            # (kept: its manager lives while it does)
-    # WPT's hosts (the guest's /disk/hosts names them, run.sh writes it):
+    # WPT's hosts (the guest's /etc/hosts names them, run.sh writes it):
     # web-platform.test, its subdomains, not-web-platform.test; one port
     from wptserve import config as wc
     import logging

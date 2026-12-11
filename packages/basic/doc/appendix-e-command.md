@@ -1,8 +1,8 @@
 # Appendix E. The command `basic`
 
 `pkg install basic` installs MyNOS BASIC; its files are in
-`/disk/pkg/basic` (the program, `font.txt`, `palette.txt`, the tests),
-its programs in `/disk/basic`.
+`/usr/local/pkg/basic` (the program, `font.txt`, `palette.txt`, the tests),
+its programs in `/home/user/basic`.
 
 ```
 basic                   the machine in a window, at Ready.
@@ -24,10 +24,10 @@ from anywhere, as always.
 
 `basic --boot on` makes MyNOS start that way: after its services, the
 machine on the whole screen, at `Ready.`. It writes `basic --full` in
-`/disk/autostart`, the line the first shell of a boot runs as if it were
+`/etc/autostart`, the line the first shell of a boot runs as if it were
 typed (so BASIC has the keys, as a command typed has); after `SYSTEM`,
 the shell's prompt is there. `basic --boot off` deletes the file (it
-leaves alone an `/disk/autostart` that runs something else). If you
+leaves alone an `/etc/autostart` that runs something else). If you
 press a key in the first seconds of the boot, before the disk is there,
 the shell does not run it: type `basic --full`.
 
@@ -54,9 +54,9 @@ mynos:/$ basic -e 'FOR i = 1 TO 3 : PRINT i; : NEXT'
 this one and with `doc/decisions/basic.md`:
 
 ```
-mynos:/$ basic --test /disk/pkg/basic/tests/basic.md
+mynos:/$ basic --test /usr/local/pkg/basic/tests/basic.md
 basic examples: 51 passed, 0 failed, 2 for later
 ```
 
-`basic -p /disk/pkg/basic/tests/measure.bas` measures how long the
+`basic -p /usr/local/pkg/basic/tests/measure.bas` measures how long the
 longest operations take on this machine.

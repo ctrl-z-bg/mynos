@@ -1,12 +1,12 @@
 #!/bin/sh
 # Try DOSBox (ports/dosbox) in MyNOS: a clean disk of its own (never
 # system/disk.img) with build/dosbox-ARCH/stage's program as
-# /disk/dosbox/dosbox, its configuration (ports/dosbox/files) where it
-# looks, /disk/.dosbox/dosbox-0.74-3.conf, a C: drive in /disk/dos (DOSDIR: a folder of the
+# /home/user/dosbox/dosbox, its configuration (ports/dosbox/files) where it
+# looks, /home/user/.dosbox/dosbox-0.74-3.conf, a C: drive in /home/user/dos (DOSDIR: a folder of the
 # host's DOS programs copied there; two tests of ours otherwise), MyNOS in
 # a QEMU window. In MyNOS, start the graphical session (gui), open a
 # Terminal, and type:
-#   /disk/dosbox/dosbox          (or /disk/dosbox/dosbox GAME.EXE)
+#   /home/user/dosbox/dosbox          (or /home/user/dosbox/dosbox GAME.EXE)
 # Usage: ports/dosbox/try.sh [ARCH]   (x86_64, the default; aarch64;
 # i386); KVM=1 by default; MEM in MB (1024, the i386 512); SOUND as
 # run-demo.sh's.
@@ -32,7 +32,7 @@ else
     # BEEP.COM: 440 Hz on the PC speaker for a second (the BIOS's ticks)
     printf '\260\266\346\103\270\230\012\346\102\210\340\346\102\344\141\014\003\346\141\270\100\000\216\300\046\213\036\154\000\203\303\022\046\071\036\154\000\162\371\344\141\044\374\346\141\303' > $w/dos/BEEP.COM
 fi
-tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && mmd -i $w/disk.img ::/dosbox ::/.dosbox && mcopy -i $w/disk.img $s/dosbox.elf ::/dosbox/dosbox && mcopy -i $w/disk.img ports/dosbox/files/dosbox.conf ::/.dosbox/dosbox-0.74-3.conf && mmd -i $w/disk.img ::/dos && mcopy -s -i $w/disk.img $w/dos/* ::/dos/"
+tools/in-container.sh dev sh -c "make -s -C system DISK=../$w/disk.img ../$w/disk.img && mmd -i $w/disk.img ::/home/user/dosbox ::/home/user/.dosbox && mcopy -i $w/disk.img $s/dosbox.elf ::/home/user/dosbox/dosbox && mcopy -i $w/disk.img ports/dosbox/files/dosbox.conf ::/home/user/.dosbox/dosbox-0.74-3.conf && mmd -i $w/disk.img ::/home/user/dos && mcopy -s -i $w/disk.img $w/dos/* ::/home/user/dos/"
 # sound, as run-demo.sh chooses it: the host's audio, by a backend this
 # QEMU has (SOUND= for none)
 if [ -z "${SOUND+set}" ]; then

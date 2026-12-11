@@ -33,7 +33,7 @@
  *
  * History: the last HIST_MAX lines typed are kept in memory; Up and Down
  * (or Ctrl-P and Ctrl-N) bring them back for editing, as in a Unix shell.
- * When there is a disk (/disk, fatfs), the history is kept in
+ * When there is a disk (/home/user, fatfs), the history is kept in
  * HISTORY_FILE too, read at the first request and appended to by the main
  * thread, so it survives a reboot.
  *
@@ -72,9 +72,9 @@
 #define LINE_MAX 256
 #define QUEUE_MAX 4096
 #define HIST_MAX 64
-#define HISTORY_FILE "/disk/.history"
+#define HISTORY_FILE "/home/user/.history"
 #define HISTORY_READ 65536        /* the end of the file that is read */
-#define KEYMAP_FILE "/disk/.keymap"
+#define KEYMAP_FILE "/etc/keymap"
 
 /* a Unicode character from a layout (other values: ASCII, control
    characters, or a key's scan code << 8) */
@@ -507,7 +507,7 @@ static void history_sync(void)
   int n, fd;
 
   if (!history_loaded) {
-    if (stat("/disk", &st) != 0) return;     /* no disk (yet) */
+    if (stat("/home/user", &st) != 0) return;     /* no disk (yet) */
     history_load();
     history_loaded = 1;
   }
@@ -533,7 +533,7 @@ static void keymap_sync(void)
   int fd;
   if (!keymap_loaded) {
     char name[4] = { 0 };
-    if (stat("/disk", &st) != 0) return;
+    if (stat("/home/user", &st) != 0) return;
     keymap_loaded = 1;
     if (keymap_saved && (fd = open(KEYMAP_FILE, O_RDONLY)) >= 0) {
       read(fd, name, 2);

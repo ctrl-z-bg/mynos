@@ -6,7 +6,7 @@
      bench -t [GROUP...]      in the terminal: cpu, system, net, graphics
                               (graphics only in a window)
      bench --quick ...        shorter measures, less precise
-     bench --no-save ...      the run not kept in /disk/bench
+     bench --no-save ...      the run not kept in /var/bench
 
    Each measure is in its own unit (operations a second, microseconds)
    and as a score: 1000 is MyNOS 1.0.1 in QEMU with KVM on the reference
@@ -18,7 +18,7 @@
    The clock moves in ticks of 10 ms: a measure starts on a tick and
    lasts 0.3 s at least, three times (the median kept).
 
-   Runs are kept in /disk/bench/history.json: each measure is shown
+   Runs are kept in /var/bench/history.json: each measure is shown
    against the last run's. *)
 
 let version = "1.0"
@@ -164,13 +164,13 @@ let cpu = [
 (* -- system -- *)
 
 (* this program, to start again as a child: bytecode through ocamlrun;
-   compiled native (pkg optimize: /disk/bin/bench.opt, an ELF), itself *)
+   compiled native (pkg optimize: /usr/local/bin/bench.opt, an ELF), itself *)
 let native = Sys.backend_type = Sys.Native
 
 let self () =
   let a = Sys.argv.(0) in
   if Sys.file_exists a then a
-  else if native then "/disk/bin/bench.opt" else "/disk/bin/bench.byte"
+  else if native then "/usr/local/bin/bench.opt" else "/usr/local/bin/bench.byte"
 
 let spawn_self args =
   if native then Mynos.spawn (self ()) (Array.of_list (self () :: args))
@@ -273,10 +273,10 @@ let system = [
     reference = 491.0; scored = true; run = fun _ -> file_rate "/tmp" `Read };
   { group = "system"; id = "tmpf"; name = "/tmp: a file made, removed"; kind = Time "us";
     reference = 57.1; scored = true; run = fun _ -> small_files "/tmp" };
-  { group = "system"; id = "diskw"; name = "/disk: 1 MB written"; kind = Rate "MB/s";
-    reference = 0.627; scored = true; run = fun _ -> file_rate "/disk" `Write };
-  { group = "system"; id = "diskr"; name = "/disk: 1 MB read"; kind = Rate "MB/s";
-    reference = 306.0; scored = true; run = fun _ -> file_rate "/disk" `Read };
+  { group = "system"; id = "diskw"; name = "/home/user: 1 MB written"; kind = Rate "MB/s";
+    reference = 0.627; scored = true; run = fun _ -> file_rate "/home/user" `Write };
+  { group = "system"; id = "diskr"; name = "/home/user: 1 MB read"; kind = Rate "MB/s";
+    reference = 306.0; scored = true; run = fun _ -> file_rate "/home/user" `Read };
 ]
 
 (* -- net -- *)
@@ -321,7 +321,7 @@ let repository () =
   match Sys.getenv_opt "MYNOS_PKG_URL" with
   | Some u when u <> "" -> slash u
   | _ ->
-    match In_channel.with_open_bin "/disk/pkg/url" In_channel.input_line with
+    match In_channel.with_open_bin "/usr/local/pkg/url" In_channel.input_line with
     | Some u when String.trim u <> "" -> slash (String.trim u)
     | _ | exception Sys_error _ -> "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
 
@@ -430,7 +430,7 @@ let total results =
 
 (* ---- the runs kept ---- *)
 
-let history_dir = "/disk/bench"
+let history_dir = "/var/bench"
 let history_file = Filename.concat history_dir "history.json"
 
 let load_history () =
@@ -449,7 +449,7 @@ let last_values () =
   | [] -> []
 
 let save results =
-  if Sys.file_exists "/disk" then begin
+  if Sys.file_exists "/home/user" then begin
     (try if not (Sys.file_exists history_dir) then Sys.mkdir history_dir 0o755 with Sys_error _ -> ());
     let num f = Json.Number (Float.round (f *. 1000.) /. 1000.) in
     let values = List.filter_map (fun (t, r) ->

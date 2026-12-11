@@ -10,7 +10,7 @@
    clock: the pages in the order they were given, a page used since the
    last look gets a second chance. A page taken back goes where it can be
    read again: memory of alloc and a private mapping's changed pages to
-   the swap (/disk/swap, slots of 4 KB), a shared mapping's changed pages
+   the swap (/var/swap, slots of 4 KB), a shared mapping's changed pages
    to their file; a page as the file has it, nowhere.
 
    Two threads: the service (map, alloc, sync, unmap, stats, budget) and
@@ -61,9 +61,9 @@ let give_back s n =
     | [] -> [] in
   free := merge (List.sort compare ((s, n) :: !free))
 
-(* ---- the swap: /disk/swap, a slot of 4 KB for each page kept there ---- *)
+(* ---- the swap: /var/swap, a slot of 4 KB for each page kept there ---- *)
 
-let swap_path = "/disk/swap"
+let swap_path = "/var/swap"
 let swap_fd = ref None
 let in_swap : (int, int) Hashtbl.t = Hashtbl.create 64     (* token -> slot *)
 let free_slots = ref [] and next_slot = ref 0

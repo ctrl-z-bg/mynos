@@ -6,13 +6,13 @@
                            join with a code of the hub's (or a member's
                            net invite): HUB, else a hub or relay that
                            answers on the local network, else (in QEMU)
-                           10.0.2.2. Writes /disk/wg0.conf and the members
-                           in /disk/hosts, and brings wg0 up
+                           10.0.2.2. Writes /etc/wg0.conf and the members
+                           in /etc/hosts, and brings wg0 up
      net invite            a code for another machine, 10 minutes
      net members           the network's machines
      net remove NAME       a machine taken out of the network
-     net leave             this machine out of it: /disk/wg0.conf and the
-                           members in /disk/hosts deleted, wg0 down
+     net leave             this machine out of it: /etc/wg0.conf and the
+                           members in /etc/hosts deleted, wg0 down
      net window            all of it in a window (net_window.ml)
 
    Joining is SPAKE2 (RFC 9382, edwards25519) on the code: someone who
@@ -29,8 +29,8 @@ let wg_port = 51820
    PORT for joining and PORT - 1 for WireGuard (51821 and 51820; another
    pair where the hub is reached through a port forward) *)
 let hub_port = ref join_port
-let conf_file = "/disk/wg0.conf"
-let hosts_file = "/disk/hosts"
+let conf_file = "/etc/wg0.conf"
+let hosts_file = "/etc/hosts"
 let hosts_begin = "# net members: begin (net join writes these lines)"
 let hosts_end = "# net members: end"
 
@@ -176,7 +176,7 @@ let find_hub u = function
       | Some a -> a
       | None -> fail "no hub or relay answers here: net join CODE HUB (its address)"
 
-(* {1 /disk/hosts: the members between two lines of ours} *)
+(* {1 /etc/hosts: the members between two lines of ours} *)
 
 let read_lines f =
   try In_channel.with_open_bin f In_channel.input_all |> String.split_on_char '\n'
@@ -205,7 +205,7 @@ let members_full j =
 
 let members_of j = List.map (fun (n, a, _) -> n, a) (members_full j)
 
-(* {1 /disk/ipc/peers: the members, trusted for remote IPC (mynos-o6qh.7)} *)
+(* {1 /etc/ipc/peers: the members, trusted for remote IPC (mynos-o6qh.7)} *)
 
 let peers_begin = "# net members: begin (net writes these lines: the network's machines, trusted)"
 let peers_end = "# net members: end"
@@ -319,7 +319,7 @@ let ask fields = try ask_hub fields with Failure m -> fail m
 
 let joined () = Sys.file_exists conf_file
 
-(* a key's value in /disk/wg0.conf ("" none) *)
+(* a key's value in /etc/wg0.conf ("" none) *)
 let conf_value key =
   List.fold_left (fun acc line ->
       match String.index_opt line '=' with
@@ -327,7 +327,7 @@ let conf_value key =
         String.trim (String.sub line (i + 1) (String.length line - i - 1))
       | _ -> acc) "" (read_lines conf_file)
 
-(* the members as /disk/hosts has them (no network) *)
+(* the members as /etc/hosts has them (no network) *)
 let local_members () =
   let rec inside acc = function
     | [] -> List.rev acc
@@ -379,7 +379,7 @@ let main args =
     | [ "remove"; name ] -> remove name
     | [ "leave" ] ->
       (match leave () with Some w -> prerr_endline ("net: " ^ w) | None -> ());
-      print_endline "net: out of the network (wg0 down, /disk/wg0.conf deleted)"
+      print_endline "net: out of the network (wg0 down, /etc/wg0.conf deleted)"
     | [ "window" ] -> !window ()
     | _ ->
       prerr_endline "usage: net join CODE [HUB[:PORT]] | net invite | net members | net remove NAME | net leave | net window";

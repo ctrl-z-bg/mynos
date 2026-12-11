@@ -6,7 +6,7 @@
     them.
 
     {[
-      let p = Images.decode (In_channel.with_open_bin "/disk/a.png" In_channel.input_all) in
+      let p = Images.decode (In_channel.with_open_bin "/home/user/a.png" In_channel.input_all) in
       Picture.draw g 10 10 p.Images.image
     ]} *)
 

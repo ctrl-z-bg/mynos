@@ -7,8 +7,8 @@ ROM-LICENSE).
 ```
 mynos:/$ pkg install zxspectrum
 mynos:/$ zxspectrum glazx             a game that comes with it
-mynos:/$ zxspectrum /disk/roms/zx/game.tap
-mynos:/$ zx128 /disk/roms/zx/game.z80 a 128K
+mynos:/$ zxspectrum /home/user/roms/zx/game.tap
+mynos:/$ zx128 /home/user/roms/zx/game.z80 a 128K
 ```
 
 **The 128K** (`zx128`, or `zxspectrum --128`): its two ROMs (the menu,
@@ -19,7 +19,7 @@ mixed with the beeper), frames of 70,908 T-states. Its service is
 128K (`.z80`) and of a 48K load. No contention, as on the 48K; the +2 and
 +3 are not emulated.
 
-**Games that come with it** (in `/disk/pkg/zxspectrum/games`, named
+**Games that come with it** (in `/usr/local/pkg/zxspectrum/games`, named
 without their extension): `glazx`, GLAZX (Eugeny Novikov, 2019, MIT), an
 arcade duel for two at one keyboard (W A S D and F; I J K L and O); `snake`, Snake (David Crespo, 2020, MIT), for one player (1 to 9
 the speed, Enter, then W A S D). Their licences and notes are beside
@@ -28,8 +28,8 @@ them.
 **Other games and ROMs.** Nothing proprietary is needed: the Spectrum's
 ROM comes with the package (Amstrad allows it to be given with an
 emulator: `ROM-LICENSE`). Tapes (`.tap`) and snapshots (`.z80`, `.sna`,
-of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/disk/roms/zx/` (not into
-`/disk/pkg/zxspectrum`, which `pkg` empties when it updates the
+of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/home/user/roms/zx/` (not into
+`/usr/local/pkg/zxspectrum`, which `pkg` empties when it updates the
 package) and give the path. Many free ones are on
 https://spectrumcomputing.co.uk; `.tzx` tapes are not read.
 

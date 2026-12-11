@@ -3,7 +3,7 @@
 library only, against vncd in MyNOS (QEMU, a forwarding to its port
 5900, vncd -a 10.0.2.2). The graphical session runs, its welcome window
 in front. It checks the handshake and the screen, opens a Terminal with
-the pointer (the MyNOS menu), types /disk/keys.byte in it, a key pressed
+the pointer (the MyNOS menu), types /home/user/keys.byte in it, a key pressed
 and released for tests/keys' window (its lines in the kernel's log,
 LOG), and a pixel in a 16-bit format. Prints "rfbtest: ok ..." /
 "rfbtest: FAIL ..." lines and "rfbtest: done N failed".
@@ -197,7 +197,7 @@ check("frames without the pointer (the client draws it)",
       screen_until(lambda: False, 2 * slow) or px(700, 600) != 0x000000)
 click(20, 10); time.sleep(1); click(40, 39)          # the menu, Terminal
 screen_until(lambda: False, 4 * slow)
-type_text("/disk/keys.byte\n")
+type_text("/home/user/keys.byte\n")
 check("a Terminal from the pointer, keys.byte typed in it", log_has("keys: size", 15))
 time.sleep(1 * slow)
 key(ord("a"), True); time.sleep(0.3); key(ord("a"), False); time.sleep(0.3)
@@ -215,10 +215,10 @@ time.sleep(1 * slow)
 latin = "from the host \xe9".encode("latin-1")
 s.sendall(struct.pack(">BBBBI", 6, 0, 0, 0, len(latin)) + latin)
 time.sleep(0.5)
-type_text("/disk/cliptest.byte get\n")
+type_text("/home/user/cliptest.byte get\n")
 check("clipboard: the client's in MyNOS's, Latin-1 as UTF-8",
       log_has("cliptest: got from the host \u00e9 (16 bytes)", 15))
-type_text("/disk/cliptest.byte set to the client\n")
+type_text("/home/user/cliptest.byte set to the client\n")
 check("clipboard: MyNOS's to the client, as Latin-1",
       screen_until(lambda: b"to the client \xe9" in cut_texts, 10 * slow))
 # Alt+Tab (mynos-jiee): the welcome window, under the Terminal, raised and

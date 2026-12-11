@@ -4,7 +4,7 @@
    window gets the focus back (after Packages installed something): not
    at every frame, which would keep the packages' files open while pkg
    removes them (packages_window.ml). The applications are under the
-   categories of the copy of the index on /disk (mynos-944j), those that
+   categories of the copy of the index on /home/user (mynos-944j), those that
    have one; with no categories there, one list. *)
 
 open Pkgdb

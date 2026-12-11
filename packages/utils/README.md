@@ -1,8 +1,8 @@
 # utils
 
 Commands for text and files, which MyNOS's `sh` does not have built in.
-Each is a program of its own on `/disk/bin`; with no file, each reads its
-standard input, so they work in pipes (`ls /disk | sort -r | head -3`).
+Each is a program of its own on `/usr/local/bin`; with no file, each reads its
+standard input, so they work in pipes (`ls /home/user | sort -r | head -3`).
 
 | Command | What it does |
 |---|---|
@@ -22,8 +22,8 @@ standard input, so they work in pipes (`ls /disk | sort -r | head -3`).
 `grep`'s patterns are OCaml's `Str` regular expressions, written as in
 Emacs: `.` `*` `+` `?` `[...]` `^` `$`, `\|` between alternatives,
 `\(` `\)` around a group. Quote them, so that `sh` leaves them alone:
-`grep -n 'let \(rec \)?go' /disk/src/*.ml`. Patterns for `find` are the
-shell's (`*`, `?`, `[...]`), quoted too: `find /disk -name '*.ml'`.
+`grep -n 'let \(rec \)?go' /home/user/src/*.ml`. Patterns for `find` are the
+shell's (`*`, `?`, `[...]`), quoted too: `find /home/user -name '*.ml'`.
 
 Exit status: 0, or 1 when a file could not be read; `grep` 0 when a line
 matched, 1 when none did, 2 on an error.

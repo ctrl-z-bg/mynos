@@ -10,14 +10,14 @@
      basic --boot on|off   the full-screen start at every boot, or not
 
    The palette and the font are read from palette.txt and font.txt when
-   it starts: in $BASIC_DIR, or beside the program (/disk/pkg/basic). *)
+   it starts: in $BASIC_DIR, or beside the program (/usr/local/pkg/basic). *)
 
 let version = "1.0"
 
 let data_dirs () =
   List.filter_map (fun d -> d) [
       Sys.getenv_opt "BASIC_DIR";
-      Some "/disk/pkg/basic";
+      Some "/usr/local/pkg/basic";
       Some (Filename.dirname Sys.executable_name);
       (if Array.length Sys.argv > 0 then Some (Filename.dirname Sys.argv.(0)) else None);
     ]
@@ -160,7 +160,7 @@ let boot ?(full = false) (w : Window.t) =
   Screen.print s "\n\n";
   Screen.print s (Printf.sprintf "%d MB free, numbers exact\n" (free_mb ()));
   Screen.print s (Printf.sprintf "Model: %s   Network: %s\n"
-                    (if Sys.file_exists "/disk/llm.env" then "ready" else "none")
+                    (if Sys.file_exists "/etc/secrets/llm.env" then "ready" else "none")
                     (if network_up () then "up" else "down"));
   if full then Screen.print s "SYSTEM returns to MyNOS's shell\n";
   Screen.print s "\nReady.\n"
@@ -206,8 +206,8 @@ let window ?(full = false) file =
   r.Repl.today <- today;
   r.Repl.address <- (fun () ->
       try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "this machine");
-  (try Sys.mkdir "/disk/basic" 0o755 with _ -> ());
-  r.Repl.dir <- (if Sys.file_exists "/disk/basic" then "/disk/basic" else "/disk");
+  (try Sys.mkdir "/home/user/basic" 0o755 with _ -> ());
+  r.Repl.dir <- (if Sys.file_exists "/home/user/basic" then "/home/user/basic" else "/home/user");
   boot ~full w;
   (try
      match file with
@@ -228,16 +228,16 @@ let window ?(full = false) file =
 
 (* {1 The full-screen start, at boot}
 
-   basic --boot on writes /disk/autostart, the command line the first sh
+   basic --boot on writes /etc/autostart, the command line the first sh
    of a boot runs as if it were typed: basic --full then has the keys, as
    a command typed has. (A service started by init, the first way, shared
    the keys with sh, which was reading at its prompt: BASIC got none.)
    on and off also take away that first way's service, if it is there. *)
 
-let autostart = "/disk/autostart"
+let autostart = "/etc/autostart"
 let command = "basic --full"
-let old_rc = "/disk/pkg/services/basic.rc"
-let old_prog = "/disk/pkg/basic/boot.byte"
+let old_rc = "/usr/local/pkg/services/basic.rc"
+let old_prog = "/usr/local/pkg/basic/boot.byte"
 
 let boot_switch on =
   (try Sys.remove old_rc with Sys_error _ -> ());

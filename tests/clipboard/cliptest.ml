@@ -31,8 +31,8 @@ let store () =
   Store.set t (Text "");
   check "nothing copied, the history stays" (Store.get t = None && texts () = [ "two"; "one" ]);
   let files cut paths = Files { paths; cut } in
-  Store.set t (files true [ "/tmp/a b.txt"; "/disk/c" ]);
-  check "files, as text" (Store.text t = "/tmp/a b.txt\n/disk/c");
+  Store.set t (files true [ "/tmp/a b.txt"; "/home/user/c" ]);
+  check "files, as text" (Store.text t = "/tmp/a b.txt\n/home/user/c");
   check "files, their summary" (List.hd (texts ()) = "cut: a b.txt, c");
   Store.set t (Text "three");
   check "files cut are not kept" (texts () = [ "three"; "two"; "one" ]);
@@ -159,7 +159,7 @@ let files base rounds =
   Sys.mkdir (b / "in2") 0o755; write (a / "in2") "a file";
   check "a file over a folder" (fails (fun () -> Fileops.paste ~cut:false ~clash:`Replace [ a / "in2" ] b));
   check "one that is gone" (fails (fun () -> Fileops.paste ~cut:false ~clash:`Replace [ a / "none" ] b));
-  check "within" (Fileops.within "/disk/a" "/disk/A/b" && not (Fileops.within "/tmp/a" "/tmp/A/b") && not (Fileops.within "/disk/a" "/disk/ab"));
+  check "within" (Fileops.within "/home/user/a" "/home/user/A/b" && not (Fileops.within "/tmp/a" "/tmp/A/b") && not (Fileops.within "/home/user/a" "/home/user/ab"));
   wipe base
 
 (* the folders of a file service: what is refused, a full one moved *)

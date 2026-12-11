@@ -12,7 +12,7 @@
 /*
  * usbd's USB 2 controllers (EHCI, PCI class 0C0320), through struct usb_hc
  * (usbhc.h) as xhci.c and dwc2.c: an old PC's (the owner's Samsung N510:
- * NVIDIA's MCP79, two of them), so that its stick is /disk (umsd), a
+ * NVIDIA's MCP79, two of them), so that its stick is /home/user (umsd), a
  * phone's tethering or an adapter its network (ucdcd), a hub's devices
  * found (usbd's common part). Was ehcid, a service of its own
  * (mynos-gx3x.11), until usbd's split (mynos-b66o.5) made room for it.

@@ -8,14 +8,14 @@
                                category has WORD
      pkg info NAME             a package's description, version, licence, size
      pkg install [-s] NAME...  download (a bar shows the progress), check,
-                               install in /disk/pkg/NAME, with the packages
-                               it needs; its programs go to /disk/bin, on
+                               install in /usr/local/pkg/NAME, with the packages
+                               it needs; its programs go to /usr/local/bin, on
                                sh's PATH
      pkg remove [-f] NAME...   uninstall, with the packages installed only
                                because NAME needed them; not one that
                                others need (-f: all the same)
      pkg optimize [-f] NAME... compile an installed package's programs to
-                               native code here (/disk/ocaml's ocamlopt:
+                               native code here (/usr/local/ocaml's ocamlopt:
                                a Raspberry Pi's card with TOOLCHAIN=1);
                                not again if it is already (-f: again)
      pkg optimize -u NAME...   back to its bytecode
@@ -25,7 +25,7 @@
      pkg check NAME            whether an installed package's native programs
                                are for this MyNOS; if not, it says so (sh
                                asks when one has crashed)
-     pkg boot                  pkg upgrade if /disk/pkg/autoupgrade is there
+     pkg boot                  pkg upgrade if /usr/local/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
    The index (index-1.0.json, else index.json) and the packages (tar
@@ -37,7 +37,7 @@
    are compiled here by ocamlc. A native package (index-1.0.json; doc/
    decisions/binary-packages.md) holds programs for one processor, an
    archive for each, compressed (.tar.gz), by URL (a GitHub release's
-   asset): its commands are scripts in /disk/bin ("#!!PROGRAM": sh runs
+   asset): its commands are scripts in /usr/local/bin ("#!!PROGRAM": sh runs
    the program with the command's arguments) that run them where they are, its configuration files are copied where its programs look (if
    not there yet). A package may have services, which init starts at each
    boot and supervises, and scripts of sh's, run when it is installed and
@@ -317,13 +317,13 @@ let why_not_installed name =
 (* {1 Native code: pkg optimize}
 
    A package's programs compiled from its sources (src/, as installed)
-   by MyNOS's own native compiler, /disk/ocaml/bin/ocamlopt, into
-   /disk/bin/PROG.opt beside PROG.byte, which stays: sh finds NAME, then
+   by MyNOS's own native compiler, /usr/local/ocaml/bin/ocamlopt, into
+   /usr/local/bin/PROG.opt beside PROG.byte, which stays: sh finds NAME, then
    NAME.opt, then NAME.byte, and the commands' scripts name the .opt. A
    program run so has the same arguments as its bytecode had, and the
-   same directory, /disk/bin. *)
+   same directory, /usr/local/bin. *)
 
-let ocamlopt = "/disk/ocaml/bin/ocamlopt"
+let ocamlopt = "/usr/local/ocaml/bin/ocamlopt"
 
 let native_file p =
   Option.value ~default:p.file (Filename.chop_suffix_opt ~suffix:".byte" p.file) ^ ".opt"
@@ -420,7 +420,7 @@ let unoptimize name =
 
 (* {1 The commands} *)
 
-(* an installed package's files in /disk/bin, its native programs too *)
+(* an installed package's files in /usr/local/bin, its native programs too *)
 let remove_programs m =
   List.iter (fun f ->
       let f = Filename.concat bin f in
@@ -431,7 +431,7 @@ let remove_programs m =
 (* {1 Services}
 
    Those of a package are init's to start, stop and restart (Supervisor),
-   each by its command line; /disk/pkg/services/NAME.rc names them, for
+   each by its command line; /usr/local/pkg/services/NAME.rc names them, for
    init, at each boot and at a request. *)
 
 let services_dir = root ^ "/services"
@@ -597,12 +597,12 @@ let install_native name dir m =
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
-     user's own stays); only on /disk *)
+     user's own stays); only on /home/user *)
   List.iter (fun (f, dest) ->
       inside name "config" f;
-      if not (String.starts_with ~prefix:"/disk/" dest)
+      if not (String.starts_with ~prefix:"/home/user/" dest)
          || List.mem ".." (String.split_on_char '/' dest) then
-        fail "%s: config: not a place on /disk: %s" name dest;
+        fail "%s: config: not a place on /home/user: %s" name dest;
       if not (Sys.file_exists dest) then begin
         mkdir_p (Filename.dirname dest);
         write dest (read (Filename.concat dir f))
@@ -888,7 +888,7 @@ let upgrade () =
     remove_unneeded ()
   end
 
-(* at boot (init.rc): pkg upgrade, if /disk/pkg/autoupgrade is there
+(* at boot (init.rc): pkg upgrade, if /usr/local/pkg/autoupgrade is there
    (PKG=local tools/run-demo.sh puts it, with a repository on the host);
    the network may take a few seconds to come up *)
 let boot () =
@@ -958,7 +958,7 @@ let list ?category () =
         (match e.refused with None -> "" | Some why -> " (" ^ why ^ ")"))
     es
 
-(* the packages installed, from /disk/pkg alone; the index, if a copy is
+(* the packages installed, from /usr/local/pkg alone; the index, if a copy is
    there, tells which have a newer version *)
 let list_installed () =
   let index = cached_index () in

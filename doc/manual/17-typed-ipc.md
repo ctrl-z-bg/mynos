@@ -178,9 +178,9 @@ function that answers every request with the reply's own type. Its first
 argument, ignored here, is the caller (17.5).
 
 ```
-mynos:/$ /disk/greeter.byte &
+mynos:/$ /home/user/greeter.byte &
 [25]
-mynos:/$ /disk/greeter.byte Ada
+mynos:/$ /home/user/greeter.byte Ada
 Hello, Ada, from MyNOS!
 ```
 
@@ -474,10 +474,10 @@ The toplevel (`ocaml` at `sh`) has the whole library loaded, with
 whose module is in the library is called directly. A protocol of one's
 own is typed in, or read from a file with `#use`. With greeter running,
 and its protocol (the first lines of `greeter.ml`, down to
-`module G = Ipc.Make (Protocol)`) in `/disk/greet.ml`:
+`module G = Ipc.Make (Protocol)`) in `/home/user/greet.ml`:
 
 ```
-# #use "/disk/greet.ml";;
+# #use "/home/user/greet.ml";;
 type _ request = Hello : string -> string request
 module Protocol : sig ... end
 module G : sig ... end

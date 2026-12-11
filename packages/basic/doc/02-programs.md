@@ -182,7 +182,7 @@ a page was fetched. The machine says so: `Not undone: the ASK$ of 10`.
 
 `SAVE "name"` writes the program to the disk, `LOAD "name"` reads it
 back, `DIR` lists what is there. They work in the folder
-`/disk/basic` (the machine makes it the first time), and add `.bas` to
+`/home/user/basic` (the machine makes it the first time), and add `.bas` to
 the name. `RUN "name"` loads a program and runs it.
 
 A program on the disk is plain text, as `LIST` shows it: you can read

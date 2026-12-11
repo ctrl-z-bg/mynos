@@ -263,10 +263,10 @@ passes along what the frame returns.
 The program below is Conway's Game of Life on an 80 by 50 board that
 wraps around at the edges, with buttons to pause, step, randomize, load
 Gosper's glider gun and clear, the same commands on keys, and clicks on
-the board to turn cells on and off. It began as `/disk/life.ml` on a
+the board to turn cells on and off. It began as `/home/user/life.ml` on a
 development disk, written inside MyNOS on 2026-11-18, the day the
 agent's `build_ocaml` tool was added (the tool's description still names
-`/disk/life.byte` as its example); here its labels are translated into
+`/home/user/life.byte` as its example); here its labels are translated into
 English and its comments completed.
 
 ```ocaml
@@ -390,8 +390,8 @@ makes more frames, but neither speeds the game up nor stops it.
 **Running it.** Compile it on the build machine, or in MyNOS:
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma -o /disk/life.byte /disk/life.ml
-$ /disk/life.byte &
+$ ocamlc -use-prims /primitives mynos.cma -o /home/user/life.byte /home/user/life.ml
+$ /home/user/life.byte &
 ```
 
 from a Terminal window of the session. In a test run (QEMU, a window of
@@ -429,7 +429,7 @@ $ ocamlc -use-prims /mynos/mynos-runtime/primitives -I /mynos/mynos-lib/ocaml \
 and inside MyNOS, where `graphics.cma` is on the RAM disk:
 
 ```
-mynos:/disk$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o circles.byte circles.ml
+mynos:/home/user$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o circles.byte circles.ml
 ```
 
 The example draws a circle where the mouse is clicked
@@ -496,7 +496,7 @@ X11.
 - `resize_window` makes the window again, keeping its content as it
   fits.
 
-**A tree in the wind.** The program below began as `/disk/albero.ml` on
+**A tree in the wind.** The program below began as `/home/user/albero.ml` on
 a development disk, written inside MyNOS on 2026-11-20 by the agent,
 asked for "a test program for Graphics". The agent's first build failed:
 its `build_ocaml` tool linked only `mynos.cma`, so `ocamlc` found no
@@ -645,11 +645,11 @@ let () =
 Terminal window of the session:
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o /disk/tree.byte /disk/tree.ml
-$ /disk/tree.byte &
+$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o /home/user/tree.byte /home/user/tree.ml
+$ /home/user/tree.byte &
 ```
 
-In the toplevel, `compile "/disk/tree.ml";;` adds `graphics.cma` by
+In the toplevel, `compile "/home/user/tree.ml";;` adds `graphics.cma` by
 itself. It is also a package: `pkg install windtree` (9.8) installs it,
 and `windtree` runs it.
 

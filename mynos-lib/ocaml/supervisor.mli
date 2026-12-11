@@ -17,7 +17,7 @@
 
     Any process may ask, as it may [kill] (MyNOS has one user), with
     kill's line: not the drivers. The system's services can be restarted,
-    not stopped; the packages' ([/disk/pkg/services]), both. Only what
+    not stopped; the packages' ([/usr/local/pkg/services]), both. Only what
     init.rc and the packages' files name is ever started. *)
 
 type info = {

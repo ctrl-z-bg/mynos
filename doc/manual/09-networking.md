@@ -51,22 +51,22 @@ arguments: it only shows, it does not change.
 
 MyNOS asks for its address by DHCP, as nearly every network wants. On a
 network without a DHCP server (two machines on a cable, two MyNOS on one
-QEMU segment: `doc/guides/remote-ipc.md`) write it in `/disk/address`,
+QEMU segment: `doc/guides/remote-ipc.md`) write it in `/etc/address`,
 one line, `ADDRESS/BITS [GATEWAY [DNS]]`:
 
 ```
-mynos:/$ echo 10.0.9.1/24 > /disk/address
+mynos:/$ echo 10.0.9.1/24 > /etc/address
 ```
 
 It takes effect within two seconds (`ifconfig` shows it), and at every
-start; `rm /disk/address` goes back to DHCP. Each machine of the
+start; `rm /etc/address` goes back to DHCP. Each machine of the
 network needs an address of its own (`10.0.9.2/24` on the second).
 
 On a Raspberry Pi 4, 400, 5 or 500 without a cable, the network is the
 Wi-Fi. `wifi scan` lists the networks in range, `wifi connect NAME
 PASSPHRASE` joins one (WPA2; an open one with an empty passphrase), and
 `wifi` alone says whether it is connected. The network joined is
-remembered in `/disk/wifi.env` for the next start, and netd asks it for
+remembered in `/etc/secrets/wifi.env` for the next start, and netd asks it for
 an address by DHCP.
 
 `wifi connect NAME` alone asks for the passphrase without showing it:
@@ -82,7 +82,7 @@ too:
 ```
 mynos:/$ wifi connect home 'my passphrase'
 connecting to home...
-connected to home (remembered in /disk/wifi.env); the address comes by DHCP (ifconfig)
+connected to home (remembered in /etc/secrets/wifi.env); the address comes by DHCP (ifconfig)
 ```
 
 In the graphical session, the top bar's network panel has a **Wi-Fi
@@ -209,7 +209,7 @@ give one with `-H` when the server needs it (`-H 'Content-Type:
 application/json'`). Each wait for the server is limited to 30 seconds.
 
 `fetch -o` is also the simplest way to bring a file into MyNOS from your
-computer: `fetch -o /disk/notes.txt http://10.0.2.2:8000/notes.txt`.
+computer: `fetch -o /home/user/notes.txt http://10.0.2.2:8000/notes.txt`.
 
 ## 9.6 Certificates: who is at the other end
 
@@ -221,13 +221,13 @@ you asked for. The authorities are read from two files:
 | File | What it holds |
 |---|---|
 | `/cacert.pem` | Mozilla's list of authorities (from curl's `cacert.pem`), on the RAM disk |
-| `/disk/ca.pem` | your own, if the file exists: PEM certificates, one after the other |
+| `/home/user/ca.pem` | your own, if the file exists: PEM certificates, one after the other |
 
-Put in `/disk/ca.pem` the authority of a server of your own (a test
+Put in `/home/user/ca.pem` the authority of a server of your own (a test
 server with a self-made certificate, a company's proxy). Both files are
 read at the first `https://` connection after boot, which takes about a
 second and a half; later connections take a few tenths of a second.
-`netd` reads them again when `/disk/ca.pem` changes (its size or date),
+`netd` reads them again when `/home/user/ca.pem` changes (its size or date),
 at the next `https://` connection.
 
 When the check fails, the request fails, with the reason:
@@ -242,10 +242,10 @@ HTTP, and certificates are not checked for revocation.
 
 ## 9.7 MyNOS as a web server — `httpd`
 
-`init` starts `httpd` at boot. It serves the files of `/disk/web` over
+`init` starts `httpd` at boot. It serves the files of `/var/www` over
 HTTP on port 80: a directory is shown as a list of links, a file is sent
-as it is. `httpd` makes `/disk/web` at its first start, empty: what you
-put there is on the web, the rest of `/disk` is not.
+as it is. `httpd` makes `/var/www` at its first start, empty: what you
+put there is on the web, the rest of `/home/user` is not.
 
 **From your computer.** `tools/run-demo.sh` forwards your computer's port
 8080 to MyNOS's port 80, if 8080 is free, and says so:
@@ -296,8 +296,8 @@ What `httpd` does, exactly:
 **Files from your computer into MyNOS.** `httpd` also receives files:
 
 ```
-$ curl -T notes.txt http://localhost:8080/           (/disk/web/notes.txt)
-$ curl -T photo.png http://localhost:8080/img/a.png  (/disk/web/img/a.png)
+$ curl -T notes.txt http://localhost:8080/           (/var/www/notes.txt)
+$ curl -T photo.png http://localhost:8080/img/a.png  (/var/www/img/a.png)
 ```
 
 Missing directories are made, and a file of the same name is replaced
@@ -307,15 +307,15 @@ it. Writing is allowed only to the computer QEMU runs on (in QEMU,
 connections forwarded from it come from 10.0.2.2), and only to requests
 that name MyNOS in `Host` and, if they carry one, in `Origin`, so that
 a page of another site, open in your browser, cannot write to
-`/disk/web`. `httpd -w` allows writing to anyone who can reach it: for a real
+`/var/www`. `httpd -w` allows writing to anyone who can reach it: for a real
 network, think first. `.env` files are never written.
 
 Downloading through `httpd` is the way out of MyNOS: a recording
-converted for Perfetto (chapter 11) is written to `/disk/web` and opened
+converted for Perfetto (chapter 11) is written to `/var/www` and opened
 from your browser.
 
 `httpd` can serve another directory or port: `httpd [-w] [DIR [PORT]]`, for
-instance `httpd /tmp 8081 &`, or the whole disk with `httpd /disk 8081 &`. A program inside MyNOS can reach MyNOS's
+instance `httpd /tmp 8081 &`, or the whole disk with `httpd /home/user 8081 &`. A program inside MyNOS can reach MyNOS's
 own address too: `fetch http://10.0.2.15/`, or `fetch http://127.0.0.1/`,
 asks `httpd` (the packets go back in through lwIP's loopback, without the
 card). Whatever its
@@ -327,7 +327,7 @@ whose client reaches `vncd` through a WebSocket of `httpd`'s (chapter
 10.16), for whoever may write here, and for MyNOS itself.
 
 `/approvals` is not a file either: the questions agents ask before they
-change things, answered from a browser, once `/disk/approvals.key` holds
+change things, answered from a browser, once `/etc/secrets/approvals.key` holds
 a key (chapter 12, 12.6).
 
 > **THE MyNOS FACTOR — The network is a program you can watch.**
@@ -341,7 +341,7 @@ a key (chapter 12, 12.6).
 
 New demos and programs come as packages, from a repository on the web:
 `ctrl-z-bg/mynos-packages` on GitHub. `pkg` lists them, installs them on
-`/disk` and removes them:
+`/home/user` and removes them:
 
 ```
 mynos:/$ pkg list
@@ -361,9 +361,9 @@ While the archive comes, the bar below the first line fills, redrawn in
 place, with how much has arrived; when `pkg`'s output goes to a file
 (`pkg install 2048 > /tmp/out`) there is no bar, only the lines.
 
-The program goes to `/disk/bin`, which is on `sh`'s `PATH`: from a
+The program goes to `/usr/local/bin`, which is on `sh`'s `PATH`: from a
 Terminal window of the graphical session, `2048` starts the game. The
-package's files stay in `/disk/pkg/2048`. Some packages are commands for
+package's files stay in `/usr/local/pkg/2048`. Some packages are commands for
 the terminal (`utils` brings `grep`, `sort`, `head` and others), some
 need another package, which `pkg` installs first (a story needs the
 interpreter that plays it). This manual is a package too: after `pkg
@@ -375,8 +375,8 @@ https://github.com/ctrl-z-bg/mynos-packages.
 
 | Command | What it does |
 |---|---|
-| `pkg list` | the packages of the index; `installed` beside those on `/disk` |
-| `pkg list -i` | only the installed packages, with their version and how they were installed; it reads `/disk` alone, without the network |
+| `pkg list` | the packages of the index; `installed` beside those on `/home/user` |
+| `pkg list -i` | only the installed packages, with their version and how they were installed; it reads `/home/user` alone, without the network |
 | `pkg info NAME` | description, version, licence, size, the MyNOS it was built on, whether installed |
 | `pkg install NAME...` | download, check, install (again, if it is installed) |
 | `pkg install -s NAME...` | the same, compiled from its sources |
@@ -389,7 +389,7 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg upgrade` | read it, and install the newer versions of the installed packages |
 
 The first command reads the index (`index.json`) and keeps a copy in
-`/disk/pkg/index.json`; `pkg update` reads it again, to see new
+`/usr/local/pkg/index.json`; `pkg update` reads it again, to see new
 packages and versions. A package is a `tar` archive with its program as
 OCaml bytecode, its sources and its licence. `pkg install` checks the
 archive's size and its BLAKE2b hash against the index's before it opens
@@ -402,7 +402,7 @@ MyNOS. The last word of the line says which happened.
 The index can come from elsewhere: `MYNOS_PKG_URL` names another
 repository with the same files, for instance one served from your
 computer (`MYNOS_PKG_URL=http://10.0.2.2:8000/ pkg list`); the file
-`/disk/pkg/url`, one line, does the same for every program, the
+`/usr/local/pkg/url`, one line, does the same for every program, the
 graphical session's Packages window too (chapter 10, 10.14); `run-demo.sh`
 removes a `10.0.2.2` address from it at the next start, unless
 `PKG=local` (H.9). Appendix H.9
@@ -419,16 +419,16 @@ uses OpenSSH's files for its keys.
 **Into MyNOS.** Say who may log in, then start the server:
 
 ```
-mynos:/$ mkdir /disk/ssh
-mynos:/$ echo alice secret > /disk/ssh/passwd
+mynos:/$ mkdir /etc/secrets/ssh
+mynos:/$ echo alice secret > /etc/secrets/ssh/passwd
 mynos:/$ sshd &
-sshd: made the host key /disk/ssh/ssh_host_ed25519_key
+sshd: made the host key /etc/secrets/ssh/ssh_host_ed25519_key
 sshd: listening on port 22, host key SHA256:bfT8pBMN...
 ```
 
-`/disk/ssh/passwd` has a line `USER PASSWORD` for each user, in clear
+`/etc/secrets/ssh/passwd` has a line `USER PASSWORD` for each user, in clear
 for now: whoever can read the disk can read it.
-`/disk/ssh/authorized_keys` takes OpenSSH's public lines (`ssh-ed25519
+`/etc/secrets/ssh/authorized_keys` takes OpenSSH's public lines (`ssh-ed25519
 AAAA... name`) instead, for logins without a password. MyNOS has one
 user: whoever logs in has the whole system, as at its keyboard. Each
 session gets `sh`, with a console of its own as a terminal window gives.
@@ -439,28 +439,28 @@ In QEMU, your computer reaches MyNOS's port 22 once QEMU's monitor
 you@computer:~$ ssh -p 2222 alice@127.0.0.1
 alice@127.0.0.1's password:
 MyNOS sh. help lists the commands, ocaml starts the OCaml toplevel;
-mynos:/disk$
+mynos:/home/user$
 ```
 
-**Out of MyNOS.** `ssh-keygen` makes a key, `/disk/ssh/id_ed25519`, and
+**Out of MyNOS.** `ssh-keygen` makes a key, `/etc/secrets/ssh/id_ed25519`, and
 prints its public line, for the other machine's `~/.ssh/authorized_keys`.
 `ssh USER@HOST` logs in; `ssh USER@HOST COMMAND` runs one command. The
 first time, `ssh` shows the server's key and asks whether to trust it.
-If you answer yes, it remembers the key in `/disk/ssh/known_hosts`, and
+If you answer yes, it remembers the key in `/etc/secrets/ssh/known_hosts`, and
 refuses the server if its key ever changes. Your computer is `10.0.2.2`,
 as in 9.1. In a session, `~.` at the start of a line closes it.
 
 **Copying files.** `sshd` also serves SFTP, so your computer's `scp`
 and `sftp` reach MyNOS's files: `scp -P 2222 notes.txt alice@127.0.0.1:`
-puts the file in `/disk`, and on Linux `sshfs -p 2222
-alice@127.0.0.1:/disk ~/mynos` makes `/disk` a folder of your computer. From MyNOS, `scp` copies to and from any SSH
+puts the file in `/home/user`, and on Linux `sshfs -p 2222
+alice@127.0.0.1:/home/user ~/mynos` makes `/home/user` a folder of your computer. From MyNOS, `scp` copies to and from any SSH
 server, `-r` whole folders:
 
 ```
-mynos:/$ scp alice@10.0.2.2:report.pdf /disk/
+mynos:/$ scp alice@10.0.2.2:report.pdf /home/user/
 alice@10.0.2.2's password:
-/disk/report.pdf                              120731 bytes      118 KB/s
-mynos:/$ scp -r /disk/web alice@10.0.2.2:backup/
+/home/user/report.pdf                              120731 bytes      118 KB/s
+mynos:/$ scp -r /var/www alice@10.0.2.2:backup/
 ```
 
 **Reaching MyNOS's servers through SSH.** `sshd` forwards ports: from
@@ -494,9 +494,9 @@ line, `full` or `read-only`, and give the machine a name; then start
 `sshd` and `ipcd`:
 
 ```
-mynos:/$ mkdir /disk/ipc
-mynos:/$ echo fatfs read-only > /disk/ipc/exports
-mynos:/$ echo pi400 > /disk/ipc/name
+mynos:/$ mkdir /etc/ipc
+mynos:/$ echo fatfs read-only > /etc/ipc/exports
+mynos:/$ echo pi400 > /etc/ipc/name
 mynos:/$ sshd &
 mynos:/$ ipcd &
 ```
@@ -507,7 +507,7 @@ requests its description marks safe (they change nothing): from `fatfs`,
 reading files and directories; opening for writing, removing, renaming
 are refused with `read_only`. While it exports something, `ipcd`
 announces the machine on the local network every ten seconds: its name
-and its key (sshd's, `/disk/ssh/ssh_host_ed25519_key`), signed.
+and its key (sshd's, `/etc/secrets/ssh/ssh_host_ed25519_key`), signed.
 
 A line may end with machines' names: `approvals full pc` exports
 approvals to the machine `pc` only; another gets `not_allowed`. Each
@@ -521,7 +521,7 @@ request that comes before the proof waits for it, 5 seconds at most.
 look:
 
 ```
-mynos:/$ echo pc > /disk/ipc/name
+mynos:/$ echo pc > /etc/ipc/name
 mynos:/$ ipcd &
 mynos:/$ ipc peers
 this machine: pc (SHA256:3j+19v80...)
@@ -538,7 +538,7 @@ pi400: key SHA256:0E8YylUA...
 code: 845 438
 On pi400, ipc trust pc must show the same code.
 The same (yes/no)? yes
-pi400 trusted (/disk/ipc/peers)
+pi400 trusted (/etc/ipc/peers)
 ```
 
 `ipcd` on the Pi says `pc (192.168.1.41) asks to pair: here, ipc trust
@@ -546,7 +546,7 @@ pc`. There, `ipc trust pc` shows the same code; answer yes if it is.
 If the codes differ, answer no: another machine is in the middle. Until
 the Pi trusts the PC, the PC's calls are refused (`pi400 does not trust
 this machine yet`). Each machine's key is now in the other's
-`/disk/ipc/peers`, with the address it was heard at; when it is heard
+`/etc/ipc/peers`, with the address it was heard at; when it is heard
 at another one (DHCP gave it a new address), that one is used: the key
 says which machine it is. The machines log in to each other's `sshd` as
 the user `ipc`, which that file's keys only may use, and only to reach
@@ -565,10 +565,10 @@ pi400/fatfs
 connects to it is served by the Pi's `fatfs`: in the toplevel,
 `Fs.call (Fs.connect "pi400/fatfs") (Fs.List "")` lists the Pi's disk;
 the service explorer and the agent see it as any service.
-`/disk/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
+`/etc/ipc/imports`, lines `MACHINE SERVICE`, imports at `ipcd`'s start.
 `ipc unimport pi400 fatfs` takes an import back: the name is given back
 to the registry (programs already connected go on until they end) and
-its line leaves `/disk/ipc/imports`. `ipc peers`, `ipc exports` and
+its line leaves `/etc/ipc/imports`. `ipc peers`, `ipc exports` and
 `ipc imports` show the rest.
 
 **Windows on another machine's screen.** A program can open its
@@ -577,7 +577,7 @@ and the program is started with the display's proxy name in
 `MYNOS_DISPLAY`, as X11's DISPLAY:
 
 ```
-(on the Pi, which shows)       echo display windows >> /disk/ipc/exports
+(on the Pi, which shows)       echo display windows >> /etc/ipc/exports
 (on the PC, which runs)        ipc import pi400 display
                                export MYNOS_DISPLAY=pi400/display
                                clock &
@@ -601,22 +601,22 @@ that names the machine (`pi400: disconnected: ...`): its request may or
 may not have been done, and is never sent twice.
 
 **A group.** On a network of many machines (a classroom),
-`/disk/ipc/group`, `NAME SECRET` (`aula-3 tre-gatti-blu`), keeps to the
+`/etc/ipc/group`, `NAME SECRET` (`aula-3 tre-gatti-blu`), keeps to the
 machines with the same line: the others' announcements are ignored, and
 nobody without the secret is heard.
 
 **By hand.** The broadcast reaches the local network only. A machine
-elsewhere goes into `/disk/ipc/peers` by hand, as `NAME ADDRESS [SSHPORT
-[USER]]`: `ipcd` then logs in as that user with `/disk/ssh/id_ed25519`
+elsewhere goes into `/etc/ipc/peers` by hand, as `NAME ADDRESS [SSHPORT
+[USER]]`: `ipcd` then logs in as that user with `/etc/secrets/ssh/id_ed25519`
 (`ssh-keygen`; its public line in the other's `authorized_keys`), and
-checks the other's key in `/disk/ssh/known_hosts` (log in once with
+checks the other's key in `/etc/secrets/ssh/known_hosts` (log in once with
 `ssh` first).
 
 In QEMU, each MyNOS is alone on its user network, where no broadcast
 reaches another: `doc/guides/remote-ipc.md` puts two on one segment, and
 goes through all of this step by step. Or, by hand, through your
 computer: on the one that offers, QEMU's monitor `hostfwd_add n0
-tcp:127.0.0.1:2222-:22`; on the other, `/disk/ipc/peers` says `a
+tcp:127.0.0.1:2222-:22`; on the other, `/etc/ipc/peers` says `a
 10.0.2.2 2222`.
 
 ## 9.11 A private network — `wg` (package nettools)
@@ -633,19 +633,19 @@ phones and routers: the same protocol, the same configuration files.
 public one goes to the others.
 
 ```
-mynos:/$ wg genkey > /disk/wg.key
-mynos:/$ cat /disk/wg.key | wg pubkey
+mynos:/$ wg genkey > /etc/secrets/wg.key
+mynos:/$ cat /etc/secrets/wg.key | wg pubkey
 yMscA07NF3sLpC7xdZ5BbzjdnJ1FL2JdpA24KJebtxM=
 ```
 
-**The configuration**, `/disk/wg0.conf`, in the format of Linux's
+**The configuration**, `/etc/wg0.conf`, in the format of Linux's
 `wg-quick`: this machine, then each machine it talks to (here one, the
 network's hub, whose own configuration names this machine's public key
 and `AllowedIPs = 10.77.0.2/32`):
 
 ```
 [Interface]
-PrivateKey = (the line of /disk/wg.key)
+PrivateKey = (the line of /etc/secrets/wg.key)
 Address = 10.77.0.2/24
 
 [Peer]
@@ -709,7 +709,7 @@ On the new machine:
 ```
 mynos:/$ net join 7KQM-2XRF-9TBD
 net: joining through 192.168.1.20 as pi400...
-net: pi400 is 10.77.0.3/24 in the network; its members in /disk/hosts
+net: pi400 is 10.77.0.3/24 in the network; its members in /etc/hosts
 netd: wg0 up, 10.77.0.3/24, UDP port 49153, 1 peer
 mynos:/$ ping hub.mynos
 reply from 10.77.0.1: time 3 ms
@@ -719,17 +719,17 @@ reply from 10.77.0.1: time 3 ms
 local network; in QEMU, or when nothing answers, give its address: `net
 join CODE 100.68.75.28`. It makes the machine's key (only its public half
 leaves the machine), gets an address from the hub, writes
-`/disk/wg0.conf`, and puts the members' names in `/disk/hosts`
+`/etc/wg0.conf`, and puts the members' names in `/etc/hosts`
 (`pc.mynos`, or just `pc`). From then on netd brings `wg0` up at each
-boot, as long as `/disk/wg0.conf` is there.
+boot, as long as `/etc/wg0.conf` is there.
 
 | Command | What it does |
 |---|---|
-| `net join CODE [HUB]` | joins with a code; the machine's name is its ipc name (`/disk/ipc/name`) |
+| `net join CODE [HUB]` | joins with a code; the machine's name is its ipc name (`/etc/ipc/name`) |
 | `net invite` | a code for another machine: one use, 10 minutes |
-| `net members` | the machines of the network (and `/disk/hosts` brought up to date) |
+| `net members` | the machines of the network (and `/etc/hosts` brought up to date) |
 | `net remove NAME` | takes a machine out of the network |
-| `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
+| `net leave` | takes this one out: `wg0` down, `/etc/wg0.conf` deleted |
 | `net window` | all of it in a window, **MyNOS network** (also from Applications: **nettools**) |
 
 The window shows this machine (its address, the hub's last handshake,
@@ -758,16 +758,16 @@ other.
 | `run-demo.sh: port 8080 is busy, no web server forwarding` | another program on your computer uses 8080: choose another with `HTTP=PORT` |
 | `pkg: NAME: no such package` | the index does not have it: `pkg list` shows what it has, `pkg update` reads it again |
 | `pkg: ...: its BLAKE2b hash is not the index's` | the archive is not the one the index describes: nothing was installed; try again later, or `pkg update` |
-| `sshd: nobody may log in` | neither `/disk/ssh/passwd` nor `/disk/ssh/authorized_keys` has a line (9.9) |
-| `WARNING: THE HOST KEY HAS CHANGED` | the server is not the one `ssh` met before: someone may be in the middle; if the server was installed again, take its line out of `/disk/ssh/known_hosts` |
+| `sshd: nobody may log in` | neither `/etc/secrets/ssh/passwd` nor `/etc/secrets/ssh/authorized_keys` has a line (9.9) |
+| `WARNING: THE HOST KEY HAS CHANGED` | the server is not the one `ssh` met before: someone may be in the middle; if the server was installed again, take its line out of `/etc/secrets/ssh/known_hosts` |
 | `ssh: permission denied (publickey,password)` | the server took neither the key nor the password |
 | `ipc: ipcd is not running` | start it: `ipcd &` (9.10) |
 | `ipc: pi400's key is not known: ssh to ... once first` | `ipcd` does not ask whether to trust a machine: `ssh` to it once, and answer yes |
 | `ipc: not_found: no machine called pi400 heard` | its `ipcd` does not run, exports nothing, is on another network or in another group (9.10) |
 | `pi400: pi400 does not trust this machine yet` | on pi400, `ipc trust` this machine's name (9.10) |
-| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers at that address: another machine, or the Pi was installed again (take its line out of `/disk/ipc/peers` and pair again) |
-| `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/disk/ssh/id_ed25519` |
-| `not_found: fatfs is not exported` | the other machine's `/disk/ipc/exports` does not name the service |
+| `pi400: the machine at ... is not the pi400 this one trusts` | another key answers at that address: another machine, or the Pi was installed again (take its line out of `/etc/ipc/peers` and pair again) |
+| `ipc: no key: make one with ssh-keygen` | a machine written by hand: `ipcd` logs in with `/etc/secrets/ssh/id_ed25519` |
+| `not_found: fatfs is not exported` | the other machine's `/etc/ipc/exports` does not name the service |
 | `wg: line 4: [Interface] has no ...` | a name the configuration may not have, at that line (9.11) |
 | `wg: this netd has no WireGuard` | MyNOS is older than 2026-12-03 |
 | `wg up` works, `latest handshake` never comes | the other machine does not know this one's public key, or its `AllowedIPs`, or `Endpoint` is wrong, or a firewall blocks its UDP port |

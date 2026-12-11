@@ -44,7 +44,7 @@ ldflags="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--buil
  -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
 [ $arch = aarch64 ] || ldflags="$ldflags -Wl,-u,memcpy -Wl,-u,memmove"
 tools/in-container.sh $image sh -c "cd $w/qemacs &&
-  ./configure --prefix=/disk/pkg/qemacs --cc=musl-gcc --host-cc=gcc \
+  ./configure --prefix=/usr/local/pkg/qemacs --cc=musl-gcc --host-cc=gcc \
      --disable-x11 --disable-html --disable-png --disable-plugins --disable-ffmpeg \
      --disable-tiny > ../configure.log 2>&1 &&
   make -j4 qe LDFLAGS='$ldflags -L/mynos/$tree/mynos-lib/lib' EXTRALIBS='-lmynos -lm' > ../make.log 2>&1" ||

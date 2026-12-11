@@ -1794,7 +1794,7 @@ type st = {
          title, loaded again when it is shown *)
 }
 
-(* ---- history and bookmarks (Places): their files on /disk, beside the
+(* ---- history and bookmarks (Places): their files on /home/user, beside the
    cookie jar's; read once, at the first frame; a visit a line appended,
    the file rewritten as one line a page when it has grown past twice them
    (and a thousand); the bookmarks' file rewritten at each change. Written
@@ -1802,7 +1802,7 @@ type st = {
    the disk ---- *)
 let places_file name = match Sys.getenv_opt "ARIADNE_PLACES" with
   | Some d -> Some (Filename.concat d name)
-  | None -> if Sys.file_exists "/disk" then Some ("/disk/" ^ name) else None
+  | None -> if Sys.file_exists "/home/user" then Some ("/home/user/" ^ name) else None
 let history_file = places_file "ariadne-history.txt"
 let bookmarks_file = places_file "ariadne-bookmarks.txt"
 let places_io = Mutex.create ()
@@ -2790,7 +2790,7 @@ v.src = "|} ^ url ^ {|";
 </script>|}
 
 let check_video () =
-  match In_channel.with_open_bin "/disk/media/video-vp9.webm" In_channel.input_all with
+  match In_channel.with_open_bin "/home/user/media/video-vp9.webm" In_channel.input_all with
   | exception Sys_error _ -> None
   | bytes ->
     let l = load ~html:(video_check_page ("data:video/webm;base64," ^ Svg.base64 bytes)) "http://video.check/" in

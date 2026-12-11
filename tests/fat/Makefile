@@ -37,12 +37,14 @@ content: Makefile
 fat16.img: content
 	rm -f $@
 	mkfs.fat -C -F 16 -n MYNOS $@ 16384 >/dev/null
-	mcopy -s -i $@ content/* ::/
+	../../tools/disk-folders.sh $@
+	mcopy -s -i $@ content/* ::/home/user/
 
 fat32.img: content
 	rm -f $@
 	mkfs.fat -C -F 32 -n MYNOS $@ 65536 >/dev/null
-	mcopy -s -i $@ content/* ::/
+	../../tools/disk-folders.sh $@
+	mcopy -s -i $@ content/* ::/home/user/
 
 clean:
 	rm -rf *.cm[io] *.byte ocamlrun vblkd ramdisk.dsk *.img content run-*.img

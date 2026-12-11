@@ -2,7 +2,7 @@
 # A USB stick's image of MyNOS for a PC (mynos-gx3x.1): x86-64, UEFI
 # (Secure Boot off). One MBR partition, FAT32: GRUB as the removable
 # media's loader (EFI/BOOT/BOOTX64.EFI), Multiboot2, the kernel and its
-# modules in boot/mynos; the same partition is MyNOS's /disk (fatfs: the
+# modules in boot/mynos; the same partition is MyNOS's disk, /mnt/disk0 (fatfs: the
 # first FAT partition; usbd and umsd: the stick, usb0). Like the Pi's
 # card (tools/make-sd-raspi.sh): written whole with dd, nothing else.
 # Build MyNOS for x86-64 first (tools/build-x86_64.sh).
@@ -194,7 +194,11 @@ PY
   img=$out@@1M
   mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS ::
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
-  mmd -i \$img ::/hwinfo      # hwinfo writes its machine's description only into this folder
+  # MyNOS's folders (tools/disk-folders.sh's: mynos-ewyy.2); hwinfo writes
+  # its machine's description only into /var/hwinfo
+  for d in etc etc/secrets home home/user var var/log var/trace var/cache var/hwinfo local local/bin local/pkg; do
+    mmd -i \$img ::/\$d
+  done
   mcopy -i \$img $w/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i \$img $w/grub.cfg ::/boot/grub/grub.cfg
   # a BIOS's GRUB, its other modules (its core has only what booting
@@ -212,11 +216,11 @@ PY
     mcopy -i \$img services/registry/registry services/fs/memrofs/memrofsd \
       system/ramdisk.dsk ::/boot/mynos/i386/
   fi
-  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is /disk too.\r\n' '$version' > $w/README.TXT
+  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is MyNOS's disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
   if [ -n '$iwlfw' ]; then
-    mmd -i \$img ::/wifi
-    mcopy -i \$img $w/iwlwifi-7265D-29.ucode $w/LICENCE.iwlwifi.txt ::/wifi/
+    mmd -i \$img ::/local/firmware ::/local/firmware/wifi
+    mcopy -i \$img $w/iwlwifi-7265D-29.ucode $w/LICENCE.iwlwifi.txt ::/local/firmware/wifi/
   fi
 "
 rm -rf "$w"

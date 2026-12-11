@@ -4,7 +4,7 @@
 
    One bridge on each machine, an ordinary service.
 
-   Exporting. /disk/ipc/exports names the services other machines may
+   Exporting. /etc/ipc/exports names the services other machines may
    call, one a line: "fatfs read-only", "llmd full" ("#" a comment).
    Nothing else is reachable. ipcd listens on TCP PORT (7419) for links
    from 127.0.0.1 only: the other machine comes through this machine's
@@ -17,13 +17,13 @@
    Finding machines (ipc_disc.ml). An ipcd that exports something
    announces itself every 10 s, to the trusted machines with an address
    too (a MyNOS network's members, whom a broadcast does not reach): a UDP broadcast with
-   its name (/disk/ipc/name, else mynos-XXXX), its SSH port and its key
+   its name (/etc/ipc/name, else mynos-XXXX), its SSH port and its key
    (sshd's host key, the machine's identity), signed. `ipc peers` lists
    the machines heard as new until `ipc trust NAME` (on both machines,
-   comparing the code both show) writes their keys in /disk/ipc/peers.
-   /disk/ipc/group ("NAME SECRET") keeps to the machines of one group.
+   comparing the code both show) writes their keys in /etc/ipc/peers.
+   /etc/ipc/group ("NAME SECRET") keeps to the machines of one group.
 
-   Importing. /disk/ipc/peers names the other machines, one a line:
+   Importing. /etc/ipc/peers names the other machines, one a line:
    "pi400 ssh-ed25519 KEY [ADDRESS [SSHPORT]]" (written by ipc trust; the
    address, if not there, the one it is heard at), or "pi400 ADDRESS
    [SSHPORT [USER]]" (phase 1's, by hand). `ipc import pi400 fatfs`
@@ -33,7 +33,7 @@
    key, ipcd logs in as the user "ipc" with this machine's key, which the
    other's sshd accepts only if its peers trust it, and only to reach
    its ipcd; the other's key is the one in peers. A line without a key
-   logs in with /disk/ssh/id_ed25519 and checks /disk/ssh/known_hosts
+   logs in with /etc/secrets/ssh/id_ed25519 and checks /etc/secrets/ssh/known_hosts
    (ssh to it once first). If the connection drops, a waiting caller gets
    an error naming the machine; the request may or may not have been done
    (never sent twice).
@@ -213,7 +213,7 @@ let candidate name =
     | [ h ] -> h
     | [] -> failwith (name ^ " is trusted already")
     | _ -> failwith (Printf.sprintf "invalid: %d machines call themselves %s: rename one \
-                                     (/disk/ipc/name)" (List.length l) name)
+                                     (/etc/ipc/name)" (List.length l) name)
 
 (* ipc trust, first half: the other machine asked to pair with this one
    (so that it hears this one even if this one exports nothing); the code
@@ -224,7 +224,7 @@ let trust name =
   Ipc_disc.code (my_key ()).Ssh_keys.pub h.h_pub, Ssh_keys.fingerprint h.h_pub
 
 (* ipc trust, second half, once the user saw the same code on both:
-   the other's key in /disk/ipc/peers *)
+   the other's key in /etc/ipc/peers *)
 let accept name =
   let h = candidate name in
   let lines = Ipc_disc.read_lines peers_file in
@@ -998,7 +998,7 @@ let import machine service =
 
 (* an import taken back (mynos-txii): the name given back to the registry,
    its port freed (no new client; those connected go on until they end),
-   its line gone from /disk/ipc/imports *)
+   its line gone from /etc/ipc/imports *)
 let unimport machine service =
   let name = proxy_name machine service in
   match locked lock (fun () -> Hashtbl.find_opt import_ports name) with
@@ -1083,10 +1083,10 @@ module Protocol = struct
   let imports_r = Wire.(list (triple (field "name" string) (field "machine" string)
                                 (field "service" string)))
   let requests = Ipc.[
-      request ~safe:true 0 "peers" "The machines trusted (/disk/ipc/peers) and heard on \
+      request ~safe:true 0 "peers" "The machines trusted (/etc/ipc/peers) and heard on \
                                     the network: name, address, SSH port, state (trusted, \
                                     connected, new, asks to pair)." Wire.unit peers_r;
-      request ~safe:true 1 "exports" "What this machine exports (/disk/ipc/exports): \
+      request ~safe:true 1 "exports" "What this machine exports (/etc/ipc/exports): \
                                       service and mode (full, read-only)." Wire.unit exports_r;
       request 2 "import" "Register the proxy name MACHINE/SERVICE here for a service \
                           of another machine: its name." import_a Wire.string;
@@ -1099,7 +1099,7 @@ module Protocol = struct
                          code both machines show, and its key's fingerprint."
         Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
       request 7 "accept" "Pairing, second half, once the code was the same on both: the \
-                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit;
+                          machine's key into /etc/ipc/peers." Wire.(field "machine" string) Wire.unit;
       request 8 "unimport" "Take an import back: the proxy name MACHINE/SERVICE unregistered \
                             here (programs connected go on until they end)." import_a Wire.unit ]
   type 'a r = 'a request

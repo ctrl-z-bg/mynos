@@ -22,11 +22,11 @@ same; `llm`, `ask` and the agent say that no model is configured.
 - An account with a provider and its API key, or a model server on your
   computer that speaks OpenAI's Chat Completions (Ollama, vLLM,
   llama.cpp, LM Studio...).
-- A file `/disk/llm.env` describing the models: the **profiles**.
+- A file `/etc/secrets/llm.env` describing the models: the **profiles**.
 
 ## 12.2 Step 1: the configuration file
 
-`llmd` reads `/disk/llm.env`, a `.env` file like those of many
+`llmd` reads `/etc/secrets/llm.env`, a `.env` file like those of many
 programs: one `NAME=value` per line. It reads it again **at every
 request**, so an edit takes effect at once, with no restart.
 
@@ -35,11 +35,11 @@ copy `llm.env.example` to `llm.env`, put your keys in it, and start
 MyNOS with `tools/run-demo.sh`, which copies it into the disk image:
 
 ```
-run-demo.sh: llm.env copied to /disk/llm.env
+run-demo.sh: llm.env copied to /etc/secrets/llm.env
 ```
 
 (`llm.env` is ignored by git: your keys stay out of the repository.)
-You can also write the file inside MyNOS with `edit /disk/llm.env`, or
+You can also write the file inside MyNOS with `edit /etc/secrets/llm.env`, or
 bring it in with `fetch -o` (chapter 9).
 
 **Profiles.** Each model you want to use is a profile, a group of lines
@@ -67,7 +67,7 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_REMOTE_DAY_COST` | the most each other machine may spend of this profile a day, when it calls through the IPC bridge (9.10); its use is shown apart, `PROFILE@MACHINE`, by `llm -u` |
 
 `llm -u` shows what each profile used today and its limits. llmd counts
-in `/disk/llm.usage`, so a restart does not reset the day; an answer
+in `/home/user/llm.usage`, so a restart does not reset the day; an answer
 that starts below a limit may end a little above it.
 
 `API` and `MODEL` are required; a profile without them makes every
@@ -99,7 +99,7 @@ LLM_LOCAL_URL=http://10.0.2.2:11434/v1
 ```
 
 **Your keys.** MyNOS has no users yet: any program in it can read
-`/disk/llm.env` (`httpd` does not serve it, chapter 9). To keep a key out of MyNOS altogether, run on your
+`/etc/secrets/llm.env` (`httpd` does not serve it, chapter 9). To keep a key out of MyNOS altogether, run on your
 computer a proxy that adds it, point `URL` at it
 (`http://10.0.2.2:PORT/v1`) and leave `KEY` empty.
 
@@ -139,7 +139,7 @@ If the answer was cut at the profile's `MAX_TOKENS`, or the model
 declined, `llm` says so after it.
 
 Errors say what went wrong: `llm: no model configured: write
-/disk/llm.env (see llm.env.example in MyNOS's sources)`; `llm: no
+/etc/secrets/llm.env (see llm.env.example in MyNOS's sources)`; `llm: no
 profile "gpt" (there are: claude, local)`; the provider's own message
 for a bad key; `llm: no llm service (llmd)` if the service is not
 running.
@@ -151,9 +151,9 @@ model proposes **one command line**, with a sentence explaining it, and
 `sh` runs it only if you say yes:
 
 ```
-mynos:/$ ask list the files in /disk with their sizes
-Lists the files in /disk with their sizes.
-  ls -l /disk
+mynos:/$ ask list the files in /home/user with their sizes
+Lists the files in /home/user with their sizes.
+  ls -l /home/user
 Run it? [y/N]
 ```
 
@@ -179,14 +179,14 @@ the result, and asks the model again, until the model answers without
 asking for a tool.
 
 ```
-mynos:/$ agent Write the IP address of MyNOS in /disk/ip.txt
-agent: Write the IP address of MyNOS in /disk/ip.txt
+mynos:/$ agent Write the IP address of MyNOS in /home/user/ip.txt
+agent: Write the IP address of MyNOS in /home/user/ip.txt
   net_config {}
   -> {"mac":"52:54:00:12:34:56","address":"10.0.2.15",...
-  write /disk/ip.txt (10 bytes)
+  write /home/user/ip.txt (10 bytes)
   Do it? [y/N/a] y
-  -> 10 bytes written to /disk/ip.txt
-I wrote 10.0.2.15 in /disk/ip.txt.
+  -> 10 bytes written to /home/user/ip.txt
+I wrote 10.0.2.15 in /home/user/ip.txt.
 agent: recording in /tmp/agent.trc (trace calls /tmp/agent.trc)
 agent: 4211 tokens in, 187 out
 ```
@@ -216,7 +216,7 @@ marked safe) the agent does at once, and shows. What **changes things**
 it shows first, and waits:
 
 ```
-  run: ls /disk
+  run: ls /home/user
   Do it? [y/N/a]
 ```
 
@@ -242,7 +242,7 @@ more.
 terminal, a window, a phone, or another machine:
 
 ```
-mynos:/$ agent -a approvals Delete /disk/old.txt
+mynos:/$ agent -a approvals Delete /home/user/old.txt
 ```
 
 and, in another terminal (or on the PC, with `approve -s pc/approvals`
@@ -250,8 +250,8 @@ once the Pi's service is imported through the IPC bridge, chapter 9):
 
 ```
 mynos:/$ approve
-1	agent (pid 31)	run: rm /disk/old.txt
-	task: Delete /disk/old.txt
+1	agent (pid 31)	run: rm /home/user/old.txt
+	task: Delete /home/user/old.txt
 mynos:/$ approve 1 y but keep a copy in /tmp
 ```
 
@@ -269,7 +269,7 @@ note after it. A question whose agent has ended goes away by itself.
   buttons answer them, or any of these places, whichever comes first.
 - **A page** of `httpd`, `/approvals`, for a phone or another computer:
   the same list and buttons, a field for the note. It is off until
-  `/disk/approvals.key` holds a key of 12 characters or more; the page
+  `/etc/secrets/approvals.key` holds a key of 12 characters or more; the page
   asks for it once and keeps it in a cookie. Whoever has the key can say
   yes to an agent: use it over WireGuard, an SSH tunnel, or a network you
   trust (it is plain HTTP).
@@ -282,13 +282,13 @@ note after it. A question whose agent has ended goes away by itself.
 
   1. In Telegram, **@BotFather**: `/newbot`, a name, a username ending in
      `bot`. It gives a token.
-  2. Write it in `/disk/telegram.env` (`TELEGRAM_TOKEN=...`; on the host,
+  2. Write it in `/etc/secrets/telegram.env` (`TELEGRAM_TOKEN=...`; on the host,
      `telegram.env` beside `llm.env`, which `tools/run-demo.sh` copies;
      `telegram.env.example` is the reference).
   3. Start MyNOS (or `telegramd.byte &`): the log (`log`) and
-     `/disk/telegram.code` show a code of six digits. Write `/start CODE`
+     `/home/user/telegram.code` show a code of six digits. Write `/start CODE`
      to the bot. From then on it answers that chat only, and has written
-     it in `/disk/telegram.env`.
+     it in `/etc/secrets/telegram.env`.
 
   Any program can write to the phone too: `telegramd.byte send TEXT`, or
   the service `telegram` (protocol telegram/1). Telegram's servers see the
@@ -332,7 +332,7 @@ named becomes a tool, called `SERVICE_REQUEST` (`net_resolve`,
 |---|---|---|
 | `net` | the network (default) | `config`, `ping`, `resolve` (safe); `connect`, `listen`, `send`, `connect_tls`, UDP... |
 | `llm` | the language models | `profiles` (safe), `chat` |
-| `fatfs`, `tmpfs`, `memrofs` | the file services of `/disk`, `/tmp`, `/` | `read`, `list`, `seek`, `close` (safe); `open`, `write`, `remove`, `mkdir`... |
+| `fatfs`, `tmpfs`, `memrofs` | the file services of `/home/user`, `/tmp`, `/` | `read`, `list`, `seek`, `close` (safe); `open`, `write`, `remove`, `mkdir`... |
 | `ata0` | the disk driver | `info`, `read` (safe); `write` |
 | `display` | the display server | `info` (safe); windows |
 | `registry` | the names | `list`... |
@@ -387,7 +387,7 @@ take the place of the field:
 ```
  ┌───────────────────────────────────────────┐
  │ Allow this?                               │
- │ run: ls /disk                             │
+ │ run: ls /home/user                             │
  └───────────────────────────────────────────┘
  [ Allow ]  [ Deny ]  [ Allow all ]   Allow all: no more questions for this window.
 ```
@@ -423,7 +423,7 @@ mynos:/$ trace calls /tmp/agent.trc
    23.876     0.597    llmd(11) -> netd(9)  net/1 Send (1, (12390 bytes))  =>  Ok 12390
    24.823     3.524    llmd(11) -> netd(9)  net/1 Recv (1, 16384)  =>  Ok (416 bytes)
    ...
-   30.645            # agent(32): run_command: ls /disk
+   30.645            # agent(32): run_command: ls /home/user
    32.836  8375.962  agent(32) -> consoled(5)  console/1 Read 65536  =>  Ok "y"
    ...
 ```
@@ -491,14 +491,14 @@ it says what the task needs (a model that sees pictures, or not) and its
 budget; every agent it reaches answers with an offer, or says why not.
 
 ```
-mynos:/$ agent -d -b 40000 Find who can read the picture /disk/plate.png and have them do it
+mynos:/$ agent -d -b 40000 Find who can read the picture /home/user/plate.png and have them do it
   ... offers: a call for offers
   here: offer 1, model claude (sees), the budget costs at most 0.5 there, 0 task(s) running, 40 MB free
   pi400: offer 7, model local (sees), no price said, 1 task(s) running, 210 MB free
   ... accept_offer pi400 7
 ```
 
-Each machine answers by its owner's rules, in `/disk/agent.env` (read at
+Each machine answers by its owner's rules, in `/etc/agent.env` (read at
 each call; every line is optional):
 
 ```
@@ -563,7 +563,7 @@ mynos:/$ board
 ```
 
 A machine's agentd works from the board when its rules say so, in
-`/disk/agent.env`:
+`/etc/agent.env`:
 
 ```
 AGENT_BOARD=board        # this machine's; on the others: pc/board
@@ -587,7 +587,7 @@ note) and `board_wait` (its parts' results). A **note** written under a
 task reaches that task's model while it works, with who wrote it:
 
 ```
-mynos:/$ board note -u 1 Skip the files in /disk/tmp
+mynos:/$ board note -u 1 Skip the files in /home/user/tmp
 ```
 
 `agent -B board` gives the same tools to an agent started by hand.
@@ -649,21 +649,21 @@ in each way, as parts at once, and `trace measure` says from a
 recording of the machines what each way cost them:
 
 ```
-mynos:/$ trace -m a -o /disk/d.trace agentbench -m here,a delegate [read_file] /disk/ipc/name
+mynos:/$ trace -m a -o /home/user/d.trace agentbench -m here,a delegate [read_file] /etc/ipc/name
 agentbench: delegate, 4 parts, 5000 tokens each, among b, a
 agentbench: part 1 on b: done in 4.47 s: tool said: b
 agentbench: part 3 on b: done in 4.49 s: tool said: b
 agentbench: part 2 on a: done in 5.32 s: tool said: a
 agentbench: part 4 on a: done in 5.33 s: tool said: a
 agentbench: 4 done, 0 failed, in 5.34 s; a 2, b 2
-mynos:/$ trace measure /disk/d.trace
+mynos:/$ trace measure /home/user/d.trace
 == measures: 5.33 s, from the bench's start to its end (delegate, 4 parts)
 tasks: 4 (4 done), 16.89 s of tasks, 8 model calls, 144 tokens, cost 0.00184
 between the machines: 16 messages, 544 bytes (4.0 messages a task)
 b: 2 task(s) (2 done), 8.55 s of tasks (51%), busy 4.29 s, 4 model calls, 72 tokens; sent 8 messages, 282 bytes
 a: 2 task(s) (2 done), 8.34 s of tasks (49%), busy 4.24 s, 4 model calls, 72 tokens; sent 8 messages, 262 bytes
 balance: the busiest machine did 1.01 times an even share (1.00 even, 2.00 all on one)
-task 1 on b, for here: done in 4.28 s (from 0.04 s), 36 tokens: [read_file] /disk/ipc/name
+task 1 on b, for here: done in 4.28 s (from 0.04 s), 36 tokens: [read_file] /etc/ipc/name
 ...
 ```
 
@@ -673,7 +673,7 @@ command with `sh -c`), and each part's model here is a fake one that
 calls the tool named in brackets.
 
 `contract` and `board` in place of `delegate` give the other ways (the
-board's way needs `AGENT_BOARD` in each machine's `/disk/agent.env`,
+board's way needs `AGENT_BOARD` in each machine's `/etc/agent.env`,
 12.11). The measures come from the marks in the recording: `agentd`'s
 at each task's start and end (with the tokens and money it used, and of
 the tokens in those read from the provider's cache and written to it:

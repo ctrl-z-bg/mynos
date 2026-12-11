@@ -3,7 +3,7 @@
 # unpacked), BINUTILS and OCAML their directories' names, ARCH aarch64
 # or x86_64.
 set -eu
-L=/disk/ocaml/c                         # on the card: the C start files, libraries
+L=/usr/local/ocaml/c                         # on the card: the C start files, libraries
 stage=/w/stage/ocaml
 mkdir -p $stage/bin $stage/lib $stage/c
 case ${ARCH:-aarch64} in
@@ -35,7 +35,7 @@ if [ ! -f /w/binutils-obj/Makefile ]; then
      ../$BINUTILS/configure --host=$triple --target=$triple \
        --build=x86_64-linux-gnu CC=/w/mcc CFLAGS="-g -O2 -D_LARGEFILE64_SOURCE" \
        AR=$ar RANLIB=$ranlib CC_FOR_BUILD=gcc \
-       --prefix=/disk/ocaml --disable-nls --disable-gprofng --disable-plugins \
+       --prefix=/usr/local/ocaml --disable-nls --disable-gprofng --disable-plugins \
        --disable-shared --enable-static --disable-werror --disable-gdb --disable-sim \
        --disable-libdecnumber --disable-readline --without-zstd --disable-gprof \
        > /w/binutils-configure.log 2>&1) ||
@@ -83,15 +83,15 @@ if [ ! -f $x/.mynos ]; then
     python3 - $x <<'PY'
 import re, sys
 x = sys.argv[1]
-L = '/disk/ocaml/c'
+L = '/usr/local/ocaml/c'
 p = x + '/utils/config.generated.ml'
 s = open(p).read()
 def setv(name, val):
     global s
     assert re.search(r'let %s = \{\|.*?\|\}' % name, s, flags=re.S), name
     s = re.sub(r'let %s = \{\|.*?\|\}' % name, lambda m: 'let %s = {|%s|}' % (name, val), s, count=1, flags=re.S)
-setv('asm', '/disk/ocaml/bin/as')
-setv('mkexe', '/disk/ocaml/bin/ld -static -Ttext-segment=0x40000000 -z noseparate-code '
+setv('asm', '/usr/local/ocaml/bin/as')
+setv('mkexe', '/usr/local/ocaml/bin/ld -static -Ttext-segment=0x40000000 -z noseparate-code '
      '--build-id=none -u __stdio_read -u __stdio_write -u __stdout_write -u __stdio_seek '
      '-u __stdio_close %s/Scrt1.o %s/crti.o %s/crtbeginS.o' % (L, L, L))
 setv('native_c_libraries', '-L%s -lmynosrt -lmynos --start-group -lgcc -lgcc_eh -lc '
@@ -104,7 +104,7 @@ s = open(p).read()
 # .cmx) is in the RAM disk.
 s = re.sub(r'let standard_library =\n.*?\n\n', '''let standard_library =
   try Sys.getenv "OCAMLLIB_NATIVE"
-  with Not_found -> {|/disk/ocaml/lib|}  (* MyNOS: the card's *)
+  with Not_found -> {|/usr/local/ocaml/lib|}  (* MyNOS: the card's *)
 
 ''', s, count=1, flags=re.S)
 assert 'OCAMLLIB_NATIVE' in s
@@ -117,7 +117,7 @@ PY
        BINDIR=/opt/ocaml-5.5.2/bin/ CAMLC=ocamlc \
        CAMLOPT="$x/ocamlopt.opt -nostdlib -I $x/stdlib" > /w/ocaml-target.log 2>&1) ||
         { echo "inside.sh: the compiler's libraries for MyNOS failed (/w/ocaml-target.log)" >&2; exit 1; }
-    grep -q '/disk/ocaml/bin/as' $x/utils/config.ml ||
+    grep -q '/usr/local/ocaml/bin/as' $x/utils/config.ml ||
         { echo "inside.sh: the configuration did not take" >&2; exit 1; }
     touch $x/.mynos
 fi

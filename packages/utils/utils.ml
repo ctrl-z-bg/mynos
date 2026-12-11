@@ -1,8 +1,8 @@
 (* utils: the commands of the package, in one program (each would weigh
    as much as all of them: most of a program is OCaml's library). pkg
-   installs it as /disk/bin/utils.byte, and each command as a script of
-   one line, "#!/disk/bin/utils.byte", that sh runs as
-   "utils.byte /disk/bin/grep ARGS": the command is the script's name.
+   installs it as /usr/local/bin/utils.byte, and each command as a script of
+   one line, "#!/usr/local/bin/utils.byte", that sh runs as
+   "utils.byte /usr/local/bin/grep ARGS": the command is the script's name.
    "utils grep ARGS" runs one too. *)
 
 let commands : (string * (unit -> unit)) list = [

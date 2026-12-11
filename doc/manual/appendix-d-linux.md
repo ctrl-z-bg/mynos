@@ -209,7 +209,7 @@ Pointers a call receives are checked before the kernel uses them
 ## D.4 Files are not kernel calls
 
 The table above is not where files live. A program opens
-`/disk/notes.txt` through `libmynos`, the MyNOS C library linked into
+`/home/user/notes.txt` through `libmynos`, the MyNOS C library linked into
 every program, whose `mynos-lib/src/fileio.c` **replaces** the C
 library's file functions at link time:
 
@@ -233,10 +233,10 @@ The replaced functions turn I/O into IPC (appendix C) and pass the rest
 to the kernel:
 
 ```
-  open("/disk/a.txt")            libmynos (fileio.c)                services
+  open("/home/user/a.txt")            libmynos (fileio.c)                services
   ───────────────────            ───────────────────                ────────
   path made absolute    ──►  /tmp/NAME   → "tmpfs"  ── fs/1 ──►  tmpfs (OCaml)
-  (against PWD)              /disk/PATH  → "fatfs"  ── fs/1 ──►  fatfs (OCaml)
+  (against PWD)              /home/user/PATH  → "fatfs"  ── fs/1 ──►  fatfs (OCaml)
                              anything else → "memrofs" ─ fs/1 ─►  memrofs (C)
                              no memrofs   → int 0x80, open (5): module 1
   descriptor 20 + slot  ◄──  the service's own descriptor kept in a table
@@ -274,7 +274,7 @@ with a raw `open` (5). `libmynos` replaces those five and `fopen`
 linker would not look for them in `libmynos`: `mynos.mk` names them with
 `-u`, which makes them wanted before any archive is searched. They work
 on musl's `struct _IO_FILE`, whose layout `stdio.c` copies from musl
-1.2.5, the version the container builds with. So `fopen("/disk/a.txt")`
+1.2.5, the version the container builds with. So `fopen("/home/user/a.txt")`
 reaches fatfs, `fgets(stdin)` reads a line from the console or from a
 shell's redirection (`tests/stdio` checks both, on the console), and
 `printf` in a terminal window reaches the window, by the path `write`

@@ -32,13 +32,13 @@ start llmd.byte
 start httpd.byte
 start pkg.byte boot
 respawn sh.byte
-# a Raspberry Pi's SD card (sd0, fatfs's /disk): last, so that the other
+# a Raspberry Pi's SD card (sd0, fatfs's /home/user): last, so that the other
 # programs keep their pids everywhere (fatfs waits for a disk up to 10 s)
 driver sdhcid
 # the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
 # qemu-xhci), after consoled's keys service
 driver usbd
-# a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /disk/wifi)
+# a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /usr/local/firmware/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;
 # doc/decisions/compd.md): last, so that the other programs keep their pids
@@ -58,9 +58,9 @@ driver vchiqd
 # doc/decisions/agents.md): last, so that the other programs keep their pids
 start approvalsd.byte
 # the Telegram bot (telegramd: the agents' questions on a phone, if
-# /disk/telegram.env holds a token; else it ends at once): last
+# /etc/secrets/telegram.env holds a token; else it ends at once): last
 start telegramd.byte
-# the time from the network (timed: NTP, /disk/ntp; doc/decisions/timed.md):
+# the time from the network (timed: NTP, /etc/ntp; doc/decisions/timed.md):
 # a driver, as it sets the clock; last, so that the other programs keep
 # their pids
 driver timed.byte
@@ -89,18 +89,18 @@ driver pistatd
 # other programs keep their pids
 start rtcd
 # a PC's (mynos-gx3x): last, so that the other programs keep their pids
-# a PC's hardware written to /disk/hwinfo, if that folder is there (a
+# a PC's hardware written to /var/hwinfo, if that folder is there (a
 # stick brought back: mynos-gx3x.1); else it ends at once
 driver hwinfo
-# a laptop's I2C touchpad (HID over I2C), if its /disk/i2chid.conf says
+# a laptop's I2C touchpad (HID over I2C), if its /etc/i2chid.conf says
 # where (mynos-gx3x.7); else it ends at once
 driver i2chid
 # a PC's SATA disk through AHCI, read only, as the block service ahci0
-# (not /disk: fatfs does not look for it; mynos-gx3x.4)
+# (not /home/user: fatfs does not look for it; mynos-gx3x.4)
 driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
 # there is no other (mynos-gx3x.3)
 start ucdcd
 # a PC's Intel Wi-Fi, the Wireless-AC 3165 (iwmd: OpenBSD's iwm, its firmware
-# from /disk/wifi; mynos-gx3x.8); without one it ends at once
+# from /usr/local/firmware/wifi; mynos-gx3x.8); without one it ends at once
 driver iwmd

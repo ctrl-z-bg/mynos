@@ -7,7 +7,7 @@ let story_path arg =
   if Sys.file_exists arg && not (Sys.is_directory arg) then arg
   else
     (* a package of data: its story file *)
-    let dir = Filename.concat "/disk/pkg" arg in
+    let dir = Filename.concat "/usr/local/pkg" arg in
     match Sys.readdir dir with
     | files ->
       (match List.find_opt (fun f ->
@@ -20,7 +20,7 @@ let story_path arg =
 
 let default_save story =
   let base = Filename.remove_extension (Filename.basename story) in
-  "/disk/" ^ base ^ ".sav"
+  "/home/user/" ^ base ^ ".sav"
 
 (* the number of characters (code points) of a UTF-8 string *)
 let length s =

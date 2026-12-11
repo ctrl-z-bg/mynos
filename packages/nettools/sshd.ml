@@ -7,11 +7,11 @@
 
      sshd [-p PORT] [-F] [-v]
 
-   Who may log in: /disk/ssh/passwd, lines "USER PASSWORD" (in clear, for
-   now), and /disk/ssh/authorized_keys, OpenSSH's lines of public keys
+   Who may log in: /etc/secrets/ssh/passwd, lines "USER PASSWORD" (in clear, for
+   now), and /etc/secrets/ssh/authorized_keys, OpenSSH's lines of public keys
    (ssh-ed25519), good for any user name: MyNOS has one user. The host
-   key, /disk/ssh/ssh_host_ed25519_key, is made the first time. The user
-   "ipc" is another MyNOS's ipcd: the keys of /disk/ipc/peers only, and
+   key, /etc/secrets/ssh/ssh_host_ed25519_key, is made the first time. The user
+   "ipc" is another MyNOS's ipcd: the keys of /etc/ipc/peers only, and
    only a channel forwarded to this machine's ipcd (ipcd.ml).
 
    Local port forwarding (ssh -L, ssh -W): to this machine's servers only
@@ -304,7 +304,7 @@ let kill_tree pid =
   List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) (List.rev (tree pid))
 
 (* The user "ipc" is another MyNOS's ipcd (doc/decisions/remote-ipc.md):
-   it logs in with a machine's key that /disk/ipc/peers trusts (`ipc
+   it logs in with a machine's key that /etc/ipc/peers trusts (`ipc
    trust`), and may only forward a channel to this machine's ipcd: no
    shell, no command, no files *)
 let ipc_user = "ipc"
@@ -322,7 +322,7 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                   [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER" ]))
            (Array.to_list (Mynos.environment ()))))
-      [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/disk/bin:/"; "HOME=/disk"; "OCAMLLIB=/"; "USER=" ^ user |] in
+      [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/"; "HOME=/home/user"; "OCAMLLIB=/"; "USER=" ^ user |] in
   let argv = match command with
     | None -> [| "ocamlrun"; "/sh.byte" |]
     | Some cmd -> [| "ocamlrun"; "/sh.byte"; "-c"; cmd |] in
@@ -340,12 +340,12 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
     resize = (fun cols rows -> Mutex.lock c.lock; c.size <- (cols, rows); Mutex.unlock c.lock);
     stop = (fun () -> stopped := true; kill_tree pid) }
 
-(* the "sftp" subsystem: SFTP over the files, from /disk (scp, sftp) *)
+(* the "sftp" subsystem: SFTP over the files, from /home/user (scp, sftp) *)
 let subsystem ~user name ~output ~exited =
   if name <> "sftp" || user = ipc_user then None
   else begin
     if !verbose then log (user ^ ": sftp");
-    let input, stop = Sftp.server ~home:"/disk" ~log ~reply:output in
+    let input, stop = Sftp.server ~home:"/home/user" ~log ~reply:output in
     Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop)
   end
 
@@ -396,7 +396,7 @@ let main args =
                    ^ exports ^ " (services for other MyNOS)");
     exit 1
   end;
-  (try Sys.chdir "/disk" with Sys_error _ -> ());
+  (try Sys.chdir "/home/user" with Sys_error _ -> ());
   let ls = try Net_io.call (Net.Listen !port)
     with e -> prerr_endline ("sshd: port " ^ string_of_int !port ^ ": " ^ Net_io.error e); exit 1 in
   log (Printf.sprintf "listening on port %d, host key %s" !port (Ssh_keys.fingerprint key.pub));

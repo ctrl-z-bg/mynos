@@ -7,8 +7,8 @@
      msx --headless [CARTRIDGE|GAME]    no window
      msx --bench N [--no-service] [CARTRIDGE|GAME]
 
-   The BIOS: a real MSX1's, if /disk/roms/msx/msx1.rom is there (32 KB:
-   it brings MSX-BASIC); a real MSX2's, if /disk/roms/msx/msx2.rom (32
+   The BIOS: a real MSX1's, if /home/user/roms/msx/msx1.rom is there (32 KB:
+   it brings MSX-BASIC); a real MSX2's, if /home/user/roms/msx/msx2.rom (32
    KB) and msx2ext.rom (16 KB, the SUB-ROM) are; else C-BIOS (the
    package's, free: it starts cartridges only).
 
@@ -21,13 +21,13 @@
 let beside f = Filename.concat (Filename.dirname Sys.argv.(0)) f
 
 let find_file name =
-  List.find_opt Sys.file_exists [ beside name; "/disk/pkg/msx/" ^ name ]
+  List.find_opt Sys.file_exists [ beside name; "/usr/local/pkg/msx/" ^ name ]
 
 let read_file f =
   let ic = open_in_bin f in
   Fun.protect ~finally:(fun () -> close_in ic) (fun () -> really_input_string ic (in_channel_length ic))
 
-let roms = "/disk/roms/msx/"
+let roms = "/home/user/roms/msx/"
 
 let sized f n what =
   let s = read_file f in
@@ -42,7 +42,7 @@ let machine2 msx2 () =
       "MSX1 BIOS (" ^ roms ^ "msx1.rom)"
     else match find_file "cbios_main_msx1.rom", find_file "cbios_logo_msx1.rom" with
       | Some b, Some l -> Msx.create ~bios:(read_file b) ~logo:(read_file l) (), "C-BIOS 0.29a"
-      | _ -> failwith "no BIOS: C-BIOS is not in /disk/pkg/msx (pkg install msx)"
+      | _ -> failwith "no BIOS: C-BIOS is not in /usr/local/pkg/msx (pkg install msx)"
   else
     let clock = Mynos.time in
     if Sys.file_exists (roms ^ "msx2.rom") && Sys.file_exists (roms ^ "msx2ext.rom") then
@@ -54,13 +54,13 @@ let machine2 msx2 () =
       | Some b, Some l, Some s ->
         Msx.create ~clock ~bios:(read_file b) ~logo:(read_file l) ~sub:(read_file s) (),
         "C-BIOS 0.29a"
-      | _ -> failwith "no BIOS: C-BIOS's MSX2 ROMs are not in /disk/pkg/msx (pkg install msx)"
+      | _ -> failwith "no BIOS: C-BIOS's MSX2 ROMs are not in /usr/local/pkg/msx (pkg install msx)"
 
 module Machine (P : sig val msx2 : bool end) = struct
   type t = { m : Msx.t; rom : string }
   type key = Msx_keys.key
 
-  let program = "msx"                   (* the games: /disk/pkg/msx/games *)
+  let program = "msx"                   (* the games: /usr/local/pkg/msx/games *)
   let service = if P.msx2 then "msx2" else "msx"
   let title = if P.msx2 then "MSX2" else "MSX"
   let hz t = Msx.hz t.m

@@ -533,7 +533,7 @@ static int clean_path(const char * path, char * out, int size)
 
 /* ---- the current directory ---- */
 
-/* the current directory, absolute and clean ("/", "/disk/src"...). A
+/* the current directory, absolute and clean ("/", "/home/user/src"...). A
    process starts in the directory named by PWD in its environment, which
    mynos_spawn sets to its parent's. */
 #define CWD_MAX (3 * FS_NAMEMAX)
@@ -1169,7 +1169,7 @@ int open(const char * path, int flags, ...)
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (service(s) < 0) {
     /* no RAM disk: the kernel's own file, the bytecode ocamlrun runs, by
-       its name only (the kernel gives it for any: before mountd, /disk
+       its name only (the kernel gives it for any: before mountd, /home/user
        would be it, consoled's history read from it, mynos-ewyy.1) */
     if (is_memrofs(s) && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, mode));
@@ -1511,10 +1511,10 @@ int rename(const char * from, const char * to)
 }
 
 /* mkdir: what exists already is EEXIST, before anything else, as on
-   Linux: a service's root (/disk, /tmp, /: their services would answer
+   Linux: a service's root (/home/user, /tmp, /: their services would answer
    EBUSY or EROFS) and what the RAM disk holds (EROFS). A program that
    makes each folder of a path in turn, ignoring EEXIST (ScummVM's
-   $HOME/.config/scummvm), stopped at /disk. */
+   $HOME/.config/scummvm), stopped at /home/user. */
 int mkdir(const char * path, mode_t mode)
 {
   struct stat st;

@@ -28,7 +28,7 @@ pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-ex
 pulse=$!
 i=0; while [ $i -lt 20 ] && ! pactl info >/dev/null 2>&1; do sleep 0.5; i=$((i + 1)); done
 paplay --device=mic "$d/tone.wav" & mic=$!
-truncate -s 64M "$d/disk.img" && mkfs.fat -F 16 "$d/disk.img" >/dev/null
+truncate -s 64M "$d/disk.img" && mkfs.fat -F 16 "$d/disk.img" >/dev/null && tools/disk-folders.sh "$d/disk.img"
 SOUND=alsa,in.dev=pulse,out.dev=pulse MIC=1 SOUNDCARD=virtio VIRTIO=1 DISK="$d/disk.img" MEM=256 \
   tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
   -- -display none -serial null -serial "file:$d/log" -monitor "unix:$d/mon,server,nowait" > "$d/qemu.out" 2>&1 &
@@ -43,29 +43,29 @@ waitfor 'mynos:/' 120 || { echo "record-check: no boot"; tail -5 "$d/log" "$d/qe
 paused() { [ "$(pactl list source-outputs | sed -n 's/.*Corked: //p')" = "$1" ] || { echo "record-check: the host's stream, paused: not $1 $2"; exit 1; }; }
 run 'record -i' 1 60
 t0=$(date +%s%N)
-run 'record /disk/a.wav 3' 2 90
+run 'record /home/user/a.wav 3' 2 90
 t1=$(date +%s%N)
-run 'record -r 16000 /disk/b.wav 2' 3 90
-run 'record /disk/c.wav & :' 4 60
+run 'record -r 16000 /home/user/b.wav 2' 3 90
+run 'record /home/user/c.wav & :' 4 60
 sleep 3
 paused no "while one records"
 run 'record -i' 5 60
-run 'record /disk/d.wav 1' 6 60
+run 'record /home/user/d.wav 1' 6 60
 pid=$(grep -ao 'process [0-9]* records' "$d/log" | tail -1 | tr -dc 0-9)
 run "kill $pid" 7 60
 sleep 2
 run 'record -i' 8 60
 paused yes "once the recording has ended"
-run 'record /disk/e.wav 1' 9 60
+run 'record /home/user/e.wav 1' 9 60
 # one stopped by Ctrl-C: its shell collects it at once (a pid long gone)
-tools/type-keys.py "$d/mon" 'record /disk/g.wav\n'
-waitfor 'recording into /disk/g.wav' 60 || { echo "record-check: no recording to interrupt"; exit 1; }
+tools/type-keys.py "$d/mon" 'record /home/user/g.wav\n'
+waitfor 'recording into /home/user/g.wav' 60 || { echo "record-check: no recording to interrupt"; exit 1; }
 sleep 2; paused no "while the one to interrupt records"
 tools/type-keys.py "$d/mon" '{ctrl-c}'
 sleep 3; paused yes "after Ctrl-C"
-run 'record /disk/f.wav 4 & :' 10 60            # (while the card plays, too)
+run 'record /home/user/f.wav 4 & :' 10 60            # (while the card plays, too)
 run 'play -t 880 1000; play -t 990 500' 11 60
-waitfor '4.0 s in /disk/f.wav' 20 || { echo "record-check: no recording while it plays"; exit 1; }
+waitfor '4.0 s in /home/user/f.wav' 20 || { echo "record-check: no recording while it plays"; exit 1; }
 printf 'quit\n' | socat - "UNIX-CONNECT:$d/mon" >/dev/null || true
 wait $qemu || true; qemu=
 grep -a "^soundd\|^a microphone\|^no microphone\|^record:" "$d/log" | tr -d '\r' | sed 's/^/  /'

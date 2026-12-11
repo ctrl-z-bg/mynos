@@ -1,5 +1,5 @@
 (* FAT test (mynos-rf4): init.byte starts the ATA driver and fatfs (both in
-   OCaml), then uses /disk through the standard library only. The disk
+   OCaml), then uses /home/user through the standard library only. The disk
    images are made by mkfs.fat and mtools (Makefile); tools/run-tests.sh
    checks them afterwards with fsck.fat and mtools. *)
 
@@ -21,7 +21,7 @@ let () =
   let ( &&& ) r b = r := !r && b in
   (* the disk's driver: ata, or vblkd on AArch64's virt (no IDE there);
      the other finds nothing and ends *)
-  (* mountd first: /tmp and /disk are its, from /etc/fstab (mynos-ewyy.1) *)
+  (* mountd first: /tmp and /home/user are its, from /etc/fstab (mynos-ewyy.1) *)
   ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
   (let rec mounted n = match Mynos.lookup "mount" with
      | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
@@ -29,65 +29,65 @@ let () =
   ignore (Mynos.spawn ~io:true "vblkd" [| "vblkd" |]);
   List.iter (fun p -> ignore (Mynos.spawn ~io:(p = "ata.byte") "ocamlrun" [| "ocamlrun"; p |]))
     [ "ata.byte"; "fatfs.byte" ];
-  wait_for "/disk" 100;
-  ok &&& check "/disk is a directory" (Sys.is_directory "/disk");
-  let root = Sys.readdir "/disk" in
+  wait_for "/home/user" 100;
+  ok &&& check "/home/user is a directory" (Sys.is_directory "/home/user");
+  let root = Sys.readdir "/home/user" in
   Array.sort compare root;
   ok &&& check "list the root (8.3 and long names)"
     (Array.to_list root = [ "Makefile"; "docs"; "hello.txt" ]);
-  ok &&& check "read a file" (read "/disk/hello.txt" = "Hello from a FAT disk!\n");
+  ok &&& check "read a file" (read "/home/user/hello.txt" = "Hello from a FAT disk!\n");
   ok &&& check "read in a subdirectory, long name"
-    (read "/disk/docs/A long file name.txt" = "Long names work.\n");
-  ok &&& check "names are case-insensitive" (Sys.file_exists "/disk/HELLO.TXT");
+    (read "/home/user/docs/A long file name.txt" = "Long names work.\n");
+  ok &&& check "names are case-insensitive" (Sys.file_exists "/home/user/HELLO.TXT");
   ok &&& check "read 100 KB across clusters"
-    (read "/disk/docs/big.bin" = String.init 100_000 (fun i -> Char.chr (i mod 253)));
+    (read "/home/user/docs/big.bin" = String.init 100_000 (fun i -> Char.chr (i mod 253)));
   (* writing *)
-  write "/disk/new.ml" "let answer = 42\n";
-  ok &&& check "create and read back" (read "/disk/new.ml" = "let answer = 42\n");
-  Out_channel.with_open_gen [ Open_append; Open_wronly ] 0 "/disk/new.ml"
+  write "/home/user/new.ml" "let answer = 42\n";
+  ok &&& check "create and read back" (read "/home/user/new.ml" = "let answer = 42\n");
+  Out_channel.with_open_gen [ Open_append; Open_wronly ] 0 "/home/user/new.ml"
     (fun oc -> output_string oc "let more = 1\n");
-  ok &&& check "append" (read "/disk/new.ml" = "let answer = 42\nlet more = 1\n");
+  ok &&& check "append" (read "/home/user/new.ml" = "let answer = 42\nlet more = 1\n");
   ok &&& check "O_EXCL: an existing file is not created again"
-    (fails (fun () -> open_out_gen [ Open_creat; Open_excl; Open_wronly ] 0o644 "/disk/new.ml")
-     && read "/disk/new.ml" = "let answer = 42\nlet more = 1\n");
+    (fails (fun () -> open_out_gen [ Open_creat; Open_excl; Open_wronly ] 0o644 "/home/user/new.ml")
+     && read "/home/user/new.ml" = "let answer = 42\nlet more = 1\n");
   let big = String.init 70_000 (fun i -> Char.chr (i * 7 mod 256)) in
-  write "/disk/big.dat" big;
-  ok &&& check "write 70 KB and read it back" (read "/disk/big.dat" = big);
-  write "/disk/big.dat" "short";
-  ok &&& check "truncate on rewrite" (read "/disk/big.dat" = "short");
-  Sys.mkdir "/disk/projects" 0o755;
-  write "/disk/projects/A Longer Name Than Eight.txt" "nested\n";
+  write "/home/user/big.dat" big;
+  ok &&& check "write 70 KB and read it back" (read "/home/user/big.dat" = big);
+  write "/home/user/big.dat" "short";
+  ok &&& check "truncate on rewrite" (read "/home/user/big.dat" = "short");
+  Sys.mkdir "/home/user/projects" 0o755;
+  write "/home/user/projects/A Longer Name Than Eight.txt" "nested\n";
   ok &&& check "mkdir, long name in it"
-    (Sys.readdir "/disk/projects" = [| "A Longer Name Than Eight.txt" |]
-     && read "/disk/projects/A Longer Name Than Eight.txt" = "nested\n");
-  for i = 1 to 40 do write (Printf.sprintf "/disk/projects/file%02d.txt" i) "x" done;
+    (Sys.readdir "/home/user/projects" = [| "A Longer Name Than Eight.txt" |]
+     && read "/home/user/projects/A Longer Name Than Eight.txt" = "nested\n");
+  for i = 1 to 40 do write (Printf.sprintf "/home/user/projects/file%02d.txt" i) "x" done;
   ok &&& check "a directory grows past one cluster"
-    (Array.length (Sys.readdir "/disk/projects") = 41);
-  for i = 1 to 40 do Sys.remove (Printf.sprintf "/disk/projects/file%02d.txt" i) done;
-  Sys.remove "/disk/big.dat";
-  ok &&& check "remove files" (not (Sys.file_exists "/disk/big.dat"));
+    (Array.length (Sys.readdir "/home/user/projects") = 41);
+  for i = 1 to 40 do Sys.remove (Printf.sprintf "/home/user/projects/file%02d.txt" i) done;
+  Sys.remove "/home/user/big.dat";
+  ok &&& check "remove files" (not (Sys.file_exists "/home/user/big.dat"));
   ok &&& check "rmdir of a non-empty directory fails"
-    (fails (fun () -> Sys.rmdir "/disk/projects"));
-  Sys.mkdir "/disk/empty" 0o755;
-  Sys.rmdir "/disk/empty";
-  ok &&& check "rmdir" (not (Sys.file_exists "/disk/empty"));
-  ok &&& check "a missing file" (fails (fun () -> read "/disk/nothing"));
+    (fails (fun () -> Sys.rmdir "/home/user/projects"));
+  Sys.mkdir "/home/user/empty" 0o755;
+  Sys.rmdir "/home/user/empty";
+  ok &&& check "rmdir" (not (Sys.file_exists "/home/user/empty"));
+  ok &&& check "a missing file" (fails (fun () -> read "/home/user/nothing"));
   (* a directory does not go inside itself, however deep *)
-  let into target = match Sys.rename "/disk/self" target with
+  let into target = match Sys.rename "/home/user/self" target with
     | () -> false | exception Sys_error _ -> true in
-  Sys.mkdir "/disk/self" 0o755; Sys.mkdir "/disk/self/a" 0o755; Sys.mkdir "/disk/self/a/b" 0o755;
+  Sys.mkdir "/home/user/self" 0o755; Sys.mkdir "/home/user/self/a" 0o755; Sys.mkdir "/home/user/self/a/b" 0o755;
   ok &&& check "a directory moved inside itself is refused"
-    (into "/disk/self/x" && into "/disk/self/a/x" && into "/disk/SELF/a/b/x"
-     && Sys.file_exists "/disk/self/a/b");
-  Sys.rmdir "/disk/self/a/b"; Sys.rmdir "/disk/self/a"; Sys.rmdir "/disk/self";
+    (into "/home/user/self/x" && into "/home/user/self/a/x" && into "/home/user/SELF/a/b/x"
+     && Sys.file_exists "/home/user/self/a/b");
+  Sys.rmdir "/home/user/self/a/b"; Sys.rmdir "/home/user/self/a"; Sys.rmdir "/home/user/self";
   (* a rename that changes only the case keeps the file *)
-  Out_channel.with_open_bin "/disk/case.txt" (fun oc -> output_string oc "kept");
-  Sys.rename "/disk/case.txt" "/disk/CASE.txt";
+  Out_channel.with_open_bin "/home/user/case.txt" (fun oc -> output_string oc "kept");
+  Sys.rename "/home/user/case.txt" "/home/user/CASE.txt";
   ok &&& check "rename to the same name in other letters"
-    (read "/disk/CASE.txt" = "kept" && Array.mem "CASE.txt" (Sys.readdir "/disk"));
-  (* a path of 178 characters inside /disk (at most 63 until 2026-12,
+    (read "/home/user/CASE.txt" = "kept" && Array.mem "CASE.txt" (Sys.readdir "/home/user"));
+  (* a path of 178 characters inside /home/user (at most 63 until 2026-12,
      mynos-qm03), also as the current directory; one past 255 is refused *)
-  let d1 = "/disk/A directory with a rather long name, to make the path long" in
+  let d1 = "/home/user/A directory with a rather long name, to make the path long" in
   let d2 = d1 ^ "/and another one inside it, again with a name of some length" in
   let name = "and finally the file itself, whose name is long as well.txt" in
   Sys.mkdir d1 0o755;
@@ -107,21 +107,21 @@ let () =
      clusters that were lost *)
   let append f = open_out_gen [ Open_wronly; Open_append; Open_creat; Open_binary ] 0o644 f in
   let say oc s = output_string oc s; flush oc in
-  let a = append "/disk/shared.txt" in
-  let b = append "/disk/shared.txt" in
+  let a = append "/home/user/shared.txt" in
+  let b = append "/home/user/shared.txt" in
   say a "a1\n"; say b "b1\n"; say a "a2\n"; say b "b2\n";
-  ok &&& check "two appending to a new file" (read "/disk/shared.txt" = "a1\nb1\na2\nb2\n");
+  ok &&& check "two appending to a new file" (read "/home/user/shared.txt" = "a1\nb1\na2\nb2\n");
   let k = String.make 9000 'k' and l = String.make 9000 'l' in
   say a k; say b l; say a "end\n";
-  ok &&& check "and past a cluster" (read "/disk/shared.txt" = "a1\nb1\na2\nb2\n" ^ k ^ l ^ "end\n");
+  ok &&& check "and past a cluster" (read "/home/user/shared.txt" = "a1\nb1\na2\nb2\n" ^ k ^ l ^ "end\n");
   (* emptied by a third: the two go on from its start; another file takes the
      clusters given back, and keeps its contents *)
-  close_out (open_out_bin "/disk/shared.txt");
-  write "/disk/other.txt" (k ^ l);
+  close_out (open_out_bin "/home/user/shared.txt");
+  write "/home/user/other.txt" (k ^ l);
   say a "again a\n"; say b "again b\n";
-  ok &&& check "emptied while open" (read "/disk/shared.txt" = "again a\nagain b\n"
-                                     && read "/disk/other.txt" = k ^ l);
-  let r = open_in_bin "/disk/shared.txt" in
+  ok &&& check "emptied while open" (read "/home/user/shared.txt" = "again a\nagain b\n"
+                                     && read "/home/user/other.txt" = k ^ l);
+  let r = open_in_bin "/home/user/shared.txt" in
   say a "more\n";
   ok &&& check "a reader sees what is added" (In_channel.input_all r = "again a\nagain b\nmore\n");
   close_in r; close_out a; close_out b;

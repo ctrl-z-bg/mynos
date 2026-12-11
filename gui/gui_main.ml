@@ -2,7 +2,7 @@
 
      gui           start it, with a welcome window; back to the text
                    console when it ends (the MyNOS menu's Exit); at the
-                   size chosen last (/disk/.display), or 1024x768
+                   size chosen last (/home/user/.display), or 1024x768
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
@@ -15,7 +15,7 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: [ "stop" ] -> Display.call (Display.connect ()) Display.Stop
   | _ :: [ "sizes" ] ->
-    let saved = try String.trim (In_channel.with_open_bin "/disk/.display" In_channel.input_all)
+    let saved = try String.trim (In_channel.with_open_bin "/home/user/.display" In_channel.input_all)
       with Sys_error _ -> "1024x768" in
     List.iter (fun (w, h) ->
         let s = Printf.sprintf "%dx%d" w h in
@@ -32,7 +32,7 @@ let () =
     then print_endline "gui: displayd describes display/1 as display.ml does"
     else (print_endline "gui: displayd's description differs from display.ml's"; exit 1)
   | _ :: args when List.length args <= 2 ->
-    let saved = "/disk/.display" in
+    let saved = "/home/user/.display" in
     let parse s = Scanf.sscanf_opt (String.trim s) "%dx%d%!" (fun w h -> (w, h)) in
     let size, keep = match args with
       | [] -> ((try parse (In_channel.with_open_bin saved In_channel.input_all)

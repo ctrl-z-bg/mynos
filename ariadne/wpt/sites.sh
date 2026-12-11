@@ -6,18 +6,18 @@
 #   ariadne/wpt/sites.sh OUT URL...     (after tools/build-x86_64.sh)
 # Environment: ARIADNE_BYTE (another build's ariadne.byte), WAIT (s a page
 # is given: 55), EXPORTS (more variables for Ariadne: ARIADNE_LAYOUT_CHECK=1,
-# ARIADNE_DUMP=/disk/d.txt:40), KEEP_DISK (the disk kept: OUT/disk.img),
+# ARIADNE_DUMP=/home/user/d.txt:40), KEEP_DISK (the disk kept: OUT/disk.img),
 # AFTER (drive.py's actions after each screenshot, and another one), COPY
-# ("LOCAL:NAME ...": files on the disk, file:///disk/NAME)
+# ("LOCAL:NAME ...": files on the disk, file:///home/user/NAME)
 set -e
 HERE=$(dirname "$(realpath "$0")")
 TREE=$(realpath "$HERE/../../build/x86_64/tree")
 mkdir -p "$1"; OUT=$(realpath "$1"); shift
 WAIT=${WAIT:-55}
 cp "$TREE/system/disk.img" "$OUT/disk.img"
-mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
-mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
-# COPY: "LOCAL:NAME ..." files put on the disk (file:///disk/NAME)
+mmd -i "$OUT/disk.img" ::/local/bin 2>/dev/null || true
+mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/local/bin/ariadne.byte
+# COPY: "LOCAL:NAME ..." files put on the disk (file:///home/user/NAME)
 for c in ${COPY:-}; do mcopy -o -i "$OUT/disk.img" "${c%%:*}" "::/${c#*:}"; done
 trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit >/dev/null 2>&1 || true; [ -n "${KEEP_DISK:-}" ] || rm -f "$OUT/disk.img"' EXIT
 # (virtio's network card and disk, as run-demo.sh's x86-64 default and
@@ -28,7 +28,7 @@ d "keys:export ARIADNE_DEBUG=1 ${EXPORTS:-}\n"
 i=0
 for u in "$@"; do
   i=$((i + 1))
-  if [ $i = 1 ]; then d "keys:ocamlrun /disk/bin/ariadne.byte $u\n"
+  if [ $i = 1 ]; then d "keys:ocamlrun /usr/local/bin/ariadne.byte $u\n"
   else
     # the address field: focused, emptied (Ctrl-U), then the URL typed
     d click:600,171 sleep:1 send:ctrl-u sleep:0.5 "keys:$u\n"

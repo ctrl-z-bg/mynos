@@ -162,7 +162,7 @@ let billed_codec = Wire.(pair (field "answer" answer_codec) (field "bill" bill_c
 module Protocol = struct
   let id = "llm/1"
   let summary =
-    "Language models (llmd): the profiles configured in /disk/llm.env, and \
+    "Language models (llmd): the profiles configured in /etc/secrets/llm.env, and \
      conversations with them, with tools."
   let requests = Ipc.[
       request ~safe:true 0 "profiles"

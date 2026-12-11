@@ -1,7 +1,7 @@
 (* nettools: the commands of the package, in one program, as utils does
-   (packages/utils): pkg installs it as /disk/bin/nettools.byte and each
-   command as a script of one line, "#!/disk/bin/nettools.byte", that sh
-   runs as "nettools.byte /disk/bin/ssh ARGS": the command is the
+   (packages/utils): pkg installs it as /usr/local/bin/nettools.byte and each
+   command as a script of one line, "#!/usr/local/bin/nettools.byte", that sh
+   runs as "nettools.byte /usr/local/bin/ssh ARGS": the command is the
    script's name. "nettools ssh ARGS" runs one too. *)
 
 let commands : (string * (string list -> unit)) list = [

@@ -30,7 +30,7 @@ be shown:
 
 ```ocaml
 Tracer.start ();
-ignore (Sys.readdir "/disk");
+ignore (Sys.readdir "/home/user");
 let r = Tracer.stop_and_get () in
 Tracer.print_calls stdout r
 ```
@@ -108,16 +108,16 @@ let () =
 
 The file is read with the standard library: `In_channel` calls `open`
 and `read`, which libmynos turns into `fs/1` requests to the service of
-`/disk` (appendix E.10). If the read fails, the program frees the
+`/home/user` (appendix E.10). If the read fails, the program frees the
 recorder before it ends (ending would free it too). A run, on a freshly
 booted system whose `fatfs` has an empty cache:
 
 ```
-$ tracecall.byte /disk/hello.txt
-/disk/hello.txt: 23 bytes, 83 events recorded
+$ tracecall.byte /home/user/hello.txt
+/home/user/hello.txt: 23 bytes, 83 events recorded
 10 calls
        ms      took  call
-    0.390            # tracecall(17): open /disk/hello.txt
+    0.390            # tracecall(17): open /home/user/hello.txt
     0.874     0.527  tracecall(17) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 20
     1.701     1.803  tracecall(17) -> fatfs(8)  fs/1 Open ("hello.txt", 0)  =>  Ok 3
     3.744     0.251  tracecall(17) -> fatfs(8)  fs/1 Seek (3, 0, 1)  =>  Ok 0
@@ -133,7 +133,7 @@ $ tracecall.byte /disk/hello.txt
 
 Read from the top. Between the two marks the program made ten calls.
 The first asks the registry where `fatfs` is: libmynos does it once, at
-the first file of `/disk`, and keeps the port. `In_channel.input_all`
+the first file of `/home/user`, and keeps the port. `In_channel.input_all`
 then opens the file, asks its size with three seeks (where am I, where
 is the end, back to the start: whence 1, 2, 0), and reads. The first
 read took 2.1 ms because, indented one level under it, `fatfs` asked the
@@ -152,7 +152,7 @@ machine, the kernel's work, the driver's port I/O, is inside the
 
 ## 22.5 Keeping a recording
 
-`Tracer.stop_and_save "/disk/r.trc"` stops, frees the recorder, saves
+`Tracer.stop_and_save "/home/user/r.trc"` stops, frees the recorder, saves
 the recording in the file and returns it decoded: the simplest way to
 keep one. (`stop_and_get` returns a decoded `recording` only, and a
 `recording` alone cannot be saved: `save` takes raw events.) To keep
@@ -260,7 +260,7 @@ Array.iter (fun (e : Tracer.event) ->
 ```
 
 **Perfetto.** `Tracer.to_json r` is a string of JSON; written to a file
-under `/disk/web`, it can be fetched from the host through `httpd` and
+under `/var/www`, it can be fetched from the host through `httpd` and
 opened in `ui.perfetto.dev`, where each process is a track and each
 call a box on its client's and its server's (G.11).
 
@@ -288,11 +288,11 @@ joins the recordings into one.
 
 On each machine to be recorded, start `traced` (its recorder as a
 service, protocol `trace/1`) and export it to the machine that will
-record, in `/disk/ipc/exports`:
+record, in `/etc/ipc/exports`:
 
 ```
 pc:/$ traced &
-pc:/$ cat /disk/ipc/exports
+pc:/$ cat /etc/ipc/exports
 trace full pi400
 ```
 
@@ -304,16 +304,16 @@ through the bridge (lane h of the test suite does this):
 ```
 b:/$ ipc import a trace
 a/trace
-b:/$ trace -m a -o /disk/m.trace /disk/tracetest.byte a list
+b:/$ trace -m a -o /home/user/m.trace /home/user/tracetest.byte a list
 ...
 == b: 2103 events (the clock the others are put on)
 ...
 == a: 1264 events, from 402.316 ms, give or take 234.230 ms (placed by its start and the messages between the machines)
 ...
 == 2 machines, 12 messages between them
-recording: /disk/m.trace (b 2103 events, a 1264 events; 12 messages between them); trace calls/json /disk/m.trace
-b:/$ trace json /disk/m.trace /disk/m.json
-/disk/m.json: open it in ui.perfetto.dev
+recording: /home/user/m.trace (b 2103 events, a 1264 events; 12 messages between them); trace calls/json /home/user/m.trace
+b:/$ trace json /home/user/m.trace /home/user/m.json
+/home/user/m.json: open it in ui.perfetto.dev
 ```
 
 Twelve messages, each seen leaving one machine and arriving at the

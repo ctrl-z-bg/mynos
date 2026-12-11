@@ -12,7 +12,7 @@
 /* C's stdio on MyNOS (mynos-d6k): fopen and friends reach the file
    services through libmynos, and stdin gives lines typed at the console
    or a file a shell redirected. Run from sh (tools/run-tests.sh, seventh
-   boot): /disk/stdio-test, then a typed line; and with a pipe. */
+   boot): /home/user/stdio-test, then a typed line; and with a pipe. */
 
 #include <stdio.h>
 #include <sys/mman.h>
@@ -101,17 +101,17 @@ int main(void)
         access("/tmp/no-such-file", F_OK) < 0 && errno == ENOENT);
   check("access: a file of /tmp, read and written",
         access("/tmp/stdio.txt", F_OK) == 0 && access("/tmp/stdio.txt", R_OK | W_OK) == 0);
-  check("access: /disk, a directory to write in",
-        access("/disk", R_OK | W_OK | X_OK) == 0);
+  check("access: /home/user, a directory to write in",
+        access("/home/user", R_OK | W_OK | X_OK) == 0);
   errno = 0;
   check("access: the RAM disk read, not written (EROFS)",
         access("/init.rc", R_OK) == 0 && access("/init.rc", W_OK) < 0 && errno == EROFS);
 
   /* mkdir: what exists is EEXIST (a service's root too); a new folder on
-     the RAM disk, EROFS; one on /disk, made (/tmp has no folders) */
+     the RAM disk, EROFS; one on /home/user, made (/tmp has no folders) */
   errno = 0;
-  check("mkdir /disk, /tmp and /: EEXIST",
-        mkdir("/disk", 0755) < 0 && errno == EEXIST &&
+  check("mkdir /home/user, /tmp and /: EEXIST",
+        mkdir("/home/user", 0755) < 0 && errno == EEXIST &&
         mkdir("/tmp", 0755) < 0 && errno == EEXIST &&
         mkdir("/", 0755) < 0 && errno == EEXIST);
   errno = 0;
@@ -119,9 +119,9 @@ int main(void)
         mkdir("/init.rc", 0755) < 0 && errno == EEXIST &&
         mkdir("/no-such-dir", 0755) < 0 && errno == EROFS);
   errno = 0;
-  check("mkdir: a folder made on /disk, then EEXIST",
-        mkdir("/disk/stdio-dir", 0755) == 0 &&
-        mkdir("/disk/stdio-dir", 0755) < 0 && errno == EEXIST && rmdir("/disk/stdio-dir") == 0);
+  check("mkdir: a folder made on /home/user, then EEXIST",
+        mkdir("/home/user/stdio-dir", 0755) == 0 &&
+        mkdir("/home/user/stdio-dir", 0755) < 0 && errno == EEXIST && rmdir("/home/user/stdio-dir") == 0);
 
   /* isatty follows the shell's redirections: 1 on the console, 0 in a
      file */
@@ -135,7 +135,7 @@ int main(void)
 
   /* mmap of a file: through the external pager, pagerd (mynos-vzp) */
   {
-    const char * path = "/disk/mm-test.txt";
+    const char * path = "/home/user/mm-test.txt";
     FILE * mf = fopen(path, "w");
     char * m, back[64] = "";
     int fd, ok;

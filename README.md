@@ -134,9 +134,9 @@ starts the services and `sh`, a command shell in OCaml; `ocaml` opens the
 OCaml toplevel, where the system is programmable in OCaml.
 
 ```
-mynos:/$ cd /disk; edit hello.ml
-mynos:/disk$ ocamlc -o hello.byte hello.ml && ./hello
-mynos:/disk$ ocaml
+mynos:/$ cd /home/user; edit hello.ml
+mynos:/home/user$ ocamlc -o hello.byte hello.ml && ./hello
+mynos:/home/user$ ocaml
 OCaml version 5.5.2
 # let rec fact n = if n = 0 then 1 else n * fact (n - 1);;
 val fact : int -> int = <fun>
@@ -178,7 +178,7 @@ the standard system, like `tools/run-demo.sh`. See the scripts for details.
 ## Using it
 
 `tools/run-demo.sh` opens QEMU's window on MyNOS's shell; `help` lists the
-commands. `/disk` is a FAT disk image (`system/disk.img`) kept across
+commands. `/home/user` is a FAT disk image (`system/disk.img`) kept across
 boots; `/tmp` is in memory; `/` is the read-only RAM disk. `shutdown`
 turns the machine off (QEMU ends), `shutdown -r` restarts it; `gui`
 starts the graphical session.
@@ -187,7 +187,7 @@ starts the graphical session.
 lines that went off the screen (500 are kept). Accented letters are
 shown (UTF-8). `keymap it` switches the keyboard to the Italian layout,
 with AltGr (or Ctrl + Alt) for `@ # [ ] { } ~ €`; `keymap us` switches
-back, and the choice is remembered on `/disk`.
+back, and the choice is remembered on `/home/user`.
 
 **Copy and paste with the host.** QEMU's window cannot paste. Instead,
 make your terminal a console of MyNOS too:
@@ -206,15 +206,15 @@ Kernel and service messages show there too, and full-screen programs
 **Language models** (optional; [`doc/decisions/llm.md`](doc/decisions/llm.md)).
 Copy [`llm.env.example`](llm.env.example) to `llm.env` (ignored by git),
 put your keys in it, and `tools/run-demo.sh` copies it into the disk as
-`/disk/llm.env`. Claude and any server speaking OpenAI's Chat Completions
+`/etc/secrets/llm.env`. Claude and any server speaking OpenAI's Chat Completions
 (OpenAI, vLLM, Ollama on the host at `10.0.2.2`) can be configured. Then,
 in the shell:
 
 ```
 llm -l                                  # the configured models
 llm Which year was OCaml born?          # a question
-ask list the files in /disk with their sizes    # a command, run if you agree
-agent Write the IP address of MyNOS in /disk/ip.txt
+ask list the files in /home/user with their sizes    # a command, run if you agree
+agent Write the IP address of MyNOS in /home/user/ip.txt
 ```
 
 `agent` carries out a task with tools (commands, files, OCaml programs
@@ -229,7 +229,7 @@ services and programs that are running) and replays a recording on it,
 as arrows through the kernel. `ps` lists the processes and their
 services; Tour has lessons on how an operating system works, each a
 command replayed in the System window with words at each step it explains;
-Files browses `/`, `/tmp` and `/disk` (and says which service
+Files browses `/`, `/tmp` and `/home/user` (and says which service
 serves each); `PROGRAM &` leaves one running, `kill PID` (or the name of
 its service) ends it. The top bar has a tab for each window.
 
@@ -247,7 +247,7 @@ which `tools/run-demo.sh` connects to the host's audio.
 ## Packages
 
 `pkg list` lists the packages, `pkg install NAME` installs one on
-`/disk` (also from the Packages window of the graphical session, and
+`/home/user` (also from the Packages window of the graphical session, and
 the menu's Applications opens them). They are published, each with its
 documentation, in [ctrl-z-bg/mynos-packages](https://github.com/ctrl-z-bg/mynos-packages),
 and built from [`packages/`](packages/). Among them: MyNOS Studio (an

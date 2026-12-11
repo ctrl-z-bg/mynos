@@ -153,7 +153,8 @@ static void describe(int channel)
   wire_writer_init(&w);
   wire_reply_description(&w, FS_PROTOCOL,
     "Files: open, read, write, list and change the files of a file service "
-    "(memrofs: /, read-only; tmpfs: /tmp; fatfs: /disk). This one is memrofs, "
+    "(memrofs: /, read-only; tmpfs: /tmp; fatfs: the disk, /mnt/disk0 and its "
+    "folders /etc, /home, /var, /usr/local). This one is memrofs, "
     "the RAM disk (C, 2002), read-only; its folders are in its files' names "
     "(etc/fstab).",
     requests, sizeof requests / sizeof requests[0]);

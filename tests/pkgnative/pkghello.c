@@ -1,6 +1,6 @@
 /* pkghello: the native package of pkg's tests (tests/pkgnative/package,
    doc/decisions/binary-packages.md). Without arguments: its processor and
-   the first line of its configuration, /disk/.pkghello.conf (copied
+   the first line of its configuration, /etc/.pkghello.conf (copied
    there by pkg); with --service (its service, which pkg starts at the
    install and init at each boot): /tmp/pkghello.svc, then it ends; with
    --serve NAME (the service of pkgsvc, tests/pkgnative/service): NAME
@@ -37,7 +37,7 @@ int main(int argc, char ** argv)
     printf("pkghello: unexpected argument %s\n", argv[1]);
     return 2;
   }
-  if ((f = fopen("/disk/.pkghello.conf", "r")) != NULL) {
+  if ((f = fopen("/etc/.pkghello.conf", "r")) != NULL) {
     if (fgets(line, sizeof line, f) != NULL) line[strcspn(line, "\n")] = 0;
     fclose(f);
   }
