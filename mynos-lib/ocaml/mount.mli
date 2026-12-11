@@ -34,6 +34,6 @@ val call : 'a request -> 'a
 (** To mountd ("mount").
     @raise Ipc.Remote_error ("not_found", "invalid", "denied") *)
 
-val namespace : unit -> int
-(** The caller's namespace: 0, the system's, or the one {!Unshare} gave
-    it or its parent. *)
+(** (The caller's namespace, a number: [ns] asks the kernel,
+    [caml_mynos_namespace]; not here, so that a package using this
+    module needs no primitive of the tree's.) *)

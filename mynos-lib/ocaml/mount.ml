@@ -76,8 +76,3 @@ end
 module I = Ipc.Make (Protocol)
 
 let call r = I.call (I.connect "mount") r
-
-(* the system call (native 47, mynos_namespace): MYNOS_NS_OF, 0 (ours) *)
-external namespace_raw : int -> int -> int -> int = "caml_mynos_namespace"
-
-let namespace () = namespace_raw 0 0 0

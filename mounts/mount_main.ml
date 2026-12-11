@@ -23,6 +23,9 @@ let name, args =
     let n = Filename.basename Sys.argv.(0) in
     Option.value ~default:n (Filename.chop_suffix_opt ~suffix:".byte" n), args
 
+(* our namespace: the kernel's (native 47, MYNOS_NS_OF, 0: ours) *)
+external namespace_raw : int -> int -> int -> int = "caml_mynos_namespace"
+
 let fail fmt = Printf.ksprintf (fun s -> prerr_endline (name ^ ": " ^ s); exit 1) fmt
 
 let call r =
@@ -79,7 +82,7 @@ let () =
   | "umount", [ path ] -> call (Mount.Umount (absolute path))
   | "bind", ([ from; to_ ] | [ "-r"; from; to_ ] as a) ->
     call (Mount.Bind (absolute from, absolute to_, List.hd a = "-r"))
-  | "ns", [] -> Printf.printf "namespace %d\n" (Mount.namespace ()); show_table ()
+  | "ns", [] -> Printf.printf "namespace %d\n" (namespace_raw 0 0 0); show_table ()
   | "ns", "new" :: cmd -> run_in_new cmd
   | "df", ([] | [ "-h" ] as a) -> df (a <> [])
   | "mount", _ -> fail "usage: mount [-r] SERVICE PATH (none: the table)"

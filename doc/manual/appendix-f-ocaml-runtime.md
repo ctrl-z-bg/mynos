@@ -302,7 +302,7 @@ interface (`.mli`) for each module. Its modules, in link order:
 | `Fs` | `fs/1`: the file services (memrofs, tmpfs, fatfs), spoken directly |
 | `Console` | `console/1`: the console services, text console and terminal windows |
 | `Registry` | `registry/1`: the name registry, described and spoken typed |
-| `Mount` | `mount/1`: the mount tables of `mountd` (mount, bind, list, unshare) and the caller's namespace |
+| `Mount` | `mount/1`: the mount tables of `mountd` (mount, bind, list, unshare) |
 | `Net` | `net/1`: the network service: configuration, names, ping, TCP, UDP and TLS sockets |
 | `Json` | JSON values, read and written |
 | `Http` | HTTP/1.1 and HTTPS clients over `Net` |

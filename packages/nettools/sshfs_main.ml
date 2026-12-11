@@ -25,26 +25,26 @@ let fs_error code =
   else if code = Sftp.permission_denied then Fs.denied
   else Fs.invalid
 
-let remove c p = Sftp.check (Sftp.request c Sftp.op_remove (Sftp.str p))
-let rmdir c p = Sftp.check (Sftp.request c Sftp.op_rmdir (Sftp.str p))
-let rename c a b = Sftp.check (Sftp.request c Sftp.op_rename (Sftp.str a ^ Sftp.str b))
+let remove c p = Sftp.check (Sftp.request c Sftp.op_remove (Ssh_wire.str p))
+let rmdir c p = Sftp.check (Sftp.request c Sftp.op_rmdir (Ssh_wire.str p))
+let rename c a b = Sftp.check (Sftp.request c Sftp.op_rename (Ssh_wire.str a ^ Ssh_wire.str b))
 
 let size_of c h =
-  match Sftp.request c Sftp.op_fstat (Sftp.str h) with
+  match Sftp.request c Sftp.op_fstat (Ssh_wire.str h) with
   | 105, r -> Option.value ~default:0 (Sftp.get_attrs r).Sftp.size
   | x -> Sftp.check x; 0
 
 let read c f max =
-  match Sftp.request c Sftp.op_read (Sftp.str f.h ^ Sftp.u64 f.pos ^ Sftp.u32 (min max Fs.io_max)) with
-  | 103, r -> let d = Sftp.get_str r in f.pos <- f.pos + String.length d; d
+  match Sftp.request c Sftp.op_read (Ssh_wire.str f.h ^ Sftp.u64 f.pos ^ Ssh_wire.u32 (min max Fs.io_max)) with
+  | 103, r -> let d = Ssh_wire.get_str r in f.pos <- f.pos + String.length d; d
   | 101, r ->
-    let code = Sftp.get_u32 r in
-    if code = Sftp.eof then "" else raise (Sftp.Error (code, Sftp.get_str r))
+    let code = Ssh_wire.get_u32 r in
+    if code = Sftp.eof then "" else raise (Sftp.Error (code, Ssh_wire.get_str r))
   | x -> Sftp.check x; ""
 
 let write c f d =
   if f.append then f.pos <- size_of c f.h;
-  Sftp.check (Sftp.request c Sftp.op_write (Sftp.str f.h ^ Sftp.u64 f.pos ^ Sftp.str d));
+  Sftp.check (Sftp.request c Sftp.op_write (Ssh_wire.str f.h ^ Sftp.u64 f.pos ^ Ssh_wire.str d));
   f.pos <- f.pos + String.length d;
   String.length d
 
@@ -58,7 +58,7 @@ let serve c ~root ~name =
     Mynos.log (Printf.sprintf "sshfs: %s: the connection ended: %s unmounted" service at);
     exit 0 in
   let handle (type a) _caller (r : a Fs.request) : a =
-    Mutex.protect m (fun () ->
+    Mutex.protect m (fun () : a ->
         try
           match r with
           | Fs.Open (p, flags) ->
