@@ -711,7 +711,11 @@ sec_usb() {
 usb_gui=
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logusb"
-    USB=1 SMP=1 MEM=512 tools/run-qemu.sh "$ocamlrun" \
+    # (a disk of its own, the system's fatfs's: the stick put in later is
+    # another drive, mounted at /mnt/usb0; without one, the stick would be
+    # the disk, as a Pi started from USB has it)
+    cp tests/fat/fat16.img "$tmp/usbdisk.img"
+    DISK=$tmp/usbdisk.img USB=1 SMP=1 MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logusb" \
@@ -1664,6 +1668,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"

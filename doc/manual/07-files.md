@@ -365,3 +365,16 @@ not see:
 This is how an agent will get only the folders it needs
 (`doc/decisions/filesystem.md`).
 
+**Mounted while running.** A USB stick (or a second card) put in while
+MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
+`fatfs` of its own, which the disk's `fatfs` starts when it sees the
+drive; taken out, it is unmounted. Another machine's folder comes at
+`/net/NAME` with `sshfs` (package `nettools`):
+
+```
+  mynos:/$ ls /mnt/usb0
+  photos/
+  mynos:/$ sshfs alice@example.org:projects work &
+  mynos:/$ cat /net/work/notes.txt
+```
+

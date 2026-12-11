@@ -155,6 +155,24 @@ SFTP's times and modes are not kept on MyNOS, and files stop at 1 GB.
 Until 1.9, a file copied into MyNOS over a longer one kept that one's end,
 and a disk that filled up could go unsaid: copy such files again.
 
+### Another machine's files in MyNOS: sshfs
+
+`sshfs` (1.12; mynos-ewyy.3) mounts a folder of another machine, over
+SFTP, at `/net/NAME`: every program reads and writes it as its own
+files, while `sshfs` runs (in the background, with `&`):
+
+```
+sshfs alice@example.org:projects work &      its projects at /net/work
+ls /net/work; edit /net/work/notes.txt
+sshfs -u work                                 unmounted, sshfs ended
+```
+
+Login as `ssh`'s: keys (`-i`), then the password; `-P` another port. The
+folder is the user's home if none is named. Each request goes over the
+connection as SFTP's (open, read and write at a position, a folder's
+names and sizes, remove, mkdir, rmdir, rename); the space free is not
+known (`df` says 0). When the connection ends, `/net/NAME` goes with it.
+
 ## Services of another MyNOS: ipcd
 
 Every MyNOS service speaks a typed protocol; `ipcd` carries its messages

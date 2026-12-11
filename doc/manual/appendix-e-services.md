@@ -414,6 +414,12 @@ sectors through `ata0`, or `vblk0` when there is no ATA disk, which it
 waits for at start (100 attempts, 0.1 s apart). If none comes there is no disk: fatfs logs it and ends with
 code 0, and there is no `/home/user`.
 
+- *Other drives* (mynos-ewyy.3): `fatfs.byte DEVICE` serves that block
+  service only, as `fatfs-DEVICE`, and mounts it at `/mnt/DEVICE`. The
+  disk's `fatfs` looks every two seconds for `usb0`-`usb3` and `sd1`
+  (not its own): each with a FAT volume gets a `fatfs` of its own. That
+  one reads the drive's first sector every two seconds; three failures
+  in a row (umsd: "the drive was removed"), it unmounts and ends.
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
   directories, 8.3 names with Windows NT's lower-case flags, VFAT long
   names; names compared without regard to case.

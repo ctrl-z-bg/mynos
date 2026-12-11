@@ -3,8 +3,8 @@
 - **Issues:** mynos-ewyy (epic), its children below; mynos-rvp5 (sshfs)
 - **Date:** 2026-12-11
 - **Status:** accepted (the owner, on the RFC written with him,
-  2026-12-10/11); steps 1 and 2 built on branch `fs` (mynos-ewyy.1, .2,
-  2026-12-11: decisions 2-6), the rest not yet
+  2026-12-10/11); steps 1, 2 and 3 built on branch `fs` (mynos-ewyy.1-.3,
+  2026-12-11: decisions 2-6, sticks and sshfs), the rest not yet
 - **Replaces:** libmynos's fixed table (`mynos-lib/src/fileio.c`,
   `resolve`: `/tmp` tmpfs, `/disk` fatfs, the rest memrofs) and the
   configuration scattered in `/disk`

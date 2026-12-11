@@ -4897,4 +4897,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `df` and the FAT case rule read the mount table instead of a list of
   their own. A disk made before this has none of the folders: the day
   of the change makes new disks and publishes the packages again.
+- **2026-12-11** — Mounted while running (mynos-ewyy.3, on branch `fs`):
+  the disk's `fatfs` starts a `fatfs` of its own for each drive that
+  comes after it (`fatfs.byte usb0`, at `/mnt/usb0`; unmounted when the
+  drive is taken out); `sshfs` (nettools 1.12) mounts another machine's
+  folder over SFTP at `/net/NAME` (`sshfs -u NAME`), mynos-rvp5's second
+  part. `Mount` no longer has the namespace primitive (`ns` has it), so
+  that packages may use it. The suite: a stick put in and taken out on
+  aarch64's USB boot (QEMU's monitor), and the machine mounted on itself
+  with sshfs in the IPC boot. Whole suite on `fs` for steps 2 and 3: all
+  passed but the new checks, whose lines did not reach the log and whose
+  USB boot had no disk of its own (the stick became the disk); both
+  fixed and checked again (lanes b and j); x86_64's spawn, at its 120 s.
 
