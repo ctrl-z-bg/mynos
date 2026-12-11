@@ -1605,7 +1605,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte ::/home/user/proj/fsdirect.byte"
     NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1647,6 +1647,21 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte sshfs -u self; [ -d /net/self ] || echo unmounted-$((6 * 7))\n'
     sleep $((3 * slow))
+    # a confined command (mynos-ewyy.4: ns -p task, an agent's task's
+    # profile): its project read and written, /etc/secrets not there; and
+    # fs/1 spoken to fatfs directly, past the mount table (fsdirect):
+    # fatfs's own check refuses the same (Fsguard); unconfined, allowed
+    ck() { tools/type-keys.py "$tmp/mon-ipc" "$1"; sleep $((2 * slow)); }
+    ck 'echo s3cret > /etc/secrets/x; echo here > /home/user/proj/in.txt\n'
+    ck 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?\n'
+    ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w\n'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte\n'
+    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done\n'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
@@ -1668,7 +1683,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3339,6 +3354,18 @@ PY
     expect "sshfs: /home/user at /net/self"            # sshfs over its own sshd (mynos-ewyy.3)
     expect "sftp-42"                                  # written there, read here
     expect "unmounted-42"                             # sshfs -u: /net/self gone
+    # confined (ns -p task: an agent's task's namespace; mynos-ewyy.4)
+    expect "sec-1"                                     # /etc/secrets not there
+    expect "prj-0"                                     # its project
+    expect "fsdirect: etc/secrets/x: denied"           # fatfs's own check
+    expect "fsdirect: home/user/proj/../../../etc/secrets/x: denied"
+    expect "fsdirect: home/user/proj/in.txt: ok"
+    expect "fsdirect: home/user/proj/new.txt: ok"      # written there
+    expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
+    expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
+    if expect_count "fsdirect: etc/secrets/x: ok" 1; then echo "ok    fsdirect: unconfined, the secret read"
+    else echo "FAIL  fsdirect: unconfined, the secret read"; fail=1; fi
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
     expect "wg: wg genkey | wg pubkey: a key"

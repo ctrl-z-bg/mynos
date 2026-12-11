@@ -1,0 +1,53 @@
+(* A file service's check of its callers: see fsguard.mli. *)
+
+external namespace_raw : int -> int -> int -> int = "caml_mynos_namespace"
+
+let ns_of pid = namespace_raw 0 pid 0                  (* MYNOS_NS_OF *)
+let generation ns = namespace_raw 2 ns 1               (* MYNOS_NS_GENERATION of ns *)
+
+let clean = Mount.clean
+
+let ask_view pid service = Mount.call (Mount.View (pid, service))
+
+(* namespace -> (generation, confined, its folders) *)
+let cache : (int, int * bool * (string * bool * bool) list) Hashtbl.t = Hashtbl.create 8
+let lock = Mutex.create ()
+
+let seen pid service ns =
+  let gen = generation ns in
+  match Mutex.protect lock (fun () -> Hashtbl.find_opt cache ns) with
+  | Some (g, c, l) when g = gen -> (c, l)
+  | _ ->
+    let c, l = try ask_view pid service with _ -> (true, []) in
+    Mutex.protect lock (fun () -> Hashtbl.replace cache ns (gen, c, l));
+    (c, l)
+
+let inside root name = root = "" || name = root || String.starts_with ~prefix:(root ^ "/") name
+
+let check caller ~service name ~write =
+  let pid = caller.Ipc.pid in
+  let ns = ns_of pid in
+  if ns > 0 then begin
+    let confined, folders = seen pid service ns in
+    if confined then begin
+      let name = clean name in
+      match List.fold_left (fun best ((root, _, _) as f) ->
+          if inside root name then
+            match best with
+            | Some (r, _, _) when String.length r >= String.length root -> best
+            | _ -> Some f
+          else best) None folders with
+      | None | Some (_, _, true) -> Fs.fail Fs.denied
+      | Some (_, ro, false) -> if write && ro then Fs.fail Fs.read_only
+    end
+  end
+
+let changes = Fs.(o_write lor o_creat lor o_trunc lor o_append)
+
+let guard (type a) caller ~service (r : a Fs.request) =
+  match r with
+  | Fs.Open (name, flags) -> check caller ~service name ~write:(flags land changes <> 0)
+  | Fs.List name -> check caller ~service name ~write:false
+  | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name -> check caller ~service name ~write:true
+  | Fs.Rename (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
+  | _ -> ()

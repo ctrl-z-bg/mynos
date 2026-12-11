@@ -57,7 +57,10 @@ let serve c ~root ~name =
     (try Mount.call (Mount.Umount at) with _ -> ());
     Mynos.log (Printf.sprintf "sshfs: %s: the connection ended: %s unmounted" service at);
     exit 0 in
-  let handle (type a) _caller (r : a Fs.request) : a =
+  let handle (type a) caller (r : a Fs.request) : a =
+    (* a confined caller (an agent's task): what its namespace shows only
+       (mynos-ewyy.4) *)
+    Fsguard.guard caller ~service r;
     Mutex.protect m (fun () : a ->
         try
           match r with

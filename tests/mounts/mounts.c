@@ -8,6 +8,8 @@
                                 a name in it, a grandchild that inherits
                                 them; then it tells PORT and waits
      mounts inherit             the grandchild: sees its parent's
+     mounts confine PORT        a child confined by profile t (mynos-ewyy.4):
+                                its checks, then it tells PORT and waits
 */
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,6 +80,85 @@ static int listed(const char * dir, const char * name)
   return yes;
 }
 
+/* confine: (profile, [(name, value)]) -> the namespace's number */
+static long long confine(const char * profile, const char * var, const char * value)
+{
+  int port = mynos_registryLookUp(MOUNT_SERVICE), c;
+  long long v = -1;
+  mynos_msg_t * msg;
+  wire_writer w;
+  wire_reader r;
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, MOUNT_PROTOCOL);
+  wire_put_int(&w, MOUNT_CONFINE);
+  wire_put_cstring(&w, profile);
+  wire_put_int(&w, 1);
+  wire_put_cstring(&w, var);
+  wire_put_cstring(&w, value);
+  if (mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 0) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) v = wire_get_int(&r);
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  return v;
+}
+
+/* the confined child: a bit for each check that failed */
+static int child_confined(int port)
+{
+  int bad = 0, c;
+  mynos_msg_t * msg;
+  if (confine("t", "PROJECT", "/") <= 0) bad |= 1;
+  if (!can_open("/mounts")) bad |= 2;                       /* / read-only, there */
+  if (can_open("/etc/fstab")) bad |= 4;                     /* hidden */
+  if (!can_open("/p/mounts")) bad |= 8;                     /* $PROJECT at /p */
+  if (mreq(MOUNT_UMOUNT, "/etc/fstab", NULL, 0, NULL) == 0 || can_open("/etc/fstab")) bad |= 16;
+  if (mreq(MOUNT_MOUNT, "/x", "memrofs", 1, NULL) == 0) bad |= 32;  /* asked: no approvalsd */
+  if ((c = mynos_connectToPort(port)) < 0) return 64 | bad;
+  mynos_send(c, &bad, sizeof bad, 0);
+  if (mynos_recv(c, &msg, 0, 0) >= 0) mynos_freeMsg(&msg);
+  mynos_freeChannel(c);
+  return bad;
+}
+
+/* view: (pid, service) -> confined, the count of folders, one hidden */
+static int view_of(int pid, const char * service, int * folders, int * hidden)
+{
+  int port = mynos_registryLookUp(MOUNT_SERVICE), c, confined = -1;
+  mynos_msg_t * msg;
+  wire_writer w;
+  wire_reader r;
+  *folders = *hidden = 0;
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, MOUNT_PROTOCOL);
+  wire_put_int(&w, MOUNT_VIEW);
+  wire_put_int(&w, pid);
+  wire_put_cstring(&w, service);
+  if (mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 0) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) {
+      long long n, i;
+      char root[MOUNT_PATHMAX];
+      confined = wire_get_bool(&r);
+      n = wire_get_int(&r);
+      for (i = 0; i < n && !r.error; i++) {
+        wire_get_cstring(&r, root, sizeof root);
+        wire_get_bool(&r);
+        *hidden += wire_get_bool(&r);
+        (*folders)++;
+      }
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  return confined;
+}
+
 /* the grandchild: its parent's namespace, mount and name */
 static int inherit(void)
 {
@@ -118,6 +199,7 @@ int main(int argc, char ** argv)
 
   if (argc > 1 && !strcmp(argv[1], "inherit")) return inherit();
   if (argc > 2 && !strcmp(argv[1], "ns")) return child_ns(atoi(argv[2]));
+  if (argc > 2 && !strcmp(argv[1], "confine")) return child_confined(atoi(argv[2]));
 
   /* mountd up: the boot's order is not ours to know */
   for (fd = 0; fd < 300 && mynos_registryLookUp(MOUNT_SERVICE) < 0; fd++) mynos_sleep(10000);
@@ -167,6 +249,31 @@ int main(int argc, char ** argv)
     check("its name is not seen here", mynos_registryLookUp("mounts-ns") < 0);
     if (c >= 0) { mynos_send(c, "x", 1, 0); mynos_freeChannel(c); }
     check("the child ended well",
+          pid >= 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    mynos_freePort(port);
+  }
+
+  /* a child confined by a profile (mynos-ewyy.4) */
+  {
+    int port = mynos_allocPort(), c, pid, status = -1, bad = -1, folders, hidden;
+    char p[16];
+    char * args[] = { "mounts", "confine", p, NULL };
+    mynos_msg_t * msg;
+    snprintf(p, sizeof p, "%d", port);
+    pid = mynos_spawn("mounts", args, NULL);
+    c = pid >= 0 ? mynos_listenPort(port) : -1;
+    if (c >= 0 && mynos_recv(c, &msg, 0, 10000) >= 0) {
+      memcpy(&bad, msg->start, sizeof bad);
+      mynos_freeMsg(&msg);
+    }
+    check("confined (profile t): / read-only there, $PROJECT at /p", c >= 0 && !(bad & (1 | 2 | 8)));
+    check("its /etc/fstab hidden, and kept hidden (no umount)", c >= 0 && !(bad & (4 | 16)));
+    check("a mount there asked of a person: none, refused", c >= 0 && !(bad & 32));
+    check("view: confined, memrofs's folders, one hidden",
+          view_of(pid, "memrofs", &folders, &hidden) == 1 && folders >= 3 && hidden == 1);
+    check("view: this namespace, not confined", view_of(getpid(), "memrofs", &folders, &hidden) == 0);
+    if (c >= 0) { mynos_send(c, "x", 1, 0); mynos_freeChannel(c); }
+    check("the confined child ended well",
           pid >= 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     mynos_freePort(port);
   }

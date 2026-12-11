@@ -9,6 +9,18 @@ type _ request =
   | List : entry list request
   | Resolve : string -> (string * string * bool) request
   | Unshare : int request
+  | Confine : string * (string * string) list -> int request
+  | View : int * string -> (bool * (string * bool * bool) list) request
+  | Profile : string * (string * string) list -> entry list request
+
+let clean name =
+  let parts = String.split_on_char '/' name in
+  let rec go acc = function
+    | [] -> List.rev acc
+    | ("" | ".") :: rest -> go acc rest
+    | ".." :: rest -> go (match acc with _ :: a -> a | [] -> []) rest
+    | p :: rest -> go (p :: acc) rest in
+  String.concat "/" (go [] parts)
 
 let path = Wire.(field "path" string)
 let mount_args = Wire.(triple path (field "service" string) (field "ro" bool))
@@ -19,6 +31,11 @@ let entry =
           (pair (pair path (field "service" string)) (pair (field "root" string) (field "ro" bool))))
 let entries = Wire.list entry
 let resolved = Wire.(triple (field "service" string) (field "name" string) (field "ro" bool))
+let profile_args =
+  Wire.(pair (field "profile" string) (list (pair (field "name" string) (field "value" string))))
+let view_args = Wire.(pair (field "pid" int) (field "service" string))
+let view_reply =
+  Wire.(pair (field "confined" bool) (list (triple (field "root" string) (field "ro" bool) (field "hidden" bool))))
 
 module Protocol = struct
   let id = "mount/1"
@@ -40,7 +57,16 @@ module Protocol = struct
         path resolved;
       request 5 "unshare"
         "A namespace of the caller's own, a copy of the one it had (its children's too \
-         from now on): its number." Wire.unit Wire.int ]
+         from now on): its number." Wire.unit Wire.int;
+      request 6 "confine"
+        "The caller in a confined namespace made from a profile (/etc/profiles): what the \
+         file services let it reach; a mount or a bind there is asked of a person. Its \
+         number." profile_args Wire.int;
+      request ~safe:true 7 "view"
+        "What a process's namespace sees of a service (the folders of it there): for the \
+         file services' checks." view_args view_reply;
+      request ~safe:true 8 "profile" "The table a confined namespace would have."
+        profile_args entries ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -53,6 +79,9 @@ module Protocol = struct
     | List -> Wire.write w Wire.int 3; Wire.write w Wire.unit ()
     | Resolve p -> Wire.write w Wire.int 4; Wire.write w path p
     | Unshare -> Wire.write w Wire.int 5; Wire.write w Wire.unit ()
+    | Confine (p, v) -> Wire.write w Wire.int 6; Wire.write w profile_args (p, v)
+    | View (pid, s) -> Wire.write w Wire.int 7; Wire.write w view_args (pid, s)
+    | Profile (p, v) -> Wire.write w Wire.int 8; Wire.write w profile_args (p, v)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -62,6 +91,9 @@ module Protocol = struct
     | 3 -> Wire.read r Wire.unit; Request List
     | 4 -> Request (Resolve (Wire.read r path))
     | 5 -> Wire.read r Wire.unit; Request Unshare
+    | 6 -> let p, v = Wire.read r profile_args in Request (Confine (p, v))
+    | 7 -> let pid, s = Wire.read r view_args in Request (View (pid, s))
+    | 8 -> let p, v = Wire.read r profile_args in Request (Profile (p, v))
     | n -> raise (Wire.Error (Printf.sprintf "mount: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -71,6 +103,9 @@ module Protocol = struct
     | List -> entries
     | Resolve _ -> resolved
     | Unshare -> Wire.int
+    | Confine _ -> Wire.int
+    | View _ -> view_reply
+    | Profile _ -> entries
 end
 
 module I = Ipc.Make (Protocol)

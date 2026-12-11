@@ -177,7 +177,8 @@ int mynos_signal(int pid, int sig);
    process's namespace is a number, its parent's at spawn and fork, and
    mountd keeps a mount table for each. MYNOS_NS_OF: pid's (0: ours);
    MYNOS_NS_SET: pid's set to b (mountd's: MYNOS_PRIV_NS); MYNOS_NS_GENERATION:
-   a number that changes with our namespace's mount table (libmynos asks
+   a number that changes with our namespace's mount table (with b = 1,
+   namespace a's: a service's cache of what its callers see) (libmynos asks
    mountd for its table again then; a change in another namespace may
    change it too, rarely); MYNOS_NS_CHANGED: namespace a's table changed
    (MYNOS_PRIV_NS). A number, 0 or an error */

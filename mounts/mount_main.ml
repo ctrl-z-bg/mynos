@@ -9,6 +9,13 @@
      ns new [COMMAND ARGS...]   a namespace of our own, a copy of this one,
                                 for COMMAND (sh's; without one, a shell):
                                 what it mounts or binds stays in it
+     ns -p PROFILE [NAME=VALUE...] [COMMAND ARGS... | -- PROGRAM ARGS...]
+                                confined (mynos-ewyy.4): a namespace made
+                                from /etc/profiles/PROFILE ($NAMEs given),
+                                where the file services let COMMAND reach
+                                its table only and a mount or a bind is
+                                asked of a person; after --, PROGRAM run
+                                itself (a .byte by ocamlrun), not by sh
      df [-h]                    each mount's service: size, used, free
 
    They ask mountd (Mount, mount/1). The paths are made absolute against
@@ -62,17 +69,31 @@ let df h =
       | exception _ -> Printf.eprintf "df: %s (%s): no answer\n" e.service e.path)
     (List.filter (fun (e : Mount.entry) -> e.root = "") (call Mount.List))
 
-(* a command of sh's in the new namespace (a shell without one); its exit
-   status ours *)
-let run_in_new args =
-  let id = call Mount.Unshare in
+(* a command of sh's in the new namespace (a shell without one), or a
+   program itself (after --); its exit status ours *)
+let run_in id args =
   let argv = match args with
+    | "--" :: prog :: rest ->
+      if Filename.check_suffix prog ".byte" then Array.of_list ("ocamlrun" :: prog :: rest)
+      else Array.of_list (prog :: rest)
     | [] -> [| "ocamlrun"; "/sh.byte" |]
     | cmd -> [| "ocamlrun"; "/sh.byte"; "-c"; String.concat " " cmd |] in
   if args = [] then Printf.printf "ns: namespace %d (exit: back to the one before)\n%!" id;
-  match Mynos.wait (Mynos.spawn "ocamlrun" argv) with
+  match Mynos.wait (Mynos.spawn argv.(0) argv) with
   | Mynos.Exited n -> exit n
   | Mynos.Signaled s -> exit (128 + s)
+
+let run_in_new args = run_in (call Mount.Unshare) args
+
+(* ns -p PROFILE NAME=VALUE... [COMMAND]: confined *)
+let run_confined profile args =
+  let rec vars acc = function
+    | a :: rest when a <> "--" && String.contains a '=' ->
+      let i = String.index a '=' in
+      vars ((String.sub a 0 i, String.sub a (i + 1) (String.length a - i - 1)) :: acc) rest
+    | rest -> List.rev acc, rest in
+  let vs, cmd = vars [] args in
+  run_in (call (Mount.Confine (profile, vs))) cmd
 
 let () =
   match name, args with
@@ -84,10 +105,11 @@ let () =
     call (Mount.Bind (absolute from, absolute to_, List.hd a = "-r"))
   | "ns", [] -> Printf.printf "namespace %d\n" (namespace_raw 0 0 0); show_table ()
   | "ns", "new" :: cmd -> run_in_new cmd
+  | "ns", "-p" :: profile :: rest -> run_confined profile rest
   | "df", ([] | [ "-h" ] as a) -> df (a <> [])
   | "mount", _ -> fail "usage: mount [-r] SERVICE PATH (none: the table)"
   | "umount", _ -> fail "usage: umount PATH"
   | "bind", _ -> fail "usage: bind [-r] FROM TO"
-  | "ns", _ -> fail "usage: ns [new [COMMAND ARGS...]]"
+  | "ns", _ -> fail "usage: ns [new [COMMAND ARGS...] | -p PROFILE [NAME=VALUE...] [COMMAND | -- PROGRAM ARGS]]"
   | "df", _ -> fail "usage: df [-h]"
   | _ -> fail "called as mount, umount, bind, ns or df"

@@ -30,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_mount.h>
@@ -39,12 +41,24 @@ struct entry {
   char service[64];
   char root[MOUNT_PATHMAX];       /* inside the service: "" its root */
   int ro;
+  int hidden;                     /* nothing there (a profile's hide):
+                                     service and root say what it hides */
 };
 
+/* a namespace; confined: made from a profile (mynos-ewyy.4: an agent's
+   task), the file services let its processes reach only what its table
+   shows (view), and a mount or a bind in it is asked of a person
+   (approvalsd) */
 struct ns {
   int id, used, n;
+  int confined;
+  char profile[32];
   struct entry e[MOUNT_MAX];
 };
+
+/* the requests are served one at a time; an approval waited for in a
+   thread of its own, which takes this to change the tables */
+static pthread_mutex_t tables = PTHREAD_MUTEX_INITIALIZER;
 
 #define NAMESPACES 32
 static struct ns spaces[NAMESPACES];
@@ -100,7 +114,7 @@ static struct entry * resolve(struct ns * s, const char * p, char * name, int si
   struct entry * e = longest(s, p);
   const char * rest;
   int l;
-  if (!e) return NULL;
+  if (!e || e->hidden) return NULL;
   l = strlen(e->path);
   rest = p + l + (l > 0 && p[l] == '/');
   if (strlen(e->root) + 1 + strlen(rest) >= (size_t)size) return NULL;
@@ -182,6 +196,22 @@ static const char * add(struct ns * s, const char * path, const char * service,
   strcpy(e->service, service);
   strcpy(e->root, root);
   e->ro = ro;
+  e->hidden = 0;
+  return "";
+}
+
+/* nothing at path (clean) any more: what it was is kept, for view */
+static const char * hide(struct ns * s, const char * path)
+{
+  char name[MOUNT_PATHMAX];
+  struct entry * e = resolve(s, path, name, sizeof name);
+  char service[64], root[MOUNT_PATHMAX];
+  const char * err;
+  if (!e) return "";                      /* nothing there already */
+  strcpy(service, e->service);
+  strcpy(root, name);
+  if ((err = add(s, path, service, root, 1))[0]) return err;
+  longest(s, path)->hidden = 1;
   return "";
 }
 
@@ -209,6 +239,9 @@ static const char * do_umount(struct ns * s, const char * path)
   if (clean(path, p, sizeof p) < 0) return "invalid: the path is too long";
   for (i = 0; i < s->n; i++)
     if (!strcmp(s->e[i].path, p)) {
+      /* a confined namespace's hide stays: without it, what it hides
+         would show (/etc/secrets under /etc) */
+      if (s->confined && s->e[i].hidden) return "denied: hidden by the namespace's profile";
       s->e[i] = s->e[--s->n];
       return "";
     }
@@ -252,6 +285,157 @@ static void read_fstab(void)
   fclose(f);
 }
 
+/* ---- profiles (mynos-ewyy.4) ----
+
+   /etc/profiles/NAME on the RAM disk, read at start: a confined
+   namespace's table, in fstab's words (SERVICE PATH [ro], bind FROM TO
+   [ro]) and one more, hide PATH (nothing there: /etc/secrets for an
+   agent's task). $NAME in a line is a variable the request gives
+   (PROJECT, TASK). A bind's FROM is looked up in the asker's table: a
+   confined namespace confines further only. */
+
+#define PROFILES 16
+#define PROFILE_MAX 2048
+static struct { char name[32]; char text[PROFILE_MAX]; } profiles[PROFILES];
+static int nprofiles;
+
+static void read_profiles(void)
+{
+  DIR * d = opendir("/etc/profiles");
+  struct dirent * de;
+  if (!d) return;
+  while ((de = readdir(d)) != NULL && nprofiles < PROFILES) {
+    char path[300];
+    FILE * f;
+    size_t n;
+    if (de->d_name[0] == '.' || strlen(de->d_name) >= sizeof profiles[0].name) continue;
+    snprintf(path, sizeof path, "/etc/profiles/%s", de->d_name);
+    if ((f = fopen(path, "r")) == NULL) continue;
+    n = fread(profiles[nprofiles].text, 1, PROFILE_MAX - 1, f);
+    fclose(f);
+    profiles[nprofiles].text[n] = 0;
+    strcpy(profiles[nprofiles].name, de->d_name);
+    nprofiles++;
+  }
+  closedir(d);
+}
+
+struct var { char name[32]; char value[MOUNT_PATHMAX]; };
+
+/* a word with its $NAMEs replaced; -1 if a variable is not given */
+static int expand(const char * w, char * out, int size, struct var * v, int nv)
+{
+  int len = 0;
+  while (*w) {
+    if (*w == '$') {
+      int k, n = 0;
+      w++;
+      while (w[n] == '_' || (w[n] >= 'A' && w[n] <= 'Z') || (w[n] >= 'a' && w[n] <= 'z') ||
+             (w[n] >= '0' && w[n] <= '9')) n++;
+      for (k = 0; k < nv; k++)
+        if ((int)strlen(v[k].name) == n && !strncmp(v[k].name, w, n)) break;
+      if (k == nv) return -1;
+      if (len + (int)strlen(v[k].value) >= size) return -1;
+      strcpy(out + len, v[k].value);
+      len += strlen(v[k].value);
+      w += n;
+    } else {
+      if (len + 1 >= size) return -1;
+      out[len++] = *w++;
+    }
+  }
+  out[len] = 0;
+  return 0;
+}
+
+/* namespace t made from profile name, its binds from s's table: "" or
+   an error */
+static const char * build(struct ns * t, struct ns * s, const char * name, struct var * v, int nv)
+{
+  static char text[PROFILE_MAX];
+  char * line, * save;
+  int k;
+  for (k = 0; k < nprofiles && strcmp(profiles[k].name, name); k++) ;
+  if (k == nprofiles) return "not_found: no such profile (/etc/profiles)";
+  strcpy(text, profiles[k].text);
+  t->n = 0;
+  t->confined = 1;
+  snprintf(t->profile, sizeof t->profile, "%s", name);
+  for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+    char * w[4], x[4][MOUNT_PATHMAX];
+    int n = 0, i;
+    const char * err = "";
+    char * p = line;
+    while (n < 4) {
+      while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+      if (!*p || *p == '#') break;
+      w[n++] = p;
+      while (*p && *p != ' ' && *p != '\t' && *p != '\r') p++;
+      if (*p) *p++ = 0;
+    }
+    if (n == 0) continue;
+    for (i = 0; i < n; i++)
+      if (expand(w[i], x[i], MOUNT_PATHMAX, v, nv) < 0) return "invalid: a variable of the profile not given";
+    if (!strcmp(x[0], "bind") && (n == 3 || (n == 4 && !strcmp(x[3], "ro")))) {
+      char f[MOUNT_PATHMAX], to[MOUNT_PATHMAX], inside[MOUNT_PATHMAX];
+      struct entry * e;
+      if (clean(x[1], f, sizeof f) < 0 || clean(x[2], to, sizeof to) < 0) return "invalid: a path too long";
+      if ((e = resolve(s, f, inside, sizeof inside)) == NULL) continue;   /* not there: nothing */
+      err = add(t, to, e->service, inside, n == 4 || e->ro);
+    } else if (!strcmp(x[0], "hide") && n == 2) {
+      char h[MOUNT_PATHMAX];
+      if (clean(x[1], h, sizeof h) < 0) return "invalid: a path too long";
+      err = hide(t, h);
+    } else if (n >= 2 && x[1][0] == '/' && (n == 2 || (n == 3 && !strcmp(x[2], "ro")))) {
+      err = do_mount(t, x[1], x[0], n == 3);
+    } else err = "invalid: a line of the profile";
+    if (err[0]) return err;
+  }
+  return "";
+}
+
+/* the variables of a request: L<(name:S,value:S)> */
+static int get_vars(wire_reader * r, struct var * v, int max)
+{
+  long long n = wire_get_int(r), i;
+  if (r->error || n < 0 || n > max) return -1;
+  for (i = 0; i < n; i++) {
+    wire_get_cstring(r, v[i].name, sizeof v[i].name);
+    wire_get_cstring(r, v[i].value, sizeof v[i].value);
+  }
+  return r->error ? -1 : (int)n;
+}
+
+/* ---- a person asked (approvalsd, approvals/1's ask) ---- */
+
+/* 1: yes; 0: no, or no approvalsd */
+static int approved(const char * asker, const char * action)
+{
+  int port = mynos_registryLookUp("approvals"), c, yes = 0;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "approvals/1");
+  wire_put_int(&w, 0);                    /* ask */
+  wire_put_cstring(&w, asker);
+  wire_put_cstring(&w, "its mount table (mountd)");
+  wire_put_cstring(&w, action);
+  wire_put_float(&w, 0.);                 /* as long as it takes */
+  if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 0) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0 && wire_get_bool(&r)) {
+      long long a = wire_get_int(&r);
+      yes = !r.error && (a == 0 || a == 2);   /* yes, all */
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  return yes;
+}
+
 /* ---- mount/1 ---- */
 
 static void send_reply(int channel, wire_writer * w)
@@ -293,6 +477,15 @@ static const wire_request_doc requests[] = {
   { 0, "unshare", "U", "I",
     "A namespace of the caller's own, a copy of the one it had (its children's too "
     "from now on): its number." },
+  { 0, "confine", "(profile:S,vars:L<(name:S,value:S)>)", "I",
+    "The caller in a confined namespace made from a profile (/etc/profiles): what the "
+    "file services let it reach; a mount or a bind there is asked of a person. Its "
+    "number." },
+  { 1, "view", "(pid:I,service:S)", "(confined:B,L<(root:S,ro:B,hidden:B)>)",
+    "What a process's namespace sees of a service (the folders of it there): for the "
+    "file services' checks." },
+  { 1, "profile", "(profile:S,vars:L<(name:S,value:S)>)", "L<((path:S,service:S),(root:S,ro:B))>",
+    "The table a confined namespace would have." },
 };
 
 static void describe(int channel)
@@ -318,10 +511,62 @@ static void list(int channel, struct ns * s)
     char p[MOUNT_PATHMAX + 1];
     snprintf(p, sizeof p, "/%s", s->e[i].path);
     wire_put_cstring(&w, p);
-    wire_put_cstring(&w, s->e[i].service);
+    wire_put_cstring(&w, s->e[i].hidden ? "-" : s->e[i].service);   /* (hidden: nothing) */
     wire_put_cstring(&w, s->e[i].root);
     wire_put_bool(&w, s->e[i].ro);
   }
+  send_reply(channel, &w);
+}
+
+/* a mount or a bind asked from a confined namespace: a person says yes
+   first, in a thread of its own (the others go on meanwhile) */
+struct asked {
+  int channel, ns, peer, kind, ro;
+  char a[MOUNT_PATHMAX], b[MOUNT_PATHMAX], profile[32];
+};
+
+static void * ask_thread(void * arg)
+{
+  struct asked * q = arg;
+  char asker[96], action[2 * MOUNT_PATHMAX + 64];
+  struct ns * s;
+  snprintf(asker, sizeof asker, "pid %d, confined (profile %s, namespace %d)", q->peer, q->profile, q->ns);
+  if (q->kind == MOUNT_MOUNT)
+    snprintf(action, sizeof action, "mount %s at %s%s", q->b, q->a, q->ro ? ", read-only" : "");
+  else
+    snprintf(action, sizeof action, "bind %s at %s%s", q->a, q->b, q->ro ? ", read-only" : "");
+  if (!approved(asker, action)) {
+    reply_error(q->channel, "denied: not allowed (approvals)");
+  } else {
+    pthread_mutex_lock(&tables);
+    s = find_ns(q->ns);
+    if (!s) reply_error(q->channel, "not_found: the namespace is gone");
+    else reply_done(q->channel, s, q->kind == MOUNT_MOUNT ? do_mount(s, q->a, q->b, q->ro)
+                                                         : do_bind(s, q->a, q->b, q->ro));
+    pthread_mutex_unlock(&tables);
+  }
+  mynos_freeChannel(q->channel);
+  free(q);
+  return NULL;
+}
+
+/* what namespace s sees of a service: its folders there, read-only,
+   hidden (the service's check: Fsguard) */
+static void view(int channel, struct ns * s, const char * service)
+{
+  wire_writer w;
+  int i, n = 0;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_bool(&w, s->confined);
+  for (i = 0; i < s->n; i++) n += !strcmp(s->e[i].service, service);
+  wire_put_int(&w, n);
+  for (i = 0; i < s->n; i++)
+    if (!strcmp(s->e[i].service, service)) {
+      wire_put_cstring(&w, s->e[i].root);
+      wire_put_bool(&w, s->e[i].ro);
+      wire_put_bool(&w, s->e[i].hidden);
+    }
   send_reply(channel, &w);
 }
 
@@ -334,9 +579,10 @@ static void serve(int channel)
   long long kind;
   struct ns * s;
   char a[MOUNT_PATHMAX], b[MOUNT_PATHMAX];
-  int peer;
+  int peer, kept = 0;
 
   if (mynos_recv(channel, &msg, 0, 1000) < 0) { mynos_freeChannel(channel); return; }
+  pthread_mutex_lock(&tables);
   peer = mynos_channelPeer(channel);
   s = ns_of(peer);
   wire_reader_init(&r, msg->start, msg->size);
@@ -352,6 +598,16 @@ static void serve(int channel)
     wire_get_cstring(&r, b, sizeof b);
     ro = wire_get_bool(&r);
     if (r.error) { reply_error(channel, "invalid: (path, service, ro), names of 255 bytes at most"); break; }
+    if (s->confined) {                    /* asked of a person first */
+      struct asked * q = calloc(1, sizeof *q);
+      pthread_t t;
+      if (!q) { reply_error(channel, "invalid: no memory"); break; }
+      q->channel = channel; q->ns = s->id; q->peer = peer; q->kind = kind; q->ro = ro;
+      strcpy(q->a, a); strcpy(q->b, b); strcpy(q->profile, s->profile);
+      if (pthread_create(&t, NULL, ask_thread, q) == 0) { pthread_detach(t); kept = 1; }
+      else { free(q); reply_error(channel, "invalid: no thread to ask"); }
+      break;
+    }
     reply_done(channel, s, kind == MOUNT_MOUNT ? do_mount(s, a, b, ro) : do_bind(s, a, b, ro));
     break;
   }
@@ -399,11 +655,48 @@ static void serve(int channel)
     }
     break;
   }
+  case MOUNT_CONFINE: case MOUNT_PROFILE: {
+    static struct var v[8];
+    static struct ns t;
+    int nv;
+    const char * err;
+    wire_get_cstring(&r, a, sizeof a);
+    if (r.error || (nv = get_vars(&r, v, 8)) < 0) { reply_error(channel, "invalid: (profile, variables)"); break; }
+    if ((err = build(&t, s, a, v, nv))[0]) { reply_error(channel, err); break; }
+    if (kind == MOUNT_PROFILE) { list(channel, &t); break; }
+    {
+      struct ns * u = new_ns(&t);
+      if (!u) { reply_error(channel, "invalid: too many namespaces"); break; }
+      if (mynos_namespace(MYNOS_NS_SET, peer, u->id) < 0) {
+        u->used = 0;
+        reply_error(channel, "denied: mountd cannot change namespaces (no MYNOS_PRIV_NS)");
+        break;
+      }
+      changed(u);
+      mynos_log("mountd: pid %d confined, profile %s: namespace %d\n", peer, a, u->id);
+      {
+        wire_writer w;
+        wire_writer_init(&w);
+        wire_reply_ok(&w);
+        wire_put_int(&w, u->id);
+        send_reply(channel, &w);
+      }
+    }
+    break;
+  }
+  case MOUNT_VIEW: {
+    long long pid = wire_get_int(&r);
+    wire_get_cstring(&r, a, sizeof a);
+    if (r.error) { reply_error(channel, "invalid: (pid, service)"); break; }
+    view(channel, ns_of((int)pid), a);
+    break;
+  }
   default:
     reply_error(channel, "invalid: a request of mount/1");
   }
+  pthread_mutex_unlock(&tables);
   mynos_freeMsg(&msg);
-  mynos_freeChannel(channel);
+  if (!kept) mynos_freeChannel(channel);
 }
 
 int main(void)
@@ -415,6 +708,7 @@ int main(void)
   /* the table first: until the name is registered, libmynos takes / for
      the RAM disk, where /etc/fstab is */
   read_fstab();
+  read_profiles();
   if ((port = mynos_registryRegister(MOUNT_SERVICE)) < 0) {
     mynos_log("mountd: cannot register %s: %d\n", MOUNT_SERVICE, port);
     return 1;

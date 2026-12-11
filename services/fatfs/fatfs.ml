@@ -832,6 +832,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     (* the internal functions take a request as an array: type, client, fd,
        arg1, arg2 *)
     let r ?(fd = 0) ?(a1 = 0) ?(a2 = 0) () = [| 0; me; fd; a1; a2 |] in
+    (* a confined caller (an agent's task): its namespace's folders only
+       (mynos-ewyy.4) *)
+    Fsguard.guard caller ~service:service_name q;
     try
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name

@@ -89,7 +89,39 @@ let temp ext =
 
 (* a bytecode program run with its input from an empty file and its
    output (and its children's) into a file of /tmp: (exit status, output) *)
-let capture ?(input = "") argv =
+(* a confined agent (mynos-ewyy.4: agentd's tasks): what it runs, runs
+   through ns -p PROFILE (a namespace of the profile's, whose file
+   services let it reach those folders only); the files its own tools
+   read and write, only where that table lets *)
+type confinement = { prefix : string list; table : Mount.entry list }
+
+let confinement profile vars =
+  { prefix = [ "/mount.byte"; "--as"; "ns"; "-p"; profile ]
+             @ List.map (fun (k, v) -> k ^ "=" ^ v) vars @ [ "--" ];
+    table = Mount.call (Mount.Profile (profile, vars)) }
+
+(* a path the confinement lets a tool read, or write *)
+let check_path confine path ~write =
+  match confine with
+  | None -> ()
+  | Some c ->
+    let abs = if Filename.is_relative path then Filename.concat (Sys.getcwd ()) path else path in
+    let p = "/" ^ Mount.clean abs in
+    let holds (e : Mount.entry) =
+      e.path = "/" || p = e.path || String.starts_with ~prefix:(e.path ^ "/") p in
+    match List.fold_left (fun best (e : Mount.entry) ->
+        if holds e then match best with
+          | Some (b : Mount.entry) when String.length b.path >= String.length e.path -> best
+          | _ -> Some e
+        else best) None c.table with
+    | None | Some { service = "-"; _ } ->
+      failwith (Printf.sprintf "denied: %s is not among this task's folders" p)
+    | Some e when write && e.ro ->
+      failwith (Printf.sprintf "denied: %s is read-only for this task" p)
+    | Some _ -> ()
+
+let capture ?confine ?(input = "") argv =
+  let argv = match confine with Some c -> c.prefix @ argv | None -> argv in
   let out = temp ".out" in
   let inp = out ^ ".in" in
   Out_channel.with_open_bin inp (fun oc -> output_string oc input);
@@ -114,8 +146,8 @@ let capture ?(input = "") argv =
   (status, output)
 
 (* a command line, run by sh *)
-let run_command command =
-  let status, output = capture [ "/sh.byte"; "-c"; command ] in
+let run_command ?confine command =
+  let status, output = capture ?confine [ "/sh.byte"; "-c"; command ] in
   Printf.sprintf "exit status %d\n%s" status (clip output)
 
 (* a module's signature, as the toplevel shows it *)
@@ -168,7 +200,7 @@ let ocamlc_libraries code =
 
 (* an OCaml program: compiled (the type checker's word first), then run if
    the user agrees: (result, is an error) *)
-let run_ocaml ~emit ~confirm code =
+let run_ocaml ?confine ~emit ~confirm code =
   let src = temp ".ml" in
   let exe = Filename.chop_suffix src ".ml" ^ ".byte" in
   Out_channel.with_open_bin src (fun oc -> output_string oc code);
@@ -179,7 +211,7 @@ let run_ocaml ~emit ~confirm code =
   Fun.protect ~finally:cleanup (fun () ->
       emit (Action (Printf.sprintf "compile (%d lines of OCaml)"
                       (List.length (String.split_on_char '\n' code))));
-      match capture ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
+      match capture ?confine ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
                      @ ocamlc_libraries code @ [ "-o"; exe; src ]) with
       | 0, warnings ->
         let lines = String.split_on_char '\n' code in
@@ -187,7 +219,7 @@ let run_ocaml ~emit ~confirm code =
         if confirm ("run this OCaml program:\n    "
                     ^ String.concat "\n    " shown
                     ^ (if List.length lines > 12 then "\n    ..." else "")) then
-          let status, output = capture [ exe ] in
+          let status, output = capture ?confine [ exe ] in
           (Printf.sprintf "%sexit status %d\n%s"
              (if String.trim warnings = "" then "" else "compiler warnings:\n" ^ warnings ^ "\n")
              status (clip output), false)
@@ -195,7 +227,7 @@ let run_ocaml ~emit ~confirm code =
       | _, errors -> ("It does not compile:\n" ^ clip errors, true))
 
 (* a program into a file: compiled (the type checker's word), not run *)
-let build_ocaml ~emit ~confirm code output =
+let build_ocaml ?confine ~emit ~confirm code output =
   if not (Filename.check_suffix output ".byte") then
     ("The output must end in .byte, such as /home/user/life.byte.", true)
   else begin
@@ -206,9 +238,11 @@ let build_ocaml ~emit ~confirm code output =
                        output lines src)) then
       ("The user did not allow building it.", true)
     else begin
+      check_path confine output ~write:true;
+      check_path confine src ~write:true;
       Out_channel.with_open_bin src (fun oc -> output_string oc code);
       emit (Action (Printf.sprintf "compile %s" src));
-      let result = capture ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
+      let result = capture ?confine ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
                             @ ocamlc_libraries code @ [ "-o"; output; src ]) in
       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
         [ base ^ ".cmi"; base ^ ".cmo" ];
@@ -331,14 +365,14 @@ let replace_all s pat by =
   done;
   Buffer.contents b
 
-let run_package_tool ~emit ~confirm t input =
+let run_package_tool ?confine ~emit ~confirm t input =
   let params = match Json.(member "properties" (of_string t.ptool.Llm.schema)) with
     | Json.Object l -> List.map fst l | _ -> [] in
   let line = String.concat " " (List.map (fun w ->
       quote (List.fold_left (fun w k -> replace_all w ("{" ^ k ^ "}") (arg input k)) w params))
       t.command) in
-  if t.safe then begin emit (Action line); (run_command line, false) end
-  else if confirm ("run: " ^ line) then (run_command line, false)
+  if t.safe then begin emit (Action line); (run_command ?confine line, false) end
+  else if confirm ("run: " ^ line) then (run_command ?confine line, false)
   else ("The user did not allow this command.", true)
 
 (* a tool of the program's (Agent.create ~extra) *)
@@ -349,20 +383,20 @@ type extra = {
 
 (* a tool call: (result, is an error); the pictures it gives, for a model
    that takes them ([sees]), into [pictures] *)
-let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) service_tools name input =
+let execute ?confine ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) service_tools name input =
   match List.find_opt (fun t -> t.tool.Llm.name = name) extra with
   | Some t -> t.run ~emit ~confirm input
   | None ->
   match List.find_opt (fun t -> t.ptool.Llm.name = name) package_tools with
-  | Some t -> run_package_tool ~emit ~confirm t input
+  | Some t -> run_package_tool ?confine ~emit ~confirm t input
   | None ->
   match name with
   | "run_command" ->
     let c = arg input "command" in
-    if confirm ("run: " ^ c) then (run_command c, false)
+    if confirm ("run: " ^ c) then (run_command ?confine c, false)
     else ("The user did not allow this command.", true)
-  | "run_ocaml" -> run_ocaml ~emit ~confirm (arg input "code")
-  | "build_ocaml" -> build_ocaml ~emit ~confirm (arg input "code") (arg input "output")
+  | "run_ocaml" -> run_ocaml ?confine ~emit ~confirm (arg input "code")
+  | "build_ocaml" -> build_ocaml ?confine ~emit ~confirm (arg input "code") (arg input "output")
   | "ocaml_signature" ->
     let m = arg input "module" in
     emit (Action ("signature of " ^ m));
@@ -370,6 +404,7 @@ let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) s
   | "read_file" ->
     let p = arg input "path" in
     emit (Action ("read " ^ p));
+    check_path confine p ~write:false;
     let data = In_channel.with_open_bin p In_channel.input_all in
     (match Llm.image_type data with
      | Some media when sees ->
@@ -388,6 +423,7 @@ let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) s
     (describe_picture "the screen" media d w h, false)
   | "write_file" ->
     let p = arg input "path" and content = arg input "content" in
+    check_path confine p ~write:true;
     if confirm (Printf.sprintf "write %s (%d bytes)" p (String.length content)) then begin
       Out_channel.with_open_bin p (fun oc -> output_string oc content);
       (Printf.sprintf "%d bytes written to %s" (String.length content) p, false)
@@ -395,6 +431,7 @@ let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) s
   | "list_directory" ->
     let p = arg input "path" in
     emit (Action ("list " ^ p));
+    check_path confine p ~write:false;
     (list_directory p, false)
   | _ ->
     match Tools.find service_tools name with
@@ -405,9 +442,9 @@ let execute ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extra = []) s
         (clip (Tools.call t input), false)
       end else ("The user did not allow this request.", true)
 
-let execute ~emit ~confirm ~sees ?package_tools ?extra service_tools name input =
+let execute ?confine ~emit ~confirm ~sees ?package_tools ?extra service_tools name input =
   let pictures = ref [] in
-  match execute ~emit ~confirm ~sees ~pictures ?package_tools ?extra service_tools name input with
+  match execute ?confine ~emit ~confirm ~sees ~pictures ?package_tools ?extra service_tools name input with
   | text, error -> (text, error, !pictures)
   | exception (Failure m | Sys_error m | Invalid_argument m) -> (m, true, [])
   | exception Ipc.Remote_error (s, m) -> (s ^ ": " ^ m, true, [])
@@ -489,6 +526,7 @@ type t = {
   max_tokens : int;            (* a task's budget: 0, none *)
   max_cost : float;
   on_behalf : string;          (* "": this machine's use; else Chat_for that machine *)
+  confine : confinement option; (* agentd's tasks: ns -p's (mynos-ewyy.4) *)
   mutable yes_to_all : bool;
   mutable messages : Llm.message list;
   mutable tokens_in : int;
@@ -500,7 +538,9 @@ type t = {
 
 let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
     ?(trace_file = "/tmp/agent.trc") ?(yes_to_all = false) ?(warn = prerr_endline)
-    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) ?(on_behalf = "") () =
+    ?system ?(record = true) ?(extra = []) ?machine ?(max_tokens = 0) ?(max_cost = 0.) ?(on_behalf = "")
+    ?confine () =
+  let confine = Option.map (fun (p, vars) -> confinement p vars) confine in
   let llm = try Llm.connect () with Mynos.Error _ ->
     failwith "no language model service (llmd)" in
   let service_tools = List.concat_map (fun s ->
@@ -524,7 +564,7 @@ let create ?(profile = "") ?(services = [ "net" ]) ?(max_turns = 20)
       | Some m -> m.price_in = 0. && m.price_out = 0. | None -> true) then
     failwith "a budget in money needs the profile's prices (LLM_<NAME>_PRICE_IN, _PRICE_OUT)";
   { llm; profile; services; service_tools; package_tools; extra; record; sees; model;
-    max_tokens; max_cost; on_behalf;
+    max_tokens; max_cost; on_behalf; confine;
     tools = List.map (fun t -> t.tool) extra @ own_tools
             @ (if sees then [ screenshot_tool ] else [])
             @ List.map (fun t -> t.ptool) package_tools
@@ -627,7 +667,7 @@ let run ?(inbox = fun () -> []) a ~emit ~confirm task =
               end;
               note := "";
               let content, error, pictures =
-                execute ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
+                execute ?confine:a.confine ~emit ~confirm ~sees:a.sees ~package_tools:a.package_tools ~extra:a.extra
                   a.service_tools name input in
               let content =
                 if !note = "" then content

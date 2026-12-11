@@ -27,8 +27,23 @@ type _ request =
   | Unshare : int request
       (** a namespace of the caller's own, a copy of the one it had (its
           children's too from now on): its number *)
+  | Confine : string * (string * string) list -> int request
+      (** profile, variables: the caller in a confined namespace made from
+          /etc/profiles/PROFILE (mynos-ewyy.4): the file services let it
+          reach its table only, a mount or a bind there is asked of a
+          person (approvalsd); its number *)
+  | View : int * string -> (bool * (string * bool * bool) list) request
+      (** pid, service: whether pid's namespace is confined, and the
+          folders of the service it sees (root, read-only, hidden): the
+          file services' check, {!Fsguard} *)
+  | Profile : string * (string * string) list -> entry list request
+      (** the table {!Confine} would give *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
+
+val clean : string -> string
+(** A path made plain, without its leading "/": no doubled "/", no "." or
+    ".." ([a/../etc/secrets] is [etc/secrets]). *)
 
 val call : 'a request -> 'a
 (** To mountd ("mount").

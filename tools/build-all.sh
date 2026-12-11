@@ -84,7 +84,6 @@ make -C services
 make -C mynos-runtime
 make -C third_party/num
 make -C tests/abi
-make -C tests/mounts
 make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
@@ -93,6 +92,7 @@ make -C tests/sound
 make -C tests/camera
 make -C tests/stress
 make -C mynos-lib/ocaml
+make -C tests/mounts
 make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)

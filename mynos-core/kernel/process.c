@@ -401,6 +401,8 @@ void reapZombies(void) {
      MYNOS_NS_OF pid (0: the caller)       its namespace
      MYNOS_NS_SET pid ns                   gives it another (MYNOS_PRIV_NS)
      MYNOS_NS_GENERATION                   our namespace's generation
+     MYNOS_NS_GENERATION ns 1              namespace ns's (a service's
+                                           cache of what a caller sees)
      MYNOS_NS_CHANGED ns                   one more for ns (MYNOS_PRIV_NS) */
 #define NS_GENERATIONS 64
 static uint32_t ns_generation[NS_GENERATIONS];
@@ -419,6 +421,10 @@ int _mynos_syscall_namespace(int op, int a, int b) {
     p->ns = (uint32_t)b;
     return 0;
   case MYNOS_NS_GENERATION:
+    if (b == 1) {
+      if (a < 0) return MYNOS_ERR_INVALID;
+      return (int)(ns_generation[(uint32_t)a % NS_GENERATIONS] & 0x7fffffff);
+    }
     return (int)(ns_generation[processTable[currProcess]->ns % NS_GENERATIONS] & 0x7fffffff);
   case MYNOS_NS_CHANGED:
     if (!priv) return MYNOS_ERR_DENY;

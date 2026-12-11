@@ -1,0 +1,6 @@
+# tests/mounts's profile: the RAM disk read-only, its etc with fstab
+# hidden, $PROJECT at /p (mynos-ewyy.4)
+memrofs  /     ro
+bind /etc      /etc    ro
+hide /etc/fstab
+bind $PROJECT  /p

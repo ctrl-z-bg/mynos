@@ -38,6 +38,17 @@
 #define MOUNT_UNSHARE 5   /* U -> I: the caller in a namespace of its own,
                              a copy of the one it had, its children too
                              from now on: its number                       */
+#define MOUNT_CONFINE 6   /* (profile:S,vars:L<(name:S,value:S)>) -> I: the
+                             caller in a confined namespace made from
+                             /etc/profiles/PROFILE ($NAMEs from vars):
+                             the file services let it reach its table only,
+                             a mount or bind there asked of a person
+                             (approvalsd) (mynos-ewyy.4)                   */
+#define MOUNT_VIEW    7   /* (pid:I,service:S) -> (confined:B,
+                             L<(root:S,ro:B,hidden:B)>): what pid's
+                             namespace sees of the service                 */
+#define MOUNT_PROFILE 8   /* (profile:S,vars) -> the table confine would
+                             give (list's shape)                           */
 
 /* a table's entries at most, and their names' length */
 #define MOUNT_MAX      64

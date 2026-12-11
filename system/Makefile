@@ -114,8 +114,9 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc mountd oc
 	../tests/ramdisk/AUTOEXEC.BAT
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1)
-ramdisk.dsk: $(FILES) fstab
-	../services/fs/memrofs/tool/createDisk $(FILES) etc/fstab=fstab >/dev/null
+ramdisk.dsk: $(FILES) fstab profiles/task
+	../services/fs/memrofs/tool/createDisk $(FILES) etc/fstab=fstab \
+	  etc/profiles/task=profiles/task >/dev/null
 
 # the disk of the demo, mounted at /mnt/disk0 (its folders: /etc, /home,
 # /var, /usr/local; tools/disk-folders.sh): made once, and kept (it holds

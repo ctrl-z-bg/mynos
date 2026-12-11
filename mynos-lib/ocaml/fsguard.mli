@@ -1,0 +1,21 @@
+(** A file service's check of its callers (mynos-ewyy.4,
+    doc/decisions/filesystem.md, proposals A and D): a process in a
+    confined namespace (an agent's task, made from a profile by mountd)
+    reaches only the folders of the service its table shows, read-only
+    where they are, and nothing where the profile hides (/etc/secrets).
+    tmpfs, fatfs and sshfs call it at each request that names a file: a
+    program that speaks fs/1 to them by name, not through libmynos's
+    table, is held to the same.
+
+    The caller's namespace comes from the kernel (native 47); what it sees,
+    from mountd (mount/1's view), kept here until the kernel's generation
+    of that namespace moves on. The system's namespace, and one of
+    [ns new]'s (not confined), reach everything. *)
+
+val guard : Ipc.caller -> service:string -> 'a Fs.request -> unit
+(** Returns if the request may go on.
+    @raise the reply [denied] (a name the namespace does not show, or
+    hides), [read_only] (a change where it is read-only) *)
+
+val clean : string -> string
+(** {!Mount.clean}. *)
