@@ -14,11 +14,13 @@
 # expect log: title
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
-# out in the field, no thread laid yet.
+# out in the field, no thread laid yet; the spool sized to the labyrinth
+# (seed 1782's: the shortest way 18 rooms, and ROAM 14).
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66:
+# expect log: spool 32
 # expect log: room 64 at 50 50
 # expect sound: yes
 # scenario: north
@@ -127,7 +129,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
-# poke: 61:g_spool:1
+# poke: 110:g_spool:1
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: the thread runs out
 # expect log: room 55 at 50 96
@@ -285,9 +287,12 @@ var ex: u8 = 50                             # where the hero came in
 var ey: u8 = 50
 # Ariadne's thread on its spool (mynos-4zav.18): a room's worth unwound
 # into each room Theseus first enters (the courtyard none); spent, the
-# rooms after it have none: the escape's thread ends there (lost, not dead)
-const SPOOL = 26
-var spool: u8 = SPOOL
+# rooms after it have none: the escape's thread ends there (lost, not dead).
+# Sized to the labyrinth: the rooms of the shortest way to the Minotaur
+# (the entrance's and his own counted), and ROAM more to explore (the
+# owner's: searching is slow, the rooms worth looking into)
+const ROAM = 14
+var spool: u8 = 26
 var next_call: u16 = 0                      # (ticks) the Minotaur's next call, heard in the labyrinth
 var ox: u8 = 50                             # where the hero was (Ariadne stops him)
 var oy: u8 = 50
@@ -581,9 +586,10 @@ screen Title music labyrinth_m bank 4:
         got = 0
         axes = 0
         lives = 3
-        spool = SPOOL
         escaping = false
         labyrinth()
+        spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+        log "spool {}", spool
         if start_escape != 0: go Escape
         else: go Play
 
