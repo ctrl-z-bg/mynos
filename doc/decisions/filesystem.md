@@ -49,6 +49,26 @@ services that all speak one protocol, fs/1.
 3. **A namespace per process, from the start**, as Plan 9's: a process
    has its parent's table, inherited at `spawn`, and may change it for
    itself and its children (`bind`, `ns`).
+
+   **Which namespace a process is in, the kernel keeps** (the owner,
+   2026-12-11, on step 1's way of doing it): a number in each process's
+   descriptor, its parent's at `spawn` and `fork`, which only a process
+   with a new privilege, the namespace privilege (`MYNOS_PRIV_NS`: the
+   boot modules, and `mountd`, which `init` gives it), may change; and a
+   generation for each namespace (decision 5). Native call 47,
+   `mynos_namespace`. The tables stay in `mountd`: the kernel knows "process
+   42 is in namespace 3", nothing of what is mounted there. Why, rather
+   than `mountd` keeping which process is in which namespace:
+   - *inheritance without a race*: a child has its namespace the moment
+     it exists; `mountd` would meet a new process only at its first
+     path, and have to take its parent's namespace then, which the parent
+     may have changed since;
+   - *an agent cannot leave its namespace* (proposal A): it has not the
+     privilege to change the number;
+   - *the registry knows a caller's namespace* with a system call, not a
+     question to `mountd` at each lookup;
+   - *the generation is a system call* (0.1 us), not a question.
+   The cost in the kernel: a field per process, one call, one privilege.
 4. **The namespace covers the registry too** (the owner): a process
    sees and registers the service names of its namespace. A service an
    agent writes registers as `task17/NAME`, seen only in the agent's
