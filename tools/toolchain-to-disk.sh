@@ -41,6 +41,10 @@ if [ $(( $(stat -c %s "$disk") / 1048576 )) -lt 256 ]; then
     "$root/tools/grow-disk.sh" "$disk" 256
 fi
 need=$(du -sk "$stage" | cut -f1)
+# (a disk made before mynos-ewyy.2 has no local/: made, so that the
+# compiler goes where /usr/local is; the rest of such a disk is the old
+# layout's, to make again: tools/disk-folders.sh, system/Makefile)
+mt mmd -i "$disk" ::/local >/dev/null 2>&1 || true
 mt mdeltree -i "$disk" ::/local/ocaml >/dev/null 2>&1 || true
 if ! mt mcopy -s -o -i "$disk" "$stage" ::/local/ocaml; then
     echo "toolchain-to-disk.sh: it did not fit ($need KB): a larger disk (tools/grow-disk.sh)" >&2
