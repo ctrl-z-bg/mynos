@@ -1142,7 +1142,7 @@ static const char * const copy_ops[] = {
   "byId", "byTag", "byClass", "matches", "closest", "query", "queryAll", "queryAllDeep", NULL
 };
 static char copy_digest[64];
-static const char * const batch_ops[] = { "setAttr", "removeAttr", "create", "createText", NULL };
+static const char * const batch_ops[] = { "setAttr", "removeAttr", "create", "createText", "insert", "removeChild", "remove", NULL };
 /* (those that make a node: the copy's id in the batch, Ariadne making it
    under the same: "made", the id, then the call) */
 static int makes_node(const char * op, size_t n)

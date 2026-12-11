@@ -26,6 +26,21 @@ let copy_of sid =
   | Some c -> c
   | None -> let c = { t = None; gen = -1; off = false } in Hashtbl.replace h sid c; c
 
+(* an insertion or a removal that must be Ariadne's at once: its node's
+   subtree holds an element that acts as it goes in or out (a script runs,
+   a frame is made or dropped, the sheets change, a media element starts or
+   stops); a node the copy lacks, Ariadne's too *)
+let at_once = [ "script"; "iframe"; "frame"; "object"; "embed"; "link"; "style"; "video"; "audio" ]
+let acts_at_once t op args =
+  let acts (n : Dom.node) =
+    Dom.find (fun (x : Dom.node) -> match x.kind with
+        | Dom.Element { name; _ } -> List.mem (String.lowercase_ascii name) at_once
+        | _ -> false) n <> None in
+  match op, args with
+  | "insert", _ :: c :: _ | "removeChild", [ _; c ] | "remove", [ c ] ->
+    (match Dom_api.node t c with n -> acts n | exception _ -> true)
+  | _ -> false
+
 (* a call (op :: sid :: its arguments): (0, the answer), (1, []): a sync
    first, (2, []): Ariadne's to answer *)
 let read gen = function
@@ -38,10 +53,11 @@ let read gen = function
   (* a write kept back (jsd.c's batch): made on the copy now, its answer
      (or its error: (3, [the message]), as Ariadne's would be thrown); a
      node the copy lacks: Ariadne's, now *)
-  | (("setAttr" | "removeAttr" | "create" | "createText") as op) :: sid :: args ->
+  | (("setAttr" | "removeAttr" | "create" | "createText" | "insert" | "removeChild" | "remove") as op) :: sid :: args ->
     let c = copy_of sid in
     (match c.t with
      | _ when c.off -> (2, [])
+     | Some t when c.gen = gen && acts_at_once t op args -> (2, [])
      | Some t when c.gen = gen ->
        (match Dom_api.copy_read t op args with
         | r -> (0, r)
