@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-10
+Last updated: 2026-12-11
 
 ---
 
@@ -4729,3 +4729,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-10** — utils 1.4 and sysmonitor 1.2 published (mynos-packages
   af198bc, from 94132a01): each processor's load, top's first line kept
   on the screen; `min_mynos` 1.0.1+1069. The other packages unchanged.
+- **2026-12-11** — A MyNOS whose clock is a week behind still joins the
+  MyNOS network (mynos-e451): timed (Alessandro's) sets the clock by NTP
+  before WireGuard's handshake is refused for an old TAI64N; checked by
+  `tools/wg-join-test.sh` (QEMU started with `-rtc` a week ago, /disk/ntp
+  on the host's NTP server: the clock set, then a handshake and a ping),
+  27 of 27. `net join CODE HUB:PORT` takes the hub's join port (the
+  WireGuard port is the one before it). The test is the suite's lane k
+  (mynos-o6qh.8: podman, the mynos-wg image and /dev/net/tun; skipped
+  without them). The guide and the manual name the Applications entry
+  "nettools".

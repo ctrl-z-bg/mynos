@@ -20,7 +20,7 @@
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i", and j on AArch64: the checks
+# lanes to run (default "a b c d e f g h i k", and j on AArch64: the checks
 # of the others fail);
 # KEEP keeps the temporary files (logs, screens) and says where
 set -eu
@@ -59,7 +59,7 @@ esac
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
-lanes_all="a b c d e f g h i${raspi:+ j}"
+lanes_all="a b c d e f g h i k${raspi:+ j}"
 # the host's ports the suite's servers take (net-peer.py's, QEMU's
 # forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
 # another suite runs here, or a stopped one's servers were left behind and
@@ -1674,6 +1674,23 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
 fi
 }
 
+# the MyNOS network (mynos-o6qh.8; doc/guides/mynos-network.md):
+# tools/wg-join-test.sh, mynos-hubd in the wg container (wireguard-go),
+# two MyNOS joining with codes, names, a page and remote IPC through the
+# hub, a reboot, a clock a week behind (timed), leaving. Where podman,
+# its image mynos-wg and /dev/net/tun are (not inside run-tests-all's
+# containers); lane k, alone: two boots and a container for some 10 min
+wgnet_ok() {
+    command -v podman >/dev/null 2>&1 && podman image exists mynos-wg 2>/dev/null &&
+        [ -c /dev/net/tun ]
+}
+sec_wgnet() {
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && wgnet_ok; then
+    timeout 1200 tools/wg-join-test.sh > "$tmp/wgnet.log" 2>&1 || true
+    grep -a '^wg-join: ' "$tmp/wgnet.log" >> "$part"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -2678,6 +2695,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
+            k) timed sec_wgnet ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3060,6 +3078,14 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: in step"
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         expect "record-check: ok"
+    fi
+    if wgnet_ok; then                                 # the MyNOS network (lane k)
+        expect "wg-join: ok   net join: an address"
+        expect "wg-join: ok   b pings qemu by its name, through the hub"
+        expect "wg-join: ok   ipc import b fatfs: b/fatfs here"
+        expect "wg-join: ok   a week behind: the hub takes the handshake once the clock is right"
+        expect "wg-join: ok   net leave"
+        expect "wg-join: done 0 failed"
     fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then

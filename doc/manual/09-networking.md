@@ -716,7 +716,7 @@ boot, as long as `/disk/wg0.conf` is there.
 | `net members` | the machines of the network (and `/disk/hosts` brought up to date) |
 | `net remove NAME` | takes a machine out of the network |
 | `net leave` | takes this one out: `wg0` down, `/disk/wg0.conf` deleted |
-| `net window` | all of it in a window (also in Applications: **MyNOS network**) |
+| `net window` | all of it in a window, **MyNOS network** (also from Applications: **nettools**) |
 
 The window shows this machine (its address, the hub's last handshake,
 what went each way) and the members, each pinged every 5 seconds: green

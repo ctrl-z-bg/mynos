@@ -2,9 +2,10 @@
 # A MyNOS network (mynos-o6qh.3, .4; doc/decisions/wireguard.md, "Phase
 # 2"): tools/mynos-hubd serving in the wg container (wireguard-go), MyNOS
 # in QEMU joining it with a code (net join), then its members' commands
-# over the tunnel. The container's UDP 51820 and 51821 are the host's, so
-# MyNOS reaches the hub at 10.0.2.2. Not in the suite yet (phase 3): it
-# needs podman, /dev/net/tun and the image (tools/containers/build-image.sh wg).
+# over the tunnel. The container's UDP 51820 and 51821 are the host's 47130
+# and 47131 (the suite's ports), so MyNOS joins with 10.0.2.2:47131. In
+# the suite: lane k (sec_wgnet). It needs podman, /dev/net/tun and the
+# image (tools/containers/build-image.sh wg).
 #
 # Usage: tools/wg-join-test.sh      (after tools/build-all.sh)
 #   ARCH=x86_64|aarch64 as run-qemu.sh's
@@ -16,11 +17,12 @@ rm -rf "$w"; mkdir -p "$w"
 podman image exists mynos-wg || { echo "wg-join: no image: tools/containers/build-image.sh wg" >&2; exit 1; }
 nt=$(ls -t tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 [ -n "$nt" ] || { echo "wg-join: no nettools package: tools/build-all.sh" >&2; exit 1; }
-for p in 51820 51821; do
+for p in 47130 47131; do
     ss -lun | grep -q ":$p " && { echo "wg-join: UDP $p is taken on this machine" >&2; exit 1; }
 done
 
 cleanup() {
+    [ -n "${ntp_pid:-}" ] && kill "$ntp_pid" 2>/dev/null
     [ -S "$w/mon" ] && printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
     [ -S "$w/monb" ] && printf 'quit\n' | socat - "UNIX-CONNECT:$w/monb" >/dev/null 2>&1 || true
     podman rm -f "$ct" >/dev/null 2>&1 || true
@@ -29,7 +31,7 @@ trap cleanup EXIT
 
 podman rm -f "$ct" >/dev/null 2>&1 || true
 podman run -d --name "$ct" --device /dev/net/tun --cap-add NET_ADMIN \
-    --sysctl net.ipv4.ip_forward=1 -p 51820:51820/udp -p 51821:51821/udp -v "$PWD/tools:/t:ro,Z" mynos-wg sh -c '
+    --sysctl net.ipv4.ip_forward=1 -p 47130:51820/udp -p 47131:51821/udp -v "$PWD/tools:/t:ro,Z" mynos-wg sh -c '
       python3 -I /t/mynos-hubd serve --wg wgt --create wireguard-go &
       cd /tmp && echo "hello from the hub" > index.html &&
       until ip -br addr show mynos0 2>/dev/null | grep -q 10.77.0.1; do sleep 0.2; done &&
@@ -40,11 +42,17 @@ code=$(podman exec "$ct" python3 -I /t/mynos-hubd invite)
 cp tests/fat/fat16.img "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
 echo qemu > "$w/name"
-tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/nettools.byte && mmd -i $w/disk.img ::/ipc && mcopy -i $w/disk.img $w/name ::/ipc/name"
-NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
-    services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
-    -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
-       -monitor "unix:$w/mon,server,nowait" > "$w/qemu.out" 2>&1 &
+echo "10.0.2.2:47197   # net-peer.py ntp: the right time" > "$w/ntp"
+tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/nettools.byte && mmd -i $w/disk.img ::/ipc && mcopy -i $w/disk.img $w/name ::/ipc/name && mcopy -i $w/disk.img $w/ntp ::/ntp"
+tools/net-peer.py ntp 47197 0 > "$w/ntp.out" 2>&1 &
+ntp_pid=$!
+qemu_a() {    # MyNOS qemu; $1: QEMU's options more (its clock)
+    NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+        services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
+        -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
+           -monitor "unix:$w/mon,server,nowait" ${1:-} > "$w/qemu.out" 2>&1 &
+}
+qemu_a
 type_() { tools/type-keys.py "$w/mon" "$1"; }
 upto() {      # $1 s at most until the console has $2
     i=0
@@ -61,12 +69,12 @@ check() {     # $1 what, then the command that must succeed
 console() { tr -d '\r' < "$w/log" | grep -aq -- "$1"; }
 
 upto 60 'mynos:/'
-type_ '/disk/nettools.byte net join K7QM-2X 10.0.2.2\n'; upto 20 'net: a code is'
+type_ '/disk/nettools.byte net join K7QM-2X 10.0.2.2:47131\n'; upto 20 'net: a code is'
 check "a malformed code refused" console 'net: a code is 12 letters'
 bad=$(echo "$code" | cut -c1-2)ZZ-ZZZZ-ZZZZ
-type_ "/disk/nettools.byte net join $bad 10.0.2.2\n"; upto 40 'does not know this code'
+type_ "/disk/nettools.byte net join $bad 10.0.2.2:47131\n"; upto 40 'does not know this code'
 check "a wrong code refused (SPAKE2's cB)" console 'the hub does not know this code'
-type_ "/disk/nettools.byte net join $code 10.0.2.2\n"; upto 60 'wg0: a session with'
+type_ "/disk/nettools.byte net join $code 10.0.2.2:47131\n"; upto 60 'wg0: a session with'
 check "net join: an address" console 'net: qemu is 10.77.0.2/24 in the network'
 check "net join: wg0 up, a handshake with the hub" console 'wg0: a session with'
 sleep 3      # netd reads /disk/hosts every 2 s
@@ -90,7 +98,7 @@ NET=1 DISK=$w/diskb.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
        -monitor "unix:$w/monb,server,nowait" > "$w/qemub.out" 2>&1 &
 uptob() { i=0; while [ $i -lt "$1" ] && ! tr -d '\r' < "$w/logb" 2>/dev/null | grep -aq -- "$2"; do sleep 1; i=$((i + 1)); done; }
 uptob 60 'mynos:/'
-tools/type-keys.py "$w/monb" "/disk/nettools.byte net join $code_b 10.0.2.2\n"; uptob 60 'wg0: a session with'
+tools/type-keys.py "$w/monb" "/disk/nettools.byte net join $code_b 10.0.2.2:47131\n"; uptob 60 'wg0: a session with'
 check "b joins with a code a member gave" sh -c "tr -d '\r' < $w/logb | grep -aq 'net: b is 10.77.0.3/24 in the network'"
 sleep 3
 tools/type-keys.py "$w/monb" 'ping qemu.mynos 2\n'; uptob 20 'reply from 10.77.0.2'; sleep 3
@@ -120,7 +128,22 @@ check "after a reboot, wg0 up from /disk/wg0.conf" console 'netd: wg0 up at boot
 upto 60 'mynos:/\$ $'; sleep 5
 type_ 'ping 10.77.0.1 2\n'; sleep 8
 check "after a reboot, the hub answers" test "$(tr -d '\r' < "$w/log" | grep -ac 'reply from 10.77.0.1')" -ge 3
-type_ "/disk/nettools.byte net join $code 10.0.2.2\n"; upto 20 'is there: this machine'
+# a Raspberry Pi's case (mynos-e451): no real-time clock, so after a
+# restart MyNOS's clock is behind (here a week). The hub refuses
+# initiations older than the last it saw, until timed sets the clock from
+# NTP (on a PC a minute after the boot), and the next initiation gets in
+printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
+sleep 3
+: > "$w/log"
+qemu_a "-rtc base=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%S)"
+upto 60 'mynos:/'
+upto 150 'timed: the clock set'
+check "a week behind: timed sets the clock from NTP" console 'timed: the clock set by 10.0.2.2:47197'
+upto 60 'wg0: a session with'
+check "a week behind: the hub takes the handshake once the clock is right" console 'wg0: a session with'
+type_ 'ping 10.77.0.1 2\n'; sleep 6
+check "a week behind: the hub answers" console 'reply from 10.77.0.1'
+type_ "/disk/nettools.byte net join $code 10.0.2.2:47131\n"; upto 20 'is there: this machine'
 check "a second join refused (/disk/wg0.conf there)" console 'is there: this machine is in a network'
 type_ '/disk/nettools.byte net leave\n'; upto 20 'out of the network'
 check "net leave" console 'net: out of the network'

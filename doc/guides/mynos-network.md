@@ -93,8 +93,8 @@ The address after the code is the hub's: its Tailscale address
 network, or on a relay's (step 6), may leave it out: `net join CODE`
 asks the network.
 
-Or, in the graphical session, **MyNOS network** (Applications, or `net
-window`): the code, the hub's address, **Join**.
+Or, in the graphical session, the **MyNOS network** window (Applications:
+**nettools**; or `net window`): the code, the hub's address, **Join**.
 
 ![The MyNOS network window, joined](images/mynos-network-window.png)
 
