@@ -448,6 +448,16 @@ int hdmi_open(char * what, int len)
       mynos_log("soundd: HDMI%d: DMA cs %08x, its block %08x then %08x (ours %08x %08x), "
                 "MAI_CTL %08x then %08x; VERTA0 %08x VERTB0 %08x\n", n, a, cb1, cb2,
                 cb_bus[0], cb_bus[1], ctl1, R(hd, hd_off + MAI_CTL), va, vb);
+      if (cb2 == cb1) {
+        /* the DMA never asked (its channel paused for a DREQ that does
+           not come: the Pi 500's, a 40-bit channel; Linux feeds HDMI
+           from dma32): no sound, rather than players waiting for ever
+           on a card that never plays */
+        R(dma, DMA5_CHAN + D40_CS) = 0;
+        R(hd, hd_off + MAI_CTL) = CTL_RESET | CTL_FLUSH;
+        mynos_log("soundd: HDMI%d: its DMA did not move in a second: no sound\n", n);
+        return -1;
+      }
     }
     snprintf(what, len, "HDMI%d, %lux%lu at %lu.%03lu Hz (pixel clock %lu Hz, N %d, CTS %lu)%s",
              n, htotal, vtotal, rate / 1000, rate % 1000, pix, OUT_N, cts,
