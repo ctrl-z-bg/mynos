@@ -2657,11 +2657,18 @@ let p_tests = ref 0
 let profiling = ref false
 (* (the last cascade's profile as values: counts, and ms) *)
 let last_prof_vals : (string * float) list ref = ref []
+(* its clock (the core has no Unix: Scripts gives it the wall clock) *)
+let prof_clock : (unit -> float) ref = ref Sys.time
+(* (declarations_for's parts, profiling: the rules tried, the style
+   attribute parsed, the rest: s) *)
+let p_take_t = ref 0. and p_inline_t = ref 0. and p_inline_n = ref 0 and p_rest_t = ref 0.
 
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
    attribute; then the important ones *)
 let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+  let prof = !profiling in
+  let q0 = if prof then !prof_clock () else 0. in
   let candidates = ref [] in
   let take l = List.iter (fun r ->
       if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
@@ -2670,13 +2677,16 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
   take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
+  let q1 = if prof then !prof_clock () else 0. in
   (* one rule matched through two keys counts once *)
   let place r = Option.value (Hashtbl.find_opt ix.places r.sheet) ~default:(-1) in
   let matched = List.map snd (List.sort_uniq (fun (a, _) (b, _) -> compare a b)
       (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) !candidates)) in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
-  let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
+  let q2 = if prof then !prof_clock () else 0. in
+  let inline = match Dom.attr n "style", pseudo with Some s, None -> (if prof then incr p_inline_n); valid_decls (Css.parse_declarations s) | _ -> [] in
+  let q3 = if prof then !prof_clock () else 0. in
   let normal ds = List.filter (fun d -> not d.important) ds
   and important ds = List.filter (fun d -> d.important) ds in
   let all_of rules = List.concat_map (fun r -> r.decls) rules in
@@ -2690,8 +2700,14 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
     && d.name <> "border-collapse" && d.name <> "border-spacing" in
   let declared = if List.exists border_prop (all_of author) || List.exists border_prop inline
     then [ { Css.name = "-ariadne-border-declared"; value = []; important = false } ] else [] in
-  normal (all_of ua) @ (if pseudo = None then hints n else []) @ normal (all_of author) @ normal inline
-  @ important (all_of author) @ important inline @ important (all_of ua) @ declared
+  let r = normal (all_of ua) @ (if pseudo = None then hints n else []) @ normal (all_of author) @ normal inline
+          @ important (all_of author) @ important inline @ important (all_of ua) @ declared in
+  if prof then begin
+    let q4 = !prof_clock () in
+    p_take_t := !p_take_t +. (q1 -. q0); p_inline_t := !p_inline_t +. (q3 -. q2);
+    p_rest_t := !p_rest_t +. (q2 -. q1) +. (q4 -. q3)
+  end;
+  r
 
 (* a ::before's or ::after's content, as text: strings, attr(), quotes;
    None for none, normal, or nothing to show *)
@@ -2730,8 +2746,6 @@ let faces_of scope = Mutex.protect faces_lock (fun () -> Option.value (Hashtbl.f
 let last_counts = ref (0, 0)
 (* the last cascade's costs, by part (ARIADNE_SLOW_CALLS' log: mynos-ea9s) *)
 let last_profile = ref ""
-(* its clock (the core has no Unix: Scripts gives it the wall clock) *)
-let prof_clock : (unit -> float) ref = ref Sys.time
 
 (* the sheets' rule indexes (elements', pseudo-elements'), kept for the
    next cascade with the same sheets at the same size (a script's change
@@ -4141,7 +4155,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   if !profiling then
     last_prof_vals := [ "kept", float !kept_n; "computed", float !computed_n; "rechecked", float !p_recheck_n;
                         "tests", float !p_tests; "match", !p_match *. 1000.; "values", !p_cascade *. 1000.;
-                        "recheck", !p_recheck_t *. 1000.; "pseudo", !p_pseudo_t *. 1000. ];
+                        "recheck", !p_recheck_t *. 1000.; "pseudo", !p_pseudo_t *. 1000.; "decls", float !p_decls;
+                        "d.take", !p_take_t *. 1000.; "d.inline", !p_inline_t *. 1000.; "d.inline_n", float !p_inline_n;
+                        "d.rest", !p_rest_t *. 1000. ];
+  p_take_t := 0.; p_inline_t := 0.; p_inline_n := 0; p_rest_t := 0.;
   ph "end";
   let touched = match prev with
     | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)

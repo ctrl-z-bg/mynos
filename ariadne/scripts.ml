@@ -515,7 +515,7 @@ let forced_layout_of f =
            | l -> Mynos.log (Printf.sprintf "ariadne forced abs: %s\n" (String.concat ", " (List.filteri (fun i _ -> i < 10) l |> List.map (fun (k, c, t, r, p) ->
                Printf.sprintf "%s %d (%.0f ms, %d laid out, %d replayed)" k c t r p)))));
           Mynos.log (Printf.sprintf "ariadne forced parts: %s\n"
-                       (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %.0f" k v) (List.filteri (fun i _ -> i < 24) parts))))
+                       (String.concat ", " (List.map (fun (k, v) -> Printf.sprintf "%s %.0f" k v) (List.filteri (fun i _ -> i < 40) parts))))
         end);
     r
   end

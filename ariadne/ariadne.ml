@@ -1396,6 +1396,7 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     let scroll_of id = Option.value (Hashtbl.find_opt l.el_scroll id) ~default:(0, 0) in
     let cpu0 = Sys.time () in
     let tl0 = if forced then Unix.gettimeofday () else 0. in
+    if forced then Array.fill Layout.why_not 0 4 0;
     let p = Layout.timed "layout" (fun () ->
         (* (the tree's changes all in the list: the page parsed, a session's
            restyle made it; Layout.prepare_cache) *)
@@ -1409,6 +1410,10 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     let real, dry, meas = Layout.take_stats () in
     let replayed = !Layout.stats_replayed and dry_replayed = !Layout.stats_dry_replayed in
     Layout.stats_replayed := 0; Layout.stats_dry_replayed := 0;
+    if forced then
+      List.iter (fun (k, v) -> Scripts.forced_part ("c." ^ k) (float v))
+        [ "real", real; "dry", dry; "measures", meas; "replayed", replayed; "dry_replayed", dry_replayed;
+          "not_contained", Layout.why_not.(0); "changed", Layout.why_not.(1); "new", Layout.why_not.(2); "otherwise", Layout.why_not.(3) ];
     if debug then begin
       let w = Layout.why_not in
       trace "replay: %d not self-contained, %d changed, %d new, %d laid out otherwise; dirty: %s" w.(0) w.(1) w.(2) w.(3)
