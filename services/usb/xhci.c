@@ -621,10 +621,23 @@ static int address(struct dev * d)
   c[3] = (unsigned int)(x->ep0.bus >> 32);
   c[4] = 8;
   cache_clean(x->in_ctx, PAGE);
-  cc = command(x->in_bus, 0, TRB_TYPE(T_ADDRESS_DEVICE) | (unsigned int)slot << 24, NULL);
-  if (cc != 1) {
-    mynos_log("usbd: port %s: no address (%d)\n", d->loc, cc);
-    return -1;
+  /* a transaction error (4: the device did not answer its SET_ADDRESS)
+     on a root port: the port reset again and the command again, as
+     Linux's hub_port_init does (its slot stays enabled: xHCI 4.6.5) */
+  for (i = 0; ; i++) {
+    cc = command(x->in_bus, 0, TRB_TYPE(T_ADDRESS_DEVICE) | (unsigned int)slot << 24, NULL);
+    if (cc == 1) break;
+    if (d->hub || cc != 4 || i == 2) {
+      mynos_log("usbd: port %s: no address (%d, port %08x)\n", d->loc, cc,
+                d->hub ? 0u : R32(op, PORTSC(d->port)));
+      return -1;
+    }
+    mynos_log("usbd: port %s: no address (%d, port %08x): reset, again\n", d->loc, cc,
+              R32(op, PORTSC(d->port)));
+    R32(op, PORTSC(d->port)) = PS_PP | PS_PR;
+    for (cc = 0; cc < 500 && !(R32(op, PORTSC(d->port)) & PS_PRC); cc++) usb_nap(1000);
+    R32(op, PORTSC(d->port)) = PS_PP | (R32(op, PORTSC(d->port)) & PS_CHANGES);
+    usb_nap(50000);
   }
   return 0;
 }
@@ -1040,10 +1053,11 @@ static int xhci_believable(void)
 static void dwc3_said(unsigned long bar, const char * when)
 {
   int k = snprintf(rp1_said + rp1_n, sizeof rp1_said - (unsigned long)rp1_n,
-                   "usbd: DWC3 %lx %s: id %08x GCTL %08x GSTS %08x xHCI %08x %08x %08x\n",
+                   "usbd: DWC3 %lx %s: id %08x GCTL %08x GSTS %08x xHCI %08x %08x %08x"
+                   " USB2PHY %08x GUCTL1 %08x\n",
                    bar, when, R32(mmio, DWC3_GSNPSID), R32(mmio, DWC3_GCTL),
                    R32(mmio, DWC3_GSTS), R32(mmio, 0), R32(mmio, HCSPARAMS1),
-                   R32(mmio, HCCPARAMS1));
+                   R32(mmio, HCCPARAMS1), R32(mmio, DWC3_GUSB2PHYCFG), R32(mmio, DWC3_GUCTL1));
   if (k > 0 && k < (int)(sizeof rp1_said) - rp1_n) {
     mynos_log("%s", rp1_said + rp1_n);
     rp1_n += k;

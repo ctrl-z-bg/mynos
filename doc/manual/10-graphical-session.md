@@ -643,6 +643,8 @@ running? vncd waits for the session before it answers.
 - **Ctrl-Alt-End** ends it like Exit too, from the keyboard: on a
   screen without a mouse (a Raspberry Pi, for now), or from a serial
   terminal (which sends it as `ESC [ 1 ; 7 F`).
+- **Ctrl-Alt-Backspace** does the same, for a keyboard whose End is
+  not to be had with Ctrl and Alt held (a Pi 500's, behind its Fn key).
 
 `shutdown` and `reboot` (chapter 13) do the same from the shell:
 `init` ends the session first, then turns the machine off or restarts
