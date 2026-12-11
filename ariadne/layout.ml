@@ -2305,6 +2305,9 @@ let stats_dry_replayed = ref 0   (* measurements' boxes given their last size *)
 let why_not = Array.make 4 0
 let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
 let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
+(* (the boxes' records kept from layout to layout: prepare_cache;
+   ARIADNE_KEEP_BOXES=0, the last layout's alone, for a comparison) *)
+let keep_boxes = Sys.getenv_opt "ARIADNE_KEEP_BOXES" <> Some "0"
 let on_check_fail : (string -> unit) ref = ref prerr_endline
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
@@ -5508,6 +5511,17 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
     walk doc);
+  (* the boxes recorded, kept from layout to layout as the measures are:
+     a dirty one's record dropped (its subtree changed, or its style, its
+     picture, its font), the others standing till their box is laid out
+     again. Only the last layout's kept, a box replayed kept its own record
+     and lost its descendants': the next change within it had them all
+     laid out anew (YouTube's ytd-app, 90 boxes a forced layout, 22 ms on
+     AArch64; mynos-x90v). The nodes gone, theirs dropped at a walk of all *)
+  (match c.c_dirty with
+   | Some d -> Hashtbl.iter (fun id () -> Hashtbl.remove c.c_boxes id) d
+   | None -> Hashtbl.reset c.c_boxes);
+  if !nodes_seen then Hashtbl.filter_map_inplace (fun id r -> if Hashtbl.mem c.c_nodes id then Some r else None) c.c_boxes;
   (* (read before the walk: a change meanwhile is seen next time) *)
   c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
@@ -5606,7 +5620,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            svgs; svg_was; replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
+            svgs; svg_was; replay; dirty; recorded_ = (match cache with Some _ when replaying && keep_boxes -> replay | _ -> Hashtbl.create (if cache = None then 1 else 256)); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
