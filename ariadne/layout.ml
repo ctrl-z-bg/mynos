@@ -5355,16 +5355,27 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     pass 0 in
   (* an element's own state: as it was laid out (its style the same, the
      scripts not changed it, its picture, its font) *)
+  (* its ::before and ::after as they were too, their styles and their
+     text: a pseudo-element's own change (YouTube's drawer's ::after, made
+     position: fixed when it opens) leaves its element's style the same, and
+     its box's record was replayed without it *)
+  let pseudos_same prev (n : Dom.node) =
+    let same = List.for_all (fun w -> match Style.pseudo prev n w, Style.pseudo styles n w with
+        | None, None -> true
+        | Some (a, ta), Some (b, tb) -> ta = tb && Style.equal_but_custom a b
+        | _ -> false) [ "before"; "after" ] in
+    if not same && prof_on then dirty_note "pseudo-element";
+    same in
   let own_clean prev (n : Dom.node) =
     match n.kind with
     | Dom.Element _ ->
-      let same_style = match Style.get prev n, Style.get styles n with
+      let same_style = (match Style.get prev n, Style.get styles n with
         | Some a, Some b ->
           let eq = Style.equal_but_custom a b in
           if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
           eq
         | None, None -> true
-        | _ -> if prof_on then dirty_note "style gained or lost"; false in
+        | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
       let ch = match changed with Some c -> Hashtbl.mem c n.id | None -> true in
       if ch && prof_on then dirty_note "changed";
       let pic = same_style && not ch && pic_changed n in
@@ -5458,7 +5469,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       let own = match n.kind with
         (* (an SVG <use>: by what it refers to, after the walk) *)
         | Dom.Element _ ->
-          let same_style = match Style.get prev n, Style.get styles n with
+          let same_style = (match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
               sheet a script added: most elements' values are the ones they
               were, and their measures stand) *)
@@ -5470,7 +5481,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
              if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
              eq
            | None, None -> true
-           | _ -> if prof_on then dirty_note "style gained or lost"; false in
+           | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
           let ch = Hashtbl.mem changed n.id in
           if ch && prof_on then dirty_note "changed";
           let reshaped = not tree_same && begin
