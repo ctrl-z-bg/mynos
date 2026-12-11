@@ -17,9 +17,12 @@
      approvals.key  httpd@init
      wg.key         netd@init nettools
      ssh/           nettools
-     *              sh@init sh@terminal sh@nettools
+     *              sh@init sh@terminal sh@nettools sh@sh
                     (every secret: the shells of the console, of the
-                    terminal windows and of ssh, the user's own)
+                    terminal windows and of ssh, the user's own, and a
+                    shell they start: sh runs cp, cat and the other long
+                    built-ins in a child of its own; not sh -c started by
+                    another program, an agent's)
 
    A confined process (an agent's task, mynos-ewyy.4) asks a person
    instead (approvalsd), each time. *)
@@ -37,7 +40,7 @@ let default_rules = [
   "approvals.key", [ "httpd@init" ];
   "wg.key", [ "netd@init"; "nettools" ];
   "ssh/", [ "nettools" ];
-  "*", [ "sh@init"; "sh@terminal"; "sh@nettools" ];
+  "*", [ "sh@init"; "sh@terminal"; "sh@nettools"; "sh@sh" ];
 ]
 
 (* /etc/secrets/rules, read at each check (small; the user may change it) *)

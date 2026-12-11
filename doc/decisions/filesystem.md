@@ -303,7 +303,8 @@ to fatfs by name); the services check their callers.
   fatfs to secretsd alone (so ipcd's bridge never exports it); secretsd
   serves it at `/etc/secrets` to the programs its rules name
   (`/etc/secrets/rules`, else its own: `llm.env` to `llmd@init`, `ssh/`
-  to `nettools`, the rest to the shells of init, terminals and sshd).
+  to `nettools`, every one to the shells of init, terminals and sshd,
+  and to the shells those start).
   Identity is the kernel's name of the caller and, with `@init`, its
   parent being init: a program that only names itself llmd is not
   llmd@init. A confined caller asks a person, each time.
