@@ -258,6 +258,13 @@ The DWC2 (choice 8, epic mynos-b66o), in its own steps:
    lanes with `USB=1` unchanged; then a keyboard typed on in a Zero's
    shell.
 5. The port's changes, hubs, split transactions (mynos-b66o.6): a
-   keyboard and a mouse behind a USB 2 hub, on the board only.
+   keyboard and a mouse behind a USB 2 hub, on the board only. Done
+   2026-12-11, as Linux's dwc2: each packet a start-split the hub ACKs,
+   then complete-splits until the answer (NYET: not yet). For an
+   interrupt endpoint the two follow each other at once, in a short spin
+   (the complete-split must come in the same frame: usbd's 5 ms between
+   two looks at its channels made every one a NYET); control and bulk
+   transfers wait on channel 0 as before. On a Zero 2 W: a Genesys USB 2
+   hub, a low-speed keyboard and a mouse behind it.
 6. Bulk and isochronous transfers (mynos-b66o.7): QEMU's `usb-storage`,
    then a stick and the K38 on the board.
