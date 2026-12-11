@@ -2369,6 +2369,34 @@ let rule_memo_lock = Mutex.create ()
 let scripted_text : (string -> bool) ref = ref (fun _ -> false)
 let scripted_rules : (string -> string array option) ref = ref (fun _ -> None)
 
+(* A large sheet parsed in parts, in the worker domains (Par): its
+   top-level rules (split_rules) in as many runs of about equal size as
+   there are domains, each parsed alone, put back in their order (the
+   rules numbered as one parse numbers them); whole if one has an @import
+   (where it stands decides whether it counts). The sheets of a page are
+   parsed in parallel, one a domain: YouTube's 3.2 MB one (of 4.1 MB) took
+   one domain 2.3 s before its first screen, on AArch64 (mynos-x90v).
+   ARIADNE_SHEET_SPLIT=0: never, for a comparison *)
+let split_min = ref (if Sys.getenv_opt "ARIADNE_SHEET_SPLIT" = Some "0" then max_int else 256 * 1024)
+let split_parse ~origin ?base ~media ~whole text =
+  match split_rules text with
+  | None -> whole ()
+  | Some chunks ->
+    let k = Par.workers () + 1 in
+    let per = String.length text / k + 1 in
+    (* (runs of whole rules, in order, each about [per] bytes) *)
+    let runs, last, _ = List.fold_left (fun (runs, cur, size) c ->
+        let size = size + String.length c + 1 in
+        if size >= per then (List.rev (c :: cur) :: runs, [], 0) else (runs, c :: cur, size)) ([], [], 0) chunks in
+    let runs = List.rev (if last = [] then runs else List.rev last :: runs) in
+    let parts = Par.map (fun run -> flatten ~origin ?base ~media (Css.parse_stylesheet (String.concat "\n" run))) runs in
+    if List.exists (fun (p : sheet) -> p.imports <> []) parts then whole () else
+    let order = ref 0 in
+    { rules = List.concat_map (fun (p : sheet) -> List.map (fun r -> incr order; { r with order = !order }) p.rules) parts;
+      imports = [];
+      faces = List.concat_map (fun (p : sheet) -> p.faces) parts;
+      keyframes = List.concat_map (fun (p : sheet) -> p.keyframes) parts; parts = [] }
+
 let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
   let media_s = media in
   let media = match media with
@@ -2376,7 +2404,8 @@ let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
     | _ -> [] in
   let whole () = flatten ~origin ?base ~media (Css.parse_stylesheet text) in
   let memo = match memo with Some m -> m | None -> String.length text >= 4096 && !scripted_text text in
-  if not memo then whole ()
+  if not memo && String.length text >= !split_min && Par.workers () > 0 then split_parse ~origin ?base ~media ~whole text
+  else if not memo then whole ()
   else match (match !scripted_rules text with Some a -> Some (Array.to_list a) | None -> split_rules text) with
     | None -> whole ()
     | Some chunks ->

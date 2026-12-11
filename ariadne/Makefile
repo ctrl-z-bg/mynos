@@ -131,6 +131,9 @@ tests/anim_bench.byte: $(CORE) tests/anim_bench.ml
 # a sheet a script grows, parsed again at each change: ocamlrun tests/sheet_bench.byte [RULES]
 tests/sheet_bench.byte: $(CORE) tests/sheet_bench.ml
 	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/sheet_bench.ml
+# a large sheet parsed whole and in parts, compared: ocamlrun tests/sheet_split.byte FILE.css...
+tests/sheet_split.byte: $(CORE) tests/sheet_split.ml
+	ocamlc -I . -I +unix -o $@ unix.cma $(CORE) tests/sheet_split.ml
 
 # the stages in several domains at once (mynos-3a9g.70): ocamlrun tests/parbench.byte DIR...
 tests/parbench.byte: $(CORE) tests/parbench.ml $(MYNOS)
