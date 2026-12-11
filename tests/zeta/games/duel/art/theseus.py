@@ -7,7 +7,7 @@ IDLE = dict(hip=(24, 47), neck=(26, 23), head=(28, 16),
             fsh=(28, 26), fel=(35, 33), fha=(40, 29), sword=(-50, 17),     # sword: its angle (degrees, 0 = right, - up), its length
             nsh=(23, 26), shield=(31, 37),
             fkn=(31, 61), fft=(35, 77), nkn=(17, 62), nft=(19, 77),
-            crouch=3, ik=1)
+            crouch=2, ik=1)
 # crouch: a fighter's stance, the body that many pixels lower than drawn
 # (the feet stay on the ground), the knees bent; ik: the knees worked out
 # from the hip and the foot, bent forward always (0: as the pose puts

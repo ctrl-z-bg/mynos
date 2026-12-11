@@ -46,8 +46,8 @@ def lean(d, **k):
         p[n] = (x + (d * 0.4 if n == 'hip' else d + 2 if n == 'head' else d), y)
     p.update(k); return p
 TK['t_wf0'] = lean(3)
-TK['t_wf1'] = lean(5, fft=(31, 77), nft=(21, 74))
-TK['t_wf2'] = lean(6, fft=(27, 77), nft=(34, 70))
+TK['t_wf1'] = lean(5, fft=(31, 77), nft=(22, 75))
+TK['t_wf2'] = lean(6, fft=(27, 77), nft=(31, 74))
 TK['t_wf3'] = lean(5, fft=(23, 77), nft=(38, 76))
 TK['t_wb1'] = dict(fft=(19, 73), nft=(23, 77), crouch=2)
 TK['t_wb2'] = dict(fft=(13, 74), nft=(27, 77), crouch=2)
