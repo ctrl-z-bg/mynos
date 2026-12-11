@@ -415,23 +415,33 @@ let source = {js|
     clock.n++;
     if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
   };
+  // (each operation's kind, found with one lookup a call: it changes the
+  // tree 1, not its structure 2, an attribute 4, a CSS parse 8. D's sets
+  // asked one by one, its hooks called for every write, were 35 us of
+  // JavaScript a setAttribute on a Cortex-A72, the call itself 8-16)
+  const opKinds = new Map();
+  for (const o of mutating) opKinds.set(o, 1);
+  for (const o of flatOps) opKinds.set(o, (opKinds.get(o) | 0) | 2);
+  for (const o of attrOps) opKinds.set(o, (opKinds.get(o) | 0) | 4);
+  for (const o of parseOps) opKinds.set(o, (opKinds.get(o) | 0) | 8);
   const D = (op, ...a) => {
-    if (clock.style && !parseOps.has(op)) flushStyle();
-    if (pendingSheets.size && !parseOps.has(op)) flushSheets();
-    const changes = mutating.has(op);
+    const kind = opKinds.get(op) | 0;
+    if (!(kind & 8)) { if (clock.style) flushStyle(); if (pendingSheets.size) flushSheets(); }
     // (a read: the call alone)
-    if (!changes) { try { return call(op, a); } catch (e) { throw domError(e); } }
-    const structural = !flatOps.has(op);
+    if (!(kind & 1)) { try { return call(op, a); } catch (e) { throw domError(e); } }
+    const structural = !(kind & 2), attr = (kind & 4) !== 0;
     clock.n++; if (structural) treeClock.n++;
     if (observing) queueNotify();
     // a custom element's observed attribute: its value before (its reaction after)
-    const ceRec = ceAttrBefore && attrOps.has(op) ? ceAttrBefore(op, a) : null;
+    const ceRec = ceAttrBefore && attr ? ceAttrBefore(op, a) : null;
     // an input's type: a selection again from the start, when its new type
     // has one and its old did not
-    const typed = attrOps.has(op) ? objects.get(a[0]) : undefined;
-    if (typed && localOf(typed) === "img" && /^loading$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))
+    const typed = attr ? objects.get(a[0]) : undefined;
+    const local = typed ? localOf(typed) : undefined;
+    const name = attr ? String(op.endsWith("NS") ? a[2] : a[1]) : "";
+    if (local === "img" && /^loading$/i.test(name)
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
-    const selBefore = typed && localOf(typed) === "input" ? selApplies(typed) : null;
+    const selBefore = local === "input" ? selApplies(typed) : null;
     let r;
     try { r = call(op, a); }
     catch (e) { throw domError(e); }
@@ -440,12 +450,14 @@ let source = {js|
       clock.n++; if (structural) treeClock.n++;
       // (its declaration block's, parsed again if its style may have changed)
       const b = typed && typed[$style];
-      if (b && /style$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))) { b[$kept] = false; b[$styleGen] = (b[$styleGen] || 0) + 1; }
+      if (b && /style$/i.test(name)) { b[$kept] = false; b[$styleGen] = (b[$styleGen] || 0) + 1; }
     }
     // the names it may have added to the window's: there as the call returns
     // (the HTML Standard's named properties are live: a script reads an
     // iframe by name right after inserting it)
-    if (namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
+    // (an attribute's: an id or a name set alone, namesAdded doing nothing
+    // for any other)
+    if (namesAdded && (!attr || ((op === "setAttr" || op === "setAttrNS") && (name === "id" || name === "name")))) { try { namesAdded(op, a, r); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
@@ -455,7 +467,9 @@ let source = {js|
     // parser's insertions are taken at its checkpoints, __beginScript's)
     if (structural && ceAfter) ceAfter();
     if (slotCheck) slotCheck();
-    if (mediaHook) mediaHook(op, a);
+    // (an attribute's: the media elements' and tracks' alone, mediaHook
+    // returning at once for any other element; one unknown, asked)
+    if (mediaHook && (!attr || !typed || local === "audio" || local === "video" || local === "track" || local === undefined)) mediaHook(op, a);
     return r;
   };
   // the document's active sandboxing flags (the HTML Standard's, an
@@ -15314,7 +15328,7 @@ let source = {js|
     };
     if (op === "insert" || op === "replaceChild") within(a[1]);
     else if (op === "setHtml") within(a[0]);
-    else if ((op === "setAttr" || op === "setAttrNS") && /^(id|name)$/.test(String(op === "setAttr" ? a[1] : a[2]))) within(a[0]);
+    else if ((op === "setAttr" || op === "setAttrNS") && (n => n === "id" || n === "name")(String(op === "setAttr" ? a[1] : a[2]))) within(a[0]);
     else if (op === "insertHtml" || op === "replaceAll") { namesAt = -1; g[$refreshNames](); }
   };
   // the window's methods called bare (addEventListener("load", ...) at a
