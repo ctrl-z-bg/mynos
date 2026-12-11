@@ -677,9 +677,11 @@ static int set_key(int index, const unsigned char * key, int len, const unsigned
    once an association (assoc_ie_asked: above) */
 static void assoc_rsn(void)
 {
-  unsigned char info[8], ies[512];
+  unsigned char info[512], ies[512];
   int n, i;
   assoc_ie_asked = 1;
+  /* (the firmware's wl_assoc_info is longer than its two lengths: asked
+     with a short buffer it answers -14, too short; brcmfmac asks 512) */
   if (get_var("assoc_info", info, sizeof info) < 0) return;
   n = (int)(info[0] | info[1] << 8 | info[2] << 16 | (unsigned int)info[3] << 24);
   if (n <= 0 || n > (int)sizeof ies || get_var("assoc_req_ies", ies, n) < 0) return;
@@ -1456,13 +1458,17 @@ int main(void)
       char err[96];
       int tries;
       /* the network remembered: as wifi connect joins it (leave first),
-         twice more if refused (on the Pi 500 the first join after the
-         firmware's start ended in a deauthentication after the
-         handshake's message 2, every boot; one after leave() was taken) */
+         again if refused, for a minute and a half. After a reboot an
+         access point may still hold this Pi's previous connection (it
+         was not ended: the power cut, the system restarted): it drops
+         the new one after the handshake's message 2 ("the previous
+         authentication no longer valid", reason 2) until it lets the
+         old one go, some 30 s on the Pi 500's network; a passphrase
+         that is wrong is refused as long */
       mynos_log("wifid: /disk/wifi.env: \"%s\", a passphrase of %d characters\n",
                 env_ssid, (int)strlen(env_pass));
-      for (tries = 0; tries < 3; tries++) {
-        if (tries) { leave(); mynos_sleep(2000000); }
+      for (tries = 0; tries < 6; tries++) {
+        if (tries) { leave(); mynos_sleep(3000000); }
         if (join(env_ssid, env_pass, err, sizeof err) == 0) break;
         mynos_log("wifid: %s\n", err);
       }
