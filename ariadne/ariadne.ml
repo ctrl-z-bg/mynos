@@ -245,8 +245,14 @@ let short_data m =
   go 0;
   Buffer.contents b
 
-let trace fmt = Printf.ksprintf (fun m ->
-    if debug then begin
+(* ARIADNE_STATS: ARIADNE_DEBUG's summaries every 10 s alone (the calls to
+   the tree, the layout's parts, the painting by kind, the window's frames,
+   each thread's processor time), none of its traces: those cost ms each and
+   made the figures they told (a Pi's Meet call: the main thread 78% of a
+   processor under the trace and bytecode, 10% natively without) *)
+let stats = debug || Sys.getenv_opt "ARIADNE_STATS" <> None
+let trace_if on fmt = Printf.ksprintf (fun m ->
+    if on then begin
       let m = short_data m in
       (* the kernel's log keeps lines of 190 bytes or so: longer ones in parts *)
       let t = (now () -. t_start) *. 1000. and part = 150 in
@@ -258,6 +264,8 @@ let trace fmt = Printf.ksprintf (fun m ->
         end in
       if m = "" then Mynos.log (Printf.sprintf "ariadne %6.0f:\n" t) else go 0
     end) fmt
+let trace fmt = trace_if debug fmt
+let strace fmt = trace_if stats fmt
 let () = if debug then Loader.cookie_ignored := (fun host name why ->
     trace "cookie %s=... from %s ignored: %s" name host why)
 
@@ -3619,7 +3627,7 @@ let no_paint_cache = Sys.getenv_opt "ARIADNE_NO_PAINT_CACHE" <> None
    wall-clock ms, a group's with what it holds; told every 10 s) *)
 let paint_kinds : (string, int ref * float ref) Hashtbl.t = Hashtbl.create 16
 let paint_timed depth k f =
-  if not debug || depth > 0 then f ()
+  if not stats || depth > 0 then f ()
   else begin
     let t0 = Unix.gettimeofday () in
     Fun.protect f ~finally:(fun () ->
@@ -3634,6 +3642,8 @@ let painted_before = ref 0
 let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and frames_told = ref 0.
 (* of which the page's items drawn (the frames painted, not copied) *)
 let paint_time = ref 0.
+(* (ARIADNE_STATS: each thread's processor time at the last summary) *)
+let stats_threads : (int * string * int) list ref = ref []
 (* (ARIADNE_DEBUG: a slow frame's phases, each from the one before) *)
 let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
@@ -6577,7 +6587,7 @@ incr frames_painted;
           | _ -> [] in
         trace "slow frame %.0f ms: %s" ((now () -. t_frame) *. 1000.) (String.concat ", " (steps l))
       end;
-      if debug && now () -. !frames_told >= 10. then begin
+      if stats && now () -. !frames_told >= 10. then begin
         (* (and the memory: Ariadne's heap, the system's free pages; an
            hour's radio shows them flat) *)
         (* (and the scripts' calls to the tree meanwhile, the costliest) *)
@@ -6585,16 +6595,16 @@ incr frames_painted;
          | [] -> ()
          | ops ->
            let calls = List.fold_left (fun a (_, (n, _)) -> a + n) 0 ops and t = List.fold_left (fun a (_, (_, d)) -> a +. d) 0. ops in
-           trace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
+           strace "tree calls: %d, %.0f ms: %s" calls (t *. 1000.)
              (String.concat ", " (List.filteri (fun i _ -> i < 12) ops |> List.map (fun (op, (n, d)) ->
                   Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))));
         (match Layout.take_window_profile () with
          | "" -> ()
-         | p -> trace "layout parts: %s" p);
+         | p -> strace "layout parts: %s" p);
         if Hashtbl.length paint_kinds > 0 then begin
           let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) paint_kinds [] in
           Hashtbl.reset paint_kinds;
-          trace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
+          strace "painting by kind: %s" (String.concat ", " (List.map (fun (k, c, t) -> Printf.sprintf "%s %d (%.0f ms)" k c (t *. 1000.))
                                                                 (List.sort (fun (_, _, a) (_, _, b) -> compare b a) l)))
         end;
         (match Dom_api.take_sel_totals () with
@@ -6602,12 +6612,19 @@ incr frames_painted;
          | l ->
            let show l = String.concat " | " (List.filteri (fun i _ -> i < 6) l |> List.map (fun (k, (n, d)) ->
                Printf.sprintf "%s: %d (%.0f ms)" k n (d *. 1000.))) in
-           trace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
+           strace "selector calls: %d selectors; the costliest: %s; the most asked: %s" (List.length l) (show l)
              (show (List.sort (fun (_, (a, _)) (_, (b, _)) -> compare b a) l)));
-        trace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
+        strace "window: %d frames painted, %d painted where they changed, %d copied, %.0f ms in frames over %.0f s; painting %.0f ms; heap %d MB, free %d MB"
           !frames_painted !frames_damaged !frames_kept (!frames_time *. 1000.) (now () -. !frames_told) (!paint_time *. 1000.)
           ((Gc.quick_stat ()).Gc.heap_words * (Sys.word_size / 8) / 1_048_576)
           (try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1);
+        (let cur = !Dom_api.thread_times () in
+         let before tid = match List.find_opt (fun (t', _, _) -> t' = tid) !stats_threads with Some (_, _, c) -> c | None -> 0 in
+         let d = List.filter_map (fun (tid, name, c) -> let d = c - before tid in if d > 0 then Some (d, name, tid) else None) cur in
+         let d = List.sort (fun (a, _, _) (b, _, _) -> compare b a) d in
+         stats_threads := cur;
+         strace "threads: %s" (String.concat ", " (List.map (fun (d, n, tid) -> Printf.sprintf "%s(%d) %d ms" (if n = "" then "?" else n) tid d)
+                                                    (List.filteri (fun i _ -> i < 8) d))));
         paint_time := 0.;
         frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now (); painted_before := 0
       end;
