@@ -151,6 +151,11 @@ type t = {
      in a list: its 1500 others were laid out again, not replayed,
      mynos-3a9g.89.8) *)
   reshaped : (int, Dom.node) Hashtbl.t;
+  (* the parents whose children recheck_children put in [check] since it
+     was last taken: one node inserted there is rechecked alone, the others
+     are already (10000 appended to one parent: each insertion walked all
+     its children, 21 s on a Pi 400, mynos-t0dw) *)
+  kids_checked : (int, unit) Hashtbl.t;
   (* the scripts' layout while the page loads took the dirt (Scripts):
      the window's styles, when it takes the page, are made again *)
   mutable loading_restyled : bool;
@@ -239,7 +244,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -2100,6 +2105,7 @@ let recheck_children t (p : Dom.node) =
   | Dom.Element _ ->
     Hashtbl.replace t.check p.id p;
     Hashtbl.replace t.reshaped p.id p;
+    Hashtbl.replace t.kids_checked p.id ();
     List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
       (Dom.children p)
   | Dom.Document _ | Dom.Fragment -> ()
@@ -2155,6 +2161,11 @@ let mark_dirt ?old t op args =
      moved in, its subtree again *)
   | ("insert" | "replaceChild"), _ ->
     (match arg 0, arg 1 with
+     (* (one node, now [p]'s child, into a parent whose children are all
+        rechecked already: itself alone; a fragment's are not its) *)
+     | Some p, Some c when Hashtbl.mem t.kids_checked p.id && (match c.parent with Some q -> q == p | None -> false) ->
+       Hashtbl.replace t.reshaped p.id p;
+       if elem c then (Hashtbl.replace t.check c.id c; Hashtbl.replace t.dirt c.id c)
      | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
      | Some p, None -> recheck_children t p
      | _ -> t.dirt_all <- true)
@@ -2224,7 +2235,7 @@ let take_reshaped t =
 
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
-  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
+  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.kids_checked; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
   r
 
 (* the operations that changed trees since the trace last asked *)

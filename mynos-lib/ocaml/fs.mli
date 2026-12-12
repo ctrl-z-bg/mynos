@@ -1,6 +1,6 @@
 (** fs/1, the protocol of the file services (mynos-lib/include/mynos_fs.h):
     memrofs (the RAM disk, [/], read-only), tmpfs ([/tmp]), fatfs
-    ([/disk]). Programs use files through the standard library (libmynos
+    ([/home/user]). Programs use files through the standard library (libmynos
     speaks this protocol for them); this module speaks it typed, for the
     services and for programs that want to.
 

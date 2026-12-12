@@ -43,7 +43,7 @@ let step_ms = 20
 
 type sprite = { w : int; h : int; frames : int; iw : int; pix : int array }
 
-let dir = "/disk/pkg/gavml"
+let dir = "/usr/local/pkg/gavml"
 
 let load name frames =
   let path = if Sys.file_exists (Filename.concat dir name) then Filename.concat dir name else name in

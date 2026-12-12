@@ -19,8 +19,8 @@ let () =
   check "volume" (Core.volume_step 95 10, Core.volume_step 5 (-10)) (100, 0);
   check "neighbour" (Core.neighbour [ "a"; "b"; "c" ] "c" 1, Core.neighbour [ "a"; "b"; "c" ] "a" (-1)) (Some "a", Some "c");
   check "is_playlist" (Core.is_playlist "Mix.M3U8", Core.is_playlist "a.mp3") (true, false);
-  check "m3u" (Core.parse_m3u ~dir:"/disk/Music"
-                 "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:123,Orfeo - Che faro\r\nOrfeo\\01 che faro.mp3\r\n\r\n# a comment\n/disk/b.ogg\nhttp://radio.example/stream\n#EXTINF:5,\nc.flac\n")
-    [ ("/disk/Music/Orfeo/01 che faro.mp3", Some "Orfeo - Che faro"); ("/disk/b.ogg", None); ("/disk/Music/c.flac", None) ];
+  check "m3u" (Core.parse_m3u ~dir:"/home/user/Music"
+                 "\xEF\xBB\xBF#EXTM3U\r\n#EXTINF:123,Orfeo - Che faro\r\nOrfeo\\01 che faro.mp3\r\n\r\n# a comment\n/home/user/b.ogg\nhttp://radio.example/stream\n#EXTINF:5,\nc.flac\n")
+    [ ("/home/user/Music/Orfeo/01 che faro.mp3", Some "Orfeo - Che faro"); ("/home/user/b.ogg", None); ("/home/user/Music/c.flac", None) ];
   check "step" (Core.step [ "a"; "b" ] "b" 1, Core.step [ "a"; "b" ] "b" (-1), Core.step [ "a" ] "z" 1) (None, Some "a", None);
   if !failures = 0 then print_endline "orpheus: all checks passed" else exit 1

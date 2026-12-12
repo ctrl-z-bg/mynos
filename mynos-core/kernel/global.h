@@ -30,7 +30,14 @@
 //#define DEBUG
 #define RAMDISK
 
+/* the pages' bitmap until the heap holds it (mem.c, physicalmem.c):
+   200 KB here (6.25 GB of pages), unless the architecture puts it
+   elsewhere */
+#ifdef ARCH_MEMORY_BITMAP_PHY_ADDRESS
+#define __MEMORY_BITMAP_PHY_ADDRESS ARCH_MEMORY_BITMAP_PHY_ADDRESS
+#else
 #define __MEMORY_BITMAP_PHY_ADDRESS (0x32000)    /* 200KB */
+#endif
 
 /* the address space's shape: the architecture's (arch/ARCH/layout.h) */
 #include "layout.h"

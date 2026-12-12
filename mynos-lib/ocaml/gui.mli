@@ -130,7 +130,7 @@ val join : string -> string -> string
 
 (** {1 The file picker}
 
-    A panel over the window: the places ([/], [/tmp], [/disk]), the path
+    A panel over the window: the places ([/], [/tmp], [/home/user]), the path
     (each part goes there), the entries (directories, and the files the
     filter keeps, or all of them). A click enters a directory or chooses a
     file; a second click, Open or Enter, picks it; Cancel or Escape gives
@@ -237,5 +237,5 @@ val height : ui -> int
 
 val spawn : ?args:string list -> string -> unit
 (** Start a program with these arguments: bytecode (a .byte, of the RAM
-    disk or /disk/bin) on ocamlrun, a native program (an ELF: pkg
+    disk or /usr/local/bin) on ocamlrun, a native program (an ELF: pkg
     optimize's PROG.opt) by itself. *)

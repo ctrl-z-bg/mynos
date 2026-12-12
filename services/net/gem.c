@@ -130,6 +130,59 @@ static void cache_drop(const void * p, unsigned long len)
   __asm__ volatile ("dsb sy" : : : "memory");
 }
 
+/* ---- the PHY's reset and the MAC's clocks, the RP1's ----
+   The board's device tree: phy-reset-gpios = <&rp1_gpio 32
+   GPIO_ACTIVE_LOW>, phy-reset-duration = <5>: as Linux's macb_mdio_reset,
+   the line low (reset) 5 ms, then high; until then the PHY does not
+   answer on MDIO (ffff). GPIO 32 by pinctrl-rp1.c: bank 1's fifth pin,
+   its control at 0xd4024 (FUNCSEL 5, the GPIO; OUTOVER and OEOVER 0,
+   the peripheral's), its pad at 0xf4014 (input on: 0x40; output not
+   disabled: 0x80 clear), its level and direction in bank 1's RIO at
+   0xe4000 (OUT, OE: bit 4; SET aliases + 0x2000, CLR + 0x3000). The
+   MAC's clocks by clk-rp1.c: clk_eth (its transmit clock, 125 MHz) and
+   clk_eth_tsu (50 MHz), CTRL at 0x18064 and 0x18134, bit 11 on; the
+   firmware's rates kept, not marked always on by Linux. pclk and hclk,
+   MDIO's, are clk_sys: always on. */
+
+#define RP1_PERI    0x1C00000000UL          /* the RP1's 0x4000_0000 */
+
+static volatile unsigned int * rp1_page(unsigned long off)
+{
+  return mynos_mapPhysical(RP1_PERI + off, 1);
+}
+
+static void phy_reset_line(void)
+{
+  volatile unsigned int * ctrl = rp1_page(0xd4000), * pad = rp1_page(0xf4000),
+                        * rio = rp1_page(0xe4000), * rio_set = rp1_page(0xe6000),
+                        * rio_clr = rp1_page(0xe7000), * clk = rp1_page(0x18000);
+  const unsigned int bit = 1u << 4;
+  unsigned int c;
+  if (!ctrl || !pad || !rio || !rio_set || !rio_clr || !clk) {
+    mynos_log("netd: the RP1's Ethernet: its GPIOs or clocks not mapped\n");
+    return;
+  }
+  mynos_log("netd: the RP1's Ethernet: PHY reset line (GPIO 32) ctrl %08x pad %08x out %d oe %d in %d;"
+            " clk_eth ctrl %08x div %08x sel %08x, clk_eth_tsu ctrl %08x div %08x\n",
+            ctrl[0x24 / 4], pad[0x14 / 4], !!(rio[0] & bit), !!(rio[1] & bit), !!(rio[2] & bit),
+            clk[0x64 / 4], clk[0x68 / 4], clk[0x70 / 4], clk[0x134 / 4], clk[0x138 / 4]);
+  /* the MAC's clocks on (as the firmware set their rates) */
+  if (!(clk[0x64 / 4] & 0x800)) clk[0x64 / 4] |= 0x800;
+  if (!(clk[0x134 / 4] & 0x800)) clk[0x134 / 4] |= 0x800;
+  /* the line low (the reset), an output, the GPIO's; 5 ms; high */
+  rio_clr[0] = bit;
+  rio_set[1] = bit;
+  pad[0x14 / 4] = (pad[0x14 / 4] | 0x40) & ~0x80u;
+  c = ctrl[0x24 / 4];
+  c &= ~(0x3000u | 0xC000u | 0x1Fu);
+  ctrl[0x24 / 4] = c | 5;
+  mynos_sleep(5000);
+  rio_set[0] = bit;
+  mynos_sleep(50000);                        /* (the PHY's own start) */
+  mynos_log("netd: the RP1's Ethernet: PHY out of reset (out %d in %d), clk_eth ctrl %08x\n",
+            !!(rio[0] & bit), !!(rio[2] & bit), clk[0x64 / 4]);
+}
+
 /* ---- the PHY, through MDIO (clause 22) ---- */
 
 #define PHY 1
@@ -320,6 +373,7 @@ int gem_init(unsigned char mac[6], int * irq)
              NCFGR_BIG | NCFGR_FD | NCFGR_GBE;
   R(USRIO) = USRIO_RGMII;
   R(NCR) = NCR_MPE;
+  phy_reset_line();
   id1 = mdio_read(2);
   id2 = mdio_read(3);
   if (id1 < 0 || id1 == 0xFFFF || id1 == 0) {

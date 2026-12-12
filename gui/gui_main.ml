@@ -2,7 +2,7 @@
 
      gui           start it, with a welcome window; back to the text
                    console when it ends (the MyNOS menu's Exit); at the
-                   size chosen last (/disk/.display), or 1024x768
+                   size chosen last (/home/user/.display), or 1024x768
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
@@ -15,7 +15,7 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: [ "stop" ] -> Display.call (Display.connect ()) Display.Stop
   | _ :: [ "sizes" ] ->
-    let saved = try String.trim (In_channel.with_open_bin "/disk/.display" In_channel.input_all)
+    let saved = try String.trim (In_channel.with_open_bin "/home/user/.display" In_channel.input_all)
       with Sys_error _ -> "1024x768" in
     List.iter (fun (w, h) ->
         let s = Printf.sprintf "%dx%d" w h in
@@ -32,7 +32,7 @@ let () =
     then print_endline "gui: displayd describes display/1 as display.ml does"
     else (print_endline "gui: displayd's description differs from display.ml's"; exit 1)
   | _ :: args when List.length args <= 2 ->
-    let saved = "/disk/.display" in
+    let saved = "/home/user/.display" in
     let parse s = Scanf.sscanf_opt (String.trim s) "%dx%d%!" (fun w h -> (w, h)) in
     let size, keep = match args with
       | [] -> ((try parse (In_channel.with_open_bin saved In_channel.input_all)
@@ -42,25 +42,31 @@ let () =
          | Some _ as sz -> (sz, args = [ s ])
          | None -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2)
       | _ -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2 in
+    (* the session at 1024 x 768 (or the screen's own size); refused (a
+       Pi 5 whose firmware has no screen): said, and no session *)
+    let start d =
+      match Display.call d Display.Start with
+      | () -> ()
+      | exception Ipc.Remote_error (_, m) -> Printf.eprintf "gui: %s\n%!" m; exit 1 in
     (match Display.connect () with
      | exception Mynos.Error _ ->
        prerr_endline "gui: no display service (displayd: QEMU's standard VGA is needed)";
        exit 1
      | d ->
        (match size with
-        | None | Some (1024, 768) -> Display.call d Display.Start
+        | None | Some (1024, 768) -> start d
         | Some (w, h) ->
           (match Display.call d (Display.Start_at (w, h)) with
            | () -> ()
            | exception Ipc.Remote_error (_, m) ->
              Printf.eprintf "gui: %dx%d: %s; 1024x768\n%!" w h m;
-             Display.call d Display.Start));
+             start d));
        if keep then
          (try Out_channel.with_open_bin saved (fun oc ->
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
-       Gui.spawn "/welcome.byte";
-       Gui.spawn ~args:[ "watch" ] "/screensaver.byte";
+       Gui.spawn "/bin/welcome.byte";
+       Gui.spawn ~args:[ "watch" ] "/bin/screensaver.byte";
        Display.call d Display.Wait_session;
        print_endline "gui: the graphical session ended")
   | _ -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2

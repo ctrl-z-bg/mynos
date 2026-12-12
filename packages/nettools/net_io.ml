@@ -44,7 +44,7 @@ let io sock =
         if not (Atomic.exchange closed true) then
           try Net.call w (Net.Close sock) with _ -> ()) }
 
-let ssh_dir = "/disk/ssh"
+let ssh_dir = "/etc/secrets/ssh"
 
 let ensure_dir () =
   if not (Sys.file_exists ssh_dir) then Sys.mkdir ssh_dir 0o700

@@ -18,4 +18,13 @@ val of_process : int -> t list
 val set_name : string -> unit
 (** Name the calling thread (system call 42; its first 15 bytes kept), as
     {!of_process} and [ps -t] show it. An OCaml thread ([Thread.create])
-    is a thread of the kernel's: each names itself. *)
+    is a thread of the kernel's: each names itself. A program of many
+    commands names its main thread after the one it runs (nettools's sshd,
+    utils's grep): {!shown_name}. *)
+
+val shown_name : Mynos.process -> string
+(** What to show a process as (ps, the System window, top): its main
+    thread's name (the thread whose tid is the pid), if it gave itself
+    one, else the kernel's name of it, its program's (mynos-32ji). Only
+    shown: the kernel's name stays the process's identity (secretsd's
+    rules, the recordings), which a program cannot change. *)

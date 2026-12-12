@@ -10,9 +10,11 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: uvcd
 
-uvcd: uvcd.c ../../mynos-lib/include/mynos_usb.h ../../mynos-lib/include/mynos_camera.h ../../mynos-lib/lib/libmynos.a
+uvcd: uvcd.c mjpeg.c mjpeg.h ../../third_party/stb/stb_image.h ../../mynos-lib/include/mynos_usb.h \
+	../../mynos-lib/include/mynos_camera.h ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c uvcd.c -o uvcd.o
-	$(CC) uvcd.o -o $@ -lpthread $(LDFLAGS)
+	$(CC) $(CFLAGS) -c mjpeg.c -o mjpeg.o
+	$(CC) uvcd.o mjpeg.o -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -f *.o uvcd

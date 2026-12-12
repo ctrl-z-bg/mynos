@@ -4,7 +4,7 @@
    (port 47001: it answers with the line it got, in capitals), a client
    on the host that connects to port 80 here, forwarded from 47080, and
    HTTPS servers (mynos-dhp, tls/): 47443 with a certificate from the test
-   authority, which netd trusts (cacert.pem on this RAM disk), 47444 from
+   authority, which netd trusts (/share/cacert.pem on this RAM disk), 47444 from
    another authority, 47445 for another name. *)
 
 let check what ok =
@@ -23,6 +23,11 @@ let rec recv_all n s acc =
 let () =
   let ok = ref true in
   let ( &&& ) r b = r := !r && b in
+  (* mountd first: /tmp and /home/user are its, from /etc/fstab (mynos-ewyy.1) *)
+  ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
+  (let rec mounted n = match Mynos.lookup "mount" with
+     | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
+     | exception Mynos.Error _ -> () in mounted 300);
   ignore (Mynos.spawn ~io:true "netd" [| "netd" |]);
   let n = Net.connect () in
   let c = Net.call n Net.Config in
@@ -416,7 +421,7 @@ let () =
   let ask profile answer_file =
     let request = "X=ok; echo asked-$X" in
     match Mynos.spawn ~env:[| "MYNOS_STDIN=" ^ answer_file; "PATH=/" |] "ocamlrun"
-            [| "ocamlrun"; "sh.byte"; "-c"; "ask -p " ^ profile ^ " '" ^ request ^ "'" |] with
+            [| "ocamlrun"; "/bin/sh.byte"; "-c"; "ask -p " ^ profile ^ " '" ^ request ^ "'" |] with
     | pid -> Mynos.wait pid
     | exception e -> print_endline (error e); Mynos.Exited 99 in
   ok &&& check "ask: a command proposed and run (Claude's API)"

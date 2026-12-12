@@ -3,7 +3,7 @@
 
      orpheus FILE          FILE, playing, its folder the list
      orpheus LIST.m3u      a playlist (M3U), played from its first
-     orpheus [FOLDER]      the folder's media (/disk by default), to choose
+     orpheus [FOLDER]      the folder's media (/home/user by default), to choose
      orpheus --check FILE  FILE played without a window: its format, a
                            picture of its video, its end (the tests)
 
@@ -270,16 +270,16 @@ let () =
   | [ "--check"; path ] -> check path
   | args ->
     let p = Player.create () in
-    let st = { p; folder = "/disk"; list_name = "/disk"; items = []; advance = false; show_list = true; full = false;
+    let st = { p; folder = "/home/user"; list_name = "/home/user"; items = []; advance = false; show_list = true; full = false;
                picker_asked = false; bars = Array.make 32 0. } in
     (match args with
      | [ a ] when (try Sys.is_directory a with Sys_error _ -> false) -> load_folder st a
      | [ a ] -> play_file st a; st.show_list <- Core.is_playlist a
      | [] ->
-       (* (no media in /disk: the package's sample, to play at once) *)
-       load_folder st "/disk";
-       if st.items = [] && (try Sys.is_directory "/disk/pkg/orpheus/samples" with Sys_error _ -> false) then
-         load_folder st "/disk/pkg/orpheus/samples"
+       (* (no media in /home/user: the package's sample, to play at once) *)
+       load_folder st "/home/user";
+       if st.items = [] && (try Sys.is_directory "/usr/local/pkg/orpheus/samples" with Sys_error _ -> false) then
+         load_folder st "/usr/local/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
     Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
     Player.close p

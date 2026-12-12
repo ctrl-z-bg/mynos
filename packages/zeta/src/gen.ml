@@ -45,7 +45,7 @@ let find_runtime () =
   else
     let exe = Filename.dirname Sys.executable_name in
     let candidates = [ Filename.concat exe "runtime"; Filename.concat exe "../runtime";
-                       Filename.concat exe "../../runtime"; "/disk/pkg/zeta/runtime";
+                       Filename.concat exe "../../runtime"; "/usr/local/pkg/zeta/runtime";
                        "packages/zeta/runtime" ] in
     match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "bios.inc")) candidates with
     | Some d -> d

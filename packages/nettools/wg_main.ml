@@ -5,7 +5,7 @@
      wg pubkey            the public key of the private key on standard
                           input
      wg up [FILE]         wg0 set up from FILE (wg-quick's format;
-                          /disk/wg0.conf when none): the Endpoints'
+                          /etc/wg0.conf when none): the Endpoints'
                           names resolved here, netd checks the rest
      wg down              wg0 taken down
      wg [show]            wg0: its public key and port, each peer's
@@ -82,7 +82,7 @@ let main = function
   | [] | [ "show" ] -> show ()
   | [ "genkey" ] -> genkey ()
   | [ "pubkey" ] -> pubkey ()
-  | [ "up" ] -> up "/disk/wg0.conf"
+  | [ "up" ] -> up "/etc/wg0.conf"
   | [ "up"; file ] -> up file
   | [ "down" ] -> call Net.Wg_down
   | _ -> prerr_endline "usage: wg [show] | wg up [FILE] | wg down | wg genkey | wg pubkey"; exit 2

@@ -2,7 +2,7 @@
 # Studio opens on three example files (shots/), its window at (20, 52).
 AGENT=1
 
-terminal 'studio /disk/studio/shapes.ml /disk/studio/counter.ml /disk/studio/notes.ml &'; sleep 20
+terminal 'studio /home/user/studio/shapes.ml /home/user/studio/counter.ml /home/user/studio/notes.ml &'; sleep 20
 
 # an error: Build, the mistake underlined, Problems, the cursor on it
 click 211 90; sleep 15

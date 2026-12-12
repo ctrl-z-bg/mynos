@@ -57,7 +57,7 @@ module Make (M : MACHINE) = struct
 
   let games_dir () =
     let beside = Filename.concat (Filename.dirname Sys.argv.(0)) "games" in
-    if Sys.file_exists beside then beside else "/disk/pkg/" ^ M.program ^ "/games"
+    if Sys.file_exists beside then beside else "/usr/local/pkg/" ^ M.program ^ "/games"
 
   let games () =
     match Sys.readdir (games_dir ()) with

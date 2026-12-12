@@ -48,11 +48,11 @@ let parse_keys s =
       List.map key_of_name (String.split_on_char '+' keys), max 1 n)
     (List.filter (( <> ) "") (String.split_on_char ' ' s))
 
-(* a game the package brings (/disk/pkg/camlboy/games): named without its
+(* a game the package brings (/usr/local/pkg/camlboy/games): named without its
    directory or its extension, [camlboy tobutobugirl] *)
 let games_dir () =
   let beside = Filename.concat (Filename.dirname Sys.argv.(0)) "games" in
-  if Sys.file_exists beside then beside else "/disk/pkg/camlboy/games"
+  if Sys.file_exists beside then beside else "/usr/local/pkg/camlboy/games"
 
 let games () =
   match Sys.readdir (games_dir ()) with

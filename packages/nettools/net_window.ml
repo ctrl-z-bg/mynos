@@ -35,7 +35,7 @@ type state = {
   mutable selected : string;          (* a member chosen ("" none) *)
   mutable services : (string * string * string) list;   (* its exports, asked *)
   mutable services_of : string;
-  mutable files_shared : bool;        (* /disk/ipc/exports has fatfs *)
+  mutable files_shared : bool;        (* /etc/ipc/exports has fatfs *)
   mutable screen_shared : bool;       (* and display *)
   mutable ipcd_up : bool;
   mutable imported : string list;     (* the proxy names here (MACHINE/SERVICE) *)
@@ -102,15 +102,23 @@ let shares service = List.exists (fun l -> match Ipc_disc.words l with s :: _ ->
 (* this program, to start ipcd and sshd with: the package's, else the one
    running *)
 let nettools () =
-  if Sys.file_exists "/disk/bin/nettools.byte" then "/disk/bin/nettools.byte" else Sys.argv.(0)
+  if Sys.file_exists "/usr/local/bin/nettools.byte" then "/usr/local/bin/nettools.byte" else Sys.argv.(0)
 
 let ipcd_running () = try ignore (Mynos.lookup "ipc"); true with _ -> false
 
 (* ipcd started, if it is not running: what a member shares is asked
    through it, and an import is its *)
+(* a daemon of this package, started by init (supervisor/1: restarted if it
+   ends, its output kept by logd; doc/decisions/service-management.md),
+   or by hand where init does not know it (a MyNOS before 2.1) *)
+let by_init name =
+  match Supervisor.start name with
+  | _ -> ()
+  | exception _ -> Gui.spawn ~args:[ name ] (nettools ())
+
 let start_ipcd () =
   if not (ipcd_running ()) then begin
-    Gui.spawn ~args:[ "ipcd" ] (nettools ());
+    by_init "ipcd";
     let rec wait n = if n > 0 && not (ipcd_running ()) then (Mynos.sleep 0.5; wait (n - 1)) in
     wait 20
   end
@@ -123,7 +131,7 @@ let sshd_running () =
   | s -> (try Net_io.call (Net.Close s) with _ -> ()); true
   | exception _ -> false
 
-let start_sshd () = if not (sshd_running ()) then Gui.spawn ~args:[ "sshd" ] (nettools ())
+let start_sshd () = if not (sshd_running ()) then by_init "sshd"
 
 let share service mode on =
   start (if on then "Sharing..." else "Sharing no more...") (fun () ->
@@ -133,9 +141,13 @@ let share service mode on =
       if not (Sys.file_exists Ipc_disc.dir) then Sys.mkdir Ipc_disc.dir 0o755;
       Out_channel.with_open_bin exports_file (fun oc ->
           List.iter (fun l -> output_string oc (l ^ "\n")) lines);
-      if on then begin start_sshd (); start_ipcd () end;
+      if on then begin
+        start_sshd (); start_ipcd ();
+        (* what is shared is reached after a reboot too: both at boot *)
+        List.iter (fun n -> try ignore (Supervisor.on n) with _ -> ()) [ "sshd"; "ipcd" ]
+      end;
       match service, on with
-      | "fatfs", true -> "The files of /disk shared, read-only, with the network's members."
+      | "fatfs", true -> "The files of /home/user shared, read-only, with the network's members."
       | "display", true -> "The screen shared: the members may open their windows on it."
       | _ -> "Shared no more.")
 
@@ -146,7 +158,7 @@ let show_services name =
       start_ipcd ();
       let l = Ipcd.I.call (ipc ()) (Ipcd.List name) in
       locked (fun () -> st.services <- l; st.services_of <- name);
-      if l = [] then name ^ " shares nothing (its /disk/ipc/exports is empty)." else "")
+      if l = [] then name ^ " shares nothing (its /etc/ipc/exports is empty)." else "")
 
 let import name service =
   start (Printf.sprintf "Importing %s/%s..." name service) (fun () ->

@@ -112,11 +112,28 @@ static void W(int off, unsigned int v)
 
 static void spin(int n) { while (n-- > 0) __asm__ volatile ("" ::: "memory"); }
 
+/* the counter's ticks in us microseconds (0 without one) */
+static unsigned long ticks(unsigned int us)
+{
+  unsigned long f = 0;
+#ifdef __aarch64__
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(f));
+#endif
+  return f / 1000000 * us;
+}
+
+/* the waits below spin this long before they sleep a millisecond at a
+   time: a write's end (DATA_DONE, the card busy programming) outlasted
+   their 1000 reads, and each write 1 to 2 ms of sleep more, as wifid's
+   frames (mynos-lm9z.10, mynos-yd80) */
+#define SPIN_US 3000
+
 /* wait until (R(off) & mask) == want, at most ms milliseconds: 0 if so */
 static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if ((R(off) & mask) == want) return 0;
+  for (i = 0; i < 1000 || counter() - t < s; i++) if ((R(off) & mask) == want) return 0;
   for (i = 0; i < ms; i++) {
     if ((R(off) & mask) == want) return 0;
     mynos_sleep(1000);
@@ -128,8 +145,9 @@ static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
    within ms milliseconds) */
 static unsigned int wait_int(unsigned int mask, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
+  for (i = 0; i < 1000 || counter() - t < s; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
   for (i = 0; i < ms; i++) {
     if (R(INTERRUPT) & mask) return R(INTERRUPT);
     mynos_sleep(1000);
@@ -232,8 +250,10 @@ static void wide(void)
   W(CONTROL0, R(CONTROL0) | 2u);
 }
 
-/* count sectors from arg, read into buf or written from it: 0, or -1 */
-static int transfer(int write, int index, unsigned int arg, int count, unsigned char * buf)
+/* count blocks of size bytes from arg, read into buf or written from
+   it: 0, or -1 */
+static int data(int write, int index, unsigned int arg, int count, unsigned int size,
+                unsigned char * buf)
 {
   unsigned int cmd, mode, v, *p = (unsigned int *)buf;
   int b, i;
@@ -241,7 +261,7 @@ static int transfer(int write, int index, unsigned int arg, int count, unsigned 
   if (count > 1) mode |= T_MULTI | T_ACMD12;
   cmd = CMD(index) | R_48 | C_CRC | C_IDX | C_DATA;
   if (wait_reg(STATUS, ST_CMD_INHIBIT | ST_DAT_INHIBIT, 0, 1000) < 0) return -1;
-  W(BLKSIZECNT, ((unsigned int)count << 16) | SECTOR);
+  W(BLKSIZECNT, ((unsigned int)count << 16) | size);
   W(INTERRUPT, 0xFFFFFFFF);
   W(ARG1, arg);
   W(CMDTM, cmd | mode);
@@ -253,8 +273,8 @@ static int transfer(int write, int index, unsigned int arg, int count, unsigned 
     v = wait_int(ready | INT_ERROR, 1000);
     if (!(v & ready) || (v & INT_ERRORS)) goto fail;
     W(INTERRUPT, ready);
-    if (write) for (i = 0; i < SECTOR / 4; i++) R(DATA) = *p++;
-    else for (i = 0; i < SECTOR / 4; i++) *p++ = R(DATA);
+    if (write) for (i = 0; i < (int)size / 4; i++) R(DATA) = *p++;
+    else for (i = 0; i < (int)size / 4; i++) *p++ = R(DATA);
   }
   v = wait_int(INT_DATA_DONE | INT_ERROR, 2000);
   if (!(v & INT_DATA_DONE) || (v & INT_ERRORS)) goto fail;
@@ -263,6 +283,26 @@ static int transfer(int write, int index, unsigned int arg, int count, unsigned 
 fail:
   recover();
   return -1;
+}
+
+static int transfer(int write, int index, unsigned int arg, int count, unsigned char * buf)
+{
+  return data(write, index, arg, count, SECTOR, buf);
+}
+
+static int read_block(int index, unsigned int arg, unsigned int len, unsigned char * buf)
+{
+  return data(0, index, arg, 1, len, buf);
+}
+
+/* the host's High Speed timing (CONTROL0's bit 2), except on a Pi 3's
+   Arasan, which has none (Linux's SDHCI_QUIRK_NO_HISPD_BIT for the
+   BCM2835) */
+static int high_speed(int on)
+{
+  if (!pi4 && !pi5) return -1;
+  W(CONTROL0, on ? R(CONTROL0) | 4u : R(CONTROL0) & ~4u);
+  return 0;
 }
 
 int sdhci_map(unsigned long phys, unsigned long gpio_phys, int is_pi4)
@@ -302,4 +342,5 @@ static void diag(void)
               R(CAPS0), base_hz, R(CONTROL2), R(SDIO_CFG_SD_PIN_SEL), R(SDIO_CFG_CTRL));
 }
 
-const struct sd_host sd_sdhci = { "SDHCI", init, command, set_clock, wide, transfer, diag };
+const struct sd_host sd_sdhci = { "SDHCI", init, command, set_clock, wide, transfer, diag,
+                                   read_block, high_speed };

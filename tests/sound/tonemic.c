@@ -18,7 +18,7 @@
    number given): it offers soundd (sound/1) a source, as uaudiod does a USB
    one's, and fills its ring with the tone, in time, while a recording wants
    it. soundd takes sources only from init's services: run it as a
-   package's (/disk/pkg/services/tonemic.rc: start /disk/pkg/tonemic/tonemic) */
+   package's (/usr/local/pkg/services/tonemic.rc: start /usr/local/pkg/tonemic/tonemic) */
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -2,7 +2,7 @@
    Tracing; mynos-hhmr.13), so that another machine records it with
    itself (trace -m). Started by hand (traced.byte &); called from
    another machine through the IPC bridge once exported
-   (/disk/ipc/exports: "trace full").
+   (/etc/ipc/exports: "trace full").
 
    One recording at a time. It records the whole machine until stopped,
    or until the seconds its start asked for (at most an hour) are over,

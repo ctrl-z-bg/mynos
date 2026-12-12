@@ -5,9 +5,9 @@ whose songs moved stones and trees, and who went down to the underworld
 for Eurydice.
 
     pkg install orpheus
-    orpheus                      the media of /disk, to choose from (none
+    orpheus                      the media of /home/user, to choose from (none
                                  there: the package's sample)
-    orpheus /disk/Music          a folder's media
+    orpheus /home/user/Music          a folder's media
     orpheus song.mp3             a file, playing (its folder the list)
     orpheus party.m3u            a playlist, from its first
 
@@ -46,4 +46,4 @@ length play, and seek.
 
 `samples/the-minotaur-has-come-home.mp3`, "The Minotaur Has Come Home", by
 mixedupacidjazz301, MyNOS's owner, who gives it with Orpheus: what Orpheus
-opens when `/disk` has no media.
+opens when `/home/user` has no media.

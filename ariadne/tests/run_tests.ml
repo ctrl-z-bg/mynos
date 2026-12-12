@@ -89,7 +89,7 @@ let urls () =
   check "url: no scheme" (r "https://a.org/x" "//b.org/y" = "https://b.org/y");
   check "url: a test page's link" (r "about:test/basic" "lists.html" = "about:test/lists.html");
   check "url: what was typed" (Url.of_typed "example.com" = "https://example.com"
-                               && Url.of_typed "/disk/a.html" = "file:/disk/a.html")
+                               && Url.of_typed "/home/user/a.html" = "file:/home/user/a.html")
 
 (* the bytes' encoding, found and decoded *)
 let encodings () =
@@ -322,6 +322,39 @@ let sources () =
          | None, None -> () | _ -> same := false) doc;
      check "style: a flex item rechecked, blockified as kept: its subtree not restyled" (!same && computed < 5)
    | None -> check "style: a flex item rechecked: not all" false);
+  (* children appended one by one to a parent whose children are rechecked
+     already (from the second on, each itself alone: 10000 appended to one
+     parent walked all its children each time, mynos-t0dw), one moved within
+     it; then, after the cascade took the dirt, more: restyled from the dirt
+     as a whole restyle makes it, sibling selectors among them *)
+  (let doc = Html.parse {|<ul id=l><li>a</li><li>b</li><li>c</li></ul>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered
+       "li:last-child{margin:3px} li:nth-child(odd){padding:1px} li + li:nth-last-child(2){border-left:2px solid} li:first-child{margin-top:7px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let l = List.hd (call "byId" [ d; "l" ]) in
+   let append () = ignore (call "insert" [ l; List.hd (call "create" [ d; "li" ]); "" ]) in
+   let as_whole st =
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+       let same = ref true in
+       Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+           | Some a, Some b -> if not (Style.equal a b) then same := false
+           | None, None -> () | _ -> same := false) doc;
+       (!same, s1)
+     | None -> (false, st) in
+   let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+   ignore (Dom_api.take_dirt t);
+   for _ = 1 to 4 do append () done;
+   ignore (call "insert" [ l; List.hd (call "children" [ l ]); "" ]);
+   let same1, st = as_whole st in
+   append (); append ();
+   let same2, _ = as_whole st in
+   check "style: children appended one by one, one moved: restyled from the dirt as whole" same1;
+   check "style: more appended after the cascade took the dirt: restyled as whole" same2);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }

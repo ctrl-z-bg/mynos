@@ -67,7 +67,11 @@ in a copy of the tree) showed what was missing:
    programs could: no new privilege.
 6. **Services of bytecode packages too**: `SERVICES='NAME.byte ARGS'` in a
    `packages/NAME/spec`, run by init on ocamlrun. If pkg had to compile
-   the program, the service is the compiled one.
+   the program, the service is the compiled one. A package `pkg optimize`
+   made native (its `installed` marked so) has its services run as
+   `/disk/bin/PROG.opt`, as its commands are; the bytecode if that cannot
+   start (2026-12-12: the Pi 500's sshd, bytecode beside its .opt, took
+   85% of a core for a third of the speed).
 7. **Dependencies.** A package installed because another needs it is
    marked (`/disk/pkg/NAME/auto`); asked for by its name, it is not, or no
    longer. `pkg remove` refuses a package that others need (`-f`: all the

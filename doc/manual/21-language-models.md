@@ -13,7 +13,7 @@ service is described in appendix E.13; the design, and why it is so, in
 ```
    your program                 llmd ("llm", OCaml, no privilege)
   ┌───────────────┐  llm/1    ┌──────────────────────────┐  net/1   ┌──────┐
-  │ Llm.ask l "?" │ ────────► │ profiles: /disk/llm.env  │ ───────► │ netd │──► HTTPS
+  │ Llm.ask l "?" │ ────────► │ profiles: /etc/secrets/llm.env  │ ───────► │ netd │──► HTTPS
   │               │ ◄──────── │ Claude's Messages API,   │ ◄─────── │      │   to the
   └───────────────┘  answer   │ or Chat Completions      │          └──────┘   provider
                               └──────────────────────────┘
@@ -23,7 +23,7 @@ service is described in appendix E.13; the design, and why it is so, in
 `mynos-lib/ocaml/llm.mli`). It knows two HTTP APIs: `anthropic`
 (Claude's Messages API) and `openai` (Chat Completions, also spoken by
 vLLM, Ollama and llama.cpp). A **profile** is a name for an API, a model,
-a URL and a key, written in the configuration file `/disk/llm.env` as
+a URL and a key, written in the configuration file `/etc/secrets/llm.env` as
 `LLM_<NAME>_API`, `LLM_<NAME>_MODEL` and so on, with `LLM_DEFAULT`
 naming the default profile; `llm.env.example` in the source tree lists
 the fields. `llmd` reads the file again at every request, so it can be
@@ -57,7 +57,7 @@ message says what happened:
 
 | Message (start) | When |
 |---|---|
-| `no model configured: write /disk/llm.env ...` | no configuration, or no profile in it |
+| `no model configured: write /etc/secrets/llm.env ...` | no configuration, or no profile in it |
 | `no profile "nope" (there are: claude, local)` | an unknown profile |
 | `claude: 401 authentication_error: ...` | the provider's own error, prefixed by the profile: a bad key, a rate limit, an overloaded server |
 | `host not found`, `TLS: ...`, `timeout` | the network (chapter 19) |
@@ -116,7 +116,7 @@ picture's type (`"image/png"`, `"image/jpeg"`, `"image/gif"` or
 tells the type from the first bytes:
 
 ```ocaml
-let data = In_channel.with_open_bin "/disk/photo.jpg" In_channel.input_all in
+let data = In_channel.with_open_bin "/home/user/photo.jpg" In_channel.input_all in
 match Llm.image_type data with
 | None -> print_endline "not a picture"
 | Some media ->
@@ -132,7 +132,7 @@ Claude's, in a user message after the tool's for Chat Completions, whose
 tool messages carry text only.
 
 Not every model sees. The request `Models` lists the profiles with what
-their models can do, as `/disk/llm.env` says (chapter 12):
+their models can do, as `/etc/secrets/llm.env` says (chapter 12):
 
 ```ocaml
 type profile = {

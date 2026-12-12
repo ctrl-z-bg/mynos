@@ -28,6 +28,7 @@ services/fs/memrofs/memrofsd
 services/fs/memrofs/tool/createDisk
 services/keyboard/keyboardd
 services/registry/registry
+services/mount/mountd
 services/serial/seriald
 *.cm[ioa]
 *.cmx
@@ -36,6 +37,7 @@ services/serial/seriald
 *.dsk
 tests/regions/regions_test
 tests/abi/abi
+tests/mounts/mounts
 tests/pkgnative/pkghello
 tests/pkgnative/pkg98/
 tests/pkgnative/*.cm[io]
@@ -50,6 +52,8 @@ tests/files/AUTOEXEC.BAT
 tests/spawn/ocamlrun
 system/ocamlrun
 system/consoled
+system/mountd
+mounts/mount.byte
 system/netd
 system/displayd
 services/display/displayd

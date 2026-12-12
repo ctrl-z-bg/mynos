@@ -171,13 +171,18 @@ browsers.
       mediad, filled while its `wanted` is 1. `tests/camera/testcam` is
       a test camera (as `tonemic` a test microphone): colour bars, a
       square, the picture's number. `services/uvc/uvcd` is a USB camera's
-      (the USB Video Class, YUY2; doc/decisions/usb.md, choice 4b).
+      (the USB Video Class, YUY2 and MJPEG; doc/decisions/usb.md, choice 4b).
     - **mediad** opens the camera at 640x360, 15 a second, while
       something wants its pictures, and closes it two seconds after the
       last is done: a session showing it (`camera_attach`: a raw I420
       picture through the video path, live), or a call's ring of rtcd's
       (rtcring/1 kinds 5 and 6, the same layout) it fills with the
-      newest picture.
+      newest picture. A camera faster than 15 a second (a USB camera's
+      30, the least some have at that size) has its pictures given at 15
+      all the same, to both (every other of 30): what a call encodes and
+      the track's settings say. Its pictures are 640x360 to both,
+      whatever the camera's: the middle of a picture of another shape
+      cropped, then scaled (a 4:3 camera's 640x480 not squashed).
     - **Ariadne:** `getUserMedia({video})` asks the user (the same bar:
       "wants to use your camera", or "camera and microphone"; a choice
       per origin and device, for the session); a `videoinput` device;

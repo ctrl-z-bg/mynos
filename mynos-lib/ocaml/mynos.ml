@@ -70,10 +70,11 @@ let registered () = Array.to_list (registry_raw ())
 
 type status = Exited of int | Signaled of int
 
-external spawn_raw : string -> string array -> string array option -> bool -> int
+external spawn_raw : string -> string array -> string array option -> int -> int
   = "caml_mynos_spawn"
 (* without ~env, ours; with it, exactly that one, even empty *)
-let spawn ?env ?(io = false) path argv = spawn_raw path argv env io
+let spawn ?env ?(io = false) ?(ns = false) path argv =
+  spawn_raw path argv env ((if io then 1 else 0) lor (if ns then 2 else 0))
 
 external channel_peer : int -> int = "caml_mynos_channel_peer"
 

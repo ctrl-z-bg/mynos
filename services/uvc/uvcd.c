@@ -27,11 +27,13 @@
  * packet -1), its packets put together into pictures by their headers
  * (UVC 1.1, 2.4.3.3: the frame's bit flips at a new picture, EOF ends
  * one, ERR spoils it), a picture with a packet lost or the wrong size
- * dropped, the others turned from YUY2 into I420 in mediad's ring. Not
- * wanted: setting 0, where the camera sends nothing.
+ * dropped, the others turned from YUY2 into I420 in mediad's ring, or
+ * decoded from MJPEG (mjpeg.c). Not wanted: setting 0, where the camera
+ * sends nothing.
  *
- * YUY2 only for now: MJPEG's sizes (many cameras' larger ones) would
- * need a JPEG decoder here.
+ * YUY2 and MJPEG: a size in both, YUY2 if it has the rate asked for (no
+ * decoding), else the faster (many cameras' larger sizes: 30 a second in
+ * MJPEG, 10 or 5 in YUY2, USB 2's bandwidth).
  */
 
 #include <stdio.h>
@@ -43,6 +45,7 @@
 #include <mynos_wire.h>
 #include <mynos_usb.h>
 #include <mynos_camera.h>
+#include "mjpeg.h"
 
 #define SERVICE "camera"
 #define PAGE 4096
@@ -50,9 +53,9 @@
 #define MAXFRAMES 32
 #define MAXALTS 16
 
-/* a YUY2 size: its format's and frame's numbers, its rates (in 100 ns) */
+/* a size, YUY2's or MJPEG's: its format's and frame's numbers, its rates (in 100 ns) */
 struct frame {
-  int format, index, w, h;
+  int format, index, w, h, mjpeg;
   int interval[16], nint;            /* the listed ones; or min, max, step */
   int continuous;
 };
@@ -73,7 +76,7 @@ static struct {
 
 /* the open camera: mediad's ring, the size agreed */
 static struct mynos_camera_ring * ring;
-static int opener, run_w, run_h, run_fps, run_frame, run_format, run_interval;
+static int opener, run_w, run_h, run_fps, run_frame, run_format, run_interval, run_mjpeg;
 static int running;                  /* the camera's thread runs */
 
 static uint64_t now_us(void)
@@ -172,7 +175,7 @@ static unsigned int le32(const unsigned char * p) { return p[0] | p[1] << 8 | p[
 /* a configuration's camera: 0 (cam filled), or -1 */
 static int read_camera(const unsigned char * c, int len)
 {
-  int i, iface = -1, alt = 0, cls = 0, sub = 0, fmt_yuy2 = 0, fmt = 0;
+  int i, iface = -1, alt = 0, cls = 0, sub = 0, fmt_kind = 0, fmt = 0;   /* (kind: 1 YUY2, 2 MJPEG, 0 another) */
   cam.vc = cam.vs = -1;
   cam.nframes = cam.nalts = 0;
   cam.uvc = 0;
@@ -188,14 +191,16 @@ static int read_camera(const unsigned char * c, int len)
       cam.uvc = p[3] | p[4] << 8;                  /* VC_HEADER */
     else if (p[1] == 0x24 && sub == 2 && iface == cam.vs && p[2] == 4 && p[0] >= 27) {
       fmt = p[3];                                  /* VS_FORMAT_UNCOMPRESSED */
-      fmt_yuy2 = !memcmp(p + 5, yuy2, 16);
-    } else if (p[1] == 0x24 && sub == 2 && iface == cam.vs && p[2] == 6)
-      fmt_yuy2 = 0;                                /* VS_FORMAT_MJPEG: not yet */
-    else if (p[1] == 0x24 && sub == 2 && iface == cam.vs && p[2] == 5 && p[0] >= 26 && fmt_yuy2 &&
-             cam.nframes < MAXFRAMES) {            /* VS_FRAME_UNCOMPRESSED */
+      fmt_kind = memcmp(p + 5, yuy2, 16) ? 0 : 1;
+    } else if (p[1] == 0x24 && sub == 2 && iface == cam.vs && p[2] == 6 && p[0] >= 11) {
+      fmt = p[3];                                  /* VS_FORMAT_MJPEG */
+      fmt_kind = 2;
+    } else if (p[1] == 0x24 && sub == 2 && iface == cam.vs && p[0] >= 26 && cam.nframes < MAXFRAMES &&
+               ((p[2] == 5 && fmt_kind == 1) || (p[2] == 7 && fmt_kind == 2))) {
+      /* VS_FRAME_UNCOMPRESSED, VS_FRAME_MJPEG (the same fields) */
       struct frame * f = &cam.frames[cam.nframes];
       int k, type = p[25];
-      f->format = fmt; f->index = p[3];
+      f->format = fmt; f->index = p[3]; f->mjpeg = fmt_kind == 2;
       f->w = p[5] | p[6] << 8; f->h = p[7] | p[8] << 8;
       f->nint = 0;
       f->continuous = type == 0;
@@ -215,12 +220,21 @@ static int read_camera(const unsigned char * c, int len)
   return cam.vc >= 0 && cam.vs >= 0 && cam.nframes > 0 && cam.nalts > 0 ? 0 : -1;
 }
 
-/* the frame for an open of w x h: the smallest that covers it (the
-   nearest aspect first), else the largest */
-static struct frame * choose_frame(int w, int h)
+/* a frame's shortest interval (its fastest rate) */
+static int fastest(const struct frame * f)
 {
-  struct frame * best = NULL, * big = NULL;
-  int i;
+  int k, best = f->interval[0];
+  for (k = 1; k < f->nint && !f->continuous; k++) if (f->interval[k] < best) best = f->interval[k];
+  return best;
+}
+
+/* the frame for an open of w x h at fps: the size that covers it (the
+   nearest aspect first, then the smallest), else the largest; of that
+   size, YUY2 if it has the rate, else the faster format */
+static struct frame * choose_frame(int w, int h, int fps)
+{
+  struct frame * best = NULL, * big = NULL, * pick;
+  int i, want = 10000000 / (fps > 0 ? fps : 15);
   for (i = 0; i < cam.nframes; i++) {
     struct frame * f = &cam.frames[i];
     if (!big || f->w * f->h > big->w * big->h) big = f;
@@ -230,7 +244,15 @@ static struct frame * choose_frame(int w, int h)
       if (!best || (same && !bsame) || (same == bsame && f->w * f->h < best->w * best->h)) best = f;
     }
   }
-  return best ? best : big;
+  pick = best ? best : big;
+  for (i = 0; i < cam.nframes; i++) {
+    struct frame * f = &cam.frames[i];
+    int ok, pok;
+    if (f == pick || f->w != pick->w || f->h != pick->h) continue;
+    ok = fastest(f) <= want; pok = fastest(pick) <= want;
+    if ((ok && !pok) || (ok == pok && (ok ? !f->mjpeg && pick->mjpeg : fastest(f) < fastest(pick)))) pick = f;
+  }
+  return pick;
 }
 
 /* the interval (100 ns) nearest to fps */
@@ -275,21 +297,34 @@ static void yuy2_to_i420(const unsigned char * s, unsigned char * d, int w, int 
 
 /* a picture put together: into mediad's ring if whole and sound */
 /* (spoiled: 1 a packet lost, 2 the camera's error bit, 4 more bytes than
-   a picture's; the dropped counted by why) */
-struct assembly { unsigned char * pic; int have, size, spoiled, w, h; unsigned int frames, dropped, why[4]; };
+   a picture's; the dropped counted by why: those, too short, MJPEG's not
+   decoded) */
+struct assembly {
+  unsigned char * pic, * i420;       /* (MJPEG's: decoded here, out of the lock) */
+  int have, size, spoiled, w, h, mjpeg;
+  unsigned int frames, dropped, why[5];
+  double decode_s;                   /* MJPEG's: the time its decoding took */
+};
 static void finish(struct assembly * a)
 {
-  if (a->have == a->size && !a->spoiled) {
+  int whole = a->mjpeg ? a->have > 0 : a->have == a->size, decoded = 1;
+  if (whole && !a->spoiled && a->mjpeg) {
+    uint64_t t0 = now_us();
+    decoded = mjpeg_to_i420(a->pic, (size_t)a->have, a->i420, a->w, a->h) == 0;
+    a->decode_s += (now_us() - t0) / 1e6;
+  }
+  if (whole && !a->spoiled && decoded) {
     pthread_mutex_lock(&lock);
     if (ring && (int)ring->width == a->w && (int)ring->height == a->h) {
-      yuy2_to_i420(a->pic, mynos_camera_next(ring), a->w, a->h);
+      if (a->mjpeg) memcpy(mynos_camera_next(ring), a->i420, (size_t)a->w * a->h * 3 / 2);
+      else yuy2_to_i420(a->pic, mynos_camera_next(ring), a->w, a->h);
       mynos_camera_publish(ring, now_us());
       a->frames++;
     }
     pthread_mutex_unlock(&lock);
   } else if (a->have) {
     a->dropped++;
-    a->why[a->spoiled & 1 ? 0 : a->spoiled & 2 ? 1 : a->spoiled & 4 ? 2 : 3]++;
+    a->why[a->spoiled & 1 ? 0 : a->spoiled & 2 ? 1 : a->spoiled & 4 ? 2 : !decoded ? 4 : 3]++;
   }
   a->have = 0;
   a->spoiled = 0;
@@ -320,17 +355,21 @@ static void * camera_thread(void * arg)
   unsigned int usize = MYNOS_USB_RING_HEADER + USB_RING;
   struct mynos_usb_ring_header * in = pages(usize);
   unsigned char * data = (unsigned char *)in + MYNOS_USB_RING_HEADER, pkt[3072];
-  int w, h, format, frame, interval, payload, alt = 0, apk = 0, j, k = -1, fid = -1;
+  int w, h, format, frame, interval, mjpeg, payload, alt = 0, apk = 0, j, k = -1, fid = -1;
   struct assembly st;
   char why[80] = "";
   wire_writer wr;
   (void)arg;
   pthread_mutex_lock(&lock);
-  w = run_w; h = run_h; format = run_format; frame = run_frame; interval = run_interval;
+  w = run_w; h = run_h; format = run_format; frame = run_frame; interval = run_interval; mjpeg = run_mjpeg;
   pthread_mutex_unlock(&lock);
   memset(&st, 0, sizeof st);
-  st.w = w; st.h = h; st.size = w * h * 2;
-  if (!in || !(st.pic = malloc((size_t)st.size))) { mynos_log("uvcd: out of memory\n"); goto end; }
+  /* (an MJPEG picture: its JPEG, smaller than YUY2's two bytes a pixel) */
+  st.w = w; st.h = h; st.size = w * h * 2; st.mjpeg = mjpeg;
+  if (!in || !(st.pic = malloc((size_t)st.size)) || (mjpeg && !(st.i420 = malloc((size_t)w * h * 3 / 2)))) {
+    mynos_log("uvcd: out of memory\n");
+    goto end;
+  }
   payload = negotiate(format, frame, interval, why);
   if (payload < 0) { mynos_log("uvcd: %s: not agreed: %s\n", cam.name, why); goto end; }
   /* (the setting with the smallest packets that carry it; else the largest) */
@@ -350,8 +389,8 @@ static void * camera_thread(void * arg)
     usb_iface(6, cam.vs, 0, NULL);
     goto end;
   }
-  mynos_log("uvcd: %s: %dx%d at %.1f a second, setting %d (packets of %d for %d)\n", cam.name, w, h,
-            10000000.0 / interval, alt, apk, payload);
+  mynos_log("uvcd: %s: %s %dx%d at %.1f a second, setting %d (packets of %d for %d)\n", cam.name,
+            mjpeg ? "MJPEG" : "YUY2", w, h, 10000000.0 / interval, alt, apk, payload);
   for (;;) {
     unsigned int written = __atomic_load_n(&in->written, __ATOMIC_ACQUIRE), at = in->read;
     int want;
@@ -384,10 +423,12 @@ static void * camera_thread(void * arg)
     mynos_sleep(5000);
   }
   mynos_log("uvcd: %s: %u pictures, %u dropped (%u a packet lost, %u the camera's error, %u too long, "
-            "%u too short); %u packets, %u lost, %u bytes found the ring full\n", cam.name, st.frames, st.dropped,
-            st.why[0], st.why[1], st.why[2], st.why[3], in->packets, in->lost, in->dropped);
+            "%u too short, %u not decoded); %u packets, %u lost, %u bytes found the ring full\n", cam.name, st.frames,
+            st.dropped, st.why[0], st.why[1], st.why[2], st.why[3], st.why[4], in->packets, in->lost, in->dropped);
+  if (mjpeg && st.frames) mynos_log("uvcd: %s: MJPEG decoded in %.1f ms a picture\n", cam.name, st.decode_s * 1000 / st.frames);
   usb_iface(6, cam.vs, 0, NULL);
 end:
+  free(st.i420);
   free(st.pic);
   free(in);
   pthread_mutex_lock(&lock);
@@ -492,7 +533,7 @@ static void handle(int ch, const char * msg, unsigned int len)
     if (!cam.present || cam.gone) { pthread_mutex_unlock(&lock); reply_error(ch, "no camera: unplugged"); return; }
     if (ring && opener == caller) { pthread_mutex_unlock(&lock); reply_error(ch, "busy: the camera is open"); return; }
     drop();
-    f = choose_frame(wd, ht);
+    f = choose_frame(wd, ht, fps);
     interval = choose_interval(f, fps);
     size = mynos_camera_ring_bytes((uint32_t)f->w, (uint32_t)f->h);
     if (!(nr = aligned_alloc(PAGE, size))) { pthread_mutex_unlock(&lock); reply_error(ch, "out of memory"); return; }
@@ -516,8 +557,9 @@ static void handle(int ch, const char * msg, unsigned int len)
        another size, ends it; the starter runs one again) */
     ring = nr; opener = caller;
     run_w = f->w; run_h = f->h; run_fps = (int)nr->fps;
-    run_format = f->format; run_frame = f->index; run_interval = interval;
-    mynos_log("uvcd: %s: %dx%d at %d a second, for process %d\n", cam.name, f->w, f->h, (int)nr->fps, caller);
+    run_format = f->format; run_frame = f->index; run_interval = interval; run_mjpeg = f->mjpeg;
+    mynos_log("uvcd: %s: %s %dx%d at %d a second, for process %d\n", cam.name, f->mjpeg ? "MJPEG" : "YUY2",
+              f->w, f->h, (int)nr->fps, caller);
     pthread_mutex_unlock(&lock);
     return;
   }
@@ -539,9 +581,8 @@ static void handle(int ch, const char * msg, unsigned int len)
     pthread_mutex_lock(&lock);
     for (i = 0; i < cam.nframes; i++) {
       struct frame * f = &cam.frames[i];
-      int k, best = f->continuous ? f->interval[0] : f->interval[0];
-      for (k = 1; k < f->nint && !f->continuous; k++) if (f->interval[k] < best) best = f->interval[k];
-      if (f->w * f->h > bw * bh) { bw = f->w; bh = f->h; fps = best > 0 ? (10000000 + best / 2) / best : 0; }
+      int best = fastest(f);
+      if (f->w * f->h > bw * bh || (f->w * f->h == bw * bh && best > 0 && (10000000 + best / 2) / best > fps)) { bw = f->w; bh = f->h; fps = best > 0 ? (10000000 + best / 2) / best : 0; }
     }
     wire_writer_init(&w);
     wire_reply_ok(&w);
@@ -609,8 +650,8 @@ static void look(int id, const char * name)
   cam.present = 1;
   pthread_mutex_unlock(&lock);
   for (i = 0; i < cam.nframes; i++)
-    mynos_log("uvcd: %s: YUY2 %dx%d, %d rates from %.1f a second\n", cam.name, cam.frames[i].w, cam.frames[i].h,
-              cam.frames[i].nint, 10000000.0 / cam.frames[i].interval[0]);
+    mynos_log("uvcd: %s: %s %dx%d, %d rates, up to %.1f a second\n", cam.name, cam.frames[i].mjpeg ? "MJPEG" : "YUY2",
+              cam.frames[i].w, cam.frames[i].h, cam.frames[i].nint, 10000000.0 / fastest(&cam.frames[i]));
   if (!started) {
     started = 1;
     if (pthread_create(&t, NULL, service, NULL) == 0) pthread_detach(t);

@@ -10,7 +10,7 @@
 
     {[
       Sound.tone 440 200;                       (* a beep *)
-      Sound.play_file "/disk/music.wav"         (* returns when played *)
+      Sound.play_file "/home/user/music.wav"         (* returns when played *)
     ]} *)
 
 type _ request =

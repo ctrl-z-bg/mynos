@@ -219,7 +219,7 @@ let window given =
       Gui.label ~colour:0xFFFFFF ~bold:true ui 12 7 "Agents";
       ignore (Gfx.text g 80 7 "the agents of the network at work" 0xB8C7D3);
       ignore (Gui.text ~max:((w - 330) / Gfx.char_w) ui 12 40 (measures s) Gui.foreground);
-      if s.pending > 0 && Gui.button ui (w - 316) 36 100 "Approvals" then Gui.spawn "/approvals.byte";
+      if s.pending > 0 && Gui.button ui (w - 316) 36 100 "Approvals" then Gui.spawn "/bin/approvals.byte";
       let armed = Mynos.uptime () -. st.confirm_stop < 4. in
       if Gui.button ui (w - 208) 36 196 (if armed then "Click again to stop" else "Stop everything")
       then begin

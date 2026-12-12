@@ -26,7 +26,7 @@ messages pass through `send` and `recv` in `kernel/ipc/ipc.c`. A few
 hooks there, and at the birth and death of processes, record everything.
 
 > **THE MyNOS FACTOR — The whole system, from one vantage point.**
-> `trace cat /disk/hello.txt` shows `sh` asking `fatfs` for the file, and,
+> `trace cat /home/user/hello.txt` shows `sh` asking `fatfs` for the file, and,
 > nested inside that request, `fatfs` asking the disk driver `ata` for
 > four sectors, with the time each took. No service was changed, rebuilt
 > or told: the kernel saw the messages go by. The same recording shows
@@ -160,7 +160,7 @@ the toplevel links already have a module of that name.
 
 ```ocaml
 Tracer.start ();
-ignore (Sys.readdir "/disk");
+ignore (Sys.readdir "/home/user");
 let r = Tracer.stop_and_get () in
 Tracer.print_calls stdout r
 ```
@@ -316,7 +316,7 @@ Files window and the file pickers of Recordings and System accept both.
 | `s`, `f` | a flow arrow from the request to its handling |
 
 Times are in microseconds; a call whose end is not in the recording is
-drawn to the last event. `httpd` serves `/disk/web`, so a JSON file
+drawn to the last event. `httpd` serves `/var/www`, so a JSON file
 written there can be downloaded by the host's browser through the forwarded
 port (H.6) and opened in Perfetto.
 
@@ -334,7 +334,7 @@ recorder's command line:
 | `trace calls FILE` | the calls, nested, with their durations and the marks |
 | `trace json FILE OUT` | the Perfetto file (G.11) |
 
-`trace COMMAND` starts the recording, spawns `ocamlrun /sh.byte -c
+`trace COMMAND` starts the recording, spawns `ocamlrun /bin/sh.byte -c
 COMMAND` (the words joined by spaces) with `trace`'s environment, and
 waits for it in a second OCaml domain while the first one drains the
 kernel's buffer every 50 ms. When
@@ -349,7 +349,7 @@ is part of what the command costs, and the recording does not hide it.
 
 ## G.13 A recording
 
-`trace -o /tmp/h.trc cat /disk/hello.txt`, the first command after a
+`trace -o /tmp/h.trc cat /home/user/hello.txt`, the first command after a
 boot (so `fatfs`'s cache is cold), then `trace calls /tmp/h.trc`. This
 is the real output of the build of 2026-11-18, cut where marked:
 
@@ -361,11 +361,11 @@ is the real output of the build of 2026-11-18, cut where marked:
   ...                (2 seeks, 42 reads: the 681,968 bytes of ocamlrun, to start sh)
    13.585     0.058  trace(14) -> memrofsd(3)  fs/1 Close 3  =>  Ok
    31.751     0.211  sh(15) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 21
-   32.568     0.567  sh(15) -> fatfs(8)  fs/1 Open ("bin/ocamlrun", 0)  =>  Error "not_found"
+   32.568     0.567  sh(15) -> fatfs(8)  fs/1 Open ("local/bin/ocamlrun", 0)  =>  Error "not_found"
    34.782     0.100  sh(15) -> registry(2)  registry/1 Lookup "memrofs"  =>  Ok 16
    34.957     0.081  sh(15) -> memrofsd(3)  fs/1 Open ("ocamlrun", 0)  =>  Ok 3
   ...                (sh, starting, reads its own bytecode)
-   77.137     0.521  sh(15) -> fatfs(8)  fs/1 Open ("hello.txt", 0)  =>  Ok 4
+   77.137     0.521  sh(15) -> fatfs(8)  fs/1 Open ("home/user/hello.txt", 0)  =>  Ok 4
    77.825     0.124  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 1)  =>  Ok 0
    78.290     0.123  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 2)  =>  Ok 23
    78.504     0.132  sh(15) -> fatfs(8)  fs/1 Seek (4, 0, 0)  =>  Ok 0
@@ -430,13 +430,13 @@ longer exist are drawn as ghosts. Calls to and from `displayd`, its
 spawns and exits, and IRQ 12 (the mouse) are left out of the steps.
 
 **The tour** (`gui/tour.ml`, `gui/lesson.ml`) runs lessons from
-`/tour.txt` (`gui/tour.txt` in the source) and `/disk/tour.txt` if
+`/share/tour.txt` (`gui/tour.txt` in the source) and `/home/user/tour.txt` if
 there is one. A lesson is a block of `key: value` lines, then its text;
 lessons are separated by `---` lines:
 
 ```
 title: A directory from the disk
-command: ls /disk
+command: ls /home/user
 show: sh, fatfs, ata, registry
 note: Lookup "fatfs" | sh needs the file service of the disk: ...
 note: block/1 Read | fatfs does not touch the disk: it asks the driver...
@@ -447,7 +447,7 @@ then opens the System window with `--lesson`, which shows only the
 processes named in `show` and attaches each `note` to the **first step
 whose description contains the pattern** before the `|`. The description
 is the step in words, as `Tracer` decodes it:
-`sh(15) -> fatfs(8)  fs/1 Open ("hello.txt", 0)`, `IRQ 9 -> netd(9)`,
+`sh(15) -> fatfs(8)  fs/1 Open ("home/user/hello.txt", 0)`, `IRQ 9 -> netd(9)`,
 `spawn of hello(16), by sh(15)`, `exit of sh(15): exit, status 0`. A
 pattern is therefore written against the decoder's own output: `fs/1
 Open ("init.rc"` matches the opening of that file, `IRQ 9` the network

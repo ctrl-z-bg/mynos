@@ -10,7 +10,7 @@
       Llm.text a;;
     ]}
 
-    The models are configured in [/disk/llm.env] (profiles: an API, a
+    The models are configured in [/etc/secrets/llm.env] (profiles: an API, a
     model, a key); without it, every call fails with ["no model
     configured: ..."]. A provider's error (a bad key, a rate limit) is the
     call's {!Ipc.Remote_error}. *)
@@ -26,7 +26,7 @@ type profile = {
   price_in : float;    (** the price of a million tokens in; 0.: not said *)
   price_out : float;   (** and out, in the configuration's currency *)
 }
-(** A profile, and what its model can do, as [/disk/llm.env] says
+(** A profile, and what its model can do, as [/etc/secrets/llm.env] says
     (doc/decisions/llm.md). Defined before [tool] and [chat], whose
     [name] and [max_tokens] stay the labels' default meaning. *)
 
@@ -39,8 +39,8 @@ type usage = {
   limit_tokens : int;     (** in and out together, a day; 0: none *)
   limit_cost : float;     (** a day; 0.: none *)
 }
-(** A day's use of a profile, as llmd counts it in [/disk/llm.usage], and
-    the limits [/disk/llm.env] sets ([LLM_<NAME>_DAY_TOKENS],
+(** A day's use of a profile, as llmd counts it in [/home/user/llm.usage], and
+    the limits [/etc/secrets/llm.env] sets ([LLM_<NAME>_DAY_TOKENS],
     [LLM_<NAME>_DAY_COST], [LLM_DAY_COST]): a request past one is refused. *)
 
 type block =

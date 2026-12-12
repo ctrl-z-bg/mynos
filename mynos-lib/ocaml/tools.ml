@@ -166,7 +166,7 @@ let of_service service = of_description service (Ipc.describe service)
 
 let find ts name = List.find (fun t -> t.tool.Llm.name = name) ts
 
-let call t input =
+let call ?timeout t input =
   let args = if String.trim input = "" then Json.Object []
     else try Json.of_string input with Json.Error m -> fail "the input is not JSON: %s" m in
   let args = match kind t.request.args with
@@ -179,7 +179,13 @@ let call t input =
   let ch = Mynos.connect (Mynos.lookup t.service) in
   let answer =
     Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ())
-      (fun () -> Mynos.send ch (Wire.contents w); Mynos.recv ch) in
+      (fun () ->
+         Mynos.send ch (Wire.contents w);
+         match timeout with
+         | None -> Mynos.recv ch
+         | Some s ->
+           try Mynos.recv ~timeout:s ch
+           with Mynos.Error _ -> raise (Ipc.Remote_error (t.service, Printf.sprintf "no answer within %.0f s" s))) in
   let r = Wire.reader answer in
   match read r int with
   | 0 ->

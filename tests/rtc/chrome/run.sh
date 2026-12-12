@@ -27,14 +27,14 @@ import wave,struct,math
 w=wave.open('$O/tone660.wav','wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(48000)
 w.writeframes(b''.join(struct.pack('<h',int(12000*math.sin(2*math.pi*660*i/48000))) for i in range(480000)))"
 cp --sparse=always $M/build/sweep/base-disk.img $O/d.img
-mmd -i $O/d.img ::/bin ::/pkg ::/pkg/services ::/pkg/tonemic 2>/dev/null
-mcopy -o -i $O/d.img $T/ariadne/ariadne.byte ::/bin/ariadne.byte
-mcopy -o -i $O/d.img $T/tests/sound/tonemic ::/pkg/tonemic/tonemic
-printf 'start /disk/pkg/tonemic/tonemic\n' > $O/tonemic.rc; mcopy -o -i $O/d.img $O/tonemic.rc ::/pkg/services/tonemic.rc
+mmd -i $O/d.img ::/local/bin ::/local/pkg ::/local/pkg/services ::/local/pkg/tonemic 2>/dev/null
+mcopy -o -i $O/d.img $T/ariadne/ariadne.byte ::/local/bin/ariadne.byte
+mcopy -o -i $O/d.img $T/tests/sound/tonemic ::/local/pkg/tonemic/tonemic
+printf 'start /usr/local/pkg/tonemic/tonemic\n' > $O/tonemic.rc; mcopy -o -i $O/d.img $O/tonemic.rc ::/local/pkg/services/tonemic.rc
 if [ -n "$VIDEO" ]; then        # (Ariadne's camera: testcam's pattern)
-  mmd -i $O/d.img ::/pkg/testcam 2>/dev/null
-  mcopy -o -i $O/d.img $T/tests/camera/testcam ::/pkg/testcam/testcam
-  printf 'start /disk/pkg/testcam/testcam\n' > $O/testcam.rc; mcopy -o -i $O/d.img $O/testcam.rc ::/pkg/services/testcam.rc
+  mmd -i $O/d.img ::/local/pkg/testcam 2>/dev/null
+  mcopy -o -i $O/d.img $T/tests/camera/testcam ::/local/pkg/testcam/testcam
+  printf 'start /usr/local/pkg/testcam/testcam\n' > $O/testcam.rc; mcopy -o -i $O/d.img $O/testcam.rc ::/local/pkg/services/testcam.rc
 fi
 : > $O/log.txt; python3 $H/serve.py $P $O/log.txt & SP=$!
 export DRIVE_ARCH=x86_64 KVM=1 VIRTIO=1 SOUNDCARD=sb16 SOUND=wav:$O/out.wav MEM=1536 DISK=$O/d.img; D=$M/ariadne/wpt/drive.py

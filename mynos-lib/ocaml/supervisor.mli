@@ -16,9 +16,14 @@
     answered with all of them.
 
     Any process may ask, as it may [kill] (MyNOS has one user), with
-    kill's line: not the drivers. The system's services can be restarted,
-    not stopped; the packages' ([/disk/pkg/services]), both. Only what
-    init.rc and the packages' files name is ever started. *)
+    kill's line: the drivers are only turned on or off at boot. The
+    essential services (init.rc's first phase, before [await disk], and
+    the shell) can be restarted, not stopped nor turned off; the others,
+    the system's and the packages' ([/usr/local/pkg/services]), all of it.
+    What starts at boot: the defaults, and the user's choices in
+    [/etc/services] ([off NAME], [on NAME];
+    doc/decisions/service-management.md). Only what init.rc and the
+    packages' files name is ever started. *)
 
 type info = {
   name : string;       (** ["jsd"] *)
@@ -32,11 +37,28 @@ type info = {
       the next boot or {!restart}: the one that runs is in use) *)
 }
 
+(** A service in full: {!details}. *)
+type detail = {
+  info : info;
+  essential : bool;    (** restarted only: never stopped nor off at boot *)
+  driver : bool;       (** the io privilege: on or off at boot only *)
+  at_boot : bool;      (** started at boot, the user's choice or the default *)
+  default_boot : bool; (** at boot by default (init.rc's, its package's) *)
+  since : float;       (** started at (seconds since boot); 0: not running *)
+  restarts : int;      (** started again after it ended, in this boot *)
+  needs : string list;     (** the services it needs (init.rc's [needs]) *)
+  needed_by : string list; (** the services that need it *)
+}
+
 type _ request =
   | List : info list request
   | Start : string -> info list request
   | Stop : string -> info list request
   | Restart : string -> info list request
+  | Details : detail list request
+  | On : string -> detail list request
+  | Off : string -> detail list request
+  | Default : string -> detail list request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -57,6 +79,20 @@ val stop : string -> info list
 val restart : string -> info list
 (** {!stop}, then {!start}: its program read again from its file. A service
     with providers: the one whose turn it is, even if it was in use. *)
+
+val details : unit -> detail list
+(** Every service in full. *)
+
+val on : string -> detail list
+(** Started at boot from the next one ([on NAME] in [/etc/services], or
+    the line out if that is its default). Not started now: {!start}. *)
+
+val off : string -> detail list
+(** Not started at boot from the next one. Not stopped now: {!stop}.
+    @raise Ipc.Remote_error for an essential one. *)
+
+val default : string -> detail list
+(** At boot as its default says: its line out of [/etc/services]. *)
 
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : handler -> 'b

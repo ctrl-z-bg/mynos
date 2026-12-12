@@ -1,11 +1,11 @@
 (* httpd: a small web server for MyNOS, in OCaml, over the network service
    (module Net). It serves the files of a directory over HTTP/1.0, with 8
-   worker domains, and lists directories. The directory is /disk/web,
+   worker domains, and lists directories. The directory is /var/www,
    made at the first start if there is none: only what is put there is
    on the web, not the rest of the disk. Hidden files (".name") and
    ".env" files (configuration, keys) are neither served nor listed.
 
-     httpd [-w] [DIR [PORT]]   DIR: /disk/web by default, PORT: 80
+     httpd [-w] [DIR [PORT]]   DIR: /var/www by default, PORT: 80
 
    It also receives files: PUT writes one (curl -T FILE URL), and a
    directory's listing has a form that sends several (POST, multipart),
@@ -16,27 +16,27 @@
    another site, open in a browser, cannot send it.
 
    The graphical session's screen in a browser (mynos-c9g3.4): /screen is
-   a page (/screen.html on the RAM disk) whose RFB client talks over a
+   a page (/share/screen.html on the RAM disk) whose RFB client talks over a
    WebSocket, /screen/ws, which httpd joins to vncd (127.0.0.1:5900).
    Allowed to whom may write (above), and to this machine (127.0.0.1: an
    ssh -L to httpd); Host and Origin must name this server.
 
    The agents' questions (mynos-hhmr.7): /approvals lists what agents ask
    approvalsd before they change things, with buttons and a note, for a
-   phone or another computer. Off until /disk/approvals.key holds a key
+   phone or another computer. Off until /etc/secrets/approvals.key holds a key
    (12 characters or more); the page asks for it once, then keeps it in a
    cookie (SameSite=Strict). Its forms, as writes, must name this server
    in Host and Origin. Plain HTTP: over WireGuard or an SSH tunnel, or a
    network you trust.
 
    init starts it at boot; tools/run-demo.sh forwards the host's port 8080
-   to it: http://localhost:8080/ shows /disk/web. *)
+   to it: http://localhost:8080/ shows /var/www. *)
 
 let open_writes, args =
   match List.tl (Array.to_list Sys.argv) with
   | "-w" :: rest -> true, rest
   | rest -> false, rest
-let root = match args with d :: _ -> d | [] -> "/disk/web"
+let root = match args with d :: _ -> d | [] -> "/var/www"
 let port = match args with _ :: p :: _ -> int_of_string p | _ -> 80
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("httpd: " ^ s ^ "\n")) fmt
@@ -312,7 +312,7 @@ let may_write n peer =
 (* {1 The agents' questions: /approvals} *)
 
 let approvals_key () =
-  match In_channel.with_open_bin "/disk/approvals.key" In_channel.input_all with
+  match In_channel.with_open_bin "/etc/secrets/approvals.key" In_channel.input_all with
   | k -> String.trim k
   | exception Sys_error _ -> ""
 
@@ -356,7 +356,7 @@ let approvals_page n c r =
   let address = match config n with Some cfg -> cfg.Net.address | None -> "" in
   if String.length key < 12 then
     text "404 Not Found"
-      "no approvals page: write a key of 12 characters or more in /disk/approvals.key"
+      "no approvals page: write a key of 12 characters or more in /etc/secrets/approvals.key"
   else
     let signed = cookie r "approvals" = Some key in
     let body () =
@@ -393,7 +393,7 @@ let approvals_page n c r =
     | _ when not signed ->
       page "The key"
         "<form method=\"post\" action=\"/approvals\"><p>The key of this machine's \
-         approvals (/disk/approvals.key):</p><input type=\"password\" name=\"key\"> \
+         approvals (/etc/secrets/approvals.key):</p><input type=\"password\" name=\"key\"> \
          <button>Enter</button></form>"
     | _ ->
       match Approvals.call (Approvals.connect ()) Approvals.Pending with
@@ -613,9 +613,9 @@ let serve n s peer =
          | Some ({ meth = "GET"; target = "/screen/ws"; _ } as r) ->
            (match screen_ws n s peer c r with Some answer -> answer | None -> "")
          | Some { meth = "GET"; target = "/screen" | "/screen/"; _ } ->
-           (match In_channel.with_open_bin "/screen.html" In_channel.input_all with
+           (match In_channel.with_open_bin "/share/screen.html" In_channel.input_all with
             | page -> response "200 OK" "text/html; charset=utf-8" page
-            | exception Sys_error _ -> text "404 Not Found" "no /screen.html")
+            | exception Sys_error _ -> text "404 Not Found" "no /share/screen.html")
          | Some ({ meth = "GET" | "POST"; target = "/approvals" | "/approvals/"; _ } as r) ->
            approvals_page n c r
          | Some ({ meth = "GET"; _ } as r) -> get n peer r
@@ -690,8 +690,21 @@ and relisten () =
   | Ok (n, l) -> make_root (); log "serving %s on port %d again" root port; accept n l 0
   | Error _ -> relisten ()
 
-let () =
+(* at start: a port still held by the httpd before (service restart: netd
+   lets a dead listener's port go a moment later) is waited for, 5 s *)
+let in_use m =
+  let n = String.length m in
+  let rec at i = i + 6 <= n && (String.sub m i 6 = "in use" || at (i + 1)) in
+  at 0
+
+let rec first_listen tries =
   match listen () with
+  | Error m when tries > 0 && in_use m ->
+    Mynos.sleep 0.25; first_listen (tries - 1)
+  | r -> r
+
+let () =
+  match first_listen 20 with
   | Error m -> log "%s" m
   | Ok (n, l) ->
     make_root ();

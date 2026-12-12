@@ -16,10 +16,10 @@ builds in a container. Images: PNG, JPEG, GIF, BMP, ICO and SVG
 ```
 tools/build-all.sh               # libmynos first
 ports/netsurf/build.sh           # build/netsurf/stage: nsfb, res, home
-ports/netsurf/try.sh             # MyNOS in QEMU, a clean disk with it in /disk/ns
+ports/netsurf/try.sh             # MyNOS in QEMU, a clean disk with it in /home/user/ns
 ```
 
-In MyNOS: `gui`, open a Terminal, then `/disk/ns/netsurf [URL]`. Pages
+In MyNOS: `gui`, open a Terminal, then `/home/user/ns/netsurf [URL]`. Pages
 come over the network through `netd` (`mynos-http.c`): Wikipedia's
 article on OCaml, over HTTPS, in about 10 s under KVM.
 
@@ -42,7 +42,7 @@ article on OCaml, over HTTPS, in about 10 s under KVM.
 | `patches/15-address-bar-search.patch` | words in the address bar (a space, or neither a dot nor a colon) are a web search, through NetSurf's own providers: the framebuffer front end never used them. `res/SearchEngines` puts Google over HTTP first, DuckDuckGo's lite page next |
 | `patches/16-welcome-google-http.patch` | the welcome page searches Google over HTTP |
 | `patches/12-svgtiny-quadratic.patch` | libsvgtiny: a relative `q` kept its control point relative, a relative `t` added the current point to its reflected one twice |
-| `try.sh` | a clean disk (never `system/disk.img`) with the stage in `/disk/ns` and a launcher, `/disk/ns/netsurf` |
+| `try.sh` | a clean disk (never `system/disk.img`) with the stage in `/home/user/ns` and a launcher, `/home/user/ns/netsurf` |
 
 Built without: curl and OpenSSL (`netd` does the network and TLS), WebP.
 SVG gradients are not drawn (libsvgtiny).
@@ -51,7 +51,7 @@ The program loads 3.92 MB (3.7 MB stripped): under MyNOS's limit of
 tables, `--gc-sections`).
 
 **Text** is drawn by FreeType with the DejaVu fonts (sans, serif and
-mono, with their bold and italic faces), from `/disk/ns/fonts`
+mono, with their bold and italic faces), from `/home/user/ns/fonts`
 (`NETSURF_FB_FONTPATH`); cursive and fantasy fall back to the sans. Not
 NetSurf's own bitmap font, which is monospaced: text took the wrong
 widths and large sizes were blocks. FreeType is built with only the

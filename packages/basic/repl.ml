@@ -202,7 +202,7 @@ let dir r =
 
 (* {1 SHARE: programs for others, as on a BBS (doc/decisions/basic.md, "SHARE")}
 
-   Shared, a program is a file of share_dir (/disk/web/basic, which
+   Shared, a program is a file of share_dir (/var/www/basic, which
    MyNOS's web server serves as /basic) and an entry of its index.json:
    its name, its first REM, its size, its date. DIR "http://…" lists
    another machine's. *)
@@ -792,8 +792,8 @@ and again r f =
 let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
-            read = (fun () -> None); dir = "/disk"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
-            share_dir = "/disk/web/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
+            read = (fun () -> None); dir = "/home/user"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
+            share_dir = "/var/www/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
             manual = ""; width = (fun () -> 0);
             edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;
             snapshot = (fun () -> fun () -> ()); quiet_back = false; start_screen = (fun () -> ());

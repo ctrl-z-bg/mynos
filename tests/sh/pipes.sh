@@ -29,7 +29,7 @@ i=0; l=; while [ $i -lt 400 ]; do l="$l a b c d e f g h i j"; i=$((i + 1)); done
 sh -c 'echo "pipe: $# arguments"' x $l
 rm /tmp/k /tmp/big /tmp/p1 /tmp/p2
 # a program stopped before it takes tmpfs's answer
-/disk/late.byte & p=$!
+/home/user/late.byte & p=$!
 sleep 0.7; kill -STOP $p; ls /tmp > /dev/null; echo tmp-answers; kill -CONT $p; sleep 3
 # nothing of sh's stays in /tmp (listed into a file: $(...) has one of its own)
 ls -a /tmp > /tmp/list

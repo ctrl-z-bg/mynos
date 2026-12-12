@@ -19,7 +19,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `Cannot assign to NAME` | `NAME` is a procedure |
 | `Cannot go back: the program went another way` | `STEP BACK` ran the program again, and it read something the machine had not kept |
 | `Cannot link with 10.0.9.10` | `LINK(address$)` found no machine waiting there |
-| `Cannot share: …` | `SHARE` could not write into `/disk/web/basic` |
+| `Cannot share: …` | `SHARE` could not write into `/var/www/basic` |
 | `Cannot wait for a link: …` | `LINK` could not wait on port 6502 (another program waits there) |
 | `DIM of -1 elements` | `DIM` with a size below 0 |
 | `Division by zero` | `/`, `\` or `MOD` by 0 |
@@ -43,7 +43,7 @@ typed at `Ready.`; in a task, its number after: `in 30 (task 2)`. The program's 
 | `No break point at 50` | `BREAK OFF 50` with no `BREAK 50` |
 | `No character 1114112` | `CHR$` of a number that is no character |
 | `No error to explain` | `EXPLAIN` with no error since the last `RUN` |
-| `No file /disk/basic/x.bas` | `LOAD` or `RUN "x"` found nothing |
+| `No file /home/user/basic/x.bas` | `LOAD` or `RUN "x"` found nothing |
 | `No help for NAME`, `No manual here` | `HELP` of a word the reference does not have; a machine without the package's manual |
 | `No key "x"` | a dictionary without that key |
 | `No language model (llm.env)` | MyNOS has no model configured |

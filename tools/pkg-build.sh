@@ -19,7 +19,9 @@
 # program is several commands: pkg makes each a script that runs the
 # program, which tells them apart by the script's name (package utils);
 # DEPENDS, the packages it needs; SERVICES, one per line, "NAME.byte ARGS",
-# started by init at each boot and supervised; ON_INSTALL and ON_REMOVE,
+# started by init at each boot and supervised; MANUAL_SERVICES, one per
+# line, "NAME NAME.byte ARGS", the same but off at boot unless turned on
+# (service on NAME; doc/decisions/service-management.md); ON_INSTALL and ON_REMOVE,
 # scripts of sh's (files) that pkg runs when it is installed and removed,
 # in the package as install.sh and remove.sh
 # (doc/decisions/package-services.md); RUN,
@@ -80,6 +82,10 @@ rm -rf "$out"/docs/*
 out=$(cd "$out" && pwd)
 mynos=$(cat VERSION 2>/dev/null || echo unknown)
 . tools/pkg-generation.sh
+# the generation of the hierarchy without /disk (mynos-ewyy.10), and
+# whether version A is B or later
+layout=2.1
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]; }
 
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 jlist() {
@@ -96,10 +102,18 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
+    SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
         { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
+    # from generation 2.1 on (the hierarchy of mynos-ewyy.2: no /disk) a
+    # package built here is for 2.1 or later: MIN_MYNOS raised to it (its
+    # paths are the new ones; pkg-publish.sh keeps it out of 2.0's index,
+    # and a package without it out of 2.1's; mynos-ewyy.10)
+    if version_ge "$generation" "$layout" &&
+       ! { [ -n "$MIN_MYNOS" ] && version_ge "$MIN_MYNOS" "$layout"; }; then
+        MIN_MYNOS=$layout
+    fi
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then

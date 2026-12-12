@@ -10,7 +10,7 @@
    lease run out leaves the task open again, for another machine. The
    author and the taker of an item are named by the board: a machine
    whose key the bridge proved, by its name; this machine's programs, by
-   this machine's name (/disk/ipc/name; "here" without one). A machine
+   this machine's name (/etc/ipc/name; "here" without one). A machine
    that proved no key may only read. A task needs a budget, no larger
    than its parent task's, and is at most Board.max_depth deep. Kept in
    memory (the latest 1000 items). *)
@@ -32,7 +32,7 @@ let keep = 1000
 let with_lock f = Mutex.protect lock f
 
 let own_name =
-  lazy (match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+  lazy (match In_channel.with_open_bin "/etc/ipc/name" In_channel.input_all with
       | n when String.trim n <> "" -> String.trim n
       | _ | exception Sys_error _ -> "here")
 

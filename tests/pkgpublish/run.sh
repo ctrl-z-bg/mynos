@@ -9,6 +9,11 @@
 # - with NATIVE (foo 1.1 for 2.0), of the release's assets only foo's
 #   older ones go (foo 0.9's; foo 1.0's, the previous index's, stay);
 #   other packages' never (other 0.1, foobar 1.0, not named by any index);
+# - generation 2.1, the hierarchy without /disk (mynos-ewyy.10): only qux
+#   1.0 (min_mynos 2.1) is in index-2.1.json, and it is in no other;
+# - then a publication from a tree of 2.1 (foo 1.2, qux 1.0, both 2.1):
+#   index-2.1.json gets them, index.json (1.0's pkg reads it) and
+#   index-2.0.json stay as they were;
 # - DRY_RUN=1 changes neither the clone nor the release.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -62,6 +67,8 @@ json.dump(idx, open(os.path.join(c, "index.json"), "w"), indent=1)
 for g, nat in (("1.0", []), ("2.0", [native("foo", "1.0", "2.0", "aaaaaaaaaaaa")])):
     json.dump({"format": 2, "generation": g, "categories": [], "packages": [foo10, bar01] + nat},
               open(os.path.join(c, "index-%s.json" % g), "w"), indent=1)
+json.dump({"format": 2, "generation": "2.1", "categories": [], "packages": []},
+          open(os.path.join(c, "index-2.1.json"), "w"), indent=1)
 for f in ("foo", "bar"): open(os.path.join(c, "docs", f + ".md"), "w").write(f)
 run = lambda *a: subprocess.run(["git", "-C", c] + list(a), check=True, capture_output=True)
 run("init", "-q"); run("add", "-A"); run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "published")
@@ -70,9 +77,10 @@ run("remote", "add", "origin", "git@github.com:test/repo.git")
 s = os.path.join(w, "src"); os.makedirs(os.path.join(s, "docs"))
 idx = {"format": 1, "packages": [archive(s, "foo", "1.1", ["caml_abs_float"]),
                                  archive(s, "bar", "0.2", ["caml_abs_float", only20]),
-                                 archive(s, "baz", "1.0", ["caml_abs_float"], {"min_mynos": "2.0.2"})]}
+                                 archive(s, "baz", "1.0", ["caml_abs_float"], {"min_mynos": "2.0.2"}),
+                                 archive(s, "qux", "1.0", ["caml_abs_float"], {"min_mynos": "2.1"})]}
 json.dump(idx, open(os.path.join(s, "index.json"), "w"), indent=1)
-for f in ("foo", "bar", "baz"): open(os.path.join(s, "docs", f + ".md"), "w").write(f)
+for f in ("foo", "bar", "baz", "qux"): open(os.path.join(s, "docs", f + ".md"), "w").write(f)
 # NATIVE: foo 1.1 for 2.0
 n = os.path.join(w, "native"); os.makedirs(os.path.join(n, "native"))
 open(os.path.join(n, "native", "foo-1.1-aarch64-bbbbbbbbbbbb.tar.gz"), "wb").write(b"x")
@@ -86,22 +94,49 @@ cp "$w/assets" "$w/assets.before"
 head=$(git -C "$w/clone" rev-parse HEAD)
 
 # a dry run first: nothing changes
-PATH=$w/bin:$PATH DRY_RUN=1 DRY_DIR=$w/dry PKG_SRC=$w/src "$root/tools/pkg-publish.sh" "$w/clone" "$w/native" > "$w/dry.out" 2>&1
+PATH=$w/bin:$PATH PKG_GENERATION=2.0 DRY_RUN=1 DRY_DIR=$w/dry PKG_SRC=$w/src "$root/tools/pkg-publish.sh" "$w/clone" "$w/native" > "$w/dry.out" 2>&1
 check "DRY_RUN: the clone untouched" '[ -z "$(git -C "$w/clone" status --short)" ] && [ "$(git -C "$w/clone" rev-parse HEAD)" = "$head" ]'
 check "DRY_RUN: no upload, no deletion" '! grep -q "upload\|delete-asset" "$w/gh.log" && cmp -s "$w/assets" "$w/assets.before"'
 check "DRY_RUN: the deletion it would make printed" 'grep -q "would run: gh release delete-asset native-2.0 foo-0.9-aarch64" "$w/dry.out"'
 : > "$w/gh.log"
 
-PATH=$w/bin:$PATH PKG_SRC=$w/src "$root/tools/pkg-publish.sh" "$w/clone" "$w/native" > "$w/run.out" 2>&1 ||
+PATH=$w/bin:$PATH PKG_GENERATION=2.0 PKG_SRC=$w/src "$root/tools/pkg-publish.sh" "$w/clone" "$w/native" > "$w/run.out" 2>&1 ||
     { cat "$w/run.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh failed"; exit 1; }
 v() { python3 -c 'import json, sys
 print(" ".join(sorted("%s=%s%s" % (p["name"], p["version"], "n" if p.get("kind") == "native" else "") for p in json.load(open(sys.argv[1]))["packages"])))' "$w/clone/$1"; }
-check "index.json: bar 0.2, baz 1.0, foo 1.1 ($(v index.json))" '[ "$(v index.json)" = "bar=0.2 baz=1.0 foo=1.1" ]'
+check "index.json: bar 0.2, baz 1.0, foo 1.1, qux 1.0 ($(v index.json))" '[ "$(v index.json)" = "bar=0.2 baz=1.0 foo=1.1 qux=1.0" ]'
 check "index-1.0.json: bar 0.1 kept, no baz, foo 1.1 ($(v index-1.0.json))" '[ "$(v index-1.0.json)" = "bar=0.1 foo=1.1" ]'
 check "index-2.0.json: bar 0.2, baz 1.0, foo 1.1 and its native ($(v index-2.0.json))" '[ "$(v index-2.0.json)" = "bar=0.2 baz=1.0 foo=1.1 foo=1.1n" ]'
+check "index-2.1.json: qux 1.0 alone, the others of /disk's hierarchy ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "qux=1.0" ] && grep -q "foo 1.1 is of the hierarchy with /disk" "$w/run.out"'
 check "bar 0.1's archive kept (index-1.0.json names it)" 'ls "$w/clone/packages" | grep -q "^bar-0.1-"'
 check "the reason printed" 'grep -q "bar 0.2 needs primitives MyNOS 1.0 lacks" "$w/run.out" && grep -q "baz 1.0 is for MyNOS 2.0.2 or later" "$w/run.out"'
 check "foo 1.1's native uploaded" 'grep -q "release upload native-2.0 .*foo-1.1-aarch64-bbbbbbbbbbbb.tar.gz" "$w/gh.log"'
 check "foo 0.9's asset deleted, foo 1.0's kept" '! grep -qx "foo-0.9-aarch64-999999999999.tar.gz" "$w/assets" && grep -qx "foo-1.0-aarch64-aaaaaaaaaaaa.tar.gz" "$w/assets"'
 check "other packages' assets untouched (other, foobar)" 'grep -qx "other-0.1-aarch64-cccccccccccc.tar.gz" "$w/assets" && grep -qx "foobar-1.0-aarch64-dddddddddddd.tar.gz" "$w/assets" && [ "$(grep -c delete-asset "$w/gh.log")" = 1 ]'
+# a publication from a tree of 2.1: its own packages to index-2.1.json only
+python3 - "$w" <<'PY'
+import hashlib, io, json, os, struct, tarfile, sys
+w = sys.argv[1]
+s = os.path.join(w, "src21"); os.makedirs(os.path.join(s, "docs"), exist_ok=True); os.makedirs(os.path.join(s, "packages"), exist_ok=True)
+def byte():
+    prim = b"caml_abs_float\0"
+    return prim + struct.pack(">4sI4sI", b"CODE", 0, b"PRIM", len(prim)) + struct.pack(">I", 2) + b"Caml1999X037"
+def archive(name, version):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        b = byte(); i = tarfile.TarInfo("./%s.byte" % name); i.size = len(b); t.addfile(i, io.BytesIO(b + version.encode()))
+    data = buf.getvalue(); h = hashlib.blake2b(data, digest_size=32).hexdigest()
+    a = "packages/%s-%s-%s.tar" % (name, version, h[:12])
+    open(os.path.join(s, a), "wb").write(data)
+    return {"name": name, "version": version, "description": name, "license": "MIT", "archive": a, "size": len(data),
+            "blake2b-256": h, "mynos": "2.1", "category": "games", "depends": [], "programs": [name], "min_mynos": "2.1"}
+json.dump({"format": 1, "packages": [archive("foo", "1.2"), archive("qux", "1.0")]}, open(os.path.join(s, "index.json"), "w"), indent=1)
+open(os.path.join(s, "docs", "foo.md"), "w").write("foo of 2.1")
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm first
+cp "$w/clone/index.json" "$w/index.json.before"; cp "$w/clone/index-2.0.json" "$w/index-2.0.json.before"
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/run21.out" 2>&1 ||
+    { cat "$w/run21.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh (2.1) failed"; exit 1; }
+check "a tree of 2.1: index-2.1.json foo 1.2, qux 1.0 ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.2 qux=1.0" ]'
+check "a tree of 2.1: index.json and index-2.0.json as they were, the docs too" 'cmp -s "$w/clone/index.json" "$w/index.json.before" && cmp -s "$w/clone/index-2.0.json" "$w/index-2.0.json.before" && [ "$(cat "$w/clone/docs/foo.md")" = foo ]'
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

@@ -133,10 +133,11 @@ long raspi_devices_call(void)
    below the VideoCore's memory); a Pi 4's several, its first GB's below
    the VideoCore's, then from 1 GB to the peripherals at 0xFC000000 (and
    past 4 GB on a board of 8). The pages are counted up to the last
-   region's end, at most 6 GB (the page bitmap's room, global.h); the
-   holes are marked used at boot, and pages there are devices' (arch.h). */
+   region's end, at most 8 GB (a Pi 500's, a Pi 4's of 8: arch.h's
+   bitmap at 1 MB has room for 16); the holes are marked used at boot,
+   and pages there are devices' (arch.h). */
 #define RASPI_RAM_MAX 8
-#define RAM_TOP_MAX 0x180000000UL           /* 6 GB: the bitmap's 200 KB */
+#define RAM_TOP_MAX 0x200000000UL           /* 8 GB: a 256 KB bitmap (arch.h) */
 #define RAM_DM_END  0x3F000000UL            /* the direct map's end in the first GB (start.S) */
 unsigned long raspi_ram_base[RASPI_RAM_MAX], raspi_ram_len[RASPI_RAM_MAX];
 int raspi_ram_n;

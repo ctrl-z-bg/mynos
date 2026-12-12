@@ -16,7 +16,7 @@
 # along with this program; if not, write to the Free Software
 # Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 
-DIRS = fs keyboard serial registry console
+DIRS = fs keyboard serial registry mount console
 
 .PHONY  : all clean depend
 

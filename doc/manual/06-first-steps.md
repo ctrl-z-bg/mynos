@@ -9,12 +9,13 @@ off. Files have a chapter of their own (chapter 7).
 ## 6.1 The prompt
 
 ```
-  mynos:/$ _
+  mynos:/home/user$ _
 ```
 
 The **prompt** says that `sh` is waiting for a command. Between the
-colon and the dollar sign is the **current directory**, here `/`, the
-root. Type a command, press Enter, and `sh` runs it; when it has
+colon and the dollar sign is the **current directory**, here
+`/home/user`, your home: the console's shell and the Terminal's start
+there (they are *login shells*, `sh -l`). Type a command, press Enter, and `sh` runs it; when it has
 finished, the prompt comes back.
 
 `sh` is a small shell in the style of the Unix shells, written in OCaml
@@ -28,14 +29,14 @@ Type `help` and press Enter. `sh` prints a short summary of everything it
 knows. Then try these, one at a time:
 
 ```
-  mynos:/$ echo hello world
+  mynos:/home/user$ echo hello world
   hello world
-  mynos:/$ pwd
+  mynos:/home/user$ pwd
   /
-  mynos:/$ which ls edit
+  mynos:/home/user$ which ls edit
   ls: built in
-  /edit.byte
-  mynos:/$ free
+  /bin/edit.byte
+  mynos:/home/user$ free
   2012032 KB free
 ```
 
@@ -44,7 +45,7 @@ says where a command comes from; `free` prints the free memory. Now
 `ps`, which lists the processes:
 
 ```
-  mynos:/$ ps
+  mynos:/home/user$ ps
     pid  ppid thr io  name            services
       0     0   1     kernel
       1     0   4 io  ocamlrun        power
@@ -91,9 +92,9 @@ A command is either **built into** `sh` or a **program**: a file that
 | `ocaml` | start the OCaml toplevel (chapter 8) |
 
 Programs are files. `sh` looks for a name in the directories of the
-variable `PATH`, which is `/disk/bin:/`: first `/disk/bin` (yours, on the
-disk), then `/`, the RAM disk. It tries the name as it is, then with
-`.byte` added, so `edit` finds `/edit.byte`. A bytecode file is run by
+variable `PATH`, which is `/usr/local/bin:/bin:/sbin`: first `/usr/local/bin` (yours, on the
+disk), then the RAM disk's `/bin` (the commands) and `/sbin` (the services). It tries the name as it is, then with
+`.byte` added, so `edit` finds `/bin/edit.byte`. A bytecode file is run by
 `ocamlrun`; a file that starts like an ELF program is run directly.
 
 | Program | What it is |
@@ -104,23 +105,23 @@ disk), then `/`, the RAM disk. It tries the name as it is, then with
 | `trace` | the event recorder (chapter 11) |
 | `log [-f]` | the kernel's log, since boot (`-f`: follow it) |
 | `fetch URL` | HTTP and HTTPS (chapter 9) |
-| `pkg` | packages: demos and programs from the web, installed in `/disk/bin` (chapter 9) |
+| `pkg` | packages: demos and programs from the web, installed in `/usr/local/bin` (chapter 9) |
 | `llm`, `agent` | language models (chapter 12) |
 | `gui` | the graphical session (chapter 10) |
 | `shutdown [-r]` | turn the machine off, or restart it |
 
 The current directory is **not** in `PATH`. To run a program of the
 current directory, name it with a `/`: `./hello` runs `hello.byte` of
-the current directory, while `hello` alone runs `/hello.byte` of the
+the current directory, while `hello` alone runs `/bin/hello.byte` of the
 RAM disk. A program you want to call by its name from anywhere goes into
-`/disk/bin`.
+`/usr/local/bin`.
 
 After every command, `$?` holds its **exit status**: 0 for success.
 `sh` itself uses 127 for "command not found", 130 after Ctrl-C and 137 for a program ended
 by Ctrl-C or `kill`.
 
 ```
-  mynos:/$ nosuch; echo $?
+  mynos:/home/user$ nosuch; echo $?
   sh: nosuch: command not found
   127
 ```
@@ -128,9 +129,9 @@ by Ctrl-C or `kill`.
 ## 6.4 Several commands, quotes and variables
 
 ```
-  mynos:/$ X=5; echo "x is $X" 'and $X'
+  mynos:/home/user$ X=5; echo "x is $X" 'and $X'
   x is 5 and $X
-  mynos:/$ true && echo yes || echo no
+  mynos:/home/user$ true && echo yes || echo no
   yes
 ```
 
@@ -148,13 +149,13 @@ The language is that of the standard Unix shell, `sh`: scripts written for
 it run here, if the programs they call exist.
 
 ```
-  mynos:/$ for f in /disk/*.ml
+  mynos:/home/user$ for f in /home/user/*.ml
   > do
   >   if grep -q Printf "$f"; then echo "$f prints"; fi
   > done
-  /disk/hello.ml prints
-  mynos:/$ area() { echo $(( $1 * $2 )); }
-  mynos:/$ echo "a page is $(area 21 29) cm2"
+  /home/user/hello.ml prints
+  mynos:/home/user$ area() { echo $(( $1 * $2 )); }
+  mynos:/home/user$ echo "a page is $(area 21 29) cm2"
   a page is 609 cm2
 ```
 
@@ -167,11 +168,11 @@ Chapter 13, 13.2, has the whole language.
 The keyboard starts as a US keyboard. For an Italian one:
 
 ```
-  mynos:/$ keymap it
+  mynos:/home/user$ keymap it
 ```
 
 `keymap` alone says which layout is in use; `keymap us` goes back. The
-choice is saved on the disk (`/disk/.keymap`) and comes back at the next
+choice is saved on the disk (`/etc/keymap`) and comes back at the next
 boot.
 
 On the Italian layout, the characters that are not on the keys are
@@ -225,11 +226,11 @@ Ctrl-D for "end of input". A line has at most 255 characters.
 Press Up: the last command comes back, ready to be run again (Enter) or
 changed. Up again goes further back, Down forward again.
 
-`sh` keeps its history in `/disk/.sh_history`, and reads the last 200
+`sh` keeps its history in `/home/user/.sh_history`, and reads the last 200
 lines of it when it starts, so the commands of earlier sessions come
 back too. The lines typed to other programs, the toplevel's phrases for
 example, have a history of their own, the last 64 lines, kept by
-`consoled` and the terminal windows in `/disk/.history`. Without a
+`consoled` and the terminal windows in `/home/user/.history`. Without a
 disk, both live only until the machine stops.
 
 ## 6.8 Completing with Tab
@@ -240,20 +241,20 @@ can.
 - At the start of the line it completes **commands**: the built-ins and
   the programs of `PATH`.
 - Anywhere else it completes **file names**, with their directory:
-  `cat /disk/RE` and Tab gives `cat /disk/README.TXT `.
+  `cat /home/user/RE` and Tab gives `cat /home/user/README.TXT `.
 
 A complete name gets a space after it, a directory a `/`. A name with a
 space (or a character the shell reads, such as `$` or `&`) is completed
-between double quotes: `cat /disk/my` and Tab gives
-`cat "/disk/my file.txt" `; a directory's quote stays open, so that Tab
+between double quotes: `cat /home/user/my` and Tab gives
+`cat "/home/user/my file.txt" `; a directory's quote stays open, so that Tab
 goes on inside it. Tab also completes inside quotes you have opened
-(`cat "/disk/my f`). When several names fit, Tab completes their common
+(`cat "/home/user/my f`). When several names fit, Tab completes their common
 part, and a second Tab lists them:
 
 ```
-  mynos:/$ sh            (Tab, Tab)
+  mynos:/home/user$ sh            (Tab, Tab)
   sh        shell     shutdown
-  mynos:/$ sh_
+  mynos:/home/user$ sh_
 ```
 
 ## 6.9 Looking back
@@ -270,9 +271,9 @@ own, which is not kept.
 **Ctrl-C** ends the program `sh` is waiting for:
 
 ```
-  mynos:/$ trace -s 30
+  mynos:/home/user$ trace -s 30
   ^C
-  mynos:/$ echo $?
+  mynos:/home/user$ echo $?
   130
 ```
 
@@ -293,14 +294,14 @@ does nothing until you continue it, with `fg` (in the foreground again) or
 programs stopped or in the background:
 
 ```
-  mynos:/$ ocaml
+  mynos:/home/user$ ocaml
   # let x = 42;;
   val x : int = 42
   # ^Z
   [1] 33 stopped  ocaml
-  mynos:/$ ls /disk
+  mynos:/home/user$ ls /home/user
   ...
-  mynos:/$ fg
+  mynos:/home/user$ fg
   ocaml
   x;;
   - : int = 42
@@ -316,12 +317,12 @@ A program can also be left running from the start: put `&` after it. `sh`
 prints its number and its pid, and `$!` holds the pid:
 
 ```
-  mynos:/$ trace -s 30 &
+  mynos:/home/user$ trace -s 30 &
   [1] 18
-  mynos:/$ echo $!
+  mynos:/home/user$ echo $!
   18
-  mynos:/$ kill $!
-  mynos:/$
+  mynos:/home/user$ kill $!
+  mynos:/home/user$
   [1] 18 done, status 137  trace -s 30
 ```
 
@@ -333,8 +334,8 @@ pipe, and a built-in command after `&` runs in the foreground as usual.
 registered, as `ps` shows it:
 
 ```
-  mynos:/$ kill fatfs
-  mynos:/$ ls /disk
+  mynos:/home/user$ kill fatfs
+  mynos:/home/user$ ls /home/user
   README.TXT
 ```
 
@@ -391,12 +392,12 @@ back. This is also how to start afresh with a clean set of variables.
 To turn the machine off:
 
 ```
-  mynos:/$ shutdown
+  mynos:/home/user$ shutdown
   MyNOS: turning the machine off.
 ```
 
 and QEMU ends. `reboot` restarts MyNOS instead: the kernel boots
-again, `/tmp` is empty, and `/disk` keeps your files (chapter 7).
+again, `/tmp` is empty, and `/home/user` keeps your files (chapter 7).
 
 > **THE MyNOS FACTOR — The console is a program you can replace.**
 > On Unix, in canonical mode (the default), the line you are typing is

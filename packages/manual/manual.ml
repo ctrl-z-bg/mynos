@@ -6,11 +6,11 @@
      man -k WORD        the entries and sections that mention WORD
      man N              chapter N (man 13, man E for appendix E)
 
-   The chapters are the package's Markdown files, in /disk/pkg/manual.
+   The chapters are the package's Markdown files, in /usr/local/pkg/manual.
    On the console the text goes a screenful at a time: Space or Enter
    for more, Q to stop. *)
 
-let dir = "/disk/pkg/manual"
+let dir = "/usr/local/pkg/manual"
 
 let chapters () =
   (try Array.to_list (Sys.readdir dir) with Sys_error _ -> [])

@@ -117,7 +117,7 @@ PRINT a; b$; t
 
 ### DIR — Ready.
 
-`DIR` — the programs in `/disk/basic`. `DIR "http://10.0.9.10"` — the
+`DIR` — the programs in `/home/user/basic`. `DIR "http://10.0.9.10"` — the
 programs another machine shares (`SHARE`): name, size, date,
 description.
 
@@ -204,7 +204,7 @@ program starts: `No line 100`, `No label again`, `GOTO into a FOR block`
 `HELP name` — writes what this reference says of a statement, a
 command or a function (`HELP PLAY` gives both the statement and
 `PLAY(n)`); `HELP` alone says how. The text is the manual's own, from
-the package (`/disk/pkg/basic/manual`). Errors: `No help for NAME`.
+the package (`/usr/local/pkg/basic/manual`). Errors: `No help for NAME`.
 
 ### IF
 
@@ -245,15 +245,15 @@ or a part of it.
 ### LISTING — Ready.
 
 `LISTING what$` — asks the model for a program that does `what$`; it is
-written into `/disk/basic/listing1.bas` (`listing2`… if that is taken)
+written into `/home/user/basic/listing1.bas` (`listing2`… if that is taken)
 and shown, never run, and the program in the machine is not touched.
 
 ### LOAD — Ready.
 
-`LOAD "name"` — reads a program from `/disk/basic` (`.bas` is added
+`LOAD "name"` — reads a program from `/home/user/basic` (`.bas` is added
 when the name has none; a name from `/` is a path). The variables stay.
 `LOAD "http://…"` reads it from the network (the host asked first) and
-lists it. Errors: `No file /disk/basic/name.bas`.
+lists it. Errors: `No file /home/user/basic/name.bas`.
 
 ### LOCATE
 
@@ -371,7 +371,7 @@ running it.
 
 ### SAVE — Ready.
 
-`SAVE "name"` — writes the program into `/disk/basic`.
+`SAVE "name"` — writes the program into `/home/user/basic`.
 
 ### SCREEN
 
@@ -397,7 +397,7 @@ protocols.
 `SHARE "name"` — publishes the program in memory on the network, as on
 a BBS, after asking (`Share name on the network? Anyone who reaches
 this machine can load it (Y/N)`): it is saved as
-`/disk/web/basic/name.bas`, which MyNOS's web server serves, with its
+`/var/www/basic/name.bas`, which MyNOS's web server serves, with its
 first `REM` as its description, and the machine says where:
 `Shared as http://10.0.9.10/basic/name.bas`. `SHARE` alone lists what
 this machine shares; `SHARE OFF "name"` takes one back. From another
@@ -469,7 +469,7 @@ name`.
 
 `TRACE ON` — starts MyNOS's recorder. `TRACE OFF` — stops it, writes the
 calls the program made (and those made for them, indented), and keeps
-the recording in `/disk/basic/trace.trc`. A program that ends with it
+the recording in `/home/user/basic/trace.trc`. A program that ends with it
 on stops it the same way. Errors: `The recorder is busy`.
 
 ### TRY … CATCH … END TRY

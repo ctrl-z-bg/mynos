@@ -21,7 +21,7 @@
 
 let rom_path name =
   let beside = Filename.concat (Filename.dirname Sys.argv.(0)) name in
-  if Sys.file_exists beside then beside else "/disk/pkg/zxspectrum/" ^ name
+  if Sys.file_exists beside then beside else "/usr/local/pkg/zxspectrum/" ^ name
 
 let read_file f =
   let ic = open_in_bin f in
@@ -74,7 +74,7 @@ module Machine (P : sig val m128 : bool end) = struct
     let roms = List.map (fun n ->
         let f = rom_path n in
         if not (Sys.file_exists f) then
-          failwith ("no ROM: " ^ n ^ " is not in /disk/pkg/zxspectrum (pkg install zxspectrum)");
+          failwith ("no ROM: " ^ n ^ " is not in /usr/local/pkg/zxspectrum (pkg install zxspectrum)");
         read_file f) names in
     Spectrum.create ~rom:(String.concat "" roms)
 

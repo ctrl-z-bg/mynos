@@ -1,6 +1,6 @@
 (* Ariadne's history and bookmarks (its "places"): the pages visited, each
    with its title, how often and when last; the pages bookmarked, in the
-   order they were. Kept here as tables (the window writes them to /disk:
+   order they were. Kept here as tables (the window writes them to /home/user:
    the history a line a visit, appended; the bookmarks a file rewritten);
    the address bar's suggestions ranked from them, by how often and how
    lately a page was visited ("frecency", as browsers rank), bookmarks
