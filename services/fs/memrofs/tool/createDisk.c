@@ -54,19 +54,23 @@ int main(int argc, char ** argv) {
     exit(-1);
   }
   for (i = 1; i < argc; i++) {
-    /* the RAM disk is flat: a file is named by its base name */
-    const char * name = strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1
-                                              : argv[i];
-    if ((fd = open(argv[i], O_RDONLY)) == -1) {
+    /* a file is named by its base name, at the root; NAME=FILE names it
+       NAME, which may have folders (etc/fstab=fstab) */
+    const char * eq = strchr(argv[i], '=');
+    const char * name = eq ? argv[i] : strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1
+                                                            : argv[i];
+    const char * file = eq ? eq + 1 : argv[i];
+    if ((fd = open(file, O_RDONLY)) == -1) {
       fprintf(stderr, "Unable to open file %s\n", argv[i]);
       exit(-1);
     }
-    if (strlen(name) >= FILENAMEMAXLEN) {
+    if ((eq ? (size_t)(eq - name) : strlen(name)) >= FILENAMEMAXLEN) {
       fprintf(stderr, "File name too long: %s\n", name);
       exit(-1);
     }
     size = lseek(fd, 0, SEEK_END);
-    strcpy(header[i-1].filename, name);
+    if (eq) { memcpy(header[i-1].filename, name, eq - name); header[i-1].filename[eq - name] = 0; }
+    else strcpy(header[i-1].filename, name);
     header[i-1].start = 0;
     header[i-1].size = size;
     sumlen += size;
@@ -80,7 +84,7 @@ int main(int argc, char ** argv) {
 
   /* copy the files */
   for (i = 1; i < argc; i++) {
-    fd = open(argv[i], O_RDONLY);
+    fd = open(strchr(argv[i], '=') ? strchr(argv[i], '=') + 1 : argv[i], O_RDONLY);
     read(fd, index, header[i-1].size);
     header[i-1].start = (uint32_t)(index - disk);
     index += header[i-1].size;

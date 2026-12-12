@@ -30,7 +30,7 @@ module Protocol = struct
   let id = "supervisor/1"
   let summary =
     "The services init supervises: the system's (init.rc) and the packages' \
-     (/disk/pkg/services). The system's can be restarted, the packages' stopped too; \
+     (/usr/local/pkg/services). The system's can be restarted, the packages' stopped too; \
      not the drivers."
   let requests = Ipc.[
       request ~safe:true 0 "list"

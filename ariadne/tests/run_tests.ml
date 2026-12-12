@@ -89,7 +89,7 @@ let urls () =
   check "url: no scheme" (r "https://a.org/x" "//b.org/y" = "https://b.org/y");
   check "url: a test page's link" (r "about:test/basic" "lists.html" = "about:test/lists.html");
   check "url: what was typed" (Url.of_typed "example.com" = "https://example.com"
-                               && Url.of_typed "/disk/a.html" = "file:/disk/a.html")
+                               && Url.of_typed "/home/user/a.html" = "file:/home/user/a.html")
 
 (* the bytes' encoding, found and decoded *)
 let encodings () =

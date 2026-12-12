@@ -9,6 +9,6 @@ CATEGORY=system
 LICENSE=GPL-2.0-or-later
 FILES='tests/pkgnative/pkghello:bin/pkghello tests/pkgnative/pkghello.conf:pkghello.conf'
 BINARIES='pkghello:bin/pkghello'
-CONFIG='pkghello.conf:/disk/.pkghello.conf'
+CONFIG='pkghello.conf:/etc/pkghello.conf'
 SERVICES='bin/pkghello --service'
 SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

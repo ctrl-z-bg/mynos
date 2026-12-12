@@ -172,8 +172,8 @@ client's error (it reset the connection) ends that client only.
 Compile it on the build machine, or inside MyNOS (F.9):
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma -o /disk/echod.byte /disk/echod.ml
-$ /disk/echod.byte &
+$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/echod.byte /home/user/echod.ml
+$ /home/user/echod.byte &
 ```
 
 QEMU's user network lets the host in only through forwarded ports.
@@ -226,8 +226,8 @@ wait to be read on a socket; netd drops later ones, as UDP allows.
 `Connect_tls (host, port)` opens a TCP connection and makes a TLS 1.2 or
 1.3 session over it, in netd. `host` is a name (resolved by DNS) or an
 address; the server's certificate must be valid for it and come from an
-authority netd trusts: Mozilla's list, `/cacert.pem` on the RAM disk,
-and the user's own, `/disk/ca.pem` if present, both read at the first
+authority netd trusts: Mozilla's list, `/share/cacert.pem` on the RAM disk,
+and the user's own, `/home/user/ca.pem` if present, both read at the first
 `Connect_tls`. Afterwards `Send` and `Recv` carry the clear bytes, and
 the program does nothing else differently:
 

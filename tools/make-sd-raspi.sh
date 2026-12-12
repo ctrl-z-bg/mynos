@@ -2,7 +2,7 @@
 # An SD card image of MyNOS for a Raspberry Pi 3, Zero 2 W, 4, 400, 5 or 500
 # (btq.7.4, btq.8, doc/decisions/aarch64.md, choice 11): one kernel8.img,
 # which finds out which Pi it is on. One FAT32 partition (an MBR: the
-# Pi's boot ROM wants one), which is also MyNOS's /disk (sdhcid, fatfs):
+# Pi's boot ROM wants one), which is also MyNOS's disk, /mnt/disk0 (sdhcid, fatfs):
 #   - the Pi's firmware: bootcode.bin, start.elf, fixup.dat (the Pi 3's
 #     and Zero 2 W's), start4.elf, fixup4.dat (the Pi 4's and 400's, whose
 #     boot loader is in their EEPROM; a Pi 5's and 500's firmware is
@@ -15,7 +15,9 @@
 #     tools/mkmodules.py: the modules run-demo.sh gives) at 64 MB, where
 #     the kernel looks, the UART on;
 #   - kernel8.img (tools/build-aarch64.sh), README.TXT;
-#   - wifi/: the Pi 400's Wi-Fi chip's (CYW43456) firmware, its CLM and
+#   - the folders of MyNOS's disk (tools/disk-folders.sh: etc, home,
+#     var, local; mynos-ewyy.2);
+#   - local/firmware/wifi/ (/usr/local/firmware/wifi): the Pi 400's Wi-Fi chip's (CYW43456) firmware, its CLM and
 #     its board's NVRAM, for wifid (btq.9), the Pi 4 B's, 5's and
 #     500's (CYW43455: the files their raspberrypi,* names link to, the
 #     "standard" firmware), and the Zero 2 W's (CYW43436, the same three;
@@ -25,17 +27,17 @@
 #     (that repository's debian/copyright, "Synaptics"): reproduced and
 #     distributed in object code only, for use with its chips: on this
 #     card, for the Pi's own chip; never in MyNOS's repository.
-# Never the developer's system/disk.img (it holds llm.env): /disk starts
-# empty but for these files.
+# Never the developer's system/disk.img (it holds llm.env): the card's
+# MyNOS folders start empty but for these files.
 #
 # Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
 # PKGS: packages installed on the card already, as pkg install would (an
 #   OUT directory too: each replaced by this build's)
-#   (/disk/pkg/NAME with its "installed" record, its programs in /disk/bin),
+#   (/usr/local/pkg/NAME with its "installed" record, its programs in /usr/local/bin),
 #   from the tree's build (tmp/packages: tools/build-aarch64.sh), those
 #   not published yet too (Ariadne); bytecode packages with programs and
 #   commands only (no services, no native ones).
-# OCaml's native compiler for MyNOS goes in /disk/ocaml (about 35 MB:
+# OCaml's native compiler for MyNOS goes in /usr/local/ocaml (about 35 MB:
 # pkg optimize, the Packages window's Optimize), built or brought up to
 # date first by tools/build-toolchain-mynos.sh (15 minutes and two
 # downloads the first time, seconds after); TOOLCHAIN=0 leaves it out.
@@ -46,7 +48,7 @@
 # Or OUT a directory: a card made so once, its partition mounted (the
 # desktop mounts it at /run/media/$USER/MYNOS): only what changed is
 # copied there (kernel8.img, mynos.mod, config.txt; the firmware if
-# missing), in seconds, and /disk's other files are kept.
+# missing), in seconds, and MyNOS's other files are kept.
 # The console: the screen (HDMI), and the UART (GPIO 14 TX, 15 RX,
 # 115200 8N1, 3.3 V). The keyboard: the UART's terminal; on a Pi 4 or 400
 # also a USB keyboard and mouse (usbd, behind the kernel's PCIe: btq.8.1-3,
@@ -160,7 +162,7 @@ pciex4_reset=0
 framebuffer_depth=32
 [all]
 CFG
-printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /disk.\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
+printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
 
 # a card already made, mounted: its files brought up to date
 # PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
@@ -190,7 +192,7 @@ for n in names:
     for p in progs:
         with open(os.path.join(d, p), "rb") as f, open(os.path.join(out, "bin", p), "wb") as g:
             g.write(f.read())
-    line = "/disk/bin/" + progs[0] if progs else None
+    line = "/usr/local/bin/" + progs[0] if progs else None
     for c in m.get("commands", []):
         if line:
             open(os.path.join(out, "bin", c), "w").write("#!%s\n" % line)
@@ -205,20 +207,21 @@ if [ -d "$out" ]; then
         { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
     mkdir -p "$out/overlays"
     for f in $files; do [ -f "$out/$f" ] || cp "$fw/$f" "$out/$f"; done
-    mkdir -p "$out/wifi"
-    for f in $wifi_files; do cmp -s "$wifi/$f" "$out/wifi/$f" || cp "$wifi/$f" "$out/wifi/$f"; done
+    for d in $disk_folders local/firmware/wifi; do mkdir -p "$out/$d"; done
+    for f in $wifi_files; do
+        cmp -s "$wifi/$f" "$out/local/firmware/wifi/$f" || cp "$wifi/$f" "$out/local/firmware/wifi/$f"
+    done
     cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
     cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
     # (PKGS: each package replaced by this build's, as pkg install would)
     if [ -n "$pkgs_ready" ]; then
-        for n in $PKGS; do rm -rf "$out/pkg/$n"; done
-        mkdir -p "$out/pkg" "$out/bin"
-        cp -r "$w/pkgs/pkg/." "$out/pkg/"
-        cp "$w/pkgs/bin/"* "$out/bin/"
+        for n in $PKGS; do rm -rf "$out/local/pkg/$n"; done
+        cp -r "$w/pkgs/pkg/." "$out/local/pkg/"
+        cp "$w/pkgs/bin/"* "$out/local/bin/"
     fi
     if [ -n "$toolchain" ]; then        # only the files that changed
-        mkdir -p "$out/ocaml"
-        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/ocaml/"
+        mkdir -p "$out/local/ocaml"
+        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/local/ocaml/"
     fi
     sync
     echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
@@ -230,6 +233,8 @@ fi
 # 0x0C) from 1 MB to the end, formatted in place (mkfs.fat --offset; the
 # image is sparse: nothing of its 2 GB copied); mtools reach it at 1 MB
 size_mb=${SIZE_MB:-2048}
+# a MyNOS disk's folders (tools/disk-folders.sh's: mynos-ewyy.2)
+disk_folders="etc etc/secrets home home/user var var/log var/trace var/cache local local/bin local/pkg"
 mt() { if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@" </dev/null
        else "$root/tools/in-container.sh" dev "$@" </dev/null; fi; }
 mkdir -p "$(dirname "$out")"
@@ -248,11 +253,12 @@ PY
 mt mkfs.fat -F 32 -n MYNOS --offset 2048 "$out" $(((size_mb - 1) * 1024)) >/dev/null
 img="$out@@1M"
 mt mmd -i "$img" ::/overlays
-mt mmd -i "$img" ::/wifi
-for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/wifi/$f"; done
+# (tools/disk-folders.sh's, and the firmware's)
+for d in $disk_folders local/firmware local/firmware/wifi; do mt mmd -i "$img" "::/$d"; done
+for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/local/firmware/wifi/$f"; done
 for f in $files; do mt mcopy -i "$img" "$fw/$f" "::/$f"; done
 mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/
-[ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/ocaml
-[ -z "$pkgs_ready" ] || mt mcopy -s -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/
+[ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/local/ocaml
+[ -z "$pkgs_ready" ] || mt mcopy -s -o -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/local/
 echo "make-sd-raspi.sh: $out ($(du -h --apparent-size "$out" | cut -f1)): firmware $FW_TAG, $(cat "$tree/VERSION")"

@@ -2,8 +2,8 @@
   MyNOS: hwinfo (mynos-gx3x.1), a PC's hardware written to its disk.
 
   Started by init at boot as a driver (init.rc: the io privilege, for the
-  PCI's configuration and the firmware's tables). It waits for /disk (a
-  USB stick: mounted some seconds after boot) and, if /disk/hwinfo is a
+  PCI's configuration and the firmware's tables). It waits for /home/user (a
+  USB stick: mounted some seconds after boot) and, if /var/hwinfo is a
   folder there, writes in it what a port to a new PC needs to know, so
   that the stick brings it back:
 
@@ -15,7 +15,7 @@
                its interrupt), for iasl -d on a PC
     log.txt    the kernel's and the services' messages, 30 s after boot
 
-  Without /disk/hwinfo it does nothing: write the folder on a stick to
+  Without /var/hwinfo it does nothing: write the folder on a stick to
   have its machine described. Run again: hwinfo DIR (a driver's
   privilege only: from init).
 */
@@ -31,7 +31,7 @@
 
 unsigned int pci_read32(int bus, int dev, int fn, int reg);   /* libmynos */
 
-static const char * dir = "/disk/hwinfo";
+static const char * dir = "/var/hwinfo";
 static char machine_dir[256];
 
 static FILE * out(const char * name)
@@ -226,10 +226,10 @@ int main(int argc, char ** argv)
   struct stat st;
   int i;
   if (argc > 1) dir = argv[1];
-  /* /disk comes some seconds after boot (a USB stick): waited for, a
+  /* /home/user comes some seconds after boot (a USB stick): waited for, a
      minute at most; there without the folder, nothing asked */
   for (i = 0; i < 60 && argc == 1 && (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)); i++) {
-    if (stat("/disk/README.TXT", &st) == 0 || stat("/disk/bin", &st) == 0) break;
+    if (stat("/home/user/README.TXT", &st) == 0 || stat("/usr/local/bin", &st) == 0) break;
     sleep(1);
   }
   if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;     /* not asked */

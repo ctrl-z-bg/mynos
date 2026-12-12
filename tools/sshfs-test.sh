@@ -1,6 +1,6 @@
 #!/bin/sh
-# Linux mounts MyNOS's /disk with sshfs (mynos-rvp5, part 1): a MyNOS in
-# QEMU runs nettools' sshd with a throwaway key in /disk/ssh/authorized_keys,
+# Linux mounts MyNOS's /home/user with sshfs (mynos-rvp5, part 1): a MyNOS in
+# QEMU runs nettools' sshd with a throwaway key in /etc/secrets/ssh/authorized_keys,
 # the host mounts it (sshfs, SFTP over SSH, through QEMU's port 47230) and
 # does what a user does with a folder: list, read, write, append, cut a
 # file short, make and remove folders, rename (over a file too), remove,
@@ -43,7 +43,7 @@ ssh-keygen -q -t ed25519 -N '' -C sshfs-test -f "$tmp/key"
 cp tests/fat/fat32.img "$tmp/disk.img"
 printf 'hello from MyNOS\n' > "$tmp/hello.txt"
 mkdir "$tmp/pkg" && tar -xf "$nt" -C "$tmp/pkg" ./nettools.byte
-tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/ssh 2>/dev/null || true) && mcopy -o -i $rel/disk.img $rel/key.pub ::/ssh/authorized_keys && mcopy -o -i $rel/disk.img $rel/pkg/nettools.byte ::/nettools.byte && mcopy -o -i $rel/disk.img $rel/hello.txt ::/hello.txt"
+tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/etc/secrets/ssh 2>/dev/null || true) && mcopy -o -i $rel/disk.img $rel/key.pub ::/etc/secrets/ssh/authorized_keys && mcopy -o -i $rel/disk.img $rel/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -o -i $rel/disk.img $rel/hello.txt ::/home/user/hello.txt"
 
 : > "$tmp/log"
 NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=256 \
@@ -54,17 +54,17 @@ qemu=$!
 seen() { tr -d '\r' < "$tmp/log" | grep -aqE "$1"; }
 upto() { i=0; while [ $i -lt "$1" ] && ! seen "$2"; do sleep 1; i=$((i + 1)); done; }
 upto 60 'mynos:/'
-tools/type-keys.py "$tmp/mon" '/disk/nettools.byte sshd &\n'
+tools/type-keys.py "$tmp/mon" '/home/user/nettools.byte sshd &\n'
 upto 60 'sshd: listening'
 check "sshd listening in MyNOS" "seen 'sshd: listening'"
 
 mount_it() {
     mkdir -p "$mnt"
     sshfs -p "$port" -o "IdentityFile=$tmp/key,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,BatchMode=yes,LogLevel=ERROR" \
-        user@127.0.0.1:/disk "$mnt"
+        user@127.0.0.1:/home/user "$mnt"
 }
-if ! mount_it; then fail "sshfs mounts /disk"; echo "sshfs: done $failed failed"; exit 1; fi
-ok "sshfs mounts /disk"
+if ! mount_it; then fail "sshfs mounts /home/user"; echo "sshfs: done $failed failed"; exit 1; fi
+ok "sshfs mounts /home/user"
 check "ls: hello.txt" "ls '$mnt' | grep -qx hello.txt"
 check "read: hello.txt's line" "[ \"\$(cat '$mnt/hello.txt')\" = 'hello from MyNOS' ]"
 printf 'one\n' > "$mnt/new.txt"

@@ -2,9 +2,9 @@
 
      ssh [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]
 
-   Keys: /disk/ssh/id_ed25519 (ssh-keygen makes it) and those of -i, in
+   Keys: /etc/secrets/ssh/id_ed25519 (ssh-keygen makes it) and those of -i, in
    OpenSSH's format, not encrypted; then the password, asked. The
-   servers' keys: /disk/ssh/known_hosts, written the first time (after a
+   servers' keys: /etc/secrets/ssh/known_hosts, written the first time (after a
    yes), checked every other: a changed key is refused. Without a command,
    a shell with a terminal ("vt100", the window's size), in raw mode; ~.
    at the start of a line disconnects. *)
@@ -85,7 +85,7 @@ let split_dest ?user dest =
   | None -> (match user with Some u -> u | None -> default_user ()), dest
 
 (* a connection: the server's key checked, the user logged in (keys of
-   [key_files] and /disk/ssh/id_ed25519, then the password) *)
+   [key_files] and /etc/secrets/ssh/id_ed25519, then the password) *)
 let login ~host ~port ~user ~key_files =
   let keys = List.filter_map load_key (key_files @ (if Sys.file_exists id_file then [ id_file ] else [])) in
   let sock = try Net_io.connect host port

@@ -22,7 +22,7 @@
  *    Lake's: frequency and duty registers apart; the PCH's, Skylake to
  *    Comet Lake: both in one).
  *  - a trace: what the engine was left as, and what was done, to
- *    /disk/hwinfo/igfx.txt if that folder exists.
+ *    /var/hwinfo/igfx.txt if that folder exists.
  *
  * Checked on the machine itself (no Intel GPU in QEMU): at its first
  * showing the cursor must be live (the engine's live surface register is
@@ -30,7 +30,7 @@
  * display buffer was shared); then it is the pointer (displayd draws its
  * own no more: a move is a register, not a redraw), else all goes back as
  * the firmware left it and displayd draws the pointer. A file
- * /disk/noigfx turns all of it off.
+ * /home/user/noigfx turns all of it off.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -103,7 +103,7 @@ static void say(const char * fmt, ...)
   vsnprintf(line, sizeof line, fmt, a);
   va_end(a);
   /* the log too; and the file in this machine's folder, made at the
-     first line /disk is there for (displayd starts before it: the Y11's
+     first line /home/user is there for (displayd starts before it: the Y11's
      cursor check, at gui's first showing, was in no file, 12-10), with
      the lines before it kept until then */
   mynos_log("igfx: %s", line);
@@ -331,8 +331,8 @@ int igfx_init(int w, int h)
   int p;
   trace_off = 1;                                /* (until it is an Intel Gen9) */
   if ((id & 0xFFFF) != 0x8086 || class != 0x0300) return -1;
-  if (stat("/disk/noigfx", &st) == 0) {              /* (the way back, if it shows wrong) */
-    mynos_log("displayd: Intel graphics: off (/disk/noigfx)\n");
+  if (stat("/home/user/noigfx", &st) == 0) {              /* (the way back, if it shows wrong) */
+    mynos_log("displayd: Intel graphics: off (/home/user/noigfx)\n");
     return -1;
   }
   device = id >> 16;

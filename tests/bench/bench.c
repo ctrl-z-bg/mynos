@@ -5,7 +5,12 @@
    processes, a page carried by a message, a page read from a file).
 
    bench [FILE...]   the times in processor cycles (rdtsc) and in
-                     microseconds; with FILEs, 4 KB reads from each.
+                     microseconds; with FILEs, 4 KB reads from each, and
+                     the cost of naming the first: open and close, stat,
+                     and spawn (of bench itself, "bench child", which
+                     ends at once: from the RAM disk), for the file
+                     system's decision 5 (mynos-ewyy.1, a mount table in
+                     a service: doc/decisions/filesystem.md).
    Each figure is the median of 5 runs. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +21,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <mynos.h>
 
 #define PAGE 4096
@@ -192,6 +198,34 @@ static double thread_switch(void) {
   return (double)c / n / 2;               /* two switches a round */
 }
 
+/* ---- naming a file: open and close, stat; spawn (mynos-ewyy.1) ---- */
+static double open_close(const char * path) {
+  int i, n = 500, fd;
+  unsigned long long t = rdtsc();
+  for (i = 0; i < n; i++)
+    if ((fd = open(path, O_RDONLY)) >= 0) close(fd);
+  return (double)(rdtsc() - t) / n;
+}
+
+static double stat_file(const char * path) {
+  struct stat st;
+  int i, n = 500;
+  unsigned long long t = rdtsc();
+  for (i = 0; i < n; i++) stat(path, &st);
+  return (double)(rdtsc() - t) / n;
+}
+
+static double spawn_wait(void) {
+  int i, n = 20, status;
+  unsigned long long t = rdtsc();
+  for (i = 0; i < n; i++) {
+    char * args[] = { "bench", "child", NULL };
+    int pid = mynos_spawn("bench", args, NULL);
+    if (pid >= 0) waitpid(pid, &status, 0);
+  }
+  return (double)(rdtsc() - t) / n;
+}
+
 /* ---- 4 KB read from a file, sequential and at random offsets ---- */
 static double file_read(const char * path, int random) {
   static char buf[PAGE];
@@ -219,6 +253,8 @@ int main(int argc, char ** argv) {
   int r, a;
   struct timespec t0, t1;
   unsigned long long c0, c1;
+
+  if (argc > 1 && !strcmp(argv[1], "child")) return 0;   /* (spawn's) */
 
   /* the TSC's rate, against the kernel's clock (10 ms ticks: 1 s) */
   clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -254,6 +290,17 @@ int main(int argc, char ** argv) {
   for (r = 0; r < RUNS; r++) v[r] = thread_switch();
   report("a switch between threads", median(v, RUNS));
 
+  if (argc > 1) {
+    char what[64];
+    for (r = 0; r < RUNS; r++) v[r] = open_close(argv[1]);
+    snprintf(what, sizeof what, "open and close, %s", argv[1]);
+    report(what, median(v, RUNS));
+    for (r = 0; r < RUNS; r++) v[r] = stat_file(argv[1]);
+    snprintf(what, sizeof what, "stat, %s", argv[1]);
+    report(what, median(v, RUNS));
+    for (r = 0; r < RUNS; r++) v[r] = spawn_wait();
+    report("spawn and wait (bench child)", median(v, RUNS));
+  }
   for (a = 1; a < argc; a++) {
     char what[64];
     for (r = 0; r < RUNS; r++) v[r] = file_read(argv[a], 0);

@@ -5,7 +5,7 @@ languages (OCaml, C, sh, Python, Makefiles, ...), in the Terminal window.
   ports/joe/build.sh [i386|x86_64|aarch64]
 
 builds it with MyNOS's own compilers (musl-gcc in the dev containers),
-linked with libmynos, into build/joe-ARCH/stage/disk/pkg/joe: bin/joe and
+linked with libmynos, into build/joe-ARCH/stage/usr/local/pkg/joe: bin/joe and
 its links, etc/joe (the rc files), share/joe (syntax, colours, charmaps).
 
 patches/mynos.patch, two things, neither MyNOS-specific in spirit:

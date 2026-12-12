@@ -28,7 +28,7 @@ let locked f = Mutex.protect lock f
 
 let dirs () =
   (match Sys.getenv_opt "ARIADNE_FONTS" with Some d -> [ d ] | None -> [])
-  @ [ "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
+  @ [ "/share/fonts"; "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
       "../../third_party/liberation-fonts"; "../third_party/dejavu-fonts"; "third_party/dejavu-fonts";
       "../../third_party/dejavu-fonts"; "../third_party/noto-emoji"; "third_party/noto-emoji";
       "../../third_party/noto-emoji" ]
@@ -305,10 +305,10 @@ let asked : (string, unit) Hashtbl.t = Hashtbl.create 16
 let arrived = ref false
 let web_gen = ref 0   (* one more at each web font read *)
 
-(* fonts the user installed: /disk/fonts's TrueType and OpenType files,
+(* fonts the user installed: /home/user/fonts's TrueType and OpenType files,
    their families their names ("Ahem.ttf": Ahem) *)
 let read_installed () =
-  let dirs = (match Sys.getenv_opt "ARIADNE_USER_FONTS" with Some d -> [ d ] | None -> []) @ [ "/disk/fonts" ] in
+  let dirs = (match Sys.getenv_opt "ARIADNE_USER_FONTS" with Some d -> [ d ] | None -> []) @ [ "/home/user/fonts" ] in
   List.concat_map (fun d ->
       match Sys.readdir d with
       | files ->

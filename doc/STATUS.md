@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-11
+Last updated: 2026-12-12
 
 ---
 
@@ -144,7 +144,12 @@ All services are linked statically against `libmynos` and placed at
 
 - `registry`: maps names to ports, like a name server (`mynos_registry.h`).
   It serves one request at a time (2026; it used to start a thread per
-  request).
+  request). A name belongs to a namespace: the system's (0) is seen from
+  all, another only from its own (mynos-ewyy.1).
+- `mount` (`mountd`): the mount tables (`mynos_mount.h`, mount/1; module
+  `Mount`): where a path lives, a file service and the path inside it,
+  one table per namespace, the system's from `/etc/fstab`; `init.rc`'s
+  first line (doc/decisions/filesystem.md, mynos-ewyy.1).
 - `keyboard`, `serial`: drivers using `mynos_driverRegister` and port I/O.
 - `console`: the console service (2026). Owns the keyboard, edits the line
   being typed (Backspace; Up/Down or Ctrl-P/Ctrl-N recall the last 64
@@ -448,8 +453,9 @@ Decision and evidence: `doc/decisions/ocaml-runtime.md`.
    `ocamlrun`. A module's command line (`module /path args` in GRUB, `-initrd
    "path args"` in QEMU) is its `argv`.
 4. `ocamlrun` runs `init.byte` from the RAM disk if there is one (through
-   memrofs): with `system/ramdisk.dsk`, that is init, which starts the
-   console service and the shell. Otherwise, as
+   memrofs): with `system/ramdisk.dsk`, that is init, which starts
+   `mountd` first (the mount table, `/etc/fstab`), then the console
+   service and the shell. Otherwise, as
    originally, **module 1 is treated as the OCaml bytecode to execute**:
    the kernel serves it as the single file it knows.
 5. After that, the kernel runs the idle loop.
@@ -602,7 +608,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | mynos-awn | `mynos-core/kernel/` | One CPU: threads and domains run in turn, not in parallel. |
 | mynos-37p | `mynos-core/kernel/` | The io privilege is all or nothing (no per-port I/O bitmap yet); copies to user memory go through `copy_to_user` only where a call blocks first (`recv`, `wait4`): elsewhere the entry check suffices, as the kernel is not preempted. |
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
-| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
+| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only, its folders in its files' names (`/etc`); `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. A mount's read-only rule is libmynos's. A file `mmap`ped in a namespace of its own is reopened by `pagerd` in the system's (mynos-ewyy.1). `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
 | — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
@@ -4871,3 +4877,103 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   vchiqd's vcaudio/1, soundd's vcout.c); OCaml's native compiler on the
   card, pkg optimize. JOURNAL-next, the five entries of 2026-12-11.
   Lane j passes.
+- **2026-12-11** — The mount table is a service (mynos-ewyy.1,
+  doc/decisions/filesystem.md step 1): `mountd` (mount/1: mount, umount,
+  bind, list, resolve, unshare), first in `init.rc` with the new
+  namespace privilege; `/etc/fstab` on the RAM disk, which has folders
+  now (memrofs, `createDisk NAME=FILE`); `fileio.c`'s fixed table gone.
+  A namespace per process, a number in the kernel, its parent's at spawn
+  and fork (native call 47, `mynos_namespace`), with a generation per
+  namespace; libmynos keeps its table and asks `mountd` again only when
+  it changed: measured against a question at each path (decision 5: an
+  open 10.9 us, 16.3 us asking, 15.1 us before, x86-64 KVM;
+  `tests/bench` times open, stat and spawn now). The registry's names
+  per namespace. Commands `mount`, `umount`, `bind`, `df`, `ns` (`df`
+  left utils: 1.5). Lane a: `tests/mounts`. Manual 7.10, 18.1, 13, E.19.
+  On branch `fs` (the owner: the whole epic stays there until it is done
+  and tried). Whole suite on `fs`: aarch64 407/407; i386 381/383 and
+  x86_64 381/384, the failures two of this work's (utils 1.5 expected,
+  the recorder's open flags), fixed and checked again with lanes e and
+  g, and x86_64's spawn, which runs out of its 120 s on `next` too.
+- **2026-12-11** — The hierarchy (mynos-ewyy.2, doc/decisions/filesystem.md
+  step 2, on branch `fs`): the disk is mounted whole at `/mnt/disk0`, its
+  folders bound to `/etc` (`/etc/secrets`), `/home` (`/home/user`, the
+  user's and `HOME`), `/var` and `/usr/local` (`pkg`'s `bin` and `pkg`,
+  the native compiler, the Wi-Fi firmware); `/disk` is gone from every
+  program, script, test, guide and the manual (the book is frozen;
+  JOURNAL, STATUS's log and the decisions keep their history). Where
+  each file went: the decision's table. `tools/disk-folders.sh` makes a
+  disk's folders (`system/disk.img`, the suite's FAT images, the Pi's
+  card, the PC's stick). The Files window, the file picker, sysmonitor,
+  `df` and the FAT case rule read the mount table instead of a list of
+  their own. A disk made before this has none of the folders: the day
+  of the change makes new disks and publishes the packages again.
+- **2026-12-11** — Mounted while running (mynos-ewyy.3, on branch `fs`):
+  the disk's `fatfs` starts a `fatfs` of its own for each drive that
+  comes after it (`fatfs.byte usb0`, at `/mnt/usb0`; unmounted when the
+  drive is taken out); `sshfs` (nettools 1.12) mounts another machine's
+  folder over SFTP at `/net/NAME` (`sshfs -u NAME`), mynos-rvp5's second
+  part. `Mount` no longer has the namespace primitive (`ns` has it), so
+  that packages may use it. The suite: a stick put in and taken out on
+  aarch64's USB boot (QEMU's monitor), and the machine mounted on itself
+  with sshfs in the IPC boot. Whole suite on `fs` for steps 2 and 3: all
+  passed but the new checks, whose lines did not reach the log and whose
+  USB boot had no disk of its own (the stick became the disk); both
+  fixed and checked again (lanes b and j); x86_64's spawn, at its 120 s.
+- **2026-12-11** — The file system's proposals (mynos-ewyy.4-.8, on branch
+  `fs`; the owner chose that the services check their callers): A,
+  confined namespaces from profiles (`/etc/profiles/task`), `ns -p`,
+  agentd's tasks confined in `/home/user/agents/task-N`, a mount or bind
+  there asked of a person; tmpfs, fatfs and sshfs hold a confined caller
+  to its table (`Fsguard`, mountd's `view`, the kernel's namespace of
+  another process's generation); B, an import of a file service mounted
+  at `/net/MACHINE/disk` (the exports found by themselves: not yet); C,
+  svcfs at `/svc`; D, secretsd keeps `/etc/secrets` (fatfs gives the
+  disk's etc/secrets to it alone, rules by the kernel's name and init's
+  children, a confined caller asks a person); E, resolve and mount marks
+  in recordings. nettools needs this tree's primitives (sshfs's check):
+  its min_mynos goes with the day of the change.
+- **2026-12-12** — An agent's task has a `/tmp` of its own (mynos-k633):
+  the task profile binds `/tmp/$TASK` at `/tmp` (tmpfs has folders
+  since mynos-0bvw: the decision and the manual's 7.1 and 7.3 said
+  otherwise, fixed), agentd makes `/tmp/task-N` and gives `TASK`, and the
+  agent's temporary files and tools find a task's `/tmp` there; a
+  profile's line with a variable not given is left out. secretsd passes
+  fatfs's errors on as they are (a folder's stat was `invalid`: sshd
+  ended). Lane b: a folder bound from a fence on a yes (the guide
+  agent-fence.md).
+- **2026-12-12** — The queue after step 4 checked: a task's own /tmp
+  (mynos-k633), ipcd holding a confined program's fs/1 requests to its
+  folders (mynos-ma7e), a trusted member's exported disk at /net/NAME by
+  itself (mynos-5igf). Whole suite on fs: x86_64 407/407; i386 406/407,
+  aarch64 430/436, then lane c on i386 and lane h on aarch64 green after
+  two waits made longer (the viewer's boot prompt, 60 s; A's graphical
+  session before B's window, 25 s × slow).
+- **2026-12-12** — The RAM disk in Unix's folders (mynos-ewyy.9, the
+  owner: `ls /` showed some 250 files): `/sbin` init and the services,
+  `/bin` the commands, `/lib/ocaml` the OCaml interfaces and libraries,
+  `/share` fonts, pictures, texts and the CA certificates. A bare
+  program name is looked for in `/sbin`, `/bin`, then the root (the
+  test RAM disks); `PATH=/usr/local/bin:/bin:/sbin`,
+  `OCAMLLIB=/lib/ocaml`; 215 names rewritten in 61 files.
+  `mynos-lib/ocaml`'s media rules name `gfx.cmi` and `display.cmi`.
+- **2026-12-12** — A shell starts in the user's home: `sh -l`, a login
+  shell, for the console (init.rc) and the Terminal; the manual's
+  prompts are `mynos:/home/user$`. After the RAM disk's folders: the
+  OCaml shell's library is `/lib/ocaml`, the tour's lessons name
+  `bin/hello.byte` and the others, sh's crashed-package check is
+  `/usr/local/pkg`'s. The suite: the GUI tests' disks get the local
+  repository's url again (since step 2 `mmd ::/local/pkg` failed and the
+  chain stopped: pkg fetched GitHub's Studio, of `/disk`), top's check
+  takes a processor's worth on one or two processors, ssh-keygen and
+  A's session waited for. Whole suite on the three after the folders and
+  sh -l, then lanes b, d, g, h on the three: green. Fsguard's cost
+  measured (`tools/bench-fsguard.sh`, the decision's "The cost of the
+  check"): nothing measurable outside a fence, about 5 us an open on
+  tmpfs inside one; ipcd decodes only a confined caller's messages.
+- **2026-12-12** — The System window, a recording's call between two
+  processes of one row too long for the window (studio(60), which
+  served calls, beside memrofsd among the services): the row scrolled to
+  show both when they fit, the server otherwise; an end still out of
+  sight ends at its row's arrow tab, its name above the kernel there
+  (the arrows went past the window's right edge). Lane d passes.

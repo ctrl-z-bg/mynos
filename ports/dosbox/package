@@ -3,13 +3,13 @@
 # for each processor
 NAME=dosbox
 VERSION=0.74-3
-DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is /disk/dos; type dosbox'
+DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is /home/user/dos; type dosbox'
 CATEGORY=emulators
 LICENSE=GPL-2.0-or-later
 ARCHS='i386 x86_64 aarch64'
 FILES='build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox ports/dosbox/files/dosbox.conf:dosbox.conf ports/dosbox/files/dos-readme.txt:dos-readme.txt'
 BINARIES='dosbox:bin/dosbox'
 RUN='bin/dosbox'
-CONFIG='dosbox.conf:/disk/.dosbox/dosbox-0.74-3.conf dos-readme.txt:/disk/dos/README.TXT'
+CONFIG='dosbox.conf:/home/user/.dosbox/dosbox-0.74-3.conf dos-readme.txt:/home/user/dos/README.TXT'
 DOC=ports/dosbox/README.md
 SOURCE='DOSBox 0.74-3: https://sourceforge.net/projects/dosbox/files/dosbox/0.74-3/dosbox-0.74-3.tar.gz (sha256 c0d13dd7ed2ed363b68de615475781e891cd582e8162b5c3669137502222260a); SDL 1.2.15: https://www.libsdl.org/release/SDL-1.2.15.tar.gz (sha256 d6d316a793e5e348155f0dd93b979798933fb98aa1edebcc108829d6474aad00); MyNOS drivers, patches and build: ports/sdl and ports/dosbox in MyNOS (https://github.com/ctrl-z-bg/mynos)'

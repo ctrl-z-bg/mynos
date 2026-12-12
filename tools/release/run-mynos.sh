@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run MyNOS, from a release: this directory holds mynos.iso (the system,
 # booted by GRUB) and disk-clean.img (an empty disk). The first run copies
-# the clean disk to disk.img, MyNOS's /disk, which keeps what you save.
+# the clean disk to disk.img, MyNOS's /home/user, which keeps what you save.
 # Only QEMU is needed (qemu-system-i386).
 #
 # Usage: ./run-mynos.sh [OPTIONS] [-- QEMU OPTIONS]
@@ -15,7 +15,7 @@
 #   --no-kvm      emulate the processor even if KVM (/dev/kvm) is there
 #   --no-sound    no sound card (by default a Sound Blaster 16, through
 #                 the host's audio: pipewire, pulseaudio, alsa, coreaudio)
-#   --reset-disk  start /disk again, empty (disk.img is replaced)
+#   --reset-disk  start /home/user again, empty (disk.img is replaced)
 #   --udp PORT    this machine's UDP port PORT forwarded to MyNOS's (GavML's
 #                 network game: --udp 7145)
 #   --pc-devices  the PC's IDE disk and NE2000 network card instead of
@@ -27,7 +27,7 @@
 #
 # A llm.env beside this script (see llm.env.example) is copied into the
 # disk at every start, if mtools' mcopy is installed; otherwise write
-# /disk/llm.env inside MyNOS (edit /disk/llm.env).
+# /etc/secrets/llm.env inside MyNOS (edit /etc/secrets/llm.env).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
@@ -68,16 +68,16 @@ done
 # the disk: a copy of the clean one, kept between runs
 if [ -n "$reset" ] || [ ! -f disk.img ]; then
     cp disk-clean.img disk.img
-    echo "run-mynos.sh: /disk is a new, empty disk (disk.img)" >&2
+    echo "run-mynos.sh: /home/user is a new, empty disk (disk.img)" >&2
 fi
 
 # the language models' configuration, into the disk
 if [ -f llm.env ]; then
     if command -v mcopy >/dev/null 2>&1; then
-        mcopy -o -i disk.img llm.env ::/llm.env && \
-            echo "run-mynos.sh: llm.env copied to /disk/llm.env" >&2
+        mcopy -o -i disk.img llm.env ::/etc/secrets/llm.env && \
+            echo "run-mynos.sh: llm.env copied to /etc/secrets/llm.env" >&2
     else
-        echo "run-mynos.sh: llm.env not copied (no mcopy): write /disk/llm.env inside MyNOS" >&2
+        echo "run-mynos.sh: llm.env not copied (no mcopy): write /etc/secrets/llm.env inside MyNOS" >&2
     fi
 fi
 

@@ -35,6 +35,8 @@
 /* privileges of a process (doc/decisions/identity-and-permissions.md):
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
+#define MYNOS_PRIV_NS 2        /* a process's namespace changed: mountd
+                                  (mynos_namespace) */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
    may share; the kernel masks it at each interrupt, and each driver
    acknowledges with enableIrq once it has talked to its device: the line
@@ -171,6 +173,20 @@ int mynos_kill(int pid);
    SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
    stop it until SIGCONT (18); kill's rules; 0 or an error */
 int mynos_signal(int pid, int sig);
+/* namespaces (native 47; mynos-ewyy.1, doc/decisions/filesystem.md): a
+   process's namespace is a number, its parent's at spawn and fork, and
+   mountd keeps a mount table for each. MYNOS_NS_OF: pid's (0: ours);
+   MYNOS_NS_SET: pid's set to b (mountd's: MYNOS_PRIV_NS); MYNOS_NS_GENERATION:
+   a number that changes with our namespace's mount table (with b = 1,
+   namespace a's: a service's cache of what its callers see) (libmynos asks
+   mountd for its table again then; a change in another namespace may
+   change it too, rarely); MYNOS_NS_CHANGED: namespace a's table changed
+   (MYNOS_PRIV_NS). A number, 0 or an error */
+#define MYNOS_NS_OF         0
+#define MYNOS_NS_SET        1
+#define MYNOS_NS_GENERATION 2
+#define MYNOS_NS_CHANGED    3
+int mynos_namespace(int op, int a, int b);
 /* the same to a process and all it started (a shell's job: a script and the
    program it runs), it first; 0, or the error for pid itself */
 int mynos_signalTree(int pid, int sig);
@@ -308,7 +324,8 @@ void * mynos_ramdisk(unsigned long * len);
 /* start the ELF program in file path as a child process, with arguments
    and environment (NULL-terminated; argv may be NULL, envp NULL means our
    own environment); returns its pid or a MYNOS_ERR_* code. A bare name is
-   looked for at the root of the RAM disk, then in the current directory;
+   looked for in the RAM disk's /sbin and /bin (its root on a test's RAM
+   disk), then in the current directory;
    the child starts in our current directory (PWD). Wait for it with
    waitpid. */
 int mynos_spawn(const char * path, char ** argv, char ** envp);
@@ -331,8 +348,8 @@ void * mynos_mapFramebuffer(unsigned long phys, int npages);
 long mynos_acpiTable(int i, void * buf, unsigned long max);
 
 /* the folder for what a program found about this machine, brought back on
-   the USB stick: /disk/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
-   if /disk/hwinfo is there; its path in out: 0, or -1 (not asked) */
+   the USB stick: /var/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
+   if /var/hwinfo is there; its path in out: 0, or -1 (not asked) */
 int mynos_hwinfoDir(char * out, int max);
 /* a Raspberry Pi's screen (native call 104; drivers only: displayd):
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its

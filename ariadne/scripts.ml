@@ -1786,11 +1786,11 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       let agent_cx = match agent with Some a when realm_of < 0 -> a.cx.Js.id | _ -> -1 in
       run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s, %d]" (quote url) width height sid framed
                               realm_of (quote frame_h) (js_string frame_name) agent_cx);
-      (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
+      (* a developer's probe (ARIADNE_DEBUG): /home/user/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
-         match In_channel.with_open_bin "/disk/ariadne-probe.js" In_channel.input_all with
-         | probe -> log "probe: /disk/ariadne-probe.js"; run_one ~name:"probe" probe
+         match In_channel.with_open_bin "/home/user/ariadne-probe.js" In_channel.input_all with
+         | probe -> log "probe: /home/user/ariadne-probe.js"; run_one ~name:"probe" probe
          | exception Sys_error _ -> ());
       made := Some (s, run_one);
       bare := Some (s, fun ~name ?entry code -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ());

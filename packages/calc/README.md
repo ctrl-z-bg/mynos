@@ -5,7 +5,7 @@ no limit, fractions stay fractions, and decimals can be as long as you
 ask.
 
 ```
-mynos:/$ calc
+mynos:/home/user$ calc
 > 2^100
 1267650600228229401496703205376
 > 1/3 + 1/6
@@ -20,7 +20,7 @@ mynos:/$ calc
 > sqrt(2)
 ~1.4142135623731
 > quit
-mynos:/$ calc '30!' 'C(52, 5)'
+mynos:/home/user$ calc '30!' 'C(52, 5)'
 265252859812191058636308480000000
 2598960
 ```

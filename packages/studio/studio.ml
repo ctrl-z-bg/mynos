@@ -79,7 +79,7 @@ let zeta_highlight =
   { Textarea.start = 0; colour = line }
 
 (* Studio's files: in a folder of their own, unless a path says otherwise *)
-let home = "/disk/studio"
+let home = "/home/user/studio"
 let make_home () = try Sys.mkdir home 0o755 with Sys_error _ -> ()
 
 let absolute p = if Filename.is_relative p then Filename.concat home p else p
@@ -254,9 +254,9 @@ let send task =
           t.path l (service_name ())
           (if not (Build.is_zeta t.path) then "" else
              Printf.sprintf " It is a game in Zeta, a language for Z80 games, not Python: \
-                             read /disk/pkg/zeta/doc/GUIDE.md before writing Zeta, then \
-                             the section of /disk/pkg/zeta/doc/SPEC.md or LIBRARY.md you \
-                             need, and the examples in /disk/pkg/zeta/examples. Its \
+                             read /usr/local/pkg/zeta/doc/GUIDE.md before writing Zeta, then \
+                             the section of /usr/local/pkg/zeta/doc/SPEC.md or LIBRARY.md you \
+                             need, and the examples in /usr/local/pkg/zeta/examples. Its \
                              machines: %s; Studio builds and runs it for %s. The zeta \
                              tool tests it (its scenarios, on each machine) and profiles it."
                (String.concat ", " (Build.zeta_machines t.path))
@@ -346,10 +346,10 @@ let poll_job () =
       | Run_it when Build.is_zeta path ->
         (* zt run: the machine's emulator already open loads the image,
            else one opens *)
-        ignore (Runner.run ~args:[ "/disk/bin/zt"; "run"; Build.zeta_root path; "--target"; m ] Build.zt_program); pane := Output
+        ignore (Runner.run ~args:[ "/usr/local/bin/zt"; "run"; Build.zeta_root path; "--target"; m ] Build.zt_program); pane := Output
       | Test_it ->
         (* zt test: the scenarios on each machine of the game line *)
-        ignore (Runner.run ~args:[ "/disk/bin/zt"; "test"; Build.zeta_root path ] Build.zt_program); pane := Output;
+        ignore (Runner.run ~args:[ "/usr/local/bin/zt"; "test"; Build.zeta_root path ] Build.zt_program); pane := Output;
         message := "testing on " ^ String.concat ", " (Build.zeta_machines path)
       | Run_it -> ignore (Runner.run target); pane := Output
       | Watch_it ->
@@ -535,7 +535,7 @@ let () =
       bx := !bx + 8;
       if button "New service" 104 then begin us.naming <- Some (true, "myservice"); ui.Gui.field <- 4 end;
       if button (if alive !service_pid then "Restart" else "Run as service") 124 then start_build Serve_it;
-      if button "Services" 76 then Gui.spawn "/services.byte";
+      if button "Services" 76 then Gui.spawn "/bin/services.byte";
       (* the tabs *)
       Gfx.fill g 0 bar width tabs_h 0xDDE3E9;
       let tx = ref 4 in
@@ -641,7 +641,7 @@ let () =
                  !watch_lines;
                4 + ch * List.length !watch_lines);
            if Gui.button ~h:22 ui (ed_w - 128) box_y 122 "Recordings" then
-             Gui.spawn ~args:[ Watch.file () ] "/recordings.byte"
+             Gui.spawn ~args:[ Watch.file () ] "/bin/recordings.byte"
          end);
       (* the agent pane *)
       if agent_w > 0 then begin

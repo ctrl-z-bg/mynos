@@ -80,6 +80,10 @@ rm -rf "$out"/docs/*
 out=$(cd "$out" && pwd)
 mynos=$(cat VERSION 2>/dev/null || echo unknown)
 . tools/pkg-generation.sh
+# the generation of the hierarchy without /disk (mynos-ewyy.10), and
+# whether version A is B or later
+layout=2.1
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n 1)" = "$2" ]; }
 
 json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 jlist() {
@@ -100,6 +104,14 @@ for spec in packages/*/spec; do
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
         { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
+    # from generation 2.1 on (the hierarchy of mynos-ewyy.2: no /disk) a
+    # package built here is for 2.1 or later: MIN_MYNOS raised to it (its
+    # paths are the new ones; pkg-publish.sh keeps it out of 2.0's index,
+    # and a package without it out of 2.1's; mynos-ewyy.10)
+    if version_ge "$generation" "$layout" &&
+       ! { [ -n "$MIN_MYNOS" ] && version_ge "$MIN_MYNOS" "$layout"; }; then
+        MIN_MYNOS=$layout
+    fi
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
         { echo "pkg-build: $NAME: CATEGORY '$CATEGORY' is not in packages/categories" >&2; exit 1; }
     if [ -n "$WORD_SIZE" ] && [ "$(ocamlc -config-var word_size)" -lt "$WORD_SIZE" ]; then

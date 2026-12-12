@@ -1,9 +1,9 @@
 {
   "name": "zeta",
-  "description": "Zeta games (.zt, for the MSX and the ZX Spectrum; the language: /disk/pkg/zeta/doc/GUIDE.md first): build writes the game's images beside it (GAME.rom, GAME.z80, GAME-zx128.z80) or says its errors as FILE:LINE: message; test runs the scenarios of the game's first comment lines (# frames, # keys, # expect screen:, # expect log:) on each machine, headless: ok or FAIL each, with the screen's text and the log of a failing one; profile: the T-states of a frame by routine.",
+  "description": "Zeta games (.zt, for the MSX and the ZX Spectrum; the language: /usr/local/pkg/zeta/doc/GUIDE.md first): build writes the game's images beside it (GAME.rom, GAME.z80, GAME-zx128.z80) or says its errors as FILE:LINE: message; test runs the scenarios of the game's first comment lines (# frames, # keys, # expect screen:, # expect log:) on each machine, headless: ok or FAIL each, with the screen's text and the log of a failing one; profile: the T-states of a frame by routine.",
   "parameters": {
     "action": "build, test or profile",
-    "file": "the game's .zt file, such as /disk/studio/rooms.zt",
+    "file": "the game's .zt file, such as /home/user/studio/rooms.zt",
     "machine": "msx1, zx48 or zx128 for that machine only; empty for those of the game line (build and test: each of them; profile: the first)"
   },
   "command": [ "zt", "{action}", "{file}", "--target", "{machine}" ],

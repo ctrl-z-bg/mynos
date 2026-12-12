@@ -28,7 +28,7 @@
  *      device core, the ARM Cortex-R4 and its RAM (TCM, from 0x198000),
  *      the 802.11 core;
  *   4. the ARM halted, the firmware written at the RAM's base, the NVRAM
- *      (the board's settings, /disk/wifi's .txt made into "key=value\0"s
+ *      (the board's settings, /usr/local/firmware/wifi's .txt made into "key=value\0"s
  *      and a length token) at its end, the reset vector at 0, the ARM
  *      released;
  *   5. the fast clock (HT), function 2 (the frames) enabled: the
@@ -43,7 +43,7 @@
  *
  * The firmware's files (Synaptics's licence: redistributed in binary
  * form for use with its chips only) are not in MyNOS: make-sd-raspi.sh
- * puts them on the card, in /disk/wifi.
+ * puts them on the card, in /usr/local/firmware/wifi.
  */
 
 #include <stdio.h>
@@ -56,7 +56,7 @@
 #include "sdio.h"
 #include "wpa.h"
 
-#define WIFI_DIR "/disk/wifi/"
+#define WIFI_DIR "/usr/local/firmware/wifi/"
 
 /* ---- the chip's cores ---- */
 
@@ -254,7 +254,7 @@ static unsigned char * load(const char * name, long * len)
   int tries;
   snprintf(path, sizeof path, WIFI_DIR "%s", name);
   for (tries = 0; tries < 90 && !(f = fopen(path, "rb")); tries++)
-    mynos_sleep(1000000);              /* (/disk comes up after us: on a Zero 2 W late) */
+    mynos_sleep(1000000);              /* (/home/user comes up after us: on a Zero 2 W late) */
   if (!f) return NULL;
   fseek(f, 0, SEEK_END);
   n = ftell(f);
@@ -848,7 +848,7 @@ static void scan(int log)
               bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open");
 }
 
-/* /disk/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
+/* /etc/secrets/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
    end, as written); ENABLED=0: the Wi-Fi turned off (wifi off, the Wi-Fi
    window: no network joined, scans refused; the radio stays powered) */
 static char env_ssid[33], env_pass[65], env_country[3];
@@ -858,7 +858,7 @@ static char cur_ssid[33];
 
 static void read_env(void)
 {
-  FILE * f = fopen("/disk/wifi.env", "r");
+  FILE * f = fopen("/etc/secrets/wifi.env", "r");
   char line[160];
   if (!f) return;
   while (fgets(line, sizeof line, f)) {
@@ -877,8 +877,8 @@ static void read_env(void)
 /* the network joined, remembered for the next start (wifi/1's join) */
 static void write_env(void)
 {
-  FILE * f = fopen("/disk/wifi.env", "w");
-  if (!f) { mynos_log("wifid: /disk/wifi.env not written\n"); return; }
+  FILE * f = fopen("/etc/secrets/wifi.env", "w");
+  if (!f) { mynos_log("wifid: /etc/secrets/wifi.env not written\n"); return; }
   fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
   if (env_country[0]) fprintf(f, "COUNTRY=%s\n", env_country);
   if (!enabled) fprintf(f, "ENABLED=0\n");
@@ -994,9 +994,9 @@ static void leave(void)
    first, one line a name: its name, channel, signal in dBm, security 0
    open, 1 another than WPA2, 2 WPA2), 6 join (a name and a passphrase,
    "" an open network: left, the other network; joined, it is
-   remembered in /disk/wifi.env), 7 disconnect, 8 the Wi-Fi turned on
+   remembered in /etc/secrets/wifi.env), 7 disconnect, 8 the Wi-Fi turned on
    (1: the network remembered joined again) or off (0: left, nothing
-   joined until on; ENABLED=0 in /disk/wifi.env), its state back; and 2,
+   joined until on; ENABLED=0 in /etc/secrets/wifi.env), its state back; and 2,
    4 and 8 with -1 (asked) as on "wifi". The main thread does them (an
    operation handed over under qlock), one at a time. */
 
@@ -1147,7 +1147,7 @@ static int operate(int what, const char * ssid, const char * pass, char * err, i
 }
 
 /* a name for a network: 1 to 32 bytes, no control characters (it is a
-   line of /disk/wifi.env); a WPA2 passphrase: 8 to 63 printable ASCII
+   line of /etc/secrets/wifi.env); a WPA2 passphrase: 8 to 63 printable ASCII
    characters, or none */
 static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned int hi, int ascii)
 {
@@ -1549,7 +1549,7 @@ int main(void)
   }
   start_services();
   if (!enabled)
-    mynos_log("wifid: the Wi-Fi is off (/disk/wifi.env's ENABLED=0; wifi on)\n");
+    mynos_log("wifid: the Wi-Fi is off (/etc/secrets/wifi.env's ENABLED=0; wifi on)\n");
   else {
     scan(1);
     if (env_ssid[0]) {
@@ -1563,7 +1563,7 @@ int main(void)
          authentication no longer valid", reason 2) until it lets the
          old one go, some 30 s on the Pi 500's network; a passphrase
          that is wrong is refused as long */
-      mynos_log("wifid: /disk/wifi.env: \"%s\", a passphrase of %d characters\n",
+      mynos_log("wifid: /etc/secrets/wifi.env: \"%s\", a passphrase of %d characters\n",
                 env_ssid, (int)strlen(env_pass));
       for (tries = 0; tries < 6; tries++) {
         if (tries) { leave(); mynos_sleep(3000000); }
@@ -1573,7 +1573,7 @@ int main(void)
       want_join = 1;                     /* (then every 20 s, service_loop) */
       next_join = secs() + 20;
     } else
-      mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
+      mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /etc/secrets/wifi.env: "
                 "SSID=, PASSPHRASE=, COUNTRY=)\n");
   }
   service_loop();

@@ -277,15 +277,16 @@ CAMLprim value caml_mynos_process_info(value pid)
 }
 
 /* env: None, the child gets ours; Some array, exactly that one (even
-   empty) */
-CAMLprim value caml_mynos_spawn(value path, value argv, value env, value io)
+   empty). privs: MYNOS_PRIV_* (a bool until mynos-ewyy.1: true was 1,
+   MYNOS_PRIV_IO, as it is now) */
+CAMLprim value caml_mynos_spawn(value path, value argv, value env, value privs)
 {
   int ret;
   char * p = caml_stat_strdup(String_val(path));
   char ** a = c_strings(argv);
   char ** e = Is_block(env) ? c_strings(Field(env, 0)) : NULL;
   caml_enter_blocking_section();
-  ret = mynos_spawnPriv(p, a, e, Bool_val(io) ? MYNOS_PRIV_IO : 0);
+  ret = mynos_spawnPriv(p, a, e, Long_val(privs) & (MYNOS_PRIV_IO | MYNOS_PRIV_NS));
   caml_leave_blocking_section();
   caml_stat_free(p);
   free_strings(a);
@@ -864,4 +865,11 @@ CAMLprim value caml_mynos_cpu_times(value unit)
   Store_field(r, 0, caml_copy_double((double)k.cycles));
   Store_field(r, 1, idle);
   CAMLreturn(r);
+}
+
+/* a process's namespace (native 47; mynos-ewyy.1, Mount.namespace):
+   mynos_namespace(op, a, b), its number or an error code */
+CAMLprim value caml_mynos_namespace(value op, value a, value b)
+{
+  return Val_int(mynos_namespace(Int_val(op), Int_val(a), Int_val(b)));
 }

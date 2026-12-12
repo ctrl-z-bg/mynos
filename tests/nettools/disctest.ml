@@ -1,6 +1,6 @@
 (* nettools' ipc_disc.ml on the host (tests/nettools/run.sh): the
    datagrams ipcd broadcasts and sends to pair (doc/decisions/remote-ipc.md,
-   phase 1b), the code both machines show, the lines of /disk/ipc/peers.
+   phase 1b), the code both machines show, the lines of /etc/ipc/peers.
    Prints "disctest: ok NAME" or "disctest: FAIL NAME", then
    "disctest: done N failed". *)
 

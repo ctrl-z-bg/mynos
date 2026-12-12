@@ -41,7 +41,7 @@ type _ request =
       (** [(ssid, passphrase)] ([""]: an open network): the network
           joined, the current one left first. Up to 15 s; fails with the
           reason (["the passphrase was not accepted"], ["no network ...
-          in range"]...). Joined, it is remembered in [/disk/wifi.env]
+          in range"]...). Joined, it is remembered in [/etc/secrets/wifi.env]
           and joined again at the next start; netd asks DHCP for an
           address on it. *)
   | Disconnect : unit request
@@ -52,7 +52,7 @@ type _ request =
       (** the Wi-Fi turned on ([true]: the network remembered joined
           again, up to 15 s) or off ([false]: the network left, nothing
           joined, scans refused, until it is turned on; the radio stays
-          powered); remembered in [/disk/wifi.env] ([ENABLED=0]). Off,
+          powered); remembered in [/etc/secrets/wifi.env] ([ENABLED=0]). Off,
           netd takes a cable plugged in meanwhile. Its state after. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

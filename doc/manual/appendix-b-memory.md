@@ -658,7 +658,7 @@ takes one back, chosen by the **clock**: the pages in the order they
 were given; one used since the last look (`query`) gets a second chance
 and goes to the back. A page taken back goes where it can be read
 again, if it was changed: memory and a private mapping's pages to the
-**swap**, `/disk/swap`, in slots of 4 KB; a shared mapping's pages to
+**swap**, `/var/swap`, in slots of 4 KB; a shared mapping's pages to
 their file; a page never written, nowhere (it reads again as zeros, or
 as the file has it).
 

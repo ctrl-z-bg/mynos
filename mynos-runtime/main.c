@@ -18,8 +18,9 @@
  * The program to run: the first argument if there is one (the rest are
  * its arguments, Sys.argv); otherwise
  * init.byte from the RAM disk (memrofs, through the file functions of
- * libmynos); otherwise the bytecode the kernel serves as "mynos_bytecode"
- * (GRUB module 1), as in the original MyNOS.
+ * libmynos: /sbin/init.byte, or at its root on a test's RAM disk);
+ * otherwise the bytecode the kernel serves as "mynos_bytecode" (GRUB
+ * module 1), as in the original MyNOS.
  */
 
 #include <sys/stat.h>
@@ -34,7 +35,8 @@ int main(int argc, char **argv)
   if (argc > 1)
     caml_main(argv);   /* ocamlrun prog.byte args..., as on Unix */
   else {
-    if (stat("init.byte", &st) == 0) args[1] = "init.byte";
+    if (stat("/sbin/init.byte", &st) == 0) args[1] = "/sbin/init.byte";
+    else if (stat("init.byte", &st) == 0) args[1] = "init.byte";
     caml_main(args);
   }
   caml_do_exit(0);

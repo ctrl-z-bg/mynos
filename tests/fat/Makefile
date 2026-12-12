@@ -16,8 +16,9 @@ init.byte: fat.ml $(MYNOS)
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun $(DRIVERS) vblkd
-	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun $(DRIVERS) vblkd >/dev/null
+ramdisk.dsk: init.byte ocamlrun $(DRIVERS) vblkd ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun $(DRIVERS) vblkd \
+	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
 # the virtio disk's driver (AArch64's virt has no IDE)
 vblkd: ../../services/virtio/vblkd
@@ -36,12 +37,14 @@ content: Makefile
 fat16.img: content
 	rm -f $@
 	mkfs.fat -C -F 16 -n MYNOS $@ 16384 >/dev/null
-	mcopy -s -i $@ content/* ::/
+	../../tools/disk-folders.sh $@
+	mcopy -s -i $@ content/* ::/home/user/
 
 fat32.img: content
 	rm -f $@
 	mkfs.fat -C -F 32 -n MYNOS $@ 65536 >/dev/null
-	mcopy -s -i $@ content/* ::/
+	../../tools/disk-folders.sh $@
+	mcopy -s -i $@ content/* ::/home/user/
 
 clean:
 	rm -rf *.cm[io] *.byte ocamlrun vblkd ramdisk.dsk *.img content run-*.img

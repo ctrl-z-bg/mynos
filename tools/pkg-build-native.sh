@@ -24,13 +24,13 @@
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
 # build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox); BINARIES, its commands,
-# COMMAND:PATH, or COMMAND:PATH:ARG,ARG... (a script /disk/bin/COMMAND
+# COMMAND:PATH, or COMMAND:PATH:ARG,ARG... (a script /usr/local/bin/COMMAND
 # runs the package's PATH, those arguments first, then the command's);
 # SCRIPT_COMMANDS, those of them whose program is given the script's path
 # too, before the command's arguments (#!: a program that tells its
 # commands apart by their names, as a bytecode package's); RUN,
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
-# where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
+# where its programs look if not there yet, PATH:PLACE (PLACE on /home/user);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
 # as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
 # system's that the package provides in its place, if init.rc lets it (js:

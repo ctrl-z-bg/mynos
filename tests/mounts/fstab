@@ -1,0 +1,2 @@
+# tests/mounts's: the RAM disk alone (no disk in its boot)
+memrofs  /  ro

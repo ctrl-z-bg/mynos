@@ -49,7 +49,12 @@ type state = {
 
 let push a v = Array.append (Array.sub a 1 (Array.length a - 1)) [| v |]
 
-let mounts = [ "memrofs", "/"; "tmpfs", "/tmp"; "fatfs", "/disk" ]
+(* each service mounted (not its folders bound elsewhere), as df shows
+   them: the mount table (mynos-ewyy.2) *)
+let mounts () =
+  match Mount.call Mount.List with
+  | l -> List.filter_map (fun (e : Mount.entry) -> if e.root = "" then Some (e.service, e.path) else None) l
+  | exception _ -> [ "memrofs", "/" ]
 
 let sample st =
   let cpus = Cpus.times () in
@@ -97,7 +102,7 @@ let sample st =
     st.disks <- List.filter_map (fun (service, at) ->
         match Fs.call (Fs.connect service) Fs.Space with
         | size, free -> Some (at, size, free)
-        | exception _ -> None) mounts;
+        | exception _ -> None) (mounts ());
     (* a Pi's figures (pistatd, mynos-sk1y): elsewhere none *)
     st.pi <- Option.map Pistat.describe (Pistat.status ())
   end

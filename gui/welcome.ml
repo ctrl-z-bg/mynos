@@ -1,7 +1,7 @@
 (* The welcome window of the graphical session. *)
 
 (* the logo: the 2003 website's drawing (gui/make-logo.sh), as a mask *)
-let logo = try Some (Gfx.load_mask "/mynos-logo.pgm") with _ -> None
+let logo = try Some (Gfx.load_mask "/share/mynos-logo.pgm") with _ -> None
 
 let () =
   Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 520 394 () (fun ui () ->
@@ -30,8 +30,8 @@ let () =
       List.iteri (fun i (label, program) ->
           if Gui.button ui (24 + i * 96) y 88 label then
             match program with Some p -> Gui.spawn p | None -> raise Gui.Quit)
-        [ "Terminal", Some "/terminal.byte"; "Clock", Some "/clock.byte";
-          "Tour", Some "/tour.byte"; "Agent", Some "/agent_window.byte";
+        [ "Terminal", Some "/bin/terminal.byte"; "Clock", Some "/bin/clock.byte";
+          "Tour", Some "/bin/tour.byte"; "Agent", Some "/bin/agent_window.byte";
           "Close", None ];
       Gui.label ~colour:Gui.muted ui 24 (y + 44)
         "The MyNOS menu, top left, opens programs and ends the session.")

@@ -5,6 +5,11 @@
                                restarted if it crashes or is killed
      driver PROGRAM ARGS...    the same, with the io privilege (port I/O,
                                IRQs: doc/decisions/identity-and-permissions.md)
+     namespaces PROGRAM ARGS...
+                               the same, with the namespace privilege: mountd,
+                               the mount tables (doc/decisions/filesystem.md),
+                               first; init waits for its name, "mount", before
+                               it goes on: the paths are its from then on
      respawn PROGRAM ARGS...   start it, and again whenever it ends (the
                                shell)
      provide NAME PROGRAM ARGS...
@@ -15,17 +20,17 @@
    A bytecode program (.byte) runs on ocamlrun. Then init waits for its
    children: it restarts the ones marked respawn whenever they end, and
    services that crash or are killed (not more than 5 times a minute).
-   The services of the packages installed on /disk (pkg's
-   /disk/pkg/services/NAME.rc: start lines, and provide lines of the names
-   init.rc provides; programs of /disk/pkg;
-   doc/decisions/binary-packages.md) are started too, once /disk is
+   The services of the packages installed on /home/user (pkg's
+   /usr/local/pkg/services/NAME.rc: start lines, and provide lines of the names
+   init.rc provides; programs of /usr/local/pkg;
+   doc/decisions/binary-packages.md) are started too, once /home/user is
    there. It serves supervisor/1 (Supervisor): the services listed,
    started, stopped and restarted at a request, pkg's and sh's
    (doc/decisions/package-services.md). Its messages go to the kernel log
    (Mynos.log). *)
 
 type entry = {
-  respawn : bool; io : bool; argv : string list;
+  respawn : bool; io : bool; ns : bool; argv : string list;
   provides : string;              (* the service it is a provider of; "": none *)
   native : string option;         (* a package's program pkg optimize compiled:
                                      run in place of its bytecode *)
@@ -40,11 +45,13 @@ let parse_line line =
   match words with
   | [] -> None
   | w :: _ when w.[0] = '#' -> None
-  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; argv; provides = ""; native = None }
-  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; argv; provides = ""; native = None }
-  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; argv; provides = ""; native = None }
+  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; ns = false; argv; provides = ""; native = None }
+  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; ns = false; argv; provides = ""; native = None }
+  | "namespaces" :: (_ :: _ as argv) ->
+    Some { respawn = false; io = false; ns = true; argv; provides = ""; native = None }
+  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; ns = false; argv; provides = ""; native = None }
   | "provide" :: provides :: (_ :: _ as argv) ->
-    Some { respawn = false; io = false; argv; provides; native = None }
+    Some { respawn = false; io = false; ns = false; argv; provides; native = None }
   | _ -> log "init.rc: cannot read %S" line; None
 
 let read_config file =
@@ -54,18 +61,37 @@ let read_config file =
 
 let describe e = String.concat " " e.argv
 
+(* a bytecode program's file: a bare name is the RAM disk's, in /sbin
+   or /bin (Unix's folders, mynos-ewyy.9), else at its root (a test's
+   RAM disk); a path stays *)
+let program_file prog =
+  if String.contains prog '/' then prog
+  else match List.find_opt Sys.file_exists [ "/sbin/" ^ prog; "/bin/" ^ prog ] with
+    | Some f -> f
+    | None -> prog
+
 (* start an entry: its pid, or None. A package's program compiled by pkg
    optimize runs native, its bytecode if that cannot start *)
 let rec start e =
   let argv =
     match e.native, e.argv with
     | Some opt, _ :: args -> opt :: args
-    | _, (prog :: _ as argv) when Filename.check_suffix prog ".byte" -> "ocamlrun" :: argv
+    | _, prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
     | _, argv -> argv in
-  match Mynos.spawn ~io:e.io (List.hd argv) (Array.of_list argv) with
+  match Mynos.spawn ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
   | pid ->
     log "started %s (pid %d)%s" (describe e) pid
       (match e.native with Some opt -> " as " ^ opt | None -> "");
+    (* mountd: its name before the next program, which may open a path
+       (3 s at most) *)
+    if e.ns then begin
+      let rec wait n =
+        match Mynos.lookup "mount" with
+        | _ -> ()
+        | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; wait (n - 1)
+        | exception Mynos.Error _ -> log "%s: no \"mount\" registered" (describe e) in
+      wait 300
+    end;
     Some pid
   | exception Mynos.Error (_, code) when e.native <> None ->
     log "cannot start %s: %s: its bytecode" (Option.get e.native) (Mynos.error_name code);
@@ -84,9 +110,11 @@ let power_off () =
   (match Mynos.lookup "display" with
    | _ -> (try Display.call (Display.connect ()) Display.Stop with _ -> ())
    | exception Mynos.Error _ -> ());
-  (* /disk asked something: fatfs writes what writes left (the FAT, the
-     files' entries) before it answers *)
-  (try ignore (Sys.readdir "/disk") with _ -> ());
+  (* each disk asked something (the system's at /mnt/disk0, a stick's at
+     /mnt/usb0): its fatfs writes what writes left (the FAT, the files'
+     entries) before it answers *)
+  (try Array.iter (fun d -> try ignore (Sys.readdir ("/mnt/" ^ d)) with _ -> ())
+         (Sys.readdir "/mnt") with _ -> ());
   Mynos.sleep 0.3
 
 (* ACPI's soft off (sleep state 5) as the firmware's tables say it
@@ -229,26 +257,26 @@ let launch s =
 
 (* ---- the packages' services ---- *)
 
-let services_dir = "/disk/pkg/services"
+let services_dir = "/usr/local/pkg/services"
 
-(* /disk/pkg/N/P.byte's native program, if pkg optimize compiled package
+(* /usr/local/pkg/N/P.byte's native program, if pkg optimize compiled package
    N (its installed file's fourth line "native", which an install, an
-   upgrade or pkg optimize -u take away): /disk/bin/P.opt, which the
+   upgrade or pkg optimize -u take away): /usr/local/bin/P.opt, which the
    package's commands run too (pkg.ml) *)
 let native_program e =
   match String.split_on_char '/' (List.hd e.argv) with
-  | [ ""; "disk"; "pkg"; n; file ] when Filename.check_suffix file ".byte" ->
-    let opt = "/disk/bin/" ^ Filename.chop_suffix file ".byte" ^ ".opt" in
+  | [ ""; "usr"; "local"; "pkg"; n; file ] when Filename.check_suffix file ".byte" ->
+    let opt = "/usr/local/bin/" ^ Filename.chop_suffix file ".byte" ^ ".opt" in
     let marked =
-      match In_channel.with_open_text ("/disk/pkg/" ^ n ^ "/installed") In_channel.input_lines with
+      match In_channel.with_open_text ("/usr/local/pkg/" ^ n ^ "/installed") In_channel.input_lines with
       | _ :: _ :: _ :: "native" :: _ -> true
       | _ -> false
       | exception Sys_error _ -> false in
     if marked && Sys.file_exists opt then Some opt else None
   | _ -> None
 
-(* /disk/pkg/services/*.rc: each package's services, as start or provide
-   lines of programs in /disk/pkg; anything else (a driver: the io
+(* /usr/local/pkg/services/*.rc: each package's services, as start or provide
+   lines of programs in /usr/local/pkg; anything else (a driver: the io
    privilege) is refused *)
 let read_packages () =
   match Sys.readdir services_dir with
@@ -261,10 +289,10 @@ let read_packages () =
     |> List.concat_map (fun (package, f) ->
         List.map (service package) (read_config (Filename.concat services_dir f)))
     |> List.filter (fun { entry = e; _ } ->
-        let ok = not e.io && not e.respawn
-                 && String.starts_with ~prefix:"/disk/pkg/" (List.hd e.argv)
+        let ok = not e.io && not e.ns && not e.respawn
+                 && String.starts_with ~prefix:"/usr/local/pkg/" (List.hd e.argv)
                  && not (List.mem ".." (String.split_on_char '/' (List.hd e.argv))) in
-        if not ok then log "%s: refused (start or provide, a program in /disk/pkg, only)" (describe e);
+        if not ok then log "%s: refused (start or provide, a program in /usr/local/pkg, only)" (describe e);
         ok)
     |> List.map (fun s -> { s with entry = { s.entry with native = native_program s.entry } })
 
@@ -284,9 +312,9 @@ let taken s =
         if o.package = "" then "the system has its own, which stays"
         else Printf.sprintf "package %s has one of that name, which stays" o.package)
 
-(* the providers chosen by hand (pkg use: /disk/pkg/services/NAME.use), by
+(* the providers chosen by hand (pkg use: /usr/local/pkg/services/NAME.use), by
    service; read with the packages' files, never under the lock: a read of
-   /disk waits for fatfs, which main could not restart meanwhile *)
+   /home/user waits for fatfs, which main could not restart meanwhile *)
 let by_hand : (string * string) list ref = ref []
 
 let read_choices () =
@@ -436,11 +464,11 @@ let settle ?(force = false) name = Mutex.protect settling (fun () -> settle_now 
 let settle_apart ?force name =
   ignore (Domain.spawn (fun () -> try settle ?force name with Failure m -> log "%s" m))
 
-(* at boot, once /disk is there (fatfs, which init.rc starts, takes a
+(* at boot, once /home/user is there (fatfs, which init.rc starts, takes a
    moment to come; without a disk, 15 s and no more) *)
 let boot_packages () =
   let rec disk n =
-    Sys.file_exists "/disk" || (n > 0 && (Mynos.sleep 0.5; disk (n - 1))) in
+    Sys.file_exists "/home/user" || (n > 0 && (Mynos.sleep 0.5; disk (n - 1))) in
   if disk 30 then begin
     List.iter (fun (s, why) -> log "%s: not started: %s" (describe s.entry) why) (refresh ());
     List.iter launch (locked (fun () -> List.filter (fun s -> s.package <> "") !services));
@@ -502,7 +530,7 @@ let supervisor () =
     | [], Some (s, why) -> failf "%s: %s" s.name why
     | [], None -> failf "%s: no such service" n
     | ss, _ ->
-      List.iter (fun s -> if s.entry.io then failf "%s: a driver: not allowed" s.name) ss;
+      List.iter (fun s -> if s.entry.io || s.entry.ns then failf "%s: a driver: not allowed" s.name) ss;
       ss in
   let infos ss = locked (fun () -> List.map info ss) in
   (* a request on providers: what it does to them, then the service settled;
@@ -551,12 +579,12 @@ let ended s pid status =
   (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (its memory
      calls, before the regions): built for an older MyNOS, it would only
      fail again. Said plainly, not restarted; pkg upgrade replaces it and
-     starts it again (pkg boot does at once, with /disk/pkg/autoupgrade) *)
+     starts it again (pkg boot does at once, with /usr/local/pkg/autoupgrade) *)
   let older = status = Mynos.Signaled 31 in
   if older then begin
     log "%s: built for an older MyNOS (1.0), it cannot run on this one: not restarted; \
          pkg upgrade replaces it%s" (describe s.entry)
-      (if Sys.file_exists "/disk/pkg/autoupgrade" then " (pkg boot is doing it)" else "");
+      (if Sys.file_exists "/usr/local/pkg/autoupgrade" then " (pkg boot is doing it)" else "");
     if s.entry.provides = "" then locked (fun () -> s.wanted <- false)
   end;
   (* a provider that does not come back: the next one's turn *)
@@ -592,7 +620,8 @@ let ended s pid status =
 
 let () =
   ignore (Domain.spawn power_service);
-  services := List.map (service "") (read_config "init.rc");
+  services := List.map (service "")
+      (read_config (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc"));
   (* the names with providers: no other program may register one, between a
      provider and the next either *)
   List.iter (fun s ->

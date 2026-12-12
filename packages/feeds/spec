@@ -1,7 +1,7 @@
 # The package feeds (tools/pkg-build.sh)
 NAME=feeds
 VERSION=1.1
-DESCRIPTION='A reader of news feeds (RSS, Atom), in a window: the feeds of /disk/feeds.txt and their items; feeds URL lists one in the terminal'
+DESCRIPTION='A reader of news feeds (RSS, Atom), in a window: the feeds of /home/user/feeds.txt and their items; feeds URL lists one in the terminal'
 CATEGORY=internet
 LICENSE=MIT
 LIBRARIES=threads

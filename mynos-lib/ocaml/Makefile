@@ -47,6 +47,14 @@ registry.cmi: registry.mli ipc.cmi
 
 registry.cmo: registry.ml registry.cmi
 	$(OCAMLC) -c registry.ml
+mount.cmi: mount.mli ipc.cmi
+	$(OCAMLC) -c mount.mli
+mount.cmo: mount.ml mount.cmi
+	$(OCAMLC) -c mount.ml
+fsguard.cmi: fsguard.mli mount.cmi fs.cmi ipc.cmi
+	$(OCAMLC) -c fsguard.mli
+fsguard.cmo: fsguard.ml fsguard.cmi
+	$(OCAMLC) -c fsguard.ml
 
 net.cmi: net.mli ipc.cmi
 	$(OCAMLC) -c net.mli
@@ -177,10 +185,10 @@ sound.cmi: sound.mli ipc.cmi
 sound.cmo: sound.ml sound.cmi
 	$(OCAMLC) -c sound.ml
 
-media.cmi: media.mli ipc.cmi
+media.cmi: media.mli ipc.cmi gfx.cmi display.cmi
 	$(OCAMLC) -c media.mli
 
-media.cmo: media.ml media.cmi
+media.cmo: media.ml media.cmi gfx.cmi display.cmi wire.cmi ipc.cmi
 	$(OCAMLC) -c media.ml
 
 images.cmi: images.mli ipc.cmi gfx.cmi
@@ -279,7 +287,7 @@ tracing.cmi: tracing.mli ipc.cmi tracer.cmi
 tracing.cmo: tracing.ml tracing.cmi wire.cmi
 	$(OCAMLC) -c tracing.ml
 
-MODULES = mynos.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo mount.cmo fsguard.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo supervisor.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

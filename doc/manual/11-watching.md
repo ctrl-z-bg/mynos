@@ -12,7 +12,7 @@ kernel is told in chapter 22 and appendix G.
 ## 11.1 Who is running — `ps`
 
 ```
-mynos:/$ ps
+mynos:/home/user$ ps
   pid  ppid thr io  name            services
     0     0   1     kernel
     1     0   4 io  ocamlrun        power
@@ -58,7 +58,7 @@ ended, every interrupt. Then it prints the calls it found.
 **Step 1.** Record a command:
 
 ```
-mynos:/$ trace -o /tmp/h.trc cat /disk/hello.txt
+mynos:/home/user$ trace -o /tmp/h.trc cat /home/user/hello.txt
 Hello from a FAT disk!
 
 111 calls
@@ -67,7 +67,7 @@ Hello from a FAT disk!
    ...
    38.346     0.309  sh(24) -> registry(2)  registry/1 Lookup "fatfs"  =>  Ok 25
    ...
-   93.426     0.545  sh(24) -> fatfs(22)  fs/1 Open ("hello.txt", 0)  =>  Ok 11
+   93.426     0.545  sh(24) -> fatfs(22)  fs/1 Open ("home/user/hello.txt", 0)  =>  Ok 11
    98.587     0.266  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok "Hello from a FAT disk! "
    98.960     0.172  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok ""
    99.376     0.152  sh(24) -> fatfs(22)  fs/1 Read (11, 16384)  =>  Ok ""
@@ -103,12 +103,12 @@ disk driver for four sectors. In step 1 the file had been read before:
 | `trace show FILE` | every event, one per line: `=>` a connection, `->` sent, `<-` received, `+` born, `x` ended, `!` an interrupt, `#` a mark |
 | `trace json FILE OUT` | a file for Perfetto, the timeline viewer of `ui.perfetto.dev` |
 
-To see the Perfetto file on your computer, write it in `/disk/web` and
+To see the Perfetto file on your computer, write it in `/var/www` and
 download it through `httpd` (chapter 9):
 
 ```
-mynos:/$ trace json /tmp/h.trc /disk/web/h.json
-/disk/web/h.json: open it in ui.perfetto.dev
+mynos:/home/user$ trace json /tmp/h.trc /var/www/h.json
+/var/www/h.json: open it in ui.perfetto.dev
 ```
 
 then open `http://localhost:8080/h.json`, save it, and open it in
@@ -141,7 +141,7 @@ the model and each tool it uses, so its recording reads as chapters:
     1.743            # agent(32): model call 1
     2.435    27.465  agent(32) -> llmd(11)  llm/1 Chat ""  =>  Ok
    ...
-   30.645            # agent(32): run_command: ls /disk
+   30.645            # agent(32): run_command: ls /home/user
 ```
 
 ## 11.4 The Recordings window
@@ -170,9 +170,9 @@ the picker) or a command (**Record**: it runs under `trace` and opens
 the result). **GUI: hidden** leaves out the display server's traffic,
 the frames every window sends; one click shows it.
 
-![Figure 11-2. The Recordings window: `cat /disk/notes.txt` recorded, one lane per process; a call chosen, with its request and reply](../screenshots/recordings.png)
+![Figure 11-2. The Recordings window: `cat /home/user/notes.txt` recorded, one lane per process; a call chosen, with its request and reply](../screenshots/recordings.png)
 
-*Figure 11-2. The Recordings window: `cat /disk/notes.txt` recorded, one lane per process; a call chosen, with its request and reply.*
+*Figure 11-2. The Recordings window: `cat /home/user/notes.txt` recorded, one lane per process; a call chosen, with its request and reply.*
 
 ## 11.5 The System window
 
@@ -194,7 +194,7 @@ box, the kernel or a device: the panel at the bottom says what it is.
 
 **Replaying a recording.**
 
-**Step 1.** Type a command in the field (`cat /disk/hello.txt`) and click
+**Step 1.** Type a command in the field (`cat /home/user/hello.txt`) and click
 **Record**; or a recording's file and **Open**, or **Files**.
 
 **Step 2.** Click **Next**. Each step is drawn on the picture:
@@ -237,18 +237,18 @@ window opens with the lesson's text.
 lesson explains, and explains it. Ticks on the progress bar mark those
 steps.
 
-The lessons (in `/tour.txt` on the RAM disk):
+The lessons (in `/share/tour.txt` on the RAM disk):
 
 | No. | Lesson | It runs | It shows |
 |---|---|---|---|
-| 1 | A file from the RAM disk | `cat /init.rc` | a program started, then `fs/1` requests to `memrofs`, a C service of 2002 |
-| 2 | A directory from the disk | `ls /disk` | `fatfs` asking `ata` for sectors, a call inside a call; the cache, the second time |
+| 1 | A file from the RAM disk | `cat /sbin/init.rc` | a program started, then `fs/1` requests to `memrofs`, a C service of 2002 |
+| 2 | A directory from the disk | `ls /home/user` | `fatfs` asking `ata` for sectors, a call inside a call; the cache, the second time |
 | 3 | A program is born | `hello` | the birth of a process, which reads its own program, writes, and ends |
 | 4 | Over the network | `ping 10.0.2.2 2` | `sh` asking `netd`, and the card's interrupts coming up from the hardware |
 | 5 | Asking a language model | `llm What is a microkernel? Answer in one sentence.` | `llmd` reading its configuration, and going out through `netd` (needs a model, chapter 12) |
-| 6 | A service that dies | `kill fatfs; ls /disk` | `init` starting a new `fatfs` after the kernel ended the old one; the new one registering its name again; `sh` finding it by name (11.7) |
+| 6 | A service that dies | `kill fatfs; ls /home/user` | `init` starting a new `fatfs` after the kernel ended the old one; the new one registering its name again; `sh` finding it by name (11.7) |
 
-**Your own lessons.** Write them in `/disk/tour.txt`; the Tour lists them
+**Your own lessons.** Write them in `/home/user/tour.txt`; the Tour lists them
 after its own. A lesson is a few `key: value` lines, a blank line, and
 its text; lessons are separated by a line `---`:
 
@@ -283,7 +283,7 @@ shows.
 
 ## 11.7 A service that dies
 
-`init`, the first program, starts the services listed in `/init.rc`, and
+`init`, the first program, starts the services listed in `/sbin/init.rc`, and
 watches them:
 
 ```
@@ -291,7 +291,7 @@ driver consoled          the console
 start tmpfs.byte         /tmp
 start clipboard.byte     the clipboard
 driver ata.byte          the disk driver
-start fatfs.byte         /disk
+start fatfs.byte         /mnt/disk0 (/home, /etc...)
 driver pagerd.byte       the external pager
 driver netd              the network
 driver displayd          the display
@@ -311,10 +311,10 @@ ends: `exit` at the console gives you a new shell.
 **Try it.** Kill the disk's file system, and use the disk:
 
 ```
-mynos:/$ kill fatfs
-mynos:/$ cat /disk/hello.txt
+mynos:/home/user$ kill fatfs
+mynos:/home/user$ cat /home/user/hello.txt
 Hello from a FAT disk!
-mynos:/$ ps
+mynos:/home/user$ ps
   ...
    22     1   1     fatfs           fatfs
 ```

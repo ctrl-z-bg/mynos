@@ -20,7 +20,7 @@ through the labyrinth and out again, as links and the Back button do.
   XMLHttpRequest, streams, custom elements and shadow DOM, IndexedDB,
   storage, the timing entries.
 - Tabs, Back and Forward, a progress bar and a spinner while a page
-  loads, downloads (saved in `/disk/Downloads`).
+  loads, downloads (saved in `/home/user/Downloads`).
 
 ## What it uses
 

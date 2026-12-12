@@ -36,8 +36,8 @@ it), for all four machines.
 
 ```
 pkg install zeta msx
-zt build /disk/pkg/zeta/examples/pool.zt -o /disk/pool.rom --report
-msx /disk/pool.rom
+zt build /usr/local/pkg/zeta/examples/pool.zt -o /home/user/pool.rom --report
+msx /home/user/pool.rom
 ```
 
 For the Spectrum, the game line names the machines; `zt build` makes one
@@ -45,9 +45,9 @@ image for each (`rooms.rom`, `rooms.z80` for the 48K, `rooms-zx128.z80`
 for the 128K), played by the zxspectrum package:
 
 ```
-zt build /disk/pkg/zeta/examples/rooms.zt
-zxspectrum /disk/pkg/zeta/examples/rooms.z80
-zx128 /disk/pkg/zeta/examples/rooms-zx128.z80
+zt build /usr/local/pkg/zeta/examples/rooms.zt
+zxspectrum /usr/local/pkg/zeta/examples/rooms.z80
+zx128 /usr/local/pkg/zeta/examples/rooms-zx128.z80
 ```
 
 A game may be several files: the one with the `game` line, the other
@@ -58,8 +58,8 @@ A game may be several files: the one with the `game` line, the other
 (`msx`, `zxspectrum`, `zx128` headless; `--target T` for one); `zt run`
 and `zt profile` take the first, or `--target T`.
 
-The examples are the tests' games (`/disk/pkg/zeta/examples`); the
-language is `/disk/pkg/zeta/doc/SPEC.md`, and
+The examples are the tests' games (`/usr/local/pkg/zeta/examples`); the
+language is `/usr/local/pkg/zeta/doc/SPEC.md`, and
 [doc/GUIDE.md](doc/GUIDE.md) is the short guide to it (what is built,
 the machines' differences, the scenarios), the page MyNOS's agent reads
 first. The package gives the agent a tool, `zeta` (`tool.json`): `zt

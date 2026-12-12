@@ -5159,3 +5159,221 @@ by hand (mynos-packages b7f64ed).
 readers: an index for MyNOS 1.0 lists what a 1.0 runs. And a cleanup
 that deletes "what is not named" must ask named by whom: it can only
 clean up what the run itself put there.
+
+## 2026-12-11 — The mount table leaves libmynos: what the fixed table hid
+
+**Symptom.** With the mount table moved into a service (mynos-ewyy.1,
+`mountd`), two of the suite's boots that have no `mountd` broke. Lane b's
+console boot (the registry, consoled and a bytecode program: no RAM
+disk) lost keys: the second line typed, `OKx` then Backspace and Enter,
+came out joined to the third, and the log showed screens of binary
+before the first prompt. Lane a's `effects` and `domains` boots (ocamlrun
+and a bytecode program, no registry at all) ran past their time.
+
+**Diagnosis.** consoled asks `stat("/disk")` at every line, to load its
+history and keyboard layout once a disk is there. With the fixed table
+`/disk` was fatfs: absent, ENOENT. Without `mountd` the bootstrap's table
+is `/` alone, the RAM disk; with no memrofs either, libmynos fell back to
+the kernel's own file, as it did for any path of memrofs, and the
+kernel's `open` gives its file, the bytecode it serves to `ocamlrun`,
+for any name (`_linux_syscall_open` ignores it). So `/disk` existed,
+and consoled read the program's bytecode as its history. The other: a
+process looked `mountd` up in the registry at every path until it
+answered, and with no registry the library waits two seconds for one.
+
+**Cause.** The fixed table answered three questions at once: where a
+path lives, which paths are not the RAM disk's (so never the kernel's
+file), and whether there is anything to ask. Taking it away left the
+last two unanswered.
+
+**Fix.** The kernel's file is served for its name only, `mynos_bytecode`,
+the one `ocamlrun` opens (mynos-runtime/main.c). And `mountd` moves the
+system's generation on once it is registered (the kernel keeps one per
+namespace, decision 5): while it is 0, no `mountd` has started, and
+libmynos takes `/` for the RAM disk without asking anyone. The measure
+that chose the table kept in libmynos over a question at each path
+(`tests/bench`, x86-64 KVM): an open and close 10.9 us with the table,
+16.3 us asking, 15.1 us with the old fixed table; spawn the same.
+
+**Lesson.** A fallback written for one case (the kernel's single file
+when there is no RAM disk) becomes the answer for every case the old
+structure used to keep away from it: before removing a table, list what
+each of its absences meant. And the boots of the suite with less than a
+whole system are where such assumptions show.
+
+## 2026-12-11 — /disk out of a hundred and eighty files: what a sed would have missed
+
+**Symptom.** Step 2 of the file system's decision (mynos-ewyy.2) moves
+everything that was in `/disk` into a Unix hierarchy: `/home/user`,
+`/etc`, `/etc/secrets`, `/var`, `/usr/local`. A thousand occurrences in
+about 180 files (programs, services in C and OCaml, the suite, the
+tools that make disks, the manual), each going to one of five places.
+
+**Diagnosis.** A mapping script (each first component of a `/disk/`
+path looked up in a table: `llm.env` to `/etc/secrets`, `pkg` to
+`/usr/local`, the rest to `/home/user`) did most of it, but its first
+pass got some wrong in ways worth listing: `PATH=/disk/bin:/` became
+`/home/user/bin` (the colon taken as part of the name); paths after an
+escape in an OCaml string (`"\n/disk/b.ogg"`, `ls ~dir:\"/disk\"`) were
+not seen at all; a shell prompt in the manual, `mynos:/disk$`, neither.
+And three places were not paths to rename but lists of mounts of their
+own: the Files window, the file picker and sysmonitor knew `/`, `/tmp`
+and `/disk`; `gui/fileops.ml`'s rule that FAT ignores case knew only
+`/disk/`.
+
+**Cause.** A path is not always followed by a space or a quote; and a
+program that keeps its own list of where things are mounted is the
+fixed table of step 1 again, in a smaller place.
+
+**Fix.** A second pass for the names with a place of their own followed
+by any character that cannot be in a name; a search for every `/disk`
+left (`(^|[^A-Za-z0-9_.-])/disk([^0-9A-Za-z_.]|$)`), each looked at; the
+four lists replaced by the mount table (`Mount.List`). The disks the
+suite and the tools make get their folders from one script,
+`tools/disk-folders.sh`; the suite's FAT images keep their test files
+in `home/user`, so that the same image is a fat test and a system's
+disk.
+
+**Lesson.** After a mechanical rename, search for the old name with the
+loosest pattern, not the one the rename used; and grep for lists of the
+thing being moved, not only its name.
+
+## 2026-12-11 — A namespace in a library is not a fence
+
+**Symptom.** With namespaces in place (mynos-ewyy.1), the next step was
+an agent's task that sees only its folder (proposal A). A namespace that
+hid `/etc/secrets` from a process's mount table looked like it did the
+job: `cat /etc/secrets/llm.env` failed in it.
+
+**Diagnosis.** The table is libmynos's, in the process itself. Any
+program, one an agent wrote included, can look `fatfs` up in the
+registry and send it `open "etc/secrets/llm.env"` in fs/1: fatfs answered
+anyone, as it always had. The same through ipcd's proxies of another
+machine's services. And a confined process could `umount` its own hide.
+
+**Cause.** In a microkernel a path's meaning lives in the client, but
+access lives in the server: the server has to know who is asking and
+what that caller may see.
+
+**Fix** (the owner's choice, 2026-12-11). The kernel says which namespace
+a process is in (it already did, for libmynos) and how far its table's
+generation has gone, for any namespace; mountd says what a namespace
+sees of a service (`view`). tmpfs, fatfs and sshfs call `Fsguard.guard`
+on every request that names a file, with names cleaned first
+(`home/user/proj/../../../etc` is `etc`), caching the view by the
+generation. mountd refuses to unmount a confined namespace's hide. ipcd
+refuses a confined program a proxy of a file service its table does not
+show. And the secrets went further (proposal D): the disk's
+`etc/secrets` is fatfs's to give to secretsd only, and secretsd names
+its readers by the kernel's name of the process and whether init is its
+parent, which a program cannot pretend.
+
+**Lesson.** A check that runs in the process it is meant to restrain is
+a convenience. Ask, for each fence: who else answers the same question,
+and does it know who is asking?
+
+## 2026-12-12 — The RAM disk in folders, and a library's missing dependencies (mynos-ewyy.9)
+
+**Symptom.** Two. The owner, trying the fs branch: `ls /` listed some
+250 files, the RAM disk flat, the mounted folders lost among them. Then,
+moving them into `/bin`, `/sbin`, `/lib/ocaml` and `/share`, the build
+stopped in `mynos-lib/ocaml`: "media.cmo and gfx.cmo make inconsistent
+assumptions over interface Gfx", though only a comment of `gfx.mli` had
+changed (`/mynos-logo.pgm` became `/share/mynos-logo.pgm`).
+
+**Diagnosis.** The flat root was not new: the hierarchy decision gave
+`/` the role of `/usr` and left the RAM disk as it was. The build: the
+library's Makefile lists each module's prerequisites by hand, and
+`media.cmi` and `media.cmo` named `ipc.cmi` only, while `media.mli` and
+`media.ml` use `Gfx` (and `Display`). A changed `gfx.cmi` rebuilt nothing
+of media's.
+
+**Cause.** Names of system files were written as `/NAME` all over the
+tree (215 of them, in 61 files: `/sh.byte`, `/primitives`,
+`/cacert.pem`, `/terminus16.psf`…), and a bare name was looked for at
+the root (spawn, ocamlrun's `init.byte`, init's `init.rc`, the OCaml
+shell's `run`). The Makefile's lists had gone stale as modules started
+using each other.
+
+**Fix.** The RAM disk's files named `FOLDER/NAME=FILE` by
+`system/Makefile`'s four lists; a script rewrote every `/NAME` of a
+file of the RAM disk to its folder's, outside the book, the journals
+and third-party code (a name after `)` or a path character left alone:
+`$(NOTTY)/notty.cma` is the build's). Bare names: `/sbin`, `/bin`, then
+the root, which the test RAM disks keep. `PATH=/usr/local/bin:/bin:/sbin`,
+`OCAMLLIB=/lib/ocaml`. media's rules name `gfx.cmi` and `display.cmi`.
+
+**Lesson.** A layout chosen for the first version (everything at the
+root, one directory to look in) spreads into every program that names a
+file; a decision about a hierarchy should say what happens to the
+files already there. And a hand-written dependency list is only as
+right as its last edit: a comment's change is enough to find out.
+
+## 2026-12-12 — A test that installed the wrong Studio
+
+**Symptom.** After the RAM disk's folders, the second GUI test's Studio
+never made `/home/user/studio`; Run ended "exit code 127" (ocamlrun: no
+such file). Studio started by hand in a demo made its folder at once.
+
+**Diagnosis.** A screenshot kept by the test (SHOTS, now passed to the
+suite's container by `run-tests-all.sh`) showed Studio's status line:
+`/disk/studio/hello.ml`. The Studio installed was GitHub's, built from
+`main`, where `/disk` still is. The test writes the local repository's
+address in the disk's `/local/pkg/url` after `mmd ::/local/pkg && ...`;
+since step 2 the test disks have that folder (`tools/disk-folders.sh`),
+`mmd` failed, the chain stopped, no url was written, and pkg used its
+default, GitHub.
+
+**Cause.** A setup step's failure hidden by `&&` inside one container
+command, whose status nobody looked at; a fallback (the published
+repository) that made the test still install *a* Studio.
+
+**Fix.** `{ mmd ... || true; } && mcopy url`, in both GUI tests.
+
+**Lesson.** A test that can reach the outside world should fail, not
+fall back, when its own server is not used: the right package from the
+wrong place passes until the two differ. And a screenshot settles in
+seconds what logs only hint at.
+
+## 2026-12-12 — find / stuck for good in /svc
+
+**Symptom.** The owner, trying the fs branch: `find / -name "*.rom"`
+listed what it found under `/mnt/disk0/local`, then never ended.
+
+**Diagnosis.** A private boot (no network, the owner's demo left alone)
+with utils' `find`: `find /svc -maxdepth 1` ended, `find /svc` stopped
+at `/svc/svcfs`, and nothing under `/svc` answered after that.
+
+**Cause.** Two things. libmynos's `stat` is an `open` and a close, and
+svcfs ran a request when its file was opened: `find`, which stats every
+file, ran every safe request of every service. And svcfs showed itself:
+stat of `/svc/svcfs/space` made svcfs call its own fs/1 while answering,
+and wait on itself for ever (no timeout on the request).
+
+**Fix.** svcfs leaves itself out (its folder is `/svc`); a request runs
+at the file's first read, not at its open, and its size is 0 until then
+(as `/proc` on Unix); an answer is waited for 10 s at most
+(`Tools.call ?timeout`). Lane b: `ls -l /svc/mount` shows `list` at 0,
+`/svc/svcfs` is not there.
+
+**Lesson.** A file system that runs code on access has to say which
+access: the tools that walk a tree (find, du, ls -l, a file manager)
+open what they stat. And a service that can reach itself through the
+paths it serves needs to be kept from doing it.
+
+## 2026-12-12 — The System window's arrows past its right edge
+
+**Symptom.** Replaying a recording (`/tmp/studio60.trc`), the step
+`studio(60) → memrofsd(3) fs/1 Seek` drew its red and green lines out
+of the window on the right; studio's box was nowhere.
+**Diagnosis.** studio served calls in the recording, so the window put
+it among the services, after imaged and the others: past the row's
+right end. A step scrolls the rows to show its processes, the client
+first, then the server; memrofsd, the row's first, scrolled it back to
+its start. The boxes are clipped to their row, the arrows are not.
+**Fix.** The keys of a step are revealed together: a row shows all of
+them when they fit, the last (the server) otherwise. An end still out
+of sight ends at the row's arrow tab (`<` or `>`), its name written
+above the kernel on that side.
+**Lesson.** Scrolling to show "each" of two things one after the other
+shows the last; and whatever is clipped, what points to it must know.

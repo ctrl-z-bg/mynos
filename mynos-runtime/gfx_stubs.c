@@ -31,8 +31,8 @@
 #include <caml/signals.h>
 #include <mynos.h>
 
-#define FONT "/terminus16.psf"
-#define FONT_BOLD "/terminus16-bold.psf"
+#define FONT "/share/fonts/terminus16.psf"
+#define FONT_BOLD "/share/fonts/terminus16-bold.psf"
 
 /* ---- buffers ---- */
 

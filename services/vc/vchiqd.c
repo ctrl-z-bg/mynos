@@ -39,7 +39,7 @@
  * Stage 3: the firmware's H.264
  * decoder, MMAL's ril.video_decode, created; its ports read; its input
  * set to H.264, its output to I420; the component and its ports enabled.
- * Each step's status logged. Then (3c) /disk/test.h264 decoded: its bytes
+ * Each step's status logged. Then (3c) /home/user/test.h264 decoded: its bytes
  * given in input buffers (MMAL's BUFFER_FROM_HOST, the data after it by a
  * VCHIQ bulk transmit), the pictures taken from output buffers (the
  * firmware's BUFFER_TO_HOST, the data by a bulk receive), each through a
@@ -157,7 +157,7 @@ _Static_assert(sizeof(struct slot_zero) == 1288, "VCHIQ's slot zero");
 
 static char * base;                   /* the slots, slot 0 first */
 
-/* every line logged, kept: written to /disk/web/vchiqd.txt once /disk is
+/* every line logged, kept: written to /var/www/vchiqd.txt once /home/user is
    there (httpd serves it: a Pi without a serial cable or a paste) */
 #include <stdarg.h>
 static char log_kept[131072];
@@ -182,7 +182,7 @@ static void vlog(const char * fmt, ...)
 }
 static void log_save(void)
 {
-  FILE * f = fopen("/disk/web/vchiqd.txt", "w");
+  FILE * f = fopen("/var/www/vchiqd.txt", "w");
   if (!f) return;
   fwrite(log_kept, 1, log_used, f);
   fclose(f);
@@ -1378,9 +1378,9 @@ int main(void)
       }
     }
   }
-  /* the lines logged, on /disk/web (once /disk is there: up to 30 s) */
+  /* the lines logged, on /var/www (once /home/user is there: up to 30 s) */
   for (t = 0; t < 30; t++) {
-    FILE * f = fopen("/disk/web/vchiqd.txt", "w");
+    FILE * f = fopen("/var/www/vchiqd.txt", "w");
     if (f) { fwrite(log_kept, 1, log_used, f); fclose(f); break; }
     mynos_sleep(1000000);
   }

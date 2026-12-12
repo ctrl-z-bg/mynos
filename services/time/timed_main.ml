@@ -4,7 +4,7 @@
    and sets the clock; then each hour, as any clock drifts. It serves
    time/1 (module Timed): how it went, and ask again now.
 
-   The servers: /disk/ntp, one a line (NAME or ADDRESS, or either:PORT; #
+   The servers: /etc/ntp, one a line (NAME or ADDRESS, or either:PORT; #
    a comment), or the word off: none asked. Without the file, three of
    pool.ntp.org's.
 
@@ -18,7 +18,7 @@ external set_time : float -> unit = "caml_mynos_set_time"
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("timed: " ^ s)) fmt
 
-let servers_file = "/disk/ntp"
+let servers_file = "/etc/ntp"
 let pool = [ "0.pool.ntp.org"; "1.pool.ntp.org"; "2.pool.ntp.org" ]
 
 (* the servers to ask; [] : off *)

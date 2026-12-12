@@ -388,7 +388,7 @@ let announce ?among ?(sees = false) ?(max_tokens = 20000) ?(max_cost = 0.) ?leas
     (m, state, words)
 
 let stop ?(service = "agent") () =
-  let id = Printf.sprintf "%s-%.6f" (match In_channel.with_open_bin "/disk/ipc/name"
+  let id = Printf.sprintf "%s-%.6f" (match In_channel.with_open_bin "/etc/ipc/name"
                                          In_channel.input_all with
                                     | n -> (match String.trim n with "" -> "stop" | n -> n)
                                     | exception Sys_error _ -> "stop")

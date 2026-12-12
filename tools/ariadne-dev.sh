@@ -1,6 +1,6 @@
 #!/bin/sh
 # Ariadne's quick loop (BROWSER-TODO.md, M0): build only ariadne for
-# x86-64, put it on the disk as /disk/bin/ariadne.byte (where pkg install
+# x86-64, put it on the disk as /usr/local/bin/ariadne.byte (where pkg install
 # ariadne puts the package's: Ariadne is a package, packages/ariadne), and
 # boot MyNOS: no new RAM disk, no full build.
 # Needs one full build first (tools/build-x86_64.sh). New files must be
@@ -14,7 +14,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 "$root/tools/build-x86_64.sh" 'make -C ariadne &&
-    { mmd -i system/disk.img ::/bin 2>/dev/null || true; } &&
-    mcopy -o -i system/disk.img ariadne/ariadne.byte ::/bin/ariadne.byte &&
-    echo "ariadne-dev.sh: /disk/bin/ariadne.byte updated (pkg install ariadne: the published package instead)"'
+    { mmd -i system/disk.img ::/local/bin 2>/dev/null || true; } &&
+    mcopy -o -i system/disk.img ariadne/ariadne.byte ::/local/bin/ariadne.byte &&
+    echo "ariadne-dev.sh: /usr/local/bin/ariadne.byte updated (pkg install ariadne: the published package instead)"'
 ARCH=x86_64 exec "$root/tools/run-demo.sh" "$@"

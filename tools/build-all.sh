@@ -39,6 +39,7 @@
 #   system/ramdisk.dsk               the system RAM disk: init, consoled, the shell
 #                                    (the OCaml toplevel), programs
 #   tests/abi/abi                    system call checks
+#   tests/mounts/mounts              mount tables, namespaces (mountd)
 #   tests/bench/bench                page faults, system calls, IPC: their costs
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
@@ -61,6 +62,7 @@
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   record/record.byte               the microphone into a WAV file (soundd)
 #   usb/usb.byte                     the USB devices connected (usbd)
+#   mounts/mount.byte                mount, umount, bind, ns, df: the mount tables
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
@@ -90,6 +92,7 @@ make -C tests/sound
 make -C tests/camera
 make -C tests/stress
 make -C mynos-lib/ocaml
+make -C tests/mounts
 make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
@@ -143,6 +146,8 @@ make -C services/pager
 make -C tests/libs
 make -C services/ata
 make -C services/fatfs
+make -C services/secrets
+make -C services/svcfs
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat
@@ -155,6 +160,7 @@ make -C log
 make -C play
 make -C record
 make -C usb
+make -C mounts
 make -C screenshot
 make -C vncd
 make -C services/llm

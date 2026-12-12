@@ -7,7 +7,7 @@
   device on one of the chipset's I2C controllers (Intel's LPSS, a
   Synopsys DesignWare core), its interrupt a GPIO pin. What it is and
   where is in the firmware's ACPI tables, read once on a PC and written
-  in that machine's /disk/i2chid.conf (none: i2chid ends at once):
+  in that machine's /etc/i2chid.conf (none: i2chid ends at once):
 
     pci 00:17.3       the I2C controller (bus:dev.fn)
     address 0x2c      the touchpad's I2C address
@@ -21,7 +21,7 @@
   read and its mouse report found (relative X, Y; buttons; a wheel), or
   its digitizer's (absolute: the moves of one finger). Then, whenever the
   pin is low (a report waits: active low), the report read and sent.
-  What it does goes to /disk/hwinfo/i2chid.txt as well, if that folder
+  What it does goes to /var/hwinfo/i2chid.txt as well, if that folder
   is there (a stick brought back from the machine).
 */
 
@@ -58,7 +58,7 @@ static char gpio_field[8];
 
 static int read_conf(void)
 {
-  FILE * f = fopen("/disk/i2chid.conf", "r");
+  FILE * f = fopen("/etc/i2chid.conf", "r");
   char line[128], w[32], v[32], x[32];
   if (!f) return -1;
   while (fgets(line, sizeof line, f)) {
@@ -580,9 +580,9 @@ int main(void)
 {
   struct stat st;
   int i, n;
-  /* /disk comes some seconds after boot (a USB stick) */
-  for (i = 0; i < 60 && stat("/disk/i2chid.conf", &st) != 0; i++) {
-    if (stat("/disk/README.TXT", &st) == 0 || stat("/disk/bin", &st) == 0) break;
+  /* /home/user comes some seconds after boot (a USB stick) */
+  for (i = 0; i < 60 && stat("/etc/i2chid.conf", &st) != 0; i++) {
+    if (stat("/home/user/README.TXT", &st) == 0 || stat("/usr/local/bin", &st) == 0) break;
     sleep(1);
   }
   if (read_conf() < 0) return 0;                    /* not this machine's */

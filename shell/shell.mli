@@ -9,7 +9,7 @@ val help : unit -> unit
 
 val ls : ?dir:string -> unit -> unit
 (** List the files of a directory, with their sizes: the current one by
-    default. [/] is the RAM disk; [/tmp] is writable, in memory; [/disk] is
+    default. [/] is the RAM disk; [/tmp] is writable, in memory; [/home/user] is
     the FAT disk, whose files stay. *)
 
 val cd : string -> unit
@@ -23,19 +23,19 @@ val cat : string -> unit
 
 val write : string -> string -> unit
 (** [write file text] makes [file] contain [text] (under [/tmp] or
-    [/disk]). *)
+    [/home/user]). *)
 
 val rm : string -> unit
-(** Remove a file (under [/tmp] or [/disk]). *)
+(** Remove a file (under [/tmp] or [/home/user]). *)
 
 val run : string -> string list -> Mynos.status
 (** [run prog args] starts the program in file [prog] with arguments
     [args] and waits for its end. A name without a directory is looked for
-    in the current directory, then at the root of the RAM disk. A bytecode program ([.byte]) runs on
+    in the current directory, then in the RAM disk's [/bin] and [/sbin]. A bytecode program ([.byte]) runs on
     [ocamlrun]; anything else must be an ELF program. *)
 
 val compile : ?output:string -> string -> Mynos.status
-(** [compile "/disk/prog.ml"] compiles a program into [/disk/prog.byte]
+(** [compile "/home/user/prog.ml"] compiles a program into [/home/user/prog.byte]
     (or [output]) with ocamlc, inside MyNOS; it may use module {!Mynos},
     and [Unix], [Thread], [Str], [Num], [Graphics], linked when it names
     them ({!Agent.ocamlc_libraries}). *)

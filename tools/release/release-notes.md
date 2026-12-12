@@ -18,7 +18,7 @@ cd mynos-@VERSION@
 ./run-mynos.sh
 ```
 
-Then `help`, `gui` (and its Tour), `ocaml`, `edit`, `trace`, `log`. `./run-mynos.sh --help` lists the options. `/disk` (the file `disk.img`) keeps what you save between runs. Check the download with `sha256sum -c mynos-@VERSION@.tar.gz.sha256`.
+Then `help`, `gui` (and its Tour), `ocaml`, `edit`, `trace`, `log`. `./run-mynos.sh --help` lists the options. `/home/user` (the file `disk.img`) keeps what you save between runs. Check the download with `sha256sum -c mynos-@VERSION@.tar.gz.sha256`.
 
 ## What is in it
 

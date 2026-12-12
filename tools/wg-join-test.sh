@@ -43,7 +43,7 @@ cp tests/fat/fat16.img "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
 echo qemu > "$w/name"
 echo "10.0.2.2:47197   # net-peer.py ntp: the right time" > "$w/ntp"
-tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/nettools.byte && mmd -i $w/disk.img ::/ipc && mcopy -i $w/disk.img $w/name ::/ipc/name && mcopy -i $w/disk.img $w/ntp ::/ntp"
+tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/home/user/nettools.byte && mmd -i $w/disk.img ::/etc/ipc && mcopy -i $w/disk.img $w/name ::/etc/ipc/name && mcopy -i $w/disk.img $w/ntp ::/etc/ntp"
 tools/net-peer.py ntp 47197 0 > "$w/ntp.out" 2>&1 &
 ntp_pid=$!
 qemu_a() {    # MyNOS qemu; $1: QEMU's options more (its clock)
@@ -69,62 +69,62 @@ check() {     # $1 what, then the command that must succeed
 console() { tr -d '\r' < "$w/log" | grep -aq -- "$1"; }
 
 upto 60 'mynos:/'
-type_ '/disk/nettools.byte net join K7QM-2X 10.0.2.2:47131\n'; upto 20 'net: a code is'
+type_ '/home/user/nettools.byte net join K7QM-2X 10.0.2.2:47131\n'; upto 20 'net: a code is'
 check "a malformed code refused" console 'net: a code is 12 letters'
 bad=$(echo "$code" | cut -c1-2)ZZ-ZZZZ-ZZZZ
-type_ "/disk/nettools.byte net join $bad 10.0.2.2:47131\n"; upto 40 'does not know this code'
+type_ "/home/user/nettools.byte net join $bad 10.0.2.2:47131\n"; upto 40 'does not know this code'
 check "a wrong code refused (SPAKE2's cB)" console 'the hub does not know this code'
-type_ "/disk/nettools.byte net join $code 10.0.2.2:47131\n"; upto 60 'wg0: a session with'
+type_ "/home/user/nettools.byte net join $code 10.0.2.2:47131\n"; upto 60 'wg0: a session with'
 check "net join: an address" console 'net: qemu is 10.77.0.2/24 in the network'
 check "net join: wg0 up, a handshake with the hub" console 'wg0: a session with'
-sleep 3      # netd reads /disk/hosts every 2 s
+sleep 3      # netd reads /etc/hosts every 2 s
 type_ 'ping hub.mynos 2\n'; upto 20 'reply from 10.77.0.1'; sleep 3
-check "the hub by its name (/disk/hosts)" console 'reply from 10.77.0.1'
+check "the hub by its name (/etc/hosts)" console 'reply from 10.77.0.1'
 type_ 'fetch http://hub.mynos:8080/\n'; upto 20 'hello from the hub'
 check "a page from the hub (TCP over the tunnel)" console 'hello from the hub'
-type_ '/disk/nettools.byte net members\n'; upto 20 '10.77.0.2 *qemu'
+type_ '/home/user/nettools.byte net members\n'; upto 20 '10.77.0.2 *qemu'
 check "net members" console '10.77.0.2 *qemu'
-type_ '/disk/nettools.byte net invite\n'; upto 20 'for 10 minutes, once'
+type_ '/home/user/nettools.byte net invite\n'; upto 20 'for 10 minutes, once'
 check "net invite: a code from a member" console 'for 10 minutes, once'
 check "the hub has the member" sh -c "podman exec $ct python3 -I /t/mynos-hubd members | grep -q 'qemu'"
 # a second MyNOS, b, joins with the code qemu gave; the two talk through the hub
 code_b=$(tr -d '\r' < "$w/log" | sed -n 's/.*on the other machine, net join \([0-9A-Z-]*\).*/\1/p' | tail -1)
 cp tests/fat/fat16.img "$w/diskb.img"
 echo b > "$w/nameb"
-tools/in-container.sh dev sh -c "mcopy -i $w/diskb.img $w/nettools.byte ::/nettools.byte && mmd -i $w/diskb.img ::/ipc && mcopy -i $w/diskb.img $w/nameb ::/ipc/name"
+tools/in-container.sh dev sh -c "mcopy -i $w/diskb.img $w/nettools.byte ::/home/user/nettools.byte && mmd -i $w/diskb.img ::/etc/ipc && mcopy -i $w/diskb.img $w/nameb ::/etc/ipc/name"
 NET=1 DISK=$w/diskb.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/logb" \
        -monitor "unix:$w/monb,server,nowait" > "$w/qemub.out" 2>&1 &
 uptob() { i=0; while [ $i -lt "$1" ] && ! tr -d '\r' < "$w/logb" 2>/dev/null | grep -aq -- "$2"; do sleep 1; i=$((i + 1)); done; }
 uptob 60 'mynos:/'
-tools/type-keys.py "$w/monb" "/disk/nettools.byte net join $code_b 10.0.2.2:47131\n"; uptob 60 'wg0: a session with'
+tools/type-keys.py "$w/monb" "/home/user/nettools.byte net join $code_b 10.0.2.2:47131\n"; uptob 60 'wg0: a session with'
 check "b joins with a code a member gave" sh -c "tr -d '\r' < $w/logb | grep -aq 'net: b is 10.77.0.3/24 in the network'"
 sleep 3
 tools/type-keys.py "$w/monb" 'ping qemu.mynos 2\n'; uptob 20 'reply from 10.77.0.2'; sleep 3
 check "b pings qemu by its name, through the hub" sh -c "tr -d '\r' < $w/logb | grep -aq 'reply from 10.77.0.2'"
-type_ '/disk/nettools.byte net members\n'; upto 20 '10.77.0.3 *b'; sleep 3
+type_ '/home/user/nettools.byte net members\n'; upto 20 '10.77.0.3 *b'; sleep 3
 type_ 'fetch http://b.mynos/\n'; sleep 6
 check "qemu fetches b's httpd page by its name" sh -c "tr -d '\r' < $w/log | grep -aq '<h1>MyNOS: /</h1>'"
 # remote IPC across the tunnel (mynos-o6qh.7): the members in each other's
-# /disk/ipc/peers by net (no ipc trust), b shares its files, qemu imports them
-tools/type-keys.py "$w/monb" '/disk/nettools.byte net members\n'; sleep 4
-tools/type-keys.py "$w/monb" 'echo fatfs read-only > /disk/ipc/exports\n'; sleep 1
-tools/type-keys.py "$w/monb" '/disk/nettools.byte sshd &\n'; sleep 3
-tools/type-keys.py "$w/monb" '/disk/nettools.byte ipcd &\n'; sleep 5
-type_ 'cat /disk/ipc/peers\n'; sleep 2
-check "qemu's /disk/ipc/peers has b (net members, no ipc trust)" sh -c "tr -d '\r' < $w/log | grep -aq '^b ssh-ed25519 [A-Za-z0-9+/]* 10.77.0.3'"
-type_ '/disk/nettools.byte ipcd &\n'; sleep 15
-type_ '/disk/nettools.byte ipc peers\n'; sleep 4
+# /etc/ipc/peers by net (no ipc trust), b shares its files, qemu imports them
+tools/type-keys.py "$w/monb" '/home/user/nettools.byte net members\n'; sleep 4
+tools/type-keys.py "$w/monb" 'echo fatfs read-only > /etc/ipc/exports\n'; sleep 1
+tools/type-keys.py "$w/monb" '/home/user/nettools.byte sshd &\n'; sleep 3
+tools/type-keys.py "$w/monb" '/home/user/nettools.byte ipcd &\n'; sleep 5
+type_ 'cat /etc/ipc/peers\n'; sleep 2
+check "qemu's /etc/ipc/peers has b (net members, no ipc trust)" sh -c "tr -d '\r' < $w/log | grep -aq '^b ssh-ed25519 [A-Za-z0-9+/]* 10.77.0.3'"
+type_ '/home/user/nettools.byte ipcd &\n'; sleep 15
+type_ '/home/user/nettools.byte ipc peers\n'; sleep 4
 check "ipc peers on qemu: b trusted, through the tunnel" sh -c "tr -d '\r' < $w/log | grep -aq '^b  *10.77.0.3:22 *trusted'"
-type_ '/disk/nettools.byte ipc list b\n'; upto 30 'fatfs  *read-only'
+type_ '/home/user/nettools.byte ipc list b\n'; upto 30 'fatfs  *read-only'
 check "ipc list b: its fatfs, read-only" sh -c "tr -d '\r' < $w/log | grep -aq '^fatfs  *read-only'"
-type_ '/disk/nettools.byte ipc import b fatfs\n'; upto 30 'b/fatfs'
+type_ '/home/user/nettools.byte ipc import b fatfs\n'; upto 30 'b/fatfs'
 check "ipc import b fatfs: b/fatfs here" sh -c "tr -d '\r' < $w/log | grep -aq '^b/fatfs'"
 printf 'quit\n' | socat - "UNIX-CONNECT:$w/monb" >/dev/null 2>&1 || true
-# a reboot: netd brings wg0 up from /disk/wg0.conf
+# a reboot: netd brings wg0 up from /etc/wg0.conf
 type_ 'shutdown -r\n'; upto 90 'wg0 up at boot'
-check "after a reboot, wg0 up from /disk/wg0.conf" console 'netd: wg0 up at boot'
+check "after a reboot, wg0 up from /etc/wg0.conf" console 'netd: wg0 up at boot'
 upto 60 'mynos:/\$ $'; sleep 5
 type_ 'ping 10.77.0.1 2\n'; sleep 8
 check "after a reboot, the hub answers" test "$(tr -d '\r' < "$w/log" | grep -ac 'reply from 10.77.0.1')" -ge 3
@@ -143,16 +143,16 @@ upto 60 'wg0: a session with'
 check "a week behind: the hub takes the handshake once the clock is right" console 'wg0: a session with'
 type_ 'ping 10.77.0.1 2\n'; sleep 6
 check "a week behind: the hub answers" console 'reply from 10.77.0.1'
-type_ "/disk/nettools.byte net join $code 10.0.2.2:47131\n"; upto 20 'is there: this machine'
-check "a second join refused (/disk/wg0.conf there)" console 'is there: this machine is in a network'
-type_ '/disk/nettools.byte net leave\n'; upto 20 'out of the network'
+type_ "/home/user/nettools.byte net join $code 10.0.2.2:47131\n"; upto 20 'is there: this machine'
+check "a second join refused (/etc/wg0.conf there)" console 'is there: this machine is in a network'
+type_ '/home/user/nettools.byte net leave\n'; upto 20 'out of the network'
 check "net leave" console 'net: out of the network'
 check "net leave: the hub answered first (no timeout)" sh -c "! tr -d '\r' < $w/log | grep -aq 'left here only'"
 check "wg0 brought up once by join (not again by the boot reader)" \
     test "$(tr -d '\r' < "$w/log" | awk '/Welcome to MyNOS/{n++} n==1' | grep -ac 'netd: wg0 up, ')" -eq 1
 check "the hub without the member" sh -c "! podman exec $ct python3 -I /t/mynos-hubd members | grep -q qemu"
-type_ 'cat /disk/hosts\n'; sleep 2
-check "/disk/hosts without the members" sh -c "! tr -d '\r' < $w/log | grep -aq '^10.77.0.1 hub.mynos'"
+type_ 'cat /etc/hosts\n'; sleep 2
+check "/etc/hosts without the members" sh -c "! tr -d '\r' < $w/log | grep -aq '^10.77.0.1 hub.mynos'"
 printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
 podman logs "$ct" 2>&1 | grep '^mynos-hubd' | sed 's/^/wg-join: hub: /'
 echo "wg-join: done $fails failed"

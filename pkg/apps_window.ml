@@ -4,7 +4,7 @@
    window gets the focus back (after Packages installed something): not
    at every frame, which would keep the packages' files open while pkg
    removes them (packages_window.ml). The applications are under the
-   categories of the copy of the index on /disk (mynos-944j), those that
+   categories of the copy of the index on /home/user (mynos-944j), those that
    have one; with no categories there, one list. *)
 
 open Pkgdb
@@ -80,5 +80,5 @@ let () =
             List.fold_left (fun h r -> h + row_height r) 0 st.list);
       Gui.label ~colour:Gui.muted ui 12 (height - 36) "More in Packages:";
       if Gui.button ui (width - 12 - 120) (height - 42) 120 "Packages" then
-        Gui.spawn "/packages.byte";
+        Gui.spawn "/bin/packages.byte";
       st)

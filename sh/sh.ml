@@ -61,7 +61,7 @@ let () =
       | None -> ())
     (Mynos.environment ());
   List.iter (fun (k, v) -> if not (Hashtbl.mem vars k) then Hashtbl.replace vars k v)
-    [ "PATH", "/disk/bin:/"; "HOME", "/disk"; "OCAMLLIB", "/" ]
+    [ "PATH", "/usr/local/bin:/bin:/sbin"; "HOME", "/home/user"; "OCAMLLIB", "/lib/ocaml" ]
 
 let get_var = Script.get
 
@@ -93,7 +93,7 @@ let is_bytecode file =
 
 (* a script: its first line, "#!PROGRAM ARGS", names the program that
    runs it, given ARGS, the script's path and the script's arguments
-   (#!/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
+   (#!/bin/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
    script's arguments only (pkg's commands of a native package: the
    program runs as if its name had been typed). OCaml's bytecode starts
    with a "#!" line too, and is not one. (program, args, whether the
@@ -210,7 +210,7 @@ let watch () =
   if !interactive_sh then match !watcher with
     | None ->
       if Mynos.uptime () -. !line_began > 0.3 then begin
-        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "--watch" |] with
+        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; "--watch" |] with
         | pid -> watcher := Some pid; Mynos.console_foreground pid
         | exception Mynos.Error _ -> ()
       end
@@ -261,7 +261,7 @@ let wait_foreground ?job pid cmd =
 (* a package's program crashed: said, and pkg says why if it was built for
    another MyNOS (its window never came, and nothing else tells) *)
 let crashed file status =
-  let in_package = String.starts_with ~prefix:"/disk/pkg/" file in
+  let in_package = String.starts_with ~prefix:"/usr/local/pkg/" file in
   (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (mynos-skyl) *)
   if status = 128 + 31 && !interactive_sh then
     error "%s: built for an older MyNOS (1.0), it cannot run on this one: %s"
@@ -269,10 +269,10 @@ let crashed file status =
       (if in_package then "pkg upgrade replaces it" else "it needs building again for this one")
   else
   match String.split_on_char '/' file with
-  | "" :: "disk" :: "pkg" :: package :: _ :: _
+  | "" :: "usr" :: "local" :: "pkg" :: package :: _ :: _
     when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
     error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
-    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/pkg.byte"; "check"; package |]))
+    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/pkg.byte"; "check"; package |]))
      with Mynos.Error _ -> ())
   | _ -> ()
 
@@ -415,7 +415,8 @@ let help out =
      shutdown turns the machine off, reboot restarts it; gui: the windows.\n\
      Scripts: POSIX sh's language (if for while case, functions, $(...), $((...)),\n\
      test, printf, read, set -e...); sleep SECONDS.\n\
-     Files: / is the RAM disk, /tmp is in memory, /disk is the FAT disk.\n"
+     Files: / is the RAM disk, /tmp is in memory; on the FAT disk /home/user\n\
+     (yours), /etc, /var, /usr/local (mount: the table).\n"
 
 (* a job by its number (1, %1) or its pid; without one, the most recent: a
    stopped one first ([stopped]: only those) *)
@@ -458,7 +459,7 @@ let resolve n host = if is_address host then host else Net.call n (Net.Resolve h
      wifi                              connected or not, to which network
      wifi scan                         the networks in range
      wifi connect NAME [PASSPHRASE]    join one (WPA2), remembered in
-                                       /disk/wifi.env for the next start;
+                                       /etc/secrets/wifi.env for the next start;
                                        without PASSPHRASE it is asked, not
                                        shown (out of the shell's reach and
                                        of its history; Enter: an open one)
@@ -533,7 +534,7 @@ let wifi out args =
       end else begin
         Printf.fprintf out "connecting to %s...\n%!" ssid;
         Wifi.call w (Wifi.Join (ssid, pass));
-        Printf.fprintf out "connected to %s (remembered in /disk/wifi.env); \
+        Printf.fprintf out "connected to %s (remembered in /etc/secrets/wifi.env); \
                            the address comes by DHCP (ifconfig)\n" ssid;
         0
       end
@@ -599,10 +600,11 @@ let ask_context () =
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
      pkg list|info|install|remove|update (packages: demos and programs from \
-     the web, installed in /disk/bin); ocamlc; ocaml (the OCaml toplevel).";
-    "Files: / is the RAM disk (read-only), /tmp is in memory, /disk is the \
-     FAT disk (kept across reboots). Paths in a directory are up to 63 \
-     characters.";
+     the web, installed in /usr/local/bin); ocamlc; ocaml (the OCaml toplevel).";
+    "Files: / is the RAM disk (read-only), /tmp is in memory, /home/user holds \
+     the user's files, /etc the configuration, /var the programs' state, \
+     /usr/local what pkg installs: all four on the FAT disk, kept across \
+     reboots. Paths in a directory are up to 63 characters.";
     "All the commands: " ^ String.concat " " (commands ());
     "The current directory: " ^ here;
     "Its files: " ^ files ]
@@ -973,7 +975,7 @@ let run_text ?(background = false) ~io text =
   let fs = String.concat "" (Hashtbl.fold (fun _ (_, t) l -> (t ^ "\n") :: l) Script.functions []) in
   let status = if !last_status = 0 then "" else Printf.sprintf "(exit %d)\n" !last_status in
   let cmd = String.trim text and text = fs ^ status ^ text and args = Array.to_list !positional in
-  let run = run_program ~background ~cmd ~io "/sh.byte" in
+  let run = run_program ~background ~cmd ~io "/bin/sh.byte" in
   let all = Hashtbl.fold (fun k v l -> (k, v) :: l) vars [] in
   if bytes (text :: args) + bytes (List.map (fun (k, v) -> k ^ v) all) < program_room - 600 then
     run ("-c" :: text :: args)
@@ -1095,8 +1097,8 @@ let () =
       io_now := io;
       Fun.protect ~finally:(fun () -> io_now := before) (fun () ->
           match args with
-          | name :: _ when is_builtin name -> run "/sh.byte" ("--builtin" :: args)
-          | "ocaml" :: args -> run "/shell.byte" args
+          | name :: _ when is_builtin name -> run "/bin/sh.byte" ("--builtin" :: args)
+          | "ocaml" :: args -> run "/bin/shell.byte" args
           | name :: args ->
             (match which name with
              | Some file -> run file args
@@ -1144,11 +1146,11 @@ let run_file f args =
 (* ---- line editing ----
    The interactive shell reads the console key by key (raw mode) and edits
    the line itself, as bash does with readline: Tab completes commands and
-   file names, Up and Down recall the history (kept in /disk/.sh_history),
+   file names, Up and Down recall the history (kept in /home/user/.sh_history),
    Ctrl-R searches it, Ctrl-Left and Ctrl-Right move by a word, and the
    usual keys move and edit. *)
 
-let history_file = "/disk/.sh_history"
+let history_file = "/home/user/.sh_history"
 let history_max = 200
 let history : string list ref = ref []        (* the most recent first *)
 
@@ -1184,7 +1186,7 @@ type key =
 
 let pending = Buffer.create 16
 
-(* /disk/autostart: a command line the first sh of a boot runs as if it
+(* /etc/autostart: a command line the first sh of a boot runs as if it
    were typed (MyNOS BASIC's basic --boot on writes "basic --full"). The
    disk comes some seconds after sh, so for 30 s from its first prompt,
    while no key waits, sh looks for it every 0.2 s: the prompt is never
@@ -1192,7 +1194,7 @@ let pending = Buffer.create 16
    command typed has (a service started by init would share them with
    sh). The first sh of a boot: init's child (process 1), started in the boot's first
    minute (no file to say so: a marker in /tmp showed in its listings). *)
-let autostart_file = "/disk/autostart"
+let autostart_file = "/etc/autostart"
 let autostart_pending = ref false
 let autostart_until = ref 0.
 
@@ -1552,7 +1554,7 @@ let interactive () =
   (* with standard input from a file, no line editing *)
   let redirected = Sys.getenv_opt "MYNOS_STDIN" <> None in
   if not redirected then history_load ();
-  (* the first sh of this boot, at the text console: /disk/autostart *)
+  (* the first sh of this boot, at the text console: /etc/autostart *)
   if not redirected && (try first_of_boot () with _ -> false) then begin
     autostart_pending := true;
     autostart_until := Mynos.uptime () +. 30.
@@ -1598,6 +1600,9 @@ let () =
     try
       (match Array.to_list Sys.argv with
        | [ _ ] -> positional := [| "sh" |]; interactive ()
+       | [ _; "-l" ] ->                       (* a login shell: from $HOME *)
+         (try Sys.chdir (get_var "HOME") with Sys_error _ -> ());
+         positional := [| "sh" |]; interactive ()
        | _ :: "-c" :: cmds :: args ->
          take_input ();
          positional := if args = [] then [| "sh" |] else Array.of_list args;
