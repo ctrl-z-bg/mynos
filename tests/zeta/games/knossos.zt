@@ -855,7 +855,8 @@ proc new_game() bank 4:
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
 # kept, the instructions under it; after a game, the Title draws it again
-screen Welcome keep music labyrinth_m bank 4:
+# the instructions, under the picture (the Welcome's and the Title's)
+proc title_text() bank 0:
     music volume 15
     color light_yellow on black
     text center 13, "KNOSSOS"
@@ -867,6 +868,9 @@ screen Welcome keep music labyrinth_m bank 4:
     color cyan on black
     text center 20, "SPACE JUMPS AND FIGHTS"
     color white on black
+
+screen Welcome keep music labyrinth_m bank 0:
+    title_text()
     blink 10, 22, "PRESS SPACE" every 8
     on fire:
         new_game()
@@ -875,17 +879,7 @@ screen Welcome keep music labyrinth_m bank 4:
 
 # after a game: the same, its picture kept in bank 0 (drawn as it begins)
 screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
-    music volume 15
-    color light_yellow on black
-    text center 13, "KNOSSOS"
-    color white on black
-    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
-    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
-    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
-    color cyan on black
-    text center 20, "SPACE JUMPS AND FIGHTS"
-    color white on black
+    title_text()
     blink 10, 22, "PRESS SPACE" every 8
     on fire:
         new_game()
