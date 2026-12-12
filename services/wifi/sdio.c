@@ -149,10 +149,28 @@ static void W(int off, unsigned int v)
   if (slow) udelay(10);
 }
 
+/* the counter's ticks in us microseconds (0 without one) */
+static unsigned long ticks(unsigned int us)
+{
+  unsigned long f = 0;
+#ifdef __aarch64__
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(f));
+#endif
+  return f / 1000000 * us;
+}
+
+/* the waits below spin this long before they sleep a millisecond at a
+   time: a frame's write (1536 bytes at 25 MHz, the chip then busy) took
+   longer than their 1000 reads, and each one 1 to 2 ms of sleep: the
+   Pi 500 sent 0.45 MB/s, 1.85 ms in each full frame's write
+   (mynos-lm9z.10) */
+#define SPIN_US 3000
+
 static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if ((R(off) & mask) == want) return 0;
+  for (i = 0; i < 1000 || counter() - t < s; i++) if ((R(off) & mask) == want) return 0;
   for (i = 0; i < ms; i++) {
     if ((R(off) & mask) == want) return 0;
     mynos_sleep(1000);
@@ -162,8 +180,9 @@ static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
 
 static unsigned int wait_int(unsigned int mask, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
+  for (i = 0; i < 1000 || counter() - t < s; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
   for (i = 0; i < ms; i++) {
     if (R(INTERRUPT) & mask) return R(INTERRUPT);
     mynos_sleep(1000);
