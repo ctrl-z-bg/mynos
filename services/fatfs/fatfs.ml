@@ -604,6 +604,23 @@ let update_entry (f : file) =
   set_u16 l.data (off + 18) date;
   store_sector l off
 
+(* what writes leave to write: the FAT's changed sectors (dirty) and the
+   entries of the files written, put on the disk before any request but
+   a read, a write or a seek (a close, an open, a listing...), and during
+   writes once a second. Written after each write, they were three
+   sectors more for 16 KB of data (two FATs, the entry), each 1.9 ms of
+   the Pi 500's card programming (mynos-yd80). A power cut meanwhile
+   leaves the file as at the last time: the FAT on the disk does not yet
+   give the new clusters to it *)
+let pending : file list ref = ref []
+let last_sync = ref 0.
+
+let sync () =
+  flush_fat ();
+  List.iter update_entry (List.rev !pending);
+  pending := [];
+  last_sync := Mynos.uptime ()
+
 let do_open r name =
   let d, last = parent name in
   let writable = r.(3) land o_write <> 0 in
@@ -725,10 +742,10 @@ let write_file d data =
       write_sectors (cluster_lba cl.(!idx) + (a - run) / bps) buf;
       idx := !j + 1
     done;
-    flush_fat ();
     d.pos <- d.pos + n;
     if d.pos > f.size then f.size <- d.pos;
-    update_entry f;
+    if not (List.memq f !pending) then pending := f :: !pending;
+    if Mynos.uptime () -. !last_sync >= 1.0 then sync ();
     n
   end
 
@@ -822,6 +839,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
        arg1, arg2 *)
     let r ?(fd = 0) ?(a1 = 0) ?(a2 = 0) () = [| 0; me; fd; a1; a2 |] in
     try
+      (match q with
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ -> ()
+       | _ -> if !pending <> [] || Array.exists Fun.id dirty then sync ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
       | Fs.Close fd -> ignore (owned (r ~fd ())); Hashtbl.remove descs fd
@@ -853,7 +873,25 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     | Status st -> Fs.fail st
     | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid }
 
+(* once a second while writes leave something to write: a request to
+   ourselves (the root listed), which writes it before it is answered. A
+   program that ends without closing its file (C's exit, OCaml's
+   at_exit: flushed, not closed) leaves it a second at most *)
+let ticker () =
+  let client = ref None in
+  while true do
+    Mynos.sleep 1.0;
+    if !pending <> [] && Mynos.uptime () -. !last_sync >= 1.0 then
+      try
+        let c = match !client with
+          | Some c -> c
+          | None -> let c = Fs.connect "fatfs" in client := Some c; c in
+        ignore (Fs.call c (Fs.List "/"))
+      with _ -> client := None
+  done
+
 let () =
+  ignore (Thread.create ticker ());
   Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, service fs/1 as fatfs"
                (if fat32 then 32 else 16) clusters cluster_bytes);
   Fs.serve "fatfs" handle

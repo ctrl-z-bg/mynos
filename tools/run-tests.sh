@@ -187,6 +187,11 @@ if [ -f tests/fat/ramdisk.dsk ]; then
              grep -q "A Longer Name Than Eight.txt"; then
             fat_checks="$fat_checks $img:mtools-ok"
         fi
+        # a file left open, never closed: fatfs's ticker wrote its entry
+        if [ "$(tools/in-container.sh dev mtype -i tests/fat/run-$img.img ::/open.txt 2>/dev/null)" = \
+             "written, never closed" ]; then
+            fat_checks="$fat_checks $img:open-ok"
+        fi
         # the file's date: this century, from the clock (not 1980)
         if tools/in-container.sh dev mdir -i tests/fat/run-$img.img ::/new.ml 2>/dev/null |
              grep -q " 20[2-9][0-9]-"; then
@@ -2848,7 +2853,7 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
-             fat16:date-ok fat32:date-ok; do
+             fat16:date-ok fat32:date-ok fat16:open-ok fat32:open-ok; do
         case " $fat_checks " in
             *" $c "*) echo "ok    host check $c" ;;
             *) echo "FAIL  host check $c"; fail=1 ;;

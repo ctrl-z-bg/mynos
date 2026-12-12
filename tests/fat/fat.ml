@@ -152,4 +152,10 @@ let () =
   done;
   close_out oc;
   ok &&& check "appended in pieces of 777 bytes" (read "/disk/pieces.dat" = Buffer.contents expect);
-  print_endline (if !ok then "fat: all checks passed" else "fat: FAIL")
+  (* written, flushed, never closed (as by a program that ends without
+     closing it): fatfs puts its entry and the FAT on the disk within a
+     second (its ticker); run-tests.sh reads it with mtools afterwards *)
+  let oc = open_out_bin "/disk/open.txt" in
+  output_string oc "written, never closed\n"; flush oc;
+  print_endline (if !ok then "fat: all checks passed" else "fat: FAIL");
+  Mynos.sleep 3.0
