@@ -4922,4 +4922,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   children, a confined caller asks a person); E, resolve and mount marks
   in recordings. nettools needs this tree's primitives (sshfs's check):
   its min_mynos goes with the day of the change.
+- **2026-12-12** — An agent's task has a `/tmp` of its own (mynos-k633):
+  the task profile binds `/tmp/$TASK` at `/tmp` (tmpfs has folders
+  since mynos-0bvw: the decision and the manual's 7.1 and 7.3 said
+  otherwise, fixed), agentd makes `/tmp/task-N` and gives `TASK`, and the
+  agent's temporary files and tools find a task's `/tmp` there; a
+  profile's line with a variable not given is left out. secretsd passes
+  fatfs's errors on as they are (a folder's stat was `invalid`: sshd
+  ended). Lane b: a folder bound from a fence on a yes (the guide
+  agent-fence.md).
 

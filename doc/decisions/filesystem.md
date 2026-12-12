@@ -275,7 +275,8 @@ to fatfs by name); the services check their callers.
   fstab's words and `hide PATH`, `$NAME` variables): request `confine`.
   `task`, agentd's: `/` and `/usr/local` read-only, `/etc` read-only,
   `/etc/secrets` read-only through secretsd (D), `$PROJECT` read-write,
-  `/tmp` (tmpfs has no folders: shared with the system). In a confined
+  `/tmp/$TASK` at `/tmp` (its own; without `TASK`, the whole `/tmp`:
+  a line with a variable not given is left out; mynos-k633). In a confined
   namespace a `mount` or a `bind` is asked of a person (approvalsd, in a
   thread of mountd's), a hide is never unmounted, `unshare` and `confine`
   only narrow. The file services check: tmpfs, fatfs and sshfs call
@@ -291,11 +292,13 @@ to fatfs by name); the services check their callers.
 - **B. The network as folders** (mynos-ewyy.5). `ipc import` of a file
   service mounts it: `/net/MACHINE/disk` (fatfs), `tmp`, `system`; `ipc
   unimport` unmounts it. The imports listed in `/etc/ipc/imports` come
-  back at each start of ipcd. Not yet: the members' exports found by
-  themselves (an import each, today; ipcd's announcements do not carry
-  the exports). ipcd does not read the requests it carries: a confined
+  back at each start of ipcd. A trusted member's exported file services
+  come by themselves: ipcd's announcements carry them, and ipcd imports
+  (and so mounts) each it hears (mynos-5igf; the announcement's format
+  changed: a nettools before 1.12 does not read it). A confined
   program reaches an imported file service only if its table shows some
-  folder of it.
+  folder of it, and then ipcd reads each fs/1 request it carries for it
+  and holds it to those folders, as fatfs does (mynos-ma7e).
 - **C. svcfs** (mynos-ewyy.6): `/svc/NAME/schema.json` (the description,
   JSON Schemas) and a file for each request that changes nothing and
   takes no argument, made when it is opened (module Tools). Read-only.

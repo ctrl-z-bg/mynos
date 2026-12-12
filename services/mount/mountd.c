@@ -300,7 +300,8 @@ static void read_fstab(void)
    [ro]) and one more, hide PATH (nothing there: /etc/secrets for an
    agent's task). $NAME in a line is a variable the request gives
    (PROJECT, TASK). A bind's FROM is looked up in the asker's table: a
-   confined namespace confines further only. */
+   confined namespace confines further only. A line with a $NAME the
+   request does not give is left out. */
 
 #define PROFILES 16
 #define PROFILE_MAX 2048
@@ -382,8 +383,11 @@ static const char * build(struct ns * t, struct ns * s, const char * name, struc
       if (*p) *p++ = 0;
     }
     if (n == 0) continue;
+    /* a line with a variable not given: left out (an optional one:
+       task's /tmp/$TASK, else the profile's /tmp before it stays) */
     for (i = 0; i < n; i++)
-      if (expand(w[i], x[i], MOUNT_PATHMAX, v, nv) < 0) return "invalid: a variable of the profile not given";
+      if (expand(w[i], x[i], MOUNT_PATHMAX, v, nv) < 0) break;
+    if (i < n) continue;
     if (!strcmp(x[0], "bind") && (n == 3 || (n == 4 && !strcmp(x[3], "ro")))) {
       char f[MOUNT_PATHMAX], to[MOUNT_PATHMAX], inside[MOUNT_PATHMAX];
       struct entry * e;

@@ -2,12 +2,14 @@
 # doc/decisions/filesystem.md, proposal A), for mountd's confine. Its
 # project's folder read-write, the system and what pkg installed
 # read-only, the configuration read-only, its secrets each asked of a
-# person (secretsd), /tmp (tmpfs has no folders: shared). More is a bind
-# asked of a person.
-# $PROJECT: the task's folder.
+# person (secretsd), a /tmp of its own: /tmp/$TASK at /tmp (without
+# TASK, the whole /tmp). More is a bind asked of a person.
+# $PROJECT: the task's folder; $TASK: its name (task-3), /tmp/$TASK made
+# before.
 memrofs  /           ro
 bind /etc            /etc          ro
 bind /etc/secrets    /etc/secrets  ro
 bind /usr/local      /usr/local    ro
 bind $PROJECT        $PROJECT
 tmpfs    /tmp
+bind /tmp/$TASK      /tmp

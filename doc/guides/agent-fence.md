@@ -24,7 +24,8 @@ works this way: `doc/decisions/filesystem.md`, *Step 4 as built*.
 agentd runs each task confined, in the profile `task`
 (`/etc/profiles/task` on the RAM disk): its folder
 `/home/user/agents/task-N` read and written; `/`, `/usr/local` and
-`/etc` read-only; `/tmp`; and `/etc/secrets`, each read asked of you.
+`/etc` read-only; a `/tmp` of its own (`/tmp/task-N` outside); and
+`/etc/secrets`, each read asked of you.
 To see it for yourself, a shell in the same fence:
 
 ```

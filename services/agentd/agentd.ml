@@ -241,13 +241,15 @@ let run j machine =
          let i, o = Agent.tokens a in j.task.max_tokens - i - o
        | _ -> 0 in
      (* confined (mynos-ewyy.4, doc/decisions/filesystem.md, proposal A):
-        its own folder read-write, the system and /etc read-only, no
-        /etc/secrets; more is a bind asked of a person *)
+        its own folder read-write and its own /tmp (/tmp/task-N there),
+        the system and /etc read-only, each secret asked; more is a bind
+        asked of a person *)
      let project = Printf.sprintf "/home/user/agents/task-%d" j.jid in
+     let task = Printf.sprintf "task-%d" j.jid in
      List.iter (fun d -> try Sys.mkdir d 0o755 with Sys_error _ -> ())
-       [ "/home/user/agents"; project ];
+       [ "/home/user/agents"; project; "/tmp/" ^ task ];
      let a = Agent.create ~profile:j.task.profile ~services:(task_services ()) ~record:false
-         ~confine:("task", [ "PROJECT", project ])
+         ~confine:("task", [ "PROJECT", project; "TASK", task ])
          ~max_tokens:j.task.max_tokens ~max_cost:j.task.max_cost
          ~yes_to_all:j.task.pre_authorized ~machine:(Machine.name ()) ~on_behalf:machine
          ~extra:(Agents.tools ~depth:j.task.depth ~left ()

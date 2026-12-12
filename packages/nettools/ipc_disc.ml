@@ -30,6 +30,10 @@ type datagram = {
   name : string;
   ssh_port : int;
   pub : string;                        (* the machine's key: 32 bytes *)
+  files : string list;                 (* the file services it exports
+                                          (fatfs...): a trusted member's
+                                          come at /net/NAME by themselves
+                                          (mynos-5igf) *)
 }
 
 (* a group: its name and secret, or none *)
@@ -39,6 +43,7 @@ let body ~group d =
   str magic ^ str (match d.kind with Here -> "here" | Pair -> "pair")
   ^ str d.name ^ u32 d.ssh_port ^ str d.pub
   ^ str (match group with Some (g, _) -> g | None -> "")
+  ^ str (String.concat " " d.files)
 
 let encode ~group ~seed d =
   let b = body ~group d in
@@ -65,6 +70,7 @@ let decode ~group s =
       let ssh_port = get_u32 r in
       let pub = get_str r in
       let g = get_str r in
+      let files = List.filter (( <> ) "") (String.split_on_char ' ' (get_str r)) in
       let b = String.sub s 0 r.pos in
       let signature = get_str r in
       let mac = get_str r in
@@ -74,13 +80,14 @@ let decode ~group s =
         | Some kind ->
           if String.length pub <> 32 then Error "a bad key"
           else if not (valid_name name) then Error "a bad name"
+          else if not (List.for_all valid_name files) then Error "a bad service's name"
           else if not (Curve25519.verify ~pub b signature) then Error "a bad signature"
           else match group with
-            | None -> if g = "" then Ok { kind; name; ssh_port; pub } else Error "another group's"
+            | None -> if g = "" then Ok { kind; name; ssh_port; pub; files } else Error "another group's"
             | Some (gname, secret) ->
               if g <> gname then Error "another group's"
               else if mac <> Sha2.hmac_sha256 ~key:secret b then Error "a bad group code"
-              else Ok { kind; name; ssh_port; pub }
+              else Ok { kind; name; ssh_port; pub; files }
   with
   | x -> x
   | exception (Bad m) -> Error m

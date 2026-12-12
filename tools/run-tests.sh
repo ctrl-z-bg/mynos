@@ -1605,7 +1605,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fence.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1694,6 +1694,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tools/type-keys.py "$tmp/mon-ipc" 'cat /net/self/disk/etc/ipc/hello.txt; ls /net/self > /tmp/net.txt; echo net-ls-$?; cat /tmp/net.txt; echo netmounts-done\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'netmounts-done'; do
+        sleep 1; i=$((i + 1))
+    done
+    # a fence and the imported disk (mynos-ma7e): a folder of it bound on
+    # a yes, then fs/1 to the proxy directly: that folder only
+    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh; } &\n'
+    sleep $((3 * slow)); tools/type-keys.py "$tmp/mon-ipc" 'approve 4 y\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'fencenet-done'; do
         sleep 1; i=$((i + 1))
     done
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
@@ -1942,6 +1950,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
+    # a trusted member's exported disk comes at /net/NAME by itself
+    # (mynos-5igf): A exports its fatfs; B, which trusts A, hears it in
+    # A's announcements (every 10 s) and mounts it
+    n=0
+    while [ $n -lt 6 ] && ! seen b '^autonet-0$'; do
+        tk b '[ -d /net/a/disk/etc/ipc ] && echo autonet-$((1 - 1))\n'; sleep $((10 * slow)); n=$((n + 1))
+    done
+    seen b '^autonet-0$' && echo "ipcpair: ok a's disk at /net/a/disk by itself" >> "$part"
     # not paired: the rest cannot pass; a FAIL, and the machines stopped
     # at once rather than every step waiting out its limit (mynos-bi6o)
     if ! seen b '^a trusted' || ! seen a '^b trusted'; then
@@ -2041,7 +2057,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tk b '/home/user/nettools.byte ipc import a display\n'; upto b 30 '^a/display$'
     tk b 'export MYNOS_DISPLAY=a/display\n'; sleep 1
     tk b '/home/user/wintest.byte peek\n'; upto b 60 'wintest: (ok|FAIL) peek'
-    sleep $((10 * slow))
+    # (A's session up first: on aarch64, emulated, with secretsd and svcfs
+    # among the services at boot, 20 s were too few: "no graphical
+    # session", mynos-ewyy.7)
+    sleep $((25 * slow))
     tk b '/home/user/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
     # an import taken back (mynos-txii): a/whoami unregistered here, the
@@ -3388,6 +3407,8 @@ PY
     expect "sec-1"                                     # then no
     expect "fence-0"                                   # a folder bound on a yes (agent-fence.md)
     expect "Long names work."
+    expect "fsdirect: home/user/docs/A long file name.txt: ok"   # the proxy: that folder (mynos-ma7e)
+    expect "fsdirect: etc/ipc/hello.txt: denied"                 # and nothing else of it
     expect "prj-0"                                     # its project
     expect "fsdirect: etc/secrets/x: denied"           # the disk's etc/secrets: secretsd's
     expect "fsdirect: home/user/proj/../../../etc/secrets/x: denied"
@@ -3424,6 +3445,7 @@ PY
     expect "ipcpair: ok heard"                         # ipcd's announcement heard
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one
     expect "ipcpair: ok the same code on both"         # ipc trust's code
+    expect "ipcpair: ok a's disk at /net/a/disk by itself"   # announced exports (mynos-5igf)
     expect "ipcpair: done 0 failed"                    # the calls, through sshd's user ipc
     expect "ipcwho: done 0 failed"                     # who calls, through the bridge (phase 3)
     expect "ipctrace: done 0 failed"                   # two machines recorded together (Tracing)

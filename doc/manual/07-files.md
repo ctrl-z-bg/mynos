@@ -30,7 +30,7 @@ is still there after the machine restarts.
 | What it is | the system RAM disk | a disk in memory | folders of the hard disk (`system/disk.img`) |
 | Served by | `memrofs` (C) | `tmpfs` (OCaml) | `fatfs` (OCaml), over `ata` (OCaml) |
 | Writable | no | yes | yes |
-| Directories | a few (`/etc`) | no: one flat list | yes |
+| Directories | a few (`/etc`) | yes | yes |
 | After a restart | the same (it is the system) | empty | as you left it |
 | Size | the system's files | as much as memory allows | the disk's, 256 MB |
 
@@ -61,9 +61,8 @@ than the rest: `AUTOEXEC.BAT`, the test file of the RAM disk in 2002.
 
 `/tmp` is for files you need only for a while: what a program writes
 before another reads it, a test, a copy. It is fast, and it is emptied
-when the machine stops or restarts. It is one flat list of files:
-`mkdir` there fails (`/tmp has no directories`). `sh` itself uses it for pipes
-(7.8).
+when the machine stops or restarts. It has folders, as the disk has.
+`sh` itself uses it for pipes (7.8).
 
 ## 7.4 `/home/user` and the hard disk
 

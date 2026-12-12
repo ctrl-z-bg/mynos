@@ -82,7 +82,9 @@ mynos:/$ ipc import pi400 fatfs
 mynos:/$ ls /net/pi400/disk/home/user
 ```
 
-`ipc unimport pi400 fatfs` takes it away; the imports in
+A trusted MyNOS that exports its `fatfs` comes there by itself, a few
+seconds after its `ipcd` is heard (its announcements say what it
+exports). `ipc unimport pi400 fatfs` takes it away; the imports in
 `/etc/ipc/imports` come back at each start of `ipcd`. What the other
 machine allows (read-only, mostly) is its export's (`/etc/ipc/exports`).
 Its `/etc/secrets` is never there.

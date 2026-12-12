@@ -148,9 +148,20 @@ let trusted pub = List.exists (fun p -> p.Ipc_disc.key = Some pub) (peers ())
 let udp = ref (-1)
 let sshd_port = ref 22                 (* announced: where this machine's sshd listens *)
 
+(* the file services this machine exports: announced, so that a trusted
+   member mounts them by itself (mynos-5igf) *)
+let exported_files () =
+  List.filter_map (fun (s, _) ->
+      if List.mem s [ "fatfs"; "tmpfs"; "memrofs" ] then Some s else None) (exports ())
+
+(* set once import is there: a trusted member's file services imported,
+   and so mounted at /net/NAME *)
+let auto_import : (string -> string -> unit) ref = ref (fun _ _ -> ())
+
 let send_datagram kind addr =
   let key = my_key () in
-  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub } in
+  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub;
+            files = (if kind = Ipc_disc.Here then exported_files () else []) } in
   let data = Ipc_disc.encode ~group:(Ipc_disc.group ()) ~seed:key.Ssh_keys.seed d in
   ignore (Net_io.call (Net.Send_to (!udp, addr, default_port, data)))
 
@@ -179,7 +190,11 @@ let hear () =
                    h_time = now; h_pair = was || pair };
                pair && not was) in
          if asked && not (trusted d.pub) then
-           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name))
+           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name);
+         (* a trusted member's exported file services, at /net/NAME by
+            themselves (mynos-5igf) *)
+         if d.kind = Ipc_disc.Here && d.files <> [] && trusted d.pub then
+           List.iter (fun s -> !auto_import d.name s) d.files)
     | exception e -> warn ("udp: " ^ message_of e); Thread.delay 1.0
   done
 
@@ -949,6 +964,17 @@ let umount_import machine service =
   | Some at -> (try Mount.call (Mount.Umount at) with _ -> ())
 
 (* one program's channel to a proxy name *)
+(* a confined program's request to another machine's file service,
+   read here and held to its namespace's folders of it as tmpfs and
+   fatfs hold theirs (Fsguard; mynos-ma7e): the reason it is refused, or
+   None *)
+let fs_refusal pid proxy msg =
+  match Fs.decode msg with
+  | Ok (Fs.Protocol.Request r) ->
+    (try Fsguard.guard { Ipc.pid; io = false; remote = lazy None } ~service:proxy r; None
+     with Failure e -> Some (e ^ ": a confined program, outside its namespace's folders"))
+  | Error _ -> None                      (* describe, or not fs/1: the other side says *)
+
 let serve_client machine service pc =
   let id = fresh () in
   let pid = try Mynos.channel_peer pc with Mynos.Error _ -> -1 in
@@ -956,7 +982,8 @@ let serve_client machine service pc =
              waiting = 0 } in
   (* a confined program (an agent's task: mynos-ewyy.4) reaches another
      machine's file service only if its namespace shows it (a bind a
-     person allowed): its requests are not read here *)
+     person allowed); then each request it sends is read, and held to
+     those folders (fs_refusal) *)
   if mount_point machine service <> None
      && not (Fsguard.reaches pid ~service:(proxy_name machine service)) then
     cl.refused <- Some "denied: a confined program: not in its namespace";
@@ -966,8 +993,12 @@ let serve_client machine service pc =
     match Mynos.recv pc with
     | exception Mynos.Error _ -> ()                 (* the program freed its end *)
     | msg ->
+      let refusal =
+        if mount_point machine service <> None then fs_refusal cl.pid (proxy_name machine service) msg
+        else None in
       (match cl.refused with
        | Some why -> fail why
+       | None when refusal <> None -> fail (Option.get refusal)
        | None ->
          match match !conn with Some c -> c | None -> conn_of machine with
          | exception e -> fail (machine ^ ": " ^ message e)
@@ -1028,6 +1059,15 @@ let import machine service =
     mount_import machine service;
     name
   end
+
+(* a trusted member's file service heard announced: imported (and so
+   mounted at /net/NAME) unless it is already (mynos-5igf) *)
+let () =
+  auto_import := fun machine service ->
+    if not (List.mem_assoc (proxy_name machine service) (locked lock (fun () -> !imports))) then
+      match import machine service with
+      | name -> log ("by itself: " ^ name)
+      | exception e -> log ("by itself: " ^ machine ^ "/" ^ service ^ ": " ^ message e)
 
 (* an import taken back (mynos-txii): the name given back to the registry,
    its port freed (no new client; those connected go on until they end),
