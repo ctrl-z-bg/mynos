@@ -10,7 +10,9 @@
 #
 # Usage: tools/run-tests-all.sh [ARCH...]     (default: i386 x86_64;
 #                                             also aarch64)
-# Environment: LANES, WAIT as for tools/run-tests.sh
+# Environment: LANES, WAIT, SMP, KEEP as for tools/run-tests.sh; SHOTS=DIR
+# keeps the screens, DIR relative to the tree the suite runs in (the
+# worktree for i386, build/ARCH/tree for the others)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -33,6 +35,7 @@ suite() {   # ARCH
     esac
     podman run --rm --platform linux/amd64 -v "$dir:/mynos:Z" -w /mynos \
         -e ARCH="$1" ${LANES:+-e LANES="$LANES"} ${WAIT:+-e WAIT="$WAIT"} ${SMP:+-e SMP="$SMP"} \
+        ${SHOTS:+-e SHOTS="$SHOTS"} ${KEEP:+-e KEEP="$KEEP"} \
         mynos-test tools/run-tests.sh > "tmp/tests-$1.log" 2>&1
 }
 

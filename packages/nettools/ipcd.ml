@@ -969,7 +969,8 @@ let umount_import machine service =
    fatfs hold theirs (Fsguard; mynos-ma7e): the reason it is refused, or
    None *)
 let fs_refusal pid proxy msg =
-  match Fs.decode msg with
+  if not (Fsguard.confined pid ~service:proxy) then None   (* the rest: as they are *)
+  else match Fs.decode msg with
   | Ok (Fs.Protocol.Request r) ->
     (try Fsguard.guard { Ipc.pid; io = false; remote = lazy None } ~service:proxy r; None
      with Failure e -> Some (e ^ ": a confined program, outside its namespace's folders"))

@@ -20,7 +20,13 @@ val guard : Ipc.caller -> service:string -> 'a Fs.request -> unit
 val reaches : int -> service:string -> bool
 (** Whether process [pid] reaches the service at all: not confined, or its
     namespace shows some folder of it (ipcd's proxies of another machine's
-    file services, which it does not read the requests of). *)
+    file services). *)
+
+val confined : int -> service:string -> bool
+(** Whether process [pid]'s requests to the service are held to folders
+    at all: a system call for the system's namespace (no), the cached
+    view for another. ipcd reads a proxy's messages only when it is (the
+    rest pass as they are). *)
 
 val clean : string -> string
 (** {!Mount.clean}. *)

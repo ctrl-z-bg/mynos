@@ -269,7 +269,7 @@ let crashed file status =
       (if in_package then "pkg upgrade replaces it" else "it needs building again for this one")
   else
   match String.split_on_char '/' file with
-  | "" :: "disk" :: "pkg" :: package :: _ :: _
+  | "" :: "usr" :: "local" :: "pkg" :: package :: _ :: _
     when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
     error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
     (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/pkg.byte"; "check"; package |]))

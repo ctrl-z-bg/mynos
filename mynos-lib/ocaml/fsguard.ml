@@ -42,6 +42,10 @@ let check caller ~service name ~write =
     end
   end
 
+let confined pid ~service =
+  let ns = ns_of pid in
+  ns > 0 && fst (seen pid service ns)
+
 let reaches pid ~service =
   let ns = ns_of pid in
   ns <= 0 || (let confined, folders = seen pid service ns in

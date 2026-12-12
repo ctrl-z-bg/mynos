@@ -1191,7 +1191,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
         printf 'http://10.0.2.2:47102/\n' > tests/fat/run-gui.url
-        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && mmd -i $gdisk ::/local/pkg && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url"
+        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url"
         rm -f tests/fat/run-gui.env tests/fat/run-gui.url
     fi
     tools/net-peer.py llm 47091 & llmg_pid=$!
@@ -1262,7 +1262,7 @@ PY
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo term-$X > /tmp/term.txt\n'; sleep 4
     mon "screendump $tmp/gui4.ppm"
     # its scrollback: a long listing, then the wheel up over the window
-    tools/type-keys.py "$tmp/mon-g" 'ls /\n'; sleep 5
+    tools/type-keys.py "$tmp/mon-g" 'ls /lib/ocaml\n'; sleep 5
     to 400 300
     for k in 1 2 3; do mon "mouse_move 0 0 3"; sleep 0.5; done; sleep 2
     mon "screendump $tmp/gui5.ppm"
@@ -2168,7 +2168,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     cp tests/fat/fat16.img "$gdisk"
     # the packages' repository: the host's copy (tools/pkg-build.sh)
     printf 'http://10.0.2.2:47106/\n' > tests/fat/run-gui2.url
-    tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && mmd -i $gdisk ::/local/pkg && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
+    tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
     rm -f tests/fat/run-gui2.url
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
@@ -2235,7 +2235,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # with the ocamlc inside MyNOS and runs it (hello.byte, seen from text mode)
     click 20 10; sleep 1; click 40 39; sleep 8
     tools/type-keys.py "$tmp/mon-g2" 'pkg install studio; studio &\n'; sleep 25
+    [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio1.ppm"   # SHOTS=DIR keeps them
     click 265 91; sleep 20
+    [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio2.ppm"
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /home/user/untitled.txt; ls /home/user/studio\n'; sleep 3
     # (one line: keys typed while the index is printed may be lost)
@@ -2473,7 +2475,7 @@ s7_shell() {
         sleep 0.5; i=$((i + 1))
     done
     for phrase in '1 + 2;;\n' 'List.map (fun x -> x * x) [1; 2; 3];;\n' \
-                  'cat "/share/AUTOEXEC.BAT";;\n' 'ls ();;\n' \
+                  'cat "/share/AUTOEXEC.BAT";;\n' 'ls ~dir:"/lib/ocaml" ();;\n' \
                   'run "child.byte" ["4"];;\n' '1 + "one";;\n' \
                   '6 * 7;;\n' '{up}\n' '1 + 1;;\n' 'x{up}{up}{down}\n' \
                   'write "/tmp/t.ml" "let t = 6 * 9;;";;\n' \

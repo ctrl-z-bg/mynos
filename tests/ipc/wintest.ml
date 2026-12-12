@@ -22,8 +22,17 @@ let say ok name why =
 
 let red = 0xC03020 and green = 0x20C030
 
-let draw () =
+(* A's session: up when it answers (an emulated A takes its time to
+   start it after "gui": up to 90 s, asked each 3 s) *)
+let rec window n =
   match Display.window ~title:"remote" 160 100 with
+  | exception Ipc.Remote_error (_, m)
+    when n > 0 && String.starts_with ~prefix:"no graphical session" m ->
+    Mynos.sleep 3.0; window (n - 1)
+  | w -> w
+
+let draw () =
+  match window 30 with
   | exception e -> say false "window" (Printexc.to_string e)
   | win ->
     Gfx.fill win.Display.pixels 0 0 160 100 red;
