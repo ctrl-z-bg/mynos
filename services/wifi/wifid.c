@@ -50,6 +50,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -639,6 +640,31 @@ static long secs(void)
   clock_gettime(CLOCK_MONOTONIC, &t);
   if (!t0.tv_sec && !t0.tv_nsec) t0 = t;
   return (long)(t.tv_sec - t0.tv_sec);
+}
+
+/* the bus at 50 MHz (mynos-lm9z.14), and its way back: a wifid that
+   ends while it is on (a firmware that did not start, a network never
+   joined, transfers failing) leaves HS_FAILED and ends with an error;
+   init starts it again, and that one stays at 25 MHz. netd finds the new
+   wifid's ports (wifinet.c) */
+#define HS_FAILED "/tmp/wifid.25mhz"
+static int hs_on;
+static long hs_since;
+static unsigned long hs_errors;
+
+static void hs_fallback(const char * why)
+{
+  FILE * f;
+  if (!hs_on) return;
+  hs_on = 0;
+  mynos_log("wifid: %s at 50 MHz: ending, to start again at 25 MHz\n", why);
+  if ((f = fopen(HS_FAILED, "w")) != NULL) fclose(f);
+  _exit(1);
+}
+
+static void hs_atexit(void)
+{
+  hs_fallback("ended");
 }
 
 static void on_event(const unsigned char * p, int len)
@@ -1347,6 +1373,22 @@ static void service_loop(void)
     if (neapol) handle_eapol();
     send_queued();
     do_operation();
+    /* at 50 MHz: back to 25 if the network remembered is not joined in
+       four minutes (once joined, no more; this Pi's router held a
+       rebooted Pi's old connection over 90 s), or 20 transfers fail in
+       10 s */
+    if (hs_on) {
+      static long hs_check;
+      static int hs_joined;
+      if (CONNECTED()) hs_joined = 1;
+      if (!hs_joined && enabled && env_ssid[0] && secs() - hs_since > 240)
+        hs_fallback("the network not joined in 4 minutes");
+      if (secs() - hs_check >= 10) {
+        if (sdio_errors - hs_errors > 20) hs_fallback("over 20 SDIO errors in 10 s");
+        hs_errors = sdio_errors;
+        hs_check = secs();
+      }
+    }
     /* the network remembered, not connected (the start's tries refused,
        an access point that dropped us, rebooted): joined again every
        20 s, as wpa_supplicant goes on trying (the Pi 500's router held
@@ -1424,6 +1466,26 @@ int main(void)
   mynos_log("wifid: chip %04x revision %u (%s)\n", id & 0xFFFF, (id >> 16) & 0xF,
             chip ? chip : "not known");
   if (!chip) return 0;
+  /* the bus at 50 MHz where it can be (a Pi 5's): kept if the chip's id
+     and capabilities read the same, else back at 25 (mynos-lm9z.14) */
+  if (access(HS_FAILED, F_OK) == 0)
+    mynos_log("wifid: SDIO at 25 MHz (50 failed before: %s)\n", HS_FAILED);
+  else {
+    unsigned int caps = rd(CHIPCOMMON + 4), id2 = 0, caps2 = 0;
+    int hs = sdio_high_speed(1);
+    if (hs > 0 && bp_read32(CHIPCOMMON, &id2) == 0 && id2 == id &&
+        bp_read32(CHIPCOMMON + 4, &caps2) == 0 && caps2 == caps) {
+      mynos_log("wifid: SDIO at 50 MHz (high speed)\n");
+      hs_on = 1;
+      hs_since = secs();
+      hs_errors = sdio_errors;
+      atexit(hs_atexit);
+    } else if (hs != 0) {
+      sdio_high_speed(0);
+      mynos_log("wifid: SDIO at 50 MHz failed (%08x %08x, %08x %08x): 25 MHz\n",
+                id2, id, caps2, caps);
+    }
+  }
   erom_scan();
   arm = core(CORE_CR4);
   if (!arm && (arm = core(CORE_CM3)) != NULL) {   /* a Cortex-M3: its RAM at 0 */

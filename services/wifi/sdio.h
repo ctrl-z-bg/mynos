@@ -34,6 +34,14 @@ int sdio_ext(int write, int fn, unsigned int addr, void * buf, int len);
 /* a function enabled (its ready bit waited for, up to ms): 0, or -1 */
 int sdio_enable(int fn, int ms);
 
+/* the bus at 50 MHz (on 1) or back at 25 (on 0): 1 done, 0 not for this
+   card or controller, -1 refused */
+int sdio_high_speed(int on);
+
+/* the commands and transfers that failed (the controller reset after
+   each) */
+extern unsigned long sdio_errors;
+
 /* the backplane, through function 1's window: a word, or bytes (any
    address, a multiple of 4 bytes) */
 int bp_read32(unsigned int addr, unsigned int * v);
