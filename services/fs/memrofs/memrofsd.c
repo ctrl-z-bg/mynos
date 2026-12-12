@@ -315,7 +315,10 @@ static void self_test(void)
   int fd, n;
 
   mynos_log("%s", "Opening a text file...");
-  fd = open("AUTOEXEC.BAT", O_RDONLY);
+  /* the system's RAM disk has it in share (its folders: mynos-ewyy.9),
+     the tests' RAM disks at the root */
+  fd = open("share/AUTOEXEC.BAT", O_RDONLY);
+  if (fd < 0) fd = open("AUTOEXEC.BAT", O_RDONLY);
   if (fd < 0) {                          /* a RAM disk without it */
     mynos_log("%s", "memrofs: no AUTOEXEC.BAT, self test skipped");
     exit(0);

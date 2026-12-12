@@ -19,7 +19,9 @@
 # program is several commands: pkg makes each a script that runs the
 # program, which tells them apart by the script's name (package utils);
 # DEPENDS, the packages it needs; SERVICES, one per line, "NAME.byte ARGS",
-# started by init at each boot and supervised; ON_INSTALL and ON_REMOVE,
+# started by init at each boot and supervised; MANUAL_SERVICES, one per
+# line, "NAME NAME.byte ARGS", the same but off at boot unless turned on
+# (service on NAME; doc/decisions/service-management.md); ON_INSTALL and ON_REMOVE,
 # scripts of sh's (files) that pkg runs when it is installed and removed,
 # in the package as install.sh and remove.sh
 # (doc/decisions/package-services.md); RUN,
@@ -100,7 +102,7 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
+    SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
         { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }

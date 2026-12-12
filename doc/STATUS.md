@@ -4977,3 +4977,31 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   show both when they fit, the server otherwise; an end still out of
   sight ends at its row's arrow tab, its name above the kernel there
   (the arrows went past the window's right edge). Lane d passes.
+- **2026-12-12** — Managing the services (mynos-td2l,
+  doc/decisions/service-management.md): init.rc in two phases (`await
+  disk`; the first essential: restarted, never stopped nor off), what
+  starts at boot in `/etc/services` (`service on|off|default`), the
+  drivers turned on or off at boot only, `needs` lines said when one is
+  stopped or turned off; supervisor/1's `details`, `on`, `off`,
+  `default`; logd (svclog/1, svcout): each service's lines, from the
+  kernel's log and its output, in `/var/log/services`; sh's `service`
+  (list, status, log); the Services window's Manage tab; nettools 1.13's
+  sshd and ipcd as services off at boot (MANUAL_SERVICES,
+  package.json's `manual_services`), started by the network window
+  through init; httpd waits for its port at start (`service restart
+  httpd` left it ended). The boot's pids changed once. Follow-ups:
+  mynos-q03m (sshfs mounts and Studio's services at boot), mynos-32ji
+  (processes named after the command).
+- **2026-12-12** — Processes shown by the command they run (mynos-32ji):
+  nettools 1.13, utils 1.6 and mount (umount, bind, ns, df) name their
+  main thread after their command, and ps, the System window, top, htop
+  and sysmonitor 1.3 show that name (Thread_info.shown_name): sshd, ipcd,
+  grep, df. The kernel's name, the program's, stays the identity
+  (secretsd's rules): making the thread's name the process's let a
+  service call itself llmd.
+- **2026-12-12** — next into main (1d3fe067), after the whole suite on
+  the three architectures (i386 419, x86_64 420, aarch64 447 ok; its one
+  failure, the contract net's spread under load, passed alone:
+  mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
+  utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
+  b5308e2). Process identity for the secrets analysed: mynos-ga6n.

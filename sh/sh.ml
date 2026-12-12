@@ -618,9 +618,15 @@ let console_keymap mode =
 
 let llm_service = ref None
 
+(* how long a service has run: 42 s, 5 min, 3 h 12 *)
+let service_age t =
+  if t < 120. then Printf.sprintf "%.0f s" t
+  else if t < 7200. then Printf.sprintf "%.0f min" (t /. 60.)
+  else Printf.sprintf "%d h %02d" (int_of_float t / 3600) (int_of_float t mod 3600 / 60)
+
 (* the answer to "run it? [y/N]": a key on the console, a line otherwise *)
-let confirm () =
-  print_string "Run it? [y/N] "; flush stdout;
+let confirm ?(prompt = "Run it? [y/N] ") () =
+  print_string prompt; flush stdout;
   let answer =
     if Sys.getenv_opt "MYNOS_STDIN" <> None then
       (match In_channel.input_line stdin with Some l -> String.trim l | None -> "")
@@ -850,31 +856,106 @@ let rec builtin name args (io : Script.io) out =
       | exception (Mynos.Error (_, code)) ->
         error "date: timed does not answer (%s)" (Mynos.error_name code); ok := 1)
    | "date", _ -> fail "usage: date [status|sync]"
-   | "service", [] ->
-     (* what init supervises (Supervisor) *)
-     (match Supervisor.list () with
-      | infos ->
-        Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" "name" "pid" "state" "package" "command";
-        List.iter (fun (i : Supervisor.info) ->
-            Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" i.name
-              (if i.pid = 0 then "-" else string_of_int i.pid) i.state
-              (if i.package = "" then "-" else i.package) i.command) infos
+   | "service", ([] | [ "list" ]) ->
+     (* what init supervises, and what starts at boot (Supervisor;
+        doc/decisions/service-management.md) *)
+     (match Supervisor.details () with
+      | ds ->
+        let now = Mynos.uptime () in
+        Printf.fprintf out "%-12s %-8s %-8s %5s %9s %4s  %s\n"
+          "name" "state" "at boot" "pid" "running" "rest" "package";
+        List.iter (fun (d : Supervisor.detail) ->
+            let i = d.info in
+            Printf.fprintf out "%-12s %-8s %-8s %5s %9s %4d  %s\n" i.name i.state
+              (if d.essential then "always" else if d.at_boot then "on" else "off")
+              (if i.pid = 0 then "-" else string_of_int i.pid)
+              (if d.since <= 0. then "-" else service_age (now -. d.since))
+              d.restarts (if i.package = "" then "-" else i.package)) ds
       | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
       | exception (Mynos.Error (_, code)) ->
         error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1)
-   | "service", (("start" | "stop" | "restart") as what) :: (_ :: _ as names) ->
-     let ask = match what with
-       | "start" -> Supervisor.start | "stop" -> Supervisor.stop | _ -> Supervisor.restart in
+   | "service", [ "status"; n ] ->
+     (match List.filter (fun (d : Supervisor.detail) -> d.info.name = n) (Supervisor.details ()) with
+      | [] -> fail "service: %s: no such service" n
+      | ds ->
+        let now = Mynos.uptime () in
+        List.iter (fun (d : Supervisor.detail) ->
+            let i = d.info in
+            let field k v = Printf.fprintf out "%-10s %s\n" k v in
+            field "name" i.name;
+            field "state" (if i.pid = 0 then i.state else Printf.sprintf "%s (pid %d)" i.state i.pid);
+            field "command" i.command;
+            field "package" (if i.package = "" then "the system's" else i.package);
+            field "kind" ((if d.driver then "a driver" else "a service")
+                          ^ if d.essential then ", essential" else "");
+            field "at boot" ((if d.essential then "always" else if d.at_boot then "on" else "off")
+                             ^ if d.essential || d.at_boot = d.default_boot then "" else
+                               Printf.sprintf " (by default %s)" (if d.default_boot then "on" else "off"));
+            if d.since > 0. then field "running" (service_age (now -. d.since));
+            field "restarts" (string_of_int d.restarts);
+            (if i.pid <> 0 then
+               match Mynos.process_stats i.pid with
+               | st -> field "memory" (Printf.sprintf "%d KB" (st.resident * 4))
+               | exception Mynos.Error _ -> ());
+            if d.needs <> [] then field "needs" (String.concat " " d.needs);
+            if d.needed_by <> [] then field "needed by" (String.concat " " d.needed_by)) ds
+      | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", (("start" | "stop" | "restart" | "on" | "off" | "default") as what) :: args
+     when List.filter (( <> ) "-f") args <> [] ->
+     let force = List.mem "-f" args and names = List.filter (( <> ) "-f") args in
+     let details = try Supervisor.details () with _ -> [] in
+     (* stopping or turning off what others need: said, and asked *)
+     let fine n =
+       force || (what <> "stop" && what <> "off") ||
+       match List.find_opt (fun (d : Supervisor.detail) -> d.info.name = n) details with
+       | Some d when d.needed_by <> [] && not d.driver && not d.essential ->
+         (* (a driver or an essential one: init refuses, nothing to ask) *)
+         Printf.fprintf out "%s is needed by %s.\n%!" n (String.concat ", " d.needed_by);
+         confirm ~prompt:(if what = "stop" then "Stop it all the same? [y/N] "
+                          else "Turn it off all the same? [y/N] ") ()
+       | _ -> true in
+     let print_infos = List.iter (fun (i : Supervisor.info) ->
+         Printf.fprintf out "%s: %s%s\n%!" i.name i.state
+           (if i.pid = 0 then "" else Printf.sprintf " (pid %d)" i.pid)) in
+     let print_details = List.iter (fun (d : Supervisor.detail) ->
+         Printf.fprintf out "%s: at boot %s%s\n%!" d.info.name (if d.at_boot then "on" else "off")
+           (if d.at_boot = d.default_boot then " (its default)" else "")) in
      List.iter (fun n ->
-         match ask n with
-         | infos ->
-           List.iter (fun (i : Supervisor.info) ->
-               Printf.fprintf out "%s: %s%s\n%!" i.name i.state
-                 (if i.pid = 0 then "" else Printf.sprintf " (pid %d)" i.pid)) infos
-         | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
-         | exception (Mynos.Error (_, code)) ->
-           error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1) names
-   | "service", _ -> fail "usage: service [start|stop|restart NAME...]"
+         if fine n then
+           try
+             match what with
+             | "start" -> print_infos (Supervisor.start n)
+             | "stop" -> print_infos (Supervisor.stop n)
+             | "restart" -> print_infos (Supervisor.restart n)
+             | "on" -> print_details (Supervisor.on n)
+             | "off" -> print_details (Supervisor.off n)
+             | _ -> print_details (Supervisor.default n)
+           with
+           | Ipc.Remote_error (_, m) -> error "service: %s" m; ok := 1
+           | Mynos.Error (_, code) ->
+             error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1
+         else ok := 1) names
+   | "service", [ "log" ] ->
+     (match Svclog.names () with
+      | [] -> output_string out "no service wrote anything this boot\n"
+      | l -> List.iter (fun n -> output_string out (n ^ "\n")) l
+      | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "service: logd does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", ("log" :: n :: rest) when List.length rest <= 1 ->
+     (match int_of_string_opt (match rest with [ k ] -> k | _ -> "0") with
+      | None -> fail "usage: service log NAME [LINES]"
+      | Some k ->
+        match Svclog.lines ~n:k n with
+        | [] -> Printf.fprintf out "%s wrote nothing this boot (/var/log/services/%s.log: before)\n" n n
+        | l -> List.iter (fun x -> output_string out x; output_char out '\n') l
+        | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+        | exception (Mynos.Error (_, code)) ->
+          error "service: logd does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", _ ->
+     fail "usage: service [list] | status NAME | start|stop|restart NAME... | on|off|default [-f] NAME... | log [NAME [LINES]]"
    | "ps", [] ->
      (* the processes, with the names they registered (their services) *)
      let names = try Mynos.registered () with Mynos.Error _ -> [] in
@@ -883,7 +964,7 @@ let rec builtin name args (io : Script.io) out =
          let own = List.filter_map (fun (n, _, o) -> if o = p.Mynos.p_pid then Some n else None)
              names in
          Printf.fprintf out "%5d %5d %3d %-3s %-15s %s\n" p.Mynos.p_pid p.parent p.threads
-           (if p.p_io then "io" else "") p.name
+           (if p.p_io then "io" else "") (Thread_info.shown_name p)
            (String.concat " " ((if Jobs.is_stopped p.p_pid then [ "(stopped)" ] else [])
                                @ List.sort compare own)))
        (Mynos.processes ())

@@ -342,6 +342,11 @@ type manifest = {
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/usr/local/pkg/services/NAME.rc), never as drivers *)
+  manual_services : string list;
+  (* its services off at boot unless turned on (/etc/services: service on
+     NAME): "NAME PROGRAM ARGS" lines, as provides'
+     (doc/decisions/service-management.md, 4; a field the pkgs before it do
+     not read: they install the package without these services) *)
   provides : string list;
   (* the services it is a provider of: "NAME PROGRAM ARGS" lines (PROGRAM in
      the package), in the system's place (doc/decisions/service-providers.md) *)
@@ -398,7 +403,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
-    provides = strings "provides" v;
+    provides = strings "provides" v; manual_services = strings "manual_services" v;
     on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }

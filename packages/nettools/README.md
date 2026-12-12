@@ -39,10 +39,14 @@ long as it has no passphrase (not supported yet).
 ```
 mkdir /etc/secrets/ssh
 echo alice secret > /etc/secrets/ssh/passwd
-sshd &
+service start sshd
 ```
 
-Then, from another machine: `ssh alice@MYNOS`. Who may log in:
+Then, from another machine: `ssh alice@MYNOS`. sshd and ipcd are services
+of `init`'s (1.13): `service start sshd` starts it now, `service on sshd`
+at each boot (they are off at boot until then); `init` starts them again
+if they end, and `service log sshd` shows what they wrote. On a MyNOS
+before the services' management (2.1 before 2026-12-12), `sshd &`. Who may log in:
 
 - `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear,
   for now: anyone who can read the disk can read them.
@@ -181,7 +185,9 @@ to another MyNOS, so that `pi400/fatfs`, here, is the Pi 400's files
 
 On the machine that offers: `/etc/ipc/exports`, one service a line,
 `full` or `read-only` (only the requests that change nothing, and fs/1's
-open for reading); `sshd &` and `ipcd &`. Nothing else is reachable.
+open for reading); `service start sshd; service start ipcd` (`service on`
+for each boot: the network window's Share does both). Nothing else is
+reachable.
 
 Finding and trusting: an ipcd that exports announces its machine on the
 local network (a UDP broadcast, port 7419: its name, `/etc/ipc/name`,

@@ -690,8 +690,21 @@ and relisten () =
   | Ok (n, l) -> make_root (); log "serving %s on port %d again" root port; accept n l 0
   | Error _ -> relisten ()
 
-let () =
+(* at start: a port still held by the httpd before (service restart: netd
+   lets a dead listener's port go a moment later) is waited for, 5 s *)
+let in_use m =
+  let n = String.length m in
+  let rec at i = i + 6 <= n && (String.sub m i 6 = "in use" || at (i + 1)) in
+  at 0
+
+let rec first_listen tries =
   match listen () with
+  | Error m when tries > 0 && in_use m ->
+    Mynos.sleep 0.25; first_listen (tries - 1)
+  | r -> r
+
+let () =
+  match first_listen 20 with
   | Error m -> log "%s" m
   | Ok (n, l) ->
     make_root ();

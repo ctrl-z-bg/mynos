@@ -2365,8 +2365,11 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
         # the time (timed): from the host's server, a day ahead, in lane h;
         # in the others nobody is asked
         if [ "$p7" = d ]; then echo "10.0.2.2:47196   # net-peer.py ntp"; else echo off; fi > "tests/fat/run-ntp$p7"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp"
-        rm -f tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
+        # what starts at boot (doc/decisions/service-management.md): iwmd
+        # off, the last of init.rc's
+        printf 'off iwmd\n' > "tests/fat/run-services$p7"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
+        rm -f tests/fat/run-services$p7 tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
     # the packages' repository (tools/pkg-build.sh), served by the host
@@ -2720,6 +2723,14 @@ s7_packages() {
     shcmd 'pkg info pkgsvc; pkg remove pkgsvc; kill pkgsvc' 30
     sleep 2
     shcmd 'service; service stop pkgsvc; service start pkgsvc; service stop fatfs; service stop netd; service stop nosuch' 30
+    # managing the services (doc/decisions/service-management.md): iwmd
+    # off at boot by the disk's /etc/services (the last of init.rc: the
+    # other pids stay); at boot on, off, back to the default; a system's
+    # service stopped and started (httpd, its port waited for); its
+    # output kept by logd
+    shcmd 'service status iwmd; service off uvcd; service default uvcd; service on fatfs; cat /etc/services' 30
+    shcmd 'service stop httpd; service start httpd; service status logd' 30
+    shcmd 'service log httpd > /tmp/hl.txt; while read l; do echo "svclog| $l"; done < /tmp/hl.txt' 20
     shcmd 'pkg remove pkguser; kill pkgsvc; ls /usr/local/pkg/services' 30
     # a service with more than one provider (doc/decisions/
     # service-providers.md): js, the system's jsd; a package's takes its
@@ -3139,10 +3150,19 @@ if [ -f system/ramdisk.dsk ]; then
     expect "needed by: pkguser (installed for that"
     expect "pkg: pkgsvc is needed by pkguser: not removed"
     expect "init: restarting /usr/local/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"
-    expect "running  pkgsvc     /usr/local/pkg/pkgsvc/bin/pkgsvc --serve pkgsvc"   # service
+    expect "pkgsvc       running  on "                    # service
     expect "pkgsvc: stopped"
-    expect "fatfs: a service of the system: it can be restarted, not stopped"
-    expect "netd: a driver: not allowed"
+    expect "fatfs: an essential service of the system: it can be restarted, not stopped"
+    expect "netd: a driver: turned on or off at boot only (service on|off)"
+    expect "init: iwmd: off at boot (/etc/services)"      # managing the services
+    expect "at boot    off (by default on)"
+    expect "uvcd: at boot off"
+    expect "uvcd: at boot on (its default)"
+    expect "fatfs: at boot on (its default)"              # (essential: always)
+    expect "httpd: stopped"
+    expect "httpd: running (pid "                         # its port waited for
+    expect "kind       a service, essential"              # logd
+    expect "svclog| httpd: serving /var/www on port 80"   # its output, by logd
     expect "nosuch: no such service"
     expect "pkguser: removing pkguser 1.0"
     expect "pkg: pkgsvc: no package needs it now"
@@ -3165,7 +3185,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.5 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
+    expect "pkg: utils 1.6 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"

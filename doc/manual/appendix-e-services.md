@@ -960,10 +960,24 @@ user.
 case 2 `stop`, case 3 `restart`, the last three with a service's name;
 each answers with the services' names, command lines, packages, pids and
 states. `start` and `restart` answer when the service has registered a
-name, so that the next program finds it. `pkg` asks when a package with
-services is installed, upgraded or removed, `sh`'s `service` for the user
-and the packages' scripts. Any process may ask, but a driver is left
-alone, and a service of `init.rc` is restarted, never stopped.
+name, so that the next program finds it. Case 4 `details` adds to each
+whether it is essential or a driver, whether it starts at boot and by
+default, since when it runs, its restarts, what it needs and what needs
+it; cases 5 `on`, 6 `off` and 7 `default` choose what starts at boot
+(`/etc/services`). `pkg` asks when a package with services is installed,
+upgraded or removed, `sh`'s `service` for the user and the packages'
+scripts, the Services window's Manage tab. Any process may ask; a driver
+is only turned on or off at boot, and an essential service (`init.rc`'s
+first phase, before `await disk`, and the shell) is restarted, never
+stopped (`doc/decisions/service-management.md`).
+
+**svclog/1** (`mynos-lib/ocaml/svclog.ml`) is `logd`'s, as `svclog`: what
+each service wrote. Case 0 `lines` (a service's last lines), case 1
+`name` (`init`'s: a process is that service), case 2 `names`. `logd`
+follows the kernel's log, where most services write (a line is a
+service's by its first word, `httpd: ...`), and is the console, `svcout`
+(console/1), of the services of the second phase and the packages': it
+writes on what they write, as before, and keeps it.
 
 A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
 provide in the system's place (`js`: `jsd`, or a package's;
