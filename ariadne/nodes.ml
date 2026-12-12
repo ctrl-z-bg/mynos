@@ -464,6 +464,7 @@ let rec inclusive_ancestor (a : Dom.node) (b : Dom.node) =
 let ranges_insert (parent : Dom.node) (child : Dom.node option) count =
   match child with
   | None -> ()
+  | Some _ when Hashtbl.length ranges = 0 -> ()
   | Some c ->
     let i = index c in
     each_range (fun r ->
