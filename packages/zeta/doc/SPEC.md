@@ -626,6 +626,25 @@ game "Castle" for msx1 megarom 128
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
+- **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
+  "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
+  in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two
+  a cell of 8 x 8 (an error names a cell with more). It is in the screen
+  of the `.z80`, and on the tape the first block, loaded into the screen
+  as the rest loads; the start keeps it (only the maps cleared), so the
+  first screen, a `keep` one, draws over it (the instructions under the
+  picture). It costs no memory: the next screen that clears it, it is
+  gone. Other machines ignore it. **Built** (2026-12-11).
+- **A screen's picture** (the Spectrum's): `screen Over picture "f.png"
+  [data N] bank M:`, a picture as the loading screen's, up to 256 x 192
+  (narrower: centred), drawn at the screen's top as it begins (after its
+  clearing, before its lines). It is kept ZX0-compressed (src/zx0.ml,
+  Einar Saukas's, BSD: doc/ZX0-LICENSE) in the screen's bank, or in bank
+  N (`data N`: mapped while it is decompressed; the 128K's), and
+  decompressed straight into the screen (zx_dzx0, 68 bytes). Knossos's:
+  3,456 bytes a half screen, 2.1 to 2.8 KB kept. A table `const T: rom …
+  = … bank 0` is the 128K's own bank 0, as a proc's. **Built**
+  (2026-12-11).
 - **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
   msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
   msx2:` in the code, `X if zx else Y` in expressions, and in
@@ -813,6 +832,8 @@ sprites masked                                          # ZX: masked, timed agai
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
   on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  (A game with an isometric world too: the figures' 2 KB buffer is the
+  world's, zi_buf, the two never drawn at once: 2 KB of RAM.)
   each line's bytes taken backwards and their bits reversed, through a
   table built in a page of the figures' buffer: about 35 T a byte (9 KB of
   frames, a sixth of a second), the figures showing them drawn again at
@@ -1206,7 +1227,11 @@ the slimes, the archers, the Guardian, the title and the end in banks 3
 and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). `bank 0` too (2026-12-11, Knossos) when the program ends under
+0xC000 (large sprites, an isometric world's pictures in banks): bank 0,
+the home's second half, then holds only the interrupt's table, and its
+16 KB take code as the others (inside zt it is bank 8, 0 being the
+home). A home past 0xC000 is told with its largest parts. The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 **Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N

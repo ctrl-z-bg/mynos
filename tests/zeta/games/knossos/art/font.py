@@ -7,7 +7,7 @@
 # grid (x right, y down), drawn a pixel wide; in an 8 x 8 cell, a pixel's
 # gap right and below. The tiles of knossos/font.txt, in the order of
 # CHARS (knossos.zt and duel.zt: font greek chars ...). python3 art/font.py
-CHARS = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-"
+CHARS = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 S = {   # each glyph: polylines (a list of points each)
 ' ': [],
 'A': [[(1, 6), (3, 0), (5, 6)]],
@@ -52,6 +52,7 @@ S = {   # each glyph: polylines (a list of points each)
 ',': [[(3, 5), (2, 6)]],
 ':': [[(3, 2), (3, 2)], [(3, 5), (3, 5)]],
 '-': [[(1, 3), (5, 3)]],
+'?': [[(1, 1), (3, 0), (5, 1), (3, 3), (3, 4)], [(3, 6), (3, 6)]],
 }
 def line(g, a, b):
     (x0, y0), (x1, y1) = a, b

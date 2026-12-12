@@ -441,6 +441,10 @@ let save_state t file =
   output_string oc (Printf.sprintf "%d %d" t.ft (if Z80.halted t.z then 1 else 0));
   close_out oc
 
+(* the Kempston joystick alone (its bits: right 1, left 2, down 4, up 8,
+   fire 16), no key with it *)
+let set_kempston t v = t.kempston <- v land 0x1F
+
 (* a game controller: as a Kempston joystick (port 0x1F), and as the keys
    of a cursor joystick and Zeta's games (5 left, 6 down, 7 up, 8 right, 0
    fire; M the second button) *)

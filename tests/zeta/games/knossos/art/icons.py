@@ -26,22 +26,24 @@ def cut(rows, x0, y0, h=99):
         r = rows[y] if 0 <= y < len(rows) and y < y0 + h else ''
         out.append(''.join('K' if 0 <= x < len(r) and r[x] == 'X' else '.' for x in range(x0, x0 + 16)))
     return out
+# the spool: two flanges, the thread wound between them (symmetric about
+# the middle), its end leaving on the right and hanging down
 SPOOL = ["................",
-         ".KKKKKKKKKKKK...",
-         "..KKKKKKKKKK....",
-         "...K.K.K.K.K....",
-         "...KK.K.K.K.K...",
-         "...K.K.K.K.K....",
-         "...KK.K.K.K.K...",
-         "...K.K.K.K.K....",
-         "...KK.K.K.K.K...",
-         "...K.K.K.K.K....",
-         "...KK.K.K.K.K...",
-         "..KKKKKKKKKK....",
-         ".KKKKKKKKKKKK...",
-         "........K.......",
-         ".........KK.....",
-         "...........KKK.."]
+         "..KKKKKKKKKKKK..",
+         "...KKKKKKKKKK...",
+         "....KKKKKKKK....",
+         "....K......K....",
+         "....KKKKKKKKKKKK",
+         "....K......K...K",
+         "....KKKKKKKK...K",
+         "....K......K...K",
+         "....KKKKKKKK...K",
+         "...KKKKKKKKKK..K",
+         "..KKKKKKKKKKKK.K",
+         "...............K",
+         "...............K",
+         "..............K.",
+         ".............K.."]
 ICONS = {'axe': cut(picture('labrys'), -2, -1),
          'spool': SPOOL,
          'head': cut(picture('theseus'), 4, -1, 15)}       # (the helmet and its crest, not the shoulders)

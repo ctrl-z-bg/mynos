@@ -31,6 +31,11 @@ let () =
           | Some i -> String.sub n 0 i, String.sub n i (String.length n - i) | None -> n, "" in
         (match n with "UP" -> "7" | "DOWN" -> "6" | "LEFT" -> "5" | "RIGHT" -> "8" | n -> n) ^ rest)
         (String.split_on_char '+' k)) in
+  (* KEMPSTON: "FRAME:UDLRF …", the Kempston joystick held so from that
+     frame (none of the letters: let go) *)
+  let kempston = List.map (fun (f, v) ->
+      f, String.fold_left (fun a c -> a lor (match c with
+          | 'R' -> 1 | 'L' -> 2 | 'D' -> 4 | 'U' -> 8 | 'F' -> 16 | _ -> 0)) 0 v) (pairs (env "KEMPSTON")) in
   let keys = List.map (fun (f, k) -> f, zx_names k) (pairs (env "KEYS"))
   and input = List.map (fun (f, k) -> f, zx_names k) (pairs (env "INPUT")) in
   let syms = match env "SYM" with
@@ -67,7 +72,8 @@ let () =
           List.iter (fun x -> if not (List.mem x ks) then Spectrum.press m x false) !held;
           List.iter (fun x -> Spectrum.press m x true) ks;
           held := ks
-        end) input in
+        end) input;
+    List.iter (fun (at, v) -> if at = f then Spectrum.set_kempston m v) kempston in
   (* the masked sprites' clusters against the beam: zbm_work's start and
      end (its return) against the beam on its lines (IX: the cluster, its
      first and last lines at +6 and +7) in either frame *)

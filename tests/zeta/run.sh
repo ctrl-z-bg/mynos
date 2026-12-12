@@ -18,6 +18,8 @@
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
+#   "# kempston: FRAME:UDLRF …" (the Spectrum) the Kempston joystick alone
+#   held so from that frame (up, down, left, right, fire; none: let go);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
 #   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
@@ -81,7 +83,7 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml zx0.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
 # the MML compiler against msxdsl (tests/zeta/mml, made by its make.sh)
 ocamlc mml.ml ../mml/check.ml -o mml_check.byte
 if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
@@ -132,9 +134,10 @@ while read -r g t; do
   if grep -q "^FAIL" "$r"; then fail=1; fi
 done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
-# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
+# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K;
+# the loading screen of knossos.zt loads first, its start keeps it
 if [ -z "$only" ]; then
-  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done"; do
+  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done" "knossos zx128 log: title"; do
     set -- $c; g=$1; t=$2; shift 2
     if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
        MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then

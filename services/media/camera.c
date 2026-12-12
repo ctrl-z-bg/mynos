@@ -35,7 +35,10 @@
 #include "camera.h"
 
 /* what mediad opens the camera at (the owner's choice, 2026-12-10: 640x360
-   at 15 a second, what a call sends, until measured on a Pi) */
+   at 15 a second, what a call sends, until measured on a Pi); a camera
+   faster (a USB camera's 30 a second, the least it has at that size) has
+   its pictures given at that rate all the same, to the sessions showing
+   them and to the calls (cam_due) */
 #define CAM_W 640
 #define CAM_H 360
 #define CAM_FPS 15
@@ -50,6 +53,9 @@ static struct {
   uint8_t * pic;                          /* (its copy) */
   long long idle_since;                   /* (ms) nobody wanted it since */
   long long retry;                        /* (ms) an open failed: not before */
+  uint64_t send_next;                     /* (us) the sends' next picture: not before */
+  long long opened;                       /* (ms) when it was opened */
+  unsigned int shown, sent;               /* pictures given since (to sessions, to calls) */
 } cam;
 static struct { double token; struct mynos_camera_ring * r; } sends[MAXSEND];
 
@@ -58,6 +64,28 @@ static long long now_ms(void)
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* the camera's newest picture's time (us) if newer than seen, else 0 */
+static uint64_t cam_newest(struct mynos_camera_ring * r, uint32_t seen)
+{
+  uint32_t s = __atomic_load_n(&r->seq, __ATOMIC_ACQUIRE), i;
+  if (s == 0 || s == seen) return 0;
+  i = (s - 1) % CAMERA_SLOTS;
+  if (__atomic_load_n(&r->slot_seq[i], __ATOMIC_ACQUIRE) != s) return 0;
+  return r->slot_us[i];
+}
+
+/* a picture taken at us given, at CAM_FPS a second at most: 1 (and *next
+   the earliest the next may be, a period on, the cadence kept), else 0;
+   a quarter period early still counts (a camera's pictures come with
+   jitter: of a camera at 30 a second, every other) */
+static int cam_due(uint64_t us, uint64_t * next)
+{
+  const uint64_t period = 1000000 / CAM_FPS;
+  if (*next && us + period / 4 < *next) return 0;
+  *next = *next && us < *next + period ? *next + period : us + period;
+  return 1;
 }
 
 /* camera/1 request (kind and its ints) on a new connection: its reply
@@ -98,7 +126,8 @@ static int cam_open(void)
         if (cr->magic == CAMERA_MAGIC && (int)cr->width == w && (int)cr->height == h
             && (size_t)CAMERA_HEADER + CAMERA_SLOTS * (size_t)cr->slot <= ring->size && cr->picture <= cr->slot
             && (cam.pic = malloc(cr->picture))) {
-          cam.m = ring; cam.r = cr; cam.seen = 0;
+          cam.m = ring; cam.r = cr; cam.seen = 0; cam.send_next = 0;
+          cam.opened = now_ms(); cam.shown = cam.sent = 0;
           __atomic_store_n(&cr->wanted, 1, __ATOMIC_RELEASE);
           mynos_log("mediad: the camera, %dx%d at %d a second\n", w, h, fps);
           ok = 0;
@@ -124,22 +153,29 @@ static void cam_close(void)
   cam.r = NULL;
   free(cam.pic);
   cam.pic = NULL;
-  mynos_log("mediad: the camera closed\n");
+  mynos_log("mediad: the camera closed: %u pictures shown, %u sent, in %.1f s\n",
+            cam.shown, cam.sent, (now_ms() - cam.opened) / 1000.0);
 }
 
 /* a picture (I420, sw x sh) into another's size (nearest: the sizes are
    the same but for a camera that cannot give the size asked) */
 static void scale_i420(const uint8_t * s, int sw, int sh, uint8_t * d, int dw, int dh)
 {
-  int p, x, y;
+  int p, x, y, cw = sw, ch = sh, cx = 0, cy = 0;
   if (sw == dw && sh == dh) { memcpy(d, s, (size_t)dw * dh * 3 / 2); return; }
+  /* (the middle of the picture of the other's shape, cropped: a camera of
+     4:3's 640x480 gives 640x360 of its middle, not squashed; even edges,
+     the chroma's halves) */
+  if ((long long)sw * dh > (long long)sh * dw) { cw = (int)((long long)sh * dw / dh) & ~1; cx = (sw - cw) / 2 & ~1; }
+  else if ((long long)sw * dh < (long long)sh * dw) { ch = (int)((long long)sw * dh / dw) & ~1; cy = (sh - ch) / 2 & ~1; }
   for (p = 0; p < 3; p++) {
-    int f = p ? 2 : 1, w = sw / f, h = sh / f, ow = dw / f, oh = dh / f;
+    int f = p ? 2 : 1, w = sw / f, ow = dw / f, oh = dh / f;
+    int rw = cw / f, rh = ch / f, rx = cx / f, ry = cy / f;
     const uint8_t * sp = s + (p == 0 ? 0 : p == 1 ? (size_t)sw * sh : (size_t)sw * sh + (size_t)(sw / 2) * (sh / 2));
     uint8_t * dp = d + (p == 0 ? 0 : p == 1 ? (size_t)dw * dh : (size_t)dw * dh + (size_t)(dw / 2) * (dh / 2));
     for (y = 0; y < oh; y++) {
-      const uint8_t * row = sp + (size_t)(y * h / oh) * w;
-      for (x = 0; x < ow; x++) dp[(size_t)y * ow + x] = row[x * w / ow];
+      const uint8_t * row = sp + (size_t)(ry + y * rh / oh) * w + rx;
+      for (x = 0; x < ow; x++) dp[(size_t)y * ow + x] = row[x * rw / ow];
     }
   }
 }
@@ -166,12 +202,14 @@ static void * cam_thread(void * arg)
     if (want && !cam.m && t >= cam.retry && cam_open() < 0) cam.retry = t + 1000;
     if (!want && cam.m && t - cam.idle_since >= 2000) cam_close();
     /* (the newest picture to each send that wants it) */
-    if (cam.m && sends_wanted() && mynos_camera_take(cam.r, cam.pic, &cam.seen, &us))
+    if (cam.m && sends_wanted() && (us = cam_newest(cam.r, cam.seen)) && cam_due(us, &cam.send_next)
+        && mynos_camera_take(cam.r, cam.pic, &cam.seen, &us))
       for (i = 0; i < MAXSEND; i++) {
         struct mynos_camera_ring * s = sends[i].r;
         if (!s || !__atomic_load_n(&s->wanted, __ATOMIC_ACQUIRE)) continue;
         scale_i420(cam.pic, (int)cam.r->width, (int)cam.r->height, mynos_camera_next(s), (int)s->width, (int)s->height);
         mynos_camera_publish(s, us);
+        cam.sent++;
       }
     pthread_mutex_unlock(&cam_lock);
     mynos_sleep(5000);
@@ -192,9 +230,11 @@ void camera_start(void)
 /* ---- a session that shows the camera ---- */
 
 struct cplay {
-  uint8_t * buf;
+  uint8_t * buf;                          /* a picture of the camera's */
+  uint8_t * out;                          /* CAM_W x CAM_H (buf if the camera's are) */
+  int cw, ch;                             /* the camera's, at the open */
   uint32_t seen;
-  uint64_t t0;
+  uint64_t t0, next;
   int counted;
 };
 
@@ -205,10 +245,15 @@ static int cam_fopen(struct media * m)
   pthread_mutex_lock(&cam_lock);
   if (cam.m) {
     m->vcodec = VCODEC_RAW;
-    m->vwidth = (int)cam.r->width;
-    m->vheight = (int)cam.r->height;
+    /* (CAM_W x CAM_H whatever the camera's, cropped and scaled: what the
+       page's track says, what a call sends) */
+    m->vwidth = CAM_W;
+    m->vheight = CAM_H;
+    p->cw = (int)cam.r->width; p->ch = (int)cam.r->height;
     p->buf = malloc(cam.r->picture);
-    ok = p->buf != NULL;
+    p->out = p->cw == CAM_W && p->ch == CAM_H ? p->buf : malloc((size_t)CAM_W * CAM_H * 3 / 2);
+    ok = p->buf && p->out;
+    if (!ok) { if (p->out != p->buf) free(p->out); free(p->buf); p->buf = p->out = NULL; }
   }
   pthread_mutex_unlock(&cam_lock);
   if (!ok) return MEDIA_MORE;                   /* (its thread opens it) */
@@ -229,6 +274,7 @@ static void cam_fclose(struct media * m)
   pthread_mutex_lock(&cam_lock);
   if (p->counted) cam.shows--;
   pthread_mutex_unlock(&cam_lock);
+  if (p->out != p->buf) free(p->out);
   free(p->buf);
   free(p);
   m->st = NULL;
@@ -244,12 +290,15 @@ static int cam_fvideo(struct media * m, struct vpacket * pk)
   uint64_t us;
   int got = 0;
   pthread_mutex_lock(&cam_lock);
-  if (cam.m && p->buf && (int)cam.r->width == m->vwidth && (int)cam.r->height == m->vheight)
+  if (cam.m && p->buf && (int)cam.r->width == p->cw && (int)cam.r->height == p->ch
+      && (us = cam_newest(cam.r, p->seen)) && cam_due(us, &p->next))
     got = mynos_camera_take(cam.r, p->buf, &p->seen, &us);
+  if (got) cam.shown++;
   pthread_mutex_unlock(&cam_lock);
   if (!got) return MEDIA_MORE;
   if (!p->t0) p->t0 = us;
-  pk->data = p->buf;
+  if (p->out != p->buf) scale_i420(p->buf, p->cw, p->ch, p->out, CAM_W, CAM_H);
+  pk->data = p->out;
   pk->len = (size_t)m->vwidth * m->vheight * 3 / 2;
   pk->pts = (long long)(us - p->t0);
   pk->key = 1;
