@@ -1618,7 +1618,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logipc" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ssh-keygen\n'; sleep $((4 * slow))
+    # (ssh-keygen waited for, not slept: on a loaded i386 4 s were too
+    # few, and ssh, sshfs and ipcd had no key)
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ssh-keygen; echo keygen-$((40 + 2))\n'
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'keygen-42'; do
+        sleep 1; i=$((i + 1))
+    done
     tools/type-keys.py "$tmp/mon-ipc" 'cp /etc/secrets/ssh/id_ed25519.pub /etc/secrets/ssh/authorized_keys\n'
     sleep 1
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte sshd &\n'; sleep $((4 * slow))
@@ -1632,6 +1638,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     while [ $i -lt $((60 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'logged-in'; do
         sleep 1; i=$((i + 1))
     done
+    # (when ssh did not log in: the boot's last lines, to see why)
+    tr -d '\r' < "$tmp/logipc" | grep -aqx 'logged-in' ||
+        tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipclog: /' >> "$part"
     # (ssh, ending, may still read a key or two: what is typed next waits)
     sleep $((3 * slow))
     # sshfs (mynos-ewyy.3): this machine's /home/user through its own sshd,
