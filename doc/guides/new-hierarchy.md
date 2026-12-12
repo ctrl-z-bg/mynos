@@ -40,6 +40,37 @@ From here on a MyNOS of this tree does not read an old disk's files
 you use it (step 2), or let the build make a new one (remove
 `system/disk.img`: an empty disk is made, with the new folders).
 
+## 1b. Bring your own branches along
+
+Each branch of yours made from `next` or `main` before the change gets
+it by a merge, then a look for the old paths in what it adds:
+
+```
+git checkout BRANCH
+git merge origin/next
+git grep -nE "(^|[^A-Za-z0-9_.-])/disk([/\"' ]|$)|\"/[A-Za-z0-9_-]+\.(byte|cmi|cma|psf|ttf)\"|\"/(ocamlrun|primitives|init\.rc|cacert\.pem)\"" \
+    -- ':!doc' ':!third_party' ':!tools/disk-convert.sh' ':!tests/diskconvert'
+```
+
+On `next` itself it finds only comments that speak of `/disk` (the
+packages' tools): what it finds besides, in your own files, is to
+change.
+
+- A conflict in `system/Makefile`: the RAM disk's list is in folders now
+  (`SBIN`, `BIN`, `LIB`, `SHARE`, `FONTS`): put a new file in its
+  folder's list.
+- What the `git grep` finds, by the table of
+  `doc/decisions/filesystem.md` ("Step 2" and "The RAM disk in
+  folders"): a user's `/disk/X` is `/home/user/X`; `/disk/bin`,
+  `/disk/pkg`, `/disk/ocaml` are `/usr/local/...`; keys
+  (`llm.env`, `ssh/`...) are `/etc/secrets/...`, settings `/etc/...`,
+  state `/var/...`; a system file `/NAME` is `/bin/NAME` (commands),
+  `/sbin/NAME` (services, drivers), `/lib/ocaml/NAME` (`.cmi`, `.cma`,
+  `primitives`), `/share/NAME` (`/share/fonts` for fonts).
+- Until a branch has the merge, the packages built from it are of 2.0:
+  `tools/pkg-publish.sh` keeps them out of `index-2.1.json`. After it,
+  `tools/pkg-build.sh` makes them 2.1 by itself.
+
 ## 2. Convert each disk image
 
 Copy it first, then convert it:

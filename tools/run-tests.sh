@@ -1915,11 +1915,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
+    # (512 MB on AArch64: with A's agents and recordings, 256 left the
+    # virtio GPU no room for the screen once, "refused 1024x768")
+    pair_mem=256; [ "${ARCH:-i386}" = aarch64 ] && pair_mem=512
     qpids=
     for m in a b; do
         : > "$tmp/logipc-$m"
         NET=1 NETDEV="socket,id=n0,mcast=$seg,localaddr=127.0.0.1" MAC=52:54:00:00:00:$m$m \
-            DISK=$w/$m.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+            DISK=$w/$m.img MEM=$pair_mem tools/run-qemu.sh "$ocamlrun" \
             services/registry/registry services/fs/memrofs/memrofsd \
             system/ramdisk.dsk \
             -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc-$m" \
@@ -2232,7 +2235,10 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # installs it (pkg list -i says so at the end)
     tools/type-keys.py "$tmp/mon-g2" 'windtree\n'; sleep 2
     mon "screendump $tmp/gui22s.ppm"
-    click 515 486; sleep 12
+    # (Install: under "Runs on MyNOS 2.1 or later", which every package
+    # of generation 2.1 has, min_mynos)
+    click 515 504; sleep 12
+    [ -n "${SHOTS:-}" ] && { cp "$tmp"/gui22.ppm "$tmp"/gui22s.ppm "$SHOTS"/; mon "screendump $SHOTS/gui22i.ppm"; }
     # Text, the session's text editor (the menu's thirteenth item, mynos-y87):
     # a line typed, Ctrl-S, the name it offers (/home/user/untitled.txt) taken;
     # the file is read back from text mode
@@ -3186,15 +3192,16 @@ if [ -f system/ramdisk.dsk ]; then
     expect "clip-ok"                                  # clip, the clipboard service
     # top's processors (mynos-vva4), with one kept busy: one processor's
     # worth in all, on one or two of them (the kernel has one ready queue:
-    # a loop preempted may go on on another processor within top's 3 s,
-    # 34% and 67% once on AArch64), the other two low (where there are
-    # several: x86-64, AArch64)
+    # a loop preempted may go on on another processor within top's 3 s:
+    # 34% and 67% once on AArch64, 83% and 17% on x86-64): the four
+    # together 85-115%, two of them below 10% (where there are several:
+    # x86-64, AArch64)
     case ${ARCH:-i386} in
     x86_64|aarch64)
         cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
         echo "      top: $cpus"
         if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
-               awk '$1 > 25 { hi++; sum += $1 } END { exit !(NR == 4 && hi >= 1 && hi <= 2 && sum >= 85 && sum <= 115) }'; then
+               awk '{ sum += $1 } $1 < 10 { low++ } END { exit !(NR == 4 && low >= 2 && sum >= 85 && sum <= 115) }'; then
             echo "ok    top: one processor's worth busy (on one or two), the others low"
         else
             echo "FAIL  top: one processor's worth busy (on one or two), the others low"; fail=1
