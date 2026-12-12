@@ -133,12 +133,163 @@ let () =
                work := None
              | _ -> ());
           false)) in
+  (* BOT (Knossos, with SYM): a player of its own, for many games (the
+     owner's beta test): in a room, to its middle along the cross, then out
+     by a door (the least visited room's; in the escape, the way it first
+     came in: came[]), a jump over spikes or a pit ahead, a jump or another
+     door when stuck; SPACE on the screens and cards, at random in the
+     duel and now and then. It prints what happens ("bot: …"): scenes,
+     rooms, deaths, the axes, the idol, anything amiss (Theseus inside a
+     solid block, the frame counter stopped, the PC in the screen) *)
+  let bot = env "BOT" <> "" in
+  let sym n = match List.assoc_opt n syms with Some a -> a | None -> if bot then failwith ("BOT: no symbol " ^ n) else 0 in
+  let pk a = Spectrum.peek m Emu_proto.Cpu a in
+  let scene_of v = match List.assoc_opt v scene_names with Some n -> n | None -> string_of_int v in
+  let b_scene = ref (-1) and b_room = ref (-1) and b_lives = ref (-1) and b_axes = ref (-1) and b_idol = ref (-1) and b_set = ref (-1) in
+  let visits = Hashtbl.create 64 and b_target = ref 0 and b_mid = ref true and b_way = ref [] and b_entered = ref 0 in
+  let b_last = ref (-1, -1) and b_still = ref 0 and b_stucks = ref 0 and b_inside = ref 0 and b_frame = ref (-1) and b_frozen = ref 0 in
+  let b_rng = ref (Hashtbl.hash (env "POKES") land 0xFFFFFF) in
+  let rnd n = b_rng := (!b_rng * 1103 + 12345) land 0xFFFFFF; (!b_rng lsr 8) mod n in
+  let blog = Buffer.create 1024 and b_fight = ref 0 in
+  let say f fmt = Printf.kbprintf (fun b -> Buffer.add_char b '\n') blog ("bot: %d " ^^ fmt) f in
+  let set_keys k =
+    let ks = if k = "" then [] else List.concat_map fst (Keyboard.parse k) in
+    List.iter (fun x -> if not (List.mem x ks) then Spectrum.press m x false) !held;
+    List.iter (fun x -> Spectrum.press m x true) ks;
+    held := ks in
+  (* a door open: its bit in cell[] (a shut gate's cleared), or a gate
+     there whose lever is pulled (gate_of: bits 0-1 the gate here, 6 north;
+     2-3 a gate beyond, 7 its room north of the lock's) *)
+  let door_open room d =
+    let c r = pk (sym "g_cell" + r) in
+    let g = pk (sym "g_gate_of" + room) and pulled = pk (sym "g_pulled") in
+    let up k = k >= 0 && pulled land (1 lsl k) <> 0 in
+    let gate_here = (g land 3) - 1 and beyond = ((g lsr 2) land 3) - 1 in
+    (* (a gate's passage bit stays open: the gate shut is its block, drawn
+       till its lever is pulled) *)
+    if room = 64 then d = 3
+    else if gate_here >= 0 && d = (if g land 0x40 <> 0 then 3 else 1) then up gate_here
+    else if beyond >= 0 && d = (if g land 0x80 <> 0 then 4 else 2) then up beyond
+    else (match d with
+      | 1 -> room land 7 <> 0 && c (room - 1) land 64 <> 0
+      | 2 -> room land 7 <> 7 && c room land 64 <> 0
+      | 3 -> room >= 8 && c (room - 8) land 128 <> 0
+      | _ -> (room < 56 && c room land 128 <> 0) || room = 63) in
+  let beyond room d = if room = 63 && d = 4 then 64 else match d with 1 -> room - 1 | 2 -> room + 1 | 3 -> room - 8 | _ -> room + 8 in
+  let choose room escaping =
+    let came = pk (sym "g_came" + room) in
+    if escaping && room <> 64 && came <> 0 then came
+    else begin
+      let ds = List.filter (door_open room) [ 1; 2; 3; 4 ] in
+      let ds = if escaping then ds else List.filter (fun d -> not (room = 63 && d = 4)) ds in
+      match ds with
+      | [] -> 1 + rnd 4
+      | _ ->
+        let v d = try Hashtbl.find visits (beyond room d) with Not_found -> 0 in
+        let best = List.fold_left (fun a d -> min a (v d)) max_int ds in
+        let c = List.filter (fun d -> v d = best) ds in
+        List.nth c (rnd (List.length c))
+    end in
+  let bot_step f =
+    let z = Spectrum.z80 m in
+    let pc = Z80.get z Z80.PC in
+    if pc >= 0x4000 && pc < 0x5B00 then say f "CRASH: the PC in the screen (%04X)" pc;
+    let fr = pk (sym "sys_frame") in
+    if fr = !b_frame then (incr b_frozen; if !b_frozen = 100 then say f "FROZEN: the frame counter stopped") else b_frozen := 0;
+    b_frame := fr;
+    let sc = pk (sym "g_zt_scene") in
+    if sc <> !b_scene then (b_scene := sc; say f "scene %s" (scene_of sc); if scene_of sc = "Fight" then b_fight := f);
+    let name = scene_of sc in
+    match name with
+    | "Play" | "Escape" ->
+      let room = pk (sym "g_room") and wx = pk (sym "f_Hero_wx") and wy = pk (sym "f_Hero_wy") and wz = pk (sym "f_Hero_wz") in
+      let escaping = name = "Escape" in
+      let lives = pk (sym "g_lives") and axes = pk (sym "g_axes") and idol = pk (sym "g_has_idol") and set = pk (sym "g_idol_set") in
+      if lives <> !b_lives then begin
+        if !b_lives >= 0 && lives < !b_lives then (say f "died in room %d (lives %d)" room lives; b_room := -1);
+        b_lives := lives end;
+      if axes <> !b_axes then (if !b_axes >= 0 then say f "axe %d in room %d" axes room; b_axes := axes);
+      if idol <> !b_idol then (if idol = 1 then say f "idol found in room %d" room; b_idol := idol);
+      if set <> !b_set then (if set = 1 then say f "idol set in room %d" room; b_set := set);
+      if room <> !b_room then begin
+        b_room := room;
+        Hashtbl.replace visits room (1 + try Hashtbl.find visits room with Not_found -> 0);
+        b_target := choose room escaping; b_mid := true; b_still := 0; b_entered := f;
+        (* the room's middle, its lever if one is up (SPACE there), its door *)
+        let lk = ((pk (sym "g_gate_of" + room) lsr 4) land 3) - 1 in
+        let lever = not escaping && room <> 64 && lk >= 0 && pk (sym "g_pulled") land (1 lsl lk) = 0 in
+        b_way := [ `To (50, 50) ] @ (if lever then [ `To (16, 50); `To (16, 64); `Space; `To (16, 50); `To (50, 50) ] else []) @ [ `Door ];
+        say f "room %d to door %d%s" room !b_target (if lever then " (its lever first)" else "")
+      end;
+      (* inside a solid block: the cell under his feet's middle, on the floor *)
+      if room <> 64 && wz = 0 && f - !b_entered > 40 then begin
+        let cx = (wx + 7) lsr 4 and cy = (wy + 7) lsr 4 in
+        if cx < 7 && cy < 7 then begin
+          let b = pk (sym "zi_rbuf" + cx + 7 * cy) in
+          if List.mem b [ 1; 4; 5; 20; 21; 22 ] then begin
+            incr b_inside; if !b_inside <= 5 then say f "INSIDE block %d at cell (%d,%d), room %d (%d,%d)" b cx cy room wx wy end
+        end
+      end;
+      (* toward the next waypoint: along x where y is already right (the
+         cross's rows), else along y *)
+      let rec next () = match !b_way with
+        | `To (tx, ty) :: rest ->
+          let dx = tx - wx and dy = ty - wy in
+          if abs dx <= 1 && abs dy <= 1 then (b_way := rest; next ())
+          else if abs dy <= 1 || (abs dx > 1 && abs dx >= abs dy && (wx < 16 || wx > 82)) then (if dx > 0 then "8" else "5")
+          else (if dy > 0 then "6" else "7")
+        | `Space :: rest -> b_way := rest; say f "SPACE at the lever, room %d (%d,%d)" room wx wy; "SPACE"
+        | `Door :: _ | [] -> (match !b_target with 1 -> "5" | 2 -> "8" | 3 -> "7" | _ -> "6") in
+      let dir = next () in
+      if dir = "SPACE" then set_keys "SPACE" else begin
+      (* a hazard in the cell ahead: jump *)
+      let ahead = match dir with
+        | "5" -> Some (wx - 4, wy + 7) | "8" -> Some (wx + 18, wy + 7) | "7" -> Some (wx + 7, wy - 4) | "6" -> Some (wx + 7, wy + 18) | _ -> None in
+      let hazard = match ahead with
+        | Some (x, y) when room <> 64 && x >= 0 && y >= 0 && x < 112 && y < 112 ->
+          let b = pk (sym "zi_rbuf" + (x lsr 4) + 7 * (y lsr 4)) in b = 0 || b = 3
+        | _ -> false in
+      if (wx, wy) = !b_last && dir <> "" then incr b_still else b_still := 0;
+      b_last := (wx, wy);
+      if !b_still = 120 then begin
+        incr b_stucks; say f "stuck in room %d at (%d,%d,%d) heading %s (door %d%s) in %s" room wx wy wz dir !b_target
+          (if door_open room !b_target then ", open" else ", shut") name;
+        (* stuck off the floor: the picture, the cells round him, layer by layer *)
+        if wz > 0 then begin
+          let cx = (wx + 7) lsr 4 and cy = (wy + 7) lsr 4 in
+          for zz = 0 to 3 do
+            let row = Buffer.create 32 in
+            for yy = max 0 (cy - 1) to min 6 (cy + 1) do
+              for xx = max 0 (cx - 1) to min 6 (cx + 1) do
+                Printf.bprintf row "%3d" (pk (sym "zi_rbuf" + xx + 7 * yy + 49 * zz)) done;
+              Buffer.add_string row " |" done;
+            say f "  layer %d round (%d,%d): %s up %d" zz cx cy (Buffer.contents row) (pk (sym "f_Hero_up"))
+          done;
+          Out_channel.with_open_bin (Printf.sprintf "stuck-%d.png" f) (fun oc -> output_string oc (Png.to_string ~width:320 ~height:240 (Spectrum.screen m)))
+        end;
+        (* another open door, by the middle *)
+        let others = List.filter (fun d -> d <> !b_target && door_open room d) [ 1; 2; 3; 4 ] in
+        (match others with [] -> () | _ -> b_target := List.nth others (rnd (List.length others)));
+        b_way := [ `To (50, 50); `Door ]; b_still := 0
+      end;
+      let jump = hazard || (!b_still > 40 && !b_still mod 40 = 1) || rnd 120 = 0 in
+      set_keys (if jump && dir <> "" then "SPACE+" ^ dir else if jump then "SPACE" else dir)
+      end
+    | "Fight" ->
+      (* BOTWIN: the Minotaur down to his last point a second in, the bot's
+         blows ending it (the escape played) *)
+      if env "BOTWIN" <> "" && !b_fight > 0 && f - !b_fight = 50 then Spectrum.poke m Emu_proto.Cpu (sym "f_Beast_hp") 1;
+      if f mod 8 = 0 then set_keys (List.nth [ "SPACE"; "SPACE+5"; "SPACE+8"; "5"; "8"; "6"; "7"; ""; "SPACE+8" ] (rnd 9))
+    | _ ->
+      b_room := -1;
+      set_keys (if f mod 60 < 3 then "SPACE" else "") in
   for f = 1 to frames do
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
     run_frame ();
     watch f;
+    if bot && f > 40 then bot_step f;
     if tearing && Spectrum.torn m > 0 then begin
       torn := !torn + Spectrum.torn m; incr torn_frames; if !torn_first = 0 then torn_first := f end;
     if sound then begin
@@ -219,4 +370,9 @@ let () =
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
   print_string (Buffer.contents seen);
+  if bot then begin
+    print_string (Buffer.contents blog);
+    Printf.printf "bot: summary rooms %d, entries %d, stuck %d, inside %d\n" (Hashtbl.length visits)
+      (Hashtbl.fold (fun _ v a -> a + v) visits 0) !b_stucks !b_inside
+  end;
   String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))
