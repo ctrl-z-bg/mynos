@@ -3783,7 +3783,9 @@ let window first =
                      want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0;
                      shown_at = now (); discarded = None } in
   (* the tabs, in their order; the one shown *)
-  let became_downloads = ref [] in        (* navigations (their numbers) that became downloads (lock) *)
+  (* navigations (their numbers) that ended without a page (lock): those
+     that became downloads, and those that failed (logged) *)
+  let no_page = ref [] in
   let st0 = new_tab () in
   st0.address <- first;
   let tabs = ref [ st0 ] and cur = ref st0 in
@@ -3796,13 +3798,13 @@ let window first =
     let progress = Loader.new_progress () in
     st.fetching <- progress;
     let width = !page_width and height = !page_height in
-    let on_download _ = Mutex.protect lock (fun () -> became_downloads := n :: !became_downloads) in
+    let ended _ = Mutex.protect lock (fun () -> no_page := n :: !no_page) in
     ignore (Thread.create (fun () -> Loader.name_thread "page load";
         (* given to the window once parsed and styled (laid out here, for
            the width the window has now), before its scripts; an answer
            that is a download: saved, the page shown staying *)
         try
-          ignore (load ?post ~tab:st.tab_id ~progress ~on_download ?referrer ?user url
+          ignore (load ?post ~tab:st.tab_id ~progress ~on_download:ended ?referrer ?user url
                     ~committed:(fun () ->
                         (* the navigation commits (the HTML Standard: the
                            old document unloaded): the page it leaves runs
@@ -3815,7 +3817,13 @@ let window first =
                     ~early:(fun l ->
               ignore (layout_at l ~width ~height);
               Mutex.protect lock (fun () -> arrived := (n, l) :: !arrived)))
-        with Loader.Downloaded _ -> ()) ()) in
+        with
+        | Loader.Downloaded _ -> ()
+        (* (a failure: the navigation over, the page shown staying; not its
+           tab loading for good, the thread gone) *)
+        | e ->
+          Mynos.log (Printf.sprintf "ariadne: the page %s not loaded: %s\n" url (Printexc.to_string e));
+          ended ()) ()) in
   (* a hyperlink downloaded (its download attribute): bytes in hand (a
      blob's), a data: URL's, or fetched *)
   let download_link url name data =
@@ -4164,10 +4172,11 @@ let window first =
           | None -> let s = (try Display.call ui.Gui.window.Display.display Display.Info with _ -> (0, 0)) in screen_size := Some s; s in
        Atomic.set Dom_api.window_info (sw, sh, width, height));
       (* a page arrived: shown, if it is the one asked for last *)
-      (* navigations that became downloads: over (the page shown stays) *)
-      (let became = Mutex.protect lock (fun () -> let b = !became_downloads in became_downloads := []; b) in
+      (* navigations that ended without a page (downloads, failures): over
+         (the page shown stays) *)
+      (let over = Mutex.protect lock (fun () -> let b = !no_page in no_page := []; b) in
        List.iter (fun t -> match t.loading with
-           | Some (_, m) when List.mem m became ->
+           | Some (_, m) when List.mem m over ->
              t.loading <- None; t.arrival_scroll <- None;
              if not (t == !cur && ui.Gui.field = 1) then t.address <- t.shown.response.url
            | _ -> ()) !tabs);

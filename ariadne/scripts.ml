@@ -1462,6 +1462,29 @@ let start s =
 (* the scripts changed the tree since asked last *)
 let changed s = let c = s.dom.changed in s.dom.changed <- false; c
 
+(* contexts destroyed by a few threads, in turn, not each by a thread of
+   its own: a closed page's twenty-odd frames, all at once, filled jsd's
+   queue of connections (the kernel's ten) and kept it full, each asking
+   again a tenth of a second later (Js.destroy, busy); the next page's
+   Js.create found jsd busy for 3 s, and its load ended there, its tab
+   loading for good (npr.org left: mynos-uhtt) *)
+let destroying : Js.context Queue.t = Queue.create ()
+let destroyers = ref 0
+let max_destroyers = 4
+let destroy_later cx =
+  let more = Mutex.protect lock (fun () ->
+      Queue.push cx destroying;
+      !destroyers < max_destroyers && (incr destroyers; true)) in
+  if more then Loader.spawn "js destroy" (fun () ->
+      let rec next () =
+        match Mutex.protect lock (fun () ->
+            match Queue.take_opt destroying with
+            | None -> decr destroyers; None
+            | c -> c) with
+        | Some c -> (try Js.destroy c with _ -> ()); next ()
+        | None -> () in
+      next ())
+
 let rec close s =
   if not s.closed then begin
     s.closed <- true;
@@ -1470,16 +1493,17 @@ let rec close s =
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
     (* out of the tables first: a call of its running script fails at once
-       ("no such page": jsd then ends the run); its context destroyed in a
-       thread of its own (jsd serves one call at a time: it may be busy
-       with this very context's run, which the caller must not wait for) *)
+       ("no such page": jsd then ends the run); its context destroyed by
+       the destroyers' threads (destroy_later: jsd serves a runtime's calls
+       in turn, it may be busy with this very context's run, which the
+       caller must not wait for) *)
     s.dom.gone <- true;
     Dom_api.disown s.dom;
     s.dom.media_end ();
     Mutex.protect lock (fun () ->
         Hashtbl.filter_map_inplace (fun _ o -> match o with Some x when x == s -> Some None | _ -> Some o) ports);
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
-    if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
+    if s.cx.Js.id >= 0 then destroy_later s.cx
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -1497,7 +1521,7 @@ let set_realm_cx (cx : Js.context) sid id =
         int_of_string_opt id with
   | Some s, Some id -> s.cx <- { s.cx with Js.id }
   (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
-  | None, Some id -> Loader.spawn "js destroy" (fun () -> try Js.destroy { cx with Js.id } with _ -> ())
+  | None, Some id -> destroy_later { cx with Js.id }
   | _ -> ()
 
 let progress_of (s : session) = Mutex.protect lock (fun () -> Hashtbl.find_opt progresses s.sid)
