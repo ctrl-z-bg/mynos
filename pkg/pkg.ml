@@ -443,12 +443,27 @@ let inside name what p =
   if p = "" || not (Filename.is_relative p) || List.mem ".." parts then
     fail "%s: %s: not a path inside the package: %s" name what p
 
-(* the command lines of an installed package's services, from its .rc *)
+(* a service's line, of a spec's SERVICES or of a .rc after its word:
+   [manual] [-n NAME] PROGRAM ARGS (doc/decisions/service-management.md, 4):
+   whether it is off at boot by default, its name ("": its program's), its
+   command line *)
+let service_spec l =
+  let words = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) in
+  let manual, words = match words with "manual" :: w -> (true, w) | w -> (false, w) in
+  let named, argv = match words with "-n" :: n :: a -> (n, a) | a -> ("", a) in
+  (manual, named, argv)
+
+type service_line = { manual : bool; named : string; command : string }
+
+(* an installed package's services, from its .rc *)
 let service_lines name =
   match read (services_file name) with
   | text -> List.filter_map (fun l ->
-      if String.starts_with ~prefix:"start " l then Some (String.sub l 6 (String.length l - 6))
-      else None) (String.split_on_char '\n' text)
+      match String.index_opt l ' ' with
+      | Some i when (let w = String.sub l 0 i in w = "start" || w = "manual") ->
+        let _, named, argv = service_spec (String.sub l (i + 1) (String.length l - i - 1)) in
+        Some { manual = String.sub l 0 i = "manual"; named; command = String.concat " " argv }
+      | _ -> None) (String.split_on_char '\n' text)
   | exception Sys_error _ -> []
 
 (* the services it is a provider of: each with its command line *)
@@ -464,9 +479,11 @@ let provider_lines name =
 let choice_file service = Printf.sprintf "%s/%s.use" services_dir service
 let choice service = try String.trim (read (choice_file service)) with Sys_error _ -> ""
 
-let service_name line =
-  let f = Filename.basename (List.hd (String.split_on_char ' ' line)) in
-  Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
+let service_name { named; command; _ } =
+  if named <> "" then named
+  else
+    let f = Filename.basename (List.hd (String.split_on_char ' ' command)) in
+    Option.value (Filename.chop_suffix_opt ~suffix:".byte" f) ~default:f
 
 (* [ask line]: init's answer, or why not *)
 let ask_init ask line =
@@ -477,12 +494,13 @@ let ask_init ask line =
 
 (* those of a package that goes, or whose files are about to change *)
 let stop_services name =
-  List.iter (fun l ->
+  List.iter (fun sl ->
+      let l = sl.command in
       let running = match ask_init (fun _ -> Supervisor.list ()) l with
         | Ok infos -> List.exists (fun (i : Supervisor.info) -> i.command = l && i.pid <> 0) infos
         | Error _ -> false in
       match ask_init Supervisor.stop l with
-      | Ok _ when running -> say "pkg: %s: service %s stopped\n%!" name (service_name l)
+      | Ok _ when running -> say "pkg: %s: service %s stopped\n%!" name (service_name sl)
       | _ -> ()) (service_lines name);
   (* a provider: the next one serves, the system's at last *)
   List.iter (fun (n, l) ->
@@ -514,11 +532,19 @@ let say_provided service wanted infos =
 
 (* those of a package just installed: from their files as they are now *)
 let start_services name =
-  List.iter (fun l ->
-      let s = service_name l in
-      match ask_init Supervisor.restart l with
-      | Ok _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name s
-      | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name);
+  List.iter (fun sl ->
+      let s = service_name sl in
+      (* one off at boot by default: started only if turned on
+         (/etc/services) *)
+      let at_boot = not sl.manual ||
+                    (try List.exists (fun (d : Supervisor.detail) -> d.info.name = s && d.at_boot)
+                           (Supervisor.details ()) with _ -> false) in
+      if not at_boot then
+        say "pkg: %s: service %s, off at boot (service on %s; service start %s)\n%!" name s s s
+      else
+        match ask_init Supervisor.restart sl.command with
+        | Ok _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name s
+        | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name);
   List.iter (fun (n, l) ->
       match ask_init Supervisor.start l with
       | Ok infos -> say_provided n name infos
@@ -535,13 +561,19 @@ let write_services name dir m =
         if not (Sys.file_exists path) then fail "%s: %s is not in the package" name prog;
         path :: args
       | [] -> fail "%s: an empty service" name) in
+  let manual = List.map (fun l ->
+      match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+      | n :: (_ :: _ as argv) ->
+        Printf.sprintf "manual -n %s %s\n" n
+          (String.concat " " (List.hd (lines [ String.concat " " argv ])))
+      | _ -> fail "%s: manual_services: NAME PROGRAM ARGS: %s" name l) m.manual_services in
   let provided = List.map (fun l ->
       match String.index_opt (String.trim l) ' ' with
       | Some i -> let l = String.trim l in
         (String.sub l 0 i, String.sub l i (String.length l - i))
       | None -> fail "%s: provides: no program: %s" name l) m.provides in
   let text =
-    List.map (fun a -> "start " ^ String.concat " " a ^ "\n") (lines m.services)
+    List.map (fun a -> "start " ^ String.concat " " a ^ "\n") (lines m.services) @ manual
     @ List.map2 (fun (n, _) a -> Printf.sprintf "provide %s %s\n" n (String.concat " " a))
       provided (lines (List.map snd provided)) in
   if text <> [] then begin
@@ -642,7 +674,8 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
       match installed d with
       | Some (v, _) when compare_versions v (find d).version >= 0 && outdated d = None ->
         (* there: its services too, if they were stopped *)
-        List.iter (fun l -> ignore (ask_init Supervisor.start l)) (service_lines d)
+        List.iter (fun sl -> if not sl.manual then ignore (ask_init Supervisor.start sl.command))
+          (service_lines d)
       | _ ->
         say "pkg: %s needs %s\n%!" name d;
         install ~source ~chain:(name :: chain) ~why:`Needed d) e.depends;
@@ -715,7 +748,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
              name e.version e.mynos (Mynos.version ())
              (Option.get refused));
         (* a service runs from the package's directory *)
-        if m.services <> [] then write bytecode (read target);
+        if m.services <> [] || m.manual_services <> [] then write bytecode (read target);
         `Compiled
       end) m.progs in
   (* each command: a script that runs the program (which tells the

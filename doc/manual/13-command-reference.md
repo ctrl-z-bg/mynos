@@ -1527,39 +1527,64 @@ mynos:/home/user$ gui
 
 ### SERVICE
 
-**Purpose** The services `init` supervises: lists, starts, stops,
-restarts them.
+**Purpose** The services `init` supervises: lists them, starts, stops and
+restarts them, chooses what starts at boot, shows what each wrote.
 
 **Syntax**
 
 ```
-service
+service [list]
+service status NAME
 service start|stop|restart NAME...
+service on|off|default [-f] NAME...
+service log [NAME [LINES]]
 ```
 
 **Type** Built in.
 
-**Description** Without arguments, a line for each service: its name
-(its program's file), its pid, its state (`running`; `ended`, by itself;
-`stopped`; `failed`), the package it is of (`-`: the system's) and its
-command line. `start` starts one that is not running and waits until it
-is ready; `stop` ends a package's, until it is started again or the next
-boot; `restart` ends one and starts it again from its file. The system's
-services can be restarted, not stopped; the drivers, neither. A service with
-more than one provider (`js`: PKG, `pkg use`) has a line for each: one is
-`running`, the others `standby`, or `next` (its turn, once the service is
-restarted); `restart js` changes to it, and the pages open lose their
-scripts. A package's
-scripts use it too. Status 1 if `init` refuses, with its reason.
+**Description** Without arguments (or `list`), a line for each service:
+its name, its state (`running`; `ended`, by itself; `stopped`; `failed`;
+`off`, not started at boot), whether it starts at boot (`always`: an
+essential one; `on`; `off`), its pid, how long it has run, how many times
+`init` started it again, and its package (`-`: the system's). `status`
+says all of it for one, with its command line, its memory and what it
+needs and what needs it. `start` starts one that is not running and waits
+until it is ready; `stop` ends it, until it is started again or the next
+boot; `restart` ends one and starts it again from its file.
+
+The boot has two phases (`/sbin/init.rc`'s `await disk`): the first,
+before the disk, is essential (mountd, consoled, the disks' drivers,
+fatfs, secretsd, logd...) and so is the shell: they are restarted, never
+stopped nor turned off. The drivers are turned on or off at boot only.
+`on` and `off` choose whether one starts at boot, from the next boot, in
+`/etc/services` (lines `on NAME`, `off NAME`); `default` takes its line
+out. Stopping or turning off a service that others need (`needs`
+lines of `init.rc`: `uvcd` needs `usbd`, `httpd` `netd`...) asks first;
+`-f` does not ask. A package's service may be off at boot by default
+(nettools's `sshd` and `ipcd`).
+
+`log` lists the services that wrote something this boot; with a name, its
+last lines (all that are kept, 300, or LINES): its messages in the
+kernel's log, what it wrote on its output, and `init`'s lines about it.
+`logd` keeps them, and writes them to `/var/log/services/NAME.log`.
+
+A service with more than one provider (`js`: PKG, `pkg use`) has a line
+for each: one is `running`, the others `standby`, or `next` (its turn,
+once the service is restarted); `restart js` changes to it, and the pages
+open lose their scripts. A package's scripts use it too. Status 1 if
+`init` refuses, with its reason.
 
 **Examples**
 
 ```
 service
-service restart llmd
+service status httpd
+service off uvcd
+service on sshd; service start sshd
+service log netd 20
 ```
 
-**See also** KILL, PKG, PS; appendix E.17.
+**See also** KILL, LOG, PKG, PS; appendix E.17; the Services window's Manage tab (10.8).
 
 ---
 

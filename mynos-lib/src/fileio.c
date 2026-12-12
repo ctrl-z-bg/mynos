@@ -196,6 +196,22 @@ static int service_port(const char * name, struct svc * cache)
 
 static struct svc console_cache = { -2, 0 };
 
+/* a service's output (doc/decisions/service-management.md, 6): init starts
+   the second phase's services and the packages' with MYNOS_SVCOUT naming
+   logd's console service, which gets the output of fds 1 and 2, and only
+   that. The variable is taken out of the environment at start, so that the
+   service's children (displayd's windows, a service's helpers) do not
+   inherit it: theirs is their own console */
+static char svcout[32];
+static struct svc svcout_cache = { -2, 0 };
+
+__attribute__((constructor)) static void take_svcout(void)
+{
+  const char * v = getenv("MYNOS_SVCOUT");
+  if (v && v[0] && strlen(v) < sizeof svcout) strcpy(svcout, v);
+  if (v) unsetenv("MYNOS_SVCOUT");
+}
+
 /* the console: the service "console" (consoled), or the one the
    environment names (MYNOS_CONSOLE: a terminal window, doc/decisions/
    gui.md), which then gets the output of fds 1 and 2 too */
@@ -1450,6 +1466,13 @@ ssize_t write(int fd, const void * buf, size_t count)
   if (slot < 0 && (fd == 1 || fd == 2) && console_owns_output() &&
       service_port(console_name(), &console_cache) >= 0)
     return console_write(console_cache.port, buf, count);
+  /* a service's output, to logd (its fds 1 and 2 not redirected); logd
+     not there: the screen, as before */
+  if (slot < 0 && (fd == 1 || fd == 2) && std && svcout[0] &&
+      service_port(svcout, &svcout_cache) >= 0) {
+    ssize_t n = console_write(svcout_cache.port, buf, count);
+    if (n >= 0) return n;
+  }
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
   if (files[slot].track) {

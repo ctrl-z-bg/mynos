@@ -88,7 +88,7 @@ SBIN = ../init/init.byte init.rc mountd consoled netd displayd soundd imaged med
 	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte
+	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/logd/logd.byte
 
 BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
@@ -117,7 +117,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
 	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/cpus.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
-	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
+	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/svclog.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
 	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi
 
 SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/screen.html \

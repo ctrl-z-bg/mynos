@@ -77,7 +77,7 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in "$@"; do
     NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
+    SERVICES= MANUAL_SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
     MIN_MYNOS= GENERATION= REVISION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||

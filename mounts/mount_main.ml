@@ -96,6 +96,8 @@ let run_confined profile args =
   run_in (call (Mount.Confine (profile, vs))) cmd
 
 let () =
+  (* named after the command (umount, ns, df), not mount (mynos-32ji) *)
+  (try Thread_info.set_name name with _ -> ());
   match name, args with
   | "mount", [] -> show_table ()
   | "mount", ([ service; path ] | [ "-r"; service; path ] as a) ->

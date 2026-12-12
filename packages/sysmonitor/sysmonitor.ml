@@ -68,7 +68,10 @@ let sample st =
       if pid = 0 then None
       else match Mynos.process_stats pid with
         | s -> Some (p, s)
-        | exception Mynos.Error _ -> None) (Mynos.processes ()) in
+        | exception Mynos.Error _ -> None)
+      (* each shown as its main thread names it: the command a program of
+         many runs (mynos-32ji) *)
+      (List.map (fun p -> { p with Mynos.name = Thread_info.shown_name p }) (Mynos.processes ())) in
   st.rows <- List.map (fun ((p : Mynos.process), (s : Mynos.process_stats)) ->
       let pid = p.p_pid in
       let faults = s.faults_alloc + s.faults_cow in

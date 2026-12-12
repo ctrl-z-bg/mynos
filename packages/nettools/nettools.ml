@@ -15,7 +15,11 @@ let commands : (string * (string list -> unit)) list = [
 let () =
   let run cmd rest =
     match List.assoc_opt cmd commands with
-    | Some main -> main rest; exit 0
+    | Some main ->
+      (* named after the command (sshd, ipcd), not nettools, in ps and the
+         System window (the main thread's name is the process's: mynos-32ji) *)
+      (try Thread_info.set_name cmd with _ -> ());
+      main rest; exit 0
     | None -> prerr_endline ("nettools: no command " ^ cmd); exit 2 in
   match List.tl (Array.to_list Sys.argv) with
   | script :: rest when String.contains script '/'

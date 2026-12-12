@@ -35,7 +35,10 @@ let sample () =
       if p.p_pid = 0 then None
       else match Mynos.process_stats p.p_pid with
         | s -> Some (p, s)
-        | exception Mynos.Error _ -> None) (Mynos.processes ()) in
+        | exception Mynos.Error _ -> None)
+      (* each shown as its main thread names it: the command a program of
+         many runs (mynos-32ji) *)
+      (List.map (fun p -> { p with Mynos.name = Thread_info.shown_name p }) (Mynos.processes ())) in
   { k; procs; cpus }
 
 (* the load between two samples: all the processors' (their average) and

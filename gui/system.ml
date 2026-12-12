@@ -21,6 +21,8 @@ type node = {
   key : int;                  (* its box: the pid; a ghost's, -pid-1 *)
   pid : int;
   name : string;
+  prog : string;              (* the kernel's name, its program's (name: as
+                                 its main thread is named, mynos-32ji) *)
   layer : layer;
   names : string list;        (* the names it registered *)
   threads : int;
@@ -135,7 +137,11 @@ let poll st =
             if o = p.p_pid then Some n else None) st.registered) in
         let old = Hashtbl.find_opt st.nodes p.p_pid in
         Hashtbl.replace st.nodes p.p_pid
-          { key = p.p_pid; pid = p.p_pid; name = display_name p.p_pid p.name;
+          { key = p.p_pid; pid = p.p_pid;
+            (* the command a program of many runs, as its main thread is
+               named (mynos-32ji) *)
+            name = display_name p.p_pid (Thread_info.shown_name p);
+            prog = display_name p.p_pid p.name;
             layer = classify ~io:p.p_io ~parent:p.parent ~names ~name:p.name; names;
             threads = p.threads; parent = p.parent; alive = true;
             born = (match old with Some o -> o.born | None -> if first then 0. else now);
@@ -256,7 +262,7 @@ let record st command =
    other processes): its box's key; otherwise a ghost's *)
 let live_match st r pid =
   match Hashtbl.find_opt st.nodes pid with
-  | Some n -> n.alive && n.name = display_name pid (Tracer.program r pid)
+  | Some n -> n.alive && n.prog = display_name pid (Tracer.program r pid)
   | None -> false
 
 let key_of st pid =
@@ -283,7 +289,7 @@ let ghosts st =
           let name = display_name pid (Tracer.program r pid) in
           let layer = if List.mem name known_driver then Drivers
             else if Hashtbl.mem served pid then Services else Programs in
-          { key = - pid - 1; pid; name; layer; names = []; threads = 0; parent = -1;
+          { key = - pid - 1; pid; name; prog = name; layer; names = []; threads = 0; parent = -1;
             alive = false; born = 0.; died = neg_infinity; lang = "" } :: acc) pids []
 
 (* ---- layout ---- *)

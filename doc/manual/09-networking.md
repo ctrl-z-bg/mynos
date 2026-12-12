@@ -426,6 +426,10 @@ sshd: made the host key /etc/secrets/ssh/ssh_host_ed25519_key
 sshd: listening on port 22, host key SHA256:bfT8pBMN...
 ```
 
+`sshd &` runs it from this shell; `service start sshd` has `init` run it
+(started again if it ends, its output kept: `service log sshd`), and
+`service on sshd` at each boot (chapter 13, SERVICE). The same for `ipcd`.
+
 `/etc/secrets/ssh/passwd` has a line `USER PASSWORD` for each user, in clear
 for now: whoever can read the disk can read it.
 `/etc/secrets/ssh/authorized_keys` takes OpenSSH's public lines (`ssh-ed25519
