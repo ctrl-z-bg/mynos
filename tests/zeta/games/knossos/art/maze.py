@@ -10,7 +10,7 @@ N, ENTRANCE, LABS = 8, 63, 8
 NLOCKS = 2
 EAST, SOUTH, UNSEEN = 64, 128, 63
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
-SKELETON, PITHOS, LAMP = 18, 20, 21
+SKELETON, PITHOS, LAMP, ALTAR = 18, 20, 21, 22
 QUART = [1, 2, 4, 5]
 CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
 BEHIND = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456]
@@ -91,9 +91,17 @@ class Maze:
             while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
             self.frescoes[k] = o
         self.gates()
+        # Hermes's altar (labyrinth.zt's): anywhere but the entrance, his
+        # chamber, a gate's rooms, a fresco's; his idol in the jar farthest
+        a = g.randn(64)
+        while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 63
+        self.altar = a
+        self.idol = 255; fj = 0
         cand = [0] * 64
         for r in range(64):
-            if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
+            if r not in (ENTRANCE, lair):
+                if self.furnish(r)[1] is not None: cand[r] = 1
+                if self.jar and r != a and self.apart(r, a) > fj: fj, self.idol = self.apart(r, a), r
         labs = []
         md = [self.apart(r, ENTRANCE) for r in range(64)]
         for k in range(LABS):
@@ -157,6 +165,11 @@ class Maze:
                     self.lock[k] = 255; self.lever[k] = 255
                 i += 1
             if self.lock[k] == 255: at = n
+    def gated(self, r):
+        for k in range(NLOCKS):
+            if self.lock[k] == 255: continue
+            if r in (self.lock[k], self.lock[k] - (1 if self.lockw[k] == 1 else N), self.lever[k]): return True
+        return False
     def reserved(self, r):
         u = 0
         for k in range(NLOCKS):
@@ -211,7 +224,7 @@ class Maze:
             return None
         shade = near = clear = solid = 0
         lever = any(self.lever[k] == r for k in range(NLOCKS))
-        items = []; top = None
+        items = []; top = None; self.jar = self.alt = None
         n = g.randn(4)
         if n == 3: n = 1
         keep = 0x3600 if lever else 0x400
@@ -221,6 +234,11 @@ class Maze:
             used[0] |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
             x, y = QUART[c & 3], QUART[c >> 2]
             items += [(x, y, 0, COLUMN), (x, y, 1, 11), (x, y, 2, 6)]
+        if r == getattr(self, 'altar', 255):
+            c = free(shade | near)
+            if c is not None:
+                shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+                self.alt = (QUART[c & 3], QUART[c >> 2]); items.append(self.alt + (0, ALTAR))
         n = g.randn(5, const=False)
         if n > 1: n -= 1
         for _ in range(n):
@@ -255,6 +273,7 @@ class Maze:
                 c = free(clear | shade)
                 if c is not None:
                     shade |= BEHIND[c]
+                    if b == PITHOS: self.jar = (QUART[c & 3], QUART[c >> 2])
                     items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         return items, top
     def draw(self):
@@ -284,4 +303,4 @@ if __name__ == '__main__':
                 print(s); print(m.draw()); break
     else:
         m = Maze(int(sys.argv[1]))
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol)

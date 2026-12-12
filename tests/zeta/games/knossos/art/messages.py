@@ -82,6 +82,11 @@ MSGS = [
     ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
     # the bones' close-up (the owner's, mynos-4zav.26)
     ('M_RESPECT', [['MY RESPECTS TO YOU.']]),
+    # Hermes's altar, his idol, the other jars (mynos-4zav.26)
+    ('M_ALTAR', [['THE ALTAR IS EMPTY.', 'IT AWAITS ITS GOD.']]),
+    ('M_IDOL', [['INSIDE: A GOLDEN HERMES.', 'HE BELONGS SOMEWHERE.']]),
+    ('M_EMPTY', [['EMPTY.'], ['ONLY DUST.'], ['NOTHING. GNAWED CLEAN.']]),
+    ('M_HERMES', [['GUIDE OF TRAVELLERS,', 'SPEED MY WAY HOME']]),
 ]
 
 def lay(parts):

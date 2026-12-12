@@ -161,7 +161,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_start_room:23
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 22
+# expect peek: zi_rbuf+102 23
 # expect peek: g_room 23
 # expect peek: g_ey 82
 # scenario: lever
@@ -219,6 +219,46 @@
 # expect scene: Bones
 # expect peek: g_at_bones 1
 # expect peek: g_room 5
+# scenario: idol
+# Seed 1782's idol: in room 48's jar, at (4, 2) (art/maze.py). Theseus put
+# west of it, against it: SPACE, the jar searched, the idol found (no
+# jump); the caduceus top left (the last frame).
+# frames: 320
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:48
+# poke: 250:f_Hero_wx:52
+# poke: 250:f_Hero_wy:36
+# poke: 250:f_Hero_shown:0
+# input: 60:SPACE 66: 270:SPACE 276:
+# expect peek: g_idol_room 48
+# expect peek: g_altar_room 14
+# expect peek: g_has_idol 1
+# scenario: altar
+# Seed 1782's altar: room 14, at (5, 1). Theseus with the idol (a poke)
+# put west of it, against it: SPACE, the idol set, Hermes's close-up.
+# frames: 340
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:14
+# poke: 250:f_Hero_wx:67
+# poke: 250:f_Hero_wy:17
+# poke: 250:f_Hero_shown:0
+# poke: 250:g_has_idol:1
+# input: 60:SPACE 66: 270:SPACE 276:
+# expect scene: Hermes
+# expect peek: g_idol_set 1
+# scenario: swift
+# The escape with Hermes's idol set (a poke): Theseus quicker, 3 units a
+# frame.
+# frames: 200
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 70:g_idol_set:1
+# input: 60:SPACE 66:
+# expect scene: Escape
+# expect peek: g_swift 3
 # scenario: scroll
 # Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
@@ -444,6 +484,9 @@ var oy: u8 = 50
 var came: u8[65]
 var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
+var has_idol: bool = false                  # Hermes's idol found (in its jar)
+var idol_set: bool = false                  # set on his altar: the escape quicker
+var swift: u8 = 2                           # Theseus's units a frame (3 in the escape, the idol set)
 var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
@@ -471,12 +514,13 @@ const KO = 3
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
 # first, under the higher). Slide 3: his side caught on a jamb or a
 # column by 3 units or less (of his 14), he sidesteps round it
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2 slot 4 slide 3 bank 4:
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed swift slot 4 slide 3 bank 4:
     ko: u8
     update:
         if ko == 0:
-            if pressed fire and pull():
-                return
+            if pressed fire:
+                if pull(): return
+                if seek(): return
             act_()
             return
         if ko - left >= KO:
@@ -565,6 +609,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if first and r == ENTRANCE: say(M_PALACE)
         elif first and has_fresco(r): say(M_FRESCO)
         elif first and gate_of[r] & 0x30 != 0: say(M_MECHANISM)
+        elif first and r == altar_room: say(M_ALTAR)
         elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
         # what the room holds (the owner's): a scroll, a hero's bones
         elif first and scr != 255: say(M_KNOWLEDGE)
@@ -849,6 +894,9 @@ proc hud() bank 4:
         icon(21, icons.spool)
         color light_red on black
         number 24, 1, spool digits 2
+    if has_idol:
+        for k in 0 .. 18:
+            if CADU[k] != 0: tile k % 3, 3 + k // 3, CADU[k]
     icon(27, icons.head)
     color cyan on black
     number 30, 1, lives digits 1
@@ -861,6 +909,9 @@ proc new_game() bank 4:
     lives = 3
     escaping = false
     short = false
+    has_idol = false
+    idol_set = false
+    swift = 2
     msg = 0
     scrolls_got = 0
     wisdom = 0
@@ -904,6 +955,7 @@ screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
 scene Play music labyrinth_m bank 4:
     enter:
         icons.load()
+        cadu.load()
         scrolls.load()
         if not hero.alive: spawn Hero()
         if back_x != 0:
@@ -1037,9 +1089,11 @@ proc fallen() bank 4:
 scene Escape music escape_m bank 4:
     enter:
         icons.load()
+        cadu.load()
         scrolls.load()
         music volume 15
         escaping = true
+        if idol_set: swift = 3              # Hermes's gift: quicker feet
         left = SECONDS
         last_t = ticks
         if not hero.alive: spawn Hero()
@@ -1193,6 +1247,36 @@ proc pull() -> bool bank 4:
     sound ratchet priority 2
     say(M_GATE)
     return true
+
+# SPACE against a jar: searched (Hermes's idol in one), or against his
+# altar: the idol set on it (his close-up), the escape quicker; true if
+# so (no jump then). Not in the escape
+proc seek() -> bool bank 0:
+    if escaping: return false
+    if by(jar_x, jar_y):
+        if room == idol_room and not has_idol:
+            has_idol = true
+            hud()
+            say(M_IDOL)
+        else: say(M_EMPTY + rand(M_EMPTY_N))
+        return true
+    if by(alt_x, alt_y) and not idol_set:
+        if not has_idol:
+            say(M_ALTAR)
+            return true
+        idol_set = true
+        back_x = hero.wx
+        back_y = hero.wy
+        go Hermes
+        return true
+    return false
+
+# Theseus on the floor, against cell (x, y) (or nearly: 2 units)
+proc by(x: u8, y: u8) -> bool bank 0:
+    if x == 255 or hero.wz != 0: return false
+    let cx: u8 = 16 * x
+    let cy: u8 = 16 * y
+    return hero.wx + W + 2 > cx and hero.wx < cx + 18 and hero.wy + W + 2 > cy and hero.wy < cy + 18
 
 # against the sign of this room's gate (along its wall, before it): the
 # gate's number, + 16 if he pushes on it (255: not)
@@ -1502,6 +1586,16 @@ screen Plan:
 screen Fresco picture "knossos/fresco.png" data 1 bank 4:
     enter:
         set_msg(M_FRESCO)                   # (the room's words, the owner's), all at once
+        m_shown = 255
+        show_msg()
+    after 500 or fire after 25: go Play
+
+# Hermes's idol set on his altar: his close-up (the owner's picture,
+# 2026-12-12: a quarter of the screen, kept in bank 0), "GUIDE OF
+# TRAVELLERS, SPEED MY WAY HOME", and back where he stood
+screen Hermes picture "knossos/hermes.png" data 6 bank 4:
+    enter:
+        set_msg(M_HERMES)
         m_shown = 255
         show_msg()
     after 500 or fire after 25: go Play

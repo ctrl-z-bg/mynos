@@ -337,6 +337,47 @@ def lamp():
     for (x, y) in ((15, 6), (16, 6), (15, 7), (16, 5)): g[y][x] = '-'
     return g
 
+# Hermes's altar (mynos-4zav.26, the owner's: a solid block, as altars
+# are, wings standing out from its sides): a block narrower than the cell
+# (x 9..22), its top dark and rimmed, its lit face ink with a moulding,
+# the other hatched; a wing from each upper side, rising out to the
+# cell's edges, its feathers notched (solid: the block, inset 1)
+ALTAR_WING = [
+    "XX..........",
+    "XXX.........",
+    ".XXX........",
+    "X-XXX.......",
+    "XX-XXX......",
+    ".XX-XXX.....",
+    "X.XX-XXX....",
+    "XX.XX-XXX...",
+    ".XX.XX-XXX..",
+    "X.XX.XX-XXX.",
+    "XX.XX.XX-XXX",
+    ".XX.XX.XXXXX",
+    "..XX.XX.XXXX",
+    "....XX.XXXXX",
+    "......XXXXX.",
+]
+def altar():
+    g = grid()
+    cx, hw, ty, body = 15.5, 7, 15, 8
+    hh = hw / 2
+    for x in range(9, 23):
+        d = abs(x + .5 - cx) / hw
+        yt = int(round(ty - hh * (1 - d))); yn = int(round(ty + hh * (1 - d)))
+        for y in range(yt, yn + 1):
+            g[y][x] = 'X' if y in (yt, yn) or x in (9, 22) else '-'
+        for y in range(yn + 1, yn + body + 1):
+            k = y - yn
+            edge = (y == yn + body) or x in (9, 22)
+            if x < 16: g[y][x] = '-' if k == 2 and not edge else 'X'
+            else: g[y][x] = 'X' if edge or k == 2 or y % 2 else '-'
+    for j, row in enumerate(ALTAR_WING):
+        for i, c in enumerate(row):
+            if c != '.': g[j][i] = c; g[j][31 - i] = c
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -388,12 +429,13 @@ print(out('maze', maze))
 print(out('horns', horns()))
 print(out('thread_sw', thread_turn('sw'), True))
 print(out('thread_se', thread_turn('se'), True))
-# decorations (mynos-4zav.23): 18 to 21 (labyrinth.zt's SKELETON, PITHOS,
-# LAMP), before the painted ones (the engine wants those last)
+# decorations (mynos-4zav.23): 18 to 22 (labyrinth.zt's SKELETON, PITHOS,
+# LAMP, ALTAR), before the painted ones (the engine wants those last)
 print(out('skeleton', skeleton(), True))
 print(out('skeleton_r', skeleton(True), True))
 print(out('pithos', pithos(), inset=3))                # 10.7
 print(out('lamp', lamp(), inset=4))                    # 7.8 (its foot, its bowl)
+print(out('altar', altar(), inset=1))                  # 22: Hermes's (14 across, its wings not solid)
 # the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
 # faces (the north wall's, as seen), three across, two courses: 16 x 12
 # each, the engine painting them over the ashlar as it draws them

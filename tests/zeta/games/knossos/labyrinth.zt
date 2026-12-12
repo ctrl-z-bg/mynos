@@ -42,17 +42,18 @@ const UNSEEN = 63                           # its distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 22                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 23                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 3
-const GATE_HIL = 28                         # blocks.txt's gates: the upper course, the lower, on the
-const GATE_LOL = 29                         # left faces (the north wall, a south doorway), the right
-const GATE_HIR = 30                         # (the west wall, an east doorway)
-const GATE_LOR = 31
-const SIGN_N = 32                           # the signs (painted by the game): the north wall's, the west's
-const SIGN_W = 33
+const GATE_HIL = 29                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 30                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 31                         # (the west wall, an east doorway)
+const GATE_LOR = 32
+const SIGN_N = 33                           # the signs (painted by the game): the north wall's, the west's
+const SIGN_W = 34
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
+const ALTAR = 22                            # Hermes's, with its wings (mynos-4zav.26)
 # the cells seen right behind a cell off the cross (QUART x QUART: x - 1,
 # y - 1, both, on its side of the cross), right in front of it; those by a
 # cell of the cross (behind and in front); the front row (x or y 5: the
@@ -79,6 +80,12 @@ var shade: u16                          # behind something solid: nothing flat t
 var near: u16                           # by something solid: no spikes, no pit
 var clear: u16                          # by something flat: nothing solid (the jar, the lamp)
 var solid: u16                          # a column or a larnax there
+var altar_room: u8 = 255                    # Hermes's altar's room (mynos-4zav.26)
+var idol_room: u8 = 255                     # the room whose jar holds his idol (255: none)
+var jar_x: u8 = 255                         # the room furnished last: its jar's cell (255: none)
+var jar_y: u8 = 0
+var alt_x: u8 = 255                         # its altar's (255: none)
+var alt_y: u8 = 0
 var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[3]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
@@ -168,6 +175,14 @@ proc labyrinth() bank 0:
         while o == ENTRANCE or o == lair or has_fresco(o): o = (o + 1) & 63
         fresco_room[k] = o
     gates()
+    # Hermes's altar (mynos-4zav.26): anywhere but the entrance, his
+    # chamber, a gate's rooms and a fresco's; his idol (below) in the jar
+    # farthest from it
+    let a: u8 = rand(64)
+    while a == ENTRANCE or a == lair or gate_of[a] != 0 or has_fresco(a): a = (a + 1) & 63
+    altar_room = a
+    idol_room = 255
+    let fj: u8 = 0
     # the labryses: each in the room farthest from the others and the
     # entrance (rooms apart, across and down), the farther from him the
     # better; on a larnax (came[r]: 1 if the room has one free on top)
@@ -176,6 +191,9 @@ proc labyrinth() bank 0:
         if r != ENTRANCE and r != lair:
             furnish(r, false)
             if top_x != 255: came[r] = 1
+            if jar_x != 255 and r != altar_room and apart(r, altar_room) > fj:
+                fj = apart(r, altar_room)
+                idol_room = r
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
     for r in 0 .. 64: md[r] = apart(r, ENTRANCE)
@@ -468,6 +486,8 @@ proc way(r: u8) -> u8 bank 0:
 # else only top_x, top_y, top_z: its first larnax free on top, 255 none)
 proc furnish(r: u8, put: bool) bank 0:
     top_x = 255
+    jar_x = 255
+    alt_x = 255
     bones = false
     if r == lair:
         if put:
@@ -510,6 +530,14 @@ proc furnish(r: u8, put: bool) bank 0:
                 palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
                 palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
                 palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
+    # Hermes's altar: in sight, before the rest (seek: its place)
+    if r == altar_room:
+        let c: u8 = free(shade | near)
+        if c != 255:
+            marks(c, 42)
+            alt_x = QUART[c & 3]
+            alt_y = QUART[c >> 2]
+            if put: palace.set(alt_x, alt_y, 0, ALTAR)
     # larnakes, up to three, some stacked (none right behind another, nor
     # right before one: its labrys in sight)
     n = rand(5)
@@ -558,7 +586,9 @@ proc furnish(r: u8, put: bool) bank 0:
         let c: u8 = free(clear | shade)
         if c != 255:
             marks(c, 2)                     # (the lamp not hidden behind it)
-            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
+            jar_x = QUART[c & 3]
+            jar_y = QUART[c >> 2]
+            if put: palace.set(jar_x, jar_y, 0, PITHOS)
     if rand(4) == 0:
         let c: u8 = free(clear | shade)
         if c != 255 and put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)

@@ -403,7 +403,8 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 
 (* an actor of an isometric world (SPEC C14, mynos-ovtn.1): `actor Hero
    iso walker picture P [height h] [foot f] [x X y Y z Z] [speed n]
-   [jump j] [slot k] [slide s]`: its place in the world's units (wx, wy, wz), and
+   [jump j] [slot k] [slide s]` (speed: a number or a variable's
+   name): its place in the world's units (wx, wy, wz), and
    act_(): the stick moves it along x and y where its box is free, fire
    jumps it (j frames, 2 units each) from what it stands on, it falls
    onto what is under it, and it is placed in the world (object k) when
@@ -420,7 +421,12 @@ let iso_actor decls dline (a : actor) =
   if a.amax <> None then err dline "%s: an iso walker is a singleton, for now" a.aname;
   let pic = match List.assoc_opt "picture" a.aopts with
     | Some (Some { e = Name p; _ }) -> p | _ -> err dline "%s: iso walker picture P (an object's picture of %s)" a.aname w in
-  let h = num "height" 20 and f = num "foot" 12 and speed = num "speed" 1 and jump = num "jump" 10 and slot = num "slot" 0 in
+  (* speed n, or speed V: a variable's units a frame (as the game sets it:
+     Knossos's escape, quicker with Hermes's idol on his altar) *)
+  let speed = match List.assoc_opt "speed" a.aopts with
+    | Some (Some { e = Name v; _ }) -> v
+    | _ -> string_of_int (num "speed" 1) in
+  let h = num "height" 20 and f = num "foot" 12 and jump = num "jump" 10 and slot = num "slot" 0 in
   if slot < 0 || slot > 7 then err dline "%s: slot 0 to 7" a.aname;
   (* turns: P is the first of four pictures, one for each way it faces: +y
      (down-left on the screen), +x (down-right), -x (up-left), -y
@@ -524,7 +530,7 @@ let iso_actor decls dline (a : actor) =
     pace: u8
     proc act_():
         moved = not shown%s
-        repeat %d:%s%s%s%s
+        repeat %s:%s%s%s%s
         if pressed fire and up == 0 and wz == %s.floor(wx, wy, wz, %d, %d): up = %d
         if up > 0:
             up -= 1
