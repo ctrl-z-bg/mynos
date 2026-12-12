@@ -337,21 +337,32 @@ let layout shift nodes =
         ns) [ Programs; Services; Drivers ];
   pos
 
-(* the row of [key]'s box scrolled, if need be, so that it shows *)
-let reveal shift nodes key =
-  match List.find_opt (fun n -> n.key = key) nodes with
-  | None -> ()
-  | Some node ->
-    let ns, per_line, w, _ = row node.layer nodes in
-    let rec index i = function
-      | [] -> None | n :: _ when n.key = key -> Some i | _ :: rest -> index (i + 1) rest in
-    match index 0 ns with
-    | None -> ()
-    | Some i ->
-      let x = (i mod per_line) * (w + 8) and r = row_index node.layer in
-      let avail = right - left in
-      if x < shift.(r) then shift.(r) <- x
-      else if x + w > shift.(r) + avail then shift.(r) <- x + w - avail
+(* the rows of [keys]' boxes scrolled, if need be, so that they show: all
+   of a row's at once when they fit, the last one's otherwise (a call's
+   server, its client named at the row's end) *)
+let reveal shift nodes keys =
+  let place key =
+    match List.find_opt (fun n -> n.key = key) nodes with
+    | None -> None
+    | Some node ->
+      let ns, per_line, w, _ = row node.layer nodes in
+      let rec index i = function
+        | [] -> None | n :: _ when n.key = key -> Some i | _ :: rest -> index (i + 1) rest in
+      Option.map (fun i -> (row_index node.layer, (i mod per_line) * (w + 8), w)) (index 0 ns) in
+  let places = List.filter_map place keys in
+  let avail = right - left in
+  List.iter (fun r ->
+      match List.filter (fun (r', _, _) -> r' = r) places with
+      | [] -> ()
+      | mine ->
+        let lo = List.fold_left (fun m (_, x, _) -> min m x) max_int mine
+        and hi = List.fold_left (fun m (_, x, w) -> max m (x + w)) 0 mine in
+        let lo, hi =
+          if hi - lo <= avail then (lo, hi)
+          else let _, x, w = List.nth mine (List.length mine - 1) in (x, x + w) in
+        if lo < shift.(r) then shift.(r) <- lo
+        else if hi > shift.(r) + avail then shift.(r) <- hi - avail)
+    [ 0; 1; 2 ]
 
 let device_box i =
   let n = Array.length devices in
@@ -437,13 +448,13 @@ let () =
           st.shift.(r) <- max 0 (min (max_shift layer nodes) st.shift.(r)))
         [ Programs; Services; Drivers ];
       if st.step >= 0 && st.step < Array.length st.steps then
-        List.iter (fun pid -> reveal st.shift nodes (key_of st pid))
+        reveal st.shift nodes (List.map (key_of st)
           (match st.steps.(st.step) with
            | Call c -> [ c.client; c.server ]
            | Irq e -> [ e.pid ]
            | Born e -> [ e.pid; e.peer ]
            | Ended e -> [ e.pid ]
-           | _ -> []);
+           | _ -> []));
       let pos = layout st.shift nodes in
       let node_of key = List.find_opt (fun n -> n.key = key) nodes in
       (* the header *)
@@ -602,8 +613,21 @@ let () =
           if st.shift.(r) < max_shift layer nodes then tab (right - 14) ">")
         [ Programs; Services; Drivers ];
       (* the step: its arrows *)
+      (* a box scrolled out of its row: its end of an arrow at the row's
+         arrow tab, its name above the kernel at that side *)
       let centre pid = match Hashtbl.find_opt pos (key_of st pid) with
-        | Some (x, y, w, h) -> Some (x + w / 2, y + h)
+        | Some (x, y, w, h) ->
+          let c = x + w / 2 in
+          if c >= left && c < right then Some (c, y + h)
+          else begin
+            let name = match node_of (key_of st pid) with
+              | Some n -> Printf.sprintf "%s(%d)" n.name pid | None -> string_of_int pid in
+            let tw = 8 * Gfx.cells name + 8 in
+            let tx = if c < left then left + 16 else right - 16 - tw in
+            Gfx.fill g tx (kernel_y - 24) tw 20 0xFFF4E0;
+            ignore (Gfx.text g (tx + 4) (kernel_y - 22) name 0x8A4B08);
+            Some ((if c < left then left + 7 else right - 7), y + h)
+          end
         | None -> None in
       (match current with
        | Some (Call c) ->

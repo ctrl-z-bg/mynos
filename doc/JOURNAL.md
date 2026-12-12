@@ -5159,3 +5159,20 @@ by hand (mynos-packages b7f64ed).
 readers: an index for MyNOS 1.0 lists what a 1.0 runs. And a cleanup
 that deletes "what is not named" must ask named by whom: it can only
 clean up what the run itself put there.
+
+## 2026-12-12 — The System window's arrows past its right edge
+
+**Symptom.** Replaying a recording (`/tmp/studio60.trc`), the step
+`studio(60) → memrofsd(3) fs/1 Seek` drew its red and green lines out
+of the window on the right; studio's box was nowhere.
+**Diagnosis.** studio served calls in the recording, so the window put
+it among the services, after imaged and the others: past the row's
+right end. A step scrolls the rows to show its processes, the client
+first, then the server; memrofsd, the row's first, scrolled it back to
+its start. The boxes are clipped to their row, the arrows are not.
+**Fix.** The keys of a step are revealed together: a row shows all of
+them when they fit, the last (the server) otherwise. An end still out
+of sight ends at the row's arrow tab (`<` or `>`), its name written
+above the kernel on that side.
+**Lesson.** Scrolling to show "each" of two things one after the other
+shows the last; and whatever is clipped, what points to it must know.
