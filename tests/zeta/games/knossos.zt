@@ -164,6 +164,20 @@
 # input: 60:SPACE 66:
 # expect log: fresco
 # expect log: room 23 at 50 82
+# scenario: closeup
+# In room 23, Theseus put before the fresco (a poke: its larnakes make the
+# way there long) walks north into it: its close-up, the text under it;
+# fire, and back where he stood. The last frame: the room again, him
+# against the fresco.
+# frames: 600
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:23
+# poke: 250:f_Hero_wx:74
+# poke: 250:f_Hero_wy:22
+# input: 60:SPACE 66: 260:UP 300: 420:SPACE 426:
+# expect log: fresco close-up
+# expect log: room 23 at 74 16
 # scenario: scroll
 # Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
@@ -373,6 +387,8 @@ var oy: u8 = 50
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
 var came: u8[65]
 var escaping: bool
+var at_fresco: bool = false                 # against the fresco (its close-up shown once till he steps back)
+var back_x: u8 = 0                          # back from the close-up: where he stood (0: not)
 var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
@@ -831,7 +847,16 @@ scene Play music labyrinth_m bank 4:
         icons.load()
         scrolls.load()
         if not hero.alive: spawn Hero()
-        if start_room == OUTSIDE:
+        if back_x != 0:
+            # back from the fresco's close-up: the room again, him where he
+            # stood (where he came in kept: a pit puts him back there)
+            let sx: u8 = ex
+            let sy: u8 = ey
+            enter_room(room, back_x, 16, 0)
+            ex = sx
+            ey = sy
+            back_x = 0
+        elif start_room == OUTSIDE:
             enter_room(OUTSIDE, 50, 50, 4)
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
@@ -884,6 +909,16 @@ proc step() -> bool bank 4:
             else: enter_room(room + N, 50, 2, 3)
             return true
     if room == OUTSIDE: return false
+    # the fresco walked into (north, against the two cells right of the
+    # door it is painted on, his middle before it): its close-up, once till
+    # he steps back from it (not in the escape: the clock runs)
+    if hero.wy == 16 and hero.wx > 56 and hero.wx < 89 and not escaping and has_fresco(room):
+        if move.y < 0 and not at_fresco:
+            at_fresco = true
+            back_x = hero.wx
+            go Fresco
+            return true
+    else: at_fresco = false
     # the labrys: Theseus's box on it
     if lab != 255:
         let cx: u8 = 16 * top_x + 4
@@ -1093,6 +1128,19 @@ screen Over picture "knossos/death.png" music death_m bank 0:
     text center 15, "THE BEAST STILL REIGNS"
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# the fresco walked into: its close-up (the owner's picture, 2026-12-12:
+# a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
+# bank 1), what Theseus makes of it, and back to the room (Play: back_x)
+screen Fresco picture "knossos/fresco.png" data 1 bank 4:
+    after 1: log "fresco close-up"
+    color white on black
+    text center 14, "LEAPING OVER THE"
+    text center 15, "CHARGING BULL..."
+    color light_yellow on black
+    text center 17, "INTERESTING"
+    color white on black
+    after 500 or fire after 25: go Play
 
 # the victory: the owner's picture (Theseus out of the ruins, the
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
