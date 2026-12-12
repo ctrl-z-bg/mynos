@@ -2065,9 +2065,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((25 * slow))
     tk b '/home/user/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
-    # (when A's window did not come: A's last lines, to see why)
-    seen a 'wintest: ok gone' ||
-        tr -d '\r' < "$tmp/logipc-a" | grep -av "$(printf '\033')\\[K" | tail -40 | sed 's/^/ipcwin-a: /' >> "$part"
+    # (when B's window did not come: A's last lines but the viewer's, to
+    # see why)
+    seen b 'wintest: ok window' ||
+        tr -d '\r' < "$tmp/logipc-a" | grep -av "$(printf '\033')\\[K\|a viewer of the screen" | tail -40 | sed 's/^/ipcwin-a: /' >> "$part"
     # an import taken back (mynos-txii): a/whoami unregistered here, the
     # name free for an import again. Lines "ipcunimport: ..."
     tk b '/home/user/nettools.byte ipc unimport a whoami; /home/user/nettools.byte ipc imports; echo unimp-listed\n'
@@ -3174,17 +3175,20 @@ if [ -f system/ramdisk.dsk ]; then
     expect "Directions: north, south"                 # minotaur
     expect "%  /mnt/disk0"                                 # df: the disk, whole
     expect "clip-ok"                                  # clip, the clipboard service
-    # top's processors (mynos-vva4), with one kept busy: that one near
-    # 100%, the others low (where there are several: x86-64, AArch64)
+    # top's processors (mynos-vva4), with one kept busy: one processor's
+    # worth in all, on one or two of them (the kernel has one ready queue:
+    # a loop preempted may go on on another processor within top's 3 s,
+    # 34% and 67% once on AArch64), the other two low (where there are
+    # several: x86-64, AArch64)
     case ${ARCH:-i386} in
     x86_64|aarch64)
         cpus=$(grep -aoE '^CPU0 [0-9]+%(  CPU[0-9]+ [0-9]+%)+' "$log" | tail -n 1)
         echo "      top: $cpus"
         if [ -n "$cpus" ] && echo "$cpus" | tr -s ' ' '\n' | grep -E '^[0-9]+%$' | tr -d % |
-               awk '$1 >= 85 { busy++ } $1 > 25 && $1 < 85 { mid++ } END { exit !(busy == 1 && !mid && NR == 4) }'; then
-            echo "ok    top: one processor busy near 100%, the other three low"
+               awk '$1 > 25 { hi++; sum += $1 } END { exit !(NR == 4 && hi >= 1 && hi <= 2 && sum >= 85 && sum <= 115) }'; then
+            echo "ok    top: one processor's worth busy (on one or two), the others low"
         else
-            echo "FAIL  top: one processor busy near 100%, the other three low"; fail=1
+            echo "FAIL  top: one processor's worth busy (on one or two), the others low"; fail=1
         fi ;;
     esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
