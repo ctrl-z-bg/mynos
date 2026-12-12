@@ -12,9 +12,14 @@
 /*
  * The SD card, whatever carries it (mynos-b66o.3): identified as the SD
  * specification says (CMD0, CMD8, ACMD41, CMD2, CMD3, CMD9 for its
- * size, CMD7), then 4 data lines at 25 MHz at most; its sectors read
- * and written by CMD17/18 and CMD24/25.
+ * size, CMD7), then 4 data lines at 25 MHz at most; then High Speed,
+ * 50 MHz, when the card and the controller have it (CMD6), kept only
+ * if sector 0 reads the same as at 25 MHz; its sectors read and written
+ * by CMD17/18 and CMD24/25. A transfer that fails at 50 MHz: the card
+ * identified again, at 25 MHz for good, and the transfer tried again.
  */
+
+#include <string.h>
 
 #include <mynos.h>
 #include "sd.h"
@@ -39,7 +44,9 @@ static int app_command(int index, unsigned int arg, int resp, unsigned int r[4])
   return h->command(index, arg, resp, r);
 }
 
-int sd_card_init(const struct sd_host * host)
+static int fast;                       /* High Speed, 50 MHz */
+
+static int identify(const struct sd_host * host)
 {
   unsigned int r[4], ocr = 0, csd[4];
   int i, v2;
@@ -77,12 +84,63 @@ int sd_card_init(const struct sd_host * host)
   return 0;
 }
 
+/* the card switched to High Speed (CMD6), the host's timing and clock
+   to it: 0; 1 if not tried or the card has none (it stays as it was);
+   -1 when something failed (*why), the card in a state not known */
+static int high_speed(const char ** why)
+{
+  unsigned int st[16], s0[SECTOR / 4], s1[SECTOR / 4];
+  unsigned char * b = (unsigned char *)st;
+  if (!h->read_block || !h->high_speed || h->high_speed(0) < 0) return 1;
+  *why = "sector 0 not read at 25 MHz";
+  if (h->transfer(0, 17, 0, 1, (unsigned char *)s0) < 0) return -1;
+  /* CMD6, mode 1 (switch): function group 1 (the access mode) to 1
+     (High Speed), the others as they are; its status's 512 bits, the
+     group's function in bits 379:376 (15: the switch refused) */
+  *why = "no answer to CMD6";
+  if (h->read_block(6, 0x80FFFFF1u, 64, b) < 0) return -1;
+  if ((b[16] & 0xF) != 1) return 1;
+  sd_udelay(10);                     /* (in effect 8 clocks after the status) */
+  h->high_speed(1);
+  *why = "no 50 MHz clock";
+  if (h->clock(50000000) < 0) return -1;
+  *why = "sector 0 not read at 50 MHz";
+  if (h->transfer(0, 17, 0, 1, (unsigned char *)s1) < 0) return -1;
+  *why = "sector 0 read differently at 50 MHz";
+  if (memcmp(s0, s1, SECTOR)) return -1;
+  return 0;
+}
+
+int sd_card_init(const struct sd_host * host)
+{
+  const char * why = "";
+  int r;
+  if (identify(host) < 0) return -1;
+  r = high_speed(&why);
+  if (r == 0) {
+    fast = 1;
+    mynos_log("sdhcid: the card at 50 MHz (High Speed)\n");
+    return 0;
+  }
+  if (r > 0) return 0;
+  mynos_log("sdhcid: High Speed failed (%s): the card again at 25 MHz\n", why);
+  return identify(host);
+}
+
 int sd_card_rw(int write, unsigned long long lba, int count, unsigned char * buf)
 {
   static int said = 0;
   int index = write ? (count > 1 ? 25 : 24) : (count > 1 ? 18 : 17);
-  if (h->transfer(write, index, (unsigned int)(sd_sdhc ? lba : lba * SECTOR), count, buf) == 0)
+  unsigned int arg = (unsigned int)(sd_sdhc ? lba : lba * SECTOR);
+  if (h->transfer(write, index, arg, count, buf) == 0)
     return 0;
+  if (fast) {
+    fast = 0;
+    mynos_log("sdhcid: CMD%d of %d sectors at %u failed at 50 MHz: the card again at 25 MHz\n",
+              index, count, (unsigned int)lba);
+    if (identify(h) == 0 && h->transfer(write, index, arg, count, buf) == 0)
+      return 0;
+  }
   if (said < 3) {                    /* the first failures, with the controller's state */
     said++;
     mynos_log("sdhcid: on the %s: CMD%d of %d sectors at %u failed\n", h->name, index, count,

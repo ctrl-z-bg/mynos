@@ -48,6 +48,11 @@ struct sd_host {
   int (*transfer)(int write, int index, unsigned int arg, int count, unsigned char * buf);
   /* its registers logged, after a failure (for a board's first tries) */
   void (*diag)(void);
+  /* a command that reads one block of len bytes (CMD6's status: 64),
+     into buf (32-bit aligned): 0, or -1. NULL: High Speed not tried */
+  int (*read_block)(int index, unsigned int arg, unsigned int len, unsigned char * buf);
+  /* the host's High Speed timing on or off: 0, or -1 if it has none */
+  int (*high_speed)(int on);
 };
 
 extern const struct sd_host sd_sdhci, sd_sdhost;

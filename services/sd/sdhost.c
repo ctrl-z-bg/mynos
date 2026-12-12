@@ -311,4 +311,5 @@ static void diag(void)
             R(SDHCFG), R(SDVDD));
 }
 
-const struct sd_host sd_sdhost = { "SDHOST", init, command, set_clock, wide, transfer, diag };
+const struct sd_host sd_sdhost = { "SDHOST", init, command, set_clock, wide, transfer, diag,
+                                    0, 0 };
