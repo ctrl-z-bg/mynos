@@ -1338,6 +1338,7 @@ JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
    first: their bytecode (a key), name, file, first line; how many */
 JS_EXTERN int JS_StackFunctions(JSContext *ctx, void **keys, JSAtom *names, JSAtom *files, int *lines, int max);
 JS_EXTERN int JS_StackPcLines(JSContext *ctx, int *lines, int max);
+JS_EXTERN int JS_StackPcPos(JSContext *ctx, int *lines, int *cols, int max);
 /* MyNOS: the realm of the n-th JavaScript function up the stack (jsd) */
 JS_EXTERN JSContext *JS_GetCallerRealm(JSContext *ctx, int n_js_levels);
 /* don't call this recursively */
