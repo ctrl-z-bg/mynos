@@ -33,10 +33,11 @@
 # expect log: say 1
 # expect log: room 55 at 50 96
 # scenario: jamb
-# A step east (2 units), then north: his side catches the column right of
-# the palace's door by 2 of his 14 units, and he sidesteps (slide 3, as
-# Filmation's doorways do) until he walks on, through the door. (Without
-# slide he stays against the column; two steps east, 4 units, he does.)
+# A step east (2 units), then north: past the column (inset, as narrow as
+# it is drawn) his side catches the door's jamb by 2 of his 14 units, and
+# he sidesteps (slide 3, as Filmation's doorways do) until he walks on,
+# through the door. (Without slide he stays against the jamb; two steps
+# east, 4 units, he does.)
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6

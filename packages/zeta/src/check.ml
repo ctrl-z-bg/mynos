@@ -978,6 +978,7 @@ let scrollers : scroller list ref = ref []
    the floor up, each layer by rows) *)
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
+                  i_inset : int list;          (* a block's solid square that much inside its cell, each side (inset N) *)
                   i_faces : (int * int * string) list;   (* the painted blocks (after the others): their base, side (0 left, 1 right), face (12 lines of 2 bytes) *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
@@ -1063,8 +1064,9 @@ let iso_rom (_, i) =
     List.iteri (fun k (base, side, _) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_face_%d\n" base side k)) i.i_faces;
     List.iteri (fun k (_, _, d) -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
   end;
+  (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
-                         (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
+                         (String.concat "" (List.map2 (fun f k -> Printf.sprintf ",%d" ((if f then 1 else 0) lor (k lsl 1))) i.i_flat i.i_inset)));
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
     (* (once: a mirror's entry its picture's, its width's top bit set) *)
@@ -2047,9 +2049,12 @@ and iso_call sc line w m args =
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
+  (* blocked(k): the solid square the last free found in the way (a block's
+     cell, or less if it is inset): x from, x to, y from, y to (k 0 to 3) *)
+  | "blocked", [ k ] -> mk (Rt ("zi_hitat", [ "a", u8 k ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), blocked(k), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -3736,11 +3741,24 @@ let load_iso line (w : Syntax.world) =
      the face's own lines 1 to 12, the slope its: each two across a line
      lower), after the others (the engine paints it over BASE as it is
      drawn: 24 bytes, not a block's 224) *)
-  let all = List.map (fun (n, rows) -> match String.split_on_char ' ' n |> List.filter (( <> ) "") with
+  (* "… inset N" (1 to 7): a block solid only in the square N units inside
+     its cell on each side (a column's shaft, a jar: the walkers come as
+     near as it is drawn) *)
+  let insets = Hashtbl.create 8 in
+  let all = List.map (fun (n, rows) ->
+      let ws = String.split_on_char ' ' n |> List.filter (( <> ) "") in
+      let ws = match List.rev ws with
+        | k :: "inset" :: (_ :: _ as r) ->
+          let k = match int_of_string_opt k with Some k when k >= 1 && k <= 7 -> k
+                                               | _ -> err line "%s: block %s inset N: 1 to 7, not %s" bfile (List.nth (List.rev r) 0) k in
+          Hashtbl.replace insets (List.nth (List.rev r) 0) k; List.rev r
+        | _ -> ws in
+      match ws with
       | [ n ] -> ((n, false), rows), None
       | [ n; "flat" ] -> ((n, true), rows), None
       | [ n; "face"; b; ("left" | "right" as sd) ] -> ((n, false), rows), Some (b, if sd = "left" then 0 else 1)
-      | _ -> err line "%s: block NAME [flat], or block NAME face BASE left|right, not block %s" bfile n) (List.rev !blocks) in
+      | [ n; "flat" ] when Hashtbl.mem insets n -> err line "%s: block %s: flat or inset, not both" bfile n
+      | _ -> err line "%s: block NAME [flat] [inset N], or block NAME face BASE left|right, not block %s" bfile n) (List.rev !blocks) in
   let rec plain_first seen_face = function
     | [] -> ()
     | (((n, _), _), None) :: _ when seen_face -> err line "%s: block %s after a painted block: the painted ones last" bfile n
@@ -3959,6 +3977,8 @@ let load_iso line (w : Syntax.world) =
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
     i_rooms = List.mapi cells rooms;
     i_flat = List.map (fun ((_, f), _) -> f) blocks @ List.map (fun ((_, b), _, _) -> snd (fst (List.nth blocks (b - 1)))) faces;
+    i_inset = (let ins ((n, _), _) = Option.value (Hashtbl.find_opt insets n) ~default:0 in
+               List.map ins blocks @ List.map (fun ((_, b), _, _) -> ins (List.nth blocks (b - 1))) faces);
     i_faces = List.map (fun ((_, b), side, d) -> (b, side, d)) faces; i_pics = pics; i_shifts = iso_shifts;
     i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out);
     i_top = (match List.assoc_opt "top" w.wopts with

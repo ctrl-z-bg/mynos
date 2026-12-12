@@ -1645,6 +1645,11 @@ zi_draw_o:
 ;@ram zi_z0 1
 ;@ram zi_z1 1
 ;@ram zi_cz2 1
+;@ram zi_bx 1
+;@ram zi_by 1
+;@ram zi_bw 1
+;@ram zi_bd 1
+;@ram zi_hit 4
 
 ;@@ zi_div12
 ; A = A / 12 (A < 192)
@@ -1662,7 +1667,11 @@ zi_div12:
 ;@@ zi_solid
 ;@deps zi_vars zi_cvars
 ; whether a solid block is in the cells [zi_x0, zi_x1] x [zi_y0, zi_y1]
-; of the layer zi_cz2: NZ (A = 1) if one is, Z if none
+; of the layer zi_cz2: NZ (A = 1) if one is, Z if none. A block inset
+; (its flags' bits 1 to 3) is solid only in its square that much inside
+; its cell, met if the box (zi_bx, zi_by, zi_bw, zi_bd: zi_feet's) does;
+; the solid square found is left in zi_hit (x from, to, y from, to), as
+; Knight Lore's objects have each their own size
 zi_solid:
     ld a,(zi_y0)
     ld c,a
@@ -1709,8 +1718,30 @@ zi_solid:
     ld hl,zi_bflags
     add hl,de
     ld a,(hl)
-    and 1
-    jr nz,.empty
+    rra
+    jr c,.empty
+    and 7                   ; E: its inset (its solid square that much
+    ld e,a                  ; inside the cell each side)
+    ld hl,zi_hit            ; the square: 16 cx + E to 16 cx + 15 - E,
+    ld a,b                  ; and so along y (zi_hit: x from, to, y
+    call .square            ; from, to)
+    ld a,c
+    call .square
+    ld a,e
+    or a
+    jr z,.hit               ; a whole cell: the box is in it
+    ld hl,zi_hit            ; else the box [b, b + w - 1] along x and y
+    ld a,(zi_bx)            ; against the square: in it, or not
+    ld d,a
+    ld a,(zi_bw)
+    call .misses
+    jr c,.empty
+    ld a,(zi_by)
+    ld d,a
+    ld a,(zi_bd)
+    call .misses
+    jr c,.empty
+.hit:
     ld a,1
     or a
     ret
@@ -1725,9 +1756,37 @@ zi_solid:
     cp c
     jr z,.none
     inc c
-    jr .y
+    jp .y
 .none:
     xor a
+    ret
+; (HL) the square's from and to along an axis, D the box's start, A its
+; length: carry if they miss each other; else HL past them
+.misses:
+    add a,d
+    dec a                   ; the box's last unit
+    cp (hl)
+    ret c                   ; the box ends before the square
+    inc hl
+    ld a,(hl)
+    inc hl
+    cp d
+    ret                     ; carry: the square ends before the box
+; A the cell along an axis, E the inset: (HL) its square's from and to
+.square:
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    ld d,a
+    add a,e
+    ld (hl),a
+    inc hl
+    ld a,d
+    add a,15
+    sub e
+    ld (hl),a
+    inc hl
     ret
 
 ;@@ zi_feet
@@ -1735,7 +1794,15 @@ zi_solid:
 ; the footprint x = A, y = B, its width C, depth D: its cells, zi_x0 to
 ; zi_x1 and zi_y0 to zi_y1; carry if it leaves the room
 zi_feet:
+    ld (zi_bx),a            ; (the box, for the blocks inset in their cells)
     ld e,a
+    ld a,b
+    ld (zi_by),a
+    ld a,c
+    ld (zi_bw),a
+    ld a,d
+    ld (zi_bd),a
+    ld a,e
     srl a
     srl a
     srl a
@@ -1862,6 +1929,18 @@ zi_floor:
     ret
 .ground:
     xor a
+    ret
+
+;@@ zi_hitat
+;@deps zi_cvars
+; A = 0 to 3: the solid square the last free() or floor() found in the
+; way: its x from, x to, y from, y to (in units, both ends in it)
+zi_hitat:
+    ld e,a
+    ld d,0
+    ld hl,zi_hit
+    add hl,de
+    ld a,(hl)
     ret
 
 ;@@ zi_cellat

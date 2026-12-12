@@ -9,8 +9,11 @@ def ybot(x): return 27 - half(x)
 def ftop(x): return 12 + half(x)       # a flat block (the floor): ftop..ybot
 
 def grid(): return [['.'] * 32 for _ in range(28)]
-def out(name, g, flat=False):
-    return 'block %s%s\n' % (name, ' flat' if flat else '') + '\n'.join(''.join(r) for r in g) + '\n'
+# inset N: solid only in the square N units inside its cell each side (the
+# walkers come as near as it is drawn): a round one's half-width r pixels
+# is r sqrt 2 units across (16 the cell's), a square one's r
+def out(name, g, flat=False, inset=0):
+    return 'block %s%s%s\n' % (name, ' flat' if flat else '', ' inset %d' % inset if inset else '') + '\n'.join(''.join(r) for r in g) + '\n'
 
 def solid(top, left, right):
     """top(x, y), left(x, h), right(x, h): 'X' or '-' inside each face; h:
@@ -372,13 +375,13 @@ print(out('ashlar', ashlar))
 print(out('slab', floor(), True))
 print(SPIKES)
 print(out('larnax', larnax))
-print(out('column', shaft(4.5, 5.5)))
-print(out('capital', capital()))
+print(out('column', shaft(4.5, 5.5), inset=4))        # 7.8 across
+print(out('capital', capital(), inset=2))              # its abacus 11 square
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
 print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
-print(out('shaft', shaft(5.5, 6.5)))
+print(out('shaft', shaft(5.5, 6.5), inset=3))         # 9.2
 print(out('grass', grass(), True))
 print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
@@ -389,8 +392,8 @@ print(out('thread_se', thread_turn('se'), True))
 # LAMP), before the painted ones (the engine wants those last)
 print(out('skeleton', skeleton(), True))
 print(out('skeleton_r', skeleton(True), True))
-print(out('pithos', pithos()))
-print(out('lamp', lamp()))
+print(out('pithos', pithos(), inset=3))                # 10.7
+print(out('lamp', lamp(), inset=4))                    # 7.8 (its foot, its bowl)
 # the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
 # faces (the north wall's, as seen), three across, two courses: 16 x 12
 # each, the engine painting them over the ashlar as it draws them

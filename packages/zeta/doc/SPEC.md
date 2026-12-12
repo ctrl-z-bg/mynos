@@ -1680,14 +1680,20 @@ walked (the feet keep to the ground, and stay still against a wall); `slide n`:
 walking straight into a block that overlaps its side by n units or less
 (a doorway's jamb, a column's corner), it sidesteps toward the opening, a
 unit a frame, until it walks on, as Filmation's hero is sidestepped into
-a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place (the
-blocks fill 16-unit cells), the box tested only when it is n or less; `place`'s
+a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place and
+the square that blocked it (`W.blocked`), the box tested only when it is
+n or less; `place`'s
 picture may be an expression with pictures' names in it, `P + look * 2
 + step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+the block in a cell (by its number in blocks.txt; 0 empty); `block NAME
+inset N` (1 to 7; 2026-12-12): the block solid only in the square N
+units inside its cell each side, a column's shaft, a jar, so the walkers
+come as near as it is drawn (as Knight Lore's objects have each their
+size); `W.blocked(k)`: the square the last `free` found in the way (its
+x from, x to, y from, y to, both ends in it). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
 after Gunfright's Filmation II): each object's picture stored once (its
 lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
 step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
