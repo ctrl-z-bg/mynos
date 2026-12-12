@@ -4846,6 +4846,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   QEmacs's archives uploaded by hand, no release asset deleted. Every
   other package as it was (the indexes diffed entry by entry).
 
+- **2026-12-12** — qemacs 6.5.2-4 published (mynos-packages f0d05d1), on
+  the owner's go: QEmacs's Zeta mode knows `slide`, `blocked`, `face_at`
+  (and `loading`). Built from revision 3's tree (next e54a0174, its
+  `/disk/pkg` prefix and libmynos, as installed devices run it) with
+  zeta.c from next dc04f395, for i386, x86_64 and aarch64; the archives
+  uploaded to native-2.0 by hand, qemacs's entry alone replaced in
+  index-2.0.json (the three indexes diffed entry by entry), no archive or
+  release asset deleted.
 - **2026-12-11** — The file system's names decided
   (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
   the mount table a service, `mountd`, with a namespace per process
