@@ -466,6 +466,9 @@ let iso_actor decls dline (a : actor) =
      its far end (on by a): only when that is slide units or less is the
      place clear of it tested (and the unit stepped into); a wall flat
      along its side costs nothing more *)
+  (* (each unit sidestepped a stride's leg frame: he is seen to step
+     aside, not glide; slides are short, a few units) *)
+  let stepped = if stride > 0 then Printf.sprintf "; pace += %d" stride else "" in
   let sidestep o =
     let k0 = if o = "x" then 0 else 2 in
     let at sg v = if o = "x" then free_at (Printf.sprintf "wx %s %s" sg v) "n" else free_at "n" (Printf.sprintf "wy %s %s" sg v) in
@@ -478,7 +481,7 @@ let iso_actor decls dline (a : actor) =
             w%s -= 1; moved = true%s
             return
         if a - 1 < %d and %s and %s:
-            w%s += 1; moved = true%s|} o o f w k0 w (k0 + 1) o slide (at "-" "b") (one "-") o paced slide (at "+" "a") (one "+") o paced in
+            w%s += 1; moved = true%s|} o o f w k0 w (k0 + 1) o slide (at "-" "b") (one "-") o stepped slide (at "+" "a") (one "+") o stepped in
 
   let picture = Printf.sprintf "%s%s%s" pic
       (if turns then Printf.sprintf " + look * %d" steps else "")
