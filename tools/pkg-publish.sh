@@ -77,16 +77,26 @@ for f in sys.argv[1:]:
             if "archive" in p: print(p["archive"])' "$@"
 }
 previous=$(archives "$clone"/index.json "$clone"/index-*.json | sort -u)
+. tools/pkg-generation.sh
+# a tree of generation 2.1 or later (the hierarchy without /disk,
+# mynos-ewyy.10): its bytecode packages go to its generation's index
+# only; index.json and the docs stay as they are, for the MyNOS that read
+# them (1.0's and v1.x's pkg reads index.json, knowing neither min_mynos
+# nor generations, and must not get packages of /home/user)
+layout=
+[ "$(printf '%s\n%s\n' 2.1 "$generation" | sort -V | head -n 1)" = 2.1 ] && layout=$generation
 mkdir -p "$clone/packages" "$clone/docs"
 cp "$src"/packages/*.tar "$clone/packages/"
-rm -rf "$clone"/docs/*
-cp -r "$src"/docs/. "$clone/docs/"
-cp "$src/index.json" "$clone/index.json"
+if [ -z "$layout" ]; then
+    rm -rf "$clone"/docs/*
+    cp -r "$src"/docs/. "$clone/docs/"
+    cp "$src/index.json" "$clone/index.json"
+fi
 # every archive the new index names: there, of its size and hash
-python3 - "$clone" <<'PY'
+python3 - "$clone" "$src" <<'PY'
 import hashlib, json, os, sys
-c = sys.argv[1]
-for p in json.load(open(os.path.join(c, "index.json")))["packages"]:
+c, s = sys.argv[1:3]
+for p in json.load(open(os.path.join(s, "index.json")))["packages"]:
     b = open(os.path.join(c, p["archive"]), "rb").read()
     assert len(b) == p["size"], p["name"]
     assert hashlib.blake2b(b, digest_size=32).hexdigest() == p["blake2b-256"], p["name"]
@@ -94,7 +104,6 @@ PY
 
 # the native packages: their assets uploaded (with NATIVE), the indexes
 repo=$(git -C "$clone" remote get-url origin | sed -E 's#^(git@github.com:|https://github.com/)##; s#\.git$##')
-. tools/pkg-generation.sh
 ngen=
 if [ -n "$native" ]; then
     ngen=$(python3 -c 'import json, sys
@@ -116,6 +125,7 @@ print(" ".join(sorted({p.get("generation", "1.0") for p in json.load(open(sys.ar
 fi
 # the generations: those the clone has an index of, and NATIVE's
 gens=$( { [ -z "$ngen" ] || echo "$ngen"
+          [ -z "$layout" ] || echo "$layout"
           for f in "$clone"/index-*.json; do
               [ -f "$f" ] || continue
               g=${f##*/index-}; g=${g%.json}
@@ -125,10 +135,14 @@ counts=
 for g in $gens; do
     index=$clone/$(index_of "$g") new=
     [ "$g" = "$ngen" ] && new=$native
-    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" <<'PY' > "$index.new"
+    # (the bytecode packages: the clone's index.json; this tree's, for its
+    # own generation of the new hierarchy)
+    bc=$clone/index.json
+    [ -n "$layout" ] && [ "$g" = "$layout" ] && bc=$src/index.json
+    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" "$bc" <<'PY' > "$index.new"
 import json, os, struct, sys, tarfile
-old, clone, native, assets, generation, gens = sys.argv[1:7]
-index1 = json.load(open(os.path.join(clone, "index.json")))
+old, clone, native, assets, generation, gens, bc = sys.argv[1:8]
+index1 = json.load(open(bc))
 categories = index1.get("categories", [])
 before = json.load(open(old))["packages"] if os.path.exists(old) else []
 natives = [p for p in before if p.get("kind") == "native"]
