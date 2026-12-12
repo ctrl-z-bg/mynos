@@ -112,11 +112,28 @@ static void W(int off, unsigned int v)
 
 static void spin(int n) { while (n-- > 0) __asm__ volatile ("" ::: "memory"); }
 
+/* the counter's ticks in us microseconds (0 without one) */
+static unsigned long ticks(unsigned int us)
+{
+  unsigned long f = 0;
+#ifdef __aarch64__
+  __asm__ volatile ("mrs %0, cntfrq_el0" : "=r"(f));
+#endif
+  return f / 1000000 * us;
+}
+
+/* the waits below spin this long before they sleep a millisecond at a
+   time: a write's end (DATA_DONE, the card busy programming) outlasted
+   their 1000 reads, and each write 1 to 2 ms of sleep more, as wifid's
+   frames (mynos-lm9z.10, mynos-yd80) */
+#define SPIN_US 3000
+
 /* wait until (R(off) & mask) == want, at most ms milliseconds: 0 if so */
 static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if ((R(off) & mask) == want) return 0;
+  for (i = 0; i < 1000 || counter() - t < s; i++) if ((R(off) & mask) == want) return 0;
   for (i = 0; i < ms; i++) {
     if ((R(off) & mask) == want) return 0;
     mynos_sleep(1000);
@@ -128,8 +145,9 @@ static int wait_reg(int off, unsigned int mask, unsigned int want, int ms)
    within ms milliseconds) */
 static unsigned int wait_int(unsigned int mask, int ms)
 {
+  unsigned long t = counter(), s = ticks(SPIN_US);
   int i;
-  for (i = 0; i < 1000; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
+  for (i = 0; i < 1000 || counter() - t < s; i++) if (R(INTERRUPT) & mask) return R(INTERRUPT);
   for (i = 0; i < ms; i++) {
     if (R(INTERRUPT) & mask) return R(INTERRUPT);
     mynos_sleep(1000);
