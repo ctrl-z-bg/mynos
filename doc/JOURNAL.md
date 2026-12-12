@@ -5377,3 +5377,64 @@ of sight ends at the row's arrow tab (`<` or `>`), its name written
 above the kernel on that side.
 **Lesson.** Scrolling to show "each" of two things one after the other
 shows the last; and whatever is clipped, what points to it must know.
+
+## 2026-12-12 — Managing the services: the boot in two phases, logd (mynos-td2l)
+
+**Symptom.** To choose what starts at boot, init must read
+`/etc/services`, on the disk; but init.rc started everything at once,
+and the disk's drivers (sdhcid, usbd, umsd) last, so that the other
+programs kept their pids on every machine: when init came to netd or
+wifid there was no disk to ask.
+**Diagnosis.** Turning a driver off after it started would let it touch
+the hardware first (wifid loads its firmware). The disk has to come
+before the optional services.
+**Fix.** init.rc in two phases: what the disk needs and the system
+itself (mountd, consoled, the disks' drivers, fatfs, secretsd, svcfs,
+pagerd, logd), then `await disk` (fatfs serves, or has ended: no disk;
+3 s at most), then the rest, but what `/etc/services` turns off. A disk
+later than 3 s: the defaults, and the choices applied when it comes. The
+boot's pids changed once (2026-12-12).
+**Symptom 2.** logd, the console (svcout) of the services of the second
+phase, kept nothing: `service log httpd` said it wrote nothing, while
+"httpd: serving /var/www" was on the screen.
+**Diagnosis.** The services write their messages with `Mynos.log`, the
+kernel's log, not on their output. And logd refused init's names: it
+checked for pid 1, but a process is named by its parent, which is init
+whatever its pid.
+**Fix.** logd follows the kernel's log too, and gives a line to a service
+by its first word (its name or its program's, from init.rc and the
+packages' .rc), init's lines by the pid they name; a name is accepted
+from the process's parent.
+**Symptom 3.** `service restart httpd` left httpd ended: "port 80:
+address in use", exit code 0.
+**Cause.** netd lets a dead listener's port go a moment after its
+process ends; the new httpd asked at once, and gave up.
+**Fix.** httpd waits for its port at start, 5 s.
+**Lesson.** A choice kept on the disk can only rule what starts after the
+disk: the order of a boot follows where its configuration lives. And a
+log of each service has to read where the services write, not where a
+log "should" be written.
+
+## 2026-12-12 — Processes named after the command they run (mynos-32ji)
+
+**Symptom.** The owner: "seeing the real tool's name would be useful, not
+always tools or nettools". In ps, the System window and the recordings
+every command of nettools was `nettools`, utils's `tools`'s, and
+umount, bind, ns and df were `mount`.
+**Cause.** The kernel names a process at spawn, after its program: for a
+bytecode one, argv[1]'s file (trace.c, trace_setName). A program of many
+commands learns which one it runs only after it starts.
+**First fix, undone.** The main thread's name made the process's too, in
+the kernel, as on Linux. Tried in QEMU, ipcd could no longer read its key:
+secretsd's rules name programs by the kernel's name of a process
+(`nettools`, `llmd@init`), which a program could now change: any service
+of init's could have called itself llmd and read llm.env.
+**Fix.** The kernel's name stays the identity, given at spawn, out of a
+program's reach. A program of many commands names its main thread after
+the one it runs (system call 42, Thread_info.set_name: nettools, utils,
+mount), and what shows processes shows that name
+(Thread_info.shown_name: ps, the System window, top and htop,
+sysmonitor); the System window matches a recording by the kernel's name.
+**Lesson.** A name can be two things, what a process is and what it is
+shown as; the first decides who gets a secret and must not be the
+program's to choose.

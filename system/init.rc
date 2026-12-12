@@ -13,14 +13,39 @@
 #                             the mount tables (/etc/fstab;
 #                             doc/decisions/filesystem.md), first; init waits
 #                             for it
-# A .byte program runs on ocamlrun.
+#   manual PROGRAM ARGS...    as start, but not started at boot unless
+#                             /etc/services says "on NAME"
+#   -n NAME                   after the word: its service's name (else its
+#                             program's)
+#   await disk                the second phase from here (below)
+#   needs NAME NAME...        NAME needs the others (said when one of them is
+#                             stopped or turned off)
+# A .byte program runs on ocamlrun. The second phase's programs (but the
+# shell) write to logd, which keeps their output; /etc/services turns them
+# off or on at boot (service on|off|default NAME;
+# doc/decisions/service-management.md). The boot's order, and its pids,
+# changed on 2026-12-12 (the two phases); "last, so that the other programs
+# keep their pids" below means within the second phase.
 
 namespaces mountd
 driver consoled
 start tmpfs.byte
 start clipboard.byte
+driver pagerd.byte
 driver ata.byte
 driver vblkd
+# the first phase: what the disk needs, and the system itself; then the
+# disk's drivers, everywhere (each ends at once where its hardware is not):
+# a Raspberry Pi's SD card (sd0, fatfs's /home/user; fatfs waits for a disk
+# up to 10 s)
+driver sdhcid
+# the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
+# qemu-xhci), after consoled's keys service
+driver usbd
+# USB drives, sticks and card readers (umsd: through usbd, each medium a
+# block service usb0, usb1...; fatfs takes usb0 when there is no other
+# disk; doc/decisions/usb.md): no privilege; without USB it ends
+start umsd
 start fatfs.byte
 # the keeper of /etc/secrets (secretsd: keys and passwords to the programs
 # its rules name; mynos-ewyy.7), before the programs that read them
@@ -28,7 +53,15 @@ start secretsd.byte
 # every typed service a folder, /svc (svcfs: schema.json, a request as a
 # file; mynos-ewyy.6)
 start svcfs.byte
-driver pagerd.byte
+# each service's output (logd: svcout, the console of the second phase's
+# services and the packages'; their lines by svclog/1, and in
+# /var/log/services; doc/decisions/service-management.md)
+start logd.byte
+
+# the second phase: once the disk is there (fatfs serves, or has said there
+# is none; 3 s at most), what /etc/services does not turn off, in order.
+# The first phase is essential: never stopped nor off at boot
+await disk
 driver netd
 driver displayd
 driver soundd
@@ -39,12 +72,6 @@ start httpd.byte
 start pkg.byte boot
 # the console's shell: a login shell, from the user's home (sh -l)
 respawn sh.byte -l
-# a Raspberry Pi's SD card (sd0, fatfs's /home/user): last, so that the other
-# programs keep their pids everywhere (fatfs waits for a disk up to 10 s)
-driver sdhcid
-# the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
-# qemu-xhci), after consoled's keys service
-driver usbd
 # a Raspberry Pi 4's or 400's Wi-Fi (wifid: its firmware from /usr/local/firmware/wifi)
 driver wifid
 # compression (compd: gzip, deflate, br for Ariadne and any program;
@@ -78,10 +105,6 @@ start uaudiod
 # USB cameras (uvcd: through usbd, the service camera, which mediad opens;
 # doc/decisions/usb.md): no privilege; last; without USB it ends at once
 start uvcd
-# USB drives, sticks and card readers (umsd: through usbd, each medium a
-# block service usb0, usb1...; fatfs takes usb0 when there is no other
-# disk; doc/decisions/usb.md): no privilege; last; without USB it ends
-start umsd
 # game controllers (hidpadd: HID joysticks and pads through usbd, the
 # service gamepad; doc/decisions/usb.md): no privilege; last; without USB
 # it ends
@@ -111,3 +134,16 @@ start ucdcd
 # a PC's Intel Wi-Fi, the Wireless-AC 3165 (iwmd: OpenBSD's iwm, its firmware
 # from /usr/local/firmware/wifi; mynos-gx3x.8); without one it ends at once
 driver iwmd
+# what needs what (said when one is stopped or turned off; not an order)
+needs uvcd usbd
+needs hidpadd usbd
+needs uaudiod usbd soundd
+needs ucdcd usbd
+needs mediad soundd
+needs rtcd mediad netd
+needs httpd netd
+needs llmd netd
+needs timed netd
+needs telegramd netd approvalsd
+needs wifid netd
+needs iwmd netd

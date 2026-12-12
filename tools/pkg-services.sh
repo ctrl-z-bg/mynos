@@ -17,6 +17,17 @@ done <<EOF
 $PROVIDES
 EOF
 [ -z "$provides" ] || provides=$(printf '\n  "provides": [%s],' "$provides")
+# its MANUAL_SERVICES (NAME PROGRAM ARGS, one per line: off at boot unless
+# turned on; doc/decisions/service-management.md, 4), as package.json's
+# "manual_services" line, after provides (a field the pkgs before it do not
+# read)
+manual=
+while IFS= read -r l; do
+    [ -n "$l" ] && manual=${manual:+$manual, }"\"$(json "$l")\""
+done <<EOF
+$MANUAL_SERVICES
+EOF
+[ -z "$manual" ] || provides=$provides$(printf '\n  "manual_services": [%s],' "$manual")
 scripts=
 for s in "install:$ON_INSTALL" "remove:$ON_REMOVE"; do
     f=${s#*:} s=${s%%:*}

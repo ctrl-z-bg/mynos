@@ -15,7 +15,11 @@ let commands : (string * (unit -> unit)) list = [
 let () =
   let run cmd rest =
     match List.assoc_opt cmd commands with
-    | Some main -> Util.args := rest; main (); Util.finish ()
+    | Some main ->
+      (* named after the command, not utils, in ps and the System window
+         (the main thread's name is the process's: mynos-32ji) *)
+      (try Thread_info.set_name cmd with _ -> ());
+      Util.args := rest; main (); Util.finish ()
     | None -> prerr_endline ("utils: no command " ^ cmd); exit 2 in
   match List.tl (Array.to_list Sys.argv) with
   | script :: rest when String.contains script '/'

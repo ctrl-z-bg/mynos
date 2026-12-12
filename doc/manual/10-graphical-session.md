@@ -263,6 +263,9 @@ advance. It works this way because each service **describes its own
 protocol** (chapter 17): the window asks for the description and builds
 a form from it.
 
+The window has two tabs: **Typed**, the explorer below, and **Manage**,
+init's services (at the end of this section).
+
 **Step 1.** Open the menu's Services. On the left are the services that
 answered: `display`, `net`, `llm`, `ata0`.
 
@@ -300,6 +303,18 @@ windows' consoles), each one about its protocol: `ata0`, `clipboard`,
 ![Figure 10-5. Services: `fatfs`'s `list`, called with the path `/`; the reply, as JSON](../screenshots/services.png)
 
 *Figure 10-5. Services: `fatfs`'s `list`, called with the path `/`; the reply, as JSON.*
+
+**Manage** lists the services `init` supervises (the shell's `service`,
+chapter 13): each with its state, a colour (green running, orange
+stopped, red failed, grey ended or off), and whether it starts at boot
+(`always`: an essential one). Click one: on the right its command line,
+kind, pid, how long it has run, its restarts, its memory, what it needs
+and what needs it; the buttons that apply to it, **Start**, **Stop**,
+**Restart**, **At boot: on/off** and **Default**; and below, what it
+wrote (its log, kept by `logd`), live. A driver is only turned on or off
+at boot; an essential service is only restarted. Stopping or turning off
+one that others need says which, and asks for a second click. `services
+manage` opens the window on this tab.
 
 ## 10.9 Files, and the file picker
 
