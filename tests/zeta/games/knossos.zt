@@ -730,8 +730,7 @@ proc bare(x: u8, y: u8) -> bool bank 4:
 const FAINT = 7                             # rooms away: his call faint
 const MSG_T = 150
 var msg: u8 = 0
-var m_off: u16 = 0                          # its first letter in ML_T, its first row (msg_find)
-var m_row: u8 = 24
+var m_row: u8 = 24                          # its first row, its letters (msg_find: in ml_buf)
 var m_len: u8 = 0                           # its letters
 var m_shown: u8 = 0                         # its letters revealed
 var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
@@ -752,7 +751,7 @@ proc say(k: u8) bank 4:
 # its letter n revealed (its cell's colour lit)
 proc reveal_at(n: u8) -> bool bank 0:
     let k: u8 = n
-    let o: u16 = m_off
+    let o: u8 = 0
     for r in m_row .. 24:
         let l: u8 = line_len(o)
         if k < l:

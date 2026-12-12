@@ -122,23 +122,45 @@ def main():
             for p in parts: assert set(p) <= FONT, p
             ls.append((attr, lay(parts)))
         L.append((name, len(alts), ls))
-    starts = [0]; rr = []; cc = []; ll = []; oo = []; tt = []; aa = []
+    ms = []; aa = []                           # each message's letters
     for name, n, ls in L:
         for attr, lines in ls:
+            tt = []
             for r, t in lines:
-                rr.append(r); cc.append(32 - len(t)); ll.append(len(t)); oo.append(len(tt))
                 assert r == 24 - len(lines) + lines.index((r, t))   # (the last on row 23: rows from it)
                 # (ASCII: tile writes it as text does, in the font; a
                 # line's last letter + 128, its end)
                 tt += [ord(ch) for ch in t[:-1]] + [ord(t[-1]) + 128]
-            starts.append(len(rr)); aa.append(attr)
-    assert len(rr) < 256, len(rr)
+            ms.append(tt); aa.append(attr)
+    letters = sum(len(m) for m in ms)
+    # packed (byte pairs, as 8-bit games did): each letter its number in
+    # MP_TERM, the numbers on from there pairs of two (MP_PAIR: each half
+    # a letter or a pair), the most frequent first, while one saves bytes;
+    # a pair never across two messages (each unpacked alone)
+    terms = sorted(set(c for m in ms for c in m)); num = {c: i for i, c in enumerate(terms)}
+    seqs = [[num[c] for c in m] for m in ms]; pairs = []
+    from collections import Counter
+    while len(terms) + len(pairs) < 256:
+        cnt = Counter(p for q in seqs for p in zip(q, q[1:]))
+        if not cnt: break
+        (a, b), k = cnt.most_common(1)[0]
+        if k < 3: break
+        code = len(terms) + len(pairs); pairs.append((a, b))
+        def sub(q):
+            o = []; i = 0
+            while i < len(q):
+                if i + 1 < len(q) and q[i] == a and q[i + 1] == b: o.append(code); i += 2
+                else: o.append(q[i]); i += 1
+            return o
+        seqs = [sub(q) for q in seqs]
+    MAXLEN = max(len(m) for m in ms)
+    assert max(len(q) for q in seqs) < 256
     o = ["# messages.zt: Knossos's messages, made by art/messages.py (their texts",
          "# there; no game line: knossos.zt's, by use \"knossos\"): their numbers",
          "# (a pool: its first, NAME_N how many); each its lines in the corner,",
-         "# right-aligned, the last on row 23 (a message's lines from ML_AT[k - 1]",
-         "# to ML_AT[k]; their letters one after the other in ML_T, ASCII, a line's",
-         "# last + 128); its colour msg_attr's (bright white, else); all in bank 0,",
+         "# right-aligned, the last on row 23 (its letters ASCII, a line's last +",
+         "# 128; packed in byte pairs, MP_T, unpacked into ml_buf as it is shown);",
+         "# its colour msg_attr's (bright white, else); all in bank 0,",
          "# with show_msg that writes them (dark: msg_tick reveals them a letter at",
          "# a time)", ""]
     k = 1
@@ -149,32 +171,37 @@ def main():
     def table(nm, ty, vs):
         rows = [', '.join(map(str, vs[i:i + 24])) for i in range(0, len(vs), 24)]
         o.append('const %s: rom %s[] = [%s] bank 0' % (nm, ty, (',\n    ').join(rows)))
-    table('ML_AT', 'u8', starts); table('ML_T', 'u8', tt)
+    o.append('const MP_N = %d                           # MP_TERM\'s letters' % len(terms))
+    table('MP_L', 'u8', [len(q) for q in seqs])
+    table('MP_T', 'u8', [c for q in seqs for c in q])
+    table('MP_TERM', 'u8', terms)
+    table('MP_PAIR', 'u8', [h for pr in pairs for h in pr])
+    o.append('var ml_buf: u8[%d]                        # the message shown, unpacked' % MAXLEN)
     o.append('')
-    o.append('# a line of ML_T from o: its length (to its last letter, + 128)')
-    o.append('proc line_len(o: u16) -> u8 bank 0:')
+    o.append('# a line of ml_buf from o: its length (to its last letter, + 128)')
+    o.append('proc line_len(o: u8) -> u8 bank 0:')
     o.append('    let n: u8 = 1')
-    o.append('    while ML_T[o] < 128:')
+    o.append('    while ml_buf[o] < 128:')
     o.append('        o += 1')
     o.append('        n += 1')
     o.append('    return n')
     o.append('')
-    o.append('# message msg: its first letter in ML_T (m_off: the lines before it')
-    o.append('# counted), its first row (m_row), its letters (m_len)')
+    o.append('# message msg unpacked into ml_buf: its letters (m_len), its first row')
+    o.append('# (m_row: a row a line, the last 23)')
     o.append('proc msg_find() bank 0:')
-    o.append('    let o: u16 = 0')
-    o.append('    let n: u8 = ML_AT[msg - 1]')
-    o.append('    while n > 0:')
-    o.append('        if ML_T[o] >= 128: n -= 1')
-    o.append('        o += 1')
-    o.append('    m_off = o')
-    o.append('    n = ML_AT[msg] - ML_AT[msg - 1]')
-    o.append('    m_row = 24 - n')
-    o.append('    m_len = 0')
-    o.append('    while n > 0:')
-    o.append('        if ML_T[o] >= 128: n -= 1')
-    o.append('        o += 1')
-    o.append('        m_len += 1')
+    o.append('    m_row = 24')
+    o.append('    asm:')
+    for l in ['ld a,{msg}', 'ld b,a', 'ld hl,{&MP_T}', 'ld de,{&MP_L}',
+              '.skip:', 'dec b', 'jr z,.found', 'ld a,(de)', 'inc de', 'add a,l', 'ld l,a', 'jr nc,.skip', 'inc h', 'jr .skip',
+              '.found:', 'ld a,(de)', 'ld b,a', 'ld de,{&ml_buf}',
+              '.next:', 'ld a,(hl)', 'inc hl', 'push hl', 'push bc', 'call .one', 'pop bc', 'pop hl', 'djnz .next',
+              'ex de,hl', 'ld de,{&ml_buf}', 'or a', 'sbc hl,de', 'ld a,l', 'ld {m_len},a', 'ret',
+              # A: a letter's number or a pair's: its letters at DE on
+              '.one:', 'cp {MP_N}', 'jr nc,.pair', 'ld hl,{&MP_TERM}', 'add a,l', 'ld l,a', 'jr nc,.t', 'inc h',
+              '.t:', 'ld a,(hl)', 'ld (de),a', 'inc de', 'or a', 'ret p', 'ld hl,{&m_row}', 'dec (hl)', 'ret',
+              '.pair:', 'sub {MP_N}', 'ld l,a', 'ld h,0', 'add hl,hl', 'ld bc,{&MP_PAIR}', 'add hl,bc',
+              'ld a,(hl)', 'inc hl', 'push hl', 'call .one', 'pop hl', 'ld a,(hl)', 'jr .one']:
+        o.append('        ' + l)
     o.append('')
     # (the colour: the messages not bright white, by number)
     o.append('# its colour')
@@ -190,11 +217,11 @@ def main():
     o.append('proc show_msg() bank 0:')
     o.append('    msg_clear()')
     o.append('    msg_find()')
-    o.append('    let o: u16 = m_off')
+    o.append('    let o: u8 = 0')
     o.append('    for r in m_row .. 24:')
     o.append('        let l: u8 = line_len(o)')
     o.append('        for k in 32 - l .. 32:')
-    o.append('            tile k, r, ML_T[o] & 127')
+    o.append('            tile k, r, ml_buf[o] & 127')
     o.append('            ula.attr(k, r, 0)')
     o.append('            o += 1')
     o.append('    reveal(m_shown)')
@@ -204,7 +231,7 @@ def main():
     for r in ROWS:
         o.append('    text %d, %d, "%s"' % (32 - WIDTH[r], r, ' ' * WIDTH[r]))
     with open(out, 'w') as f: f.write('\n'.join(o) + '\n')
-    print('%d messages, %d lines, %d letters' % (len(aa), len(rr), len(tt)))
+    print('%d messages, %d letters, packed %d + %d pairs (%d bytes), the longest %d' % (len(aa), letters, sum(len(q) for q in seqs), len(pairs), sum(len(q) for q in seqs) + len(seqs) + len(terms) + 2 * len(pairs), MAXLEN))
     for name, n, ls in L:
         print(name)
         for attr, lines in ls:
