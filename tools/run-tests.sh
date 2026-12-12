@@ -1717,7 +1717,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
-    tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; echo svc-done\n'
+    tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'svc-done'; do
         sleep 1; i=$((i + 1))
@@ -3439,6 +3439,8 @@ PY
     expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
     expect "net-ls-0"                                  # /net/self: disk and tmp
     expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)
+    expect "0  list"                                   # a stat does not run a request (find / stuck once)
+    expect "svc-self-42"                               # svcfs not among its folders (it asked itself)
     expect '"mount/1"'                                 # its description, JSON
     expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }

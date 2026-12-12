@@ -1050,8 +1050,10 @@ who reads and writes each secret: `PROGRAM`, `PROGRAM@PARENT`,
 **svcfs** (`services/svcfs/svcfs.ml`, mynos-ewyy.6) serves fs/1 as
 `svcfs`, at `/svc`, read-only: a folder for each service registered,
 with `schema.json` (its description as JSON Schemas, module `Tools`) and
-a file for each request that is safe and takes no argument, made when it
-is opened.
+a file for each request that is safe and takes no argument, made at its
+first read (a stat does not make it; its size is 0 until then; an answer
+waited for 10 s at most). svcfs itself is not among them: describing
+itself while it answers would wait on itself.
 
 ## E.20 2002 and 2026
 

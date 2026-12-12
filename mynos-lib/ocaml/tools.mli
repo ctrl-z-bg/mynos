@@ -52,8 +52,9 @@ val of_service : string -> t list
 val find : t list -> string -> t
 (** The tool of that name. @raise Not_found *)
 
-val call : t -> string -> string
+val call : ?timeout:float -> t -> string -> string
 (** [call tool input]: [input] is the arguments as a JSON object (the
     model's tool call); the reply as JSON. Raises {!Ipc.Remote_error} when
-    the service refuses (its message), [Failure] for arguments that do not
-    fit. *)
+    the service refuses (its message), or does not answer within
+    [timeout] seconds (none: as long as it takes), [Failure] for arguments
+    that do not fit. *)

@@ -6,21 +6,31 @@
                                protocol, its requests, their arguments
                                and replies as JSON Schemas
      /svc/NAME/REQUEST         a request that changes nothing and takes no
-                               argument, made when the file is opened: its
-                               reply, as JSON (cat /svc/pistat/status)
+                               argument, made when the file is first read
+                               (not by a stat; size 0 until then; 10 s at
+                               most): its reply, as JSON (cat
+                               /svc/pistat/status)
 
    One bridge for all, since every typed service describes itself
    (Ipc.describe, module Tools: the agents' tools are made the same way).
    Read-only; a service that does not describe itself is an empty
-   folder. *)
+   folder; svcfs itself is not there (its folder is /svc). *)
 
 let log m = Mynos.log ("svcfs: " ^ m)
 
 (* the services here: names without "/" (not another machine's) *)
+(* the services shown: not svcfs itself (its folder is /svc: describing
+   itself, or reading its own space, while it answers would wait on
+   itself for ever; find / did) *)
 let services () =
-  List.filter_map (fun (n, _, _) -> if String.contains n '/' then None else Some n)
+  List.filter_map (fun (n, _, _) ->
+      if String.contains n '/' || n = "svcfs" then None else Some n)
     (try Registry.call Registry.List with _ -> [])
   |> List.sort_uniq compare
+
+(* a request's answer waited for this long at most: a service that does
+   not answer is an error in the file, not svcfs stuck *)
+let request_timeout = 10.
 
 let described name = try Some (Ipc.describe ~timeout:1. name) with _ -> None
 
@@ -36,26 +46,32 @@ let schema_json (d : Ipc.description) =
           "safe", Json.Bool r.safe;
           "args", Tools.args_schema r.args; "reply", Tools.schema r.reply ]) d.requests) ]
 
-(* a file's contents, made when it is opened *)
+(* a file's contents: whether it is there is known when it is opened; a
+   request runs at its first read (as /proc's files on Unix: a stat, an
+   open and a close, does not run it, and its size is 0 until then; find,
+   ls -l and du stat every file) *)
 let contents path =
   match String.split_on_char '/' (Mount.clean path) with
+  | [ "svcfs"; _ ] -> Fs.fail Fs.not_found
   | [ name; "schema.json" ] ->
     (match described name with
-     | Some d -> Json.to_string (schema_json d) ^ "\n"
+     | Some d -> Lazy.from_val (Json.to_string (schema_json d) ^ "\n")
      | None -> Fs.fail Fs.not_found)
   | [ name; req ] ->
     (match described name with
      | Some d ->
        (match List.find_opt (fun (t : Tools.t) -> t.request.name = req && readable t.request)
                 (Tools.of_description name d) with
-        | Some t -> (try Tools.call t "{}" ^ "\n"
-                     with Ipc.Remote_error (_, m) -> "{\"error\": " ^ Json.to_string (Json.String m) ^ "}\n")
+        | Some t ->
+          lazy (try Tools.call ~timeout:request_timeout t "{}" ^ "\n"
+                with Ipc.Remote_error (_, m) | Failure m ->
+                  "{\"error\": " ^ Json.to_string (Json.String m) ^ "}\n")
         | None -> Fs.fail Fs.not_found)
      | None -> Fs.fail Fs.not_found)
   | [ "" ] | [ _ ] -> Fs.fail Fs.is_dir
   | _ -> Fs.fail Fs.not_found
 
-let files : (int, int * string * int ref) Hashtbl.t = Hashtbl.create 8   (* fd: owner, data, pos *)
+let files : (int, int * string Lazy.t * int ref) Hashtbl.t = Hashtbl.create 8   (* fd: owner, data, pos *)
 let next = ref 3
 let lock = Mutex.create ()
 
@@ -77,12 +93,15 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Close fd -> ignore (file caller fd); Mutex.protect lock (fun () -> Hashtbl.remove files fd)
     | Fs.Read (fd, n) ->
       let d, pos = file caller fd in
+      let d = Lazy.force d in
       let k = max 0 (min (min n Fs.io_max) (String.length d - !pos)) in
       let s = String.sub d !pos k in
       pos := !pos + k; s
     | Fs.Seek (fd, off, whence) ->
       let d, pos = file caller fd in
-      let p = match whence with 0 -> off | 1 -> !pos + off | 2 -> String.length d + off
+      (* the end: 0 for a request not read yet (not run by a stat) *)
+      let len () = if Lazy.is_val d then String.length (Lazy.force d) else 0 in
+      let p = match whence with 0 -> off | 1 -> !pos + off | 2 -> len () + off
                               | _ -> Fs.fail Fs.invalid in
       if p < 0 then Fs.fail Fs.invalid;
       pos := p; p
@@ -90,7 +109,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       (match String.split_on_char '/' (Mount.clean path) with
        | [ "" ] -> List.map (fun n -> (n, -1)) (services ())
        | [ name ] ->
-         if not (List.mem name (services ())) then Fs.fail Fs.not_found;
+         if not (List.mem name (services ())) then Fs.fail Fs.not_found;   (* svcfs too *)
          (match described name with
           | Some d -> ("schema.json", 0)
                       :: List.filter_map (fun (r : Ipc.request_doc) ->

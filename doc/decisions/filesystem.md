@@ -304,7 +304,9 @@ to fatfs by name); the services check their callers.
   and holds it to those folders, as fatfs does (mynos-ma7e).
 - **C. svcfs** (mynos-ewyy.6): `/svc/NAME/schema.json` (the description,
   JSON Schemas) and a file for each request that changes nothing and
-  takes no argument, made when it is opened (module Tools). Read-only.
+  takes no argument, made at its first read (module Tools; not by a
+  stat: `find /` stats every file, and found svcfs asking itself, stuck
+  for good; 10 s at most for an answer). Read-only.
 - **D. secretsd** (mynos-ewyy.7): the disk's `etc/secrets` is given by
   fatfs to secretsd alone (so ipcd's bridge never exports it); secretsd
   serves it at `/etc/secrets` to the programs its rules name

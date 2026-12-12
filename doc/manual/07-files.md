@@ -384,7 +384,9 @@ only if you say yes. `/etc/secrets/rules` changes the rules.
 
 **Every service a folder.** `/svc` shows the typed services: each its
 description, `schema.json`, and a file for each question it answers
-without arguments (`cat /svc/pistat/status`).
+without arguments (`cat /svc/pistat/status`). The question is asked when
+the file is read, not by `ls -l` or `find` (as `/proc` on Unix: its size
+is 0 until then).
 
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a

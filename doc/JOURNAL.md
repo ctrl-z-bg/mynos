@@ -5335,3 +5335,29 @@ fall back, when its own server is not used: the right package from the
 wrong place passes until the two differ. And a screenshot settles in
 seconds what logs only hint at.
 
+## 2026-12-12 — find / stuck for good in /svc
+
+**Symptom.** The owner, trying the fs branch: `find / -name "*.rom"`
+listed what it found under `/mnt/disk0/local`, then never ended.
+
+**Diagnosis.** A private boot (no network, the owner's demo left alone)
+with utils' `find`: `find /svc -maxdepth 1` ended, `find /svc` stopped
+at `/svc/svcfs`, and nothing under `/svc` answered after that.
+
+**Cause.** Two things. libmynos's `stat` is an `open` and a close, and
+svcfs ran a request when its file was opened: `find`, which stats every
+file, ran every safe request of every service. And svcfs showed itself:
+stat of `/svc/svcfs/space` made svcfs call its own fs/1 while answering,
+and wait on itself for ever (no timeout on the request).
+
+**Fix.** svcfs leaves itself out (its folder is `/svc`); a request runs
+at the file's first read, not at its open, and its size is 0 until then
+(as `/proc` on Unix); an answer is waited for 10 s at most
+(`Tools.call ?timeout`). Lane b: `ls -l /svc/mount` shows `list` at 0,
+`/svc/svcfs` is not there.
+
+**Lesson.** A file system that runs code on access has to say which
+access: the tools that walk a tree (find, du, ls -l, a file manager)
+open what they stat. And a service that can reach itself through the
+paths it serves needs to be kept from doing it.
+
