@@ -403,7 +403,7 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 
 (* an actor of an isometric world (SPEC C14, mynos-ovtn.1): `actor Hero
    iso walker picture P [height h] [foot f] [x X y Y z Z] [speed n]
-   [jump j] [slot k]`: its place in the world's units (wx, wy, wz), and
+   [jump j] [slot k] [slide s]`: its place in the world's units (wx, wy, wz), and
    act_(): the stick moves it along x and y where its box is free, fire
    jumps it (j frames, 2 units each) from what it stands on, it falls
    onto what is under it, and it is placed in the world (object k) when
@@ -412,7 +412,7 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 let iso_actor decls dline (a : actor) =
   let w = match List.find_map (fun d -> match d.d with World w when w.wkind = "iso" -> Some w.wname | _ -> None) decls with
     | Some w -> w | None -> err dline "%s: an iso actor needs a world W = iso" a.aname in
-  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps"; "stride" ] in
+  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps"; "stride"; "slide" ] in
   let num k d = match List.assoc_opt k a.aopts with Some (Some e) -> int_of dline e | Some None -> err dline "%s: %s N" a.aname k | None -> d in
   (match List.assoc_opt "iso" a.aopts with
    | Some (Some { e = Name "walker"; _ }) -> ()
@@ -436,6 +436,48 @@ let iso_actor decls dline (a : actor) =
   if stride < 0 || stride > 32 then err dline "%s: stride 1 to 32" a.aname;
   if stride > 0 && steps < 2 then err dline "%s: stride S with steps N (2 or more)" a.aname;
   let paced = if stride > 0 then "; pace += 1" else "" in
+  (* slide N: walking straight into a block that overlaps its side by N
+     units or less (a doorway's jamb, a column's corner), it sidesteps a
+     unit a frame toward the opening until it is free, as Filmation's
+     hero is sidestepped into a doorway (Knight Lore's door code); looked
+     for once a frame, not at a corner it walks diagonally into *)
+  let slide = num "slide" 0 in
+  if slide < 0 || slide > 15 then err dline "%s: slide 0 to 15" a.aname;
+  let free_at x y = Printf.sprintf "%s.free(%s, %s, wz, %d, %d, %d)" w x y f f h in
+  (* a step along an axis (x or y, +1 or -1): the box free there, or, with
+     slide, the sidestep looked for (once a frame) when it walks straight *)
+  let go ax sg =
+    let o = if ax = "x" then "y" else "x" and op = if sg > 0 then "+" else "-" and cmp = if sg > 0 then ">" else "<" in
+    let nx = Printf.sprintf "w%s %s 1" ax op in
+    let x, y = if ax = "x" then nx, "wy" else "wx", nx in
+    if slide = 0 then
+      Printf.sprintf "\n            if move.%s %s 0 and %s: w%s %s= 1; moved = true%s" ax cmp (free_at x y) ax op paced
+    else Printf.sprintf {|
+            if move.%s %s 0:
+                if %s: w%s %s= 1; moved = true%s
+                elif move.%s == 0 and not slid:
+                    slid = true
+                    slide_%s_(%s)|} ax cmp (free_at x y) ax op paced o o nx in
+  (* the sidestep along o (x or y), blocked at n on the other axis: as
+     Knight Lore's doorways, a few sums before any box is tested. The
+     blocks fill 16-unit cells, so how far the box reaches into the cell
+     past its far side, or past its near side, is in its place along o:
+     only when that is slide units or less is the place clear of it
+     tested (and the unit stepped into); a wall flat along its side costs
+     nothing more *)
+  let sidestep o =
+    let at sg = if o = "x" then free_at (Printf.sprintf "wx %s e" sg) "n" else free_at "n" (Printf.sprintf "wy %s e" sg) in
+    let one sg = if o = "x" then free_at (Printf.sprintf "wx %s 1" sg) "wy" else free_at "wx" (Printf.sprintf "wy %s 1" sg) in
+    Printf.sprintf {|
+    proc slide_%s_(n: u8):
+        let e: u8 = ((w%s + %d) & 15) + 1
+        if e <= %d and %s and %s:
+            w%s -= 1; moved = true%s
+            return
+        e = 16 - (w%s & 15)
+        if e <= %d and %s and %s:
+            w%s += 1; moved = true%s|} o o (f - 1) slide (at "-") (one "-") o paced o slide (at "+") (one "+") o paced in
+
   let picture = Printf.sprintf "%s%s%s" pic
       (if turns then Printf.sprintf " + look * %d" steps else "")
       (if steps > 1 then " + step" else "") in
@@ -476,12 +518,8 @@ let iso_actor decls dline (a : actor) =
     step: u8
     pace: u8
     proc act_():
-        moved = not shown
-        repeat %d:
-            if move.x > 0 and %s.free(wx + 1, wy, wz, %d, %d, %d): wx += 1; moved = true%s
-            if move.x < 0 and %s.free(wx - 1, wy, wz, %d, %d, %d): wx -= 1; moved = true%s
-            if move.y > 0 and %s.free(wx, wy + 1, wz, %d, %d, %d): wy += 1; moved = true%s
-            if move.y < 0 and %s.free(wx, wy - 1, wz, %d, %d, %d): wy -= 1; moved = true%s
+        moved = not shown%s
+        repeat %d:%s%s%s%s
         if pressed fire and up == 0 and wz == %s.floor(wx, wy, wz, %d, %d): up = %d
         if up > 0:
             up -= 1
@@ -494,8 +532,11 @@ let iso_actor decls dline (a : actor) =
             %s.place(%d, %s, wx, wy, wz)
             shown = true
     update:
-        act_()
-|} a.aname (num "x" 16) (num "y" 16) (num "z" 0) speed w f f h paced w f f h paced w f f h paced w f f h paced w f f jump w f f h w f f facing w slot picture in
+        act_()%s
+|} a.aname (num "x" 16) (num "y" 16) (num "z" 0)
+      (if slide = 0 then "" else "\n        let slid: bool = false") speed (go "x" 1) (go "x" (-1)) (go "y" 1) (go "y" (-1))
+      w f f jump w f f h w f f facing w slot picture
+      (if slide = 0 then "" else sidestep "x" ^ sidestep "y") in
   match parse_text text with
   | [ { d = Actor g; _ } ] ->
     let mine m = List.exists (fun (x : proc) -> x.name = m) a.methods in

@@ -1671,12 +1671,17 @@ block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
 written in the game (`isoroom.zt`); and the same by the vocabulary,
 `actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
-[speed n] [jump j] [slot k] [turns] [steps n] [stride s]:` (a singleton: its place `wx`, `wy`, `wz`;
+[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n]:` (a singleton: its place `wx`, `wy`, `wz`;
 `turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
 -y (down-left, down-right, up-left, up-right on the screen); `steps n`:
 each the first of n, in turn as it walks, a frame every 6; `stride s`:
 the first of the n standing, the others the walk, the next every s units
-walked (the feet keep to the ground, and stay still against a wall); `place`'s
+walked (the feet keep to the ground, and stay still against a wall); `slide n`:
+walking straight into a block that overlaps its side by n units or less
+(a doorway's jamb, a column's corner), it sidesteps toward the opening, a
+unit a frame, until it walks on, as Filmation's hero is sidestepped into
+a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place (the
+blocks fill 16-unit cells), the box tested only when it is n or less; `place`'s
 picture may be an expression with pictures' names in it, `P + look * 2
 + step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,

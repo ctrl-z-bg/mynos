@@ -41,7 +41,7 @@ static char const zeta_commands[] = {
     "|vblank|tick|hit|hits|held|pressed|released|moves|hurt|harms"
     "|strikes|fire|anims|bounds|score|lives|hp"
     "|volume|tempo"                  /* music volume n, sound S volume n, music tempo d (SPEC B3) */
-    "|walker|place|hide|refresh|turns|steps|stride" /* isometric worlds (SPEC C14) */
+    "|walker|place|hide|refresh|turns|steps|stride|slide" /* isometric worlds (SPEC C14) */
     "|backdrop|turn"                 /* the large sprites' background, a sheet turned (SPEC B2) */
     "|loading"                       /* game … loading "f.png": the Spectrum's loading screen (SPEC A1) */
     "|"

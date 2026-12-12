@@ -32,6 +32,16 @@
 # input: 60:SPACE 66: 80:UP 600:
 # expect log: say 1
 # expect log: room 55 at 50 96
+# scenario: jamb
+# A step east (2 units), then north: his side catches the column right of
+# the palace's door by 2 of his 14 units, and he sidesteps (slide 3, as
+# Filmation's doorways do) until he walks on, through the door. (Without
+# slide he stays against the column; two steps east, 4 units, he does.)
+# frames: 700
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# input: 60:SPACE 66: 170:RIGHT 171: 200:UP 700:
+# expect log: room 55 at 50 96
 # scenario: joystick
 # The Kempston joystick alone: fire starts, up walks north (as north).
 # frames: 700
@@ -381,8 +391,9 @@ var st_z: u8[2]
 const KO = 3
 # (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
-# first, under the higher)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2 slot 4 bank 4:
+# first, under the higher). Slide 3: his side caught on a jamb or a
+# column by 3 units or less (of his 14), he sidesteps round it
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed 2 slot 4 slide 3 bank 4:
     ko: u8
     update:
         if ko == 0:
