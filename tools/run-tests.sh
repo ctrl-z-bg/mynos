@@ -1711,7 +1711,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|"mount/1"|resolve /net/self[^ ]* [^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3399,7 +3399,7 @@ PY
     expect "net-ls-0"                                  # /net/self: disk and tmp
     expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)
     expect '"mount/1"'                                 # its description, JSON
-    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs etc/ipc/hello.txt"   # in a recording (mynos-ewyy.8)
+    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi

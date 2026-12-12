@@ -1038,7 +1038,8 @@ Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
 
 The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
 (7.10, `mounts/mount_main.ml`). Each change of a table is a mark of the
-recorder; libmynos marks each open's resolution (mynos-ewyy.8).
+recorder; libmynos marks each open's resolution (mynos-ewyy.8), cut at
+the kernel's 56 bytes of an event.
 
 **secretsd** (`services/secrets/secretsd.ml`, mynos-ewyy.7) serves fs/1
 as `secrets`, at `/etc/secrets`: the disk's `etc/secrets`, which fatfs

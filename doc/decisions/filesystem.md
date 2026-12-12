@@ -311,4 +311,5 @@ to fatfs by name); the services check their callers.
 - **E. The recorder** (mynos-ewyy.8): libmynos marks each open's
   resolution ("resolve PATH: SERVICE NAME", a system call that does
   nothing unless recording), mountd each change of a table; `trace
-  calls` shows them before the requests they lead to.
+  calls` shows them before the requests they lead to. A mark is at most
+  56 bytes (the kernel's event, `TRACE_DATA`): a long path's is cut.
