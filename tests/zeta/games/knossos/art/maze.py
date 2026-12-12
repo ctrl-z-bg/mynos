@@ -13,6 +13,10 @@ LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
 SKELETON, PITHOS, LAMP = 18, 20, 21
 QUART = [1, 2, 4, 5]
 CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
+BEHIND = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456]
+FRONT = [50, 32, 200, 128, 32, 0, 128, 0, 12800, 8192, 51200, 32768, 8192, 0, 32768, 0]
+NEARX = [0x62, 0x4600, 0x230, 0xC40]
+FROW = 0xF888
 
 class Rng:
     def __init__(self): self.s = 0xACE1
@@ -194,40 +198,64 @@ class Maze:
         if r in (self.lair, ENTRANCE): return [], None
         g = Rng(); g.seed(self.base + r * 251)
         used = [(0xCC if r in self.frescoes else 0) | self.reserved(r)]
-        def free():
-            c = g.randn(16)
-            while used[0] & (1 << c): c = (c + 1) & 15
-            used[0] |= 1 << c
-            return c
+        # (labyrinth.zt's furnish: nothing hidden behind a column, nothing
+        # flat behind a larnax, a jar or a lamp, no spikes or pit by
+        # anything solid, nothing flat in the front row)
+        def free(m):
+            c = g.randn(16); t = used[0] | m
+            for _ in range(16):
+                if not t & (1 << c):
+                    used[0] |= 1 << c
+                    return c
+                c = (c + 1) & 15
+            return None
+        shade = near = clear = solid = 0
+        lever = any(self.lever[k] == r for k in range(NLOCKS))
         items = []; top = None
         n = g.randn(4)
         if n == 3: n = 1
+        keep = 0x3600 if lever else 0x400
         for _ in range(n):
-            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            c = free(keep)
+            if c is None: continue
+            used[0] |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+            x, y = QUART[c & 3], QUART[c >> 2]
             items += [(x, y, 0, COLUMN), (x, y, 1, 11), (x, y, 2, 6)]
         n = g.randn(5, const=False)
         if n > 1: n -= 1
         for _ in range(n):
-            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            c = free(shade | near)
             z = 1 if g.randn(10, const=False) < 3 else 0
+            if c is None: continue
+            shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+            x, y = QUART[c & 3], QUART[c >> 2]
             items.append((x, y, 0, LARNAX))
             if z: items.append((x, y, 1, LARNAX))
             if top is None: top = (x, y, z)
         n = g.randn(4)
         if n > 0: n -= 1
         for _ in range(n):
-            c = free(); b = SPIKES if g.randn(2) == 0 else PIT
+            c = free(shade | near | FROW); b = SPIKES if g.randn(2) == 0 else PIT
+            if c is None: continue
+            clear |= BEHIND[c] | FRONT[c]
             items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         if g.randn(4) == 0:
             c = g.randn(4); b = SPIKES if g.randn(2) == 0 else PIT
-            items.append((CROSS_X[c], CROSS_Y[c], 0, b))
+            if not NEARX[c] & solid:
+                clear |= NEARX[c]
+                items.append((CROSS_X[c], CROSS_Y[c], 0, b))
         # decorations (labyrinth.zt's): bones, a jar, a lamp
         if g.randn(3, const=False) == 0:
-            c = free(); b = SKELETON + g.randn(2)
-            items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+            c = free(shade | FROW); b = SKELETON + g.randn(2)
+            if c is not None:
+                clear |= FRONT[c]
+                items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         for b in (PITHOS, LAMP):
             if g.randn(4) == 0:
-                c = free(); items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+                c = free(clear | shade)
+                if c is not None:
+                    shade |= BEHIND[c]
+                    items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         return items, top
     def draw(self):
         out = []

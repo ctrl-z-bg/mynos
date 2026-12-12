@@ -53,6 +53,16 @@ const SIGN_W = 33
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
+# the cells seen right behind a cell off the cross (QUART x QUART: x - 1,
+# y - 1, both, on its side of the cross), right in front of it; those by a
+# cell of the cross (behind and in front); the front row (x or y 5: the
+# low front walls cover what lies flat there). For furnish: nothing hidden
+# behind a column, nothing flat behind a larnax, a jar or a lamp, no
+# spikes or pit by anything solid (it would seem to stand in it)
+const BEHIND: rom u16[] = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456] bank 0
+const FRONT: rom u16[] = [50, 32, 200, 128, 32, 0, 128, 0, 12800, 8192, 51200, 32768, 8192, 0, 32768, 0] bank 0
+const NEARX: rom u16[] = [0x62, 0x4600, 0x230, 0xC40] bank 0
+const FROW = 0xF888
 const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
 
 var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a test's poke: this one)
@@ -65,6 +75,10 @@ var top_x: u8 = 255                         # furnish's first larnax free on top
 var top_y: u8 = 0
 var top_z: u8 = 0
 var used: u16 = 0                           # furnish's cells taken (QUART x QUART)
+var shade: u16                          # behind something solid: nothing flat there
+var near: u16                           # by something solid: no spikes, no pit
+var clear: u16                          # by something flat: nothing solid (the jar, the lamp)
+var solid: u16                          # a column or a larnax there
 var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[3]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
@@ -478,55 +492,76 @@ proc furnish(r: u8, put: bool) bank 0:
             for k in 0 .. 3:
                 palace.set(4 + k, 0, 2, FRESCO + k)
                 palace.set(4 + k, 0, 1, FRESCO + 3 + k)
-    # columns: none, one or two
+    # columns: none, one or two (first: what is behind them kept empty;
+    # none before the middle, the scroll's place, nor before a lever)
+    shade = 0
+    near = 0
+    clear = 0
+    solid = 0
     let n: u8 = rand(4)
     if n == 3: n = 1
+    let keep: u16 = 0x400
+    if g & 0x30 != 0: keep = 0x3600
     for i in 0 .. n:
-        let c: u8 = free()
-        if put:
-            palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
-            palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
-            palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
-    # larnakes, up to three, some stacked
+        let c: u8 = free(keep)
+        if c != 255:
+            marks(c, 41)
+            if put:
+                palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
+                palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
+                palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
+    # larnakes, up to three, some stacked (none right behind another, nor
+    # right before one: its labrys in sight)
     n = rand(5)
     if n > 1: n -= 1
     for i in 0 .. n:
-        let c: u8 = free()
+        let c: u8 = free(shade | near)
         let z: u8 = 0
         if rand(10) < 3: z = 1
-        if put:
-            palace.set(QUART[c & 3], QUART[c >> 2], 0, LARNAX)
-            if z == 1: palace.set(QUART[c & 3], QUART[c >> 2], 1, LARNAX)
-        if top_x == 255:
-            top_x = QUART[c & 3]
-            top_y = QUART[c >> 2]
-            top_z = z
-    # spikes and pits, up to two
+        if c != 255:
+            marks(c, 42)
+            if put:
+                palace.set(QUART[c & 3], QUART[c >> 2], 0, LARNAX)
+                if z == 1: palace.set(QUART[c & 3], QUART[c >> 2], 1, LARNAX)
+            if top_x == 255:
+                top_x = QUART[c & 3]
+                top_y = QUART[c >> 2]
+                top_z = z
+    # spikes and pits, up to two: in sight, by nothing solid
     n = rand(4)
     if n > 0: n -= 1
     for i in 0 .. n:
-        let c: u8 = free()
+        let c: u8 = free(shade | near | FROW)
         let b: u8 = SPIKES if rand(2) == 0 else 0
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
-    # now and then one across the ways, to be jumped
+        if c != 255:
+            marks(c, 20)
+            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+    # now and then one across the ways, to be jumped (by nothing solid)
     if rand(4) == 0:
         let c: u8 = rand(4)
         let b: u8 = SPIKES if rand(2) == 0 else 0
-        if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
+        if NEARX[c] & solid == 0:
+            clear = clear | NEARX[c]
+            if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
     # decorations (mynos-4zav.23), after the rest (the rooms as they were):
-    # a hero's bones on the floor in a room of three, a storage jar and a
-    # lamp in one of four each, in cells off the cross still free
+    # a hero's bones on the floor in a room of three (in sight), a storage
+    # jar and a lamp in one of four each (before nothing flat), in cells
+    # off the cross still free
     if rand(3) == 0:
-        bones = true
-        let c: u8 = free()
+        let c: u8 = free(shade | FROW)
         let b: u8 = SKELETON + rand(2)
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+        if c != 255:
+            bones = true
+            marks(c, 16)
+            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
     if rand(4) == 0:
-        let c: u8 = free()
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
+        let c: u8 = free(clear | shade)
+        if c != 255:
+            marks(c, 2)                     # (the lamp not hidden behind it)
+            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
     if rand(4) == 0:
-        let c: u8 = free()
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
+        let c: u8 = free(clear | shade)
+        if c != 255 and put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
@@ -534,9 +569,71 @@ proc furnish(r: u8, put: bool) bank 0:
     # (the random numbers random again: the stones, the remarks)
     seed(ticks)
 
-# a cell off the middle cross not taken yet (its number in QUART x QUART)
-proc free() -> u8 bank 0:
+# the masks a thing put at cell c changes, by k's bits: from the cells
+# behind it, used (1), shade (2), clear (4); from those before it, near
+# (8), clear (16); solid, its own (32)
+proc marks(c: u8, k: u8) bank 0:
+    asm:
+        ld a,{c}
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,{FRONT}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        push bc
+        ld hl,{BEHIND}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        ld a,{k}
+        ld hl,{&used}
+        rra
+        call c,.or
+        ld hl,{&shade}
+        rra
+        call c,.or
+        ld hl,{&clear}
+        rra
+        call c,.or
+        pop bc
+        ld hl,{&near}
+        rra
+        call c,.or
+        ld hl,{&clear}
+        rra
+        call c,.or
+        rra
+        ret nc
+        ld hl,{BIT16}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        ld hl,{&solid}
+        .or:
+        push af
+        ld a,(hl)
+        or c
+        ld (hl),a
+        inc hl
+        ld a,(hl)
+        or b
+        ld (hl),a
+        pop af
+        ret
+
+# a cell off the middle cross not taken yet, nor in m (its number in
+# QUART x QUART; 255: none)
+proc free(m: u16) -> u8 bank 0:
     let c: u8 = rand(16)
-    while used & BIT16[c] != 0: c = (c + 1) & 15
-    used = used | BIT16[c]
-    return c
+    let t: u16 = used | m
+    for k in 0 .. 16:
+        if t & BIT16[c] == 0:
+            used = used | BIT16[c]
+            return c
+        c = (c + 1) & 15
+    return 255
