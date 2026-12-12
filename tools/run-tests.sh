@@ -1565,8 +1565,10 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
            -monitor "unix:$tmp/mon-v2,server,nowait" &
     qemu=$!
+    # (the prompt: up to 60 s; i386's one processor, emulated, with
+    # mountd, secretsd and svcfs at boot, took more than 30)
     i=0
-    while [ $i -lt 30 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
+    while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
     tools/type-keys.py "$tmp/mon-v2" '/home/user/viewer.byte\n'
@@ -2063,6 +2065,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     sleep $((25 * slow))
     tk b '/home/user/wintest.byte draw\n'; upto b 300 'wintest: (ok|FAIL) (drew|key)|FAIL window'
     upto a 150 'wintest: (ok|FAIL) gone'
+    # (when A's window did not come: A's last lines, to see why)
+    seen a 'wintest: ok gone' ||
+        tr -d '\r' < "$tmp/logipc-a" | grep -av "$(printf '\033')\\[K" | tail -40 | sed 's/^/ipcwin-a: /' >> "$part"
     # an import taken back (mynos-txii): a/whoami unregistered here, the
     # name free for an import again. Lines "ipcunimport: ..."
     tk b '/home/user/nettools.byte ipc unimport a whoami; /home/user/nettools.byte ipc imports; echo unimp-listed\n'

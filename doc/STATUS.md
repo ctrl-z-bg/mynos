@@ -4931,4 +4931,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fatfs's errors on as they are (a folder's stat was `invalid`: sshd
   ended). Lane b: a folder bound from a fence on a yes (the guide
   agent-fence.md).
+- **2026-12-12** — The queue after step 4 checked: a task's own /tmp
+  (mynos-k633), ipcd holding a confined program's fs/1 requests to its
+  folders (mynos-ma7e), a trusted member's exported disk at /net/NAME by
+  itself (mynos-5igf). Whole suite on fs: x86_64 407/407; i386 406/407,
+  aarch64 430/436, then lane c on i386 and lane h on aarch64 green after
+  two waits made longer (the viewer's boot prompt, 60 s; A's graphical
+  session before B's window, 25 s × slow).
 
