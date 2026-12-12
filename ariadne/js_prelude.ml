@@ -785,6 +785,14 @@ let source = {js|
     if (!i.length) return;
     const l0 = Number(i[0]), t0 = Number(i[1]);
     const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
+    const going = smoothScrolls.get(el);
+    // (the element's scroll-behavior read only when it matters)
+    const smooth = (going || l !== l0 || t !== t0)
+      && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"));
+    // (a smooth scroll to where one under way goes: that one goes on, not
+    // begun again from here, which a page asking for it each turn kept a
+    // pixel short, a rounded step of what was left)
+    if (smooth && going && going.l === l && going.t === t) return;
     smoothScrolls.delete(el);
     const set = (x, y, ...passing) => {
       const b = D("scrollInfo", el[$h]);
@@ -792,9 +800,8 @@ let source = {js|
       const a = D("scrollInfo", el[$h]);
       return b.length > 0 && a.length > 0 && (a[0] !== b[0] || a[1] !== b[1]);
     };
-    if ((l !== l0 || t !== t0)
-        && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"))) {
-      const steps = 5, turn = {};
+    if ((l !== l0 || t !== t0) && smooth) {
+      const steps = 5, turn = { l, t };
       let k = 0;
       smoothScrolls.set(el, turn);
       const step = () => {
