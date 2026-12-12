@@ -3488,11 +3488,16 @@ let ordered (a, b) =
 (* the words selected, as text: by line (their baselines), a space between
    words, a line break between lines *)
 let selected_text (page : Layout.page) sel =
-  let words = Array.fold_left (fun acc it -> match it with
+  let rec words dx dy acc items = Array.fold_left (fun acc it -> match it with
       | Layout.Text { x; y; s; font; _ } ->
+        let x = x + dx and y = y + dy in
         let w = Fonts.width font s in
         if in_selection sel ~x ~w ~top:(y - font.Fonts.ascent) ~bot:(y + font.Fonts.descent) then (y, x, s) :: acc else acc
-      | _ -> acc) [] page.Layout.items in
+      (* (a line cut at a box's edge: in a group, only moved) *)
+      | Layout.Group { m; items; _ } when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
+        words (dx + int_of_float m.(4)) (dy + int_of_float m.(5)) acc items
+      | _ -> acc) acc items in
+  let words = words 0 0 [] page.Layout.items in
   let words = List.sort compare words in
   let b = Buffer.create 256 in
   ignore (List.fold_left (fun last (y, _, s) ->
