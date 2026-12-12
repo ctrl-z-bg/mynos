@@ -68,7 +68,8 @@ let contents path =
                   "{\"error\": " ^ Json.to_string (Json.String m) ^ "}\n")
         | None -> Fs.fail Fs.not_found)
      | None -> Fs.fail Fs.not_found)
-  | [ "" ] | [ _ ] -> Fs.fail Fs.is_dir
+  | [ "" ] -> Fs.fail Fs.is_dir
+  | [ name ] -> Fs.fail (if List.mem name (services ()) then Fs.is_dir else Fs.not_found)
   | _ -> Fs.fail Fs.not_found
 
 let files : (int, int * string Lazy.t * int ref) Hashtbl.t = Hashtbl.create 8   (* fd: owner, data, pos *)
