@@ -41,9 +41,8 @@
 # border flashing. The art: art/make.py.
 #
 # The game: duel_hp, Theseus's health when it begins (go Fight); proc
-# duel_over(won: bool), called when it ends (the screen cleared); a
-# button skip (its controls): the duel won at once (a cheat); a button
-# hold: the Minotaur still, to watch Theseus (a debug key).
+# duel_over(won: bool), called when it ends (the screen cleared); const
+# DUEL_LOG, its blows logged (a test's; false: not even built).
 
 sprite th = txt "duel/theseus.txt" figure (80, 80) shifts 1 nomask
 sprite mi = txt "duel/minotaur.txt" figure (80, 96) shifts 1 nomask
@@ -127,7 +126,7 @@ var flash: u8 = 0                        # frames of a blow's blue border
 var freeze: u8 = 0                       # a blow landed: both stand still these steps
 var over: u16 = 0                        # steps since one fell
 var age: u16 = 0                         # the fight's steps
-var ai: u8 = 1                           # 0: the Minotaur only walks (a test's poke: g_ai); HELD: still (F, a debug key)
+var ai: u8 = 1                           # 0: the Minotaur only walks (a test's poke: g_ai)
 var side: u8 = 0                         # 1: Theseus on the right (after a leap)
 var t_turned: bool = false               # th's frames turned (th.turn()), or turning; the Minotaur's
 var m_turned: bool = false
@@ -135,7 +134,6 @@ var tq: u8 = 255                         # the turns under way: the next of Thes
 var mq: u8 = 255
 const T_ALL = T_LEAP_A + T_LEAP_N        # Theseus's frames (the leap's the last)
 const M_ALL = M_GUARDL_A + M_GUARDL_N    # the Minotaur's
-const HELD = 4
 
 # an actor's animation: frames a0 .. a0 + an - 1 (poses.zt's sequences), each
 # rate steps; looping (cyc), or held on its last (ended); a loop's wrap told
@@ -198,7 +196,7 @@ actor Fighter bank 4:
                 st = S_LEAP
                 pa = 0
                 play(T_LEAP_A, 1, 255, false)
-                log "theseus springs"
+                if DUEL_LOG: log "spring"
                 return
             # a blow, a parry: at once (a step half taken, finished)
             if pressed fire or move.y != 0:
@@ -285,7 +283,7 @@ actor Fighter bank 4:
             # the spring, the hands out: no horns in time, down again
             pa += 1
             if pa >= GRAB:
-                log "too early a leap"
+                if DUEL_LOG: log "leap early"
                 st = S_LAND
                 play(T_LAND, 1, 12, false)
         elif st == S_VAULT:
@@ -313,7 +311,7 @@ actor Fighter bank 4:
         play(T_LEAP_A + 1, T_LEAP_N - 2, VAULT, false)
         pa = 0
         y = GROUND - 80 - LEAPY[0]
-        log "theseus vaults"
+        if DUEL_LOG: log "vault"
 
     # come down behind him: the sides changed, his frames turned to face
     # the Minotaur's back
@@ -324,7 +322,7 @@ actor Fighter bank 4:
         y = GROUND - 80
         st = S_LAND
         play(T_LAND, 1, 10, false)
-        log "theseus lands behind him"
+        if DUEL_LOG: log "behind"
 
     # his front at a height, in the frame he shows (poses.zt)
     proc front(h: u8) -> u8:
@@ -340,16 +338,16 @@ actor Fighter bank 4:
             # his back turned: it lands, whatever its height
             if u + T_TIP[a0 + fi] < beast.u + M_BACK: return
             landed = true
-            log "struck from behind"
+            if DUEL_LOG: log "struck"
             beast.wound(BEHIND)
             return
         if u + T_TIP[a0 + fi] < beast.front(blow): return
         landed = true
         # open only where a parry left him, just after it (staggering): else he guards
         if beast.st != S_STUN or beast.open != blow:
-            log "parried by the minotaur"
+            if DUEL_LOG: log "m parry"
             sound clang priority 2
-            if beast.st != S_STUN and ai != HELD: beast.guard(blow)
+            if beast.st != S_STUN: beast.guard(blow)
             flash = 1
             return
         beast.open = 0
@@ -359,7 +357,7 @@ actor Fighter bank 4:
 
     proc wound(n: u8):
         if st == S_DOWN: return
-        log "hit theseus {}", n
+        if DUEL_LOG: log "t hit {}", n
         sound uh priority 3
         flash = 3
         freeze = 4
@@ -398,7 +396,7 @@ actor Beast bank 4:
     cyc: bool
     ended: bool
     update:
-        if freeze == 0 and ai != HELD: act()
+        if freeze == 0: act()
         pose = a0 + fi
         x = u if side == 0 else 184 - u
         draw mi frame pose
@@ -432,7 +430,7 @@ actor Beast bank 4:
         # (after a leap: he turns round to face Theseus)
         if mq < 2 * M_ALL:
             m_turn_some(2 * M_ALL, 2 * M_ALL)
-            log "minotaur turns"
+            if DUEL_LOG: log "m turn"
 
     # his wind-ups slow (their tells: 8 steps a frame, as Theseus knows
     # him: wise; the player sees what comes), quicker as he weakens
@@ -466,7 +464,7 @@ actor Beast bank 4:
             elif d < FAR and u < 184:
                 st = S_WALKB
                 play(M_IDLE_A, M_IDLE_N, 3, true)
-                log "minotaur backs off"
+                if DUEL_LOG: log "m back"
             else: charge()
         elif st == S_WALKF:
             if tick():
@@ -574,7 +572,7 @@ actor Beast bank 4:
         sound roar priority 1
         border magenta
         play(M_CHARGE_A, M_CHARGE_N, tell() + 4, false)
-        log "minotaur charges"
+        if DUEL_LOG: log "m charge"
 
     proc guard(h: u8):
         st = S_PLOW if h == LOW else S_PHIGH
@@ -607,7 +605,7 @@ actor Beast bank 4:
         let up: bool = (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH)
         if up and fighter.pa > TIMELY:
             # raised too early: the blow breaks through, Theseus thrown back
-            log "too early"
+            if DUEL_LOG: log "early"
             if fighter.u >= 16: fighter.u -= 8
         if up and fighter.pa <= TIMELY:
             # parried (raised in time): he staggers, open where the parry
@@ -621,7 +619,7 @@ actor Beast bank 4:
             t = OPENS[wise]
             play(M_STAG_A, M_STAG_N, 4, true)
             sound ting priority 2
-            log "parried by theseus, open {}", open
+            if DUEL_LOG: log "t parry {}", open
             return
         if blow == HIGH: fighter.wound(12)
         elif blow == MID: fighter.wound(16)
@@ -629,7 +627,7 @@ actor Beast bank 4:
 
     proc wound(n: u8):
         if st == S_DOWN: return
-        log "hit minotaur {}", n
+        if DUEL_LOG: log "m hit {}", n
         sound cry priority 3
         flash = 3
         freeze = 4
@@ -736,7 +734,7 @@ scene Fight music duel_m bank 4:
         bars()
         text 13, 0, "FIGHT!"
         bright(0, 1)
-        log "fight"
+        if DUEL_LOG: log "fight"
     update:
         age += 1
         if freeze > 0: freeze -= 1
@@ -747,22 +745,13 @@ scene Fight music duel_m bank 4:
             flash -= 1
             if flash == 0: border red
             else: border blue
-        # F (a debug key): the Minotaur held still, or let go
-        if pressed hold:
-            if ai == HELD: ai = 1
-            else: ai = HELD
-            log "minotaur held {}", ai
-        if pressed skip and over == 0:
-            log "skip, won"
-            fight_end(true)
-            return
         if over > 0:
             over += 1
             if over == 2:
                 if fighter.st == S_DOWN: text 12, 0, "DEFEATED"
                 else: text 11, 0, "VICTORIOUS"
                 bright(0, 1)
-                log "over {}", fighter.hp
+                if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
 
 # the fight's end: the fighters gone, the large sprites told the screen is

@@ -7,6 +7,7 @@
 import sys
 
 N, ENTRANCE, LABS = 8, 63, 8
+NLOCKS = 2
 EAST, SOUTH, UNSEEN = 64, 128, 63
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
 SKELETON, PITHOS, LAMP = 18, 20, 21
@@ -85,6 +86,7 @@ class Maze:
             o = g.randn(64)
             while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
             self.frescoes[k] = o
+        self.gates()
         cand = [0] * 64
         for r in range(64):
             if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
@@ -108,6 +110,55 @@ class Maze:
             md = [min(md[r], self.apart(r, best)) for r in range(64)]
         self.scrolls = scrolls
         self.foe = (base >> 4) & 3
+    # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
+    # each north or west (in the back wall of the room before it), a third
+    # and two thirds of the way along (or the next such door on); each its
+    # lever's room reachable with the later gates shut, the earlier open,
+    # within 2 rooms across and down, off the way in, the farthest walk
+    def next(self, f): return {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}[self.way(f)]
+    def beyond(self, k): return self.lock[k] - (1 if self.lockw[k] == 1 else N)
+    def reach(self, f, mask):
+        md = [255] * 64; md[f] = 0; q = [f]; h = 0
+        while h < len(q):
+            r = q[h]; h += 1; ds = self.doors(r)
+            for k in range(1, 5):
+                if ds & (1 << (k - 1)) and (k != 4 or r < 56):
+                    m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[k]
+                    shut = any(mask & (1 << j) and self.lock[j] != 255 and {r, m} == {self.lock[j], self.beyond(j)} for j in range(NLOCKS))
+                    if md[m] == 255 and not shut: md[m] = md[r] + 1; q.append(m)
+        return md
+    def place_lever(self, k):
+        a = self.lock[k]; md = self.reach(a, 1 << k); best, far = 255, 0
+        for r in range(64):
+            if md[r] != 255 and r not in (a, ENTRANCE, self.lair) and r not in self.path \
+               and abs((r & 7) - (a & 7)) <= 2 and abs((r >> 3) - (a >> 3)) <= 2 and r not in self.lever[:k] and md[r] > far:
+                far, best = md[r], r
+        if best == 255: return False
+        self.lever[k] = best
+        for j in range(k):
+            if self.reach(ENTRANCE, (1 << (k + 1)) - 1 & ~((1 << j) - 1))[self.lever[j]] == 255: return False
+        return True
+    def gates(self):
+        self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
+        self.path = [ENTRANCE]
+        while self.path[-1] != self.lair: self.path.append(self.next(self.path[-1]))
+        n = len(self.path) - 1; at = 0
+        for k in range(NLOCKS):
+            i = max((k + 1) * n // (NLOCKS + 1), at)
+            while i < n:
+                f = self.path[i]; w = self.way(f)
+                if w in (1, 3):
+                    self.lock[k], self.lockw[k] = f, w
+                    if self.place_lever(k): at = i + 1; break
+                    self.lock[k] = 255; self.lever[k] = 255
+                i += 1
+            if self.lock[k] == 255: at = n
+    def reserved(self, r):
+        u = 0
+        for k in range(NLOCKS):
+            if self.lever[k] == r: u |= 0x100                # the floor before the lever: (1, 4)
+            if self.lock[k] == r: u |= 0x02 if self.lockw[k] == 3 else 0x10   # before the sign: (2, 1), (1, 2)
+        return u
     def apart(self, r, m): return abs((r & 7) - (m & 7)) + abs((r >> 3) - (m >> 3))
     def doors(self, r):
         c = self.cell; d = 0
@@ -142,7 +193,7 @@ class Maze:
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
         g = Rng(); g.seed(self.base + r * 251)
-        used = [0xCC if r in self.frescoes else 0]
+        used = [(0xCC if r in self.frescoes else 0) | self.reserved(r)]
         def free():
             c = g.randn(16)
             while used[0] & (1 << c): c = (c + 1) & 15

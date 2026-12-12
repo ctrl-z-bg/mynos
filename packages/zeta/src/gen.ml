@@ -1776,6 +1776,9 @@ let build (g : game) =
   let equs = Buffer.create 1024 in
   Hashtbl.iter (fun l a -> Printf.bprintf equs "%s equ 0x%04X\n" l a) columns;
   List.iter (fun (l, v) -> Printf.bprintf equs "%s equ %d\n" l v) g.equates;
+  (* each scene's number in zt_scene, named (no bytes: a test reads the
+     scene shown, run_zx's PEEKS) *)
+  List.iter (fun (x : Check.scene_info) -> Printf.bprintf equs "zt_scene_%s equ %d\n" x.sc_name (x.sc_index + 1)) !Check.scenes;
   let ram_base = columns_end in
   let addr = ref ram_base in
   let init_bytes = ref [] in
@@ -1943,7 +1946,10 @@ let build (g : game) =
   (* the 128K's routines that read their caller's bank (a screen's picture
      in it: zx_dzx0): below 0xC000 and called straight, no trampoline (one
      maps bank 0 in page 2 for the home's routines) *)
-  let direct = if zx () then List.filter (fun n -> List.exists (fun r -> r.rname = n) routines) [ "zx_dzx0"; "zx_dzx0_far" ] else [] in
+  (* (and a debug build's log printers: they only write to a port and read
+     the home, so a bank's code calls them as they are) *)
+  let direct = if zx () then List.filter (fun n -> List.exists (fun r -> r.rname = n) routines)
+                   [ "zx_dzx0"; "zx_dzx0_far"; "rt_dbg_str"; "zt_dbg_dec"; "zt_dbg_sdec"; "zt_dbg_nl" ] else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
                                       @ List.filter stage_family (List.map (fun r -> r.rname) routines)
                                       (* the SCC's flush maps the SCC over page 2 *)
@@ -2467,7 +2473,8 @@ let build (g : game) =
                      @ [ "end", e ] |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
           let rec sizes = function (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest | _ -> [] in
           let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
-          fail "bank %d is full: %d bytes over; the largest: %s" b (e - top - 0x4000)
+          (* (full: past 0xFDFD on the ZX, the IM2 table's; past the 16 KB on the MSX) *)
+          fail "bank %d is full: %d bytes over; the largest: %s" b (e - (if zx () then 0xFDFD else top + 0x4000))
             (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
         | exception Zasm.Error _ -> fail "bank %d is full" b
       end else if String.starts_with ~prefix:"the tables do not fit" m

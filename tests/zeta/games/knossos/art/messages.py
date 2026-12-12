@@ -27,10 +27,6 @@ MSGS = [
     ('M_QUIETER', [['THE SOUND IS QUIETER HERE']]),
     ('M_LOUDER', [['...IS IT GETTING LOUDER?']]),
     ('M_SCROLL', [['AN ANCIENT SCROLL:', 'HOW THE BEAST FIGHTS']]),
-    ('M_GO_LEFT', [['GO LEFT']]),
-    ('M_GO_RIGHT', [['GO RIGHT']]),
-    ('M_GO_UP', [['GO UP']]),
-    ('M_GO_DOWN', [['GO DOWN']]),
     # the owner's (2026-12-11): Ariadne's, as he sets out
     ('M_ARIADNE', [['THESEUS, MY HERO,', 'GO AND FIND YOUR WAY BACK TO ME!']], MAGENTA),
     # a room with a hero's bones
@@ -80,6 +76,10 @@ MSGS = [
                ['I CAN ALMOST HEAR HER VOICE!'],
                ["SO CLOSE NOW...", "DON'T LOOK BACK!"],
                ['ONE LAST EFFORT AND I SHALL BE FREE!']]),
+    # the gates (mynos-4zav.25, the owner's): a lever's room, first seen;
+    # a lever pulled
+    ('M_MECHANISM', [['A MECHANISM OF SORTS...']]),
+    ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
 ]
 
 def lay(parts):
@@ -127,16 +127,20 @@ def main():
         for attr, lines in ls:
             for r, t in lines:
                 rr.append(r); cc.append(32 - len(t)); ll.append(len(t)); oo.append(len(tt))
-                tt += [ord(ch) for ch in t]       # (ASCII: tile writes it as text does, in the font)
+                assert r == 24 - len(lines) + lines.index((r, t))   # (the last on row 23: rows from it)
+                # (ASCII: tile writes it as text does, in the font; a
+                # line's last letter + 128, its end)
+                tt += [ord(ch) for ch in t[:-1]] + [ord(t[-1]) + 128]
             starts.append(len(rr)); aa.append(attr)
     assert len(rr) < 256, len(rr)
     o = ["# messages.zt: Knossos's messages, made by art/messages.py (their texts",
          "# there; no game line: knossos.zt's, by use \"knossos\"): their numbers",
-         "# (a pool: its first, NAME_N how many); each its lines in the corner",
-         "# (ML_R row, ML_C column, ML_L length; their letters one after the other",
-         "# in ML_T, ASCII; a message's lines from ML_AT[k - 1] to ML_AT[k]), its",
-         "# colour ML_A; all in bank 1 (the songs' too), with show_msg that writes them (dark:",
-         "# msg_tick reveals them a letter at a time)", ""]
+         "# (a pool: its first, NAME_N how many); each its lines in the corner,",
+         "# right-aligned, the last on row 23 (a message's lines from ML_AT[k - 1]",
+         "# to ML_AT[k]; their letters one after the other in ML_T, ASCII, a line's",
+         "# last + 128); its colour msg_attr's (bright white, else); all in bank 0,",
+         "# with show_msg that writes them (dark: msg_tick reveals them a letter at",
+         "# a time)", ""]
     k = 1
     for name, n, ls in L:
         o.append('const %s = %d' % (name, k))
@@ -145,19 +149,53 @@ def main():
     def table(nm, ty, vs):
         rows = [', '.join(map(str, vs[i:i + 24])) for i in range(0, len(vs), 24)]
         o.append('const %s: rom %s[] = [%s] bank 0' % (nm, ty, (',\n    ').join(rows)))
-    table('ML_AT', 'u8', starts); table('ML_R', 'u8', rr); table('ML_C', 'u8', cc)
-    table('ML_L', 'u8', ll); table('ML_A', 'u8', [0] + aa); table('ML_T', 'u8', tt)
+    table('ML_AT', 'u8', starts); table('ML_T', 'u8', tt)
     o.append('')
-    o.append('# message msg, its letters written dark (their cells black on black);')
-    o.append('# its first letter in ML_T: the lengths of the lines before it')
+    o.append('# a line of ML_T from o: its length (to its last letter, + 128)')
+    o.append('proc line_len(o: u16) -> u8 bank 0:')
+    o.append('    let n: u8 = 1')
+    o.append('    while ML_T[o] < 128:')
+    o.append('        o += 1')
+    o.append('        n += 1')
+    o.append('    return n')
+    o.append('')
+    o.append('# message msg: its first letter in ML_T (m_off: the lines before it')
+    o.append('# counted), its first row (m_row), its letters (m_len)')
+    o.append('proc msg_find() bank 0:')
+    o.append('    let o: u16 = 0')
+    o.append('    let n: u8 = ML_AT[msg - 1]')
+    o.append('    while n > 0:')
+    o.append('        if ML_T[o] >= 128: n -= 1')
+    o.append('        o += 1')
+    o.append('    m_off = o')
+    o.append('    n = ML_AT[msg] - ML_AT[msg - 1]')
+    o.append('    m_row = 24 - n')
+    o.append('    m_len = 0')
+    o.append('    while n > 0:')
+    o.append('        if ML_T[o] >= 128: n -= 1')
+    o.append('        o += 1')
+    o.append('        m_len += 1')
+    o.append('')
+    # (the colour: the messages not bright white, by number)
+    o.append('# its colour')
+    o.append('proc msg_attr() -> u8 bank 0:')
+    k = 1
+    for name, n, ls in L:
+        for attr, lines in ls:
+            if attr != WHITE: o.append('    if msg == %d: return %d' % (k, attr))
+            k += 1
+    o.append('    return %d' % WHITE)
+    o.append('')
+    o.append('# message msg, its letters written dark (their cells black on black)')
     o.append('proc show_msg() bank 0:')
     o.append('    msg_clear()')
-    o.append('    let o: u16 = 0')
-    o.append('    for i in 0 .. ML_AT[msg - 1]: o += ML_L[i]')
-    o.append('    for i in ML_AT[msg - 1] .. ML_AT[msg]:')
-    o.append('        for k in 0 .. ML_L[i]:')
-    o.append('            tile ML_C[i] + k, ML_R[i], ML_T[o]')
-    o.append('            ula.attr(ML_C[i] + k, ML_R[i], 0)')
+    o.append('    msg_find()')
+    o.append('    let o: u16 = m_off')
+    o.append('    for r in m_row .. 24:')
+    o.append('        let l: u8 = line_len(o)')
+    o.append('        for k in 32 - l .. 32:')
+    o.append('            tile k, r, ML_T[o] & 127')
+    o.append('            ula.attr(k, r, 0)')
     o.append('            o += 1')
     o.append('    reveal(m_shown)')
     o.append('')

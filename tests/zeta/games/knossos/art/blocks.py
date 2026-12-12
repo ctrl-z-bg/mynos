@@ -403,3 +403,33 @@ for row, course in ((0, 't'), (12, 'b')):
     for k, part in enumerate('lmr'):
         print('block fresco_%s%s face ashlar left' % (course, part))
         print('\n'.join(r[16 * k:16 * k + 16] for r in FR[row:row + 12]) + '\n')
+
+# the gates (mynos-4zav.25): a bronze portcullis shut in a doorway, painted
+# on the two ashlars that close it (z 1 and 2: the upper course first),
+# the dark beyond between its bars: on the north wall's left faces, on the
+# west wall's right ones (and a front wall's low doorway, its lower course
+# on the face seen); its bars, two crossbars, their spiked feet
+def gate():
+    g = [['-'] * 16 for _ in range(24)]
+    for x in range(16): g[0][x] = 'X'
+    for y in range(1, 24):
+        for x in (1, 2, 5, 6, 9, 10, 13, 14):
+            g[y][x] = 'X' if x in (1, 5, 9, 13) else ('X' if y % 4 == 0 else '-')
+    for by in (5, 15):
+        for x in range(16):
+            g[by][x] = 'X'
+            g[by + 1][x] = 'X' if x % 2 == 0 else '-'
+    for x in (1, 5, 9, 13):
+        g[22][x] = 'X'; g[23][x] = 'X'; g[23][x + 1] = '-'
+    return [''.join(r) for r in g]
+GT = gate()
+for side in ('left', 'right'):
+    for half, rows in (('hi', GT[:12]), ('lo', GT[12:])):
+        print('block gate_%s%s face ashlar %s' % (half, side[0], side))
+        print('\n'.join(rows) + '\n')
+# the signs beside a shut gate: painted by the game (knossos.zt's sign():
+# palace.face), a map of the rooms round it; blank here
+for side in ('left', 'right'):
+    print('block sign_%s face ashlar %s' % (side[0], side))
+    print('\n'.join(['-' * 16] * 12) + '\n')
+

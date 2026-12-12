@@ -1693,7 +1693,10 @@ inset N` (1 to 7; 2026-12-12): the block solid only in the square N
 units inside its cell each side, a column's shaft, a jar, so the walkers
 come as near as it is drawn (as Knight Lore's objects have each their
 size); `W.blocked(k)`: the square the last `free` found in the way (its
-x from, x to, y from, y to, both ends in it). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+x from, x to, y from, y to, both ends in it); `W.face_at(b)`: where painted
+block b's face is, 24 bytes (line k / 2's two, the leftmost pixel the top
+bit), drawn so the next time the block is (a sign the game paints from its
+state). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
 after Gunfright's Filmation II): each object's picture stored once (its
 lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
 step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,

@@ -2071,6 +2071,24 @@ zi_fsel:
     ld a,(hl)               ; its base
     ret
 
+;@@ zi_faceat
+;@deps zi_fvars
+; A = a painted block (ZI_FACE1 on): HL = its face's 24 bytes (the faces'
+; table and their bytes are in the home)
+zi_faceat:
+    sub ZI_FACE1
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,zi_faces+2
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ex de,hl
+    ret
+
 ;@@ zi_fvars
 ;@ram zi_fon 1
 ;@ram zi_fside 1

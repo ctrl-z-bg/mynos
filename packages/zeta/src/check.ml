@@ -1062,7 +1062,11 @@ let iso_rom (_, i) =
   if i.i_faces <> [] then begin
     Buffer.add_string b "zi_faces:\n";
     List.iteri (fun k (base, side, _) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_face_%d\n" base side k)) i.i_faces;
-    List.iteri (fun k (_, _, d) -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
+    (* (a face the same as one before it: its bytes, shared) *)
+    List.iteri (fun k (_, _, d) ->
+        match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with
+        | Some j when j < k -> Buffer.add_string b (Printf.sprintf "zi_face_%d equ zi_face_%d\n" k j)
+        | _ -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
   end;
   (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
@@ -2049,12 +2053,16 @@ and iso_call sc line w m args =
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
+  (* face_at(b): where painted block b's face is (24 bytes: line k / 2's
+     two, the leftmost pixel the top bit), drawn so the next time its
+     block is: a face the game paints (a sign drawn from its state) *)
+  | "face_at", [ bk ] -> mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
   (* blocked(k): the solid square the last free found in the way (a block's
      cell, or less if it is inset): x from, x to, y from, y to (k 0 to 3) *)
   | "blocked", [ k ] -> mk (Rt ("zi_hitat", [ "a", u8 k ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), blocked(k), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), blocked(k), face_at(b), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -3119,7 +3127,16 @@ and stmt sc (st : Syntax.stmt) : st list =
        [ SIf (cond sc over, stmt sc { st with s = Assign (target, { e = Int m; at = line }) }, set) ]
      | _ -> set)
   | If (arms, els) ->
-    List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
+    (* a condition known at build time (a const): only its arm compiled,
+       the others not even elaborated (a debug log in them not kept) *)
+    let rec arms_of = function
+      | [] -> block els
+      | (c, b) :: rest ->
+        let ce = cond sc c in
+        (match ce.k with
+         | K n -> if n <> 0 then block b else arms_of rest
+         | _ -> [ SIf (ce, block b, arms_of rest) ]) in
+    arms_of arms
   | While (c, b) -> [ SWhile (cond sc c, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
   | Loop b -> [ SLoop (stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
   | Repeat (n, b) ->

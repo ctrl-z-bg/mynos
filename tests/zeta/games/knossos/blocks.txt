@@ -715,3 +715,87 @@ XXX-X-XXXXXXXXX-
 XXXXXXXXXXXXXXX-
 ----------------
 
+block gate_hil face ashlar left
+XXXXXXXXXXXXXXXX
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+-XX--XX--XX--XX-
+XXXXXXXXXXXXXXXX
+X-X-X-X-X-X-X-X-
+-X---X---X---X--
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+
+block gate_lol face ashlar left
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+XXXXXXXXXXXXXXXX
+X-X-X-X-X-X-X-X-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+
+block gate_hir face ashlar right
+XXXXXXXXXXXXXXXX
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+-XX--XX--XX--XX-
+XXXXXXXXXXXXXXXX
+X-X-X-X-X-X-X-X-
+-X---X---X---X--
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+
+block gate_lor face ashlar right
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+XXXXXXXXXXXXXXXX
+X-X-X-X-X-X-X-X-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+-XX--XX--XX--XX-
+-X---X---X---X--
+-X---X---X---X--
+-X---X---X---X--
+
+block sign_l face ashlar left
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+
+block sign_r face ashlar right
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+----------------
+

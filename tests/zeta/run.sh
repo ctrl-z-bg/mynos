@@ -22,6 +22,10 @@
 #   held so from that frame (up, down, left, right, fire; none: let go);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
+#   "# expect peek: SYMBOL[+N][&MASK] V": on the Spectrum, that byte (its
+#   bits in MASK) was V at some frame (run_zx's PEEKS), and "# expect
+#   scene: NAME" that scene was shown: a game's events read from its
+#   memory, with no log in the build (the test build the game itself);
 #   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
 #   by run_rom as they change (periods, volumes, channels on, samples);
 # - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by
