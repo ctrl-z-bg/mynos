@@ -3156,7 +3156,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let pic_slot = Buf.length o.items_ in
   if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let first_item = Buf.length o.items_ in
-  let own_bfc = establishes_bfc st || is_item o.styles n in
+  (* (the root element's box too: an independent formatting context, CSS
+     Display 3 §2.1 (CSS 2 §8.3.1: its margins do not collapse), the
+     body's margin inside it, not through it: <html> at the canvas's top,
+     as browsers have it) *)
+  let own_bfc = establishes_bfc st || is_item o.styles n
+                || (match n.parent with Some d -> Option.is_none d.Dom.parent && Dom.is_html n "html" | None -> false) in
   let bfc' = if own_bfc then { floats = [] } else bfc in
   (* a positioned box is the containing block of its absolute descendants *)
   let is_cb = st.position <> Static && o.dry = 0 in

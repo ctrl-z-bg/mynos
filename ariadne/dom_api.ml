@@ -25,6 +25,16 @@ type geometry = {
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
   offset_parent : Dom.node -> Dom.node option;
+  io_root : Dom.node -> (int * int * int * int) option;
+      (* an IntersectionObserver's root's rectangle on the page: its
+         padding box if it clips its content, else its border box *)
+  io_clip : Dom.node option -> (float * bool) array -> Dom.node list -> (int * int * int * int) option option list;
+      (* what clips a target up to a root (None: the viewport): its
+         containing block chain's boxes that clip their content, their
+         padding boxes (scroll containers' grown by a scroll margin: top,
+         right, bottom, left, each a length or a percentage) intersected
+         (x0, y0, x1, y1); Some None: none clips; None: the root not in
+         that chain *)
   computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
   element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
@@ -44,6 +54,7 @@ let sheet_ins = ref 0 and sheet_dup = ref 0
 let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
   box = (fun _ -> None); laid_box = (fun _ -> None); content_box = (fun _ -> []); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
+  io_root = (fun _ -> None); io_clip = (fun _ _ ns -> List.map (fun _ -> Some None) ns);
   computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
@@ -132,6 +143,9 @@ type t = {
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
   mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
+  mutable url_here : string option;                   (* the document's URL as it is now, when changed in place *)
+  mutable history_at : int * int;                     (* the document's own session history entries (pushState's): the current one's index, their number *)
+  mutable history_pushed : bool;                      (* one pushed since the window last looked: its forward entries (the tab's) dropped *)
   mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
       (* an EventSource's request: URL, credentials mode, last event ID;
          [head status content-type] (-1: refused by CORS; false: not
@@ -243,7 +257,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
             event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
@@ -1404,7 +1418,17 @@ let rec call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
-  | "urlChanged", [ u ] -> t.url_now <- Some u; []
+  (* (with the document's entries: the current one, their number, how it
+     changed: push, replace, traverse) *)
+  | "urlChanged", u :: rest ->
+    t.url_now <- Some u; t.url_here <- Some u;
+    (match rest with
+     | [ at; n; how ] ->
+       (match int_of_string_opt at, int_of_string_opt n with
+        | Some at, Some n -> t.history_at <- (at, n) | _ -> ());
+       if how = "push" then t.history_pushed <- true
+     | _ -> ());
+    []
   (* window.stop(): a navigation asked for and not begun, dropped *)
   | "stopNavigation", [] -> t.navigation <- None; t.submit_request <- None; []
   (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
@@ -1956,6 +1980,32 @@ let rec call_ t op (args : string list) : string list =
      IntersectionObserver's targets: a round trip each was 2000 a second
      on YouTube's watch page) *)
   | "boxes", ns -> List.concat_map (fun n -> let b = box_of t n in string_of_int (List.length b) :: b) ns
+  (* Intersection Observer (3.2.8), [root] (a handle, "" for the
+     viewport) [scroll margin] [targets]: the root's rectangle (an
+     element's; none for the viewport), then each target's box (as "boxes"'s) and the
+     clip of its containing block chain up to the root: x0 y0 x1 y1, "a"
+     for none, nothing for a root not in its chain; each list after its
+     length *)
+  | "ioRects", root :: margin :: ns ->
+    let root = if root = "" then None else Some (node t root) in
+    (* (the scroll margin: four values, "12" px or "12%") *)
+    let margin = Array.of_list (List.map (fun v ->
+        let pc = String.ends_with ~suffix:"%" v in
+        (Option.value ~default:0. (float_of_string_opt (if pc then String.sub v 0 (String.length v - 1) else v)), pc))
+        (String.split_on_char ' ' margin)) in
+    let margin = if Array.length margin = 4 then margin else Array.make 4 (0., false) in
+    let ints l = List.map string_of_int l in
+    let counted l = string_of_int (List.length l) :: l in
+    counted (match root with
+        | Some r -> (match t.geometry.io_root r with Some (x, y, w, h) -> ints [ x; y; w; h ] | None -> [])
+        | None -> [])
+    @ List.concat (List.map2 (fun n clip ->
+        counted (box_of t n)
+        @ counted (match clip with
+            | None -> []
+            | Some None -> [ "a" ]
+            | Some (Some (x0, y0, x1, y1)) -> ints [ x0; y0; x1; y1 ])) ns
+        (t.geometry.io_clip root margin (List.map (node t) ns)))
   (* the ResizeObservers' targets, one call for all: each its content_box
      (zeros for none), then its depth (Resize Observer, 3.4.5: its
      ancestors in the flat tree), eight numbers with its writing mode (1:

@@ -150,7 +150,7 @@ static long long now_us(void)
    mynos-3a9g.81) ---- */
 static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "ends", "next", "prev",
-  "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "computed", "box", "boxes", "ioRects", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
