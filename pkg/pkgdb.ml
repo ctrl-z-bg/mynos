@@ -62,10 +62,13 @@ let size_text n =
    run on this one. It changes only when the kernel stops running the
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
-   the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "2.0"
+   the packages read this line (tools/pkg-generation.sh): keep its form.
+   2.1: the hierarchy of mynos-ewyy.2 (/etc, /home/user, /var, /usr/local;
+   no /disk): the packages built before name /disk, and 2.1 has its own
+   index of packages built again (mynos-ewyy.10) *)
+let generation = "2.1"
 
-(* the index of its packages: index-1.0.json, index-2.0.json *)
+(* the index of its packages: index-1.0.json, index-2.0.json, index-2.1.json *)
 let index_name = "index-" ^ generation ^ ".json"
 
 (* a version's numbers, to compare: "1.0.1+977-next-f0de406a" (977 commits

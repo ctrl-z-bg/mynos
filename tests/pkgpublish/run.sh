@@ -9,6 +9,8 @@
 # - with NATIVE (foo 1.1 for 2.0), of the release's assets only foo's
 #   older ones go (foo 0.9's; foo 1.0's, the previous index's, stay);
 #   other packages' never (other 0.1, foobar 1.0, not named by any index);
+# - generation 2.1, the hierarchy without /disk (mynos-ewyy.10): only qux
+#   1.0 (min_mynos 2.1) is in index-2.1.json, and it is in no other;
 # - DRY_RUN=1 changes neither the clone nor the release.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -62,6 +64,8 @@ json.dump(idx, open(os.path.join(c, "index.json"), "w"), indent=1)
 for g, nat in (("1.0", []), ("2.0", [native("foo", "1.0", "2.0", "aaaaaaaaaaaa")])):
     json.dump({"format": 2, "generation": g, "categories": [], "packages": [foo10, bar01] + nat},
               open(os.path.join(c, "index-%s.json" % g), "w"), indent=1)
+json.dump({"format": 2, "generation": "2.1", "categories": [], "packages": []},
+          open(os.path.join(c, "index-2.1.json"), "w"), indent=1)
 for f in ("foo", "bar"): open(os.path.join(c, "docs", f + ".md"), "w").write(f)
 run = lambda *a: subprocess.run(["git", "-C", c] + list(a), check=True, capture_output=True)
 run("init", "-q"); run("add", "-A"); run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "published")
@@ -70,9 +74,10 @@ run("remote", "add", "origin", "git@github.com:test/repo.git")
 s = os.path.join(w, "src"); os.makedirs(os.path.join(s, "docs"))
 idx = {"format": 1, "packages": [archive(s, "foo", "1.1", ["caml_abs_float"]),
                                  archive(s, "bar", "0.2", ["caml_abs_float", only20]),
-                                 archive(s, "baz", "1.0", ["caml_abs_float"], {"min_mynos": "2.0.2"})]}
+                                 archive(s, "baz", "1.0", ["caml_abs_float"], {"min_mynos": "2.0.2"}),
+                                 archive(s, "qux", "1.0", ["caml_abs_float"], {"min_mynos": "2.1"})]}
 json.dump(idx, open(os.path.join(s, "index.json"), "w"), indent=1)
-for f in ("foo", "bar", "baz"): open(os.path.join(s, "docs", f + ".md"), "w").write(f)
+for f in ("foo", "bar", "baz", "qux"): open(os.path.join(s, "docs", f + ".md"), "w").write(f)
 # NATIVE: foo 1.1 for 2.0
 n = os.path.join(w, "native"); os.makedirs(os.path.join(n, "native"))
 open(os.path.join(n, "native", "foo-1.1-aarch64-bbbbbbbbbbbb.tar.gz"), "wb").write(b"x")
@@ -96,9 +101,10 @@ PATH=$w/bin:$PATH PKG_SRC=$w/src "$root/tools/pkg-publish.sh" "$w/clone" "$w/nat
     { cat "$w/run.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh failed"; exit 1; }
 v() { python3 -c 'import json, sys
 print(" ".join(sorted("%s=%s%s" % (p["name"], p["version"], "n" if p.get("kind") == "native" else "") for p in json.load(open(sys.argv[1]))["packages"])))' "$w/clone/$1"; }
-check "index.json: bar 0.2, baz 1.0, foo 1.1 ($(v index.json))" '[ "$(v index.json)" = "bar=0.2 baz=1.0 foo=1.1" ]'
+check "index.json: bar 0.2, baz 1.0, foo 1.1, qux 1.0 ($(v index.json))" '[ "$(v index.json)" = "bar=0.2 baz=1.0 foo=1.1 qux=1.0" ]'
 check "index-1.0.json: bar 0.1 kept, no baz, foo 1.1 ($(v index-1.0.json))" '[ "$(v index-1.0.json)" = "bar=0.1 foo=1.1" ]'
 check "index-2.0.json: bar 0.2, baz 1.0, foo 1.1 and its native ($(v index-2.0.json))" '[ "$(v index-2.0.json)" = "bar=0.2 baz=1.0 foo=1.1 foo=1.1n" ]'
+check "index-2.1.json: qux 1.0 alone, the others of /disk's hierarchy ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "qux=1.0" ] && grep -q "foo 1.1 is of the hierarchy with /disk" "$w/run.out"'
 check "bar 0.1's archive kept (index-1.0.json names it)" 'ls "$w/clone/packages" | grep -q "^bar-0.1-"'
 check "the reason printed" 'grep -q "bar 0.2 needs primitives MyNOS 1.0 lacks" "$w/run.out" && grep -q "baz 1.0 is for MyNOS 2.0.2 or later" "$w/run.out"'
 check "foo 1.1's native uploaded" 'grep -q "release upload native-2.0 .*foo-1.1-aarch64-bbbbbbbbbbbb.tar.gz" "$w/gh.log"'

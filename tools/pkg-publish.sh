@@ -156,8 +156,18 @@ def prims(b):   # the primitives a bytecode executable names (its PRIM section)
 listf = os.path.join("tools", "primitives-%s.txt" % generation)
 known = set(open(listf).read().split()) if os.path.exists(listf) else None
 
+# the hierarchy without /disk (mynos-ewyy.2) from generation 2.1: a
+# bytecode package built before it (its min_mynos older, or none) names
+# /disk, and stays out of 2.1's index and later ones (a publication from a
+# tree of 2.0 does not reach them; mynos-ewyy.10)
+LAYOUT = "2.1"
+
 def runs_here(p):
     m = p.get("min_mynos")
+    if key(generation) >= key(LAYOUT) and not (m and key(m) >= key(LAYOUT)):
+        print("pkg-publish.sh: %s %s is of the hierarchy with /disk (min_mynos %s): %s keeps its entry"
+              % (p["name"], p["version"], m or "none", os.path.basename(old)), file=sys.stderr)
+        return False
     if m and key(gen_of(m)) > key(generation):
         print("pkg-publish.sh: %s %s is for MyNOS %s or later: %s keeps its entry"
               % (p["name"], p["version"], m, os.path.basename(old)), file=sys.stderr)
