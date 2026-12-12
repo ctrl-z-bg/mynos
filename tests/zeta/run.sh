@@ -13,7 +13,8 @@
 #   unless the game says "# expect vram too fast"; "# frames: N" and
 #   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
 #   starts another run of the same ROM with its own frames, keys, expects;
-#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
+#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut; on
+#   the Spectrum BYTE may be a symbol too: zt_scene_NAME, a scene);
 #   "# on: MACHINES" keeps a scenario to those machines (msx, zx: all of
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a

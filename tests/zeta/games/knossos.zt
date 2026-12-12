@@ -259,6 +259,17 @@
 # input: 60:SPACE 66:
 # expect scene: Escape
 # expect peek: g_swift 3
+# scenario: hermes
+# The palace trembling (the card before the escape, reached by a poke),
+# Hermes's idol set: Theseus's answer under the call to run (the last
+# frame).
+# frames: 230
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 70:g_idol_set:1
+# poke: 200:g_zt_next:zt_scene_Shaking
+# input: 60:SPACE 66:
+# expect scene: Shaking
 # scenario: scroll
 # Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
@@ -1197,6 +1208,9 @@ screen Shaking:
             color light_yellow on black
             text center 16, "FOLLOW ARIADNE'S THREAD."
             color white on black
+        # Hermes's idol set on his altar (mynos-4zav.26, the owner's): the
+        # escape quicker, Theseus's answer
+        if idol_set: text center 20, "GOOD THING HERMES IS WITH ME"
     color light_yellow on black
     text center 4, "WITH THE DEATH OF ASTERION,"
     text center 5, "THE VERY FOUNDATIONS OF"

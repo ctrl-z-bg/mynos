@@ -55,7 +55,11 @@ let () =
           | None -> a, 0 in
         let addr = off + match int_of_string_opt a with Some n -> n | None ->
           (match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a)) in
-        Some (int_of_string f, addr, int_of_string v)
+        (* the byte a number, or a symbol's value (a scene's number:
+           zt_scene_NAME) *)
+        let v = match int_of_string_opt v with Some n -> n | None ->
+          (match List.assoc_opt v syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ v)) in
+        Some (int_of_string f, addr, v)
       | _ -> None) (List.filter (( <> ) "") (String.split_on_char ' ' (env "POKES"))) in
   (* PEEKS (with SYM): "SYMBOL[+N][&MASK] …", bytes of memory watched over
      the run (a test's "expect peek:" lines, the test build then the game
