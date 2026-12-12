@@ -120,4 +120,36 @@ let () =
   say a "more\n";
   ok &&& check "a reader sees what is added" (In_channel.input_all r = "again a\nagain b\nmore\n");
   close_in r; close_out a; close_out b;
+  (* written in part, at places that are not a sector's or a cluster's
+     start: fatfs writes only the sectors the data is in (mynos-yd80), and
+     keeps the rest of a sector, zeros past the end of the file *)
+  let m = ref (Bytes.of_string (String.init 50_000 (fun i -> Char.chr (i * 13 mod 251)))) in
+  write "/disk/parts.dat" (Bytes.to_string !m);
+  let poke pos s =
+    let oc = open_out_gen [ Open_wronly; Open_binary ] 0o644 "/disk/parts.dat" in
+    seek_out oc pos; output_string oc s; close_out oc;
+    let len = max (Bytes.length !m) (pos + String.length s) in
+    if len > Bytes.length !m then begin
+      let b = Bytes.make len '\000' in
+      Bytes.blit !m 0 b 0 (Bytes.length !m);
+      m := b
+    end;
+    Bytes.blit_string s 0 !m pos (String.length s) in
+  poke 100 (String.make 10 'a');
+  poke 511 "bc";
+  poke 1000 (String.make 3000 'd');
+  poke 5 (String.init 20_000 (fun i -> Char.chr (i mod 7 + 48)));
+  ok &&& check "written in part, inside the file" (read "/disk/parts.dat" = Bytes.to_string !m);
+  poke 49_990 (String.make 30 'e');
+  poke 60_000 (String.make 100 'f');
+  poke 60_050 (String.make 1000 'g');
+  ok &&& check "past its end, zeros in between" (read "/disk/parts.dat" = Bytes.to_string !m);
+  let oc = open_out_bin "/disk/pieces.dat" in
+  let expect = Buffer.create 40_000 in
+  for i = 0 to 49 do
+    let s = String.make 777 (Char.chr (65 + i mod 26)) in
+    output_string oc s; flush oc; Buffer.add_string expect s
+  done;
+  close_out oc;
+  ok &&& check "appended in pieces of 777 bytes" (read "/disk/pieces.dat" = Buffer.contents expect);
   print_endline (if !ok then "fat: all checks passed" else "fat: FAIL")

@@ -666,8 +666,10 @@ let read_file f n =
 (* data into a file at pos. The chain is the open file's (clusters_of),
    grown at its end: not walked again, nor appended to one cluster at a
    time, at every write. Clusters that follow each other on the disk are
-   written in one request (Block.write cuts it to max_count sectors); a
-   cluster written in part keeps what was there before *)
+   written in one request (Block.write cuts it to max_count sectors), and
+   of them only the sectors the data is in (a cluster rewritten whole
+   wrote each 32 KB cluster twice, for writes of 16 KB, mynos-yd80); a
+   sector written in part keeps what was there before *)
 let write_file d data =
   let f = d.file in
   if d.append then d.pos <- f.size;
@@ -699,26 +701,28 @@ let write_file d data =
       (* the run of clusters that follow each other on the disk *)
       let j = ref !idx in
       while !j < last && cl.(!j + 1) = cl.(!j) + 1 do incr j done;
-      let count = !j - !idx + 1 in
-      let buf = Bytes.create (count * cluster_bytes) in
-      for k = 0 to count - 1 do
-        let ci = !idx + k in
-        let start = ci * cluster_bytes in
-        let o = max 0 (d.pos - start) and e = min cluster_bytes (d.pos + n - start) in
-        if o > 0 || e < cluster_bytes then begin
-          (* in part: what was there before; past the end, zeros *)
-          let c =
-            if ci < old then begin
-              let c = read_cluster cl.(ci) in
-              let z = max 0 (f.size - start) in
-              if z < cluster_bytes then Bytes.fill c z (cluster_bytes - z) '\000';
-              c
-            end else Bytes.make cluster_bytes '\000' in
-          Bytes.blit c 0 buf (k * cluster_bytes) cluster_bytes
-        end;
-        Bytes.blit_string data (start + o - d.pos) buf (k * cluster_bytes + o) (e - o)
-      done;
-      write_sectors (cluster_lba cl.(!idx)) buf;
+      (* the bytes written there: the data, and before it, in its first
+         cluster, the zeros from the end of the file *)
+      let run = !idx * cluster_bytes and run_end = (!j + 1) * cluster_bytes in
+      let lo = max run (if f.size < d.pos then max f.size (d.pos / cluster_bytes * cluster_bytes) else d.pos)
+      and hi = min run_end (d.pos + n) in
+      (* their sectors, whole: a sector written in part keeps what was
+         there before (zeros past the end of the file) *)
+      let a = lo / bps * bps and b = (hi + bps - 1) / bps * bps in
+      let buf = Bytes.make (b - a) '\000' in
+      let keep s =
+        let ci = s / cluster_bytes in
+        if s < f.size && ci < old then begin
+          let c = read_sectors (cluster_lba cl.(ci) + s mod cluster_bytes / bps) 1 in
+          let z = f.size - s in
+          if z < bps then Bytes.fill c z (bps - z) '\000';
+          Bytes.blit c 0 buf (s - a) bps
+        end in
+      if a < lo then keep a;
+      if hi < b && (b - bps > a || a = lo) then keep (b - bps);
+      let p = max a d.pos and q = min b (d.pos + n) in
+      Bytes.blit_string data (p - d.pos) buf (p - a) (q - p);
+      write_sectors (cluster_lba cl.(!idx) + (a - run) / bps) buf;
       idx := !j + 1
     done;
     flush_fat ();
