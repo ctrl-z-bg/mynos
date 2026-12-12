@@ -240,6 +240,8 @@ let compile ?(target = "msx1") src =
 let z80_snapshot (o : Gen.output) =
   let mem = Bytes.make 0xC000 '\000' in
   Bytes.blit_string o.Gen.rom 0 mem (o.Gen.origin - 0x4000) (String.length o.Gen.rom);
+  (* game … loading: the screen, shown from the start *)
+  Bytes.blit_string !Check.loading 0 mem 0 (String.length !Check.loading);
   let h = Bytes.make 30 '\000' in
   let w16 i v = Bytes.set h i (Char.chr (v land 0xFF)); Bytes.set h (i + 1) (Char.chr ((v lsr 8) land 0xFF)) in
   w16 6 o.Gen.origin;              (* PC *)
@@ -266,7 +268,8 @@ let z80_snapshot_128 (o : Gen.output) =
   let ram = String.sub v1 30 0xC000 in
   let page n data = "\xFF\xFF" ^ String.make 1 (Char.chr n) ^ data in
   let bank b = match b with
-    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000 | 0 -> String.sub ram 0x8000 0x4000
+    | 5 -> String.sub ram 0 0x4000 | 2 -> String.sub ram 0x4000 0x4000
+    | 0 when not (List.mem_assoc 0 o.Gen.zx_banks) -> String.sub ram 0x8000 0x4000
     | _ -> (match List.assoc_opt b o.Gen.zx_banks with Some d -> d | None -> String.make 0x4000 '\000') in
   Bytes.to_string h ^ String.concat "" (List.init 8 (fun b -> page (b + 3) (bank b)))
 
@@ -296,8 +299,11 @@ let tap ~name ~m128 (o : Gen.output) =
   let trim d = let n = ref (String.length d) in while !n > 0 && d.[!n - 1] = '\000' do decr n done; String.sub d 0 !n in
   let banks = if not m128 then [] else
       List.map (fun b -> 0x10 lor b, true, 0xC000,
-                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "") [ 1; 3; 4; 6; 7 ] in
-  let blocks = ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
+                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "")
+        ((if List.mem_assoc 0 o.Gen.zx_banks then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
+  (* game … loading: the screen first, shown as the rest loads *)
+  let screen = if !Check.loading = "" then [] else [ (-1, false, 0x4000, !Check.loading) ] in
+  let blocks = screen @ ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
   let table = String.concat "\n" (List.map (fun (pg, clear, at, d) ->
       Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d)) blocks) in
   let asm = String.concat "\n" [
@@ -355,11 +361,12 @@ let tap ~name ~m128 (o : Gen.output) =
       (if len < 0x8000 then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (0x7FFF - len) else "");
       "    xor a";
       "    out (0xFE),a";
+      (if !Check.loading <> "" then "" else String.concat "\n" [
       "    ld hl,0x4000";
       "    ld de,0x4001";
       "    ld bc,0x1AFF";
       "    ld (hl),a";
-      "    ldir";
+      "    ldir" ]);
       "    jp 0x8000";
       "table:";
       table;

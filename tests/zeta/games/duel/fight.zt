@@ -19,7 +19,8 @@
 # a roar), the horns at the chest; Theseus within reach, the fist at the
 # head or the kick at the legs at times. Each attack shown first (its
 # wind-up, slow, its last pose held; its sound, the border's colour: the
-# fist yellow, the kick blue, the charge magenta), quicker as he weakens.
+# fist yellow, the kick white, the charge magenta: Knossos's scrolls', the
+# fist's pair yellow, the kick's grey), quicker as he weakens.
 # He is hurt only just after a parry of his attack (the owner's rule):
 # any other blow he guards.
 #
@@ -100,16 +101,29 @@ const OPEN = 45                          # steps he staggers after a parry, open
 const GRACE = 4                          # a parry's first steps: SPACE makes it the blow at its height
 const TIMELY = 16                        # a parry stops a blow only this many steps after it was raised
 const FAR = 88                           # the distance he charges from (backing off to it)
-const HOLD = 12                          # steps his tell's pose is held before the blow
+const HOLD = 12                          # steps his tell's pose is held before the blow (wise 2)
+# Theseus's knowledge (Knossos's scrolls found, 0 to 4; the duel on its
+# own: 2, the Minotaur as he was): the more, the slower his tells (their
+# frames, their last pose held) and the longer he staggers after a block
+var wise: u8 = 2
+const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
+const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
+const OPENS: rom u8[] = [25, 35, 45, 55, 65]      # staggering, open
+# this Minotaur (Knossos: each game's, its scrolls showing it): where he is
+# open after a blocked fist (high), after a blocked kick (low)
+var open_fist: u8 = LOW
+var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
-const VAULT = 4                          # steps each of the three pictures over him
+const VAULT = 2                          # steps each of the seven pictures over him
 const PASS = 7                           # steps the Minotaur runs on under him
 const BACKT = 60                         # steps his back is turned
 const BEHIND = 24                        # a blow in his back
-const LEAPY: rom u8[] = [24, 40, 24]     # how high, the pictures over him
+const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
+# how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 15))
+const LEAPY: rom u8[] = [9, 18, 26, 32, 38, 42, 44, 44, 42, 38, 32, 26, 18, 9]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
-var flash: u8 = 0                        # frames of a blow's white border
+var flash: u8 = 0                        # frames of a blow's blue border
 var freeze: u8 = 0                       # a blow landed: both stand still these steps
 var over: u16 = 0                        # steps since one fell
 var age: u16 = 0                         # the fight's steps
@@ -128,7 +142,7 @@ const HELD = 4
 actor Fighter bank 4:
     u: u8                                # his place, counted from his side (x: drawn)
     st: u8
-    pa: u8                               # steps since his parry was raised (u8: RAM)
+    pa: u8                               # steps since his parry was raised, his spring, his vault (u8: RAM)
     hp: u8 = FULL
     pose: u8
     blow: u8                             # HIGH, MID, LOW
@@ -273,7 +287,7 @@ actor Fighter bank 4:
             if pa >= GRAB:
                 log "too early a leap"
                 st = S_LAND
-                play(T_LEAP_A + 4, 1, 12, false)
+                play(T_LAND, 1, 12, false)
         elif st == S_VAULT:
             # over the bull: forward, up and down; then behind him, turned
             if u <= 180: u += 4
@@ -281,7 +295,9 @@ actor Fighter bank 4:
             tick()
             if ended:
                 land()
-            else: y = GROUND - 80 - LEAPY[fi]
+            else:
+                if pa < 13: pa += 1
+                y = GROUND - 80 - LEAPY[pa]
         elif st == S_LAND:
             t_turn_some(2)
             tick()
@@ -294,7 +310,8 @@ actor Fighter bank 4:
         st = S_VAULT
         t_turned = not t_turned
         tq = 0
-        play(T_LEAP_A + 1, 3, VAULT, false)
+        play(T_LEAP_A + 1, T_LEAP_N - 2, VAULT, false)
+        pa = 0
         y = GROUND - 80 - LEAPY[0]
         log "theseus vaults"
 
@@ -306,7 +323,7 @@ actor Fighter bank 4:
         beast.u = 184 - beast.u
         y = GROUND - 80
         st = S_LAND
-        play(T_LEAP_A + 4, 1, 10, false)
+        play(T_LAND, 1, 10, false)
         log "theseus lands behind him"
 
     # his front at a height, in the frame he shows (poses.zt)
@@ -417,10 +434,10 @@ actor Beast bank 4:
             m_turn_some(2 * M_ALL, 2 * M_ALL)
             log "minotaur turns"
 
-    # his wind-ups slow (their tells: 8 steps a frame, the player sees
-    # what comes), quicker as he weakens
+    # his wind-ups slow (their tells: 8 steps a frame, as Theseus knows
+    # him: wise; the player sees what comes), quicker as he weakens
     proc tell() -> u8:
-        return 8 - ((FULL - hp) >> 5)
+        return TELLS[wise] - ((FULL - hp) >> 5)
 
     proc act():
         let d: u8 = u - fighter.u
@@ -534,7 +551,7 @@ actor Beast bank 4:
         landed = false
         st = S_WIND
         blow = h
-        t = HOLD
+        t = HOLDS[wise]
         if h == HIGH:
             sound snort priority 1
             border yellow
@@ -542,7 +559,7 @@ actor Beast bank 4:
             play(M_FIST_A, M_FIST_N, tell(), false)
         else:
             sound stamp priority 1
-            border blue
+            border white
             wind = 2
             play(M_KICK_A, M_KICK_N, tell(), false)
 
@@ -553,7 +570,7 @@ actor Beast bank 4:
         st = S_WIND
         blow = MID
         wind = 3
-        t = HOLD
+        t = HOLDS[wise]
         sound roar priority 1
         border magenta
         play(M_CHARGE_A, M_CHARGE_N, tell() + 4, false)
@@ -597,11 +614,11 @@ actor Beast bank 4:
             # leaves him (the fist's, low; the kick's, high; the charge's,
             # the chest); a ting: strike now
             flash = 1
-            if blow == HIGH: open = LOW
-            elif blow == LOW: open = HIGH
+            if blow == HIGH: open = open_fist
+            elif blow == LOW: open = open_kick
             else: open = MID
             st = S_STUN
-            t = OPEN
+            t = OPENS[wise]
             play(M_STAG_A, M_STAG_N, 4, true)
             sound ting priority 2
             log "parried by theseus, open {}", open
@@ -635,7 +652,7 @@ proc t_turn_some(n: u8) bank 4:
     for i in 0 .. n:
         if tq >= T_ALL: return
         let f: u8 = T_LEAP_A
-        if tq == 1: f = T_LEAP_A + 4
+        if tq == 1: f = T_LAND
         elif tq >= 2 and tq < T_LEAP_A + 2: f = tq - 2
         elif tq >= T_LEAP_A + 2: f = tq - 1
         th.turn(f, 1)
@@ -729,7 +746,7 @@ scene Fight music duel_m bank 4:
         if flash > 0:
             flash -= 1
             if flash == 0: border red
-            else: border white
+            else: border blue
         # F (a debug key): the Minotaur held still, or let go
         if pressed hold:
             if ai == HELD: ai = 1

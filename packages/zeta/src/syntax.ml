@@ -1078,7 +1078,7 @@ let rec decl ?(at = 0) src =
         | Some (TName w) ->
           advance st;
           (match peek st with
-           | Some (TInt _) | Some (TOp "(") -> options ((w, Some (expr st)) :: acc)
+           | Some (TInt _) | Some (TOp "(") | Some (TStr _) -> options ((w, Some (expr st)) :: acc)
            | _ -> options ((w, None) :: acc))
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Game (title, ts, options []))

@@ -4834,6 +4834,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
+- **2026-12-11** — zeta 0.9 and qemacs 6.5.2-3 published
+  (mynos-packages 80ec46d, from next e54a0174), on the owner's go: Zeta's
+  Spectrum loading screens and ZX0-compressed pictures, ZX0's licence
+  (BSD 3-clause) in the package; QEmacs's Zeta mode with `loading`. Zeta
+  tried in QEMU first (i386, KVM): MyNOS installed 0.9 from a local copy
+  of the repository and its `zt` built Knossos (128K, the loading screen,
+  the three ZX0 pictures) and Hello. pkg-publish.sh for the bytecode
+  (PKG_SRC: the published repository, zeta's entry replaced), the three
+  older archives it removed (msx 2.5, zxspectrum 1.4, zeta 0.7) kept;
+  QEmacs's archives uploaded by hand, no release asset deleted. Every
+  other package as it was (the indexes diffed entry by entry).
 
 - **2026-12-11** — The file system's names decided
   (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):

@@ -43,7 +43,11 @@
 ;@@ zf_vars
 ;@deps zt_bank_vars
 ;@ram zf_slots 128
+;@if ZFIBUF
+;@deps zi_ovars
+;@else
 ;@ram zf_buf 2048
+;@endif
 ;@ram zf_home 1
 ;@ram zf_rc0 1
 ;@ram zf_rc1 1
@@ -83,6 +87,11 @@ ZFS_L0    equ 11
 ZFS_L1    equ 12
 ZFS_SIZE  equ 16
 ZF_BUF    equ 2048
+;@if ZFIBUF
+; (a game with an isometric world too: the figures' buffer its, zi_buf:
+; the two never drawn at once, 2 KB of RAM saved)
+zf_buf    equ zi_buf
+;@endif
 zf_vars:
 
 ;@@ zf_map
