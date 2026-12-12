@@ -4828,6 +4828,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
+- **2026-12-11** — zeta 0.9 and qemacs 6.5.2-3 published
+  (mynos-packages 80ec46d, from next e54a0174), on the owner's go: Zeta's
+  Spectrum loading screens and ZX0-compressed pictures, ZX0's licence
+  (BSD 3-clause) in the package; QEmacs's Zeta mode with `loading`. Zeta
+  tried in QEMU first (i386, KVM): MyNOS installed 0.9 from a local copy
+  of the repository and its `zt` built Knossos (128K, the loading screen,
+  the three ZX0 pictures) and Hello. pkg-publish.sh for the bytecode
+  (PKG_SRC: the published repository, zeta's entry replaced), the three
+  older archives it removed (msx 2.5, zxspectrum 1.4, zeta 0.7) kept;
+  QEmacs's archives uploaded by hand, no release asset deleted. Every
+  other package as it was (the indexes diffed entry by entry).
 
 - **2026-12-11** — The file system's names decided
   (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
@@ -4849,3 +4860,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   read is now filled to the length asked unless the file ends. MyNOS
   mounting another machine (sshfsd) is the file system's step 3,
   mynos-ewyy.3.
+- **2026-12-11** — The Zero 2 W on the board (epic mynos-b66o, the
+  owner's tests): HDMI, the shell, `gui`; /disk on the SD card through
+  the SDHOST (b66o.3: a multiple read's stop before the controller's
+  state; a long response's CRC7 checked); USB on the port (b66o.5) and
+  behind a USB 2 hub (b66o.6: split transactions, an interrupt
+  endpoint's complete-split at once); the Wi-Fi (b66o.4: CYW43436 with a
+  Cortex-M3 in wifid, WPA2, DHCP; wifid and netd wait 90 s for /disk and
+  the Wi-Fi); the HDMI's sound through the VideoCore's AUDS (b66o.8:
+  vchiqd's vcaudio/1, soundd's vcout.c); OCaml's native compiler on the
+  card, pkg optimize. JOURNAL-next, the five entries of 2026-12-11.
+  Lane j passes.

@@ -2440,3 +2440,127 @@ DWC2 showed which of the xHCI's habits had leaked into the common part (the
 slot in the TT's place, the DCI in the reports, DMA buffers handed down).
 QEMU's DWC2 has no split transactions and no FIFOs; a real hub, a real
 keyboard (low speed) and the board's own timing are still untried.
+
+## 2026-12-11 — The Zero 2 W's card, on the board: a read that never ends
+
+**Symptom.** The first boot of a Zero 2 W (mynos-b66o.2) reached the shell on
+HDMI with a USB keyboard on the port, but with no /disk: fatfs ended five
+times with "Block: sd0: the card failed", and init gave up. sdhcid had
+identified the card (CMD0 to CMD9 and CMD7 at 400 kHz, its size read) on
+the SDHOST; lane j's raspi3b and raspi3ap, the same controller in QEMU,
+read and wrote it.
+
+**Diagnosis.** sdhcid logged a controller's state only when the card's
+identification failed. Logging it at a transfer's failure too (now kept:
+the first three, with the command, its sectors and the registers) showed
+it at once: single reads worked, CMD18 of 32 sectors failed with every
+word read and the controller's state machine in READDATA (2), its FIFO
+full; after the stop it was back in DATAMODE with an empty FIFO. Core
+clock 250 MHz, divider 8: 25 MHz, as meant.
+
+**Cause.** A multiple read (CMD18) has no end of its own: the card sends
+sectors until it gets CMD12. `transfer` waited for the state machine to go
+back to idle before sending the stop, and the controller, the FIFO drained,
+went on reading the next sector instead. QEMU's SDHOST goes idle once the
+words asked for are read, so the order never mattered there. Linux's
+`bcm2835.c` sends the stop for an open-ended multiple transfer instead of
+waiting for the data's end.
+
+**Fix.** For a multiple read the stop first, then the state machine;
+writes keep their order (the stop once the controller waits for another
+block, WRITESTART1). On the board: fatfs mounts the card (FAT32, 953856
+clusters), a file written in MyNOS is read back there and on the host.
+Lane j unchanged (raspi3b, raspi3ap, raspi4, USB).
+
+**Lesson.** An emulator's controller does what it is asked; a real one
+keeps doing what the protocol says until told otherwise. The diagnostics
+that pay for themselves are those logged where the failure happens: a
+state at identification said nothing about a transfer.
+
+## 2026-12-11 — A 29 GB card read as 1.3 GB, once
+
+**Symptom.** On the Zero 2 W's second boot sdhcid said "SDHC card,
+2688000 sectors": 1.3 GB, for a card of 61071360 sectors (29 GB). The
+next boots said the right size. Wrong, it would have refused every
+sector past 1.3 GB.
+
+**Diagnosis.** C_SIZE read 0x0A40 instead of 0xE8F7. In the CSD's bytes
+(`40 0E 00 32 5B 59 00 00 E8 F7 7F 80 0A 40 00 39`), 0x0A40 sits 32 bits
+after C_SIZE: on that boot the SDHOST's four response words were a word
+off. Logged raw on the next boots, they were in the order Linux and QEMU
+use, and right.
+
+**Cause.** Not found: a response read wrong once. The CID and the CSD
+carry their own CRC7, which nothing checked.
+
+**Fix.** sdhost.c checks the CRC7 of a long response (CMD2, CMD9) and asks
+again, up to three times, logging the words when it is wrong. QEMU's
+cards carry a right CRC (lane j unchanged).
+
+**Lesson.** A value that a protocol protects with a checksum costs little
+to check, and turns an intermittent wrong size into a line in the log
+and a second try.
+
+## 2026-12-11 — The Zero 2 W's Wi-Fi: a Cortex-M3, and /disk too late
+
+**Symptom.** wifid knew only the Pi 4's and 400's chips (CYW43455/6, a
+Cortex-R4). On the Zero it said nothing and ended.
+
+**Diagnosis and fix.** The chip answered on the Arasan (BCM2837 addresses,
+the BCM2835's pulls, WL_ON on GPIO 41 as the firmware left it): chip
+0xA9A6 revision 2, seven cores, a Cortex-M3 and a SOCRAM. Brcmfmac's CM3
+sequence: the ARM disabled, the 802.11 core and the SOCRAM reset, the
+SOCRAM's bank 3 remap off (43430), the firmware at 0, the NVRAM at the
+RAM's end, the ARM started with no reset vector written (the firmware's
+first word is 0). The firmware's name by chip and revision, as
+RPi-Distro's firmware-nonfree links them for the Zero 2 W (43436s for
+revision 1, 43436 after); make-sd-raspi.sh puts the five files on the
+card (Synaptics's licence, as the 43456's). The first try then said "no
+firmware in /disk/wifi/": wifid waited 30 s for /disk, and on the Zero,
+with all its services starting, /disk came later; netd gave up on the
+Wi-Fi after 30 s as well. Both wait 90 s now. Then: the firmware runs
+(version 9.88.4.121), five networks, WPA2's four messages, an address by
+DHCP, the clock by NTP.
+
+**Lesson.** The same FullMAC protocol from the chip's firmware on, so the
+port was the chip's start and the board's wiring; the timing a slower
+board brings was the other half, and only the board showed it.
+
+## 2026-12-11 — Split transactions: the complete-split came 5 ms late
+
+**Symptom.** Behind a USB 2 hub (Genesys 05e3:0608) a low-speed keyboard
+was enumerated and configured, and typed nothing.
+
+**Diagnosis.** Its control transfers went through the hub's transaction
+translator (start-split, ACK, complete-splits until the answer): those
+are waited for on channel 0, in a tight loop. Its interrupt endpoint was
+started on its own channel and looked at by events(), every 5 ms from
+usbd's loop: the complete-split must follow the start-split within the
+frame (1 ms), and every late one got a NYET, retried, forever, no error.
+
+**Fix.** An interrupt endpoint behind a hub is polled at its interval by a
+start-split and its complete-splits one after the other, the channel's
+halts waited for spinning (under a millisecond, as a rule): a keyboard
+and a mouse behind the hub work, the graphical session with them.
+
+**Lesson.** Polling is fine until a protocol has a deadline shorter than
+the poll: the transfers that worked were the ones waited for.
+
+## 2026-12-11 — A Zero 2 W's sound: the VideoCore plays it
+
+**Symptom.** None: soundd drove a Pi 4's HDMI by its registers (hdmi.c),
+and the Zero has no other output.
+
+**Choice.** The BCM2837's HDMI registers differ, and its audio clock comes
+from the PLL; the VideoCore's firmware already has an audio service,
+AUDS, which Linux's snd-bcm2835 uses, and vchiqd already speaks VCHIQ to
+the firmware (the H.264 decoder). So vchiqd opens AUDS next to MMAL and
+offers it as vcaudio/1: OPEN, CONTROL (to the HDMI), CONFIG (44100 Hz,
+stereo, 16 bits), START, then a WRITE and the samples in messages of
+4000 bytes (AUDS version 2: no bulk transfers); the firmware's COMPLETEs
+count what it played. soundd (vcout.c), on a Pi whose HDMI it does not
+drive, mixes 40 ms blocks by the clock, three ahead, and sends them
+there. The first try played: a tone, music, on the Zero's screen.
+
+**Lesson.** On a board whose firmware is a computer of its own, asking it
+can be shorter than driving the hardware under it.

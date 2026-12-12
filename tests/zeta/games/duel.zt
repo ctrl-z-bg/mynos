@@ -102,9 +102,11 @@ use "duel"
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's
 tiles greek = txt "knossos/font.txt" palette {'K': white}
-font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-"
+font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 
 controls:
+    stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
+    button fire = key SPACE, key 0, joy 1 a
     button skip = key n
     button hold = key f
 

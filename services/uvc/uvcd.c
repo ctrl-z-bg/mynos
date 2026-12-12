@@ -46,7 +46,7 @@
 
 #define SERVICE "camera"
 #define PAGE 4096
-#define USB_RING (1 << 20)           /* bytes: 70 ms of 640x360 YUY2 at 30 a second */
+#define USB_RING (1 << 22)           /* bytes: 290 ms of 640x360 YUY2 at 30 a second */
 #define MAXFRAMES 32
 #define MAXALTS 16
 
@@ -274,7 +274,9 @@ static void yuy2_to_i420(const unsigned char * s, unsigned char * d, int w, int 
 }
 
 /* a picture put together: into mediad's ring if whole and sound */
-struct assembly { unsigned char * pic; int have, size, spoiled, w, h; unsigned int frames, dropped; };
+/* (spoiled: 1 a packet lost, 2 the camera's error bit, 4 more bytes than
+   a picture's; the dropped counted by why) */
+struct assembly { unsigned char * pic; int have, size, spoiled, w, h; unsigned int frames, dropped, why[4]; };
 static void finish(struct assembly * a)
 {
   if (a->have == a->size && !a->spoiled) {
@@ -285,8 +287,10 @@ static void finish(struct assembly * a)
       a->frames++;
     }
     pthread_mutex_unlock(&lock);
-  } else if (a->have)
+  } else if (a->have) {
     a->dropped++;
+    a->why[a->spoiled & 1 ? 0 : a->spoiled & 2 ? 1 : a->spoiled & 4 ? 2 : 3]++;
+  }
   a->have = 0;
   a->spoiled = 0;
 }
@@ -364,14 +368,14 @@ static void * camera_thread(void * arg)
       if (written - at < 4 + n || n > sizeof pkt) break;    /* (never: put whole) */
       for (k = 0; k < n; k++) pkt[k] = data[(at + 4 + k) & (USB_RING - 1)];
       at += 4 + n;
-      if (hdr & MYNOS_USB_PACKET_LOST) { st.spoiled = 1; continue; }
+      if (hdr & MYNOS_USB_PACKET_LOST) { st.spoiled |= 1; continue; }
       if (n < 2 || pkt[0] < 2 || pkt[0] > n) continue;    /* (an empty packet: nothing to send now) */
       if (fid >= 0 && (pkt[1] & 1) != fid) finish(&st);   /* a new picture began: the last one ends */
       fid = pkt[1] & 1;
-      if (pkt[1] & 0x40) st.spoiled = 1;          /* ERR */
+      if (pkt[1] & 0x40) st.spoiled |= 2;         /* ERR */
       if ((int)n > pkt[0]) {
         int len = (int)n - pkt[0];
-        if (st.have + len > st.size) st.spoiled = 1;
+        if (st.have + len > st.size) st.spoiled |= 4;
         else { memcpy(st.pic + st.have, pkt + pkt[0], (size_t)len); st.have += len; }
       }
       if (pkt[1] & 2) { finish(&st); fid = -1; }  /* EOF */
@@ -379,8 +383,9 @@ static void * camera_thread(void * arg)
     __atomic_store_n(&in->read, at, __ATOMIC_RELEASE);
     mynos_sleep(5000);
   }
-  mynos_log("uvcd: %s: %u pictures, %u dropped; %u packets, %u lost, %u bytes found the ring full\n",
-            cam.name, st.frames, st.dropped, in->packets, in->lost, in->dropped);
+  mynos_log("uvcd: %s: %u pictures, %u dropped (%u a packet lost, %u the camera's error, %u too long, "
+            "%u too short); %u packets, %u lost, %u bytes found the ring full\n", cam.name, st.frames, st.dropped,
+            st.why[0], st.why[1], st.why[2], st.why[3], in->packets, in->lost, in->dropped);
   usb_iface(6, cam.vs, 0, NULL);
 end:
   free(st.pic);
