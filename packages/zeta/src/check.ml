@@ -789,7 +789,17 @@ let fig_layout ~second_screen =
       let shifts = shf land 127 in
       List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
     let frames = Array.of_list !fig_frames in
-    let order = List.sort (fun i j -> compare (size_of frames.(j)) (size_of frames.(i))) (List.init (Array.length frames) Fun.id) in
+    (* a frame the same as one before it (its bytes, its width and lines,
+       its copies, mask or not: a pose shown again) kept once, its entry
+       the other's bytes; with S.turn(), flagged (byte 6's bit 1): those
+       bytes mirrored as the first of them is turned, each its own crop *)
+    let dup_of = Array.make (Array.length frames) (-1) and first = Hashtbl.create 64 in
+    Array.iteri (fun k (wb, h, shf, copies, _, _, _) ->
+        match Hashtbl.find_opt first (wb, h, shf, copies) with
+        | Some j -> dup_of.(k) <- j
+        | None -> Hashtbl.add first (wb, h, shf, copies) k) frames;
+    let order = List.sort (fun i j -> compare (size_of frames.(j)) (size_of frames.(i)))
+        (List.filter (fun k -> dup_of.(k) < 0) (List.init (Array.length frames) Fun.id)) in
     let bank_of = Array.make (Array.length frames) 0 in
     ignore (open_bank ());
     List.iter (fun k ->
@@ -814,8 +824,9 @@ let fig_layout ~second_screen =
             Buffer.add_char t '\n') copies) order;
     let entries = Buffer.create 1024 in
     Array.iteri (fun k (wb, h, shf, _, x0, y0, xm) ->
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(k) k wb h (shf land 127)
-          (shf lsr 7) xm x0 y0) frames;
+        let j = if dup_of.(k) < 0 then k else dup_of.(k) in
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(j) j wb h (shf land 127)
+          ((shf lsr 7) lor (if j <> k && !fig_turn then 2 else 0)) xm x0 y0) frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
