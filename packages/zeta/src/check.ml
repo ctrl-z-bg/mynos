@@ -583,6 +583,8 @@ let every_syms : sym list ref = ref []
 (* draw … first: the bytes of the display list kept out of the rotation *)
 let keep_bytes = ref 0
 let scenes : scene_info list ref = ref []
+(* the screens' pictures kept so far: (file, data bank) -> its label *)
+let shared_pics : ((string * int) * string) list ref = ref []
 let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
 let zt_scene = hidden "zt_scene" U8
 let zt_next = hidden "zt_next" U8
@@ -5219,7 +5221,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
@@ -6617,14 +6619,6 @@ let check (decls : Syntax.decl list) : game =
            clearing, before its lines); other machines: not yet *)
         let picture = match List.assoc_opt "picture" sd.sopts with
           | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
-            let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
-            let label = "t_pic_" ^ sd.scname in
-            (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
-               last attribute, decompressed into place by zx_dzx0 (the
-               screen cleared just before, the zeros cost a few bytes) *)
-            let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
-            define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
-                                                rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
             let dbank = match List.assoc_opt "data" sd.sopts with
               | Some (Some e) ->
                 let b = int_of 0 (eval [] e) in
@@ -6632,11 +6626,27 @@ let check (decls : Syntax.decl list) : game =
                 if !bank7 then err 0 "screen %s … data %d: not with the second screen (bank 7)" sd.scname b;
                 check_bank 0 ("screen " ^ sd.scname ^ " … data") b; bank_in 0 b
               | _ -> sbank in
+            (* a picture two screens show (the same file, its data in the
+               same bank) kept once: the second reads the first's *)
+            let fresh = not (List.mem_assoc (f, dbank) !shared_pics) in
+            let label = match List.assoc_opt (f, dbank) !shared_pics with
+              | Some l -> l
+              | None ->
+                let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+                let label = "t_pic_" ^ sd.scname in
+                (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
+                   last attribute, decompressed into place by zx_dzx0 (the
+                   screen cleared just before, the zeros cost a few bytes) *)
+                let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
+                define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
+                                                    rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
+                shared_pics := ((f, dbank), label) :: !shared_pics;
+                label in
             if dbank <> sbank then begin
-              banked := (dbank, label) :: !banked;
+              if fresh then banked := (dbank, label) :: !banked;
               [ SExpr (mk (Rt ("zx_dzx0_far", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16; "a", mk (K (phys_bank dbank)) U8 ])) Void) ]
             end else begin
-              if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
+              if sbank > 0 && fresh then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
               [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
             end
           | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target
