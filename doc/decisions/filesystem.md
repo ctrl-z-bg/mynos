@@ -370,3 +370,33 @@ starts `/sbin/init.byte`, else `init.byte`. `sh`'s `PATH` is
 `/usr/local/bin:/bin:/sbin`, `OCAMLLIB` is `/lib/ocaml`. Every name a
 program wrote as `/NAME` is now its folder's (`/bin/sh.byte`,
 `/lib/ocaml/primitives`, `/share/cacert.pem`…).
+
+## The day of the change (mynos-ewyy.10)
+
+The owner (2026-12-12): the branch goes into `next`, then `main`: the
+whole MyNOS moves to the new hierarchy.
+
+- **The disks.** `tools/disk-convert.sh IMG|DIR` moves an old disk's
+  files by the step 2 table, rewrites the `/disk` paths of the installed
+  packages' commands (`/usr/local/bin`), services
+  (`/usr/local/pkg/services`) and `/etc`'s text files, leaves a Pi's
+  boot files at the card's root (its one FAT partition is the firmware's
+  too), and does nothing on a disk converted already. An image (mtools)
+  or a mounted card (a folder). Guide: `doc/guides/new-hierarchy.md`;
+  `tests/diskconvert/run.sh`.
+- **Generation 2.1.** The packages built before name `/disk` (24 of 36
+  on `main`), and a native program carries the libmynos it was linked
+  with, whose fixed table had `/disk`: neither runs on the new
+  hierarchy. So 2.1 is a native generation (`pkg/pkgdb.ml`, the marker
+  in `mynos-lib/src/linux.c`): its own index, `index-2.1.json`, and
+  release, `native-2.1`. `pkg-build.sh` raises a package's `min_mynos`
+  to 2.1 when it builds for 2.1; `pkg-publish.sh` keeps a bytecode
+  package without it out of 2.1's index (a publication from a tree of
+  2.0 does not reach 2.1), and, as before, one with it out of 2.0's.
+  A MyNOS 2.0 goes on reading `index-2.0.json`, untouched.
+- **The order.** On `fs`: the converter, generation 2.1, the suite;
+  the native packages built again for 2.1 and everything published
+  (the owner's go). Then Alessandro is told (a bead: the guide's steps),
+  `fs` goes into `next` and is pushed, `next`'s disks are converted,
+  and `next` goes into `main` after the whole suite on the three.
+
