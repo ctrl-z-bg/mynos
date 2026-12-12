@@ -180,7 +180,9 @@ browsers.
       newest picture. A camera faster than 15 a second (a USB camera's
       30, the least some have at that size) has its pictures given at 15
       all the same, to both (every other of 30): what a call encodes and
-      the track's settings say.
+      the track's settings say. Its pictures are 640x360 to both,
+      whatever the camera's: the middle of a picture of another shape
+      cropped, then scaled (a 4:3 camera's 640x480 not squashed).
     - **Ariadne:** `getUserMedia({video})` asks the user (the same bar:
       "wants to use your camera", or "camera and microphone"; a choice
       per origin and device, for the session); a `videoinput` device;

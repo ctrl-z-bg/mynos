@@ -161,15 +161,21 @@ static void cam_close(void)
    the same but for a camera that cannot give the size asked) */
 static void scale_i420(const uint8_t * s, int sw, int sh, uint8_t * d, int dw, int dh)
 {
-  int p, x, y;
+  int p, x, y, cw = sw, ch = sh, cx = 0, cy = 0;
   if (sw == dw && sh == dh) { memcpy(d, s, (size_t)dw * dh * 3 / 2); return; }
+  /* (the middle of the picture of the other's shape, cropped: a camera of
+     4:3's 640x480 gives 640x360 of its middle, not squashed; even edges,
+     the chroma's halves) */
+  if ((long long)sw * dh > (long long)sh * dw) { cw = (int)((long long)sh * dw / dh) & ~1; cx = (sw - cw) / 2 & ~1; }
+  else if ((long long)sw * dh < (long long)sh * dw) { ch = (int)((long long)sw * dh / dw) & ~1; cy = (sh - ch) / 2 & ~1; }
   for (p = 0; p < 3; p++) {
-    int f = p ? 2 : 1, w = sw / f, h = sh / f, ow = dw / f, oh = dh / f;
+    int f = p ? 2 : 1, w = sw / f, ow = dw / f, oh = dh / f;
+    int rw = cw / f, rh = ch / f, rx = cx / f, ry = cy / f;
     const uint8_t * sp = s + (p == 0 ? 0 : p == 1 ? (size_t)sw * sh : (size_t)sw * sh + (size_t)(sw / 2) * (sh / 2));
     uint8_t * dp = d + (p == 0 ? 0 : p == 1 ? (size_t)dw * dh : (size_t)dw * dh + (size_t)(dw / 2) * (dh / 2));
     for (y = 0; y < oh; y++) {
-      const uint8_t * row = sp + (size_t)(y * h / oh) * w;
-      for (x = 0; x < ow; x++) dp[(size_t)y * ow + x] = row[x * w / ow];
+      const uint8_t * row = sp + (size_t)(ry + y * rh / oh) * w + rx;
+      for (x = 0; x < ow; x++) dp[(size_t)y * ow + x] = row[x * rw / ow];
     }
   }
 }
@@ -224,7 +230,9 @@ void camera_start(void)
 /* ---- a session that shows the camera ---- */
 
 struct cplay {
-  uint8_t * buf;
+  uint8_t * buf;                          /* a picture of the camera's */
+  uint8_t * out;                          /* CAM_W x CAM_H (buf if the camera's are) */
+  int cw, ch;                             /* the camera's, at the open */
   uint32_t seen;
   uint64_t t0, next;
   int counted;
@@ -237,10 +245,15 @@ static int cam_fopen(struct media * m)
   pthread_mutex_lock(&cam_lock);
   if (cam.m) {
     m->vcodec = VCODEC_RAW;
-    m->vwidth = (int)cam.r->width;
-    m->vheight = (int)cam.r->height;
+    /* (CAM_W x CAM_H whatever the camera's, cropped and scaled: what the
+       page's track says, what a call sends) */
+    m->vwidth = CAM_W;
+    m->vheight = CAM_H;
+    p->cw = (int)cam.r->width; p->ch = (int)cam.r->height;
     p->buf = malloc(cam.r->picture);
-    ok = p->buf != NULL;
+    p->out = p->cw == CAM_W && p->ch == CAM_H ? p->buf : malloc((size_t)CAM_W * CAM_H * 3 / 2);
+    ok = p->buf && p->out;
+    if (!ok) { if (p->out != p->buf) free(p->out); free(p->buf); p->buf = p->out = NULL; }
   }
   pthread_mutex_unlock(&cam_lock);
   if (!ok) return MEDIA_MORE;                   /* (its thread opens it) */
@@ -261,6 +274,7 @@ static void cam_fclose(struct media * m)
   pthread_mutex_lock(&cam_lock);
   if (p->counted) cam.shows--;
   pthread_mutex_unlock(&cam_lock);
+  if (p->out != p->buf) free(p->out);
   free(p->buf);
   free(p);
   m->st = NULL;
@@ -276,14 +290,15 @@ static int cam_fvideo(struct media * m, struct vpacket * pk)
   uint64_t us;
   int got = 0;
   pthread_mutex_lock(&cam_lock);
-  if (cam.m && p->buf && (int)cam.r->width == m->vwidth && (int)cam.r->height == m->vheight
+  if (cam.m && p->buf && (int)cam.r->width == p->cw && (int)cam.r->height == p->ch
       && (us = cam_newest(cam.r, p->seen)) && cam_due(us, &p->next))
     got = mynos_camera_take(cam.r, p->buf, &p->seen, &us);
   if (got) cam.shown++;
   pthread_mutex_unlock(&cam_lock);
   if (!got) return MEDIA_MORE;
   if (!p->t0) p->t0 = us;
-  pk->data = p->buf;
+  if (p->out != p->buf) scale_i420(p->buf, p->cw, p->ch, p->out, CAM_W, CAM_H);
+  pk->data = p->out;
   pk->len = (size_t)m->vwidth * m->vheight * 3 / 2;
   pk->pts = (long long)(us - p->t0);
   pk->key = 1;
