@@ -5405,6 +5405,18 @@ whatever its pid.
 by its first word (its name or its program's, from init.rc and the
 packages' .rc), init's lines by the pid they name; a name is accepted
 from the process's parent.
+**Symptom 2b.** The whole suite: the graphical lanes broke (the
+terminal windows, Files, the Packages window, keys), and `service stop
+netd` ate the commands typed after it.
+**Cause.** init gave the services `MYNOS_CONSOLE=svcout`, and their
+children inherited it: displayd's windows, and whatever they started,
+had logd's console for their own. And sh asked "Stop it all the same?"
+before a request init refuses anyway (netd, a driver), reading the next
+command as the answer.
+**Fix.** `MYNOS_SVCOUT`, output only, which libmynos takes out of the
+environment at start (a constructor in fileio.c): the service's own fds
+1 and 2 go to logd, its children start clean; logd not there, the screen.
+sh asks only about a service init may stop.
 **Symptom 3.** `service restart httpd` left httpd ended: "port 80:
 address in use", exit code 0.
 **Cause.** netd lets a dead listener's port go a moment after its

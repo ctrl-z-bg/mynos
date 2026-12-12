@@ -910,7 +910,8 @@ let rec builtin name args (io : Script.io) out =
      let fine n =
        force || (what <> "stop" && what <> "off") ||
        match List.find_opt (fun (d : Supervisor.detail) -> d.info.name = n) details with
-       | Some d when d.needed_by <> [] ->
+       | Some d when d.needed_by <> [] && not d.driver && not d.essential ->
+         (* (a driver or an essential one: init refuses, nothing to ask) *)
          Printf.fprintf out "%s is needed by %s.\n%!" n (String.concat ", " d.needed_by);
          confirm ~prompt:(if what = "stop" then "Stop it all the same? [y/N] "
                           else "Turn it off all the same? [y/N] ") ()

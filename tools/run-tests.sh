@@ -3185,7 +3185,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.5 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
+    expect "pkg: utils 1.6 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"

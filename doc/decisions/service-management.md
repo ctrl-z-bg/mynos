@@ -75,7 +75,7 @@ and a window.
    program's, from `init.rc` and the packages' `.rc`), `init`'s lines by
    the pid they name. What the services of the second phase and the
    packages' write on their output goes to logd too: `init` starts them
-   with `MYNOS_CONSOLE=svcout`, logd's console service (console/1, as a
+   with `MYNOS_SVCOUT=svcout`, logd's console service (console/1, as a
    terminal window's), which writes it on as before (the screen, the
    serial log: the suite reads it there); `init` tells logd which service
    a pid is (svclog/1's `name`, accepted from the process's parent only).

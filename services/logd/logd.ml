@@ -1,7 +1,7 @@
 (* logd: each service's output (doc/decisions/service-management.md, 6).
 
    init starts the services of its second phase, and the packages', with
-   MYNOS_CONSOLE=svcout: libmynos sends what they write on fds 1 and 2 to
+   MYNOS_SVCOUT=svcout: libmynos sends what they write on fds 1 and 2 to
    this console service (console/1, as a terminal window's), as Write
    requests. logd writes it on, as it was before (its own fd 1: the screen
    and the serial log, where the suite reads it), keeps the last [keep]

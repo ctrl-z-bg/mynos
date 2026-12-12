@@ -109,13 +109,16 @@ let rec start e =
     | _, prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
     | _, argv -> argv in
   (* its output to logd's svcout (doc/decisions/service-management.md, 6):
-     the second phase's and the packages', not the shell's *)
+     the second phase's and the packages', not the shell's. MYNOS_SVCOUT,
+     not MYNOS_CONSOLE: the output only, and libmynos takes it out of the
+     environment at start, so that the service's children (displayd's
+     windows) do not inherit it *)
   let env =
     if e.phase = 2 && not (is_shell e) then
       Some (Array.append
-              (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"MYNOS_CONSOLE=" v))
+              (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"MYNOS_SVCOUT=" v))
                                 (Array.to_list (Mynos.environment ()))))
-              [| "MYNOS_CONSOLE=svcout" |])
+              [| "MYNOS_SVCOUT=svcout" |])
     else None in
   match Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
   | pid ->
