@@ -4999,3 +4999,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   grep, df. The kernel's name, the program's, stays the identity
   (secretsd's rules): making the thread's name the process's let a
   service call itself llmd.
+- **2026-12-12** — next into main (1d3fe067), after the whole suite on
+  the three architectures (i386 419, x86_64 420, aarch64 447 ok; its one
+  failure, the contract net's spread under load, passed alone:
+  mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
+  utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
+  b5308e2). Process identity for the secrets analysed: mynos-ga6n.
