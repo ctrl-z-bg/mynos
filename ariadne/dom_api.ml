@@ -1055,13 +1055,6 @@ let iframe_blank (n : Dom.node) =
   Dom.attr n "srcdoc" = None
   && (match Dom.attr n "src" with Some s -> let s = String.trim s in s = "" || s = "about:blank" | None -> true)
 
-(* "ends": the most children sent whole with a node's first and last (a
-   walk's next steps known to the prelude): 500 when each read is a round
-   trip to Ariadne; jsd's copy (libdom), its reads in its own memory, sets
-   it lower (jsdom.ml): its first child after each change was all of a
-   400-child list wrapped and cached, 4 ms on a Cortex-A72 *)
-let ends_all_max = ref 500
-
 let rec call_ t op (args : string list) : string list =
   let h n = [ handle t n; type_tag n; node_name n ] in
   let opt = function Some n -> h n | None -> [] in
@@ -1410,7 +1403,6 @@ let rec call_ t op (args : string list) : string list =
       | None -> n in
     h (up (node t n))
   | "children", [ n ] -> many (Dom.children (node t n))
-  (* (ends_all_max: the most children sent whole, above) *)
   (* a node's first and last children (the prelude's firstChild,
      lastChild): all of its children, "a" first, when they are 500 or
      fewer (each one's parent and siblings known to the prelude, a walk's
@@ -1419,7 +1411,7 @@ let rec call_ t op (args : string list) : string list =
      x86-64 (mynos-3a9g.89.8) *)
   | "ends", [ n ] ->
     let n = node t n in
-    let rec few k = function None -> true | Some (c : Dom.node) -> k < !ends_all_max && few (k + 1) c.next in
+    let rec few k = function None -> true | Some (c : Dom.node) -> k < 500 && few (k + 1) c.next in
     if few 0 n.first_child then "a" :: many (Dom.children n) else "e" :: opt n.first_child @ opt n.last_child
   | "elements", [ n ] -> many (List.filter is_element (Dom.children (node t n)))
   | "next", [ n ] -> opt (node t n).next
