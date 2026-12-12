@@ -86,7 +86,7 @@ quit
 # the manual's: one session, window after window
 boot "$w/disk.img"
 # Life, compiled inside MyNOS (chapter 20)
-keys 'ocamlc -use-prims /primitives mynos.cma -o /home/user/life.byte /home/user/life.ml\n'; sleep 25
+keys 'ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/life.byte /home/user/life.ml\n'; sleep 25
 keys 'gui\n'; sleep 12
 # the menu (10-2): a Terminal first, then the menu open on Files
 menu 0; sleep 2

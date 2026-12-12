@@ -56,8 +56,8 @@ int main(void)
   int fd, n, ok;
 
   /* a file of the RAM disk, through fopen and through open: the same */
-  f = fopen("/init.rc", "r");
-  fd = open("/init.rc", O_RDONLY);
+  f = fopen("/sbin/init.rc", "r");
+  fd = open("/sbin/init.rc", O_RDONLY);
   n = fd >= 0 ? read(fd, raw, sizeof raw - 1) : -1;
   if (fd >= 0) close(fd);
   check("fopen reads a file of the RAM disk",
@@ -105,7 +105,7 @@ int main(void)
         access("/home/user", R_OK | W_OK | X_OK) == 0);
   errno = 0;
   check("access: the RAM disk read, not written (EROFS)",
-        access("/init.rc", R_OK) == 0 && access("/init.rc", W_OK) < 0 && errno == EROFS);
+        access("/sbin/init.rc", R_OK) == 0 && access("/sbin/init.rc", W_OK) < 0 && errno == EROFS);
 
   /* mkdir: what exists is EEXIST (a service's root too); a new folder on
      the RAM disk, EROFS; one on /home/user, made (/tmp has no folders) */
@@ -116,7 +116,7 @@ int main(void)
         mkdir("/", 0755) < 0 && errno == EEXIST);
   errno = 0;
   check("mkdir: a file of the RAM disk, EEXIST; a new name there, EROFS",
-        mkdir("/init.rc", 0755) < 0 && errno == EEXIST &&
+        mkdir("/sbin/init.rc", 0755) < 0 && errno == EEXIST &&
         mkdir("/no-such-dir", 0755) < 0 && errno == EROFS);
   errno = 0;
   check("mkdir: a folder made on /home/user, then EEXIST",

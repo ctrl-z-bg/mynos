@@ -131,7 +131,7 @@ times a frame, as Life does below, is still fast enough.
 cell; `Gfx.cells s` counts the characters of a UTF-8 string, so the
 width of a text in pixels is `Gfx.cells s * Gfx.char_w`. `~max` cuts it
 to that many cells. The font files are on the RAM disk
-(`/terminus16.psf`, `/terminus16-bold.psf`).
+(`/share/fonts/terminus16.psf`, `/share/fonts/terminus16-bold.psf`).
 
 **Clipping.** `Gfx.with_clip x y w h f` runs `f ()` with every primitive
 drawing only inside the rectangle; clips nest, each inside the one
@@ -139,7 +139,7 @@ around it. `Gfx.clip ()` tells the clip in force. The clip belongs to
 the domain, not to a buffer: two domains drawing two windows clip each
 their own.
 
-**Masks** are grey images used as ink: `Gfx.load_mask "/mynos-logo.pgm"`
+**Masks** are grey images used as ink: `Gfx.load_mask "/share/mynos-logo.pgm"`
 reads a binary PGM file, and `draw_mask g x y m c` paints colour `c` where
 the image is dark, leaving white parts alone. The MyNOS logo on the
 desktop is drawn this way, on any background.
@@ -390,7 +390,7 @@ makes more frames, but neither speeds the game up nor stops it.
 **Running it.** Compile it on the build machine, or in MyNOS:
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma -o /home/user/life.byte /home/user/life.ml
+$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/life.byte /home/user/life.ml
 $ /home/user/life.byte &
 ```
 
@@ -429,7 +429,7 @@ $ ocamlc -use-prims /mynos/mynos-runtime/primitives -I /mynos/mynos-lib/ocaml \
 and inside MyNOS, where `graphics.cma` is on the RAM disk:
 
 ```
-mynos:/home/user$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o circles.byte circles.ml
+mynos:/home/user$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma graphics.cma -o circles.byte circles.ml
 ```
 
 The example draws a circle where the mouse is clicked
@@ -645,7 +645,7 @@ let () =
 Terminal window of the session:
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma graphics.cma -o /home/user/tree.byte /home/user/tree.ml
+$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma graphics.cma -o /home/user/tree.byte /home/user/tree.ml
 $ /home/user/tree.byte &
 ```
 

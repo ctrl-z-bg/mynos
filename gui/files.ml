@@ -242,7 +242,7 @@ let open_entry st (e : Gui.entry) =
   else match snd (Kinds.of_name e.name) with
     | Kinds.Run -> Gui.spawn path; st.message <- "started " ^ path
     | Recordings ->
-      Gui.spawn ~args:[ path ] "/recordings.byte";
+      Gui.spawn ~args:[ path ] "/bin/recordings.byte";
       st.message <- "opened in Recordings: " ^ path
     | Picture -> view_picture st path
     | Text -> view_text st path
@@ -255,7 +255,7 @@ let open_entry st (e : Gui.entry) =
         st.message <- Printf.sprintf "%s opens this: install the package %s (the menu's Packages)" name package
 
 let edit st path =
-  Gui.spawn ~args:[ path ] "/text.byte";
+  Gui.spawn ~args:[ path ] "/bin/text.byte";
   st.message <- "opened in Text: " ^ path
 
 (* the picture before or after this one in the folder *)

@@ -232,7 +232,7 @@ The compiler is on the RAM disk, with the standard library, `unix.cma`,
 the root (appendix F.9). At `sh`:
 
 ```
-mynos:/$ ocamlc -use-prims /primitives mynos.cma -o /home/user/hi.byte /home/user/hello.ml
+mynos:/$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/hi.byte /home/user/hello.ml
 mynos:/$ /home/user/hi.byte x y
 hello from pid 21, parent 13
 11 processes, up for 106.02 s
@@ -240,12 +240,12 @@ argument 1: x
 argument 2: y
 ```
 
-No `-I` is needed: `sh` starts programs with `OCAMLLIB=/`, and the
+No `-I` is needed: `sh` starts programs with `OCAMLLIB=/lib/ocaml`, and the
 library's interfaces are in the same flat directory. Threads compile
 the same way, without `-I +unix` (`unix.cma` is at the root too):
 
 ```
-mynos:/$ ocamlc -use-prims /primitives mynos.cma unix.cma threads.cma \
+mynos:/$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma unix.cma threads.cma \
            -noautolink -o /home/user/th.byte /home/user/othreads.ml && /home/user/th.byte
 ```
 
@@ -261,7 +261,7 @@ A program runs from any file service. Where to put it:
 | Where | Seen as | How it gets there |
 |---|---|---|
 | the disk image `system/disk.img` (FAT32) | `/home/user/...`; it stays | from the host, with QEMU stopped: `mcopy` |
-| `/usr/local/bin` | a command, by name | the same; `sh`'s `PATH` is `/usr/local/bin:/` |
+| `/usr/local/bin` | a command, by name | the same; `sh`'s `PATH` is `/usr/local/bin:/bin:/sbin` |
 | the RAM disk | `/NAME`, read-only | in the tree: add it to `FILES` in `system/Makefile` |
 | `/tmp` | `/tmp/NAME`, until shutdown | from inside: `cp`, the compiler, `fetch -o` |
 

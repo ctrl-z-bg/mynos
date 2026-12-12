@@ -62,7 +62,7 @@ let run file command =
   let result = record
       ~at_start:(fun () ->
           let pid = Mynos.spawn ~env:(Mynos.environment ()) "ocamlrun"
-              [| "ocamlrun"; "/sh.byte"; "-c"; cmd |] in
+              [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
           waiter := Some (Domain.spawn (fun () ->
               ignore (Mynos.wait pid);
               Atomic.set finished true)))
@@ -97,7 +97,7 @@ let run_joined machines file command =
   joined machines file ~show:true
     ~at_start:(fun () ->
         let pid = Mynos.spawn ~env:(Mynos.environment ()) "ocamlrun"
-            [| "ocamlrun"; "/sh.byte"; "-c"; cmd |] in
+            [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
         waiter := Some (Domain.spawn (fun () ->
             ignore (Mynos.wait pid);
             Atomic.set finished true)))

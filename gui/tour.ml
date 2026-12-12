@@ -1,6 +1,6 @@
 (* The tour (doc/decisions/gui.md): lessons on how an operating system
    works, with MyNOS as the specimen. Each lesson (gui/lesson.ml; the
-   lessons are /tour.txt, and /home/user/tour.txt if there is one) says what to
+   lessons are /share/tour.txt, and /home/user/tour.txt if there is one) says what to
    look at, then runs a command under the event recorder and opens the
    System window on its recording: the lesson's processes only, the steps
    it explains told in words.
@@ -41,7 +41,7 @@ let run st (l : Lesson.t) =
                    (Array.to_list (Mynos.environment ()))))
               [| "MYNOS_STDIN=" ^ out; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out |] in
           let pid = Mynos.spawn ~env "ocamlrun"
-              [| "ocamlrun"; "/trace.byte"; "-o"; file; l.command |] in
+              [| "ocamlrun"; "/bin/trace.byte"; "-o"; file; l.command |] in
           if Mynos.wait pid = Mynos.Exited 0 || Sys.file_exists file then Ok (file, lesson)
           else Error (match In_channel.with_open_bin out In_channel.input_all
                             |> String.split_on_char '\n'
@@ -56,7 +56,7 @@ let run st (l : Lesson.t) =
       Mutex.unlock lock))
 
 let () =
-  let lessons = Array.of_list (Lesson.load "/tour.txt" @ Lesson.load "/home/user/tour.txt") in
+  let lessons = Array.of_list (Lesson.load "/share/tour.txt" @ Lesson.load "/home/user/tour.txt") in
   let st = { lessons; sel = 0; message = ""; running = false } in
   Gui.run ~title:"Tour of MyNOS" ~tick:0.5 ~resizable:(600, 400) width height () (fun ui () ->
       (* resizable: the size as it is now *)
@@ -69,7 +69,7 @@ let () =
       (match done_ with
        | Some (Ok (file, lesson)) ->
          st.running <- false;
-         Gui.spawn ~args:[ file; "--lesson"; lesson ] "/system.byte";
+         Gui.spawn ~args:[ file; "--lesson"; lesson ] "/bin/system.byte";
          st.message <- "Recorded. The System window replays it: Next note goes to what \
                         the lesson explains."
        | Some (Error e) -> st.running <- false; st.message <- e
@@ -87,7 +87,7 @@ let () =
         st.lessons;
       if st.lessons = [||] then
         ignore (Gui.paragraph ~colour:Gui.muted ui 18 50 (list_w - 20)
-                  "No lessons: /tour.txt is missing.");
+                  "No lessons: /share/tour.txt is missing.");
       (* the lesson *)
       let x = list_w + 20 and w = width - list_w - 32 in
       if st.sel < Array.length st.lessons then begin

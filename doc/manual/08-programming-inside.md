@@ -77,7 +77,7 @@ functions can be called by their names. `help ();;` lists them.
 | `free ();;` | free memory |
 
 `run` looks for a program named without a directory first in the
-current directory, then at the root of the RAM disk. A name ending in
+current directory, then in the RAM disk's `/bin` and `/sbin`. A name ending in
 `.byte` is run by `ocamlrun`. It returns how the program ended:
 
 ```
@@ -89,7 +89,7 @@ current directory, then at the root of the RAM disk. A name ending in
 
 Note the difference with `sh`: in `/home/user`, `run "hello.byte" []` runs
 `/home/user/hello.byte` if there is one, while `sh`'s `hello` always runs
-`/hello.byte` (6.3).
+`/bin/hello.byte` (6.3).
 
 All of OCaml's standard library is there too, and the whole of MyNOS:
 module `Mynos` has the system calls (`#show Mynos;;` lists them), and
@@ -209,21 +209,21 @@ compiler's command line:
 
 ```
   mynos:/home/user$ echo 'let () = print_endline ("I am process " ^ string_of_int (Mynos.getpid ()))' > me.ml
-  mynos:/home/user$ ocamlc -use-prims /primitives mynos.cma -o me.byte me.ml && ./me
+  mynos:/home/user$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o me.byte me.ml && ./me
   I am process 24
 ```
 
 - `mynos.cma` is the library. Without it the compiler says
   `No implementation provided for the following modules: Mynos`.
-- `-use-prims /primitives` gives the compiler the list of the C
+- `-use-prims /lib/ocaml/primitives` gives the compiler the list of the C
   functions ("primitives") that MyNOS's `ocamlrun` contains. The
   compiler checks that every primitive a program uses exists; its own
   list is that of the standard OCaml runtime, which knows nothing of
   MyNOS. Without it: `The external function caml_mynos_getpid is not
   available`.
 
-The libraries are found at the root of the RAM disk because `sh` sets
-`OCAMLLIB=/` for every program.
+The libraries are found in the RAM disk's `/lib/ocaml` because `sh` sets
+`OCAMLLIB=/lib/ocaml` for every program.
 
 ## 8.7 Programs with threads
 
@@ -232,7 +232,7 @@ the `unix` and `threads` libraries, and one more option:
 
 ```
   mynos:/home/user$ echo 'let () = Thread.join (Thread.create print_endline "from a thread")' > th.ml
-  mynos:/home/user$ ocamlc -use-prims /primitives unix.cma threads.cma -noautolink -o th.byte th.ml && ./th
+  mynos:/home/user$ ocamlc -use-prims /lib/ocaml/primitives unix.cma threads.cma -noautolink -o th.byte th.ml && ./th
   from a thread
 ```
 
@@ -251,7 +251,7 @@ the i386, on one processor, in turn.
 ## 8.8 Compiling and running from the toplevel
 
 The toplevel has the same tools as functions. `compile` calls `ocamlc`
-with `-use-prims /primitives mynos.cma`, so programs compiled this way
+with `-use-prims /lib/ocaml/primitives mynos.cma`, so programs compiled this way
 may use MyNOS. It also links each of these libraries whose modules the
 source names:
 

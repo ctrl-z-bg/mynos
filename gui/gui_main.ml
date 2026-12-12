@@ -59,8 +59,8 @@ let () =
          (try Out_channel.with_open_bin saved (fun oc ->
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
-       Gui.spawn "/welcome.byte";
-       Gui.spawn ~args:[ "watch" ] "/screensaver.byte";
+       Gui.spawn "/bin/welcome.byte";
+       Gui.spawn ~args:[ "watch" ] "/bin/screensaver.byte";
        Display.call d Display.Wait_session;
        print_endline "gui: the graphical session ended")
   | _ -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2

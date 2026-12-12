@@ -1,1 +1,1 @@
-#!!ocamlrun /mount.byte --as ns
+#!!ocamlrun /bin/mount.byte --as ns

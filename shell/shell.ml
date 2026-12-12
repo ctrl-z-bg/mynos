@@ -51,19 +51,21 @@ let write file text =
 let rm = Sys.remove
 
 (* the environment of the programs the shell starts: the OCaml library is
-   at the root of the RAM disk (for ocamlc) *)
-let env = [| "OCAMLLIB=/" |]
+   the RAM disk's /lib/ocaml (for ocamlc) *)
+let env = [| "OCAMLLIB=/lib/ocaml" |]
 
 let cd dir = Sys.chdir dir
 
 let pwd () = print_endline (Sys.getcwd ())
 
 (* a program named without a directory: in the current one, else a system
-   program at the root of the RAM disk *)
+   program of the RAM disk: /bin, /sbin (Unix's folders, mynos-ewyy.9),
+   its root (a test's RAM disk) *)
 let find prog =
   if String.contains prog '/' || Sys.file_exists prog then prog
-  else if Sys.file_exists ("/" ^ prog) then "/" ^ prog
-  else prog
+  else match List.find_opt Sys.file_exists [ "/bin/" ^ prog; "/sbin/" ^ prog; "/" ^ prog ] with
+    | Some f -> f
+    | None -> prog
 
 let run prog args =
   let prog = if Filename.check_suffix prog ".byte" then find prog else prog in
@@ -83,7 +85,7 @@ let compile ?output src =
      the libraries whose modules they name *)
   let code = try In_channel.with_open_bin src In_channel.input_all with Sys_error _ -> "" in
   run "ocamlc.byte"
-    ([ "-use-prims"; "/primitives" ] @ Agent.ocamlc_libraries code @ [ "-o"; out; src ])
+    ([ "-use-prims"; "/lib/ocaml/primitives" ] @ Agent.ocamlc_libraries code @ [ "-o"; out; src ])
 
 let edit file = ignore (run "edit.byte" [ file ])
 

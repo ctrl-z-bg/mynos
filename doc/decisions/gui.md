@@ -263,7 +263,7 @@ run by `ocamlrun`) or **C** (native code): the kernel remembers, when it
 starts a process, whether its program was `ocamlrun`
 (`MYNOS_PROC_BYTECODE` in the list of processes, `Mynos.process.bytecode`).
 The interpreter itself is never a box: the kernel names a process after
-the bytecode it runs (`ocamlrun /sh.byte` is `sh`); init, which the
+the bytecode it runs (`ocamlrun /bin/sh.byte` is `sh`); init, which the
 kernel starts as a bare `ocamlrun`, is shown as `init`.
 
 A process of a recording is drawn as the live box only if the pid **and**
@@ -330,7 +330,7 @@ operating system works, each with MyNOS as the specimen: a file from the
 RAM disk, a directory from the disk (and its cache, the second time), a
 program born, the network, a language model.
 
-- A lesson (`gui/lesson.ml`; the lessons in `/tour.txt` on the RAM disk,
+- A lesson (`gui/lesson.ml`; the lessons in `/share/tour.txt` on the RAM disk,
   more in `/disk/tour.txt`) is a title, a command, the programs to show,
   notes, and a text. Notes are `PATTERN | words`: the words are said at
   the first step whose description contains the pattern (`fs/1 Open

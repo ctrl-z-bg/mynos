@@ -78,9 +78,9 @@ the name `mynos_bytecode` comes from the 2002 `main.c`, which replaced
 the command line with `{ "test", "mynos_bytecode" }` whatever it was.
 
 After boot, programs are started by name. `sh` looks a command up in
-`PATH` (`/usr/local/bin:/`), also as `NAME.byte`, and if the file is not an
+`PATH` (`/usr/local/bin:/bin:/sbin`), also as `NAME.byte`, and if the file is not an
 ELF image runs `ocamlrun FILE args…`; a bare name such as `ocamlrun` is
-taken from the root of the RAM disk (`mynos-lib/src/spawn.c`). The kernel
+taken from the RAM disk's `/sbin` or `/bin` (`mynos-lib/src/spawn.c`). The kernel
 marks a process whose `argv[0]` is `ocamlrun` as an OCaml program, for
 `ps` and the System window.
 
@@ -191,7 +191,7 @@ an OCaml record whose pixels are a `Bigarray`, allocated page-aligned with
 `posix_memalign`, so that a window can share it with the display server
 (`caml_gfx_send_shared` sends it with `MYNOS_IPC_SHARED`, releasing the
 lock while it does). Text is drawn in the Terminus 8×16 font, read from
-`/terminus16.psf` and `/terminus16-bold.psf` on the RAM disk at the first
+`/share/fonts/terminus16.psf` and `/share/fonts/terminus16-bold.psf` on the RAM disk at the first
 use. The primitives of more than five arguments come in two forms, as
 the bytecode interpreter requires (`caml_gfx_fill` and
 `caml_gfx_fill_byte`).
@@ -210,7 +210,7 @@ Programs use the compiler's own `unix.cma` and `threads.cma`, with one
 flag more:
 
 ```
-ocamlc -use-prims …/primitives -I +unix -I +threads -noautolink \
+ocamlc -use-prims …/lib/ocaml/primitives -I +unix -I +threads -noautolink \
        mynos.cma unix.cma threads.cma -o prog.byte prog.ml
 ```
 
@@ -334,7 +334,7 @@ refuses it.
 
 Programs outside the library's directory compile with
 `-I mynos-lib/ocaml mynos.cma` (and `-use-prims`, F.3). Inside MyNOS
-the `.cmi` files and `mynos.cma` are at the root of the RAM disk.
+the `.cmi` files and `mynos.cma` are in the RAM disk's `/lib/ocaml`.
 
 ## F.9 Compiling inside MyNOS
 
@@ -350,18 +350,18 @@ bytecode program. `system/Makefile` puts on the RAM disk, all in its root
   their interfaces;
 - `mynos.cma`, the `.cmi` of its modules, and `primitives`.
 
-Typing `ocamlc` at `sh` finds `/ocamlc.byte` through `PATH` and runs it on
+Typing `ocamlc` at `sh` finds `/bin/ocamlc.byte` through `PATH` and runs it on
 `ocamlrun`. Two things made it work. The compiler looks for the standard
 library in `Config.standard_library`, a path of the build machine, unless
 `OCAMLLIB` says otherwise: `sh`, the terminal windows, the display
 server (for the programs of the graphical session), the toplevel and the
-agent all start programs with `OCAMLLIB=/`. And the linker writes the executable to a temporary file
+agent all start programs with `OCAMLLIB=/lib/ocaml`. And the linker writes the executable to a temporary file
 and renames it, so the file services had to learn `rename` (fs/1). A
 program with threads, compiled and run inside MyNOS (from
 `tools/run-tests.sh`):
 
 ```
-$ ocamlc -use-prims /primitives mynos.cma unix.cma threads.cma \
+$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma unix.cma threads.cma \
     -noautolink -o /home/user/th.byte /home/user/th.ml && /home/user/th.byte
 ```
 

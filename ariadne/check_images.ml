@@ -118,7 +118,7 @@ let run () =
   let fontd = Fontd.connect () in
   let d = Ipc.describe "font" in
   check "described as fontd.ml says" (d.Ipc.protocol = Fontd.Protocol.id && shape d.requests = shape Fontd.Protocol.requests);
-  let path = List.find_opt Sys.file_exists [ "/LiberationSans-Regular.ttf"; "/home/user/LiberationSans-Regular.ttf" ] in
+  let path = List.find_opt Sys.file_exists [ "/share/fonts/LiberationSans-Regular.ttf"; "/home/user/LiberationSans-Regular.ttf" ] in
   (match path with
    | None -> check "Liberation Sans found" false
    | Some path ->

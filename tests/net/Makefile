@@ -29,7 +29,7 @@ ocamlrun: ../../mynos-runtime/ocamlrun
 netd: ../../services/net/netd
 	$(STRIP) -o $@ $<
 
-# netd trusts the test authority (tls/ca.pem), as /cacert.pem
+# netd trusts the test authority (tls/ca.pem), as /share/cacert.pem
 cacert.pem: tls/ca.pem
 	cp $< $@
 
@@ -72,9 +72,12 @@ ask-no.txt:
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
 	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte agents.byte
 
+# (the system's folders for what the programs name by path: /bin/sh.byte,
+# /bin/mount.byte, /share/cacert.pem; mynos-ewyy.9)
 ramdisk.dsk: $(FILES) ../../services/mount/mountd ../../system/fstab ../../system/profiles/task ../../mounts/mount.byte
-	../../services/fs/memrofs/tool/createDisk $(FILES) ../../services/mount/mountd \
-	  ../../mounts/mount.byte etc/fstab=../../system/fstab \
+	../../services/fs/memrofs/tool/createDisk $(filter-out sh.byte cacert.pem,$(FILES)) \
+	  bin/sh.byte=sh.byte share/cacert.pem=cacert.pem ../../services/mount/mountd \
+	  bin/mount.byte=../../mounts/mount.byte etc/fstab=../../system/fstab \
 	  etc/profiles/task=../../system/profiles/task >/dev/null
 
 clean:

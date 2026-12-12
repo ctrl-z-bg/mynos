@@ -926,7 +926,7 @@ if [ -f system/ramdisk.dsk ]; then
     jk 'cat > /tmp/t.ml\n'; sleep $((2 * slow))
     jk 'let () = for i = 1 to 900 do print_endline ("tick " ^ string_of_int i); Mynos.sleep 0.3 done\n'
     jk '^D'; sleep $slow
-    jk 'ocamlc -use-prims /primitives mynos.cma -o /tmp/t /tmp/t.ml; echo mark-compiled\n'; upto_j '^mark-compiled'
+    jk 'ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /tmp/t /tmp/t.ml; echo mark-compiled\n'; upto_j '^mark-compiled'
     jk '/tmp/t\n'; upto_j '^tick 3'; jk '{ctrl-z}'; mark stopped; sleep 2; mark still
     jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-z}'; mark again
     jk 'bg\n'; sleep $((2 * slow)); mark behind
@@ -2473,14 +2473,14 @@ s7_shell() {
         sleep 0.5; i=$((i + 1))
     done
     for phrase in '1 + 2;;\n' 'List.map (fun x -> x * x) [1; 2; 3];;\n' \
-                  'cat "AUTOEXEC.BAT";;\n' 'ls ();;\n' \
+                  'cat "/share/AUTOEXEC.BAT";;\n' 'ls ();;\n' \
                   'run "child.byte" ["4"];;\n' '1 + "one";;\n' \
                   '6 * 7;;\n' '{up}\n' '1 + 1;;\n' 'x{up}{up}{down}\n' \
                   'write "/tmp/t.ml" "let t = 6 * 9;;";;\n' \
                   '#use "/tmp/t.ml";;\n' 'ls ~dir:"/tmp" ();;\n' \
                   'write "/tmp/big" (String.make 40000 (Char.chr 97));;\n' \
                   'String.length (In_channel.with_open_bin "/tmp/big" In_channel.input_all);;\n' \
-                  'write "AUTOEXEC.BAT" "";;\n' \
+                  'write "/share/AUTOEXEC.BAT" "";;\n' \
                   'write "/home/user/aaa.ml" "let () = print_endline (String.make 3 (Char.chr 65))";;\n' \
                   'compile "/home/user/aaa.ml";;\n' 'run "/home/user/aaa.byte" [];;\n' \
                   'Sys.mkdir "/home/user/src" 0o755; cd "/home/user/src";;\n' \
@@ -2561,7 +2561,7 @@ s7_agent() {
     shcmd 'kill 1' 10
     # a window outside the graphical session: said, and ended; Ctrl-C ends
     # the program sh waits for
-    shcmd '/clock.byte' 20
+    shcmd '/bin/clock.byte' 20
     tools/type-keys.py "$mon7" '/home/user/greeter.byte\n'; sleep 4
     printf 'sendkey ctrl-c\n' | socat - "UNIX-CONNECT:$mon7" >/dev/null; sleep 2
     shcmd 'echo st-$?' 10
@@ -2573,7 +2573,7 @@ s7_agent() {
     # ... which also asks consoled (C) to describe console/1, as console.ml does
     shcmd "echo 'let () = let t = Thread.create (fun () -> print_endline (\"from-a-\" ^ \"thread\")) () in Thread.join t' > /home/user/th.ml" 10
     tools/type-keys.py "$mon7" "echo 'let () = let d = Ipc.describe \"console\" in if d.Ipc.summary = Console.Protocol.summary && d.requests = Console.Protocol.requests then print_endline (\"console-\" ^ \"described\")' >> /home/user/th.ml\n"; sleep 2
-    shcmd 'ocamlc -use-prims /primitives mynos.cma unix.cma threads.cma -noautolink -o /home/user/th.byte /home/user/th.ml && /home/user/th.byte' 90
+    shcmd 'ocamlc -use-prims /lib/ocaml/primitives mynos.cma unix.cma threads.cma -noautolink -o /home/user/th.byte /home/user/th.ml && /home/user/th.byte' 90
     step 7.4-httpd-log-stdio
     # httpd serves /var/www (made before this boot: kept as it is), not
     # the rest of /home/user, and not its .env files (mynos-n16), neither by
@@ -2739,7 +2739,7 @@ s7_packages() {
     # its phase 3 for real: the model (llmd, on the fake provider), the
     # network (this lane's files server) only where --allow lets it
     shcmd "basic -e 'PRINT ASK\$(\"from basic\")'; basic -e 'PRINT \"fetched \"; LEN(HTTP\$(\"http://10.0.2.2:$files_port/index.json\")) > 100' --allow 10.0.2.2; basic -e 'PRINT HTTP\$(\"http://10.0.2.2:$files_port/index.json\")'" 60
-    shcmd "echo '#!/sh.byte' > /usr/local/bin/hi; echo 'echo script-\$1' >> /usr/local/bin/hi; hi ran" 15
+    shcmd "echo '#!/bin/sh.byte' > /usr/local/bin/hi; echo 'echo script-\$1' >> /usr/local/bin/hi; hi ran" 15
     # df: the file systems' space, each asked (fs/1 space); clip: the
     # clipboard service, set and read back
     shcmd 'df; X=ok; clip clip-$X; clip; ps -f' 20
@@ -2757,7 +2757,7 @@ s7_packages() {
     # at its first touch, compared with the files read as usual
     # memory of the pager past its budget (16 pages: through /var/swap), a
     # shared mapping written to its file, a private one that must not be
-    tools/type-keys.py "$mon7" 'mapcat -c /home/user/czech.z5 /AUTOEXEC.BAT; mapcat -a 64 16; echo 12345 file to map > /home/user/mw.txt; mapcat -w /home/user/mw.txt HOWDY; mapcat -p /home/user/mw.txt; cat /home/user/mw.txt; mapcat -s; X=done; echo mapcat-$X\n'
+    tools/type-keys.py "$mon7" 'mapcat -c /home/user/czech.z5 /share/AUTOEXEC.BAT; mapcat -a 64 16; echo 12345 file to map > /home/user/mw.txt; mapcat -w /home/user/mw.txt HOWDY; mapcat -p /home/user/mw.txt; cat /home/user/mw.txt; mapcat -s; X=done; echo mapcat-$X\n'
     waitfor "mapcat-done" 90
     # GAV (mynos-0ns): installed with its pictures, which it reads before
     # it asks for a window (none in text mode)
@@ -3165,7 +3165,7 @@ if [ -f system/ramdisk.dsk ]; then
             echo "FAIL  basic: the manual's index is not the manual's: run tools/basic-index.py"; fail=1
         fi
     fi
-    expect "script-ran"                               # #!/sh.byte
+    expect "script-ran"                               # #!/bin/sh.byte
     expect "Passed: 406, Failed: 0"                   # zmachine, Czech
     expect "717897987691852588770249"                 # scheme
     expect "Purpose Installs packages: demos"         # man
@@ -3192,7 +3192,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "htop-0"                                   # q, and its status
     expect "      since boot "                        # ps -f: page faults counted
     expect "mapcat: /home/user/czech.z5: the same (13312 bytes, 4 pages)"  # the external pager
-    expect "mapcat: /AUTOEXEC.BAT: the same (59 bytes, 1 pages)"
+    expect "mapcat: /share/AUTOEXEC.BAT: the same (59 bytes, 1 pages)"
     expect "mapcat: 64 pages of memory: the same (swap:"  # past the budget, through the swap
     expect "mapcat: /home/user/mw.txt: written through the mapping"
     expect "mapcat: /home/user/mw.txt: changed in memory, not in the file"

@@ -28,7 +28,7 @@ let locked f = Mutex.protect lock f
 
 let dirs () =
   (match Sys.getenv_opt "ARIADNE_FONTS" with Some d -> [ d ] | None -> [])
-  @ [ "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
+  @ [ "/share/fonts"; "/"; "../third_party/liberation-fonts"; "third_party/liberation-fonts";
       "../../third_party/liberation-fonts"; "../third_party/dejavu-fonts"; "third_party/dejavu-fonts";
       "../../third_party/dejavu-fonts"; "../third_party/noto-emoji"; "third_party/noto-emoji";
       "../../third_party/noto-emoji" ]

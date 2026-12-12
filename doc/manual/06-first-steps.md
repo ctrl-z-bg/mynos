@@ -34,7 +34,7 @@ knows. Then try these, one at a time:
   /
   mynos:/$ which ls edit
   ls: built in
-  /edit.byte
+  /bin/edit.byte
   mynos:/$ free
   2012032 KB free
 ```
@@ -91,9 +91,9 @@ A command is either **built into** `sh` or a **program**: a file that
 | `ocaml` | start the OCaml toplevel (chapter 8) |
 
 Programs are files. `sh` looks for a name in the directories of the
-variable `PATH`, which is `/usr/local/bin:/`: first `/usr/local/bin` (yours, on the
-disk), then `/`, the RAM disk. It tries the name as it is, then with
-`.byte` added, so `edit` finds `/edit.byte`. A bytecode file is run by
+variable `PATH`, which is `/usr/local/bin:/bin:/sbin`: first `/usr/local/bin` (yours, on the
+disk), then the RAM disk's `/bin` (the commands) and `/sbin` (the services). It tries the name as it is, then with
+`.byte` added, so `edit` finds `/bin/edit.byte`. A bytecode file is run by
 `ocamlrun`; a file that starts like an ELF program is run directly.
 
 | Program | What it is |
@@ -111,7 +111,7 @@ disk), then `/`, the RAM disk. It tries the name as it is, then with
 
 The current directory is **not** in `PATH`. To run a program of the
 current directory, name it with a `/`: `./hello` runs `hello.byte` of
-the current directory, while `hello` alone runs `/hello.byte` of the
+the current directory, while `hello` alone runs `/bin/hello.byte` of the
 RAM disk. A program you want to call by its name from anywhere goes into
 `/usr/local/bin`.
 

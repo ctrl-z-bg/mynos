@@ -61,7 +61,7 @@ let () =
       | None -> ())
     (Mynos.environment ());
   List.iter (fun (k, v) -> if not (Hashtbl.mem vars k) then Hashtbl.replace vars k v)
-    [ "PATH", "/usr/local/bin:/"; "HOME", "/home/user"; "OCAMLLIB", "/" ]
+    [ "PATH", "/usr/local/bin:/bin:/sbin"; "HOME", "/home/user"; "OCAMLLIB", "/lib/ocaml" ]
 
 let get_var = Script.get
 
@@ -93,7 +93,7 @@ let is_bytecode file =
 
 (* a script: its first line, "#!PROGRAM ARGS", names the program that
    runs it, given ARGS, the script's path and the script's arguments
-   (#!/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
+   (#!/bin/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
    script's arguments only (pkg's commands of a native package: the
    program runs as if its name had been typed). OCaml's bytecode starts
    with a "#!" line too, and is not one. (program, args, whether the
@@ -210,7 +210,7 @@ let watch () =
   if !interactive_sh then match !watcher with
     | None ->
       if Mynos.uptime () -. !line_began > 0.3 then begin
-        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "--watch" |] with
+        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; "--watch" |] with
         | pid -> watcher := Some pid; Mynos.console_foreground pid
         | exception Mynos.Error _ -> ()
       end
@@ -272,7 +272,7 @@ let crashed file status =
   | "" :: "disk" :: "pkg" :: package :: _ :: _
     when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
     error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
-    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/pkg.byte"; "check"; package |]))
+    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/pkg.byte"; "check"; package |]))
      with Mynos.Error _ -> ())
   | _ -> ()
 
@@ -975,7 +975,7 @@ let run_text ?(background = false) ~io text =
   let fs = String.concat "" (Hashtbl.fold (fun _ (_, t) l -> (t ^ "\n") :: l) Script.functions []) in
   let status = if !last_status = 0 then "" else Printf.sprintf "(exit %d)\n" !last_status in
   let cmd = String.trim text and text = fs ^ status ^ text and args = Array.to_list !positional in
-  let run = run_program ~background ~cmd ~io "/sh.byte" in
+  let run = run_program ~background ~cmd ~io "/bin/sh.byte" in
   let all = Hashtbl.fold (fun k v l -> (k, v) :: l) vars [] in
   if bytes (text :: args) + bytes (List.map (fun (k, v) -> k ^ v) all) < program_room - 600 then
     run ("-c" :: text :: args)
@@ -1097,8 +1097,8 @@ let () =
       io_now := io;
       Fun.protect ~finally:(fun () -> io_now := before) (fun () ->
           match args with
-          | name :: _ when is_builtin name -> run "/sh.byte" ("--builtin" :: args)
-          | "ocaml" :: args -> run "/shell.byte" args
+          | name :: _ when is_builtin name -> run "/bin/sh.byte" ("--builtin" :: args)
+          | "ocaml" :: args -> run "/bin/shell.byte" args
           | name :: args ->
             (match which name with
              | Some file -> run file args

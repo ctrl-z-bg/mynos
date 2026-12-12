@@ -69,8 +69,8 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 
-#define FONT "/terminus16.psf"
-#define FONT_BOLD "/terminus16-bold.psf"
+#define FONT "/share/fonts/terminus16.psf"
+#define FONT_BOLD "/share/fonts/terminus16-bold.psf"
 
 #define ARG(i) ((void *)(long)(i))
 #define IDX(p) ((int)(long)(p))
@@ -392,7 +392,7 @@ static void load_font(int which, const char * path)
 
 /* ---- the logo: a grey PGM (0 the ink), drawn faint on the desktop ---- */
 
-#define LOGO "/mynos-logo-2x.pgm"
+#define LOGO "/share/mynos-logo-2x.pgm"
 static unsigned char * logo;           /* NULL: none */
 static int logo_w, logo_h;
 
@@ -604,27 +604,27 @@ static struct window * find(int id)
 
 struct menu_item { const char * label; const char * program; const char * arg; };
 static const struct menu_item menu[] = {
-  { "Terminal", "/terminal.byte" },
-  { "Welcome", "/welcome.byte" },
-  { "Clock", "/clock.byte" },
-  { "Services", "/services.byte" },
-  { "Agent", "/agent_window.byte" },
-  { "Recordings", "/recordings.byte" },
-  { "System", "/system.byte" },
-  { "Files", "/files.byte" },
-  { "Tour", "/tour.byte" },
-  { "Log", "/log_window.byte" },
-  { "Packages", "/packages.byte" },
-  { "Applications", "/apps.byte" },
-  { "Text", "/text.byte" },
-  { "Ask MyNOS", "/ask.byte" },
-  { "Approvals", "/approvals.byte" },
-  { "Agents", "/agents.byte" },
-  { "Clipboard", "/copied.byte" },
+  { "Terminal", "/bin/terminal.byte" },
+  { "Welcome", "/bin/welcome.byte" },
+  { "Clock", "/bin/clock.byte" },
+  { "Services", "/bin/services.byte" },
+  { "Agent", "/bin/agent_window.byte" },
+  { "Recordings", "/bin/recordings.byte" },
+  { "System", "/bin/system.byte" },
+  { "Files", "/bin/files.byte" },
+  { "Tour", "/bin/tour.byte" },
+  { "Log", "/bin/log_window.byte" },
+  { "Packages", "/bin/packages.byte" },
+  { "Applications", "/bin/apps.byte" },
+  { "Text", "/bin/text.byte" },
+  { "Ask MyNOS", "/bin/ask.byte" },
+  { "Approvals", "/bin/approvals.byte" },
+  { "Agents", "/bin/agents.byte" },
+  { "Clipboard", "/bin/copied.byte" },
   { NULL, NULL },
   { "Exit", NULL },
-  { "Reboot", "/shutdown.byte", "-r" },
-  { "Shut down", "/shutdown.byte" },
+  { "Reboot", "/bin/shutdown.byte", "-r" },
+  { "Shut down", "/bin/shutdown.byte" },
 };
 #define NMENU ((int)(sizeof menu / sizeof menu[0]))
 #define MENU_X 4
@@ -1782,9 +1782,9 @@ static int window_at(int x, int y)
 /* arg: its argument, or NULL */
 static void spawn_program(const char * path, const char * arg)
 {
-  static char * envp[] = { "PATH=/usr/local/bin:/", "HOME=/home/user", "OCAMLLIB=/", NULL };
+  static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", "HOME=/home/user", "OCAMLLIB=/lib/ocaml", NULL };
   char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
-  if (mynos_spawnPriv("/ocamlrun", argv, envp, 0) < 0)
+  if (mynos_spawnPriv("/bin/ocamlrun", argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
 
@@ -2037,7 +2037,7 @@ static void pointer_to(int x, int y, int buttons)
         y < NP_BTN_Y + NP_BTN_H) {                 /* Wi-Fi networks...: its window */
       net_open = 0;
       NET_CHANGED();
-      spawn_program("/wifi_window.byte", NULL);
+      spawn_program("/bin/wifi_window.byte", NULL);
       return;
     }
     if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;

@@ -914,7 +914,7 @@ let watch_others () =
            && (match Block.connect ~service:s () with
                | d -> has_fat d | exception Mynos.Error _ -> false) then begin
           Hashtbl.replace started s (Mynos.uptime ());
-          match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/fatfs.byte"; s |] with
+          match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; s |] with
           | pid -> Mynos.log (Printf.sprintf "fatfs: %s, a FAT volume: fatfs-%s (pid %d) at /mnt/%s" s s pid s)
           | exception Mynos.Error (_, c) -> Mynos.log ("fatfs: " ^ s ^ ": not started: " ^ Mynos.error_name c)
         end) others

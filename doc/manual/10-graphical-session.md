@@ -241,7 +241,7 @@ programs such as `edit` run in it too.
   started, end with it. A program that has left `sh`'s family (a service
   an agent started, for example) keeps running.
 
-A graphical program started from a terminal (`/clock.byte`, or your own
+A graphical program started from a terminal (`/bin/clock.byte`, or your own
 with `&`) opens its window in the session. Games and demos come as
 packages (9.8): `pkg install 2048`, then `2048`, a game written for
 OCaml's `Graphics` (20.6): h, j, k and l slide the tiles, q quits.

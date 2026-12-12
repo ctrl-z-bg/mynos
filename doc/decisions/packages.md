@@ -33,8 +33,8 @@ versions and packages as archives, on GitHub.
    number), on the primitives it calls (resolved by name: adding some
    breaks nothing, removing one does) and on the copy of `mynos.cma`
    linked into it (whose protocols are versioned by name, `display/1`).
-   `pkg` installs the bytecode when its magic number is `/ocamlc.byte`'s
-   and every primitive of its `PRIM` section is in `/primitives`;
+   `pkg` installs the bytecode when its magic number is `/bin/ocamlc.byte`'s
+   and every primitive of its `PRIM` section is in `/lib/ocaml/primitives`;
    otherwise, or with `-s`, it compiles the sources with the `ocamlc`
    of the RAM disk. A package thus outlives a change of the runtime, and
    its installation shows what the system can do.

@@ -125,6 +125,9 @@ services that all speak one protocol, fs/1.
    | Path | What | Where |
    |---|---|---|
    | `/` | the system, read-only (`/usr`'s role) | memrofs, the RAM disk |
+   | `/bin`, `/sbin` | the commands; `init`, the services and drivers (mynos-ewyy.9) | the RAM disk's |
+   | `/lib/ocaml` | the OCaml interfaces and libraries (`OCAMLLIB`) | the RAM disk's |
+   | `/share` | fonts (`/share/fonts`), pictures, texts, the CA certificates | the RAM disk's |
    | `/etc` | configuration | the disk's `etc` |
    | `/etc/secrets` | keys and passwords | the disk's `etc/secrets` |
    | `/home/user` | the user's files (`/home` for more users later) | the disk's `home/user` |
@@ -316,3 +319,26 @@ to fatfs by name); the services check their callers.
   nothing unless recording), mountd each change of a table; `trace
   calls` shows them before the requests they lead to. A mark is at most
   56 bytes (the kernel's event, `TRACE_DATA`): a long path's is cut.
+
+## The RAM disk in folders (mynos-ewyy.9)
+
+The owner, trying the branch (2026-12-12): `ls /` listed the RAM disk
+flat, some 250 files (125 OCaml interfaces, 58 programs, some 30
+services and drivers, 14 fonts) among the mounted folders. Chosen:
+Unix's folders, in the RAM disk itself (memrofs has folders since step
+1; `system/Makefile` names each file `FOLDER/NAME=FILE`):
+
+| Folder | What |
+|---|---|
+| `/sbin` | `init.byte`, `init.rc`, the services and drivers `init.rc` starts |
+| `/bin` | the commands: `sh`, `ocamlrun`, `ocamlc.byte`, `mount`, the windows… |
+| `/lib/ocaml` | the `.cmi`, `.cma`, `primitives`, `runtime-launch-info` (`OCAMLLIB`) |
+| `/share` | `tour.txt`, the logos, `screen.html`, `cacert.pem`; `/share/fonts` |
+
+A bare program name is looked for in `/sbin`, then `/bin`, then the
+root (a test's RAM disk keeps its few files there): libmynos's `spawn`,
+`init` (a `.byte` of `init.rc`), the OCaml shell's `run`. `ocamlrun`
+starts `/sbin/init.byte`, else `init.byte`. `sh`'s `PATH` is
+`/usr/local/bin:/bin:/sbin`, `OCAMLLIB` is `/lib/ocaml`. Every name a
+program wrote as `/NAME` is now its folder's (`/bin/sh.byte`,
+`/lib/ocaml/primitives`, `/share/cacert.pem`…).

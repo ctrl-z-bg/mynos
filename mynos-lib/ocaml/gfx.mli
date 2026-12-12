@@ -75,7 +75,7 @@ val send_shared : int -> t -> unit
 
     A grey image drawn as ink of one colour: black is the ink, white the
     paper (left as it was), greys in between. The same drawing serves on a
-    light background and on a dark one (the MyNOS logo, /mynos-logo.pgm). *)
+    light background and on a dark one (the MyNOS logo, /share/mynos-logo.pgm). *)
 
 type mask = { mask_width : int; mask_height : int; grey : string }
 (** [grey]: one byte a pixel, row by row; 0 is the ink. *)

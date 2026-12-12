@@ -334,7 +334,7 @@ recorder's command line:
 | `trace calls FILE` | the calls, nested, with their durations and the marks |
 | `trace json FILE OUT` | the Perfetto file (G.11) |
 
-`trace COMMAND` starts the recording, spawns `ocamlrun /sh.byte -c
+`trace COMMAND` starts the recording, spawns `ocamlrun /bin/sh.byte -c
 COMMAND` (the words joined by spaces) with `trace`'s environment, and
 waits for it in a second OCaml domain while the first one drains the
 kernel's buffer every 50 ms. When
@@ -430,7 +430,7 @@ longer exist are drawn as ghosts. Calls to and from `displayd`, its
 spawns and exits, and IRQ 12 (the mouse) are left out of the steps.
 
 **The tour** (`gui/tour.ml`, `gui/lesson.ml`) runs lessons from
-`/tour.txt` (`gui/tour.txt` in the source) and `/home/user/tour.txt` if
+`/share/tour.txt` (`gui/tour.txt` in the source) and `/home/user/tour.txt` if
 there is one. A lesson is a block of `key: value` lines, then its text;
 lessons are separated by `---` lines:
 

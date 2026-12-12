@@ -3,7 +3,7 @@
    blank line and its text:
 
      title: A file from the RAM disk
-     command: cat /init.rc
+     command: cat /sbin/init.rc
      show: sh, memrofsd, registry
      note: fs/1 Open | sh asks memrofs to open the file...
      note: fs/1 Read | Each read is a request and a reply...

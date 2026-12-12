@@ -147,13 +147,19 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
   int fd, pid;
   unsigned int done = 0;
 
-  /* a bare name is a system program, at the root of the RAM disk, else a
-     file of the current directory */
+  /* a bare name is a system program: the RAM disk's /sbin, /bin (Unix's
+     folders, mynos-ewyy.9), its root (a test's RAM disk), else a file of
+     the current directory */
   fd = -1;
   if (!strchr(path, '/')) {
-    char sys[256] = "/";
-    strncat(sys, path, sizeof(sys) - 2);
-    fd = open(sys, O_RDONLY);
+    static const char * const dirs[] = { "/sbin/", "/bin/", "/" };
+    unsigned int d;
+    for (d = 0; fd < 0 && d < sizeof dirs / sizeof dirs[0]; d++) {
+      char sys[256];
+      strcpy(sys, dirs[d]);
+      strncat(sys, path, sizeof(sys) - strlen(sys) - 1);
+      fd = open(sys, O_RDONLY);
+    }
   }
   if (fd < 0 && (fd = open(path, O_RDONLY)) < 0) return MYNOS_ERR_INVALID;
   if (fstat(fd, &st) < 0 || st.st_size <= 0 ||
@@ -192,7 +198,7 @@ int system(const char * cmd)
   int pid, st;
   if (!cmd) return 1;                   /* a shell there is */
   argv[0] = "ocamlrun";
-  argv[1] = "/sh.byte";
+  argv[1] = "/bin/sh.byte";
   argv[2] = "-c";
   argv[3] = (char *)cmd;
   argv[4] = NULL;

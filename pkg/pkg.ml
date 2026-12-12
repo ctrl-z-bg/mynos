@@ -248,13 +248,13 @@ let incompatible program =
   match trailer program with
   | None -> Some "not bytecode"
   | Some (m, sections) ->
-    if m <> magic "/ocamlc.byte" then Some "another bytecode format"
+    if m <> magic "/bin/ocamlc.byte" then Some "another bytecode format"
     else match List.assoc_opt "PRIM" sections with
       | None -> None
       | Some prim ->
         let have = Hashtbl.create 1024 in
         List.iter (fun p -> Hashtbl.replace have p ())
-          (String.split_on_char '\n' (read "/primitives"));
+          (String.split_on_char '\n' (read "/lib/ocaml/primitives"));
         match List.filter (fun p -> p <> "" && not (Hashtbl.mem have p))
                 (String.split_on_char '\000' prim) with
         | [] -> None
@@ -290,8 +290,8 @@ let choose_variants dir variants =
 let compile dir sources libs target =
   let env = Array.of_list (
       List.filter (fun kv -> not (String.starts_with ~prefix:"OCAMLLIB=" kv))
-        (Array.to_list (Mynos.environment ())) @ [ "OCAMLLIB=/" ]) in
-  let argv = [ "ocamlrun"; "/ocamlc.byte"; "-use-prims"; "/primitives";
+        (Array.to_list (Mynos.environment ())) @ [ "OCAMLLIB=/lib/ocaml" ]) in
+  let argv = [ "ocamlrun"; "/bin/ocamlc.byte"; "-use-prims"; "/lib/ocaml/primitives";
                "-noautolink"; "mynos.cma" ] @ libraries libs
              @ [ "-o"; target ] @ sources in
   let here = Sys.getcwd () in
@@ -572,7 +572,7 @@ let run_script name version ~old file =
   let here = Sys.getcwd () in
   Sys.chdir dir;
   let status = Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () ->
-      Mynos.wait (Mynos.spawn ~env "ocamlrun" [| "ocamlrun"; "/sh.byte"; path |])) in
+      Mynos.wait (Mynos.spawn ~env "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; path |])) in
   if !quiet && Sys.file_exists out then begin
     say "%s" (read out); remove_file out
   end;

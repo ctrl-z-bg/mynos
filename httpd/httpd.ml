@@ -16,7 +16,7 @@
    another site, open in a browser, cannot send it.
 
    The graphical session's screen in a browser (mynos-c9g3.4): /screen is
-   a page (/screen.html on the RAM disk) whose RFB client talks over a
+   a page (/share/screen.html on the RAM disk) whose RFB client talks over a
    WebSocket, /screen/ws, which httpd joins to vncd (127.0.0.1:5900).
    Allowed to whom may write (above), and to this machine (127.0.0.1: an
    ssh -L to httpd); Host and Origin must name this server.
@@ -613,9 +613,9 @@ let serve n s peer =
          | Some ({ meth = "GET"; target = "/screen/ws"; _ } as r) ->
            (match screen_ws n s peer c r with Some answer -> answer | None -> "")
          | Some { meth = "GET"; target = "/screen" | "/screen/"; _ } ->
-           (match In_channel.with_open_bin "/screen.html" In_channel.input_all with
+           (match In_channel.with_open_bin "/share/screen.html" In_channel.input_all with
             | page -> response "200 OK" "text/html; charset=utf-8" page
-            | exception Sys_error _ -> text "404 Not Found" "no /screen.html")
+            | exception Sys_error _ -> text "404 Not Found" "no /share/screen.html")
          | Some ({ meth = "GET" | "POST"; target = "/approvals" | "/approvals/"; _ } as r) ->
            approvals_page n c r
          | Some ({ meth = "GET"; _ } as r) -> get n peer r

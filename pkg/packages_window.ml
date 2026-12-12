@@ -1,6 +1,6 @@
 (* Packages: the graphical session's window on pkg (mynos-vcd,
    doc/decisions/packages.md). It reads the index and the installed
-   packages itself (module Pkgdb), and runs pkg (/pkg.byte) as a process
+   packages itself (module Pkgdb), and runs pkg (/bin/pkg.byte) as a process
    for what changes them: Update index, Install, Remove, Optimize (native
    code, where the card has the compiler) and back. The window keeps
    drawing while pkg works, and shows pkg's output as it comes, and a
@@ -175,7 +175,7 @@ let start st what args =
       @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out;
           progress_env ^ "=" ^ progress ]) in
   st.output <- []; st.verdict <- None; st.download <- None;
-  match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/pkg.byte" :: args)) with
+  match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/bin/pkg.byte" :: args)) with
   | pid -> st.job <- Some { pid; out; what; progress }
   | exception Mynos.Error (_, code) ->
     st.verdict <- Some (false, "cannot start pkg: " ^ Mynos.error_name code)

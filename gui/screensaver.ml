@@ -83,7 +83,7 @@ let show d dark =
       moved && not early
     | Tick | Focus _ | Key_up _ | Resize _ -> false in
   let rec until_woken () = if not (wakes (Display.next_event win)) then until_woken () in
-  let picture = Labyrinth.start (Gfx.load_mask "/mynos-logo-2x.pgm") w h in
+  let picture = Labyrinth.start (Gfx.load_mask "/share/mynos-logo-2x.pgm") w h in
   let rec go next =
     let now = Mynos.uptime () in
     if now -. start >= dark then begin
@@ -122,7 +122,7 @@ let save set text =
    with Sys_error m -> Printf.eprintf "screensaver: not kept: %s\n" m; exit 1);
   say set;
   (* it takes the place of the one that waits (none outside the session) *)
-  if set <> None then Gui.spawn ~args:[ "watch" ] "/screensaver.byte"
+  if set <> None then Gui.spawn ~args:[ "watch" ] "/bin/screensaver.byte"
 
 let () =
   Random.self_init ();

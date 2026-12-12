@@ -440,7 +440,7 @@ let provider (i : Supervisor.info) =
 
 (* the services a package may provide: init.rc's provide lines *)
 let providable () =
-  match read "/init.rc" with
+  match read "/sbin/init.rc" with
   | text -> List.filter_map (fun l ->
       match String.split_on_char ' ' l with "provide" :: n :: _ -> Some n | _ -> None)
       (String.split_on_char '\n' text)

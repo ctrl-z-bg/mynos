@@ -18,7 +18,7 @@ holds all the modules below, and the runtime's list of primitives:
 ```
 build machine:  ocamlc -use-prims mynos-runtime/primitives -I mynos-lib/ocaml \
                   mynos.cma -o prog.byte prog.ml
-inside MyNOS:   ocamlc -use-prims /primitives mynos.cma -o /home/user/prog.byte prog.ml
+inside MyNOS:   ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/prog.byte prog.ml
 ```
 
 C programs include `<mynos.h>` (`-I mynos-lib/include`) and link with
@@ -134,8 +134,8 @@ port, the caller's; `lookup name` gives a name's port; `registered ()`
 lists `(name, port, owner)` for the live owners.
 
 *Programs*: `spawn path argv` starts the ELF file `path` as a child (a
-name without `/` is looked for at the RAM disk's root, then in the
-current directory) and returns its pid; a bytecode program is started
+name without `/` is looked for in the RAM disk's `/sbin` and `/bin`,
+then in the current directory) and returns its pid; a bytecode program is started
 as `spawn "ocamlrun" [| "ocamlrun"; "prog.byte"; ... |]`. The child gets
 `env` (`~env:[||]`: none), or by default our environment; `~io:true` gives it the `io`
 privilege, if we have it. `wait pid` and `wait_any ()` wait for a child's
@@ -540,7 +540,7 @@ dotted IPv4; sockets are numbers owned by their process. `Recv` returns
 at most `max` (≤ 16384) bytes, `""` at the end; `Recv`, `Accept` and
 `Recv_from` wait, bounded by `Set_timeout (socket, ms)` (0: forever).
 `Connect_tls (host, port)` checks the server's certificate against
-`/cacert.pem` and `/home/user/ca.pem`; `Send` and `Recv` then carry clear
+`/share/cacert.pem` and `/home/user/ca.pem`; `Send` and `Recv` then carry clear
 bytes. `Udp_bind 0` takes any port; a datagram is at most 8192 bytes.
 `Poll` waits for sockets to be ready (19.1).
 
@@ -1210,7 +1210,7 @@ void mynos_stats(mynos_stats_t * st);
 
 **DESCRIPTION** — `spawn` starts the ELF file `path` as a child, with
 `argv` and `envp` (NULL-terminated; `envp` NULL: ours); a bare name is
-looked for at the RAM disk's root, then in the current directory; wait
+looked for in the RAM disk's `/sbin` and `/bin`, then in the current directory; wait
 for it with `waitpid`. `spawnPriv` gives it privileges
 (`MYNOS_PRIV_IO`), at most the caller's; `spawnImage` starts an image in
 memory. `processInfo` returns a process's privileges, with

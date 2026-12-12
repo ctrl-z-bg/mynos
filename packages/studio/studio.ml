@@ -535,7 +535,7 @@ let () =
       bx := !bx + 8;
       if button "New service" 104 then begin us.naming <- Some (true, "myservice"); ui.Gui.field <- 4 end;
       if button (if alive !service_pid then "Restart" else "Run as service") 124 then start_build Serve_it;
-      if button "Services" 76 then Gui.spawn "/services.byte";
+      if button "Services" 76 then Gui.spawn "/bin/services.byte";
       (* the tabs *)
       Gfx.fill g 0 bar width tabs_h 0xDDE3E9;
       let tx = ref 4 in
@@ -641,7 +641,7 @@ let () =
                  !watch_lines;
                4 + ch * List.length !watch_lines);
            if Gui.button ~h:22 ui (ed_w - 128) box_y 122 "Recordings" then
-             Gui.spawn ~args:[ Watch.file () ] "/recordings.byte"
+             Gui.spawn ~args:[ Watch.file () ] "/bin/recordings.byte"
          end);
       (* the agent pane *)
       if agent_w > 0 then begin

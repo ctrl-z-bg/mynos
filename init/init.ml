@@ -59,11 +59,20 @@ let read_config file =
 
 let describe e = String.concat " " e.argv
 
+(* a bytecode program's file: a bare name is the RAM disk's, in /sbin
+   or /bin (Unix's folders, mynos-ewyy.9), else at its root (a test's
+   RAM disk); a path stays *)
+let program_file prog =
+  if String.contains prog '/' then prog
+  else match List.find_opt Sys.file_exists [ "/sbin/" ^ prog; "/bin/" ^ prog ] with
+    | Some f -> f
+    | None -> prog
+
 (* start an entry: its pid, or None *)
 let start e =
   let argv =
     match e.argv with
-    | prog :: _ when Filename.check_suffix prog ".byte" -> "ocamlrun" :: e.argv
+    | prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
     | argv -> argv in
   match Mynos.spawn ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
   | pid ->
@@ -574,7 +583,8 @@ let ended s pid status =
 
 let () =
   ignore (Domain.spawn power_service);
-  services := List.map (service "") (read_config "init.rc");
+  services := List.map (service "")
+      (read_config (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc"));
   (* the names with providers: no other program may register one, between a
      provider and the next either *)
   List.iter (fun s ->

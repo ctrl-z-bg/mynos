@@ -101,7 +101,7 @@ type confinement = {
 }
 
 let confinement profile vars =
-  { prefix = [ "/mount.byte"; "--as"; "ns"; "-p"; profile ]
+  { prefix = [ "/bin/mount.byte"; "--as"; "ns"; "-p"; profile ]
              @ List.map (fun (k, v) -> k ^ "=" ^ v) vars @ [ "--" ];
     table = Mount.call (Mount.Profile (profile, vars));
     tmp = Option.map (fun t -> "/tmp/" ^ t) (List.assoc_opt "TASK" vars) }
@@ -158,7 +158,7 @@ let capture ?confine ?(input = "") argv =
                  [ "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "OCAMLLIB" ]))
         (Array.to_list (Mynos.environment ()))
       @ [ "MYNOS_STDIN=" ^ inp_there; "MYNOS_STDOUT=>>" ^ out_there; "MYNOS_STDERR=>>" ^ out_there;
-          "OCAMLLIB=/" ]) in
+          "OCAMLLIB=/lib/ocaml" ]) in
   let status =
     match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: argv)) with
     | pid -> (match Mynos.wait pid with
@@ -173,7 +173,7 @@ let capture ?confine ?(input = "") argv =
 
 (* a command line, run by sh *)
 let run_command ?confine command =
-  let status, output = capture ?confine [ "/sh.byte"; "-c"; command ] in
+  let status, output = capture ?confine [ "/bin/sh.byte"; "-c"; command ] in
   Printf.sprintf "exit status %d\n%s" status (clip output)
 
 (* a module's signature, as the toplevel shows it *)
@@ -182,7 +182,7 @@ let ocaml_signature m =
       match c with 'A'..'Z' | 'a'..'z' | '0'..'9' | '_' | '.' -> true | _ -> false) m)
   then failwith "a module's name, such as Net or Llm"
   else
-    let _, output = capture ~input:("#show_module " ^ m ^ ";;\n") [ "/shell.byte" ] in
+    let _, output = capture ~input:("#show_module " ^ m ^ ";;\n") [ "/bin/shell.byte" ] in
     (* from the signature on: the toplevel's banner and prompts, out *)
     let lines = String.split_on_char '\n' output in
     let rec from = function
@@ -238,7 +238,7 @@ let run_ocaml ?confine ~emit ~confirm code =
   Fun.protect ~finally:cleanup (fun () ->
       emit (Action (Printf.sprintf "compile (%d lines of OCaml)"
                       (List.length (String.split_on_char '\n' code))));
-      match capture ?confine ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
+      match capture ?confine ([ "/bin/ocamlc.byte"; "-use-prims"; "/lib/ocaml/primitives" ]
                      @ ocamlc_libraries code @ [ "-o"; exe_there; src_there ]) with
       | 0, warnings ->
         let lines = String.split_on_char '\n' code in
@@ -269,7 +269,7 @@ let build_ocaml ?confine ~emit ~confirm code output =
       check_path confine src ~write:true;
       Out_channel.with_open_bin (outside confine src) (fun oc -> output_string oc code);
       emit (Action (Printf.sprintf "compile %s" src));
-      let result = capture ?confine ([ "/ocamlc.byte"; "-use-prims"; "/primitives" ]
+      let result = capture ?confine ([ "/bin/ocamlc.byte"; "-use-prims"; "/lib/ocaml/primitives" ]
                             @ ocamlc_libraries code @ [ "-o"; output; src ]) in
       List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
         [ outside confine (base ^ ".cmi"); outside confine (base ^ ".cmo") ];

@@ -198,7 +198,7 @@ let examine st words =
     else if has "fatfs" && st.room = Archive then para "fatfs reads FAT16 and FAT32, its eight hundred lines of OCaml ready for long names."
     else if has "ata" && st.room = Machine then para "ata, a driver in OCaml: it is a process like any other, except that the kernel gave it I/O ports."
     else if has "bell" && st.room = Bell then para "IRQ 14. When it rings, the kernel wakes whoever waits on it: ata."
-    else if has "init" && st.room = Garden then para "init, process 1, reads /init.rc and keeps its promises."
+    else if has "init" && st.room = Garden then para "init, process 1, reads /sbin/init.rc and keeps its promises."
     else if (has "books" || has "book") && st.room = Library then para "Bytecode, mostly: the system's OCaml programs, which ocamlrun reads like scores."
     else if has "windows" && st.room = Gallery then para "Each window is a Gfx buffer shared with displayd; a program draws, then says which part changed."
     else say "You see nothing special."

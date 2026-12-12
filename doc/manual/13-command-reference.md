@@ -24,9 +24,9 @@ and changes the shell itself, as `cd` does) or *program* (a file on the
 RAM disk, started as a process of its own; most are OCaml bytecode,
 `NAME.byte`, run by `ocamlrun`). `which NAME` tells which.
 
-A program is found in the directories of `PATH`, which is `/usr/local/bin:/`:
+A program is found in the directories of `PATH`, which is `/usr/local/bin:/bin:/sbin`:
 first `/usr/local/bin`, where you may put programs of your own, then the RAM
-disk. `NAME` finds `NAME` or `NAME.byte`. A name containing `/`
+disk's `/bin` and `/sbin`. `NAME` finds `NAME` or `NAME.byte`. A name containing `/`
 (`./hello`, `/tmp/p.byte`) is taken as a path.
 
 Every command returns an **exit status**: 0 for success; 1 (usually) for
@@ -83,7 +83,7 @@ It is POSIX `sh`'s language, not `bash`'s: no arrays, no `[[ ]]`, no
 (`echo`) in the foreground. All variables are passed to the programs the
 shell starts, as many as fit: MyNOS gives a program 256 KB for its
 arguments and its variables together, and the longest variables are left
-out (too many arguments are an error). Initially: `PATH=/usr/local/bin:/`, `HOME=/home/user`, `OCAMLLIB=/`.
+out (too many arguments are an error). Initially: `PATH=/usr/local/bin:/bin:/sbin`, `HOME=/home/user`, `OCAMLLIB=/lib/ocaml`.
 
 **Keys at the prompt.** Left, Right, Home (Ctrl-A), End (Ctrl-E) move;
 Ctrl-Left and Ctrl-Right (Alt-B, Alt-F) move by a word;
@@ -127,7 +127,7 @@ tools, asking before it changes anything.
 agent [-p PROFILE] [-s SERVICE,...] [-y] [-n TURNS] [-b TOKENS] [-c COST] [-a APPROVALS] [-d] [-B BOARD] [-t FILE] TASK...
 ```
 
-**Type** Program (`/agent.byte`).
+**Type** Program (`/bin/agent.byte`).
 
 **Description** The words of `TASK` go to the model with the agent's
 tools (commands, files, OCaml programs) and the requests of the typed
@@ -164,7 +164,7 @@ trace calls /tmp/agent.trc
 
 **Syntax** `agent_window`
 
-**Type** Program (`/agent_window.byte`), graphical.
+**Type** Program (`/bin/agent_window.byte`), graphical.
 
 **Description** Opens the Agent window of the graphical session (the
 MyNOS menu's Agent): a task typed at the bottom, the conversation above,
@@ -181,8 +181,8 @@ graphical program.
 **Purpose** Confirmations as a service: what agents ask before they
 change things, answered by a person from elsewhere. **Syntax**
 `approve [-s SERVICE] [ID y|n|a [NOTE...] | -w]`; `approvals [SERVICE]`.
-**Type** Programs (`/approvalsd.byte`, a service started by `init`;
-`/approve.byte`; `/approvals.byte`, a window).
+**Type** Programs (`/sbin/approvalsd.byte`, a service started by `init`;
+`/bin/approve.byte`; `/bin/approvals.byte`, a window).
 
 **Description** `approvalsd` serves approvals/1 as `approvals`. An agent
 started with `agent -a approvals` asks it, and waits. `approve` lists
@@ -202,7 +202,7 @@ AGENT, IPC; chapter 12, 12.6.
 
 **Purpose** This machine's agent as a service, for tasks other programs
 and machines hand it. **Syntax** `agentd [CONFIG] &`; `agentd tasks`;
-`agentd stop`. **Type** Program (`/agentd.byte`), a service (`agent`, protocol
+`agentd stop`. **Type** Program (`/sbin/agentd.byte`), a service (`agent`, protocol
 agent/1), started by hand.
 
 **Description** A task needs a budget; it comes from a local program or
@@ -225,7 +225,7 @@ end (with the tokens and money it used) are marked for the recorder.
 **Purpose** The same task given out in the three ways the agents of
 several machines have, to compare them. **Syntax** `agentbench [-n
 PARTS] [-m MACHINES] [-b TOKENS] [-B BOARD] [-w SECONDS]
-delegate|contract|board|model TASK...`. **Type** Program (`/agentbench.byte`).
+delegate|contract|board|model TASK...`. **Type** Program (`/bin/agentbench.byte`).
 
 **Description** Gives TASK as PARTS parts (4; `%n` in it is the part's
 number), each with a budget of TOKENS (5000), all at once: `delegate`
@@ -246,7 +246,7 @@ AGENTD, BOARD, TRACE; chapter 12, 12.13.
 
 **Purpose** MyNOS's Telegram bot: the agents' questions on a phone, and
 messages to it. **Syntax** `telegramd [CONFIG]`; `telegramd send TEXT...`.
-**Type** Program (`/telegramd.byte`), a service started by `init`.
+**Type** Program (`/sbin/telegramd.byte`), a service started by `init`.
 
 **Description** Reads `/etc/secrets/telegram.env` (`TELEGRAM_TOKEN`, from
 @BotFather; without it, it ends at once). Unpaired, it writes a code to
@@ -265,8 +265,8 @@ writes to the phone through the running bot (the service `telegram`).
 tasks, results and notes; each machine's agentd takes what fits it.
 **Syntax** `boardd &`; `board [-s SERVICE]`; `board show ID`; `board
 post [-b TOKENS] [-p] [-u ID] TEXT...`; `board note [-u ID] TEXT...`;
-`board watch`; `board stop`. **Type** Programs (`/boardd.byte`, a
-service, `board`, protocol board/1, started by hand; `/board.byte`).
+`board watch`; `board stop`. **Type** Programs (`/sbin/boardd.byte`, a
+service, `board`, protocol board/1, started by hand; `/bin/board.byte`).
 
 **Description** `board` alone shows the tasks as a tree, with their
 state, author, taker and results, and the notes. `post` writes a task
@@ -282,7 +282,7 @@ taken is held by a lease: if its taker falls silent it is open again.
 
 **Purpose** The Agents window: the agents of the network of machines at
 work, live. **Syntax** `agents [-b BOARD]`; `agents --once [-b BOARD]`.
-**Type** Program (`/agents.byte`), graphical (the MyNOS menu's Agents).
+**Type** Program (`/bin/agents.byte`), graphical (the MyNOS menu's Agents).
 
 **Description** A column for each machine whose agent answers (agentd
 here, `MACHINE/agent` imported), with its card, the tokens its tasks
@@ -297,7 +297,7 @@ BOARD, APPROVE; chapter 12, 12.12.
 ### APPS
 
 **Purpose** The Applications window: the installed packages that open a
-window. **Syntax** `apps`. **Type** Program (`/apps.byte`), graphical.
+window. **Syntax** `apps`. **Type** Program (`/bin/apps.byte`), graphical.
 
 **Description** A click starts one; the MyNOS menu's Applications opens
 it. **See also** PACKAGES, PKG; chapter 10, 10.14.
@@ -414,7 +414,7 @@ keyboard until Ctrl-D).
 **Examples**
 
 ```
-cat /init.rc
+cat /sbin/init.rc
 cat a.txt b.txt > both.txt
 cat /home/user/notes.txt | cat
 ```
@@ -448,7 +448,7 @@ status.
 
 **Syntax** `child [CODE|crash]`
 
-**Type** Program (`/child.byte`), used by the tests.
+**Type** Program (`/bin/child.byte`), used by the tests.
 
 **Description** Prints `spawn child PID (parent PPID): args [...]`, then
 ends with status `CODE` (3 without an argument). `crash` makes it fail
@@ -482,7 +482,7 @@ status 7
 
 **Syntax** `clock`
 
-**Type** Program (`/clock.byte`), graphical.
+**Type** Program (`/bin/clock.byte`), graphical.
 
 **Description** A round clock with the time in UTC, redrawn every
 second. In the graphical session only.
@@ -502,7 +502,7 @@ second. In the graphical session only.
 **Description** Copies one file. If `DESTINATION` is a directory, the
 copy keeps the source's name in it. Directories are not copied.
 
-**Examples** `cp /init.rc /home/user/init.rc`, `cp notes.txt /tmp`
+**Examples** `cp /sbin/init.rc /home/user/init.rc`, `cp notes.txt /tmp`
 
 **See also** MV, RM.
 
@@ -558,7 +558,7 @@ There are no options.
 
 **Syntax** `edit FILE`
 
-**Type** Program (`/edit.byte`).
+**Type** Program (`/bin/edit.byte`).
 
 **Description** Arrows, Home, End, Page Up and Page Down move; typing
 inserts; Backspace, Delete and Enter join and split lines. Ctrl-S saves,
@@ -644,12 +644,12 @@ anyway: `export X=1` is the same as `X=1`. A word without `=` is ignored.
 fetch [-i] [-o FILE] [-H 'Name: value']... [-d DATA|@FILE] [-X METHOD] URL
 ```
 
-**Type** Program (`/fetch.byte`).
+**Type** Program (`/bin/fetch.byte`).
 
 **Description** Prints the body of the answer. `-i` prints the status and
 the headers first; `-o` writes the body into a file; `-H` adds a header;
 `-d` sends data (`@FILE`: a file's contents), as a `POST`; `-X` sets the
-method. HTTPS certificates are checked against `/cacert.pem` and
+method. HTTPS certificates are checked against `/share/cacert.pem` and
 `/home/user/ca.pem`. Status 0 for an answer below 400, 1 otherwise or on an
 error (`fetch: REASON`), 2 for a bad command line.
 
@@ -689,7 +689,7 @@ it, the one stopped last, or else the last put in the background.
 
 **Syntax** `files [DIRECTORY]`
 
-**Type** Program (`/files.byte`), graphical.
+**Type** Program (`/bin/files.byte`), graphical.
 
 **Description** Opens the Files window at `DIRECTORY` (`/` by default):
 places, the service that serves each, entries; Open, New folder, Rename,
@@ -724,7 +724,7 @@ mynos:/$ free
 
 **Syntax** `gui [WxH [once] | sizes | stop | check]`
 
-**Type** Program (`/gui.byte`).
+**Type** Program (`/bin/gui.byte`).
 
 **Description** `gui` switches the screen to graphics, opens the welcome
 window, and waits until the session ends (the MyNOS menu's Exit); then it
@@ -756,7 +756,7 @@ files, one after the other, or of its input (from `<` or a pipe);
 
 ```
 log | tail -40
-head -n 3 /init.rc
+head -n 3 /sbin/init.rc
 ```
 
 **See also** CAT, LOG.
@@ -769,7 +769,7 @@ head -n 3 /init.rc
 
 **Syntax** `hello`
 
-**Type** Program (`/hello.byte`).
+**Type** Program (`/bin/hello.byte`).
 
 **Description** Prints `Hello from OCaml on MyNOS!` and five squares.
 The Tour's third lesson watches it being born.
@@ -894,7 +894,7 @@ kill -STOP %1
 
 **Syntax** `kilo FILE`
 
-**Type** Program (`/kilo`, native).
+**Type** Program (`/bin/kilo`, native).
 
 **Description** Salvatore Sanfilippo's kilo, with two small changes for
 MyNOS (in how it reads and saves files): Ctrl-S saves, Ctrl-Q quits
@@ -917,7 +917,7 @@ llm -l
 llm -u
 ```
 
-**Type** Program (`/llm.byte`).
+**Type** Program (`/bin/llm.byte`).
 
 **Description** Prints the model's answer. `-p` chooses a profile of
 `/etc/secrets/llm.env`, `-s` gives a system prompt (one word: quote it), `-v`
@@ -945,7 +945,7 @@ llm < question.txt
 
 **Syntax** `log [-f]`
 
-**Type** Program (`/log.byte`).
+**Type** Program (`/bin/log.byte`).
 
 **Description** Without options, prints what the kernel has kept. `-f`
 then follows it: new messages appear as they are logged, until Ctrl-C.
@@ -971,7 +971,7 @@ fatfs: FAT32, 129022 clusters of 512 bytes, service fs/1 as fatfs
 
 **Syntax** `log_window`
 
-**Type** Program (`/log_window.byte`), graphical; the MyNOS menu's
+**Type** Program (`/bin/log_window.byte`), graphical; the MyNOS menu's
 **Log**.
 
 **See also** LOG; chapter 10.
@@ -1008,7 +1008,7 @@ are plain text.
 `mapcat -a PAGES [BUDGET]`, `mapcat -w FILE TEXT`, `mapcat -p FILE`,
 `mapcat -s`
 
-**Type** Program (`/mapcat.byte`).
+**Type** Program (`/bin/mapcat.byte`).
 
 **Description** Through `pagerd` (module `Pager`): with files, maps each
 into memory and writes it out, every page read from the file when first
@@ -1022,7 +1022,7 @@ the start of FILE through a shared mapping, `-p` changes a private one
 mappings, pages given and refused, in memory and the budget, swapped
 out and in, written back.
 
-**Examples** `mapcat -c /ocamlc.byte`, `mapcat -a 1000 64`, `mapcat -s`
+**Examples** `mapcat -c /bin/ocamlc.byte`, `mapcat -a 1000 64`, `mapcat -s`
 
 **See also** PS (`ps -f`); appendices B.14 and E.16.
 
@@ -1073,7 +1073,7 @@ mynos:/$ md5sum /home/user/kernel8.img
 `bind [-r] FROM TO`, `df [-h]`, `ns`, `ns new [COMMAND ARGS...]`,
 `ns -p PROFILE [NAME=VALUE...] [COMMAND ARGS... | -- PROGRAM ARGS...]`
 
-**Type** Program (`/mount.byte`; `umount`, `bind`, `df`, `ns`: scripts
+**Type** Program (`/bin/mount.byte`; `umount`, `bind`, `df`, `ns`: scripts
 that run it).
 
 **Description** Through `mountd` (module `Mount`, mount/1). `mount`
@@ -1121,7 +1121,7 @@ it is copied, then removed.
 
 **Syntax** `ocaml`
 
-**Type** Built in name for the program `/shell.byte`.
+**Type** Built in name for the program `/bin/shell.byte`.
 
 **Description** Phrases typed, ended by `;;`, are compiled and run.
 Module `Shell` is open (`ls ();;`, `run "hello.byte" [];;`, `sh ();;`);
@@ -1138,18 +1138,18 @@ to `sh`.
 
 **Syntax** `ocamlc [OPTIONS] FILE.ml...`
 
-**Type** Program (`/ocamlc.byte`), the standard compiler, OCaml 5.5.2.
+**Type** Program (`/bin/ocamlc.byte`), the standard compiler, OCaml 5.5.2.
 
 **Description** Compiles OCaml programs into bytecode that runs on
 MyNOS. To use MyNOS's library (`Mynos`, `Net`, `Gui`...), add `-use-prims
-/primitives mynos.cma`; for threads, also `unix.cma threads.cma
+/lib/ocaml/primitives mynos.cma`; for threads, also `unix.cma threads.cma
 -noautolink`.
 
 **Examples**
 
 ```
 ocamlc -o /home/user/hello.byte /home/user/hello.ml && /home/user/hello
-ocamlc -use-prims /primitives mynos.cma -o p.byte p.ml
+ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o p.byte p.ml
 ```
 
 **See also** EDIT, OCAML; chapter 8, 8.5–8.7.
@@ -1162,7 +1162,7 @@ ocamlc -use-prims /primitives mynos.cma -o p.byte p.ml
 
 **Syntax** `packages`
 
-**Type** Program (`/packages.byte`), graphical.
+**Type** Program (`/bin/packages.byte`), graphical.
 
 **Description** Opens the Packages window: the packages of the index,
 the installed ones marked; for the one chosen, its description and
@@ -1218,7 +1218,7 @@ pkg check NAME
 pkg boot
 ```
 
-**Type** Program (`/pkg.byte`).
+**Type** Program (`/bin/pkg.byte`).
 
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
@@ -1319,7 +1319,7 @@ appendix H, H.9.
 
 **Syntax** `play [-s SEC] FILE` · `play -t HZ [MS]` · `play -v [LEVEL]`
 
-**Type** Program (`/play.byte`).
+**Type** Program (`/bin/play.byte`).
 
 **Description** Plays a media file and returns when it has played: MP3,
 Ogg (Vorbis, Opus or FLAC), Opus, FLAC, M4A and MP4 (AAC, MP3 or Opus),
@@ -1391,7 +1391,7 @@ threads, which one works (appendix A).
 
 **Syntax** `reboot`
 
-**Type** Script (`/reboot`): `shutdown -r`.
+**Type** Script (`/bin/reboot`): `shutdown -r`.
 
 **See also** SHUTDOWN.
 
@@ -1403,7 +1403,7 @@ threads, which one works (appendix A).
 
 **Syntax** `record [-r HZ] FILE.wav [SECONDS]` · `record -i`
 
-**Type** Program (`/record.byte`).
+**Type** Program (`/bin/record.byte`).
 
 **Description** Writes what the microphone hears to `FILE.wav` (stereo,
 16-bit, 44100 Hz, or `HZ` from 8000 to 96000) for `SECONDS`, or until
@@ -1436,7 +1436,7 @@ mynos:/$ play /home/user/voice.wav
 
 **Syntax** `recordings [FILE]`
 
-**Type** Program (`/recordings.byte`), graphical.
+**Type** Program (`/bin/recordings.byte`), graphical.
 
 **Description** Shows a recording of the event recorder as a timeline
 or as a list of calls: `FILE`, else `/tmp/agent.trc`, else
@@ -1479,7 +1479,7 @@ screen off.
 **Syntax** `screensaver` | `screensaver X Y` | `screensaver off` |
 `screensaver when`
 
-**Type** Program (`/screensaver.byte`), graphical.
+**Type** Program (`/bin/screensaver.byte`), graphical.
 
 **Description** Alone, shows the Labyrinth now. `X Y`: the Labyrinth
 after `X` minutes without a key or the mouse, the screen off after `Y`
@@ -1505,7 +1505,7 @@ screensaver: the Labyrinth after 5 minutes, the screen off after 15
 
 **Syntax** `screenshot [-d SECONDS] [-c | FILE]`
 
-**Type** Program (`/screenshot.byte`).
+**Type** Program (`/bin/screenshot.byte`).
 
 **Description** Reads the screen as the display composed it (a viewer of
 display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
@@ -1569,7 +1569,7 @@ service restart llmd
 
 **Syntax** `services`
 
-**Type** Program (`/services.byte`), graphical.
+**Type** Program (`/bin/services.byte`), graphical.
 
 **Description** Lists every typed service the registry knows (but the
 terminal windows' consoles), their requests from their own
@@ -1591,14 +1591,14 @@ sh FILE [ARGUMENT...]
 sh -c COMMANDS
 ```
 
-**Type** Program (`/sh.byte`).
+**Type** Program (`/bin/sh.byte`).
 
 **Description** Without arguments, an interactive shell (this one).
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
 runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `init` starts the console's `sh` and starts it again when
 it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
 A command that is a script whose first line is `#!PROGRAM ARGS` runs as
-`PROGRAM ARGS SCRIPT` and its arguments (`#!/sh.byte`: a script of sh's;
+`PROGRAM ARGS SCRIPT` and its arguments (`#!/bin/sh.byte`: a script of sh's;
 a package's commands, which tell themselves apart by the script's name);
 `#!!PROGRAM ARGS` runs `PROGRAM ARGS` and its arguments, without the
 script's path (a native package's commands: the program as if typed).
@@ -1616,7 +1616,7 @@ sh -c 'cd /home/user; ls'
 
 ### SHELL
 
-The program behind `ocaml` (`/shell.byte`). See OCAML.
+The program behind `ocaml` (`/bin/shell.byte`). See OCAML.
 
 ---
 
@@ -1626,7 +1626,7 @@ The program behind `ocaml` (`/shell.byte`). See OCAML.
 
 **Syntax** `shutdown [-r]`
 
-**Type** Program (`/shutdown.byte`).
+**Type** Program (`/bin/shutdown.byte`).
 
 **Description** Asks `init`, which ends the graphical session if one is
 on, then turns the machine off (QEMU ends) or, with `-r`, restarts it.
@@ -1678,7 +1678,7 @@ script c 1
 
 **Syntax** `system [FILE] [--lesson LESSON]`
 
-**Type** Program (`/system.byte`), graphical.
+**Type** Program (`/bin/system.byte`), graphical.
 
 **Description** Draws the hardware, the kernel, the drivers, the
 services and the programs, one box per live process; replays `FILE`, a
@@ -1695,7 +1695,7 @@ written in the Tour's format.
 
 **Syntax** `terminal`
 
-**Type** Program (`/terminal.byte`), graphical.
+**Type** Program (`/bin/terminal.byte`), graphical.
 
 **Description** Runs `sh` in a window of 80 x 25 at first, resizable,
 with 1000 lines of scrollback. Closing it ends its `sh`.
@@ -1707,7 +1707,7 @@ with 1000 lines of scrollback. Closing it ends its `sh`.
 ### TEXT
 
 **Purpose** The text editor of the graphical session. **Syntax** `text
-[FILE]`. **Type** Program (`/text.byte`), graphical.
+[FILE]`. **Type** Program (`/bin/text.byte`), graphical.
 
 **Description** One file in a resizable window: New, Open, Save, Save
 as, Find; OCaml files coloured. The menu's Text, and Files' Edit, open
@@ -1734,9 +1734,9 @@ is left as it is.
 
 **Syntax** `tour`
 
-**Type** Program (`/tour.byte`), graphical.
+**Type** Program (`/bin/tour.byte`), graphical.
 
-**Description** Lists the lessons of `/tour.txt` and `/home/user/tour.txt`;
+**Description** Lists the lessons of `/share/tour.txt` and `/home/user/tour.txt`;
 each runs a command under the recorder and replays it in the System
 window.
 
@@ -1759,7 +1759,7 @@ trace json FILE OUT
 trace measure FILE
 ```
 
-**Type** Program (`/trace.byte`).
+**Type** Program (`/bin/trace.byte`).
 
 **Description** `trace COMMAND` runs the command (with `sh -c`), records
 every message, process and interrupt meanwhile, saves the recording
@@ -1796,7 +1796,7 @@ trace measure /home/user/both.trace
 
 **Syntax** `traced &`
 
-**Type** Program (`/traced.byte`): a service, `trace` (protocol
+**Type** Program (`/sbin/traced.byte`): a service, `trace` (protocol
 `trace/1`, module `Tracing`).
 
 **Description** Serves this machine's recorder: `start` (for at most so
@@ -1862,7 +1862,7 @@ another computer.
 
 **Syntax** `vncd [-p PORT] [-a ADDRESS] [-v]`
 
-**Type** Program (`/vncd.byte`).
+**Type** Program (`/sbin/vncd.byte`).
 
 **Description** Serves RFB 3.8 on `PORT` (5900) to connections from
 MyNOS itself (`127.0.0.1`): from another computer, through `ssh -L
@@ -1884,7 +1884,7 @@ changed, in the client's format (true colour).
 
 **Syntax** `welcome`
 
-**Type** Program (`/welcome.byte`), graphical.
+**Type** Program (`/bin/welcome.byte`), graphical.
 
 **See also** GUI; chapter 10, 10.1.
 
@@ -1906,7 +1906,7 @@ its file. The status is 1 if one of the names is neither.
 ```
 mynos:/$ which ls fetch
 ls: built in
-/fetch.byte
+/bin/fetch.byte
 ```
 
 ---
@@ -1966,7 +1966,7 @@ connected to home (-48 dBm)
 
 **Syntax** `wifi_window`
 
-**Type** Program (`/wifi_window.byte`), graphical; the top bar's network
+**Type** Program (`/bin/wifi_window.byte`), graphical; the top bar's network
 panel's **Wi-Fi networks...** on a Raspberry Pi's Wi-Fi.
 
 **Description** Scans when it opens and on **Scan**; a network chosen,

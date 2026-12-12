@@ -149,7 +149,7 @@ let () =
      | () -> false | exception Ipc.Remote_error _ -> true);
   Display.screen_close ro;
   Display.screen_close v;
-  let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/screenshot.byte"; "/home/user/shot.png" |]) with
+  let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/screenshot.byte"; "/home/user/shot.png" |]) with
     | Mynos.Exited n -> n | _ -> 255 in
   check "screenshot: written" (code = 0 && Sys.file_exists "/home/user/shot.png");
   (* compressed by imaged (mynos-hhmr.3), and the agent's own (mynos-hhmr.4):

@@ -1,5 +1,5 @@
 title: A file from the RAM disk
-command: cat /init.rc
+command: cat /sbin/init.rc
 show: sh, memrofsd, registry
 note: fs/1 Open ("ocamlrun" | To start a program, its parent first reads the program's file through the file service, then hands it to the kernel. Here trace reads ocamlrun, the OCaml runtime, to start sh.
 note: spawn of sh | A process is born: the kernel makes it from the file its parent read, with its own memory. It is ocamlrun, and it will run sh.byte.

@@ -220,7 +220,7 @@ you asked for. The authorities are read from two files:
 
 | File | What it holds |
 |---|---|
-| `/cacert.pem` | Mozilla's list of authorities (from curl's `cacert.pem`), on the RAM disk |
+| `/share/cacert.pem` | Mozilla's list of authorities (from curl's `cacert.pem`), on the RAM disk |
 | `/home/user/ca.pem` | your own, if the file exists: PEM certificates, one after the other |
 
 Put in `/home/user/ca.pem` the authority of a server of your own (a test

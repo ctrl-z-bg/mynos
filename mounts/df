@@ -1,1 +1,1 @@
-#!!ocamlrun /mount.byte --as df
+#!!ocamlrun /bin/mount.byte --as df

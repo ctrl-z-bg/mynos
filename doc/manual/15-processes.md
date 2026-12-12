@@ -226,7 +226,7 @@ Some variables mean something to MyNOS:
 | `MYNOS_STDOUT`, `MYNOS_STDERR` | libmynos | a file for descriptor 1 or 2; `>>path` appends |
 | `MYNOS_CONSOLE` | libmynos | the console service to use instead of `console`: a terminal window (chapter 18) |
 | `OCAMLLIB` | `ocamlc`, the toplevel | where the standard library is: `/` inside MyNOS |
-| `PATH`, `HOME` | `sh` | where commands are looked for (`/usr/local/bin:/`); `~` |
+| `PATH`, `HOME` | `sh` | where commands are looked for (`/usr/local/bin:/bin:/sbin`); `~` |
 
 `sh` gives every program all its variables. `NAME=value prog` gives one
 more to that program only; `export` and `unset` change the shell's own.

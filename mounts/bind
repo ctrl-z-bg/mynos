@@ -1,1 +1,1 @@
-#!!ocamlrun /mount.byte --as bind
+#!!ocamlrun /bin/mount.byte --as bind

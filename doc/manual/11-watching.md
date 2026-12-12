@@ -237,11 +237,11 @@ window opens with the lesson's text.
 lesson explains, and explains it. Ticks on the progress bar mark those
 steps.
 
-The lessons (in `/tour.txt` on the RAM disk):
+The lessons (in `/share/tour.txt` on the RAM disk):
 
 | No. | Lesson | It runs | It shows |
 |---|---|---|---|
-| 1 | A file from the RAM disk | `cat /init.rc` | a program started, then `fs/1` requests to `memrofs`, a C service of 2002 |
+| 1 | A file from the RAM disk | `cat /sbin/init.rc` | a program started, then `fs/1` requests to `memrofs`, a C service of 2002 |
 | 2 | A directory from the disk | `ls /home/user` | `fatfs` asking `ata` for sectors, a call inside a call; the cache, the second time |
 | 3 | A program is born | `hello` | the birth of a process, which reads its own program, writes, and ends |
 | 4 | Over the network | `ping 10.0.2.2 2` | `sh` asking `netd`, and the card's interrupts coming up from the hardware |
@@ -283,7 +283,7 @@ shows.
 
 ## 11.7 A service that dies
 
-`init`, the first program, starts the services listed in `/init.rc`, and
+`init`, the first program, starts the services listed in `/sbin/init.rc`, and
 watches them:
 
 ```

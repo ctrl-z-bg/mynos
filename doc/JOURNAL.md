@@ -5271,3 +5271,40 @@ parent, which a program cannot pretend.
 **Lesson.** A check that runs in the process it is meant to restrain is
 a convenience. Ask, for each fence: who else answers the same question,
 and does it know who is asking?
+
+## 2026-12-12 — The RAM disk in folders, and a library's missing dependencies (mynos-ewyy.9)
+
+**Symptom.** Two. The owner, trying the fs branch: `ls /` listed some
+250 files, the RAM disk flat, the mounted folders lost among them. Then,
+moving them into `/bin`, `/sbin`, `/lib/ocaml` and `/share`, the build
+stopped in `mynos-lib/ocaml`: "media.cmo and gfx.cmo make inconsistent
+assumptions over interface Gfx", though only a comment of `gfx.mli` had
+changed (`/mynos-logo.pgm` became `/share/mynos-logo.pgm`).
+
+**Diagnosis.** The flat root was not new: the hierarchy decision gave
+`/` the role of `/usr` and left the RAM disk as it was. The build: the
+library's Makefile lists each module's prerequisites by hand, and
+`media.cmi` and `media.cmo` named `ipc.cmi` only, while `media.mli` and
+`media.ml` use `Gfx` (and `Display`). A changed `gfx.cmi` rebuilt nothing
+of media's.
+
+**Cause.** Names of system files were written as `/NAME` all over the
+tree (215 of them, in 61 files: `/sh.byte`, `/primitives`,
+`/cacert.pem`, `/terminus16.psf`…), and a bare name was looked for at
+the root (spawn, ocamlrun's `init.byte`, init's `init.rc`, the OCaml
+shell's `run`). The Makefile's lists had gone stale as modules started
+using each other.
+
+**Fix.** The RAM disk's files named `FOLDER/NAME=FILE` by
+`system/Makefile`'s four lists; a script rewrote every `/NAME` of a
+file of the RAM disk to its folder's, outside the book, the journals
+and third-party code (a name after `)` or a path character left alone:
+`$(NOTTY)/notty.cma` is the build's). Bare names: `/sbin`, `/bin`, then
+the root, which the test RAM disks keep. `PATH=/usr/local/bin:/bin:/sbin`,
+`OCAMLLIB=/lib/ocaml`. media's rules name `gfx.cmi` and `display.cmi`.
+
+**Lesson.** A layout chosen for the first version (everything at the
+root, one directory to look in) spreads into every program that names a
+file; a decision about a hierarchy should say what happens to the
+files already there. And a hand-written dependency list is only as
+right as its last edit: a comment's change is enough to find out.

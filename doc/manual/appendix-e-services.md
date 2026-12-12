@@ -226,7 +226,7 @@ The first column is the name in the registry. Who talks to whom:
    └──fs/1──► fatfs ──block/1──► ata ("ata0") ──► the disk (ports 0x1F0-0x1F7)
 
   httpd ──net/1──► netd ──► NE2000 (port 0x300, IRQ 9) ──► the network
-    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/cacert.pem, /home/user/ca.pem)
+    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/share/cacert.pem, /home/user/ca.pem)
   llmd ──net/1──► netd                            (HTTPS to the model's API)
     └──fs/1──► fatfs                              (/etc/secrets/llm.env)
 
@@ -239,7 +239,7 @@ The first column is the name in the registry. Who talks to whom:
 ```
 
 Services are clients of each other through the same library as any
-program: netd opens `/cacert.pem` with `open`, consoled appends to
+program: netd opens `/share/cacert.pem` with `open`, consoled appends to
 `/home/user/.history` with `write`.
 
 ## E.5 registry: names
@@ -593,7 +593,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
   socket`. Once a second the sockets of processes that have ended are
   closed, so a restarted server can listen on its port again.
 - *TLS for clients*: the server's certificate is checked against
-  Mozilla's authorities (`/cacert.pem`, on the RAM disk) and the user's
+  Mozilla's authorities (`/share/cacert.pem`, on the RAM disk) and the user's
   (`/home/user/ca.pem`), read at the first `connect_tls` and again when it
   changes; `send` and `recv`
   then carry the clear bytes.

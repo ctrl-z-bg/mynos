@@ -80,5 +80,5 @@ let () =
             List.fold_left (fun h r -> h + row_height r) 0 st.list);
       Gui.label ~colour:Gui.muted ui 12 (height - 36) "More in Packages:";
       if Gui.button ui (width - 12 - 120) (height - 42) 120 "Packages" then
-        Gui.spawn "/packages.byte";
+        Gui.spawn "/bin/packages.byte";
       st)

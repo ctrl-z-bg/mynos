@@ -974,7 +974,7 @@ static void do_connect(int ch, const char * host, long long port) {
 
 /* The authorities netd trusts: the system's list (Mozilla's, on the RAM
    disk) and the user's own, if any. Read at the first Connect_tls. */
-#define CA_SYSTEM "/cacert.pem"
+#define CA_SYSTEM "/share/cacert.pem"
 #define CA_USER   "/home/user/ca.pem"
 
 static struct altcp_tls_config * tls_conf;

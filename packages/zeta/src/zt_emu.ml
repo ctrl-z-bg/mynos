@@ -54,7 +54,7 @@ let build src m =
    its command starts it: [program; /usr/local/bin/COMMAND; args] *)
 let spawn ?out m args =
   (* [out]: its output there, not in ours (a headless one says "no window") *)
-  let set = "OCAMLLIB=/" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
+  let set = "OCAMLLIB=/lib/ocaml" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
   let env = Array.of_list (List.filter (fun kv ->
       not (List.exists (fun s -> String.starts_with ~prefix:(String.sub s 0 (String.index s '=' + 1)) kv) set))
       (Array.to_list (Mynos.environment ())) @ set) in

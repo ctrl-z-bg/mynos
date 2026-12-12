@@ -4949,4 +4949,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   aarch64 430/436, then lane c on i386 and lane h on aarch64 green after
   two waits made longer (the viewer's boot prompt, 60 s; A's graphical
   session before B's window, 25 s × slow).
+- **2026-12-12** — The RAM disk in Unix's folders (mynos-ewyy.9, the
+  owner: `ls /` showed some 250 files): `/sbin` init and the services,
+  `/bin` the commands, `/lib/ocaml` the OCaml interfaces and libraries,
+  `/share` fonts, pictures, texts and the CA certificates. A bare
+  program name is looked for in `/sbin`, `/bin`, then the root (the
+  test RAM disks); `PATH=/usr/local/bin:/bin:/sbin`,
+  `OCAMLLIB=/lib/ocaml`; 215 names rewritten in 61 files.
+  `mynos-lib/ocaml`'s media rules name `gfx.cmi` and `display.cmi`.
 

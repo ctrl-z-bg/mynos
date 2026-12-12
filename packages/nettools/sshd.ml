@@ -94,13 +94,13 @@ let tree pid =
    primitive for it, and a program that names one does not start there. Only
    where sh knows them (the system has module Jobs): 1.0.1's sh would take
    "-STOP" for a wrong pid, and kill the others *)
-let has_jobs = lazy (Sys.file_exists "/jobs.cmi")
+let has_jobs = lazy (Sys.file_exists "/lib/ocaml/jobs.cmi")
 let signal name pids =
   if Lazy.force has_jobs then
     try
       let cmd = Printf.sprintf "kill -%s %s" name
           (String.concat " " (List.map string_of_int pids)) in
-      ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "-c"; cmd |]))
+      ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |]))
     with Mynos.Error _ -> ()
 
 let alive pid = match Mynos.process_info pid with Some { alive; _ } -> alive | None -> false
@@ -322,10 +322,10 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                   [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER" ]))
            (Array.to_list (Mynos.environment ()))))
-      [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/"; "HOME=/home/user"; "OCAMLLIB=/"; "USER=" ^ user |] in
+      [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml"; "USER=" ^ user |] in
   let argv = match command with
-    | None -> [| "ocamlrun"; "/sh.byte" |]
-    | Some cmd -> [| "ocamlrun"; "/sh.byte"; "-c"; cmd |] in
+    | None -> [| "ocamlrun"; "/bin/sh.byte" |]
+    | Some cmd -> [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
   let pid = try Mynos.spawn ~env "ocamlrun" argv with e -> release c; raise e in
   if !verbose then log (Printf.sprintf "%s: session %s, sh %d" user c.name pid);
   let stopped = ref false in

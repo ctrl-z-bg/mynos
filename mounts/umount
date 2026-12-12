@@ -1,1 +1,1 @@
-#!!ocamlrun /mount.byte --as umount
+#!!ocamlrun /bin/mount.byte --as umount

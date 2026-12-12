@@ -291,7 +291,7 @@ let () =
              (match session with
               | Some a when not st.running && Sys.file_exists (Agent.trace_file a) ->
                 if Gui.button ui (conv_x + conv_w - 244) (fy - 2) 120 "Recording" then
-                  Gui.spawn ~args:[ Agent.trace_file a ] "/recordings.byte"
+                  Gui.spawn ~args:[ Agent.trace_file a ] "/bin/recordings.byte"
               | _ -> ());
              let enter = List.exists (fun k -> k = "\r" || k = "\n") ui.keys in
              st.input <- v;

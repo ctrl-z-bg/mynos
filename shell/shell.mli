@@ -31,7 +31,7 @@ val rm : string -> unit
 val run : string -> string list -> Mynos.status
 (** [run prog args] starts the program in file [prog] with arguments
     [args] and waits for its end. A name without a directory is looked for
-    in the current directory, then at the root of the RAM disk. A bytecode program ([.byte]) runs on
+    in the current directory, then in the RAM disk's [/bin] and [/sbin]. A bytecode program ([.byte]) runs on
     [ocamlrun]; anything else must be an ELF program. *)
 
 val compile : ?output:string -> string -> Mynos.status

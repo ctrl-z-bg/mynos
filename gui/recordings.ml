@@ -106,7 +106,7 @@ let record st command =
                    (Array.to_list (Mynos.environment ()))))
               [| "MYNOS_STDIN=" ^ out; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out |] in
           let pid = Mynos.spawn ~env "ocamlrun"
-              [| "ocamlrun"; "/trace.byte"; "-o"; file; command |] in
+              [| "ocamlrun"; "/bin/trace.byte"; "-o"; file; command |] in
           ignore (Mynos.wait pid);
           (try Sys.remove out with Sys_error _ -> ());
           Ok file

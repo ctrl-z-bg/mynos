@@ -79,28 +79,37 @@ ocamlc.byte: $(shell command -v ocamlc.byte 2>/dev/null || echo /opt/ocaml-5.5.2
 NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi \
 	arith_status.cmi arith_flags.cmi int_misc.cmi)
 
-FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc mountd ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd iwmd wifid vchiqd ../httpd/httpd.byte \
+# The RAM disk, in Unix's folders (mynos-ewyy.9, the owner: "ls /" showed
+# some 250 files): /sbin init and the services and drivers it starts, /bin
+# the commands, /lib/ocaml the OCaml interfaces and libraries (OCAMLLIB),
+# /share the fonts, pictures and texts. A bare program name is looked up
+# in /sbin, then /bin (libmynos's spawn, init).
+SBIN = ../init/init.byte init.rc mountd consoled netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd iwmd wifid vchiqd \
+	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
+	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
+	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
+	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte
+
+BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
-	../gui/tour.byte ../gui/tour.txt ../gui/screensaver.byte ../gui/copied.byte \
-	../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold.psf \
-	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf \
-	../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm \
-	../trace/trace.byte ../trace/traced.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../vncd/vncd.byte ../httpd/screen.html \
-	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/approvals/approve.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/agentd/agentbench.byte ../services/board/boardd.byte ../services/board/board.byte \
-	../third_party/ca-certificates/cacert.pem \
-	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/pager/mapcat.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../editor/edit.byte ../sh/sh.byte \
-	../shell/shell.byte ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
+	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte \
+	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte \
+	../services/approvals/approve.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
+	../services/pager/mapcat.byte ../editor/edit.byte ../sh/sh.byte ../shell/shell.byte \
+	../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte ocamlc.byte \
+	../tests/hello/hello.byte ../tests/spawn/child.byte
+
+LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	$(wildcard $(STDLIB)/*.cmi) \
 	$(STDLIB)/stdlib.cma $(STDLIB)/std_exit.cmo $(STDLIB)/runtime-launch-info \
 	$(STDLIB)/unix/unix.cma $(STDLIB)/unix/unix.cmi $(STDLIB)/threads/threads.cma \
 	$(STDLIB)/threads/thread.cmi $(STDLIB)/threads/event.cmi \
 	$(STDLIB)/str/str.cma $(STDLIB)/str/str.cmi \
 	../third_party/num/nums.cma $(NUM_CMI) \
-	../graphics/graphics.cma ../graphics/graphics.cmi ../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte \
-	ocamlc.byte ../mynos-runtime/primitives \
+	../graphics/graphics.cma ../graphics/graphics.cmi \
+	../mynos-runtime/primitives \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
 	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
@@ -109,14 +118,26 @@ FILES = ../init/init.byte ../init/shutdown.byte ../init/reboot init.rc mountd oc
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
 	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/cpus.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
 	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
-	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi \
-	../tests/hello/hello.byte ../tests/spawn/child.byte \
-	../tests/ramdisk/AUTOEXEC.BAT
+	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi
 
-# (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1)
+SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/screen.html \
+	../third_party/ca-certificates/cacert.pem ../tests/ramdisk/AUTOEXEC.BAT
+
+FONTS = ../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold.psf \
+	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf
+
+FILES = $(SBIN) $(BIN) $(LIB) $(SHARE) $(FONTS)
+
+# (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
+# its folder the same way: mynos-ewyy.9)
 ramdisk.dsk: $(FILES) fstab profiles/task
-	../services/fs/memrofs/tool/createDisk $(FILES) etc/fstab=fstab \
-	  etc/profiles/task=profiles/task >/dev/null
+	../services/fs/memrofs/tool/createDisk \
+	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(LIB),lib/ocaml/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
+	  etc/fstab=fstab etc/profiles/task=profiles/task >/dev/null
 
 # the disk of the demo, mounted at /mnt/disk0 (its folders: /etc, /home,
 # /var, /usr/local; tools/disk-folders.sh): made once, and kept (it holds

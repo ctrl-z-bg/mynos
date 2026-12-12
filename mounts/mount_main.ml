@@ -20,7 +20,7 @@
 
    They ask mountd (Mount, mount/1). The paths are made absolute against
    the current directory. On the RAM disk as mount.byte, and umount, bind,
-   ns and df: scripts of sh's, "#!!ocamlrun /mount.byte --as NAME"
+   ns and df: scripts of sh's, "#!!ocamlrun /bin/mount.byte --as NAME"
    (mount_main.ml: Mount is the library's module). *)
 
 let name, args =
@@ -76,8 +76,8 @@ let run_in id args =
     | "--" :: prog :: rest ->
       if Filename.check_suffix prog ".byte" then Array.of_list ("ocamlrun" :: prog :: rest)
       else Array.of_list (prog :: rest)
-    | [] -> [| "ocamlrun"; "/sh.byte" |]
-    | cmd -> [| "ocamlrun"; "/sh.byte"; "-c"; String.concat " " cmd |] in
+    | [] -> [| "ocamlrun"; "/bin/sh.byte" |]
+    | cmd -> [| "ocamlrun"; "/bin/sh.byte"; "-c"; String.concat " " cmd |] in
   if args = [] then Printf.printf "ns: namespace %d (exit: back to the one before)\n%!" id;
   match Mynos.wait (Mynos.spawn argv.(0) argv) with
   | Mynos.Exited n -> exit n
