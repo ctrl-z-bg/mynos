@@ -149,6 +149,11 @@ let power_off () =
   (match Mynos.lookup "display" with
    | _ -> (try Display.call (Display.connect ()) Display.Stop with _ -> ())
    | exception Mynos.Error _ -> ());
+  (* each disk asked something (the system's at /mnt/disk0, a stick's at
+     /mnt/usb0): its fatfs writes what writes left (the FAT, the files'
+     entries) before it answers *)
+  (try Array.iter (fun d -> try ignore (Sys.readdir ("/mnt/" ^ d)) with _ -> ())
+         (Sys.readdir "/mnt") with _ -> ());
   Mynos.sleep 0.3
 
 (* ACPI's soft off (sleep state 5) as the firmware's tables say it
