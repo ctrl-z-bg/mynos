@@ -139,7 +139,7 @@ let () =
 let cache_max =
   let ram_sectors = try (Mynos.process_stats 0).Mynos.resident * 8 with _ -> 0 in
   max 4096 (min 131072 (ram_sectors / 128))
-let cache : (int, Bytes.t) Hashtbl.t = Hashtbl.create cache_max
+let cache : (int, Bytes.t) Hashtbl.t = Hashtbl.create 4096     (* (grows: its table is in the GC's way) *)
 let cache_order : int Queue.t = Queue.create ()       (* oldest first *)
 let cache_hits = ref 0 and cache_misses = ref 0
 
