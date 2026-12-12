@@ -1192,17 +1192,108 @@ proc duel_over(won: bool) bank 4:
 # line only if it reaches his chamber), in the home. SPACE, or a while,
 # goes on
 screen Chamber:
+    shadow()
     color light_yellow on black
-    text center 4, "AS THESEUS CROSSES"
-    text center 5, "THE THRESHOLD OF THE CHAMBER,"
-    text center 6, "THE NOISE, THE SMELL, THE FEAR"
-    text center 7, "BECOME OVERWHELMING."
-    text center 10, "THIS IS THE DOMAIN OF ASTERION,"
-    text center 11, "THE MINOTAUR OF KNOSSOS!"
+    text center 13, "AS THESEUS CROSSES"
+    text center 14, "THE THRESHOLD OF THE CHAMBER,"
+    text center 15, "THE NOISE, THE SMELL, THE FEAR"
+    text center 16, "BECOME OVERWHELMING."
+    text center 18, "THIS IS THE DOMAIN OF ASTERION,"
+    text center 19, "THE MINOTAUR OF KNOSSOS!"
     color white on black
-    text center 15, "PREPARE FOR THE FIGHT"
+    text center 21, "PREPARE FOR THE FIGHT"
     color white on black
     after 300 or fire after 25: go Fight
+
+# the chamber's card: the Minotaur's shade (the owner's, 2026-12-12: his
+# duel frame M_HURT_A + 2, no picture kept for it), red on black (the
+# owner's: the vase's colours reversed; columns 11 to 20, rows 0 to 11): its frame's bank
+# mapped, its lines drawn twice, the second a line lower, each byte ORed
+# with itself a pixel either way: the vase's incised lines closed, his
+# shade alone
+proc shadow():
+    asm:
+        ld hl,0x5800 + 11
+        ld b,12
+        .row:
+        push bc
+        push hl
+        ld b,10
+        .cell:
+        ld (hl),0x42
+        inc hl
+        djnz .cell
+        pop hl
+        ld bc,32
+        add hl,bc
+        pop bc
+        djnz .row
+        ld a,(rv_bank)
+        push af
+        ld a,{T_ALL} + {M_HURT_A} + 2
+        call zf_fe
+        push hl
+        pop iy
+        ld a,(iy+0)
+        call zf_map
+        xor a
+        call .pass
+        ld a,1
+        call .pass
+        pop af
+        jp zf_map
+        .pass:
+        ld l,(iy+1)
+        ld h,(iy+2)
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ex de,hl
+        add a,(iy+9)
+        ld e,a
+        ld a,(iy+8)
+        rrca
+        rrca
+        rrca
+        and 31
+        add a,11
+        ld c,a
+        ld b,(iy+4)
+        .ln:
+        push bc
+        push de
+        ld a,(hl)
+        inc hl
+        ld b,(hl)
+        inc hl
+        add a,c
+        push hl
+        call zx_ula_addr
+        ex de,hl
+        pop hl
+        ld a,b
+        or a
+        jr z,.nb
+        .by:
+        ld a,(hl)
+        inc hl
+        ld c,a
+        add a,a
+        or c
+        srl c
+        or c
+        ex de,hl
+        or (hl)
+        ld (hl),a
+        ex de,hl
+        inc de
+        djnz .by
+        .nb:
+        pop de
+        inc e
+        pop bc
+        djnz .ln
+        ret
 
 screen Shaking picture "knossos/collapse.png" data 4:
     # (the owner's, 2026-12-12: the Collapse's picture, kept once, its
