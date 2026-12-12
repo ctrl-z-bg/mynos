@@ -80,6 +80,8 @@ MSGS = [
     # a lever pulled
     ('M_MECHANISM', [['A MECHANISM OF SORTS...']]),
     ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
+    # the bones' close-up (the owner's, mynos-4zav.26)
+    ('M_RESPECT', [['MY RESPECTS TO YOU.']]),
 ]
 
 def lay(parts):

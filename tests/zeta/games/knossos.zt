@@ -205,6 +205,20 @@
 # expect scene: Fresco
 # expect peek: g_back_x 74
 # expect peek: g_back_y 16
+# scenario: bones
+# Room 5 (seed 1782's): a hero's bones at (2, 4). Theseus put north of
+# them walks onto them: their close-up, "MY RESPECTS TO YOU."; fire, and
+# back where he stood, on them (not shown again till he steps off).
+# frames: 520
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:5
+# poke: 250:f_Hero_wx:34
+# poke: 250:f_Hero_wy:46
+# input: 60:SPACE 66: 260:DOWN 300: 420:SPACE 426:
+# expect scene: Bones
+# expect peek: g_at_bones 1
+# expect peek: g_room 5
 # scenario: scroll
 # Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
@@ -430,6 +444,7 @@ var oy: u8 = 50
 var came: u8[65]
 var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
+var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
@@ -995,6 +1010,16 @@ proc step() -> bool bank 4:
         else: say(M_PIT)
         fallen()
         return true
+    # a hero's bones stepped on: their close-up, once till he steps off
+    # them (not in the escape: the clock runs)
+    if under == SKELETON or under == SKELETON + 1:
+        if not at_bones and not escaping and hero.wz == 0:
+            at_bones = true
+            back_x = hero.wx
+            back_y = hero.wy
+            go Bones
+            return true
+    else: at_bones = false
     return false
 
 proc fallen() bank 4:
@@ -1481,13 +1506,23 @@ screen Fresco picture "knossos/fresco.png" data 1 bank 4:
         show_msg()
     after 500 or fire after 25: go Play
 
+# a hero's bones stepped on: their close-up (the owner's picture,
+# 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
+# YOU.", and back where he stood (Play: back_x, back_y)
+screen Bones picture "knossos/skeleton.png" data 1 bank 4:
+    enter:
+        set_msg(M_RESPECT)
+        m_shown = 255
+        show_msg()
+    after 500 or fire after 25: go Play
+
 # the victory: the owner's picture (Theseus out of the ruins, the
 # Minotaur's head raised, Ariadne running to him), kept in bank 0
 # the last life lost in the labyrinth (spikes, a pit): the owner's
 # picture (a hero's bones by a column, his crested helmet, his shield),
 # a quarter of the screen, kept in bank 1 (the room's pictures' and the
-# songs': room there)
-screen Lost picture "knossos/lost.png" data 0 music death_m bank 4:
+# songs': room there; bank 0's for the labyrinth)
+screen Lost picture "knossos/lost.png" data 1 music death_m bank 4:
     color light_red on black
     text center 14, "MANY ENTERED..."
     text center 16, "STILL NO ONE MADE IT OUT"
