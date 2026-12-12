@@ -18,6 +18,10 @@ let source = {js|
   // window by __init (and a worker's by __initWorker), once webaudio.js has
   // taken them too, before any of the page's scripts
   const newPrivate = globalThis.__private, privateKeys = globalThis.__privateKeys;
+  // (the engine's SharedArrayBuffer, kept here: a page's global has none
+  // unless cross-origin isolated, its shared buffers still come, from a
+  // shared WebAssembly.Memory)
+  const SharedAB = globalThis.SharedArrayBuffer;
   const forgetPrivate = () => { delete globalThis.__private; delete globalThis.__privateKeys; };
   const privateNames = new Map();
   const privateName = k => { let s = privateNames.get(k); if (s === undefined) privateNames.set(k, s = newPrivate(k)); return s; };
@@ -3043,7 +3047,7 @@ let source = {js|
     decode(input, options) {
       let bytes = "";
       if (input !== undefined && input !== null) {
-        const b = input instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer)
+        const b = input instanceof ArrayBuffer || (SharedAB !== undefined && input instanceof SharedAB)
           ? new Uint8Array(input)
           : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : null;
         if (!b) throw new TypeError("TextDecoder.decode: not a buffer");
@@ -3620,7 +3624,7 @@ let source = {js|
     // (a detached buffer's: none, WebIDL's "get a copy of the bytes")
     const buffer = v instanceof ArrayBuffer ? v : ArrayBuffer.isView(v) ? v.buffer : null;
     if (buffer && buffer.detached) return new Uint8Array(0);
-    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && v instanceof SharedArrayBuffer)) return new Uint8Array(v.slice(0));
+    if (v instanceof ArrayBuffer || (SharedAB !== undefined && v instanceof SharedAB)) return new Uint8Array(v.slice(0));
     if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
     throw new TypeError(what + ": not a BufferSource");
   };
@@ -7906,7 +7910,7 @@ let source = {js|
       const sb = this, S = sb[$s];
       let bytes;
       // (a detached buffer: no bytes, as WebIDL has it)
-      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
+      if (data instanceof ArrayBuffer || (SharedAB !== undefined && data instanceof SharedAB)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
       else if (ArrayBuffer.isView(data)) bytes = data.buffer.detached === true ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else throw new TypeError("appendBuffer: not a BufferSource");
       // the prepare append algorithm
@@ -10873,6 +10877,10 @@ let source = {js|
   };
   g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)
   g.crossOriginIsolated = false;
+  // (and so no SharedArrayBuffer: the HTML Standard gives its constructor
+  // only to a cross-origin isolated realm, shared memory being a precise
+  // clock; a page that tests for it takes its other way. Atomics stays)
+  try { delete g.SharedArrayBuffer; } catch (e) {}
   g.closed = false; g.opener = null;
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
   // now and timeOrigin): entries of their interfaces, the buffer in time
