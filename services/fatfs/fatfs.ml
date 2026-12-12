@@ -127,13 +127,18 @@ let () =
 
 (* ---- the sectors, through a cache ----
 
-   Sectors read are kept (4096 of them, 2 MB; the oldest go first), so
-   that a file read twice, a directory looked up at every command (PATH)
-   or two readers of one file read the disk once. Writes go to the disk at
-   once (write-through) and to the cache. Missing sectors are read in runs:
+   Sectors read are kept (a 128th of the RAM, 2 MB to 64 MB; the oldest
+   go first), so that a file read twice, a directory looked up at every
+   command (PATH) or two readers of one file read the disk once: a
+   program started again is not read again (2 MB, all machines' before,
+   was less than one of them: the Pi 500 read its 2.4 MB bench from the
+   card at each start, mynos-yd80). Writes go to the disk at once
+   (write-through) and to the cache. Missing sectors are read in runs:
    one request for consecutive sectors, not one per sector. *)
 
-let cache_max = 4096
+let cache_max =
+  let ram_sectors = try (Mynos.process_stats 0).Mynos.resident * 8 with _ -> 0 in
+  max 4096 (min 131072 (ram_sectors / 128))
 let cache : (int, Bytes.t) Hashtbl.t = Hashtbl.create cache_max
 let cache_order : int Queue.t = Queue.create ()       (* oldest first *)
 let cache_hits = ref 0 and cache_misses = ref 0
@@ -892,6 +897,6 @@ let ticker () =
 
 let () =
   ignore (Thread.create ticker ());
-  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, service fs/1 as fatfs"
-               (if fat32 then 32 else 16) clusters cluster_bytes);
+  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, a cache of %d KB, service fs/1 as fatfs"
+               (if fat32 then 32 else 16) clusters cluster_bytes (cache_max / 2));
   Fs.serve "fatfs" handle
