@@ -186,6 +186,9 @@ let write_sectors lba b =
 let fat = Bytes.of_string (Block.read dev (base + reserved) fat_size)
 let fat_version = ref 0                 (* changes with every change of the FAT *)
 let dirty = Array.make fat_size false
+(* the same, as a list: the FAT of a 32 GB card is 7452 sectors, and a
+   walk of the array at every request took 0.7 ms (mynos-yd80) *)
+let dirty_list : int list ref = ref []
 
 let eoc = if fat32 then 0x0FFFFFFF else 0xFFFF
 let is_end c = if fat32 then c >= 0x0FFFFFF8 else c >= 0xFFF8
@@ -202,17 +205,17 @@ let set_fat c v =
       ((u16 fat (4 * c + 2) land 0xF000) lor ((v lsr 16) land 0x0FFF))
   end else set_u16 fat (2 * c) v;
   incr fat_version;
-  dirty.((if fat32 then 4 else 2) * c / bps) <- true
+  let i = (if fat32 then 4 else 2) * c / bps in
+  if not dirty.(i) then begin dirty.(i) <- true; dirty_list := i :: !dirty_list end
 
 (* write the changed sectors of the FAT to every copy *)
 let flush_fat () =
-  Array.iteri (fun i d ->
-      if d then begin
-        let s = Bytes.sub fat (i * bps) bps in
-        for k = 0 to nfats - 1 do write_sectors (reserved + k * fat_size + i) s done;
-        dirty.(i) <- false
-      end)
-    dirty
+  List.iter (fun i ->
+      let s = Bytes.sub fat (i * bps) bps in
+      for k = 0 to nfats - 1 do write_sectors (reserved + k * fat_size + i) s done;
+      dirty.(i) <- false)
+    (List.sort_uniq compare !dirty_list);
+  dirty_list := []
 
 let next_free = ref 2
 
@@ -846,7 +849,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     try
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ -> ()
-       | _ -> if !pending <> [] || Array.exists Fun.id dirty then sync ());
+       | _ -> if !pending <> [] || !dirty_list <> [] then sync ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
       | Fs.Close fd -> ignore (owned (r ~fd ())); Hashtbl.remove descs fd
