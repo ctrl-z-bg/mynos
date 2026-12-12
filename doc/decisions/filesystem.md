@@ -320,6 +320,32 @@ to fatfs by name); the services check their callers.
   calls` shows them before the requests they lead to. A mark is at most
   56 bytes (the kernel's event, `TRACE_DATA`): a long path's is cut.
 
+## The cost of the check (mynos-ewyy.4, measured 2026-12-12)
+
+The owner asked what the file services' check of their callers
+(Fsguard, proposal A) costs. `tools/bench-fsguard.sh`: `tests/bench`
+on a tmpfs file and a fatfs file, x86-64 under KVM, the whole system
+booted, the median of five runs of 500 opens and 500 stats:
+
+| | open and close, tmpfs | stat, tmpfs | open and close, fatfs | stat, fatfs |
+|---|---|---|---|---|
+| the system's namespace | 15.1 us | 23.4 us | 74.2 us | 97.9 us |
+| a namespace of its own (`ns new`) | 15.4 us | 24.4 us | 74.0 us | 85.4 us |
+| confined (`ns -p task`) | 20.5 us | 29.7 us | 78.0 us | 90.2 us |
+
+A program of the system's namespace (nearly all of them) pays one
+system call (`ns_of`, 0.08 us) a request: within the noise. A namespace
+of its own, not confined, pays a second (the generation) and a lookup:
+within the noise too (fatfs's stats vary by 10% between runs). A
+confined program pays about 5 us an open or a stat on tmpfs (a third
+more) and 4 us on fatfs (5%): the name cleaned and compared with its
+folders in the service, and its own longer table in libmynos (these
+runs do not tell the two apart). Only an agent's tasks are confined.
+ipcd reads a proxy's messages only for a confined caller
+(`Fsguard.confined`): the others pass as they are. Spawn (814-917 us)
+does not move. (The whole system's opens cost more than the minimal
+boot's of decision 5, 10.9 us: compare within one table.)
+
 ## The RAM disk in folders (mynos-ewyy.9)
 
 The owner, trying the branch (2026-12-12): `ls /` listed the RAM disk

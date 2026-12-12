@@ -4957,4 +4957,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   test RAM disks); `PATH=/usr/local/bin:/bin:/sbin`,
   `OCAMLLIB=/lib/ocaml`; 215 names rewritten in 61 files.
   `mynos-lib/ocaml`'s media rules name `gfx.cmi` and `display.cmi`.
+- **2026-12-12** — A shell starts in the user's home: `sh -l`, a login
+  shell, for the console (init.rc) and the Terminal; the manual's
+  prompts are `mynos:/home/user$`. After the RAM disk's folders: the
+  OCaml shell's library is `/lib/ocaml`, the tour's lessons name
+  `bin/hello.byte` and the others, sh's crashed-package check is
+  `/usr/local/pkg`'s. The suite: the GUI tests' disks get the local
+  repository's url again (since step 2 `mmd ::/local/pkg` failed and the
+  chain stopped: pkg fetched GitHub's Studio, of `/disk`), top's check
+  takes a processor's worth on one or two processors, ssh-keygen and
+  A's session waited for. Whole suite on the three after the folders and
+  sh -l, then lanes b, d, g, h on the three: green. Fsguard's cost
+  measured (`tools/bench-fsguard.sh`, the decision's "The cost of the
+  check"): nothing measurable outside a fence, about 5 us an open on
+  tmpfs inside one; ipcd decodes only a confined caller's messages.
 

@@ -5308,3 +5308,30 @@ root, one directory to look in) spreads into every program that names a
 file; a decision about a hierarchy should say what happens to the
 files already there. And a hand-written dependency list is only as
 right as its last edit: a comment's change is enough to find out.
+
+## 2026-12-12 — A test that installed the wrong Studio
+
+**Symptom.** After the RAM disk's folders, the second GUI test's Studio
+never made `/home/user/studio`; Run ended "exit code 127" (ocamlrun: no
+such file). Studio started by hand in a demo made its folder at once.
+
+**Diagnosis.** A screenshot kept by the test (SHOTS, now passed to the
+suite's container by `run-tests-all.sh`) showed Studio's status line:
+`/disk/studio/hello.ml`. The Studio installed was GitHub's, built from
+`main`, where `/disk` still is. The test writes the local repository's
+address in the disk's `/local/pkg/url` after `mmd ::/local/pkg && ...`;
+since step 2 the test disks have that folder (`tools/disk-folders.sh`),
+`mmd` failed, the chain stopped, no url was written, and pkg used its
+default, GitHub.
+
+**Cause.** A setup step's failure hidden by `&&` inside one container
+command, whose status nobody looked at; a fallback (the published
+repository) that made the test still install *a* Studio.
+
+**Fix.** `{ mmd ... || true; } && mcopy url`, in both GUI tests.
+
+**Lesson.** A test that can reach the outside world should fail, not
+fall back, when its own server is not used: the right package from the
+wrong place passes until the two differ. And a screenshot settles in
+seconds what logs only hint at.
+
