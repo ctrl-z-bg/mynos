@@ -292,6 +292,11 @@ static int pifb = 0;                     /* the screen is a Pi's (or a PC's firm
    arch/x86_64/fbcon.c), through the same call: its mode is the
    firmware's, fixed (op 3 says it), the session at that size */
 static int pifb_fixed = 0;
+/* a Pi 5 whose firmware gave no screen at boot (the display off then: it
+   sets one up only if it finds one): displayd stays, and asks again at
+   each session's start, so that gui works once the display is on
+   (mynos-lm9z) */
+static int pifb_late = 0;
 #if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
@@ -341,14 +346,77 @@ static void pifb_blank(int on)
   if (mynos_piDevices() & MYNOS_PI_RP1) return;
   mynos_piFirmware(b, sizeof b);
 }
+
+/* ---- a Pi 5's firmware's display interface (its device tree's
+   /firmwarekms, "raspberrypi,rpi-firmware-kms-2712": Linux's
+   vc4_firmware_kms.c): its displays, their modes and its limits asked,
+   only logged; the first step towards planes and modes set by MyNOS
+   (mynos-lm9z) ---- */
+
+/* one property tag: v its nbuf words (nin of them the request), the
+   answer in place. The answer's length, or < 0: -2 no mailbox, -3 the
+   message refused, -4 the tag not answered (not known) */
+static int fw_tag(unsigned int tag, unsigned int * v, int nbuf, int nin)
+{
+  unsigned int b[48];
+  int i;
+  if (nbuf > 40) return -1;
+  b[0] = (nbuf + 6) * 4; b[1] = 0; b[2] = tag; b[3] = nbuf * 4; b[4] = nin * 4;
+  for (i = 0; i < nbuf; i++) b[5 + i] = i < nin ? v[i] : 0;
+  b[5 + nbuf] = 0;
+  if (mynos_piFirmware(b, (nbuf + 6) * 4) != 0) return -2;
+  for (i = 0; i < nbuf; i++) v[i] = b[5 + i];
+  if (b[1] != 0x80000000u) return -3;
+  if (!(b[4] & 0x80000000u)) return -4;
+  return (int)(b[4] & 0x7FFFFFFF);
+}
+
+static void fkms_probe(void)
+{
+  static const int ids[] = { 2, 7 };       /* HDMI0's and HDMI1's numbers */
+  unsigned int v[40];
+  int r, n, i;
+  if (!(mynos_piDevices() & MYNOS_PI_RP1)) return;
+  v[0] = 0;
+  r = fw_tag(0x40013, v, 1, 0);            /* GET_NUM_DISPLAYS */
+  n = r >= 0 ? (int)v[0] : 0;
+  mynos_log("displayd: firmware KMS: %d displays (answer %d)\n", n, r);
+  for (i = 0; i < n && i < 8; i++) {
+    v[0] = i;
+    r = fw_tag(0x40016, v, 1, 1);          /* GET_DISPLAY_ID */
+    mynos_log("displayd: firmware KMS: display %d is %d (answer %d)\n", i, (int)v[0], r);
+  }
+  v[0] = v[1] = 0;
+  r = fw_tag(0x40018, v, 2, 0);            /* GET_DISPLAY_CFG: max pixel clocks */
+  mynos_log("displayd: firmware KMS: pixel clocks at most %u, %u (answer %d)\n", v[0], v[1], r);
+  for (i = 0; i < 2; i++) {
+    int k;
+    for (k = 0; k < 9; k++) v[k] = 0;
+    v[0] = ids[i];
+    r = fw_tag(0x40017, v, 9, 9);          /* GET_DISPLAY_TIMING: struct set_timings */
+    mynos_log("displayd: firmware KMS: display %d: %u kHz, %ux%u, h %u %u %u, v %u %u %u, %u Hz, vic %u, flags %x (answer %d)\n",
+              ids[i], v[1], v[2] & 0xFFFF, v[4] >> 16, v[2] >> 16, v[3] & 0xFFFF, v[3] >> 16,
+              v[5] & 0xFFFF, v[5] >> 16, v[6] & 0xFFFF, v[7] & 0xFFFF, v[0] >> 16, v[8], r);
+    for (k = 0; k < 34; k++) v[k] = 0;
+    v[1] = ids[i];
+    r = fw_tag(0x30023, v, 34, 2);         /* GET_EDID_BLOCK_DISPLAY: block 0 */
+    mynos_log("displayd: firmware KMS: display %d: EDID %08x %08x %08x %08x, status %u (answer %d)\n",
+              ids[i], v[2], v[3], v[4], v[5], v[1], r);
+  }
+}
+static int pi5_screenless(void) { return (mynos_piDevices() & MYNOS_PI_RP1) != 0; }
 #else
 static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
+static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 #endif
 #else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
+static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
 static int pifb16;
@@ -1815,7 +1883,15 @@ static void start_session(int w, int h)
     pthread_mutex_lock(&lock);
   }
   if (active) return;
-  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
+  if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
+    int fw, fh;
+    if (pifb_size(&fw, &fh) != 0) {
+      mynos_log("displayd: still no screen from the Pi's firmware\n");
+      return;
+    }
+    w = fw; h = fh;
+    vram = (unsigned long)fw * fh * 4;
+  } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -2926,7 +3002,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
-  case 7: END(); start_session(1024, 768); reply_unit(ch); break;   /* start */
+  case 7:                                          /* start */
+    END();
+    start_session(1024, 768);
+    if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
+    else reply_unit(ch);
+    break;
   case 14: {                                       /* sizes */
     static const int usual[][2] = {
       { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 },
@@ -3325,6 +3406,7 @@ int main(void)
   load_font(0, FONT);
   load_font(1, FONT_BOLD);
   load_logo();
+  fkms_probe();
 
   if (bga_get(0) >= 0xB0C0 && bga_get(0) <= 0xB0CF && (lfb = find_lfb())) {
     /* the video memory, all of it (its size in 64 KB, register 10; 8 MB
@@ -3355,6 +3437,13 @@ int main(void)
       mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
       igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
     }
+  } else if (pi5_screenless()) {
+    pifb = 1;
+    pifb_fixed = 1;
+    pifb_late = 1;
+    lfb = 0;
+    vram = 64UL << 20;
+    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): asked again at each gui\n");
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */

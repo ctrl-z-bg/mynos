@@ -32,6 +32,8 @@
 type entry = {
   respawn : bool; io : bool; ns : bool; argv : string list;
   provides : string;              (* the service it is a provider of; "": none *)
+  native : string option;         (* a package's program pkg optimize compiled:
+                                     run in place of its bytecode *)
 }
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("init: " ^ s)) fmt
@@ -43,13 +45,13 @@ let parse_line line =
   match words with
   | [] -> None
   | w :: _ when w.[0] = '#' -> None
-  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; ns = false; argv; provides = "" }
-  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; ns = false; argv; provides = "" }
+  | "start" :: (_ :: _ as argv) -> Some { respawn = false; io = false; ns = false; argv; provides = ""; native = None }
+  | "driver" :: (_ :: _ as argv) -> Some { respawn = false; io = true; ns = false; argv; provides = ""; native = None }
   | "namespaces" :: (_ :: _ as argv) ->
-    Some { respawn = false; io = false; ns = true; argv; provides = "" }
-  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; ns = false; argv; provides = "" }
+    Some { respawn = false; io = false; ns = true; argv; provides = ""; native = None }
+  | "respawn" :: (_ :: _ as argv) -> Some { respawn = true; io = false; ns = false; argv; provides = ""; native = None }
   | "provide" :: provides :: (_ :: _ as argv) ->
-    Some { respawn = false; io = false; ns = false; argv; provides }
+    Some { respawn = false; io = false; ns = false; argv; provides; native = None }
   | _ -> log "init.rc: cannot read %S" line; None
 
 let read_config file =
@@ -68,15 +70,18 @@ let program_file prog =
     | Some f -> f
     | None -> prog
 
-(* start an entry: its pid, or None *)
-let start e =
+(* start an entry: its pid, or None. A package's program compiled by pkg
+   optimize runs native, its bytecode if that cannot start *)
+let rec start e =
   let argv =
-    match e.argv with
-    | prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
-    | argv -> argv in
+    match e.native, e.argv with
+    | Some opt, _ :: args -> opt :: args
+    | _, prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
+    | _, argv -> argv in
   match Mynos.spawn ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
   | pid ->
-    log "started %s (pid %d)" (describe e) pid;
+    log "started %s (pid %d)%s" (describe e) pid
+      (match e.native with Some opt -> " as " ^ opt | None -> "");
     (* mountd: its name before the next program, which may open a path
        (3 s at most) *)
     if e.ns then begin
@@ -88,6 +93,9 @@ let start e =
       wait 300
     end;
     Some pid
+  | exception Mynos.Error (_, code) when e.native <> None ->
+    log "cannot start %s: %s: its bytecode" (Option.get e.native) (Mynos.error_name code);
+    start { e with native = None }
   | exception Mynos.Error (_, code) ->
     log "cannot start %s: %s" (describe e) (Mynos.error_name code); None
 
@@ -204,7 +212,8 @@ let power_service () =
 type service = {
   name : string;                  (* its program's file, without .byte; a
                                      provider's: the service it provides *)
-  entry : entry;
+  mutable entry : entry;          (* (a package's: its native program as found
+                                     at the last refresh) *)
   package : string;               (* "": init.rc's *)
   mutable pid : int;              (* 0: not running *)
   mutable wanted : bool;          (* false: not to be started again by itself *)
@@ -245,6 +254,22 @@ let launch s =
 
 let services_dir = "/usr/local/pkg/services"
 
+(* /usr/local/pkg/N/P.byte's native program, if pkg optimize compiled package
+   N (its installed file's fourth line "native", which an install, an
+   upgrade or pkg optimize -u take away): /usr/local/bin/P.opt, which the
+   package's commands run too (pkg.ml) *)
+let native_program e =
+  match String.split_on_char '/' (List.hd e.argv) with
+  | [ ""; "usr"; "local"; "pkg"; n; file ] when Filename.check_suffix file ".byte" ->
+    let opt = "/usr/local/bin/" ^ Filename.chop_suffix file ".byte" ^ ".opt" in
+    let marked =
+      match In_channel.with_open_text ("/usr/local/pkg/" ^ n ^ "/installed") In_channel.input_lines with
+      | _ :: _ :: _ :: "native" :: _ -> true
+      | _ -> false
+      | exception Sys_error _ -> false in
+    if marked && Sys.file_exists opt then Some opt else None
+  | _ -> None
+
 (* /usr/local/pkg/services/*.rc: each package's services, as start or provide
    lines of programs in /usr/local/pkg; anything else (a driver: the io
    privilege) is refused *)
@@ -264,6 +289,7 @@ let read_packages () =
                  && not (List.mem ".." (String.split_on_char '/' (List.hd e.argv))) in
         if not ok then log "%s: refused (start or provide, a program in /usr/local/pkg, only)" (describe e);
         ok)
+    |> List.map (fun s -> { s with entry = { s.entry with native = native_program s.entry } })
 
 (* whose the name is already: the system's, or another package's. A
    service has several providers only if init.rc says it may: the name is
@@ -302,9 +328,15 @@ let refresh () =
   let found = read_packages () and choices = read_choices () in
   locked (fun () ->
       by_hand := choices;
-      let same a b = a.package = b.package && a.entry = b.entry in
+      let same a b =
+        a.package = b.package && { a.entry with native = None } = { b.entry with native = None } in
       services := List.filter (fun s ->
           s.package = "" || s.pid <> 0 || List.exists (same s) found) !services;
+      (* (pkg optimize, or -u, since: its next start as it says now) *)
+      List.iter (fun s ->
+          match List.find_opt (same s) found with
+          | Some f when s.package <> "" -> s.entry <- f.entry
+          | _ -> ()) !services;
       List.filter_map (fun s ->
           if List.exists (same s) !services then None
           else match taken s with

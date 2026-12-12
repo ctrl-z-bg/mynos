@@ -42,19 +42,25 @@ let () =
          | Some _ as sz -> (sz, args = [ s ])
          | None -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2)
       | _ -> prerr_endline "usage: gui [WIDTHxHEIGHT [once] | sizes | stop | check]"; exit 2 in
+    (* the session at 1024 x 768 (or the screen's own size); refused (a
+       Pi 5 whose firmware has no screen): said, and no session *)
+    let start d =
+      match Display.call d Display.Start with
+      | () -> ()
+      | exception Ipc.Remote_error (_, m) -> Printf.eprintf "gui: %s\n%!" m; exit 1 in
     (match Display.connect () with
      | exception Mynos.Error _ ->
        prerr_endline "gui: no display service (displayd: QEMU's standard VGA is needed)";
        exit 1
      | d ->
        (match size with
-        | None | Some (1024, 768) -> Display.call d Display.Start
+        | None | Some (1024, 768) -> start d
         | Some (w, h) ->
           (match Display.call d (Display.Start_at (w, h)) with
            | () -> ()
            | exception Ipc.Remote_error (_, m) ->
              Printf.eprintf "gui: %dx%d: %s; 1024x768\n%!" w h m;
-             Display.call d Display.Start));
+             start d));
        if keep then
          (try Out_channel.with_open_bin saved (fun oc ->
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)

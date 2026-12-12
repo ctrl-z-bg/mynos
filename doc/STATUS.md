@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-11
+Last updated: 2026-12-12
 
 ---
 
@@ -4971,4 +4971,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   measured (`tools/bench-fsguard.sh`, the decision's "The cost of the
   check"): nothing measurable outside a fence, about 5 us an open on
   tmpfs inside one; ipcd decodes only a confined caller's messages.
-
+- **2026-12-12** — The System window, a recording's call between two
+  processes of one row too long for the window (studio(60), which
+  served calls, beside memrofsd among the services): the row scrolled to
+  show both when they fit, the server otherwise; an end still out of
+  sight ends at its row's arrow tab, its name above the kernel there
+  (the arrows went past the window's right edge). Lane d passes.

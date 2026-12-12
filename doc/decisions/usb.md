@@ -90,16 +90,21 @@ set for them); 96 ms of them stay queued, 768 packets, the ring of
 
 ### 4b. Cameras are their own process, `uvcd`
 
-uvcd claims a USB Video Class camera's interfaces, reads its YUY2 sizes
-and rates, and answers `camera/1` (mynos_camera.h) for mediad, as
+uvcd claims a USB Video Class camera's interfaces, reads its YUY2 and
+MJPEG sizes and rates, and answers `camera/1` (mynos_camera.h) for mediad, as
 `tests/camera/testcam` does: mediad's open chooses the size (the camera's
 own, the smallest that covers the one asked for) and the rate (the
 nearest), agreed with the camera (UVC's probe and commit); then, while
 mediad wants pictures, the setting whose packets carry what the camera
 said it sends, a framed stream, pictures put together by their headers
 (one with a packet lost or the wrong size dropped), YUY2 turned into
-I420. Not wanted: setting 0. MJPEG, many cameras' larger sizes, waits
-for a JPEG decoder in it.
+I420. Not wanted: setting 0. A size in both formats is YUY2's if it has
+the rate asked for (nothing to decode), else MJPEG's if faster (many
+cameras' larger sizes: USB 2 carries 1280x720 YUY2 at 10 a second, MJPEG
+at 30): each picture a JPEG, its Huffman tables put back when left out
+(the standard's, as UVC's MJPEG payload means), decoded by stb_image
+(services/uvc/mjpeg.c). The EasyCamera's 1280x720 so: 23.9 ms a picture
+on an x86-64 VM; 640x360 YUY2 stays what mediad gets.
 
 ### 5. USB audio is its own process, `uaudiod`; soundd still mixes
 
