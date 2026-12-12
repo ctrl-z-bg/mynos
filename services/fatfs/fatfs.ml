@@ -6,10 +6,16 @@
 
    FAT16 and FAT32, as made by mkfs.fat; directories; 8.3 names (with the
    lower-case flags of Windows NT) and VFAT long names, read and written.
-   The whole FAT is kept in memory and written back (to every copy) after
-   each change; the sectors read are cached (2 MB, write-through), missing
-   ones read in runs, and an open file keeps its cluster chain while the
-   FAT does not change. File times come from the clock read at boot. *)
+   The whole FAT is kept in memory. Data goes to the disk when it is
+   written, only the sectors it is in; the FAT's changed sectors (to
+   every copy) and the files' entries go before any request but a read, a
+   write or a seek (a close, an open, a listing), during writes once a
+   second, and a second after the last write: a power cut leaves a file
+   as it was a second before, the disk consistent (sync, below). The
+   sectors read are cached (a 128th of the RAM, 2 MB to 64 MB,
+   write-through), missing ones read in runs, and an open file keeps its
+   cluster chain while the FAT does not change. File times come from the
+   clock read at boot. *)
 
 (* ---- protocol: flags and errors as in Fs ---- *)
 
