@@ -55,8 +55,40 @@ let () =
           | None -> a, 0 in
         let addr = off + match int_of_string_opt a with Some n -> n | None ->
           (match List.assoc_opt a syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ a)) in
-        Some (int_of_string f, addr, int_of_string v)
+        (* the byte a number, or a symbol's value (a scene's number:
+           zt_scene_NAME) *)
+        let v = match int_of_string_opt v with Some n -> n | None ->
+          (match List.assoc_opt v syms with Some n -> n | None -> failwith ("POKES: no symbol " ^ v)) in
+        Some (int_of_string f, addr, v)
       | _ -> None) (List.filter (( <> ) "") (String.split_on_char ' ' (env "POKES"))) in
+  (* PEEKS (with SYM): "SYMBOL[+N][&MASK] …", bytes of memory watched over
+     the run (a test's "expect peek:" lines, the test build then the game
+     itself, no log in it): its value after the first frame and each other
+     it takes, "peek: SYMBOL… V at FRAME" (the logs' events, read from memory);
+     g_zt_scene the scene's name, "scene: NAME at FRAME" (the build's zt_scene_NAME) *)
+  let peeks = List.filter (( <> ) "") (String.split_on_char ' ' (env "PEEKS")) |> List.map (fun w ->
+      let w0 = w in
+      let w, mask = match String.index_opt w '&' with
+        | Some i -> String.sub w 0 i, int_of_string (String.sub w (i + 1) (String.length w - i - 1))
+        | None -> w, 0xFF in
+      let a, off = match String.index_opt w '+' with
+        | Some i -> String.sub w 0 i, int_of_string (String.sub w (i + 1) (String.length w - i - 1))
+        | None -> w, 0 in
+      let addr = off + match int_of_string_opt a with Some n -> n | None ->
+        (match List.assoc_opt a syms with Some n -> n | None -> failwith ("PEEKS: no symbol " ^ a)) in
+      w0, addr, mask, ref (-1)) in
+  let scene_names = List.filter_map (fun (n, v) ->
+      if String.length n > 9 && String.sub n 0 9 = "zt_scene_" then Some (v, String.sub n 9 (String.length n - 9)) else None) syms in
+  let seen = Buffer.create 256 in
+  let watch f =
+    List.iter (fun (w, a, mask, last) ->
+        let v = Spectrum.peek m Emu_proto.Cpu a land mask in
+        if v <> !last then begin
+          last := v;
+          if w = "g_zt_scene" then
+            Printf.bprintf seen "scene: %s at %d\n" (match List.assoc_opt v scene_names with Some n -> n | None -> string_of_int v) f
+          else Printf.bprintf seen "peek: %s %d at %d\n" w v f
+        end) peeks in
   let dbg = Buffer.create 256 in
   let held = ref [] in
   let wav = Buffer.create (if env "WAV" <> "" then 1 lsl 20 else 0) in
@@ -106,6 +138,7 @@ let () =
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
     run_frame ();
+    watch f;
     if tearing && Spectrum.torn m > 0 then begin
       torn := !torn + Spectrum.torn m; incr torn_frames; if !torn_first = 0 then torn_first := f end;
     if sound then begin
@@ -185,4 +218,5 @@ let () =
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
+  print_string (Buffer.contents seen);
   String.split_on_char '\n' (Buffer.contents dbg) |> List.iter (fun l -> if l <> "" then print_endline ("log: " ^ l))

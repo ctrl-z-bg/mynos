@@ -39,6 +39,12 @@
 ; backwards, their bits reversed, its first byte counted from the other
 ; end; the crop's x and its mirrored x swapped). The bits reversed by a
 ; table at the start of each figure bank (the compiler's).
+;
+; A frame the same as an earlier one (a pose shown again) is kept once:
+; its entry gives the earlier one's bytes. With S.turn() its byte 6 has
+; bit 1 set: those bytes are mirrored as the earlier frame is turned (a
+; sheet's same pictures turned together, as its own order turns them),
+; each frame its own crop.
 
 ;@@ zf_vars
 ;@deps zt_bank_vars
@@ -625,6 +631,9 @@ zf_blit:
     ld a,(iy+4)
     ld (zf_h),a
     ld a,(iy+6)
+;@if ZFTURN
+    and 1                   ; (bit 1: its bytes another frame's, zf_turn)
+;@endif
     ld (zf_nom),a           ; (no mask: drawn by OR)
     ld a,(iy+0)             ; its bank (its copies' table is there)
     call zf_map
@@ -1077,6 +1086,9 @@ zf_turn:
     ld c,(iy+8)
     ld (iy+8),a
     ld (iy+7),c
+    ld a,(iy+6)             ; its bytes another frame's (the same picture,
+    and 2                   ; kept once): mirrored as that one is turned
+    jp nz,.frn
     ld a,(iy+3)
     ld ixh,a                ; IXH: its bytes a line
     ld a,(iy+4)

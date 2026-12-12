@@ -583,6 +583,8 @@ let every_syms : sym list ref = ref []
 (* draw … first: the bytes of the display list kept out of the rotation *)
 let keep_bytes = ref 0
 let scenes : scene_info list ref = ref []
+(* the screens' pictures kept so far: (file, data bank) -> its label *)
+let shared_pics : ((string * int) * string) list ref = ref []
 let hidden name t = { sname = name; label = "g_" ^ name; sty = t; owner = ""; init = None; rom = [] }
 let zt_scene = hidden "zt_scene" U8
 let zt_next = hidden "zt_next" U8
@@ -789,7 +791,17 @@ let fig_layout ~second_screen =
       let shifts = shf land 127 in
       List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
     let frames = Array.of_list !fig_frames in
-    let order = List.sort (fun i j -> compare (size_of frames.(j)) (size_of frames.(i))) (List.init (Array.length frames) Fun.id) in
+    (* a frame the same as one before it (its bytes, its width and lines,
+       its copies, mask or not: a pose shown again) kept once, its entry
+       the other's bytes; with S.turn(), flagged (byte 6's bit 1): those
+       bytes mirrored as the first of them is turned, each its own crop *)
+    let dup_of = Array.make (Array.length frames) (-1) and first = Hashtbl.create 64 in
+    Array.iteri (fun k (wb, h, shf, copies, _, _, _) ->
+        match Hashtbl.find_opt first (wb, h, shf, copies) with
+        | Some j -> dup_of.(k) <- j
+        | None -> Hashtbl.add first (wb, h, shf, copies) k) frames;
+    let order = List.sort (fun i j -> compare (size_of frames.(j)) (size_of frames.(i)))
+        (List.filter (fun k -> dup_of.(k) < 0) (List.init (Array.length frames) Fun.id)) in
     let bank_of = Array.make (Array.length frames) 0 in
     ignore (open_bank ());
     List.iter (fun k ->
@@ -814,8 +826,9 @@ let fig_layout ~second_screen =
             Buffer.add_char t '\n') copies) order;
     let entries = Buffer.create 1024 in
     Array.iteri (fun k (wb, h, shf, _, x0, y0, xm) ->
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(k) k wb h (shf land 127)
-          (shf lsr 7) xm x0 y0) frames;
+        let j = if dup_of.(k) < 0 then k else dup_of.(k) in
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(j) j wb h (shf land 127)
+          ((shf lsr 7) lor (if j <> k && !fig_turn then 2 else 0)) xm x0 y0) frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
@@ -978,6 +991,7 @@ let scrollers : scroller list ref = ref []
    the floor up, each layer by rows) *)
 type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : string list; i_rooms : string list;
                   i_flat : bool list;          (* a block flat: drawn before the objects *)
+                  i_inset : int list;          (* a block's solid square that much inside its cell, each side (inset N) *)
                   i_faces : (int * int * string) list;   (* the painted blocks (after the others): their base, side (0 left, 1 right), face (12 lines of 2 bytes) *)
                   i_shifts : int;              (* its objects' shifted copies: 8, or 4 (each 2 pixels) *)
                   i_pics : (string * (int * int * int * int * int * string)) list;   (* bytes a line, lines, pixels, footprint, base, data *)
@@ -1061,10 +1075,15 @@ let iso_rom (_, i) =
   if i.i_faces <> [] then begin
     Buffer.add_string b "zi_faces:\n";
     List.iteri (fun k (base, side, _) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_face_%d\n" base side k)) i.i_faces;
-    List.iteri (fun k (_, _, d) -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
+    (* (a face the same as one before it: its bytes, shared) *)
+    List.iteri (fun k (_, _, d) ->
+        match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with
+        | Some j when j < k -> Buffer.add_string b (Printf.sprintf "zi_face_%d equ zi_face_%d\n" k j)
+        | _ -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
   end;
+  (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
-                         (String.concat "" (List.map (fun f -> if f then ",1" else ",0") i.i_flat)));
+                         (String.concat "" (List.map2 (fun f k -> Printf.sprintf ",%d" ((if f then 1 else 0) lor (k lsl 1))) i.i_flat i.i_inset)));
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
     (* (once: a mirror's entry its picture's, its width's top bit set) *)
@@ -2047,9 +2066,16 @@ and iso_call sc line w m args =
   | "free", [ x; y; z; bw; bd; bh ] ->
     mk (Rt ("zi_free", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd; "l", u8 bh ])) U8
   | "cell", [ cx; cy; cz ] -> mk (Rt ("zi_cellat", [ "a", u8 cx; "b", u8 cy; "c", u8 cz ])) U8
+  (* face_at(b): where painted block b's face is (24 bytes: line k / 2's
+     two, the leftmost pixel the top bit), drawn so the next time its
+     block is: a face the game paints (a sign drawn from its state) *)
+  | "face_at", [ bk ] -> mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
+  (* blocked(k): the solid square the last free found in the way (a block's
+     cell, or less if it is inset): x from, x to, y from, y to (k 0 to 3) *)
+  | "blocked", [ k ] -> mk (Rt ("zi_hitat", [ "a", u8 k ])) U8
   | "floor", [ x; y; z; bw; bd ] ->
     mk (Rt ("zi_floor", [ "a", u8 x; "b", u8 y; "c", u8 z; "d", u8 bw; "e", u8 bd ])) U8
-  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
+  | _ -> err line "%s.%s: an iso world has draw(room), place(k, picture, x, y, z), hide(k), update(), free(x, y, z, w, d, h), floor(x, y, z, w, d), cell(cx, cy, cz), blocked(k), face_at(b), set(cx, cy, cz, b), clear(b), refresh(cx, cy, cz, k)" w m
 
 (* the world's methods (LIBRARY §L1): start, flags_at, span_v, span_h, tile_at *)
 and world_call sc line w m args =
@@ -3114,7 +3140,16 @@ and stmt sc (st : Syntax.stmt) : st list =
        [ SIf (cond sc over, stmt sc { st with s = Assign (target, { e = Int m; at = line }) }, set) ]
      | _ -> set)
   | If (arms, els) ->
-    List.fold_right (fun (c, b) rest -> [ SIf (cond sc c, block b, rest) ]) arms (block els)
+    (* a condition known at build time (a const): only its arm compiled,
+       the others not even elaborated (a debug log in them not kept) *)
+    let rec arms_of = function
+      | [] -> block els
+      | (c, b) :: rest ->
+        let ce = cond sc c in
+        (match ce.k with
+         | K n -> if n <> 0 then block b else arms_of rest
+         | _ -> [ SIf (ce, block b, arms_of rest) ]) in
+    arms_of arms
   | While (c, b) -> [ SWhile (cond sc c, stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
   | Loop b -> [ SLoop (stmts { sc with loop_depth = sc.loop_depth + 1 } b) ]
   | Repeat (n, b) ->
@@ -3736,11 +3771,24 @@ let load_iso line (w : Syntax.world) =
      the face's own lines 1 to 12, the slope its: each two across a line
      lower), after the others (the engine paints it over BASE as it is
      drawn: 24 bytes, not a block's 224) *)
-  let all = List.map (fun (n, rows) -> match String.split_on_char ' ' n |> List.filter (( <> ) "") with
+  (* "… inset N" (1 to 7): a block solid only in the square N units inside
+     its cell on each side (a column's shaft, a jar: the walkers come as
+     near as it is drawn) *)
+  let insets = Hashtbl.create 8 in
+  let all = List.map (fun (n, rows) ->
+      let ws = String.split_on_char ' ' n |> List.filter (( <> ) "") in
+      let ws = match List.rev ws with
+        | k :: "inset" :: (_ :: _ as r) ->
+          let k = match int_of_string_opt k with Some k when k >= 1 && k <= 7 -> k
+                                               | _ -> err line "%s: block %s inset N: 1 to 7, not %s" bfile (List.nth (List.rev r) 0) k in
+          Hashtbl.replace insets (List.nth (List.rev r) 0) k; List.rev r
+        | _ -> ws in
+      match ws with
       | [ n ] -> ((n, false), rows), None
       | [ n; "flat" ] -> ((n, true), rows), None
       | [ n; "face"; b; ("left" | "right" as sd) ] -> ((n, false), rows), Some (b, if sd = "left" then 0 else 1)
-      | _ -> err line "%s: block NAME [flat], or block NAME face BASE left|right, not block %s" bfile n) (List.rev !blocks) in
+      | [ n; "flat" ] when Hashtbl.mem insets n -> err line "%s: block %s: flat or inset, not both" bfile n
+      | _ -> err line "%s: block NAME [flat] [inset N], or block NAME face BASE left|right, not block %s" bfile n) (List.rev !blocks) in
   let rec plain_first seen_face = function
     | [] -> ()
     | (((n, _), _), None) :: _ when seen_face -> err line "%s: block %s after a painted block: the painted ones last" bfile n
@@ -3959,6 +4007,8 @@ let load_iso line (w : Syntax.world) =
   { i_x = nx; i_y = ny; i_z = nz; i_attr = attr; i_blocks = List.map (fun (_, r) -> picture r) blocks;
     i_rooms = List.mapi cells rooms;
     i_flat = List.map (fun ((_, f), _) -> f) blocks @ List.map (fun ((_, b), _, _) -> snd (fst (List.nth blocks (b - 1)))) faces;
+    i_inset = (let ins ((n, _), _) = Option.value (Hashtbl.find_opt insets n) ~default:0 in
+               List.map ins blocks @ List.map (fun ((_, b), _, _) -> ins (List.nth blocks (b - 1))) faces);
     i_faces = List.map (fun ((_, b), side, d) -> (b, side, d)) faces; i_pics = pics; i_shifts = iso_shifts;
     i_tops = (if !tops_out = [] then List.map (fun _ -> (255, 0)) pics else !tops_out);
     i_top = (match List.assoc_opt "top" w.wopts with
@@ -5171,7 +5221,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
-  scenes := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
@@ -6569,14 +6619,6 @@ let check (decls : Syntax.decl list) : game =
            clearing, before its lines); other machines: not yet *)
         let picture = match List.assoc_opt "picture" sd.sopts with
           | Some (Some { e = Str f; _ }) when String.starts_with ~prefix:"zx" !build_target ->
-            let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
-            let label = "t_pic_" ^ sd.scname in
-            (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
-               last attribute, decompressed into place by zx_dzx0 (the
-               screen cleared just before, the zeros cost a few bytes) *)
-            let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
-            define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
-                                                rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
             let dbank = match List.assoc_opt "data" sd.sopts with
               | Some (Some e) ->
                 let b = int_of 0 (eval [] e) in
@@ -6584,11 +6626,27 @@ let check (decls : Syntax.decl list) : game =
                 if !bank7 then err 0 "screen %s … data %d: not with the second screen (bank 7)" sd.scname b;
                 check_bank 0 ("screen " ^ sd.scname ^ " … data") b; bank_in 0 b
               | _ -> sbank in
+            (* a picture two screens show (the same file, its data in the
+               same bank) kept once: the second reads the first's *)
+            let fresh = not (List.mem_assoc (f, dbank) !shared_pics) in
+            let label = match List.assoc_opt (f, dbank) !shared_pics with
+              | Some l -> l
+              | None ->
+                let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+                let label = "t_pic_" ^ sd.scname in
+                (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
+                   last attribute, decompressed into place by zx_dzx0 (the
+                   screen cleared just before, the zeros cost a few bytes) *)
+                let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
+                define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
+                                                    rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
+                shared_pics := ((f, dbank), label) :: !shared_pics;
+                label in
             if dbank <> sbank then begin
-              banked := (dbank, label) :: !banked;
+              if fresh then banked := (dbank, label) :: !banked;
               [ SExpr (mk (Rt ("zx_dzx0_far", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16; "a", mk (K (phys_bank dbank)) U8 ])) Void) ]
             end else begin
-              if sbank > 0 then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
+              if sbank > 0 && fresh then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
               [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
             end
           | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target

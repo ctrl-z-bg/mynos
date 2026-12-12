@@ -13,7 +13,8 @@
 #   unless the game says "# expect vram too fast"; "# frames: N" and
 #   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
 #   starts another run of the same ROM with its own frames, keys, expects;
-#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
+#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut; on
+#   the Spectrum BYTE may be a symbol too: zt_scene_NAME, a scene);
 #   "# on: MACHINES" keeps a scenario to those machines (msx, zx: all of
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
@@ -22,6 +23,10 @@
 #   held so from that frame (up, down, left, right, fire; none: let go);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
+#   "# expect peek: SYMBOL[+N][&MASK] V": on the Spectrum, that byte (its
+#   bits in MASK) was V at some frame (run_zx's PEEKS), and "# expect
+#   scene: NAME" that scene was shown: a game's events read from its
+#   memory, with no log in the build (the test build the game itself);
 #   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
 #   by run_rom as they change (periods, volumes, channels on, samples);
 # - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by

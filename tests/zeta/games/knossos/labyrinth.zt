@@ -12,7 +12,7 @@
 # middle. Each room keeps a byte (cell): its east door (EAST) and its
 # south one (SOUTH; the west and north doors its neighbours'), and its
 # distance in rooms from the Minotaur (the low six bits: the sound's
-# hint, and the way to him, the H key: the door to a nearer room).
+# hint, and the way to him: the door to a nearer room).
 #
 # A room's furnishings (as Filmation's rooms: a block here, a pit there)
 # are made again each time it is built, from the seed and its number:
@@ -42,11 +42,28 @@ const UNSEEN = 63                           # its distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 22                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 23                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 3
+const GATE_HIL = 29                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 30                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 31                         # (the west wall, an east doorway)
+const GATE_LOR = 32
+const SIGN_N = 33                           # the signs (painted by the game): the north wall's, the west's
+const SIGN_W = 34
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
+const ALTAR = 22                            # Hermes's, with its wings (mynos-4zav.26)
+# the cells seen right behind a cell off the cross (QUART x QUART: x - 1,
+# y - 1, both, on its side of the cross), right in front of it; those by a
+# cell of the cross (behind and in front); the front row (x or y 5: the
+# low front walls cover what lies flat there). For furnish: nothing hidden
+# behind a column, nothing flat behind a larnax, a jar or a lamp, no
+# spikes or pit by anything solid (it would seem to stand in it)
+const BEHIND: rom u16[] = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456] bank 0
+const FRONT: rom u16[] = [50, 32, 200, 128, 32, 0, 128, 0, 12800, 8192, 51200, 32768, 8192, 0, 32768, 0] bank 0
+const NEARX: rom u16[] = [0x62, 0x4600, 0x230, 0xC40] bank 0
+const FROW = 0xF888
 const BIT16: rom u16[] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
 
 var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a test's poke: this one)
@@ -59,11 +76,34 @@ var top_x: u8 = 255                         # furnish's first larnax free on top
 var top_y: u8 = 0
 var top_z: u8 = 0
 var used: u16 = 0                           # furnish's cells taken (QUART x QUART)
+var shade: u16                          # behind something solid: nothing flat there
+var near: u16                           # by something solid: no spikes, no pit
+var clear: u16                          # by something flat: nothing solid (the jar, the lamp)
+var solid: u16                          # a column or a larnax there
+var altar_room: u8 = 255                    # Hermes's altar's room (mynos-4zav.26)
+var idol_room: u8 = 255                     # the room whose jar holds his idol (255: none)
+var jar_x: u8 = 255                         # the room furnished last: its jar's cell (255: none)
+var jar_y: u8 = 0
+var alt_x: u8 = 255                         # its altar's (255: none)
+var alt_y: u8 = 0
 var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[3]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
 var md: u8[64]                              # (labyrinth's scratch: each room's distance to the nearest chosen)
 var foe: u8 = 0                             # the Minotaur's kind: 0 as he always was
+# the gates (mynos-4zav.25): each shut in a door on the way in, its lever
+# in a room near it, reached with the later gates shut
+const NLOCKS = 2
+var lock_room: u8[2]                        # the room before each gate (255 none)
+var lock_way: u8[2]                         # its door there: 1 west, 3 north
+var lever_room: u8[2]                       # each lever's room
+var pulled: u8 = 0                          # the levers pulled, a bit each
+# each room's part in them (and the courtyard's, 64: none), looked up as
+# rooms are built and walked: bits 0-1 gate k + 1 here (its room before
+# it), 2-3 beyond gate k + 1, 4-5 lever k + 1 here; 6 this room's gate
+# north (else west), 7 the gate it is beyond north
+var gate_of: u8[65]
+var path_n: u8 = 0                          # (labyrinth's: the way in's length)
 
 # the labyrinth made (came[] its scratch: the walk's stack, the search's
 # queue). The labyrinth's procedures all in bank 0, the home's second
@@ -112,22 +152,37 @@ proc labyrinth() bank 0:
     if cell[35] & UNSEEN > cell[lair] & UNSEEN: lair = 35
     if cell[36] & UNSEEN > cell[lair] & UNSEEN: lair = 36
     search(lair)
-    # the frescoes: a third of the way in, and anywhere
+    # the way in, from the entrance to him (md[0 .. path_n]: scratch till
+    # the labryses; the gates' too)
     let f: u8 = ENTRANCE
-    let steps: u8 = (cell[ENTRANCE] & UNSEEN) // 3
-    if steps == 0: steps = 1
-    for i in 0 .. steps:
+    path_n = 0
+    while f != lair:
+        md[path_n] = f
+        path_n += 1
         let w: u8 = way(f)
         if w == 1: f -= 1
         elif w == 2: f += 1
         elif w == 3: f -= N
-        elif w == 4: f += N
-    fresco_room[0] = f
+        else: f += N
+    md[path_n] = lair
+    # the frescoes: a third of the way in, and anywhere
+    let steps: u8 = path_n // 3
+    if steps == 0: steps = 1
+    fresco_room[0] = md[steps]
     for k in 1 .. FRESCOES: fresco_room[k] = 255
     for k in 1 .. FRESCOES:
         let o: u8 = rand(64)
         while o == ENTRANCE or o == lair or has_fresco(o): o = (o + 1) & 63
         fresco_room[k] = o
+    gates()
+    # Hermes's altar (mynos-4zav.26): anywhere but the entrance, his
+    # chamber, a gate's rooms and a fresco's; his idol (below) in the jar
+    # farthest from it
+    let a: u8 = rand(64)
+    while a == ENTRANCE or a == lair or gate_of[a] != 0 or has_fresco(a): a = (a + 1) & 63
+    altar_room = a
+    idol_room = 255
+    let fj: u8 = 0
     # the labryses: each in the room farthest from the others and the
     # entrance (rooms apart, across and down), the farther from him the
     # better; on a larnax (came[r]: 1 if the room has one free on top)
@@ -136,6 +191,9 @@ proc labyrinth() bank 0:
         if r != ENTRANCE and r != lair:
             furnish(r, false)
             if top_x != 255: came[r] = 1
+            if jar_x != 255 and r != altar_room and apart(r, altar_room) > fj:
+                fj = apart(r, altar_room)
+                idol_room = r
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
     for r in 0 .. 64: md[r] = apart(r, ENTRANCE)
@@ -165,7 +223,175 @@ proc labyrinth() bank 0:
     foe = (base >> 4) & 3
     for r in 0 .. 65: came[r] = 0
     seed(ticks)
-    log "labyrinth {} lair {} foe {}", base, lair, foe
+
+# the gates (mynos-4zav.25; art/maze.py the same): NLOCKS doors on the
+# way in, each going north or west (in the back wall of the room before
+# it, its sign seen), a third and two thirds of the way (or the next such
+# door on); each its lever in a room within 2 across and down, off the way
+# in, reached with its gate shut (the earlier ones open: their levers are
+# reached before), the farthest walk; the earlier levers still reached
+# with it shut too. None found: no gate (lock_room 255). A gate shut is
+# its door's bit cleared, search() the walks (md[]: the way in, scratch
+# till the labryses); no random number taken
+proc gates() bank 0:
+    for r in 0 .. 65: gate_of[r] = 0
+    let n: u8 = path_n
+    let i: u8 = 0
+    for k in 0 .. NLOCKS:
+        lock_room[k] = 255
+        let s: u8 = (k + 1) * n // (NLOCKS + 1)
+        if i < s: i = s
+        while i < n and lock_room[k] == 255:
+            let a: u8 = md[i]
+            let b: u8 = md[i + 1]
+            if b + 1 == a or b + N == a:
+                lock_room[k] = a
+                lock_way[k] = 1
+                let v: u8 = k + 1
+                if b + N == a:
+                    lock_way[k] = 3
+                    v = v | 0x40
+                if place_lever(k, n):
+                    let l: u8 = lever_room[k]
+                    gate_of[a] = gate_of[a] | v
+                    gate_of[b] = gate_of[b] | ((v & 3) << 2) | ((v & 0x40) << 1)
+                    gate_of[l] = gate_of[l] | (v << 4)
+                else: lock_room[k] = 255
+            i += 1
+    search(lair)
+
+# gate k shut (its door's bit cleared), or open again: the bit, EAST of
+# the room west of it or SOUTH of the room north of it
+proc set_gate(k: u8, on: bool) bank 0:
+    asm:
+        ld a,{k}
+        ld e,a
+        ld d,0
+        ld hl,{&lock_room}
+        add hl,de
+        ld c,(hl)
+        ld hl,{&lock_way}
+        add hl,de
+        ld a,(hl)
+        ld b,{EAST}
+        dec c
+        cp 1
+        jr z,.w
+        ld b,{SOUTH}
+        ld a,c
+        sub {N} - 1
+        ld c,a
+        .w:
+        ld e,c
+        ld hl,{&cell}
+        add hl,de
+        ld a,{on}
+        or a
+        ld a,b
+        jr z,.open
+        cpl
+        and (hl)
+        ld (hl),a
+        jr .end
+        .open:
+        or (hl)
+        ld (hl),a
+        .end:
+
+# lever k's room (the way in md[0 .. n]): the farthest walk from its
+# gate's room (a), that gate shut, within 2 across and down, off the way
+# in, not the entrance, his room or lever 0's; false if none, or an
+# earlier lever cut off
+var lv_a: u8                                # (place_lever's: the gate's room, the way's length, the best)
+var lv_n: u8
+var lv_r: u8
+proc place_lever(k: u8, n: u8) -> bool bank 0:
+    lv_a = lock_room[k]
+    lv_n = n
+    set_gate(k, true)
+    search(lv_a)
+    lv_r = 255
+    lever_room[k] = 255
+    asm:
+        ld c,0                  ; C: the best walk
+        ld b,0                  ; B: the room
+        .r:
+        ld hl,{&cell}
+        ld e,b
+        ld d,0
+        add hl,de
+        ld a,(hl)
+        and {UNSEEN}
+        cp {UNSEEN}
+        jr z,.next
+        cp c
+        jr c,.next
+        jr z,.next
+        ld e,a                  ; E: its walk
+        ld a,b
+        cp {ENTRANCE}
+        jr z,.next
+        ld a,{lair}
+        cp b
+        jr z,.next
+        ld a,({&lever_room})
+        cp b
+        jr z,.next
+        ; within 2 across and down of the gate's room
+        ld a,{lv_a}
+        ld d,a
+        and 7
+        ld l,a
+        ld a,b
+        and 7
+        sub l
+        add a,2
+        cp 5
+        jr nc,.next
+        ld a,d
+        rrca
+        rrca
+        rrca
+        and 31
+        ld l,a
+        ld a,b
+        rrca
+        rrca
+        rrca
+        and 31
+        sub l
+        add a,2
+        cp 5
+        jr nc,.next
+        ; off the way in
+        ld hl,{&md}
+        ld a,{lv_n}
+        inc a
+        ld d,a
+        .p:
+        ld a,(hl)
+        cp b
+        jr z,.next
+        inc hl
+        dec d
+        jr nz,.p
+        ld c,e
+        ld a,b
+        ld ({&lv_r}),a
+        .next:
+        inc b
+        ld a,b
+        cp 64
+        jr nz,.r
+    lever_room[k] = lv_r
+    let ok: bool = lv_r != 255
+    if ok and k > 0:
+        set_gate(0, true)
+        search(ENTRANCE)
+        ok = cell[lever_room[0]] & UNSEEN != UNSEEN
+        set_gate(0, false)
+    set_gate(k, false)
+    return ok
 
 # md[] kept: room m chosen
 proc nearest(m: u8) bank 0:
@@ -260,6 +486,8 @@ proc way(r: u8) -> u8 bank 0:
 # else only top_x, top_y, top_z: its first larnax free on top, 255 none)
 proc furnish(r: u8, put: bool) bank 0:
     top_x = 255
+    jar_x = 255
+    alt_x = 255
     bones = false
     if r == lair:
         if put:
@@ -270,65 +498,100 @@ proc furnish(r: u8, put: bool) bank 0:
         return
     if r == ENTRANCE: return
     seed(base + u16(r) * 251)
+    # (the floor kept clear before a lever (1, 4), a gate's sign (2, 1) or
+    # (1, 2): mynos-4zav.25)
+    let g: u8 = gate_of[r]
     used = 0
+    if g & 0x30 != 0: used = 0x100
+    if g & 3 != 0: used = used | (0x02 if g & 0x40 != 0 else 0x10)
     let fr: bool = has_fresco(r)
     if fr:
         # the fresco: nothing tall before it (the cells off the cross under it)
-        used = 0xCC
+        used = used | 0xCC
         if put:
             for k in 0 .. 3:
                 palace.set(4 + k, 0, 2, FRESCO + k)
                 palace.set(4 + k, 0, 1, FRESCO + 3 + k)
-            log "fresco"
-    # columns: none, one or two
+    # columns: none, one or two (first: what is behind them kept empty;
+    # none before the middle, the scroll's place, nor before a lever)
+    shade = 0
+    near = 0
+    clear = 0
+    solid = 0
     let n: u8 = rand(4)
     if n == 3: n = 1
+    let keep: u16 = 0x400
+    if g & 0x30 != 0: keep = 0x3600
     for i in 0 .. n:
-        let c: u8 = free()
-        if put:
-            palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
-            palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
-            palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
-    # larnakes, up to three, some stacked
+        let c: u8 = free(keep)
+        if c != 255:
+            marks(c, 41)
+            if put:
+                palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
+                palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
+                palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
+    # Hermes's altar: in sight, before the rest (seek: its place)
+    if r == altar_room:
+        let c: u8 = free(shade | near)
+        if c != 255:
+            marks(c, 42)
+            alt_x = QUART[c & 3]
+            alt_y = QUART[c >> 2]
+            if put: palace.set(alt_x, alt_y, 0, ALTAR)
+    # larnakes, up to three, some stacked (none right behind another, nor
+    # right before one: its labrys in sight)
     n = rand(5)
     if n > 1: n -= 1
     for i in 0 .. n:
-        let c: u8 = free()
+        let c: u8 = free(shade | near)
         let z: u8 = 0
         if rand(10) < 3: z = 1
-        if put:
-            palace.set(QUART[c & 3], QUART[c >> 2], 0, LARNAX)
-            if z == 1: palace.set(QUART[c & 3], QUART[c >> 2], 1, LARNAX)
-        if top_x == 255:
-            top_x = QUART[c & 3]
-            top_y = QUART[c >> 2]
-            top_z = z
-    # spikes and pits, up to two
+        if c != 255:
+            marks(c, 42)
+            if put:
+                palace.set(QUART[c & 3], QUART[c >> 2], 0, LARNAX)
+                if z == 1: palace.set(QUART[c & 3], QUART[c >> 2], 1, LARNAX)
+            if top_x == 255:
+                top_x = QUART[c & 3]
+                top_y = QUART[c >> 2]
+                top_z = z
+    # spikes and pits, up to two: in sight, by nothing solid
     n = rand(4)
     if n > 0: n -= 1
     for i in 0 .. n:
-        let c: u8 = free()
+        let c: u8 = free(shade | near | FROW)
         let b: u8 = SPIKES if rand(2) == 0 else 0
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
-    # now and then one across the ways, to be jumped
+        if c != 255:
+            marks(c, 20)
+            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+    # now and then one across the ways, to be jumped (by nothing solid)
     if rand(4) == 0:
         let c: u8 = rand(4)
         let b: u8 = SPIKES if rand(2) == 0 else 0
-        if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
+        if NEARX[c] & solid == 0:
+            clear = clear | NEARX[c]
+            if put: palace.set(CROSS_X[c], CROSS_Y[c], 0, b)
     # decorations (mynos-4zav.23), after the rest (the rooms as they were):
-    # a hero's bones on the floor in a room of three, a storage jar and a
-    # lamp in one of four each, in cells off the cross still free
+    # a hero's bones on the floor in a room of three (in sight), a storage
+    # jar and a lamp in one of four each (before nothing flat), in cells
+    # off the cross still free
     if rand(3) == 0:
-        bones = true
-        let c: u8 = free()
+        let c: u8 = free(shade | FROW)
         let b: u8 = SKELETON + rand(2)
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+        if c != 255:
+            bones = true
+            marks(c, 16)
+            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
     if rand(4) == 0:
-        let c: u8 = free()
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, PITHOS)
+        let c: u8 = free(clear | shade)
+        if c != 255:
+            marks(c, 2)                     # (the lamp not hidden behind it)
+            jar_x = QUART[c & 3]
+            jar_y = QUART[c >> 2]
+            if put: palace.set(jar_x, jar_y, 0, PITHOS)
     if rand(4) == 0:
-        let c: u8 = free()
-        if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
+        let c: u8 = free(clear | shade)
+        if c != 255 and put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
@@ -336,9 +599,71 @@ proc furnish(r: u8, put: bool) bank 0:
     # (the random numbers random again: the stones, the remarks)
     seed(ticks)
 
-# a cell off the middle cross not taken yet (its number in QUART x QUART)
-proc free() -> u8 bank 0:
+# the masks a thing put at cell c changes, by k's bits: from the cells
+# behind it, used (1), shade (2), clear (4); from those before it, near
+# (8), clear (16); solid, its own (32)
+proc marks(c: u8, k: u8) bank 0:
+    asm:
+        ld a,{c}
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,{FRONT}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        push bc
+        ld hl,{BEHIND}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        ld a,{k}
+        ld hl,{&used}
+        rra
+        call c,.or
+        ld hl,{&shade}
+        rra
+        call c,.or
+        ld hl,{&clear}
+        rra
+        call c,.or
+        pop bc
+        ld hl,{&near}
+        rra
+        call c,.or
+        ld hl,{&clear}
+        rra
+        call c,.or
+        rra
+        ret nc
+        ld hl,{BIT16}
+        add hl,de
+        ld c,(hl)
+        inc hl
+        ld b,(hl)
+        ld hl,{&solid}
+        .or:
+        push af
+        ld a,(hl)
+        or c
+        ld (hl),a
+        inc hl
+        ld a,(hl)
+        or b
+        ld (hl),a
+        pop af
+        ret
+
+# a cell off the middle cross not taken yet, nor in m (its number in
+# QUART x QUART; 255: none)
+proc free(m: u16) -> u8 bank 0:
     let c: u8 = rand(16)
-    while used & BIT16[c] != 0: c = (c + 1) & 15
-    used = used | BIT16[c]
-    return c
+    let t: u16 = used | m
+    for k in 0 .. 16:
+        if t & BIT16[c] == 0:
+            used = used | BIT16[c]
+            return c
+        c = (c + 1) & 15
+    return 255

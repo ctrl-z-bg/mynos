@@ -9,8 +9,11 @@ def ybot(x): return 27 - half(x)
 def ftop(x): return 12 + half(x)       # a flat block (the floor): ftop..ybot
 
 def grid(): return [['.'] * 32 for _ in range(28)]
-def out(name, g, flat=False):
-    return 'block %s%s\n' % (name, ' flat' if flat else '') + '\n'.join(''.join(r) for r in g) + '\n'
+# inset N: solid only in the square N units inside its cell each side (the
+# walkers come as near as it is drawn): a round one's half-width r pixels
+# is r sqrt 2 units across (16 the cell's), a square one's r
+def out(name, g, flat=False, inset=0):
+    return 'block %s%s%s\n' % (name, ' flat' if flat else '', ' inset %d' % inset if inset else '') + '\n'.join(''.join(r) for r in g) + '\n'
 
 def solid(top, left, right):
     """top(x, y), left(x, h), right(x, h): 'X' or '-' inside each face; h:
@@ -334,6 +337,47 @@ def lamp():
     for (x, y) in ((15, 6), (16, 6), (15, 7), (16, 5)): g[y][x] = '-'
     return g
 
+# Hermes's altar (mynos-4zav.26, the owner's: a solid block, as altars
+# are, wings standing out from its sides): a block narrower than the cell
+# (x 9..22), its top dark and rimmed, its lit face ink with a moulding,
+# the other hatched; a wing from each upper side, rising out to the
+# cell's edges, its feathers notched (solid: the block, inset 1)
+ALTAR_WING = [
+    "XX..........",
+    "XXX.........",
+    ".XXX........",
+    "X-XXX.......",
+    "XX-XXX......",
+    ".XX-XXX.....",
+    "X.XX-XXX....",
+    "XX.XX-XXX...",
+    ".XX.XX-XXX..",
+    "X.XX.XX-XXX.",
+    "XX.XX.XX-XXX",
+    ".XX.XX.XXXXX",
+    "..XX.XX.XXXX",
+    "....XX.XXXXX",
+    "......XXXXX.",
+]
+def altar():
+    g = grid()
+    cx, hw, ty, body = 15.5, 7, 15, 8
+    hh = hw / 2
+    for x in range(9, 23):
+        d = abs(x + .5 - cx) / hw
+        yt = int(round(ty - hh * (1 - d))); yn = int(round(ty + hh * (1 - d)))
+        for y in range(yt, yn + 1):
+            g[y][x] = 'X' if y in (yt, yn) or x in (9, 22) else '-'
+        for y in range(yn + 1, yn + body + 1):
+            k = y - yn
+            edge = (y == yn + body) or x in (9, 22)
+            if x < 16: g[y][x] = '-' if k == 2 and not edge else 'X'
+            else: g[y][x] = 'X' if edge or k == 2 or y % 2 else '-'
+    for j, row in enumerate(ALTAR_WING):
+        for i, c in enumerate(row):
+            if c != '.': g[j][i] = c; g[j][31 - i] = c
+    return g
+
 # the spikes: Lore's, drawn by hand (cones on a slab)
 SPIKES = '''block spikes flat
 ................................
@@ -372,25 +416,26 @@ print(out('ashlar', ashlar))
 print(out('slab', floor(), True))
 print(SPIKES)
 print(out('larnax', larnax))
-print(out('column', shaft(4.5, 5.5)))
-print(out('capital', capital()))
+print(out('column', shaft(4.5, 5.5), inset=4))        # 7.8 across
+print(out('capital', capital(), inset=2))              # its abacus 11 square
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
 print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
-print(out('shaft', shaft(5.5, 6.5)))
+print(out('shaft', shaft(5.5, 6.5), inset=3))         # 9.2
 print(out('grass', grass(), True))
 print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
 print(out('horns', horns()))
 print(out('thread_sw', thread_turn('sw'), True))
 print(out('thread_se', thread_turn('se'), True))
-# decorations (mynos-4zav.23): 18 to 21 (labyrinth.zt's SKELETON, PITHOS,
-# LAMP), before the painted ones (the engine wants those last)
+# decorations (mynos-4zav.23): 18 to 22 (labyrinth.zt's SKELETON, PITHOS,
+# LAMP, ALTAR), before the painted ones (the engine wants those last)
 print(out('skeleton', skeleton(), True))
 print(out('skeleton_r', skeleton(True), True))
-print(out('pithos', pithos()))
-print(out('lamp', lamp()))
+print(out('pithos', pithos(), inset=3))                # 10.7
+print(out('lamp', lamp(), inset=4))                    # 7.8 (its foot, its bowl)
+print(out('altar', altar(), inset=1))                  # 22: Hermes's (14 across, its wings not solid)
 # the bull-leaping fresco (art/fresco.py): painted on six ashlars' left
 # faces (the north wall's, as seen), three across, two courses: 16 x 12
 # each, the engine painting them over the ashlar as it draws them
@@ -400,3 +445,33 @@ for row, course in ((0, 't'), (12, 'b')):
     for k, part in enumerate('lmr'):
         print('block fresco_%s%s face ashlar left' % (course, part))
         print('\n'.join(r[16 * k:16 * k + 16] for r in FR[row:row + 12]) + '\n')
+
+# the gates (mynos-4zav.25): a bronze portcullis shut in a doorway, painted
+# on the two ashlars that close it (z 1 and 2: the upper course first),
+# the dark beyond between its bars: on the north wall's left faces, on the
+# west wall's right ones (and a front wall's low doorway, its lower course
+# on the face seen); its bars, two crossbars, their spiked feet
+def gate():
+    g = [['-'] * 16 for _ in range(24)]
+    for x in range(16): g[0][x] = 'X'
+    for y in range(1, 24):
+        for x in (1, 2, 5, 6, 9, 10, 13, 14):
+            g[y][x] = 'X' if x in (1, 5, 9, 13) else ('X' if y % 4 == 0 else '-')
+    for by in (5, 15):
+        for x in range(16):
+            g[by][x] = 'X'
+            g[by + 1][x] = 'X' if x % 2 == 0 else '-'
+    for x in (1, 5, 9, 13):
+        g[22][x] = 'X'; g[23][x] = 'X'; g[23][x + 1] = '-'
+    return [''.join(r) for r in g]
+GT = gate()
+for side in ('left', 'right'):
+    for half, rows in (('hi', GT[:12]), ('lo', GT[12:])):
+        print('block gate_%s%s face ashlar %s' % (half, side[0], side))
+        print('\n'.join(rows) + '\n')
+# the signs beside a shut gate: painted by the game (knossos.zt's sign():
+# palace.face), a map of the rooms round it; blank here
+for side in ('left', 'right'):
+    print('block sign_%s face ashlar %s' % (side[0], side))
+    print('\n'.join(['-' * 16] * 12) + '\n')
+

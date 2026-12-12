@@ -7,11 +7,16 @@
 import sys
 
 N, ENTRANCE, LABS = 8, 63, 8
+NLOCKS = 2
 EAST, SOUTH, UNSEEN = 64, 128, 63
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
-SKELETON, PITHOS, LAMP = 18, 20, 21
+SKELETON, PITHOS, LAMP, ALTAR = 18, 20, 21, 22
 QUART = [1, 2, 4, 5]
 CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
+BEHIND = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456]
+FRONT = [50, 32, 200, 128, 32, 0, 128, 0, 12800, 8192, 51200, 32768, 8192, 0, 32768, 0]
+NEARX = [0x62, 0x4600, 0x230, 0xC40]
+FROW = 0xF888
 
 class Rng:
     def __init__(self): self.s = 0xACE1
@@ -85,9 +90,18 @@ class Maze:
             o = g.randn(64)
             while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
             self.frescoes[k] = o
+        self.gates()
+        # Hermes's altar (labyrinth.zt's): anywhere but the entrance, his
+        # chamber, a gate's rooms, a fresco's; his idol in the jar farthest
+        a = g.randn(64)
+        while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 63
+        self.altar = a
+        self.idol = 255; fj = 0
         cand = [0] * 64
         for r in range(64):
-            if r not in (ENTRANCE, lair) and self.furnish(r)[1] is not None: cand[r] = 1
+            if r not in (ENTRANCE, lair):
+                if self.furnish(r)[1] is not None: cand[r] = 1
+                if self.jar and r != a and self.apart(r, a) > fj: fj, self.idol = self.apart(r, a), r
         labs = []
         md = [self.apart(r, ENTRANCE) for r in range(64)]
         for k in range(LABS):
@@ -108,6 +122,60 @@ class Maze:
             md = [min(md[r], self.apart(r, best)) for r in range(64)]
         self.scrolls = scrolls
         self.foe = (base >> 4) & 3
+    # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
+    # each north or west (in the back wall of the room before it), a third
+    # and two thirds of the way along (or the next such door on); each its
+    # lever's room reachable with the later gates shut, the earlier open,
+    # within 2 rooms across and down, off the way in, the farthest walk
+    def next(self, f): return {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}[self.way(f)]
+    def beyond(self, k): return self.lock[k] - (1 if self.lockw[k] == 1 else N)
+    def reach(self, f, mask):
+        md = [255] * 64; md[f] = 0; q = [f]; h = 0
+        while h < len(q):
+            r = q[h]; h += 1; ds = self.doors(r)
+            for k in range(1, 5):
+                if ds & (1 << (k - 1)) and (k != 4 or r < 56):
+                    m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[k]
+                    shut = any(mask & (1 << j) and self.lock[j] != 255 and {r, m} == {self.lock[j], self.beyond(j)} for j in range(NLOCKS))
+                    if md[m] == 255 and not shut: md[m] = md[r] + 1; q.append(m)
+        return md
+    def place_lever(self, k):
+        a = self.lock[k]; md = self.reach(a, 1 << k); best, far = 255, 0
+        for r in range(64):
+            if md[r] != 255 and r not in (a, ENTRANCE, self.lair) and r not in self.path \
+               and abs((r & 7) - (a & 7)) <= 2 and abs((r >> 3) - (a >> 3)) <= 2 and r not in self.lever[:k] and md[r] > far:
+                far, best = md[r], r
+        if best == 255: return False
+        self.lever[k] = best
+        for j in range(k):
+            if self.reach(ENTRANCE, (1 << (k + 1)) - 1 & ~((1 << j) - 1))[self.lever[j]] == 255: return False
+        return True
+    def gates(self):
+        self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
+        self.path = [ENTRANCE]
+        while self.path[-1] != self.lair: self.path.append(self.next(self.path[-1]))
+        n = len(self.path) - 1; at = 0
+        for k in range(NLOCKS):
+            i = max((k + 1) * n // (NLOCKS + 1), at)
+            while i < n:
+                f = self.path[i]; w = self.way(f)
+                if w in (1, 3):
+                    self.lock[k], self.lockw[k] = f, w
+                    if self.place_lever(k): at = i + 1; break
+                    self.lock[k] = 255; self.lever[k] = 255
+                i += 1
+            if self.lock[k] == 255: at = n
+    def gated(self, r):
+        for k in range(NLOCKS):
+            if self.lock[k] == 255: continue
+            if r in (self.lock[k], self.lock[k] - (1 if self.lockw[k] == 1 else N), self.lever[k]): return True
+        return False
+    def reserved(self, r):
+        u = 0
+        for k in range(NLOCKS):
+            if self.lever[k] == r: u |= 0x100                # the floor before the lever: (1, 4)
+            if self.lock[k] == r: u |= 0x02 if self.lockw[k] == 3 else 0x10   # before the sign: (2, 1), (1, 2)
+        return u
     def apart(self, r, m): return abs((r & 7) - (m & 7)) + abs((r >> 3) - (m >> 3))
     def doors(self, r):
         c = self.cell; d = 0
@@ -142,41 +210,71 @@ class Maze:
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
         g = Rng(); g.seed(self.base + r * 251)
-        used = [0xCC if r in self.frescoes else 0]
-        def free():
-            c = g.randn(16)
-            while used[0] & (1 << c): c = (c + 1) & 15
-            used[0] |= 1 << c
-            return c
-        items = []; top = None
+        used = [(0xCC if r in self.frescoes else 0) | self.reserved(r)]
+        # (labyrinth.zt's furnish: nothing hidden behind a column, nothing
+        # flat behind a larnax, a jar or a lamp, no spikes or pit by
+        # anything solid, nothing flat in the front row)
+        def free(m):
+            c = g.randn(16); t = used[0] | m
+            for _ in range(16):
+                if not t & (1 << c):
+                    used[0] |= 1 << c
+                    return c
+                c = (c + 1) & 15
+            return None
+        shade = near = clear = solid = 0
+        lever = any(self.lever[k] == r for k in range(NLOCKS))
+        items = []; top = None; self.jar = self.alt = None
         n = g.randn(4)
         if n == 3: n = 1
+        keep = 0x3600 if lever else 0x400
         for _ in range(n):
-            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            c = free(keep)
+            if c is None: continue
+            used[0] |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+            x, y = QUART[c & 3], QUART[c >> 2]
             items += [(x, y, 0, COLUMN), (x, y, 1, 11), (x, y, 2, 6)]
+        if r == getattr(self, 'altar', 255):
+            c = free(shade | near)
+            if c is not None:
+                shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+                self.alt = (QUART[c & 3], QUART[c >> 2]); items.append(self.alt + (0, ALTAR))
         n = g.randn(5, const=False)
         if n > 1: n -= 1
         for _ in range(n):
-            c = free(); x, y = QUART[c & 3], QUART[c >> 2]
+            c = free(shade | near)
             z = 1 if g.randn(10, const=False) < 3 else 0
+            if c is None: continue
+            shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
+            x, y = QUART[c & 3], QUART[c >> 2]
             items.append((x, y, 0, LARNAX))
             if z: items.append((x, y, 1, LARNAX))
             if top is None: top = (x, y, z)
         n = g.randn(4)
         if n > 0: n -= 1
         for _ in range(n):
-            c = free(); b = SPIKES if g.randn(2) == 0 else PIT
+            c = free(shade | near | FROW); b = SPIKES if g.randn(2) == 0 else PIT
+            if c is None: continue
+            clear |= BEHIND[c] | FRONT[c]
             items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         if g.randn(4) == 0:
             c = g.randn(4); b = SPIKES if g.randn(2) == 0 else PIT
-            items.append((CROSS_X[c], CROSS_Y[c], 0, b))
+            if not NEARX[c] & solid:
+                clear |= NEARX[c]
+                items.append((CROSS_X[c], CROSS_Y[c], 0, b))
         # decorations (labyrinth.zt's): bones, a jar, a lamp
         if g.randn(3, const=False) == 0:
-            c = free(); b = SKELETON + g.randn(2)
-            items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+            c = free(shade | FROW); b = SKELETON + g.randn(2)
+            if c is not None:
+                clear |= FRONT[c]
+                items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         for b in (PITHOS, LAMP):
             if g.randn(4) == 0:
-                c = free(); items.append((QUART[c & 3], QUART[c >> 2], 0, b))
+                c = free(clear | shade)
+                if c is not None:
+                    shade |= BEHIND[c]
+                    if b == PITHOS: self.jar = (QUART[c & 3], QUART[c >> 2])
+                    items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         return items, top
     def draw(self):
         out = []
@@ -205,4 +303,4 @@ if __name__ == '__main__':
                 print(s); print(m.draw()); break
     else:
         m = Maze(int(sys.argv[1]))
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol)
