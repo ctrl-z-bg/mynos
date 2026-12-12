@@ -73,15 +73,15 @@ A code works once, for ten minutes; five wrong tries spend it.
 On the MyNOS, once:
 
 ```
-mynos:/$ mkdir /etc/ipc
-mynos:/$ echo pc > /etc/ipc/name
+mynos:/home/user$ mkdir /etc/ipc
+mynos:/home/user$ echo pc > /etc/ipc/name
 ```
 
 (lower-case letters, digits, `-`: the others will reach it as
 `pc.mynos`). Then:
 
 ```
-mynos:/$ net join GYVS-Y6D4-Q9C9 100.68.75.28
+mynos:/home/user$ net join GYVS-Y6D4-Q9C9 100.68.75.28
 net: joining through 100.68.75.28 as pc...
 net: pc is 10.77.0.2/24 in the network; its members in /etc/hosts
 netd: wg0 up, 10.77.0.2/24, UDP port 49154, 1 peer
@@ -101,10 +101,10 @@ Or, in the graphical session, the **MyNOS network** window (Applications:
 **Check:**
 
 ```
-mynos:/$ net members
+mynos:/home/user$ net members
 10.77.0.1    hub
 10.77.0.2    pc
-mynos:/$ ping hub.mynos
+mynos:/home/user$ ping hub.mynos
 reply from 10.77.0.1: time 25 ms
 ```
 

@@ -457,7 +457,7 @@ on a bad system call.
 **Example**
 
 ```
-mynos:/$ child 7; echo status $?
+mynos:/home/user$ child 7; echo status $?
 spawn child 41 (parent 13): args [7]
 status 7
 ```
@@ -527,9 +527,9 @@ word `off` there, and it asks nobody.
 **Examples**
 
 ```
-mynos:/$ date
+mynos:/home/user$ date
 Mon 2026-12-07 14:20:31 UTC
-mynos:/$ date status
+mynos:/home/user$ date status
 by 1.pool.ntp.org, 312 s ago: the clock was 4860.217 s behind, and was set
 ```
 
@@ -710,7 +710,7 @@ Delete, Copy, Cut, Paste.
 **Example**
 
 ```
-mynos:/$ free
+mynos:/home/user$ free
 2012032 KB free
 ```
 
@@ -797,7 +797,7 @@ The Tour's third lesson watches it being born.
 **Example**
 
 ```
-mynos:/$ host example.com
+mynos:/home/user$ host example.com
 example.com has address 104.20.23.154
 ```
 
@@ -816,7 +816,7 @@ example.com has address 104.20.23.154
 **Example**
 
 ```
-mynos:/$ ifconfig
+mynos:/home/user$ ifconfig
 e0: 52:54:00:12:34:56
     address 10.0.2.15 netmask 255.255.255.0
     gateway 10.0.2.2 dns 10.0.2.3
@@ -954,7 +954,7 @@ The same messages go to the second serial port, as they always did.
 **Example**
 
 ```
-mynos:/$ log
+mynos:/home/user$ log
 Welcome to MyNOS - v2026.11-71dc1d2
 ...
 init: started fatfs.byte (pid 9)
@@ -1045,7 +1045,7 @@ protection against a copy changed on purpose.
 **Examples**
 
 ```
-mynos:/$ md5sum /home/user/kernel8.img
+mynos:/home/user$ md5sum /home/user/kernel8.img
 3f8e2c...  /home/user/kernel8.img
 ```
 
@@ -1188,7 +1188,7 @@ two seconds). `HOST` is an address or a name.
 **Examples**
 
 ```
-mynos:/$ ping 10.0.2.2 2
+mynos:/home/user$ ping 10.0.2.2 2
 reply from 10.0.2.2: time 0 ms
 reply from 10.0.2.2: time 0 ms
 ```
@@ -1338,13 +1338,13 @@ it says so and ends with status 1; a file it cannot play, with
 **Example**
 
 ```
-mynos:/$ play -t 440 500
-mynos:/$ play /home/user/hello.wav
-mynos:/$ play /home/user/song.mp3
-mynos:/$ play -s 90 /home/user/song.mp3
-mynos:/$ play /home/user/notes.txt
+mynos:/home/user$ play -t 440 500
+mynos:/home/user$ play /home/user/hello.wav
+mynos:/home/user$ play /home/user/song.mp3
+mynos:/home/user$ play -s 90 /home/user/song.mp3
+mynos:/home/user$ play /home/user/notes.txt
 play: /home/user/notes.txt: not a media type mediad plays
-mynos:/$ play -v 50
+mynos:/home/user$ play -v 50
 volume 50
 ```
 
@@ -1418,12 +1418,12 @@ with another sound system too); a Raspberry Pi has none yet.
 **Example**
 
 ```
-mynos:/$ record -i
+mynos:/home/user$ record -i
 a microphone, 44100 Hz, 2 channels; nobody records
-mynos:/$ record /home/user/voice.wav 5
+mynos:/home/user$ record /home/user/voice.wav 5
 record: recording into /home/user/voice.wav (44100 Hz, stereo)
 record: 5.0 s in /home/user/voice.wav
-mynos:/$ play /home/user/voice.wav
+mynos:/home/user$ play /home/user/voice.wav
 ```
 
 **See also** PLAY; appendix E, E.15; `doc/decisions/sound.md`.
@@ -1491,7 +1491,7 @@ back; that key goes to no program.
 **Example**
 
 ```
-mynos:/$ screensaver 5 15
+mynos:/home/user$ screensaver 5 15
 screensaver: the Labyrinth after 5 minutes, the screen off after 15
 ```
 
@@ -1517,8 +1517,8 @@ graphical session it says so and ends with status 1.
 **Example**
 
 ```
-mynos:/$ screenshot -d 5 /home/user/desk.png &
-mynos:/$ gui
+mynos:/home/user$ screenshot -d 5 /home/user/desk.png &
+mynos:/home/user$ gui
 ```
 
 **See also** GUI; chapter 10.
@@ -1587,6 +1587,7 @@ descriptions, and makes a form to call any of them.
 
 ```
 sh
+sh -l
 sh FILE [ARGUMENT...]
 sh -c COMMANDS
 ```
@@ -1595,8 +1596,10 @@ sh -c COMMANDS
 
 **Description** Without arguments, an interactive shell (this one).
 `sh FILE` runs a script, its arguments in `$1`, `$2`..., `$#`; `sh -c`
-runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `init` starts the console's `sh` and starts it again when
-it ends. Programs started by `sh -c CMD > FILE` write into `FILE` too.
+runs commands (`sh -c COMMANDS NAME ARGUMENT...`: `$0`, `$1`...). `sh -l`
+is a login shell: it starts in `$HOME` (`/home/user`); `init` starts the
+console's `sh -l` and starts it again when it ends, and a Terminal
+window runs one too. Programs started by `sh -c CMD > FILE` write into `FILE` too.
 A command that is a script whose first line is `#!PROGRAM ARGS` runs as
 `PROGRAM ARGS SCRIPT` and its arguments (`#!/bin/sh.byte`: a script of sh's;
 a package's commands, which tell themselves apart by the script's name);
@@ -1663,8 +1666,8 @@ variable set in the file stays set afterwards.
 **Example**
 
 ```
-mynos:/$ echo 'echo script $1 $#' > /tmp/s.sh
-mynos:/$ source /tmp/s.sh c
+mynos:/home/user$ echo 'echo script $1 $#' > /tmp/s.sh
+mynos:/home/user$ source /tmp/s.sh c
 script c 1
 ```
 
@@ -1847,7 +1850,7 @@ built, and the commit it was built from.
 **Example**
 
 ```
-mynos:/$ version
+mynos:/home/user$ version
 MyNOS 2026.11-71dc1d2
 ```
 
@@ -1904,7 +1907,7 @@ its file. The status is 1 if one of the names is neither.
 **Example**
 
 ```
-mynos:/$ which ls fetch
+mynos:/home/user$ which ls fetch
 ls: built in
 /bin/fetch.byte
 ```
@@ -1944,15 +1947,15 @@ the shell's).
 **Example**
 
 ```
-mynos:/$ wifi scan
+mynos:/home/user$ wifi scan
 scanning...
   NAME                               SIGNAL   CH  SECURITY
   home                              -48 dBm    6  WPA2
   cafe                              -71 dBm   11  open
-mynos:/$ wifi connect home 'my passphrase'
+mynos:/home/user$ wifi connect home 'my passphrase'
 connecting to home...
 connected to home (remembered in /etc/secrets/wifi.env); the address comes by DHCP (ifconfig)
-mynos:/$ wifi
+mynos:/home/user$ wifi
 connected to home (-48 dBm)
 ```
 

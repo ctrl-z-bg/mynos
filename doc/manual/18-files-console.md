@@ -220,7 +220,7 @@ reads at the first use of descriptor 0, 1 or 2 and opens. A pipeline
 file as input. A redirected program's output then goes to the file:
 
 ```
-mynos:/$ /home/user/hi.byte z > /tmp/o.txt; cat /tmp/o.txt
+mynos:/home/user$ /home/user/hi.byte z > /tmp/o.txt; cat /tmp/o.txt
 hello from pid 22, parent 13
 11 processes, up for 112.66 s
 argument 1: z
@@ -341,10 +341,10 @@ mode and the reads it waits in, and gives them back when the shell names
 it again (`fg`), which also continues it:
 
 ```
-mynos:/$ /home/user/worker.byte forever
+mynos:/home/user$ /home/user/worker.byte forever
 worker 18: GREETING=(none), args [forever]
 ^C
-mynos:/$ echo status $?
+mynos:/home/user$ echo status $?
 status 130
 ```
 

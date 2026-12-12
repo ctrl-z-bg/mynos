@@ -8,9 +8,9 @@ program with the event recorder.
 ![MyNOS Studio: a file built, its error underlined and listed in Problems](images/build-error.png)
 
 ```
-mynos:/$ pkg install studio
-mynos:/$ studio                     (or the menu's Applications)
-mynos:/$ studio /home/user/life.ml       (files to open)
+mynos:/home/user$ pkg install studio
+mynos:/home/user$ studio                     (or the menu's Applications)
+mynos:/home/user$ studio /home/user/life.ml       (files to open)
 ```
 
 Its files go in `/home/user/studio/` (the first program, `hello.ml`, New,

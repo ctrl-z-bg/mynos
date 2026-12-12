@@ -178,9 +178,9 @@ function that answers every request with the reply's own type. Its first
 argument, ignored here, is the caller (17.5).
 
 ```
-mynos:/$ /home/user/greeter.byte &
+mynos:/home/user$ /home/user/greeter.byte &
 [25]
-mynos:/$ /home/user/greeter.byte Ada
+mynos:/home/user$ /home/user/greeter.byte Ada
 Hello, Ada, from MyNOS!
 ```
 

@@ -38,7 +38,7 @@ they say `sh: no network (netd is not running)`.
 Type `ifconfig` at the prompt:
 
 ```
-mynos:/$ ifconfig
+mynos:/home/user$ ifconfig
 e0: 52:54:00:12:34:56
     address 10.0.2.15 netmask 255.255.255.0
     gateway 10.0.2.2 dns 10.0.2.3
@@ -55,7 +55,7 @@ QEMU segment: `doc/guides/remote-ipc.md`) write it in `/etc/address`,
 one line, `ADDRESS/BITS [GATEWAY [DNS]]`:
 
 ```
-mynos:/$ echo 10.0.9.1/24 > /etc/address
+mynos:/home/user$ echo 10.0.9.1/24 > /etc/address
 ```
 
 It takes effect within two seconds (`ifconfig` shows it), and at every
@@ -80,7 +80,7 @@ message, as for a wrong passphrase). A name with spaces goes in quotes
 too:
 
 ```
-mynos:/$ wifi connect home 'my passphrase'
+mynos:/home/user$ wifi connect home 'my passphrase'
 connecting to home...
 connected to home (remembered in /etc/secrets/wifi.env); the address comes by DHCP (ifconfig)
 ```
@@ -102,10 +102,10 @@ two seconds for it to come back. It does this three times, a second
 apart, or `COUNT` times if you give a number:
 
 ```
-mynos:/$ ping 10.0.2.2 2
+mynos:/home/user$ ping 10.0.2.2 2
 reply from 10.0.2.2: time 0 ms
 reply from 10.0.2.2: time 0 ms
-mynos:/$ ping example.com
+mynos:/home/user$ ping example.com
 reply from 104.20.23.154: time 10 ms
 reply from 104.20.23.154: time 10 ms
 reply from 104.20.23.154: time 10 ms
@@ -121,9 +121,9 @@ user network passes them on only where the host allows it.
 `host NAME` asks the name server for a machine's address:
 
 ```
-mynos:/$ host example.com
+mynos:/home/user$ host example.com
 example.com has address 104.20.23.154
-mynos:/$ host nonexistent.invalid
+mynos:/home/user$ host nonexistent.invalid
 sh: host not found
 ```
 
@@ -164,14 +164,14 @@ computer, in a directory with a file `hello.txt` (for instance `python3
 -m http.server 8000 --bind 127.0.0.1`), then in MyNOS:
 
 ```
-mynos:/$ fetch http://10.0.2.2:8000/hello.txt
+mynos:/home/user$ fetch http://10.0.2.2:8000/hello.txt
 hello from the host
 ```
 
 **Example 2: the headers, and the body into a file.**
 
 ```
-mynos:/$ fetch -i -o /tmp/ex.html https://example.com/
+mynos:/home/user$ fetch -i -o /tmp/ex.html https://example.com/
 200 OK
 date: Thu, 19 Nov 2026 10:42:54 GMT
 content-type: text/html; charset=utf-8
@@ -179,7 +179,7 @@ transfer-encoding: chunked
 connection: close
 server: cloudflare
 ...
-mynos:/$ ls -l /tmp
+mynos:/home/user$ ls -l /tmp
      577  ex.html
 ```
 
@@ -189,7 +189,7 @@ Header names are shown in lower case. The body is decoded from
 **Example 3: sending data.**
 
 ```
-mynos:/$ fetch -d "q=1" -H "X-Test: yes" https://httpbin.org/post
+mynos:/home/user$ fetch -d "q=1" -H "X-Test: yes" https://httpbin.org/post
 {
   "headers": {
     "Content-Length": "3",
@@ -344,14 +344,14 @@ New demos and programs come as packages, from a repository on the web:
 `/home/user` and removes them:
 
 ```
-mynos:/$ pkg list
+mynos:/home/user$ pkg list
 pkg: 27 packages in the index (https://raw.githubusercontent.com/ctrl-z-bg/
 mynos-packages/main/index.json)
 2048       1.0                   2048, the sliding tile game, in a window ...
 ...
 windtree   1.0                   A tree in the wind: a fractal tree under ...
 ...
-mynos:/$ pkg install 2048
+mynos:/home/user$ pkg install 2048
 pkg: 2048 1.0: downloading 440320 bytes
   [==============================] 100%  430 KB of 430 KB
 pkg: 2048 1.0 installed (its bytecode): 2048
@@ -419,9 +419,9 @@ uses OpenSSH's files for its keys.
 **Into MyNOS.** Say who may log in, then start the server:
 
 ```
-mynos:/$ mkdir /etc/secrets/ssh
-mynos:/$ echo alice secret > /etc/secrets/ssh/passwd
-mynos:/$ sshd &
+mynos:/home/user$ mkdir /etc/secrets/ssh
+mynos:/home/user$ echo alice secret > /etc/secrets/ssh/passwd
+mynos:/home/user$ sshd &
 sshd: made the host key /etc/secrets/ssh/ssh_host_ed25519_key
 sshd: listening on port 22, host key SHA256:bfT8pBMN...
 ```
@@ -457,10 +457,10 @@ alice@127.0.0.1:/home/user ~/mynos` makes `/home/user` a folder of your computer
 server, `-r` whole folders:
 
 ```
-mynos:/$ scp alice@10.0.2.2:report.pdf /home/user/
+mynos:/home/user$ scp alice@10.0.2.2:report.pdf /home/user/
 alice@10.0.2.2's password:
 /home/user/report.pdf                              120731 bytes      118 KB/s
-mynos:/$ scp -r /var/www alice@10.0.2.2:backup/
+mynos:/home/user$ scp -r /var/www alice@10.0.2.2:backup/
 ```
 
 **Reaching MyNOS's servers through SSH.** `sshd` forwards ports: from
@@ -494,11 +494,11 @@ line, `full` or `read-only`, and give the machine a name; then start
 `sshd` and `ipcd`:
 
 ```
-mynos:/$ mkdir /etc/ipc
-mynos:/$ echo fatfs read-only > /etc/ipc/exports
-mynos:/$ echo pi400 > /etc/ipc/name
-mynos:/$ sshd &
-mynos:/$ ipcd &
+mynos:/home/user$ mkdir /etc/ipc
+mynos:/home/user$ echo fatfs read-only > /etc/ipc/exports
+mynos:/home/user$ echo pi400 > /etc/ipc/name
+mynos:/home/user$ sshd &
+mynos:/home/user$ ipcd &
 ```
 
 Nothing else is reachable (the modes: `full`, `read-only`, and
@@ -521,9 +521,9 @@ request that comes before the proof waits for it, 5 seconds at most.
 look:
 
 ```
-mynos:/$ echo pc > /etc/ipc/name
-mynos:/$ ipcd &
-mynos:/$ ipc peers
+mynos:/home/user$ echo pc > /etc/ipc/name
+mynos:/home/user$ ipcd &
+mynos:/home/user$ ipc peers
 this machine: pc (SHA256:3j+19v80...)
 pi400                192.168.1.40:22       new
 ```
@@ -533,7 +533,7 @@ announce a name; what counts is the key. `ipc trust` pairs the two
 machines, as Bluetooth does, with a code made from both keys:
 
 ```
-mynos:/$ ipc trust pi400
+mynos:/home/user$ ipc trust pi400
 pi400: key SHA256:0E8YylUA...
 code: 845 438
 On pi400, ipc trust pc must show the same code.
@@ -555,9 +555,9 @@ the user `ipc`, which that file's keys only may use, and only to reach
 Then:
 
 ```
-mynos:/$ ipc list pi400
+mynos:/home/user$ ipc list pi400
 fatfs                read-only  Files: open, read, write, list and change ...
-mynos:/$ ipc import pi400 fatfs
+mynos:/home/user$ ipc import pi400 fatfs
 pi400/fatfs
 ```
 
@@ -633,8 +633,8 @@ phones and routers: the same protocol, the same configuration files.
 public one goes to the others.
 
 ```
-mynos:/$ wg genkey > /etc/secrets/wg.key
-mynos:/$ cat /etc/secrets/wg.key | wg pubkey
+mynos:/home/user$ wg genkey > /etc/secrets/wg.key
+mynos:/home/user$ cat /etc/secrets/wg.key | wg pubkey
 yMscA07NF3sLpC7xdZ5BbzjdnJ1FL2JdpA24KJebtxM=
 ```
 
@@ -666,14 +666,14 @@ default any). `PresharedKey` adds a key both sides share. wg-quick's
 **Up, and looking at it:**
 
 ```
-mynos:/$ wg up
+mynos:/home/user$ wg up
 netd: wg0 up, 10.77.0.2/24, UDP port 49153, 1 peer
 interface: wg0
   public key: yMscA07NF3sLpC7xdZ5BbzjdnJ1FL2JdpA24KJebtxM=
   ...
-mynos:/$ ping 10.77.0.1
+mynos:/home/user$ ping 10.77.0.1
 reply from 10.77.0.1: time 2 ms
-mynos:/$ wg
+mynos:/home/user$ wg
 ...
 peer: +po4G/JsyNyynNR7+NnaMpjkhnoc2n3h1vTG1SiuEFo=
   endpoint: 192.0.2.10:51820
@@ -699,7 +699,7 @@ network has a hub (`tools/mynos-hubd` on a Linux machine, as in
 machine already in the network:
 
 ```
-mynos:/$ net invite
+mynos:/home/user$ net invite
 7KQM-2XRF-9TBD
 (for 10 minutes, once: on the other machine, net join 7KQM-2XRF-9TBD)
 ```
@@ -707,11 +707,11 @@ mynos:/$ net invite
 On the new machine:
 
 ```
-mynos:/$ net join 7KQM-2XRF-9TBD
+mynos:/home/user$ net join 7KQM-2XRF-9TBD
 net: joining through 192.168.1.20 as pi400...
 net: pi400 is 10.77.0.3/24 in the network; its members in /etc/hosts
 netd: wg0 up, 10.77.0.3/24, UDP port 49153, 1 peer
-mynos:/$ ping hub.mynos
+mynos:/home/user$ ping hub.mynos
 reply from 10.77.0.1: time 3 ms
 ```
 

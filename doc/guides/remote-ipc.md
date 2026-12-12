@@ -24,8 +24,8 @@ The details of each step are in the manual: 9.9 (SSH), 9.10 (`ipcd`,
 On each, once:
 
 ```
-mynos:/$ mkdir /etc/ipc
-mynos:/$ echo pi400 > /etc/ipc/name
+mynos:/home/user$ mkdir /etc/ipc
+mynos:/home/user$ echo pi400 > /etc/ipc/name
 ```
 
 (and `pc` on the other). Without a name, a machine calls itself
@@ -36,10 +36,10 @@ mynos:/$ echo pi400 > /etc/ipc/name
 One service a line, with what the other may do with it:
 
 ```
-mynos:/$ echo fatfs read-only > /etc/ipc/exports
-mynos:/$ echo display windows >> /etc/ipc/exports
-mynos:/$ sshd &
-mynos:/$ ipcd &
+mynos:/home/user$ echo fatfs read-only > /etc/ipc/exports
+mynos:/home/user$ echo display windows >> /etc/ipc/exports
+mynos:/home/user$ sshd &
+mynos:/home/user$ ipcd &
 ```
 
 - `fatfs read-only`: the Pi's disk, to read; writing, removing, renaming
@@ -54,8 +54,8 @@ the Pi's `ipcd` tells the local network its name and its key.
 ## 3. On the PC: find the Pi
 
 ```
-mynos:/$ ipcd &
-mynos:/$ ipc peers
+mynos:/home/user$ ipcd &
+mynos:/home/user$ ipc peers
 this machine: pc (SHA256:3j+19v80oNcrqFrrJ9snAKTmQBWfnEc/RVHTS+20Ps0)
 pi400                192.168.1.40:22       new
 ```
@@ -69,7 +69,7 @@ not appear within twenty seconds, see *If something does not work*.
 On the PC:
 
 ```
-mynos:/$ ipc trust pi400
+mynos:/home/user$ ipc trust pi400
 pi400: key SHA256:0E8YylUA3YuXtHt9C43WrETW9bWzidiiRjB6ryhdqXQ
 code: 845 438
 On pi400, ipc trust pc must show the same code.
@@ -80,7 +80,7 @@ Leave it there. The Pi's console says
 `ipcd: pc (192.168.1.41) asks to pair: here, ipc trust pc`. On the Pi:
 
 ```
-mynos:/$ ipc trust pc
+mynos:/home/user$ ipc trust pc
 pc: key SHA256:3j+19v80oNcrqFrrJ9snAKTmQBWfnEc/RVHTS+20Ps0
 code: 845 438
 On pc, ipc trust pi400 must show the same code.
@@ -102,10 +102,10 @@ no files beyond what step 2 exported.
 On the PC:
 
 ```
-mynos:/$ ipc list pi400
+mynos:/home/user$ ipc list pi400
 fatfs                read-only  Files: open, read, write, list and change the files of ...
 display              windows    The display (displayd, in C): the graphical session, ...
-mynos:/$ ipc import pi400 fatfs
+mynos:/home/user$ ipc import pi400 fatfs
 pi400/fatfs
 ```
 
@@ -128,10 +128,10 @@ the PC's services, and describes it as it describes `fatfs`.
 The Pi's graphical session must be on (`gui` there). On the PC:
 
 ```
-mynos:/$ ipc import pi400 display
+mynos:/home/user$ ipc import pi400 display
 pi400/display
-mynos:/$ export MYNOS_DISPLAY=pi400/display
-mynos:/$ clock &
+mynos:/home/user$ export MYNOS_DISPLAY=pi400/display
+mynos:/home/user$ clock &
 ```
 
 The clock runs on the PC; its window opens on the Pi's screen, where
@@ -179,11 +179,11 @@ has a fixed one, in `/etc/address` (manual 9.2).
 
    ```
    you@computer:~/mynos$ DISK=a.img tools/run-demo.sh
-   mynos:/$ pkg install nettools
-   mynos:/$ mkdir /etc/ipc
-   mynos:/$ echo pi400 > /etc/ipc/name
-   mynos:/$ echo 10.0.9.1/24 > /etc/address
-   mynos:/$ shutdown
+   mynos:/home/user$ pkg install nettools
+   mynos:/home/user$ mkdir /etc/ipc
+   mynos:/home/user$ echo pi400 > /etc/ipc/name
+   mynos:/home/user$ echo 10.0.9.1/24 > /etc/address
+   mynos:/home/user$ shutdown
    ```
 
    Then the same with `DISK=b.img`, `pc` and `10.0.9.2/24`.

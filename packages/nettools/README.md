@@ -241,11 +241,11 @@ MyNOS whose netd has it: next, from 2026-12-10), from a file in the
 format of Linux's `wg-quick`:
 
 ```
-mynos:/$ wg genkey > /etc/secrets/wg.key
-mynos:/$ wg pubkey < /etc/secrets/wg.key       # for the other machines' files
-mynos:/$ wg up                          # /etc/wg0.conf
-mynos:/$ wg                             # the peers, their handshakes
-mynos:/$ wg down
+mynos:/home/user$ wg genkey > /etc/secrets/wg.key
+mynos:/home/user$ wg pubkey < /etc/secrets/wg.key       # for the other machines' files
+mynos:/home/user$ wg up                          # /etc/wg0.conf
+mynos:/home/user$ wg                             # the peers, their handshakes
+mynos:/home/user$ wg down
 ```
 
 The manual's 9.11 has a whole file and what each line means;

@@ -7,5 +7,5 @@ OCaml's forum, Hacker News), their items, and the chosen item's text.
 feed, **Reload** reads them all again.
 
 ```
-mynos:/$ feeds https://discuss.ocaml.org/latest.rss     the items, in the terminal
+mynos:/home/user$ feeds https://discuss.ocaml.org/latest.rss     the items, in the terminal
 ```

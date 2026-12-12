@@ -5,12 +5,12 @@ OCS, a Scheme (R5RS) written in OCaml by Ville-Pertti Keinonen
 (`third_party/ocs/MYNOS.md` in MyNOS's sources).
 
 ```
-mynos:/$ scheme
+mynos:/home/user$ scheme
 > (define (fact n) (if (= n 0) 1 (* n (fact (- n 1)))))
 > (fact 30)
 265252859812191058636308480000000
 > (exit)
-mynos:/$ scheme /home/user/prog.scm         (a file, run)
+mynos:/home/user$ scheme /home/user/prog.scm         (a file, run)
 ```
 
 Numbers are exact where Scheme wants them (integers without limit,

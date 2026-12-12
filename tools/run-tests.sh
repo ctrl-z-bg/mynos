@@ -447,7 +447,7 @@ s = bytes(int(x, 16) & 0xFF for x in sys.stdin.read().split())
 sys.exit(0 if sys.argv[1].encode() in s else 1)' "$1"
     }
     i=0
-    while [ $i -lt 30 ] && ! screen_has 'mynos:/$'; do sleep 1; i=$((i + 1)); done
+    while [ $i -lt 30 ] && ! screen_has 'mynos:/home/user$'; do sleep 1; i=$((i + 1)); done
     tools/type-keys.py "$tmp/mon-nc" 'X=ok; echo nocom2-$X\n'
     i=0
     while [ $i -lt 10 ]; do
@@ -3035,7 +3035,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "t.ml"
     expect "- : int = 40000"
     expect "AUTOEXEC.BAT: Read-only file system"
-    expect "init: sh.byte (pid"
+    expect "init: sh.byte -l (pid"                   # the console's login shell (sh -l)
     if [ -n "$disk_reads" ]; then
         echo "ok    fatfs: reads in runs, then from the cache (READs, disk requests: $disk_reads)"
     else

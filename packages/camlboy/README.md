@@ -4,9 +4,9 @@ A Game Boy, in a window: CAMLBOY, the emulator written in OCaml by
 linoscope (MIT licence), with a window of MyNOS's.
 
 ```
-mynos:/$ pkg install camlboy
-mynos:/$ camlboy tobutobugirl         the game that comes with it
-mynos:/$ camlboy /home/user/roms/gb/game.gb
+mynos:/home/user$ pkg install camlboy
+mynos:/home/user$ camlboy tobutobugirl         the game that comes with it
+mynos:/home/user$ camlboy /home/user/roms/gb/game.gb
 ```
 
 Arrows: the cross; X: A; Z: B; Enter: Start; Space: Select; P pauses;

@@ -1600,6 +1600,9 @@ let () =
     try
       (match Array.to_list Sys.argv with
        | [ _ ] -> positional := [| "sh" |]; interactive ()
+       | [ _; "-l" ] ->                       (* a login shell: from $HOME *)
+         (try Sys.chdir (get_var "HOME") with Sys_error _ -> ());
+         positional := [| "sh" |]; interactive ()
        | _ :: "-c" :: cmds :: args ->
          take_input ();
          positional := if args = [] then [| "sh" |] else Array.of_list args;

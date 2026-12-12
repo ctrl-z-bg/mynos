@@ -255,15 +255,15 @@ is still alive. At `sh`, `&` does it, `$!` is the pid, and `kill` takes a
 pid or the name a service registered:
 
 ```
-mynos:/$ /home/user/kv.byte &
+mynos:/home/user$ /home/user/kv.byte &
 [1] 14
-mynos:/$ echo started $!
+mynos:/home/user$ echo started $!
 started 14
-mynos:/$ /home/user/kv.byte set colour green
-mynos:/$ /home/user/kv.byte get colour
+mynos:/home/user$ /home/user/kv.byte set colour green
+mynos:/home/user$ /home/user/kv.byte get colour
 green
-mynos:/$ kill kv
-mynos:/$ GREETING=hi /home/user/worker.byte 0
+mynos:/home/user$ kill kv
+mynos:/home/user$ GREETING=hi /home/user/worker.byte 0
 [1] 14 done, status 137  /home/user/kv.byte
 worker 17: GREETING=hi, args [0]
 ```

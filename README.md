@@ -134,7 +134,7 @@ starts the services and `sh`, a command shell in OCaml; `ocaml` opens the
 OCaml toplevel, where the system is programmable in OCaml.
 
 ```
-mynos:/$ cd /home/user; edit hello.ml
+mynos:/home/user$ cd /home/user; edit hello.ml
 mynos:/home/user$ ocamlc -o hello.byte hello.ml && ./hello
 mynos:/home/user$ ocaml
 OCaml version 5.5.2

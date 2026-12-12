@@ -114,7 +114,7 @@ llm -u
 **List the profiles** first, to check the file:
 
 ```
-mynos:/$ llm -l
+mynos:/home/user$ llm -l
 claude (default)	anthropic	claude-opus-5-5
 local	openai	qwen3:8b
 ```
@@ -124,7 +124,7 @@ needed. The answer is printed as it comes back, whole (it is not shown
 while it is being written):
 
 ```
-mynos:/$ llm Which year was OCaml born?
+mynos:/home/user$ llm Which year was OCaml born?
 ```
 
 | Option | What it does |
@@ -151,7 +151,7 @@ model proposes **one command line**, with a sentence explaining it, and
 `sh` runs it only if you say yes:
 
 ```
-mynos:/$ ask list the files in /home/user with their sizes
+mynos:/home/user$ ask list the files in /home/user with their sizes
 Lists the files in /home/user with their sizes.
   ls -l /home/user
 Run it? [y/N]
@@ -179,7 +179,7 @@ the result, and asks the model again, until the model answers without
 asking for a tool.
 
 ```
-mynos:/$ agent Write the IP address of MyNOS in /home/user/ip.txt
+mynos:/home/user$ agent Write the IP address of MyNOS in /home/user/ip.txt
 agent: Write the IP address of MyNOS in /home/user/ip.txt
   net_config {}
   -> {"mac":"52:54:00:12:34:56","address":"10.0.2.15",...
@@ -242,17 +242,17 @@ more.
 terminal, a window, a phone, or another machine:
 
 ```
-mynos:/$ agent -a approvals Delete /home/user/old.txt
+mynos:/home/user$ agent -a approvals Delete /home/user/old.txt
 ```
 
 and, in another terminal (or on the PC, with `approve -s pc/approvals`
 once the Pi's service is imported through the IPC bridge, chapter 9):
 
 ```
-mynos:/$ approve
+mynos:/home/user$ approve
 1	agent (pid 31)	run: rm /home/user/old.txt
 	task: Delete /home/user/old.txt
-mynos:/$ approve 1 y but keep a copy in /tmp
+mynos:/home/user$ approve 1 y but keep a copy in /tmp
 ```
 
 The words after the answer are **a note**: it goes to the model with the
@@ -411,7 +411,7 @@ marks each call to the model and each tool, so the recording reads as
 the story of the task:
 
 ```
-mynos:/$ trace calls /tmp/agent.trc
+mynos:/home/user$ trace calls /tmp/agent.trc
 189 calls
        ms      took  call
     1.743            # agent(32): model call 1
@@ -448,8 +448,8 @@ bridge (`ipc import pi400 agent`, chapter 9.10), hands it a task; it runs
 there, with that machine's tools and model.
 
 ```
-mynos:/$ agentd.byte &
-mynos:/$ agent -d -b 30000 Ask the Pi how much space its disk has left
+mynos:/home/user$ agentd.byte &
+mynos:/home/user$ agent -d -b 30000 Ask the Pi how much space its disk has left
 ```
 
 With `-d` the agent has two tools more: `peers`, the agents it can reach
@@ -491,7 +491,7 @@ it says what the task needs (a model that sees pictures, or not) and its
 budget; every agent it reaches answers with an offer, or says why not.
 
 ```
-mynos:/$ agent -d -b 40000 Find who can read the picture /home/user/plate.png and have them do it
+mynos:/home/user$ agent -d -b 40000 Find who can read the picture /home/user/plate.png and have them do it
   ... offers: a call for offers
   here: offer 1, model claude (sees), the budget costs at most 0.5 there, 0 task(s) running, 40 MB free
   pi400: offer 7, model local (sees), no price said, 1 task(s) running, 210 MB free
@@ -533,7 +533,7 @@ that took an offer may call for offers for its parts in turn.
 ### Stop everything
 
 ```
-mynos:/$ agentd.byte stop
+mynos:/home/user$ agentd.byte stop
 stopped: 2 task(s) here; passed on to the peers
 ```
 
@@ -555,10 +555,10 @@ each machine's agent takes what fits it. One machine runs it; the others
 import it through the bridge.
 
 ```
-mynos:/$ boardd.byte &
-mynos:/$ board post -b 20000 Count the words of every .txt file on the disk
+mynos:/home/user$ boardd.byte &
+mynos:/home/user$ board post -b 20000 Count the words of every .txt file on the disk
 task #1
-mynos:/$ board
+mynos:/home/user$ board
 #1 task taken (pi400), by pc, 20000 tokens: Count the words of every .txt file on the disk
 ```
 
@@ -587,7 +587,7 @@ note) and `board_wait` (its parts' results). A **note** written under a
 task reaches that task's model while it works, with who wrote it:
 
 ```
-mynos:/$ board note -u 1 Skip the files in /home/user/tmp
+mynos:/home/user$ board note -u 1 Skip the files in /home/user/tmp
 ```
 
 `agent -B board` gives the same tools to an agent started by hand.
@@ -649,14 +649,14 @@ in each way, as parts at once, and `trace measure` says from a
 recording of the machines what each way cost them:
 
 ```
-mynos:/$ trace -m a -o /home/user/d.trace agentbench -m here,a delegate [read_file] /etc/ipc/name
+mynos:/home/user$ trace -m a -o /home/user/d.trace agentbench -m here,a delegate [read_file] /etc/ipc/name
 agentbench: delegate, 4 parts, 5000 tokens each, among b, a
 agentbench: part 1 on b: done in 4.47 s: tool said: b
 agentbench: part 3 on b: done in 4.49 s: tool said: b
 agentbench: part 2 on a: done in 5.32 s: tool said: a
 agentbench: part 4 on a: done in 5.33 s: tool said: a
 agentbench: 4 done, 0 failed, in 5.34 s; a 2, b 2
-mynos:/$ trace measure /home/user/d.trace
+mynos:/home/user$ trace measure /home/user/d.trace
 == measures: 5.33 s, from the bench's start to its end (delegate, 4 parts)
 tasks: 4 (4 done), 16.89 s of tasks, 8 model calls, 144 tokens, cost 0.00184
 between the machines: 16 messages, 544 bytes (4.0 messages a task)

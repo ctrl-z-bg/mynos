@@ -6,7 +6,7 @@ palette, uncompressed) and Netpbm (PPM, PGM, PBM, as text or binary).
 MyNOS reads no JPEG.
 
 ```
-mynos:/$ view /home/user/picture.png &
+mynos:/home/user$ view /home/user/picture.png &
 ```
 
 The image fits the window; `+` and `-` zoom, `1` shows it at its own

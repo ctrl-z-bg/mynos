@@ -25,15 +25,15 @@ The details are in the manual: 7.10 (mounts, namespaces), 9.9 (SSH),
 Put it in (FAT16 or FAT32, as sticks come). A few seconds later:
 
 ```
-mynos:/$ mount
+mynos:/home/user$ mount
 memrofs on / (ro)
 tmpfs on /tmp
 fatfs on /mnt/disk0
 ...
 fatfs-usb0 on /mnt/usb0
-mynos:/$ ls /mnt/usb0
+mynos:/home/user$ ls /mnt/usb0
 photos/
-mynos:/$ cp /mnt/usb0/photos/sea.jpg /home/user/
+mynos:/home/user$ cp /mnt/usb0/photos/sea.jpg /home/user/
 ```
 
 A second stick is `/mnt/usb1`. Take it out when nothing writes to it:
@@ -46,18 +46,18 @@ computer, in `~/.ssh/authorized_keys` (manual 9.9). Or skip it: `sshfs`
 asks for the password.
 
 ```
-mynos:/$ ssh-keygen
-mynos:/$ cat /etc/secrets/ssh/id_ed25519.pub
+mynos:/home/user$ ssh-keygen
+mynos:/home/user$ cat /etc/secrets/ssh/id_ed25519.pub
 ssh-ed25519 AAAA... mynos
 ```
 
 Then:
 
 ```
-mynos:/$ sshfs alice@192.168.1.20:projects work &
+mynos:/home/user$ sshfs alice@192.168.1.20:projects work &
 sshfs: /home/alice/projects at /net/work
-mynos:/$ ls /net/work
-mynos:/$ edit /net/work/notes.txt
+mynos:/home/user$ ls /net/work
+mynos:/home/user$ edit /net/work/notes.txt
 ```
 
 `sshfs` serves the folder while it runs (hence the `&`). Its options are
@@ -67,7 +67,7 @@ colon, the account's home.
 ## 3. Unmount it
 
 ```
-mynos:/$ sshfs -u work
+mynos:/home/user$ sshfs -u work
 ```
 
 `/net/work` goes, and its `sshfs` ends. If the connection drops, the
@@ -78,8 +78,8 @@ folder goes by itself.
 With the two paired (`ipc trust`) and its `fatfs` exported:
 
 ```
-mynos:/$ ipc import pi400 fatfs
-mynos:/$ ls /net/pi400/disk/home/user
+mynos:/home/user$ ipc import pi400 fatfs
+mynos:/home/user$ ls /net/pi400/disk/home/user
 ```
 
 A trusted MyNOS that exports its `fatfs` comes there by itself, a few

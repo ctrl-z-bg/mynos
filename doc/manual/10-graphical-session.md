@@ -13,7 +13,7 @@ system and talk to language models.
 At the prompt, type `gui`:
 
 ```
-mynos:/$ gui
+mynos:/home/user$ gui
 ```
 
 The screen turns graphical (1024 x 768 pixels) and the welcome window
@@ -206,7 +206,7 @@ text console: 80 columns by 25 lines at first, as many as fit once it is
 resized or maximized; the same commands, the same line editing.
 
 ```
-mynos:/$ ps
+mynos:/home/user$ ps
   pid  ppid thr io  name            services
   ...
    48    10   4     terminal        term48
@@ -490,7 +490,7 @@ A graphical program started from the text console, where there is no
 session, says so and ends (exit status 2):
 
 ```
-mynos:/$ clock
+mynos:/home/user$ clock
 clock.byte: no graphical session: start it with gui.
 A graphical program: start the graphical session (gui), then run it from a
 Terminal window, from Files, or with &.
@@ -522,10 +522,10 @@ login and the encryption.
 the session:
 
 ```
-mynos:/$ sshd &
-mynos:/$ vncd &
+mynos:/home/user$ sshd &
+mynos:/home/user$ vncd &
 vncd: listening on port 5900, for this machine only (ssh -L 5900:127.0.0.1:5900)
-mynos:/$ gui
+mynos:/home/user$ gui
 ```
 
 **Step 2.** On the other computer, forward a port to it through SSH, and
@@ -562,8 +562,8 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
    (`-a 10.0.2.2`: the host as MyNOS sees it), then start the session:
 
    ```
-   mynos:/$ vncd -a 10.0.2.2 &
-   mynos:/$ gui
+   mynos:/home/user$ vncd -a 10.0.2.2 &
+   mynos:/home/user$ gui
    ```
 
    In QEMU's monitor (Ctrl-A then C in this terminal; Ctrl-A C again to
@@ -582,11 +582,11 @@ that insists on one (macOS's Screen Sharing) does not connect yet.
    before the session:
 
    ```
-   mynos:/$ mkdir /etc/secrets/ssh
-   mynos:/$ echo alice secret > /etc/secrets/ssh/passwd
-   mynos:/$ sshd &
-   mynos:/$ vncd &
-   mynos:/$ gui
+   mynos:/home/user$ mkdir /etc/secrets/ssh
+   mynos:/home/user$ echo alice secret > /etc/secrets/ssh/passwd
+   mynos:/home/user$ sshd &
+   mynos:/home/user$ vncd &
+   mynos:/home/user$ gui
    ```
 
    In QEMU's monitor: `hostfwd_add n0 tcp:127.0.0.1:2222-:22`. On the
@@ -672,9 +672,9 @@ typed in your window. While a window has the whole screen (a video, a
 game), neither comes.
 
 ```
-mynos:/$ screensaver 5 15      the Labyrinth after 5 minutes, off after 15
-mynos:/$ screensaver off       neither
-mynos:/$ screensaver           the Labyrinth, now
+mynos:/home/user$ screensaver 5 15      the Labyrinth after 5 minutes, off after 15
+mynos:/home/user$ screensaver off       neither
+mynos:/home/user$ screensaver           the Labyrinth, now
 ```
 
 It is for the graphical session only: the text console stays on. Nothing

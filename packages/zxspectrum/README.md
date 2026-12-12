@@ -5,10 +5,10 @@ OCaml (MIT), with the Spectrum's ROMs (Amstrad's permission:
 ROM-LICENSE).
 
 ```
-mynos:/$ pkg install zxspectrum
-mynos:/$ zxspectrum glazx             a game that comes with it
-mynos:/$ zxspectrum /home/user/roms/zx/game.tap
-mynos:/$ zx128 /home/user/roms/zx/game.z80 a 128K
+mynos:/home/user$ pkg install zxspectrum
+mynos:/home/user$ zxspectrum glazx             a game that comes with it
+mynos:/home/user$ zxspectrum /home/user/roms/zx/game.tap
+mynos:/home/user$ zx128 /home/user/roms/zx/game.z80 a 128K
 ```
 
 **The 128K** (`zx128`, or `zxspectrum --128`): its two ROMs (the menu,

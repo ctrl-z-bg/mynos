@@ -232,8 +232,8 @@ The compiler is on the RAM disk, with the standard library, `unix.cma`,
 the root (appendix F.9). At `sh`:
 
 ```
-mynos:/$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/hi.byte /home/user/hello.ml
-mynos:/$ /home/user/hi.byte x y
+mynos:/home/user$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma -o /home/user/hi.byte /home/user/hello.ml
+mynos:/home/user$ /home/user/hi.byte x y
 hello from pid 21, parent 13
 11 processes, up for 106.02 s
 argument 1: x
@@ -245,7 +245,7 @@ library's interfaces are in the same flat directory. Threads compile
 the same way, without `-I +unix` (`unix.cma` is at the root too):
 
 ```
-mynos:/$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma unix.cma threads.cma \
+mynos:/home/user$ ocamlc -use-prims /lib/ocaml/primitives mynos.cma unix.cma threads.cma \
            -noautolink -o /home/user/th.byte /home/user/othreads.ml && /home/user/th.byte
 ```
 
@@ -287,12 +287,12 @@ for bytecode and started as `ocamlrun FILE ARGS...` (`sh/sh.ml`,
 `run_program`):
 
 ```
-mynos:/$ /home/user/hello a b
+mynos:/home/user$ /home/user/hello a b
 hello from pid 19, parent 13
 11 processes, 27 threads, 194444 KB free
 argument 1: a
 argument 2: b
-mynos:/$ echo $?
+mynos:/home/user$ echo $?
 0
 ```
 

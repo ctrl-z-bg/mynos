@@ -166,7 +166,7 @@ then the greeting of the command shell, and its prompt:
 ```
   MyNOS sh. help lists the commands, ocaml starts the OCaml toplevel;
   Tab completes, Up and Down recall; exit or Ctrl-D leaves.
-  mynos:/$ _
+  mynos:/home/user$ _
 ```
 
 MyNOS is ready. Type `help` and press Enter: chapter 6 starts here.

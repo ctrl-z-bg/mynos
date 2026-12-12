@@ -29,10 +29,10 @@ agentd runs each task confined, in the profile `task`
 To see it for yourself, a shell in the same fence:
 
 ```
-mynos:/$ mkdir /home/user/proj
-mynos:/$ ns -p task PROJECT=/home/user/proj
+mynos:/home/user$ mkdir /home/user/proj
+mynos:/home/user$ ns -p task PROJECT=/home/user/proj
 ns: namespace 3 (exit: back to the one before)
-mynos:/$ ns
+mynos:/home/user$ ns
 namespace 3
 memrofs on / (ro)
 fatfs:etc on /etc (ro)
@@ -40,9 +40,9 @@ secrets on /etc/secrets (ro)
 fatfs:local on /usr/local (ro)
 fatfs:home/user/proj on /home/user/proj
 tmpfs on /tmp
-mynos:/$ ls /home/user/notes.txt
+mynos:/home/user$ ls /home/user/notes.txt
 sh: ls: /home/user/notes.txt: No such file or directory
-mynos:/$ echo x > /etc/hosts
+mynos:/home/user$ echo x > /etc/hosts
 sh: /etc/hosts: Read-only file system
 ```
 
@@ -55,17 +55,17 @@ It is a fence, not a view: a program that asks `fatfs` for
 From inside, ask:
 
 ```
-mynos:/$ bind -r /home/user/photos /home/user/photos
+mynos:/home/user$ bind -r /home/user/photos /home/user/photos
 ```
 
 `bind` waits: the question is yours, as an agent's actions are. Answer
 it from another shell (a terminal window, ssh) or the Approvals window:
 
 ```
-mynos:/$ approve
+mynos:/home/user$ approve
 1	pid 41, confined (profile task, namespace 3)	bind /home/user/photos at /home/user/photos, read-only
 	task: its mount table (mountd)
-mynos:/$ approve 1 y
+mynos:/home/user$ approve 1 y
 ```
 
 Then `ls /home/user/photos` works in the fence, read-only (`-r`); only
@@ -74,7 +74,7 @@ there.
 ## 3. Give it a key
 
 ```
-mynos:/$ cat /etc/secrets/llm.env
+mynos:/home/user$ cat /etc/secrets/llm.env
 ```
 
 waits too: `approve` shows `read /etc/secrets/llm.env` from a confined
@@ -87,7 +87,7 @@ all of them to your shells. To change them, write
 `/etc/secrets/rules`, one secret a line and who may read it:
 
 ```
-mynos:/$ echo 'llm.env llmd@init sh@init' > /etc/secrets/rules
+mynos:/home/user$ echo 'llm.env llmd@init sh@init' > /etc/secrets/rules
 ```
 
 (`PROGRAM@init`: a program init started; a program that only calls

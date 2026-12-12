@@ -204,8 +204,8 @@ let () =
 ```
 
 ```
-mynos:/$ zxspectrum --headless &
-mynos:/$ hello_zx
+mynos:/home/user$ zxspectrum --headless &
+mynos:/home/user$ hello_zx
 ZX Spectrum 48K, frame 433
 | hello
 | hello

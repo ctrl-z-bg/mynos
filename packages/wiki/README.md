@@ -11,9 +11,9 @@ away; `<` goes back; **Random** opens any article.
 In the terminal:
 
 ```
-mynos:/$ wiki Microkernel             the article's first paragraphs
-mynos:/$ wiki -l it Pantelleria       in Italian
-mynos:/$ wiki -f OCaml                the whole article
+mynos:/home/user$ wiki Microkernel             the article's first paragraphs
+mynos:/home/user$ wiki -l it Pantelleria       in Italian
+mynos:/home/user$ wiki -f OCaml                the whole article
 ```
 
 It also gives MyNOS's agent a tool, `wikipedia`: asked about a fact, the

@@ -12,7 +12,7 @@ kernel is told in chapter 22 and appendix G.
 ## 11.1 Who is running — `ps`
 
 ```
-mynos:/$ ps
+mynos:/home/user$ ps
   pid  ppid thr io  name            services
     0     0   1     kernel
     1     0   4 io  ocamlrun        power
@@ -58,7 +58,7 @@ ended, every interrupt. Then it prints the calls it found.
 **Step 1.** Record a command:
 
 ```
-mynos:/$ trace -o /tmp/h.trc cat /home/user/hello.txt
+mynos:/home/user$ trace -o /tmp/h.trc cat /home/user/hello.txt
 Hello from a FAT disk!
 
 111 calls
@@ -107,7 +107,7 @@ To see the Perfetto file on your computer, write it in `/var/www` and
 download it through `httpd` (chapter 9):
 
 ```
-mynos:/$ trace json /tmp/h.trc /var/www/h.json
+mynos:/home/user$ trace json /tmp/h.trc /var/www/h.json
 /var/www/h.json: open it in ui.perfetto.dev
 ```
 
@@ -311,10 +311,10 @@ ends: `exit` at the console gives you a new shell.
 **Try it.** Kill the disk's file system, and use the disk:
 
 ```
-mynos:/$ kill fatfs
-mynos:/$ cat /home/user/hello.txt
+mynos:/home/user$ kill fatfs
+mynos:/home/user$ cat /home/user/hello.txt
 Hello from a FAT disk!
-mynos:/$ ps
+mynos:/home/user$ ps
   ...
    22     1   1     fatfs           fatfs
 ```

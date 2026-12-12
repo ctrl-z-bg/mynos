@@ -17,7 +17,7 @@ the MyNOS library, with the interfaces of its modules (`Mynos`, `Block`,
 Type `ocaml` at `sh`'s prompt:
 
 ```
-  mynos:/$ ocaml
+  mynos:/home/user$ ocaml
 
   MyNOS shell. Type help ();; for help.
   OCaml version 5.5.2
@@ -174,7 +174,7 @@ any other system. A first program, step by step:
 **Step 1.** Write it. With `edit hello.ml`, or in one line from `sh`:
 
 ```
-  mynos:/$ cd /home/user
+  mynos:/home/user$ cd /home/user
   mynos:/home/user$ echo 'let () = print_endline "Hello from /home/user"' > hello.ml
 ```
 
@@ -292,7 +292,7 @@ name. A failed compilation prints the compiler's message and returns
 A session that goes round it once, from `sh`:
 
 ```
-  mynos:/$ cd /home/user
+  mynos:/home/user$ cd /home/user
   mynos:/home/user$ edit a.ml                 (write, Ctrl-S, Ctrl-Q)
   mynos:/home/user$ ocamlc -o a.byte a.ml && ./a
 ```

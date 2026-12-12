@@ -6,10 +6,10 @@ Inform. It plays story files of versions 1 to 5, 7 and 8 (`.z3`, `.z5`,
 `.z8`); not version 6, with pictures.
 
 ```
-mynos:/$ pkg install zork1        (zmachine comes with it)
-mynos:/$ zork1                    (or: zmachine zork1)
-mynos:/$ zmachine /home/user/games/curses.z5
-mynos:/$ zmachine -t zork1        (in the terminal, in the graphical session too)
+mynos:/home/user$ pkg install zork1        (zmachine comes with it)
+mynos:/home/user$ zork1                    (or: zmachine zork1)
+mynos:/home/user$ zmachine /home/user/games/curses.z5
+mynos:/home/user$ zmachine -t zork1        (in the terminal, in the graphical session too)
 ```
 
 In the graphical session the story plays in a window: the status line

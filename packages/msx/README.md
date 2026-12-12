@@ -4,10 +4,10 @@ An MSX1 or an MSX2 in a window: MyNOS's own emulator, written in OCaml
 (MIT), with C-BIOS, a free BIOS (BSD).
 
 ```
-mynos:/$ pkg install msx
-mynos:/$ msx westen                   the game that comes with it (MSX1)
-mynos:/$ msx /home/user/roms/msx/game.rom  an MSX1
-mynos:/$ msx2 /home/user/roms/msx/game.rom an MSX2 (or msx --msx2)
+mynos:/home/user$ pkg install msx
+mynos:/home/user$ msx westen                   the game that comes with it (MSX1)
+mynos:/home/user$ msx /home/user/roms/msx/game.rom  an MSX1
+mynos:/home/user$ msx2 /home/user/roms/msx/game.rom an MSX2 (or msx --msx2)
 ```
 
 The MSX1: a Z80 at 3.58 MHz, the TMS9918A (16 KB of VRAM: Graphics I

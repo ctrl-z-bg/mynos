@@ -7,7 +7,7 @@ an interrupt, and, at the gate of the kernel, the Minotaur who keeps the
 ports.
 
 ```
-mynos:/$ minotaur
+mynos:/home/user$ minotaur
 ```
 
 Type `help` for the words it knows. Each room is a part of the system as

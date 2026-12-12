@@ -9,12 +9,13 @@ off. Files have a chapter of their own (chapter 7).
 ## 6.1 The prompt
 
 ```
-  mynos:/$ _
+  mynos:/home/user$ _
 ```
 
 The **prompt** says that `sh` is waiting for a command. Between the
-colon and the dollar sign is the **current directory**, here `/`, the
-root. Type a command, press Enter, and `sh` runs it; when it has
+colon and the dollar sign is the **current directory**, here
+`/home/user`, your home: the console's shell and the Terminal's start
+there (they are *login shells*, `sh -l`). Type a command, press Enter, and `sh` runs it; when it has
 finished, the prompt comes back.
 
 `sh` is a small shell in the style of the Unix shells, written in OCaml
@@ -28,14 +29,14 @@ Type `help` and press Enter. `sh` prints a short summary of everything it
 knows. Then try these, one at a time:
 
 ```
-  mynos:/$ echo hello world
+  mynos:/home/user$ echo hello world
   hello world
-  mynos:/$ pwd
+  mynos:/home/user$ pwd
   /
-  mynos:/$ which ls edit
+  mynos:/home/user$ which ls edit
   ls: built in
   /bin/edit.byte
-  mynos:/$ free
+  mynos:/home/user$ free
   2012032 KB free
 ```
 
@@ -44,7 +45,7 @@ says where a command comes from; `free` prints the free memory. Now
 `ps`, which lists the processes:
 
 ```
-  mynos:/$ ps
+  mynos:/home/user$ ps
     pid  ppid thr io  name            services
       0     0   1     kernel
       1     0   4 io  ocamlrun        power
@@ -120,7 +121,7 @@ After every command, `$?` holds its **exit status**: 0 for success.
 by Ctrl-C or `kill`.
 
 ```
-  mynos:/$ nosuch; echo $?
+  mynos:/home/user$ nosuch; echo $?
   sh: nosuch: command not found
   127
 ```
@@ -128,9 +129,9 @@ by Ctrl-C or `kill`.
 ## 6.4 Several commands, quotes and variables
 
 ```
-  mynos:/$ X=5; echo "x is $X" 'and $X'
+  mynos:/home/user$ X=5; echo "x is $X" 'and $X'
   x is 5 and $X
-  mynos:/$ true && echo yes || echo no
+  mynos:/home/user$ true && echo yes || echo no
   yes
 ```
 
@@ -148,13 +149,13 @@ The language is that of the standard Unix shell, `sh`: scripts written for
 it run here, if the programs they call exist.
 
 ```
-  mynos:/$ for f in /home/user/*.ml
+  mynos:/home/user$ for f in /home/user/*.ml
   > do
   >   if grep -q Printf "$f"; then echo "$f prints"; fi
   > done
   /home/user/hello.ml prints
-  mynos:/$ area() { echo $(( $1 * $2 )); }
-  mynos:/$ echo "a page is $(area 21 29) cm2"
+  mynos:/home/user$ area() { echo $(( $1 * $2 )); }
+  mynos:/home/user$ echo "a page is $(area 21 29) cm2"
   a page is 609 cm2
 ```
 
@@ -167,7 +168,7 @@ Chapter 13, 13.2, has the whole language.
 The keyboard starts as a US keyboard. For an Italian one:
 
 ```
-  mynos:/$ keymap it
+  mynos:/home/user$ keymap it
 ```
 
 `keymap` alone says which layout is in use; `keymap us` goes back. The
@@ -251,9 +252,9 @@ goes on inside it. Tab also completes inside quotes you have opened
 part, and a second Tab lists them:
 
 ```
-  mynos:/$ sh            (Tab, Tab)
+  mynos:/home/user$ sh            (Tab, Tab)
   sh        shell     shutdown
-  mynos:/$ sh_
+  mynos:/home/user$ sh_
 ```
 
 ## 6.9 Looking back
@@ -270,9 +271,9 @@ own, which is not kept.
 **Ctrl-C** ends the program `sh` is waiting for:
 
 ```
-  mynos:/$ trace -s 30
+  mynos:/home/user$ trace -s 30
   ^C
-  mynos:/$ echo $?
+  mynos:/home/user$ echo $?
   130
 ```
 
@@ -293,14 +294,14 @@ does nothing until you continue it, with `fg` (in the foreground again) or
 programs stopped or in the background:
 
 ```
-  mynos:/$ ocaml
+  mynos:/home/user$ ocaml
   # let x = 42;;
   val x : int = 42
   # ^Z
   [1] 33 stopped  ocaml
-  mynos:/$ ls /home/user
+  mynos:/home/user$ ls /home/user
   ...
-  mynos:/$ fg
+  mynos:/home/user$ fg
   ocaml
   x;;
   - : int = 42
@@ -316,12 +317,12 @@ A program can also be left running from the start: put `&` after it. `sh`
 prints its number and its pid, and `$!` holds the pid:
 
 ```
-  mynos:/$ trace -s 30 &
+  mynos:/home/user$ trace -s 30 &
   [1] 18
-  mynos:/$ echo $!
+  mynos:/home/user$ echo $!
   18
-  mynos:/$ kill $!
-  mynos:/$
+  mynos:/home/user$ kill $!
+  mynos:/home/user$
   [1] 18 done, status 137  trace -s 30
 ```
 
@@ -333,8 +334,8 @@ pipe, and a built-in command after `&` runs in the foreground as usual.
 registered, as `ps` shows it:
 
 ```
-  mynos:/$ kill fatfs
-  mynos:/$ ls /home/user
+  mynos:/home/user$ kill fatfs
+  mynos:/home/user$ ls /home/user
   README.TXT
 ```
 
@@ -391,7 +392,7 @@ back. This is also how to start afresh with a clean set of variables.
 To turn the machine off:
 
 ```
-  mynos:/$ shutdown
+  mynos:/home/user$ shutdown
   MyNOS: turning the machine off.
 ```
 

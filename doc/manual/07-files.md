@@ -49,7 +49,7 @@ libraries, fonts and certificates. It is loaded with the kernel at every
 start, and nobody can change it while MyNOS runs:
 
 ```
-  mynos:/$ echo hi > /x.txt
+  mynos:/home/user$ echo hi > /x.txt
   sh: /x.txt: Read-only file system
 ```
 
@@ -98,7 +98,7 @@ A file is named by its **path**. A path that starts with `/` is
 starts at the current directory, which the prompt shows.
 
 ```
-  mynos:/$ cd /home/user
+  mynos:/home/user$ cd /home/user
   mynos:/home/user$ mkdir notes
   mynos:/home/user$ cd notes
   mynos:/home/user/notes$ pwd
@@ -185,12 +185,12 @@ connect it to files instead:
 They work for built-in commands and for programs alike:
 
 ```
-  mynos:/$ hello > /tmp/h.txt
-  mynos:/$ cat < /home/user/notes/todo.txt
+  mynos:/home/user$ hello > /tmp/h.txt
+  mynos:/home/user$ cat < /home/user/notes/todo.txt
   first line
   second line
-  mynos:/$ echo "1 + 2;;" > /tmp/s.ml
-  mynos:/$ ocaml < /tmp/s.ml
+  mynos:/home/user$ echo "1 + 2;;" > /tmp/s.ml
+  mynos:/home/user$ ocaml < /tmp/s.ml
   ...
   # - : int = 3
 ```
@@ -199,11 +199,11 @@ To write a file by typing it, use `cat` with only an output, type the
 lines, and end with **Ctrl-D** at the start of a line:
 
 ```
-  mynos:/$ cat > /tmp/typed.txt
+  mynos:/home/user$ cat > /tmp/typed.txt
   line one
   line two
   (Ctrl-D)
-  mynos:/$
+  mynos:/home/user$
 ```
 
 `2> FILE` is for the error messages, `2>&1` sends them where the output
@@ -221,15 +221,15 @@ A **pipe**, `|`, sends the output of one command to the input of the
 next:
 
 ```
-  mynos:/$ ls / | cat > /tmp/list.txt
-  mynos:/$ cat /tmp/list.txt | cat | cat
+  mynos:/home/user$ ls / | cat > /tmp/list.txt
+  mynos:/home/user$ cat /tmp/list.txt | cat | cat
 ```
 
 The commands of a pipe run **at the same time**, each taking what the one
 before it writes as it comes:
 
 ```
-  mynos:/$ log -f | grep netd
+  mynos:/home/user$ log -f | grep netd
 ```
 
 shows each new message of `netd`'s until Ctrl-C (`grep` is in the package
@@ -258,10 +258,10 @@ the kernel knows about pipes (appendix E, E.7).
 To see it for yourself:
 
 ```
-  mynos:/$ echo tmp > /tmp/keep.txt; echo disk > /home/user/keep.txt
-  mynos:/$ shutdown -r
+  mynos:/home/user$ echo tmp > /tmp/keep.txt; echo disk > /home/user/keep.txt
+  mynos:/home/user$ shutdown -r
   ...
-  mynos:/$ cat /tmp/keep.txt /home/user/keep.txt
+  mynos:/home/user$ cat /tmp/keep.txt /home/user/keep.txt
   sh: cat: /tmp/keep.txt: No such file or directory
   disk
 ```
@@ -315,7 +315,7 @@ Each line is a file service and where it goes, `ro` if read-only; a line
 file protocol can be mounted, while MyNOS runs:
 
 ```
-  mynos:/$ mount
+  mynos:/home/user$ mount
   memrofs on / (ro)
   tmpfs on /tmp
   fatfs on /mnt/disk0
@@ -323,13 +323,13 @@ file protocol can be mounted, while MyNOS runs:
   fatfs:home on /home
   fatfs:var on /var
   fatfs:local on /usr/local
-  mynos:/$ mount -r memrofs /system
-  mynos:/$ ls /system/etc
+  mynos:/home/user$ mount -r memrofs /system
+  mynos:/home/user$ ls /system/etc
   fstab
-  mynos:/$ umount /system
-  mynos:/$ bind /home/user/notes /n
-  mynos:/$ cat /n/todo.txt
-  mynos:/$ df -h
+  mynos:/home/user$ umount /system
+  mynos:/home/user$ bind /home/user/notes /n
+  mynos:/home/user$ cat /n/todo.txt
+  mynos:/home/user$ df -h
   Service         Size      Used      Free  Use%  Mounted on
   memrofs        54.1M     54.1M         0  100%  /
   ...
@@ -353,12 +353,12 @@ and so do the services registered in it, which programs outside it do
 not see:
 
 ```
-  mynos:/$ ns new
+  mynos:/home/user$ ns new
   ns: namespace 1 (exit: back to the one before)
-  mynos:/$ bind /home/user/notes /tmp
-  mynos:/$ ls /tmp                   (the notes: only in here)
-  mynos:/$ exit
-  mynos:/$ ls /tmp                   (the memory disk again)
+  mynos:/home/user$ bind /home/user/notes /tmp
+  mynos:/home/user$ ls /tmp                   (the notes: only in here)
+  mynos:/home/user$ exit
+  mynos:/home/user$ ls /tmp                   (the memory disk again)
 ```
 
 This is how an agent will get only the folders it needs
@@ -373,7 +373,7 @@ system and `/etc` read-only); a `mount` or a `bind` there is asked of
 you (`approve`, the Approvals window, Telegram).
 
 ```
-  mynos:/$ ns -p task PROJECT=/home/user/proj cat /home/user/notes.txt
+  mynos:/home/user$ ns -p task PROJECT=/home/user/proj cat /home/user/notes.txt
   sh: cat: /home/user/notes.txt: No such file or directory
 ```
 
@@ -393,9 +393,9 @@ drive; taken out, it is unmounted. Another machine's folder comes at
 `/net/NAME` with `sshfs` (package `nettools`):
 
 ```
-  mynos:/$ ls /mnt/usb0
+  mynos:/home/user$ ls /mnt/usb0
   photos/
-  mynos:/$ sshfs alice@example.org:projects work &
-  mynos:/$ cat /net/work/notes.txt
+  mynos:/home/user$ sshfs alice@example.org:projects work &
+  mynos:/home/user$ cat /net/work/notes.txt
 ```
 

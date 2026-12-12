@@ -449,7 +449,8 @@ let () =
       [| "MYNOS_CONSOLE=" ^ name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml";
          (* what this terminal is (gui/vt.ml): its terminfo entry *)
          "TERM=xterm-256color" |] in
-  let child = Mynos.spawn ~env "ocamlrun" [| "ocamlrun"; "/bin/sh.byte" |] in
+  (* a login shell: it starts in the user's home *)
+  let child = Mynos.spawn ~env "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; "-l" |] in
   let alive () = match Mynos.process_info child with
     | Some i -> i.Mynos.alive | None -> false | exception Mynos.Error _ -> false in
   let current () = match !window with Some w -> w | None -> w in

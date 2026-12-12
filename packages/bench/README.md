@@ -4,11 +4,11 @@ How fast this MyNOS is: the processor, the system, the network and, in
 a window, the drawing.
 
 ```
-mynos:/$ pkg install bench
-mynos:/$ bench                      a window (in the graphical session)
-mynos:/$ bench -t                   in the terminal: cpu, system, net
-mynos:/$ bench -t cpu system        some groups only
-mynos:/$ bench -t --quick           shorter, less precise
+mynos:/home/user$ pkg install bench
+mynos:/home/user$ bench                      a window (in the graphical session)
+mynos:/home/user$ bench -t                   in the terminal: cpu, system, net
+mynos:/home/user$ bench -t cpu system        some groups only
+mynos:/home/user$ bench -t --quick           shorter, less precise
 ```
 
 In the window, **Run** measures everything (about a minute), **Quick
