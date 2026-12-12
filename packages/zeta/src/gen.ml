@@ -2088,10 +2088,41 @@ let build (g : game) =
        from every bank *)
     let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
       else "    ld (rv_bank),a\n" ^ p2 in
+    (* on the Spectrum, a procedure seldom called (a screen's, the
+       labyrinth's, a message's: not every frame of play) goes through
+       one shared trampoline, zt_far, from a stub of 6 bytes (its bank, its
+       address), not a trampoline of 39 of its own: the hot ones keep
+       theirs (the runtime's routines; the updates of the scenes played
+       and of the actors, and what those call), zt_far's 80 T more a call
+       spent only where no frame waits on it *)
+    let hot = Hashtbl.create 32 in
+    if zx () then begin
+      let byname n = List.find_opt (fun (p : proc) -> p.pname = n) g.procs in
+      let mark n = match byname n with
+        | Some p ->
+          Hashtbl.replace hot p.plabel ();
+          List.iter (fun c -> match byname c with Some q -> Hashtbl.replace hot q.plabel () | None -> ()) p.calls
+        | None -> () in
+      List.iter (fun (x : Check.scene_info) -> if not x.sc_screen then mark (x.sc_name ^ "_update")) !Check.scenes;
+      List.iter (fun (a, _) -> mark (a ^ "_update")) !Check.actors
+    end;
+    let far tr b target = zx () && not (stages && b = g.sbank)
+                          && String.length target > 2 && String.sub target 0 2 = "p_" && not (Hashtbl.mem hot target) && tr <> "" in
+    let fars = ref 0 in
     Hashtbl.iter (fun tr (b, target) ->
+        if far tr b target then begin
+          incr fars;
+          pr "%s:\n    call zt_far\n    db %d\n    dw %s\n" tr (Check.phys_bank b) target
+        end else begin
         (* a stage's routine: the stage's bank, rv_sbank *)
         let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (if zx () then Check.phys_bank b else b) in
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
+        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
+        end) tramps;
+    (* zt_far: the stub's bank mapped, its procedure called (A kept: a
+       method's self; BC kept: the caller's), its result (A, HL, the
+       flags) back through the bank before *)
+    if !fars > 0 then
+      pr "zt_far:\n    ex af,af'\n    pop hl\n    ld a,(rv_bank)\n    push af\n    ld a,(hl)\n    inc hl\n    ld e,(hl)\n    inc hl\n    ld d,(hl)\n%s    ex de,hl\n    ex af,af'\n    call .go\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n.go:\n    jp (hl)\n" map map;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
     print_tables ();
