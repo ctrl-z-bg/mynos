@@ -2581,12 +2581,22 @@ in the session): without it the picture came back, with the banding. At
 0x3F400000") and MyNOS drew in it; `framebuffer_ignore_alpha=1` (the
 alpha byte MyNOS leaves 0) changed nothing.
 
-**Cause.** Not found yet (mynos-lm9z.15): how the Pi 5's firmware wants a
-32-bit buffer shown. The line had been tried with the TV off.
+**Cause.** At 32 bits the Pi 5's firmware shows an ARGB plane, and
+MyNOS wrote its pixels 0x00RRGGBB: alpha 0, every pixel transparent.
+`framebuffer_ignore_alpha=1` did not change that. The line had been
+tried with the TV off.
 
-**Fix.** The cards at the firmware's 16 bits again; 32 bits left to
-lm9z.15. The test was done remotely over ssh: config.txt is the card's
-`/mnt/disk0/config.txt`, a copy kept beside it to put back.
+**Fix.** First the cards at 16 bits again (74576cfc), then the alpha
+written opaque: the kernel's console (fbcon.c's `put_px`, on a Pi 5's
+32-bit buffer) and displayd's copy to a Pi's firmware buffer
+(aarch64); the cards at 32 bits again, `framebuffer_ignore_alpha=1`
+kept. Tried on the owner's Pi 500 over ssh, a step at a time: the
+card's `/mnt/disk0/` holds kernel8.img, mynos.mod and config.txt,
+copied beside them to put back. The console came back with the
+kernel; the session stayed black until displayd's copy was fixed too
+(its first try skipped the "fixed mode" firmware buffer, which a Pi 5's
+is as well as a PC's).
 
 **Lesson.** A display setting is checked on a display: the log said the
-buffer existed, the screen said otherwise.
+buffer existed, the screen said otherwise. A 32-bit pixel's top byte is
+not always padding.

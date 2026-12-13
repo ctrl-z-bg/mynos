@@ -5036,3 +5036,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   500 booted and ran but its HDMI stayed black (JOURNAL-next; 32 bits:
   mynos-lm9z.15). Opened from its logs: the Wi-Fi deauthenticated every
   64 s (mynos-lm9z.16), the placeholder MAC address (mynos-lm9z.17).
+- **2026-12-13** — Pi 5 and 500 at 32 bits a pixel again, the colours
+  without RGB565's banding: the kernel's console and displayd write
+  their pixels opaque (the firmware's plane is ARGB: alpha 0 was a black
+  screen). Seen on the owner's Pi 500 (mynos-lm9z.15 closed).
