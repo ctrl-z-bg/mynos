@@ -1978,7 +1978,12 @@ let build (g : game) =
         let deps = match List.find_opt (fun r -> r.rname = n) routines with Some r -> r.deps | None -> [] in
         close (n :: acc) (deps @ rest) in
     close [] pinned in
-  List.iter (fun r -> if List.mem r.rname pinned then pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
+  (* the 128K: the players themselves in the audio bank (mapped as they
+     run, by their za_ wrappers), and the AY's ports' (theirs alone): the
+     home's room kept (mynos-4zav.30) *)
+  let in_audio_bank = if !target = "zx128" && !audio_bank > 0 then audio_rts @ [ "zx_ay" ] else [] in
+  List.iter (fun r -> if List.mem r.rname pinned && not (List.mem r.rname in_audio_bank) then
+                pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
   (* the audio bank: a player called with its bank in page 2 (A kept
      through AF', as the trampolines; rv_bank first, so the interrupt
      maps it back) *)
@@ -2352,6 +2357,8 @@ let build (g : game) =
               rows (List.map (Check.raw_of 0 et) s.rom)
             end) g.banked;
         if b = !audio_bank then
+          List.iter (fun r -> if List.mem r.rname in_audio_bank then pr ";@@ %s (the audio bank)\n%s\n" r.rname r.text) routines;
+        if b = !audio_bank then
           List.iter (fun (s : Check.sym) ->
               if in_audio s then begin
                 pr "%s:\n" s.label;
@@ -2394,6 +2401,8 @@ let build (g : game) =
                   rows rest in
               rows (List.map (Check.raw_of 0 et) s.rom)
             end) g.banked;
+        if b = !audio_bank then
+          List.iter (fun r -> if List.mem r.rname in_audio_bank then pr ";@@ %s (the audio bank)\n%s\n" r.rname r.text) routines;
         if b = !audio_bank then
           List.iter (fun (s : Check.sym) ->
               if in_audio s then begin

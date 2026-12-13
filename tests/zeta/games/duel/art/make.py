@@ -94,9 +94,29 @@ for y in range(16):
     ray.append(''.join('K' if abs(x - 3) <= half else '.' for x in range(8)))
 T['ray_t'] = ray[:8]; T['ray_b'] = ray[8:]
 T['bottom'] = ['KKKKKKKK', '........', 'KKKKKKKK', 'KKKKKKKK'] + ['........'] * 4
-# the health bars: full, empty (its outline), the ends
-T['bar_full'] = ['........', 'KKKKKKKK', 'KKKKKKKK', 'KKKKKKKK', 'KKKKKKKK', 'KKKKKKKK', 'KKKKKKKK', '........']
-T['bar_empty'] = ['........', 'KKKKKKKK', '........', '........', '........', '........', 'KKKKKKKK', '........']
+# Asterion's strength: horns of consecration (the owner's, mynos-4zav.30),
+# 12 pixels in their two cells, a deep U on a thin base no wider than them, a line of
+# clay above (under the names); each one gone, clay (blank)
+HORNS = ["................",
+         "..K..........K..",
+         "..KK........KK..",
+         "..KK........KK..",
+         "..KKK......KKK..",
+         "..KKKK....KKKK..",
+         "..KKKKK..KKKKK..",
+         "..KKKKKKKKKKKK.."]
+T['horns_l'] = [r[:8] for r in HORNS]; T['horns_r'] = [r[8:] for r in HORNS]
+# Theseus's: the labrys, the double axe he gathers in the labyrinth (the
+# owner's choice), two wedge blades on its shaft, as wide as the horns
+LABRYS = ["................",
+          "...KK..KK..KK...",
+          "...KKK.KK.KKK...",
+          "...KKKKKKKKKK...",
+          "...KKKKKKKKKK...",
+          "...KKK.KK.KKK...",
+          "...KK..KK..KK...",
+          ".......KK......."]
+T['labrys_l'] = [r[:8] for r in LABRYS]; T['labrys_r'] = [r[8:] for r in LABRYS]
 names = list(T)
 with open(os.path.join(out, 'tiles.txt'), 'w') as f:
     f.write(' '.join(T[n][0] for n in names) + '\n')
