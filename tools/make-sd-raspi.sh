@@ -157,9 +157,8 @@ hdmi_force_hotplug=1
 # the PCIe to the RP1 (its USB: the keyboard) left up by the firmware for
 # MyNOS (mynos-lm9z.3)
 pciex4_reset=0
-# its own screen 32 bits a pixel (its default 16): MyNOS cannot change
-# it once booted, and draws on it as the firmware leaves it (mynos-lm9z)
-framebuffer_depth=32
+# (its screen at the firmware's 16 bits a pixel: with framebuffer_depth=32
+# the Pi 500's HDMI stayed black, mynos-lm9z.15)
 [all]
 CFG
 printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"

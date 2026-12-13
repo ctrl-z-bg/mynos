@@ -5031,3 +5031,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   again: the disk's folders were named after their first use, and
   `set -u` stopped the script ("disk_folders: unbound variable"); found
   making a Pi 500's card.
+- **2026-12-13** — The Pi 5's and 500's cards at the firmware's 16 bits
+  a pixel again: with `framebuffer_depth=32` (88608c6d) the owner's Pi
+  500 booted and ran but its HDMI stayed black (JOURNAL-next; 32 bits:
+  mynos-lm9z.15). Opened from its logs: the Wi-Fi deauthenticated every
+  64 s (mynos-lm9z.16), the placeholder MAC address (mynos-lm9z.17).
