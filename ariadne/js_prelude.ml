@@ -17912,15 +17912,21 @@ let source = {js|
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
   // "1" when the page prevented its default action ----
-  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
+  const pointer = { over: null, overChain: [], capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
   const userDispatch = (target, ev) => { ev[$byUser] = true; return target.dispatchEvent(ev); };
   const ancestorsOf = n => { const out = []; for (let x = n; x; x = x.parentNode || (x.host || null)) if (x.nodeType === 1) out.push(x); return out; };
   // the hover's change (UI Events 4.3.3): out and leave from the old,
   // over and enter on the new (enter/leave: each element entered or left,
   // not bubbling)
   function hoverTo(next, base) {
-    const prev = pointer.over;
-    if (prev === next) return;
+    let prev = pointer.over;
+    // (the element hovered taken out of the document meanwhile: the hover
+    // on its nearest ancestor still in it, as they were when it was
+    // hovered; its out and leave events theirs when the pointer goes on,
+    // as browsers do after a removal: a page re-rendering what the pointer
+    // is over heard otherwise of no leaving, mynos-3a9g.143)
+    if (prev && !prev.isConnected) prev = (pointer.overChain || []).find(a => a.isConnected) || null;
+    if (prev === next) { pointer.over = next; return; }
     const prevChain = prev && prev.isConnected ? ancestorsOf(prev) : [];
     const nextChain = next ? ancestorsOf(next) : [];
     if (prev && prev.isConnected) {
@@ -17931,7 +17937,7 @@ let source = {js|
         userDispatch(a, new MouseEvent("mouseleave", { ...base, bubbles: false, cancelable: false, relatedTarget: next }));
       }
     }
-    pointer.over = next;
+    pointer.over = next; pointer.overChain = nextChain;
     if (next) {
       userDispatch(next, new PointerEvent("pointerover", { ...base, relatedTarget: prev }));
       userDispatch(next, new MouseEvent("mouseover", { ...base, relatedTarget: prev }));
