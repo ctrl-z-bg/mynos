@@ -84,10 +84,11 @@ struct dev {
   int nconfigs;                       /* its configurations (the device descriptor's) */
 };
 
-/* an isochronous IN endpoint's packets, into a class driver's ring
-   (choice 4) */
+/* an isochronous endpoint's packets, into a class driver's ring (IN),
+   or from it (OUT: a USB speaker's) (choice 4) */
 struct stream {
   int used, addr;                     /* its endpoint */
+  int out;                            /* an OUT endpoint: the driver's packets sent */
   struct dev * d;
   int iface, interval;                /* interval: 2^n x 125 us */
   int max, nominal;                   /* a packet's bytes: at most, usually */
@@ -152,6 +153,11 @@ void usb_intr_done(struct dev * d, int addr, int status, const unsigned char * d
 /* an isochronous packet: its bytes; lost */
 void usb_iso_packet(struct stream * st, const unsigned char * p, int len);
 void usb_iso_lost(struct stream * st);
+/* an OUT stream's next packet, from the class driver's ring into buf (at
+   most st->max bytes): its length, or -1 if the ring has none; one sent
+   (ok) or failed */
+int usb_iso_next(struct stream * st, unsigned char * buf);
+void usb_iso_sent(struct stream * st, int ok);
 /* a wait, every controller's events served meanwhile */
 void usb_nap(long usec);
 const char * usb_speed_name(int speed);

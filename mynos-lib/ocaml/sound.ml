@@ -23,6 +23,7 @@ type _ request =
   | Wanted : int * int -> int request
   | Withdraw : int -> unit request
   | Input_volume : int -> int request
+  | Sink : int -> int request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -108,12 +109,20 @@ module Protocol = struct
         "Waits until whether the source's frames are wanted is no longer as known: 1 or 0."
         wanted_args Wire.int;
       request 19 "withdraw"
-        "The source is no more (unplugged): a recording that hears it ends with an error."
+        "The source (or sink) is no more (unplugged): a recording that hears it ends with an \
+         error; the sound goes back to the card."
         source_f Wire.unit;
       request 20 "input_volume"
         "The microphone's level, 0 to 100 (-1: unchanged): the one in use. A USB microphone's \
          driver makes it the device's own volume; a card's microphone is scaled (75: as it hears)."
-        level_f Wire.int ]
+        level_f Wire.int;
+      request 21 "sink"
+        "An output that the caller, one of init's services, drives (uaudiod: a USB speaker or \
+         headset). The same connection then carries a ring as open_shared's (stereo frames at \
+         the card's rate, a power of 2 of them, 4096 or more) that soundd fills with the mix and \
+         the caller empties at its device's pace; the last offered plays, the card is silent \
+         meanwhile. Its number."
+        Wire.(field "frames" int) Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -142,6 +151,7 @@ module Protocol = struct
     | Wanted (s, k) -> case 18; Wire.write w wanted_args (s, k)
     | Withdraw s -> case 19; Wire.write w source_f s
     | Input_volume v -> case 20; Wire.write w level_f v
+    | Sink f -> case 21; Wire.write w Wire.(field "frames" int) f
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -166,6 +176,7 @@ module Protocol = struct
     | 18 -> let s, k = Wire.read r wanted_args in Request (Wanted (s, k))
     | 19 -> Request (Withdraw (Wire.read r source_f))
     | 20 -> Request (Input_volume (Wire.read r level_f))
+    | 21 -> Request (Sink (Wire.read r Wire.(field "frames" int)))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -190,6 +201,7 @@ module Protocol = struct
     | Wanted _ -> Wire.int
     | Withdraw _ -> Wire.unit
     | Input_volume _ -> Wire.int
+    | Sink _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

@@ -1,10 +1,10 @@
 # USB devices: usbd as a service, a process for each kind of device
 
 mynos-e35k.1 (the split), mynos-7xhb (USB audio), mynos-b66o.5 (the
-controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-08:
-the devices' list works in QEMU; claims, control requests, streams, uaudiod
-and soundd's sources are written and start, but have not driven a
-microphone yet. Playing is not written.
+controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-13:
+recording works (the K38, in a VM and on the Pi 400); playing works in
+QEMU (its usb-audio, lane j), not yet tried with a real speaker, and the
+device's clock (an asynchronous one's feedback) is not followed yet.
 
 ## The question
 
@@ -115,6 +115,16 @@ not know where the sound comes from.
 
 - **An input** is a ring at the device's own rate and channels. soundd
   resamples it, as it does a virtio card's, and doubles a mono one.
+- **An output** (sound/1's `sink`) is a ring the other way: soundd mixes
+  into it, 40 ms ahead of what uaudiod took, at its own rate (44100 Hz,
+  stereo, 16 bits); uaudiod resamples it to the device's rate and
+  format and puts a packet a millisecond in usbd's ring (44100 Hz: 44
+  frames, every tenth 45), 32 of them ahead; usbd keeps 24 ms of them
+  queued to the controller (fewer ran dry in QEMU: usbd looks every 5
+  ms), an empty packet when the ring has none. The device's clock paces
+  it all: soundd mixes when uaudiod takes, uaudiod when usbd sends. An
+  asynchronous device's feedback endpoint (its clock against ours) is
+  not followed yet: it drifts a little, a click now and then.
 - **The microphone is on only while someone records**: soundd tells
   uaudiod to start and stop, and stopped means alternate setting 0, where
   the device sends nothing.
@@ -122,8 +132,11 @@ not know where the sound comes from.
   own; the last plugged in first. Unplugged while recording: the reader
   gets an error, not silence. Unplugged while playing: the sound goes on
   from the machine's own output. A choice in the desktop can come later.
-- soundd has to stay when the machine has no sound card of its own (a Pi
-  without a screen that takes sound), since a USB one may come.
+  While a USB output plays, the card plays silence.
+- soundd stays when the machine has no sound card of its own (a Pi
+  without a screen that takes sound) if it has USB, since a USB one may
+  come: the mix goes nowhere then, at the clock's pace, so programs that
+  play go on as they would.
 
 Audio class 1 first (the K38 below, most headsets), class 2 after.
 
@@ -290,10 +303,11 @@ is init's to know at boot (mynos-e35k.17).
    audio class 1, mono, 16 or 24 bits, 48000 or 96000 Hz, asynchronous,
    full speed. Then the Pi 400, where it sits behind a high-speed hub's
    transaction translator.
-3. Playing: isochronous OUT, with the device's clock followed (its
-   feedback endpoint, or the packets' pace). QEMU's `usb-audio`, recorded
-   to a file and its frequencies checked, as the suite does for the other
-   cards.
+3. Playing: isochronous OUT. QEMU's `usb-audio`, recorded to a file and
+   its frequencies checked, as the suite does for the other cards: lane
+   j's USB machine (no card of its own), a tone of 880 Hz; then unplugged.
+   Done 2026-12-13. Still to do: the device's clock followed (its
+   feedback endpoint), a real speaker or headset.
 
 A crash of uaudiod must leave the keyboard working and let init start it
 again: checked in each step by ending it.

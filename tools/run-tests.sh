@@ -100,7 +100,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -713,17 +713,22 @@ sec_usb() {
 # session the mouse moved onto the welcome window's Clock button and
 # clicked: the Clock opens. Before the session, a USB stick put in and
 # taken out (mynos-ewyy.3)
-usb_gui=
+usb_gui= usb_spoke=
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logusb"
     # (a disk of its own, the system's fatfs's: the stick put in later is
     # another drive, mounted at /mnt/usb0; without one, the stick would be
     # the disk, as a Pi started from USB has it)
     cp tests/fat/fat16.img "$tmp/usbdisk.img"
+    # (and a USB speaker, QEMU's usb-audio, heard through a WAV file: the
+    # machine has no sound card of its own; mynos-7xhb)
+    rm -f "$tmp/usbsnd.wav"
     DISK=$tmp/usbdisk.img USB=1 SMP=1 MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logusb" \
+           -audiodev "wav,id=usbsnd,path=$tmp/usbsnd.wav" \
+           -device usb-audio,audiodev=usbsnd,bus=xhci.0,port=4,id=usbaudio \
            -monitor "unix:$tmp/mon-usb,server,nowait" &
     qemu=$!
     i=0
@@ -734,6 +739,18 @@ if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     sleep 2
     tools/type-keys.py "$tmp/mon-usb" 'X=ok; echo usbkeys-$X\n'; sleep 4
     umon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$tmp/mon-usb" >/dev/null; }
+    # the USB speaker: a tone played (soundd's mix through uaudiod and
+    # usbd's isochronous OUT), heard in the WAV file; then unplugged: the
+    # sound goes nowhere again, uaudiod stopped 30 s later (below)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq 'soundd: the sound goes to process' "$tmp/logusb"; do
+        sleep 1; i=$((i + 1))
+    done
+    tools/type-keys.py "$tmp/mon-usb" 'play -t 880 1500\n'; sleep 5
+    umon "device_del usbaudio"
+    python3 -c 'import sys; sys.path.insert(0, "tests/sound"); import recorded as R
+s, r = R.samples(sys.argv[1]); sys.exit(0 if R.missing(R.pitches(s, r), [(880, 1.0)]) is None else 1)' \
+        "$tmp/usbsnd.wav" 2>/dev/null && usb_spoke=yes
     # a USB stick put in while MyNOS runs (mynos-ewyy.3): umsd's usb0, a
     # fatfs of its own mounted at /mnt/usb0 (the system's fatfs starts
     # it); a file read there; taken out: unmounted, that fatfs ended
@@ -792,7 +809,8 @@ PY
     # umsd, started by devd when the stick came, stopped 30 s after it
     # went (doc/decisions/usb.md, choice 9)
     i=0
-    while [ $i -lt 40 ] && ! grep -aq 'devd: umsd stopped' "$tmp/logusb"; do
+    while [ $i -lt 40 ] && ! { grep -aq 'devd: umsd stopped' "$tmp/logusb" &&
+                               grep -aq 'devd: uaudiod stopped' "$tmp/logusb"; }; do
         sleep 1; i=$((i + 1))
     done
     umon quit
@@ -3719,6 +3737,13 @@ if [ -n "$raspi" ]; then
     expect "usbd: port 5.1: a keyboard"
     expect "usbd: port 6: a mouse"
     expect "usbkeys-ok"
+    expect "devd: uaudiod started for"                  # a USB speaker (mynos-7xhb)
+    expect ": a speaker, 48000 Hz, 16 bits, 2 channels"
+    expect "soundd: the sound goes to process"
+    if [ -n "$usb_spoke" ]; then echo "ok    usb: a tone played through a USB speaker"
+    else echo "FAIL  usb: a tone played through a USB speaker"; fail=1; fi
+    expect "soundd: the sound goes to nowhere (no card) again"   # unplugged
+    expect "devd: uaudiod stopped: its devices are gone"
     expect "devd: umsd started for 46f4:0001 at 3"     # a stick put in: its driver started
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
     expect "stick-read-0"

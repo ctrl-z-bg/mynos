@@ -343,7 +343,9 @@ static void queue_report2(struct dev * d)
 /* ---- isochronous streams (doc/decisions/usb.md, choice 4) ----
 
    An IN endpoint's packets, kept queued ahead by its controller, each
-   copied into the class driver's ring as it comes. */
+   copied into the class driver's ring as it comes. An OUT endpoint's (a
+   speaker's) come from the ring, each whole after its 4-byte length, as
+   a framed IN stream's; the controller takes them a few at a time. */
 
 #define MAXSTREAM 4
 
@@ -402,6 +404,39 @@ void usb_iso_lost(struct stream * st)
   st->h->lost++;
   if (st->framed) stream_packet(st, NULL, 0, MYNOS_USB_PACKET_LOST);
   else stream_put(st, NULL, (unsigned int)st->nominal);
+}
+
+/* an OUT stream's next packet (its length; -1: none in the ring). One
+   longer than the endpoint takes is passed over */
+int usb_iso_next(struct stream * st, unsigned char * buf)
+{
+  unsigned int read, held, n, i, at, run;
+  if (!st->shm) return -1;
+  for (;;) {
+    read = st->h->read;
+    held = __atomic_load_n(&st->h->written, __ATOMIC_ACQUIRE) - read;
+    if (held < 4 || held > st->size) return -1;
+    for (n = 0, i = 0; i < 4; i++) n |= (unsigned int)st->data[(read + i) & (st->size - 1)] << (8 * i);
+    n &= 0xFFFF;
+    if (4 + n > held) return -1;                   /* (not whole yet) */
+    read += 4;
+    if ((int)n <= st->max) {
+      at = read & (st->size - 1);
+      run = st->size - at < n ? st->size - at : n;
+      memcpy(buf, st->data + at, run);
+      memcpy(buf + run, st->data, n - run);
+      __atomic_store_n(&st->h->read, read + n, __ATOMIC_RELEASE);
+      return (int)n;
+    }
+    st->h->dropped += n;
+    __atomic_store_n(&st->h->read, read + n, __ATOMIC_RELEASE);
+  }
+}
+
+void usb_iso_sent(struct stream * st, int ok)
+{
+  if (!st->shm) return;
+  if (ok) st->h->packets++; else st->h->lost++;
 }
 
 /* ---- interrupt IN reports for a class driver (usb/1's reports: a game
@@ -919,13 +954,15 @@ static const wire_request_doc requests[] = {
     "A request on endpoint 0, to a claimed interface or its endpoints: data sent, or up to "
     "length bytes read." },
   { 0, "setting", "(id:I,interface:I,setting:I)", "U",
-    "A claimed interface's alternate setting; its isochronous IN endpoint made ready. 0 ends "
-    "its stream." },
+    "A claimed interface's alternate setting; its isochronous endpoint made ready (OUT before "
+    "IN). 0 ends its stream." },
   { 0, "stream", "(id:I,interface:I,packet:I,size:I)", "U",
     "The packets of the interface's endpoint, from now on, into a ring shared with the caller "
     "(mynos_usb.h): the same connection then carries it, a 64-byte header and size bytes, a "
     "power of 2. packet: the bytes a packet usually has, put as silence for one lost; -1: "
-    "each packet kept whole, after a 4-byte header, its length (and 1 << 31 for one lost)." },
+    "each packet kept whole, after a 4-byte header, its length (and 1 << 31 for one lost). "
+    "An OUT endpoint's (-1 only): the caller puts each packet so, one is sent each interval, "
+    "an empty one when the ring has none." },
   { 0, "bulk", "(id:I,interface:I,endpoint:I,data:S,length:I,timeout:I)", "S",
     "A transfer on a bulk endpoint of a claimed interface: data sent (OUT), or up to length "
     "bytes read (IN), at most 64 KB, within timeout ms (up to 60000). A stall is an error "
@@ -1018,11 +1055,13 @@ static int holder(struct dev * d, int n)
   return d->holder[n];
 }
 
-/* interface [n]'s setting [alt] chosen, its isochronous IN endpoint, if
-   any, configured: NULL, or what went wrong */
+/* interface [n]'s setting [alt] chosen, its isochronous endpoint, if
+   any, configured: NULL, or what went wrong. An OUT one (a speaker's)
+   before an IN one: beside an OUT endpoint, an IN one is its feedback
+   (the device's clock), not followed yet */
 static const char * set_interface(struct dev * d, int n, int alt)
 {
-  unsigned char * e = NULL;
+  unsigned char * e = NULL, * eo = NULL;
   int i, in = 0, found = 0;
   struct stream * st;
   const char * why = NULL;
@@ -1031,7 +1070,9 @@ static const char * set_interface(struct dev * d, int n, int alt)
     unsigned char * p = d->cfg + i;
     if (p[1] == 4 && p[0] >= 9) { in = p[2] == n && p[3] == alt; found |= in; }
     else if (p[1] == 5 && p[0] >= 7 && in && !e && (p[3] & 3) == 1 && (p[2] & 0x80)) e = p;
+    else if (p[1] == 5 && p[0] >= 7 && in && !eo && (p[3] & 3) == 1 && !(p[2] & 0x80)) eo = p;
   }
+  if (eo) e = eo;
   if (!found) return "no such setting";
   if (e) {
     for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
@@ -1042,6 +1083,7 @@ static const char * set_interface(struct dev * d, int n, int alt)
     st->d = d;
     st->iface = n;
     st->addr = e[2];
+    st->out = !(e[2] & 0x80);
     st->interval = (e[6] < 1 ? 0 : e[6] > 8 ? 7 : e[6] - 1) + (d->speed == 1 ? 3 : 0);
     st->shm = NULL;
     if (d->hc->iso_open(st, e, &why) < 0) return why;
@@ -1307,7 +1349,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     for (i = 0; d && i < MAXSTREAM; i++)
       if (streams[i].used && streams[i].d == d && streams[i].iface == n) st = &streams[i];
     if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !st || st->shm ||
-        d->holder[n] != caller || packet < -1 || packet > st->max) {
+        d->holder[n] != caller || packet < -1 || packet > st->max || (st->out && packet != -1)) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or no endpoint ready for it");
       return;

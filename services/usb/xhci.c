@@ -414,10 +414,14 @@ static int status_of(int cc)
 /* ---- isochronous streams (doc/decisions/usb.md, choice 4) ----
 
    An IN endpoint's packets, each a TRB with a buffer of its own (the
-   TRB's place in the ring), about AHEAD_MS of them queued. */
+   TRB's place in the ring), about AHEAD_MS of them queued. An OUT
+   endpoint's (a speaker's), OUT_AHEAD_MS of them: each the class
+   driver's next packet, or an empty one when it has none (the device
+   then plays silence; time does not slip). */
 
 #define MAXSTREAM 4
 #define AHEAD_MS 96
+#define OUT_AHEAD_MS 24
 
 struct xstream {
   int used, dci;
@@ -435,10 +439,25 @@ static struct xstream xstreams[MAXSTREAM];
 static void iso_start(struct stream * st)
 {
   struct xstream * xs = (sel(st->d->hc), XS(st));
-  int want = (AHEAD_MS * 8) >> st->interval;
+  int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) * 8) >> st->interval;
   if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (want < 2) want = 2;
   if (xs->queued >= want) return;
+  if (st->out) {
+    for (; xs->queued < want; xs->queued++) {
+      int i = xs->ring.i, len = st->shm ? usb_iso_next(st, xs->buf + i * ISO_MAX) : -1;
+      int pkts, tbc, tlbpc;
+      if (len < 0) len = 0;                        /* (nothing to send: an empty packet) */
+      pkts = len ? (len + xs->mps - 1) / xs->mps : 1;
+      tbc = (pkts + xs->burst) / (xs->burst + 1) - 1;
+      tlbpc = pkts - tbc * (xs->burst + 1) - 1;
+      if (len) cache_clean(xs->buf + i * ISO_MAX, (unsigned long)len);
+      ring_put(&xs->ring, xs->buf_bus + (unsigned long)i * ISO_MAX, (unsigned int)len,
+               TRB_TYPE(T_ISOCH) | C_IOC | C_SIA | (unsigned int)tbc << 7 | (unsigned int)tlbpc << 16);
+    }
+    db[X(st->d)->slot] = (unsigned int)xs->dci;
+    return;
+  }
   /* (a packet of several transactions, a high-speed camera's: xHCI
      1.1's 4.11.2.3, its bursts less one (TBC) and its last burst's
      transactions less one (TLBPC)) */
@@ -462,6 +481,8 @@ static void stream_event(struct xstream * xs, struct event * e)
   if (!st->shm) return;
   if (cc == 14 || cc == 15) {         /* the ring ran dry: queued again below */
     mynos_log("usbd: port %s: a stream ran dry\n", st->d->loc);
+    xs->queued = 0;
+    xs->tail = xs->ring.i % (ISO_RING - 1);
     iso_start(st);
     return;
   }
@@ -472,7 +493,8 @@ static void stream_event(struct xstream * xs, struct event * e)
     int at = xs->tail;
     xs->tail = (xs->tail + 1) % (ISO_RING - 1);
     xs->queued--;
-    if (at != i || (cc != 1 && cc != 13)) usb_iso_lost(st);
+    if (st->out) usb_iso_sent(st, at == i && (cc == 1 || cc == 13));
+    else if (at != i || (cc != 1 && cc != 13)) usb_iso_lost(st);
     else {
       len = st->max - (int)(e->status & 0xFFFFFF);
       cache_drop(xs->buf + at * ISO_MAX, st->max);
@@ -508,9 +530,9 @@ static int iso_open(struct stream * st, const unsigned char * e, const char ** w
   memset(x->in_ctx, 0, PAGE);
   c = ctx(x->in_ctx, 0); c[1] = 1u | 1u << dci;
   slot_ctx(ctx(x->in_ctx, 1), d, last_dci(x));
-  c = ctx(x->in_ctx, 1 + dci);        /* isochronous IN (5): never tried again */
+  c = ctx(x->in_ctx, 1 + dci);        /* isochronous IN (5) or OUT (1): never tried again */
   c[0] = (unsigned int)st->interval << 16;
-  c[1] = 5u << 3 | (d->speed == 3 ? (unsigned int)(e[5] >> 3 & 3) << 8 : 0) |
+  c[1] = (st->out ? 1u : 5u) << 3 | (d->speed == 3 ? (unsigned int)(e[5] >> 3 & 3) << 8 : 0) |
          (unsigned int)(e[4] | (e[5] & 7) << 8) << 16;
   c[2] = (unsigned int)xs->ring.bus | 1;
   c[3] = (unsigned int)(xs->ring.bus >> 32);
