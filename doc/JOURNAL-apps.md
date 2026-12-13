@@ -4497,3 +4497,25 @@ its scenarios), the scenario keeps Zeta's own result: two lives lost by
 a Z80 the time always goes the same way: unpacked data loads faster.
 When a port is slower than its original, compare what the original
 chose not to do.
+
+## 2026-12-13 — BASIC said "Model: none" with a model there
+
+**Symptom.** On the owner's Pi 500 (MyNOS 2.1), BASIC's start screen
+said `Model: none`, though /etc/secrets/llm.env was written and llmd
+answered.
+
+**Diagnosis.** The line was `Sys.file_exists "/etc/secrets/llm.env"`. In
+2.1 the secrets are secretsd's, which shows llm.env to llmd only: its log
+said "refused: /etc/secrets/llm.env to basic", at each start. The model
+itself worked: BASIC's questions go to llmd, which reads the file at
+each request.
+
+**Cause.** A check of a file the program has no right to see, written
+before the secrets had an owner.
+
+**Fix.** BASIC asks llmd its profiles (`Llm.Profiles`) and shows the
+default's name, or `none` when llmd has none or is not there. basic 1.2.
+secretsd's rules unchanged.
+
+**Lesson.** Ask the service, not its configuration: the file is the
+service's business, and its rules may change.

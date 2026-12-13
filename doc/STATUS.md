@@ -5040,3 +5040,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   without RGB565's banding: the kernel's console and displayd write
   their pixels opaque (the firmware's plane is ARGB: alpha 0 was a black
   screen). Seen on the owner's Pi 500 (mynos-lm9z.15 closed).
+- **2026-12-13** — basic 1.2: its start screen asks llmd for the model
+  (the default profile's name) instead of looking for
+  /etc/secrets/llm.env, which secretsd shows to llmd only: it said
+  "Model: none" on the owner's Pi 500 (JOURNAL-apps).
