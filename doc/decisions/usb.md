@@ -3,8 +3,9 @@
 mynos-e35k.1 (the split), mynos-7xhb (USB audio), mynos-b66o.5 (the
 controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-13:
 recording works (the K38, in a VM and on the Pi 400); playing works in
-QEMU (its usb-audio, lane j), not yet tried with a real speaker, and the
-device's clock (an asynchronous one's feedback) is not followed yet.
+QEMU (its usb-audio, lane j), not yet tried with a real speaker; an
+asynchronous device's clock is followed (its feedback endpoint), which
+QEMU cannot show (its device follows ours).
 
 ## The question
 
@@ -122,9 +123,20 @@ not know where the sound comes from.
   frames, every tenth 45), 32 of them ahead; usbd keeps 24 ms of them
   queued to the controller (fewer ran dry in QEMU: usbd looks every 5
   ms), an empty packet when the ring has none. The device's clock paces
-  it all: soundd mixes when uaudiod takes, uaudiod when usbd sends. An
-  asynchronous device's feedback endpoint (its clock against ours) is
-  not followed yet: it drifts a little, a click now and then.
+  it all: soundd mixes when uaudiod takes, uaudiod when usbd sends.
+- **The device's clock.** An adaptive or synchronous device follows the
+  host's (USB's frames): a packet of the nominal size each millisecond
+  is right. An asynchronous one plays by a crystal of its own, a little
+  faster or slower than USB's frames, and says by how much through a
+  feedback endpoint (the IN one beside its OUT one: USB Audio 1's
+  bSynchAddress): the frames it plays a millisecond, 10.14 fixed point
+  at full speed, 16.16 a microframe at high speed (some send it a
+  millisecond's: the one within 10% of the nominal rate is taken, as
+  Linux does). Sent a nominal size, its buffer would run dry or over
+  slowly: a click every so many seconds. usbd reads the feedback
+  endpoint with the OUT one and puts its last value in the ring's header;
+  uaudiod sizes each packet by it, the fraction carried to the next
+  (48.003: a 49-frame packet every 333 ms).
 - **The microphone is on only while someone records**: soundd tells
   uaudiod to start and stop, and stopped means alternate setting 0, where
   the device sends nothing.
@@ -306,8 +318,10 @@ is init's to know at boot (mynos-e35k.17).
 3. Playing: isochronous OUT. QEMU's `usb-audio`, recorded to a file and
    its frequencies checked, as the suite does for the other cards: lane
    j's USB machine (no card of its own), a tone of 880 Hz; then unplugged.
-   Done 2026-12-13. Still to do: the device's clock followed (its
-   feedback endpoint), a real speaker or headset.
+   Done 2026-12-13, with the feedback of an asynchronous device (not in
+   QEMU, whose device is adaptive). Still to do: a real speaker or
+   headset, and an asynchronous one's feedback seen in uaudiod's log
+   ("the device's clock").
 
 A crash of uaudiod must leave the keyboard working and let init start it
 again: checked in each step by ending it.

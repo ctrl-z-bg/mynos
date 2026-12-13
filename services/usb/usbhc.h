@@ -89,6 +89,10 @@ struct dev {
 struct stream {
   int used, addr;                     /* its endpoint */
   int out;                            /* an OUT endpoint: the driver's packets sent */
+  struct stream * fb;                 /* an OUT one's feedback endpoint (the device's
+                                         clock), or NULL */
+  struct stream * fb_of;              /* a feedback endpoint's OUT stream: its values
+                                         into that one's ring header, no ring of its own */
   struct dev * d;
   int iface, interval;                /* interval: 2^n x 125 us */
   int max, nominal;                   /* a packet's bytes: at most, usually */

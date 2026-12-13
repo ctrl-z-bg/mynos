@@ -478,7 +478,7 @@ static void stream_event(struct xstream * xs, struct event * e)
 {
   struct stream * st = xs->st;
   int cc = e->status >> 24, i, len;
-  if (!st->shm) return;
+  if (!st->shm && !(st->fb_of && st->fb_of->shm)) return;
   if (cc == 14 || cc == 15) {         /* the ring ran dry: queued again below */
     mynos_log("usbd: port %s: a stream ran dry\n", st->d->loc);
     xs->queued = 0;

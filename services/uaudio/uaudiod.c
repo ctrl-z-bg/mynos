@@ -21,8 +21,11 @@
  * sink's ring, resamples it to the device's rate, linearly, and puts a
  * packet a millisecond in usbd's ring (44100 Hz: 44 frames, every tenth
  * 45), about 32 ms ahead of usbd, which queues 24 ms of them to the
- * controller. The device's own clock (its feedback endpoint) is not
- * followed yet: an asynchronous one drifts a little from ours.
+ * controller. A device with a clock of its own (asynchronous: its
+ * feedback endpoint, which usbd reads) says how many frames it plays a
+ * millisecond, 48.003 for 48000 Hz say: each packet then has that many,
+ * the fraction carried to the next, so that its buffer neither runs dry
+ * nor over (a click). soundd's mix follows, as it is taken.
  * Its feature units: not muted, the volume at 0 dB (soundd's volume is
  * the one the user moves).
  *
@@ -59,7 +62,7 @@ struct mic {
   int ac, as, alt, ep;              /* its control and streaming interfaces (as: -1
                                        without a microphone), the setting, its endpoint */
   int os, oalt, oep;                /* the output's (a speaker's): -1 without one */
-  int ochannels, obytes, obits, orate, oset_rate;
+  int ochannels, obytes, obits, orate, oset_rate, omax;   /* omax: a packet's bytes, at most */
   int ovunits[8], ovch[8], onv;     /* the output's feature units with a volume */
   int channels, bytes, bits;        /* a sample's bytes, of which bits count */
   int rate, set_rate;               /* set_rate: the endpoint takes a rate */
@@ -296,6 +299,7 @@ static int choose(struct mic * m, const unsigned char * c, int len)
           m->os = iface; m->oalt = alt; m->oep = p[2];
           m->ochannels = ch; m->obytes = bytes; m->obits = bits;
           m->orate = rate; m->oset_rate = 0;
+          m->omax = p[4] | (p[5] & 7) << 8;
         }
       } else if (!out_here && ((p[3] >> 4) & 3) != 1 && score > best) {   /* (not an OUT's feedback) */
         best = score;
@@ -416,6 +420,21 @@ static void output_volume(struct mic * m)
   }
 }
 
+/* a feedback value (3 bytes: 10.14 frames a millisecond, full speed's; 4:
+   16.16 a microframe, high speed's, or a millisecond, as some devices
+   send it) as frames a millisecond, 16.16: 0 if it is none of those
+   within 10% of the nominal rate */
+static unsigned int feedback_rate(unsigned int v, unsigned int bytes, int rate)
+{
+  unsigned long long nominal = ((unsigned long long)rate << 16) / 1000, c[2];
+  int k, n = 0;
+  if (bytes == 3) c[n++] = (unsigned long long)(v & 0xFFFFFF) << 2;
+  else if (bytes == 4) { c[n++] = (unsigned long long)v * 8; c[n++] = v; }
+  for (k = 0; k < n; k++)
+    if (c[k] * 10 >= nominal * 9 && c[k] * 10 <= nominal * 11) return (unsigned int)c[k];
+  return 0;
+}
+
 /* a sample (16 bits) into the device's format: bytes of it, little-endian */
 static void put_sample(unsigned char * d, unsigned int at, int v, int bytes)
 {
@@ -432,6 +451,7 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
   unsigned int usize = MYNOS_USB_RING_HEADER + USB_RING, turns = 0, fb = (unsigned int)(m->ochannels * m->obytes);
   unsigned int step = (unsigned int)(((unsigned long long)MIX_RATE << 16) / (unsigned int)m->orate), pos = 0;
   unsigned int most = AHEAD_PACKETS * (4 + ((unsigned int)m->orate / 1000 + 1) * fb), acc = 0, under = 0;
+  unsigned int seen = 0, per_ms = 0, facc = 0, fbs = 0;   /* the feedback: frames a ms, 16.16 */
   struct mynos_usb_ring_header * out = pages(usize);
   unsigned char * data = (unsigned char *)out + MYNOS_USB_RING_HEADER, rate[3];
   wire_writer w;
@@ -457,10 +477,22 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
       if (gone(m)) { strcpy(why, "unplugged"); break; }
       if (++turns % 500 == 0 && mynos_registryLookUp("sound") != sound) { ret = 0; break; }
       /* packets while usbd's ring has room for them and the mix has their frames */
+      {
+        unsigned int info = __atomic_load_n(&out->feedback_info, __ATOMIC_ACQUIRE);
+        if (info >> 8 != seen) {
+          unsigned int v = feedback_rate(__atomic_load_n(&out->feedback, __ATOMIC_ACQUIRE), info & 15, m->orate);
+          seen = info >> 8;
+          if (v && !per_ms) mynos_log("uaudiod: %s: the device's clock: %u.%03u frames a ms\n", m->name,
+                                      v >> 16, (unsigned int)(((unsigned long long)(v & 0xFFFF) * 1000) >> 16));
+          if (v) { per_ms = v; fbs++; }
+        }
+      }
       for (;;) {
         unsigned int nf = (unsigned int)m->orate / 1000, len, at, i, need;
         held = __atomic_load_n(&out->written, __ATOMIC_ACQUIRE) - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE);
-        if (acc + (unsigned int)m->orate % 1000 >= 1000) nf++;
+        if (per_ms) nf = (facc + per_ms) >> 16;   /* the device's pace */
+        else if (acc + (unsigned int)m->orate % 1000 >= 1000) nf++;
+        if (m->omax >= (int)fb && nf > (unsigned int)m->omax / fb) nf = (unsigned int)m->omax / fb;
         len = nf * fb;
         if (held + 4 + len > most) break;
         w0 = __atomic_load_n(&mix->written, __ATOMIC_ACQUIRE);
@@ -468,7 +500,8 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
         avail = w0 - r0;
         need = ((pos + step * nf) >> 16) + 1;     /* (the frame after the last, to interpolate) */
         if (avail > SINK_FRAMES || need > avail) { under++; break; }
-        acc = (acc + (unsigned int)m->orate % 1000) % 1000;
+        if (per_ms) facc = (facc + per_ms) & 0xFFFF;
+        else acc = (acc + (unsigned int)m->orate % 1000) % 1000;
         at = out->written;
         for (i = 0; i < 4; i++) data[(at + i) & (USB_RING - 1)] = (unsigned char)(len >> (8 * i));
         at += 4;
@@ -488,8 +521,8 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
       }
       mynos_sleep(2000);
     }
-    mynos_log("uaudiod: %s: %u packets played, %u failed, %u bytes dropped, the mix late %u times\n",
-              m->name, out->packets, out->lost, out->dropped, under);
+    mynos_log("uaudiod: %s: %u packets played, %u failed, %u bytes dropped, the mix late %u times, "
+              "%u values of its clock\n", m->name, out->packets, out->lost, out->dropped, under, fbs);
   }
   usb_iface(6, m->id, m->os, 0, NULL);             /* setting 0: nothing sent */
   free(out);
