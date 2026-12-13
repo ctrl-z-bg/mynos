@@ -6596,12 +6596,12 @@ incr frames_painted;
          if s.want_scroll = None then Scripts.scrolled_to s (unzoom z st.hscroll, unzoom z !offset) else !Scripts.window_wake ~now:true;
          (* the CSS animations' events met by the restyles since: each to
             its document's page (the page's own, or a frame's) *)
-         List.iter (fun ((n : Dom.node), typ, name, t) ->
+         List.iter (fun ((n : Dom.node), typ, name, t, pseudo) ->
              let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
              let d = root n in
-             if d == st.shown.doc then Scripts.animation_event s n typ name t
+             if d == st.shown.doc then Scripts.animation_event ?pseudo s n typ name t
              else match page_of_doc st.shown d with
-               | Some { session = Some fs; _ } -> Scripts.animation_event fs n typ name t
+               | Some { session = Some fs; _ } -> Scripts.animation_event ?pseudo fs n typ name t
                | _ -> ()) (Style.take_anim_events ())
        | _ -> ());
       (* what a point shows: the page (its own or a frame's) and the

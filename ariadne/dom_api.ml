@@ -35,7 +35,7 @@ type geometry = {
          right, bottom, left, each a length or a percentage) intersected
          (x0, y0, x1, y1); Some None: none clips; None: the root not in
          that chain *)
-  computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
+  computed : string option -> Dom.node -> string -> string;   (* getComputedStyle's value (of its ::before or ::after) *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
   element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
   caret_at : int -> int -> (Dom.node * int) option; (* the text position at a point of the viewport: a text node, a byte of its data *)
@@ -55,7 +55,7 @@ let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
   box = (fun _ -> None); laid_box = (fun _ -> None); content_box = (fun _ -> []); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
   io_root = (fun _ -> None); io_clip = (fun _ _ ns -> List.map (fun _ -> Some None) ns);
-  computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
+  computed = (fun _ _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
 
@@ -2024,7 +2024,7 @@ let rec call_ t op (args : string list) : string list =
         let n = node t h in
         let rec depth d (x : Dom.node) = match Nodes.flat_parent x with Some p -> depth (d + 1) p | None -> d in
         let b = match t.geometry.content_box n with [] -> [ 0; 0; 0; 0; 0; 0 ] | b -> b in
-        let wm = t.geometry.computed n "writing-mode" in
+        let wm = t.geometry.computed None n "writing-mode" in
         let vertical = String.starts_with ~prefix:"vertical" wm || String.starts_with ~prefix:"sideways" wm in
         List.map string_of_int (b @ [ (if vertical then 1 else 0); depth 0 n ])) ns
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
@@ -2038,9 +2038,10 @@ let rec call_ t op (args : string list) : string list =
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
-  | "computed", [ n; prop ] ->
+  | "computed", n :: prop :: pseudo ->
     (* (a custom property's name as it is: they are case-sensitive) *)
-    [ t.geometry.computed (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
+    let pseudo = match pseudo with [ ("before" | "after") as w ] -> Some w | _ -> None in
+    [ t.geometry.computed pseudo (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "resourceTiming", [ url ] -> !resource_timing url

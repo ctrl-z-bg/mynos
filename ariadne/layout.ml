@@ -5447,6 +5447,11 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
         | _ -> false) [ "before"; "after" ] in
     if not same && prof_on then dirty_note "pseudo-element";
     same in
+  (* a dirty element's ::before and ::after, if it has them: their boxes
+     are measured under their own ids (an inline-block's transform kept
+     with its measure: a spinner's frames stayed the first) *)
+  let dirty_pseudos dirty (n : Dom.node) =
+    List.iter (fun w -> if Style.pseudo styles n w <> None then Hashtbl.replace dirty (Dom.generated_id n w) ()) [ "before"; "after" ] in
   let own_clean prev (n : Dom.node) =
     match n.kind with
     | Dom.Element _ ->
@@ -5478,6 +5483,9 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
         up dirty n;
+        (* (its ::before's and ::after's boxes too: measured under their own
+           ids, an inline-block's transform kept with its measure) *)
+        dirty_pseudos dirty n;
         (* (display: none now, or its styles gone: its subtree's as well) *)
         (match Style.get styles n with
          | Some st when st.display <> None_ -> ()
@@ -5507,6 +5515,9 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
         up dirty n;
+        (* (its ::before's and ::after's boxes too: measured under their own
+           ids, an inline-block's transform kept with its measure) *)
+        dirty_pseudos dirty n;
         (match Style.get styles n with
          | Some st when st.display <> None_ -> ()
          | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
@@ -5585,7 +5596,12 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       if force && prof_on then dirty_note "shadow";
       if (not kids) && own && not force && prof_on then dirty_note "a child's";
       let ok = own && kids && not force in
-      if not ok then Hashtbl.replace dirty n.id ();
+      if not ok then begin
+        Hashtbl.replace dirty n.id ();
+        (match n.kind with
+         | Dom.Element _ -> dirty_pseudos dirty n
+         | _ -> ())
+      end;
       ok in
     ignore (clean doc);
     uses_pass dirty;

@@ -2935,7 +2935,7 @@ let anim_phases : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
 let animating : (int, (int, Dom.node) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
 (* events to fire: the element, animationstart / iteration / end, the
    animation's name, its elapsed time *)
-let anim_events : (Dom.node * string * string * float) Queue.t = Queue.create ()
+let anim_events : (Dom.node * string * string * float * string option) Queue.t = Queue.create ()
 (* how many elements have animation or transition state: none, the
    cascade passes every element by without a lock *)
 let anim_state_n = ref 0
@@ -3574,7 +3574,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ?base ?(item = node <> None) ~is_root parent decls =
+  let rec cascade ?node ?pseudo_of ?base ?(item = node <> None) ~is_root parent decls =
       let s = match base with Some b -> b | None -> inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
@@ -3657,7 +3657,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
        | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls
-       | None -> ());
+       | None -> Option.iter (fun (n, w) -> animate ~pseudo:w n s parent ctx decls) pseudo_of);
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
       (* nothing of it painted: its opacity (the one that won: a rule's 0
@@ -3681,14 +3681,17 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
        | _ -> ());
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
-  and animate (n : Dom.node) s parent ctx decls =
+  and animate ?pseudo (n : Dom.node) s parent ctx decls =
+    (* (a ::before's or ::after's: under its box's id, its element restyled
+       for it, its events the element's with its pseudoElement) *)
+    let id = match pseudo with Some w -> Dom.generated_id n w | None -> n.id in
     if s.a_names = [] then begin
       if !anim_state_n > 0 then
         Mutex.protect anim_lock (fun () ->
-            if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
-            Hashtbl.remove anim_info n.id;
-            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
-            Hashtbl.remove running n.id;
+            if Hashtbl.mem anim_starts id then Hashtbl.remove anim_starts id;
+            Hashtbl.remove anim_info id;
+            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (k, _, _) h -> if k = id then None else Some h) css_holds;
+            Hashtbl.remove running id;
             anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
     end
     else begin
@@ -3698,11 +3701,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          Read and written at once: a script's play() or pause() meanwhile,
          in another thread (Dom_api's cssAnimCtl), is not written over with
          what was read before it, mynos-3a9g.135) *)
-      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (n.id, name, i)) in
+      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (id, name, i)) in
       let starts = Mutex.protect anim_lock (fun () ->
-          let prev = Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[] in
+          let prev = Option.value (Hashtbl.find_opt anim_starts id) ~default:[] in
           let starts = List.mapi (fun i name ->
-              let paused = match Hashtbl.find_opt css_holds (n.id, name, i) with
+              let paused = match Hashtbl.find_opt css_holds (id, name, i) with
                 | Some { h_paused = Some p; _ } -> p
                 | _ -> nth s.a_paused i false in
               match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
@@ -3710,10 +3713,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | Some (_, _, start, None) when paused -> (name, i, start, Some now)
               | Some (_, _, start, at) -> (name, i, start, at)
               | None -> (name, i, now, if paused then Some now else None)) s.a_names in
-          Hashtbl.replace anim_starts n.id starts; starts) in
+          Hashtbl.replace anim_starts id starts; starts) in
       Mutex.protect anim_lock (fun () ->
           incr anim_state_n;
-          Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
+          Hashtbl.replace anim_info id (List.mapi (fun i name ->
               (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
                nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
       let any_running = ref false and any_waiting = ref false in
@@ -3745,12 +3748,12 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | _ -> false in
             let p = if reverse then 1. -. local else local in
             (* its events: the phase it was in last *)
-            let key = (n.id, name, i) in
+            let key = (id, name, i) in
             Mutex.protect anim_lock (fun () ->
                 let was = Option.value (Hashtbl.find_opt anim_phases key) ~default:(-1) in
                 if was <> phase then begin
                   Hashtbl.replace anim_phases key phase;
-                  let ev typ t = Queue.push (n, typ, name, t) anim_events in
+                  let ev typ t = Queue.push (n, typ, name, t, pseudo) anim_events in
                   if was = -1 && phase >= 0 then ev "animationstart" (Float.max 0. (-. delay));
                   if phase >= 0 && phase <> max_int && was >= 0 && phase > was then
                     ev "animationiteration" (float phase *. dur);
@@ -3764,9 +3767,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Mutex.protect anim_lock (fun () ->
           (* (one in its delay too: it begins at the delay's end, whatever
              else the page does) *)
-          if !any_running || !any_waiting then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now)
-          else (Hashtbl.remove running n.id; Hashtbl.remove sampled n.id);
-          if !any_waiting && not !any_running then Hashtbl.replace waiting n.id () else Hashtbl.remove waiting n.id)
+          if !any_running || !any_waiting then (Hashtbl.replace running id n; Hashtbl.replace sampled id now)
+          else (Hashtbl.remove running id; Hashtbl.remove sampled id);
+          if !any_waiting && not !any_running then Hashtbl.replace waiting id () else Hashtbl.remove waiting id)
     end
   (* Web Animations: the scripts' animations, over CSS's (their composite
      order), each at its time now; one whose time moves keeps its element
@@ -3850,7 +3853,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     (* the running ones: their values now; those done, told *)
     let still = List.filter (fun ((prop, _, to_, start, dur, _) as r) ->
         if now >= start +. dur then begin
-          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur) anim_events);
+          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur, None) anim_events);
           ignore to_; false
         end else begin
           (* (in its delay: the old value) *)
@@ -4156,7 +4159,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         Hashtbl.replace table n.id s;
         (match prev with
          | Some (ps, _, _) ->
-           List.iter (fun w -> Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w)))
+           List.iter (fun w ->
+               Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w));
+               (* (its box's style too: an animation's sweep looks there) *)
+               let g = Dom.generated_id n w in
+               Option.iter (Hashtbl.replace table g) (Hashtbl.find_opt ps.table g))
              [ "before"; "after" ]
          | None -> ());
         (match n.parent with Some { kind = Document _; _ } -> root_fs := s.font_size | _ -> ());
@@ -4203,13 +4210,15 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             | [] -> ()
             | pdecls ->
               (* (a flex or grid container's: its items, blockified) *)
-              let ps = cascade ~item:true ~is_root:false s pdecls in
+              let ps = cascade ~pseudo_of:(n, which) ~item:true ~is_root:false s pdecls in
               match Option.bind ps.content (content_text n) with
               | Some text when ps.display <> None_ ->
                 Hashtbl.replace pseudos (n.id, which) (ps, text);
                 (* (its box's style, here: the layout's domains only read) *)
                 Hashtbl.replace table (Dom.generated_id n which) ps
               | _ -> ()) [ "before"; "after" ];
+      (* (a pseudo-element gone or not shown: its animations end with the
+         sweep below, its style not in the table) *)
       if prof then p_pseudo_t := !p_pseudo_t +. (!prof_clock () -. qp);
       stack := s :: !stack;
       filter_add filter n 1;
@@ -4266,35 +4275,36 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     let rec connected (x : Dom.node) = match x.parent with
       | Some p -> connected p
       | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
-    let state (n : Dom.node) =
+    (* (k: its id, or its ::before's or ::after's, whose style is under it) *)
+    let state k (n : Dom.node) =
       if not (connected n) then `Gone
-      else match Hashtbl.find_opt table n.id with
+      else match Hashtbl.find_opt table k with
         | Some st when st.display <> None_ -> `Shown
         | Some _ -> `None_itself
         | None -> `Gone in
-    let ended = Hashtbl.fold (fun _ n acc -> match state n with `Shown -> acc | st -> (n, st) :: acc) running [] in
+    let ended = Hashtbl.fold (fun k n acc -> match state k n with `Shown -> acc | st -> (k, n, st) :: acc) running [] in
     if ended <> [] then
       Mutex.protect anim_lock (fun () ->
-          List.iter (fun ((n : Dom.node), st) ->
-              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+          List.iter (fun (k, (_ : Dom.node), st) ->
+              Hashtbl.remove anim_starts k; Hashtbl.remove anim_info k;
               if Hashtbl.length css_holds > 0 then
-                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = k then None else Some h) css_holds;
               if Hashtbl.length anim_phases > 0 then
-                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
-              if st = `Gone then (Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id)
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = k then None else Some v) anim_phases;
+              if st = `Gone then (Hashtbl.remove trans_running k; Hashtbl.remove trans_seen k)
               else begin
                 (* (display: none itself: display's own transition alone) *)
                 let keep l = List.filter (fun x -> fst x = "display") l in
                 let keep_r l = List.filter (fun (p, _, _, _, _, _) -> p = "display") l in
-                (match Hashtbl.find_opt trans_seen n.id with
-                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen n.id | l -> Hashtbl.replace trans_seen n.id l)
+                (match Hashtbl.find_opt trans_seen k with
+                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen k | l -> Hashtbl.replace trans_seen k l)
                  | None -> ());
-                (match Hashtbl.find_opt trans_running n.id with
-                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
+                (match Hashtbl.find_opt trans_running k with
+                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running k | l -> Hashtbl.replace trans_running k l)
                  | None -> ())
               end;
-              if (st = `Gone || not (Hashtbl.mem script_anims n.id)) && not (Hashtbl.mem trans_running n.id) then
-                Hashtbl.remove running n.id) ended;
+              if (st = `Gone || not (Hashtbl.mem script_anims k)) && not (Hashtbl.mem trans_running k) then
+                Hashtbl.remove running k) ended;
           anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
   end;
   last_counts := (!kept_n, !computed_n);
@@ -4377,7 +4387,7 @@ let () = Nodes.forget_also := (fun mine ->
     Mutex.protect anim_lock (fun () ->
         drop animating; drop sampled; drop waiting; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
         drop doc_keyframes; drop3 anim_phases; drop3 css_holds;
-        let events = List.filter (fun ((n : Dom.node), _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
+        let events = List.filter (fun ((n : Dom.node), _, _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
         Queue.clear anim_events; List.iter (fun e -> Queue.push e anim_events) events;
         script_n := Hashtbl.length script_anims;
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
