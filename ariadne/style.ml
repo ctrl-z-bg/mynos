@@ -22,6 +22,9 @@ type display =
 type position = Static | Relative | Absolute | Fixed | Sticky
 type align = Left | Right | Center | Justify
 type white_space = Normal | Pre | Nowrap | Pre_wrap | Pre_line
+(* CSS Text 3 5.2, 5.5: where a word may be broken *)
+type overflow_wrap = Ow_normal | Ow_break_word | Ow_anywhere
+type word_break = Wb_normal | Wb_break_all | Wb_keep_all | Wb_break_word
 type transform = No_transform | Upper | Lower | Capitalize
 
 (* CSS Transforms' functions, in 2D (a 3D one: its plane's part, seen
@@ -92,6 +95,8 @@ type t = {
   mutable legacy_align : align option;
   mutable text_indent : length;
   mutable white_space : white_space;
+  mutable overflow_wrap : overflow_wrap;
+  mutable word_break : word_break;
   mutable underline : bool;
   mutable line_through : bool;
   mutable overline : bool;
@@ -221,6 +226,7 @@ let initial () = {
   bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; clamp_std = false; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
+  overflow_wrap = Ow_normal; word_break = Wb_normal;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
@@ -264,6 +270,7 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
+  s.overflow_wrap <- p.overflow_wrap; s.word_break <- p.word_break;
   s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style; s.list_inside <- p.list_inside;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
@@ -1337,6 +1344,14 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ "pre-line" ] -> s.white_space <- Pre_line
      | [ "preserve" ] -> s.white_space <- Pre_wrap | [ "collapse" ] -> s.white_space <- Normal
      | _ -> ())
+  | "overflow-wrap" | "word-wrap" ->
+    (match ident v with
+     | Some "normal" -> s.overflow_wrap <- Ow_normal | Some "break-word" -> s.overflow_wrap <- Ow_break_word
+     | Some "anywhere" -> s.overflow_wrap <- Ow_anywhere | _ -> ())
+  | "word-break" ->
+    (match ident v with
+     | Some ("normal" | "manual" | "auto-phrase") -> s.word_break <- Wb_normal | Some "break-all" -> s.word_break <- Wb_break_all
+     | Some "keep-all" -> s.word_break <- Wb_keep_all | Some "break-word" -> s.word_break <- Wb_break_word | _ -> ())
   | "text-wrap" | "text-wrap-mode" ->
     (match ident v with
      | Some "nowrap" -> if s.white_space = Normal then s.white_space <- Nowrap
@@ -3552,7 +3567,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           | ("unset" | "revert" | "revert-layer") ->
             (* an inherited property takes its parent's value *)
             if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
-                                 "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
+                                 "text-align"; "text-indent"; "white-space"; "overflow-wrap"; "word-wrap"; "word-break"; "visibility"; "pointer-events"; "list-style-type";
                                  "list-style-position"; "list-style"; "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
@@ -3575,6 +3590,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | "line-height" -> s.line_height <- src.line_height
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
         | "white-space" -> s.white_space <- src.white_space
+        | "overflow-wrap" | "word-wrap" -> s.overflow_wrap <- src.overflow_wrap
+        | "word-break" -> s.word_break <- src.word_break
         | "visibility" -> s.visible <- src.visible
         | "list-style-type" -> s.list_style <- src.list_style
         | "list-style-position" -> s.list_inside <- src.list_inside
