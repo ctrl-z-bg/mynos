@@ -1451,7 +1451,13 @@ let generated_items () =
     [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
   check "a positioned one in a grid" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class=b style='display:grid;position:relative'><i></i></div>")
     [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
-  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ]
+  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ];
+  (* an inline one's own background behind its text (CSS 2.1 12.1) *)
+  check "an inline ::after's background" (lay ~css:".d::after{content:' x';background:#ffff00}" "<p class=d>a</p>") [ "#ffff00" ];
+  check "an inline ::before's padding, as a span's"
+    (lay ~css:".e::before{content:'x';padding-left:30px}" "<p class=e>a</p>")
+    (let d = lay ~css:".f{padding-left:30px}" "<p><span class=f>x</span>a</p>" in
+     List.filter (fun l -> has l "text") (String.split_on_char '\n' d))
 
 (* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
    none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
