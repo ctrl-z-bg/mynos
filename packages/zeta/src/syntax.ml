@@ -1353,9 +1353,10 @@ let rec decl ?(at = 0) src =
            | TStr t -> parts ((c.[0], t) :: acc) opts
            | t -> err no "%s: the channel's MML in quotes, not %s" c (show t))
         | Some (TName "once") -> advance st; parts acc (("once", None) :: opts)
+        | Some (TName "packed") -> advance st; parts acc (("packed", None) :: opts)   (* (the 128K's: ZX0) *)
         | Some (TName w) -> advance st; let e = expr st in parts acc ((w, Some e) :: opts)
         | Some t -> err no "%s is not expected in a song" (show t) in
-      (* or: song NAME = mml "f.mml" [once] [volume n] (msxdsl's Song.from_file) *)
+      (* or: song NAME = mml "f.mml" [once] [volume n] [packed] (msxdsl's Song.from_file) *)
       let file = match peek st with Some (TStr f) -> advance st; [ ('f', f) ] | _ -> [] in
       let p, opts = parts file [] in
       if file <> [] && List.length p > 1 then err no "song %s = mml \"%s\": the channels are in the file" n (snd (List.hd file));

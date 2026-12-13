@@ -75,6 +75,9 @@ rt_snd_att2:
 
 ;@@ rt_mus_volume
 ;@deps rt_snd_vars rt_snd_att
+;@if ECHO
+;@deps rt_mus_echo
+;@endif
 ; music volume n [channel c] (A = n, 0-15, 15 as written; C = the
 ; channel, 0-2, or 255 all three): the attenuation 15 - n; the channels'
 ; volumes written again at once (not those an effect has: theirs come
@@ -104,6 +107,10 @@ rt_mus_volume:
     inc hl
     ld (hl),b
 .w: di
+;@if ECHO
+    xor a
+    ld (rv_echo+3),a        ; (C's volume written: the echo's again)
+;@endif
     ld hl,rv_snd_ch
     ld c,0
 .l: ld a,(hl)               ; +0 owned
