@@ -904,9 +904,32 @@ let sources () =
    check "animation: ended, fill both: the to values kept" (near (ml s3 "d") 100.);
    check "animation: the ease curve (0.5 -> 0.802)"
      (match Style.timing_of [ Css.Tok (Css.Ident "ease") ] with Some f -> Float.abs (f 0.5 -. 0.8024) < 0.001 | None -> false);
-   let evs = List.map (fun (_, t, nm, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
    check "animation: its events (start, iteration, end)"
      (List.mem "animationstart slide" evs && List.mem "animationend slide" evs && List.mem "animationiteration slide" evs));
+  (* CSS Animations 3 on a ::before (the clock set by hand) *)
+  (let html = {|<style>@keyframes grow { from { margin-left: 0px } to { margin-left: 100px } }
+     #p::before { content: "x"; animation: grow 2s linear }</style><div id=p>y</div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   ignore (Style.take_anim_events ());
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "p") doc) in
+   let ml st = match Style.pseudo st el "before" with
+     | Some (s, _) -> (match s.Style.margin.(3) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (at 2000.);
+   let s1 = at 2001. in
+   check "animation: a ::before's, half way" (near (ml s1) 50.);
+   check "animation: its element's own style not animated"
+     (match Style.get s1 el with Some s -> (match s.Style.margin.(3) with Style.Len (p, _) -> near p 0. | Auto -> false) | None -> false);
+   check "animation: a ::before's restyles its element each frame"
+     (List.memq el (Style.running_animations doc));
+   let s3 = at 2003. in
+   check "animation: a ::before's ended" (near (ml s3) 0.);
+   check "animation: a ::before's events, its pseudoElement"
+     (List.exists (fun (n, t, _, _, p) -> n == el && t = "animationend" && p = Some "before") (Style.take_anim_events ())));
   (* CSS Transitions 1 (the clock set by hand) *)
   (let html = {|<style>#t { margin-left: 0px; transition: margin-left 1s linear }
      #t.moved { margin-left: 100px; padding-left: 40px }</style><div id=t></div>|} in
@@ -930,7 +953,7 @@ let sources () =
    let s3 = at 1001.2 in
    check "transition: done, the new value" (near (ml s3) 100.);
    check "transition: transitionend"
-     (List.exists (fun (_, t, p, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+     (List.exists (fun (_, t, p, _, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
   (* z-index (CSS 2.1 Appendix E): the painting order *)
   (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
      <div style="position:absolute;z-index:2;background:#ff0000"></div>
