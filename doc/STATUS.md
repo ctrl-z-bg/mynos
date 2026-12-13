@@ -5044,3 +5044,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (the default profile's name) instead of looking for
   /etc/secrets/llm.env, which secretsd shows to llmd only: it said
   "Model: none" on the owner's Pi 500 (JOURNAL-apps).
+- **2026-12-13** — sysmonitor 1.4: the file systems in rows, clear of a
+  Pi's line (2.1's five mounts ran over each other on the owner's Pi
+  500; JOURNAL-apps).

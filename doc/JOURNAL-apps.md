@@ -4519,3 +4519,21 @@ secretsd's rules unchanged.
 
 **Lesson.** Ask the service, not its configuration: the file is the
 service's business, and its rules may change.
+
+## 2026-12-13 — The System monitor's file systems over each other
+
+**Symptom.** On the owner's Pi 500 (2.1, a 1920-pixel screen), the
+System monitor's row of file systems ran over itself and over the Pi's
+line (its clock, temperature): text drawn on text.
+
+**Diagnosis.** The row put the mounts side by side from the left, as many
+as there were, and the Pi's line at its right end, at the same height.
+2.1 mounts five (`/`, `/tmp`, `/mnt/disk0`, `/etc/secrets`, `/svc`); with
+1.x's two or three it had always fitted.
+
+**Fix.** sysmonitor 1.4: the file systems in rows, as many as fit (on the
+first, beside the Pi's line), the processes' list lower by the rows
+added. Tried on the Pi 500.
+
+**Lesson.** A row laid out by counting on a few items needs a rule for
+many.
