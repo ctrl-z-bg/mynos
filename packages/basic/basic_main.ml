@@ -132,6 +132,20 @@ let today () =
 let free_mb () =
   try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> 0
 
+(* the model llmd answers with (its default profile, first), or "none":
+   asked of llmd, not of /etc/secrets/llm.env, which secretsd shows to
+   llmd only *)
+let model_name () =
+  match Mynos.lookup "llm" with
+  | exception _ -> "none"
+  | _ ->
+    (try
+       let l = Llm.connect () in
+       match Llm.call l Llm.Profiles with
+       | (name, _, _) :: _ -> name
+       | [] -> "none"
+     with _ -> "none")
+
 let network_up () =
   match Mynos.lookup "net" with
   | exception _ -> false
@@ -160,7 +174,7 @@ let boot ?(full = false) (w : Window.t) =
   Screen.print s "\n\n";
   Screen.print s (Printf.sprintf "%d MB free, numbers exact\n" (free_mb ()));
   Screen.print s (Printf.sprintf "Model: %s   Network: %s\n"
-                    (if Sys.file_exists "/etc/secrets/llm.env" then "ready" else "none")
+                    (model_name ())
                     (if network_up () then "up" else "down"));
   if full then Screen.print s "SYSTEM returns to MyNOS's shell\n";
   Screen.print s "\nReady.\n"
