@@ -200,6 +200,10 @@ static void give_mode(int pid)
 #define KEY_PGDN   0x5100
 #define KEY_INSERT 0x5200
 #define KEY_DELETE 0x5300
+/* Print Screen (E0 37), to a reader of releases only (displayd: a
+   screenshot): kitty's CSI 57361 u; for the others it stays the keypad's
+   asterisk it always was */
+#define KEY_PRTSC  0x3700
 #define CTRL_P   0x10
 #define CTRL_N   0x0E
 
@@ -633,6 +637,7 @@ static void raw_key(unsigned int c)
   case KEY_INSERT: seq = "\033[2~"; break;
   case 0x0F00: seq = "\033[Z"; break;    /* Shift-Tab, as xterm's */
   case KEY_DELETE: seq = "\033[3~"; break;
+  case KEY_PRTSC:  seq = "\033[57361u"; break;
   }
   if (seq) {
     queue_input(seq, strlen(seq), 0);
@@ -915,6 +920,8 @@ static void scancode(unsigned int key)
     /* the keyboard's "fake shifts" around the grey keys: not the user's */
   } else if (extended && (key == 0x38 || key == 0xB8))
     altgr_key = key == 0x38;           /* right Alt: AltGr */
+  else if (extended && (key & 0x7F) == 0x37 && releases)
+    c = KEY_PRTSC;
   /* the grey keys are themselves even with Num Lock on (the keypad
      shares their scan codes) */
   else if (extended && (key == 0x48 || key == 0x50 || key == 0x4B ||

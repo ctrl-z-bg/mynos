@@ -5064,3 +5064,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-13** — The System window: a click on a row's arrow scrolls it
   by a page (it did nothing; only the wheel scrolled), seen on the
   owner's Pi 500 (JOURNAL).
+- **2026-12-13** — Print Screen in the graphical session: a screenshot
+  in /home/user (consoled sends it to displayd as CSI 57361 u; elsewhere
+  the key is what it was). Manual's SCREENSHOT; JOURNAL.

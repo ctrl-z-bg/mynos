@@ -5467,3 +5467,23 @@ see it; the help says "the wheel, or its arrows". Tried on the Pi 500.
 
 **Lesson.** What looks like a button gets clicked: draw an arrow, make
 it work.
+
+## 2026-12-13 — The Print Screen key: a screenshot
+
+**Symptom.** The owner asked for a key: a screenshot was the
+`screenshot` command only, typed in a terminal (`-d 5` to get the
+window wanted in front first).
+
+**Diagnosis.** Print Screen (set 1's E0 37, a USB keyboard's usage 0x46,
+which usbd turns into it) reached consoled, which knew no such key: it
+became keymap_translate(0x37), the keypad's asterisk, for every reader.
+
+**Fix.** consoled: E0 37 pressed, for a reader of releases (displayd),
+is kitty's CSI 57361 u; for the others it stays what it was. displayd:
+on it, /bin/screenshot.byte (a viewer of display/1) writes
+/home/user/screenshot-YYYYMMDD-HHMMSS.png (UTC), and the log says so.
+The manual's SCREENSHOT says it. Tried on the owner's Pi 500.
+
+**Lesson.** A key the console did not know was not dead: it typed
+something else. Give it a meaning where one is wanted, and leave the
+others' as it was.

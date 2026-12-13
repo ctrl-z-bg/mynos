@@ -1705,6 +1705,7 @@ static int release_text(const unsigned char * s, int n, char * text);
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
 static void cycle_focus(int back);
+static void spawn_program(const char * path, const char * arg);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
@@ -1723,6 +1724,18 @@ static int deliver_key(const unsigned char * k, int len)
     return 0;
   }
   if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
+  /* Print Screen (consoled's CSI 57361 u): the screen as a PNG in
+     /home/user, by the screenshot program (a viewer of display/1) */
+  if (len == 8 && !memcmp(k, "\033[57361u", 8)) {
+    char name[64];
+    time_t now = time(NULL);
+    struct tm t;
+    gmtime_r(&now, &t);
+    strftime(name, sizeof name, "/home/user/screenshot-%Y%m%d-%H%M%S.png", &t);
+    spawn_program("/bin/screenshot.byte", name);
+    mynos_log("displayd: Print Screen: %s\n", name);
+    return 0;
+  }
   /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
      where displayd drives it (Intel's Gen9, mynos-gx3x.10) */
   if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
