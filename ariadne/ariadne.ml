@@ -538,6 +538,34 @@ let img_view l = match l.up, l.session with
   | None, Some s when fst s.Scripts.view > 0 && snd s.view > 0 -> s.view
   | None, _ -> (!fetch_width, !fetch_height)
 
+(* each document's base, for :visited (its links resolved as clicked;
+   kept while the document lives) *)
+module Doc_bases = Ephemeron.K1.Make (struct type t = Dom.node let equal = ( == ) let hash (n : Dom.node) = n.id end)
+let doc_bases : string Doc_bases.t = Doc_bases.create 16
+let doc_bases_lock = Mutex.create ()
+let set_doc_base doc base = Mutex.protect doc_bases_lock (fun () -> Doc_bases.replace doc_bases doc base)
+let () =
+  Nodes.visited_gen := (fun () -> Atomic.get Places.visited_gen);
+  (* (each link's answer kept while its href and the history are the same:
+     a restyle of 3000 links resolved each again) *)
+  let known = Doc_bases.create 64 and known_lock = Mutex.create () in
+  Nodes.link_visited := (fun n ->
+      match Dom.attr n "href" with
+      | None -> false
+      | Some h ->
+        let g = Atomic.get Places.visited_gen in
+        match Mutex.protect known_lock (fun () -> Doc_bases.find_opt known n) with
+        | Some (h', g', v) when h' == h && g' = g -> v
+        | _ ->
+          let v = match Dom.node_document n with
+            | Some d ->
+              (match Mutex.protect doc_bases_lock (fun () -> Doc_bases.find_opt doc_bases d) with
+               | Some b -> Places.visited (Url.resolve b (String.trim h))
+               | None -> false)
+            | None -> false in
+          Mutex.protect known_lock (fun () -> Doc_bases.replace known n (h, g, v));
+          v)
+
 let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbox = []) ?early ?committed ?(progress = Loader.new_progress ()) ?on_download ?referrer ?user url =
   let t0 = now () in
   (* [html]: a document given (an iframe's srcdoc, about:blank) *)
@@ -613,6 +641,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   (* the sheets: the document's so far (all of it, unless its parse waits
      for its scripts: then the head's, when it is shown) *)
   let sheets = if parser = None then current_sheets ~wait:true ~get css doc else [] in
+  set_doc_base doc base;
   let t4 = now () in
   let ms a b = (b -. a) *. 1000. in
   let title_of () = match Dom.find (fun n -> Dom.is_html n "title") doc with

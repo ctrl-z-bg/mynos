@@ -26,7 +26,7 @@ type simple =
   | Is of complex list                     (* :is :matches :any *)
   | Where of complex list
   | Has of (combinator * complex) list
-  | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
+  | Empty | Link | Any_link | Visited | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
   | Hover                     (* the element under the pointer or its ancestor (Nodes.hovered) *)
   | Popover_open
   | Modal                     (* a dialog shown modal (Nodes.dialog_modal) *)
@@ -148,7 +148,7 @@ and pseudo_class = function
   | "first-child" -> First_child | "last-child" -> Last_child | "only-child" -> Only_child
   | "first-of-type" -> First_of_type | "last-of-type" -> Last_of_type | "only-of-type" -> Only_of_type
   | "empty" -> Empty
-  | "link" | "any-link" -> Link
+  | "link" -> Link | "any-link" -> Any_link | "visited" -> Visited
   | "checked" -> Checked
   | "disabled" -> Disabled | "enabled" -> Enabled
   | "defined" -> Defined
@@ -156,7 +156,7 @@ and pseudo_class = function
   | "scope" -> Scope
   | "host" -> Host None
   | "hover" -> Hover
-  | "active" | "visited" | "target"
+  | "active" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate" -> Never
   | "popover-open" -> Popover_open
@@ -292,6 +292,18 @@ let has_uses (c : complex) =
    element may restyle): 1 its subject, 2 before a descendant or child
    combinator (the subtree), 4 before a sibling combinator (later
    siblings); within :is(), :not(), :has()...: anywhere (7); 0 none *)
+(* an element :any-link matches: a or area with an href *)
+let is_link (n : Dom.node) = (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
+
+(* a selector :link or :visited sit in: its matches differ for a visited
+   link (the cascade's colour pass tests only these again) *)
+let rec visited_in (c : complex) = Array.exists (List.exists visited_simple) c.comps
+and visited_simple = function
+  | Link | Visited -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) | Host (Some l) -> List.exists visited_in l
+  | Has l -> List.exists (fun (_, c) -> visited_in c) l
+  | _ -> false
+
 let rec hover_in (c : complex) = Array.exists (List.exists hover_simple) c.comps
 and hover_simple = function
   | Hover -> true
@@ -456,7 +468,10 @@ let rec simple_matches (n : Dom.node) s =
   | Empty ->
     List.for_all (fun (c : Dom.node) -> match c.kind with
         | Element _ -> false | Text { data } -> data = "" | _ -> true) (Dom.children n)
-  | Link -> (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
+  | Any_link -> is_link n
+  (* (a visited link matches :link but in the colour pass of Nodes.visited_mode) *)
+  | Link -> is_link n && not (Domain.DLS.get Nodes.visited_mode && !Nodes.link_visited n)
+  | Visited -> Domain.DLS.get Nodes.visited_mode && is_link n && !Nodes.link_visited n
   | Checked ->
     (* checkedness and selectedness (the controls' state), not the attributes *)
     (Dom.is_html n "input" && Nodes.checkedness n)
