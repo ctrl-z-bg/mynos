@@ -46,7 +46,7 @@
 
 sprite th = txt "duel/theseus.txt" figure (80, 80) shifts 1 nomask
 sprite mi = txt "duel/minotaur.txt" figure (80, 96) shifts 1 nomask
-tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom bar_full bar_empty" palette {'.': light_red, 'K': black}
+tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom horns_l horns_r labrys_l labrys_r" palette {'.': dark_red, 'K': black}
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
 
@@ -95,7 +95,7 @@ const S_BACK = 18                        # his back turned, staggering
 
 const GROUND = 158                       # the ground line's top: the feet on it
 const NEAR = 32                          # the closest they come (the Minotaur's x - Theseus's): body to body
-const FULL = 96                          # the health: 12 cells of 8
+const FULL = 96                          # the health: 5 horns
 const OPEN = 45                          # steps he staggers after a parry, open where it left him
 const GRACE = 4                          # a parry's first steps: SPACE makes it the blow at its height
 const TIMELY = 16                        # a parry stops a blow only this many steps after it was raised
@@ -123,6 +123,10 @@ const LEAPY: rom u8[] = [9, 18, 26, 32, 38, 42, 44, 44, 42, 38, 32, 26, 18, 9]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
 var flash: u8 = 0                        # frames of a blow's blue border
+# each column's sag: the vase's bands and floor lower toward the middle
+# (art/vase.py's), VASE_SAG_MAX in the middle
+const VASE_SAG_MAX = 4
+const VASE_SAG: rom u8[] = [0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 1, 1, 0, 0]
 var freeze: u8 = 0                       # a blow landed: both stand still these steps
 var over: u16 = 0                        # steps since one fell
 var age: u16 = 0                         # the fight's steps
@@ -156,7 +160,10 @@ actor Fighter bank 4:
         if freeze == 0: act()
         pose = a0 + fi
         x = u if side == 0 else 184 - u
+        let g: u8 = VASE_SAG[(x + 40) >> 3]    # (on the vase's curved floor)
+        y += g
         draw th frame pose
+        y -= g
 
     proc play(a: u8, n: u8, r: u8, lp: bool):
         a0 = a
@@ -399,7 +406,10 @@ actor Beast bank 4:
         if freeze == 0: act()
         pose = a0 + fi
         x = u if side == 0 else 184 - u
+        let g: u8 = VASE_SAG[(x + 40) >> 3]
+        y += g
         draw mi frame pose
+        y -= g
 
     proc play(a: u8, n: u8, r: u8, lp: bool):
         a0 = a
@@ -425,7 +435,7 @@ actor Beast bank 4:
 
     proc ready():
         st = S_READY
-        border red
+        border black
         play(M_IDLE_A, M_IDLE_N, 16, true)
         # (after a leap: he turns round to face Theseus)
         if mq < 2 * M_ALL:
@@ -481,7 +491,7 @@ actor Beast bank 4:
             if fi + 1 >= wind and t > 0: t -= 1
             else: tick()
             if fi >= wind:
-                border red
+                border black
                 rate = 2
                 if blow == MID:
                     st = S_RUSH
@@ -674,26 +684,33 @@ proc m_turn_some(n: u8, upto: u8) bank 4:
             c += 1
         mq += 1
 
-# the health bars: 12 cells each, Theseus's from the left, the Minotaur's to the right
-proc bars() bank 4:
-    let a: u8 = (fighter.hp + 7) >> 3
-    let b: u8 = (beast.hp + 7) >> 3
-    for c in 0 .. 12:
-        tile 1 + c, 1, vase.bar_full if c < a else vase.bar_empty
-        tile 30 - c, 1, vase.bar_full if c < b else vase.bar_empty
+# the fighters' strength (the owner's, mynos-4zav.30): five double axes
+# for Theseus, from the left (the labryses he gathers make him strong),
+# five horns of consecration for Asterion, to the right, four cells of
+# clay between them; a fifth of it each (rounded up), gone as he weakens
+proc bars():
+    let a: u8 = u8((u16(fighter.hp) * 5 + FULL - 1) // FULL)
+    let b: u8 = u8((u16(beast.hp) * 5 + FULL - 1) // FULL)
+    for h in 0 .. 5:
+        let c: u8 = 4 + 2 * h
+        vase_cell(c, 1, vase.labrys_l if h < a else vase.blank)
+        vase_cell(c + 1, 1, vase.labrys_r if h < a else vase.blank)
+        vase_cell(26 - 2 * h, 1, vase.horns_l if h < b else vase.blank)
+        vase_cell(27 - 2 * h, 1, vase.horns_r if h < b else vase.blank)
+    vase_lift(4, 28, 1, 2, 1)                # (drawn lowered with the vase's top: their row alone)
 
 # rows r0..r1 (r1 not) black on bright red: the rows cls and text paint
 # (color gives BRIGHT to light inks only, and black is not one; the tiles
 # have theirs: each cell's paper its most frequent colour)
-const VASE_ATTR = 0x50                   # BRIGHT, paper red, ink black
+const VASE_ATTR = 0x10                   # paper red (not BRIGHT: fired clay), ink black
 proc bright(r0: u8, r1: u8) bank 4:
     for r in r0 .. r1:
         for c in 0 .. 32:
             ula.attr(c, r, VASE_ATTR)
 
-# the vase: the Greek key, the ground, the rays
-proc vase_drawn() bank 4:
-    color black on light_red border red
+# the vase: the Greek key, the ground, the rays; its frame (vase_frame)
+proc vase_drawn() bank 0:
+    color black on dark_red border black
     cls
     vase.load()
     for c in 0 .. 32:
@@ -704,10 +721,423 @@ proc vase_drawn() bank 4:
         tile c, 21, vase.ray_t
         tile c, 22, vase.ray_b
         tile c, 23, vase.bottom
-    text 1, 0, "THESEUS"
-    text 23, 0, "MINOTAUR"
+    text 4, 0, "THESEUS"
+    text 20, 0, "ASTERION"
     bright(0, 1)
     bright(4, 19)
+    vase_lift(0, 32, 0, 4, 255)              # the top: the glaze above its curve
+    vase_lift(0, 32, 19, 24, 0)              # the foot: the clay above it
+    vase_frame(vase.base + 14)                # (past the vase's 14 tiles)
+
+# the vase's frame (the owner's, mynos-4zav.30): the glaze's black border;
+# the top (names, bars, key) and the foot lowered toward the middle a
+# column at a time (VASE_SAG's pixels: vase_lift), the glaze black over
+# the top's curve and under the foot's; the sides' Bayer-dithered black
+# glaze, ( and ), deep at the top and the foot, close along the fight
+# (a quarter kept, art/vase.py's, mirrored); the cells the fighters draw
+# over (row 4, rows 19-20, the arcs' columns) kept as glyphs, the same
+# ones once (from the code past the vase's tiles: the duel shows none of
+# them), for the large sprites' redraw (vase_frame). Drawn once (the
+# top's columns again as the bars or its texts change), nothing a frame
+var vf_n: u8
+var vf_l: u8
+var vf_r: u8
+var vf_q0: u8
+var vf_q1: u8
+var vf_lo: u8
+var vf_k: u8
+var vf_g: u8
+var vf_f: u8
+
+# cell (c, r)'s code t, not drawn (vase_lift draws it, lowered)
+proc vase_cell(c: u8, r: u8, t: u8):
+    asm:
+        ld a,{r}
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,{c}
+        ld e,a
+        ld d,0
+        add hl,de
+        ld de,zx_map
+        add hl,de
+        ld a,{t}
+        ld (hl),a
+
+# rows r0..r1 (r1 not) of columns c0..c1 (c1 not) drawn again from their
+# cells' codes, lowered by the column's sag, the lines it leaves above
+# fill (255 the glaze, its last line the clay: the names apart from it;
+# 0 the clay; 1: left as they are, a row under another one lowered
+# alike), lines past the screen's end left out; tiles
+# drawn the other way round (paper black: their commoner colour) turned
+# over, ink black on red as the others, so their pixels move alike
+proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
+    asm:
+        ld a,{c0}
+        ld c,a
+        .col:
+        ld a,{c1}
+        cp c
+        jp z,.done
+        ld hl,t_VASE_SAG
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.s1
+        inc h
+        .s1:
+        ld b,(hl)
+        ld a,{r0}
+        ld ({&vf_r}),a
+        add a,a
+        add a,a
+        add a,a
+        ld ({&vf_l}),a
+        ld e,a
+        ld a,c
+        push bc
+        call zx_ula_addr
+        pop bc
+        ld a,b
+        or a
+        jr z,.rows
+        .bl:
+        ld a,{fill}
+        cp 1
+        jr z,.bk
+        cp 255
+        jr nz,.bw
+        ld a,b
+        dec a
+        ld a,255
+        jr nz,.bw
+        xor a
+        .bw:
+        ld (hl),a
+        .bk:
+        call zf_down
+        ld a,({&vf_l})
+        inc a
+        ld ({&vf_l}),a
+        djnz .bl
+        .rows:
+        ld a,({&vf_r})
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        ld e,a
+        ld a,({&vf_r})
+        rrca
+        rrca
+        rrca
+        and 3
+        ld d,a
+        ld a,e
+        add a,c
+        ld e,a
+        jr nc,.o1
+        inc d
+        .o1:
+        push hl
+        ld hl,zx_map
+        add hl,de
+        ld a,(hl)
+        ld ({&vf_q0}),a
+        ld b,0
+        cp 128
+        jr c,.ni
+        ld l,a
+        ld h,ZX_AT >> 8
+        ld a,(hl)
+        and 0x3F
+        cp 0x02
+        jr nz,.ni
+        dec b
+        .ni:
+        ld hl,0x5800
+        add hl,de
+        ld (hl),0x10
+        pop hl
+        ld e,0
+        .ln:
+        ld a,({&vf_l})
+        cp 192
+        jr nc,.next
+        push hl
+        ld a,e
+        add a,ZX_GL >> 8
+        ld h,a
+        ld a,({&vf_q0})
+        ld l,a
+        ld a,(hl)
+        xor b
+        pop hl
+        ld (hl),a
+        call zf_down
+        ld a,({&vf_l})
+        inc a
+        ld ({&vf_l}),a
+        inc e
+        ld a,e
+        cp 8
+        jr c,.ln
+        ld a,({&vf_r})
+        inc a
+        ld ({&vf_r}),a
+        ld e,a
+        ld a,{r1}
+        cp e
+        jr nz,.rows
+        .next:
+        inc c
+        jp .col
+        .done:
+
+# drawn once, the bands lowered: the glaze under the foot's curve, the
+# sides' arcs, the cells the fighters draw over kept (first: the first
+# code free)
+proc vase_frame(first: u8):
+    asm:
+        ld a,{first}
+        ld ({&vf_f}),a
+        ld c,0
+        .col:
+        ld hl,t_VASE_SAG
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.c1
+        inc h
+        .c1:
+        ld a,{VASE_SAG_MAX}
+        sub (hl)
+        jr z,.cn
+        ld b,a
+        ld a,192
+        sub b
+        ld e,a
+        ld a,c
+        push bc
+        call zx_ula_addr
+        pop bc
+        .gl:
+        ld (hl),255
+        call zf_down
+        djnz .gl
+        .cn:
+        inc c
+        ld a,c
+        cp 32
+        jr c,.col
+        xor a
+        ld ({&vf_lo}),a
+        ld hl,.dith
+        ld c,0
+        .dl:
+        call .pair
+        inc c
+        ld a,c
+        cp 96
+        jr c,.dl
+        ld a,2
+        ld ({&vf_lo}),a
+        ld c,0
+        .dd:
+        call .pair
+        inc c
+        ld a,c
+        cp 32
+        jr c,.dd
+        ld a,({&vf_f})
+        ld ({&vf_k}),a
+        ld d,4
+        call .row
+        ld d,19
+        call .row
+        ld d,20
+        call .row
+        ld d,5
+        .cc:
+        ld c,0
+        call .cap
+        ld c,1
+        call .cap
+        ld c,30
+        call .cap
+        ld c,31
+        call .cap
+        inc d
+        ld a,d
+        cp 19
+        jr c,.cc
+        jp .done
+        .pair:
+        ld a,(hl)
+        ld ({&vf_q0}),a
+        inc hl
+        ld a,(hl)
+        ld ({&vf_q1}),a
+        inc hl
+        push hl
+        ld e,c
+        call .four
+        ld a,191
+        sub c
+        ld e,a
+        call .four
+        pop hl
+        ret
+        .four:
+        push bc
+        push de
+        ld a,({&vf_lo})
+        call zx_ula_addr
+        ld a,({&vf_q0})
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,({&vf_q1})
+        or (hl)
+        ld (hl),a
+        ld a,({&vf_lo})
+        add a,a
+        cpl
+        add a,30
+        add a,l
+        ld l,a
+        ld a,({&vf_q1})
+        call .rev
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,({&vf_q0})
+        call .rev
+        or (hl)
+        ld (hl),a
+        pop de
+        pop bc
+        ret
+        .rev:
+        push bc
+        ld c,a
+        ld b,8
+        .rv:
+        rr c
+        rla
+        djnz .rv
+        pop bc
+        ret
+        .row:
+        ld c,0
+        .rw:
+        call .cap
+        inc c
+        ld a,c
+        cp 32
+        jr c,.rw
+        ret
+        .cap:
+        push bc
+        push de
+        ld a,d
+        add a,a
+        add a,a
+        add a,a
+        ld e,a
+        ld a,c
+        call zx_ula_addr
+        ld a,({&vf_f})
+        ld ({&vf_g}),a
+        .fg:
+        ld a,({&vf_k})
+        ld e,a
+        ld a,({&vf_g})
+        cp e
+        jr z,.new
+        push hl
+        ld e,a
+        ld d,ZX_GL >> 8
+        ld b,8
+        .fc:
+        ld a,(de)
+        cp (hl)
+        jr nz,.fn
+        inc h
+        inc d
+        djnz .fc
+        pop hl
+        jr .use
+        .fn:
+        pop hl
+        ld a,({&vf_g})
+        inc a
+        ld ({&vf_g}),a
+        jr .fg
+        .new:
+        ld a,({&vf_k})
+        or a
+        jr z,.full
+        ld e,a
+        ld d,ZX_GL >> 8
+        ld b,8
+        .cp:
+        ld a,(hl)
+        ld (de),a
+        inc h
+        inc d
+        djnz .cp
+        ld a,({&vf_k})
+        inc a
+        ld ({&vf_k}),a
+        .use:
+        pop de
+        pop bc
+        push de
+        ld l,d
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld e,c
+        ld d,0
+        add hl,de
+        ld de,zx_map
+        add hl,de
+        ld a,({&vf_g})
+        ld (hl),a
+        pop de
+        ret
+        .full:
+        pop de
+        pop bc
+        ret
+        .dith:
+        db 255,255,255,255,255,255,255,255,255,255,255,253,255,254,255,245
+        db 255,254,255,212,255,250,255,80,255,232,255,64,255,168,255,64
+        db 255,168,253,64,255,160,245,0,254,128,253,0,250,128,245,0
+        db 254,128,244,0,250,128,244,0,250,128,212,0,250,0,208,0
+        db 250,128,212,0,250,0,208,0,234,0,212,0,234,0,80,0
+        db 234,0,212,0,234,0,80,0,234,0,212,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 250,128,212,0,168,0,64,0,168,0,64,0,128,0,0,0
+        db 128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        .done:
 
 scene Fight music duel_m bank 4:
     enter:
@@ -733,6 +1163,7 @@ scene Fight music duel_m bank 4:
         age = 0
         bars()
         text 13, 0, "FIGHT!"
+        vase_lift(13, 19, 0, 1, 255)
         bright(0, 1)
         if DUEL_LOG: log "fight"
     update:
@@ -740,16 +1171,18 @@ scene Fight music duel_m bank 4:
         if freeze > 0: freeze -= 1
         if age == 40:
             text 13, 0, "      "
+            vase_lift(13, 19, 0, 1, 255)
             bright(0, 1)
         if flash > 0:
             flash -= 1
-            if flash == 0: border red
+            if flash == 0: border black
             else: border blue
         if over > 0:
             over += 1
             if over == 2:
                 if fighter.st == S_DOWN: text 12, 0, "DEFEATED"
                 else: text 11, 0, "VICTORIOUS"
+                vase_lift(11, 21, 0, 1, 255)
                 bright(0, 1)
                 if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
