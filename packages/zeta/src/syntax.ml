@@ -266,6 +266,7 @@ and ddesc =
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
   | Wave of string * expr * (string * expr option) list  (* wave W = [32 samples] | saw … [decay n] *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
+  | Cheat of string * (string * expr option) list        (* cheat "Many lives": lives = 255, …: None asked (ask) *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
   | Use of string                                        (* use "../common": its folder's files *)
   | Map of world                                         (* map M = txt "f.txt" tiles T: legend *)
@@ -1106,6 +1107,22 @@ let rec decl ?(at = 0) src =
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
       mk (Const (ns, t, vs))
+    | TName "cheat" :: _ ->
+      (* cheat "what it does": VAR = VALUE, …: the emulator's poke screen
+         (zt build writes them, GAME.pok beside the image); VAR = ask:
+         the player gives the value *)
+      advance st;
+      let title = match next st with TStr s -> s | t -> err no "cheat \"what it does\": VAR = VALUE, …, not %s" (show t) in
+      expect st ":";
+      let rec sets acc =
+        let n = name st in
+        expect st "=";
+        let v = if is_name st "ask" then (advance st; None) else Some (expr st) in
+        let acc = (n, v) :: acc in
+        if is_op st "," then (advance st; sets acc) else List.rev acc in
+      let s = sets [] in
+      finish st;
+      mk (Cheat (title, s))
     | TName "var" :: _ ->
       advance st;
       let n = name st in

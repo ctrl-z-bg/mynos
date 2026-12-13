@@ -192,6 +192,27 @@ let game_decls src =
   Syntax.file := src;
   !parsed
 
+(* the game's cheats as a .POK (Fuse's, read by MyNOS's emulators, F2):
+   each "N" its name, then its pokes ("M", the last "Z": bank 8 the
+   memory as the CPU sees it, the address, the value, 256 asked, the
+   original 0 unknown); "Y" the end *)
+let pok_file symbols cheats =
+  let b = Buffer.create 256 in
+  List.iter (fun (title, pokes) ->
+      Buffer.add_string b ("N" ^ title ^ "\n");
+      let lines = List.concat_map (fun (label, bytes, v) ->
+          let a = match List.assoc_opt label symbols with
+            | Some a -> a
+            | None -> Printf.eprintf "zt: cheat \"%s\": %s is not in the program (never used?)\n" title label; exit 1 in
+          match v with
+          | None -> [ (a, 256) ]
+          | Some v -> List.init bytes (fun i -> (a + i, (v lsr (8 * i)) land 255))) pokes in
+      let n = List.length lines in
+      List.iteri (fun i (a, v) ->
+          Buffer.add_string b (Printf.sprintf "%c%4d %5d %3d %3d\n" (if i = n - 1 then 'Z' else 'M') 8 a v 0)) lines) cheats;
+  Buffer.add_string b "Y\n";
+  Buffer.contents b
+
 let compile ?(target = "msx1") src =
   let go () =
     Check.build_target := target; Gen.target := target;
@@ -513,7 +534,11 @@ let main () =
         (try
            Out_channel.with_open_bin out (fun oc -> output_string oc (image t o));
            if !asm <> "" then Out_channel.with_open_bin (suffix !asm) (fun oc -> output_string oc o.Gen.asm);
-           if !sym <> "" then Out_channel.with_open_bin (suffix !sym) (fun oc -> output_string oc (Zasm.sym_file o.Gen.symbols))
+           if !sym <> "" then Out_channel.with_open_bin (suffix !sym) (fun oc -> output_string oc (Zasm.sym_file o.Gen.symbols));
+           (* its cheats: GAME.pok beside the image (the emulator's F2) *)
+           if !Check.cheats <> [] then
+             Out_channel.with_open_bin (Filename.remove_extension out ^ ".pok") (fun oc ->
+                 output_string oc (pok_file o.Gen.symbols !Check.cheats))
          with Sys_error m -> Printf.eprintf "zt: %s\n" m; exit 1);
         if !report then begin
           Printf.printf "files, in the order of declaration: %s\n" (String.concat ", " (List.map (fun f -> if String.starts_with ~prefix:"./" f then String.sub f 2 (String.length f - 2) else f) !file_order));

@@ -58,7 +58,7 @@ disk ROM, Kanji ROM or MSX-MUSIC are not used.
 **Keys.** Letters, digits and the punctuation as on a PC (the MSX's
 international keyboard has the same symbols over the same keys); Enter,
 Space, Backspace, Tab, the arrows, Home, Insert, Delete; Ctrl and a
-letter: CTRL and it; End: the MSX's ESC. Page Up pauses, Page Down turns
+letter: CTRL and it; End: the MSX's ESC. F2 opens the poke screen (the zxspectrum package's README), Page Up pauses, Page Down turns
 the sound on and off (off at the start), Escape quits. Not reachable
 from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).

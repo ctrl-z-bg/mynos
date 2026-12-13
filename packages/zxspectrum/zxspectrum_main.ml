@@ -16,7 +16,8 @@
    and it, Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
    Spectrum has (the double quote, the colon, the comma, the signs...)
    as SYMBOL SHIFT and its key; Backspace: DELETE (CAPS SHIFT and 0); the arrows:
-   CAPS SHIFT and 5-8. Page Up pauses, Page Down turns the sound on and
+   CAPS SHIFT and 5-8. F2 the poke screen (GAME.pok beside the game: its
+   cheats on and off), Page Up pauses, Page Down turns the sound on and
    off, Escape quits (P and M are the Spectrum's). *)
 
 let rom_path name =

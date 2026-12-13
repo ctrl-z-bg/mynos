@@ -584,6 +584,17 @@ var ey: u8 = 50
 # (the entrance's and his own counted), and ROAM more to explore (the
 # owner's: searching is slow, the rooms worth looking into)
 const ROAM = 14
+
+# the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
+# from knossos.pok, written beside the image; each held while it is on
+cheat "Lives without end": lives = 255
+cheat "A harmless Minotaur (he only walks)": ai = 0
+cheat "All eight double axes": axes = 8, got = 255
+cheat "Thread without end": spool = 255
+cheat "The escape's clock stopped": left = 255
+cheat "Theseus swifter": swift = 4
+cheat "Straight to the escape (at the title)": start_escape = 1
+cheat "Start in room ... (at the title)": start_room = ask
 var spool: u8 = 26
 var next_call: u16 = 0                      # (ticks) the Minotaur's next call, heard in the labyrinth
 var ox: u8 = 50                             # where the hero was (Ariadne stops him)

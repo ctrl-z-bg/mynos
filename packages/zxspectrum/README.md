@@ -42,8 +42,18 @@ load as they are. Without a file, the Spectrum's BASIC: `P` in K mode is
 and it; Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
 Spectrum has, typed as on a PC (`"`, `:`, `+`...), as SYMBOL SHIFT and
 its key; Backspace: DELETE; the arrows: CAPS SHIFT and 5 to 8. Several
-keys at once, held as long as they are held. Page Up pauses, Page Down
-turns the sound on and off (off at the start), Escape quits.
+keys at once, held as long as they are held. F2 opens the poke screen
+(below), Page Up pauses, Page Down turns the sound on and off (off at
+the start), Escape quits.
+
+**Pokes.** A game's cheats, from a .POK file beside it (`GAME.pok` for
+`GAME.z80` or `GAME.tap`: the format of Fuse and other emulators; Zeta's
+`zt build` writes one for a game that declares `cheat`s). F2 lists
+them over the picture, the machine still: Up and Down choose one, Enter
+or Space switches it on or off (a value it asks for typed, then Enter),
+F2 or Escape goes back to the game. A cheat that is on is held: poked
+again after each frame, so a counter it fills stays full. A poke into a
+128K's paged bank (above 0xBFFF) is left out.
 
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
 hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7

@@ -15,7 +15,8 @@
    Keys: letters, digits, the punctuation as on a PC (the MSX's
    international keyboard has the same over the same keys), Enter, Space,
    Backspace (BS), Tab, the arrows, Home, Insert, Delete; Ctrl and a
-   letter: CTRL and it; End: the MSX's ESC (Escape quits). Page Up
+   letter: CTRL and it; End: the MSX's ESC (Escape quits). F2 the poke
+   screen (GAME.pok beside the game). Page Up
    pauses, Page Down turns the sound on and off. *)
 
 let beside f = Filename.concat (Filename.dirname Sys.argv.(0)) f

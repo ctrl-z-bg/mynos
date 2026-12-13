@@ -178,6 +178,9 @@ type gdef =
   | GFn of Syntax.param list * Syntax.stmt list
 
 let globals : (string, gdef * int) Hashtbl.t = Hashtbl.create 64
+(* the cheats (cheat "…": VAR = VALUE, …): their names, and each poke its
+   variable's label, its bytes, its value (None: asked) *)
+let cheats : (string * (string * int * int option) list) list ref = ref []
 let strings : (string * string) list ref = ref []
 let uses_ticks = ref false
 
@@ -5222,7 +5225,7 @@ let auto_pack (symbols : (string * int) list) =
   auto_assign := Some tbl
 
 let check (decls : Syntax.decl list) : game =
-  Hashtbl.reset globals; Hashtbl.reset const_types;
+  Hashtbl.reset globals; Hashtbl.reset const_types; cheats := [];
   strings := [];
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
@@ -6292,6 +6295,7 @@ let check (decls : Syntax.decl list) : game =
         to_audio line n opts [ s ];
         sfxs := n :: !sfxs
       | Main _ -> mains := d :: !mains
+      | Cheat _ -> ()                             (* (below, the variables known) *)
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
     decls;
   if !title = "" then err 1 "the game line is missing: game \"Name\" for msx1";
@@ -6330,6 +6334,21 @@ let check (decls : Syntax.decl list) : game =
            s.init <- Some v
          | _ -> ())
       | Var (n, _, None, _) -> ignore n
+      | Cheat (title, sets) ->
+        let line = d.dline in
+        if title = "" || String.length title > 40 then err line "a cheat's name: 1 to 40 letters (a line of the poke screen)";
+        if List.mem_assoc title !cheats then err line "a second cheat \"%s\"" title;
+        let pokes = List.map (fun (n, e) ->
+            match Hashtbl.find_opt globals n with
+            | Some (GVar s, _) when is_int s.sty ->
+              (match e with
+               | None ->
+                 if size s.sty <> 1 then err line "%s = ask: a byte's (u8, i8, bool), not a %s's" n (show_ty s.sty);
+                 (s.label, 1, None)
+               | Some e -> (s.label, size s.sty, Some (raw_of line s.sty (eval [] e))))
+            | Some (GVar s, _) -> err line "cheat: %s is a %s: a number's variable (u8, i8, u16, i16, bool)" n (show_ty s.sty)
+            | _ -> err line "cheat: %s is not a game's variable (var)" n) sets in
+        cheats := !cheats @ [ (title, pokes) ]
       | _ -> ()) decls;
   List.iter (fun (d : Syntax.decl) ->
       match d.d with

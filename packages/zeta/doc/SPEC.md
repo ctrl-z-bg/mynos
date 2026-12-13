@@ -1184,6 +1184,21 @@ The full signatures are in the annex.
 - **`mark NAME`** puts a mark for the profiler. **Not yet.**
 - **In the final ROM** both disappear, except with `--debug`. **Not
   yet:** zt keeps `log` in every build and has no `--debug`.
+- **`cheat "what it does": VAR = VALUE, …`** (built 2026-12-13,
+  mynos-4zav.31): a cheat for the player's emulator, the game's own
+  variables (`var`, a number's: u8, i8, u16, i16, bool) set to values
+  of the build (checked as an assignment's); `VAR = ask`, a byte's: the
+  player types it. `zt build` writes them beside the image, `GAME.pok`
+  (the .POK of Fuse and other Spectrum emulators: bank 8, each variable's
+  address in that build); MyNOS's emulators (zxspectrum, zx128, msx) read
+  it with the game and list them on their poke screen (F2), each held
+  (poked again after every frame) while it is on. Names 40 letters at
+  most. Nothing goes into the game itself.
+
+  ```
+  cheat "Lives without end": lives = 255
+  cheat "Start in room ... (at the title)": start_room = ask
+  ```
 
 ## B9. Memory and banks
 
