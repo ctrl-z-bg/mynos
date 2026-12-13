@@ -1511,9 +1511,18 @@ let rec call_ t op (args : string list) : string list =
           | Some h -> h
           | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
           | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+        (* (its state now, as the next style pass would make it: a
+           script reads its playState at once, CSS Animations 2) *)
+        let now = !Style.clock () in
+        let turn f = match Hashtbl.find_opt Style.anim_starts e.id with
+          | Some l -> Hashtbl.replace Style.anim_starts e.id
+                        (List.map (fun ((nm, j, _, _) as x) -> if nm = name && j = i then f x else x) l)
+          | None -> () in
         (match what with
-         | "pause" -> h.h_paused <- Some true
-         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false
+         | "pause" -> h.h_paused <- Some true;
+           turn (function (nm, j, st, None) -> (nm, j, st, Some now) | x -> x)
+         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false;
+           turn (function (nm, j, st, Some at) -> (nm, j, st +. (now -. at), None) | x -> x)
          | "cancel" -> h.h_cancelled <- true
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)

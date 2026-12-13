@@ -452,6 +452,7 @@ type session = {
   mutable fresh : unit -> int;     (* what else a layout depends on, as a count (pictures in, fonts): the window's *)
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
+  mutable ready : bool;            (* its prelude run: its realm's private names there (asked for its timers) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
   mutable run_start : float;               (* when its scripts' last run began *)
   mutable resample : Dom.node list -> unit;   (* these elements' animations computed again at the next style or layout asked *)
@@ -1144,10 +1145,13 @@ let timers_told s v =
     if s.next_due < s.asleep || (s.dom.outbox <> [] && s.asleep > 0.) then wake s;
     int_of_string_opt due
   | _ -> None
+(* (not a session whose prelude has not run yet: a frame's, made while
+   another of its agent's runs, mynos-3a9g.117) *)
 let pending_of s =
-  match eval s ~name:"timers" ~entry:"__pendingTimers" "[]" with
-  | Some r when r.ok -> ignore (timers_told s r.value)
-  | _ -> ()
+  if s.ready then
+    match eval s ~name:"timers" ~entry:"__pendingTimers" "[]" with
+    | Some r when r.ok -> ignore (timers_told s r.value)
+    | _ -> ()
 let refresh_agent s =
   let others = Mutex.protect lock (fun () ->
       Hashtbl.fold (fun _ o acc ->
@@ -1602,7 +1606,7 @@ let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio
 let set_realm_cx (cx : Js.context) sid id =
   match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
         int_of_string_opt id with
-  | Some s, Some id -> s.cx <- { s.cx with Js.id }
+  | Some s, Some id -> s.cx <- { s.cx with Js.id }; s.ready <- true
   (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
   | None, Some id -> destroy_later { cx with Js.id }
   | _ -> ()
@@ -1630,7 +1634,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; run_start = 0.; resample = ignore;
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
   t.geometry <- geometry_of s;
   t.layout_stamp <- (fun () -> let x, y = s.scroll in Printf.sprintf "%d %d %d %d" t.version (s.fresh ()) x y);
   t.claim_port <- claim_port s;
@@ -1677,7 +1681,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; laid_scrolled = None; run_start = 0.; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = true } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1857,7 +1861,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
                 run_start = 0.; resample = (fun _ -> resampled := true);
                 scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
-                fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
@@ -1893,6 +1897,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       let agent_cx = match agent with Some a when realm_of < 0 -> a.cx.Js.id | _ -> -1 in
       run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s, %d]" (quote url) width height sid framed
                               realm_of (quote frame_h) (js_string frame_name) agent_cx);
+      s.ready <- true;
       (* a developer's probe (ARIADNE_DEBUG): /home/user/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
