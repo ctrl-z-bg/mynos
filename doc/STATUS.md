@@ -5057,6 +5057,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on x86_64 alone too). The three at once on this machine failed 8, 14
   and 17 checks by timing (spawn, the graphical session, sh's Ctrl-Z,
   the fence's approve), all passing alone.
+- **2026-12-13** — README rewritten, shorter (315 lines to 187): the
+  history kept (an experimental OS for 32-bit x86, 2002-2004), then what
+  it is now (i386, x86-64, AArch64, the Raspberry Pis), what makes it
+  different, how to try it, the documentation; the usage details left to
+  the manual.
 - **2026-12-13** — zt run starts a native package's emulator (2.1's msx
   and zxspectrum on a Pi) through its command's #! line: it said the
   package was not installed (JOURNAL-apps). Not published: zeta's next
