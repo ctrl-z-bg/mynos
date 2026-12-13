@@ -16123,10 +16123,19 @@ let source = {js|
       }
     }
     // (after an intercepted navigation: to the destination's fragment, or
-    // the top for push and replace, as a load would; a traversal or a
-    // reload: where it was, so nothing)
+    // the top for push and replace, as a load would; a traversal: its
+    // entry's scroll restored; a reload: where it was, so nothing)
     const scrollFor = n => {
       n.scrolled = true;
+      // (a traversal: the scroll its entry had, kept when it was left)
+      // (not if the document was scrolled meanwhile: the HTML Standard's
+      // "has been scrolled", by the page's handler or the user)
+      const r = n.restore;
+      if (r) {
+        const moved = n.scrollAt && (g.scrollX !== n.scrollAt[0] || g.scrollY !== n.scrollAt[1]);
+        if (!moved && r.scrollMode === "auto" && r.scroll) g.scrollTo(r.scroll[0], r.scroll[1]);
+        return;
+      }
       if (n.navigationType === "traverse" || n.navigationType === "reload") return;
       scrollToFragment(new URL(n.destination.url));
     };
@@ -16415,8 +16424,12 @@ let source = {js|
           D("urlChanged", here.href, String(at), String(entries.length), "traverse");
           entryChanged("traverse", from);
           fireAt(g, new PopStateEvent("popstate", { state: target.state }));
-          // (its persisted state restored: the scroll, after popstate)
-          if (target.scrollMode === "auto" && target.scroll) g.scrollTo(target.scroll[0], target.scroll[1]);
+          // (its persisted state restored: the scroll, after popstate; a
+          // traversal a navigate handler intercepted: as its scroll option
+          // has it, after its handlers, or by event.scroll(), scrollFor)
+          const n = ongoing && ongoing.ev ? ongoing.ev[$n] : null;
+          if (n && n.intercepted) { n.restore = target; n.scrollAt = [g.scrollX, g.scrollY]; }
+          else if (target.scrollMode === "auto" && target.scroll) g.scrollTo(target.scroll[0], target.scroll[1]);
           if (old.split("#")[1] !== target.url.split("#")[1]) fireAt(g, new HashChangeEvent("hashchange", { oldURL: old, newURL: target.url }));
         } });
       return r;
