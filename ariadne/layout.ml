@@ -395,8 +395,17 @@ let visible_color c = Argb.alpha c <> 0
 (* a text's colour as its Text item has it: its fill (-webkit-text-fill-
    color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
    1: transparent, not drawn, but there for a background-clip: text's mask) *)
+(* the colours painted: a visited link's (Style.vis), their alpha the
+   unvisited ones' *)
+let shown_rgb (st : Style.t) = match st.vis with Some v -> v.v_color | None -> st.color
+let shown_bg (st : Style.t) = match st.vis with Some v -> Argb.make (Argb.alpha st.background) v.v_bg | None -> st.background
+let shown_border (st : Style.t) i =
+  match st.vis with
+  | Some v when not (Argb.is_none st.border_color.(i)) && v.v_border.(i) >= 0 -> Argb.make (Argb.alpha st.border_color.(i)) v.v_border.(i)
+  | _ -> st.border_color.(i)
+
 let text_color (st : Style.t) =
-  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (st.color, st.color_a) in
+  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (shown_rgb st, st.color_a) in
   if a >= 255 then Argb.of_rgb c else Argb.make (max 1 a) c
 
 let px (l : length) ~of_ = match l with
@@ -1672,7 +1681,7 @@ let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
   let b i = int_of_float (border st i) in
   if st.visible && not st.transparent && o.dry = 0 then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then st.color else rgb st.border_color.(i)) in
+    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then shown_rgb st else rgb (shown_border st i)) in
     let shown i = b i > 0 && (Argb.is_none st.border_color.(i) || visible_color st.border_color.(i)) in
     (* (rounded: a ring, each side its colour) *)
     let ring = match radii with
@@ -2142,7 +2151,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
              links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
-             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
+             bgs := (if visible_color st.background then shown_bg st else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
              (* (CSS 2.1 10.8.1: its baseline moved from its parent's; one
                 aligned with the line box's top or bottom: as baseline) *)
              let f = Metrics.font st and pf = pfont () in
@@ -3184,7 +3193,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* its background picture, or its mask (the background's colour through
      the picture's alpha): after the colour, before the content *)
   let picture = match st.masked, st.mask.image, st.bg.image with
-    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb st.background))
+    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb (shown_bg st)))
     | false, _, Some _ -> Some (Style.copy_layer st.bg, None)
     | _ -> None in
   let picture = if st.visible && not st.transparent && o.dry = 0 then picture else None in
@@ -3377,8 +3386,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
   if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = Argb.of_rgb 0x000000 });
   if has_bg then set_slot o bg_slot (match radii with
-      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
-      | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color (shown_bg st); sides = None; clip = None }
+      | None -> Fill { x = bx; y; w = bw; h; color = bg_color (shown_bg st) });
   (* (a background's picture or gradient: cut to the rounded box) *)
   let round_slot i = match outer with
     | Some rr when o.dry = 0 && i < Buf.length o.items_ ->
@@ -3885,9 +3894,9 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           (match a.kind with
            | Word _ | Space when aw > 0 ->
              let t = max 1 (f.size / 14) in
-             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb st.color })
+             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) })
            | _ -> ())
         end;
         (match tf, a.kind with
