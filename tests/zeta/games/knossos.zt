@@ -7,10 +7,13 @@
 # (north); the open sides east and south. (To come: the Minotaur, the
 # fight, Ariadne's thread and the escape: mynos-4zav.)
 # The labyrinth is a new one each game; the scenarios' is seed 1782
-# (maze_seed's two bytes, 246 and 6: art/maze.py --find, which draws it).
+# (maze_seed's two bytes, 246 and 6: art/maze.py --find, which draws it),
+# his chamber room 35 (lair_at: its chamber as before the owner's chance
+# one, mynos-4zav.32; art/maze.py --chance the chance's).
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # expect scene: Welcome
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
@@ -19,6 +22,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
 # expect peek: g_spool 32
 # expect peek: g_room 64
@@ -29,6 +33,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66: 80:UP 600:
 # expect peek: g_msg 1
 # expect peek: g_room 55
@@ -42,6 +47,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66: 170:RIGHT 171: 200:UP 700:
 # expect peek: g_room 55
 # expect peek: g_ey 96
@@ -50,6 +56,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # kempston: 60:F 66: 80:U 600:
 # expect peek: g_msg 1
 # expect peek: g_room 55
@@ -60,6 +67,7 @@
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
 # input: 60:SPACE 66: 140:SPACE 144:
 # expect scene: Fight
@@ -69,6 +77,7 @@
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # input: 60:SPACE 66:
 # expect scene: Escape
@@ -78,6 +87,7 @@
 # frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 200:g_left:2
 # input: 60:SPACE 66:
@@ -89,6 +99,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
 # expect peek: rv_mus_att+2 6
 # scenario: near
@@ -96,6 +107,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:34
 # input: 60:SPACE 66:
 # expect peek: g_cell+34&63 1
@@ -105,6 +117,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 120:g_st_x:50
 # poke: 120:g_st_y:50
@@ -122,6 +135,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:4
 # poke: 30:g_start_came:1
@@ -134,6 +148,7 @@
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 120:g_st_x:18
 # poke: 120:g_st_y:18
@@ -147,6 +162,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 110:g_spool:1
 # input: 60:SPACE 66: 80:UP 600:
 # expect peek: g_spool 0
@@ -159,6 +175,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:23
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+102 23
@@ -172,6 +189,7 @@
 # frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:34
 # poke: 250:f_Hero_wx:24
 # poke: 250:f_Hero_wy:64
@@ -187,6 +205,7 @@
 # frames: 520
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 200:RIGHT 300:RIGHT+SPACE 306:RIGHT 380:RIGHT+SPACE 386:RIGHT 520:
 # expect peek: g_room 63
@@ -200,6 +219,7 @@
 # frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
 # poke: 250:f_Hero_wx:50
 # poke: 250:f_Hero_wy:50
@@ -214,6 +234,7 @@
 # frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:36
 # poke: 250:f_Hero_wx:18
 # poke: 250:f_Hero_wy:32
@@ -227,6 +248,7 @@
 # frames: 600
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:23
 # poke: 250:f_Hero_wx:74
 # poke: 250:f_Hero_wy:22
@@ -241,6 +263,7 @@
 # frames: 520
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:5
 # poke: 250:f_Hero_wx:34
 # poke: 250:f_Hero_wy:46
@@ -255,6 +278,7 @@
 # frames: 320
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:48
 # poke: 250:f_Hero_wx:52
 # poke: 250:f_Hero_wy:36
@@ -269,6 +293,7 @@
 # frames: 340
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:14
 # poke: 250:f_Hero_wx:67
 # poke: 250:f_Hero_wy:17
@@ -283,6 +308,7 @@
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 70:g_idol_set:1
 # input: 60:SPACE 66:
@@ -295,6 +321,7 @@
 # frames: 230
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 70:g_idol_set:1
 # poke: 200:g_zt_next:zt_scene_Shaking
 # poke: 200:rv_attr:0
@@ -306,6 +333,7 @@
 # frames: 320
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:42
 # input: 60:SPACE 66: 130:UP 260:
 # expect peek: g_scrolls_got 1
@@ -319,6 +347,7 @@
 # frames: 360
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:0
 # poke: 30:g_start_came:4
@@ -331,6 +360,7 @@
 # frames: 700
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560: 640:SPACE 644:
@@ -343,6 +373,7 @@
 # frames: 240
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
 # poke: 160:g_lives:1
 # poke: 160:f_Hero_wx:33
@@ -358,6 +389,7 @@
 # frames: 360
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
 # poke: 30:g_start_came:1
@@ -371,6 +403,7 @@
 # frames: 760
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66: 80:LEFT 400: 400:DOWN 700:
 # expect peek: g_room 64
 # scenario: wall
@@ -379,6 +412,7 @@
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66: 80:LEFT 130: 130:UP 260:
 # expect peek: g_room 64
 # scenario: meet
@@ -387,6 +421,7 @@
 # frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # input: 60:SPACE 66: 80:DOWN 160: 160:LEFT 360:
 # expect peek: g_room 64
 # scenario: back
@@ -395,6 +430,7 @@
 # frames: 330
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 100:DOWN 280:
@@ -406,6 +442,7 @@
 # frames: 620
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:63
 # input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560:
@@ -596,6 +633,11 @@ proc wall(x: u8, y: u8) -> bool:
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    # through a doorway: the last room's message gone (the owner's), kept
+    # back from a close-up or a fall (side 0)
+    if side != 0 and msg != 0:
+        msg = 0
+        msg_clear()
     let first: bool = not escaping and came[r] == 0
     if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
         came[r] = side
@@ -792,7 +834,9 @@ proc nearness() bank 4:
     if room != OUTSIDE: d = ((14 - (room & 7) - (room >> 3)) * 3) >> 3
     music volume 15 - d channel 0
     music volume 10 + d channel 1
-    next_call = ticks + 60
+    # his call soon only if none is coming (the first rooms): not at each
+    # doorway, a guide to him (the owner's)
+    if next_call - ticks > CALL + 200: next_call = ticks + 60
 
 proc call() bank 4:
     sound roar priority 1 volume 15 - ((far() * 5) >> 3)

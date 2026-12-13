@@ -115,7 +115,7 @@ var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
 const VAULT = 2                          # steps each of the seven pictures over him
 const PASS = 7                           # steps the Minotaur runs on under him
-const BACKT = 60                         # steps his back is turned
+const BACKT = 90                         # steps his back is turned (time to reach it and strike)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
 # how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 15))
@@ -198,8 +198,9 @@ actor Fighter bank 4:
         let mx: i8 = move.x
         if side != 0: mx = 0 - mx
         if st == S_READY or st == S_WALKF or st == S_WALKB:
-            # SPACE with the step toward him: the leap
-            if pressed fire and mx > 0:
+            # SPACE with the step toward him: the leap (not over his turned
+            # back: SPACE strikes there, the step held or not; the owner's)
+            if pressed fire and mx > 0 and beast.st != S_BACK and beast.st != S_PASS:
                 st = S_LEAP
                 pa = 0
                 play(T_LEAP_A, 1, 255, false)

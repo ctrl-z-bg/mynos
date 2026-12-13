@@ -41,7 +41,7 @@ class Rng:
         return (self.rand() * n) >> 8
 
 class Maze:
-    def __init__(self, base):
+    def __init__(self, base, lair_at=255):
         self.base = base
         g = Rng(); g.seed(base)
         cell = [UNSEEN] * 64
@@ -75,9 +75,10 @@ class Maze:
             elif r < 56 and cell[r] & SOUTH == 0: cell[r] |= SOUTH; opened += 1
         self.cell = cell
         self.search(ENTRANCE)
-        lair = 27
-        for r in (28, 35, 36):
-            if cell[r] & UNSEEN > cell[lair] & UNSEEN: lair = r
+        d4 = max(cell[r] & UNSEEN for r in (27, 28, 35, 36))
+        self.mid_far = max((27, 28, 35, 36), key=lambda r: cell[r] & UNSEEN)   # (the chamber before the chance)
+        near = [r for r in range(64) if (cell[r] & UNSEEN) + 2 >= d4 and cell[r] & UNSEEN <= d4 + 2]
+        lair = lair_at if lair_at != 255 else near[g.randn(len(near), const=False)]
         self.lair = lair
         self.search(lair)
         # the frescoes: a third of the way in, and anywhere
@@ -298,9 +299,20 @@ if __name__ == '__main__':
         # between); the entrance's north door; room 4 with a pit or the
         # spikes at (2, 3), on the thread from its west door
         for s in range(1, 65536):
-            m = Maze(s)
-            if m.lair == 35 and m.doors(35) & 1 and m.doors(ENTRANCE) & 4 and m.doors(4) & 1 and hazard_on(m, 4, 2, 3):
+            m = Maze(s, 35)
+            if m.mid_far == 35 and m.doors(35) & 1 and m.doors(ENTRANCE) & 4 and m.doors(4) & 1 and hazard_on(m, 4, 2, 3):
                 print(s); print(m.draw()); break
+    elif sys.argv[1:] == ['--chance']:
+        # the chance's chambers (lair_at 255): rooms walked from the entrance
+        # as the middle's farthest, anywhere
+        mid = far = 0
+        for s in range(1, 65536, 7):
+            m = Maze(s); d = m.cell
+            m.search(ENTRANCE)
+            d4 = max(d[r] & UNSEEN for r in (27, 28, 35, 36))
+            assert abs((d[m.lair] & UNSEEN) - d4) <= 2
+            mid += m.lair in (27, 28, 35, 36)
+        print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
-        m = Maze(int(sys.argv[1]))
+        m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
         print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol)

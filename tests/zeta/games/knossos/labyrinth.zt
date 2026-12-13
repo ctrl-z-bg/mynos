@@ -8,8 +8,8 @@
 # south door the way out). The maze a walk from it: each room reached
 # once, from the last one by a door to a neighbour not reached yet, back
 # when there is none; then N walls more opened (loops: more than one
-# way). The Minotaur's chamber (lair) the farthest of the four in the
-# middle. Each room keeps a byte (cell): its east door (EAST) and its
+# way). The Minotaur's chamber (lair) any room as far in as the farthest
+# of the four in the middle. Each room keeps a byte (cell): its east door (EAST) and its
 # south one (SOUTH; the west and north doors its neighbours'), and its
 # distance in rooms from the Minotaur (the low six bits: the sound's
 # hint, and the way to him: the door to a nearer room).
@@ -70,6 +70,7 @@ var maze_seed: u16 = 0                      # 0: a new labyrinth each game (a te
 var base: u16 = 1                           # the labyrinth's seed
 var cell: u8[64]                            # each room's doors and distance from the Minotaur
 var lair: u8 = 35                           # the Minotaur's chamber
+var lair_at: u8 = 255                       # 255: by chance; else his (a scenario's poke)
 var lab_room: u8[8]                         # each labrys's room
 var lab: u8 = 255                           # the labrys of the room Theseus is in (255 none)
 var top_x: u8 = 255                         # furnish's first larnax free on top (a cell; 255 none)
@@ -145,12 +146,27 @@ proc labyrinth() bank 0:
         elif o < 56 and cell[o] & SOUTH == 0:
             cell[o] = cell[o] | SOUTH
             opened += 1
-    # his chamber: of the four in the middle, the farthest from the entrance
+    # his chamber (the owner's: not always in the middle, a way in found
+    # there): any room as far from the entrance (in rooms walked, give or
+    # take 2) as the farthest of the four in the middle, one of them by
+    # chance; the escape's time as before
     search(ENTRANCE)
-    lair = 27
-    if cell[28] & UNSEEN > cell[lair] & UNSEEN: lair = 28
-    if cell[35] & UNSEEN > cell[lair] & UNSEEN: lair = 35
-    if cell[36] & UNSEEN > cell[lair] & UNSEEN: lair = 36
+    let d4: u8 = cell[27] & UNSEEN
+    if cell[28] & UNSEEN > d4: d4 = cell[28] & UNSEEN
+    if cell[35] & UNSEEN > d4: d4 = cell[35] & UNSEEN
+    if cell[36] & UNSEEN > d4: d4 = cell[36] & UNSEEN
+    let n: u8 = 0
+    for r in 0 .. 64:
+        let w: u8 = cell[r] & UNSEEN
+        if w + 2 >= d4 and w <= d4 + 2: n += 1
+    let k: u8 = 0
+    lair = lair_at                          # (the tests': theirs, no chance drawn)
+    if lair == 255: k = rand(n)
+    for r in 0 .. 64:
+        let w: u8 = cell[r] & UNSEEN
+        if lair == 255 and w + 2 >= d4 and w <= d4 + 2:
+            if k == 0: lair = r
+            else: k -= 1
     search(lair)
     # the way in, from the entrance to him (md[0 .. path_n]: scratch till
     # the labryses; the gates' too)
