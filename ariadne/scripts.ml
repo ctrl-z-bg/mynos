@@ -613,6 +613,83 @@ let geometry_of s : Dom_api.geometry =
            | Some _ when Dom.is_html p "td" || Dom.is_html p "th" || Dom.is_html p "table" -> Some p
            | _ -> up p) in
       up n in
+  (* Intersection Observer (3.2.8): an element's padding box, on the page
+     (a scroll container's scrollport), or its border box when it does not
+     clip its content (an element root's rectangle) *)
+  let padding_box idx styles (n : Dom.node) ~clipping =
+    match Style.get styles n with
+    | Some st ->
+      (* (clipping: in the axes whose overflow is not visible; the other
+         unbounded. CSS Overflow 3: visible beside hidden, auto or scroll
+         is auto; it stays visible beside visible or clip) *)
+      let ox = st.Style.overflow_xy land 3 and oy = st.overflow_xy lsr 2 in
+      let cx = not (ox = 0 && (oy = 0 || oy = 2)) and cy = not (oy = 0 && (ox = 0 || ox = 2)) in
+      (match Layout.element_box idx n with
+       | Some r when clipping && st.overflow_bfc && (cx || cy) ->
+         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+         let x, y = r.rx + bw 3, r.ry + bw 0 and w, h = max 0 (r.rw - bw 1 - bw 3), max 0 (r.rh - bw 0 - bw 2) in
+         let far = 1 lsl 30 in
+         let x, w = if cx then x, w else (- far, 2 * far) and y, h = if cy then y, h else (- far, 2 * far) in
+         Some (x, y, w, h)
+       | Some r when not clipping -> Some (r.rx, r.ry, r.rw, r.rh)
+       | _ -> None)
+    | None -> None in
+  let io_root n =
+    let _, idx, styles = laid_out s in
+    match padding_box idx styles n ~clipping:true with
+    | Some r -> Some r
+    | None -> padding_box idx styles n ~clipping:false in
+  (* ... and what clips each target up to [root] (the viewport: None):
+     the boxes of its containing block chain (a fixed box's: the viewport;
+     an absolutely positioned one's: its nearest positioned ancestor) that
+     clip their content, their padding boxes intersected (x0, y0, x1, y1;
+     None: none clips); None: [root] not in that chain. (What a box's
+     chain above it clips kept for the call: the targets share most of
+     theirs, YouTube's some forty boxes deep) *)
+  let io_clip root margin (ns : Dom.node list) =
+    let _, idx, styles = laid_out s in
+    (* (a scroll container's scrollport grown by the observer's
+       scrollMargin: top, right, bottom, left, each px or % of its size) *)
+    let grow (x, y, w, h) =
+      let m i of_ = let v, pc = margin.(i) in int_of_float (Float.round (if pc then v *. float of_ /. 100. else v)) in
+      let t = m 0 h and r = m 1 w and b = m 2 h and l = m 3 w in
+      (x - l, y - t, w + l + r, h + t + b) in
+    let inter a b = match a, b with
+      | None, c | c, None -> c
+      | Some (a0, b0, c0, d0), Some (a1, b1, c1, d1) -> Some (max a0 a1, max b0 b1, min c0 c1, min d0 d1) in
+    let is_root (a : Dom.node) = match root with Some r -> r == a | None -> false in
+    let pos_of (a : Dom.node) = match Style.get styles a with Some st -> st.Style.position | None -> Style.Static in
+    let code = function Style.Fixed -> 0 | Absolute -> 1 | _ -> 2 in
+    let memo = Hashtbl.create 64 in
+    (* the clip of [a] and its chain above, for a box positioned [pos] under it *)
+    let rec above (a : Dom.node option) pos =
+      match a with
+      | None -> if Option.is_none root then Some None else None
+      | Some a when is_root a -> Some None
+      | Some a ->
+        let key = (a.id, code pos) in
+        match Hashtbl.find_opt memo key with
+        | Some r -> r
+        | None ->
+          let r = match Style.get styles a with
+            | None -> above a.parent pos
+            | Some st ->
+              (* (not in the chain: under a fixed box, all; under an
+                 absolute one, the boxes not positioned) *)
+              if pos = Style.Fixed || (pos = Style.Absolute && st.position = Style.Static) then above a.parent pos
+              else
+                match above a.parent st.position with
+                | None -> None
+                | Some up ->
+                  (* (the root element's and the body's overflow are the
+                     viewport's) *)
+                  let own =
+                    if Dom.is_html a "html" || Dom.is_html a "body" then None
+                    else Option.map (fun r -> let x, y, w, h = if st.scroll_x || st.scroll_y then grow r else r in (x, y, x + w, y + h))
+                        (padding_box idx styles a ~clipping:true) in
+                  Some (inter own up) in
+          Hashtbl.replace memo key r; r in
+    List.map (fun (n : Dom.node) -> above n.parent (pos_of n)) ns in
   let computed n prop =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
@@ -864,7 +941,7 @@ let geometry_of s : Dom_api.geometry =
         let p0, p1, p2, p3 = paddings idx styles n st and bw i = int_of_float (Style.border st i) in
         [ max 0 (r.rw - bw 1 - bw 3 - p1 - p3); max 0 (r.rh - bw 0 - bw 2 - p0 - p2); p3; p0; r.rw; r.rh ]
     | _ -> [] in
-  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; io_root; io_clip; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* Web Storage (the HTML Standard's): localStorage an origin's, every page
    of it sees it while Ariadne runs; sessionStorage an origin's in a tab
@@ -1210,6 +1287,12 @@ let media_control s (n : Dom.node) action frac =
    exited (the prelude's Fullscreen API) *)
 let fullscreen_exit s =
   ignore (eval s ~name:"fullscreen" ~entry:"__fsUserExit" "[]");
+  refresh_group s
+
+(* the user's Back (-1) or Forward (1) among the document's own session
+   history entries (pushState's): a traversal, popstate *)
+let user_traverse s n =
+  ignore (eval s ~name:"traverse" ~entry:"__userTraverse" (Printf.sprintf "[%d]" n));
   refresh_group s
 
 (* the viewport resized (the window, full screen): the resize steps *)

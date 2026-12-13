@@ -3488,11 +3488,16 @@ let ordered (a, b) =
 (* the words selected, as text: by line (their baselines), a space between
    words, a line break between lines *)
 let selected_text (page : Layout.page) sel =
-  let words = Array.fold_left (fun acc it -> match it with
+  let rec words dx dy acc items = Array.fold_left (fun acc it -> match it with
       | Layout.Text { x; y; s; font; _ } ->
+        let x = x + dx and y = y + dy in
         let w = Fonts.width font s in
         if in_selection sel ~x ~w ~top:(y - font.Fonts.ascent) ~bot:(y + font.Fonts.descent) then (y, x, s) :: acc else acc
-      | _ -> acc) [] page.Layout.items in
+      (* (a line cut at a box's edge: in a group, only moved) *)
+      | Layout.Group { m; items; _ } when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
+        words (dx + int_of_float m.(4)) (dy + int_of_float m.(5)) acc items
+      | _ -> acc) acc items in
+  let words = words 0 0 [] page.Layout.items in
   let words = List.sort compare words in
   let b = Buffer.create 256 in
   ignore (List.fold_left (fun last (y, _, s) ->
@@ -3836,11 +3841,16 @@ let window first =
         | None, _ ->
           (try ignore (Loader.load ~download:(if String.trim name = "" then None else Some name) url)
            with Loader.Downloaded _ -> ())) ()) in
+  (* the page shown's URL as it is now (pushState's), as the tab's history
+     keeps it *)
+  let here_url st = match st.shown.session with
+    | Some { Scripts.dom = { url_here = Some u; _ }; _ } -> u
+    | _ -> st.shown.response.url in
   (* [referrer]: the page it was asked from (a link, a form, a script);
      [user]: the user's (an address typed, a click) *)
   let go ?post ?referrer ?user ?(tab = !cur) url =
     let st = tab in
-    st.back <- (st.shown.response.url, (if st == !cur then !offset else st.scroll)) :: st.back;
+    st.back <- (here_url st, (if st == !cur then !offset else st.scroll)) :: st.back;
     st.forward <- [];
     st.arrival_scroll <- Some 0;
     st.focus <- None; st.popup <- None;
@@ -4464,14 +4474,21 @@ let window first =
         ui.Gui.field <- 0; go ~user:true (Url.of_typed st.address)
       end
       else if gob && String.trim st.address <> "" then go ~user:true (Url.of_typed st.address);
-      if back then (match st.back with
+      (* the page's own entries first (pushState's: a list's post shown in
+         place), a traversal in the page; then the tab's pages *)
+      let in_page n = match st.loading, st.shown.session with
+        | None, Some s when not s.Scripts.closed ->
+          let at, len = s.Scripts.dom.history_at in
+          if at + n >= 0 && at + n < len then (Scripts.post s (fun () -> Scripts.user_traverse s n); true) else false
+        | _ -> false in
+      if back && not (in_page (-1)) then (match st.back with
           | (u, off) :: rest ->
-            st.forward <- (st.shown.response.url, !offset) :: st.forward; st.back <- rest;
+            st.forward <- (here_url st, !offset) :: st.forward; st.back <- rest;
             st.arrival_scroll <- Some off; start u
           | [] -> ());
-      if fwd then (match st.forward with
+      if fwd && not (in_page 1) then (match st.forward with
           | (u, off) :: rest ->
-            st.back <- (st.shown.response.url, !offset) :: st.back; st.forward <- rest;
+            st.back <- (here_url st, !offset) :: st.back; st.forward <- rest;
             st.arrival_scroll <- Some off; start u
           | [] -> ());
       if reload then begin
@@ -6473,6 +6490,8 @@ incr frames_painted;
               (match s.Scripts.dom.url_now with
                | Some u -> s.dom.url_now <- None; t.address <- u
                | None -> ());
+              (* (an entry pushed: the pages after it gone, as browsers do) *)
+              if s.dom.history_pushed then (s.dom.history_pushed <- false; t.forward <- []);
               (match s.Scripts.dom.navigation with
                | Some (url, replace) ->
                  s.dom.navigation <- None;
@@ -6568,9 +6587,10 @@ incr frames_painted;
                              e "Save image" true (fun () -> download_link u "" None); None ]
                | None -> [])
            @ (if text <> "" then [ e "Copy" true (fun () -> Clipboard.set text); None ] else [])
-           @ [ e "Back" (st.back <> []) (fun () -> pending_nav := Some `Back);
-               e "Forward" (st.forward <> []) (fun () -> pending_nav := Some `Forward);
-               e "Reload" true (fun () -> pending_nav := Some `Reload);
+           @ (let at, len = match st.shown.session with Some s -> s.Scripts.dom.history_at | None -> (0, 1) in
+              [ e "Back" (st.back <> [] || at > 0) (fun () -> pending_nav := Some `Back);
+               e "Forward" (st.forward <> [] || at < len - 1) (fun () -> pending_nav := Some `Forward)])
+           @ [ e "Reload" true (fun () -> pending_nav := Some `Reload);
                None;
                e (if Places.bookmarked here then "Remove bookmark" else "Bookmark this page") (Places.kept here) (fun () ->
                    if Places.bookmarked here then Places.unbookmark here else Places.bookmark ~now:(now ()) here st.shown.title;

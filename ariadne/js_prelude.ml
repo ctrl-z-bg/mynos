@@ -18,6 +18,10 @@ let source = {js|
   // window by __init (and a worker's by __initWorker), once webaudio.js has
   // taken them too, before any of the page's scripts
   const newPrivate = globalThis.__private, privateKeys = globalThis.__privateKeys;
+  // (the engine's SharedArrayBuffer, kept here: a page's global has none
+  // unless cross-origin isolated, its shared buffers still come, from a
+  // shared WebAssembly.Memory)
+  const SharedAB = globalThis.SharedArrayBuffer;
   const forgetPrivate = () => { delete globalThis.__private; delete globalThis.__privateKeys; };
   const privateNames = new Map();
   const privateName = k => { let s = privateNames.get(k); if (s === undefined) privateNames.set(k, s = newPrivate(k)); return s; };
@@ -190,7 +194,7 @@ let source = {js|
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
     $evalScript = privateName("__evalScript"), $event = privateName("__event"), $byWindow = privateName("__byWindow"),
     $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
-    $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"),
+    $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"), $userTraverse = privateName("__userTraverse"),
     $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
     $importMapScript = privateName("__importMapScript"), $importMeta = privateName("__importMeta"),
     $initWorker = privateName("__initWorker"), $inputEvent = privateName("__inputEvent"),
@@ -781,6 +785,14 @@ let source = {js|
     if (!i.length) return;
     const l0 = Number(i[0]), t0 = Number(i[1]);
     const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
+    const going = smoothScrolls.get(el);
+    // (the element's scroll-behavior read only when it matters)
+    const smooth = (going || l !== l0 || t !== t0)
+      && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"));
+    // (a smooth scroll to where one under way goes: that one goes on, not
+    // begun again from here, which a page asking for it each turn kept a
+    // pixel short, a rounded step of what was left)
+    if (smooth && going && going.l === l && going.t === t) return;
     smoothScrolls.delete(el);
     const set = (x, y, ...passing) => {
       const b = D("scrollInfo", el[$h]);
@@ -788,9 +800,8 @@ let source = {js|
       const a = D("scrollInfo", el[$h]);
       return b.length > 0 && a.length > 0 && (a[0] !== b[0] || a[1] !== b[1]);
     };
-    if ((l !== l0 || t !== t0)
-        && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"))) {
-      const steps = 5, turn = {};
+    if ((l !== l0 || t !== t0) && smooth) {
+      const steps = 5, turn = { l, t };
       let k = 0;
       smoothScrolls.set(el, turn);
       const step = () => {
@@ -3043,7 +3054,7 @@ let source = {js|
     decode(input, options) {
       let bytes = "";
       if (input !== undefined && input !== null) {
-        const b = input instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer)
+        const b = input instanceof ArrayBuffer || (SharedAB !== undefined && input instanceof SharedAB)
           ? new Uint8Array(input)
           : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : null;
         if (!b) throw new TypeError("TextDecoder.decode: not a buffer");
@@ -3620,7 +3631,7 @@ let source = {js|
     // (a detached buffer's: none, WebIDL's "get a copy of the bytes")
     const buffer = v instanceof ArrayBuffer ? v : ArrayBuffer.isView(v) ? v.buffer : null;
     if (buffer && buffer.detached) return new Uint8Array(0);
-    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && v instanceof SharedArrayBuffer)) return new Uint8Array(v.slice(0));
+    if (v instanceof ArrayBuffer || (SharedAB !== undefined && v instanceof SharedAB)) return new Uint8Array(v.slice(0));
     if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
     throw new TypeError(what + ": not a BufferSource");
   };
@@ -5581,10 +5592,13 @@ let source = {js|
     ReadableByteStreamController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextDecoderStream, TextEncoderStream });
 
-  // IntersectionObserver: an element's box against the viewport (grown by
-  // rootMargin, in px), its state reported when first observed, then when
-  // it changes as the page scrolls (Ariadne calls __scrolled). Thresholds:
-  // the crossing of 0 (in view or not)
+  // IntersectionObserver (Intersection Observer, the W3C's): each target's
+  // box against its root's rectangle (the viewport, or an element's;
+  // grown by rootMargin), clipped by the boxes between them that clip
+  // their content; an entry queued when the ratio crosses a threshold or
+  // isIntersecting changes, looked at in each rendering update (ioStep)
+  // and as the page scrolls (Ariadne calls __scrolled); the entries given
+  // to the callback in a task, or taken before by takeRecords
   const observers = new Set();
   // Intersection Observer, 3.2: IntersectionObserverEntry, what an
   // observer reports: its attributes its prototype's (as an interface's),
@@ -5618,54 +5632,159 @@ let source = {js|
   }
   Object.defineProperty(IntersectionObserverEntry.prototype, Symbol.toStringTag,
                         { value: "IntersectionObserverEntry", configurable: true });
+  // (3.1.1, "parse a margin": one to four lengths, absolute ones in px, or
+  // percentages, as CSS's margin; each [value, percent?])
+  const ioUnits = { px: 1, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, in: 96, pt: 96 / 72, pc: 16 };
+  const ioParseMargin = (v, what) => {
+    const toks = String(v).trim().split(/\s+/).filter(x => x !== "");
+    if (toks.length > 4) throw new g.DOMException(what + ": more than four values", "SyntaxError");
+    if (toks.length === 0) toks.push("0px");
+    const m = toks.map(t => {
+      const r = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|cm|mm|q|in|pt|pc|%)$/i.exec(t);
+      if (!r) throw new g.DOMException(what + ": " + t + " is not a length in px or a percentage", "SyntaxError");
+      const u = r[2].toLowerCase();
+      return u === "%" ? [Number(r[1]), true] : [Number(r[1]) * ioUnits[u], false];
+    });
+    if (m.length === 1) m.push(m[0], m[0], m[0]);
+    else if (m.length === 2) m.push(m[0], m[1]);
+    else if (m.length === 3) m.push(m[1]);
+    return m;
+  };
+  const ioMarginText = m => m.map(([v, pc]) => v + (pc ? "%" : "px")).join(" ");
+  // (IntersectionObserverInit's threshold: a number or a sequence of them,
+  // each in [0, 1], sorted; none: [0])
+  const ioThresholds = t => {
+    const list = t !== null && typeof t === "object" && typeof t[Symbol.iterator] === "function" ? [...t] : [t === undefined ? 0 : t];
+    const out = list.map(x => {
+      const n = Number(x);
+      if (!Number.isFinite(n)) throw new TypeError("IntersectionObserver: a threshold is not a finite number");
+      if (n < 0 || n > 1) throw new RangeError("IntersectionObserver: a threshold outside [0, 1]");
+      return n;
+    }).sort((a, b) => a - b);
+    return Object.freeze(out.length ? out : [0]);
+  };
+  // (the observers with entries queued: given to their callbacks in one
+  // task, "notify intersection observers")
+  const ioPending = new Set();
+  let ioTask = false;
+  const ioNotify = () => {
+    ioTask = false;
+    for (const o of [...ioPending]) {
+      ioPending.delete(o);
+      const q = o[$queue];
+      if (!q.length) continue;
+      o[$queue] = [];
+      try { o[$cb].call(o, q, o); }
+      catch (e) { g.reportError ? g.reportError(e) : console.error(String(e)); }
+    }
+  };
+  const ioOf = o => { if (!o || !o[$targets]) throw new TypeError("Illegal invocation"); return o; };
   class IntersectionObserver {
     constructor(cb, opts) {
-      this[$cb] = cb; this[$targets] = new Map(); this.root = null;
-      this.rootMargin = (opts && opts.rootMargin) || "0px"; this.thresholds = [0];
-      const m = this.rootMargin.split(/\s+/).map(x => parseFloat(x) || 0);
-      const [t, r = t, b = t, l = r] = m;
-      this[$margin] = { t, r, b, l };
+      if (typeof cb !== "function") throw new TypeError("IntersectionObserver: the callback is not a function");
+      opts = opts == null ? {} : opts;
+      const root = opts.root == null ? null : opts.root;
+      if (root !== null && !(typeof root === "object" && (root.nodeType === 1 || root.nodeType === 9) && root[$h] !== undefined))
+        throw new TypeError("IntersectionObserver: root is not an Element or a Document");
+      const margin = ioParseMargin(opts.rootMargin === undefined ? "0px" : opts.rootMargin, "rootMargin");
+      const scroll = ioParseMargin(opts.scrollMargin === undefined ? "0px" : opts.scrollMargin, "scrollMargin");
+      const thresholds = ioThresholds(opts.threshold);
+      Object.defineProperty(this, $cb, { value: cb });
+      // (a target's: [previousThresholdIndex, previousIsIntersecting], -1
+      // first: its first look reported)
+      Object.defineProperty(this, $targets, { value: new Map() });
+      Object.defineProperty(this, $margin, { value: { root, margin, scroll, thresholds } });
+      Object.defineProperty(this, $queue, { value: [], writable: true });
     }
+    get root() { return ioOf(this)[$margin].root; }
+    get rootMargin() { return ioMarginText(ioOf(this)[$margin].margin); }
+    get scrollMargin() { return ioMarginText(ioOf(this)[$margin].scroll); }
+    get thresholds() { return ioOf(this)[$margin].thresholds; }
+    get delay() { ioOf(this); return 0; }
+    get trackVisibility() { ioOf(this); return false; }
     observe(el) {
+      ioOf(this);
+      if (!(el !== null && typeof el === "object" && el.nodeType === 1 && el[$h] !== undefined))
+        throw new TypeError("IntersectionObserver.observe: the target is not an Element");
       if (this[$targets].has(el)) return;
-      this[$targets].set(el, undefined);
+      this[$targets].set(el, [-1, false]);
       observers.add(this);
       // (a ResizeObserver's first report due: before this one's)
       g.setTimeout(() => { if (roWanted && !roLate) roStep(); this[$check]([el]); }, 0);
     }
-    unobserve(el) { this[$targets].delete(el); }
-    disconnect() { this[$targets].clear(); observers.delete(this); }
-    takeRecords() { return []; }
+    unobserve(el) {
+      ioOf(this);
+      this[$targets].delete(el);
+      // (its entries queued stay: the specification's queue is the observer's)
+      if (!this[$targets].size) observers.delete(this);
+    }
+    disconnect() { ioOf(this); this[$targets].clear(); observers.delete(this); }
+    takeRecords() { ioOf(this); const q = this[$queue]; this[$queue] = []; return q; }
+    // 3.2.8, "run the update intersection observations steps", for this
+    // observer's targets (or [els] of them)
     [$check](els) {
-      const v = view(), m = this[$margin];
-      const top = v.sy - m.t, bottom = v.sy + v.h + m.b, left = v.sx - m.l, right = v.sx + v.w + m.r;
-      const entries = [];
       const targets = (els || [...this[$targets].keys()]).filter(el => this[$targets].has(el));
-      // (their boxes in one call: a call each was most of a page's DOM
-      // calls, YouTube's watch page's)
-      const boxes = boxesOf(targets);
-      for (let i = 0; i < targets.length; i++) {
-        const el = targets[i], b = boxes[i];
-        let ratio = 0, inter = false;
-        if (b) {
-          const iw = Math.min(b[0] + b[2], right) - Math.max(b[0], left);
-          const ih = Math.min(b[1] + b[3], bottom) - Math.max(b[1], top);
-          inter = iw >= 0 && ih >= 0 && (iw > 0 || b[2] === 0) && (ih > 0 || b[3] === 0);
-          ratio = inter && b[2] * b[3] > 0 ? (iw * ih) / (b[2] * b[3]) : (inter ? 1 : 0);
-        }
-        if (this[$targets].get(el) !== inter) {
-          this[$targets].set(el, inter);
-          const r = b ? new DOMRect(b[0] - v.sx, b[1] - v.sy, b[2], b[3]) : new DOMRect(0, 0, 0, 0);
-          entries.push(new IntersectionObserverEntry({
-            target: el, isIntersecting: inter, intersectionRatio: ratio,
-            time: g.performance ? g.performance.now() : Date.now(),
-            boundingClientRect: r, intersectionRect: inter ? r : new DOMRect(0, 0, 0, 0),
-            rootBounds: new DOMRect(0, 0, v.w, v.h) }));
-        }
+      if (!targets.length) return;
+      const { root, margin, scroll, thresholds } = this[$margin];
+      const v = view();
+      const doc = root && root.nodeType === 9 ? root : null;
+      const elRoot = root && root.nodeType === 1 ? root : null;
+      // (their boxes, what clips them, the root's rectangle: one call)
+      const r = D("ioRects", elRoot ? elRoot[$h] : "", scroll.map(([v, pc]) => v + (pc ? "%" : "")).join(" "),
+                  ...targets.map(el => el[$h]));
+      let i = 0;
+      const take = () => { const n = Number(r[i]); const out = r.slice(i + 1, i + 1 + n); i += 1 + n; return out; };
+      const rr = take().map(Number);
+      // the root intersection rectangle, on the page, grown by rootMargin
+      // (its percentages of its width and height)
+      let rootRect = null;
+      if (!elRoot) rootRect = [v.sx, v.sy, v.w, v.h];
+      else if (rr.length === 4) rootRect = rr;
+      let rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+      if (rootRect) {
+        const [x, y, w, h] = rootRect;
+        const side = (k, of) => margin[k][1] ? margin[k][0] * of / 100 : margin[k][0];
+        rx0 = x - side(3, w); ry0 = y - side(0, h); rx1 = x + w + side(1, w); ry1 = y + h + side(2, h);
+        // (margins that meet, as -71.00000000000001% and -28.999999999999996%:
+        // an empty rectangle, not one of a negative size by a rounding)
+        if (rx1 < rx0 && rx0 - rx1 < 1e-6) rx1 = rx0;
+        if (ry1 < ry0 && ry0 - ry1 < 1e-6) ry1 = ry0;
       }
-      if (entries.length) {
-        try { this[$cb](entries, this); }
-        catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
+      const time = g.performance ? g.performance.now() : Date.now();
+      for (const el of targets) {
+        const b = take().map(Number), clip = take();
+        let isIntersecting = false, targetRect = [0, 0, 0, 0], inter = [0, 0, 0, 0];
+        // (a root of another document, an element root the target is not
+        // under, a target without a box: nothing intersects)
+        const sameDoc = !doc || el.ownerDocument === doc;
+        if (sameDoc && rootRect && clip.length && b.length >= 4 && el.isConnected) {
+          targetRect = b.slice(0, 4);
+          let x0 = b[0], y0 = b[1], x1 = b[0] + b[2], y1 = b[1] + b[3];
+          if (clip.length === 4) {
+            const c = clip.map(Number);
+            x0 = Math.max(x0, c[0]); y0 = Math.max(y0, c[1]); x1 = Math.min(x1, c[2]); y1 = Math.min(y1, c[3]);
+          }
+          x0 = Math.max(x0, rx0); y0 = Math.max(y0, ry0); x1 = Math.min(x1, rx1); y1 = Math.min(y1, ry1);
+          // (edge-inclusive: touching counts, a box of no area too)
+          isIntersecting = x0 <= x1 && y0 <= y1;
+          if (isIntersecting) inter = [x0, y0, x1 - x0, y1 - y0];
+        }
+        const targetArea = targetRect[2] * targetRect[3];
+        const ratio = targetArea > 0 ? (inter[2] * inter[3]) / targetArea : (isIntersecting ? 1 : 0);
+        let index = thresholds.findIndex(t => t > ratio);
+        if (index < 0) index = thresholds.length;
+        const prev = this[$targets].get(el);
+        if (index !== prev[0] || isIntersecting !== prev[1]) {
+          this[$targets].set(el, [index, isIntersecting]);
+          const client = a => new DOMRectReadOnly(a[0] - v.sx, a[1] - v.sy, a[2], a[3]);
+          this[$queue].push(new IntersectionObserverEntry({
+            target: el, isIntersecting, intersectionRatio: ratio, time,
+            boundingClientRect: client(targetRect),
+            intersectionRect: isIntersecting ? client(inter) : new DOMRectReadOnly(0, 0, 0, 0),
+            rootBounds: rootRect ? new DOMRectReadOnly(rx0 - v.sx, ry0 - v.sy, rx1 - rx0, ry1 - ry0) : null }));
+          ioPending.add(this);
+          if (!ioTask) { ioTask = true; g.setTimeout(ioNotify, 0); }
+        }
       }
     }
   }
@@ -7798,7 +7917,7 @@ let source = {js|
       const sb = this, S = sb[$s];
       let bytes;
       // (a detached buffer: no bytes, as WebIDL has it)
-      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
+      if (data instanceof ArrayBuffer || (SharedAB !== undefined && data instanceof SharedAB)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
       else if (ArrayBuffer.isView(data)) bytes = data.buffer.detached === true ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else throw new TypeError("appendBuffer: not a BufferSource");
       // the prepare append algorithm
@@ -10765,6 +10884,10 @@ let source = {js|
   };
   g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)
   g.crossOriginIsolated = false;
+  // (and so no SharedArrayBuffer: the HTML Standard gives its constructor
+  // only to a cross-origin isolated realm, shared memory being a precise
+  // clock; a page that tests for it takes its other way. Atomics stays)
+  try { delete g.SharedArrayBuffer; } catch (e) {}
   g.closed = false; g.opener = null;
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
   // now and timeOrigin): entries of their interfaces, the buffer in time
@@ -15886,10 +16009,24 @@ let source = {js|
     let here = new URL(url);
     const uuid = () => g.crypto && g.crypto.randomUUID ? g.crypto.randomUUID()
       : Math.random().toString(16).slice(2) + Date.now().toString(16);
-    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false });
+    // (scroll: the viewport's position when the entry was left, put back
+    // when it is traversed to unless its scrollRestoration is "manual")
+    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false,
+      scroll: null, scrollMode: "auto" });
+    const keepScroll = e => { e.scroll = [g.scrollX || 0, g.scrollY || 0]; };
     const entries = [newEntry(here, null, undefined)];
     let at = 0;
-    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // can the document's URL be rewritten to [u] (the HTML Standard's "can have its URL
+    // rewritten"): the same scheme, user, password, host and port; then
+    // any path, query and fragment for http(s), any query and fragment for
+    // file, only the fragment otherwise
+    const canRewrite = u => {
+      if (u.protocol !== here.protocol || u.username !== here.username || u.password !== here.password
+          || u.host !== here.host) return false;
+      if (u.protocol === "http:" || u.protocol === "https:") return true;
+      if (u.pathname !== here.pathname) return false;
+      return u.protocol === "file:" || u.search === here.search;
+    };
     // (StructuredSerializeForStorage: a copy kept; the caller's errors its own)
     const serialize = v => v === undefined ? undefined : g.structuredClone(v);
     const deferred = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); p.catch(() => {}); return { p, res, rej }; };
@@ -15986,10 +16123,19 @@ let source = {js|
       }
     }
     // (after an intercepted navigation: to the destination's fragment, or
-    // the top for push and replace, as a load would; a traversal or a
-    // reload: where it was, so nothing)
+    // the top for push and replace, as a load would; a traversal: its
+    // entry's scroll restored; a reload: where it was, so nothing)
     const scrollFor = n => {
       n.scrolled = true;
+      // (a traversal: the scroll its entry had, kept when it was left)
+      // (not if the document was scrolled meanwhile: the HTML Standard's
+      // "has been scrolled", by the page's handler or the user)
+      const r = n.restore;
+      if (r) {
+        const moved = n.scrollAt && (g.scrollX !== n.scrollAt[0] || g.scrollY !== n.scrollAt[1]);
+        if (!moved && r.scrollMode === "auto" && r.scroll) g.scrollTo(r.scroll[0], r.scroll[1]);
+        return;
+      }
       if (n.navigationType === "traverse" || n.navigationType === "reload") return;
       scrollToFragment(new URL(n.destination.url));
     };
@@ -16054,7 +16200,7 @@ let source = {js|
     function fireNavigate(o) {
       abortOngoing(new g.DOMException("a new navigation began", "AbortError"));
       const u = o.url, sameDoc = !!o.sameDocument;
-      const rewritable = sameOrigin(u) && !(u.protocol !== here.protocol);
+      const rewritable = canRewrite(u);
       const canIntercept = rewritable && (o.type !== "traverse" || sameDoc);
       const cancelable = o.type !== "traverse" || sameDoc;
       const hashChange = sameDoc && o.type !== "traverse" && u.href.split("#")[0] === here.href.split("#")[0] && u.hash !== here.hash && u.href.includes("#");
@@ -16145,15 +16291,19 @@ let source = {js|
       const ns = navState !== undefined ? navState : cur.navState;
       if (push) {
         dispose(entries.splice(at + 1));
-        entries.push(newEntry(u, keepState ? cur.state : state, ns));
+        keepScroll(cur);
+        const e = newEntry(u, keepState ? cur.state : state, ns);
+        e.scrollMode = cur.scrollMode;
+        entries.push(e);
         at = entries.length - 1;
       } else {
         const e = newEntry(u, keepState ? cur.state : state, ns, cur.key);
+        e.scrollMode = cur.scrollMode;
         entries[at] = e;
         dispose([cur]);
       }
       here = u;
-      D("urlChanged", here.href);
+      D("urlChanged", here.href, String(at), String(entries.length), push ? "push" : "replace");
       entryChanged(type, from);
     };
     // navigate to [u] (7.4.2): [how] push or replace; [userInitiated],
@@ -16255,24 +16405,31 @@ let source = {js|
     // them); back, forward, go traverse among the entries (popstate)
     const setEntry = (url, state, push) => {
       const u = url === undefined || url === null ? here : new URL(String(url), (g.document && g.document.baseURI) || here.href);
-      if (!sameOrigin(u)) throw new g.DOMException("history: another origin's URL", "SecurityError");
+      if (!canRewrite(u)) throw new g.DOMException("history: a URL this document's cannot be rewritten to", "SecurityError");
       const clone = state === undefined ? null : g.structuredClone(state);
       fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true,
         commit: () => updateEntry(u, { push, state: clone, type: push ? "push" : "replace" }) });
     };
     // a traversal to entries[to] (7.4.6): navigate (cancelable, these
     // being same-document), then the entry current, popstate, hashchange
-    const traverseTo = (to, tracker) => {
+    const traverseTo = (to, tracker, userInitiated) => {
       const target = entries[to], cur = entries[at];
       const dest = { url: target.url, key: target.key, id: target.id, index: to, sameDocument: true, navState: target.navState };
       const r = fireNavigate({ type: "traverse", url: new URL(target.url), sameDocument: true, destination: dest, tracker,
-        info: tracker && tracker.info,
+        info: tracker && tracker.info, userInitiated,
         commit: () => {
           const from = entryObj(cur), old = here.href;
+          keepScroll(cur);
           at = to; here = new URL(target.url);
-          D("urlChanged", here.href);
+          D("urlChanged", here.href, String(at), String(entries.length), "traverse");
           entryChanged("traverse", from);
           fireAt(g, new PopStateEvent("popstate", { state: target.state }));
+          // (its persisted state restored: the scroll, after popstate; a
+          // traversal a navigate handler intercepted: as its scroll option
+          // has it, after its handlers, or by event.scroll(), scrollFor)
+          const n = ongoing && ongoing.ev ? ongoing.ev[$n] : null;
+          if (n && n.intercepted) { n.restore = target; n.scrollAt = [g.scrollX, g.scrollY]; }
+          else if (target.scrollMode === "auto" && target.scroll) g.scrollTo(target.scroll[0], target.scroll[1]);
           if (old.split("#")[1] !== target.url.split("#")[1]) fireAt(g, new HashChangeEvent("hashchange", { oldURL: old, newURL: target.url }));
         } });
       return r;
@@ -16283,6 +16440,7 @@ let source = {js|
     const historyOps = {
       length: () => entries.length,
       state: () => entries[at].state,
+      scrollMode: v => { if (v !== undefined) entries[at].scrollMode = v; return entries[at].scrollMode; },
       set: (url, state, push) => setEntry(url, state, push),
       go: n => {
         n = Math.trunc(Number(n) || 0);
@@ -16291,6 +16449,13 @@ let source = {js|
         if (to < 0 || to >= entries.length) return;
         g.setTimeout(() => traverseTo(to, null), 0);
       } };
+    // the user's Back or Forward (Ariadne's buttons) among this document's
+    // own entries, before the tab's documents (the joint session history,
+    // 7.4.6: a traversal the user began, navigate's userInitiated)
+    g[$userTraverse] = n => {
+      const to = at + n;
+      if (to >= 0 && to < entries.length) traverseTo(to, null, true);
+    };
     const historyOf = h => {
       const o = h !== null && (typeof h === "object" || typeof h === "function") ? h[$historyOps] : undefined;
       if (!o) throw new TypeError("Illegal invocation");
@@ -16300,7 +16465,13 @@ let source = {js|
       constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
       get length() { return historyOf(this).length(); }
       get state() { return historyOf(this).state(); }
-      get scrollRestoration() { historyOf(this); return "auto"; } set scrollRestoration(v) { historyOf(this); }
+      get scrollRestoration() { return historyOf(this).scrollMode(); }
+      set scrollRestoration(v) {
+        const o = historyOf(this);
+        v = String(v);
+        // (ScrollRestoration: "auto" or "manual"; another value ignored)
+        if (v === "auto" || v === "manual") o.scrollMode(v);
+      }
       pushState(state, title, url) { historyOf(this).set(url, state, true); }
       replaceState(state, title, url) { historyOf(this).set(url, state, false); }
       go(n) { historyOf(this).go(n); }

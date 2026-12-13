@@ -190,8 +190,11 @@ static unsigned int wait_int(unsigned int mask, int ms)
   return R(INTERRUPT) & mask ? R(INTERRUPT) : 0;
 }
 
+unsigned long sdio_errors;
+
 static void recover(void)
 {
+  sdio_errors++;
   W(INTERRUPT, 0xFFFFFFFF);
   W(CONTROL1, R(CONTROL1) | 6u << 24);
   wait_reg(CONTROL1, 6u << 24, 0, 100);
@@ -447,6 +450,29 @@ int sdio_init(void)
   if (sdio_enable(1, 1000) < 0) { mynos_log("wifid: function 1 never ready\n"); return -1; }
   mynos_log("wifid: SDIO card, %d functions, RCA %04x, base clock %u Hz\n", f, rca, base_hz);
   return 0;
+}
+
+/* high speed: 50 MHz, the card told by its CCCR's bus speed select
+   (0x13: SHS it can, EHS on), the controller by CONTROL0's high speed bit,
+   as Linux's mmc core does for a card that can; a Pi 5's controller only
+   (the SD card's, the same controller, runs so: mynos-yd80). on 0: back
+   to 25 MHz. 1 done, 0 not for this card or controller, -1 refused */
+int sdio_high_speed(int on)
+{
+  int v;
+  if (!pi5) return 0;
+  v = sdio_byte(0, 0x13, -1);
+  if (v < 0 || !(v & 1)) return 0;
+  if (on) {
+    if (sdio_byte(0, 0x13, v | 2) < 0) return -1;
+    W(CONTROL0, R(CONTROL0) | 4u);
+    if (set_clock(50000000) < 0) return -1;
+  } else {
+    set_clock(25000000);
+    W(CONTROL0, R(CONTROL0) & ~4u);
+    sdio_byte(0, 0x13, v & ~2);
+  }
+  return 1;
 }
 
 /* ---- the backplane ---- */

@@ -495,7 +495,16 @@ let clipped o it =
            Some (Gradient { gr with clip = Some clip }) else None
        | Text t ->
          let w = Fonts.width t.font t.s in
-         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None
+         let top = t.y - t.font.ascent and bot = t.y + t.font.descent in
+         if bot > y0 && top < y1 && t.x < x1 && t.x + w > x0 then
+           if top >= y0 && bot <= y1 && t.x >= x0 && t.x + w <= x1 then Some it
+           (* (across an edge: cut there, CSS Overflow 3, not drawn whole
+              over the border and past it; in a group of its own, not
+              transformed, which the window draws straight within the
+              clip) *)
+           else Some (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx = t.x; gy = top; gw = w; gh = bot - top;
+                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None })
+         else None
        | Group _ -> Some it
        | Round r ->
          if r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0 then
@@ -3156,7 +3165,12 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let pic_slot = Buf.length o.items_ in
   if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let first_item = Buf.length o.items_ in
-  let own_bfc = establishes_bfc st || is_item o.styles n in
+  (* (the root element's box too: an independent formatting context, CSS
+     Display 3 §2.1 (CSS 2 §8.3.1: its margins do not collapse), the
+     body's margin inside it, not through it: <html> at the canvas's top,
+     as browsers have it) *)
+  let own_bfc = establishes_bfc st || is_item o.styles n
+                || (match n.parent with Some d -> Option.is_none d.Dom.parent && Dom.is_html n "html" | None -> false) in
   let bfc' = if own_bfc then { floats = [] } else bfc in
   (* a positioned box is the containing block of its absolute descendants *)
   let is_cb = st.position <> Static && o.dry = 0 in
@@ -3410,7 +3424,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       let lh = Metrics.line_height st and f = Metrics.font st in
       let first_text_y =
         let rec find i = if i >= Buf.length o.items_ then None
-          else match Buf.get o.items_ i with Text t -> Some t.y | _ -> find (i + 1) in
+          else match Buf.get o.items_ i with
+            | Text t | Group { items = [| Text t |]; _ } -> Some t.y | _ -> find (i + 1) in
         find first_item in
       let ty = Option.value first_text_y ~default:(cy + (lh - f.ascent - f.descent) / 2 + f.ascent) in
       emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = text_color st; font = f })

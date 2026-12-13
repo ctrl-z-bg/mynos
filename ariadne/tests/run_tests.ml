@@ -526,12 +526,17 @@ let sources () =
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
    let disp = match Style.get st (el "m") with Some s -> s.Style.display = Style.Block | None -> false in
-   let texts = Array.to_list page.items |> List.filter_map (function Layout.Text { x; s; font; _ } -> Some (x, s, x + Fonts.width font s) | _ -> None) in
-   let ell = List.exists (fun (_, s, _) -> s = "\u{2026}") texts in
+   (* (a text across the clip's edge: in a group, cut to the clip) *)
+   let texts = Array.to_list page.items |> List.concat_map (function
+       | Layout.Text { x; s; font; _ } -> [ (x, s, x + Fonts.width font s, None) ]
+       | Layout.Group { items = [| Layout.Text { x; s; font; _ } |]; clip = Some (_, _, cx1, _); _ } ->
+         [ (x, s, x + Fonts.width font s, Some cx1) ]
+       | _ -> []) in
+   let ell = List.exists (fun (_, s, _, _) -> s = "\u{2026}") texts in
    let hx = match Layout.element_box (Layout.index page) (el "h") with Some r -> r.Layout.rx | None -> -1 in
-   let over = List.filter (fun (_, s, r) -> s <> "1d0d2bf" && r > 200) texts in
+   let over = List.filter (fun (_, s, r, cut) -> s <> "1d0d2bf" && min r (Option.value cut ~default:r) > 200) texts in
    if not (disp && ell && over = [] && hx >= 200) then
-     List.iter (fun (x, s, r) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
+     List.iter (fun (x, s, r, _) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
    check "layout: a flex item blockified; text-overflow: ellipsis at its end edge" (disp && ell && over = [] && hx >= 200));
   (* line-clamp (CSS Overflow 4): a vertical -webkit-box with
      -webkit-line-clamp: 2, a paragraph of five lines: two lines drawn, the

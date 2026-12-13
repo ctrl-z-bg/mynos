@@ -51,12 +51,15 @@
    memory" */
 #define MEMP_NUM_ALTCP_PCB      (2 * MEMP_NUM_TCP_PCB)
 #define MEMP_NUM_TCP_PCB_LISTEN 8
-#define MEMP_NUM_TCP_SEG        256
-#define PBUF_POOL_SIZE          128
+#define MEMP_NUM_TCP_SEG        512
+#define PBUF_POOL_SIZE          256
 
+/* the windows, both ways, as large as TCP allows without window scaling
+   (64 KB): a connection moves at most a window a round trip, and Wi-Fi's
+   is some 6 ms (8 segments sent were 1.85 MB/s at most; mynos-lm9z.14) */
 #define TCP_MSS                 1460
-#define TCP_WND                 (16 * TCP_MSS)  /* more than a TLS record */
-#define TCP_SND_BUF             (8 * TCP_MSS)
+#define TCP_WND                 (44 * TCP_MSS)
+#define TCP_SND_BUF             (44 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
 /* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */

@@ -166,6 +166,17 @@ let percent_decode s =
   done;
   Buffer.contents b
 
+(* a file: URL's path: its query and fragment not part of it (a page's
+   pushState may have added a query, Back loads it again), percent-decoded *)
+let file_path url =
+  let path = String.sub url 5 (String.length url - 5) in
+  let path = if String.starts_with ~prefix:"//" path then String.sub path 2 (String.length path - 2) else path in
+  let path = match String.index_from_opt path 0 '?', String.index_from_opt path 0 '#' with
+    | Some i, Some j -> String.sub path 0 (min i j)
+    | Some i, None | None, Some i -> String.sub path 0 i
+    | None, None -> path in
+  percent_decode path
+
 let data_url url =
   let rest = String.sub url 5 (String.length url - 5) in
   match String.index_opt rest ',' with
@@ -482,8 +493,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?use
           | None -> html ~status:"not found" url (message "Not found" ("There is no test page " ^ name ^ ".")))
        | _ -> html ~status:"not found" url (message "Not found" ("Ariadne has no page " ^ url ^ ".")))
     | Some "file" ->
-      let path = String.sub url 5 (String.length url - 5) in
-      let path = if String.starts_with ~prefix:"//" path then String.sub path 2 (String.length path - 2) else path in
+      let path = file_path url in
       let path = if path = "" then "/" else path in
       if (try Sys.is_directory path with Sys_error _ -> false) then html ~status:"a folder" url (listing path)
       else (match In_channel.with_open_bin path In_channel.input_all with
@@ -719,9 +729,7 @@ let stream ?(credentials = true) ?referrer ?mode ~dest ~from ~head ~write url =
          if r.truncated then raise (Stream_error "the connection ended before the media did")
        | None, st -> raise (Stream_error (Printf.sprintf "%d %s" st r.reason)))
     | Some "file" ->
-      let path = String.sub url 5 (String.length url - 5) in
-      let path = if String.starts_with ~prefix:"//" path then String.sub path 2 (String.length path - 2) else path in
-      let path = percent_decode path in
+      let path = file_path url in
       (match In_channel.open_bin path with
        | exception Sys_error m -> raise (Stream_error m)
        | ic ->
