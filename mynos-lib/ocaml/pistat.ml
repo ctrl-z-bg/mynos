@@ -1,9 +1,13 @@
-(* A Raspberry Pi's clock, temperature and throttling (pistat/1: pistatd, in C). *)
+(* A Raspberry Pi's clock, temperature and throttling (pistat/1: pistatd, in C); a Pi 5's
+   real-time clock (timed's). *)
 
 type status = { hz : int; max_hz : int; measured_hz : int; millidegrees : int;
                 max_millidegrees : int; throttled : int }
 
-type _ request = Status : status request
+type _ request =
+  | Status : status request
+  | Rtc : int request
+  | Save_clock : bool request
 
 let status_codec =
   Wire.(conv
@@ -22,21 +26,39 @@ module Protocol = struct
          and its limit (thousandths of a degree C), the throttling flags (bit 0 under-voltage, 1 \
          the clock capped, 2 throttled, 3 the soft temperature limit; 16-19 the same since boot); \
          -1 for what the firmware does not tell."
-        Wire.unit status_codec ]
+        Wire.unit status_codec;
+      request ~safe:true 1 "rtc"
+        "The real-time clock (a Pi 5's), in seconds since 1970; -1 without one."
+        Wire.unit Wire.int;
+      request 2 "save_clock"
+        "The clock now saved into the real-time clock (timed, once NTP set it): whether it was."
+        Wire.unit Wire.bool ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
-  let write_request (type a) w (r : a request) = match r with Status -> Wire.write w Wire.int 0
+  let write_request (type a) w (r : a request) =
+    Wire.write w Wire.int (match r with Status -> 0 | Rtc -> 1 | Save_clock -> 2)
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request Status
+    | 1 -> Request Rtc
+    | 2 -> Request Save_clock
     | n -> raise (Wire.Error (Printf.sprintf "pistat: unknown request %d" n))
-  let reply : type a. a request -> a Wire.t = function Status -> status_codec
+  let reply : type a. a request -> a Wire.t = function
+    | Status -> status_codec
+    | Rtc -> Wire.int
+    | Save_clock -> Wire.bool
 end
 
 module I = Ipc.Make (Protocol)
 
 let status () = match I.call (I.connect "pistat") Status with s -> Some s | exception _ -> None
+
+(* the real-time clock, in seconds since 1970, if there is one *)
+let rtc () = match I.call (I.connect "pistat") Rtc with t when t >= 0 -> Some t | _ | exception _ -> None
+
+(* the clock now into the real-time clock: whether it was saved *)
+let save_clock () = try I.call (I.connect "pistat") Save_clock with _ -> false
 
 let describe s =
   let mhz h = h / 1000000 in
