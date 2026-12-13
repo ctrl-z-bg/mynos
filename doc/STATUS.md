@@ -5047,3 +5047,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-13** — sysmonitor 1.4: the file systems in rows, clear of a
   Pi's line (2.1's five mounts ran over each other on the owner's Pi
   500; JOURNAL-apps).
+- **2026-12-13** — wifid: the firmware's keep-alive (a null frame every
+  20 s, as bcmdhd): an idle Pi was deauthenticated every 64 s by the
+  owner's access point (mynos-lm9z.16 closed); at a deauthentication the
+  last 20 s of frames go to the log.

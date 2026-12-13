@@ -324,6 +324,11 @@ static int seen_ctl, seen_ev, seen_data, seen_other, seen_ids[4][3];
 static void on_event(const unsigned char * p, int len);
 static int handle_frames(int want_id, unsigned char * out, int max, int * status);
 static void rx_frame(const unsigned char * eth, int n);
+static void trace_frame(char dir, const unsigned char * eth, int n);
+static void trace_dump(void);
+#define TRACE_N 48
+static struct { long ms; char dir; unsigned char d[42]; int n; } trace[TRACE_N];
+static int trace_at, trace_count;
 
 /* EAPOL frames received, handled after the frames' loop (their replies
    and the keys go out through frame[]) */
@@ -464,8 +469,10 @@ static int handle_frames(int want_id, unsigned char * out, int max, int * status
           memcpy(eapol[neapol], eth, (size_t)n);
           eapol_len[neapol++] = n;
         }
-      } else
+      } else {
+        trace_frame('r', eth, n);
         rx_frame(eth, n);              /* to netd */
+      }
     } else {
       if (seen_other++ < 3)
         mynos_log("wifid: a frame on channel %d, %d bytes (flags %02x)\n", ch, len, frame[5]);
@@ -554,6 +561,29 @@ static int set_var(const char * name, const void * value, int len)
   memcpy(b, name, (size_t)n);
   memcpy(b + n, value, (size_t)len);
   return dcmd(C_SET_VAR, 1, b, n + len, dummy, 0) < 0 ? -1 : 0;
+}
+
+/* the firmware's keep-alive (mkeep_alive, as Broadcom's own driver,
+   bcmdhd, sets it): a null data frame to the access point every 20 s.
+   Without it an idle MyNOS sent nothing, and an access point that drops
+   the stations silent for a minute deauthenticated it every 64 s
+   (mynos-lm9z.16). Kept by the firmware across associations; set once */
+static int set_var(const char * name, const void * value, int len);
+static void keep_alive(void)
+{
+  static int done;
+  unsigned char k[12];
+  if (done) return;
+  done = 1;
+  memset(k, 0, sizeof k);
+  k[0] = 1;                            /* version */
+  k[2] = 11;                           /* the fixed part's length */
+  put32(k + 4, 20000);                 /* period, ms */
+  /* len_bytes 0 (k[8], k[9]): a null data frame; keep_alive_id 0 (k[10]) */
+  if (set_var("mkeep_alive", k, 11) < 0)
+    mynos_log("wifid: the firmware's keep-alive refused\n");
+  else
+    mynos_log("wifid: the firmware's keep-alive: a null frame every 20 s\n");
 }
 
 static int set_int(unsigned int cmd, int v)
@@ -705,6 +735,7 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_DEAUTH: case E_DEAUTH_IND: case E_DISASSOC: case E_DISASSOC_IND:
     mynos_log("wifid: [%lds] disconnected (event %u, reason %u)\n", secs(), type, reason);
+    if (trace_count) { mynos_log("wifid: the last 20 s of frames:\n"); trace_dump(); trace_count = 0; }
     last_reason = (int)reason;
     break;
   case E_AUTH: case E_ASSOC:
@@ -725,6 +756,7 @@ static int send_data(const unsigned char * eth, int n)
   if (n > FRAME - 64) return -1;
   p[0] = 0x20; p[1] = 0; p[2] = 0; p[3] = 0;
   memcpy(p + 4, eth, (size_t)n);
+  trace_frame('s', eth, n);
   return send_frame(2, 4 + n);
 }
 
@@ -947,6 +979,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   memset(s, 0, sizeof s);
   put32(s, (unsigned int)n);
   memcpy(s + 4, ssid, (size_t)n);
+  keep_alive();
   mynos_log("wifid: joining \"%s\" (%s)\n", ssid, *pass ? "WPA2" : "open");
   snprintf(cur_ssid, sizeof cur_ssid, "%s", ssid);
   ssid_status = -1;
@@ -1063,6 +1096,50 @@ static int fq_get(struct fq * q, unsigned char * d)
   q->head = (q->head + 1) % QLEN;
   q->n--;
   return n;
+}
+
+/* the last frames in and out, logged when the access point drops the
+   link (mynos-lm9z.16: every 64 s, while idle): what it sent us, and
+   what we answered */
+static long msecs(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+static void trace_frame(char dir, const unsigned char * eth, int n)
+{
+  int i = trace_at;
+  trace[i].ms = msecs();
+  trace[i].dir = dir;
+  trace[i].n = n;
+  memcpy(trace[i].d, eth, (size_t)(n < 42 ? n : 42));
+  trace_at = (trace_at + 1) % TRACE_N;
+  if (trace_count < TRACE_N) trace_count++;
+}
+static void trace_dump(void)
+{
+  long now = msecs();
+  int k;
+  for (k = trace_count; k > 0; k--) {
+    int i = (trace_at - k + TRACE_N) % TRACE_N;
+    const unsigned char * d = trace[i].d;
+    int t = trace[i].n >= 14 ? d[12] << 8 | d[13] : 0;
+    char what[96];
+    if (now - trace[i].ms > 20000) continue;
+    if (t == 0x0806 && trace[i].n >= 42)
+      snprintf(what, sizeof what, "ARP %s %d.%d.%d.%d -> %d.%d.%d.%d",
+               d[21] == 1 ? "who-has" : d[21] == 2 ? "is-at" : "?",
+               d[28], d[29], d[30], d[31], d[38], d[39], d[40], d[41]);
+    else if (t == 0x0800 && trace[i].n >= 34)
+      snprintf(what, sizeof what, "IPv4 proto %d %d.%d.%d.%d -> %d.%d.%d.%d",
+               d[23], d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33]);
+    else
+      snprintf(what, sizeof what, "type %04x", t);
+    mynos_log("wifid:   %+6ld ms %s %02x:%02x:%02x:%02x:%02x:%02x %d bytes %s\n",
+              trace[i].ms - now, trace[i].dir == 'r' ? "in " : "out",
+              d[0], d[1], d[2], d[3], d[4], d[5], trace[i].n, what);
+  }
 }
 
 static void rx_frame(const unsigned char * eth, int n)
