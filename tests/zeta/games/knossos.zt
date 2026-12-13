@@ -179,6 +179,35 @@
 # expect peek: g_lock_room 36
 # expect peek: g_lever_room 34
 # expect peek: g_pulled 1
+# scenario: front
+# The front walls rise to the ceiling (drawn low, to see in): in the
+# entrance (bare), Theseus walks east to its wall (x 82) and jumps,
+# twice, the stick held: he comes down where he jumped, never on top of
+# the wall (x 96, as far as the room lets him, before)
+# frames: 520
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:63
+# input: 60:SPACE 66: 200:RIGHT 300:RIGHT+SPACE 306:RIGHT 380:RIGHT+SPACE 386:RIGHT 520:
+# expect peek: g_room 63
+# expect peek: f_Hero_wx 82
+# expect peek: f_Hero_wz 20
+# expect no peek: f_Hero_wx 96
+# scenario: leap
+# Over the spikes (room 4's, at 2, 3: art/maze.py's), as fast down as
+# up: Theseus put east of them (x 50, a poke), a jump west, the stick
+# held: he lands past them, on cell 1 (x 14), alive
+# frames: 420
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_room:4
+# poke: 250:f_Hero_wx:50
+# poke: 250:f_Hero_wy:50
+# input: 60:SPACE 66: 262:LEFT+SPACE 268:LEFT 340:
+# expect peek: g_room 4
+# expect peek: f_Hero_wz 20
+# expect peek: f_Hero_wx 20
+# expect no peek: g_lives 2
 # scenario: sign
 # Room 36, its gate shut, its sign beside it on the west wall: Theseus
 # walks into the sign, its close-up: the map round the gate.
@@ -525,8 +554,10 @@ const KO = 3
 # (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
 # first, under the higher). Slide 3: his side caught on a jamb or a
-# column by 3 units or less (of his 14), he sidesteps round it
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 speed swift slot 4 slide 3 bank 4:
+# column by 3 units or less (of his 14), he sidesteps round it. He falls
+# as fast as he rose (fall 2: in the air 19 frames, 38 units walked, a
+# pit or the spikes 16). The front walls keep him off their tops (bound)
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 fall 2 speed swift slot 4 slide 3 bound wall bank 4:
     ko: u8
     update:
         if ko == 0:
@@ -548,6 +579,16 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
     proc knock():
         ko = left
         stars_t = 2
+
+# whether Theseus's box at (x, y) is over a front wall (the east and
+# south ones: drawn one block high, to see into the room, they rise to
+# the ceiling as the back ones; on the floor their blocks keep him off
+# them, in the air this): the east one (but its doorway, if it has one:
+# the box within it), the south one. Not in the courtyard (its edges kept)
+proc wall(x: u8, y: u8) -> bool:
+    if room == OUTSIDE: return false
+    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) != SLAB): return true
+    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) != SLAB)
 
 # a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
 # again): drawn, its labrys (if not taken), Theseus at (x, y); the first
@@ -915,7 +956,7 @@ proc hud() bank 4:
     color white on black
 
 # a new game: its values, its labyrinth, the thread for it
-proc new_game() bank 4:
+proc new_game() bank 0:
     got = 0
     axes = 0
     lives = 3
@@ -1086,7 +1127,7 @@ proc step() -> bool bank 4:
     else: at_bones = false
     return false
 
-proc fallen() bank 4:
+proc fallen() bank 0:
     lives -= 1
     if lives == 0:
         if escaping: go Collapse
@@ -1178,7 +1219,7 @@ proc land(k: u8) bank 4:
 
 # the duel's end (duel/fight.zt): won, the escape; lost, a life, and the
 # duel again
-proc duel_over(won: bool) bank 4:
+proc duel_over(won: bool) bank 0:
     if won:
         color black on black                # (the card's picture unseen till its colours come: its left half hidden)
         go Shaking

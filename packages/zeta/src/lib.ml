@@ -403,17 +403,20 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 
 (* an actor of an isometric world (SPEC C14, mynos-ovtn.1): `actor Hero
    iso walker picture P [height h] [foot f] [x X y Y z Z] [speed n]
-   [jump j] [slot k] [slide s]` (speed: a number or a variable's
-   name): its place in the world's units (wx, wy, wz), and
-   act_(): the stick moves it along x and y where its box is free, fire
+   [jump j] [fall f] [slot k] [slide s] [bound P]` (speed: a number or
+   a variable's name): its place in the world's units (wx, wy, wz), and
+   act_(): the stick moves it along x and y where its box is free (and,
+   with bound P, where the game's P(x, y) is false: Knossos's front
+   walls, drawn low, keep it off their tops), fire
    jumps it (j frames, 2 units each) from what it stands on, it falls
-   onto what is under it, and it is placed in the world (object k) when
+   onto what is under it (f units a frame, 1 if not given; 2: as fast as
+   it rose, Knossos's), and it is placed in the world (object k) when
    it moved. Its own update, if it has one, calls act_(); the game calls
    W.update() once a frame, after its actors' *)
 let iso_actor decls dline (a : actor) =
   let w = match List.find_map (fun d -> match d.d with World w when w.wkind = "iso" -> Some w.wname | _ -> None) decls with
     | Some w -> w | None -> err dline "%s: an iso actor needs a world W = iso" a.aname in
-  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "slot"; "turns"; "steps"; "stride"; "slide" ] in
+  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "fall"; "slot"; "turns"; "steps"; "stride"; "slide"; "bound" ] in
   let num k d = match List.assoc_opt k a.aopts with Some (Some e) -> int_of dline e | Some None -> err dline "%s: %s N" a.aname k | None -> d in
   (match List.assoc_opt "iso" a.aopts with
    | Some (Some { e = Name "walker"; _ }) -> ()
@@ -428,6 +431,21 @@ let iso_actor decls dline (a : actor) =
     | _ -> string_of_int (num "speed" 1) in
   let h = num "height" 20 and f = num "foot" 12 and jump = num "jump" 10 and slot = num "slot" 0 in
   if slot < 0 || slot > 7 then err dline "%s: slot 0 to 7" a.aname;
+  let fall = num "fall" 1 in
+  if fall < 1 || fall > 8 then err dline "%s: fall 1 to 8" a.aname;
+  (* falling: a unit a frame onto the floor under it; more, not past it
+     (its floor looked for once) *)
+  let falls = if fall = 1 then Printf.sprintf {|
+        elif wz > %s.floor(wx, wy, wz, %d, %d):
+            wz -= 1
+            moved = true|} w f f
+    else Printf.sprintf {|
+        else:
+            let fl: u8 = %s.floor(wx, wy, wz, %d, %d)
+            if wz > fl:
+                if wz > fl + %d: wz -= %d
+                else: wz = fl
+                moved = true|} w f f fall fall in
   (* turns: P is the first of four pictures, one for each way it faces: +y
      (down-left on the screen), +x (down-right), -x (up-left), -y
      (up-right); steps N: each of them the first of N, in turn as it walks
@@ -449,7 +467,13 @@ let iso_actor decls dline (a : actor) =
      for once a frame, not at a corner it walks diagonally into *)
   let slide = num "slide" 0 in
   if slide < 0 || slide > 15 then err dline "%s: slide 0 to 15" a.aname;
-  let free_at x y = Printf.sprintf "%s.free(%s, %s, wz, %d, %d, %d)" w x y f f h in
+  let bound = match List.assoc_opt "bound" a.aopts with
+    | None -> None
+    | Some (Some { e = Name p; _ }) -> Some p
+    | _ -> err dline "%s: bound P (a proc P(x, y) -> bool)" a.aname in
+  (* (the world's blocks first: blocked() reads what free() found) *)
+  let free_at x y = Printf.sprintf "%s.free(%s, %s, wz, %d, %d, %d)%s" w x y f f h
+      (match bound with Some p -> Printf.sprintf " and not %s(%s, %s)" p x y | None -> "") in
   (* a step along an axis (x or y, +1 or -1): the box free there, or, with
      slide, the sidestep looked for (once a frame) when it walks straight *)
   let go ax sg =
@@ -535,10 +559,7 @@ let iso_actor decls dline (a : actor) =
         if up > 0:
             up -= 1
             if %s.free(wx, wy, wz + 2, %d, %d, %d): wz += 2; moved = true
-            else: up = 0
-        elif wz > %s.floor(wx, wy, wz, %d, %d):
-            wz -= 1
-            moved = true%s
+            else: up = 0%s%s
         if moved:
             %s.place(%d, %s, wx, wy, wz)
             shown = true
@@ -546,7 +567,7 @@ let iso_actor decls dline (a : actor) =
         act_()%s
 |} a.aname (num "x" 16) (num "y" 16) (num "z" 0)
       (if slide = 0 then "" else "\n        let slid: bool = false") speed (go "x" 1) (go "x" (-1)) (go "y" 1) (go "y" (-1))
-      w f f jump w f f h w f f facing w slot picture
+      w f f jump w f f h falls facing w slot picture
       (if slide = 0 then "" else sidestep "x" ^ sidestep "y") in
   match parse_text text with
   | [ { d = Actor g; _ } ] ->

@@ -8725,6 +8725,29 @@ int JS_StackPcLines(JSContext *ctx, int *lines, int max)
     return n;
 }
 
+/* the frames' positions now, line and column (1-based; 0: not known), in
+   the order JS_StackPcLines gives them */
+int JS_StackPcPos(JSContext *ctx, int *lines, int *cols, int max)
+{
+    JSStackFrame *sf;
+    int n = 0;
+    for (sf = ctx->rt->current_stack_frame; sf && n < max; sf = sf->prev_frame) {
+        JSObject *p;
+        JSFunctionBytecode *b;
+        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+            continue;
+        p = JS_VALUE_GET_OBJ(sf->cur_func);
+        if (!js_class_has_bytecode(p->class_id))
+            continue;
+        b = p->u.func.function_bytecode;
+        cols[n] = 0;
+        lines[n] = (sf->cur_pc && sf->cur_pc > b->byte_code_buf)
+            ? find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1, &cols[n]) : 0;
+        n++;
+    }
+    return n;
+}
+
 static no_inline __exception int __js_poll_interrupts(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
@@ -8746,6 +8769,13 @@ static inline __exception int js_poll_interrupts(JSContext *ctx)
         return 0;
     }
 }
+
+/* MyNOS: the same in the interpreter's loop, the frame's position saved
+   first when the handler is called (and only then): the stack the handler
+   sees has the running function's line (jsd: a run cut at its deadline,
+   its profiler) */
+#define js_poll_interrupts_pc(ctx, sf, pc) \
+    (unlikely(--(ctx)->interrupt_counter <= 0) ? ((sf)->cur_pc = (pc), __js_poll_interrupts(ctx)) : 0)
 
 /* return -1 (exception) or true/false */
 static int JS_SetPrototypeInternal(JSContext *ctx, JSValueConst obj,
@@ -19239,17 +19269,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
 
         CASE(OP_goto):
             pc += (int32_t)get_u32(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
+            if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                 goto exception;
             BREAK;
         CASE(OP_goto16):
             pc += (int16_t)get_u16(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
+            if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                 goto exception;
             BREAK;
         CASE(OP_goto8):
             pc += (int8_t)pc[0];
-            if (unlikely(js_poll_interrupts(ctx)))
+            if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                 goto exception;
             BREAK;
         CASE(OP_if_true):
@@ -19268,7 +19298,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                     goto exception;
             }
             BREAK;
@@ -19288,7 +19318,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (!res) {
                     pc += (int32_t)get_u32(pc - 4) - 4;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                     goto exception;
             }
             BREAK;
@@ -19308,7 +19338,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                     goto exception;
             }
             BREAK;
@@ -19328,7 +19358,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 if (!res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
-                if (unlikely(js_poll_interrupts(ctx)))
+                if (unlikely(js_poll_interrupts_pc(ctx, sf, pc)))
                     goto exception;
             }
             BREAK;
