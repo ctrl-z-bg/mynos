@@ -5450,3 +5450,20 @@ sysmonitor); the System window matches a recording by the kernel's name.
 **Lesson.** A name can be two things, what a process is and what it is
 shown as; the first decides who gets a secret and must not be the
 program's to choose.
+
+## 2026-12-13 — The System window's row arrows did nothing
+
+**Symptom.** On the owner's Pi 500 the System window's Services and
+Drivers rows had more boxes than fitted, a blue tab with an arrow at the
+right end; a click on it did nothing (it selected the box under it).
+
+**Diagnosis.** The arrow tabs were drawn as a sign that the row scrolls,
+and only the mouse wheel scrolled it: the tab had no click of its own,
+and the click went on to the boxes' loop.
+
+**Fix.** gui/system.ml: a click on a row's arrow scrolls it by a page
+that way, and the click is taken (ui.clicked cleared) before the boxes
+see it; the help says "the wheel, or its arrows". Tried on the Pi 500.
+
+**Lesson.** What looks like a button gets clicked: draw an arrow, make
+it work.

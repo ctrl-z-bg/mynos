@@ -5061,3 +5061,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and zxspectrum on a Pi) through its command's #! line: it said the
   package was not installed (JOURNAL-apps). Not published: zeta's next
   version carries it.
+- **2026-12-13** — The System window: a click on a row's arrow scrolls it
+  by a page (it did nothing; only the wheel scrolled), seen on the
+  owner's Pi 500 (JOURNAL).
