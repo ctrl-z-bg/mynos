@@ -168,6 +168,7 @@ make -C services/llm
 make -C services/approvals
 make -C services/telegram
 make -C services/time
+make -C services/dev
 make -C services/agentd
 make -C services/board
 make -C llm

@@ -27,6 +27,8 @@ type _ request =
       (** waits until a device comes or goes, if none has since that counter *)
   | Configuration : int -> string request
       (** a device's configuration descriptors, as it gave them *)
+  | Configuration_at : (int * int) -> string request
+      (** a device's configuration by its index (0 the first), in use or not *)
 
 type t
 

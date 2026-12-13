@@ -747,12 +747,22 @@ ask usbd for them through its service `usb` (protocol usb/1:
 `doc/decisions/usb.md`); the command `usb` lists the devices and who
 drives each.
 
+**devd** (the USB devices' drivers) starts each of those drivers when a
+device it drives is plugged in, and stops it 30 s after the last one
+went: none runs for a kind of device that is not there. Its rules are
+`/sbin/devices.rc`, a line each, `usb CLASS[/SUBCLASS[/PROTOCOL]]...
+DRIVER` (`usb 8/6/0x50 umsd`): an interface of that class nobody holds,
+in the device's configuration or another it may be set to. The drivers
+are init.rc's, declared `manual`; devd asks init for them (supervisor/1,
+as `service start` does), and its log says which it started for which
+device. Without USB it ends at once.
+
 **umsd** (USB drives: sticks, card readers, disks) serves each medium
 it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
 `ata0`'s. fatfs takes `usb0` for `/home/user` when there is no other disk:
 a Raspberry Pi started from a USB drive, whose SD card, if any, is then
-`sd1`. Without USB it ends at once. A drive that goes for a moment and
-comes back (the same one) is served again under its old name.
+`sd1`. devd starts it when a drive is plugged in. A drive that goes for a
+moment and comes back (the same one) is served again under its old name.
 
 **hidpadd** (game controllers: USB joysticks and pads that speak HID)
 serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
@@ -760,7 +770,8 @@ serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
 1 `state` (its version, buttons as bits, its D-pad 0 up to 7 clockwise or
 -1, its axes from -32767 to 32767), 2 `changed` (the same once it differs
 from a version, or after a time). `hidpadd watch` prints the state at
-each change. Without USB it ends at once.
+each change. devd starts it for a HID interface usbd leaves; it ends when
+it drives no controller (a keyboard's media keys are not one).
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
