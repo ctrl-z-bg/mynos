@@ -61,8 +61,9 @@ scenario() {   # K: the scenario's lines into part$K.txt
   # drawn while the beam was on their lines
   torn=; grep -q "^# expect \(torn\|beam\)" $h && torn=1
   # "# expect peek: SYMBOL[+N][&MASK] V" (on the Spectrum): that byte V at
-  # some frame of the run; "# expect scene: NAME": that scene shown
-  peeks=$(sed -n "s/^# expect peek: \([^ ]*\) .*/\1/p" $h | sort -u | tr "\n" " ")
+  # some frame of the run ("# expect no peek: …": at none); "# expect
+  # scene: NAME": that scene shown
+  peeks=$(sed -n "s/^# expect \(no \)\{0,1\}peek: \([^ ]*\) .*/\2/p" $h | sort -u | tr "\n" " ")
   grep -q "^# expect scene: " $h && peeks="$peeks g_zt_scene"
   PEEKS="$peeks" TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEMPSTON="$kempston" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
     ocamlrun "$T/$run" /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
@@ -74,7 +75,12 @@ scenario() {   # K: the scenario's lines into part$K.txt
   [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
   while IFS= read -r w; do
     # (a peek's value, a scene's name: whole, before " at FRAME")
-    case "$w" in peek:*|scene:*) w="$w at ";; esac
+    case "$w" in
+      "no peek:"*) w="${w#no } at "
+        if grep -qF -- "$w" "$o.out"; then echo "FAIL games/$r: \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; return 0; fi
+        continue ;;
+      peek:*|scene:*) w="$w at ";;
+    esac
     grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; return 0; }
   done <"$o.want"
   echo "ok   games/$r"
