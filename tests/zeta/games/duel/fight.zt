@@ -58,7 +58,7 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 # volume n); his cry when struck; Theseus's "uh" when struck; the ting
 # of Theseus's parry (strike now); the clang of a blow on the
 # Minotaur's guard
-song duel_m = mml "duel/sound/duel.mml" bank auto
+song duel_m = mml "duel/sound/duel.mml" packed bank auto
 sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1006, 936, 1014, 922, 987, 896, 975, 906, 1004, 943, 1034, 954, 1024, 930, 1000, 920, 1012, 951, 1051, 983, 1064, 975, 1042, 952, 1034, 966, 1067, 1007, 1100, 1021, 1093, 1000, 1072, 994, 1087, 1028, 1129, 1063, 1145, 1057, 1125, 1037, 1120, 1054, 1155, 1097, 1191, 1114, 1186, 1095, 1168] bank auto
 sfx cry = tone volume [15, 15, 14, 14, 13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [380, 400, 420, 450, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840] bank auto
 sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 640, 680, 720, 760] bank auto

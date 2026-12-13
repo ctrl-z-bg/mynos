@@ -59,11 +59,14 @@ static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
 static uint32_t scale = 1, off_x, off_y;  /* the text's (a Pi 5's: the display's size) */
 static uint32_t bpp = 32, org;            /* a Pi 5's firmware's own buffer: its depth (32
                                              or 16), the pixel the display shows first */
+static uint32_t alpha;                    /* a Pi 5's at 32 bits: ARGB, the alpha opaque
+                                             (0 a transparent pixel: the screen black,
+                                             mynos-lm9z.15) */
 
 /* pixel i of the buffer, 0x00RRGGBB (16 bits: RGB 565) */
 static inline void put_px(uint32_t i, uint32_t rgb)
 {
-  if (bpp == 32) fb[i] = rgb;
+  if (bpp == 32) fb[i] = rgb | alpha;
   else ((volatile uint16_t *)fb)[i] =
          (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x1F));
 }
@@ -221,6 +224,7 @@ static int fb_get(void)
       mb[10] < TEXT_W || mb[11] < TEXT_H)
     return -1;
   bpp = mb[25];
+  alpha = bpp == 32 ? 0xFF000000u : 0;
   fb_w = mb[10];
   fb_h = mb[11];
   fb_phys = mb[5] & 0x3FFFFFFF;
@@ -239,7 +243,7 @@ static int fb_get(void)
 static int text_screen(void)
 {
   uint32_t w, h, y, x;
-  scale = 1; off_x = off_y = 0; bpp = 32; org = 0;
+  scale = 1; off_x = off_y = 0; bpp = 32; org = 0; alpha = 0;
   if (raspi_pi5 && (fb_get() == 0 ||
                     (display_size(&w, &h) == 0 && fb_set(w, h) == 0)) &&
       fb_w >= TEXT_W && fb_h >= TEXT_H) {

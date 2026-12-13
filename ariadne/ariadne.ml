@@ -3267,6 +3267,8 @@ let offset = ref 0          (* how far the page is scrolled, as last drawn *)
    was over the page in the last frame; whether the last press's events
    were prevented (then no focus change, no text selection) *)
 let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
+(* the frame whose scripts the pointer's last move went to, where in it *)
+let pointer_frame : (Scripts.session * int * int) option ref = ref None
 let press_prevented = ref false
 let held_click : ((int * int) * (int * int) * int) option ref = ref None
 
@@ -4694,8 +4696,31 @@ let window first =
                  (route x y)
              | `Move (x, y, bs) ->
                let ins = inside x y in
-               (match route x y with
+               let r = route x y in
+               (* (out of a frame it was in: that frame's last move, at no
+                  element, its hover gone with mouseout and mouseleave, as
+                  the page's when it leaves the page; UI Events. A frame's
+                  hover card stayed open: mynos-3a9g.143) *)
+               (match !pointer_frame, r with
+                | Some (fs, _, _), Some (rs, _, _, _) when fs == rs -> ()
+                | Some (fs, lx, ly), _ ->
+                  pointer_frame := None;
+                  if not fs.Scripts.closed then
+                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                | None, _ -> ());
+               (match r with
                 | Some (rs, t, cx, cy) ->
+                  if rs != s then begin
+                    (* (into a frame: the page's hover on its iframe, the
+                       element it was over left) *)
+                    if Option.is_none !pointer_frame then
+                      (match frame_at x y with
+                       | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
+                         ignore (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
+                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                       | _ -> ());
+                    pointer_frame := Some (rs, cx, cy)
+                  end;
                   ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)

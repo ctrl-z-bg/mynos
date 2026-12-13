@@ -12756,13 +12756,29 @@ let source = {js|
       this[$pendingRate] = -this[$effRate];
       try { this[$play](true); } catch (e) { this[$pendingRate] = orig; throw e; }
     }
+    // (Web Animations' "commit computed styles": each property's value
+    // from the target's effect stack up to this animation, the ones after
+    // it left out, its own phase endpoint-inclusive: a finished one without
+    // fill commits its end value, one past its end or in its delay the
+    // underlying value)
     commitStyles() {
-      const el = this[$effect] && this[$effect][$target];
+      const e = this[$effect], el = e && e[$target];
       if (!el) return;
+      const ns = el.namespaceURI;
+      if (e[$pseudo] !== null || !(ns === XHTML_NS || ns === "http://www.w3.org/2000/svg" || ns === "http://www.w3.org/1998/Math/MathML"))
+        throw new g.DOMException("commitStyles: the target cannot have a style attribute", "NoModificationAllowedError");
+      // (being rendered: connected, no display: none on it or an ancestor in
+      // the flat tree; display: contents counts as rendered)
       if (!el.isConnected) throw new g.DOMException("commitStyles: the target is not rendered", "InvalidStateError");
-      const cs = g.getComputedStyle(el), props = new Set();
-      for (const f of this[$effect][$frames]) for (const k of f.props.keys()) props.add(cssProperty(k));
-      for (const p of props) if (p) el.style.setProperty(p, cs.getPropertyValue(p));
+      for (let n = el; n && n.nodeType === 1; n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null)
+        if (g.getComputedStyle(n).display === "none") throw new g.DOMException("commitStyles: the target is not rendered", "InvalidStateError");
+      const props = new Set();
+      for (const f of e[$frames]) for (const k of f.props.keys()) { const p = cssProperty(k); if (p) props.add(p); }
+      const values = [];
+      animSyncNow(el, this);
+      try { const cs = g.getComputedStyle(el); for (const p of props) values.push([p, cs.getPropertyValue(p)]); }
+      finally { animSyncNow(el); }
+      for (const [p, v] of values) el.style.setProperty(p, v);
     }
     // Web Animations' "update an animation's finished state"
     [$updateFinished](didSeek, sync) {
@@ -12822,15 +12838,25 @@ let source = {js|
     if (!el || !el[$h]) return;
     animSyncNow(el);
   }
-  function animSyncNow(el) {
+  // ([upTo]: the stack up to that animation, its phase endpoint-inclusive:
+  // commitStyles')
+  function animSyncNow(el, upTo) {
     const out = [];
     for (const a of allAnimations) {
       const e = a[$effect];
-      if (!e || e[$target] !== el || e[$pseudo] !== null || a.playState === "idle") continue;
+      if (!e || e[$target] !== el || e[$pseudo] !== null || a.playState === "idle") { if (a === upTo) break; continue; }
       const t = e[$timing];
       const ct = a.currentTime;
       const running = a[$start] !== null && a[$hold] === null && !a.pending && timelineTime(a[$timeline]) !== null;
-      out.push(String(t.delay), String(t.endDelay), t.fill === "auto" ? "none" : t.fill, String(t.iterationStart),
+      let fill = t.fill === "auto" ? "none" : t.fill;
+      if (a === upTo && ct !== null) {
+        const tm = computedTiming(t, ct, a[$effRate]);
+        const beforeB = Math.max(0, Math.min(t.delay, tm.endTime)), afterB = Math.max(0, Math.min(t.delay + tm.activeDuration, tm.endTime));
+        const atEnd = a[$effRate] >= 0 && ct === afterB, atStart = a[$effRate] < 0 && ct === beforeB;
+        if (atEnd) fill = fill === "backwards" || fill === "both" ? "both" : "forwards";
+        if (atStart) fill = fill === "forwards" || fill === "both" ? "both" : "backwards";
+      }
+      out.push(String(t.delay), String(t.endDelay), fill, String(t.iterationStart),
                t.iterations === Infinity ? "inf" : String(t.iterations), String(t.duration === "auto" ? 0 : t.duration),
                t.direction, t.easing, running ? String(timelineEpoch(a[$timeline]) + a[$start]) : "", String(a[$rate]),
                running ? "" : String(ct === null ? 0 : ct), String(e[$frames].length));
@@ -12838,6 +12864,7 @@ let source = {js|
         out.push(String(f.computed), f.easing, String(f.props.size));
         for (const [k, v] of f.props) out.push(cssProperty(k), v);
       }
+      if (a === upTo) break;
     }
     try { D("animSet", el[$h], ...out); } catch (e) {}
   }
@@ -17885,15 +17912,21 @@ let source = {js|
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
   // "1" when the page prevented its default action ----
-  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
+  const pointer = { over: null, overChain: [], capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
   const userDispatch = (target, ev) => { ev[$byUser] = true; return target.dispatchEvent(ev); };
   const ancestorsOf = n => { const out = []; for (let x = n; x; x = x.parentNode || (x.host || null)) if (x.nodeType === 1) out.push(x); return out; };
   // the hover's change (UI Events 4.3.3): out and leave from the old,
   // over and enter on the new (enter/leave: each element entered or left,
   // not bubbling)
   function hoverTo(next, base) {
-    const prev = pointer.over;
-    if (prev === next) return;
+    let prev = pointer.over;
+    // (the element hovered taken out of the document meanwhile: the hover
+    // on its nearest ancestor still in it, as they were when it was
+    // hovered; its out and leave events theirs when the pointer goes on,
+    // as browsers do after a removal: a page re-rendering what the pointer
+    // is over heard otherwise of no leaving, mynos-3a9g.143)
+    if (prev && !prev.isConnected) prev = (pointer.overChain || []).find(a => a.isConnected) || null;
+    if (prev === next) { pointer.over = next; return; }
     const prevChain = prev && prev.isConnected ? ancestorsOf(prev) : [];
     const nextChain = next ? ancestorsOf(next) : [];
     if (prev && prev.isConnected) {
@@ -17904,7 +17937,7 @@ let source = {js|
         userDispatch(a, new MouseEvent("mouseleave", { ...base, bubbles: false, cancelable: false, relatedTarget: next }));
       }
     }
-    pointer.over = next;
+    pointer.over = next; pointer.overChain = nextChain;
     if (next) {
       userDispatch(next, new PointerEvent("pointerover", { ...base, relatedTarget: prev }));
       userDispatch(next, new MouseEvent("mouseover", { ...base, relatedTarget: prev }));

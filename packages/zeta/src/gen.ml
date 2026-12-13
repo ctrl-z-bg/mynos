@@ -53,6 +53,9 @@ let find_runtime () =
 
 let read f = In_channel.with_open_bin f In_channel.input_all
 
+(* the songs' tones' library (Mml.read_library): beside the runtime's files *)
+let () = Mml.library_file := (fun () -> Filename.concat (find_runtime ()) "tones.vt2")
+
 (* the text of a machine: ;@if blocks of other machines and features left out *)
 let select machine features text =
   let keep = ref [ true ] in
@@ -73,6 +76,14 @@ let select machine features text =
   Buffer.contents out
 
 let scr_sites = ref 0
+
+(* the songs' tones, echo and packing (music.asm's rt_mus_tones,
+   rt_mus_echo, rt_music_play): with them, the player's (MUSX: its
+   commands past 0x99) *)
+let tone_flags (g : Check.game) =
+  let t = List.mem_assoc "ZT_TONES" g.equates and e = List.mem_assoc "ZT_ECHO" g.equates in
+  (if t then [ "TONES" ] else []) @ (if e then [ "ECHO" ] else []) @ (if t || e then [ "MUSX" ] else [])
+  @ (if List.mem_assoc "ZT_SONGZ" g.equates then [ "SONGZ" ] else [])
 
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function
@@ -1703,7 +1714,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -1722,7 +1733,8 @@ let build (g : game) =
          (* a road: the hardware scroller's rows made by a proc, a RAM ring *)
          @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
-         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
+         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])
+         @ tone_flags g) in
   (* a second Scroller hardware: a renamed copy of the scroller's routines
      (zh_ names become zhb_), and the line interrupt trying both splits *)
   if g.scroll_b then begin

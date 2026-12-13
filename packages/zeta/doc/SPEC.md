@@ -957,6 +957,43 @@ sfx crash = beep noise frames 8 [ms 3]
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `.afx` files (`pt3` is built since: above).
+- **Built** (2026-12-13, mynos-4zav.28): an AY song's **tones**, its
+  **echo**, songs **packed**:
+
+  ```
+  ; in the song's file: a Vortex Tracker II sample (a line a frame: T/t
+  ; tone, N/n noise, E/e envelope, the tone and noise offsets, the
+  ; amplitude F..0 and its slide _ + -; L the loop's first line)
+  [Sample swell]
+  release 2 at 2                    ; Zeta's: the note's last 2 ticks at 2
+  Tne +000_ +00_ A_
+  Tne +000_ +00_ F_ L *64           ; Zeta's: *N, the line N frames
+  Tne +000_ +00_ E_ *64
+  echo: 12 4                        ; channel A again on C, 12 frames later, 4 steps down
+  A: T60 V8 O4 L8 @lyre             ; @name: the sample (the file's, or runtime/tones.vt2's)
+  B: T60 V8 O1 L1 @swell
+  ```
+
+  `@name` plays the notes after it with the sample (`@0` none): its
+  amplitude scales the note's volume as PT3's table, frame by frame;
+  the compiler works out each sample at the volumes the song plays it
+  at, into a few bytes in the song (a volume and its frames a byte),
+  only the samples it plays; the player (music.asm's rt_mus_tones) reads
+  a byte a step, about 230 T-states a frame with two channels toned.
+  `release R at V`: the last R ticks of a note not tied at volume V
+  (default none: the note to its end). The tone's volume only for now:
+  a sample with its tone off, noise, the envelope or a tone offset, and
+  ornaments, are refused (not yet). `echo: D K`: what channel A plays,
+  again on C D frames later (1 to 32) and K steps down (0 to 15), while
+  C is free (no note of its own, no effect: the heartbeat and the
+  effects keep it); written to the AY only as it changes (rt_mus_echo,
+  a 64-byte ring). A song with either may go down to octave 0 (the AY's
+  B0; msxdsl's PLAY, 1). `song S = mml "f.mml" packed` (the 128K's):
+  kept ZX0-packed, unpacked into a RAM buffer (the largest song's size)
+  as it begins, within a frame, the music off meanwhile; every song of
+  the program packed, or none. The tones, the echo and the unpacking are
+  their own parts of the player, assembled only for the songs that
+  have them (other games' images as they were).
 - **Built** (2026-12-05, mynos-3rsx.53.1.2): the SCC's music, on a
   Konami SCC MegaROM (`game … megarom N scc`, §B9):
 

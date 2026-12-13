@@ -1430,6 +1430,17 @@ static void compose(int x0, int y0, int x1, int y1)
       for (x = x0; x < x1; x++, p++)
         *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
     }
+#ifdef __aarch64__
+  } else if (!screen_dark && fb == pifb_map) {
+    for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
+                                               0 a transparent pixel, a Pi 5's screen
+                                               black: mynos-lm9z.15) */
+      unsigned int * d = fb + y * W + x0;
+      const unsigned int * p = back + y * W + x0;
+      int x;
+      for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
+    }
+#endif
   } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
       memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);

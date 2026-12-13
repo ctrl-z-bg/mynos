@@ -2564,3 +2564,39 @@ there. The first try played: a tone, music, on the Zero's screen.
 
 **Lesson.** On a board whose firmware is a computer of its own, asking it
 can be shorter than driving the hardware under it.
+
+## 2026-12-13 — The Pi 500's screen black at 32 bits a pixel
+
+**Symptom.** A card made from next for the owner's Pi 500 showed the
+bootloader's screen, then nothing: black, with VERBOSE too, from the
+kernel's first line on.
+
+**Diagnosis.** MyNOS ran: the Pi 500 joined the Wi-Fi, the services
+wrote their logs on the card (/var/log/services), a `gui` typed blind
+was in the shell's history, and `shutdown` turned it off. The only
+change in config.txt since the owner had seen the console (2026-12-10)
+was `framebuffer_depth=32` (88608c6d, 2026-12-11, to end RGB565's banding
+in the session): without it the picture came back, with the banding. At
+32 bits the firmware made the buffer (the kernel's "32 bits at
+0x3F400000") and MyNOS drew in it; `framebuffer_ignore_alpha=1` (the
+alpha byte MyNOS leaves 0) changed nothing.
+
+**Cause.** At 32 bits the Pi 5's firmware shows an ARGB plane, and
+MyNOS wrote its pixels 0x00RRGGBB: alpha 0, every pixel transparent.
+`framebuffer_ignore_alpha=1` did not change that. The line had been
+tried with the TV off.
+
+**Fix.** First the cards at 16 bits again (74576cfc), then the alpha
+written opaque: the kernel's console (fbcon.c's `put_px`, on a Pi 5's
+32-bit buffer) and displayd's copy to a Pi's firmware buffer
+(aarch64); the cards at 32 bits again, `framebuffer_ignore_alpha=1`
+kept. Tried on the owner's Pi 500 over ssh, a step at a time: the
+card's `/mnt/disk0/` holds kernel8.img, mynos.mod and config.txt,
+copied beside them to put back. The console came back with the
+kernel; the session stayed black until displayd's copy was fixed too
+(its first try skipped the "fixed mode" firmware buffer, which a Pi 5's
+is as well as a PC's).
+
+**Lesson.** A display setting is checked on a display: the log said the
+buffer existed, the screen said otherwise. A 32-bit pixel's top byte is
+not always padding.

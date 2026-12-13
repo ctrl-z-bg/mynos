@@ -603,6 +603,12 @@ let uses_s5 = ref false                (* screen bitmap16 somewhere *)
 let per_game : (sym * value option) list ref = ref []
 (* the songs and the effects (ROM tables) *)
 let songs : string list ref = ref []
+(* the 128K's songs kept packed (song … packed: ZX0), unpacked into
+   zt_song_buf as they begin (music.asm's rt_music_play, SONGZ): every
+   song of the program, or none; the buffer's size, the largest's
+   (mynos-4zav.28) *)
+let packed_songs : string list ref = ref []
+let song_buf = ref 0
 let scc_songs : string list ref = ref []    (* the songs on the SCC (song … = scc) *)
 (* the SCC's waves (wave W = …), in their order (@k the k-th): name, the
    32 samples, the decay (frames a volume step, 0 none) *)
@@ -5221,7 +5227,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
-  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
@@ -6181,7 +6187,7 @@ let check (decls : Syntax.decl list) : game =
         scc_songs := n :: !scc_songs
       | Song (n, parts, opts) ->
         let opt k = List.assoc_opt k opts in
-        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "bank" ]) then err line "song … %s: not yet" k) opts;
+        List.iter (fun (k, _) -> if not (List.mem k [ "once"; "volume"; "bank"; "packed" ]) then err line "song … %s: not yet" k) opts;
         let volume = match opt "volume" with Some (Some e) -> Some (int_of line (eval [] e)) | _ -> None in
         let channels, loop = match List.assoc_opt 'f' parts with
           | Some f ->
@@ -6192,12 +6198,20 @@ let check (decls : Syntax.decl list) : game =
             chans, (if opt "once" <> None then false else Option.value hloop ~default:true)
           | None ->
             let ch c = match List.assoc_opt c parts with Some t -> t | None -> "" in
+            Mml.file_echo := None;
             [ ch 'a'; ch 'b'; ch 'c' ], opt "once" = None in
+        let echo = !Mml.file_echo in
         (* the 48K: two voices on the beeper, 125 T-states a turn of its
            player (zx.asm's zbs_halt) *)
         let bytes = if is_zx48 () then
             (try Mml.beeper_song ~loop ~loop_rate:(3_500_000. /. 125.) channels with Mml.Error m -> err line "%s: %s" n m)
-          else fst (try Mml.compile_song ~loop ?volume channels with Mml.Error m -> err line "%s: %s" n m) in
+          else fst (try Mml.compile_song ~loop ?volume ?echo channels with Mml.Error m -> err line "%s: %s" n m) in
+        (* packed (the 128K's): ZX0, unpacked as it begins; elsewhere as it is *)
+        let bytes = if opt "packed" <> None && !build_target = "zx128" then begin
+            song_buf := max !song_buf (List.length bytes);
+            packed_songs := n :: !packed_songs;
+            List.map Char.code (List.of_seq (String.to_seq (Zx0.compress (String.of_seq (List.to_seq (List.map Char.chr bytes))))))
+          end else bytes in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
@@ -7108,6 +7122,8 @@ let check (decls : Syntax.decl list) : game =
           [ { sname = Printf.sprintf "zw_at%d" i; label = Printf.sprintf "zw_at%d" i; sty = U8; owner = ""; init = Some (VInt every); rom = [] };
             { sname = Printf.sprintf "zw_ai%d" i; label = Printf.sprintf "zw_ai%d" i; sty = U8; owner = ""; init = None; rom = [] } ]) w.w_anims)) !worlds in
   (* a scroller on the Spectrum: the view's buffer, which zw_rows draws *)
+  let globals_l = globals_l @ (if !song_buf > 0 then [ { sname = "zt_song_buf"; label = "zt_song_buf"; sty = Arr (U8, !song_buf);
+                                                           owner = ""; init = None; rom = [] } ] else []) in
   let globals_l = globals_l @ (if String.starts_with ~prefix:"zx" !build_target then
                                  List.map (fun s -> { sname = "zw_room"; label = "zw_room"; sty = Arr (U8, 32 * s.s_rows);
                                                       owner = ""; init = None; rom = [] }) !scrollers else []) in
@@ -7128,6 +7144,13 @@ let check (decls : Syntax.decl list) : game =
       List.iter (fun n -> match Hashtbl.find globals n with
           | GRom x, _ -> audio := (x, 0) :: !audio | _ -> ()) [ "__scc_waves"; "__scc_decay" ]
   end;
+  (* packed songs: every one of the program's (the player unpacks each) *)
+  if !packed_songs <> [] then
+    (match List.filter (fun n -> not (List.mem n !packed_songs) && not (List.mem_assoc n !pt3s)
+                                 && not (List.mem n !scc_songs) && not (List.mem n !beeper_songs)) !songs with
+     | n :: _ -> err 0 "song %s: not packed, %s is: every song of the program packed, or none (the player unpacks each)"
+                   n (List.hd !packed_songs)
+     | [] -> ());
   (* the large sprites' banks first (the audio bank takes another) *)
   let fig_rom, fig_banks = fig_layout ~second_screen:!bank7 in
   iso_banks := [];
@@ -7223,5 +7246,8 @@ let check (decls : Syntax.decl list) : game =
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])
       @ (if !uses_volume then [ "ZT_SNDATT", 1 ] else [])
+      @ (if !Mml.any_tones then [ "ZT_TONES", 1 ] else [])
+      @ (if !Mml.any_echo then [ "ZT_ECHO", 1 ] else [])
+      @ (if !packed_songs <> [] then [ "ZT_SONGZ", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }

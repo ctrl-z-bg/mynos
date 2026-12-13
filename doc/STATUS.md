@@ -4846,6 +4846,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   QEmacs's archives uploaded by hand, no release asset deleted. Every
   other package as it was (the indexes diffed entry by entry).
 
+- **2026-12-13** — zeta 0.10 and qemacs 6.5.2-5 published (mynos-packages
+  fade59c), on the owner's go: Zeta's AY songs with tones (Vortex Tracker
+  samples), the echo and packed songs (ZX0), the Spectrum isometric rooms;
+  QEmacs's Zeta mode knows `fall` and `bound`. zeta 0.10 for MyNOS 2.1 only
+  (index-2.1.json: built from next 0873ab7b, its paths /usr/local's; 2.0
+  keeps 0.9); qemacs for 2.0 (revision 4's tree, next e54a0174, zeta.c from
+  next 0873ab7b) and for 2.1 (next 0873ab7b), i386, x86_64 and aarch64, the
+  archives uploaded to native-2.0 and native-2.1 by hand. Tried in QEMU
+  (i386, KVM) first: on next's MyNOS, pkg installed both, zt built Knossos
+  (128K: tones, echo, packed songs) and Hello, qe ran; on 2.0.1 pkg
+  installed qemacs 6.5.2-5 and qe ran. The three indexes diffed entry by
+  entry (pkg-publish.sh's 2.1 index lost its categories: put back); no
+  archive or release asset deleted.
 - **2026-12-12** — qemacs 6.5.2-4 published (mynos-packages f0d05d1), on
   the owner's go: QEmacs's Zeta mode knows `slide`, `blocked`, `face_at`
   (and `loading`). Built from revision 3's tree (next e54a0174, its
@@ -5013,3 +5026,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
   utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
   b5308e2). Process identity for the secrets analysed: mynos-ga6n.
+- **2026-12-13** — `tools/make-sd-raspi.sh`: a card's folder (an update,
+  or an empty FAT partition with an empty `kernel8.img` on it) works
+  again: the disk's folders were named after their first use, and
+  `set -u` stopped the script ("disk_folders: unbound variable"); found
+  making a Pi 500's card.
+- **2026-12-13** — The Pi 5's and 500's cards at the firmware's 16 bits
+  a pixel again: with `framebuffer_depth=32` (88608c6d) the owner's Pi
+  500 booted and ran but its HDMI stayed black (JOURNAL-next; 32 bits:
+  mynos-lm9z.15). Opened from its logs: the Wi-Fi deauthenticated every
+  64 s (mynos-lm9z.16), the placeholder MAC address (mynos-lm9z.17).
+- **2026-12-13** — Pi 5 and 500 at 32 bits a pixel again, the colours
+  without RGB565's banding: the kernel's console and displayd write
+  their pixels opaque (the firmware's plane is ARGB: alpha 0 was a black
+  screen). Seen on the owner's Pi 500 (mynos-lm9z.15 closed).
