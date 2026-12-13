@@ -44,7 +44,8 @@ grep -q '^AGENT=1' "$src/shots.sh" && AGENT=1
 # llm.env if the agent is in the pictures
 port=47110
 printf 'http://10.0.2.2:%s/\n' $port > "$w/url"
-copy="mmd -i $w/disk.img ::/local/pkg && mcopy -i $w/disk.img $w/url ::/local/pkg/url"
+# (the disk has /local/pkg since its hierarchy, e227b645: mmd made only if not)
+copy="{ mdir -i $w/disk.img ::/local/pkg >/dev/null 2>&1 || mmd -i $w/disk.img ::/local/pkg; } && mcopy -i $w/disk.img $w/url ::/local/pkg/url"
 if [ -d "$src/shots" ]; then
     copy="$copy && mmd -i $w/disk.img ::/home/user/$name && mcopy -s -i $w/disk.img $src/shots/* ::/home/user/$name/"
 fi
