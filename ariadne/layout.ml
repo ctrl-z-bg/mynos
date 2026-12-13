@@ -395,8 +395,17 @@ let visible_color c = Argb.alpha c <> 0
 (* a text's colour as its Text item has it: its fill (-webkit-text-fill-
    color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
    1: transparent, not drawn, but there for a background-clip: text's mask) *)
+(* the colours painted: a visited link's (Style.vis), their alpha the
+   unvisited ones' *)
+let shown_rgb (st : Style.t) = match st.vis with Some v -> v.v_color | None -> st.color
+let shown_bg (st : Style.t) = match st.vis with Some v -> Argb.make (Argb.alpha st.background) v.v_bg | None -> st.background
+let shown_border (st : Style.t) i =
+  match st.vis with
+  | Some v when not (Argb.is_none st.border_color.(i)) && v.v_border.(i) >= 0 -> Argb.make (Argb.alpha st.border_color.(i)) v.v_border.(i)
+  | _ -> st.border_color.(i)
+
 let text_color (st : Style.t) =
-  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (st.color, st.color_a) in
+  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (shown_rgb st, st.color_a) in
   if a >= 255 then Argb.of_rgb c else Argb.make (max 1 a) c
 
 let px (l : length) ~of_ = match l with
@@ -1672,7 +1681,7 @@ let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
   let b i = int_of_float (border st i) in
   if st.visible && not st.transparent && o.dry = 0 then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then st.color else rgb st.border_color.(i)) in
+    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then shown_rgb st else rgb (shown_border st i)) in
     let shown i = b i > 0 && (Argb.is_none st.border_color.(i) || visible_color st.border_color.(i)) in
     (* (rounded: a ring, each side its colour) *)
     let ring = match radii with
@@ -2142,7 +2151,7 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
              links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
-             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
+             bgs := (if visible_color st.background then shown_bg st else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
              (* (CSS 2.1 10.8.1: its baseline moved from its parent's; one
                 aligned with the line box's top or bottom: as baseline) *)
              let f = Metrics.font st and pf = pfont () in
@@ -2244,20 +2253,32 @@ let atom_width a =
   | Box { w; _ } -> w
   | Ibox { bw; ml; mr; _ } -> ml + bw + mr
 
-let cut_word a avail =
+(* CSS Text 3 5.2, 5.5: a word too long for its line may be broken
+   (overflow-wrap: break-word, anywhere; word-break: break-all,
+   break-word); otherwise it overflows *)
+let may_cut (st : Style.t) = st.overflow_wrap <> Ow_normal || st.word_break = Wb_break_all || st.word_break = Wb_break_word
+
+(* (those breaks count for min-content too: not break-word's) *)
+let cuts_min (st : Style.t) = st.overflow_wrap = Ow_anywhere || st.word_break = Wb_break_all || st.word_break = Wb_break_word
+
+(* a word's longest prefix that fits in avail, and the rest (force: its
+   first character if none fits) *)
+let cut_word a avail ~force =
   match a.kind with
-  | Word w when atom_width a > avail && avail > 0 ->
-    (* the longest prefixes that fit, one after the other *)
-    let rec cut w acc =
-      if w = "" then List.rev acc
-      else
-        let pw = Fonts.prefix_widths a.font w in
-        let pre = match List.rev (List.filter (fun (_, wd) -> wd <= avail) pw) with
-          | (p, _) :: _ -> p
-          | [] -> fst (List.hd pw) in
-        cut (String.sub w (String.length pre) (String.length w - String.length pre)) ({ a with kind = Word pre } :: acc) in
-    cut w []
-  | _ -> [ a ]
+  | Word w when atom_width a > avail ->
+    let pw = Fonts.prefix_widths a.font w in
+    let pre = match List.rev (List.filter (fun (p, wd) -> wd <= avail && String.length p < String.length w) pw) with
+      | (p, _) :: _ -> Some p
+      | [] -> if force && List.length pw > 1 then Some (fst (List.hd pw)) else None in
+    Option.map (fun p -> ({ a with kind = Word p },
+                          { a with kind = Word (String.sub w (String.length p) (String.length w - String.length p)) })) pre
+  | _ -> None
+
+(* a word's widest character: its min-content where it may break anywhere *)
+let widest_char a =
+  match a.kind with
+  | Word w -> fst (List.fold_left (fun (m, prev) (_, wd) -> (max m (wd - prev), wd)) (0, 0) (Fonts.prefix_widths a.font w))
+  | _ -> atom_width a
 
 (* two margins collapsed *)
 let collapse a b =
@@ -2685,6 +2706,9 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                   line := !line + ml + bmax + mr; run := !run + ml + bmin + mr;
                   (* (a line may break after it, unless it does not wrap) *)
                   if wraps st then (mn := max !mn !run; run := 0)
+                | Word _ when cuts_min a.st && wraps a.st ->
+                  let w = atom_width a in
+                  line := !line + w; mn := max !mn (max !run (widest_char a)); run := 0
                 | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
             mx := max !mx !line; mn := max !mn !run;
             (* (the floats' run beside the longest line: what floats share
@@ -3169,7 +3193,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* its background picture, or its mask (the background's colour through
      the picture's alpha): after the colour, before the content *)
   let picture = match st.masked, st.mask.image, st.bg.image with
-    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb st.background))
+    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb (shown_bg st)))
     | false, _, Some _ -> Some (Style.copy_layer st.bg, None)
     | _ -> None in
   let picture = if st.visible && not st.transparent && o.dry = 0 then picture else None in
@@ -3362,8 +3386,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
   if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = Argb.of_rgb 0x000000 });
   if has_bg then set_slot o bg_slot (match radii with
-      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
-      | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color (shown_bg st); sides = None; clip = None }
+      | None -> Fill { x = bx; y; w = bw; h; color = bg_color (shown_bg st) });
   (* (a background's picture or gradient: cut to the rounded box) *)
   let round_slot i = match outer with
     | Some rr when o.dry = 0 && i < Buf.length o.items_ ->
@@ -3870,9 +3894,9 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           (match a.kind with
            | Word _ | Space when aw > 0 ->
              let t = max 1 (f.size / 14) in
-             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb st.color })
+             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) })
            | _ -> ())
         end;
         (match tf, a.kind with
@@ -3896,6 +3920,33 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
   let line = ref [] and lx = ref 0 in
   let avail () = let l, r = edges () in r - l - (if !first_line then px container.text_indent ~of_:w else 0) in
   let breakable a = a.kind = Space && a.st.white_space <> Nowrap in
+  (* (where one element's text ends and another's begins, the line may
+     break by overflow-wrap and word-break, if their nearest common
+     ancestor's text wraps, CSS Text 3 5.1: not after a space) *)
+  let boundary (p : atom) (e : atom) =
+    (match e.kind with Word _ -> may_cut e.st | _ -> false) && p.kind <> Space
+    && (match p.owner, e.owner with
+        | Some pn, Some en when pn != en ->
+          let rec up acc (n : Dom.node) = match n.parent with Some q -> up (q :: acc) q | None -> acc in
+          let pa = pn :: up [] pn in
+          let rec common (n : Dom.node) =
+            if List.memq n pa then Some n else Option.bind n.parent common in
+          (match Option.bind (common en) (Style.get o.styles) with
+           | Some st -> wraps st
+           | None -> wraps container)
+        | _ -> false) in
+  (* the last such place in a line (newest first), with the atom after it *)
+  let split_bound a line =
+    (* (out-of-flow boxes' places passed over: the text before them) *)
+    let rec prev = function
+      | { kind = Abs _ | Float _; _ } :: r -> prev r
+      | p :: _ -> Some p
+      | [] -> None in
+    let rec go acc = function
+      | e :: r when r <> [] && (match prev r with Some p -> boundary p e | None -> false) -> Some (List.rev r, e :: acc)
+      | e :: r -> go (e :: acc) r
+      | [] -> None in
+    go [] (a :: line) in
   let flush ?wrapped () = if !line <> [] then emit_line ?wrapped (List.rev !line); line := []; lx := 0 in
   let rec place_all atoms =
     match atoms with
@@ -3920,6 +3971,13 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               snippets and their floated dash, its rows twice as high) *)
            (match next_bottom bfc !y with Some b -> y := b; place_all atoms
                                         | None -> line := [ a ]; lx := aw; place_all rest)
+         end else if !line <> [] && !lx + aw > av && a.kind <> Space
+                     && a.st.word_break = Wb_break_all && wraps a.st
+                     && (match cut_word a (av - !lx) ~force:false with Some _ -> true | None -> false) then begin
+           (* (break-all: a break between any two letters, the line filled) *)
+           match cut_word a (av - !lx) ~force:false with
+           | Some (first, more) -> line := first :: !line; flush ~wrapped:true (); place_all (more :: rest)
+           | None -> ()
          end else if !line <> [] && !lx + aw > av && a.kind <> Space then begin
            (* back to the last place the line may break *)
            let rec split_at acc = function
@@ -3936,13 +3994,20 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                   CSS Text 3 5.1, by the parent's white-space) *)
                | last :: _ when wraps container && (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
                  flush ~wrapped:true (); place_all (a :: rest)
+               (* (no other place to break: the last boundary between
+                  elements that may break, as Chrome does) *)
+               | _ when (match split_bound a !line with Some (b, _) -> b <> [] | None -> false) ->
+                 (match split_bound a !line with
+                  | Some (before, after) -> line := List.rev before; flush ~wrapped:true (); place_all (after @ rest)
+                  | None -> ())
                | _ -> line := a :: !line; lx := !lx + aw; place_all rest))
-         end else if !line = [] && aw > av && wraps a.st && (match a.kind with Word _ -> true | _ -> false) then begin
-           (* (nowrap, pre: not cut, past the edge; cut, Gmail's subjects in
+         end else if !line = [] && aw > av && wraps a.st && may_cut a.st && (match a.kind with Word _ -> true | _ -> false) then begin
+           (* (cut where the text wraps and the word may break, its rest
+              placed again; nowrap, pre: past the edge, Gmail's subjects in
               a narrow list had their ellipsis on a second line) *)
-           match cut_word a av with
-           | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more @ rest)
-           | _ -> line := [ a ]; lx := aw; place_all rest
+           match cut_word a av ~force:true with
+           | Some (first, more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more :: rest)
+           | None -> line := [ a ]; lx := aw; place_all rest
          end else begin
            line := a :: !line; lx := !lx + aw; place_all rest
          end) in
@@ -3980,7 +4045,7 @@ and item_intrinsic o it =
     (a + m, b + m)
   | Txt (data, st) ->
     let atoms = atoms_of [ P_text (data, st, None, Argb.transparent, 0, None, None) ] in
-    (List.fold_left (fun m a -> max m (atom_width a)) 0 atoms,
+    (List.fold_left (fun m a -> max m (if cuts_min a.st && wraps a.st then widest_char a else atom_width a)) 0 atoms,
      List.fold_left (fun s a -> s + atom_width a) 0 atoms)
 
 and abs_children o (n : Dom.node) ~x ~y =

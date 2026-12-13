@@ -189,6 +189,16 @@ let flat_inclusive_ancestor (n : Dom.node) (x : Dom.node) =
    swapped whole: the cascade's worker domains read it ---- *)
 let hovered : (int * Dom.node) list Atomic.t = Atomic.make []
 
+(* ---- :visited (Selectors 4, HTML): matched only in the cascade's
+   second, colour-only pass for a link (visited_mode, in the domain doing
+   it), never by scripts' selectors or the styles they read: a page cannot
+   learn the history from them. link_visited: the window's (Places, the
+   link resolved against its document's base); visited_gen: one more when
+   what it answers changes ---- *)
+let visited_mode = Domain.DLS.new_key (fun () -> false)
+let link_visited : (Dom.node -> bool) ref = ref (fun _ -> false)
+let visited_gen : (unit -> int) ref = ref (fun () -> 0)
+
 let hovered_in (d : Dom.node) = List.assoc_opt d.id (Atomic.get hovered)
 
 let set_hovered (d : Dom.node) (n : Dom.node option) =

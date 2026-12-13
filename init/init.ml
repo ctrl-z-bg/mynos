@@ -311,7 +311,9 @@ let launch s =
    (/etc/services: "on NAME", "off NAME";
    doc/decisions/service-management.md) ---- *)
 
-let essential s = s.package = "" && (s.entry.phase = 1 || is_shell s.entry)
+(* (a manual one is not: started at a request, devd's for a device
+   plugged in, and stopped when it is gone) *)
+let essential s = s.package = "" && not s.entry.manual && (s.entry.phase = 1 || is_shell s.entry)
 
 let choices_file = "/etc/services"
 let choices : (string * bool) list ref = ref []
@@ -784,7 +786,7 @@ let second_phase () =
         if locked (fun () -> at_boot s) then launch s
         else begin
           locked (fun () -> s.wanted <- false);
-          log "%s: off at boot (/etc/services)" s.name
+          if default_boot s then log "%s: off at boot (/etc/services)" s.name
         end) later;
     if not ready then
       ignore (Domain.spawn (fun () -> if disk_ready 40. then apply_late ()))
@@ -805,7 +807,7 @@ let () =
         with Ipc.Remote_error (_, m) -> log "%s: not kept: %s" s.name m
            | Mynos.Error (_, code) -> log "%s: not kept: %s" s.name (Mynos.error_name code))
     !services;
-  List.iter launch (List.filter (fun s -> s.entry.phase = 1) !services);
+  List.iter launch (List.filter (fun s -> s.entry.phase = 1 && at_boot s) !services);
   ignore (Domain.spawn supervisor);
   (* the second phase, then the packages' services, from another domain:
      main collects the ends meanwhile (fatfs's, without a disk) *)

@@ -789,6 +789,12 @@ PY
         done
         k=$((k + 1))
     done
+    # umsd, started by devd when the stick came, stopped 30 s after it
+    # went (doc/decisions/usb.md, choice 9)
+    i=0
+    while [ $i -lt 40 ] && ! grep -aq 'devd: umsd stopped' "$tmp/logusb"; do
+        sleep 1; i=$((i + 1))
+    done
     umon quit
     wait $qemu || true
     cat "$tmp/logusb" >> "$part"
@@ -2728,7 +2734,7 @@ s7_packages() {
     # other pids stay); at boot on, off, back to the default; a system's
     # service stopped and started (httpd, its port waited for); its
     # output kept by logd
-    shcmd 'service status iwmd; service off uvcd; service default uvcd; service on fatfs; cat /etc/services' 30
+    shcmd 'service status iwmd; service off rtcd; service default rtcd; service on fatfs; cat /etc/services' 30
     shcmd 'service stop httpd; service start httpd; service status logd' 30
     shcmd 'service log httpd > /tmp/hl.txt; while read l; do echo "svclog| $l"; done < /tmp/hl.txt' 20
     shcmd 'pkg remove pkguser; kill pkgsvc; ls /usr/local/pkg/services' 30
@@ -3156,8 +3162,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "netd: a driver: turned on or off at boot only (service on|off)"
     expect "init: iwmd: off at boot (/etc/services)"      # managing the services
     expect "at boot    off (by default on)"
-    expect "uvcd: at boot off"
-    expect "uvcd: at boot on (its default)"
+    expect "rtcd: at boot off"
+    expect "rtcd: at boot on (its default)"
     expect "fatfs: at boot on (its default)"              # (essential: always)
     expect "httpd: stopped"
     expect "httpd: running (pid "                         # its port waited for
@@ -3713,9 +3719,11 @@ if [ -n "$raspi" ]; then
     expect "usbd: port 5.1: a keyboard"
     expect "usbd: port 6: a mouse"
     expect "usbkeys-ok"
+    expect "devd: umsd started for 46f4:0001 at 3"     # a stick put in: its driver started
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
     expect "stick-read-0"
     expect "fatfs: usb0 gone: /mnt/usb0 unmounted"     # and taken out
+    expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
     else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
 fi

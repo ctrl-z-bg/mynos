@@ -25,7 +25,8 @@
  * (1 the first). Xbox controllers speak their own protocol, not HID: not
  * here (mynos-e35k.7).
  *
- *   hidpadd          the driver (init.rc)
+ *   hidpadd          the driver (init.rc's, started by devd; it ends when it
+ *                    drives no controller)
  *   hidpadd watch    the controllers' state, printed at each change
  */
 
@@ -230,6 +231,18 @@ static int decode(struct pad * p, const unsigned char * r, int len)
 
 /* ---- each controller ---- */
 
+/* devd started hidpadd for a HID interface (doc/decisions/usb.md, choice
+   9): without a controller left (the last unplugged, or what it was
+   started for not one: a keyboard's media keys) it ends, its work done.
+   Under the lock: look marks a pad used before its thread starts */
+static void ends_if_none(void)
+{
+  int i;
+  for (i = 0; i < MAXPAD; i++) if (pads[i].used && !pads[i].gone) return;
+  mynos_log("hidpadd: no game controller: ending\n");
+  exit(0);
+}
+
 static void * pad_thread(void * arg)
 {
   struct pad * p = arg;
@@ -293,6 +306,7 @@ end:
   p->gone = 1;
   p->version++;
   pthread_cond_broadcast(&moved);
+  ends_if_none();
   pthread_mutex_unlock(&lock);
   return NULL;
 }
@@ -553,6 +567,9 @@ int main(int argc, char ** argv)
       if (devs[i].id > k) k = devs[i].id;
     }
     newest = k;
+    pthread_mutex_lock(&lock);
+    ends_if_none();                                /* (none to look at) */
+    pthread_mutex_unlock(&lock);
     begin(&w, "usb/1", 1);                         /* changed */
     wire_put_int(&w, changes);
     if (call_unit(usb, &w, NULL, 0, NULL) < 0) return 1;

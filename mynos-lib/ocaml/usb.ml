@@ -13,6 +13,7 @@ type _ request =
   | Devices : (int * device list) request
   | Changed : int -> int request
   | Configuration : int -> string request
+  | Configuration_at : (int * int) -> string request
 
 let interface_codec =
   Wire.(conv
@@ -46,7 +47,11 @@ module Protocol = struct
         Wire.(field "changes" int) Wire.int;
       request ~safe:true 2 "configuration"
         "A device's configuration descriptors, as it gave them."
-        Wire.(field "id" int) Wire.string ]
+        Wire.(field "id" int) Wire.string;
+      request ~safe:true 11 "configuration at"
+        "A device's configuration number index (0 to its count less 1), its descriptors, as it \
+         gave them: to choose another than the first."
+        Wire.(pair (field "id" int) (field "index" int)) Wire.string ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -57,18 +62,21 @@ module Protocol = struct
     | Devices -> case 0
     | Changed n -> case 1; Wire.write w Wire.int n
     | Configuration id -> case 2; Wire.write w Wire.int id
+    | Configuration_at (id, i) -> case 11; Wire.write w Wire.int id; Wire.write w Wire.int i
 
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request Devices
     | 1 -> Request (Changed (Wire.read r Wire.int))
     | 2 -> Request (Configuration (Wire.read r Wire.int))
+    | 11 -> let id = Wire.read r Wire.int in Request (Configuration_at (id, Wire.read r Wire.int))
     | n -> raise (Wire.Error (Printf.sprintf "usb: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
     | Devices -> devices_codec
     | Changed _ -> Wire.int
     | Configuration _ -> Wire.string
+    | Configuration_at _ -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)

@@ -5026,3 +5026,24 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
   utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
   b5308e2). Process identity for the secrets analysed: mynos-ga6n.
+- **2026-12-13** — `tools/make-sd-raspi.sh`: a card's folder (an update,
+  or an empty FAT partition with an empty `kernel8.img` on it) works
+  again: the disk's folders were named after their first use, and
+  `set -u` stopped the script ("disk_folders: unbound variable"); found
+  making a Pi 500's card.
+- **2026-12-13** — The Pi 5's and 500's cards at the firmware's 16 bits
+  a pixel again: with `framebuffer_depth=32` (88608c6d) the owner's Pi
+  500 booted and ran but its HDMI stayed black (JOURNAL-next; 32 bits:
+  mynos-lm9z.15). Opened from its logs: the Wi-Fi deauthenticated every
+  64 s (mynos-lm9z.16), the placeholder MAC address (mynos-lm9z.17).
+- **2026-12-13** — Pi 5 and 500 at 32 bits a pixel again, the colours
+  without RGB565's banding: the kernel's console and displayd write
+  their pixels opaque (the firmware's plane is ARGB: alpha 0 was a black
+  screen). Seen on the owner's Pi 500 (mynos-lm9z.15 closed).
+- **2026-12-13** — basic 1.2: its start screen asks llmd for the model
+  (the default profile's name) instead of looking for
+  /etc/secrets/llm.env, which secretsd shows to llmd only: it said
+  "Model: none" on the owner's Pi 500 (JOURNAL-apps).
+- **2026-12-13** — sysmonitor 1.4: the file systems in rows, clear of a
+  Pi's line (2.1's five mounts ran over each other on the owner's Pi
+  500; JOURNAL-apps).

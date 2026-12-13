@@ -22,6 +22,14 @@ type display =
 type position = Static | Relative | Absolute | Fixed | Sticky
 type align = Left | Right | Center | Justify
 type white_space = Normal | Pre | Nowrap | Pre_wrap | Pre_line
+(* CSS Text 3 5.2, 5.5: where a word may be broken *)
+type overflow_wrap = Ow_normal | Ow_break_word | Ow_anywhere
+type word_break = Wb_normal | Wb_break_all | Wb_keep_all | Wb_break_word
+(* a visited link's colours (Selectors 4 :visited, as browsers restrict
+   it: its color, background and border colours only, their alpha the
+   unvisited ones'), 0xRRGGBB (v_border: -1 currentcolor); painted, never
+   read by scripts *)
+type vis = { v_color : int; v_bg : int; v_border : int array }
 type transform = No_transform | Upper | Lower | Capitalize
 
 (* CSS Transforms' functions, in 2D (a 3D one: its plane's part, seen
@@ -92,6 +100,9 @@ type t = {
   mutable legacy_align : align option;
   mutable text_indent : length;
   mutable white_space : white_space;
+  mutable overflow_wrap : overflow_wrap;
+  mutable word_break : word_break;
+  mutable vis : vis option;
   mutable underline : bool;
   mutable line_through : bool;
   mutable overline : bool;
@@ -221,6 +232,7 @@ let initial () = {
   bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; clamp_std = false; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
+  overflow_wrap = Ow_normal; word_break = Wb_normal; vis = None;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
@@ -264,6 +276,7 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
+  s.overflow_wrap <- p.overflow_wrap; s.word_break <- p.word_break;
   s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style; s.list_inside <- p.list_inside;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
@@ -1337,6 +1350,14 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ "pre-line" ] -> s.white_space <- Pre_line
      | [ "preserve" ] -> s.white_space <- Pre_wrap | [ "collapse" ] -> s.white_space <- Normal
      | _ -> ())
+  | "overflow-wrap" | "word-wrap" ->
+    (match ident v with
+     | Some "normal" -> s.overflow_wrap <- Ow_normal | Some "break-word" -> s.overflow_wrap <- Ow_break_word
+     | Some "anywhere" -> s.overflow_wrap <- Ow_anywhere | _ -> ())
+  | "word-break" ->
+    (match ident v with
+     | Some ("normal" | "manual" | "auto-phrase") -> s.word_break <- Wb_normal | Some "break-all" -> s.word_break <- Wb_break_all
+     | Some "keep-all" -> s.word_break <- Wb_keep_all | Some "break-word" -> s.word_break <- Wb_break_word | _ -> ())
   | "text-wrap" | "text-wrap-mode" ->
     (match ident v with
      | Some "nowrap" -> if s.white_space = Normal then s.white_space <- Nowrap
@@ -2533,7 +2554,8 @@ button, input[type=submit i], input[type=reset i], input[type=button i], select 
 button { border: 2px outset buttonborder; padding: 1px 6px; text-align: center; color: buttontext }
 input[disabled], button[disabled], select[disabled], textarea[disabled] { color: graytext }
 caption { text-align: center }
-a:link, a:visited { color: linktext; text-decoration: underline }
+a:link { color: linktext; text-decoration: underline }
+a:visited { color: visitedtext; text-decoration: underline }
 abbr[title], acronym[title] { text-decoration: underline }
 nobr { white-space: nowrap }
 details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside }
@@ -2624,10 +2646,11 @@ type index = {
   by_class : (string, rule list) Hashtbl.t;
   by_tag : (string, rule list) Hashtbl.t;
   mutable any : rule list;
+  mutable linkish : rule list;             (* the rules :link or :visited sit in (Selector.visited_in) *)
   mutable places : (int, int) Hashtbl.t;   (* a sheet's number: its place in the index's sheets *)
 }
 
-let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [];
+let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = []; linkish = [];
                        places = Hashtbl.create 16 }
 
 (* the sheets' places, in their order (a sheet given twice: its last) *)
@@ -2647,12 +2670,13 @@ let build_index ?(pseudo = false) ?into ~width ~height sheets =
   let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
   List.iter (fun sh ->
       List.iter (fun r ->
-          if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then
+          if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then begin
+            if Selector.visited_in r.sel then ix.linkish <- r :: ix.linkish;
             match Selector.key r.sel with
             | Selector.K_id i -> add ix.by_id i r
             | Selector.K_class c -> add ix.by_class c r
             | Selector.K_tag t -> add ix.by_tag t r
-            | Selector.K_any -> ix.any <- r :: ix.any) sh.rules) sheets;
+            | Selector.K_any -> ix.any <- r :: ix.any end) sh.rules) sheets;
   ix
 
 type styles = {
@@ -2670,6 +2694,7 @@ type styles = {
      grows past them by the elements removed since, which a walk of the
      changes alone does not see) *)
   full_n : int;
+  vgen : int;                                         (* Nodes.visited_gen's when computed *)
 }
 let styles_gen = Atomic.make 0
 
@@ -2703,7 +2728,11 @@ let profiling = ref false
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
    attribute; then the important ones *)
-let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+let rec declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+  decls_of ?pseudo ix n (matched_rules ~filter ?pseudo ix n)
+
+(* the rules that match an element (in no order) *)
+and matched_rules ~filter ?pseudo ix (n : Dom.node) =
   let candidates = ref [] in
   let take l = List.iter (fun r ->
       if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
@@ -2712,10 +2741,14 @@ let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
   take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
+  !candidates
+
+(* their declarations, from the lowest priority to the highest *)
+and decls_of ?pseudo ix (n : Dom.node) candidates =
   (* one rule matched through two keys counts once *)
   let place r = Option.value (Hashtbl.find_opt ix.places r.sheet) ~default:(-1) in
   let matched = List.map snd (List.sort_uniq (fun (a, _) (b, _) -> compare a b)
-      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) !candidates)) in
+      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) candidates)) in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
   let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
@@ -2786,7 +2819,7 @@ let index_memo : (sheet list * int * int * index * index * (string, feature) Has
 let index_lock = Mutex.create ()
 (* (a copy to add to: the lists are shared, the tables and features not) *)
 let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
-                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; places = ix.places }
+                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; linkish = ix.linkish; places = ix.places }
 let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
@@ -3330,6 +3363,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (match prev with
    | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n) checks
    | None -> ());
+  (* the history changed since (a page visited the first time): the links
+     rechecked, a visited one's colours *)
+  let vgen = !Nodes.visited_gen () in
+  (match prev with
+   | Some ((ps : styles), _, _, _) when ps.vgen <> vgen ->
+     let rec links (n : Dom.node) =
+       if Selector.is_link n then Hashtbl.replace recheck n.id n;
+       List.iter links (Dom.children n) in
+     links doc
+   | _ -> ());
   (* sheets' changes (sheet_targets): their rules' subjects, in the whole
      document, rechecked *)
   (match prev, targets with
@@ -3531,8 +3574,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ?(item = node <> None) ~is_root parent decls =
-      let s = inherit_from parent in
+  let rec cascade ?node ?base ?(item = node <> None) ~is_root parent decls =
+      let s = match base with Some b -> b | None -> inherit_from parent in
       let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
                    parent_fs = parent.font_size } in
       (* custom properties first, then font-size, then the rest *)
@@ -3552,7 +3595,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           | ("unset" | "revert" | "revert-layer") ->
             (* an inherited property takes its parent's value *)
             if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
-                                 "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
+                                 "text-align"; "text-indent"; "white-space"; "overflow-wrap"; "word-wrap"; "word-break"; "visibility"; "pointer-events"; "list-style-type";
                                  "list-style-position"; "list-style"; "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
@@ -3575,6 +3618,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | "line-height" -> s.line_height <- src.line_height
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
         | "white-space" -> s.white_space <- src.white_space
+        | "overflow-wrap" | "word-wrap" -> s.overflow_wrap <- src.overflow_wrap
+        | "word-break" -> s.word_break <- src.word_break
         | "visibility" -> s.visible <- src.visible
         | "list-style-type" -> s.list_style <- src.list_style
         | "list-style-position" -> s.list_inside <- src.list_inside
@@ -3969,6 +4014,63 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       !seen
     end in
   let limit = if total >= !par_min then max 32 (total / (4 * (Par.workers () + 1))) else 0 in
+  (* a visited link's colours: the cascade again, :visited matching
+     instead of :link (its colours only kept, apart); within it, the colour
+     its descendants inherit *)
+  (* the visited colours worked out, by the rules a link matches (both
+     ways) and its parent's colour: links styled alike share them (3000
+     links restyled took a third longer without) *)
+  let vmemo : ((int * int) list * (int * int) list * int * int, _ Smap.t * vis option) Hashtbl.t = Hashtbl.create 16
+  and vmemo_lock = Mutex.create () in
+  let visited_colours ~filter ~ix ~sd ~rules (n : Dom.node) (s : t) (parent : t) ~is_root =
+    let rgbs a = Array.map (fun c -> if Argb.is_none c then -1 else Argb.rgb c) a in
+    if Selector.is_link n && !Nodes.link_visited n then begin
+      (* (the rules matched again: only those :link or :visited sit in;
+         the declarations kept: the colours) *)
+      Domain.DLS.set Nodes.visited_mode true;
+      let again = Fun.protect ~finally:(fun () -> Domain.DLS.set Nodes.visited_mode false)
+          (fun () -> List.filter (fun r -> r.pseudo = None && may_match filter r && Selector.matches r.sel n) ix.linkish) in
+      let ids l = List.sort compare (List.map (fun r -> (r.sheet, r.order)) l) in
+      let key = if sd = [] && Dom.attr n "style" = None then Some (ids rules, ids again, parent.color, parent.color_a) else None in
+      let known = match key with
+        | Some k -> (match Mutex.protect vmemo_lock (fun () -> Hashtbl.find_opt vmemo k) with
+            | Some (c, v) when c == s.custom -> Some v
+            | _ -> None)
+        | None -> None in
+      match known with
+      | Some v -> s.vis <- v
+      | None ->
+        let colour (d : Css.decl) =
+          d.name = "color" || d.name = "background" || d.name = "background-color"
+          || (String.starts_with ~prefix:"border" d.name
+              && not (List.exists (fun x -> String.ends_with ~suffix:x d.name) [ "-radius"; "-width"; "-style"; "-collapse"; "-spacing" ])
+              && not (String.starts_with ~prefix:"border-image" d.name)) in
+        let colours rules = List.filter colour (sd @ decls_of ix n rules) in
+        (* (each property's last declaration: the one that wins) *)
+        let winners ds =
+          let rec go seen acc = function
+            | [] -> acc
+            | (d : Css.decl) :: r -> if List.mem d.name seen then go seen acc r else go (d.name :: seen) (d :: acc) r in
+          go [] [] (List.rev ds) in
+        let vds = colours (List.filter (fun r -> not (List.memq r ix.linkish)) rules @ again) in
+        let same = try List.for_all2 ( == ) (winners vds) (winners (colours rules)) with Invalid_argument _ -> false in
+        let v =
+          if same then None
+          else begin
+            (* (its own style the base, its colours as its parent's: only
+               they are cascaded again) *)
+            let base = copy s in
+            base.color <- parent.color; base.color_a <- parent.color_a; base.background <- Argb.transparent;
+            Array.fill base.border_color 0 4 Argb.none;
+            let v = cascade ~base ~is_root parent vds in
+            Some { v_color = v.color; v_bg = Argb.rgb v.background; v_border = rgbs v.border_color }
+          end in
+        Option.iter (fun k -> Mutex.protect vmemo_lock (fun () -> Hashtbl.replace vmemo k (s.custom, v))) key;
+        s.vis <- v
+    end else (match parent.vis with
+        | Some pv when s.color = parent.color ->
+          s.vis <- Some { v_color = pv.v_color; v_bg = Argb.rgb s.background; v_border = rgbs s.border_color }
+        | _ -> ()) in
   let size (n : Dom.node) = Option.value (Hashtbl.find_opt sizes n.id) ~default:max_int in
   let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
@@ -4014,7 +4116,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      let qr = if !profiling then !prof_clock () else 0. in
                      let w0 = if !profiling then Gc.minor_words () else 0. in
                      let parent = List.hd !stack in
-                     let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+                     let sd = scoped_decls n and nix = index_for n in
+                     let rules = matched_rules ~filter nix n in
+                     let decls = sd @ decls_of nix n rules in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
                      (* (blockified as the walk's own cascade is: a flex
                         item's style else differed from its kept one at each
@@ -4022,6 +4126,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                         page, 700 elements, at each change :has() rechecks) *)
                      let fresh = cascade ~item:true ~is_root parent decls in
                      if in_closed_details n then fresh.display <- None_;
+                     visited_colours ~filter ~ix:nix ~sd ~rules n fresh parent ~is_root;
                      let r = not (same_style old fresh) in
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
@@ -4064,11 +4169,14 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
-      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+      let sd = scoped_decls n and nix = index_for n in
+      let rules = matched_rules ~filter nix n in
+      let decls = sd @ decls_of nix n rules in
       let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
       if in_closed_details n then s.display <- None_;
+      visited_colours ~filter ~ix:nix ~sd ~rules n s parent ~is_root;
       (* (in the top layer, a fullscreen element: blockified, contents a
          block's; CSS Position 4) *)
       if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
@@ -4207,7 +4315,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let full_n = match prev with
     | Some ((ps : styles), _, _) when skip -> ps.full_n
     | _ -> Hashtbl.length table in
-  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n }
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n; vgen }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 
