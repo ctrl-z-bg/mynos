@@ -445,12 +445,21 @@ let () =
       end;
       let live = Hashtbl.fold (fun _ n acc -> n :: acc) st.nodes [] in
       let nodes = live @ ghosts st in
-      (* the rows: the wheel over one scrolls it sideways; a step of a
-         recording scrolls them to show its processes *)
+      (* the rows: the wheel over one scrolls it sideways, and so does a
+         click on its arrow at an end (a page; the click taken, not the
+         box under the arrow's); a step of a recording scrolls them to
+         show its processes *)
       List.iter (fun layer ->
           let r = row_index layer in
           if ui.Gui.wheel <> 0 && Gui.hovered ui left (row_y layer) (right - left) (row_h layer) then
             st.shift.(r) <- st.shift.(r) + 56 * ui.Gui.wheel;
+          let tab_hit x = ui.Gui.clicked && Gui.hovered ui x (row_y layer) 14 (row_h layer) in
+          let page = max 56 (right - left - 56) in
+          if st.shift.(r) > 0 && tab_hit left then begin
+            st.shift.(r) <- st.shift.(r) - page; ui.Gui.clicked <- false
+          end else if st.shift.(r) < max_shift layer nodes && tab_hit (right - 14) then begin
+            st.shift.(r) <- st.shift.(r) + page; ui.Gui.clicked <- false
+          end;
           st.shift.(r) <- max 0 (min (max_shift layer nodes) st.shift.(r)))
         [ Programs; Services; Drivers ];
       if st.step >= 0 && st.step < Array.length st.steps then
@@ -842,7 +851,7 @@ let () =
          line 2 ~colour:Gui.muted "A new process appears outlined; one that ends fades away. \
                                    Click a box, the kernel or a device for what it is.";
          line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (bytecode, on \
-                                   ocamlrun) or C (native). A row too long scrolls: the wheel.";
+                                   ocamlrun) or C (native). A row too long scrolls: the wheel, or its arrows.";
          line 3 ~colour:Gui.muted "A recording (the field: a file to Open, or a command to \
                                    Record; Files: choose one) is replayed here step by step.");
       (* the file picker, over the rest *)

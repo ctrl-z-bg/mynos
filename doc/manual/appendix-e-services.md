@@ -803,7 +803,8 @@ plugged in becomes its card (its MAC address, its interrupt, DHCP).
 `soundd` (`services/sound/soundd.c`, C, 2026, a `driver`), registered as
 `sound`. It drives a Sound Blaster 16 at `0x220` (QEMU's `-device sb16`,
 which `run-demo.sh` adds; v86 has one), IRQ 5, 16-bit DMA on channel 5;
-without the card it logs it at boot and ends with code 0. The card reads
+without a card it logs it at boot and ends with code 0, unless the
+machine has USB: then it stays for a USB speaker (below). The card reads
 its samples from the kernel's **DMA area**: 64 KB of RAM below 16 MB on a
 64 KB boundary, as ISA DMA requires, chosen at boot where the bootloader
 put nothing and mapped for a driver by call 29 (appendices A and B).
@@ -843,6 +844,11 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 14 | `input` (safe) | `U` | `(rate:I,channels:I,recorder:I)`: the microphone's (0 and 0: none), and the process that records (0: none) |
 | 15 | `record` | `rate:I` (8000–96000) | `I`: a recording, one program at a time; `stop` ends it |
 | 16 | `read` | `(stream:I,frames:I)` | `(samples:S,lost:I)`: its next frames, waited for (a second's at most), and how many were lost before them |
+| 17 | `source` | `(rate:I,channels:I,frames:I)`, then a ring | `I`: a microphone another service drives (`uaudiod`), filled while its header's `wanted` is 1 |
+| 18 | `wanted` | `(source:I,known:I)` | `I`: waits until whether its frames are wanted is no longer as known |
+| 19 | `withdraw` | `source:I` | `U`: a source or sink unplugged |
+| 20 | `input_volume` | `level:I` (0–100, -1 asks) | `I`: the microphone's level |
+| 21 | `sink` | `frames:I`, then a ring | `I`: an output another service drives (`uaudiod`: a USB speaker), which soundd fills with the mix |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -857,6 +863,16 @@ A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
 program at a time, which `input` names to anyone who asks; the card's
 input runs only meanwhile. `soundd` keeps the last two seconds not read
 yet (`record`, chapter 13).
+
+A **USB speaker or headset** (`uaudiod`, started by `devd` when one is
+plugged in; `doc/decisions/usb.md`, choice 5) offers `soundd` an output,
+a `sink`: a ring that `soundd` keeps 40 ms of the mix ahead in, at
+44100 Hz, which `uaudiod` takes at the device's pace, resamples to its
+rate and sends a packet a millisecond. The last one plugged in plays;
+the card plays silence meanwhile, and the mix again once it is
+unplugged. A microphone is offered the other way, as a `source`. On a
+machine with USB but no card of its own, `soundd` stays and mixes at
+the clock's pace, for nobody, until a USB speaker comes.
 
 **mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
 plays media (`doc/decisions/media.md`). A program opens a **session** for

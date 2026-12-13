@@ -4537,3 +4537,24 @@ added. Tried on the Pi 500.
 
 **Lesson.** A row laid out by counting on a few items needs a rule for
 many.
+
+## 2026-12-13 — zt run: "the msx package is not installed", with msx there
+
+**Symptom.** On the owner's Pi 500 (2.1), `zt run` said the msx package
+was not installed; msx was installed and ran by itself. The same for
+the Spectrum's zx48 and zx128.
+
+**Diagnosis.** zt starts an emulator as its command does, through
+/usr/local/bin/PROGRAM.opt or PROGRAM.byte: an OCaml package, optimized
+or not. On a Pi, 2.1's msx and zxspectrum are native packages:
+/usr/local/bin/msx is a script whose `#!` names
+/usr/local/pkg/msx/bin/msx, and neither file zt looked for exists.
+
+**Fix.** zt_emu.ml: with neither, the command's `#!` line names the
+program (not ocamlrun), started as the others: [program; script;
+args], the script's name telling msx from msx2, zxspectrum from zx128.
+Tried on the Pi 500: zeta 0.10's sources with this file, optimized
+there (`pkg optimize -u zeta`, then `pkg optimize zeta`).
+
+**Lesson.** A program that starts another should start it as its
+command does, whatever the command is.

@@ -2600,3 +2600,30 @@ is as well as a PC's).
 **Lesson.** A display setting is checked on a display: the log said the
 buffer existed, the screen said otherwise. A 32-bit pixel's top byte is
 not always padding.
+
+## 2026-12-13 — The access point dropped an idle MyNOS every 64 s
+
+**Symptom.** On the owner's network the Pi 500's Wi-Fi went down every
+64 s ("disconnected (event 6, reason 3)") and wifid joined again 3 s
+later, over and over; the Zero 2 W had had it too (2026-12-11). A long
+copy was never cut.
+
+**Diagnosis.** The deauthentications came only while the link was idle:
+none in 20 minutes of scp, then every 64 s again. A trace of the frames
+in and out, logged at the deauthentication, showed the 20 s before it:
+only the network's broadcasts in (ARP for other hosts, DHCP, a NAS's
+announcements), nothing to us, and nothing out at all.
+
+**Cause.** A MyNOS with nothing to say sent no frame, and this access
+point (a repeater, it seems) drops a station silent for about a minute.
+Broadcom's own driver, bcmdhd, sets a keep-alive in the firmware
+(mkeep_alive: a null data frame every 55 s); wifid set none.
+
+**Fix.** wifid sets mkeep_alive before its first join: version 1, the
+fixed part 11 bytes, 20 s, no payload (a null data frame); the firmware
+keeps it across associations. The trace stays: at a deauthentication,
+the last 20 s of frames go to wifid's log. On the Pi 500: no deauth in
+6 minutes idle (five before).
+
+**Lesson.** A link that drops only when idle wants something sent, not
+something answered: look at what goes out, not only at what comes in.

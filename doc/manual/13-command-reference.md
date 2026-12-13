@@ -1512,7 +1512,9 @@ display/1, appendix E.14) and writes it to `FILE` (`/tmp/screen.png`),
 after `-d` seconds if given; with `-c`, on the clipboard instead, to paste
 (in Files: a new file). 8-bit RGB, not compressed (2.3 MB at
 1024x768). While it reads, the top bar says SHARED. Outside the
-graphical session it says so and ends with status 1.
+graphical session it says so and ends with status 1. In the graphical
+session the Print Screen key does the same, into
+`/home/user/screenshot-YYYYMMDD-HHMMSS.png` (the time in UTC).
 
 **Example**
 

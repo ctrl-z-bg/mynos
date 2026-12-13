@@ -1794,14 +1794,15 @@ let source = {js|
   // the parse ended (Ariadne): interactive, while defer scripts run
   // a CSS animation's event on its element (CSS Animations 3), as the
   // window's restyle met it
-  g[$animationEvent] = function (h, type, name, elapsed) {
+  g[$animationEvent] = function (h, type, name, elapsed, pseudoElement = "") {
     const el = one(D("node", h));
     if (!el) return;
     // (a transition's: a TransitionEvent, its propertyName the property)
     if (type.startsWith("transition"))
-      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed }));
+      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed, pseudoElement }));
     else
-      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed }));
+      // (a ::before's or ::after's: at its element, its pseudoElement named)
+      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed, pseudoElement }));
   };
   g[$parseEnded] = function () {
     // (the parser changed the tree since its last script: the reads kept
@@ -1989,7 +1990,7 @@ let source = {js|
     }
     getPropertyValue(p) {
       p = normProperty(p);
-      if (this[$computed]) return supportedProperty(p) ? (D("computed", this[$computed][$h], p)[0] || "") : "";
+      if (this[$computed]) return supportedProperty(p) ? (D("computed", this[$computed][$h], p, this[$pseudo] || "")[0] || "") : "";
       const d = this[$decls]().find(x => x.name === p); return d ? d.value : "";
     }
     getPropertyPriority(p) {
@@ -15858,7 +15859,14 @@ let source = {js|
   // getComputedStyle: the cascade's computed values (the browser's)
   g.getComputedStyle = function (el, pseudo) {
     if (!isElementObject(el)) throw new TypeError("getComputedStyle: not an Element");
-    return declarationBlock({ [$computed]: el, [$readonly]: true });
+    // (CSSOM: a ::before's or ::after's style, :before and :after their
+    // old names; another that begins with a colon, one Ariadne has no style
+    // for or one that does not parse: an empty block; none, or another
+    // string: the element's)
+    const pe = pseudo === undefined || pseudo === null ? "" : String(pseudo).toLowerCase();
+    const which = pe === "::before" || pe === ":before" ? "before" : pe === "::after" || pe === ":after" ? "after" : "";
+    if (!which && pe.startsWith(":")) return declarationBlock({ [$readonly]: true });
+    return declarationBlock({ [$computed]: el, [$readonly]: true, [$pseudo]: which });
   };
   g.CSSStyleDeclaration = CSSStyleDeclaration;
   // matchMedia: a MediaQueryList, its query evaluated by the cascade's own

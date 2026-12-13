@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-12
+Last updated: 2026-12-13
 
 ---
 
@@ -5047,3 +5047,23 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-13** — sysmonitor 1.4: the file systems in rows, clear of a
   Pi's line (2.1's five mounts ran over each other on the owner's Pi
   500; JOURNAL-apps).
+- **2026-12-13** — wifid: the firmware's keep-alive (a null frame every
+  20 s, as bcmdhd): an idle Pi was deauthenticated every 64 s by the
+  owner's access point (mynos-lm9z.16 closed); at a deauthentication the
+  last 20 s of frames go to the log.
+- **2026-12-13** — next into main (4ccc683d), after the whole suite on
+  it, one architecture at a time: i386 419/419, aarch64 455/455, x86_64
+  420 and 1 failed (the contract net, mynos-0ffz: a timing flake, seen
+  on x86_64 alone too). The three at once on this machine failed 8, 14
+  and 17 checks by timing (spawn, the graphical session, sh's Ctrl-Z,
+  the fence's approve), all passing alone.
+- **2026-12-13** — zt run starts a native package's emulator (2.1's msx
+  and zxspectrum on a Pi) through its command's #! line: it said the
+  package was not installed (JOURNAL-apps). Not published: zeta's next
+  version carries it.
+- **2026-12-13** — The System window: a click on a row's arrow scrolls it
+  by a page (it did nothing; only the wheel scrolled), seen on the
+  owner's Pi 500 (JOURNAL).
+- **2026-12-13** — Print Screen in the graphical session: a screenshot
+  in /home/user (consoled sends it to displayd as CSI 57361 u; elsewhere
+  the key is what it was). Manual's SCREENSHOT; JOURNAL.

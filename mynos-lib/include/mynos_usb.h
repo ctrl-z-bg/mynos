@@ -19,6 +19,14 @@
  * is a power of 2; each side reads the other's counter with acquire and
  * writes its own with release.
  *
+ * An OUT endpoint's (a speaker's): the class driver writes each packet so
+ * (framed, below), usbd reads them. If the device has a feedback endpoint
+ * (an asynchronous one: its own clock), usbd reads it too and puts its
+ * last value in the header: the frames a millisecond (full speed: 10.14
+ * fixed point, 3 bytes) or a microframe (high speed: 16.16, 4 bytes; some
+ * devices send it a millisecond's) the device plays, which the driver
+ * then sends, so that neither side runs dry nor over.
+ *
  * A framed stream's (usb/1's stream with packet -1: a camera's, whose
  * packets each begin with a header of their own): each packet is a
  * 4-byte header, little-endian, its length in the low 16 bits and
@@ -39,7 +47,9 @@ struct mynos_usb_ring_header {
   unsigned int lost;             /* packets lost or failed: silence in their place */
   unsigned int dropped;          /* bytes that found the ring full */
   unsigned int ended;            /* 1: the stream is over (stopped, or unplugged) */
-  unsigned int pad0[2];
+  unsigned int feedback;         /* an OUT stream's: its feedback endpoint's last value,
+                                    as the device sent it (little-endian, 3 or 4 bytes) */
+  unsigned int feedback_info;    /* its bytes (bits 0-3), and how many came (8-31) */
   unsigned int read;             /* bytes taken, mod 2^32 */
   unsigned int pad1[7];
 };

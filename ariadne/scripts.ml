@@ -691,13 +691,21 @@ let geometry_of s : Dom_api.geometry =
                   Some (inter own up) in
           Hashtbl.replace memo key r; r in
     List.map (fun (n : Dom.node) -> above n.parent (pos_of n)) ns in
-  let computed n prop =
+  let computed pseudo n prop =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
     freshen s ~age:0.016 n;
     let styles = styled_now s in
-    let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
-    match Style.get styles n with
+    (* (a ::before's or ::after's: its box's when it has one, else what it
+       would inherit, its content none; its sizes auto) *)
+    let box n = if pseudo <> None then None else let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
+    let style = match pseudo with
+      | None -> Style.get styles n
+      | Some w ->
+        (match Style.pseudo styles n w with
+         | Some (st, _) -> Some st
+         | None -> Option.map (fun p -> let st = Style.inherit_from p in st.Style.content <- None; st) (Style.get styles n)) in
+    match style with
     | None -> ""
     | Some st ->
       let w_ = lazy (match box n with Some r -> r.rw | None -> 0) in
@@ -868,6 +876,11 @@ let geometry_of s : Dom_api.geometry =
         (match Style.Smap.find_opt p st.custom with
          | Some v -> (match Style.substitute st.custom 0 v with Some v -> String.trim (Css.to_string v) | None -> "")
          | None -> "")
+      (* (an element's: normal; a ::before's or ::after's without one: none) *)
+      | "content" ->
+        (match st.content with
+         | Some v -> String.trim (Css.to_string v)
+         | None -> if pseudo = None then "normal" else "none")
       (* the others: as cascaded (or animated), else the initial value *)
       | p ->
         (match List.assoc_opt p st.extra with
@@ -1386,9 +1399,10 @@ let key s ~kind k ~repeat =
 
 (* a CSS animation's event (CSS Animations 3: animationstart, iteration,
    end) on its element *)
-let animation_event s (n : Dom.node) typ name elapsed =
+let animation_event ?pseudo s (n : Dom.node) typ name elapsed =
   let h = Dom_api.handle s.dom n in
-  ignore (eval s ~name:typ ~entry:"__animationEvent" (Printf.sprintf "[%S, %S, %S, %g]" h typ name elapsed));
+  let pe = match pseudo with Some w -> "::" ^ w | None -> "" in
+  ignore (eval s ~name:typ ~entry:"__animationEvent" (Printf.sprintf "[%S, %S, %S, %g, %S]" h typ name elapsed pe));
   refresh_pending s
 
 (* the timers due within [ms] *)

@@ -47,6 +47,7 @@ type _ request =
           longer [known]: 1 or 0 *)
   | Withdraw : int -> unit request      (** the source unplugged *)
   | Input_volume : int -> int request
+  | Sink : int -> int request          (** an output a driver offers (a USB speaker): frames *)
       (** the microphone's level, 0 to 100 (-1: unchanged): the one in use *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

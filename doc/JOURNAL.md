@@ -5450,3 +5450,40 @@ sysmonitor); the System window matches a recording by the kernel's name.
 **Lesson.** A name can be two things, what a process is and what it is
 shown as; the first decides who gets a secret and must not be the
 program's to choose.
+
+## 2026-12-13 — The System window's row arrows did nothing
+
+**Symptom.** On the owner's Pi 500 the System window's Services and
+Drivers rows had more boxes than fitted, a blue tab with an arrow at the
+right end; a click on it did nothing (it selected the box under it).
+
+**Diagnosis.** The arrow tabs were drawn as a sign that the row scrolls,
+and only the mouse wheel scrolled it: the tab had no click of its own,
+and the click went on to the boxes' loop.
+
+**Fix.** gui/system.ml: a click on a row's arrow scrolls it by a page
+that way, and the click is taken (ui.clicked cleared) before the boxes
+see it; the help says "the wheel, or its arrows". Tried on the Pi 500.
+
+**Lesson.** What looks like a button gets clicked: draw an arrow, make
+it work.
+
+## 2026-12-13 — The Print Screen key: a screenshot
+
+**Symptom.** The owner asked for a key: a screenshot was the
+`screenshot` command only, typed in a terminal (`-d 5` to get the
+window wanted in front first).
+
+**Diagnosis.** Print Screen (set 1's E0 37, a USB keyboard's usage 0x46,
+which usbd turns into it) reached consoled, which knew no such key: it
+became keymap_translate(0x37), the keypad's asterisk, for every reader.
+
+**Fix.** consoled: E0 37 pressed, for a reader of releases (displayd),
+is kitty's CSI 57361 u; for the others it stays what it was. displayd:
+on it, /bin/screenshot.byte (a viewer of display/1) writes
+/home/user/screenshot-YYYYMMDD-HHMMSS.png (UTC), and the log says so.
+The manual's SCREENSHOT says it. Tried on the owner's Pi 500.
+
+**Lesson.** A key the console did not know was not dead: it typed
+something else. Give it a meaning where one is wanted, and leave the
+others' as it was.
