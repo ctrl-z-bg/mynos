@@ -115,7 +115,7 @@ var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
 const VAULT = 2                          # steps each of the seven pictures over him
 const PASS = 7                           # steps the Minotaur runs on under him
-const BACKT = 90                         # steps his back is turned (time to reach it and strike)
+const BACKT = 64                         # steps his back is turned (to reach it and strike: about 1 s, the owner's)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
 # how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 15))
