@@ -42,10 +42,16 @@ driver sdhcid
 # the USB (usbd: keyboards and mice on an xHCI; a Pi 4's or 400's, QEMU's
 # qemu-xhci), after consoled's keys service
 driver usbd
+# the USB devices' drivers (devd: each started when a device it drives is
+# plugged in, stopped 30 s after the last one went, by its rules,
+# devices.rc; doc/decisions/usb.md, choice 9): no privilege; without USB it
+# ends at once. Here, not later: a Pi started from USB has its disk on a
+# drive (umsd)
+start devd.byte
 # USB drives, sticks and card readers (umsd: through usbd, each medium a
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
-# disk; doc/decisions/usb.md): no privilege; without USB it ends
-start umsd
+# disk; doc/decisions/usb.md): no privilege; started by devd (manual)
+manual umsd
 start fatfs.byte
 # the keeper of /etc/secrets (secretsd: keys and passwords to the programs
 # its rules name; mynos-ewyy.7), before the programs that read them
@@ -99,16 +105,15 @@ start telegramd.byte
 # their pids
 driver timed.byte
 # USB microphones (uaudiod: through usbd, offered to soundd;
-# doc/decisions/usb.md): no privilege; last, so that the other programs keep
-# their pids; without USB it ends at once
-start uaudiod
+# doc/decisions/usb.md): no privilege; started by devd (manual)
+manual uaudiod
 # USB cameras (uvcd: through usbd, the service camera, which mediad opens;
-# doc/decisions/usb.md): no privilege; last; without USB it ends at once
-start uvcd
+# doc/decisions/usb.md): no privilege; started by devd (manual)
+manual uvcd
 # game controllers (hidpadd: HID joysticks and pads through usbd, the
-# service gamepad; doc/decisions/usb.md): no privilege; last; without USB
-# it ends
-start hidpadd
+# service gamepad; doc/decisions/usb.md): no privilege; started by devd
+# (manual), it ends when what it was started for is not a controller
+manual hidpadd
 # a Raspberry Pi's clock, temperature and throttling (pistatd: from its
 # firmware, the service pistat, for System Monitor and pistatd show):
 # a driver (the mailbox); last; elsewhere it ends at once
@@ -129,8 +134,8 @@ driver i2chid
 # (not /home/user: fatfs does not look for it; mynos-gx3x.4)
 driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
-# there is no other (mynos-gx3x.3)
-start ucdcd
+# there is no other (mynos-gx3x.3): started by devd (manual)
+manual ucdcd
 # a PC's Intel Wi-Fi, the Wireless-AC 3165 (iwmd: OpenBSD's iwm, its firmware
 # from /usr/local/firmware/wifi; mynos-gx3x.8); without one it ends at once
 driver iwmd

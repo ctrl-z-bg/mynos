@@ -237,6 +237,49 @@ model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:
   keyboard on a Pi 3 B needs splits; on a Zero, plugged into the port
   through an OTG adapter, it does not.
 
+### 9. A driver runs while its device is there: `devd` (mynos-e35k.16)
+
+The owner, 2026-12-13: "start on plug, kill on unplug", not a resident
+daemon for every possible device. Before, init started every class
+driver at boot (umsd, uaudiod, uvcd, hidpadd, ucdcd), and each waited
+for a device of its kind that most machines never see: five processes on
+a Pi 500 with nothing but its keyboard.
+
+- **devd**, an ordinary process (no privilege), in init.rc's first phase
+  (a Pi started from USB needs umsd before its disk): it waits on usb/1's
+  `changed` (no polling), and matches each device's interfaces against
+  its rules, `/sbin/devices.rc`:
+
+      usb 8/6/0x50 umsd
+      usb 2/6 2/2/0xFF 0xE0/1/3 0xEF/4/1 ucdcd
+
+  a class, subclass, protocol (the last two may be left out). An
+  interface matches if nobody holds it, in the configuration in use, or
+  in another the device may be set to (`configuration at`: an Ethernet
+  adapter's ECM is often in its second).
+- **Started** through init (supervisor/1's `start`, as `service start`):
+  the drivers stay init.rc's, declared `manual`, so init still says what
+  runs, with what privilege, and restarts one that crashes. A `manual`
+  service of the system is not essential (init: it can be stopped), and
+  init's first phase starts only what starts at boot.
+- **Stopped** (`stop`) 30 s after the last device it matched went: a
+  drive that resets comes back within 15 s and umsd serves it under its
+  old name (choice 6). Only what devd started: one turned on at boot in
+  `/etc/services` stays.
+- **A driver may end by itself** when what it was started for is not
+  its: hidpadd, started for any HID interface usbd leaves (a keyboard's
+  media keys are one), ends when it drives no controller. devd does not
+  start it again for that device (a device plugged in again has another
+  number).
+- **One devd for every class**, a driver per kind of device, not per
+  device: umsd numbers its drives (usb0, usb1), uaudiod offers soundd
+  each microphone. A package that brings a class driver (mynos-e35k.11)
+  will bring its rule.
+
+Not here: the machine's own devices (PCI, a Pi's), whose drivers need
+the `io` privilege, which init gives at boot only; which of them to start
+is init's to know at boot (mynos-e35k.17).
+
 ## Order of work, and how each step is tested
 
 1. `usb/1` without streams, and `usb`, a command that lists the devices.
