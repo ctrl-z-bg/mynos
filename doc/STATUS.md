@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-12
+Last updated: 2026-12-13
 
 ---
 
@@ -5051,3 +5051,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   20 s, as bcmdhd): an idle Pi was deauthenticated every 64 s by the
   owner's access point (mynos-lm9z.16 closed); at a deauthentication the
   last 20 s of frames go to the log.
+- **2026-12-13** — next into main (4ccc683d), after the whole suite on
+  it, one architecture at a time: i386 419/419, aarch64 455/455, x86_64
+  420 and 1 failed (the contract net, mynos-0ffz: a timing flake, seen
+  on x86_64 alone too). The three at once on this machine failed 8, 14
+  and 17 checks by timing (spawn, the graphical session, sh's Ctrl-Z,
+  the fence's approve), all passing alone.
