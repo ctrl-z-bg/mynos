@@ -1,0 +1,24 @@
+; Zeta's tones, one after another: lyre, harp, guitar, banjo, harpsichord, piano, bass, pizzicato, marimba, xylophone, bell, musicbox, organ, accordion, reed, flute, brass, strings, pad
+loop: no
+
+A: T100 V12 L8
+A: @lyre O4 C E G >C E C< G E C2
+A: @harp O4 C E G >C E C< G E C2
+A: @guitar O4 C E G >C E C< G E C2
+A: @banjo O4 C E G >C E C< G E C2
+A: @harpsichord O4 C E G >C E C< G E C2
+A: @piano O4 C E G >C E C< G E C2
+A: @bass O2 C E G >C< G E C4 C2
+A: @pizzicato O4 C E G >C E C< G E C2
+A: @marimba O4 C E G >C E C< G E C2
+A: @xylophone O4 C E G >C E C< G E C2
+A: @bell O4 C E G >C E C< G E C2
+A: @musicbox O4 C E G >C E C< G E C2
+A: @organ O4 C E G >C E C< G E C2
+A: @accordion O4 C E G >C E C< G E C2
+A: @reed O4 C E G >C E C< G E C2
+A: @flute O4 C E G >C E C< G E C2
+A: @brass O4 C E G >C E C< G E C2
+A: @strings O4 C2 E2 G2 >C2<
+A: @pad O4 C2 E2 G2 >C2<
+

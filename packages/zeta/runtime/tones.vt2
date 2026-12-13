@@ -1,22 +1,156 @@
-; Zeta's tones (mynos-4zav.28): Vortex Tracker II's samples, as its text
+; Zeta's tones (mynos-4zav.28, .29): Vortex Tracker II's samples, as its text
 ; modules write them, for `@name` in a song's MML (mml.ml). A song's file
 ; may have its own ([Sample name] sections), over these. Zeta plays their
 ; volume (the amplitude and its slides; the tone on, no noise, no tone
-; offset, no envelope), worked out by the compiler at the volumes the
-; songs play them: only those a song plays go in its program.
+; offset, no envelope: drums, a distorted guitar, vibrato need more of
+; the player, not yet), worked out by the compiler at the volumes the
+; songs play them: only those a song plays go in its program, a few
+; bytes each. Zeta's own: `*N` after a line (that line N frames), and
+; `release R at V` (the last R ticks of a note not tied at volume V; none
+; by default: the note to its end).
 
-; a plucked string (a lyre): the note's volume, then a step down every
-; ten frames (one AY step every 9 ticks at V8 and T60), to silence in three
-; seconds; its last two ticks at 2 (Knossos's labyrinth, mynos-4zav.28)
+; a plucked lyre: the note, then a step down every ten frames (a fifth of
+; a second), silent in three seconds; its last two ticks at 2 (Knossos's
+; labyrinth)
 [Sample lyre]
 release 2 at 2
-Tne +000_ +00_ F_ L
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
-Tne +000_ +00_ F_
+Tne +000_ +00_ F_ L *9
 Tne +000_ +00_ F-
+
+; a harp: bright, a step down every six frames
+[Sample harp]
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ F_ L *5
+Tne +000_ +00_ F-
+
+; a nylon guitar: two frames bright, a step under, then a step down every
+; nine frames
+[Sample guitar]
+release 1 at 0
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ E_ L *8
+Tne +000_ +00_ E-
+
+; a banjo: a sharp pluck, a step down every four frames
+[Sample banjo]
+Tne +000_ +00_ F_ L *3
+Tne +000_ +00_ F-
+
+; a harpsichord: a quill's pluck, two frames, then a step down every eight
+[Sample harpsichord]
+release 1 at 0
+Tne +000_ +00_ F_
+Tne +000_ +00_ E_
+Tne +000_ +00_ D_ L *7
+Tne +000_ +00_ D-
+
+; a piano: the hammer (two frames), a quick fall of two steps, then a step
+; down every sixteen frames; the damper at the note's end
+[Sample piano]
+release 1 at 0
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ E_ *2
+Tne +000_ +00_ D_ *2
+Tne +000_ +00_ D_ L *15
+Tne +000_ +00_ D-
+
+; an electric bass, fingered: three frames full, then a step down every
+; twenty-four frames; the note stopped at its end
+[Sample bass]
+release 1 at 0
+Tne +000_ +00_ F_ *3
+Tne +000_ +00_ E_ L *23
+Tne +000_ +00_ E-
+
+; strings plucked: a step down every three frames, gone in under a second
+[Sample pizzicato]
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ E_ L *2
+Tne +000_ +00_ E-
+
+; a marimba: a soft mallet, a step down every two frames
+[Sample marimba]
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ D_ L
+Tne +000_ +00_ D-
+
+; a xylophone: a hard mallet, short, a step down every frame
+[Sample xylophone]
+Tne +000_ +00_ F_ *2
+Tne +000_ +00_ C- L
+
+; a bell, a glockenspiel: struck, ringing long, a step down every twenty
+; frames
+[Sample bell]
+Tne +000_ +00_ F_ *3
+Tne +000_ +00_ D_ L *19
+Tne +000_ +00_ D-
+
+; a music box: a tine, a step down every seven frames
+[Sample musicbox]
+Tne +000_ +00_ E_ L *6
+Tne +000_ +00_ E-
+
+; an organ: on at once, held, off at once
+[Sample organ]
+release 1 at 0
+Tne +000_ +00_ F_ L
+
+; an accordion: a quick swell in, held with a slight tremolo (the bellows)
+[Sample accordion]
+release 1 at 0
+Tne +000_ +00_ B_
+Tne +000_ +00_ D_
+Tne +000_ +00_ F_ L *6
+Tne +000_ +00_ E_ *6
+
+; a reed, a clarinet or an oboe: two frames to speak, held
+[Sample reed]
+release 1 at 0
+Tne +000_ +00_ C_
+Tne +000_ +00_ E_
+Tne +000_ +00_ F_ L
+
+; a flute: a breath in (four frames), held with a slow tremolo
+[Sample flute]
+release 1 at 0
+Tne +000_ +00_ 9_
+Tne +000_ +00_ C_
+Tne +000_ +00_ D_
+Tne +000_ +00_ E_
+Tne +000_ +00_ F_ L *10
+Tne +000_ +00_ E_ *8
+
+; brass, a trumpet or a horn: blown in (three frames), held
+[Sample brass]
+release 1 at 0
+Tne +000_ +00_ A_
+Tne +000_ +00_ D_
+Tne +000_ +00_ E_
+Tne +000_ +00_ F_ L
+
+; strings bowed: a slow swell in (a third of a second), held
+[Sample strings]
+Tne +000_ +00_ 6_ *2
+Tne +000_ +00_ 7_ *2
+Tne +000_ +00_ 8_ *2
+Tne +000_ +00_ 9_ *2
+Tne +000_ +00_ A_ *2
+Tne +000_ +00_ B_ *2
+Tne +000_ +00_ C_ *2
+Tne +000_ +00_ D_ *2
+Tne +000_ +00_ E_ *2
+Tne +000_ +00_ F_ L
+
+; a pad: a slow swell in (over a second), held, swaying a step every half
+; second
+[Sample pad]
+Tne +000_ +00_ 3_ *6
+Tne +000_ +00_ 5_ *6
+Tne +000_ +00_ 7_ *6
+Tne +000_ +00_ 9_ *6
+Tne +000_ +00_ B_ *6
+Tne +000_ +00_ D_ *6
+Tne +000_ +00_ E_ *6
+Tne +000_ +00_ F_ L *25
+Tne +000_ +00_ E_ *25
