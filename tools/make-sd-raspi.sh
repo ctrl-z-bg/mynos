@@ -202,6 +202,8 @@ for n in names:
 PY
     pkgs_ready=yes
 fi
+# a MyNOS disk's folders (tools/disk-folders.sh's: mynos-ewyy.2)
+disk_folders="etc etc/secrets home home/user var var/log var/trace var/cache local local/bin local/pkg"
 if [ -d "$out" ]; then
     [ -f "$out/start4.elf" ] || [ -f "$out/kernel8.img" ] ||
         { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
@@ -233,8 +235,6 @@ fi
 # 0x0C) from 1 MB to the end, formatted in place (mkfs.fat --offset; the
 # image is sparse: nothing of its 2 GB copied); mtools reach it at 1 MB
 size_mb=${SIZE_MB:-2048}
-# a MyNOS disk's folders (tools/disk-folders.sh's: mynos-ewyy.2)
-disk_folders="etc etc/secrets home home/user var var/log var/trace var/cache local local/bin local/pkg"
 mt() { if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@" </dev/null
        else "$root/tools/in-container.sh" dev "$@" </dev/null; fi; }
 mkdir -p "$(dirname "$out")"

@@ -5026,3 +5026,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
   utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
   b5308e2). Process identity for the secrets analysed: mynos-ga6n.
+- **2026-12-13** — `tools/make-sd-raspi.sh`: a card's folder (an update,
+  or an empty FAT partition with an empty `kernel8.img` on it) works
+  again: the disk's folders were named after their first use, and
+  `set -u` stopped the script ("disk_folders: unbound variable"); found
+  making a Pi 500's card.
