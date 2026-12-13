@@ -117,6 +117,26 @@ LABRYS = ["................",
           "...KK..KK..KK...",
           ".......KK......."]
 T['labrys_l'] = [r[:8] for r in LABRYS]; T['labrys_r'] = [r[8:] for r in LABRYS]
+# the Minotaur's snort (the owner's, mynos-4zav.33): a puff at his
+# nostril, then a cloud there (the puff drifting a cell on), white ('W':
+# not BRIGHT, the clay as it is), each about as wide either way (drawn
+# so as he faces either side)
+T['puff_a'] = ["........",
+               "........",
+               "....W...",
+               "..WW.W..",
+               ".WWWWW..",
+               "..WWW.W.",
+               "...W....",
+               "........"]
+T['puff_b'] = ["...W.W..",
+               "..WWWWW.",
+               ".WWWWWWW",
+               "WWWWWWW.",
+               ".WWWWWWW",
+               "WWWWWWW.",
+               ".W.WWW..",
+               "....W..."]
 names = list(T)
 with open(os.path.join(out, 'tiles.txt'), 'w') as f:
     f.write(' '.join(T[n][0] for n in names) + '\n')

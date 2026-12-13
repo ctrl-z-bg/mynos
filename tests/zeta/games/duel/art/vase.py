@@ -29,7 +29,12 @@ def quarter():
     deep = [byte(y, col) for y in range(32) for col in (2, 3)]
     assert all(byte(y, col) == 0 for y in range(32, 96) for col in (2, 3)), 'deeper than 2 cells past line 31'
     assert all(byte(y, col) == 0 for y in range(96) for col in (4, 5)), 'deeper than 4 cells'
-    return q + deep
+    # (from line 46 on the same 4 lines again: rows 46-49 kept, fight.zt's
+    # vase_frame going back over them; 92 bytes of the home's spared)
+    assert all(q[2 * y:2 * y + 2] == q[2 * (46 + (y - 46) % 4):2 * (46 + (y - 46) % 4) + 2] for y in range(50, 96)), 'not every 4 from line 46'
+    # (the deep part: nothing past its line 8, ORed onto the screen: 9 lines kept)
+    assert all(v == 0 for v in deep[18:]), 'the deep part past line 8'
+    return q[:100] + deep[:18]
 
 def sag():
     # by pairs of columns (the key's motifs, the horns: two cells, moved whole)
@@ -40,7 +45,10 @@ def rows(vals, per=16):
     return '\n'.join('        db ' + ','.join(str(v) for v in vals[i:i + per]) for i in range(0, len(vals), per))
 
 if __name__ == '__main__':
-    print('; the arc, a quarter (lines 0-95, columns 0 and 1; lines 0-31, columns 2 and 3)')
-    print(rows(quarter()))
+    print('; the arc, a quarter (lines 0-49, columns 0 and 1, then .deep: lines 0-8, columns 2 and 3)')
+    vals = quarter()
+    print(rows(vals[:100]))
+    print('        .deep:')
+    print(rows(vals[100:]))
     print('; the sag, each column')
     print(rows(sag()))

@@ -28,7 +28,8 @@
 # leap over the charging bull, as on the Knossos bull-leaping fresco. Taken
 # as his horns come (GRAB steps to meet them), Theseus grips them and is
 # thrown over him, a handspring on his back, and lands behind him: the
-# Minotaur runs on, his back turned while he staggers (BACKT): a blow
+# Minotaur runs on, his back turned while he scrambles for his footing,
+# walking backwards in place (BACKT): a blow
 # there lands whatever its height, the harder (BEHIND). Then he turns
 # round: the two have changed sides (side: the sheets turned, th.turn(),
 # mi.turn(); the fighters' places u counted from Theseus's side, drawn at
@@ -46,7 +47,7 @@
 
 sprite th = txt "duel/theseus.txt" figure (80, 80) shifts 1 nomask
 sprite mi = txt "duel/minotaur.txt" figure (80, 96) shifts 1 nomask
-tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom horns_l horns_r labrys_l labrys_r" palette {'.': dark_red, 'K': black}
+tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom horns_l horns_r labrys_l labrys_r puff_a puff_b" palette {'.': dark_red, 'K': black, 'W': gray}
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
 
@@ -396,6 +397,7 @@ actor Beast bank 4:
     open: u8                             # parried: where he is open (HIGH, MID, LOW; 0 nowhere)
     rest: u8 = 50                        # steps before his next attack
     wind: u8                             # the frames of his attack's wind-up (its tell)
+    puffed: u8 = 3                       # his snort's moment (puff; 3 and up: none)
     a0: u8
     an: u8
     fi: u8
@@ -491,6 +493,9 @@ actor Beast bank 4:
             # the tell, slow, its last pose held (HOLD); then the blow, quick
             if fi + 1 >= wind and t > 0: t -= 1
             else: tick()
+            if blow == MID and fi != puffed:
+                puffed = fi                  # (the charge's snort, his frames')
+                puff(vase.blank)
             if fi >= wind:
                 border black
                 rate = 2
@@ -542,12 +547,17 @@ actor Beast bank 4:
             if t == 0:
                 st = S_BACK
                 t = BACKT
-                play(M_STAG_A, M_STAG_N, 4, true)
+                play(M_WALKF_A, M_WALKF_N, 2, true)   # (scrambling: quicker than his walk, 3)
                 m_turned = not m_turned
                 mq = 0
         elif st == S_BACK:
+            # a bull is bad at turning (the owner's): trying to find his
+            # footing, his walk backwards, in place
             m_turn_some(1, M_ALL)
-            tick()
+            ft += 1
+            if ft >= rate:
+                ft = 0
+                fi = M_WALKF_N - 1 if fi == 0 else fi - 1
             t -= 1
             if t == 0:
                 ready()
@@ -583,6 +593,8 @@ actor Beast bank 4:
         sound roar priority 1
         border magenta
         play(M_CHARGE_A, M_CHARGE_N, tell() + 4, false)
+        puffed = 0                       # his snort (puff)
+        puff(vase.blank)
         if DUEL_LOG: log "m charge"
 
     proc guard(h: u8):
@@ -668,8 +680,12 @@ proc t_turn_some(n: u8) bank 4:
         tq += 1
 
 # the Minotaur's, while his back is turned: those he shows then
-# (staggering, struck, falling) last, as he turns round (two passes)
+# (scrambling for his footing, struck, falling) last, as he turns round
+# (two passes); with them those stored once with one of them, turned
+# together (the first walking frame the first idle one's, the first
+# falling one the first staggering one's: poses.zt)
 proc m_late(f: u8) -> bool bank 4:
+    if f < M_WALKF_A + M_WALKF_N: return true
     if f >= M_STAG_A and f < M_STAG_A + M_STAG_N: return true
     if f >= M_HURT_A and f < M_HURT_A + M_HURT_N: return true
     return f >= M_DOWN_A and f < M_DOWN_A + M_DOWN_N
@@ -728,7 +744,7 @@ proc vase_drawn() bank 0:
     bright(4, 19)
     vase_lift(0, 32, 0, 4, 255)              # the top: the glaze above its curve
     vase_lift(0, 32, 19, 24, 0)              # the foot: the clay above it
-    vase_frame(vase.base + 14)                # (past the vase's 14 tiles)
+    vase_frame(vase.base + 16)                # (past the vase's 16 tiles)
 
 # the vase's frame (the owner's, mynos-4zav.30): the glaze's black border;
 # the top (names, bars, key) and the foot lowered toward the middle a
@@ -769,6 +785,74 @@ proc vase_cell(c: u8, r: u8, t: u8):
         add hl,de
         ld a,{t}
         ld (hl),a
+
+# the Minotaur's snort as he paws the ground before the charge (the
+# owner's, mynos-4zav.33): the vase's puff tiles in the cell before his
+# snout, row 10 (his place in steps of 8: always the same cell), white on
+# the clay (the tiles' own colours); by his charge frame (beast.puffed):
+# 0 a puff at his nostril, 1 a cloud, 2 gone (the blank tile, its colours
+# the clay's: the tile's own BRIGHT, one colour), 3 and up nothing; t the
+# vase's first tile (blank; puff_a, puff_b its 15th and 16th). Not shown
+# with Theseus near enough to reach that cell (his frames reach 79 to the
+# right). In the screen's map: the figures redrawn over it keep it
+proc puff(t: u8):
+    asm:
+        ld a,(f_Beast_puffed)
+        cp 3
+        jr nc,.end
+        ld c,a
+        ld a,(f_Beast_u)
+        ld b,a
+        ld a,({&side})
+        or a
+        ld a,b
+        jr nz,.r
+        add a,8                 ; (u + 8) >> 3, his snout's cell less one
+        jr .y
+        .r:
+        ld a,248                ; facing right: (184 - u + 64) >> 3, one past it
+        sub b
+        .y:
+        rrca
+        rrca
+        rrca
+        and 31
+        ld e,a
+        ld a,c
+        cp 2
+        jr z,.gone
+        ld a,(f_Fighter_u)
+        ld b,a
+        ld a,(f_Beast_u)
+        sub b
+        cp {FAR}
+        jr c,.end
+        ld a,{t}
+        add a,14
+        add a,c
+        call .put
+        jr .end
+        .gone:
+        ld a,{t}
+        call .put
+        ld a,e
+        or 0x40
+        ld l,a
+        ld h,0x59
+        ld (hl),{VASE_ATTR}
+        jr .end
+        .put:
+        di
+        push de
+        push af
+        ld d,10
+        call zx_cell
+        pop af
+        call zx_glyph
+        pop de
+        ei
+        ret
+        .end:
 
 # rows r0..r1 (r1 not) of columns c0..c1 (c1 not) drawn again from their
 # cells' codes, lowered by the column's sag, the lines it leaves above
@@ -943,18 +1027,28 @@ proc vase_frame(first: u8):
         ld c,0
         .dl:
         call .pair
+        ld a,c                  ; (lines 46 on: every 4 the same, rows 46-49 kept)
+        cp 49
+        jr c,.dn
+        and 3
+        cp 1
+        jr nz,.dn
+        ld de,-8
+        add hl,de
+        .dn:
         inc c
         ld a,c
         cp 96
         jr c,.dl
         ld a,2
         ld ({&vf_lo}),a
+        ld hl,.deep
         ld c,0
         .dd:
         call .pair
         inc c
         ld a,c
-        cp 32
+        cp 9                    ; (nothing past its line 8)
         jr c,.dd
         ld a,({&vf_f})
         ld ({&vf_k}),a
@@ -1128,16 +1222,10 @@ proc vase_frame(first: u8):
         db 254,128,244,0,250,128,244,0,250,128,212,0,250,0,208,0
         db 250,128,212,0,250,0,208,0,234,0,212,0,234,0,80,0
         db 234,0,212,0,234,0,80,0,234,0,212,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
-        db 232,0,208,0,234,0,80,0,232,0,208,0,234,0,80,0
+        db 232,0,208,0
+        .deep:
         db 250,128,212,0,168,0,64,0,168,0,64,0,128,0,0,0
-        db 128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
-        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 128,0
         .done:
 
 scene Fight music duel_m bank 4:
