@@ -1,0 +1,22 @@
+; Zeta's tones (mynos-4zav.28): Vortex Tracker II's samples, as its text
+; modules write them, for `@name` in a song's MML (mml.ml). A song's file
+; may have its own ([Sample name] sections), over these. Zeta plays their
+; volume (the amplitude and its slides; the tone on, no noise, no tone
+; offset, no envelope), worked out by the compiler at the volumes the
+; songs play them: only those a song plays go in its program.
+
+; a plucked string (a lyre): the note's volume, then a step down every
+; ten frames (one AY step every 9 ticks at V8 and T60), to silence in three
+; seconds; its last two ticks at 2 (Knossos's labyrinth, mynos-4zav.28)
+[Sample lyre]
+release 2 at 2
+Tne +000_ +00_ F_ L
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F_
+Tne +000_ +00_ F-

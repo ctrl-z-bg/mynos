@@ -16,8 +16,10 @@
 
 ## The question
 
-A Raspberry Pi has no real-time clock. MyNOS's clock starts there, at each
-boot, at the last commit its kernel was built from: hours or weeks behind.
+A Raspberry Pi 4 has no real-time clock. MyNOS's clock starts there, at
+each boot, at the last commit its kernel was built from: hours or weeks
+behind. A Pi 5 has one (in its power chip, kept by a battery when
+unplugged), behind its firmware.
 Certificates, cookies, files' dates and WireGuard's handshakes (a peer
 refuses one older than the last it saw) need better. A PC has a clock,
 which drifts, and may be set wrong.
@@ -43,13 +45,20 @@ which drifts, and may be set wrong.
 5. **The clock jumps** (if it is off by more than 0.1 s, and by more than
    the answer may be), it is not slowed or hurried. Only CLOCK_REALTIME: sleeps, timeouts and the time since boot
    do not move.
-6. **`date`** in sh: the time; `date status`, whose it is; `date sync`, ask
+6. **A Pi 5's real-time clock** (mynos-lm9z.13): pistatd reads and
+   writes it through the firmware (tags 0x00030087 and 0x00038087,
+   register 0, as Linux's rtc-rpi), timed decides. At boot timed takes its
+   time if it is later than the clock's (without a battery it starts
+   again from 1970 when unplugged), unless NTP was quicker. After each
+   NTP answer timed asks pistatd to save the clock into it; pistatd saves
+   its own clock, never a number given, so any program may ask.
+7. **`date`** in sh: the time; `date status`, whose it is; `date sync`, ask
    now (time/1, which any program may call, once each 15 s at most).
 
 ## What it does not do
 
 - Time zones: the clock, `date` and the graphical session's bar are UTC.
-- Set a PC's own clock: it is read at boot only.
+- Set a PC's own clock: it is read at boot only (a Pi 5's is set).
 - Authenticated time (NTS, RFC 8915).
 
 ## Before MyNOS is given to many people

@@ -449,11 +449,12 @@ const PL_REDS = 0x57
 font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 
 # the labyrinth's music: eerie; the escape's: the palace falling, the clock
-# running; the quake's rumble (the audio bank, with the duel's sound)
-song labyrinth_m = mml "knossos/sound/labyrinth.mml" bank auto
-song escape_m = mml "knossos/sound/escape.mml" bank auto
-song death_m = mml "knossos/sound/death.mml" bank auto     # the owner's cues (art/cues.py)
-song victory_m = mml "knossos/sound/victory.mml" bank auto
+# running; the quake's rumble (the audio bank, with the duel's sound); the
+# songs packed (ZX0: unpacked as each begins, mynos-4zav.28)
+song labyrinth_m = mml "knossos/sound/labyrinth.mml" packed bank auto
+song escape_m = mml "knossos/sound/escape.mml" packed bank auto
+song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
+song victory_m = mml "knossos/sound/victory.mml" packed bank auto
 # a gate rising, somewhere (mynos-4zav.25): a far ratchet over a rumble,
 # its pitch climbing
 sfx ratchet = tone volume [9, 3, 8, 3, 8, 2, 7, 2, 7, 2, 6, 2, 6, 1, 5, 1, 4, 1, 3, 0] period [26, 26, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20, 19, 19, 18, 18, 17, 17] noise bank auto
@@ -784,6 +785,13 @@ proc far() -> u8 bank 4:
 
 proc nearness() bank 4:
     music volume 15 - ((far() * 3) >> 3) channel 2
+    # the tune's lyre fainter and its bass louder as he goes in (the
+    # owner's counterpoint, mynos-4zav.28): by 0 to 5, his rooms across
+    # and up from the entrance (a step a room at most)
+    let d: u8 = 0
+    if room != OUTSIDE: d = ((14 - (room & 7) - (room >> 3)) * 3) >> 3
+    music volume 15 - d channel 0
+    music volume 10 + d channel 1
     next_call = ticks + 60
 
 proc call() bank 4:
@@ -977,6 +985,7 @@ proc new_game() bank 0:
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
     music volume 15
+    music volume 10 channel 1               # the tune as at the entrance (nearness)
     color light_yellow on black
     text center 13, "KNOSSOS"
     color white on black
