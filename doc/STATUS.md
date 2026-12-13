@@ -5057,3 +5057,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on x86_64 alone too). The three at once on this machine failed 8, 14
   and 17 checks by timing (spawn, the graphical session, sh's Ctrl-Z,
   the fence's approve), all passing alone.
+- **2026-12-13** — zt run starts a native package's emulator (2.1's msx
+  and zxspectrum on a Pi) through its command's #! line: it said the
+  package was not installed (JOURNAL-apps). Not published: zeta's next
+  version carries it.
