@@ -3649,20 +3649,25 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     else begin
       let now = !clock () in
       let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
-      let prev = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[]) in
-      (* (a name kept at its index keeps its start; a paused one its time) *)
+      (* (a name kept at its index keeps its start; a paused one its time.
+         Read and written at once: a script's play() or pause() meanwhile,
+         in another thread (Dom_api's cssAnimCtl), is not written over with
+         what was read before it, mynos-3a9g.135) *)
       let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (n.id, name, i)) in
-      let starts = List.mapi (fun i name ->
-          let paused = match hold i name with
-            | Some { h_paused = Some p; _ } -> p
-            | _ -> nth s.a_paused i false in
-          match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
-          | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
-          | Some (_, _, start, None) when paused -> (name, i, start, Some now)
-          | Some (_, _, start, at) -> (name, i, start, at)
-          | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+      let starts = Mutex.protect anim_lock (fun () ->
+          let prev = Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[] in
+          let starts = List.mapi (fun i name ->
+              let paused = match Hashtbl.find_opt css_holds (n.id, name, i) with
+                | Some { h_paused = Some p; _ } -> p
+                | _ -> nth s.a_paused i false in
+              match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
+              | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
+              | Some (_, _, start, None) when paused -> (name, i, start, Some now)
+              | Some (_, _, start, at) -> (name, i, start, at)
+              | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+          Hashtbl.replace anim_starts n.id starts; starts) in
       Mutex.protect anim_lock (fun () ->
-          Hashtbl.replace anim_starts n.id starts; incr anim_state_n;
+          incr anim_state_n;
           Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
               (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
                nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
