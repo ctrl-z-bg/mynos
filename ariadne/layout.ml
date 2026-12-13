@@ -2094,8 +2094,17 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
     | Some (ps, text) ->
       let boxed = positioned ps || ps.float_ <> "none"
                   || ((block_level ps.display || inline_box ps.display) && depth < max_depth) in
-      if not boxed then
-        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), Some n, None))
+      if not boxed then begin
+        (* (its own background behind its text, else its element's; its
+           margins, borders and padding as an inline element's; CSS 2.1
+           12.1, Backgrounds 3) *)
+        let bg = if visible_color ps.background then shown_bg ps else (match !bgs with b :: _ -> b | [] -> Argb.transparent) in
+        let left = px ps.margin.(3) ~of_:cw + int_of_float (border ps 3) + px ps.padding.(3) ~of_:cw in
+        if left > 0 then add (P_space (left, ps));
+        add (P_text (text, ps, top_link (), bg, dy (), Some n, None));
+        let right = px ps.margin.(1) ~of_:cw + int_of_float (border ps 1) + px ps.padding.(1) ~of_:cw in
+        if right > 0 then add (P_space (right, ps))
+      end
       else begin
         let b = generated_node o n which ps text in
         if positioned ps then add (P_abs (b, ps))
