@@ -4846,6 +4846,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   QEmacs's archives uploaded by hand, no release asset deleted. Every
   other package as it was (the indexes diffed entry by entry).
 
+- **2026-12-14** — zxspectrum 1.7, msx 2.8, zeta 0.11 and qemacs 6.5.2-6
+  published (mynos-packages a313123), on the owner's go: the cheats (Zeta's
+  `cheat`, `zt build` writing GAME.pok; the emulators' poke screen, F2);
+  QEmacs's Zeta mode knows `cheat`. For MyNOS 2.1 (built from next
+  c8e8f9f7): the three bytecode packages, msx and zxspectrum native for
+  AArch64, qemacs for i386, x86_64 and aarch64; for 2.0 qemacs only
+  (revision 4's tree, next e54a0174, with zeta.c from c8e8f9f7). 2.0 keeps
+  zxspectrum 1.6 and msx 2.7: its zeta 0.9 writes no .pok. Tried in QEMU
+  (i386, KVM) on next's MyNOS first: pkg installed zeta 0.11, msx 2.8,
+  zxspectrum 1.7; zt built Knossos (128K) and its knossos.pok, the eight
+  cheats. The indexes diffed entry by entry (2.1's categories put back),
+  the archives' hashes checked against them; no archive or release asset
+  deleted.
 - **2026-12-13** — zeta 0.10 and qemacs 6.5.2-5 published (mynos-packages
   fade59c), on the owner's go: Zeta's AY songs with tones (Vortex Tracker
   samples), the echo and packed songs (ZX0), the Spectrum isometric rooms;
