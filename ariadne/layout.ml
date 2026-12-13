@@ -2026,6 +2026,40 @@ let generated_node o (n : Dom.node) which ps text =
    | _ -> Hashtbl.replace o.styles.Style.table b.id ps);
   b
 
+(* a list item's marker: its symbol or its number's text *)
+let list_marker (n : Dom.node) (st : Style.t) =
+  let ordinal () =
+    let start = match n.parent with
+      | Some p when Dom.is_html p "ol" -> Option.value (Option.bind (Dom.attr p "start") int_of_string_opt) ~default:1
+      | _ -> 1 in
+    let rec count (m : Dom.node option) k = match m with
+      | Some s when Dom.is_html s "li" -> count s.prev (k + 1)
+      | Some s -> count s.prev k
+      | None -> k in
+    match Option.bind (Dom.attr n "value") int_of_string_opt with
+    | Some v -> v
+    | None -> start + count n.prev 0 in
+  let roman k =
+    let table = [ 1000, "m"; 900, "cm"; 500, "d"; 400, "cd"; 100, "c"; 90, "xc"; 50, "l"; 40, "xl";
+                  10, "x"; 9, "ix"; 5, "v"; 4, "iv"; 1, "i" ] in
+    let b = Buffer.create 8 in
+    let k = ref k in
+    List.iter (fun (v, s) -> while !k >= v do Buffer.add_string b s; k := !k - v done) table;
+    Buffer.contents b in
+  match st.list_style with
+  | "none" -> None
+  | "disc" -> Some "\xe2\x80\xa2"
+  | "circle" -> Some "\xe2\x97\xa6"
+  | "square" -> Some "\xe2\x96\xaa"
+  | "disclosure-open" -> Some "\xe2\x96\xbe"
+  | "disclosure-closed" -> Some "\xe2\x96\xb8"
+  | "decimal" | "decimal-leading-zero" -> Some (string_of_int (ordinal ()) ^ ".")
+  | "lower-alpha" | "lower-latin" -> Some (String.make 1 (Char.chr (96 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "upper-alpha" | "upper-latin" -> Some (String.make 1 (Char.chr (64 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "lower-roman" -> Some (roman (ordinal ()) ^ ".")
+  | "upper-roman" -> Some (String.uppercase_ascii (roman (ordinal ())) ^ ".")
+  | _ -> Some "\xe2\x80\xa2"
+
 (* the pieces of a container's content: its inline descendants flattened
    (a loop: Dom.walk), its block-level, floating and positioned ones as
    boxes to lay out *)
@@ -2063,11 +2097,19 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       end
     | None -> () in
   let enter (n : Dom.node) =
-    if n == container then (generated n "before"; true)
+    if n == container then begin
+      (* (an inside marker: the first thing in its first line, before its
+         ::before, the symbol and a space; CSS Lists 3) *)
+      (match Style.get o.styles n with
+       | Some st when st.display = List_item && st.list_inside ->
+         Option.iter (fun mk -> add (P_text (mk ^ " ", st, top_link (), Argb.transparent, dy (), Some n, None))) (list_marker n st)
+       | _ -> ());
+      generated n "before"; true
+    end
     else match n.kind with
       | Text { data } ->
         (match Option.bind n.parent (fun p -> Style.get o.styles p) with
-         | Some st when st.display <> None_ ->
+         | Some st when st.display <> None_ && not (Style.in_closed_details n) ->
            add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), n.parent, Some n))
          | _ -> ());
         false
@@ -2216,37 +2258,6 @@ let cut_word a avail =
         cut (String.sub w (String.length pre) (String.length w - String.length pre)) ({ a with kind = Word pre } :: acc) in
     cut w []
   | _ -> [ a ]
-
-let list_marker (n : Dom.node) (st : Style.t) =
-  let ordinal () =
-    let start = match n.parent with
-      | Some p when Dom.is_html p "ol" -> Option.value (Option.bind (Dom.attr p "start") int_of_string_opt) ~default:1
-      | _ -> 1 in
-    let rec count (m : Dom.node option) k = match m with
-      | Some s when Dom.is_html s "li" -> count s.prev (k + 1)
-      | Some s -> count s.prev k
-      | None -> k in
-    match Option.bind (Dom.attr n "value") int_of_string_opt with
-    | Some v -> v
-    | None -> start + count n.prev 0 in
-  let roman k =
-    let table = [ 1000, "m"; 900, "cm"; 500, "d"; 400, "cd"; 100, "c"; 90, "xc"; 50, "l"; 40, "xl";
-                  10, "x"; 9, "ix"; 5, "v"; 4, "iv"; 1, "i" ] in
-    let b = Buffer.create 8 in
-    let k = ref k in
-    List.iter (fun (v, s) -> while !k >= v do Buffer.add_string b s; k := !k - v done) table;
-    Buffer.contents b in
-  match st.list_style with
-  | "none" -> None
-  | "disc" -> Some "\xe2\x80\xa2"
-  | "circle" -> Some "\xe2\x97\xa6"
-  | "square" -> Some "\xe2\x96\xaa"
-  | "decimal" | "decimal-leading-zero" -> Some (string_of_int (ordinal ()) ^ ".")
-  | "lower-alpha" | "lower-latin" -> Some (String.make 1 (Char.chr (96 + max 1 (min 26 (ordinal ())))) ^ ".")
-  | "upper-alpha" | "upper-latin" -> Some (String.make 1 (Char.chr (64 + max 1 (min 26 (ordinal ())))) ^ ".")
-  | "lower-roman" -> Some (roman (ordinal ()) ^ ".")
-  | "upper-roman" -> Some (String.uppercase_ascii (roman (ordinal ())) ^ ".")
-  | _ -> Some "\xe2\x80\xa2"
 
 (* two margins collapsed *)
 let collapse a b =
@@ -3418,7 +3429,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   (* a border-image draws the border instead *)
   if st.border_image = None then paint_border o st ~bx ~y ~bw ~h ~radii;
-  if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
+  if st.display = List_item && not st.list_inside && st.visible && not st.transparent && o.dry = 0 then begin
     match list_marker n st with
     | Some mk ->
       let lh = Metrics.line_height st and f = Metrics.font st in
@@ -3951,7 +3962,7 @@ and flex_items o (n : Dom.node) =
          if cst.display = Contents then List.iter add (box_children o c)
          else items := Item (c, cst) :: !items
        | _ -> ())
-    | Text { data } when String.exists (fun ch -> not (is_ws ch)) data ->
+    | Text { data } when String.exists (fun ch -> not (is_ws ch)) data && not (Style.in_closed_details c) ->
       (match Option.bind c.parent (Style.get o.styles) with
        | Some st -> items := Txt (data, st) :: !items
        | None -> ())

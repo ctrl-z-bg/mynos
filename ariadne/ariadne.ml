@@ -1866,7 +1866,8 @@ let focus_order (doc : Dom.node) shown =
     || Dom.is_html n "button" || Dom.is_html n "select" || Dom.is_html n "textarea" || Dom.is_html n "iframe"
     || (Dom.is_html n "input" && String.lowercase_ascii (Option.value (Dom.attr n "type") ~default:"") <> "hidden")
     || (Dom.is_html n "summary" && (match n.parent with
-        | Some d when Dom.is_html d "details" -> List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) == Some n
+        | Some d when Dom.is_html d "details" ->
+          (match List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) with Some s -> s == n | None -> false)
         | _ -> false))
     || ((Dom.is_html n "audio" || Dom.is_html n "video") && Dom.attr n "controls" <> None)
     || (match Dom.attr n "contenteditable" with Some v -> let v = String.lowercase_ascii v in v = "" || v = "true" || v = "plaintext-only" | None -> false) in

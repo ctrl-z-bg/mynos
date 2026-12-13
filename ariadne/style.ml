@@ -116,6 +116,7 @@ type t = {
   mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
   mutable text_overflow : string option;  (* text-overflow (CSS Overflow 3): the end edge's marker ("…" for ellipsis); None: clip *)
   mutable list_style : string;
+  mutable list_inside : bool;         (* list-style-position: inside (its marker the first thing in its first line) *)
   mutable custom : cv list Smap.t;
   (* (how it was made: the parent's map, then the element's own custom
      declarations added, the last first; for [equal]) *)
@@ -225,7 +226,7 @@ let initial () = {
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
-  list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
+  list_style = "disc"; list_inside = false; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_xy = 0; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
@@ -263,7 +264,7 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
-  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style; s.list_inside <- p.list_inside;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
@@ -1438,6 +1439,8 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ a ] | [ _; a ] -> s.text_overflow <- marker a
      | _ -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
+  | "list-style-position" ->
+    (match ident v with Some "inside" -> s.list_inside <- true | Some "outside" -> s.list_inside <- false | _ -> ())
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
   (* CSS Logical Properties' insets, horizontal and left to right (as the
@@ -1733,8 +1736,11 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "border-spacing" ->
     (match List.map (length ctx) (parts v) with
      | Some (Len (p, _)) :: _ -> s.border_spacing <- p | _ -> ())
+  (* (the shorthand: what it leaves out, initial) *)
   | "list-style" ->
-    List.iter (fun i -> if not (List.mem i [ "inside"; "outside" ]) then s.list_style <- i) (idents v)
+    let ids = idents v in
+    s.list_inside <- List.mem "inside" ids;
+    s.list_style <- (match List.filter (fun i -> i <> "inside" && i <> "outside") ids with t :: _ -> t | [] -> "disc")
   (* CSS Animations 3's properties (and their -webkit- names) *)
   | "animation-name" | "-webkit-animation-name" ->
     s.a_names <- List.filter_map (fun part -> match List.filter (fun c -> c <> Tok Whitespace) part with
@@ -2530,9 +2536,8 @@ caption { text-align: center }
 a:link, a:visited { color: linktext; text-decoration: underline }
 abbr[title], acronym[title] { text-decoration: underline }
 nobr { white-space: nowrap }
-summary { display: list-item }
-details > :not(summary) { display: none }
-details[open] > :not(summary) { display: block }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 noscript { display: block }
 q::before { content: open-quote }
 br { display: inline }
@@ -3272,6 +3277,16 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   with Invalid_argument m -> why m; None
 
 let last_recheck_diffs : string list ref = ref []
+(* a closed details' content: all but its first summary child, in its
+   ::details-content slot, which is not rendered (the HTML Standard's
+   rendering of details; whatever display a sheet gives them) *)
+let in_closed_details (n : Dom.node) =
+  match n.parent with
+  | Some d when Dom.is_html d "details" && Dom.attr d "open" = None ->
+    not (Dom.is_html n "summary"
+         && (match List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) with Some s -> s == n | None -> false))
+  | _ -> false
+
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
   last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
@@ -3538,7 +3553,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             (* an inherited property takes its parent's value *)
             if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
                                  "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
-                                 "text-transform" ] then parent else src
+                                 "list-style-position"; "list-style"; "text-transform" ] then parent else src
           | _ -> src in
         match d.name with
         | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
@@ -3561,6 +3576,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
         | "white-space" -> s.white_space <- src.white_space
         | "visibility" -> s.visible <- src.visible
+        | "list-style-type" -> s.list_style <- src.list_style
+        | "list-style-position" -> s.list_inside <- src.list_inside
+        | "list-style" -> s.list_style <- src.list_style; s.list_inside <- src.list_inside
         | "pointer-events" -> s.pointer_events <- src.pointer_events
         | "text-decoration" | "text-decoration-line" ->
           s.underline <- src.underline; s.line_through <- src.line_through
@@ -3998,6 +4016,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                         recheck, its subtree all made again; YouTube's
                         page, 700 elements, at each change :has() rechecks) *)
                      let fresh = cascade ~item:true ~is_root parent decls in
+                     if in_closed_details n then fresh.display <- None_;
                      let r = not (same_style old fresh) in
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
@@ -4044,6 +4063,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
+      if in_closed_details n then s.display <- None_;
       (* (in the top layer, a fullscreen element: blockified, contents a
          block's; CSS Position 4) *)
       if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;

@@ -247,6 +247,7 @@ let source = {js|
   let customConstruct = null, ceAfter = null, ceAttrBefore = null, ceAttrAfter = null;   // custom elements' (below)
   let slotCheck = null;                           // shadow trees' slotchange (below)
   let mediaHook = null, mediaWrapped = null, mediaScan = null;   // media elements' (below)
+  let detailsHook = null, detailsFound = null;   // details elements' (below)
   // the tree's clock: one more at each change a script makes (a same-origin
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
@@ -436,6 +437,8 @@ let source = {js|
     if (typed && localOf(typed) === "img" && /^loading$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
     const selBefore = typed && localOf(typed) === "input" ? selApplies(typed) : null;
+    // (a details' open or name: its toggle event, its group's others closed)
+    const detailsAfter = typed && detailsHook && localOf(typed) === "details" ? detailsHook(op, a, typed) : null;
     let r;
     try { r = call(op, a); }
     catch (e) { throw domError(e); }
@@ -453,6 +456,7 @@ let source = {js|
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
     if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
+    if (detailsAfter) detailsAfter();
     // (the custom elements' observer has the child lists alone: after a
     // change of attributes, text or values it has nothing; asked anyway it
     // was a call each, 6 000-10 000 a 10 s on YouTube's loading. The
@@ -8261,7 +8265,10 @@ let source = {js|
   mediaScan = (root) => {
     const r = root || g.document;
     if (!r || !r[$h]) return;
-    for (const el of nodesOf(D("queryAll", r[$h], "audio, video, track"))) {
+    // (and the details the parser or innerHTML made open: their toggle
+    // event, in the same query)
+    for (const el of nodesOf(D("queryAll", r[$h], "audio, video, track, details[open]"))) {
+      if (el.localName === "details") { if (detailsFound) detailsFound(el); continue; }
       mediaWrapped(el);
       if (el.localName === "track") continue;
       const s = mediaOf(el);
@@ -14196,7 +14203,12 @@ let source = {js|
       if (!["text/html", "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(type))
         throw new TypeError("DOMParser: '" + type + "' is not a type it parses");
       const r = D("parseDocument", String(text), type);
-      return one(r);
+      const doc = one(r);
+      // (its details the parser made open: their toggle events, as the
+      // document's own; looked for only when the text has one)
+      if (detailsFound && doc && /<details/i.test(text))
+        for (const el of nodesOf(D("queryAll", doc[$h], "details[open]"))) detailsFound(el);
+      return doc;
     }
   };
   // ---- CSSOM: style sheets and their rules (§6). A sheet's rules are
@@ -16822,6 +16834,57 @@ let source = {js|
     }
   };
   const isShowing = el => { prunePopovers(); return openPopovers.includes(el); };
+  // ---- details (the HTML Standard's 4.11.1): a change of its open
+  // attribute queues a toggle event (ToggleEvent, its old and new state;
+  // one queued before cancelled, its old state kept: the details toggle
+  // task tracker); one opened closes the others of its name group (the
+  // details elements of its tree with the same name); one given a name, or
+  // put in a tree, open while another of its group is, is closed
+  const detailsTasks = new WeakMap(), detailsKnown = new WeakSet();
+  const queueDetailsToggle = (el, oldState, newState) => {
+    const prev = detailsTasks.get(el);
+    if (prev) { oldState = prev.oldState; prev.cancelled = true; }
+    const t = { oldState, cancelled: false };
+    detailsTasks.set(el, t);
+    g.setTimeout(() => {
+      if (t.cancelled) return;
+      detailsTasks.delete(el);
+      el.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState, newState })));
+    }, 0);
+  };
+  const detailsGroup = el => {
+    const nm = el.getAttribute("name");
+    if (!nm) return [];
+    const root = el.getRootNode();
+    const all = nodesOf(D("queryAll", root[$h], "details[name]"));
+    if (root.nodeType === 1 && root.localName === "details" && root.namespaceURI === XHTML_NS) all.unshift(root);
+    return all.filter(d => d !== el && d.namespaceURI === XHTML_NS && d.getAttribute("name") === nm);
+  };
+  const closeIfGrouped = el => {
+    if (el.hasAttribute("open") && detailsGroup(el).some(d => d.hasAttribute("open"))) el.removeAttribute("open");
+  };
+  detailsHook = (op, a, el) => {
+    if (el.namespaceURI !== XHTML_NS) return null;
+    const ns = op.endsWith("NS");
+    if (ns && a[1] !== "" && a[1] != null) return null;
+    const local = ns ? String(op === "removeAttrNS" ? a[2] : String(a[2]).replace(/^[^:]*:/, "")) : String(a[1]).toLowerCase();
+    if (local !== "open" && local !== "name") return null;
+    const was = el.hasAttribute("open");
+    return () => {
+      const now = el.hasAttribute("open");
+      if (local === "name") { if (now) closeIfGrouped(el); return; }
+      if (was === now) return;
+      detailsKnown.add(el);
+      queueDetailsToggle(el, was ? "open" : "closed", now ? "open" : "closed");
+      if (now) for (const d of detailsGroup(el)) if (d.hasAttribute("open")) d.removeAttribute("open");
+    };
+  };
+  detailsFound = el => {
+    if (detailsKnown.has(el) || el.namespaceURI !== XHTML_NS) return;
+    detailsKnown.add(el);
+    queueDetailsToggle(el, "closed", "open");
+    closeIfGrouped(el);
+  };
   const queueToggle = (el, oldState, newState, source) => {
     if (el[$toggleQueued]) { el[$toggleQueued].newState = newState; el[$toggleQueued].source = source || null; return; }
     const t = { oldState, newState, source: source || null };
