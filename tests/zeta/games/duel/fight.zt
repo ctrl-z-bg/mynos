@@ -115,13 +115,13 @@ const OPENS: rom u8[] = [25, 35, 45, 55, 65]      # staggering, open
 var open_fist: u8 = LOW
 var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
-const VAULT = 2                          # steps each of the seven pictures over him
+const VAULT = 2                          # steps each of the eight pictures over him
 const PASS = 7                           # steps the Minotaur runs on under him
 const BACKT = 64                         # steps his back is turned (to reach it and strike: about 1 s, the owner's)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
-# how high, a step at a time over him (an arc: 36 sin(pi (i + 1) / 15): his handstand under the key)
-const LEAPY: rom u8[] = [7, 15, 21, 26, 31, 34, 36, 36, 34, 31, 26, 21, 15, 7]
+# how high, a step at a time over him (an arc: 36 sin(pi (i + 1) / 17): his handstand under the key)
+const LEAPY: rom u8[] = [7, 13, 19, 24, 29, 32, 35, 36, 36, 35, 32, 29, 24, 19, 13, 7]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
 var flash: u8 = 0                        # frames of a blow's blue border
@@ -305,7 +305,7 @@ actor Fighter bank 4:
             if ended:
                 land()
             else:
-                if pa < 13: pa += 1
+                if pa < 15: pa += 1
                 y = GROUND - 96 - LEAPY[pa]
         elif st == S_LAND:
             t_turn_some(2)
@@ -684,8 +684,7 @@ proc t_turn_some(n: u8) bank 4:
 # the Minotaur's, while his back is turned: those he shows then
 # (scrambling for his footing, struck, falling) last, as he turns round
 # (two passes); with them those stored once with one of them, turned
-# together (the first walking frame the first idle one's, the first
-# falling one the first staggering one's: poses.zt)
+# together (the kick's first and last, idle0's: poses.zt)
 proc m_late(f: u8) -> bool bank 4:
     if f < M_WALKF_A + M_WALKF_N: return true
     if f >= M_STAG_A and f < M_STAG_A + M_STAG_N: return true

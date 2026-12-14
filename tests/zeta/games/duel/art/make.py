@@ -51,7 +51,11 @@ t_tip = []; m_tip = []
 for n, fs in cut.T_SEQ:
     for f in fs:
         i = len(t_tip)
-        t_tip.append(str(band_x(t_rows[i], *TB[T_BLOWS[n]], max) - TL) if f[2] else '0')
+        # (the high blow's landing: the sheet's sword come down in front, its
+        # tip at whatever height)
+        if not f[2]: t_tip.append('0'); continue
+        y0, y1 = (0, cut.TH) if n == 't_high' else TB[T_BLOWS[n]]
+        t_tip.append(str(band_x(t_rows[i], y0, y1, max) - TL))
 for n, fs in cut.M_SEQ:
     for f in fs:
         i = len(m_tip)
