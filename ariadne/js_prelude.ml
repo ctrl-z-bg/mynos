@@ -1450,8 +1450,10 @@ let source = {js|
     if (!(isNodeObject(v) && v.nodeType === 1)) throw new TypeError("ToggleEvent: source is not an Element");
     return v; }]]);
   const MediaQueryListEvent = simpleEvent("MediaQueryListEvent", [["media", ""], ["matches", false]]);
-  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
-  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
+  // (their animation: the CSSTransition or CSSAnimation given, CSS
+  // Transitions 2's and Animations 2's drafts; null by default)
+  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
+  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);

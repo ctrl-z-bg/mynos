@@ -1015,6 +1015,50 @@ let color_cv (r, g, b, a) =
   if a >= 254.5 then Func ("rgb", [ n r; Tok Comma; n g; Tok Comma; n b ])
   else Func ("rgba", [ n r; Tok Comma; n g; Tok Comma; n b; Tok Comma; Tok (Number (a /. 255., false)) ])
 
+(* a property's value in a computed style, written as a declared one: a
+   transition's before-change value (CSS Transitions 1 3: the computed
+   style before the change, whether or not it was transitioned then), for
+   the properties pages transition most (opacity, transform, colours,
+   visibility, the box's lengths); None for the others *)
+let cv_length = function
+  | Auto -> [ Tok (Ident "auto") ]
+  | Len (px, 0.) -> [ Tok (Dimension (px, "px")) ]
+  | Len (0., pc) -> [ Tok (Percentage pc) ]
+  | Len (px, pc) -> [ Func ("calc", [ Tok (Dimension (px, "px")); Tok Whitespace; Tok (Delim "+"); Tok Whitespace; Tok (Percentage pc) ]) ]
+let cv_tf =
+  let n x = Tok (Number (x, Float.is_integer x)) and c = Tok Comma in
+  let rad x = Tok (Dimension (x, "rad")) in
+  function
+  | Tf_translate (x, y) -> Func ("translate", cv_length x @ (c :: cv_length y))
+  | Tf_scale (x, y) -> Func ("scale", [ n x; c; n y ])
+  | Tf_rotate a -> Func ("rotate", [ rad a ])
+  | Tf_skew (x, y) -> Func ("skew", [ rad x; c; rad y ])
+  | Tf_matrix (a, b, cc, d, e, f) -> Func ("matrix", [ n a; c; n b; c; n cc; c; n d; c; n e; c; n f ])
+let before_value (st : t) prop : cv list option =
+  let side = function "top" -> Some 0 | "right" -> Some 1 | "bottom" -> Some 2 | "left" -> Some 3 | _ -> None in
+  let after pre = if String.starts_with ~prefix:pre prop then side (String.sub prop (String.length pre) (String.length prop - String.length pre)) else None in
+  match prop with
+  | "opacity" -> Some [ Tok (Number (st.own_opacity, Float.is_integer st.own_opacity)) ]
+  | "color" -> Some [ color_cv (rgba_of (Argb.make st.color_a st.color)) ]
+  | "background-color" -> Some [ color_cv (rgba_of st.background) ]
+  | "visibility" -> Some [ Tok (Ident (if st.visible then "visible" else "hidden")) ]
+  | "width" -> Some (cv_length st.width)
+  | "height" -> Some (cv_length st.height)
+  | "min-width" -> Some (cv_length st.min_width)
+  | "min-height" -> Some (cv_length st.min_height)
+  | "max-width" -> Some (if st.max_width = Auto then [ Tok (Ident "none") ] else cv_length st.max_width)
+  | "max-height" -> Some (if st.max_height = Auto then [ Tok (Ident "none") ] else cv_length st.max_height)
+  | "transform" ->
+    Some (match st.tfm with
+        | [] -> [ Tok (Ident "none") ]
+        | l -> List.concat (List.mapi (fun i f -> if i = 0 then [ cv_tf f ] else [ Tok Whitespace; cv_tf f ]) l))
+  | _ ->
+    match side prop, after "margin-", after "padding-" with
+    | Some i, _, _ -> Some (cv_length st.inset.(i))
+    | _, Some i, _ -> Some (cv_length st.margin.(i))
+    | _, _, Some i -> Some (cv_length st.padding.(i))
+    | _ -> None
+
 (* two values of a property, [t] of the way from [a] to [b] (CSS Values
    4's interpolation, token by token: numbers, lengths of one unit (a 0
    any), percentages, colours, functions of one name; None: not
@@ -3901,6 +3945,30 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                    Queue.push (n, "transitionstart", prop, Float.min dur (Float.max 0. (-. delay)), None) anim_events
                  end);
              running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+           | None when current = None ->
+             (* (not remembered: not transitioned until now, set in the
+                same change as the value, el.style.transition then
+                el.style.opacity: from its computed value before the
+                change, if it differs from the new one's, both written
+                alike; a new element has none, no transition) *)
+             let old_style = match prev with
+               | Some ((ps : styles), _, _) ->
+                 (* (one not rendered then, display: none, had no style to start from) *)
+                 (match Hashtbl.find_opt ps.table n.id with Some o when o.display <> None_ && s.display <> None_ -> Some o | _ -> None)
+               | None -> None in
+             (match Option.bind old_style (fun o -> before_value o prop) with
+              | Some from ->
+                let now_v = let t = copy s in apply ctx t parent prop v; before_value t prop in
+                if now_v <> Some from then begin
+                  Mutex.protect anim_lock (fun () ->
+                      Queue.push (n, "transitionrun", prop, Float.max 0. (-. delay), None) anim_events;
+                      if delay <= 0. then begin
+                        Hashtbl.replace trans_begun (n.id, prop) (now +. delay);
+                        Queue.push (n, "transitionstart", prop, Float.min dur (Float.max 0. (-. delay)), None) anim_events
+                      end);
+                  running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+                end
+              | None -> ())
            | _ -> Option.iter (fun r -> running' := r :: !running') current)
         | Some _, None -> ()) props;
     (* (running ones no longer transitioned, or no longer declared: cancelled) *)
