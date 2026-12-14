@@ -59,16 +59,17 @@ def scaled(m, k):
 # left to right; minotaur.png's 0 and 1 its title; the charge's last, lowest,
 # after the row's others; theseus.png's victory under its title: from its
 # row 511). Left out, for Knossos's banks (the owner's choice, 2026-12-14):
-# the kick's first and last, standing (minotaur.png's 13 and 17: idle0 in
-# their place, stored once with it), Theseus's step back (theseus.png's 6
-# to 9: his walk backwards, stored once with it)
+# the kick's first and last, standing, and the stagger's second
+# (minotaur.png's 13, 17 and 25: idle0 in their place, stored once with
+# it), Theseus's step back (theseus.png's 6 to 9: his walk backwards,
+# stored once with it)
 def pictures():
     m = {}
     for n, i in (('idle0', 2), ('idle1', 3), ('w0', 4), ('w1', 5), ('w2', 6), ('w3', 7),
                  ('p0', 8), ('p1', 9), ('p2', 10), ('p3', 11), ('p4', 12),
                  ('k1', 14), ('k2', 15), ('k3', 16),
                  ('c0', 18), ('c1', 19), ('c2', 20), ('c3', 26),
-                 ('h0', 21), ('h1', 22), ('h2', 23), ('s0', 24), ('s1', 25),
+                 ('h0', 21), ('h1', 22), ('h2', 23), ('s0', 24),
                  ('d0', 27), ('d1', 28), ('d2', 31), ('d3', 32), ('gh', 29), ('gl', 30)):
         m[n] = piece('minotaur', i)
     t = {}
@@ -91,20 +92,20 @@ def pictures():
 # game moving him 8 after them; struck, thrown back 2, 4, 6, 8); a blow's
 # active frame (act) where it was, its tip where it was (make.py's T_TIP,
 # M_TIP: 79, 81, 85 past Theseus's place; 51 and 59 into the Minotaur's
-# frame): the pictures carried there (Theseus's overhead blow 10 on, its
-# sword come down in front; his thrust 9 back, his lunge 4; the
-# Minotaur's punch 10 back, his kick 5), the rest of a blow's frames half
-# that; his charge's lowest picture 101 wide, from his frame's last column:
-# its tip 27, not 35. Pictures named twice are stored once: none of those a
-# turning shows before it is turned (fight.zt's t_turn_some, m_turn_some)
+# frame): the pictures carried there (Theseus's overhead blow 12 on, its
+# sword come down in front; his thrust 3, his lunge 14; the Minotaur's
+# punch 1 back, his kick 9), a blow's frames about it half that; his
+# charge's lowest picture 101 wide, at his frame's last column: its tip 27,
+# not 35. Pictures named twice are stored once: none of those a turning
+# shows before it is turned (fight.zt's t_turn_some, m_turn_some)
 def F(n, dx=0, act=False): return (n, dx, act)
 T_SEQ = [
     ('t_idle',  [F('i0'), F('i1')]),
     ('t_walkf', [F('w0'), F('w1', 4), F('w2'), F('w3', 4)]),
     ('t_walkb', [F('w3', 4), F('w2'), F('w1', 4), F('w0')]),
-    ('t_high',  [F('o0'), F('o1'), F('o2'), F('o3', 5), F('o4', 10, act=True), F('o0', 5), F('i0')]),
-    ('t_mid',   [F('t0'), F('t1', -4), F('t3', -9, act=True), F('t2', -4)]),
-    ('t_low',   [F('l0'), F('l1', -2), F('l1', -2), F('l2', -4, act=True), F('l3', -2), F('l0')]),
+    ('t_high',  [F('o0'), F('o1'), F('o2'), F('o3', 6), F('o4', 12, act=True), F('o0', 6), F('i0')]),
+    ('t_mid',   [F('t0'), F('t1'), F('t3', 3, act=True), F('t2')]),
+    ('t_low',   [F('l0'), F('l1', 7), F('l1', 7), F('l2', 14, act=True), F('l3', 7), F('l0')]),
     ('t_phigh', [F('ph'), F('ph')]),
     ('t_plow',  [F('pl'), F('pl')]),
     ('t_hurt',  [F('x0', -2), F('x1', -4), F('x2', -6), F('x3', -8)]),
@@ -115,40 +116,42 @@ T_SEQ = [
 M_SEQ = [
     ('m_idle',   [F('idle0'), F('idle1')]),
     ('m_walkf',  [F('w0'), F('w1', 2), F('w2', 4), F('w3', 6)]),
-    ('m_fist',   [F('p0'), F('p1'), F('p1'), F('p2'), F('p3', -10, act=True), F('p4')]),
-    ('m_charge', [F('c0', -18), F('c1', -18), F('c2', -18), F('c3', -18, act=True), F('c2', -18)]),
-    ('m_kick',   [F('idle0'), F('k1'), F('k2'), F('k3', -5, act=True), F('idle0')]),
-    ('m_stag',   [F('s0'), F('s1')]),
+    ('m_fist',   [F('p0'), F('p1'), F('p1'), F('p2'), F('p3', -1, act=True), F('p4')]),
+    ('m_charge', [F('c0'), F('c1'), F('c2'), F('c3', act=True), F('c2')]),
+    ('m_kick',   [F('idle0'), F('k1'), F('k2', -4), F('k3', -9, act=True), F('idle0')]),
+    ('m_stag',   [F('s0'), F('idle0')]),
     ('m_hurt',   [F('h0', -2), F('h1', -4), F('h2', -6), F('h2', -8)]),
     ('m_down',   [F('d0'), F('d1'), F('d2'), F('d3')]),
     ('m_guardh', [F('gh')]),
     ('m_guardl', [F('gl')]),
 ]
-AIR = {'pull', 'dive', 'flight', 'over', 'hand', 'walk', 'tuck', 'unfold'}
 # the frames: Theseus's 112 x 96, the Minotaur's 128 x 96; the column of
-# the foot he stands on (the game's distances, as the old 80-wide frames':
-# his back foot at TB_FOOT - TL, the Minotaur's at MB_FOOT - ML of the old)
-TW, TH, T_FOOT = 112, 96, 40
-MW, MH, M_FOOT = 128, 96, 109
+# the foot he stands on in idle (the game's distances, as the old 80-wide
+# frames': his back foot at T_FOOT - TL, the Minotaur's at M_FOOT - ML of
+# the old); each picture placed by its body's middle (its mass, what is
+# thinner than 5 pixels left out: the sword, an arm, the tail), at the
+# column idle's is (T_AT, M_AT): a pose shown after another steady, its
+# legs and arms moving about it (by a foot, a passing step's planted one
+# stood where the stride's back one was: the body 15 pixels on and back)
+TW, TH, T_FOOT, T_AT = 112, 96, 40, 55
+MW, MH, M_FOOT, M_AT = 128, 96, 109, 96
 
-def foot(r, name, facing_left):
-    if name in AIR:
-        xs = [x for row in r for x, c in enumerate(row) if c == 'X']
-        return round(sum(xs) / len(xs))
-    xs = [x for row in r[-3:] for x, c in enumerate(row) if c == 'X']
-    return max(xs) if facing_left else min(xs)
+def middle(r):
+    g = np.array([[c == 'X' for c in row] for row in r])
+    b = ndimage.binary_opening(g, structure=np.ones((5, 5)))
+    return round(np.nonzero(b if b.any() else g)[1].mean())
 
-def place(r, name, W, H, at, facing_left, dx):
-    # the picture with its foot at column at (+ dx toward the other), kept
+def place(r, W, H, at, facing_left, dx):
+    # the picture with its middle at column at (+ dx toward the other), kept
     # inside the frame, on its bottom line (in the air too: the game lifts him)
     w = len(r[0])
-    x0 = at + (-dx if facing_left else dx) - foot(r, name, facing_left)
+    x0 = at + (-dx if facing_left else dx) - middle(r)
     x0 = max(0, min(W - w, x0))
     rows = ['.' * x0 + row + '.' * (W - w - x0) for row in r]
     return ['.' * W] * (H - len(rows)) + rows
 
 def frames():
     M, T = pictures()
-    t = [place(T[n], n, TW, TH, T_FOOT, False, dx) for s, fs in T_SEQ for n, dx, a in fs]
-    m = [place(M[n], n, MW, MH, M_FOOT, True, dx) for s, fs in M_SEQ for n, dx, a in fs]
+    t = [place(T[n], TW, TH, T_AT, False, dx) for s, fs in T_SEQ for n, dx, a in fs]
+    m = [place(M[n], MW, MH, M_AT, True, dx) for s, fs in M_SEQ for n, dx, a in fs]
     return t, m

@@ -116,12 +116,12 @@ var open_fist: u8 = LOW
 var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
 const VAULT = 2                          # steps each of the eight pictures over him
-const PASS = 7                           # steps the Minotaur runs on under him
-const BACKT = 64                         # steps his back is turned (to reach it and strike: about 1 s, the owner's)
+const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
+const BACKT = 57                         # steps his back is turned once Theseus is down (to reach it and strike: about 1 s, the owner's 64 from 7 steps before he came down)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
-# how high, a step at a time over him (an arc: 36 sin(pi (i + 1) / 17): his handstand under the key)
-const LEAPY: rom u8[] = [7, 13, 19, 24, 29, 32, 35, 36, 36, 35, 32, 29, 24, 19, 13, 7]
+# how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 17) ^ 0.7: over the bull's back soon, his handstand's feet under the key, its last line 34)
+const LEAPY: rom u8[] = [13, 22, 28, 33, 38, 41, 43, 44, 44, 43, 41, 38, 33, 28, 22, 13]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
 var flash: u8 = 0                        # frames of a blow's blue border
@@ -543,8 +543,9 @@ actor Beast bank 4:
                 ready()
                 rest = 25
         elif st == S_PASS:
-            # run on under Theseus, then stagger, his back turned
-            if u >= ML + 16: u -= 8
+            # run on under Theseus (slowed by his weight: 64 in all, about
+            # the 56 he ran), then stagger, his back turned
+            if u >= ML + 12: u -= 4
             t -= 1
             if t == 0:
                 st = S_BACK
