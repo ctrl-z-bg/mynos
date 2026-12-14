@@ -318,11 +318,22 @@ let hover_where (c : complex) =
       if List.exists (function Hover -> false | x -> hover_simple x) comp then w := !w lor 7) c.comps;
   !w
 
+(* whether a selector reads the focus (:focus, :focus-visible,
+   :focus-within), anywhere in it *)
+let rec focus_in (c : complex) = Array.exists (List.exists focus_simple) c.comps
+and focus_simple = function
+  | Focus | Focus_within | Focus_visible -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) | Host (Some l) -> List.exists focus_in l
+  | Has l -> List.exists (fun (_, c) -> focus_in c) l
+  | _ -> false
+
 (* the features a selector reads (classes "c:", ids "i:", attribute
    names "a:"), each with where it sits: 1 its subject (the element
    itself), 2 before a descendant or child combinator (its subtree), 4
    before a sibling combinator (its later siblings); in :is(), :not(),
-   :has()...: anywhere (7) *)
+   :has()...: anywhere (7). The focus as two attributes of the elements
+   whose state it changes (Dom_api's setFocus): ":focus" (:focus,
+   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has() *)
 let features (c : complex) (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
@@ -331,9 +342,13 @@ let features (c : complex) (add : string -> int -> unit) =
         | Class k -> add ("c:" ^ k) w
         | Id k -> add ("i:" ^ k) w
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
+        | Focus | Focus_visible -> add "a::focus" w
+        | Focus_within -> add "a::focus-within" w
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
           List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
-        | Has l -> List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
+        | Has l ->
+          if List.exists (fun (_, c) -> focus_in c) l then add "a::focus-has" 7;
+          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
         | _ -> () in
       List.iter (simple where) comp) c.comps
 

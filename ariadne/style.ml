@@ -3394,6 +3394,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               let now = Dom.attr e name in
               (* (a presentational hint's: its subtree) *)
               if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
+              (* (the focus read in a :has(): the element whose state
+                 changed a root, the :has()s' anchors rechecked below) *)
+              if (name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has" then Hashtbl.replace roots e.id e;
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->

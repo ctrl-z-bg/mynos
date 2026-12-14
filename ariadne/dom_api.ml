@@ -2174,7 +2174,12 @@ let recheck_children t (p : Dom.node) =
 (* (ARIADNE_DEBUG) the operation that last made it all, for the trace *)
 let all_by = ref ""
 
-let mark_dirt ?old t op args =
+(* an element's focus state changed, as an attribute's change *)
+let note_focus t (x : Dom.node) name =
+  let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
+  if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, Some "") :: prev)
+
+let mark_dirt ?old ?old_focus t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
   (* a node in no document (connected to none): nothing rendered changed
@@ -2268,6 +2273,36 @@ let mark_dirt ?old t op args =
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
   | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
+  (* the focus moved: :focus and :focus-visible changed on the element it
+     left and on the one it went to, :focus-within on their ancestors in
+     the flat tree that are not both's; told as attribute changes, the
+     rules saying what they restyle (Selector.features), none if no rule
+     reads the focus. It was all of the page at each focus() and each
+     click's focus, the same element's too (YouTube's search on a Pi 400:
+     its click's focus run 290-430 ms) *)
+  | "setFocus", [ _; _ ] when old_focus <> None ->
+    let was = Option.join old_focus and now = arg 1 in
+    let same = match was, now with Some a, Some b -> a == b | None, None -> true | _ -> false in
+    (* (the same element: :focus-visible may have changed, a pointer's
+       press after the keyboard's focus) *)
+    (match was with Some x when same && elem x -> note_focus t x ":focus" | _ -> ());
+    if not same then begin
+      let chain = function
+        | None -> []
+        | Some (x : Dom.node) ->
+          let rec up acc (x : Dom.node) =
+            let acc = if elem x then x :: acc else acc in
+            match x.parent, x.host with
+            | Some p, _ -> up acc p
+            | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+            | _ -> acc in
+          up [] x in
+      let note name x = note_focus t x name in
+      List.iter (fun x -> if elem x then note ":focus" x) (List.filter_map Fun.id [ was; now ]);
+      let ca = chain was and cb = chain now in
+      List.iter (fun x -> if not (List.memq x cb) then note ":focus-within" x) ca;
+      List.iter (fun x -> if not (List.memq x ca) then note ":focus-within" x) cb
+    end
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
@@ -2392,6 +2427,10 @@ let call_measured t op args =
        (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
      | _ -> ());
     let v0 = t.version in
+    (* the focused element before (the cascade's invalidation) *)
+    let old_focus = match op, args with
+      | "setFocus", d :: _ -> (match node t d with d -> Some (Hashtbl.find_opt Nodes.focused d.id) | exception _ -> None)
+      | _ -> None in
     (* an attribute's value before (the cascade's invalidation) *)
     let old_attr = match op, args with
       | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
@@ -2412,7 +2451,7 @@ let call_measured t op args =
     let images = image_mutations t op args in
     let r = call_ t op args in
     Option.iter (fun f -> f ()) images;
-    if t.version <> v0 then mark_dirt ?old:old_attr t op args;
+    if t.version <> v0 then mark_dirt ?old:old_attr ?old_focus t op args;
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then
       Mutex.protect changes_lock (fun () ->
