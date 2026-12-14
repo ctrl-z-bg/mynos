@@ -9,7 +9,7 @@
 # the game's timing unchanged); each picture placed in its frame by the foot
 # he stands on (his back foot: a lunge or a punch steps forward from it; in
 # the air, his middle), at the column the game's distances count from
-# (T_FOOT, M_FOOT). Needs numpy, scipy and Pillow (python3 art/make.py).
+# (T_AT, M_AT). Needs numpy, scipy and Pillow (python3 art/make.py).
 import os
 import numpy as np
 from PIL import Image
@@ -125,16 +125,20 @@ M_SEQ = [
     ('m_guardh', [F('gh')]),
     ('m_guardl', [F('gl')]),
 ]
-# the frames: Theseus's 112 x 96, the Minotaur's 128 x 96; the column of
-# the foot he stands on in idle (the game's distances, as the old 80-wide
-# frames': his back foot at T_FOOT - TL, the Minotaur's at M_FOOT - ML of
-# the old); each picture placed by its body's middle (its mass, what is
-# thinner than 5 pixels left out: the sword, an arm, the tail), at the
-# column idle's is (T_AT, M_AT): a pose shown after another steady, its
-# legs and arms moving about it (by a foot, a passing step's planted one
-# stood where the stride's back one was: the body 15 pixels on and back)
-TW, TH, T_FOOT, T_AT = 112, 96, 40, 55
-MW, MH, M_FOOT, M_AT = 128, 96, 109, 96
+# the frames: Theseus's 112 x 96, the Minotaur's 128 x 96; each picture
+# placed by its body's middle (its mass, what is thinner than 5 pixels left
+# out: the sword, an arm, the tail), at one column (T_AT, M_AT): a pose
+# shown after another steady, its legs and arms moving about it (by a foot,
+# a passing step's planted one stood where the stride's back one was: the
+# body 15 pixels on and back). Theseus's near his frame's left (26: the
+# frame at the screen's edge, his back at 7, the dither's 4: his wall); the
+# hurt's, the fall's, the win's and the leap's T_FAR further in (they reach
+# up to 46 behind him), drawn T_FAR further left (fight.zt; at a wall, not
+# past the screen's edge). TL, ML: their frames drawn this far left of
+# their places u (u + 10, u + 9 their middles on the screen)
+TW, TH, T_AT, TL, T_FAR = 112, 96, 26, 16, 20
+MW, MH, M_AT, ML = 128, 96, 96, 87
+T_FAR_SEQ = ('t_hurt', 't_down', 't_win', 't_leap')
 
 def middle(r):
     g = np.array([[c == 'X' for c in row] for row in r])
@@ -152,6 +156,6 @@ def place(r, W, H, at, facing_left, dx):
 
 def frames():
     M, T = pictures()
-    t = [place(T[n], TW, TH, T_AT, False, dx) for s, fs in T_SEQ for n, dx, a in fs]
+    t = [place(T[n], TW, TH, T_AT + (T_FAR if s in T_FAR_SEQ else 0), False, dx) for s, fs in T_SEQ for n, dx, a in fs]
     m = [place(M[n], MW, MH, M_AT, True, dx) for s, fs in M_SEQ for n, dx, a in fs]
     return t, m

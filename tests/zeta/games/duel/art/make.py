@@ -28,8 +28,9 @@ with open(os.path.join(out, 'minotaur.txt'), 'w') as f: f.write(sheet(m_rows))
 # Minotaur left (the leftmost). Theseus's counted from his place u (the
 # frame drawn TL left of it), the Minotaur's from his frame's left edge
 # (drawn ML left of his u: fight.zt subtracts it). poses.zt.
-TL = cut.T_FOOT - 27                                       # (27, 54: their feet in the old 80-wide frames)
-ML = cut.M_FOOT - 54
+TL, ML = cut.TL, cut.ML
+# each of Theseus's frames: drawn TL left of his place, and T_FAR more (cut.py)
+t_far = [cut.T_FAR if n in cut.T_FAR_SEQ else 0 for n, fs in cut.T_SEQ for f in fs]
 def z(v, d): return d if v is None else v
 def band_x(rows, y0, y1, pick):
     xs = [x for y in range(y0, min(y1, len(rows))) for x, c in enumerate(rows[y]) if c != '.']
@@ -46,6 +47,7 @@ for seqs in (cut.T_SEQ, cut.M_SEQ):
     for n, fs in seqs:
         lines.append('const %s_A = %d' % (n.upper(), k)); lines.append('const %s_N = %d' % (n.upper(), len(fs))); k += len(fs)
 lines.append('const TL = %d                         # Theseus\'s frames drawn this far left of his place (u)' % TL)
+lines.append('const T_FAR = %d                      # his hurt\'s, fall\'s, win\'s and leap\'s this much more (from T_HURT_A on)' % cut.T_FAR)
 lines.append('const ML = %d                         # the Minotaur\'s' % ML)
 t_tip = []; m_tip = []
 for n, fs in cut.T_SEQ:
@@ -64,24 +66,25 @@ for n, fs in cut.M_SEQ:
         y0, y1 = (MB['M'][0], MB['L'][1]) if n == 'm_kick' else MB[M_BLOWS[n]]
         m_tip.append(str(band_x(m_rows[i], y0, y1, min)))
 for b in 'HML':
-    lines.append('const TF_%s: rom u8[] = [%s]' % (b, ', '.join(str(max(0, z(band_x(r, *TB[b], max), TL) - TL)) for r in t_body)))
+    lines.append('const TF_%s: rom u8[] = [%s]' % (b, ', '.join(str(max(0, z(band_x(r, *TB[b], max), TL + k) - TL - k)) for r, k in zip(t_body, t_far))))
 for b in 'HML':
     # (less ML, modulo 256: u + it his front, as u - ML + the column)
     lines.append('const MF_%s: rom u8[] = [%s]' % (b, ', '.join(str((z(band_x(r, *MB[b], min), 255) - ML) % 256) for r in m_rows)))
 # the Minotaur's back, at the chest's height, scrambling with his back
-# turned (S_BACK: his walk): the leap's landing changes the sides, his
-# frames not yet turned (drawn where he was: fight.zt's Beast, BACKX), so
-# Theseus's tip (turned) at 152 + TW - 1 - u - T_TIP on the screen, his
-# back at 184 - ML - u + the column: it lands when u + T_TIP reaches the
-# Minotaur's u + M_BACK
+# turned (S_BACK: his walk): the leap's landing changes the sides (u to
+# MIRROR - u, fight.zt), his frames not yet turned (drawn where he was:
+# MIRROR - ML - u, BACKX), so Theseus's tip (turned) at 255 - u - T_TIP on
+# the screen, his back at MIRROR - ML - u + the column: it lands when
+# u + T_TIP reaches the Minotaur's u less M_BACKN
+MIRROR = 240
 k = 0
 for n, fs in cut.M_SEQ:
     if n == 'm_walkf':
         back = max(band_x(m_rows[k + i], *MB['M'], max) for i in range(len(fs)))
     k += len(fs)
-m_back = (152 + cut.TW - 1 - 184) + ML - back
-assert 0 <= m_back < 64
-lines.append('const M_BACK = %d                    # his back, turned (struck from behind): his u plus this' % m_back)
+m_backn = back - ML - (255 - MIRROR)
+assert 0 <= m_backn < 64
+lines.append('const M_BACKN = %d                   # his back, turned (struck from behind): his u less this' % m_backn)
 lines.append('const T_TIP: rom u8[] = [%s]          # his blow\'s tip (0: none)' % ', '.join(t_tip))
 lines.append('const M_TIP: rom u8[] = [%s]          # the Minotaur\'s (255: none)' % ', '.join(m_tip))
 with open(os.path.join(out, 'poses.zt'), 'w') as f:
