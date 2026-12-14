@@ -115,7 +115,8 @@ const OPENS: rom u8[] = [25, 35, 45, 55, 65]      # staggering, open
 # open after a blocked fist (high), after a blocked kick (low)
 var open_fist: u8 = LOW
 var open_kick: u8 = HIGH
-const GRAB = 10                          # steps of the spring: the horns must come in them
+const RUSH = 12                          # the charge's pixels a step (8: the owner's, faster)
+const GRAB = 5                           # steps of the spring: the horns must come in them (10: any moment of the charge did, a touch before it too)
 const VAULT = 2                          # steps each of the eight pictures over him
 const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
 const SLIP = 7                           # steps a picture as he flounders after a leap (the first as he skids)
@@ -127,7 +128,7 @@ const BACKX = 128 + 2 * ML - MIRROR     # the Minotaur's frames not yet turned: 
 const LEAPY: rom u8[] = [13, 22, 28, 33, 38, 41, 43, 44, 44, 43, 41, 38, 33, 28, 22, 13]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
-var flash: u8 = 0                        # frames of a blow's blue border
+var flash: u8 = 0                        # frames of a blow's red border
 # each column's sag: the vase's bands and floor lower toward the middle
 # (art/vase.py's), VASE_SAG_MAX in the middle
 const VASE_SAG_MAX = 4
@@ -377,6 +378,7 @@ actor Fighter bank 4:
             if DUEL_LOG: log "m parry"
             sound clang priority 2
             if beast.st != S_STUN: beast.guard(blow)
+            if beast.u < MFAR: beast.u += 8      # (knocked back, as when he is hurt: the owner's)
             flash = 1
             return
         beast.open = 0
@@ -563,8 +565,7 @@ actor Beast bank 4:
                     rate = 3
                     fi = 3
                     ft = 0
-                else:
-                    u -= 8
+                else: u -= RUSH
         elif st == S_STUN:
             # parried: staggering, open where the parry left him
             tick()
@@ -689,6 +690,10 @@ actor Beast bank 4:
             if blow == HIGH: open = open_fist
             elif blow == LOW: open = open_kick
             else: open = MID
+            # Theseus knocked back (the owner's), still within his blows'
+            # reach (58 at least): a charge, met from further, carries on in
+            if fighter.u >= 24: fighter.u -= 8
+            u = min(u, fighter.u + NEAR + 16)
             st = S_STUN
             t = OPENS[wise]
             play(M_STAG_A, M_STAG_N, 4, true)
@@ -1323,7 +1328,7 @@ scene Fight music duel_m bank 4:
         if flash > 0:
             flash -= 1
             if flash == 0: border black
-            else: border blue
+            else: border red
         if over > 0:
             over += 1
             if over == 2:
