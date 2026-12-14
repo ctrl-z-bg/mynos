@@ -120,6 +120,7 @@ const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: 
 const BACKT = 57                         # steps his back is turned once Theseus is down (to reach it and strike: about 1 s, the owner's 64 from 7 steps before he came down)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
+const BACKX = 136 + 2 * ML - 184        # the Minotaur's frames not yet turned: drawn this much nearer his side (Beast)
 # how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 17) ^ 0.7: over the bull's back soon, his handstand's feet under the key, its last line 34)
 const LEAPY: rom u8[] = [13, 22, 28, 33, 38, 41, 43, 44, 44, 43, 41, 38, 33, 28, 22, 13]
 
@@ -358,7 +359,7 @@ actor Fighter bank 4:
         if beast.st == S_DOWN: return
         if beast.st == S_BACK:
             # his back turned: it lands, whatever its height
-            if u + T_TIP[a0 + fi] < beast.u - M_BACKN: return     # (u 162 at most, his tip 85; the Minotaur's u 63 at least)
+            if u + T_TIP[a0 + fi] < beast.u + M_BACK: return     # (u 162 at most, his tip 85; the Minotaur's u 176 at most)
             landed = true
             if DUEL_LOG: log "struck"
             beast.wound(BEHIND)
@@ -422,6 +423,12 @@ actor Beast bank 4:
         if freeze == 0: act()
         pose = a0 + fi
         x = u - ML if side == 0 else 136 + ML - u
+        # his frames not yet turned with the sides (the leap's landing,
+        # his back to Theseus): where he was, his place mirrored, they not
+        # (BACKX: 136 + 2 ML - 184; with the frames 80 wide, as wide as
+        # the place's mirror, none)
+        if (side != 0) != (m_turned == (mq >= 2 * M_ALL)):
+            x = x + BACKX if side == 0 else x - BACKX
         let g: u8 = VASE_SAG[(u + 40 if side == 0 else 224 - u) >> 3]
         y += g
         draw mi frame pose
