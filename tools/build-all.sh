@@ -204,6 +204,8 @@ make -C shell
 # mynos-67if)
 make -C ariadne
 make -C tests/ariadne
+# (our change of lwIP, checked here on the host: mynos-19oz)
+make -C tests/lwip check
 make -C orpheus
 make -C pkg
 make -C system
