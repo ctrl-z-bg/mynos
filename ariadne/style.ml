@@ -3080,6 +3080,39 @@ let running_animations (doc : Dom.node) =
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
 
+(* each transition's start told (transitionstart), by element and
+   property: the start of the one it was told for *)
+let trans_begun : (int * string, float) Hashtbl.t = Hashtbl.create 16
+
+(* a ::before's or ::after's, from its box's id (Dom.generated_id) *)
+let pseudo_of_key k = if k >= 0 then None else Some (if (- k) mod 4 = 0 then "before" else "after")
+
+(* CSS Animations 2: animations of [id] dropped before their end
+   (animation-name changed, the element gone or display: none):
+   animationcancel each, at its active time; its phase forgotten (an
+   animation of that name begins anew). anim_lock held *)
+let cancel_animations (n : Dom.node) id l ~now =
+  let info = Option.value (Hashtbl.find_opt anim_info id) ~default:[] in
+  List.iter (fun (name, i, start, paused_at) ->
+      let key = (id, name, i) in
+      (match Hashtbl.find_opt anim_phases key with
+       | Some ph when ph <> max_int ->
+         let dur, delay, iters = match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+           | Some (_, _, d, dl, it, _, _, _) -> (d, dl, it)
+           | None -> (0., 0., 1.) in
+         let t = (match paused_at with Some a -> a | None -> now) -. start -. delay in
+         Queue.push (n, "animationcancel", name, Float.max 0. (Float.min t (dur *. iters)), pseudo_of_key id) anim_events
+       | _ -> ());
+      Hashtbl.remove anim_phases key) l
+
+(* CSS Transitions 2: running transitions of [n] dropped before their end
+   (replaced, no longer transitioned, the element gone or display: none):
+   transitioncancel each, at its active time. anim_lock held *)
+let cancel_transitions (n : Dom.node) l ~now =
+  List.iter (fun (prop, _, _, start, dur, _) ->
+      Queue.push (n, "transitioncancel", prop, Float.max 0. (Float.min (now -. start) dur), None) anim_events;
+      Hashtbl.remove trans_begun (n.id, prop)) l
+
 (* the sheets scripts changed through CSSOM: by their element, the text it
    had (a <style>'s; for a <link>, its href) and the sheet's text now; it
    holds while the element's own text is the same (the CSSOM: a new text,
@@ -3688,7 +3721,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     if s.a_names = [] then begin
       if !anim_state_n > 0 then
         Mutex.protect anim_lock (fun () ->
-            if Hashtbl.mem anim_starts id then Hashtbl.remove anim_starts id;
+            (match Hashtbl.find_opt anim_starts id with
+             | Some l -> cancel_animations n id l ~now:(!clock ()); Hashtbl.remove anim_starts id
+             | None -> ());
             Hashtbl.remove anim_info id;
             if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (k, _, _) h -> if k = id then None else Some h) css_holds;
             Hashtbl.remove running id;
@@ -3713,6 +3748,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | Some (_, _, start, None) when paused -> (name, i, start, Some now)
               | Some (_, _, start, at) -> (name, i, start, at)
               | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+          (* (those no longer named: cancelled) *)
+          (match List.filter (fun (nm, j, _, _) -> not (List.exists (fun (m, k, _, _) -> m = nm && k = j) starts)) prev with
+           | [] -> ()
+           | gone -> cancel_animations n id gone ~now);
           Hashtbl.replace anim_starts id starts; starts) in
       Mutex.protect anim_lock (fun () ->
           incr anim_state_n;
@@ -3750,7 +3789,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             (* its events: the phase it was in last *)
             let key = (id, name, i) in
             Mutex.protect anim_lock (fun () ->
-                let was = Option.value (Hashtbl.find_opt anim_phases key) ~default:(-1) in
+                let known = Hashtbl.find_opt anim_phases key in
+                let was = Option.value known ~default:(-1) in
+                (* (its phase noted from the first: one in its delay is cancelled too) *)
+                if known = None then Hashtbl.replace anim_phases key phase;
                 if was <> phase then begin
                   Hashtbl.replace anim_phases key phase;
                   let ev typ t = Queue.push (n, typ, name, t, pseudo) anim_events in
@@ -3807,6 +3849,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (* (none now: what it had, dropped) *)
       Mutex.protect anim_lock (fun () ->
           if Hashtbl.mem trans_seen n.id || Hashtbl.mem trans_running n.id then begin
+            (* (its running ones: cancelled) *)
+            Option.iter (fun l -> cancel_transitions n l ~now:(!clock ())) (Hashtbl.find_opt trans_running n.id);
             Hashtbl.remove trans_seen n.id; Hashtbl.remove trans_running n.id;
             if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id;
             anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running
@@ -3845,15 +3889,39 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           let current = List.find_opt (fun (p, _, _, _, _, _) -> p = prop) running0 in
           (match List.assoc_opt prop seen with
            | Some old when old <> v ->
-             (* a change: from where it shows now *)
+             (* a change: from where it shows now; the one running
+                cancelled, the new one told (transitionrun) *)
              let from = match current with Some r -> value_at r | None -> old in
+             Mutex.protect anim_lock (fun () ->
+                 Option.iter (fun r -> cancel_transitions n [ r ] ~now) current;
+                 Queue.push (n, "transitionrun", prop, Float.max 0. (-. delay), None) anim_events;
+                 (* (no delay, or a negative one: it starts at once, -delay in) *)
+                 if delay <= 0. then begin
+                   Hashtbl.replace trans_begun (n.id, prop) (now +. delay);
+                   Queue.push (n, "transitionstart", prop, Float.min dur (Float.max 0. (-. delay)), None) anim_events
+                 end);
              running' := (prop, from, v, now +. delay, dur, timing) :: !running'
            | _ -> Option.iter (fun r -> running' := r :: !running') current)
         | Some _, None -> ()) props;
+    (* (running ones no longer transitioned, or no longer declared: cancelled) *)
+    (match List.filter (fun (p, _, _, _, _, _) -> not (List.exists (fun (q, _, _, _, _, _) -> q = p) !running')) running0 with
+     | [] -> ()
+     | gone -> Mutex.protect anim_lock (fun () -> cancel_transitions n gone ~now));
+    (* (one past its delay: its start told once, transitionstart) *)
+    let begin_ (prop, _, _, start, dur, _) =
+      if now >= start && Hashtbl.find_opt trans_begun (n.id, prop) <> Some start then begin
+        Hashtbl.replace trans_begun (n.id, prop) start;
+        (* (after a delay: none of it run yet) *)
+        ignore dur;
+        Queue.push (n, "transitionstart", prop, 0., None) anim_events
+      end in
     (* the running ones: their values now; those done, told *)
     let still = List.filter (fun ((prop, _, to_, start, dur, _) as r) ->
+        Mutex.protect anim_lock (fun () -> begin_ r);
         if now >= start +. dur then begin
-          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur, None) anim_events);
+          Mutex.protect anim_lock (fun () ->
+              Queue.push (n, "transitionend", prop, dur, None) anim_events;
+              Hashtbl.remove trans_begun (n.id, prop));
           ignore to_; false
         end else begin
           (* (in its delay: the old value) *)
@@ -4285,7 +4353,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     let ended = Hashtbl.fold (fun k n acc -> match state k n with `Shown -> acc | st -> (k, n, st) :: acc) running [] in
     if ended <> [] then
       Mutex.protect anim_lock (fun () ->
-          List.iter (fun (k, (_ : Dom.node), st) ->
+          List.iter (fun (k, (n : Dom.node), st) ->
+              (* (its animations, its transitions not done: cancelled, CSS
+                 Animations 2 and Transitions 2: their events at it,
+                 out of the document as it may be) *)
+              let now = !clock () in
+              Option.iter (fun l -> cancel_animations n k l ~now) (Hashtbl.find_opt anim_starts k);
+              (match Hashtbl.find_opt trans_running k with
+               | Some l when k >= 0 ->
+                 cancel_transitions n (if st = `Gone then l else List.filter (fun (p, _, _, _, _, _) -> p <> "display") l) ~now
+               | _ -> ());
               Hashtbl.remove anim_starts k; Hashtbl.remove anim_info k;
               if Hashtbl.length css_holds > 0 then
                 Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = k then None else Some h) css_holds;
