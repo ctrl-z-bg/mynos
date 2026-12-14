@@ -70,15 +70,17 @@ def scaled(m, k=SCALE):
     return g[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1]
 
 # the sheets' pictures by name (their boxes' order on the sheet: rows, then
-# left to right; minotaur.png's 8 is Theseus for scale, the speed lines
+# left to right; minotaur.png's 8 is Theseus for scale, 9 and 19 (the
+# punch's and the kick's first, standing: the owner's, idle0 in their
+# place, stored once with it), the speed lines
 # behind the charge apart from him and left out); three of duel.png's touch
 # their neighbours: cut apart where they meet (Theseus's gripping the horns:
 # the Minotaur's head left out)
 def pictures():
     m = {}
     for n, i in (('idle0', 2), ('idle1', 3), ('w0', 4), ('w1', 5), ('w2', 6), ('w3', 7),
-                 ('p0', 9), ('p1', 10), ('p2', 11), ('p3', 12), ('p4', 13),
-                 ('c0', 15), ('c1', 16), ('c2', 17), ('c3', 18), ('k0', 19), ('k1', 20), ('k2', 21),
+                 ('p1', 10), ('p2', 11), ('p3', 12), ('p4', 13),
+                 ('c0', 15), ('c1', 16), ('c2', 17), ('c3', 18), ('k1', 20), ('k2', 21),
                  ('h0', 23), ('h1', 24), ('s0', 25), ('s1', 26),
                  ('d0', 27), ('d1', 29), ('d2', 30), ('d3', 32), ('gh', 28), ('gl', 31)):
         m[n] = piece('minotaur', i)
@@ -124,9 +126,9 @@ T_SEQ = [
 M_SEQ = [
     ('m_idle',   [F('idle0'), F('idle1')]),
     ('m_walkf',  [F('w0'), F('w1', 2), F('w2', 4), F('w3', 6)]),
-    ('m_fist',   [F('p0'), F('p1'), F('p1'), F('p2'), F('p3', -11, act=True), F('p4')]),
+    ('m_fist',   [F('idle0'), F('p1'), F('p1'), F('p2'), F('p3', -11, act=True), F('p4')]),
     ('m_charge', [F('c0', -18), F('c1', -18), F('c2', -18), F('c3', -18, act=True), F('c2', -18)]),
-    ('m_kick',   [F('k0'), F('k1'), F('k1'), F('k2', act=True), F('k1')]),
+    ('m_kick',   [F('idle0'), F('k1'), F('k1'), F('k2', act=True), F('k1')]),
     ('m_stag',   [F('s0'), F('s1')]),
     ('m_hurt',   [F('h0', -2), F('h1', -4), F('h1', -6), F('h0', -8)]),
     ('m_down',   [F('d0'), F('d1'), F('d2'), F('d3')]),
