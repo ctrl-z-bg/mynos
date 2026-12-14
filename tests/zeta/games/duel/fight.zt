@@ -403,7 +403,6 @@ actor Fighter bank 4:
             st = S_HURT
             play(T_HURT_A, T_HURT_N, 3, false)
         bars()
-        shine()
 
     proc win():
         st = S_WIN
@@ -721,7 +720,6 @@ actor Beast bank 4:
             st = S_HURT
             play(M_HURT_A, M_HURT_N, 3, false)
         bars()
-        shine()
 
 # a sheet turned over steps (all at once holds the game a fraction of a
 # second: about 30000 T a frame, zxfig.asm's zf_turn). Theseus's, n a
@@ -772,43 +770,59 @@ proc bars():
         vase_cell(27 - 2 * h, 1, vase.horns_r if h < b else vase.blank)
     vase_lift(4, 28, 1, 2, 1)                # (drawn lowered with the vase's top: their row alone)
 
-# the light on the vase's right side (the owner's): its columns from SHINE
-# on BRIGHT, a fifth of it, the fighters' ink over them as it is. After
-# what paints cells there (the vase, the bars, the texts: VASE_ATTR)
+# the curtain (the owner's): the vase drawn black on black, unseen (no
+# colours written as it is: vase_cell, vase_lift), then its colours laid
+# from the middle out, two columns a step (n, 1 to 16); those from SHINE
+# on BRIGHT, a fifth of it: the light on its right side (the owner's too)
 const VASE_ATTR = 0x10                   # paper red (not BRIGHT: fired clay), ink black
 const SHINE = 26
-proc shine() bank 4:
+const CURTAIN = 16                       # its steps
+proc curtain(n: u8) bank 4:
     asm:
-        ld hl,0x5800 + {SHINE}
-        ld de,{SHINE}
-        ld c,24
-        .r:
-        ld b,32 - {SHINE}
-        .c:
-        set 6,(hl)
-        inc hl
-        djnz .c
+        ld a,{n}
+        ld c,a
+        ld a,{CURTAIN}
+        sub c
+        call .col
+        ld a,{CURTAIN} - 1
+        add a,c
+        call .col
+        jr .end
+        .col:
+        ld l,a
+        ld h,0x58
+        cp {SHINE}
+        ld a,{VASE_ATTR}
+        jr c,.d
+        ld a,{VASE_ATTR} + 0x40
+        .d:
+        ld de,32
+        ld b,24
+        .l:
+        ld (hl),a
         add hl,de
-        dec c
-        jr nz,.r
+        djnz .l
+        ret
+        .end:
 
 # the vase: the Greek key, the ground, the rays; its frame (vase_frame)
 proc vase_drawn() bank 0:
-    color black on dark_red border black
+    color black on black border black        # (unseen until the curtain)
     cls
     vase.load()
     for c in 0 .. 32:
-        tile c, 2, vase.key_tl if c & 1 == 0 else vase.key_tr
-        tile c, 3, vase.key_bl if c & 1 == 0 else vase.key_br
-        tile c, 19, vase.ground
-        tile c, 20, vase.line
-        tile c, 21, vase.ray_t
-        tile c, 22, vase.ray_b
-        tile c, 23, vase.bottom
+        vase_cell(c, 2, vase.key_tl if c & 1 == 0 else vase.key_tr)
+        vase_cell(c, 3, vase.key_bl if c & 1 == 0 else vase.key_br)
+        vase_cell(c, 19, vase.ground)
+        vase_cell(c, 20, vase.line)
+        vase_cell(c, 21, vase.ray_t)
+        vase_cell(c, 22, vase.ray_b)
+        vase_cell(c, 23, vase.bottom)
     text 4, 0, "THESEUS"
     text 20, 0, "ASTERION"
     vase_lift(0, 32, 0, 4, 255)              # the top: the glaze above its curve
     vase_lift(0, 32, 19, 24, 0)              # the foot: the clay above it
+    color black on dark_red                  # (the texts' over it)
     vase_frame(vase.base + 16)                # (past the vase's 16 tiles)
 
 # the vase's frame (the owner's, mynos-4zav.30): the glaze's black border;
@@ -926,7 +940,8 @@ proc puff(t: u8):
 # 0 the clay; 1: left as they are, a row under another one lowered
 # alike), lines past the screen's end left out; tiles
 # drawn the other way round (paper black: their commoner colour) turned
-# over, ink black on red as the others, so their pixels move alike
+# over, ink black on red as the others, so their pixels move alike; the
+# colours left as they are (the curtain's)
 proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
     asm:
         ld a,{c0}
@@ -1012,9 +1027,6 @@ proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
         jr nz,.ni
         dec b
         .ni:
-        ld hl,0x5800
-        add hl,de
-        ld (hl),0x10
         pop hl
         ld e,0
         .ln:
@@ -1317,13 +1329,14 @@ scene Fight music duel_m bank 4:
         over = 0
         age = 0
         bars()
-        text 13, 6, "FIGHT!"                 # (the texts under the key, over their heads: the owner's)
-        shine()
         if DUEL_LOG: log "fight"
     update:
         age += 1
         if freeze > 0: freeze -= 1
-        if age == 40:
+        if age <= CURTAIN: curtain(u8(age))
+        if age == CURTAIN + 1:
+            text 13, 6, "FIGHT!"             # (the texts under the key, over their heads: the owner's)
+        if age == CURTAIN + 40:
             text 13, 6, "      "
         if flash > 0:
             flash -= 1

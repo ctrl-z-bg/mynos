@@ -814,7 +814,7 @@ sprites masked                                          # ZX: masked, timed agai
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
   runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
-  figure (w, h) [mirror] [shifts N]` (or the art below the line): one
+  figure (w, h) [mirror] [shifts N [nomask] [clip N]]` (or the art below the line): one
   sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
   ink, `-` paper inside the figure, `.` nothing; frames side by side.
   `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
@@ -827,7 +827,12 @@ sprites masked                                          # ZX: masked, timed agai
   live in the banks the program does not name (1, 3, 4, 6, from the
   last), stored once and shifted to the pixel as drawn (tables at the
   top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
-  by zt (x in steps of 8 / N; drawn as they are, faster). The program
+  by zt (x in steps of 8 / N; drawn as they are, faster). With `shifts`:
+  `nomask`, no mask kept, the ink alone ORed over what is there (the
+  paper inside the figure shows it); with `shifts 1`, `clip N` (N 0 to 8,
+  the same for all the program's), the figures clipped to the screen's
+  columns less N each side (a border there left alone), their x biased
+  by 64 (0 to 255 for -64 to 191). The program
   must end under 0xC000 (their banks are mapped there). `S.turn()`
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
