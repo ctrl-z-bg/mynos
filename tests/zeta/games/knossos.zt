@@ -24,7 +24,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
-# expect peek: g_spool 32
+# expect peek: g_spool 36
 # expect peek: g_room 64
 # expect sound: yes
 # scenario: north
@@ -69,7 +69,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66: 140:SPACE 144:
+# input: 60:SPACE 66: 160:SPACE 164:
 # expect scene: Fight
 # expect scene: Chamber
 # scenario: escape
@@ -123,11 +123,11 @@
 # poke: 120:g_st_y:50
 # poke: 120:g_st_z:8
 # poke: 120:g_st_on:1
-# input: 60:SPACE 66: 200:LEFT 640:
+# input: 60:SPACE 66: 200:RIGHT 640:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
-# expect peek: g_room 34
-# expect peek: g_ex 96
+# expect peek: g_room 36
+# expect peek: g_ex 2
 # scenario: over
 # The thread across a pit: room 4 entered first by its west door
 # (start_came 1), its pit next to the middle on the way (2, 3; the
@@ -183,19 +183,19 @@
 # expect peek: g_ey 82
 # scenario: lever
 # Seed 1782's gate: room 36's west door, into his chamber; its lever in
-# room 34 (art/maze.py). Theseus put by its west wall (a poke), against
+# room 37 (art/maze.py). Theseus put by its west wall (a poke), against
 # it, SPACE: the lever pulled (no jump), somewhere a gate rises. The last
 # frame: the lever down.
 # frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:34
+# poke: 30:g_start_room:37
 # poke: 250:f_Hero_wx:24
 # poke: 250:f_Hero_wy:64
 # input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
 # expect peek: g_lock_room 36
-# expect peek: g_lever_room 34
+# expect peek: g_lever_room 37
 # expect peek: g_pulled 1
 # scenario: front
 # The front walls rise to the ceiling (drawn low, to see in): in the
@@ -328,13 +328,13 @@
 # input: 60:SPACE 66:
 # expect scene: Shaking
 # scenario: scroll
-# Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
+# Room 19 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
 # frames: 320
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:42
+# poke: 30:g_start_room:19
 # input: 60:SPACE 66: 130:UP 260:
 # expect peek: g_scrolls_got 1
 # expect peek: g_msg 14
@@ -408,20 +408,20 @@
 # expect peek: g_lives 2
 # expect peek: g_room 4
 # scenario: trail
-# The escape begun in the Minotaur's room, first entered from the west
-# (start_came 1); out west and back in: the thread from his room's middle
+# The escape begun in the Minotaur's room, first entered from the east
+# (start_came 2); out east and back in: the thread from his room's middle
 # to that door (its last frame shows it; the first room built has none,
 # as in thread).
-# frames: 360
+# frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
-# poke: 30:g_start_came:1
-# input: 60:SPACE 66: 100:LEFT 260: 270:RIGHT 330:
+# poke: 30:g_start_came:2
+# input: 60:SPACE 66: 110:RIGHT 290: 300:LEFT 380:
 # expect scene: Escape
-# expect peek: g_room 34
+# expect peek: g_room 36
 # expect peek: zi_rbuf+24 8
 # scenario: field
 # The courtyard is an open field: its edges keep Theseus in (only the
@@ -583,7 +583,7 @@ var ey: u8 = 50
 # Sized to the labyrinth: the rooms of the shortest way to the Minotaur
 # (the entrance's and his own counted), and ROAM more to explore (the
 # owner's: searching is slow, the rooms worth looking into)
-const ROAM = 14
+const ROAM = 18                             # (14 before the gates' levers had to be found: mynos-4zav.49)
 
 # the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
 # from knossos.pok, written beside the image; each held while it is on
@@ -1067,6 +1067,7 @@ proc new_game() bank 0:
     msg = 0
     scrolls_got = 0
     wisdom = 0
+    pulled = 0
     labyrinth()
     spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
 

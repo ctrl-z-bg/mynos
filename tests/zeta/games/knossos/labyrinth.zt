@@ -151,10 +151,10 @@ proc labyrinth() bank 0:
     # take 2) as the farthest of the four in the middle, one of them by
     # chance; the escape's time as before
     search(ENTRANCE)
-    let d4: u8 = cell[27] & UNSEEN
-    if cell[28] & UNSEEN > d4: d4 = cell[28] & UNSEEN
-    if cell[35] & UNSEEN > d4: d4 = cell[35] & UNSEEN
-    if cell[36] & UNSEEN > d4: d4 = cell[36] & UNSEEN
+    let d4: u8 = 0
+    for j in 0 .. 4:
+        let w: u8 = cell[27 + (j & 1) + ((j & 2) << 2)] & UNSEEN   # (27, 28, 35, 36)
+        if w > d4: d4 = w
     let n: u8 = 0
     for r in 0 .. 64:
         let w: u8 = cell[r] & UNSEEN
@@ -175,11 +175,7 @@ proc labyrinth() bank 0:
     while f != lair:
         md[path_n] = f
         path_n += 1
-        let w: u8 = way(f)
-        if w == 1: f -= 1
-        elif w == 2: f += 1
-        elif w == 3: f -= N
-        else: f += N
+        f = beside(f, way(f))
     md[path_n] = lair
     # the frescoes: a third of the way in, and anywhere
     let steps: u8 = path_n // 3
@@ -242,20 +238,23 @@ proc labyrinth() bank 0:
 
 # the gates (mynos-4zav.25; art/maze.py the same): NLOCKS doors on the
 # way in, each going north or west (in the back wall of the room before
-# it, its sign seen), a third and two thirds of the way (or the next such
-# door on); each its lever in a room within 2 across and down, off the way
-# in, reached with its gate shut (the earlier ones open: their levers are
-# reached before), the farthest walk; the earlier levers still reached
-# with it shut too. None found: no gate (lock_room 255). A gate shut is
-# its door's bit cleared, search() the walks (md[]: the way in, scratch
-# till the labryses); no random number taken
+# it, its sign seen), a quarter and half of the way in (or the next such
+# door on). No way round it (mynos-4zav.49, the owner's: he met the
+# Minotaur through no gate; the loops led round them in four labyrinths
+# of five): every other way from its room to those beyond it walled
+# (place_lever). Its lever in a room within 2 across and down, off the
+# way in, reached with its gate shut, the farthest walk of LEVER_WALK at
+# most. None found: no gate (lock_room 255). A gate shut is its door's
+# bit cleared, search() the walks (md[]: the way in, scratch till the
+# labryses); no random number taken
+const LEVER_WALK = 7
 proc gates() bank 0:
     for r in 0 .. 65: gate_of[r] = 0
     let n: u8 = path_n
     let i: u8 = 0
     for k in 0 .. NLOCKS:
         lock_room[k] = 255
-        let s: u8 = (k + 1) * n // (NLOCKS + 1)
+        let s: u8 = (k + 1) * n // (NLOCKS + 2)
         if i < s: i = s
         while i < n and lock_room[k] == 255:
             let a: u8 = md[i]
@@ -267,7 +266,7 @@ proc gates() bank 0:
                 if b + N == a:
                     lock_way[k] = 3
                     v = v | 0x40
-                if place_lever(k, n):
+                if place_lever(k, i):
                     let l: u8 = lever_room[k]
                     gate_of[a] = gate_of[a] | v
                     gate_of[b] = gate_of[b] | ((v & 3) << 2) | ((v & 0x40) << 1)
@@ -276,35 +275,34 @@ proc gates() bank 0:
             i += 1
     search(lair)
 
-# gate k shut (its door's bit cleared), or open again: the bit, EAST of
+# door w of room r walled (its bit cleared), or open: the bit, EAST of
 # the room west of it or SOUTH of the room north of it
-proc set_gate(k: u8, on: bool) bank 0:
+proc set_door(r: u8, w: u8, on: bool) bank 0:
     asm:
-        ld a,{k}
+        ld a,{r}
         ld e,a
-        ld d,0
-        ld hl,{&lock_room}
-        add hl,de
-        ld c,(hl)
-        ld hl,{&lock_way}
-        add hl,de
-        ld a,(hl)
+        ld a,{w}
         ld b,{EAST}
-        dec c
-        cp 1
+        dec e
+        dec a
+        jr z,.w
+        inc e
+        dec a
         jr z,.w
         ld b,{SOUTH}
-        ld a,c
-        sub {N} - 1
-        ld c,a
+        dec a
+        jr nz,.w
+        ld a,e
+        sub {N}
+        ld e,a
         .w:
-        ld e,c
+        ld d,0
         ld hl,{&cell}
         add hl,de
         ld a,{on}
         or a
         ld a,b
-        jr z,.open
+        jr nz,.open
         cpl
         and (hl)
         ld (hl),a
@@ -314,18 +312,47 @@ proc set_gate(k: u8, on: bool) bank 0:
         ld (hl),a
         .end:
 
-# lever k's room (the way in md[0 .. n]): the farthest walk from its
-# gate's room (a), that gate shut, within 2 across and down, off the way
-# in, not the entrance, his room or lever 0's; false if none, or an
-# earlier lever cut off
-var lv_a: u8                                # (place_lever's: the gate's room, the way's length, the best)
-var lv_n: u8
+# gate k, at md[i] on the way in (md[0 .. n], n path_n): the other ways round it
+# walled, and its lever's room: the farthest walk (LEVER_WALK at most)
+# from the gate's room (a), that gate shut, within 2 across and down, off
+# the way in, not the entrance, his room or lever 0's; false if none. A
+# way round: while his room is still reached, back from him to the first
+# door in from a room not beyond the gate on the way in: that one walled
+# (nothing cut off: the gate leads there too)
+var lv_a: u8                                # (place_lever's: the gate's room, the best)
 var lv_r: u8
-proc place_lever(k: u8, n: u8) -> bool bank 0:
+proc place_lever(k: u8, i: u8) -> bool bank 0:
     lv_a = lock_room[k]
-    lv_n = n
-    set_gate(k, true)
-    search(lv_a)
+    set_door(lv_a, lock_way[k], false)
+    while true:
+        search(lv_a)
+        if cell[lair] & UNSEEN == UNSEEN: break
+        let r: u8 = lair
+        let m: u8 = r
+        let w: u8 = 0
+        lv_r = 1
+        while lv_r != 0:
+            r = m
+            w = way(r)
+            m = beside(r, w)
+            asm:                            # m in md[i + 1 .. n]?
+                ld a,{i}
+                ld e,a
+                ld d,0
+                ld hl,{&md} + 1
+                add hl,de
+                ld a,({&path_n})
+                sub e
+                ld c,a
+                ld b,d
+                ld a,{m}
+                cpir
+                ld a,b
+                jr nz,.n
+                inc a
+                .n:
+                ld ({&lv_r}),a
+        set_door(r, w, false)
     lv_r = 255
     lever_room[k] = 255
     asm:
@@ -340,6 +367,8 @@ proc place_lever(k: u8, n: u8) -> bool bank 0:
         and {UNSEEN}
         cp {UNSEEN}
         jr z,.next
+        cp {LEVER_WALK} + 1
+        jr nc,.next
         cp c
         jr c,.next
         jr z,.next
@@ -381,7 +410,7 @@ proc place_lever(k: u8, n: u8) -> bool bank 0:
         jr nc,.next
         ; off the way in
         ld hl,{&md}
-        ld a,{lv_n}
+        ld a,({&path_n})
         inc a
         ld d,a
         .p:
@@ -400,14 +429,8 @@ proc place_lever(k: u8, n: u8) -> bool bank 0:
         cp 64
         jr nz,.r
     lever_room[k] = lv_r
-    let ok: bool = lv_r != 255
-    if ok and k > 0:
-        set_gate(0, true)
-        search(ENTRANCE)
-        ok = cell[lever_room[0]] & UNSEEN != UNSEEN
-        set_gate(0, false)
-    set_gate(k, false)
-    return ok
+    set_door(lv_a, lock_way[k], true)
+    return lv_r != 255
 
 # md[] kept: room m chosen
 proc nearest(m: u8) bank 0:
@@ -461,6 +484,13 @@ proc doors(r: u8) -> u8 bank 0:
     if cell[r] & SOUTH != 0 or r == ENTRANCE: d |= 8
     return d
 
+# the room beyond door d of room r
+proc beside(r: u8, d: u8) -> u8 bank 0:
+    if d == 1: return r - 1
+    if d == 2: return r + 1
+    if d == 3: return r - N
+    return r + N
+
 # each room's distance in rooms from room f (a breadth-first search, came[]
 # its queue)
 proc search(f: u8) bank 0:
@@ -477,10 +507,7 @@ proc search(f: u8) bank 0:
         let ds: u8 = doors(q)
         for k in 1 .. 5:
             if ds & BIT[k - 1] != 0 and (k != 4 or q < 56):
-                let m: u8 = q - 1
-                if k == 2: m = q + 1
-                elif k == 3: m = q - N
-                elif k == 4: m = q + N
+                let m: u8 = beside(q, k)
                 if cell[m] & UNSEEN == UNSEEN:
                     cell[m] = (cell[m] & (EAST | SOUTH)) | d
                     came[t] = m

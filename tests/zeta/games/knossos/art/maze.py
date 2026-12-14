@@ -8,6 +8,7 @@ import sys
 
 N, ENTRANCE, LABS = 8, 63, 8
 NLOCKS = 2
+LEVER_WALK = 7
 EAST, SOUTH, UNSEEN = 64, 128, 63
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
 SKELETON, PITHOS, LAMP, ALTAR = 18, 20, 21, 22
@@ -124,10 +125,11 @@ class Maze:
         self.scrolls = scrolls
         self.foe = (base >> 4) & 3
     # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
-    # each north or west (in the back wall of the room before it), a third
-    # and two thirds of the way along (or the next such door on); each its
-    # lever's room reachable with the later gates shut, the earlier open,
-    # within 2 rooms across and down, off the way in, the farthest walk
+    # each north or west (in the back wall of the room before it), a quarter
+    # and half of the way along (or the next such door on); each its
+    # lever's room reachable with it shut, within 2 rooms across and down,
+    # off the way in, the farthest walk, LEVER_WALK at most; the other ways
+    # round a gate walled (mynos-4zav.49)
     def next(self, f): return {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}[self.way(f)]
     def beyond(self, k): return self.lock[k] - (1 if self.lockw[k] == 1 else N)
     def reach(self, f, mask):
@@ -140,32 +142,44 @@ class Maze:
                     shut = any(mask & (1 << j) and self.lock[j] != 255 and {r, m} == {self.lock[j], self.beyond(j)} for j in range(NLOCKS))
                     if md[m] == 255 and not shut: md[m] = md[r] + 1; q.append(m)
         return md
-    def place_lever(self, k):
-        a = self.lock[k]; md = self.reach(a, 1 << k); best, far = 255, 0
+    def wall(self, r, w):
+        self.cell[{1: r - 1, 2: r, 3: r - N, 4: r}[w]] &= ~(EAST if w < 3 else SOUTH)
+    def place_lever(self, k, i):
+        a = self.lock[k]; far = self.path[i + 1:]
+        while True:
+            md = self.reach(a, 1 << k)
+            if md[self.lair] == 255: break
+            r = self.lair
+            while True:
+                ds = self.doors(r)
+                for w in (1, 2, 3, 4):      # (way()'s order)
+                    m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[w]
+                    if ds & (1 << (w - 1)) and (w != 4 or r < 56) and md[m] < md[r] and {r, m} != {a, self.beyond(k)}: break
+                if m not in far: self.wall(r, w); break
+                r = m
+        best, walk = 255, 0
         for r in range(64):
-            if md[r] != 255 and r not in (a, ENTRANCE, self.lair) and r not in self.path \
-               and abs((r & 7) - (a & 7)) <= 2 and abs((r >> 3) - (a >> 3)) <= 2 and r not in self.lever[:k] and md[r] > far:
-                far, best = md[r], r
-        if best == 255: return False
+            if md[r] <= LEVER_WALK and r not in (a, ENTRANCE, self.lair) and r not in self.path \
+               and abs((r & 7) - (a & 7)) <= 2 and abs((r >> 3) - (a >> 3)) <= 2 and r not in self.lever[:k] and md[r] > walk:
+                walk, best = md[r], r
         self.lever[k] = best
-        for j in range(k):
-            if self.reach(ENTRANCE, (1 << (k + 1)) - 1 & ~((1 << j) - 1))[self.lever[j]] == 255: return False
-        return True
+        return best != 255
     def gates(self):
         self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
         self.path = [ENTRANCE]
         while self.path[-1] != self.lair: self.path.append(self.next(self.path[-1]))
         n = len(self.path) - 1; at = 0
         for k in range(NLOCKS):
-            i = max((k + 1) * n // (NLOCKS + 1), at)
+            i = max((k + 1) * n // (NLOCKS + 2), at)
             while i < n:
                 f = self.path[i]; w = self.way(f)
                 if w in (1, 3):
                     self.lock[k], self.lockw[k] = f, w
-                    if self.place_lever(k): at = i + 1; break
+                    if self.place_lever(k, i): at = i + 1; break
                     self.lock[k] = 255; self.lever[k] = 255
                 i += 1
             if self.lock[k] == 255: at = n
+        self.search(self.lair)              # (the walls made: the distances again)
     def gated(self, r):
         for k in range(NLOCKS):
             if self.lock[k] == 255: continue
@@ -302,6 +316,24 @@ if __name__ == '__main__':
             m = Maze(s, 35)
             if m.mid_far == 35 and m.doors(35) & 1 and m.doors(ENTRANCE) & 4 and m.doors(4) & 1 and hazard_on(m, 4, 2, 3):
                 print(s); print(m.draw()); break
+    elif sys.argv[1:] == ['--gates']:
+        # the gates: none to be walked round, every lever reached, nothing
+        # cut off; the thread (ROAM 18) enough for the way in and the levers'
+        n = [0] * 3; spare = []
+        for s in range(1, 65536, 7):
+            m = Maze(s); g = [k for k in range(NLOCKS) if m.lock[k] != 255]; n[len(g)] += 1
+            assert 255 not in m.reach(ENTRANCE, 0)
+            rooms = set(m.path)
+            for k in g:
+                assert m.reach(ENTRANCE, 1 << k)[m.lair] == 255
+                assert m.reach(ENTRANCE, sum(1 << j for j in g if j >= k))[m.lever[k]] != 255
+                md = m.reach(m.lock[k], 1 << k); r = m.lever[k]
+                while r != m.lock[k]:
+                    rooms.add(r); ds = m.doors(r)
+                    r = next(x for w, x in ((1, r - 1), (2, r + 1), (3, r - N), (4, r + N)) if ds & (1 << (w - 1)) and 0 <= x < 64 and md[x] == md[r] - 1)
+            spare.append(len(m.path) + 18 - len(rooms))
+        spare.sort(); t = sum(n)
+        print('gates: both in %.1f%% of labyrinths, one in %.1f%%, none in %.1f%%; thread spare, the levers fetched by the shortest way: least %d, median %d' % (100 * n[2] / t, 100 * n[1] / t, 100 * n[0] / t, spare[0], spare[t // 2]))
     elif sys.argv[1:] == ['--chance']:
         # the chance's chambers (lair_at 255): rooms walked from the entrance
         # as the middle's farthest, anywhere
