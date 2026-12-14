@@ -25,6 +25,10 @@ all: ariadne.byte
 core: $(CORE) expected.cmo expected_layout.cmo
 
 ariadne.byte: $(CORE) loader.ml waker.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml js_webrtc.ml scripts.ml ariadne.ml $(MYNOS)
+	@# (its version the package's, checked in the tree: loader.ml's said 0.10
+	@# through 0.11 and 0.12, on its start page, --version, the User-Agent)
+	@if [ -f ../packages/ariadne/spec ]; then v=$$(sed -n 's/^VERSION=//p' ../packages/ariadne/spec); \
+	  grep -q "^let version = \"$$v\"" loader.ml || { echo "ariadne/loader.ml: its version is not the package's ($$v)" >&2; exit 1; }; fi
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) loader.ml waker.ml websocket.ml media_element.ml check_images.ml check_js.ml js_prelude.ml js_webaudio.ml js_webrtc.ml scripts.ml ariadne.ml
 
 # generated at every make, replaced only when they change (so that a file
