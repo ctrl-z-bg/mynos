@@ -1354,16 +1354,18 @@ screen Chamber:
     color white on black
     after 300 or fire after 25: go Fight
 
-# the chamber's card: the Minotaur's shade (the owner's, 2026-12-12: his
-# duel frame M_HURT_A + 2, no picture kept for it), red on black (the
-# owner's: the vase's colours reversed; columns 11 to 20, rows 0 to 11): its frame's bank
+# the chamber's card: the Minotaur's shade (the owner's, 2026-12-12; his
+# duel frame M_IDLE_A + 1, the owner's choice of 2026-12-14; no picture
+# kept for it), red on black (the
+# owner's: the vase's colours reversed; columns 11 to 20, rows 0 to 12,
+# the frame centred in them, 80 wide at most): its frame's bank
 # mapped, its lines drawn twice, the second a line lower, each byte ORed
 # with itself a pixel either way: the vase's incised lines closed, his
 # shade alone
 proc shadow():
     asm:
         ld hl,0x5800 + 11
-        ld b,12
+        ld b,13                 ; (row 12: his feet's line drawn a line lower)
         .row:
         push bc
         push hl
@@ -1379,7 +1381,7 @@ proc shadow():
         djnz .row
         ld a,(rv_bank)
         push af
-        ld a,{T_ALL} + {M_HURT_A} + 2
+        ld a,{T_ALL} + {M_IDLE_A} + 1
         call zf_fe
         push hl
         pop iy
@@ -1400,12 +1402,9 @@ proc shadow():
         ex de,hl
         add a,(iy+9)
         ld e,a
-        ld a,(iy+8)
-        rrca
-        rrca
-        rrca
-        and 31
-        add a,11
+        ld a,32                 ; centred in columns 11 to 20: (32 - its bytes a line) / 2
+        sub (iy+3)
+        srl a
         ld c,a
         ld b,(iy+4)
         .ln:
