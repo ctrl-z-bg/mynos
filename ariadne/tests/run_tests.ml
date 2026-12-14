@@ -1426,6 +1426,45 @@ let compose_bits () =
 (* an inline box's background over its padding, its borders, its corners
    rounded, a piece in each line (CSS 2.1 10.8, Backgrounds 3 7.1,
    box-decoration-break: slice): badges, tags, <code> with padding *)
+(* a table's row groups' and rows' backgrounds (CSS 2.1 17.5.1), their
+   alpha kept: sql.js's results, a stripe of rgba(255,255,255,.03) on a
+   dark page, were opaque white *)
+let table_backgrounds () =
+  let body = {|<style>body{margin:0;background:#0f1923;color:#e9ecef;font:14px sans-serif}table{width:300px;border-collapse:collapse}td{padding:2px}tr:nth-child(even){background:rgba(255,255,255,0.03)}thead{background:#ff0000}tfoot{background:rgba(0,0,255,0.5)}</style><table><thead><tr><td>h</td></tr><tr><td>h2</td></tr></thead><tr><td>a</td></tr><tr><td>b</td></tr><tr><td>c</td></tr><tfoot><tr><td>f</td></tr></tfoot></table>|} in
+  let doc = Html.parse body in
+  let sheets = List.concat_map (function
+      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+  let d = Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name ok = if not ok then print_string d; check ("table backgrounds: " ^ name) ok in
+  check "a translucent row's, translucent" (has "fill 0,66 300x22 #ffffff/08" && not (has "#ffffff\n"));
+  let at what = let n = String.length what in
+    let rec find i = if i + n > String.length d then max_int else if String.sub d i n = what then i else find (i + 1) in find 0 in
+  check "a thead's over its rows, under the row's own" (has "fill 0,0 300x44 #ff0000" && at "fill 0,0 300x44 #ff0000" < at "fill 0,22 300x22 #ffffff/08");
+  check "a tfoot's" (has "fill 0,110 300x22 #0000ff/80")
+
+(* a translucent border: as given (rgba(0,0,0,.1): drawn opaque black,
+   every faint divider; a ring's colour the same) *)
+let translucent_borders () =
+  let lay body =
+    let doc = Html.parse ({|<style>body{margin:0}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let d = lay "<div style='height:10px;border-bottom:1px solid rgba(0,0,0,.1)'></div>" in
+  if not (has d "fill 0,10 800x1 #000000/1a") then print_string d;
+  check "borders: a translucent one, translucent" (has d "fill 0,10 800x1 #000000/1a");
+  let d = lay "<div style='height:10px;border:2px solid rgba(255,0,0,.5);border-radius:4px'></div>" in
+  if not (has d "#ff0000/80") then print_string d;
+  check "borders: a translucent ring, translucent" (has d "#ff0000/80");
+  let d = lay "<div style='height:10px;border-bottom:1px solid #00ff00'></div>" in
+  check "borders: an opaque one, opaque" (has d "fill 0,10 800x1 #00ff00\n")
+
 let inline_boxes () =
   let lay ?(width = 800) body =
     let doc = Html.parse ({|<style>body{margin:0;font:14px sans-serif;line-height:20px}</style>|} ^ body) in
@@ -1946,6 +1985,8 @@ let () =
     nowrap ();
     generated_items ();
     inline_boxes ();
+    table_backgrounds ();
+    translucent_borders ();
     svg ();
     generated ();
     deep ();

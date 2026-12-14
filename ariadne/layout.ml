@@ -1708,7 +1708,8 @@ let paint_border ?(skip_l = false) ?(skip_r = false) o (st : Style.t) ~bx ~y ~bw
   let b i = if (i = 3 && skip_l) || (i = 1 && skip_r) then 0 else int_of_float (border st i) in
   if st.visible && not st.transparent && o.dry = 0 then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then shown_rgb st else rgb (shown_border st i)) in
+    (* (translucent as given: rgba(0,0,0,.1) a faint line, not black) *)
+    let c i = if Argb.is_none st.border_color.(i) then Argb.of_rgb (shown_rgb st) else bg_color (shown_border st i) in
     let shown i = b i > 0 && (Argb.is_none st.border_color.(i) || visible_color st.border_color.(i)) in
     (* (rounded: a ring, each side its colour) *)
     let ring = match radii with
@@ -5361,11 +5362,34 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
         end) measured;
     let row_y = Array.make (nrows + 1) (!cur_y + sp) in
     for i = 1 to nrows do row_y.(i) <- row_y.(i - 1) + heights.(i - 1) + sp done;
-    (* the rows' backgrounds, under the cells *)
+    (* the row groups' backgrounds (thead, tbody, tfoot: each over its
+       rows), then the rows', under the cells (CSS 2.1 17.5.1's layers);
+       translucent as given (a stripe of rgba(255,255,255,.03) on a dark
+       page was opaque white: sql.js's results) *)
+    let group_of i = match row_nodes.(i) with
+      | Some ((r : Dom.node), _) ->
+        (match r.parent with
+         | Some g when g != n ->
+           (match Style.get o.styles g with Some gst when gst.display = Table_group -> Some (g, gst) | _ -> None)
+         | _ -> None)
+      | None -> None in
+    let nr = Array.length row_nodes in
+    let i = ref 0 in
+    while !i < nr do
+      match group_of !i with
+      | Some (g, (gst : Style.t)) ->
+        let j = ref (!i + 1) in
+        while !j < nr && (match group_of !j with Some (g', _) -> g' == g | None -> false) do incr j done;
+        if visible_color gst.background && gst.visible && not gst.transparent then
+          emit o (Fill { x = x + sp; y = row_y.(!i); w = col_x.(ncols) - x - 2 * sp;
+                         h = row_y.(!j - 1) + heights.(!j - 1) - row_y.(!i); color = bg_color (shown_bg gst) });
+        i := !j
+      | None -> incr i
+    done;
     Array.iteri (fun i r -> match r with
         | Some (_, (rst : Style.t)) when visible_color rst.background && rst.visible && not rst.transparent ->
           emit o (Fill { x = x + sp; y = row_y.(i); w = col_x.(ncols) - x - 2 * sp; h = heights.(i);
-                         color = Argb.of_rgb (rgb rst.background) })
+                         color = bg_color (shown_bg rst) })
         | _ -> ()) row_nodes;
     List.iter (fun (c, cst, r, col, rs, w, h) ->
         if r < nrows then begin
@@ -5797,10 +5821,11 @@ let dump ?(deep = false) p =
           ind := saved ^ "  "; items items_; ind := saved
         end
       | Round { x; y; w; h; r; hole; color; sides; _ } ->
-        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
+        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s%s\n" x y w h
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
           (match hole with Some hh -> Printf.sprintf " hole %d,%d %dx%d" hh.rx hh.ry hh.rw hh.rh | None -> "")
           (Argb.rgb color)
+          (if Argb.alpha color = 0 || Argb.is_none color then "" else Printf.sprintf "/%02x" (Argb.alpha color))
           (match sides with
            | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if Argb.is_none c then "-" else Printf.sprintf "#%06x" (Argb.rgb c)) a))
            | None -> "")) arr in
