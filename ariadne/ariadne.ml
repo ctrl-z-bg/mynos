@@ -6598,7 +6598,10 @@ incr frames_painted;
             its document's page (the page's own, or a frame's) *)
          List.iter (fun ((n : Dom.node), typ, name, t, pseudo) ->
              let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
-             let d = root n in
+             (* (one removed: its document's still, its cancel events) *)
+             let d = match root n with
+               | { kind = Dom.Document _; _ } as r -> r
+               | r -> Option.value (Dom.node_document n) ~default:r in
              if d == st.shown.doc then Scripts.animation_event ?pseudo s n typ name t
              else match page_of_doc st.shown d with
                | Some { session = Some fs; _ } -> Scripts.animation_event ?pseudo fs n typ name t

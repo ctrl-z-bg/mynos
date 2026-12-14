@@ -1346,6 +1346,13 @@ tcp_output(struct tcp_pcb *pcb)
      */
     if ((tcp_do_output_nagle(pcb) == 0) &&
         ((pcb->flags & (TF_NAGLEMEMERR | TF_FIN)) == 0)) {
+      /* MyNOS (mynos-19oz): an ACK asked for does not wait with the data:
+         held back too, the peer heard nothing of what it sent until our
+         unacknowledged segment was, after its retransmission if it was
+         lost (tests/lwip/ackheld.c) */
+      if (pcb->flags & TF_ACK_NOW) {
+        return tcp_send_empty_ack(pcb);
+      }
       break;
     }
 #if TCP_CWND_DEBUG

@@ -338,7 +338,7 @@ let source = {js|
   // 70 ms, 11 s a minute)
   const pendingSheets = new Map();
   let sheetFlushQueued = false;
-  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssMediaList"]);
+  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseProp", "cssShorthands", "cssParseSheet", "cssMediaList"]);
   const flushSheets = () => {
     sheetFlushQueued = false;
     if (!pendingSheets.size) return;
@@ -394,6 +394,17 @@ let source = {js|
   // once a mutation observer may want style's records (one a change), nor for
   // a custom element that observes it
   const $kept = privateName("__styleKept"), $styleGen = privateName("__styleGen");
+  // a declaration block's index: each property's place, kept while its
+  // list is the same array of the same length (a write in place keeps it)
+  const $declIx = privateName("__declIx");
+  const declIndex = (b, decls) => {
+    const k = b[$declIx];
+    if (k && k.of === decls && k.n === decls.length) return k.m;
+    const m = new Map();
+    for (let i = 0; i < decls.length; i++) m.set(decls[i].name, i);
+    b[$declIx] = { of: decls, n: decls.length, m };
+    return m;
+  };
   const flushStyle = () => {
     const b = clock.style;
     if (!b) return;
@@ -1439,8 +1450,10 @@ let source = {js|
     if (!(isNodeObject(v) && v.nodeType === 1)) throw new TypeError("ToggleEvent: source is not an Element");
     return v; }]]);
   const MediaQueryListEvent = simpleEvent("MediaQueryListEvent", [["media", ""], ["matches", false]]);
-  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
-  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
+  // (their animation: the CSSTransition or CSSAnimation given, CSS
+  // Transitions 2's and Animations 2's drafts; null by default)
+  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
+  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);
@@ -1950,11 +1963,64 @@ let source = {js|
     for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
     return remember(declTexts, text, out).slice();
   };
+  // a property's value set: [longhand, value, ...] (a shorthand's
+  // longhands, CSSOM's; or itself), null if not valid
   const parseValue = (p, value) => {
     const k = p + "\0" + value, known = valueTexts.get(k);
     if (known !== undefined) return known;
-    const r = D("cssParseValue", p, value);
-    return remember(valueTexts, k, r.length ? r[0] : null);
+    const r = D("cssParseProp", p, value);
+    return remember(valueTexts, k, r.length >= 2 ? r : null);
+  };
+  // the shorthands a declaration block holds as longhands (Ariadne's
+  // Shorthand): each one's kind, longhands and their initial values; for a
+  // longhand, the shorthands it is in, the larger first (border before
+  // border-top: CSSOM's preferred shorthand)
+  let shorthandTable = null;
+  const shorthands = () => {
+    if (shorthandTable) return shorthandTable;
+    const byName = new Map(), of = new Map();
+    for (const [name, kind, ls] of JSON.parse(D("cssShorthands")[0])) {
+      const info = { name, kind, longs: ls.map(x => x[0]), initials: ls.map(x => x[1]) };
+      byName.set(name, info);
+      for (const l of info.longs) { if (!of.has(l)) of.set(l, []); of.get(l).push(info); }
+    }
+    for (const l of of.values()) l.sort((a, b) => b.longs.length - a.longs.length);
+    return shorthandTable = { byName, of };
+  };
+  const cssWide = new Set(["initial", "inherit", "unset", "revert", "revert-layer"]);
+  // a shorthand's value from its longhands in [decls] (CSSOM's serialize
+  // a CSS value of a shorthand): "" if one is missing, their priorities
+  // differ, or the values cannot be written as it
+  const boxText = ([t, r, b, l]) => l === r ? (b === t ? (r === t ? t : t + " " + r) : t + " " + r + " " + b) : t + " " + r + " " + b + " " + l;
+  const shorthandText = (info, decls) => {
+    const ds = info.longs.map(l => decls.find(d => d.name === l));
+    if (ds.some(d => !d) || ds.some(d => d.important !== ds[0].important)) return "";
+    const v = ds.map(d => d.value);
+    if (v.some(x => cssWide.has(x))) return v.every(x => x === v[0]) ? v[0] : "";
+    // (the parts not initial, in the grammar's order; all initial: the first)
+    const anyText = (vals, inits) => { const p = vals.filter((x, i) => x !== inits[i]); return p.length ? p.join(" ") : vals[0]; };
+    switch (info.kind) {
+      case "box": return boxText(v);
+      case "pair": return v[0] === v[1] ? v[0] : v[0] + " " + v[1];
+      case "any":
+        // (a line's style "none" stands for all initial: border-top: none;
+        // others their first: text-decoration: none)
+        if (v.every((x, i) => x === info.initials[i]) && info.longs[0].endsWith("-width")) return v[1];
+        return anyText(v, info.initials);
+      case "image": return v.every((x, i) => x === info.initials[i]) ? "none" : "";
+      case "radius": {
+        const hv = v.map(x => { const p = x.split(" "); return [p[0], p[1] || p[0]]; });
+        const h = boxText(hv.map(x => x[0])), w = boxText(hv.map(x => x[1]));
+        return h === w ? h : h + " / " + w;
+      }
+      case "flex": return v.join(" ");
+      case "border": {
+        const same = k => v[k] === v[k + 1] && v[k] === v[k + 2] && v[k] === v[k + 3];
+        if (!same(0) || !same(4) || !same(8) || !v.slice(12).every((x, i) => x === info.initials[12 + i])) return "";
+        return anyText([v[0], v[4], v[8]], [info.initials[0], info.initials[4], info.initials[8]]);
+      }
+    }
+    return "";
   };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
@@ -1991,11 +2057,20 @@ let source = {js|
     getPropertyValue(p) {
       p = normProperty(p);
       if (this[$computed]) return supportedProperty(p) ? (D("computed", this[$computed][$h], p, this[$pseudo] || "")[0] || "") : "";
-      const d = this[$decls]().find(x => x.name === p); return d ? d.value : "";
+      const decls = this[$decls](), i = declIndex(this, decls).get(p);
+      if (i !== undefined) return decls[i].value;
+      // (a shorthand: from its longhands)
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      return info ? shorthandText(info, decls) : "";
     }
     getPropertyPriority(p) {
       p = normProperty(p);
-      const d = this[$decls]().find(x => x.name === p); return d && d.important ? "important" : "";
+      const decls = this[$decls](), d = decls.find(x => x.name === p);
+      if (d) return d.important ? "important" : "";
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      if (!info) return "";
+      const ds = info.longs.map(l => decls.find(x => x.name === l));
+      return ds.every(x => x && x.important) ? "important" : "";
     }
     setProperty(p, value, priority = "") {
       this[$writable]();
@@ -2005,23 +2080,46 @@ let source = {js|
       if (value === "") { this.removeProperty(p); return; }
       priority = String(priority);
       if (priority !== "" && priority.toLowerCase() !== "important") return;
-      const v = parseValue(p, value);
-      if (v === null) return;
-      const decls = this[$decls](), d = { name: p, value: v, important: priority !== "" };
-      const i = decls.findIndex(x => x.name === p);
-      // (the same already: no update, CSSOM's "set a CSS declaration")
-      if (i >= 0 && decls[i].value === d.value && decls[i].important === d.important) return;
-      if (i >= 0) decls[i] = d; else decls.push(d);
-      this[$write](decls);
+      const vs = parseValue(p, value);
+      if (vs === null) return;
+      // (a shorthand's longhands each set; the same already: no update,
+      // CSSOM's "set a CSS declaration")
+      const decls = this[$decls](), important = priority !== "", ix = declIndex(this, decls);
+      let changed = false;
+      for (let k = 0; k < vs.length; k += 2) {
+        const name = vs[k], v = vs[k + 1], i = ix.get(name);
+        if (i === undefined) { ix.set(name, decls.length); decls.push({ name, value: v, important }); changed = true; }
+        else {
+          const o = decls[i];
+          if (o.value !== v || o.important !== important) { decls[i] = { name, value: v, important }; changed = true; }
+        }
+      }
+      // (the index kept: its new ones at the end)
+      this[$declIx].n = decls.length;
+      // (a shorthand kept as written, var() in it, replaced by its longhands)
+      if (vs.length > 2 || vs[0] !== p) {
+        const j = ix.get(p);
+        if (j !== undefined) { decls.splice(j, 1); this[$declIx] = null; changed = true; }
+      }
+      if (changed) this[$write](decls);
     }
     removeProperty(p) {
       this[$writable]();
       p = normProperty(p);
       const decls = this[$decls](), i = decls.findIndex(x => x.name === p);
-      if (i < 0) return "";
-      const v = decls[i].value;
-      decls.splice(i, 1);
-      this[$write](decls);
+      if (i >= 0) {
+        const v = decls[i].value;
+        decls.splice(i, 1);
+        this[$write](decls);
+        return v;
+      }
+      // (a shorthand: its longhands removed, its value as it was)
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      if (!info) return "";
+      const v = shorthandText(info, decls);
+      let removed = false;
+      for (const l of info.longs) { const j = decls.findIndex(x => x.name === l); if (j >= 0) { decls.splice(j, 1); removed = true; } }
+      if (removed) this[$write](decls);
       return v;
     }
     get cssFloat() { return this.getPropertyValue("float"); }
@@ -2029,7 +2127,30 @@ let source = {js|
     get parentRule() { return this[$rule] || null; }
     *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this.item(i); }
   }
-  const serializeDecls = decls => decls.map(d => d.name + ": " + d.value + (d.important ? " !important" : "") + ";").join(" ");
+  // CSSOM's serialize a CSS declaration block: longhands written as a
+  // shorthand where all of one's are there, of one priority, and it can
+  // say them (the largest such), else each alone
+  const declText = (name, value, important) => name + ": " + value + (important ? " !important" : "") + ";";
+  const serializeDecls = decls => {
+    const { of } = shorthands();
+    if (!decls.some(d => of.has(d.name))) return decls.map(d => declText(d.name, d.value, d.important)).join(" ");
+    const done = new Set(), out = [];
+    for (const d of decls) {
+      if (done.has(d.name)) continue;
+      let used = false;
+      for (const info of of.get(d.name) || []) {
+        if (info.longs.some(l => done.has(l))) continue;
+        const v = shorthandText(info, decls);
+        if (v === "") continue;
+        out.push(declText(info.name, v, d.important));
+        for (const l of info.longs) done.add(l);
+        used = true;
+        break;
+      }
+      if (!used) { out.push(declText(d.name, d.value, d.important)); done.add(d.name); }
+    }
+    return out.join(" ");
+  };
   let computedList = null;
   const computedNames = () => computedList || (computedList = [...cssPropertyList().keys()].filter(n => !n.startsWith("-")).sort());
   // every property's attributes (marginTop, margin-top, webkitTransform...)

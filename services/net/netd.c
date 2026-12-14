@@ -1091,8 +1091,15 @@ static void do_connect_tls(int ch, const char * host, long long port, int h2) {
    (mynos-sybv): its last connections (TIME_WAIT, two minutes; or still
    open) do not keep it from a server started again. They have the option
    too, from the socket that accepted them. A port that someone listens on
-   is refused by altcp_listen then, no longer by altcp_bind */
-static void do_listen(int ch, long long port) {
+   is refused by altcp_listen then, no longer by altcp_bind. Refused: the
+   ended processes' sockets closed at once, and tried again (a server
+   killed and started again at once by init, as sshd by service restart,
+   found its port still held for up to OWNER_CHECK ms and ended:
+   mynos-prqf) */
+static void owner_checks_now(int now);
+static void do_listen_try(int ch, long long port, int again);
+static void do_listen(int ch, long long port) { do_listen_try(ch, port, 1); }
+static void do_listen_try(int ch, long long port, int again) {
   struct altcp_pcb * pcb, * lpcb;
   struct tcp_pcb * tpcb;
   struct sock * s;
@@ -1109,11 +1116,13 @@ static void do_listen(int ch, long long port) {
   }
   if ((e = altcp_bind(pcb, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
     altcp_close(pcb);
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
   if ((lpcb = altcp_listen_with_backlog_and_err(pcb, TCP_DEFAULT_LISTEN_BACKLOG, &e)) == NULL) {
     altcp_close(pcb);
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
@@ -1270,11 +1279,12 @@ static void do_shutdown(int ch, long long id) {
 }
 
 /* the sockets of processes that ended: closed (their listening ports are
-   free again). Every OWNER_CHECK ms, one processInfo per owner. */
-static void owner_checks(void) {
+   free again). Every OWNER_CHECK ms, one processInfo per owner; at once
+   when [now] (a Listen whose port is taken: mynos-prqf) */
+static void owner_checks_now(int now) {
   static u32_t last = 0;
   int i, j;
-  if (sys_now() - last < OWNER_CHECK) return;
+  if (!now && sys_now() - last < OWNER_CHECK) return;
   last = sys_now();
   for (i = 0; i < MAXSOCK; i++) {
     int owner = socks[i].owner, info;
@@ -1292,6 +1302,7 @@ static void owner_checks(void) {
       }
   }
 }
+static void owner_checks(void) { owner_checks_now(0); }
 
 /* ---------------------------------------------------------------- poll */
 

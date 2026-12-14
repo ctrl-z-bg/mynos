@@ -15,9 +15,10 @@
                                because NAME needed them; not one that
                                others need (-f: all the same)
      pkg optimize [-f] NAME... compile an installed package's programs to
-                               native code here (/usr/local/ocaml's ocamlopt:
-                               a Raspberry Pi's card with TOOLCHAIN=1);
-                               not again if it is already (-f: again)
+                               native code here (the package ocamlopt's
+                               compiler: pkg install ocamlopt; or a card's
+                               /usr/local/ocaml); not again if it is
+                               already (-f: again)
      pkg optimize -u NAME...   back to its bytecode
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
@@ -52,11 +53,15 @@ open Pkgdb
    while sh shows its prompt), into the system's log (the Log window,
    log), a line each, so that the console keeps its prompt *)
 let quiet = ref false
+let to_log s =
+  List.iter (fun l -> if String.trim l <> "" then Mynos.log l) (String.split_on_char '\n' s)
+(* (its terminal gone meanwhile: an ssh session whose sshd pkg restarted,
+   mynos-prqf: the rest into the log, and pkg goes on) *)
 let say fmt =
   Printf.ksprintf (fun s ->
-      if not !quiet then (print_string s; flush stdout)
-      else List.iter (fun l -> if String.trim l <> "" then Mynos.log l)
-          (String.split_on_char '\n' s)) fmt
+      if not !quiet then
+        (try print_string s; flush stdout with Sys_error _ -> quiet := true; to_log s)
+      else to_log s) fmt
 let say_line s = say "%s\n" s
 
 (* {1 Files} *)
@@ -317,13 +322,13 @@ let why_not_installed name =
 (* {1 Native code: pkg optimize}
 
    A package's programs compiled from its sources (src/, as installed)
-   by MyNOS's own native compiler, /usr/local/ocaml/bin/ocamlopt, into
+   by MyNOS's own native compiler (Pkgdb.ocamlopt: the package ocamlopt's,
+   or a card's /usr/local/ocaml/bin/ocamlopt), into
    /usr/local/bin/PROG.opt beside PROG.byte, which stays: sh finds NAME, then
    NAME.opt, then NAME.byte, and the commands' scripts name the .opt. A
    program run so has the same arguments as its bytecode had, and the
    same directory, /usr/local/bin. *)
 
-let ocamlopt = "/usr/local/ocaml/bin/ocamlopt"
 
 let native_file p =
   Option.value ~default:p.file (Filename.chop_suffix_opt ~suffix:".byte" p.file) ^ ".opt"
@@ -344,6 +349,7 @@ let native_libraries names =
 
 (* linked in /tmp (quicker than on the disk), then copied to target *)
 let compile_native dir sources libs target =
+  let ocamlopt = match ocamlopt () with Some c -> c | None -> fail "no native compiler" in
   let tmp = Filename.concat "/tmp" ("pkg-" ^ Filename.basename target) in
   let argv = [ ocamlopt; "mynos.cmxa" ] @ native_libraries libs @ [ "-o"; tmp ] @ sources in
   let here = Sys.getcwd () in
@@ -356,7 +362,9 @@ let compile_native dir sources libs target =
         Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
   if status <> Mynos.Exited 0 then begin
     if Sys.file_exists tmp then remove_file tmp;
-    fail "ocamlopt could not compile the sources"
+    fail "ocamlopt could not compile the sources%s"
+      (if ocamlopt = root ^ "/ocamlopt/bin/ocamlopt" then ""
+       else " (" ^ ocamlopt ^ ": perhaps another MyNOS's compiler; pkg install ocamlopt)")
   end;
   write target (read tmp);
   remove_file tmp
@@ -386,9 +394,9 @@ let optimize ?(force = false) name =
   | Some m when not force && optimized name m ->
     say "pkg: %s: optimized already (pkg optimize -f %s compiles it again)\n%!" name name
   | _ ->
-  if not (Sys.file_exists ocamlopt) then
-    fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
-          on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
+  if ocamlopt () = None then
+    fail "no native compiler here: pkg install ocamlopt (on x86-64 and AArch64; \
+          none on the i386)";
   let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;
@@ -492,8 +500,9 @@ let ask_init ask line =
   | exception Ipc.Remote_error (_, m) -> Error m
   | exception (Mynos.Error (_, code)) -> Error ("init: " ^ Mynos.error_name code)
 
-(* those of a package that goes, or whose files are about to change *)
-let stop_services name =
+(* those of a package that goes, or whose files changed: [lines] and
+   [provided], its .rc's as they were *)
+let stop_lines name lines provided =
   List.iter (fun sl ->
       let l = sl.command in
       let running = match ask_init (fun _ -> Supervisor.list ()) l with
@@ -501,7 +510,7 @@ let stop_services name =
         | Error _ -> false in
       match ask_init Supervisor.stop l with
       | Ok _ when running -> say "pkg: %s: service %s stopped\n%!" name (service_name sl)
-      | _ -> ()) (service_lines name);
+      | _ -> ()) lines;
   (* a provider: the next one serves, the system's at last *)
   List.iter (fun (n, l) ->
       let running = List.find_opt (fun (i : Supervisor.info) -> i.name = n && i.pid <> 0) in
@@ -512,7 +521,9 @@ let stop_services name =
         (match running infos with
          | Some i -> say "pkg: %s is provided by %s now\n%!" n (provider i)
          | None -> say "pkg: %s: no provider is running (log says why)\n%!" n)
-      | _ -> ()) (provider_lines name)
+      | _ -> ()) provided
+
+let stop_services name = stop_lines name (service_lines name) (provider_lines name)
 
 (* how a service is provided, after a change, as init answered *)
 let say_provided service wanted infos =
@@ -531,24 +542,78 @@ let say_provided service wanted infos =
   | None -> ()
 
 (* those of a package just installed: from their files as they are now *)
-let start_services name =
+let start_services ?(was_running = []) name =
   List.iter (fun sl ->
       let s = service_name sl in
       (* one off at boot by default: started only if turned on
-         (/etc/services) *)
+         (/etc/services), or if it ran before the change *)
       let at_boot = not sl.manual ||
                     (try List.exists (fun (d : Supervisor.detail) -> d.info.name = s && d.at_boot)
                            (Supervisor.details ()) with _ -> false) in
-      if not at_boot then
+      if not at_boot && not (List.mem s was_running) then
         say "pkg: %s: service %s, off at boot (service on %s; service start %s)\n%!" name s s s
       else
         match ask_init Supervisor.restart sl.command with
-        | Ok _ -> say "pkg: %s: service %s started (and at each boot)\n%!" name s
+        | Ok _ -> say "pkg: %s: service %s started%s\n%!" name s
+                    (if at_boot then " (and at each boot)" else " again (off at boot)")
         | Error m -> say "pkg: %s: service %s not started: %s\n%!" name s m) (service_lines name);
   List.iter (fun (n, l) ->
       match ask_init Supervisor.start l with
       | Ok infos -> say_provided n name infos
       | Error m -> say "pkg: %s does not provide %s: %s\n%!" name n m) (provider_lines name)
+
+(* {2 Restarts at the end}
+
+   A package's services are stopped and started again once all of the
+   command's packages are in place, not before their files change
+   (mynos-prqf): a program's file is read whole when it starts
+   (mynos_spawn, ocamlrun), so the running one goes on as it was while its
+   files are replaced. pkg run in an ssh session upgrading nettools stopped
+   sshd before its new files were there: the session ended, pkg with it,
+   nettools half installed, the machine unreachable. Now: the files first,
+   then the restarts, the one pkg itself runs under (sshd, whose session
+   it is in) last; its terminal gone, pkg goes on into the log (say). *)
+type pending = {
+  p_name : string;
+  p_lines : service_line list;          (* its .rc's lines before the change *)
+  p_provided : (string * string) list;
+  p_start : bool;                       (* installed (its new services start), or removed *)
+}
+let pending : pending list ref = ref []
+
+(* to do at the end: [lines] and [provided] as the .rc says before *)
+let defer ~start name =
+  if not (List.exists (fun p -> p.p_name = name) !pending) then
+    pending := !pending @ [ { p_name = name; p_lines = service_lines name;
+                              p_provided = provider_lines name; p_start = start } ]
+  else pending := List.map (fun p -> if p.p_name = name then { p with p_start = start } else p) !pending
+
+(* this process and those above it *)
+let ancestors () =
+  let ps = try Mynos.processes () with _ -> [] in
+  let rec up pid acc =
+    if pid <= 0 || List.mem pid acc then acc
+    else match List.find_opt (fun (p : Mynos.process) -> p.p_pid = pid) ps with
+      | Some p -> up p.parent (pid :: acc)
+      | None -> pid :: acc in
+  up (Mynos.getpid ()) []
+
+let restart_pending () =
+  let todo = !pending in
+  pending := [];
+  if todo <> [] then begin
+    let infos = match ask_init (fun _ -> Supervisor.list ()) "" with Ok l -> l | Error _ -> [] in
+    let pid_of l = match List.find_opt (fun (i : Supervisor.info) -> i.command = l && i.pid <> 0) infos with
+      | Some i -> i.pid | None -> 0 in
+    let mine = ancestors () in
+    let lifeline p = List.exists (fun sl -> List.mem (pid_of sl.command) mine) p.p_lines in
+    let first, last = List.partition (fun p -> not (lifeline p)) todo in
+    List.iter (fun p ->
+        let was_running = List.filter_map (fun sl ->
+            if pid_of sl.command <> 0 then Some (service_name sl) else None) p.p_lines in
+        stop_lines p.p_name p.p_lines p.p_provided;
+        if p.p_start then start_services ~was_running p.p_name) (first @ last)
+  end
 
 (* the package's services, for init: the .rc *)
 let write_services name dir m =
@@ -708,9 +773,9 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     | `Asked -> false
     | `Upgraded -> auto name
     | `Needed -> old = "" || auto name in
-  (* an older version: its services stop, its programs go, the new one may
-     have others *)
-  stop_services name;
+  (* an older version: its programs go, the new one may have others; its
+     services, running, stop and start again at the end (restart_pending) *)
+  defer ~start:true name;
   delete name (manifest name);
   mkdir_p dir;
   untar data dir;
@@ -773,6 +838,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   Option.iter (fun f ->
       if not (run_script name e.version ~old f) then begin
         stop_services name;
+        pending := List.map (fun p -> if p.p_name = name then { p with p_start = false } else p) !pending;
         delete name (Some m);
         fail "%s: its install script failed: not installed" name
       end) m.on_install;
@@ -782,7 +848,6 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
       if choice n <> "" then remove_file (choice_file n)) (provider_lines name);
   if mark_auto then write (auto_file name) "";
   write (Filename.concat dir "installed") (e.version ^ "\n" ^ how ^ "\n" ^ e.hash ^ "\n");
-  start_services name;
   say "pkg: %s %s installed (%s)%s\n%!" name e.version how
     ((match m.commands, m.progs with
       | [], [] -> ""
@@ -805,7 +870,7 @@ let remove_one name =
      if not (try run_script name version ~old:"" f with Fail _ -> false) then
        say "pkg: %s: its remove script failed\n%!" name
    | _ -> ());
-  stop_services name;
+  defer ~start:false name;
   List.iter (fun (n, _) -> if choice n = name then remove_file (choice_file n))
     (provider_lines name);
   delete name m;
@@ -1058,6 +1123,7 @@ let usage () =
 let () =
   let each f names = if names = [] then usage () else List.iter f names in
   try
+    Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
     | [ "list"; "-i" ] -> list_installed ()

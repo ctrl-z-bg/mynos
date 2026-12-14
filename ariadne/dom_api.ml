@@ -685,6 +685,13 @@ let contains s sub =
 
 (* ---- CSSOM's rule tree: a sheet's rules as JSON for the script ---- *)
 
+(* a valid declaration's, as CSSOM holds it: a shorthand's longhands
+   (Shorthand), else itself *)
+let longhand_values name value =
+  match Shorthand.expand name value with
+  | Some l -> l
+  | None -> [ (name, Cssgrammar.serialize value) ]
+
 let json_string s =
   let b = Buffer.create (String.length s + 2) in
   Buffer.add_char b '"';
@@ -730,9 +737,10 @@ let rec media_query_text (q : Css.cv list) =
 let rec sheet_json ?(top = true) (rules : Css.rule list) =
   let rules = if top then Style.top_rules rules else Style.nested_rules rules in
   let decls ?(check = true) (ds : Css.decl list) =
-    "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
-        if check && not (Cssgrammar.valid d.name d.value) then None
-        else Some (Printf.sprintf "[%s,%s,%b]" (json_string d.name) (json_string (Cssgrammar.serialize d.value)) d.important)) ds) ^ "]" in
+    "[" ^ String.concat "," (List.concat_map (fun (d : Css.decl) ->
+        if check && not (Cssgrammar.valid d.name d.value) then []
+        else List.map (fun (n, v) -> Printf.sprintf "[%s,%s,%b]" (json_string n) (json_string v) d.important)
+            (if check then longhand_values d.name d.value else [ (d.name, Cssgrammar.serialize d.value) ])) ds) ^ "]" in
   let obj fields = "{" ^ String.concat "," (List.map (fun (k, v) -> json_string k ^ ":" ^ v) fields) ^ "}" in
   "[" ^ String.concat "," (List.filter_map (fun (r : Css.rule) ->
       match r with
@@ -1764,13 +1772,22 @@ let rec call_ t op (args : string list) : string list =
     []
   (* ---- CSSOM: declarations validated by the grammar, serialized ---- *)
   | "cssParseDecls", [ text ] ->
-    (* a declaration block's text: each valid declaration's name, value, priority ("1": important) *)
+    (* a declaration block's text: each valid declaration's name, value,
+       priority ("1": important); a shorthand's longhands (CSSOM) *)
     List.concat_map (fun (d : Css.decl) ->
-        if Cssgrammar.valid d.name d.value then [ d.name; Cssgrammar.serialize d.value; (if d.important then "1" else "") ]
+        if Cssgrammar.valid d.name d.value then
+          let imp = if d.important then "1" else "" in
+          List.concat_map (fun (n, v) -> [ n; v; imp ]) (longhand_values d.name d.value)
         else []) (Css.parse_declarations text)
   | "cssParseValue", [ prop; text ] ->
     let v = Css.parse_values text in
     if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
+  (* a property's value set (setProperty): its longhands' names and values
+     (a shorthand's), or its own; none if not valid *)
+  | "cssParseProp", [ prop; text ] ->
+    let v = Css.parse_values text in
+    if Cssgrammar.valid prop v then List.concat_map (fun (n, v) -> [ n; v ]) (longhand_values prop v) else []
+  | "cssShorthands", [] -> [ Shorthand.json () ]
   | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
   (* a media query list (CSSOM's mediaText, Media Queries 4): its queries,
      an invalid one as "not all"; none if the text is empty *)
@@ -2174,7 +2191,12 @@ let recheck_children t (p : Dom.node) =
 (* (ARIADNE_DEBUG) the operation that last made it all, for the trace *)
 let all_by = ref ""
 
-let mark_dirt ?old t op args =
+(* an element's focus state changed, as an attribute's change *)
+let note_focus t (x : Dom.node) name =
+  let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
+  if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, Some "") :: prev)
+
+let mark_dirt ?old ?old_focus ?old_parent t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
   (* a node in no document (connected to none): nothing rendered changed
@@ -2184,12 +2206,16 @@ let mark_dirt ?old t op args =
     | Dom.Document _, _ -> true
     | _, Some p -> connected p
     | _, None -> (match n.host with Some h -> connected h | None -> false) in
+  (* (a node's remove(): out of the document now, its parent before the
+     call is what changed; it was skipped as detached, so a parent's
+     :has(), :empty, :last-child... were not checked again) *)
   let detached = match op, arg 0 with
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
+    | "remove", _ -> (match old_parent with Some p -> not (connected p) | None -> true)
     | _, Some n -> not (connected n)
     | _, None -> false in
   (* (another session's document: its dirt, its version, not this one's) *)
-  let t = match arg 0 with
+  let t = match (if op = "remove" then old_parent else arg 0) with
     | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
     | None -> t in
   let was_all = t.dirt_all in
@@ -2242,6 +2268,7 @@ let mark_dirt ?old t op args =
         | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
         | _ -> ())
      | None -> t.dirt_all <- true)
+  | "remove", _ -> Option.iter (recheck_children t) old_parent
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent
@@ -2268,6 +2295,36 @@ let mark_dirt ?old t op args =
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
   | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
+  (* the focus moved: :focus and :focus-visible changed on the element it
+     left and on the one it went to, :focus-within on their ancestors in
+     the flat tree that are not both's; told as attribute changes, the
+     rules saying what they restyle (Selector.features), none if no rule
+     reads the focus. It was all of the page at each focus() and each
+     click's focus, the same element's too (YouTube's search on a Pi 400:
+     its click's focus run 290-430 ms) *)
+  | "setFocus", [ _; _ ] when old_focus <> None ->
+    let was = Option.join old_focus and now = arg 1 in
+    let same = match was, now with Some a, Some b -> a == b | None, None -> true | _ -> false in
+    (* (the same element: :focus-visible may have changed, a pointer's
+       press after the keyboard's focus) *)
+    (match was with Some x when same && elem x -> note_focus t x ":focus" | _ -> ());
+    if not same then begin
+      let chain = function
+        | None -> []
+        | Some (x : Dom.node) ->
+          let rec up acc (x : Dom.node) =
+            let acc = if elem x then x :: acc else acc in
+            match x.parent, x.host with
+            | Some p, _ -> up acc p
+            | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+            | _ -> acc in
+          up [] x in
+      let note name x = note_focus t x name in
+      List.iter (fun x -> if elem x then note ":focus" x) (List.filter_map Fun.id [ was; now ]);
+      let ca = chain was and cb = chain now in
+      List.iter (fun x -> if not (List.memq x cb) then note ":focus-within" x) ca;
+      List.iter (fun x -> if not (List.memq x ca) then note ":focus-within" x) cb
+    end
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
@@ -2392,6 +2449,14 @@ let call_measured t op args =
        (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
      | _ -> ());
     let v0 = t.version in
+    (* the focused element before (the cascade's invalidation) *)
+    let old_focus = match op, args with
+      | "setFocus", d :: _ -> (match node t d with d -> Some (Hashtbl.find_opt Nodes.focused d.id) | exception _ -> None)
+      | _ -> None in
+    (* the parent before a node's remove() (the cascade's invalidation) *)
+    let old_parent = match op, args with
+      | "remove", [ n ] -> (match node t n with e -> e.parent | exception _ -> None)
+      | _ -> None in
     (* an attribute's value before (the cascade's invalidation) *)
     let old_attr = match op, args with
       | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
@@ -2412,7 +2477,7 @@ let call_measured t op args =
     let images = image_mutations t op args in
     let r = call_ t op args in
     Option.iter (fun f -> f ()) images;
-    if t.version <> v0 then mark_dirt ?old:old_attr t op args;
+    if t.version <> v0 then mark_dirt ?old:old_attr ?old_focus ?old_parent t op args;
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then
       Mutex.protect changes_lock (fun () ->

@@ -77,8 +77,9 @@ let reload st =
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
 
-(* pkg optimize's compiler, on a Raspberry Pi's card made with TOOLCHAIN=1 *)
-let can_optimize = Sys.file_exists "/usr/local/ocaml/bin/ocamlopt"
+(* pkg optimize's compiler (the package ocamlopt's, or a card's), looked
+   at each time: installed meanwhile, from this window too *)
+let can_optimize () = Pkgdb.ocamlopt () <> None
 
 (* a program to run: its native code if pkg optimize made it *)
 let program p =
@@ -283,7 +284,7 @@ let details ui st x =
        | Some _, Some _ when newer -> [ "Upgrade", `Install ]
        | _ -> [])
       @ (if run <> [] then [ "Run", `Run ] else [])
-      @ (if inst <> None && has_progs && can_optimize then
+      @ (if inst <> None && has_progs && can_optimize () then
            [ (if is_native then "Bytecode" else "Optimize"), `Optimize ] else [])
       @ (if inst <> None then [ "Remove", `Remove ] else []) in
     List.iteri (fun i (label, act) ->
