@@ -2179,7 +2179,7 @@ let note_focus t (x : Dom.node) name =
   let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
   if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, Some "") :: prev)
 
-let mark_dirt ?old ?old_focus t op args =
+let mark_dirt ?old ?old_focus ?old_parent t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
   (* a node in no document (connected to none): nothing rendered changed
@@ -2189,12 +2189,16 @@ let mark_dirt ?old ?old_focus t op args =
     | Dom.Document _, _ -> true
     | _, Some p -> connected p
     | _, None -> (match n.host with Some h -> connected h | None -> false) in
+  (* (a node's remove(): out of the document now, its parent before the
+     call is what changed; it was skipped as detached, so a parent's
+     :has(), :empty, :last-child... were not checked again) *)
   let detached = match op, arg 0 with
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
+    | "remove", _ -> (match old_parent with Some p -> not (connected p) | None -> true)
     | _, Some n -> not (connected n)
     | _, None -> false in
   (* (another session's document: its dirt, its version, not this one's) *)
-  let t = match arg 0 with
+  let t = match (if op = "remove" then old_parent else arg 0) with
     | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
     | None -> t in
   let was_all = t.dirt_all in
@@ -2247,6 +2251,7 @@ let mark_dirt ?old ?old_focus t op args =
         | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
         | _ -> ())
      | None -> t.dirt_all <- true)
+  | "remove", _ -> Option.iter (recheck_children t) old_parent
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
     (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent
@@ -2431,6 +2436,10 @@ let call_measured t op args =
     let old_focus = match op, args with
       | "setFocus", d :: _ -> (match node t d with d -> Some (Hashtbl.find_opt Nodes.focused d.id) | exception _ -> None)
       | _ -> None in
+    (* the parent before a node's remove() (the cascade's invalidation) *)
+    let old_parent = match op, args with
+      | "remove", [ n ] -> (match node t n with e -> e.parent | exception _ -> None)
+      | _ -> None in
     (* an attribute's value before (the cascade's invalidation) *)
     let old_attr = match op, args with
       | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
@@ -2451,7 +2460,7 @@ let call_measured t op args =
     let images = image_mutations t op args in
     let r = call_ t op args in
     Option.iter (fun f -> f ()) images;
-    if t.version <> v0 then mark_dirt ?old:old_attr ?old_focus t op args;
+    if t.version <> v0 then mark_dirt ?old:old_attr ?old_focus ?old_parent t op args;
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then
       Mutex.protect changes_lock (fun () ->
