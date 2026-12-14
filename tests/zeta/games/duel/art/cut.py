@@ -92,7 +92,9 @@ def pictures():
 
 # each sequence: its pictures, and how far each carries him inside his
 # frame (dx: toward the other: a step's second and fourth 4 into it, the
-# game moving him 8 after them; struck, thrown back 2, 4, 6, 8); a blow's
+# game moving him 8 after them; the Minotaur's walk 0, 0, 1, 4, the game
+# moving him 16 at each picture, 24 into his first: his planted foot where
+# it was, within a pixel (by 8s: the frames are drawn at a byte)); struck, thrown back 2, 4, 6, 8); a blow's
 # active frame (act) where it was, its tip where it was (make.py's T_TIP,
 # M_TIP: 79, 81, 85 past Theseus's place; 51 and 59 into the Minotaur's
 # frame): the pictures carried there (Theseus's overhead blow 12 on, its
@@ -118,7 +120,7 @@ T_SEQ = [
 ]
 M_SEQ = [
     ('m_idle',   [F('idle0'), F('idle1')]),
-    ('m_walkf',  [F('w0'), F('w1', 2), F('w2', 4), F('w3', 6)]),
+    ('m_walkf',  [F('w0'), F('w1'), F('w2', 1), F('w3', 4)]),
     ('m_fist',   [F('p0'), F('p1'), F('p1'), F('p2'), F('p3', -1, act=True), F('p4')]),
     ('m_charge', [F('c0'), F('c1'), F('c2'), F('c3', act=True), F('c2')]),
     ('m_kick',   [F('idle0'), F('k1'), F('k2', -4), F('k3', -9, act=True), F('idle0')]),

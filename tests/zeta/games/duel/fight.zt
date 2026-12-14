@@ -119,8 +119,8 @@ const GRAB = 10                          # steps of the spring: the horns must c
 const VAULT = 2                          # steps each of the eight pictures over him
 const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
 const RISE = 56                          # his charge's lowest picture: its head this far on from its middle, at the frame's edge (cut.py)
-const BACKT = 57                         # steps his back is turned once Theseus is down (to reach it and strike: about 1 s, the owner's 64 from 7 steps before he came down)
-const BEHIND = 24                        # a blow in his back
+const BACKT = 44                         # steps his back is turned once Theseus is down (to reach it and strike: 38 at once, the landing's 10 in them; the owner's: 57 too long)
+const BEHIND = 16                        # a blow in his back (as the high blow's; 24 a horn and more: the owner's)
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
 const BACKX = 128 + 2 * ML - MIRROR     # the Minotaur's frames not yet turned: drawn this much nearer his side (Beast)
 # how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 17) ^ 0.7: over the bull's back soon, his handstand's feet under the key, its last line 34)
@@ -463,6 +463,11 @@ actor Beast bank 4:
         ended = true
         return false
 
+    # his walk begun (S_WALKF in to Theseus, S_WALKB backing off), slow
+    proc walk(s: u8):
+        st = s
+        play(M_WALKF_A, M_WALKF_N, 6, true)
+
     # his walk backwards a frame (backing off, scrambling): true as it
     # comes round to its last
     proc back_tick() -> bool:
@@ -493,50 +498,50 @@ actor Beast bank 4:
         let d: u8 = u - fighter.u
         if st == S_READY:
             tick()
-            if ai == 0:
-                if d > NEAR + 8:
-                    st = S_WALKF
-                    play(M_WALKF_A, M_WALKF_N, 3, true)
+            # (tests: g_ai 0 he only walks in, 2 the fist only, 3 the kick)
+            if ai != 1 and ai != 4:
+                if rest > 0: rest -= 1
+                if d > NEAR + 8: walk(S_WALKF)
+                elif ai != 0 and rest == 0: strike_at(HIGH if ai == 2 else LOW)
                 return
-            if rest > 0: rest -= 1
-            # (tests: g_ai 2 the fist only, 3 the kick only, walking in to it)
-            if ai == 2 or ai == 3:
-                if d > NEAR + 8 or (d > NEAR and rest > 0):
-                    st = S_WALKF
-                    play(M_WALKF_A, M_WALKF_N, 3, true)
-                elif rest == 0:
-                    blow = HIGH if ai == 2 else LOW
-                    strike_at(blow)
+            if rest > 0:
+                rest -= 1
                 return
-            if rest > 0: return
-            # a bull: Theseus within reach, the fist or the kick at times;
-            # out of it, half the time he walks in to it (he only charged:
-            # the owner's), else he backs off and charges from afar
+            # a bull: Theseus within reach, the fist or the kick; out of
+            # it, he walks in to it; one time in six, instead, he backs
+            # off and charges from afar (he only charged, then half the
+            # time: too often, the owner's; g_ai 4, the tests': always)
             if d <= NEAR + 8:
-                if rand(3) != 0:
+                if ai == 1 and rand(6) != 0:
                     strike_at(HIGH + (rand(2) << 1))     # (HIGH or LOW)
                     return
-            elif rand(2) == 0:
-                st = S_WALKF
-                play(M_WALKF_A, M_WALKF_N, 3, true)
+            elif ai == 1 and rand(6) != 0:
+                walk(S_WALKF)
                 return
             if d < FAR and u < MFAR:
-                st = S_WALKB
-                play(M_WALKF_A, M_WALKF_N, 3, true)
+                walk(S_WALKB)
                 if DUEL_LOG: log "m back"
             else: charge()
         elif st == S_WALKF:
-            if tick():
-                if u - fighter.u >= NEAR + 8: u -= 8
-                if d <= NEAR + 8 or ai > 1 and rest == 0: ready()
-                if ai == 0 and d <= NEAR + 8: ready()
+            # a stride a picture, his feet planted (cut.py: 16, 24 into his
+            # first picture; he slid, 8 a cycle, as on skates), the last
+            # one short, close to Theseus
+            let was: u8 = fi
+            tick()
+            if fi != was:
+                let s: u8 = 24 if fi == 0 else 16
+                if d >= NEAR + s: u -= s
+                else:
+                    u = fighter.u + NEAR
+                    ready()
         elif st == S_WALKB:
             # backing off to the charge's distance, his walk backwards (he
-            # slid in his idle pose), then the charge: 8 on as its first
-            # frame comes round to its last (their places 0, 2, 4, 6 on)
-            if back_tick():
-                if u < MFAR: u += 8
-                if u - fighter.u >= FAR or u >= MFAR: charge()
+            # slid in his idle pose), a stride a picture; then the charge
+            let was: u8 = fi
+            back_tick()
+            if fi != was:
+                u = min(u + (24 if fi == M_WALKF_N - 1 else 16), MFAR)
+                if u - fighter.u >= FAR or u == MFAR: charge()
         elif st == S_WIND:
             # the tell, slow, its last pose held (HOLD); then the blow, quick
             if fi + 1 >= wind and t > 0: t -= 1
