@@ -2461,7 +2461,7 @@ let build (g : game) =
        be over, with every call between them a trampoline) *)
     if strict && !Check.auto_top > 0 then assemble ~strict:false asm else
     let asm = if strict then asm else loose asm in
-    try Zasm.assemble ~file:"zeta" asm
+    try Zasm.assemble ~file:"zeta" ~lax:(not strict) asm
     with Zasm.Error (_, line, m) when zx () && (let k = "must end under 0xC000" in
                                                  let n = String.length k and l = String.length m in
                                                  let rec has i = i + n <= l && (String.sub m i n = k || has (i + 1)) in has 0) ->
