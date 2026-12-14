@@ -45,8 +45,8 @@
 # duel_over(won: bool), called when it ends (the screen cleared); const
 # DUEL_LOG, its blows logged (a test's; false: not even built).
 
-sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask
-sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask
+sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1
+sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask clip 1
 tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom horns_l horns_r labrys_l labrys_r puff_a puff_b" palette {'.': dark_red, 'K': black, 'W': gray}
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)
@@ -166,11 +166,12 @@ actor Fighter bank 4:
         pose = a0 + fi
         # (his frame TL left of his place; on the other side mirrored, the
         # screen's middle between; the hurt's, the fall's, the win's and the
-        # leap's T_FAR more, at a wall not past the screen's edge: their
-        # pictures reach further behind him)
-        x = u - TL
-        if pose >= T_HURT_A: x = 0 if x < T_FAR else x - T_FAR
-        if side != 0: x = 144 - x
+        # leap's T_FAR more: their pictures reach further behind him; at a
+        # wall left of the screen, clipped there, the vase's dither left
+        # alone: clip 1, x biased by 64; mirrored 144 - x, biased 16 - x)
+        x = u + 64 - TL
+        if pose >= T_HURT_A: x -= T_FAR
+        if side != 0: x = 16 - x
         let g: u8 = VASE_SAG[(u + 10 if side == 0 else 245 - u) >> 3]    # (on the vase's curved floor: his middle's column)
         y += g
         draw th frame pose
@@ -432,9 +433,9 @@ actor Beast bank 4:
         # sides, the leap's landing, his back to Theseus: where he was, his
         # place mirrored, they not: BACKX, 128 + 2 ML - MIRROR; with the
         # old frames 80 wide, as wide as the place's mirror, none)
-        x = u - ML
+        x = u + 64 - ML                  # (clip 1: x biased by 64; mirrored 128 - x, biased 0 - x)
         if (side != 0) != (m_turned == (mq >= 2 * M_ALL)): x += BACKX
-        if side != 0: x = 128 - x
+        if side != 0: x = 0 - x
         let g: u8 = VASE_SAG[(u + 9 if side == 0 else 246 - u) >> 3]
         y += g
         draw mi frame pose
@@ -595,8 +596,9 @@ actor Beast bank 4:
             if t == 0:
                 # up where his head was in his charge's lowest picture
                 # (RISE on), not his middle (nearer Theseus, often on him:
-                # the owner's); his frame on the screen
-                u = 128 + ML - BACKX if u > 128 + ML - BACKX - RISE else u + RISE
+                # the owner's); his frame clipped at the screen's edge (u
+                # 144 at most before: his run on, 64, from MFAR at most)
+                u += RISE
                 st = S_BACK
                 t = BACKT
                 play(M_WALKF_A, M_WALKF_N, 2, true)   # (scrambling: quicker than his walk, 3)

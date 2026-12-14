@@ -77,10 +77,11 @@
 # expect log: m turn
 # scenario: behind
 # The leap, then (the sides changed) LEFT up to his turned back and SPACE:
-# the blow lands, whatever its height. (Its frames the fight's as it goes
+# the blow lands, whatever its height (LEFT at once: he rises where his
+# head was, further than his middle, the owner's). (Its frames the fight's as it goes
 # on the vase, mynos-4zav.30, and his snort, .33: the vault at 278.)
 # frames: 1100
-# input: 62:SPACE+RIGHT 66: 82:SPACE+RIGHT 86: 102:SPACE+RIGHT 106: 122:SPACE+RIGHT 126: 142:SPACE+RIGHT 146: 162:SPACE+RIGHT 166: 182:SPACE+RIGHT 186: 202:SPACE+RIGHT 206: 222:SPACE+RIGHT 226: 242:SPACE+RIGHT 246: 262:SPACE+RIGHT 266: 318:LEFT 358: 362:SPACE 366: 378:SPACE 382: 394:SPACE 398:
+# input: 62:SPACE+RIGHT 66: 82:SPACE+RIGHT 86: 102:SPACE+RIGHT 106: 122:SPACE+RIGHT 126: 142:SPACE+RIGHT 146: 162:SPACE+RIGHT 166: 182:SPACE+RIGHT 186: 202:SPACE+RIGHT 206: 222:SPACE+RIGHT 226: 242:SPACE+RIGHT 246: 262:SPACE+RIGHT 266: 300:LEFT 358: 362:SPACE 366: 378:SPACE 382: 394:SPACE 398:
 # expect log: behind
 # expect log: struck
 game "Duel" for zx128
