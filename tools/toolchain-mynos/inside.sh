@@ -76,35 +76,50 @@ if [ ! -f $x/.crossopt ]; then
     fi
     touch $x/.crossopt
 fi
+# (a tree configured before the toolchain found its folder by itself:
+# configured again from the start)
+[ -f $x/.mynos ] && [ ! -f $x/.mynos-where ] && { rm -rf $x; exec sh "$0" "$@"; }
 if [ ! -f $x/.mynos ]; then
     # what ocamlopt runs and links in MyNOS, and where its library is:
     # utils/config.generated.ml's values and config.common.ml's default
-    # (config_main.ml, made of the two, and config.ml made again)
+    # (config_main.ml, made of the two, and config.ml made again). All of
+    # it in the toolchain's own folder, the one above ocamlopt's bin/
+    # (mynos-gbwv): /usr/local/ocaml on a card or a disk, made by
+    # make-sd-raspi.sh or toolchain-to-disk.sh, /usr/local/pkg/ocamlopt as
+    # the package ocamlopt (ports/ocamlopt); /usr/local/ocaml if ocamlopt
+    # cannot tell where it is
     python3 - $x <<'PY'
 import re, sys
 x = sys.argv[1]
-L = '/usr/local/ocaml/c'
 p = x + '/utils/config.generated.ml'
 s = open(p).read()
-def setv(name, val):
+def setv(name, expr):
     global s
     assert re.search(r'let %s = \{\|.*?\|\}' % name, s, flags=re.S), name
-    s = re.sub(r'let %s = \{\|.*?\|\}' % name, lambda m: 'let %s = {|%s|}' % (name, val), s, count=1, flags=re.S)
-setv('asm', '/usr/local/ocaml/bin/as')
-setv('mkexe', '/usr/local/ocaml/bin/ld -static -Ttext-segment=0x40000000 -z noseparate-code '
+    s = re.sub(r'let %s = \{\|.*?\|\}' % name, lambda m: 'let %s = %s' % (name, expr), s, count=1, flags=re.S)
+def at(t):          # an OCaml string: the folder's path where t has %s
+    return 'String.concat mynos_folder [%s]' % '; '.join('{|%s|}' % q for q in t.split('%s'))
+s = '''(* MyNOS: the toolchain's folder, the one above ocamlopt's bin/ *)
+let mynos_folder =
+  let d = Filename.dirname (Filename.dirname Sys.executable_name) in
+  if Sys.file_exists (Filename.concat d "bin/as") then d else "/usr/local/ocaml"
+
+''' + s
+setv('asm', at('%s/bin/as'))
+setv('mkexe', at('%s/bin/ld -static -Ttext-segment=0x40000000 -z noseparate-code '
      '--build-id=none -u __stdio_read -u __stdio_write -u __stdout_write -u __stdio_seek '
-     '-u __stdio_close %s/Scrt1.o %s/crti.o %s/crtbeginS.o' % (L, L, L))
-setv('native_c_libraries', '-L%s -lmynosrt -lmynos --start-group -lgcc -lgcc_eh -lc '
-     '--end-group %s/crtendS.o %s/crtn.o' % (L, L, L))
+     '-u __stdio_close %s/c/Scrt1.o %s/c/crti.o %s/c/crtbeginS.o'))
+setv('native_c_libraries', at('-L%s/c -lmynosrt -lmynos --start-group -lgcc -lgcc_eh -lc '
+     '--end-group %s/c/crtendS.o %s/c/crtn.o'))
 open(p, 'w').write(s)
 p = x + '/utils/config.common.ml'
 s = open(p).read()
-# the library: OCAMLLIB_NATIVE, else the card's. Not OCAMLLIB: MyNOS's sh
-# sets it to / for the bytecode ocamlc and toplevel, whose library (no
+# the library: OCAMLLIB_NATIVE, else the toolchain's. Not OCAMLLIB: MyNOS's
+# sh sets it to / for the bytecode ocamlc and toplevel, whose library (no
 # .cmx) is in the RAM disk.
 s = re.sub(r'let standard_library =\n.*?\n\n', '''let standard_library =
   try Sys.getenv "OCAMLLIB_NATIVE"
-  with Not_found -> {|/usr/local/ocaml/lib|}  (* MyNOS: the card's *)
+  with Not_found -> Filename.concat mynos_folder "lib"  (* MyNOS: the toolchain's *)
 
 ''', s, count=1, flags=re.S)
 assert 'OCAMLLIB_NATIVE' in s
@@ -117,9 +132,9 @@ PY
        BINDIR=/opt/ocaml-5.5.2/bin/ CAMLC=ocamlc \
        CAMLOPT="$x/ocamlopt.opt -nostdlib -I $x/stdlib" > /w/ocaml-target.log 2>&1) ||
         { echo "inside.sh: the compiler's libraries for MyNOS failed (/w/ocaml-target.log)" >&2; exit 1; }
-    grep -q '/usr/local/ocaml/bin/as' $x/utils/config.ml ||
+    grep -q 'mynos_folder' $x/utils/config.ml ||
         { echo "inside.sh: the configuration did not take" >&2; exit 1; }
-    touch $x/.mynos
+    touch $x/.mynos $x/.mynos-where
 fi
 (cd $x && /mynos/tools/ocamlopt-mynos.sh -I compilerlibs compilerlibs/ocamlcommon.cmxa \
    compilerlibs/ocamloptcomp.cmxa driver/optmain.cmx -o /w/ocamlopt.mynos)

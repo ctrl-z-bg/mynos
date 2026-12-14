@@ -15,9 +15,10 @@
                                because NAME needed them; not one that
                                others need (-f: all the same)
      pkg optimize [-f] NAME... compile an installed package's programs to
-                               native code here (/usr/local/ocaml's ocamlopt:
-                               a Raspberry Pi's card with TOOLCHAIN=1);
-                               not again if it is already (-f: again)
+                               native code here (the package ocamlopt's
+                               compiler: pkg install ocamlopt; or a card's
+                               /usr/local/ocaml); not again if it is
+                               already (-f: again)
      pkg optimize -u NAME...   back to its bytecode
      pkg update                read the index again
      pkg upgrade               read it, install the newer versions it has
@@ -321,13 +322,13 @@ let why_not_installed name =
 (* {1 Native code: pkg optimize}
 
    A package's programs compiled from its sources (src/, as installed)
-   by MyNOS's own native compiler, /usr/local/ocaml/bin/ocamlopt, into
+   by MyNOS's own native compiler (Pkgdb.ocamlopt: the package ocamlopt's,
+   or a card's /usr/local/ocaml/bin/ocamlopt), into
    /usr/local/bin/PROG.opt beside PROG.byte, which stays: sh finds NAME, then
    NAME.opt, then NAME.byte, and the commands' scripts name the .opt. A
    program run so has the same arguments as its bytecode had, and the
    same directory, /usr/local/bin. *)
 
-let ocamlopt = "/usr/local/ocaml/bin/ocamlopt"
 
 let native_file p =
   Option.value ~default:p.file (Filename.chop_suffix_opt ~suffix:".byte" p.file) ^ ".opt"
@@ -348,6 +349,7 @@ let native_libraries names =
 
 (* linked in /tmp (quicker than on the disk), then copied to target *)
 let compile_native dir sources libs target =
+  let ocamlopt = match ocamlopt () with Some c -> c | None -> fail "no native compiler" in
   let tmp = Filename.concat "/tmp" ("pkg-" ^ Filename.basename target) in
   let argv = [ ocamlopt; "mynos.cmxa" ] @ native_libraries libs @ [ "-o"; tmp ] @ sources in
   let here = Sys.getcwd () in
@@ -360,7 +362,9 @@ let compile_native dir sources libs target =
         Sys.remove (Filename.concat dir f)) (Sys.readdir dir);
   if status <> Mynos.Exited 0 then begin
     if Sys.file_exists tmp then remove_file tmp;
-    fail "ocamlopt could not compile the sources"
+    fail "ocamlopt could not compile the sources%s"
+      (if ocamlopt = root ^ "/ocamlopt/bin/ocamlopt" then ""
+       else " (" ^ ocamlopt ^ ": perhaps another MyNOS's compiler; pkg install ocamlopt)")
   end;
   write target (read tmp);
   remove_file tmp
@@ -390,9 +394,9 @@ let optimize ?(force = false) name =
   | Some m when not force && optimized name m ->
     say "pkg: %s: optimized already (pkg optimize -f %s compiles it again)\n%!" name name
   | _ ->
-  if not (Sys.file_exists ocamlopt) then
-    fail "no native compiler here (%s: a Raspberry Pi's card made with TOOLCHAIN=1; \
-          on x86-64, tools/toolchain-to-disk.sh; none on the i386)" ocamlopt;
+  if ocamlopt () = None then
+    fail "no native compiler here: pkg install ocamlopt (on x86-64 and AArch64; \
+          none on the i386)";
   let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;

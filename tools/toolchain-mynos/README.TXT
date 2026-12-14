@@ -1,8 +1,13 @@
-OCaml's native compiler for MyNOS on AArch64 (a Raspberry Pi 3, 4, 400)
+OCaml's native compiler for MyNOS on AArch64 (the Raspberry Pis) and x86-64
 
-  /usr/local/ocaml/bin/ocamlopt prog.ml -o prog         a native program
-  /usr/local/ocaml/bin/ocamlopt -I +unix unix.cmxa mynos.cmxa prog.ml -o prog
-  /usr/local/ocaml/bin/tm COMMAND...                    the command, timed
+The package ocamlopt (pkg install ocamlopt) has it in /usr/local/pkg/ocamlopt,
+and the command ocamlopt; a card or a disk made with it has it in
+/usr/local/ocaml. It finds its files beside itself (bin/, lib/, c/).
+
+  ocamlopt prog.ml -o prog                              a native program
+  ocamlopt -I +unix unix.cmxa mynos.cmxa prog.ml -o prog
+  pkg optimize NAME                                     a package's programs
+  /usr/local/pkg/ocamlopt/bin/tm COMMAND...             the command, timed
 
 bin/ocamlopt   OCaml 5.5.2's native compiler, built for MyNOS: it runs
                bin/as and bin/ld itself. Its library: lib (OCAMLLIB_NATIVE

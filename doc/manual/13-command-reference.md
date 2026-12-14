@@ -1278,10 +1278,11 @@ packages, with their version when it is older than the index's;
 `list -i` lists the installed packages only, from `/home/user`, without the
 network. `optimize` compiles an installed package's programs to native
 code, here, from the sources it keeps in `/usr/local/pkg/NAME/src`, with
-MyNOS's own native compiler, `/usr/local/ocaml/bin/ocamlopt` (on a Raspberry
-Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64 and AArch64
-in QEMU, on the disk the build makes, unless built with `TOOLCHAIN=0`;
-appendix H. Not on the i386):
+MyNOS's own native compiler: the package `ocamlopt`'s (`pkg install
+ocamlopt`, x86-64 and AArch64), else `/usr/local/ocaml/bin/ocamlopt` (on a
+Raspberry Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64 and
+AArch64 in QEMU, on the disk the build makes, unless built with
+`TOOLCHAIN=0`; appendix H. Not on the i386):
 `PROG.opt` beside
 `PROG.byte` in `/usr/local/bin`, which `sh` prefers, and the commands'
 scripts name it; tens of seconds on a Pi 4, a program several times as
