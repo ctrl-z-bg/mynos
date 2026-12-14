@@ -1426,6 +1426,25 @@ let compose_bits () =
 (* an inline box's background over its padding, its borders, its corners
    rounded, a piece in each line (CSS 2.1 10.8, Backgrounds 3 7.1,
    box-decoration-break: slice): badges, tags, <code> with padding *)
+(* a shorthand's longhands, as CSSOM holds them (Shorthand) *)
+let shorthands () =
+  let ex name text = match Shorthand.expand name (Css.parse_values text) with
+    | Some l -> String.concat "; " (List.map (fun (n, v) -> n ^ ": " ^ v) l)
+    | None -> "(as written)" in
+  let eq name got want = if got <> want then Printf.printf "  got: %s\n" got; check ("shorthands: " ^ name) (got = want) in
+  eq "margin, two values" (ex "margin" "1px 2px") "margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px";
+  eq "border-top, any order, color initial" (ex "border-top" "solid 2px") "border-top-width: 2px; border-top-style: solid; border-top-color: currentcolor";
+  eq "text-decoration, a line of two words" (ex "text-decoration" "underline overline red")
+    "text-decoration-line: underline overline; text-decoration-thickness: auto; text-decoration-style: solid; text-decoration-color: red";
+  eq "border-radius with a slash" (ex "border-radius" "1px 2px / 3px")
+    "border-top-left-radius: 1px 3px; border-top-right-radius: 2px 3px; border-bottom-right-radius: 1px 3px; border-bottom-left-radius: 2px 3px";
+  eq "flex: 1" (ex "flex" "1") "flex-grow: 1; flex-shrink: 1; flex-basis: 0%";
+  eq "flex: none" (ex "flex" "none") "flex-grow: 0; flex-shrink: 0; flex-basis: auto";
+  eq "place-items, one value" (ex "place-items" "center") "align-items: center; justify-items: center";
+  eq "a CSS-wide keyword to all" (ex "gap" "inherit") "row-gap: inherit; column-gap: inherit";
+  eq "var() kept as written" (ex "margin" "var(--m)") "(as written)";
+  eq "background kept as written" (ex "background" "red") "(as written)"
+
 (* a table's row groups' and rows' backgrounds (CSS 2.1 17.5.1), their
    alpha kept: sql.js's results, a stripe of rgba(255,255,255,.03) on a
    dark page, were opaque white *)
@@ -1985,6 +2004,7 @@ let () =
     nowrap ();
     generated_items ();
     inline_boxes ();
+    shorthands ();
     table_backgrounds ();
     translucent_borders ();
     svg ();
