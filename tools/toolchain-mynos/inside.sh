@@ -49,7 +49,9 @@ $strip -o $stage/bin/as /w/binutils-obj/gas/as-new
 $strip -o $stage/bin/ld /w/binutils-obj/ld/ld-new
 echo "inside.sh: as, ld" >&2
 
-# ---- ocamlopt: a tree configured with the card's paths ----
+# ---- ocamlopt: a tree configured with the toolchain's folder ----
+# (the last one's gone first: a build that fails leaves none to package)
+rm -f $stage/bin/ocamlopt
 # (AArch64: a cross one, whose ocamlopt.opt runs on the build host and
 # makes AArch64's code; x86-64: a native one, built with musl)
 x=/w/ocaml-cross
@@ -88,6 +90,10 @@ if [ ! -f $x/.mynos ]; then
     # make-sd-raspi.sh or toolchain-to-disk.sh, /usr/local/pkg/ocamlopt as
     # the package ocamlopt (ports/ocamlopt); /usr/local/ocaml if ocamlopt
     # cannot tell where it is
+    # (from the files as configure made them: kept beside, .orig)
+    for f in config.generated.ml config.common.ml; do
+        if [ -f $x/utils/$f.orig ]; then cp $x/utils/$f.orig $x/utils/$f; else cp $x/utils/$f $x/utils/$f.orig; fi
+    done
     python3 - $x <<'PY'
 import re, sys
 x = sys.argv[1]
@@ -117,9 +123,14 @@ s = open(p).read()
 # the library: OCAMLLIB_NATIVE, else the toolchain's. Not OCAMLLIB: MyNOS's
 # sh sets it to / for the bytecode ocamlc and toplevel, whose library (no
 # .cmx) is in the RAM disk.
+# (computed here again: config_boot.ml is made of this file without
+# config.generated.ml)
 s = re.sub(r'let standard_library =\n.*?\n\n', '''let standard_library =
   try Sys.getenv "OCAMLLIB_NATIVE"
-  with Not_found -> Filename.concat mynos_folder "lib"  (* MyNOS: the toolchain's *)
+  with Not_found ->                     (* MyNOS: the toolchain's *)
+    let d = Filename.dirname (Filename.dirname Sys.executable_name) in
+    if Sys.file_exists (Filename.concat d "bin/as") then Filename.concat d "lib"
+    else "/usr/local/ocaml/lib"
 
 ''', s, count=1, flags=re.S)
 assert 'OCAMLLIB_NATIVE' in s
