@@ -18,9 +18,10 @@ from scipy import ndimage
 
 here = os.path.dirname(os.path.abspath(__file__))
 # each sheet's pixels to the Spectrum's: Theseus 75 high standing (theseus.png
-# 127, ohblow1.png 208, ohblow2.png and leap8.png 384), the Minotaur 86
+# 127, ohblow1.png 208, ohblow2.png and leap8.png 384; leap8.png,
+# drawn larger, at three quarters of that: his crest as wide as in the others), the Minotaur 86
 # (minotaur.png 153)
-SCALE = {'theseus': 75 / 127, 'ohblow1': 75 / 208, 'ohblow2': 75 / 384, 'leap8': 75 / 384,
+SCALE = {'theseus': 75 / 127, 'ohblow1': 75 / 208, 'ohblow2': 75 / 384, 'leap8': 75 / 384 * .75,
          'twalk': 1, 'minotaur': 86 / 153}
 
 def load(name):

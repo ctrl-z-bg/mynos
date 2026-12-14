@@ -28,8 +28,8 @@
 # leap over the charging bull, as on the Knossos bull-leaping fresco. Taken
 # as his horns come (GRAB steps to meet them), Theseus grips them and is
 # thrown over him, a handspring on his back, and lands behind him: the
-# Minotaur runs on, his back turned while he scrambles for his footing,
-# walking backwards in place (BACKT): a blow
+# Minotaur runs on, his back turned while he skids, goes over on it
+# and finds his footing (BACKT): a blow
 # there lands whatever its height, the harder (BEHIND). Then he turns
 # round: the two have changed sides (side: the sheets turned, th.turn(),
 # mi.turn(); the fighters' places u counted from Theseus's side, drawn at
@@ -118,7 +118,7 @@ var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
 const VAULT = 2                          # steps each of the eight pictures over him
 const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
-const RISE = 56                          # his charge's lowest picture: its head this far on from its middle, at the frame's edge (cut.py)
+const SLIP = 7                           # steps a picture as he flounders after a leap (the first as he skids)
 const BACKT = 44                         # steps his back is turned once Theseus is down (to reach it and strike: 38 at once, the landing's 10 in them; the owner's: 57 too long)
 const BEHIND = 16                        # a blow in his back (as the high blow's; 24 a horn and more: the owner's)
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
@@ -401,6 +401,7 @@ actor Fighter bank 4:
             st = S_HURT
             play(T_HURT_A, T_HURT_N, 3, false)
         bars()
+        shine()
 
     proc win():
         st = S_WIN
@@ -468,18 +469,6 @@ actor Beast bank 4:
         st = s
         play(M_WALKF_A, M_WALKF_N, 6, true)
 
-    # his walk backwards a frame (backing off, scrambling): true as it
-    # comes round to its last
-    proc back_tick() -> bool:
-        ft += 1
-        if ft < rate: return false
-        ft = 0
-        if fi > 0:
-            fi -= 1
-            return false
-        fi = M_WALKF_N - 1
-        return true
-
     proc ready():
         st = S_READY
         border black
@@ -537,9 +526,10 @@ actor Beast bank 4:
         elif st == S_WALKB:
             # backing off to the charge's distance, his walk backwards (he
             # slid in his idle pose), a stride a picture; then the charge
-            let was: u8 = fi
-            back_tick()
-            if fi != was:
+            ft += 1
+            if ft >= rate:
+                ft = 0
+                fi = M_WALKF_N - 1 if fi == 0 else fi - 1
                 u = min(u + (24 if fi == M_WALKF_N - 1 else 16), MFAR)
                 if u - fighter.u >= FAR or u == MFAR: charge()
         elif st == S_WIND:
@@ -599,21 +589,26 @@ actor Beast bank 4:
             if u >= ML + 12: u -= 4
             t -= 1
             if t == 0:
-                # up where his head was in his charge's lowest picture
-                # (RISE on), not his middle (nearer Theseus, often on him:
-                # the owner's); his frame clipped at the screen's edge (u
-                # 144 at most before: his run on, 64, from MFAR at most)
-                u += RISE
+                u += 28                      # (his middle there further back than his fall's: on Theseus)
                 st = S_BACK
                 t = BACKT
-                play(M_WALKF_A, M_WALKF_N, 2, true)   # (scrambling: quicker than his walk, 3)
+                play(M_DOWN_A, M_DOWN_N, SLIP, false)
+                fi = 1
                 m_turned = not m_turned
                 mq = 0
         elif st == S_BACK:
-            # a bull is bad at turning (the owner's): trying to find his
-            # footing, his walk backwards, in place
+            # a bull is bad at turning (the owner's): his heels dug in he
+            # skids on, to where his head was in his charge's lowest
+            # picture (28 on at once, 7, 6, ... 1), then flounders, down and
+            # over on his back, twice (his fall's second and third
+            # pictures, SLIP steps each), and is on his feet (its first)
             m_turn_some(1, M_ALL)
-            back_tick()
+            if t > BACKT - SLIP: u += t - (BACKT - SLIP)
+            ft += 1
+            if ft >= rate:
+                ft = 0
+                fi = 3 - fi
+            if t < 11: fi = 0
             t -= 1
             if t == 0:
                 ready()
@@ -721,6 +716,7 @@ actor Beast bank 4:
             st = S_HURT
             play(M_HURT_A, M_HURT_N, 3, false)
         bars()
+        shine()
 
 # a sheet turned over steps (all at once holds the game a fraction of a
 # second: about 30000 T a frame, zxfig.asm's zf_turn). Theseus's, n a
@@ -771,14 +767,25 @@ proc bars():
         vase_cell(27 - 2 * h, 1, vase.horns_r if h < b else vase.blank)
     vase_lift(4, 28, 1, 2, 1)                # (drawn lowered with the vase's top: their row alone)
 
-# rows r0..r1 (r1 not) black on bright red: the rows cls and text paint
-# (color gives BRIGHT to light inks only, and black is not one; the tiles
-# have theirs: each cell's paper its most frequent colour)
+# the light on the vase's right side (the owner's): its columns from SHINE
+# on BRIGHT, a fifth of it, the fighters' ink over them as it is. After
+# what paints cells there (the vase, the bars, the texts: VASE_ATTR)
 const VASE_ATTR = 0x10                   # paper red (not BRIGHT: fired clay), ink black
-proc bright(r0: u8, r1: u8) bank 4:
-    for r in r0 .. r1:
-        for c in 0 .. 32:
-            ula.attr(c, r, VASE_ATTR)
+const SHINE = 26
+proc shine() bank 4:
+    asm:
+        ld hl,0x5800 + {SHINE}
+        ld de,{SHINE}
+        ld c,24
+        .r:
+        ld b,32 - {SHINE}
+        .c:
+        set 6,(hl)
+        inc hl
+        djnz .c
+        add hl,de
+        dec c
+        jr nz,.r
 
 # the vase: the Greek key, the ground, the rays; its frame (vase_frame)
 proc vase_drawn() bank 0:
@@ -795,8 +802,6 @@ proc vase_drawn() bank 0:
         tile c, 23, vase.bottom
     text 4, 0, "THESEUS"
     text 20, 0, "ASTERION"
-    bright(0, 1)
-    bright(4, 19)
     vase_lift(0, 32, 0, 4, 255)              # the top: the glaze above its curve
     vase_lift(0, 32, 19, 24, 0)              # the foot: the clay above it
     vase_frame(vase.base + 16)                # (past the vase's 16 tiles)
@@ -1307,17 +1312,14 @@ scene Fight music duel_m bank 4:
         over = 0
         age = 0
         bars()
-        text 13, 0, "FIGHT!"
-        vase_lift(13, 19, 0, 1, 255)
-        bright(0, 1)
+        text 13, 6, "FIGHT!"                 # (the texts under the key, over their heads: the owner's)
+        shine()
         if DUEL_LOG: log "fight"
     update:
         age += 1
         if freeze > 0: freeze -= 1
         if age == 40:
-            text 13, 0, "      "
-            vase_lift(13, 19, 0, 1, 255)
-            bright(0, 1)
+            text 13, 6, "      "
         if flash > 0:
             flash -= 1
             if flash == 0: border black
@@ -1325,10 +1327,8 @@ scene Fight music duel_m bank 4:
         if over > 0:
             over += 1
             if over == 2:
-                if fighter.st == S_DOWN: text 12, 0, "DEFEATED"
-                else: text 11, 0, "VICTORIOUS"
-                vase_lift(11, 21, 0, 1, 255)
-                bright(0, 1)
+                if fighter.st == S_DOWN: text 12, 6, "DEFEATED"
+                else: text 11, 6, "VICTORIOUS"
                 if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
 

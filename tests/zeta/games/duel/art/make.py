@@ -70,8 +70,8 @@ for b in 'HML':
 for b in 'HML':
     # (less ML, modulo 256: u + it his front, as u - ML + the column)
     lines.append('const MF_%s: rom u8[] = [%s]' % (b, ', '.join(str((z(band_x(r, *MB[b], min), 255) - ML) % 256) for r in m_rows)))
-# the Minotaur's back, at the chest's height, scrambling with his back
-# turned (S_BACK: his walk): the leap's landing changes the sides (u to
+# the Minotaur's back, floundering with his back turned (S_BACK: his fall's
+# first and second pictures; over on it, the third, it reaches further): the leap's landing changes the sides (u to
 # MIRROR - u, fight.zt), his frames not yet turned (drawn where he was:
 # MIRROR - ML - u, BACKX), so Theseus's tip (turned) at 255 - u - T_TIP on
 # the screen, his back at MIRROR - ML - u + the column: it lands when
@@ -79,8 +79,8 @@ for b in 'HML':
 MIRROR = 240
 k = 0
 for n, fs in cut.M_SEQ:
-    if n == 'm_walkf':
-        back = max(band_x(m_rows[k + i], *MB['M'], max) for i in range(len(fs)))
+    if n == 'm_down':
+        back = max(band_x(m_rows[k + i], 0, cut.MH, max) for i in range(2))
     k += len(fs)
 m_backn = back - ML - (255 - MIRROR)
 assert 0 <= m_backn < 64
