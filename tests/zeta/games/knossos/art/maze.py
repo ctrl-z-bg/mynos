@@ -95,9 +95,12 @@ class Maze:
         self.gates()
         # Hermes's altar (labyrinth.zt's): anywhere but the entrance, his
         # chamber, a gate's rooms, a fresco's; his idol in the jar farthest
-        a = g.randn(64)
-        while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 63
-        self.altar = a
+        # (first the false lever: the next such room after the first gate's)
+        def plain(a):
+            while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 63
+            return a
+        self.trap = plain((self.lever[0] + 1) & 63)
+        a = self.altar = plain(g.randn(64))
         self.idol = 255; fj = 0
         cand = [0] * 64
         for r in range(64):
@@ -165,7 +168,7 @@ class Maze:
         self.lever[k] = best
         return best != 255
     def gates(self):
-        self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
+        self.trap = None; self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
         self.path = [ENTRANCE]
         while self.path[-1] != self.lair: self.path.append(self.next(self.path[-1]))
         n = len(self.path) - 1; at = 0
@@ -181,12 +184,13 @@ class Maze:
             if self.lock[k] == 255: at = n
         self.search(self.lair)              # (the walls made: the distances again)
     def gated(self, r):
+        if r == self.trap: return True
         for k in range(NLOCKS):
             if self.lock[k] == 255: continue
             if r in (self.lock[k], self.lock[k] - (1 if self.lockw[k] == 1 else N), self.lever[k]): return True
         return False
     def reserved(self, r):
-        u = 0
+        u = 0x100 if r == self.trap else 0
         for k in range(NLOCKS):
             if self.lever[k] == r: u |= 0x100                # the floor before the lever: (1, 4)
             if self.lock[k] == r: u |= 0x02 if self.lockw[k] == 3 else 0x10   # before the sign: (2, 1), (1, 2)
@@ -238,7 +242,7 @@ class Maze:
                 c = (c + 1) & 15
             return None
         shade = near = clear = solid = 0
-        lever = any(self.lever[k] == r for k in range(NLOCKS))
+        lever = r == self.trap or any(self.lever[k] == r for k in range(NLOCKS))
         items = []; top = None; self.jar = self.alt = None
         n = g.randn(4)
         if n == 3: n = 1
@@ -347,4 +351,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.trap)

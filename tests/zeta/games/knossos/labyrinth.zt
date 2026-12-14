@@ -101,8 +101,8 @@ var lever_room: u8[2]                       # each lever's room
 var pulled: u8 = 0                          # the levers pulled, a bit each
 # each room's part in them (and the courtyard's, 64: none), looked up as
 # rooms are built and walked: bits 0-1 gate k + 1 here (its room before
-# it), 2-3 beyond gate k + 1, 4-5 lever k + 1 here; 6 this room's gate
-# north (else west), 7 the gate it is beyond north
+# it), 2-3 beyond gate k + 1, 4-5 lever k + 1 here (3: the false one); 6
+# this room's gate north (else west), 7 the gate it is beyond north
 var gate_of: u8[65]
 var path_n: u8 = 0                          # (labyrinth's: the way in's length)
 
@@ -190,9 +190,10 @@ proc labyrinth() bank 0:
     # Hermes's altar (mynos-4zav.26): anywhere but the entrance, his
     # chamber, a gate's rooms and a fresco's; his idol (below) in the jar
     # farthest from it
-    let a: u8 = rand(64)
-    while a == ENTRANCE or a == lair or gate_of[a] != 0 or has_fresco(a): a = (a + 1) & 63
-    altar_room = a
+    # (first the false lever, mynos-72se: in the next such room after the
+    # first gate's: met about as often as a true one is before its gate)
+    gate_of[plain(lever_room[0] + 1)] = 0x30
+    altar_room = plain(rand(64))
     idol_room = 255
     let fj: u8 = 0
     # the labryses: each in the room farthest from the others and the
@@ -431,6 +432,14 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
     lever_room[k] = lv_r
     set_door(lv_a, lock_way[k], true)
     return lv_r != 255
+
+# the first room from a on that is neither the entrance, his chamber, a
+# lever's, a gate's, nor a fresco's
+proc plain(a: u8) -> u8 bank 0:
+    while true:
+        a = a & 63
+        if a != ENTRANCE and a != lair and gate_of[a] == 0 and not has_fresco(a): return a
+        a += 1
 
 # md[] kept: room m chosen
 proc nearest(m: u8) bank 0:

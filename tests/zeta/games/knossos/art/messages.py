@@ -80,6 +80,8 @@ MSGS = [
     # a lever pulled
     ('M_MECHANISM', [['A MECHANISM OF SORTS...']]),
     ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
+    # the false one (mynos-72se): the floor opens
+    ('M_TRAP', [['A TRAP!', 'CURSE YOU, DAEDALUS!']]),
     # the bones' close-up (the owner's, mynos-4zav.26)
     ('M_RESPECT', [['MY RESPECTS TO YOU.']]),
     # Hermes's altar, his idol, the other jars (mynos-4zav.26)
@@ -235,8 +237,9 @@ def main():
     o.append('')
     o.append('# the corner cleared')
     o.append('proc msg_clear() bank 0:')
-    for r in ROWS:
-        o.append('    text %d, %d, "%s"' % (32 - WIDTH[r], r, ' ' * WIDTH[r]))
+    assert all(32 - WIDTH[r] == (60 - 2 * r if r < 21 else 18) for r in ROWS)
+    o.append('    for r in %d .. %d:' % (ROWS[0], ROWS[-1] + 1))
+    o.append('        for k in (60 - 2 * r if r < 21 else 18) .. 32: tile k, r, 32')
     with open(out, 'w') as f: f.write('\n'.join(o) + '\n')
     print('%d messages, %d letters, packed %d + %d pairs (%d bytes), the longest %d' % (len(aa), letters, sum(len(q) for q in seqs), len(pairs), sum(len(q) for q in seqs) + len(seqs) + len(terms) + 2 * len(pairs), MAXLEN))
     for name, n, ls in L:
