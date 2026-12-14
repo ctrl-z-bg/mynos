@@ -1876,6 +1876,17 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat32.img ] && sshfs_ok; then
 fi
 }
 
+# pkg over SSH (mynos-prqf): tools/pkg-ssh-test.sh, nettools upgraded
+# through a session of its own sshd, then service restart sshd; where the
+# host has an ssh client (the test container since openssh-client); lane k
+pkgssh_ok() { command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; }
+sec_pkgssh() {
+if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat32.img ] && pkgssh_ok; then
+    timeout 600 tools/pkg-ssh-test.sh > "$tmp/pkgssh.log" 2>&1 || true
+    grep -a '^pkgssh: ' "$tmp/pkgssh.log" >> "$part"
+fi
+}
+
 sec_record() {
 # recording (mynos-o7p): the virtio sound card's microphone, a tone of a
 # PulseAudio server's own (the test container has it; not on a host
@@ -2937,7 +2948,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_wgnet; timed sec_sshfs ;;
+            k) timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3352,6 +3363,14 @@ if [ -f system/ramdisk.dsk ]; then
         expect "sshfs: ok   a megabyte copied and read back"
         expect "sshfs: ok   mounted again: big.bin the same"
         expect "sshfs: done 0 failed"
+    fi
+    if pkgssh_ok; then                                # pkg over SSH (lane k)
+        expect "pkgssh: ok   sshd answers"
+        expect "pkgssh: ok   pkg install nettools through ssh: its files written before the restarts"
+        expect "pkgssh: ok   sshd answers after it (restarted at the end)"
+        expect "pkgssh: ok   nettools whole: installed, its program and sshd's .rc"
+        expect "pkgssh: ok   sshd answers after service restart sshd"
+        expect "pkgssh: done 0 failed"
     fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
