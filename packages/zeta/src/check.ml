@@ -767,6 +767,16 @@ let fig_copy = ref false         (* backdrop: a copy of the screen, in the first
    0xC000; each the shift tables at 0xED00 (16 pages: a byte shifted right
    s bits, page 0xED + 2s; the bits it pushes into the next, 0xEE + 2s), the
    interrupt's table above. The home: ZF_N, ZF_BBANK, zf_frames *)
+(* the bytes the program puts in bank b itself (a screen's picture with
+   data N, a table with bank N): the large sprites' frames and the
+   isometric pictures given only the room they leave *)
+let hand_bytes b =
+  List.fold_left (fun a (bk, l) ->
+      if bk <> b then a
+      else a + Hashtbl.fold (fun _ (d, _) acc -> match d with
+          | GRom s when s.label = l -> size s.sty
+          | _ -> acc) globals 0) 0 (List.sort_uniq compare !banked)
+
 let fig_layout ~second_screen =
   if !figs = [] then "", [] else begin
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
@@ -794,7 +804,7 @@ let fig_layout ~second_screen =
         if copy then Buffer.add_string t "zf_backdrop_area:\n    ds 6144, 0\n";
         if !fig_turn then rev_table t;
         banks := !banks @ [ (b, t) ];
-        Hashtbl.replace used b ((if copy then 0xC000 + 6144 else 0xC000) + (if !fig_turn then 256 else 0)); b
+        Hashtbl.replace used b ((if copy then 0xC000 + 6144 else 0xC000) + (if !fig_turn then 256 else 0) + hand_bytes b); b
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, 7, less those the program names)" in
     let size_of (_, _, shf, copies, _, _, _) =
       let shifts = shf land 127 in
@@ -1048,14 +1058,15 @@ let iso_rom (_, i) =
       | None ->
         (* the audio bank last: its songs, effects and players go after
            the pictures there, so the others are filled first *)
-        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks)) ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ])
+        let free = List.filter (fun bk -> not (List.mem bk !reserved_banks) && hand_bytes bk + size <= 0xFDFD - 0xC000)
+                     ((if !bank7 then [] else [ 7 ]) @ [ 1; 3; 4; 6 ])
                    |> List.sort (fun a b -> compare (a = !audio_bank, a) (b = !audio_bank, b)) in
         (match free with
          | bk :: _ ->
            if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
            reserved_banks := bk :: !reserved_banks;
            iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
-           cur := Some (bk, size); bk
+           cur := Some (bk, hand_bytes bk + size); bk
          | [] -> err 0 "the isometric pictures: no bank of the 128K left (1, 3, 4, 6, 7, less those the program, the large sprites and the songs take)")
     end in
   (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
