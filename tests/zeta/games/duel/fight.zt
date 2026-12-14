@@ -1325,7 +1325,7 @@ scene Fight music duel_m bank 4:
         fighter.ready()
         beast.ready()
         flash = 0
-        freeze = 0
+        freeze = CURTAIN + 8                 # (both still until it is open, and a moment: the owner's)
         over = 0
         age = 0
         bars()
@@ -1335,9 +1335,9 @@ scene Fight music duel_m bank 4:
         if freeze > 0: freeze -= 1
         if age <= CURTAIN: curtain(u8(age))
         if age == CURTAIN + 1:
-            text 13, 6, "FIGHT!"             # (the texts under the key, over their heads: the owner's)
-        if age == CURTAIN + 40:
-            text 13, 6, "      "
+            text 7, 6, "THE CLASH BEGINS..." # (the owner's words; the texts under the key, over their heads; columns 7-25: none of the bright ones)
+        if age == CURTAIN + 64:
+            text 7, 6, "                   "
         if flash > 0:
             flash -= 1
             if flash == 0: border black
@@ -1345,8 +1345,8 @@ scene Fight music duel_m bank 4:
         if over > 0:
             over += 1
             if over == 2:
-                if fighter.st == S_DOWN: text 12, 6, "DEFEATED"
-                else: text 11, 6, "VICTORIOUS"
+                if fighter.st == S_DOWN: text 9, 6, "THESEUS FALLS"
+                else: text 9, 6, "ASTERION FALLS"
                 if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
 

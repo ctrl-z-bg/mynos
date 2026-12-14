@@ -79,12 +79,12 @@
 # scenario: behind
 # The leap, then (the sides changed) LEFT up to his turned back and SPACE:
 # the blow lands, whatever its height (LEFT at once: he skids on to where
-# his head was, the owner's; he sets off at 162, a spring from 164 to 180
-# meets him; Theseus down at 247, free at 283, the bull turned round at
-# 331: LEFT by 294 or so reaches him).
+# his head was, the owner's; he sets off at 182, a spring from 184 to 198
+# meets him; Theseus down at 267, free at 303, the bull turned round at
+# 351: LEFT by 316 or so reaches him).
 # poke: 30:g_ai:4
 # frames: 1100
-# input: 172:SPACE+RIGHT 176: 284:LEFT 322: 324:SPACE 328:
+# input: 192:SPACE+RIGHT 196: 304:LEFT 342: 344:SPACE 348:
 # expect log: behind
 # expect log: struck
 game "Duel" for zx128
