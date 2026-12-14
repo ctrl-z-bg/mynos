@@ -237,22 +237,33 @@ actor Fighter bank 4:
                 return
         if st == S_READY:
             tick()
+            # (a step's first picture all but idle: from the next, 4 on at
+            # once; back, from the second, his legs at once, not 4 on first)
             if mx > 0 and d >= NEAR + 8:
                 st = S_WALKF
                 play(T_WALKF_A, T_WALKF_N, 2, true)
+                fi = 1
             elif mx < 0 and u >= 24:
                 st = S_WALKB
                 play(T_WALKB_A, T_WALKB_N, 2, true)
+                fi = 1
         elif st == S_WALKF or st == S_WALKB:
+            # turned about: the other way at once, mid-step (the step back
+            # the walk backwards: its frame 3 - fi the same picture at the
+            # same place; a turn waited for the whole step, 8 steps)
+            if (st == S_WALKF and mx < 0 and u >= 24) or (st == S_WALKB and mx > 0 and d >= NEAR + 8):
+                st = S_WALKF + S_WALKB - st
+                a0 = T_WALKF_A + T_WALKB_A - a0
+                fi = 3 - fi
             # a step: 16 pixels, the frames carrying him 0 and 4 into his
-            # picture, the game 8 after the second and after the fourth
+            # picture, the game 8 after the second and after the fourth;
+            # let go, he stops there (half a step: 8)
             let was: u8 = fi
             let wrap: bool = tick()
             if wrap or (fi == 2 and was == 1):
                 # (the distance now: the Minotaur may have moved too)
                 if st == S_WALKF and beast.u - u >= NEAR + 8: u += 8
                 elif st == S_WALKB and u >= 24: u -= 8
-            if wrap:
                 if st == S_WALKF and (mx <= 0 or beast.u - u < NEAR + 16): ready()
                 elif st == S_WALKB and (mx >= 0 or u < 24): ready()
         elif st == S_BLOW:
