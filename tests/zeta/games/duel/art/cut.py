@@ -1,7 +1,8 @@
 # cut.py: the duel's figures cut from the owner's sheets (sheets/minotaur.png:
 # all of the Minotaur's; sheets/theseus.png: Theseus's, with three pictures
 # of his drawn apart, ohblow1.png, ohblow2.png and leap8.png: the overhead
-# blow's first two, the leap's eighth), as they are: each picture found on
+# blow's first two, the leap's eighth; twalk.png his walk, the owner's, at
+# the Spectrum's size), as they are: each picture found on
 # its sheet, scaled down (each pixel the share of ink under it, half or
 # more: ink), the Minotaur mirrored (he faces left). Nothing redrawn. Each
 # sequence of the game's (poses.zt) gets the sheets' pictures (the same
@@ -20,7 +21,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 # 127, ohblow1.png 208, ohblow2.png and leap8.png 384), the Minotaur 86
 # (minotaur.png 153)
 SCALE = {'theseus': 75 / 127, 'ohblow1': 75 / 208, 'ohblow2': 75 / 384, 'leap8': 75 / 384,
-         'minotaur': 86 / 153}
+         'twalk': 1, 'minotaur': 86 / 153}
 
 def load(name):
     im = np.array(Image.open(os.path.join(here, 'sheets', name)).convert('RGB')).astype(int)
@@ -73,7 +74,7 @@ def pictures():
                  ('d0', 27), ('d1', 28), ('d2', 31), ('d3', 32), ('gh', 29), ('gl', 30)):
         m[n] = piece('minotaur', i)
     t = {}
-    for n, i in (('i0', 0), ('i1', 1), ('w0', 2), ('w1', 3), ('w2', 4), ('w3', 5),
+    for n, i in (('i0', 0), ('i1', 1),
                  ('o2', 12), ('o3', 13), ('o4', 14),
                  ('t0', 15), ('t1', 16), ('t2', 17), ('t3', 18), ('l0', 19), ('l1', 20), ('l2', 21), ('l3', 22),
                  ('ph', 23), ('pl', 24), ('x0', 25), ('x1', 26), ('x2', 27), ('x3', 29), ('down', 30),
@@ -83,6 +84,8 @@ def pictures():
     t['win'] = (piece('theseus', 28, 511), SCALE['theseus'])
     for n, k in (('o0', 'ohblow1'), ('o1', 'ohblow2'), ('tuck', 'leap8')):
         t[n] = (piece(k), SCALE[k])
+    for i in range(4):
+        t['w%d' % i] = (piece('twalk', i), SCALE['twalk'])
     M = {k: [''.join('X' if v else '.' for v in row)[::-1] for row in scaled(v, SCALE['minotaur'])] for k, v in m.items()}
     T = {k: [''.join('X' if v else '.' for v in row) for row in scaled(*v)] for k, v in t.items()}
     return M, T
