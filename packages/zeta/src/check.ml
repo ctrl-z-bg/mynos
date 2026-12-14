@@ -5504,6 +5504,11 @@ let check (decls : Syntax.decl list) : game =
               let y1 = List.length rows - 1 - Option.get (List.find_index (fun r -> String.exists (( <> ) '.') r) (List.rev rows)) in
               let x0 = List.fold_left (fun m r -> match String.index_from_opt r 0 'X', String.index_from_opt r 0 '-' with
                   | Some a, Some b -> min m (min a b) | Some a, None | None, Some a -> min m a | None, None -> m) w rows in
+              (* shifts N: drawn at a byte (x + its crop's x, in steps of
+                 8 / N): the crop from a byte, its pixels where they were
+                 in it (each frame its own crop: two frames cropped a pixel
+                 apart were drawn a byte apart) *)
+              let x0 = if shifts > 0 then x0 land lnot 7 else x0 in
               let x1 = List.fold_left (fun m r -> let k = ref (String.length r - 1) in
                                          while !k >= 0 && r.[!k] = '.' do decr k done; max m !k) 0 rows in
               let cw = (x1 - x0 + 8) / 8 * 8 in
