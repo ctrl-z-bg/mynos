@@ -756,6 +756,7 @@ type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrore
 let figs : (string * fig) list ref = ref []
 let fig_frames : (int * int * int * string list * int * int * int) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels, the crop's place, its x mirrored (S.turn) *)
 let fig_turn = ref false         (* S.turn(): zf_turn *)
+let fig_clip = ref None          (* a sheet with clip N: x biased by 64 (left of the screen), clipped, N columns each side left alone (ZF_CLIP N) *)
 let fig_spare : (int * int) option ref = ref None   (* the figures' bank with the most room, its next address: the isometric pictures' first *)
 let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first slot, how many *)
 let fig_tiles = ref false        (* backdrop tiles: the background from the screen's cells *)
@@ -860,7 +861,7 @@ let fig_layout ~second_screen =
     let slots = max 1 (List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots) in
     reserved_banks := List.sort_uniq compare (!reserved_banks @ List.map fst !banks);
     let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\n%s%szf_frames:\n%s" slots (fst (List.hd !banks))
-        (if !fig_tiles then "ZF_TILES equ 1\n" else "")
+        ((if !fig_tiles then "ZF_TILES equ 1\n" else "") ^ (match !fig_clip with Some m -> Printf.sprintf "ZF_CLIP equ %d\n" m | None -> ""))
         (if !fig_turn then Printf.sprintf "ZF_TURN equ 1\nZF_REVP equ 0xC0\nZF_REVB equ 0x%02X\n" (if !fig_tiles then 0xC0 else 0xD8) else "")
         (Buffer.contents entries) in
     (* the bank with the most room left: the isometric pictures may go on
@@ -5258,7 +5259,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5466,7 +5467,7 @@ let check (decls : Syntax.decl list) : game =
             | _ -> err line "sprite … figure (w, h)" in
           if w < 8 || w > 128 || w mod 8 <> 0 || h < 1 || h > 128 then
             err line "sprite %s … figure (%d, %d): on the Spectrum w 8 to 128, a multiple of 8; h 1 to 128" n w h;
-          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts"; "nomask" ]) then
+          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts"; "nomask"; "clip" ]) then
                         err line "sprite %s … figure: %s, not yet on the Spectrum" n k) opts;
           (* shifts N: each frame in N copies, each 8 / N pixels further
              right (drawn as they are: faster; x in steps of 8 / N); none:
@@ -5482,6 +5483,20 @@ let check (decls : Syntax.decl list) : game =
              shifts N only *)
           let nomask = List.mem_assoc "nomask" opts in
           if nomask && shifts = 0 then err line "sprite %s … nomask: with shifts N" n;
+          (* clip N (shifts 1): its x biased by 64 (0 to 255 for -64 to
+             191: the frame starting left of the screen), each figure
+             clipped to the screen's columns less N each side (a border
+             there left alone): a figure at an edge, its frame wider than
+             what shows *)
+          (match List.assoc_opt "clip" opts with
+           | Some e ->
+             let m = match e with Some e -> int_of line (eval [] e) | None -> 0 in
+             if m < 0 || m > 8 then err line "sprite %s … clip N: 0 to 8 columns" n;
+             if shifts <> 1 then err line "sprite %s … clip N: with shifts 1" n;
+             (match !fig_clip with
+              | Some m' when m' <> m -> err line "sprite %s … clip %d: the figures' clip is %d" n m m'
+              | _ -> fig_clip := Some m)
+           | None -> ());
           let rows = match src with
             | Art rows -> rows
             | File ("txt", path) -> String.split_on_char '\n' (read_rel line path)

@@ -40,6 +40,11 @@
 ; end; the crop's x and its mirrored x swapped). The bits reversed by a
 ; table at the start of each figure bank (the compiler's).
 ;
+; A sheet with `clip N` (shifts 1; ZFCLIP, ZF_CLIP the N): its x biased by
+; 64 (0 to 255 for -64 to 191: a frame starting left of the screen), each
+; figure clipped to the screen's columns less N each side (a border there
+; left alone), its column + 8 the 9 bits of x + its crop's x over 8.
+;
 ; A frame the same as an earlier one (a pose shown again) is kept once:
 ; its entry gives the earlier one's bytes. With S.turn() its byte 6 has
 ; bit 1 set: those bytes are mirrored as the earlier frame is turned (a
@@ -220,9 +225,16 @@ zf_unite:
     pop bc
     ld a,c                  ; its crop's place (past 255: 255)
     add a,(hl)
+;@if ZFCLIP
+    rra                     ; (clip: x biased by 64, its 9 bits / 8: its
+    rrca                    ; column + 8, 0 to 47)
+    rrca
+    and 63
+;@else
     jr nc,.xo
     ld a,255
 .xo:
+;@endif
     ld c,a
     inc hl
     ld a,b
@@ -231,6 +243,17 @@ zf_unite:
     ld a,255
 .yo:
     ld b,a
+;@if ZFCLIP
+    ld a,c                  ; c0, c1: within [ZF_CLIP, 32 - ZF_CLIP]
+    call .cl
+    cp (ix+ZFS_C0)
+    jr nc,.c0
+    ld (ix+ZFS_C0),a
+.c0:
+    ld a,c
+    add a,e
+    call .cl
+;@else
     ld a,c
     rrca
     rrca
@@ -247,6 +270,7 @@ zf_unite:
     jr c,.c1ok
     ld a,32
 .c1ok:
+;@endif
     cp (ix+ZFS_C1)
     jr c,.c1
     ld (ix+ZFS_C1),a
@@ -268,6 +292,18 @@ zf_unite:
     ret c
     ld (ix+ZFS_L1),a
     ret
+;@if ZFCLIP
+.cl:                        ; A = a column + 8 -> within [ZF_CLIP, 32 - ZF_CLIP]
+    sub 8 + ZF_CLIP         ; (the screen's columns less ZF_CLIP each side:
+    jr nc,.cl0              ; a border there left alone)
+    xor a
+.cl0:
+    add a,ZF_CLIP
+    cp 33 - ZF_CLIP
+    ret c
+    ld a,32 - ZF_CLIP
+    ret
+;@endif
 
 ;@@ zf_flush
 ;@deps zf_vars zf_map zf_unite zf_compose
@@ -613,9 +649,16 @@ zf_blit:
     ; where its crop is drawn: x + its x, y + its y (past 255: 255)
     ld a,(ix+ZFS_OX)
     add a,(iy+8)
+;@if ZFCLIP
+    rra                     ; (clip, shifts 1: x biased by 64, its 9 bits
+    rrca                    ; / 8: its column + 8)
+    rrca
+    and 63
+;@else
     jr nc,.xo
     ld a,255
 .xo:
+;@endif
     ld (zf_x),a
     ld a,(ix+ZFS_OY)
     add a,(iy+9)
@@ -710,6 +753,19 @@ zf_blit:
     ld (.lo+1),a
     ; the columns: col0 = x / 8; i0 = max(0, rc0 - col0), i1 = min(wb + 1, rc1 - col0)
     ld a,(zf_x)
+;@if ZFCLIP
+    ld c,a                  ; (clip: col0 + 8; i0 = max(0, rc0 + 8 - it),
+    ld a,(zf_rc0)           ; i1 = min(wb + 1, rc1 + 8 - it))
+    add a,8
+    sub c
+    jr nc,.i0
+    xor a
+.i0:
+    ld e,a                  ; i0
+    ld a,(zf_rc1)
+    add a,8
+    sub c
+;@else
     rrca
     rrca
     rrca
@@ -723,6 +779,7 @@ zf_blit:
     ld e,a                  ; i0
     ld a,(zf_rc1)
     sub c
+;@endif
     ret c
     ret z
     ld d,a
@@ -757,6 +814,9 @@ zf_blit:
     add a,e
     ld hl,zf_rc0
     sub (hl)
+;@if ZFCLIP
+    sub 8                   ; (col0 + 8)
+;@endif
     push af
     ld a,(zf_rl0)
     ld b,a
