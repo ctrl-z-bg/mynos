@@ -35,8 +35,11 @@
 #   OUT directory too: each replaced by this build's)
 #   (/usr/local/pkg/NAME with its "installed" record, its programs in /usr/local/bin),
 #   from the tree's build (tmp/packages: tools/build-aarch64.sh), those
-#   not published yet too (Ariadne); bytecode packages with programs and
-#   commands only (no services, no native ones).
+#   not published yet too (Ariadne); bytecode packages with programs,
+#   commands and services (/usr/local/pkg/services/NAME.rc, as pkg writes
+#   it: PKGS=nettools, then "on sshd" in /etc/services, gives a card sshd
+#   from its first boot); not native ones, nor those that provide a
+#   service or have scripts or settings (pkg install them on the Pi).
 # OCaml's native compiler for MyNOS goes in /usr/local/ocaml (about 35 MB:
 # pkg optimize, the Packages window's Optimize), built or brought up to
 # date first by tools/build-toolchain-mynos.sh (15 minutes and two
@@ -185,8 +188,9 @@ for n in names:
     with tarfile.open(os.path.join(src, e["archive"])) as t:
         t.extractall(d, filter="data")
     m = json.load(open(os.path.join(d, "package.json")))
-    if m.get("native") or m.get("services"):
-        sys.exit("make-sd-raspi.sh: PKGS: %s has services or is native: pkg install it on the Pi" % n)
+    if m.get("native") or m.get("provides") or m.get("scripts") or m.get("config"):
+        sys.exit("make-sd-raspi.sh: PKGS: %s is native, or provides a service, or has scripts "
+                 "or settings: pkg install it on the Pi" % n)
     for dep in m.get("depends", []):
         if dep not in names:
             sys.exit("make-sd-raspi.sh: PKGS: %s needs %s: name it too" % (n, dep))
@@ -199,6 +203,23 @@ for n in names:
     for c in m.get("commands", []):
         if line:
             open(os.path.join(out, "bin", c), "w").write("#!%s\n" % line)
+    # its services, for init, as pkg writes them (pkg.ml, write_services):
+    # /usr/local/pkg/services/NAME.rc, the manual ones off at boot unless
+    # /etc/services turns them on (service on NAME)
+    def command(l):
+        w = l.split()
+        if not w or w[0].startswith("/") or ".." in w[0].split("/") or not os.path.isfile(os.path.join(d, w[0])):
+            sys.exit("make-sd-raspi.sh: PKGS: %s: a service not in the package: %s" % (n, l))
+        return " ".join(["/usr/local/pkg/%s/%s" % (n, w[0])] + w[1:])
+    rc = ["start %s\n" % command(l) for l in m.get("services", [])]
+    for l in m.get("manual_services", []):
+        w = l.split(None, 1)
+        if len(w) < 2:
+            sys.exit("make-sd-raspi.sh: PKGS: %s: manual_services: NAME PROGRAM ARGS: %s" % (n, l))
+        rc.append("manual -n %s %s\n" % (w[0], command(w[1])))
+    if rc:
+        os.makedirs(os.path.join(out, "pkg", "services"), exist_ok=True)
+        open(os.path.join(out, "pkg", "services", n + ".rc"), "w").write("".join(rc))
     how = "its bytecode" if progs else "data"
     open(os.path.join(d, "installed"), "w").write("%s\n%s\n%s\n" % (e["version"], how, e["blake2b-256"]))
     print("make-sd-raspi.sh: %s %s installed on the card" % (n, e["version"]), file=sys.stderr)

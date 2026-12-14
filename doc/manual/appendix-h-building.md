@@ -255,7 +255,10 @@ builds the compiler for use *inside* MyNOS: `ocamlopt`, GNU `as` and
 C start files, in `build/toolchain-aarch64/stage/ocaml` (about 35 MB;
 15 minutes the first time, seconds after). `tools/make-sd-raspi.sh` runs it
 and puts it on the card's `/usr/local/ocaml` (`TOOLCHAIN=0`: a card without it); then, on the Pi,
-`/usr/local/ocaml/bin/ocamlopt prog.ml -o prog`. On x86-64 and on AArch64 in
+`/usr/local/ocaml/bin/ocamlopt prog.ml -o prog`. The same compiler is the
+package `ocamlopt` (`ports/ocamlopt/package`, `tools/pkg-build-native.sh`):
+`pkg install ocamlopt` puts it in `/usr/local/pkg/ocamlopt`, on any MyNOS of
+its generation; it finds its files beside itself, wherever it is. On x86-64 and on AArch64 in
 QEMU the same, by default: a whole `tools/build-x86_64.sh` (whose
 container has a native OCaml for musl) or `tools/build-aarch64.sh` ends
 by building it (`ARCH=x86_64 tools/build-toolchain-mynos.sh`, in

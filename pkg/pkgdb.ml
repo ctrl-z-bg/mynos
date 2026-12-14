@@ -6,6 +6,13 @@
 let default_url = "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
 let root = "/usr/local/pkg"
 let bin = "/usr/local/bin"
+
+(* MyNOS's native compiler, for pkg optimize: the package ocamlopt's
+   (mynos-gbwv), else a card's or a disk's /usr/local/ocaml
+   (make-sd-raspi.sh, toolchain-to-disk.sh); none on the i386 *)
+let ocamlopt () =
+  List.find_opt Sys.file_exists
+    [ root ^ "/ocamlopt/bin/ocamlopt"; "/usr/local/ocaml/bin/ocamlopt" ]
 let index_file = root ^ "/index.json"
 
 exception Fail of string
