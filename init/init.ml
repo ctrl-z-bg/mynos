@@ -149,8 +149,16 @@ let status_text = function
 
 let power_off () =
   (* the graphical session first: the text console is back *)
+  (* (not waited for without end: a display service that does not answer
+     kept the machine on, mynos-tp8e) *)
   (match Mynos.lookup "display" with
-   | _ -> (try Display.call (Display.connect ()) Display.Stop with _ -> ())
+   | _ ->
+     let ended = Atomic.make false in
+     ignore (Domain.spawn (fun () ->
+         (try Display.call (Display.connect ()) Display.Stop with _ -> ());
+         Atomic.set ended true));
+     let rec wait n = Atomic.get ended || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
+     if not (wait 100) then log "the graphical session does not end: going on without it"
    | exception Mynos.Error _ -> ());
   (* each disk asked something (the system's at /mnt/disk0, a stick's at
      /mnt/usb0): its fatfs writes what writes left (the FAT, the files'

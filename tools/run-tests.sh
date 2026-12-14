@@ -100,7 +100,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -993,7 +993,7 @@ sec_saver() {
 # 21 s the screen off; the mouse brings the desktop back, and a key, which
 # does not reach the program below (cat gets the second line only); off:
 # nothing comes
-saver_ok=
+saver_ok= bgsession_ok=
 if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logsv"
     cp tests/fat/fat16.img tests/fat/run-saver.img
@@ -1056,10 +1056,23 @@ PY
     svk 'screensaver off\n'; sleep $((10 * slow)); see desktop 1
     svm 'sendkey ctrl-alt-end'; upto_sv 'the graphical session ended'; sleep 1
     svk 'echo sv-[$(cat /tmp/sv.txt)]\n'; upto_sv '^sv-\['
+    # a session sh does not wait for (gui &, as through ssh: mynos-tp8e):
+    # sh's own read of the keys is there before displayd's. Keys typed
+    # meanwhile are the session's, not sh's; it ends when asked, displayd
+    # answers after it, and sh reads again
+    svk 'for s in 1; do sleep 9; gui stop; echo bg-stopped-$((6 * 7)); gui sizes > /dev/null; echo bg-answers-$((6 * 7)); done &\n'
+    svk 'gui &\n'; see desktop 20; svk 'zzz'
+    upto_bg() {
+        i=0
+        while [ $i -lt $((50 * slow)) ] && ! grep -aq -- "^$1" "$tmp/logsv"; do sleep 0.5; i=$((i + 1)); done
+    }
+    upto_bg bg-answers-42; sleep 1
+    svk 'echo bg-prompt-$((6 * 7))\n'; upto_bg bg-prompt-42
+    if [ "$(tr -d '\r' < "$tmp/logsv" | grep -acE '^bg-(stopped|answers|prompt)-42')" = 3 ]; then bgsession_ok=yes; fi
     svm quit || true
     wait $qemu || true
     rm -f tests/fat/run-saver.img
-    if [ "$saw" = " desktop labyrinth dark desktop labyrinth desktop desktop" ] &&
+    if [ "$saw" = " desktop labyrinth dark desktop labyrinth desktop desktop desktop" ] &&
        tr -d '\r' < "$tmp/logsv" | grep -aq '^sv-\[typed\]'; then saver_ok=yes
     else echo "screensaver: saw$saw" >> "$part"; fi
     cat "$tmp/logsv" >> "$part"
@@ -3668,6 +3681,11 @@ PY
         echo "ok    screensaver: the Labyrinth, the screen off, back with the mouse or a key"
     else
         echo "FAIL  screensaver: the Labyrinth, the screen off, back with the mouse or a key"; fail=1
+    fi
+    if [ -n "$bgsession_ok" ]; then
+        echo "ok    a session sh does not wait for (gui &): it ends when asked, displayd and sh answer after it"
+    else
+        echo "FAIL  a session sh does not wait for (gui &): it ends when asked, displayd and sh answer after it"; fail=1
     fi
     if [ -n "$filewin_ok" ]; then
         echo "ok    Files: folders copied from a window to another, deleted; what the clipboard keeps"

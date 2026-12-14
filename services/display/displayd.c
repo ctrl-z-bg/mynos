@@ -1896,12 +1896,18 @@ static void start_session(int w, int h)
 {
   pthread_t t;
   unsigned int * b;
+  int waits = 0;
   if (active) return;
   /* the previous session's keys' thread, still giving the console back
      (within 0.1 s: active is 0, it sees it at its next read): waited
      for, so that one thread reads the console, and its keys_running and
-     ended stay the old session's (next's review) */
+     ended stay the old session's (next's review). Not for ever: this is
+     the thread every request waits for (mynos-tp8e) */
   while (keys_running) {
+    if (++waits > 300) {
+      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
+      return;
+    }
     pthread_mutex_unlock(&lock);
     usleep(10000);
     pthread_mutex_lock(&lock);
@@ -3029,7 +3035,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 7:                                          /* start */
     END();
     start_session(1024, 768);
-    if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
+    if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
+    else if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
     else reply_unit(ch);
     break;
   case 14: {                                       /* sizes */
@@ -3069,7 +3076,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (active) { reply_unit(ch); break; }
     if ((why = size_refused(ww, hh))) { reply_error(ch, why); break; }
     start_session(ww, hh);
-    if (W != ww || H != hh) reply_error(ch, "no memory for the screen");
+    if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
+    else if (W != ww || H != hh) reply_error(ch, "no memory for the screen");
     else reply_unit(ch);
     break;
   }

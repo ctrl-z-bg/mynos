@@ -61,6 +61,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <mynos.h>
 #include <mynos_console.h>
@@ -1202,6 +1203,11 @@ static void * serial_thread(void * arg)
 static int reader = 0;
 #define READER_GONE (-1)
 #define READER_STOPPED (-2)
+/* a read of the program that has the raw mode (mode_owner: displayd for a
+   session, kilo) waits while another program's is served: that one is put
+   aside (mynos-tp8e) */
+#define READER_ASIDE (-3)
+static volatile int owner_waits = 0;
 
 static int reader_state(int pid)
 {
@@ -1209,6 +1215,12 @@ static int reader_state(int pid)
   if (pid <= 0) return 0;
   f = proc_flags(pid);
   return !(f & MYNOS_PROC_ALIVE) ? READER_GONE : f & MYNOS_PROC_STOPPED ? READER_STOPPED : 0;
+}
+
+/* the read being served: go on (0), or why not */
+static int serving_state(void)
+{
+  return owner_waits ? READER_ASIDE : reader_state(reader);
 }
 
 static int take_input(char * buf, int n, int timeout_ms)
@@ -1224,7 +1236,7 @@ static int take_input(char * buf, int n, int timeout_ms)
   } else
     mynos_P(available);
   mynos_P(lock);
-  if ((state = reader_state(reader)) < 0) {   /* ended or stopped meanwhile: */
+  if ((state = serving_state()) < 0) {   /* ended, stopped or put aside meanwhile: */
     mynos_V(lock);                     /* the input stays for the next one */
     mynos_V(available);
     return state;
@@ -1235,7 +1247,7 @@ static int take_input(char * buf, int n, int timeout_ms)
      wait again */
   if (queue_len == 0 && !eof_pending) {
     mynos_V(lock);
-    if ((state = reader_state(reader)) < 0) return state;  /* woken by Ctrl-C, Ctrl-Z */
+    if ((state = serving_state()) < 0) return state;  /* woken by Ctrl-C, Ctrl-Z */
     goto again;
   }
   if (queue_len == 0 && eof_pending) {
@@ -1273,7 +1285,33 @@ static void give_back(const char * buf, int n)
    not change the mode back, nor end, until a key came, and that key went
    to it, lost to the shell.) A read whose program has ended gets
    nothing: the input stays for the next one. One whose program is stopped
-   is held: passed over until that program is in the foreground again. */
+   is held: passed over until that program is in the foreground again.
+
+   The program that has set the raw mode comes first, whatever was queued
+   before: a session started with the shell not waiting for it (gui &,
+   or gui through ssh) has displayd read the keys while sh's own read,
+   with no time limit, is there already. Served in order, displayd's
+   timed reads never ended until a key came for sh: the session could not
+   end, every request to displayd waited after it, and a reboot too
+   (mynos-tp8e). sh's read goes on when that program gives the mode back,
+   ends, or has read nothing for OWNER_MS. */
+#define OWNER_MS 1000
+static long long owner_read_ms;        /* its last read, asked or answered */
+
+static long long mono_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+}
+
+/* a program has the raw mode and is reading: its reads, one after the other */
+static int owner_reading(void)
+{
+  return !canon && mode_owner > 0 && mono_ms() - owner_read_ms < OWNER_MS
+         && (proc_flags(mode_owner) & MYNOS_PROC_ALIVE);
+}
+
 struct pending_read {
   int channel, caller, len, timeout_ms, held;
   struct pending_read * next;
@@ -1284,28 +1322,56 @@ static int reads_waiting;              /* V'd for each read queued, or no longer
 
 static void queue_read(struct pending_read * p)
 {
+  int wake = 0;
   p->next = NULL;
   mynos_P(reads_lock);
   *reads_tail = p;
   reads_tail = &p->next;
+  if (!canon && p->caller == mode_owner) {
+    owner_read_ms = mono_ms();
+    if (reader && reader != p->caller) wake = owner_waits = 1;
+  }
+  mynos_V(reads_lock);
+  mynos_V(reads_waiting);
+  if (wake) mynos_V(available);        /* the read served now: put aside */
+}
+
+/* a read put aside: the first again, before those that came after it */
+static void requeue_first(struct pending_read * p)
+{
+  mynos_P(reads_lock);
+  if ((p->next = reads_head) == NULL) reads_tail = &p->next;
+  reads_head = p;
   mynos_V(reads_lock);
   mynos_V(reads_waiting);
 }
 
-/* the next read to serve, taken out (NULL: none but the held ones); those
-   of programs that ended while stopped go */
-static struct pending_read * next_read(void)
+/* the next read to serve, taken out, its program the reader (NULL: none
+   but the held ones; or, *later set, others' while the raw mode's program
+   is between two reads of its own); those of programs that ended while
+   stopped go */
+static struct pending_read * next_read(int * later)
 {
-  struct pending_read ** pp = &reads_head, * p, * found = NULL;
+  struct pending_read ** pp = &reads_head, * p, * found = NULL, * pick = NULL;
+  *later = 0;
   mynos_P(reads_lock);
+  for (p = reads_head; p && !pick; p = p->next)
+    if (!canon && !p->held && p->caller == mode_owner) pick = p;
+  if (!pick) {
+    for (p = reads_head; p && !pick; p = p->next)
+      if (!p->held) pick = p;
+    if (pick && owner_reading()) { pick = NULL; *later = 1; }
+  }
   while ((p = *pp) != NULL) {
     int gone = p->held && reader_state(p->caller) == READER_GONE;
-    if (!gone && (p->held || found)) { pp = &p->next; continue; }
+    if (!gone && p != pick) { pp = &p->next; continue; }
     *pp = p->next;
     if (gone) { mynos_freeChannel(p->channel); free(p); }
     else found = p;
   }
   reads_tail = pp;
+  owner_waits = 0;
+  reader = found ? found->caller : 0;
   mynos_V(reads_lock);
   return found;
 }
@@ -1330,13 +1396,20 @@ static void * reader_thread(void * arg)
   while (1) {
     struct pending_read * p;
     wire_writer w;
-    int n;
+    int n, later;
     mynos_P(reads_waiting);
-    if ((p = next_read()) == NULL) continue;
-    reader = p->caller;
+    if ((p = next_read(&later)) == NULL) {
+      if (later) {                     /* looked at again in a millisecond */
+        mynos_sleep(1000);
+        mynos_V(reads_waiting);
+      }
+      continue;
+    }
     n = reader_state(reader) == READER_STOPPED ? READER_STOPPED
         : take_input(rbuf, p->len, p->timeout_ms);
     reader = 0;
+    if (n == READER_ASIDE) { requeue_first(p); continue; }
+    if (!canon && p->caller == mode_owner) owner_read_ms = mono_ms();
     if (n == READER_STOPPED) {
       p->held = 1;
       queue_read(p);
@@ -1562,7 +1635,8 @@ int main()
       wire_reply_error(&w, "invalid: the console speaks " CONSOLE_PROTOCOL);
     } else if (kind == CONSOLE_READ) {
       int len = a1 < 0 ? 0 : a1 > (long long)sizeof(buf) ? (int)sizeof(buf) : (int)a1;
-      if (!canon && caller != mode_owner) {
+      if (!canon && caller != mode_owner &&
+          (!owner_reading() || child_of(caller, mode_owner))) {
         canon = echo = 1;        /* its program is gone (or did not restore) */
         releases = 0;
         scancodes = 0;
@@ -1579,7 +1653,8 @@ int main()
           p->channel = channel;
           p->caller = caller;
           p->len = len;
-          p->timeout_ms = (!canon && vmin == 0 && vtime > 0) ? vtime * 100 : 0;
+          p->timeout_ms = (!canon && caller == mode_owner && vmin == 0 && vtime > 0)
+                          ? vtime * 100 : 0;
           p->held = 0;
           queue_read(p);
           wire_writer_free(&w);
