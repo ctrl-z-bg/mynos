@@ -49,7 +49,7 @@
 # poke: 220:f_Beast_open:3
 # poke: 220:f_Beast_t:200
 # input: 60:RIGHT 220: 230:SPACE+DOWN 234:
-# expect log: m hit 12
+# expect log: m hit 9
 # scenario: wrong
 # Open low (the stagger after a parried fist), but the high blow: he
 # guards it.

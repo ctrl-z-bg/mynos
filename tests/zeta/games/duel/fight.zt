@@ -121,7 +121,7 @@ const VAULT = 2                          # steps each of the eight pictures over
 const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
 const SLIP = 7                           # steps a picture as he flounders after a leap (the first as he skids)
 const BACKT = 44                         # steps his back is turned once Theseus is down (to reach it and strike: 38 at once, the landing's 10 in them; the owner's: 57 too long)
-const BEHIND = 16                        # a blow in his back (as the high blow's; 24 a horn and more: the owner's)
+const BEHIND = 12                        # a blow in his back (as the high blow's; 24 a horn and more: the owner's)
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
 const BACKX = 128 + 2 * ML - MIRROR     # the Minotaur's frames not yet turned: drawn this much nearer his side (Beast)
 # how high, a step at a time over him (an arc: 44 sin(pi (i + 1) / 17) ^ 0.7: over the bull's back soon, his handstand's feet under the key, its last line 34)
@@ -382,9 +382,9 @@ actor Fighter bank 4:
             flash = 1
             return
         beast.open = 0
-        if blow == HIGH: beast.wound(16)
-        elif blow == MID: beast.wound(14)
-        else: beast.wound(12)
+        if blow == HIGH: beast.wound(12)      # (a quarter less each, his too, from 16, 14, 12 and 12, 16, 10: a longer fight, the owner's)
+        elif blow == MID: beast.wound(10)
+        else: beast.wound(9)
 
     proc wound(n: u8):
         if st == S_DOWN: return
@@ -699,9 +699,9 @@ actor Beast bank 4:
             sound ting priority 2
             if DUEL_LOG: log "t parry {}", open
             return
-        if blow == HIGH: fighter.wound(12)
-        elif blow == MID: fighter.wound(16)
-        else: fighter.wound(10)
+        if blow == HIGH: fighter.wound(9)
+        elif blow == MID: fighter.wound(12)
+        else: fighter.wound(8)
 
     proc wound(n: u8):
         if st == S_DOWN: return
