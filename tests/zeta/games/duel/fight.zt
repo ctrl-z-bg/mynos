@@ -118,6 +118,7 @@ var open_kick: u8 = HIGH
 const GRAB = 10                          # steps of the spring: the horns must come in them
 const VAULT = 2                          # steps each of the eight pictures over him
 const PASS = (T_LEAP_N - 2) * VAULT     # steps the Minotaur runs on under him: low, Theseus over him all of it (standing up under him, they were drawn one through the other)
+const RISE = 56                          # his charge's lowest picture: its head this far on from its middle, at the frame's edge (cut.py)
 const BACKT = 57                         # steps his back is turned once Theseus is down (to reach it and strike: about 1 s, the owner's 64 from 7 steps before he came down)
 const BEHIND = 24                        # a blow in his back
 const T_LAND = T_LEAP_A + T_LEAP_N - 1   # the landing, the leap's last picture
@@ -246,13 +247,11 @@ actor Fighter bank 4:
             tick()
             # (a step's first picture all but idle: from the next, 4 on at
             # once; back, from the second, his legs at once, not 4 on first)
-            if mx > 0 and d >= NEAR + 8:
-                st = S_WALKF
-                play(T_WALKF_A, T_WALKF_N, 2, true)
-                fi = 1
-            elif mx < 0 and u >= 24:
-                st = S_WALKB
-                play(T_WALKB_A, T_WALKB_N, 2, true)
+            if mx > 0 and d >= NEAR + 8: st = S_WALKF
+            elif mx < 0 and u >= 24: st = S_WALKB
+            if st != S_READY:
+                # (the step back's frames the walk's next: poses.zt)
+                play(T_WALKF_A + ((st - S_WALKF) << 2), T_WALKF_N, 2, true)
                 fi = 1
         elif st == S_WALKF or st == S_WALKB:
             # turned about: the other way at once, mid-step (the step back
@@ -463,6 +462,18 @@ actor Beast bank 4:
         ended = true
         return false
 
+    # his walk backwards a frame (backing off, scrambling): true as it
+    # comes round to its last
+    proc back_tick() -> bool:
+        ft += 1
+        if ft < rate: return false
+        ft = 0
+        if fi > 0:
+            fi -= 1
+            return false
+        fi = M_WALKF_N - 1
+        return true
+
     proc ready():
         st = S_READY
         border black
@@ -498,10 +509,17 @@ actor Beast bank 4:
                 return
             if rest > 0: return
             # a bull: Theseus within reach, the fist or the kick at times;
-            # else he backs off and charges from afar
-            if d <= NEAR + 8 and rand(3) != 0:
-                strike_at(HIGH if rand(2) == 0 else LOW)
-            elif d < FAR and u < MFAR:
+            # out of it, half the time he walks in to it (he only charged:
+            # the owner's), else he backs off and charges from afar
+            if d <= NEAR + 8:
+                if rand(3) != 0:
+                    strike_at(HIGH + (rand(2) << 1))     # (HIGH or LOW)
+                    return
+            elif rand(2) == 0:
+                st = S_WALKF
+                play(M_WALKF_A, M_WALKF_N, 3, true)
+                return
+            if d < FAR and u < MFAR:
                 st = S_WALKB
                 play(M_WALKF_A, M_WALKF_N, 3, true)
                 if DUEL_LOG: log "m back"
@@ -509,20 +527,15 @@ actor Beast bank 4:
         elif st == S_WALKF:
             if tick():
                 if u - fighter.u >= NEAR + 8: u -= 8
-                if d <= NEAR + 8 or ai != 0 and rest == 0: ready()
+                if d <= NEAR + 8 or ai > 1 and rest == 0: ready()
                 if ai == 0 and d <= NEAR + 8: ready()
         elif st == S_WALKB:
             # backing off to the charge's distance, his walk backwards (he
             # slid in his idle pose), then the charge: 8 on as its first
             # frame comes round to its last (their places 0, 2, 4, 6 on)
-            ft += 1
-            if ft >= rate:
-                ft = 0
-                if fi > 0: fi -= 1
-                else:
-                    if u < MFAR: u += 8
-                    if u - fighter.u >= FAR or u >= MFAR: charge()
-                    else: fi = M_WALKF_N - 1
+            if back_tick():
+                if u < MFAR: u += 8
+                if u - fighter.u >= FAR or u >= MFAR: charge()
         elif st == S_WIND:
             # the tell, slow, its last pose held (HOLD); then the blow, quick
             if fi + 1 >= wind and t > 0: t -= 1
@@ -580,6 +593,10 @@ actor Beast bank 4:
             if u >= ML + 12: u -= 4
             t -= 1
             if t == 0:
+                # up where his head was in his charge's lowest picture
+                # (RISE on), not his middle (nearer Theseus, often on him:
+                # the owner's); his frame on the screen
+                u = 128 + ML - BACKX if u > 128 + ML - BACKX - RISE else u + RISE
                 st = S_BACK
                 t = BACKT
                 play(M_WALKF_A, M_WALKF_N, 2, true)   # (scrambling: quicker than his walk, 3)
@@ -589,10 +606,7 @@ actor Beast bank 4:
             # a bull is bad at turning (the owner's): trying to find his
             # footing, his walk backwards, in place
             m_turn_some(1, M_ALL)
-            ft += 1
-            if ft >= rate:
-                ft = 0
-                fi = M_WALKF_N - 1 if fi == 0 else fi - 1
+            back_tick()
             t -= 1
             if t == 0:
                 ready()
@@ -841,12 +855,12 @@ proc puff(t: u8):
         or a
         ld a,b
         jr nz,.r
-        sub 24                  ; (u - 24) >> 3: before his muzzle (at u - 17 or so, row 35 of his frame)
+        sub 32                  ; (u - 32) >> 3: a cell before his muzzle (at u - 17 or so, row 35 of his frame: the owner's)
         jr .y
         .r:
-        ld a,255                ; facing right: (272 - u) >> 3, past it (mirrored; u 87 at least)
+        ld a,255                ; facing right: (280 - u) >> 3, past it (mirrored; u 87 at least)
         sub b
-        add a,17
+        add a,25
         .y:
         rrca
         rrca
