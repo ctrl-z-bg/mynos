@@ -1,0 +1,45 @@
+{
+  "copyright": "Copyright (c) 2014 IBM Corporation and Others. All Rights Reserved.",
+  "comment": "jsd's ICU data (ports/v8): node's small selection, English, with what Intl.Segmenter needs (brkitr: its rules, and the dictionaries of Chinese, Japanese, Thai..., which its root.res refers to: without them icutrim.py drops root.res too, and V8 crashes at the first segment()), Intl.DisplayNames's names and the spelled-out numbers",
+  "variables": {
+    "none": {
+      "only": []
+    },
+    "locales": {
+      "only": [
+        "root",
+        "en"
+      ]
+    },
+    "leavealone": {}
+  },
+  "trees": {
+    "ROOT": "locales",
+    "brkitr": "locales",
+    "coll": "locales",
+    "curr": "locales",
+    "lang": "locales",
+    "rbnf": "locales",
+    "region": "locales",
+    "zone": "locales",
+    "converters": "none",
+    "stringprep": "locales",
+    "translit": "locales",
+    "brkfiles": "leavealone",
+    "brkdict": "leavealone",
+    "confusables": "none",
+    "unit": "locales"
+  },
+  "remove": [
+    "cnvalias.icu",
+    "postalCodeData.res",
+    "genderList.res",
+    "unames.icu"
+  ],
+  "keep": [
+    "pool.res",
+    "supplementalData.res",
+    "zoneinfo64.res",
+    "likelySubtags.res"
+  ]
+}

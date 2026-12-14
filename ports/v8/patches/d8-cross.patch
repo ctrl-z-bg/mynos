@@ -1,0 +1,17 @@
+d8.gyp: d8's dependency on d8_js2c#host dropped: node 24 defines no such
+target, and only a cross build (want_separate_host_toolset, AArch64 from
+x86-64) asks for it; d8's JavaScript is in its sources (d8-js.cc)
+(mynos-85zk.16)
+
+--- a/tools/v8_gypfiles/d8.gyp	2026-12-09 17:10:44.749963730 +0100
++++ b/tools/v8_gypfiles/d8.gyp	2026-12-09 17:10:44.750976662 +0100
+@@ -35,9 +35,6 @@
+       'conditions': [
+         [ 'want_separate_host_toolset==1', {
+           'toolsets': [ 'target', ],
+-          'dependencies': [
+-            'd8_js2c#host',
+-          ],
+         }],
+         ['(OS=="linux" or OS=="mac" or OS=="freebsd" or OS=="netbsd" \
+            or OS=="openbsd" or OS=="solaris" or OS=="android" \
