@@ -18,7 +18,7 @@ EXPECTED_LAYOUT = $(sort $(wildcard tests/expected-layout/*.txt))
 # the engine's core: no input or output (the plan's rule 5), so it is
 # built and checked on the host too
 CORE = argb.cmo sha1.cmo par.cmo url.cmo request.cmo encoding_data.cmo encoding.cmo entities_data.cmo tokenizer.cmo dom.cmo nodes.cmo xml.cmo treebuilder.cmo \
-	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo snap.cmo dom_api.cmo svg.cmo layout.cmo find.cmo places.cmo pages.cmo
+	html.cmo text.cmo css.cmo css_data.cmo cssgrammar.cmo shorthand.cmo selector.cmo style.cmo ttf.cmo inflate.cmo brotli_data.cmo brotli.cmo woff2.cmo fonts.cmo forms.cmo cookies.cmo httpcache.cmo webvtt.cmo snap.cmo dom_api.cmo svg.cmo layout.cmo find.cmo places.cmo pages.cmo
 
 all: ariadne.byte
 
@@ -84,12 +84,13 @@ text.cmi: dom.cmi
 text.cmo: text.cmi
 css.cmo: encoding.cmo
 cssgrammar.cmo: css.cmo css_data.cmo
+shorthand.cmo: css.cmo css_data.cmo cssgrammar.cmo
 selector.cmo: css.cmo dom.cmi nodes.cmo
 style.cmo: argb.cmo par.cmo css.cmo cssgrammar.cmo selector.cmo dom.cmi nodes.cmo
 fonts.cmo: ttf.cmo inflate.cmo woff2.cmo style.cmo
 forms.cmo: dom.cmi nodes.cmo text.cmo url.cmo fonts.cmo
 webvtt.cmo: entities_data.cmo
-dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
+dom_api.cmo: webvtt.cmo dom.cmi nodes.cmo xml.cmo cssgrammar.cmo shorthand.cmo style.cmo html.cmi selector.cmo css.cmo forms.cmo text.cmo ttf.cmo fonts.cmo
 svg.cmo: style.cmo dom.cmi dom_api.cmo
 layout.cmo: par.cmo style.cmo fonts.cmo forms.cmo svg.cmo dom.cmi nodes.cmo dom_api.cmo
 find.cmo: layout.cmo fonts.cmo dom.cmi
