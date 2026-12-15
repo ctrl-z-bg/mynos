@@ -15,7 +15,8 @@
                its interrupt), for iasl -d on a PC
     hda.txt    each HD Audio controller's codecs: their widgets and pins
                (mynos-gx3x.13: the sound's driver)
-    log.txt    the kernel's and the services' messages, 30 s after boot
+    log.txt    the kernel's and the services' messages, 30 s after boot,
+               then again every 10 s while the machine runs
 
   Without /var/hwinfo it does nothing: write the folder on a stick to
   have its machine described. Run again: hwinfo DIR (a driver's
@@ -369,5 +370,11 @@ int main(int argc, char ** argv)
   if (argc == 1) sleep(30);                     /* the boot's messages, all */
   klog();
   printf("hwinfo: done\n");
+  /* then every 10 s while the machine runs: the last messages before a
+     freeze on the disk (the Y11 froze, 12-15: its log stopped at 30 s) */
+  while (argc == 1) {
+    sleep(10);
+    klog();
+  }
   return 0;
 }
