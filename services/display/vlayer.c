@@ -1,0 +1,36 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  Alessandro Tommasi <alessandro.tommasi@gmail.com>
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* displayd's video layers: the backend in use (vlayer.h) */
+
+#include <stddef.h>
+#include "vlayer.h"
+
+static const struct vl_ops * in_use;
+
+void vl_use(const struct vl_ops * ops) { in_use = ops; }
+
+int vl_ready(void) { return in_use != NULL; }
+
+void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+              int dx, int dy, int dw, int dh)
+{
+  if (in_use && i >= 0 && i < VL_LAYERS) in_use->layer(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+void vl_commit(void) { if (in_use) in_use->commit(); }
+
+void vl_release(void)
+{
+  const struct vl_ops * o = in_use;
+  in_use = NULL;
+  if (o) o->release();
+}

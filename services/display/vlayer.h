@@ -1,0 +1,61 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  Alessandro Tommasi <alessandro.tommasi@gmail.com>
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* displayd's video layers, whatever the display controller (mynos-0fhx):
+   layers under the screen, each a YUV 4:2:0 picture the controller
+   scales and turns into colours, seen where the screen's pixels have
+   alpha 0 (the holes displayd leaves). A backend per controller gives
+   them: the Pi 5's HVS (hvs6.c), and to come the Pi 4's (hvs5), Intel's
+   planes (igfx), NVIDIA's overlay. The backend whose init succeeded
+   says so with vl_use; until then (and elsewhere) vl_ready is 0 and
+   displayd does as without layers. */
+
+#ifndef VLAYER_H
+#define VLAYER_H
+
+#define VL_LAYERS 2                   /* layers under the screen */
+
+/* a picture in memory the controller reads (mynos_dmaAlloc's physical
+   addresses): YUV 4:2:0 in three planes, its rows pitch[] bytes apart */
+struct vl_picture {
+  unsigned long plane[3];
+  int pitch[3];
+  int width, height;
+  int colours;                         /* 0 BT.601, 1 BT.709, 2 BT.2020; + 3: full range */
+};
+
+/* a backend's operations (see hvs6.h for their meaning) */
+struct vl_ops {
+  const char * name;
+  void (*layer)(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                int dx, int dy, int dw, int dh);
+  void (*commit)(void);
+  void (*release)(void);
+};
+
+/* the backend now in use (its init succeeded), or NULL: none */
+void vl_use(const struct vl_ops * ops);
+
+/* 1 if layers may be used now */
+int vl_ready(void);
+
+/* layer [i] (0: the lowest): the picture's rectangle (sx, sy, sw, sh) at
+   (dx, dy) as dw x dh on the screen; NULL: off. Shown at vl_commit, from
+   the next frame. */
+void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+              int dx, int dy, int dw, int dh);
+void vl_commit(void);
+
+/* the layers gone, the controller as its firmware left it; vl_ready 0
+   until a backend's init again */
+void vl_release(void);
+
+#endif

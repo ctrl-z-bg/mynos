@@ -69,6 +69,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 #include "hvs6.h"
+#include "vlayer.h"
 #include "hdmi6.h"
 
 #define FONT "/share/fonts/terminus16.psf"
@@ -336,7 +337,7 @@ static int own_up(int ask)
   if (ask && !own_asked && hdmi6_choose(&m)) {
     own_asked = 1;
     if (m.w != own_mode.w || m.h != own_mode.h || m.clock != own_mode.clock || m.vic != own_mode.vic) {
-      hvs6_release();
+      vl_release();
       own_mode = m;
       if (hvs6_init_own(own_phys, m.w, m.h) < 0 || hdmi6_up(&m) < 0) {
         mynos_log("displayd: the display's mode not set\n");
@@ -1244,9 +1245,9 @@ static struct vlayer {
   int pw, ph, pitch, slots;            /* the pictures' size, Y's pitch */
   unsigned long frame;                 /* one picture's bytes */
   int slot;                            /* the one shown, or -1: none yet */
-  int colours;                         /* its colours (hvs6_picture's) */
+  int colours;                         /* its colours (vl_picture's) */
   int set[8];                          /* what hvs6 was told last */
-} vls[HVS6_LAYERS];
+} vls[VL_LAYERS];
 static int next_token = 0x5a17;
 static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
 
@@ -1258,8 +1259,8 @@ static void full_geometry(struct window * w, int * k, int * ox, int * oy);
 static void video_sync(void)
 {
   int i, changed = 0;
-  if (!hvs6_ready()) return;
-  for (i = 0; i < HVS6_LAYERS; i++) {
+  if (!vl_ready()) return;
+  for (i = 0; i < VL_LAYERS; i++) {
     struct vlayer * v = &vls[i];
     struct window * w = v->used ? find(v->window) : NULL;
     int now[8] = { 0 };
@@ -1272,7 +1273,7 @@ static void video_sync(void)
     if (memcmp(now, v->set, sizeof now)) {
       memcpy(v->set, now, sizeof now);
       if (now[0]) {
-        struct hvs6_picture p;
+        struct vl_picture p;
         unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
         p.plane[0] = f;
         p.plane[1] = f + (unsigned long)v->pitch * v->ph;
@@ -1280,14 +1281,14 @@ static void video_sync(void)
         p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
         p.width = v->pw; p.height = v->ph;
         p.colours = now[6];
-        hvs6_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
+        vl_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
       } else
-        hvs6_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+        vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
       changed = 1;
     }
   }
-  if (changed) hvs6_commit();
-  for (holes_live = 0, i = 0; i < HVS6_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+  if (changed) vl_commit();
+  for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -1296,7 +1297,7 @@ static void video_holes(struct window * w, int x0, int y0, int k)
 {
   struct vlayer * v;
   int y, x, a, b, c, d;
-  if (w->video < 0 || !hvs6_ready()) return;
+  if (w->video < 0 || !vl_ready()) return;
   v = &vls[w->video];
   if (v->slot < 0) return;
   a = x0 + v->x * k; b = y0 + v->y * k; c = a + v->w * k; d = b + v->h * k;
@@ -1324,14 +1325,14 @@ static void video_drop(int i)
   v->used = 0;
   v->slot = -1;
   memset(v->set, 0, sizeof v->set);
-  hvs6_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
-  hvs6_commit();
+  vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+  vl_commit();
 }
 
 static struct vlayer * video_by_token(int token)
 {
   int i;
-  for (i = 0; i < HVS6_LAYERS; i++)
+  for (i = 0; i < VL_LAYERS; i++)
     if (vls[i].used && vls[i].token == token) return &vls[i];
   return NULL;
 }
@@ -1629,7 +1630,7 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
-  if (on && hvs6_ready()) {               /* (black, opaque: no layer shows through) */
+  if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)W * H; i++) fb[i] = 0xFF000000u;
   } else if (on) {
@@ -2177,8 +2178,8 @@ static void end_session(void)
   active = 0;
   viewers_all();
   igfx_cursor_hide();
-  for (i = 0; i < HVS6_LAYERS; i++) if (vls[i].used) video_drop(i);
-  hvs6_release();
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i);
+  vl_release();
   if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
   else if (pifb) pifb_off();
@@ -3615,7 +3616,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     /* (said before the window is looked at: a program may ask first,
        with no window yet, and open none where there are no layers) */
-    if (vw > 0 && !hvs6_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
+    if (vw > 0 && !vl_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (!(w = owned(ch, wid, caller))) return;
     if (vw <= 0 || vh <= 0) {
       if (w->video >= 0) { video_drop(w->video); compose_window(w); }
@@ -3623,8 +3624,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       break;
     }
     if (w->video < 0) {
-      for (i = 0; i < HVS6_LAYERS && vls[i].used; i++) ;
-      if (i == HVS6_LAYERS) { reply_error(ch, "no video layer free"); return; }
+      for (i = 0; i < VL_LAYERS && vls[i].used; i++) ;
+      if (i == VL_LAYERS) { reply_error(ch, "no video layer free"); return; }
       vls[i].used = 1;
       vls[i].window = w->id;
       vls[i].token = next_token = next_token * 1103515245 + 12345 + (int)now_ms();

@@ -228,11 +228,14 @@ static void load_csc(void)
   }
 }
 
+static const struct vl_ops ops = { "the Pi 5's HVS", hvs6_layer, hvs6_commit, hvs6_release };
+
 static void finish(int w, int h)
 {
   SW = w; SH = h;
   memset(layers, 0, sizeof layers);
   ready = 1;
+  vl_use(&ops);
   mynos_log("displayd: the HVS (version %x): %d layers under the screen, lists at %u and %u\n",
             rd(R_VERSION), HVS6_LAYERS, lists[0], lists[1]);
 }
