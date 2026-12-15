@@ -145,7 +145,7 @@ int main(int argc, char ** argv)
       }
     clean(Y, (size_t)frame);
     start(&w, 33);                                 /* video_show */
-    wire_put_int(&w, token); wire_put_int(&w, slot);
+    wire_put_int(&w, token); wire_put_int(&w, slot); wire_put_int(&w, 0);
     if (call(&w, NULL, 0, &rd, &m, NULL) < 0) { say("vlayer: video_show failed at %d\n", n); return 1; }
     mynos_freeMsg(&m);
     mynos_sleep(33000);
