@@ -3342,7 +3342,9 @@ let bars_of (page : Layout.page) ~ox ~oy ~vy0 ~vy1 =
   if Hashtbl.length bar_seen > 200 then Hashtbl.reset bar_seen;
   let t = Unix.gettimeofday () in
   List.concat_map (fun (_, (sc : Layout.scroller)) ->
-      let ys = sc.sys && sc.sext_h > sc.sph and xs = sc.sxs && sc.sext_w > sc.spw in
+      (* (scrollbar-width: none, ::-webkit-scrollbar's display: none: no bar,
+         the box scrolled as before: a carousel of chips) *)
+      let ys = sc.sbar && sc.sys && sc.sext_h > sc.sph and xs = sc.sbar && sc.sxs && sc.sext_w > sc.spw in
       List.filter_map (fun vert ->
           let size, ext, pos, other = if vert then (sc.sph, sc.sext_h, sc.stop, sc.sleft) else (sc.spw, sc.sext_w, sc.sleft, sc.stop) in
           if not (if vert then ys else xs) || size < 30 then None

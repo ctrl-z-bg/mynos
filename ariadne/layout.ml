@@ -190,7 +190,8 @@ and pins = { pitems : int array; phits : int array; pfrags : int array; plinks :
    size (scrollWidth, scrollHeight), the axes it scrolls on, and the
    offsets it was laid out at *)
 and scroller = { snode : Dom.node; spx : int; spy : int; spw : int; sph : int; sext_w : int; sext_h : int;
-                 sxs : bool; sys : bool; sleft : int; stop : int }
+                 sxs : bool; sys : bool; sleft : int; stop : int;
+                 sbar : bool (* its scrollbar shown: not scrollbar-width: none *) }
 
 (* a float's margin box, in page coordinates *)
 type flt = { left : bool; fx : int; fy : int; fw : int; fh : int }
@@ -3410,7 +3411,10 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       for i = hits_before to Buf.length o.hits_ - 1 do see (Buf.get o.hits_ i) done;
       for i = frags_before to Buf.length o.frags_ - 1 do see (Buf.get o.frags_ i) done;
       o.scrollers_ <- (n.id, { snode = n; spx = px0; spy = py0; spw = pw; sph = ph; sext_w = max pw !right;
-                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop })
+                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop;
+                              sbar = (match List.assoc_opt "scrollbar-width" st.extra with
+                                  | Some v -> not (List.exists (function Css.Tok (Css.Ident k) -> String.lowercase_ascii k = "none" | _ -> false) v)
+                                  | None -> true) })
                       :: o.scrollers_
     end in
   (* what follows is the box's own (its children's are emitted): its opacity *)
