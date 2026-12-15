@@ -961,6 +961,8 @@ let set_hover (l : loaded) (n : Dom.node option) =
   end
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
+(* (and the matched-properties cache's styles each computed again) *)
+let () = Style.mpc_check := style_check
 
 (* the screen's size, displayd's (Display.Info), once known *)
 let screen_size : (int * int) option ref = ref None
@@ -1137,6 +1139,7 @@ let restyle_at l ~width ~height =
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
+          trace "style check: the matched-properties cache's styles: %d checked, %d differ" (Atomic.exchange Style.mpc_checked 0) (Atomic.exchange Style.mpc_differ 0);
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
