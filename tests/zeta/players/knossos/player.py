@@ -295,10 +295,11 @@ class Player:
 CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes')
 
 class Tour:
-    def __init__(self, p, trap=True):
+    def __init__(self, p, trap=True, stumble=False):
         self.p, self.e = p, p.e
         self.seen = set()           # (kind, room) done
-        self.tried = set()          # (kind, room) set out for: not again
+        self.tried = {}             # (kind, room): times set out for (two at most)
+        self.stumble = stumble      # a life lost on spikes once, as a first visit would
         self.trap = trap
 
     def back_to_play(self):
@@ -391,6 +392,24 @@ class Tour:
                         if p.scene() == 'Bones': break
                     if p.scene() == 'Bones':
                         log(f'  the bones, room {r}'); closeup('bones')
+        # a stumble onto spikes (once): a life lost, back where he came in
+        if self.stumble and r != ENTRANCE:
+            rb = e.peek('zi_rbuf', 98)
+            kind = p.floor()
+            spikes = [(x, y) for y in range(7) for x in range(7) if rb[y * 7 + x] == 3 and rb[49 + y * 7 + x] == 0]
+            for sx, sy in spikes:
+                near = [(sx + dx, sy + dy) for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)) if kind.get((sx + dx, sy + dy)) == 'floor']
+                if near and p.walk_to_cell(r, near[0]):
+                    log(f'  onto the spikes, room {r}: lives {e.peek("g_lives")}')
+                    p.go_to(16 * sx + 2, 16 * sy + 2, r, tol=2)
+                    for _ in range(80):
+                        e.run(5, '-')
+                        if not e.peek('g_dying'): break
+                    p.settle(); p.maze()
+                    log(f'    lives {e.peek("g_lives")}')
+                    self.stumble = False
+                    did.append('spikes')
+                    break
         # the false lever: Daedalus's trap, a life
         if self.trap and (g >> 4) & 3 == 3 and not e.peek('g_pulled') & 4:
             log(f'  the false lever, room {r}')
@@ -483,7 +502,7 @@ class Tour:
                 # the nearest sight whose thread still lets him reach the lair
                 best = None
                 for kind, tr in self.targets():
-                    if tr == r or (kind, tr) in self.tried: continue
+                    if tr == r or self.tried.get((kind, tr), 0) >= 2: continue
                     d, n = p.route(r, tr)
                     if d is None: continue
                     _, back = p.route(tr, p.lair)
@@ -492,7 +511,7 @@ class Tour:
                         best = (tr, n, d, kind)
                 if best:
                     target = best[:3]
-                    self.tried.add((best[3], best[0]))
+                    self.tried[(best[3], best[0])] = self.tried.get((best[3], best[0]), 0) + 1
                     log(f'room {r}: to see {best[3]} in room {best[0]} ({best[1]} new, spool {p.spool})')
                 else:
                     d, n = p.route(r, p.lair)
@@ -561,6 +580,99 @@ def duel(p, verbose=False):
             if k != last_log:
                 log(e.frame, f"beast st {st} blow {blow} fi {fi} t {t} hp {s['f_Beast_hp']} open {s['f_Beast_open']} gap {gap} | theseus st {s['f_Fighter_st']} hp {s['f_Fighter_hp']} pa {s['f_Fighter_pa']} | keys {keys}")
                 last_log = k
+    return 'too long'
+
+S_PHIGH, S_PLOW, S_HURT, S_LEAP, S_VAULT, S_LAND, S_PASS, S_BACK, S_READY = 4, 5, 6, 14, 15, 16, 17, 18, 0
+
+def duel_show(p, safe=20):
+    """the duel played to be watched (a reviewer's recording): Asterion's
+    every move shown and let through at first, the fist, the kick, the
+    charge on the chest; a parry raised too soon (it breaks); a blow at
+    him unopened (he guards); then the parries and their blows, the leap
+    over the charging bull and the blow in his back. Theseus's health
+    under safe: parried from then on, no more shown"""
+    e = p.e
+    seen = {}                # attacks of each kind begun
+    mode = None              # this attack's: take, parry, early, leap
+    prev = None
+    parry = None
+    struck = 0
+    guarded = False
+    leap_t = 0
+    leapt = False            # once over the bull
+    for _ in range(9000):
+        s = e.peeks(DUEL)
+        if s['g_zt_scene'] != 15:
+            return SCENE.get(s['g_zt_scene'], '?')
+        st, blow, fi, wind, t = s['f_Beast_st'], s['f_Beast_blow'], s['f_Beast_fi'], s['f_Beast_wind'], s['f_Beast_t']
+        fst, hp = s['f_Fighter_st'], s['f_Fighter_hp']
+        gap = s['f_Beast_u'] - s['f_Fighter_u']
+        toward, away = ('8', '5') if s['g_side'] == 0 else ('5', '8')
+        if s['f_Beast_hp'] == 0 or hp == 0:
+            e.run(4, '-'); continue
+        ev = (hp, s['f_Beast_hp'], fst in (S_VAULT,), st == S_BACK)
+        if ev != getattr(duel_show, 'ev', None):
+            if getattr(duel_show, 'ev', None):
+                o = duel_show.ev
+                if hp < o[0]: log(e.frame, f'    Theseus struck: {o[0]} -> {hp}')
+                if s['f_Beast_hp'] < o[1]: log(e.frame, f'    Asterion struck: {o[1]} -> {s["f_Beast_hp"]}')
+                if ev[2] and not o[2]: log(e.frame, '    over the bull'); leapt = True
+                if ev[3] and not o[3]: log(e.frame, '    his back turned')
+            duel_show.ev = ev
+        # a new attack: what to show of it
+        if st == S_WIND and prev != S_WIND:
+            kind = {HIGH: 'fist', LOW: 'kick'}.get(blow, 'charge')
+            n = seen.get(kind, 0); seen[kind] = n + 1
+            if kind == 'fist': mode = ['take', 'early'][n] if n < 2 else 'parry'
+            elif kind == 'kick': mode = 'take' if n == 0 else 'parry'
+            else: mode = 'leap' if not leapt or n % 2 == 0 else 'parry'
+            leap_t = 0
+            if hp < safe and mode in ('take', 'early'): mode = 'parry'
+            log(e.frame, f'  his {kind} ({n + 1}): {mode}; health {hp}, his {s["f_Beast_hp"]}')
+            parry = None
+        prev = st
+        keys = '-'
+        if st == S_STUN:
+            parry = None
+            opn = s['f_Beast_open']
+            if gap > 56: keys = toward
+            elif struck < 3: keys = '-'
+            elif struck < 7: keys = 'SPACE'
+            elif struck < 12: keys = {HIGH: 'SPACE+7', LOW: 'SPACE+6'}.get(opn, 'SPACE')
+            struck += 1
+        elif st == S_BACK and fst == S_READY:
+            # his back turned after the leap: up to it, the blow
+            keys = toward if gap > 52 else ('SPACE' if struck < 6 else '-')
+            struck = struck + 1 if gap <= 52 else 0
+        elif st == S_READY and not guarded and fst == S_READY and gap < 64 and hp >= safe and seen.get('fist') and seen.get('kick') and mode == 'parry':
+            # a thrust at him unopened: he guards it
+            keys = 'SPACE'; guarded = True
+            log(e.frame, '  a blow at him unopened')
+        else:
+            struck = 0
+            if mode == 'take':
+                keys = '-'
+            elif mode == 'early' and st == S_WIND:
+                keys = '7'                       # raised as he winds up: held too long
+            elif mode == 'early' and st == S_BLOW:
+                keys = '7'
+            elif mode == 'leap' and st == S_RUSH and fst == S_READY:
+                # the spring, the horns to come within it (GRAB)
+                if gap <= 88 and leap_t < 3:
+                    keys = 'SPACE+' + toward; leap_t += 1
+            elif mode == 'leap':
+                keys = '-'
+            else:
+                if st == S_WIND and blow in (HIGH, LOW) and fi + 1 >= wind and t <= 2:
+                    parry = '7' if blow == HIGH else '6'
+                elif st == S_BLOW and blow in (HIGH, LOW):
+                    parry = parry or ('7' if blow == HIGH else '6')
+                elif st == S_RUSH and gap < 80:
+                    parry = parry or '7'
+                elif st not in (S_WIND, S_BLOW, S_RUSH, S_CROUCH):
+                    parry = None
+                keys = parry or '-'
+        e.run(1, keys)
     return 'too long'
 
 # ---- the escape ----
