@@ -546,9 +546,12 @@ song victory_m = mml "knossos/sound/victory.mml" packed bank auto
 # a gate rising, somewhere (mynos-4zav.25): a far ratchet over a rumble,
 # its pitch climbing
 sfx ratchet = tone volume [9, 3, 8, 3, 8, 2, 7, 2, 7, 2, 6, 2, 6, 1, 5, 1, 4, 1, 3, 0] period [26, 26, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20, 19, 19, 18, 18, 17, 17] noise bank auto
-# his cry (a pit, the spikes: mynos-4zav.32): up to a high trembling note,
-# then falling away
-sfx shriek = tone volume [10, 13, 15, 15, 15, 15, 14, 14, 13, 13, 12, 11, 10, 8, 6, 4, 2, 0] period [140, 110, 90, 80, 74, 80, 74, 80, 76, 84, 80, 90, 100, 115, 135, 160, 190, 220] bank auto
+# his scream (a pit, the spikes: mynos-4zav.32; a Wilhelm scream, the
+# owner's of 2026-12-15, for a shriek, a catcall's whistle): up to 700 Hz
+# in three steps, held 11 wavering (5%, seven times a second), the break
+# (down to 430, back up to 610), held 10 falling to 520, then falling
+# away to 230 Hz with a rasp; a man's voice, no trill (37 steps, 0.74 s)
+sfx scream = tone volume [9, 13, 15, 15, 15, 14, 15, 15, 14, 15, 14, 15, 14, 14, 12, 11, 13, 15, 15, 15, 14, 15, 14, 14, 14, 13, 14, 13, 13, 12, 11, 10, 8, 6, 4, 2, 1] period [320, 213, 160, 160, 155, 154, 159, 167, 173, 173, 167, 162, 161, 166, 233, 259, 219, 186, 183, 186, 182, 183, 191, 203, 212, 213, 208, 204, 205, 222, 240, 262, 288, 320, 431, 697, 574] bank auto
 sfx rumble = tone volume [8, 11, 13, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [31, 31, 30, 31, 31, 30, 31, 31, 31, 30, 31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
 # (no cheats: the owner's, 2026-12-12; Esc is the emulator's, it quits)
@@ -1253,7 +1256,7 @@ proc step() -> bool bank 4:
         # message says what befell him, a while more; then back (step)
         if under == SPIKES: say(M_SPIKES)
         elif msg != M_TRAP: say(M_PIT)      # (the false lever's: its own words)
-        sound shriek priority 3
+        sound scream priority 3
         dying = DYING
         return true
     # a hero's bones stepped on: their close-up, once till he steps off

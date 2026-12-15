@@ -1051,12 +1051,23 @@ let iso_rom (_, i) =
         if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
         Some (bk, u - 0xC000)
       | _ -> None) in
+  (* each bank's bytes so far, the pictures' and the program's *)
+  let used_in = Hashtbl.create 8 in
+  (match !cur with Some (bk, u) -> Hashtbl.replace used_in bk u | None -> ());
   let place size =
     if not banked then 255 else begin
       let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
-      match fits with
-      | Some bk -> cur := Some (bk, snd (Option.get !cur) + size); bk
-      | None ->
+      (* (in the audio bank, a bank filled before it first, if it has
+         room: the songs, effects and players go in the audio bank after
+         the pictures, uncounted here; mynos-4zav.53, Knossos's scream) *)
+      let earlier = match fits with
+        | Some bk when bk = !audio_bank ->
+          List.find_opt (fun (b, _) -> b <> bk && Hashtbl.mem used_in b && Hashtbl.find used_in b + size <= 0xFDFD - 0xC000) !iso_banks
+        | _ -> None in
+      match earlier, fits with
+      | Some (b, _), _ -> Hashtbl.replace used_in b (Hashtbl.find used_in b + size); b
+      | None, Some bk -> cur := Some (bk, snd (Option.get !cur) + size); Hashtbl.replace used_in bk (snd (Option.get !cur)); bk
+      | None, None ->
         (* the audio bank last: its songs, effects and players go after
            the pictures there, so the others are filled first *)
         let free = List.filter (fun bk -> not (List.mem bk !reserved_banks) && hand_bytes bk + size <= 0xFDFD - 0xC000)
@@ -1067,7 +1078,7 @@ let iso_rom (_, i) =
            if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
            reserved_banks := bk :: !reserved_banks;
            iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
-           cur := Some (bk, hand_bytes bk + size); bk
+           cur := Some (bk, hand_bytes bk + size); Hashtbl.replace used_in bk (hand_bytes bk + size); bk
          | [] -> err 0 "the isometric pictures: no bank of the 128K left (1, 3, 4, 6, 7, less those the program, the large sprites and the songs take)")
     end in
   (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
