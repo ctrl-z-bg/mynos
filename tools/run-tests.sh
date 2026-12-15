@@ -2234,7 +2234,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     cp tests/fat/fat16.img "$gdisk"
     # the packages' repository: the host's copy (tools/pkg-build.sh)
     printf 'http://10.0.2.2:47106/\n' > tests/fat/run-gui2.url
-    tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
+    tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $gdisk tests/vlayer/vlayer ::/home/user/vlayer && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
     rm -f tests/fat/run-gui2.url
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
@@ -2269,6 +2269,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     # closes its window
     click 20 10; sleep 1; click 40 39; sleep 10
     tools/type-keys.py "$tmp/mon-g2" '/home/user/gtest.byte\n'; sleep 12
+    # a video layer (mynos-lm9z.11): QEMU has no display controller for
+    # them, displayd says so, the program would draw its video itself
+    tools/type-keys.py "$tmp/mon-g2" '/home/user/vlayer 1\n'; sleep 4
     # key releases (mynos-ap3): a window (tests/keys) gets Right and X held
     # at once, then their releases, then q, which ends it
     tools/type-keys.py "$tmp/mon-g2" '/home/user/keys.byte\n'; sleep 6
@@ -3619,6 +3622,7 @@ PY
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
+    expect "vlayer: no layer: no video layers here"     # (QEMU: no display controller for them)
     expect "typed-in-text"                             # Text saved a file
     expect "hello.byte"                                # Studio built and ran hello.ml
     expect "keys: size 340x110"                        # a grip dragged

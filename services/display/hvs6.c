@@ -1,0 +1,353 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  Alessandro Tommasi <alessandro.tommasi@gmail.com>
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* The Pi 5's HVS beside the firmware (hvs6.h; mynos-lm9z.11.1). The
+   register layout, the display list's words and the colour conversion's
+   numbers are the BCM2712 D0's, as Linux's vc4 driver has them
+   (drivers/gpu/drm/vc4: vc4_regs.h SCALER6D_*, vc4_plane.c
+   vc6_plane_mode_set, vc4_hvs.c vc6_hvs_hw_init), checked on the owner's
+   Pi 500 (2026-12-15):
+
+   - the firmware leaves channel 0 on (DISP0_CTRL0: enabled, the mode's
+     width and lines), its list at the word DISP0_DL says, its first
+     element the screen (RGBA8888 order ARGB, unity, fixed alpha: alpha
+     mask 3), the elements 32 words apart, the next ones not valid;
+   - a list elsewhere in the list memory is taken at the next frame once
+     DISP0_LPTRS points at it (DISP0_DL then says so);
+   - the colour conversion tables (SCALER_PI_CMP_CSC_*) are empty: a YUV
+     layer shows black until they are loaded;
+   - the screen element with alpha mask NONE: its pixels' own alpha, 0
+     where a layer under it shows.
+
+   displayd's lists sit at the top of the list memory (the firmware's at
+   its bottom), two of them in turn: one is written while the other is on
+   the screen. Each element's UPM (fetch) and LBM (scaling line) space is
+   a share of its own, set here: the screen's (handle 0, base 0) as the
+   firmware left it. */
+
+#include <stdio.h>
+#include <string.h>
+#include <pthread.h>
+#include <mynos.h>
+#include "hvs6.h"
+
+#ifdef __aarch64__
+
+#define HVS_PHYS     0x107c580000UL
+#define HVS_PAGES    0x1a
+#define R_VERSION    0x000
+#define R_CXM_SIZE   0x004
+#define R_CTRL0      0x100
+#define R_LPTRS      0x110
+#define R_STATUS     0x118
+#define R_DL         0x11c
+#define R_CSC(i)     (0x200 + (i) * 0x40)
+#define DLIST        0x4000            /* the list memory, in bytes */
+
+#define CTL0_END     (1u << 31)
+#define CTL0_VALID   (1u << 30)
+#define CTL0_NEXT(n) ((unsigned)(n) << 24)
+#define CTL0_UNITY   (1u << 15)
+#define FMT_RGBA8888 7
+#define FMT_YUV420_3 8
+
+#define LIST_WORDS   0x100             /* each of displayd's two lists */
+#define KERNEL_WORDS 11                /* the scaling filter (Mitchell-Netravali) */
+
+static volatile unsigned int * hvs;
+static int ready;
+static unsigned int screen_el[8];      /* the firmware's screen element */
+static unsigned int firmware_list;     /* its list, given back at the end */
+static unsigned int lists[2], kernel_at, shown = 1;
+static int SW, SH;
+static unsigned int commits;
+/* the layers and the lists, between displayd's threads and the one that
+   puts a list on the screen: displayd never waits for a frame (a window
+   dragged waited for one at each step of the mouse, under its lock) */
+static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static int pending, started;
+
+static struct layer {
+  int on;
+  struct hvs6_picture p;
+  int sx, sy, sw, sh, dx, dy, dw, dh;
+} layers[HVS6_LAYERS];
+
+static unsigned int rd(unsigned int off) { return hvs[off / 4]; }
+static void wr(unsigned int off, unsigned int v) { hvs[off / 4] = v; }
+static unsigned int dl_rd(unsigned int word) { return hvs[(DLIST / 4) + word]; }
+static void dl_wr(unsigned int word, unsigned int v) { hvs[(DLIST / 4) + word] = v; }
+
+/* the YUV to RGB tables: BT.601, 709, 2020 limited range, then full range
+   (Linux's vc6_d0_csc_coeffs) */
+static const unsigned int csc[6][3][2] = {
+  { { 0x1f002543, 0x00003313 }, { 0x18002543, 0xf377e5fc }, { 0x18002543, 0x408d0000 } },
+  { { 0x1f002543, 0x0000395e }, { 0x18002543, 0xf92deef2 }, { 0x18002543, 0x43990000 } },
+  { { 0x1f002543, 0x000035a0 }, { 0x18002543, 0xfa00eb20 }, { 0x18002543, 0x44800000 } },
+  { { 0x00002000, 0x00002cdd }, { 0x18002000, 0xf4fde926 }, { 0x18002000, 0x38b40000 } },
+  { { 0x00002000, 0x00003265 }, { 0x18002000, 0xfa01f105 }, { 0x18002000, 0x3b610000 } },
+  { { 0x00002000, 0x00002f30 }, { 0x18002000, 0xfabcedb7 }, { 0x18002000, 0x3c340000 } },
+};
+
+/* the scaling filter: the firmware's own (at the list memory's word 1,
+   eleven words, symmetric), copied beside displayd's lists; 0 if it is not
+   there as expected */
+static int copy_kernel(unsigned int at)
+{
+  unsigned int i;
+  for (i = 0; i < 5; i++)
+    if (dl_rd(1 + i) != dl_rd(1 + KERNEL_WORDS - 1 - i) || dl_rd(1 + i) == 0) return 0;
+  for (i = 0; i < KERNEL_WORDS; i++) dl_wr(at + i, dl_rd(1 + i));
+  return 1;
+}
+
+int hvs6_ready(void) { return ready; }
+
+int hvs6_init(unsigned long fb_phys, int w, int h)
+{
+  unsigned int ctrl, list, size, i;
+  if (ready) return 0;
+  if (!(mynos_piDevices() & MYNOS_PI_RP1)) return -1;
+  if (!hvs && !(hvs = mynos_mapPhysical(HVS_PHYS, HVS_PAGES))) {
+    mynos_log("displayd: no HVS mapped: no layers\n");
+    return -1;
+  }
+  /* a D0 (the Pi 500, later Pi 5s), its channel 0 on at the screen's size */
+  ctrl = rd(R_CTRL0);
+  if (!(ctrl & (1u << 31)) || ((ctrl >> 16) & 0x1fff) != (unsigned)w - 1 || (ctrl & 0x1fff) != (unsigned)h - 1) {
+    mynos_log("displayd: the HVS is not as a BCM2712 D0's firmware leaves it (%08x): no layers\n", ctrl);
+    return -1;
+  }
+  size = rd(R_CXM_SIZE);
+  list = rd(R_DL) & 0xfff;
+  if (size < 0x800 || size > 0x4000 || list + 8 >= size) {
+    mynos_log("displayd: the HVS's list memory (%u words, list at %u): no layers\n", size, list);
+    return -1;
+  }
+  for (i = 0; i < 8; i++) screen_el[i] = dl_rd(list + i);
+  if (!(screen_el[0] & CTL0_VALID) || (screen_el[0] & 0x1f) != FMT_RGBA8888 ||
+      (screen_el[6] & 0x3fffffff) != (fb_phys & 0x3fffffff)) {
+    mynos_log("displayd: the HVS's list does not show the screen (%08x, %08x): no layers\n",
+              screen_el[0], screen_el[6]);
+    return -1;
+  }
+  firmware_list = list;
+  lists[0] = size - 2 * LIST_WORDS;
+  lists[1] = size - LIST_WORDS;
+  kernel_at = lists[0] - 16;
+  if (!copy_kernel(kernel_at)) {
+    mynos_log("displayd: no scaling filter in the HVS's list memory: no layers\n");
+    return -1;
+  }
+  for (i = 0; i < 6; i++) {
+    wr(R_CSC(i) + 0x00, csc[i][0][0]); wr(R_CSC(i) + 0x04, csc[i][0][1]);
+    wr(R_CSC(i) + 0x08, 0xfff00000); wr(R_CSC(i) + 0x0c, 1);
+    wr(R_CSC(i) + 0x10, csc[i][1][0]); wr(R_CSC(i) + 0x14, csc[i][1][1]);
+    wr(R_CSC(i) + 0x18, 0xfff00000);
+    wr(R_CSC(i) + 0x20, csc[i][2][0]); wr(R_CSC(i) + 0x24, csc[i][2][1]);
+    wr(R_CSC(i) + 0x28, 0xfff00000);
+  }
+  SW = w; SH = h;
+  memset(layers, 0, sizeof layers);
+  ready = 1;
+  mynos_log("displayd: the HVS (version %x): %d layers under the screen, lists at %u and %u\n",
+            rd(R_VERSION), HVS6_LAYERS, lists[0], lists[1]);
+  return 0;
+}
+
+static void set_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh)
+{
+  struct layer * l = &layers[i];
+  l->on = 0;
+  if (!p || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+  /* clipped to the screen, the source with it (in proportion) */
+  if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
+  if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
+  if (dx + dw > SW) { int c = (int)((long long)(dx + dw - SW) * sw / dw); sw -= c; dw = SW - dx; }
+  if (dy + dh > SH) { int c = (int)((long long)(dy + dh - SH) * sh / dh); sh -= c; dh = SH - dy; }
+  if (sw < 2 || sh < 2 || dw < 1 || dh < 1) return;
+  l->p = *p;
+  l->sx = sx & ~1; l->sy = sy & ~1; l->sw = sw & ~1; l->sh = sh & ~1;
+  l->dx = dx; l->dy = dy; l->dw = dw; l->dh = dh;
+  l->on = 1;
+}
+
+void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
+                int dx, int dy, int dw, int dh)
+{
+  if (i < 0 || i >= HVS6_LAYERS) return;
+  pthread_mutex_lock(&mx);
+  set_layer(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
+  pthread_mutex_unlock(&mx);
+}
+
+/* a scaling's mode (vc4_get_scaling_mode): 1 PPF, 2 TPZ (a YUV layer's
+   channels always scaled, 1:1 by the PPF too: a channel with none would
+   need its own element layout) */
+static int scaling(int src, int dst)
+{
+  return 3 * dst >= 2 * src ? 1 : 2;
+}
+
+/* a PPF's words (vc4_write_ppf), src and dst in pixels */
+static unsigned int ppf(int src, int dst, int chroma)
+{
+  unsigned int scale = (unsigned int)(((unsigned long long)src << 16) / (unsigned)dst);
+  int phase;
+  if (!chroma) scale &= ~1u;
+  phase = (chroma ? -16 : -32) + (int)((((long long)src << 16) - (long long)dst * scale) >> 10) / 2;
+  if (phase >= 64) phase = 63;
+  return 1u << 30 | (scale & 0x1ffff) << 8 | ((unsigned)phase & 0x7f);
+}
+
+/* a TPZ's two words (vc4_write_tpz) */
+static void tpz(unsigned int * w, int * n, int src, int dst)
+{
+  unsigned int scale, recip;
+  if (dst < src) {
+    scale = (unsigned int)(((unsigned long long)src << 16) / (unsigned)dst);
+    recip = 0xffffffffu / scale;
+  } else {
+    scale = (1 << 16) + 1;
+    recip = (1 << 16) - 1;
+  }
+  w[(*n)++] = scale & 0xffffff;
+  w[(*n)++] = recip;
+}
+
+/* layer [i]'s element at word [at] of the list; its length */
+static int element(unsigned int at, int i, struct layer * l)
+{
+  unsigned int w[40];
+  int n = 0, k, xl = scaling(l->sw, l->dw), yl = scaling(l->sh, l->dh),
+      xc = scaling(l->sw / 2, l->dw), yc = scaling(l->sh / 2, l->dh);
+  /* channel 0 Cb/Cr, channel 1 Y (scl0 the chroma's mode, scl1 Y's):
+     SCALER_CTL0_SCL_H_x_V_y by [x][y], 1 PPF, 2 TPZ */
+  static const unsigned int mode[3][3] = { { 0, 0, 0 }, { 0, 0, 2 }, { 0, 1, 3 } };
+  unsigned long off[3];
+  off[0] = l->p.plane[0] + (unsigned long)l->sy * l->p.pitch[0] + l->sx;
+  off[1] = l->p.plane[1] + (unsigned long)(l->sy / 2) * l->p.pitch[1] + l->sx / 2;
+  off[2] = l->p.plane[2] + (unsigned long)(l->sy / 2) * l->p.pitch[2] + l->sx / 2;
+  w[n++] = 0;                                      /* control 0: below */
+  w[n++] = (unsigned)l->dy << 16 | (unsigned)l->dx;
+  w[n++] = 1u << 19 | 0 << 20 | 0xfff << 4;        /* the CSC on: BT.601 limited; opaque */
+  w[n++] = (unsigned)(l->dh - 1) << 16 | (unsigned)(l->dw - 1);
+  w[n++] = (unsigned)(l->sh - 1) << 16 | (unsigned)(l->sw - 1);
+  w[n++] = 0xc0c0c0c0;                             /* context */
+  for (k = 0; k < 3; k++) {
+    /* UPM: 128 units of 256 bytes a layer, Y's 64, Cb's and Cr's 32 (the
+       screen's at 0, 60 units); handles 1 + 3 i + k */
+    unsigned int base = 0x40 + i * 128 + (k == 0 ? 0 : k == 1 ? 64 : 96);
+    w[n++] = base << 16 | (unsigned)(1 + 3 * i + k) << 10 | (unsigned)((off[k] >> 32) & 0xff);
+    w[n++] = (unsigned int)off[k];
+    w[n++] = (unsigned)l->p.pitch[k] & 0x1ffff;
+  }
+  w[n++] = (unsigned)i * 256;                      /* LBM: 256 words a layer */
+  if (xc == 1) w[n++] = ppf(l->sw / 2, l->dw, 1);   /* channel 0, the chroma */
+  if (yc == 1) { w[n++] = ppf(l->sh / 2, l->dh, 1); w[n++] = 0xc0c0c0c0; }
+  if (xc == 2) tpz(w, &n, l->sw / 2, l->dw);
+  if (yc == 2) { tpz(w, &n, l->sh / 2, l->dh); w[n++] = 0xc0c0c0c0; }
+  if (xl == 1) w[n++] = ppf(l->sw, l->dw, 0);       /* channel 1, Y */
+  if (yl == 1) { w[n++] = ppf(l->sh, l->dh, 0); w[n++] = 0xc0c0c0c0; }
+  if (xl == 2) tpz(w, &n, l->sw, l->dw);
+  if (yl == 2) { tpz(w, &n, l->sh, l->dh); w[n++] = 0xc0c0c0c0; }
+  for (k = 0; k < 4; k++) w[n++] = kernel_at;       /* the filter, each PPF */
+  w[0] = CTL0_VALID | CTL0_NEXT(n) | 3u << 18 /* fixed alpha */ | 0u << 13 /* XYCBCR */ |
+         mode[xc][yc] << 5 | mode[xl][yl] << 8 | FMT_YUV420_3;
+  for (k = 1; k < n; k++) dl_wr(at + k, w[k]);
+  dl_wr(at, w[0]);
+  return n;
+}
+
+/* the layers into the list not on the screen, which the HVS takes at the
+   next frame (under mx) */
+static void put_list(void)
+{
+  unsigned int at, next;
+  int i;
+  next = lists[shown ^ 1];
+  at = next;
+  for (i = 0; i < HVS6_LAYERS; i++)
+    if (layers[i].on) at += element(at, i, &layers[i]);
+  /* the screen, over them: its pixels' own alpha */
+  for (i = 1; i < 8; i++) dl_wr(at + i, screen_el[i]);
+  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
+  dl_wr(at + 8, CTL0_END);
+  __asm__ volatile ("dsb sy" : : : "memory");
+  wr(R_LPTRS, next);
+  shown ^= 1;
+  if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + 9 - next);
+  commits++;
+}
+
+/* puts the layers on the screen when they changed: once the list it gave
+   last is the one the HVS shows (the other one free to be written), the
+   latest layers (those changed meanwhile, the steps in between skipped) */
+static void * lister(void * arg)
+{
+  (void)arg;
+  pthread_mutex_lock(&mx);
+  for (;;) {
+    unsigned int dl;
+    while (!pending) pthread_cond_wait(&wake, &mx);
+    if (!ready) { pending = 0; continue; }
+    dl = rd(R_DL) & 0xfff;
+    if (dl != lists[shown] && dl != firmware_list) {
+      pthread_mutex_unlock(&mx);       /* (the last one not taken yet: a frame at most) */
+      mynos_sleep(1000);
+      pthread_mutex_lock(&mx);
+      continue;
+    }
+    pending = 0;
+    put_list();
+  }
+  return NULL;
+}
+
+void hvs6_commit(void)
+{
+  if (!ready) return;
+  pthread_mutex_lock(&mx);
+  if (!started) {
+    pthread_t t;
+    started = pthread_create(&t, NULL, lister, NULL) == 0;
+  }
+  pending = 1;
+  pthread_cond_signal(&wake);
+  pthread_mutex_unlock(&mx);
+}
+
+void hvs6_release(void)
+{
+  int t;
+  if (!ready) return;
+  pthread_mutex_lock(&mx);
+  pending = 0;
+  ready = 0;
+  wr(R_LPTRS, firmware_list);
+  pthread_mutex_unlock(&mx);
+  for (t = 0; t < 40 && (rd(R_DL) & 0xfff) != firmware_list; t++) mynos_sleep(1000);
+  memset(layers, 0, sizeof layers);
+}
+
+#else
+
+int hvs6_init(unsigned long fb_phys, int w, int h) { (void)fb_phys; (void)w; (void)h; return -1; }
+int hvs6_ready(void) { return 0; }
+void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
+                int dx, int dy, int dw, int dh)
+{ (void)i; (void)p; (void)sx; (void)sy; (void)sw; (void)sh; (void)dx; (void)dy; (void)dw; (void)dh; }
+void hvs6_commit(void) { }
+void hvs6_release(void) { }
+
+#endif
