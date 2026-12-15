@@ -26,6 +26,22 @@ type stop =
   | Breakpoint of int
   | Watch of int * int
 
+(* an RZX playing (Rzx): its frames, the one playing, its fetches so far
+   (the bus's M1 reads: the R register's increments, the interrupt's not),
+   its port values used; port reads past a frame's values (out of step:
+   the live machine's answer) and frames whose values were not all read *)
+type rzx_play = {
+  rec_frames : Rzx.frame array;
+  creator : string;
+  mutable fi : int;
+  mutable fetched : int;
+  mutable inp : int;
+  mutable misses : int;
+  mutable unread : int;
+  mutable first_off : int;              (* the first frame out of step, -1 none *)
+  mutable active : bool;
+}
+
 type t = {
   mem : Bytes.t;
   z : Z80.t;
@@ -56,6 +72,7 @@ type t = {
   mutable paged : int;                  (* the bank at 0xC000 *)
   alias : int ref;                      (* 2 or 5 paged: its other place, 0x8000 or 0x4000; else 0 *)
   ay : Ay8910.t;                        (* a 128K's sound (a 48K's: never written) *)
+  mutable rzx : rzx_play option;        (* a recording played (and played out: kept for rzx_report) *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
@@ -178,7 +195,7 @@ let create ~rom =
             tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
-            port_7ffd = 0; paged = 0; alias;
+            port_7ffd = 0; paged = 0; alias; rzx = None;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   t
@@ -191,6 +208,7 @@ let reset t =
     Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
     Ay8910.reset t.ay
   end;
+  (match t.rzx with Some p when p.active -> p.active <- false; Z80.set_bus t.z t.direct | _ -> ());
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
@@ -233,10 +251,53 @@ let keys_frame t =
 
 (* ---- running ---- *)
 
-(* the frame's end: its picture, the next frame begun *)
+(* the bus while an RZX plays: the fetches counted, the port reads
+   answered by the frame's values in order (past them: the live machine's,
+   counted as out of step) *)
+let rzx_bus t p =
+  let d = t.direct in
+  { d with Z80.fetch = (fun a -> p.fetched <- p.fetched + 1; d.Z80.fetch a);
+           Z80.input = (fun port ->
+               let ins = p.rec_frames.(p.fi).Rzx.ins in
+               if p.inp < String.length ins then begin
+                 let v = Char.code (String.unsafe_get ins p.inp) in
+                 p.inp <- p.inp + 1; v
+               end else begin
+                 p.misses <- p.misses + 1;
+                 if p.first_off < 0 then p.first_off <- p.fi;
+                 d.Z80.input port
+               end) }
+
+(* an RZX's frame over: its fetches done (halted, once the frame's
+   interrupt was taken or its /INT is over, the rest of them: the CPU
+   fetches HALT again till the next) *)
+let rzx_over t p =
+  let target = p.rec_frames.(p.fi).fetches in
+  if p.fetched < target && Z80.halted t.z && (t.int_taken || t.ft >= t.ilen) then p.fetched <- target;
+  p.fetched >= target
+
+let frame_over t =
+  match t.rzx with
+  | Some p when p.active -> rzx_over t p
+  | _ -> t.ft >= t.flen
+
+(* the recording played out: the live machine's bus, keys and timing again *)
+let rzx_stop t p = p.active <- false; Z80.set_bus t.z t.direct
+
+(* the frame's end: its picture, the next frame begun (an RZX's: its next
+   frame's, the interrupt at its start, its T-state 0) *)
 let end_frame t =
   (let mem, base = shown t in Ula.frame_done t.ula mem ~base ~flash:(flash t));
-  t.ft <- t.ft - t.flen;
+  (match t.rzx with
+   | Some p when p.active ->
+     if p.inp < String.length p.rec_frames.(p.fi).ins then begin
+       p.unread <- p.unread + 1;
+       if p.first_off < 0 then p.first_off <- p.fi
+     end;
+     p.fi <- p.fi + 1; p.fetched <- 0; p.inp <- 0;
+     t.ft <- 0;
+     if p.fi >= Array.length p.rec_frames then rzx_stop t p
+   | _ -> t.ft <- t.ft - t.flen);
   t.frame <- t.frame + 1;
   t.int_taken <- false;
   keys_frame t
@@ -260,13 +321,15 @@ let one t =
    | _ -> t.ft <- t.ft + Z80.step z)
 
 let run_fast t =
-  while t.ft < t.flen do one t done;
+  (match t.rzx with
+   | Some p when p.active -> while not (rzx_over t p) do one t done
+   | _ -> while t.ft < t.flen do one t done);
   end_frame t;
   Frame_done
 
 let run_checked t ~check =
   let rec go first =
-    if t.ft >= t.flen then begin end_frame t; Frame_done end
+    if frame_over t then begin end_frame t; Frame_done end
     else
       let pc = Z80.get t.z Z80.PC in
       if not first && check pc then Breakpoint pc
@@ -281,14 +344,16 @@ let step t =
   t.watch_hit <- -1;
   one t;
   if t.watch_hit >= 0 then Watch (Z80.get t.z Z80.PC, t.watch_hit)
-  else if t.ft >= t.flen then begin end_frame t; Frame_done end
+  else if frame_over t then begin end_frame t; Frame_done end
   else Frame_done
 
 let set_watch t w =
+  (* (over an RZX's bus while one plays) *)
+  let base = match t.rzx with Some p when p.active -> rzx_bus t p | _ -> t.direct in
   match w with
-  | None -> Z80.set_bus t.z t.direct
+  | None -> Z80.set_bus t.z base
   | Some f ->
-    let d = t.direct in
+    let d = base in
     Z80.set_bus t.z
       { d with Z80.read = (fun a -> if f a false then t.watch_hit <- a; d.Z80.read a);
                Z80.write = (fun a v -> if f a true then t.watch_hit <- a; d.Z80.write a v) }
@@ -361,39 +426,63 @@ let read_file f =
 
 let ext f = String.lowercase_ascii (Filename.extension f)
 
-let load t file =
-  let data = read_file file in
-  match ext file with
+(* a 48K's or a 128K's image (Snapshot.read_z80, read_szx) put in *)
+let put_image t im =
+  if im.Snapshot.m128 && not t.m128 then failwith "a 128K's snapshot: zx128 plays it";
+  if im.m128 then begin
+    (* its banks, then its paging (the bank at 0xC000 copied in) *)
+    t.port_7ffd <- 0; t.paged <- 0; t.alias := 0;
+    Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
+    List.iter (fun (b, d) ->
+        match b with
+        | 5 -> Bytes.blit_string d 0 t.mem 0x4000 16384
+        | 2 -> Bytes.blit_string d 0 t.mem 0x8000 16384
+        | 0 -> Bytes.blit_string d 0 t.mem 0xC000 16384
+        | b -> Bytes.blit_string d 0 t.banks.(b) 0 16384) im.banks;
+    page t im.port_7ffd;
+    (match im.ay with
+     | Some r -> Ay8910.set_registers t.ay (Array.sub r 0 16); Ay8910.select t.ay r.(16)
+     | None -> ())
+  end else begin
+    List.iter (fun (at, d) -> Bytes.blit_string d 0 t.mem at 16384) im.ram48;
+    (* a 48K's on a 128K: its ROM, the paging locked *)
+    if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
+  end;
+  Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; t.int_taken <- true;
+  Ula.invalidate t.ula
+
+let rec load_data t name ext data =
+  if ext <> ".rzx" then (match t.rzx with Some p when p.active -> rzx_stop t p | _ -> ());
+  match ext with
+  | ".szx" ->
+    let im = Snapshot.read_szx data t.z in
+    put_image t im;
+    Printf.sprintf "snapshot %s (.szx%s)" name (if im.m128 then ", 128K" else "")
+  | ".rzx" ->
+    (* a recording: its snapshot, then its frames played *)
+    let r = Rzx.read data in
+    let sx, sd = match r.snapshot with
+      | Some x -> x
+      | None -> failwith "RZX: no snapshot in it (one recorded from a reset: not played yet)" in
+    let what = load_data t name ("." ^ sx) sd in
+    let p = { rec_frames = r.frames; creator = r.creator; fi = 0; fetched = 0; inp = 0; misses = 0; unread = 0; first_off = -1;
+              active = Array.length r.frames > 0 } in
+    t.rzx <- Some p;
+    if p.active then Z80.set_bus t.z (rzx_bus t p);
+    Printf.sprintf "recording %s (%s): %d frames from its %s" name r.creator (Array.length r.frames) what
+  | _ -> load_file_data t name ext data
+
+and load_file_data t name ext data =
+  match ext with
   | ".sna" ->
     let border = Snapshot.load_sna data t.z t.mem in
     Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; t.int_taken <- true;
     Ula.invalidate t.ula;
-    Printf.sprintf "snapshot %s (.sna)" (Filename.basename file)
+    Printf.sprintf "snapshot %s (.sna)" (name)
   | ".z80" ->
     let im = Snapshot.read_z80 data t.z in
-    if im.m128 && not t.m128 then failwith "a 128K's snapshot: zx128 plays it";
-    if im.m128 then begin
-      (* its banks, then its paging (the bank at 0xC000 copied in) *)
-      t.port_7ffd <- 0; t.paged <- 0; t.alias := 0;
-      Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
-      List.iter (fun (b, d) ->
-          match b with
-          | 5 -> Bytes.blit_string d 0 t.mem 0x4000 16384
-          | 2 -> Bytes.blit_string d 0 t.mem 0x8000 16384
-          | 0 -> Bytes.blit_string d 0 t.mem 0xC000 16384
-          | b -> Bytes.blit_string d 0 t.banks.(b) 0 16384) im.banks;
-      page t im.port_7ffd;
-      (match im.ay with
-       | Some r -> Ay8910.set_registers t.ay (Array.sub r 0 16); Ay8910.select t.ay r.(16)
-       | None -> ())
-    end else begin
-      List.iter (fun (at, d) -> Bytes.blit_string d 0 t.mem at 16384) im.ram48;
-      (* a 48K's on a 128K: its ROM, the paging locked *)
-      if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
-    end;
-    Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; t.int_taken <- true;
-    Ula.invalidate t.ula;
-    Printf.sprintf "snapshot %s (.z80%s)" (Filename.basename file) (if im.m128 then ", 128K" else "")
+    put_image t im;
+    Printf.sprintf "snapshot %s (.z80%s)" name (if im.m128 then ", 128K" else "")
   | ".tap" ->
     let tape = Tape.of_string data in
     reset t;
@@ -401,8 +490,20 @@ let load t file =
     (* the ROM ready (its tests of memory, its message), then LOAD ""; a
        128K's menu: its first entry, the Tape Loader *)
     queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else "J SS+P SS+P ENTER"));
-    Printf.sprintf "tape %s, %d blocks" (Filename.basename file) (Tape.blocks tape)
-  | e -> failwith ("not a .sna, .z80 or .tap: " ^ e)
+    Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
+  | e -> failwith ("not a .sna, .z80, .szx, .rzx or .tap: " ^ e)
+
+let load t file = load_data t (Filename.basename file) (ext file) (read_file file)
+
+(* the recording playing or played: how far, how well *)
+let rzx_report t =
+  match t.rzx with
+  | None -> None
+  | Some p ->
+    Some (Printf.sprintf "rzx: %d of %d frames played%s, %d port reads past a frame's values, %d frames with values unread%s (%s)"
+            p.fi (Array.length p.rec_frames) (if p.active then "" else " (over: the live machine since)")
+            p.misses p.unread (if p.first_off >= 0 then Printf.sprintf ", the first out of step frame %d" p.first_off else "")
+            p.creator)
 
 (* a state saved by save_state at a frame's end, to go on from: as load,
    but the next frame's interrupt still to come (load takes it as taken: a

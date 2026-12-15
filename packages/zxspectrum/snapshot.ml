@@ -137,6 +137,58 @@ let read_z80 s z =
         banks = List.filter_map (fun (p, d) -> if p >= 3 && p <= 10 then Some (p - 3, d) else None) !pages }
   end
 
+(* a .szx (zx-state, Spectaculator's: https://www.spectaculator.com/docs/
+   zx-state/intro.shtml), as recordings embed it: its header (ZXST, the
+   version, the machine: 1 a 48K, 2 a 128K, 3 a +2), then chunks, each
+   its four letters and its data's length (the header's eight bytes
+   not counted). Z80R the registers (and HALT), SPCR the border and port
+   0x7FFD, RAMP a 16 KB page (zlib-packed if its flags' bit 0), AY its
+   registers; the others passed over *)
+let read_szx s z =
+  let n = String.length s in
+  if n < 8 || String.sub s 0 4 <> "ZXST" then failwith "snapshot: not a .szx (no ZXST)";
+  let m128 = match b s 6 with
+    | 1 | 15 -> false
+    | 2 | 3 -> true
+    | m -> failwith (Printf.sprintf "snapshot: a .szx of machine %d (the 48K's 1, the 128K's 2, the +2's 3 play)" m) in
+  let border = ref 0 and p7ffd = ref 0 and ay = ref None and pages = ref [] and regs = ref false in
+  let i = ref 8 in
+  while !i + 8 <= n do
+    let id = String.sub s !i 4 and len = w s (!i + 4) lor (w s (!i + 6) lsl 16) in
+    let d = !i + 8 in
+    if d + len > n then failwith (Printf.sprintf "snapshot: a .szx's %S cut short" id);
+    (match id with
+     | "Z80R" ->
+       regs := true;
+       set_regs z Z80.[ AF, w s d; BC, w s (d + 2); DE, w s (d + 4); HL, w s (d + 6);
+                        AF', w s (d + 8); BC', w s (d + 10); DE', w s (d + 12); HL', w s (d + 14);
+                        IX, w s (d + 16); IY, w s (d + 18); SP, w s (d + 20); PC, w s (d + 22);
+                        I, b s (d + 24); R, b s (d + 25); IFF1, b s (d + 26); IFF2, b s (d + 27);
+                        IM, b s (d + 28) land 3 ];
+       if len >= 37 then Z80.set z Z80.MEMPTR (w s (d + 35));
+       Z80.set_halted z (len >= 35 && b s (d + 34) land 2 <> 0)
+     | "SPCR" -> border := b s d land 7; p7ffd := b s (d + 1)
+     | "RAMP" ->
+       let flags = w s d and page = b s (d + 2) in
+       let data = String.sub s (d + 3) (len - 3) in
+       let data = if flags land 1 <> 0 then
+           (try Inflate.zlib data with Inflate.Error m -> failwith ("snapshot: a .szx's page does not unpack: " ^ m))
+         else data in
+       if String.length data <> 16384 then failwith (Printf.sprintf "snapshot: a .szx's page %d of %d bytes" page (String.length data));
+       pages := (page, data) :: !pages
+     | "AY\000\000" -> ay := Some (Array.init 17 (fun k -> if k < 16 then b s (d + 2 + k) else b s (d + 1)))
+     | _ -> ());
+    i := d + len
+  done;
+  if not !regs then failwith "snapshot: a .szx without its registers (Z80R)";
+  if m128 then
+    { border = !border; m128 = true; port_7ffd = !p7ffd; ram48 = []; ay = !ay;
+      banks = List.filter (fun (p, _) -> p >= 0 && p <= 7) !pages }
+  else
+    { border = !border; m128 = false; port_7ffd = 0; ay = None; banks = [];
+      ram48 = List.filter_map (fun (p, d) -> match p with
+          | 5 -> Some (0x4000, d) | 2 -> Some (0x8000, d) | 0 -> Some (0xC000, d) | _ -> None) !pages }
+
 let load_z80 s z mem =
   let im = read_z80 s z in
   if im.m128 then failwith "snapshot: a 128K's .z80 (zx128 plays it)";

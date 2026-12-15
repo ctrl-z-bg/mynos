@@ -1,6 +1,7 @@
 (* tests/zeta: a Zeta game built for the ZX Spectrum (a .z80 snapshot) run
    in packages/zxspectrum's emulator, as run_rom.ml runs an MSX cartridge:
-   ROOT FILE.z80 FRAMES [N]. What it shows: the screen's text (the cells
+   ROOT FILE.z80 FRAMES [N] (or a .sna, a .szx, or an .rzx: a recording
+   played, Spectrum.rzx_report at the end). What it shows: the screen's text (the cells
    that are the ROM's characters), the debug port's log (port 0x2F); with
    N, N frames' costs. KEYS, INPUT, POKES with SYM, PNG as run_rom's;
    SOUND: the frames that made a sound (the beeper, a 128K's AY); WAV:
@@ -309,6 +310,8 @@ let () =
       (if !caught > 0 then Printf.sprintf " (the first in frame %d)" !caught_first else "");
   if env "SOUND" <> "" then
     Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
+  (* an .rzx played: how far, how well (the recording kept to: 0 and 0) *)
+  (match Spectrum.rzx_report m with Some r -> print_endline r | None -> ());
   (match env "WAV" with
    | "" -> ()
    | f ->
