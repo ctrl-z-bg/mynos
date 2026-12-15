@@ -7,7 +7,9 @@
    display controller for layers, "vlayer: no layer: ..." (the window draws
    its video itself there), and ends with 0 either way. A failure: 1.
 
-     vlayer [SECONDS]        (5) */
+     vlayer [SECONDS [WIDTH HEIGHT]]    (5; the layer 720 x 405: the pictures,
+                                        640 x 360, scaled to it; smaller than
+                                        2/3 of them, the HVS's other scaler) */
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -82,6 +84,7 @@ static void clean(const void * p, unsigned long len)
 int main(int argc, char ** argv)
 {
   int seconds = argc > 1 ? atoi(argv[1]) : 5, wid, token, pitch, i, n = 0, r;
+  int LW = argc > 3 ? atoi(argv[2]) : 720, LH = argc > 3 ? atoi(argv[3]) : 405;
   const int WW = 760, WH = 460, PW = 640, PH = 360, SLOTS = 3;
   long long frame;
   unsigned int * pixels;
@@ -116,7 +119,7 @@ int main(int argc, char ** argv)
   start(&w, 31);                                   /* video_layer */
   wire_put_int(&w, wid);
   wire_put_int(&w, 20); wire_put_int(&w, 20);
-  wire_put_int(&w, 720); wire_put_int(&w, 405);
+  wire_put_int(&w, LW); wire_put_int(&w, LH);
   if ((r = call(&w, NULL, 0, &rd, &m, NULL)) == -2) { say("vlayer: no layer: %s\n", last_error); return 0; }
   if (r < 0) { say("vlayer: video_layer failed\n"); return 1; }
   token = (int)wire_get_int(&rd);

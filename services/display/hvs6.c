@@ -221,8 +221,8 @@ static void tpz(unsigned int * w, int * n, int src, int dst)
     scale = (1 << 16) + 1;
     recip = (1 << 16) - 1;
   }
-  w[(*n)++] = scale & 0xffffff;
-  w[(*n)++] = recip;
+  w[(*n)++] = (scale << 8) & 0x1fffff00u;          /* SCALER_TPZ0_SCALE, bits 28-8; phase 0 */
+  w[(*n)++] = recip & 0xffff;                      /* SCALER_TPZ1_RECIP, bits 15-0 */
 }
 
 /* layer [i]'s element at word [at] of the list; its length */
