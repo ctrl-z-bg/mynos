@@ -78,6 +78,9 @@ type _ request =
           then; a full-screen window counts as somebody there. [false]: the
           session ended, or another program waits instead (one at a time) *)
   | Screen_off : unit request
+  | Video_layer : int * (int * int) * (int * int) -> int request
+  | Video_frames : (int * int) * (int * int) -> (int * int) request
+  | Video_show : int * int -> unit request
       (** the screen off, until a key, the pointer or the wheel *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -136,6 +139,16 @@ val fullscreen : window -> bool -> unit
     [Resize] event follows, to the screen's size: answer it with
     {!resize}. [fullscreen w false] gives it its place and size back.
     One window at a time ([Ipc.Remote_error] for a second). *)
+
+val video_layer : window -> x:int -> y:int -> w:int -> h:int -> int option
+(** A video layer over the window's rectangle [x, y, w, h] (its own pixels):
+    the display controller shows a video's pictures there, scaled and
+    converted by it, under the screen (a Pi 5's; mynos-lm9z.11). [Some
+    token]: give it to the pictures' maker (mediad), which asks displayd
+    for their memory and shows them; the window's own pixels there are not
+    seen. Again: the rectangle moved; [w = 0]: the layer gone ([None]).
+    [None] where there is no such controller: the window draws the
+    pictures itself. *)
 
 val destroy : window -> unit
 

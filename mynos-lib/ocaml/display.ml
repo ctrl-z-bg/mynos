@@ -51,6 +51,9 @@ type _ request =
   | Resize_copy : int * int * int -> unit request
   | Wait_idle : int -> bool request
   | Screen_off : unit request
+  | Video_layer : int * (int * int) * (int * int) -> int request
+  | Video_frames : (int * int) * (int * int) -> (int * int) request
+  | Video_show : int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -60,6 +63,12 @@ let event_args = Wire.(pair window_f (field "timeout_ms" int))
 let title_args = Wire.(pair window_f (field "title" string))
 let move_args = Wire.(triple window_f (field "x" int) (field "y" int))
 let resize_args = Wire.(triple window_f (field "width" int) (field "height" int))
+let video_layer_args =
+  Wire.(triple window_f (pair (field "x" int) (field "y" int)) (pair (field "width" int) (field "height" int)))
+let video_frames_args =
+  Wire.(pair (pair (field "token" int) (field "width" int)) (pair (field "height" int) (field "slots" int)))
+let video_frames_reply = Wire.(pair (field "pitch" int) (field "frame" int))
+let video_show_args = Wire.(pair (field "token" int) (field "slot" int))
 let put_args = Wire.(pair window_f
                        (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
                                                size_codec (field "pixels" string)))))
@@ -210,7 +219,23 @@ module Protocol = struct
       request 30 "screen_off"
         "The screen off, until a key, the pointer or the wheel (which goes where it would \
          have gone)."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request 31 "video_layer"
+        "A rectangle of the window (its own pixels) shown from pictures the display controller \
+         scales and converts (a Pi 5's), under the screen: what the window draws there is \
+         replaced. A token, for who makes the pictures (video_frames, video_show); again: the \
+         rectangle moved; width 0: no layer. Refused where there is no such controller, or \
+         none free: the window draws the pictures itself."
+        video_layer_args Wire.int;
+      request 32 "video_frames"
+        "Memory for slots pictures of width x height, YUV 4:2:0 in three planes (Y, then Cb, \
+         then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the \
+         same connection then carries it, a shared message. Written, then shown with \
+         video_show; the processor's caches cleaned first (the controller reads the memory)."
+        video_frames_args video_frames_reply;
+      request 33 "video_show"
+        "The layer shows that picture, from the next frame of the screen."
+        video_show_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -249,6 +274,9 @@ module Protocol = struct
     | Resize_copy (i, x, y) -> case 28; Wire.write w resize_args (i, x, y)
     | Wait_idle s -> case 29; Wire.write w Wire.(field "seconds" int) s
     | Screen_off -> case 30
+    | Video_layer (i, xy, wh) -> case 31; Wire.write w video_layer_args (i, xy, wh)
+    | Video_frames (a, b) -> case 32; Wire.write w video_frames_args (a, b)
+    | Video_show (t, k) -> case 33; Wire.write w video_show_args (t, k)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -285,6 +313,9 @@ module Protocol = struct
     | 28 -> let i, x, y = Wire.read r resize_args in Request (Resize_copy (i, x, y))
     | 29 -> Request (Wait_idle (Wire.read r Wire.(field "seconds" int)))
     | 30 -> Request Screen_off
+    | 31 -> let i, xy, wh = Wire.read r video_layer_args in Request (Video_layer (i, xy, wh))
+    | 32 -> let a, b = Wire.read r video_frames_args in Request (Video_frames (a, b))
+    | 33 -> let t, k = Wire.read r video_show_args in Request (Video_show (t, k))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -319,6 +350,9 @@ module Protocol = struct
     | Resize_copy _ -> Wire.unit
     | Wait_idle _ -> Wire.bool
     | Screen_off -> Wire.unit
+    | Video_layer _ -> Wire.int
+    | Video_frames _ -> video_frames_reply
+    | Video_show _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -454,6 +488,14 @@ let resize win w h =
 let set_resizable win w h = call win.display (Resizable (win.id, w, h))
 let raw_keys win on = call win.display (Raw_keys (win.id, on))
 let fullscreen win on = call win.display (Fullscreen (win.id, on))
+
+(* a video layer over the window's rectangle (a Pi 5's display controller):
+   its token, for mediad; None where there is none, and the window draws
+   the video itself. w = 0: the layer gone *)
+let video_layer win ~x ~y ~w ~h =
+  match call win.display (Video_layer (win.id, (x, y), (w, h))) with
+  | t -> if w > 0 then Some t else None
+  | exception Ipc.Remote_error _ -> None
 
 type pointer = Arrow | Hand | Text
 
