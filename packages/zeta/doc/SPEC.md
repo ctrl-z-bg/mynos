@@ -1026,6 +1026,15 @@ sfx crash = beep noise frames 8 [ms 3]
   audio bank's trampolines; the flush maps that bank back).
   tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
+- **`noise [ … ]`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  tone and noise mixed, a step at a time: `period` the tone's (0: none
+  that step), the list after `noise` the noise's (0 to 31, 0: none). Its
+  bytes as a tone effect's, 3 a step (the noise period / 2 in the high
+  byte's top four bits, the flags byte's bit 1); the player sets the
+  channel's mixer each step (runtime/sfx.asm's SFXMIX, assembled only for
+  a program with one). On the 128K for now; not the start of an
+  `sfx … from K`. Knossos's ratchet: rusty clicks of noise, each with an
+  iron ring.
 - **`repeat N`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
   it plays N times (1 to 4), its steps stored once: the count is in its
   flags byte (bits 6-7, the times it plays again), so its bytes are the

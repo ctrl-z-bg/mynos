@@ -543,9 +543,11 @@ song labyrinth_m = mml "knossos/sound/labyrinth.mml" packed bank auto
 song escape_m = mml "knossos/sound/escape.mml" packed bank auto
 song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
 song victory_m = mml "knossos/sound/victory.mml" packed bank auto
-# a gate rising, somewhere (mynos-4zav.25): a far ratchet over a rumble,
-# its pitch climbing
-sfx ratchet = tone volume [9, 3, 8, 3, 8, 2, 7, 2, 7, 2, 6, 2, 6, 1, 5, 1, 4, 1, 3, 0] period [26, 26, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20, 19, 19, 18, 18, 17, 17] noise bank auto
+# a gate rising, somewhere (mynos-4zav.25): a rusty iron ratchet (the
+# owner's, 2026-12-15, mynos-4zav.53): uneven clicks of dark noise, each
+# with a dull iron ring at a pitch picked from a clashing set (about 300
+# to 390 Hz: no tune), its tone and noise mixed; its 20 steps three times
+sfx ratchet = tone volume [9, 3, 9, 1, 7, 1, 7, 2, 7, 1, 7, 2, 7, 3, 2, 3, 6, 1, 7, 1] period [349, 0, 298, 0, 298, 0, 349, 0, 287, 0, 287, 0, 313, 0, 298, 0, 371, 0, 287, 0] noise [31, 0, 25, 0, 26, 0, 25, 0, 22, 0, 23, 0, 23, 0, 22, 0, 20, 0, 20, 0] bank auto repeat 3
 # his scream (a pit, the spikes: mynos-4zav.32; a Wilhelm scream, the
 # owner's of 2026-12-15, for a shriek, a catcall's whistle): up to 700 Hz
 # in three steps, held 11 wavering (5%, seven times a second), the break

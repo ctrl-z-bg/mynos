@@ -1416,7 +1416,11 @@ let rec decl ?(at = 0) src =
       let rec opts acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName "noise") -> advance st; opts (("noise", None) :: acc)
+        (* noise [ … ]: a noise period a step, with the tone's (mixed) *)
+        | Some (TName "noise") -> advance st;
+          (match peek st with
+           | Some (TOp "[") -> let e = expr st in opts (("noise", Some e) :: acc)
+           | _ -> opts (("noise", None) :: acc))
         | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected in an sfx" (show t) in
       mk (Sfx (n, opts []))
