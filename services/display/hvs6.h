@@ -44,7 +44,8 @@ void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, in
                 int dx, int dy, int dw, int dh);
 
 /* the list as the layers say, shown from the next frame (never half of
-   one): waits, if the last commit is not on the screen yet, up to a frame */
+   one), by a thread of hvs6's: returns at once (the layers changed again
+   before that frame: their latest state shown) */
 void hvs6_commit(void);
 
 /* the firmware's own list again (the session's end, a reboot): the

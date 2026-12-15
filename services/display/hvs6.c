@@ -35,6 +35,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 #include <mynos.h>
 #include "hvs6.h"
 
@@ -68,6 +69,12 @@ static unsigned int firmware_list;     /* its list, given back at the end */
 static unsigned int lists[2], kernel_at, shown = 1;
 static int SW, SH;
 static unsigned int commits;
+/* the layers and the lists, between displayd's threads and the one that
+   puts a list on the screen: displayd never waits for a frame (a window
+   dragged waited for one at each step of the mouse, under its lock) */
+static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
+static int pending, started;
 
 static struct layer {
   int on;
@@ -157,12 +164,10 @@ int hvs6_init(unsigned long fb_phys, int w, int h)
   return 0;
 }
 
-void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
-                int dx, int dy, int dw, int dh)
+static void set_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh)
 {
-  struct layer * l;
-  if (i < 0 || i >= HVS6_LAYERS) return;
-  l = &layers[i];
+  struct layer * l = &layers[i];
   l->on = 0;
   if (!p || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
   /* clipped to the screen, the source with it (in proportion) */
@@ -175,6 +180,15 @@ void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, in
   l->sx = sx & ~1; l->sy = sy & ~1; l->sw = sw & ~1; l->sh = sh & ~1;
   l->dx = dx; l->dy = dy; l->dw = dw; l->dh = dh;
   l->on = 1;
+}
+
+void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
+                int dx, int dy, int dw, int dh)
+{
+  if (i < 0 || i >= HVS6_LAYERS) return;
+  pthread_mutex_lock(&mx);
+  set_layer(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
+  pthread_mutex_unlock(&mx);
 }
 
 /* a scaling's mode (vc4_get_scaling_mode): 1 PPF, 2 TPZ (a YUV layer's
@@ -255,17 +269,12 @@ static int element(unsigned int at, int i, struct layer * l)
   return n;
 }
 
-void hvs6_commit(void)
+/* the layers into the list not on the screen, which the HVS takes at the
+   next frame (under mx) */
+static void put_list(void)
 {
   unsigned int at, next;
-  int i, t;
-  if (!ready) return;
-  /* the list not on the screen: the other's taken at the frame's start */
-  for (t = 0; t < 40; t++) {
-    unsigned int dl = rd(R_DL) & 0xfff;
-    if (dl == lists[shown] || dl == firmware_list) break;
-    mynos_sleep(1000);
-  }
+  int i;
   next = lists[shown ^ 1];
   at = next;
   for (i = 0; i < HVS6_LAYERS; i++)
@@ -277,25 +286,58 @@ void hvs6_commit(void)
   __asm__ volatile ("dsb sy" : : : "memory");
   wr(R_LPTRS, next);
   shown ^= 1;
-  /* (the first commits and then every 512th, in the log: what the HVS
-     was given, and whether it took it) */
-  if (commits < 4 || (commits & 511) == 0) {
-    mynos_sleep(40000);
-    mynos_log("displayd: HVS commit %u: list %u (%u words), the HVS on %u, status %08x, "
-              "first element %08x %08x %08x %08x\n", commits, next, at + 9 - next,
-              rd(R_DL) & 0xfff, rd(R_STATUS), dl_rd(next), dl_rd(next + 1), dl_rd(next + 3), dl_rd(next + 4));
-  }
+  if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + 9 - next);
   commits++;
+}
+
+/* puts the layers on the screen when they changed: once the list it gave
+   last is the one the HVS shows (the other one free to be written), the
+   latest layers (those changed meanwhile, the steps in between skipped) */
+static void * lister(void * arg)
+{
+  (void)arg;
+  pthread_mutex_lock(&mx);
+  for (;;) {
+    unsigned int dl;
+    while (!pending) pthread_cond_wait(&wake, &mx);
+    if (!ready) { pending = 0; continue; }
+    dl = rd(R_DL) & 0xfff;
+    if (dl != lists[shown] && dl != firmware_list) {
+      pthread_mutex_unlock(&mx);       /* (the last one not taken yet: a frame at most) */
+      mynos_sleep(1000);
+      pthread_mutex_lock(&mx);
+      continue;
+    }
+    pending = 0;
+    put_list();
+  }
+  return NULL;
+}
+
+void hvs6_commit(void)
+{
+  if (!ready) return;
+  pthread_mutex_lock(&mx);
+  if (!started) {
+    pthread_t t;
+    started = pthread_create(&t, NULL, lister, NULL) == 0;
+  }
+  pending = 1;
+  pthread_cond_signal(&wake);
+  pthread_mutex_unlock(&mx);
 }
 
 void hvs6_release(void)
 {
   int t;
   if (!ready) return;
+  pthread_mutex_lock(&mx);
+  pending = 0;
+  ready = 0;
   wr(R_LPTRS, firmware_list);
+  pthread_mutex_unlock(&mx);
   for (t = 0; t < 40 && (rd(R_DL) & 0xfff) != firmware_list; t++) mynos_sleep(1000);
   memset(layers, 0, sizeof layers);
-  ready = 0;
 }
 
 #else
