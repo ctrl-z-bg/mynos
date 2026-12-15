@@ -6382,7 +6382,10 @@ let check (decls : Syntax.decl list) : game =
       | Main _ -> mains := d :: !mains
       | Cheat _ -> ()                             (* (below, the variables known) *)
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
-    decls;
+    (* (an sfx … from K last: its effect may be a used file's, read after
+       the program's own declarations) *)
+    (let from (d : Syntax.decl) = match d.d with Sfx (_, o) -> List.mem_assoc "from" o | _ -> false in
+     List.filter (fun d -> not (from d)) decls @ List.filter from decls);
   if !title = "" then err 1 "the game line is missing: game \"Name\" for msx1";
   (match !mains with
    | [] -> if not (List.exists (function { Syntax.d = Scene _; _ } -> true | _ -> false) decls) then err 1 "main: is missing (or a scene)"
