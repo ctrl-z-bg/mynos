@@ -39,7 +39,7 @@
  * in an RX ring. Polled: no interrupt (PCI's INTx disabled, CSR_INT read
  * for the firmware's chunks, the RX ring's status for the rest).
  *
- * So far (stage 1 of mynos-gx3x.8):
+ * So far (stages 1 and 2 of mynos-gx3x.8):
  *   1. the chip on PCI (8086:3165, 3166), its registers (BAR0), the
  *      firmware's file read and parsed (its sections, capabilities);
  *   2. the chip powered up (APM), the INIT firmware loaded, alive; the
@@ -47,9 +47,13 @@
  *   3. the INIT firmware's calibrations (the PHY database kept);
  *   4. the RT (regular) firmware loaded, alive, given the PHY database,
  *      the antennas, the PHY's configuration, Bluetooth coexistence.
+ *   5. (stage 2) the aux station, the PHY contexts, power, the regulatory
+ *      domain (ZZ: the NVM's), the TX queues; a passive LMAC scan of the
+ *      NVM's channels, the beacons heard: wifi/1 served as wifid serves it
+ *      (wifi, wifirx, wifictl: wifi scan, the Wi-Fi window's list).
  * Each step logged, and into /var/hwinfo/<processor>/iwm.txt; a
  * firmware's error, its error table.
- * Next: the scan (stage 2), joining with WPA2 (wpa.c, the Pi's), the
+ * Next: joining with WPA2 (wpa.c, the Pi's), the
  * frames to netd as wifi/1 (as wifid serves it: netd's wifinet.c).
  */
 
@@ -58,10 +62,12 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <mynos.h>
 #include <mynos_virtio.h>
+#include <mynos_wire.h>
 #include "iwmcompat.h"
 #include "iwmreg.h"
 
@@ -415,6 +421,17 @@ static struct {
   uint8_t valid_tx_ant, valid_rx_ant;
 } nvm;
 
+/* the NVM's channels (iwm_nvm_channels, the 7000s'), those valid here */
+#define NUM_2GHZ_CHANNELS 14
+static const uint8_t nvm_channels[] = {
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+  36, 40, 44, 48, 52, 56, 60, 64,
+  100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+  149, 153, 157, 161, 165
+};
+static uint8_t chans[sizeof nvm_channels];
+static int nchans;
+
 /* ---- interrupts (masked: polled) ---- */
 
 static void disable_interrupts(void)
@@ -476,12 +493,39 @@ static void phy_db_set(const struct iwm_calib_res_notif_phy_db * n)
 
 static int unhandled_said;
 
+/* the scan's (stage 2): the PHY's last word on a frame, the networks
+   heard (their beacons and probe responses) */
+static struct iwm_rx_phy_info last_phy;
+static void rx_mpdu(const uint8_t * d, uint32_t plen);
+static volatile int scan_complete;
+static struct iwm_lmac_scan_complete_notif scan_notif;
+
 static void rx_packet(struct iwm_rx_packet * pkt, uint32_t len)
 {
   int qid = pkt->hdr.qid, idx = pkt->hdr.idx;
   uint32_t code = IWM_WIDE_ID(pkt->hdr.flags, pkt->hdr.code);
   uint32_t plen = len - 4 - sizeof pkt->hdr;   /* (its payload) */
   switch (code) {
+  case IWM_REPLY_RX_PHY_CMD:
+    if (plen >= sizeof last_phy) memcpy(&last_phy, pkt->data, sizeof last_phy);
+    return;                                    /* (a frame's: never a command's answer) */
+  case IWM_REPLY_RX_MPDU_CMD:
+    rx_mpdu(pkt->data, plen);
+    return;
+  case IWM_SCAN_ITERATION_COMPLETE:
+    if (plen >= sizeof scan_notif) memcpy(&scan_notif, pkt->data, sizeof scan_notif);
+    scan_complete = 1;
+    break;
+  case IWM_SCAN_OFFLOAD_COMPLETE:
+    scan_complete = 1;
+    break;
+  case IWM_MCC_CHUB_UPDATE_CMD: {
+    const uint8_t * m = pkt->data;             /* (its MCC: two letters, the first byte the second) */
+    if (plen >= 2) say("the firmware's country: %c%c", m[1] >= 32 ? m[1] : '?', m[0] >= 32 ? m[0] : '?');
+    break;
+  }
+  case IWM_WIDE_ID(IWM_PHY_OPS_GROUP, IWM_DTS_MEASUREMENT_NOTIF_WIDE):
+    break;
   case IWM_ALIVE: {
     if (plen == sizeof (struct iwm_alive_resp_v3)) {
       struct iwm_alive_resp_v3 * r = (void *)pkt->data;
@@ -1170,6 +1214,15 @@ static int nvm_init(void)
   nvm.ac11 = !!(sku & IWM_NVM_SKU_CAP_11AC_ENABLE);
   nvm.mimo_disable = !!(sku & IWM_NVM_SKU_CAP_MIMO_DISABLE);
   nvm.n_hw_addrs = nvm_sw[IWM_N_HW_ADDRS];
+  {                                          /* (iwm_init_channel_map: the valid ones) */
+    int i;
+    nchans = 0;
+    for (i = 0; i < (int)sizeof nvm_channels && ((IWM_NVM_CHANNELS) + i + 1) * 2 <= swlen; i++) {
+      uint16_t f = nvm_sw[(IWM_NVM_CHANNELS) + i];
+      if (i >= NUM_2GHZ_CHANNELS && !nvm.band52) f &= ~IWM_NVM_CHANNEL_VALID;
+      if (f & IWM_NVM_CHANNEL_VALID) chans[nchans++] = nvm_channels[i];
+    }
+  }
   memcpy(a, (const uint16_t *)hw + IWM_HW_ADDR, 6);   /* (little-endian 16-bit words: 214365) */
   nvm.hw_addr[0] = a[1]; nvm.hw_addr[1] = a[0];
   nvm.hw_addr[2] = a[3]; nvm.hw_addr[3] = a[2];
@@ -1178,6 +1231,13 @@ static int nvm_init(void)
       nvm.nvm_version, nvm.hw_addr[0], nvm.hw_addr[1], nvm.hw_addr[2], nvm.hw_addr[3], nvm.hw_addr[4],
       nvm.hw_addr[5], nvm.band24 ? "yes" : "no", nvm.band52 ? "yes" : "no", nvm.n11 ? "yes" : "no",
       nvm.ac11 ? "yes" : "no", nvm.mimo_disable ? "off" : "on", hwlen, swlen);
+  {
+    char l[200];
+    int i, o = 0;
+    for (i = 0; i < nchans && o < (int)sizeof l - 6; i++) o += snprintf(l + o, sizeof l - (size_t)o, " %d", chans[i]);
+    l[o] = 0;
+    say("NVM: %d channels:%s", nchans, l);
+  }
   return 0;
 }
 
@@ -1205,6 +1265,362 @@ static int run_init(int justnvm)
   return 0;
 }
 
+/* ---- stage 2: the RT firmware made ready to scan (iwm_init_hw, its
+   second part), the scan (iwm_lmac_scan: this firmware has no UMAC
+   scan), the networks heard ---- */
+
+#define IWM_STATION_ID 0                     /* (if_iwmvar.h's) */
+#define IWM_AUX_STA_ID 1
+
+static uint8_t valid_rx_ant(void)
+{
+  uint8_t a = (uint8_t)((fw_phy_config & IWM_FW_PHY_CFG_RX_CHAIN) >> IWM_FW_PHY_CFG_RX_CHAIN_POS);
+  if (nvm.valid_rx_ant) a &= nvm.valid_rx_ant;
+  return a;
+}
+
+/* a command whose answer is a status (iwm_send_cmd_pdu_status): 0 and
+   *status, or -1 */
+static int send_cmd_status(uint32_t id, const void * d, int l, uint32_t * status)
+{
+  static unsigned char resp[64];
+  struct iwm_rx_packet * pkt = (void *)resp;
+  int rlen = 0;
+  if (send_cmd2(id, 0, d, l, NULL, 0, resp, sizeof resp, &rlen) < 0) return -1;
+  if (rlen - (int)sizeof *pkt != (int)sizeof (struct iwm_cmd_response)) {
+    say("command %04x: an answer of %d bytes", id, rlen);
+    return -1;
+  }
+  memcpy(status, pkt->data, 4);
+  return 0;
+}
+
+static int txq_cur[IWM_MAX_QUEUES];          /* (each TX queue's next slot: stage 3's frames) */
+
+/* a TX queue to a station and a FIFO (iwm_enable_txq, DQA's) */
+static int enable_txq(int sta_id, int qid, int fifo, int tid)
+{
+  struct iwm_scd_txq_cfg_cmd c;
+  wr(IWM_HBUS_TARG_WRPTR, (uint32_t)(qid << 8 | 0));
+  txq_cur[qid] = 0;
+  memset(&c, 0, sizeof c);
+  c.tid = (uint8_t)tid;
+  c.scd_queue = (uint8_t)qid;
+  c.enable = 1;
+  c.sta_id = (uint8_t)sta_id;
+  c.tx_fifo = (uint8_t)fifo;
+  c.aggregate = 0;
+  c.ssn = 0;
+  c.window = IWM_FRAME_LIMIT;
+  return send_cmd(IWM_SCD_QUEUE_CFG, 0, &c, sizeof c);
+}
+
+/* the auxiliary station, the scan's sender (iwm_add_aux_sta) */
+static int add_aux_sta(void)
+{
+  struct iwm_add_sta_cmd c;
+  uint32_t status = 0;
+  int qid = IWM_DQA_AUX_QUEUE;
+  if (enable_txq(IWM_AUX_STA_ID, qid, IWM_TX_FIFO_MCAST, IWM_MAX_TID_COUNT) < 0) { say("the aux queue not enabled"); return -1; }
+  memset(&c, 0, sizeof c);
+  c.sta_id = IWM_AUX_STA_ID;
+  if (isset(ucode_api, IWM_UCODE_TLV_API_STA_TYPE)) c.station_type = IWM_STA_AUX_ACTIVITY;
+  c.mac_id_n_color = IWM_FW_CMD_ID_AND_COLOR(IWM_MAC_INDEX_AUX, 0);
+  c.tfd_queue_msk = 1u << qid;
+  c.tid_disable_tx = 0xffff;
+  if (send_cmd_status(IWM_ADD_STA, &c, isset(ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ? (int)sizeof c
+                      : (int)sizeof (struct iwm_add_sta_cmd_v7), &status) < 0) return -1;
+  if ((status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) { say("ADD_STA (aux): status %x", status); return -1; }
+  return 0;
+}
+
+/* a PHY context on a channel (iwm_phy_ctxt_cmd, 20 MHz) */
+static int phy_ctxt_cmd(int id, int channel, uint32_t action)
+{
+  struct iwm_phy_context_cmd c;
+  memset(&c, 0, sizeof c);
+  c.id_and_color = IWM_FW_CMD_ID_AND_COLOR(id, 0);
+  c.action = action;
+  c.apply_time = 0;
+  c.ci.band = channel <= 14 ? IWM_PHY_BAND_24 : IWM_PHY_BAND_5;
+  c.ci.channel = (uint8_t)channel;
+  c.ci.width = IWM_PHY_VHT_CHANNEL_MODE20;
+  c.ci.ctrl_pos = IWM_PHY_VHT_CTRL_POS_1_BELOW;
+  c.rxchain_info = (uint32_t)valid_rx_ant() << IWM_PHY_RX_CHAIN_VALID_POS |
+                   1u << IWM_PHY_RX_CHAIN_CNT_POS | 1u << IWM_PHY_RX_CHAIN_MIMO_CNT_POS;
+  c.txchain_info = valid_tx_ant();
+  return send_cmd(IWM_PHY_CONTEXT_CMD, 0, &c, sizeof c);
+}
+
+/* the regulatory domain from the NVM ("ZZ": its default; iwm_send_update_mcc_cmd) */
+static int update_mcc(const char * a2)
+{
+  struct iwm_mcc_update_cmd c;
+  static unsigned char resp[PAGE];
+  struct iwm_rx_packet * pkt = (void *)resp;
+  struct iwm_mcc_update_resp_v1 r;
+  int rlen = 0, len;
+  memset(&c, 0, sizeof c);
+  c.mcc = (uint16_t)(a2[0] << 8 | a2[1]);
+  c.source_id = isset(ucode_api, IWM_UCODE_TLV_API_WIFI_MCC_UPDATE) || isset(enabled_capa, IWM_UCODE_TLV_CAPA_LAR_MULTI_MCC)
+                ? IWM_MCC_SOURCE_GET_CURRENT : IWM_MCC_SOURCE_OLD_FW;
+  len = isset(enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT_V3) ? (int)sizeof c : (int)sizeof (struct iwm_mcc_update_cmd_v1);
+  if (send_cmd2(IWM_MCC_UPDATE_CMD, 0, &c, len, NULL, 0, resp, sizeof resp, &rlen) < 0) return -1;
+  if (rlen < (int)(sizeof *pkt + sizeof r)) { say("MCC_UPDATE: an answer of %d bytes", rlen); return -1; }
+  memcpy(&r, pkt->data, sizeof r);
+  say("regulatory domain %c%c asked: status %u, now %c%c, %u channels", a2[0], a2[1], r.status,
+      (r.mcc >> 8) >= 32 ? r.mcc >> 8 : '?', (r.mcc & 0xff) >= 32 ? r.mcc & 0xff : '?', r.n_channels);
+  return 0;
+}
+
+static const uint8_t ac_to_fifo[4] = { IWM_TX_FIFO_BE, IWM_TX_FIFO_BK, IWM_TX_FIFO_VI, IWM_TX_FIFO_VO };
+
+/* the rest of iwm_init_hw, the NIC locked: 0, or -1 (said) */
+static int rt_setup(void)
+{
+  int i;
+  uint32_t zero = 0;
+  struct iwm_device_power_cmd pw;
+  struct iwm_beacon_filter_cmd bf;
+  if (add_aux_sta() < 0) { say("RT: the aux station not added"); return -1; }
+  if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_ULTRA_HB_CHANNELS)) say("RT: the firmware wants UHB channel info (not done)");
+  for (i = 0; i < IWM_NUM_PHY_CTX; i++)
+    if (phy_ctxt_cmd(i, 1, IWM_FW_CTXT_ACTION_ADD) < 0) { say("RT: PHY context %d not added", i); return -1; }
+  send_cmd(IWM_REPLY_THERMAL_MNG_BACKOFF, 0, &zero, 4);     /* (the TX backoff at its least) */
+  if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_CT_KILL_BY_FW)) {
+    struct iwm_temp_report_ths_cmd t;
+    memset(&t, 0, sizeof t);
+    if (send_cmd(IWM_WIDE_ID(IWM_PHY_OPS_GROUP, IWM_TEMP_REPORTING_THRESHOLDS_CMD), 0, &t, sizeof t) < 0)
+      say("RT: TEMP_REPORTING_THRESHOLDS failed");
+  }
+  memset(&pw, 0, sizeof pw);
+  pw.flags = IWM_DEVICE_POWER_FLAGS_POWER_SAVE_ENA_MSK;
+  if (send_cmd(IWM_POWER_TABLE_CMD, 0, &pw, sizeof pw) < 0) { say("RT: POWER_TABLE failed"); return -1; }
+  if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_LAR_SUPPORT) && update_mcc("ZZ") < 0) { say("RT: MCC_UPDATE failed"); return -1; }
+  for (i = 0; i < 4; i++)
+    if (enable_txq(IWM_STATION_ID, IWM_DQA_MIN_MGMT_QUEUE + i, ac_to_fifo[i], IWM_TID_NON_QOS) < 0)
+      say("RT: TX queue %d not enabled", IWM_DQA_MIN_MGMT_QUEUE + i);
+  memset(&bf, 0, sizeof bf);
+  if (send_cmd(IWM_REPLY_BEACON_FILTERING_CMD, 0, &bf, sizeof bf) < 0) say("RT: the beacon filter not disabled");
+  say("RT: ready to scan (aux station, %d PHY contexts, power, regulatory)", IWM_NUM_PHY_CTX);
+  return 0;
+}
+
+/* the networks heard (as wifid's: the Wi-Fi window's list) */
+struct bss { uint8_t bssid[6]; char ssid[33]; int channel, rssi, secured; };
+#define MAX_BSS 64
+static struct bss bsses[MAX_BSS];
+static int nbss, nframes;
+static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
+
+static int phy_rssi(const struct iwm_rx_phy_info * p)
+{
+  uint32_t v = p->non_cfg_phy[IWM_RX_INFO_ENERGY_ANT_ABC_IDX];
+  int a = (int)((v & IWM_RX_INFO_ENERGY_ANT_A_MSK) >> IWM_RX_INFO_ENERGY_ANT_A_POS);
+  int b = (int)((v & IWM_RX_INFO_ENERGY_ANT_B_MSK) >> IWM_RX_INFO_ENERGY_ANT_B_POS);
+  int c = (int)((v & IWM_RX_INFO_ENERGY_ANT_C_MSK) >> IWM_RX_INFO_ENERGY_ANT_C_POS);
+  int m = -256;
+  if (a && -a > m) m = -a;
+  if (b && -b > m) m = -b;
+  if (c && -c > m) m = -c;
+  return m;
+}
+
+/* a beacon or a probe response: its network kept (its strongest) */
+static void rx_mgmt(const uint8_t * f, uint32_t len, int rssi, int phychan)
+{
+  int sub = f[0] & 0xf0, at, i, ch = phychan, sec;
+  char ssid[33] = "";
+  if ((f[0] & 0x0c) != 0 || (sub != 0x80 && sub != 0x50) || len < 36) return;
+  nframes++;
+  sec = (f[34] & 0x10) ? 1 : 0;                /* (the capability's privacy bit) */
+  for (at = 36; at + 2 <= (int)len && at + 2 + f[at + 1] <= (int)len; at += 2 + f[at + 1]) {
+    int t = f[at], l = f[at + 1];
+    const uint8_t * v = f + at + 2;
+    if (t == 0 && l <= 32) {
+      int k, named = 0;
+      for (k = 0; k < l; k++) named |= v[k] != 0;
+      if (named) { memcpy(ssid, v, (size_t)l); ssid[l] = 0; }
+    } else if (t == 3 && l == 1) ch = v[0];
+    else if (t == 0x30 && l >= 2) sec = 2;     /* RSN: WPA2 */
+  }
+  for (i = 0; i < (int)strlen(ssid); i++) if ((unsigned char)ssid[i] < 32) ssid[i] = '?';
+  pthread_mutex_lock(&qlock);
+  for (i = 0; i < nbss; i++) if (!memcmp(bsses[i].bssid, f + 16, 6)) break;
+  if (i == nbss) {
+    if (nbss == MAX_BSS) { pthread_mutex_unlock(&qlock); return; }
+    memset(&bsses[i], 0, sizeof bsses[i]);
+    memcpy(bsses[i].bssid, f + 16, 6);
+    bsses[i].rssi = -256;
+    nbss++;
+  }
+  if (ssid[0]) memcpy(bsses[i].ssid, ssid, sizeof ssid);
+  if (ch) bsses[i].channel = ch;
+  if (rssi > bsses[i].rssi) bsses[i].rssi = rssi;
+  bsses[i].secured = sec;
+  pthread_mutex_unlock(&qlock);
+}
+
+static void rx_mpdu(const uint8_t * d, uint32_t plen)
+{
+  struct iwm_rx_mpdu_res_start rs;
+  uint32_t len, st;
+  if (plen < sizeof rs + 4) return;
+  memcpy(&rs, d, sizeof rs);
+  len = rs.byte_count;
+  if (len < sizeof (struct ieee80211_frame) || len > plen - sizeof rs - 4 || last_phy.cfg_phy_cnt > 20) return;
+  memcpy(&st, d + sizeof rs + len, 4);
+  if (!(st & IWM_RX_MPDU_RES_STATUS_CRC_OK) || !(st & IWM_RX_MPDU_RES_STATUS_OVERRUN_OK)) return;
+  rx_mgmt(d + sizeof rs, len, phy_rssi(&last_phy), last_phy.channel);
+}
+
+/* a probe request's template (iwm_fill_probe_req: the SSID element the
+   chip fills, the rates of 2.4 and 5 GHz) */
+static void fill_probe_req(struct iwm_scan_probe_req_v1 * p)
+{
+  static const uint8_t rates_g[] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24 }, xrates_g[] = { 0x30, 0x48, 0x60, 0x6c };
+  static const uint8_t rates_a[] = { 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+  struct ieee80211_frame * wh = (void *)p->buf;
+  uint8_t * frm, * pos;
+  memset(p, 0, sizeof *p);
+  wh->i_fc[0] = 0x40;                          /* management, probe request */
+  wh->i_fc[1] = 0;
+  memset(wh->i_addr1, 0xff, 6);
+  memcpy(wh->i_addr2, nvm.hw_addr, 6);
+  memset(wh->i_addr3, 0xff, 6);
+  frm = (uint8_t *)(wh + 1);
+  *frm++ = 0; *frm++ = 0;                      /* the SSID: the chip's */
+  p->mac_header.offset = 0;
+  p->mac_header.len = (uint16_t)(frm - p->buf);
+  p->band_data[0].offset = (uint16_t)(frm - p->buf);
+  pos = frm;
+  *frm++ = 1; *frm++ = sizeof rates_g; memcpy(frm, rates_g, sizeof rates_g); frm += sizeof rates_g;
+  *frm++ = 50; *frm++ = sizeof xrates_g; memcpy(frm, xrates_g, sizeof xrates_g); frm += sizeof xrates_g;
+  if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT)) { *frm++ = 3; *frm++ = 1; *frm++ = 0; }
+  p->band_data[0].len = (uint16_t)(frm - pos);
+  if (nvm.band52) {
+    p->band_data[1].offset = (uint16_t)(frm - p->buf);
+    pos = frm;
+    *frm++ = 1; *frm++ = sizeof rates_a; memcpy(frm, rates_a, sizeof rates_a); frm += sizeof rates_a;
+    p->band_data[1].len = (uint16_t)(frm - pos);
+  }
+  p->common_data.offset = (uint16_t)(frm - p->buf);
+  p->common_data.len = 0;
+}
+
+static int scan_last_ant;
+
+static uint32_t scan_rate(int band24)
+{
+  int i, ind = scan_last_ant;
+  for (i = 0; i < IWM_RATE_MCS_ANT_NUM; i++) {
+    ind = (ind + 1) % IWM_RATE_MCS_ANT_NUM;
+    if (valid_tx_ant() & (1 << ind)) { scan_last_ant = ind; break; }
+  }
+  (void)band24;                                /* (OpenBSD: no CCK for the scan's probes) */
+  return IWM_RATE_6M_PLCP | (1u << scan_last_ant) << IWM_RATE_MCS_ANT_POS;
+}
+
+/* a passive scan of every channel the NVM allows (iwm_lmac_scan): the
+   networks heard in bsses, the strongest first; 0, or -1 (said) */
+static int lmac_scan(void)
+{
+  static unsigned char req_buf[IWM_MAX_CMD_PAYLOAD_SIZE];
+  struct iwm_scan_req_lmac * req = (void *)req_buf;
+  struct iwm_scan_channel_cfg_lmac * ch;
+  struct iwm_scan_probe_req_v1 * preq;
+  int nslots = (int)n_scan_channels, i, j, len;
+  long long t0, end;
+  if (!nchans) { say("scan: no channels"); return -1; }
+  if (nslots < nchans) nslots = nchans;
+  len = (int)(sizeof *req + sizeof *ch * (size_t)nslots + sizeof *preq);
+  if (len > (int)sizeof req_buf) { say("scan: a request of %d bytes", len); return -1; }
+  memset(req_buf, 0, (size_t)len);
+  req->active_dwell = 10;                      /* (iwlwifi's unassociated scan) */
+  req->passive_dwell = 110;
+  req->fragmented_dwell = 44;
+  req->extended_dwell = 90;
+  req->max_out_time = 0;
+  req->suspend_time = 0;
+  req->scan_prio = IWM_SCAN_PRIORITY_HIGH;
+  req->rx_chain_select = (uint16_t)(valid_rx_ant() << IWM_PHY_RX_CHAIN_VALID_POS |
+                                    valid_rx_ant() << IWM_PHY_RX_CHAIN_FORCE_MIMO_SEL_POS |
+                                    valid_rx_ant() << IWM_PHY_RX_CHAIN_FORCE_SEL_POS |
+                                    1 << IWM_PHY_RX_CHAIN_DRIVER_FORCE_POS);
+  req->iter_num = 1;
+  req->delay = 0;
+  req->scan_flags = IWM_LMAC_SCAN_FLAG_PASS_ALL | IWM_LMAC_SCAN_FLAG_ITER_COMPLETE |
+                    IWM_LMAC_SCAN_FLAG_EXTENDED_DWELL | IWM_LMAC_SCAN_FLAG_PASSIVE;
+  if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_DS_PARAM_SET_IE_SUPPORT) &&
+      isset(enabled_capa, IWM_UCODE_TLV_CAPA_WFA_TPC_REP_IE_SUPPORT))
+    req->scan_flags |= IWM_LMAC_SCAN_FLAGS_RRM_ENABLED;
+  req->flags = IWM_PHY_BAND_24 | (nvm.band52 ? IWM_PHY_BAND_5 : 0);
+  req->filter_flags = IWM_MAC_FILTER_ACCEPT_GRP | IWM_MAC_FILTER_IN_BEACON;
+  for (i = 0; i < 2; i++) {
+    req->tx_cmd[i].tx_flags = IWM_TX_CMD_FLG_SEQ_CTL | IWM_TX_CMD_FLG_BT_DIS;
+    req->tx_cmd[i].rate_n_flags = scan_rate(i == 0);
+    req->tx_cmd[i].sta_id = IWM_AUX_STA_ID;
+  }
+  ch = (struct iwm_scan_channel_cfg_lmac *)req->data;
+  for (i = 0; i < nchans && i < nslots; i++) {
+    ch[i].channel_num = chans[i];
+    ch[i].iter_count = 1;
+    ch[i].iter_interval = 0;
+    ch[i].flags = IWM_UNIFIED_SCAN_CHANNEL_PARTIAL;
+  }
+  req->n_channels = (uint8_t)i;
+  preq = (struct iwm_scan_probe_req_v1 *)(req->data + sizeof *ch * (size_t)nslots);
+  fill_probe_req(preq);
+  req->schedule[0].iterations = 1;
+  req->schedule[0].full_scan_mul = 1;
+  req->channel_opt[0].non_ebs_ratio = 1;       /* (EBS off) */
+  req->channel_opt[1].non_ebs_ratio = 1;
+  pthread_mutex_lock(&qlock);
+  nbss = 0;
+  pthread_mutex_unlock(&qlock);
+  nframes = 0;
+  scan_complete = 0;
+  t0 = now_us();
+  {
+    static unsigned char resp[64];
+    int rlen = 0;
+    uint32_t st = 0;
+    if (send_cmd2(IWM_SCAN_OFFLOAD_REQUEST_CMD, 0, req_buf, len, NULL, 0, resp, sizeof resp, &rlen) < 0) {
+      say("scan: the request refused (%d bytes, %d channels)", len, req->n_channels);
+      return -1;
+    }
+    if (rlen >= (int)sizeof (struct iwm_rx_packet) + 4) memcpy(&st, ((struct iwm_rx_packet *)resp)->data, 4);
+    if (st) say("scan: the request answered with status %u", st);   /* (iwlwifi does not look at it) */
+  }
+  end = t0 + 30 * 1000000LL;
+  while (!scan_complete && now_us() < end) {
+    rx_poll();
+    if (check_errors() < 0) return -1;
+    mynos_sleep(2000);
+  }
+  if (!scan_complete) { say("scan: no end in 30 s (%d frames heard)", nframes); return -1; }
+  pthread_mutex_lock(&qlock);                  /* the strongest first */
+  for (i = 1; i < nbss; i++)
+    for (j = i; j > 0 && bsses[j].rssi > bsses[j - 1].rssi; j--) {
+      struct bss t = bsses[j]; bsses[j] = bsses[j - 1]; bsses[j - 1] = t;
+    }
+  pthread_mutex_unlock(&qlock);
+  say("scan: %d channels in %lld ms (status %u, last channel %u): %d networks, %d beacons and probe responses",
+      req->n_channels, (now_us() - t0) / 1000, scan_notif.status, scan_notif.last_channel, nbss, nframes);
+  return 0;
+}
+
+static void say_networks(void)
+{
+  int i;
+  pthread_mutex_lock(&qlock);
+  for (i = 0; i < nbss; i++)
+    say("  %-32s channel %3d, %4d dBm, %s, %02x:%02x:%02x:%02x:%02x:%02x", bsses[i].ssid[0] ? bsses[i].ssid : "(hidden)",
+        bsses[i].channel, bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open",
+        bsses[i].bssid[0], bsses[i].bssid[1], bsses[i].bssid[2], bsses[i].bssid[3], bsses[i].bssid[4], bsses[i].bssid[5]);
+  pthread_mutex_unlock(&qlock);
+}
+
 /* ---- the RT firmware (iwm_init_hw, its first part) ---- */
 
 static int send_dqa_cmd(void)
@@ -1225,8 +1641,9 @@ static int init_hw(void)
   if (send_phy_cfg_cmd(IWM_UCODE_TYPE_REGULAR) < 0) { say("RT: PHY_CONFIGURATION failed"); goto fail; }
   if (send_bt_init_conf() < 0) { say("RT: BT_CONFIG failed"); goto fail; }
   if (isset(enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT) && send_dqa_cmd() < 0) { say("RT: DQA_ENABLE failed"); goto fail; }
+  say("the RT firmware runs: configured (antennas: TX %x, RX %x)", valid_tx_ant(), valid_rx_ant());
+  if (rt_setup() < 0) goto fail;
   nic_unlock();
-  say("the RT firmware runs: configured (antennas %x)", valid_tx_ant());
   return 0;
 fail:
   nic_unlock();
@@ -1282,6 +1699,139 @@ static int alloc_dma(void)
   return 0;
 }
 
+/* ---- wifi/1, as wifid serves it (the Pi's): "wifi" (0 the MAC address,
+   2 the status, 4 the signal, 8 on, asked), "wifirx" (3 the frames),
+   "wifictl" (5 scan: the networks, the strongest first, each name once;
+   6 join, 7 disconnect, 8 on or off). So far (stage 2): the scan; no
+   frames, no join. The main thread alone speaks to the chip: a scan
+   asked is handed to it under qlock. ---- */
+
+static pthread_cond_t op_cond = PTHREAD_COND_INITIALIZER, op_done = PTHREAD_COND_INITIALIZER;
+static int op_scan, op_result, ctl_port = -1;
+
+static void deadline(struct timespec * t, int ms)
+{
+  clock_gettime(CLOCK_REALTIME, t);
+  t->tv_nsec += (long)ms % 1000 * 1000000L;
+  t->tv_sec += ms / 1000 + t->tv_nsec / 1000000000L;
+  t->tv_nsec %= 1000000000L;
+}
+
+static void serve(wire_reader * r, wire_writer * w, int ctl)
+{
+  long long k = wire_get_int(r);
+  if (r->error) { wire_reply_error(w, "invalid: wifi speaks wifi/1"); return; }
+  if (k == 0) {
+    wire_reply_ok(w);
+    wire_put_string(w, (const char *)nvm.hw_addr, 6);
+  } else if (k == 2) {
+    wire_reply_ok(w);
+    wire_put_int(w, 0);
+    wire_put_cstring(w, "");
+  } else if (k == 4) {
+    wire_reply_ok(w);
+    wire_put_int(w, 0);
+  } else if (k == 8) {
+    long long v = wire_get_int(r);
+    if (r->error || (v != -1 && !ctl)) { wire_reply_error(w, "invalid: wifi/1's 8 turns it on or off on wifictl"); return; }
+    wire_reply_ok(w);
+    wire_put_int(w, 1);
+  } else if (k == 3) {
+    struct timespec t;
+    long long ms = wire_get_int(r);
+    if (ms < 0 || ms > 10000) ms = 1000;
+    deadline(&t, (int)ms);
+    pthread_mutex_lock(&qlock);                /* (no frames yet: the time waited) */
+    while (pthread_cond_timedwait(&op_cond, &qlock, &t) == 0) ;
+    pthread_mutex_unlock(&qlock);
+    wire_reply_ok(w);
+    wire_put_string(w, "", 0);
+  } else if (ctl && k == 5) {
+    struct timespec t;
+    int i, j, n = 0, r2;
+    static int keep[MAX_BSS];
+    pthread_mutex_lock(&qlock);
+    while (op_scan) pthread_cond_wait(&op_done, &qlock);
+    op_scan = 1;
+    pthread_cond_broadcast(&op_cond);
+    deadline(&t, 60000);
+    while (op_scan == 1 && pthread_cond_timedwait(&op_done, &qlock, &t) == 0) ;
+    r2 = op_scan == 1 ? -1 : op_result;
+    op_scan = 0;
+    pthread_cond_broadcast(&op_done);
+    if (r2 < 0) { pthread_mutex_unlock(&qlock); wire_reply_error(w, "the scan failed (iwmd: /var/hwinfo's iwm.txt)"); return; }
+    for (i = 0; i < nbss; i++) {               /* named ones, each name once: its strongest */
+      if (!bsses[i].ssid[0]) continue;
+      for (j = 0; j < n; j++) if (!strcmp(bsses[keep[j]].ssid, bsses[i].ssid)) break;
+      if (j == n) keep[n++] = i;
+    }
+    wire_reply_ok(w);
+    wire_put_int(w, n);
+    for (j = 0; j < n; j++) {
+      wire_put_cstring(w, bsses[keep[j]].ssid);
+      wire_put_int(w, bsses[keep[j]].channel);
+      wire_put_int(w, bsses[keep[j]].rssi > -256 ? bsses[keep[j]].rssi : 0);
+      wire_put_int(w, bsses[keep[j]].secured);
+    }
+    pthread_mutex_unlock(&qlock);
+  } else if (ctl && k == 6)
+    wire_reply_error(w, "not yet: this PC's Wi-Fi scans but cannot join yet (mynos-gx3x.8)");
+  else if (ctl && k == 7)
+    wire_reply_ok(w);
+  else
+    wire_reply_error(w, "invalid: wifi speaks wifi/1");
+}
+
+static void * listener(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    mynos_msg_t * m;
+    wire_reader r;
+    wire_writer w;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    wire_reader_init(&r, m->start, m->size);
+    wire_writer_init(&w);
+    if (wire_check_protocol(&r, "wifi/1") != 0) wire_reply_error(&w, "invalid: wifi speaks wifi/1");
+    else serve(&r, &w, port == ctl_port);
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
+  }
+  return NULL;
+}
+
+static void start_services(void)
+{
+  pthread_t t;
+  int p1 = mynos_registryRegister("wifi"), p2 = mynos_registryRegister("wifirx");
+  ctl_port = mynos_registryRegister("wifictl");
+  if (p1 < 0 || p2 < 0 || ctl_port < 0) { say("cannot register wifi, wifirx, wifictl (%d, %d, %d)", p1, p2, ctl_port); return; }
+  pthread_create(&t, NULL, listener, (void *)(long)p1);
+  pthread_create(&t, NULL, listener, (void *)(long)p2);
+  pthread_create(&t, NULL, listener, (void *)(long)ctl_port);
+  say("wifi/1 served: wifi, wifirx, wifictl (the scan; no join yet)");
+}
+
+/* the main thread's: a scan asked, done */
+static void do_asked(void)
+{
+  int r;
+  pthread_mutex_lock(&qlock);
+  r = op_scan == 1;
+  pthread_mutex_unlock(&qlock);
+  if (!r) return;
+  r = lmac_scan();
+  pthread_mutex_lock(&qlock);
+  op_result = r;
+  op_scan = 2;
+  pthread_cond_broadcast(&op_done);
+  pthread_mutex_unlock(&qlock);
+}
+
 int main(void)
 {
   uint64_t bar;
@@ -1317,11 +1867,13 @@ int main(void)
   stop_device();
   if (start_hw() < 0) return 1;
   if (init_hw() < 0) { say("the RT firmware's start failed"); stop_device(); return 1; }
-  say("stage 1 done: the scan next (mynos-gx3x.8)");
-  for (;;) {                                    /* (the firmware's notifications, logged) */
+  if (lmac_scan() == 0) say_networks();       /* (the first, for the trace) */
+  start_services();
+  for (;;) {                                    /* the firmware's notifications, the scans asked */
     rx_poll();
     if (check_errors() < 0) break;
-    mynos_sleep(100000);
+    do_asked();
+    mynos_sleep(20000);
   }
   stop_device();
   return 1;

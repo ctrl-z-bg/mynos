@@ -12,7 +12,7 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 all: iwmd
 
 iwmd: iwmd.o ../../mynos-lib/lib/libmynos.a
-	$(CC) iwmd.o -o $@ $(LDFLAGS)
+	$(CC) iwmd.o -o $@ -lpthread $(LDFLAGS)
 
 %.o: %.c iwmreg.h iwmcompat.h
 	$(CC) $(CFLAGS) -c $< -o $@
