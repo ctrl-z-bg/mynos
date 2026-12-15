@@ -53,17 +53,21 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 
 # the sound (the 128K's AY; all in the audio bank): the fight's theme;
 # the Minotaur's tell of each attack (the charge's roar, the fist's
-# snort, the kick's stamp: the player hears which comes); the roar a
-# bull's bellow, about a second, low, swelling, sagging, rough (Knossos
+# snort, the kick's stamp: the player hears which comes; the charge's
+# snort, his puff, before its roar); the snort a puff of breath (the
+# owner's, 2026-12-15: swelling in, the AY's darkest noise); the roar a
+# bull's bellow, about a second, low, swelling, sagging, growling (the
+# owner's of 2026-12-15: its pitch a third apart from step to step, its
+# volume fluttering, the same 52 steps and bytes) (Knossos
 # sounds it in the labyrinth too, softer the farther he is: sound roar
 # volume n); his cry when struck; Theseus's "uh" when struck; the ting
 # of Theseus's parry (strike now); the clang of a blow on the
 # Minotaur's guard
 song duel_m = mml "duel/sound/duel.mml" packed bank auto
-sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 15, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1006, 936, 1014, 922, 987, 896, 975, 906, 1004, 943, 1034, 954, 1024, 930, 1000, 920, 1012, 951, 1051, 983, 1064, 975, 1042, 952, 1034, 966, 1067, 1007, 1100, 1021, 1093, 1000, 1072, 994, 1087, 1028, 1129, 1063, 1145, 1057, 1125, 1037, 1120, 1054, 1155, 1097, 1191, 1114, 1186, 1095, 1168] bank auto
+sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1183, 936, 1217, 922, 1199, 896, 1165, 906, 1178, 943, 1226, 954, 1240, 930, 1209, 920, 1196, 951, 1236, 983, 1278, 975, 1268, 952, 1238, 966, 1256, 1007, 1309, 1021, 1327, 1000, 1300, 994, 1292, 1028, 1336, 1063, 1382, 1057, 1374, 1037, 1348, 1054, 1370, 1097, 1426, 1114, 1448, 1095, 1424] bank auto
 sfx cry = tone volume [15, 15, 14, 14, 13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [380, 400, 420, 450, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840] bank auto
 sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 640, 680, 720, 760] bank auto
-sfx snort = tone volume [10, 13, 14, 12, 9, 6, 3, 0] period [24, 25, 26, 27, 28, 29, 30, 31] noise bank auto
+sfx snort = tone volume [3, 6, 9, 11, 12, 10, 6, 2] period [31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 sfx stamp = tone volume [15, 13, 10, 7, 4, 2, 0] period [900, 950, 1000, 1050, 1100, 1150, 1200] bank auto
 sfx ting = tone volume [15, 15, 14, 13, 12, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [60, 60, 59, 59, 58, 58, 57, 57, 56, 56, 55, 55, 54, 54, 53, 53, 52, 52] bank auto
 sfx clang = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [2, 2, 3, 3, 4, 4, 5, 5, 6] noise bank auto
@@ -538,7 +542,7 @@ actor Beast bank 4:
             else: tick()
             if blow == MID and fi != puffed:
                 puffed = fi                  # (the charge's snort, his frames')
-                puff(vase.blank)
+                snorted()
             if fi >= wind:
                 border black
                 rate = 2
@@ -632,15 +636,16 @@ actor Beast bank 4:
             wind = 2
             play(M_KICK_A, M_KICK_N, tell(), false)
 
-    # the charge: he paws the ground (a long tell, a roar), then rushes in
-    # at the chest; either parry stops it, raised in time (TIMELY)
+    # the charge: he paws the ground (a long tell: his snort with the
+    # puff, the roar as its cloud forms: snorted), then rushes in at the
+    # chest; either parry stops it, raised in time (TIMELY)
     proc charge():
         landed = false
         st = S_WIND
         blow = MID
         wind = 3
         t = HOLDS[wise]
-        sound roar priority 1
+        sound snort priority 1
         border magenta
         play(M_CHARGE_A, M_CHARGE_N, tell() + 4, false)
         puffed = 0                       # his snort (puff)
@@ -870,6 +875,13 @@ proc vase_cell(c: u8, r: u8, t: u8):
         add hl,de
         ld a,{t}
         ld (hl),a
+
+# the charge's puff by his frame, and as its cloud forms (frame 1) the
+# roar (the snort heard with the puff: the owner's, 2026-12-15); in the
+# main page (bank 4's bytes)
+proc snorted():
+    puff(vase.blank)
+    if beast.fi == 1: sound roar priority 1
 
 # the Minotaur's snort as he paws the ground before the charge (the
 # owner's, mynos-4zav.33): the vase's puff tiles in the cell before his
