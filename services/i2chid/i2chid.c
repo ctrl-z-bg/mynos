@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -301,6 +302,7 @@ static void keep(struct lay * l) {
 #define MAXF 8
 static int nf, f_tip[MAXF], f_cid[MAXF], f_cids[MAXF], f_x[MAXF], f_y[MAXF], f_xs, f_ys;
 static int f_conf[MAXF];                      /* its Confidence bit (-1: none): 0, a palm (the pad says) */
+static int cc_off = -1, cc_size;              /* the report's Contact Count: the fingers in it that count */
 
 static void fingers(const unsigned char * p, int len, int rid)
 {
@@ -328,6 +330,7 @@ static void fingers(const unsigned char * p, int len, int rid)
           int u = i < nu ? usages[i] : nu ? usages[nu - 1] : umin + i, at = off + i * size;
           if ((v & 1) || id != rid) continue;
           if (page == 0x0D && u == 0x47) conf = at;  /* (before its tip, or after: below) */
+          else if (page == 0x0D && u == 0x54) { cc_off = at; cc_size = size; }
           else if (page == 0x0D && u == 0x42 && nf < MAXF) {
             f_tip[nf] = at; f_cid[nf] = -1; f_x[nf] = f_y[nf] = -1; f_conf[nf] = conf; conf = -1; nf++;
           }
@@ -452,7 +455,15 @@ static int last_x = -1, last_y = -1, shown;
 static int t_n, t_cid[MAXF], t_x[MAXF], t_y[MAXF];    /* the fingers down, last report */
 static int acc_x, acc_y, last_b;                       /* (what a move left: 256ths of a pixel) */
 static int scroll_acc, scrolling;                      /* (the two fingers' move, not a notch yet) */
-static unsigned int st_moves, st_notches, st_palms, st_jumps;   /* (said every 10 s, for the trace) */
+static unsigned int st_moves, st_notches, st_palms, st_jumps, st_taps;   /* (said every 10 s, for the trace) */
+static int tap_n, tap_max, tap_moved;
+static long long tap_start;
+static long long now_ms(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
 /* the pointer's speed: pixels a unit of the pad's, in 256ths, from 0.25
    for a slow finger to 2 for a fast one (by its move in one report, about
    10 ms); a notch of the wheel each 50 units (3 mm on the Y11's pad) */
@@ -508,10 +519,16 @@ static void handle(const unsigned char * r, int len)
   if (nf > 0) {
     int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0, matched = 0, sy = 0;
     int mdy[MAXF], mdx[MAXF], palms = 0;
-    for (i = 0; i < nf; i++) {
+    int count = cc_off >= 0 ? bits(r, len, cc_off, cc_size, 0) : nf, seen;
+    if (count > nf) count = nf;
+    for (i = 0; i < count; i++) {               /* (the slots past the count: stale, the Y11's pad
+                                                   keeps an old finger there, its tip set: the
+                                                   pointer flew between the two) */
       if (!bits(r, len, f_tip[i], 1, 0)) continue;
       if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) { palms++; continue; }   /* (a palm) */
       cid[n] = f_cid[i] >= 0 ? bits(r, len, f_cid[i], f_cids[i], 0) : i;
+      for (seen = 0; seen < n && cid[seen] != cid[n]; seen++) ;
+      if (seen < n) continue;                   /* (a contact once) */
       fx[n] = bits(r, len, f_x[i], f_xs, 0);
       fy[n] = bits(r, len, f_y[i], f_ys, 0);
       n++;
@@ -528,6 +545,26 @@ static void handle(const unsigned char * r, int len)
     for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; }
     t_n = n;
     if (palms) st_palms++;
+    /* a tap: one finger (or two) down and up within 180 ms, hardly moved
+       (40 units, 2.5 mm), no click pressed: the left button (two: the
+       right one), pressed and let go */
+    {
+      long long t = now_ms();
+      if (n > 0 && tap_n == 0 && !b) { tap_start = t; tap_moved = 0; }
+      if (n > tap_max) tap_max = n;
+      if (b) tap_max = 9;                       /* (a real click: no tap) */
+      if (n > 0 && matched) tap_moved += best > 0 ? best : 0;
+      if (n == 0 && tap_n > 0) {
+        if (tap_max <= 2 && t - tap_start <= 180 && tap_moved <= 40) {
+          int tb = tap_max == 2 ? 2 : 1;
+          send_pointer(0, 0, tb, 0);
+          send_pointer(0, 0, 0, 0);
+          st_taps++;
+        }
+        tap_max = 0;
+      }
+      tap_n = n;
+    }
     if (n != 2 || b) { scroll_acc = 0; scrolling = 0; }
     if (!n) acc_x = acc_y = 0;
     /* two fingers: the wheel, once both move the same way up or down (as
@@ -606,7 +643,8 @@ static int hid_init(void)
     say("a digitizer: report %d, X at %d (%d bits), Y at %d, the tip at %d, %d buttons",
         m_id, m_x, m_xs, m_y, m_tip, m_nbtn);
     fingers(rdesc, rd_len, digi.id);
-    say("its fingers: %d, each its tip, contact id, X and Y%s", nf, nf && f_conf[0] >= 0 ? ", its confidence (palms told)" : "");
+    say("its fingers: %d, each its tip, contact id, X and Y%s%s", nf, nf && f_conf[0] >= 0 ? ", its confidence (palms told)" : "",
+        cc_off >= 0 ? ", the contact count" : "");
   }
   if (!mouse.ok && !digi.ok) { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
   /* a precision touchpad: asked to be a mouse (SET_REPORT, the feature
@@ -671,9 +709,9 @@ int main(void)
           if (per_id[k]) at += snprintf(ids + at, sizeof ids - at, "%d:%u ", k, per_id[k]);
         ids[at] = 0;
         say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s; pointer moves %u, wheel notches %u, "
-            "reports with a palm %u, jumps not followed %u", polls, lows, reads, empty, ids, st_moves, st_notches,
-            st_palms, st_jumps);
-        st_moves = st_notches = st_palms = st_jumps = 0;
+            "reports with a palm %u, jumps not followed %u, taps %u", polls, lows, reads, empty, ids, st_moves, st_notches,
+            st_palms, st_jumps, st_taps);
+        st_moves = st_notches = st_palms = st_jumps = st_taps = 0;
         polls = lows = reads = empty = 0;
         rounds++;
       }
