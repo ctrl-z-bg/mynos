@@ -701,10 +701,13 @@ void __mem_userSegfault(vaddr_t addr) {
   if (fault_lr) {
     unsigned long fp = fault_fp, link[2];
     int i;
-    printk(", called from ");
+    /* (the link register: the last call's return, its caller's if the
+       function called nothing yet; then the frames' return addresses) */
+    printk(", lr ");
     print_ulong_hex(fault_lr);
+    printk(", callers");
     for (i = 0; i < 3 && fp && !(fp & 15) && copy_from_user(link, (void *)fp, sizeof link) == 0 && link[1]; i++) {
-      printk(" < ");
+      printk(" ");
       print_ulong_hex(link[1]);
       if (link[0] <= fp) break;                 /* (the chain only goes up the stack) */
       fp = link[0];
