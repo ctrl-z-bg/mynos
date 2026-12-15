@@ -221,8 +221,8 @@ static void tpz(unsigned int * w, int * n, int src, int dst)
     scale = (1 << 16) + 1;
     recip = (1 << 16) - 1;
   }
-  w[(*n)++] = scale & 0xffffff;
-  w[(*n)++] = recip;
+  w[(*n)++] = (scale << 8) & 0x1fffff00u;          /* SCALER_TPZ0_SCALE, bits 28-8; phase 0 */
+  w[(*n)++] = recip & 0xffff;                      /* SCALER_TPZ1_RECIP, bits 15-0 */
 }
 
 /* layer [i]'s element at word [at] of the list; its length */
@@ -240,7 +240,8 @@ static int element(unsigned int at, int i, struct layer * l)
   off[2] = l->p.plane[2] + (unsigned long)(l->sy / 2) * l->p.pitch[2] + l->sx / 2;
   w[n++] = 0;                                      /* control 0: below */
   w[n++] = (unsigned)l->dy << 16 | (unsigned)l->dx;
-  w[n++] = 1u << 19 | 0 << 20 | 0xfff << 4;        /* the CSC on: BT.601 limited; opaque */
+  w[n++] = 1u << 19 | (unsigned)(l->p.colours >= 0 && l->p.colours < 6 ? l->p.colours : 0) << 20
+           | 0xfff << 4;                           /* the CSC on, its table; opaque */
   w[n++] = (unsigned)(l->dh - 1) << 16 | (unsigned)(l->dw - 1);
   w[n++] = (unsigned)(l->sh - 1) << 16 | (unsigned)(l->sw - 1);
   w[n++] = 0xc0c0c0c0;                             /* context */

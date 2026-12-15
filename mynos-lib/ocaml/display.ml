@@ -53,7 +53,7 @@ type _ request =
   | Screen_off : unit request
   | Video_layer : int * (int * int) * (int * int) -> int request
   | Video_frames : (int * int) * (int * int) -> (int * int) request
-  | Video_show : int * int -> unit request
+  | Video_show : int * int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -68,7 +68,7 @@ let video_layer_args =
 let video_frames_args =
   Wire.(pair (pair (field "token" int) (field "width" int)) (pair (field "height" int) (field "slots" int)))
 let video_frames_reply = Wire.(pair (field "pitch" int) (field "frame" int))
-let video_show_args = Wire.(pair (field "token" int) (field "slot" int))
+let video_show_args = Wire.(triple (field "token" int) (field "slot" int) (field "colours" int))
 let put_args = Wire.(pair window_f
                        (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
                                                size_codec (field "pixels" string)))))
@@ -234,7 +234,8 @@ module Protocol = struct
          video_show; the processor's caches cleaned first (the controller reads the memory)."
         video_frames_args video_frames_reply;
       request 33 "video_show"
-        "The layer shows that picture, from the next frame of the screen."
+        "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, \
+         1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)."
         video_show_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
@@ -276,7 +277,7 @@ module Protocol = struct
     | Screen_off -> case 30
     | Video_layer (i, xy, wh) -> case 31; Wire.write w video_layer_args (i, xy, wh)
     | Video_frames (a, b) -> case 32; Wire.write w video_frames_args (a, b)
-    | Video_show (t, k) -> case 33; Wire.write w video_show_args (t, k)
+    | Video_show (t, k, c) -> case 33; Wire.write w video_show_args (t, k, c)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -315,7 +316,7 @@ module Protocol = struct
     | 30 -> Request Screen_off
     | 31 -> let i, xy, wh = Wire.read r video_layer_args in Request (Video_layer (i, xy, wh))
     | 32 -> let a, b = Wire.read r video_frames_args in Request (Video_frames (a, b))
-    | 33 -> let t, k = Wire.read r video_show_args in Request (Video_show (t, k))
+    | 33 -> let t, k, c = Wire.read r video_show_args in Request (Video_show (t, k, c))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
