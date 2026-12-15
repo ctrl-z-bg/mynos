@@ -46,6 +46,7 @@ type rzx_play = {
    its fetches, its port values: the file's layout), this frame's *)
 type rzx_rec = {
   snap : string;
+  start_ft : int;                       (* the T-states into the frame at its start *)
   frames_data : Buffer.t;
   mutable nframes : int;
   mutable rfetched : int;
@@ -311,6 +312,13 @@ let frame_over t =
 (* the recording played out: the live machine's bus, keys and timing again *)
 let rzx_stop t p = p.active <- false; Z80.set_bus t.z (base_bus t)
 
+(* a recording's frame ended: its fetches, its port values *)
+let rec_frame r =
+  let ins = Buffer.contents r.rins in
+  let w16 v = Buffer.add_char r.frames_data (Char.unsafe_chr (v land 0xFF)); Buffer.add_char r.frames_data (Char.unsafe_chr ((v lsr 8) land 0xFF)) in
+  w16 r.rfetched; w16 (String.length ins); Buffer.add_string r.frames_data ins;
+  r.nframes <- r.nframes + 1; r.rfetched <- 0; Buffer.clear r.rins
+
 (* the frame's end: its picture, the next frame begun (an RZX's: its next
    frame's, the interrupt at its start, its T-state 0) *)
 let end_frame t =
@@ -322,18 +330,14 @@ let end_frame t =
        if p.first_off < 0 then p.first_off <- p.fi
      end;
      p.fi <- p.fi + 1; p.fetched <- 0; p.inp <- 0;
-     t.ft <- 0;
+     (* the next frame's T-state: what the frame ran past its length, as
+        the live machine carries it (the interrupt's window shorter by it:
+        after an EI it may be missed); a frame shorter here (a recording of
+        a machine with contention): 0 *)
+     t.ft <- (if t.ft >= t.flen then t.ft - t.flen else 0);
      if p.fi >= Array.length p.rec_frames then rzx_stop t p
    | _ -> t.ft <- t.ft - t.flen);
-  (* a recording's frame: its fetches, its port values (the same as the
-     frame before's: 65535, the format's repeat) *)
-  (match t.recording with
-   | Some r ->
-     let ins = Buffer.contents r.rins in
-     let w16 v = Buffer.add_char r.frames_data (Char.unsafe_chr (v land 0xFF)); Buffer.add_char r.frames_data (Char.unsafe_chr ((v lsr 8) land 0xFF)) in
-     w16 r.rfetched; w16 (String.length ins); Buffer.add_string r.frames_data ins;
-     r.nframes <- r.nframes + 1; r.rfetched <- 0; Buffer.clear r.rins
-   | None -> ());
+  (match t.recording with Some r -> rec_frame r | None -> ());
   t.frame <- t.frame + 1;
   t.int_taken <- false;
   keys_frame t
@@ -345,16 +349,26 @@ let render t =
 (* one instruction, and what comes with it: the tape's trap; or the
    interrupt taken while /INT lasts, alone: the handler's first
    instruction is the next step, so that a breakpoint on 0x0038 sees it *)
+(* (RZX, as Fuse has it: a recording's frame ends where an interrupt is
+   taken, so one taken late, after an EI, ends one more: a "retriggered"
+   frame, a few fetches; a replay offers each frame's interrupt once, at
+   its start, and not again in it: the next frame, a retriggered one,
+   brings it) *)
 let one t =
   let z = t.z in
   let n = if not t.int_taken && t.ft < t.ilen then Z80.interrupt z 0xFF else 0 in
-  if n > 0 then begin t.int_taken <- true; t.ft <- t.ft + n end
-  else (match t.tape with
+  if n > 0 then begin
+    t.int_taken <- true; t.ft <- t.ft + n;
+    (match t.recording with Some r when r.rfetched > 0 -> rec_frame r | _ -> ())
+  end else begin
+    (match t.rzx with Some p when p.active && not t.int_taken -> t.int_taken <- true | _ -> ());
+    match t.tape with
    | Some tape when Z80.get z Z80.PC = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) ->
      if Tape.trap tape z t.direct.Z80.write
      then t.ft <- t.ft + 10
      else t.ft <- t.ft + Z80.step z
-   | _ -> t.ft <- t.ft + Z80.step z)
+   | _ -> t.ft <- t.ft + Z80.step z
+  end
 
 let run_fast t =
   (match t.rzx with
@@ -506,6 +520,7 @@ let rec load_data t name ext data =
     let p = { rec_frames = r.frames; creator = r.creator; fi = 0; fetched = 0; inp = 0; misses = 0; unread = 0; first_off = -1;
               active = Array.length r.frames > 0 } in
     t.rzx <- Some p;
+    if r.tstates < t.flen then t.ft <- r.tstates;
     if p.active then Z80.set_bus t.z (rzx_bus t p);
     Printf.sprintf "recording %s (%s): %d frames from its %s" name r.creator (Array.length r.frames) what
   | _ -> load_file_data t name ext data
@@ -590,7 +605,7 @@ let save_state t file =
    it is still to come (the instructions till then not recorded) *)
 let rzx_record t =
   while not t.int_taken && t.ft < t.ilen do one t done;
-  let r = { snap = z80_data t; frames_data = Buffer.create 65536; nframes = 0; rfetched = 0; rins = Buffer.create 64 } in
+  let r = { snap = z80_data t; start_ft = t.ft; frames_data = Buffer.create 65536; nframes = 0; rfetched = 0; rins = Buffer.create 64 } in
   t.recording <- Some r;
   Z80.set_bus t.z (base_bus t)
 
@@ -619,8 +634,8 @@ let rzx_record_save t file =
     (* the snapshot: not external, not packed, a .z80 *)
     u8 0x30; u32 (17 + String.length r.snap); u32 0; Buffer.add_string b "z80\000"; u32 (String.length r.snap);
     Buffer.add_string b r.snap;
-    (* the input: its frames, the T-states at its start (0), not packed *)
-    u8 0x80; u32 (18 + Buffer.length r.frames_data); u32 r.nframes; u8 0; u32 0; u32 0;
+    (* the input: its frames, the T-states into the frame at its start, not packed *)
+    u8 0x80; u32 (18 + Buffer.length r.frames_data); u32 r.nframes; u8 0; u32 r.start_ft; u32 0;
     Buffer.add_buffer b r.frames_data;
     let oc = open_out_bin file in
     Buffer.output_buffer oc b;

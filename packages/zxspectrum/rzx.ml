@@ -9,6 +9,7 @@ type t = {
   creator : string;
   snapshot : (string * string) option;
   frames : frame array;
+  tstates : int;
 }
 
 let u8 s i = Char.code s.[i]
@@ -49,7 +50,7 @@ let frames_of data n =
 
 let read s =
   if String.length s < 10 || String.sub s 0 4 <> "RZX!" then failwith "not an RZX (no RZX! signature)";
-  let creator = ref "" and snapshot = ref None and frames = ref [] and done_ = ref false in
+  let creator = ref "" and snapshot = ref None and frames = ref [] and done_ = ref false and tstates = ref (-1) in
   let pos = ref 10 in
   while not !done_ && !pos + 5 <= String.length s do
     let id = u8 s !pos and len = u32 s (!pos + 1) in
@@ -69,10 +70,11 @@ let read s =
        end
      | 0x80 ->
        let n = u32 s (b + 5) and flags = u32 s (b + 14) in
+       if !tstates < 0 then tstates := u32 s (b + 10);
        if flags land 1 <> 0 then failwith "RZX: its frames are encrypted (protected)";
        let data = unpack "frames" flags (String.sub s (b + 18) (len - 18)) in
        frames := frames_of data n :: !frames
      | _ -> ());
     pos := b + len
   done;
-  { creator = !creator; snapshot = !snapshot; frames = Array.concat (List.rev !frames) }
+  { creator = !creator; snapshot = !snapshot; frames = Array.concat (List.rev !frames); tstates = max 0 !tstates }

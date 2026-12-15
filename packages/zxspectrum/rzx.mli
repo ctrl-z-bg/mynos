@@ -15,6 +15,7 @@ type t = {
   creator : string;                     (** the recording emulator's name and version *)
   snapshot : (string * string) option;  (** its extension (lower case: "z80", "sna", "szx"), its bytes *)
   frames : frame array;                 (** the first input block's and those after it, up to another snapshot *)
+  tstates : int;                        (** the T-states into the frame at its start (the first input block's) *)
 }
 
 val read : string -> t
