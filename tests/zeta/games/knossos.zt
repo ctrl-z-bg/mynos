@@ -1350,7 +1350,7 @@ proc land(k: u8) bank 4:
     sound rumble priority 1
     if hero.wz < 12 and on(cx * 16, cy * 16, 16):
         say(M_STONE)
-        sound uh priority 3
+        sound aargh priority 3
         border white
         hero.knock()
         return
