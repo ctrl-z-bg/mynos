@@ -679,6 +679,13 @@ static int copy_user_fixup(unsigned long * frame) {
 
 /* the instruction of the fault being handled, for the message */
 static unsigned long fault_ip;
+#ifdef __aarch64__
+/* and, a process's (AArch64), its callers: the link register and the
+   frame chain (x29: the caller's frame, then the return address), so
+   that a fault inside the C library (free, on a heap overwritten:
+   mynos-s3ui) says who called it */
+static unsigned long fault_lr, fault_fp;
+#endif
 
 void __mem_userSegfault(vaddr_t addr) {
   printk("process ");
@@ -690,6 +697,20 @@ void __mem_userSegfault(vaddr_t addr) {
     print_ulong_hex(fault_ip);
     print_char(')');
   }
+#ifdef __aarch64__
+  if (fault_lr) {
+    unsigned long fp = fault_fp, link[2];
+    int i;
+    printk(", called from ");
+    print_ulong_hex(fault_lr);
+    for (i = 0; i < 3 && fp && !(fp & 15) && copy_from_user(link, (void *)fp, sizeof link) == 0 && link[1]; i++) {
+      printk(" < ");
+      print_ulong_hex(link[1]);
+      if (link[0] <= fp) break;                 /* (the chain only goes up the stack) */
+      fp = link[0];
+    }
+  }
+#endif
   print_char('\n');
   killProcess(SIGNAL_STATUS(SIGSEGV));
   sched();         /* switches to another process, never returns */
@@ -749,6 +770,11 @@ static void deniedAccess(vaddr_t addr, uint32_t errcode, unsigned long * frame, 
 void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame) {
   pte_t * pte;
   fault_ip = frame[ARCH_FRAME_IP];
+#ifdef __aarch64__
+  /* (a process's fault: EL0 in SPSR's M[3:0]) */
+  fault_lr = (frame[33] & 15) == 0 ? frame[30] : 0;
+  fault_fp = fault_lr ? frame[29] : 0;
+#endif
 
 #ifdef DEBUG
   print_char('\n');
