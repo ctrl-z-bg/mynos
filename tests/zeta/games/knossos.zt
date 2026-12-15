@@ -101,7 +101,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
-# expect peek: rv_mus_att+2 6
+# expect peek: rv_mus_att+2 3
 # scenario: near
 # Next to his chamber (room 34: one room from him), his call louder.
 # frames: 200
@@ -899,14 +899,16 @@ proc nearness() bank 4:
     # thread runs out (the owner's counterpoint, mynos-4zav.28 and .32:
     # the time spent in the labyrinth makes Theseus uneasy; not where he
     # is, nor how near the Minotaur: no guide to him): by 0 to 7, the
-    # spool's rooms spent of those it had; from the courtyard's (the bass
-    # 10, the heartbeat 9) up to full, the lyre down to 8: the bass over
-    # it past a third of the thread
+    # spool's rooms spent of those it had; the bass and the heartbeat from
+    # the courtyard's 12 up to full by three sevenths of the thread, the
+    # lyre down to 10 (15, 15, 14, 13, 12, 12, 11, 10: the owner's mix of
+    # 2026-12-15, heard at the entrance, the middle and deep in)
     let full: u16 = u16(cell[ENTRANCE] & UNSEEN) + 1 + ROAM
     let d: u8 = u8((u16(7) * (full - u16(spool))) // full)
-    music volume 15 - d channel 0
-    music volume 10 + d if d < 5 else 15 channel 1
-    music volume 9 + d if d < 6 else 15 channel 2
+    music volume 15 - ((d * 3) >> 2) channel 0
+    let v: u8 = 12 + d if d < 3 else 15
+    music volume v channel 1
+    music volume v channel 2
     # his call soon only if none is coming (the first rooms): not at each
     # doorway, a guide to him (the owner's)
     if next_call - ticks > CALL + 200: next_call = ticks + 60
@@ -1103,8 +1105,8 @@ proc new_game() bank 0:
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
     music volume 15
-    music volume 10 channel 1               # the tune as at the entrance (nearness)
-    music volume 9 channel 2
+    music volume 12 channel 1               # the tune as at the entrance (nearness)
+    music volume 12 channel 2
     color light_yellow on black
     text center 13, "KNOSSOS"
     color white on black
