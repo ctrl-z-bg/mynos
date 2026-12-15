@@ -8,19 +8,19 @@
 ;   bar 4   Dm          rest
 loop: yes
 
-A: T72 V11 O5 L8 @flute
+A: T72 V9 O5 L8 @flute
 A: A4. G F4 E D
 A: F4. E D4 C#4
 A: B-4. A G4 F E
 A: D2 R2
 
-B: T72 V9 O3 L2 @strings
+B: T72 V7 O3 L2 @strings
 B: D C
 B: <B- A>
 B: <G A>
 B: D1
 
-C: T72 V7 O4 L2 @pad
+C: T72 V5 O4 L2 @pad
 C: F1
 C: F E
 C: D E

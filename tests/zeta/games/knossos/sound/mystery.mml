@@ -10,19 +10,19 @@
 ;   bar 4   B flat, B
 loop: yes
 
-A: T96 V10 O4 L8 @harp
+A: T96 V9 O4 L8 @harp
 A: E G B >D#< B G E R
 A: F A >C E C< A F R
 A: E G B >D#< B G E G
 A: B-2 B2
 
-B: T96 V8 O3 L1 @pad
+B: T96 V7 O3 L1 @pad
 B: E
 B: F
 B: E
 B: E
 
-C: T96 V8 O6 L2 @bell
+C: T96 V7 O6 L2 @bell
 C: R B
 C: R >C<
 C: R <D#>
