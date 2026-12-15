@@ -66,7 +66,7 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 # of Theseus's parry on his shield (strike now: the owner's, 2026-12-15,
 # for a ting: a heavy knock, then a low ring, about 500 and 360 Hz
 # clashing, the shield deadening it, 15 steps, 9 bytes fewer); the thud
-# of a blow on the
+# (the owner's: on the AY's darkest noise, 31) of a blow on the
 # Minotaur's guard
 song duel_m = mml "duel/sound/duel.mml" packed bank auto
 sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1183, 936, 1217, 922, 1199, 896, 1165, 906, 1178, 943, 1226, 954, 1240, 930, 1209, 920, 1196, 951, 1236, 983, 1278, 975, 1268, 952, 1238, 966, 1256, 1007, 1309, 1021, 1327, 1000, 1300, 994, 1292, 1028, 1336, 1063, 1382, 1057, 1374, 1037, 1348, 1054, 1370, 1097, 1426, 1114, 1448, 1095, 1424] bank auto
@@ -75,7 +75,7 @@ sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 64
 sfx snort = tone volume [3, 6, 9, 11, 12, 10, 6, 2] period [31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 sfx grunt = tone volume [9, 14, 15, 13, 10, 6, 2] period [1300, 1625, 1330, 1665, 1365, 1715, 1430] bank auto
 sfx clang = tone volume [15, 15, 14, 12, 10, 8, 7, 6, 5, 4, 3, 2, 2, 1, 0] period [560, 500, 220, 311, 222, 314, 224, 316, 225, 319, 227, 321, 229, 324, 231] bank auto
-sfx thud = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [2, 2, 3, 3, 4, 4, 5, 5, 6] noise bank auto
+sfx thud = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 
 # the heights of a blow, and of a parry
 const HIGH = 1
