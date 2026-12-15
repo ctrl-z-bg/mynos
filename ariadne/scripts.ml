@@ -562,6 +562,36 @@ let geometry_of s : Dom_api.geometry =
      the page's height, which needs one, apart (scrollHeight) *)
   let viewport () = let sx, sy = s.scroll and w, h = s.view in (sx, sy, w, h) in
   let page_height () = let page, _, _ = laid_out s in page.height in
+  (* a block box's scrolling area by a walk of its descendants: a small
+     one's, the tables of the page's boxes not made for it; and to check
+     the other way ({!Layout.extents}, ARIADNE_LAYOUT_CHECK) *)
+  let scroll_area_walked idx styles (n : Dom.node) =
+    let block id = Layout.laid_block idx id in
+    match block n.id, Style.get styles n with
+    | Some (r : Layout.rect), Some (st : Style.t) ->
+      let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+      let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
+      let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
+      let right = ref pw and bottom = ref ph in
+      let pad i = Layout.px st.padding.(i) ~of_:pw in
+      Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
+          if x != n then
+            (match Layout.element_box ~laid:true idx x with
+             | Some b ->
+               right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
+               (* (an in-flow child: the end padding after it, its
+                  negative margins counted, not its positive ones: those
+                  may collapse through) *)
+               (match x.parent, Style.get styles x with
+                | Some p, Some cs when p == n && (cs.position = Static || cs.position = Relative) ->
+                  let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
+                  right := max !right (b.rx + b.rw + m 1 + pad 1 - px0);
+                  bottom := max !bottom (b.ry + b.rh + m 2 + pad 2 - py0)
+                | _ -> ())
+             | None -> ());
+          true);
+      [ 0; 0; !right; !bottom; pw; ph ]
+    | _ -> [] in
   (* a scroll container's; another block box's, its scrolling area (its
      padding box with its descendants' boxes: CSSOM View's scrollWidth and
      scrollHeight of a box that does not scroll), its offsets 0; [] for an
@@ -571,33 +601,46 @@ let geometry_of s : Dom_api.geometry =
     match List.assoc_opt n.id page.Layout.scrollers with
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
-      (* (as laid out: before transforms) *)
-      let block id = Layout.laid_block idx id in
-      match block n.id, Style.get styles n with
-      | Some r, Some st ->
-        let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
-        let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
-        let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
-        let right = ref pw and bottom = ref ph in
-        let pad i = Layout.px st.padding.(i) ~of_:pw in
-        Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
-            if x != n then
-              (match Layout.element_box ~laid:true idx x with
-               | Some b ->
-                 right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
-                 (* (an in-flow child: the end padding after it, its
-                    negative margins counted, not its positive ones: those
-                    may collapse through) *)
-                 (match x.parent, Style.get styles x with
-                  | Some p, Some cs when p == n && (cs.position = Static || cs.position = Relative) ->
-                    let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
-                    right := max !right (b.rx + b.rw + m 1 + pad 1 - px0);
-                    bottom := max !bottom (b.ry + b.rh + m 2 + pad 2 - py0)
-                  | _ -> ())
-               | None -> ());
-            true);
-        [ 0; 0; !right; !bottom; pw; ph ]
-      | _ -> [] in
+      (match Hashtbl.find_opt idx.Layout.sizes n.id with
+       | Some l -> l
+       | None ->
+         let l =
+           if not (Layout.tables_made idx) && Layout.few_below n then scroll_area_walked idx styles n
+           else begin
+             (* (as laid out: before transforms) *)
+             match Layout.laid_block idx n.id, Style.get styles n with
+             | Some r, Some st ->
+               let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+               let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
+               let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
+               let pad i = Layout.px st.padding.(i) ~of_:pw in
+               let all = Layout.extents idx n in
+               let right = ref (if all.cr = min_int then pw else max pw (all.cr - px0))
+               and bottom = ref (if all.cb = min_int then ph else max ph (all.cb - py0)) in
+               (* (an in-flow child: the end padding after it, its negative
+                  margins counted, not its positive ones: those may collapse
+                  through) *)
+               let rec child = function
+                 | None -> ()
+                 | Some (x : Dom.node) ->
+                   (match Hashtbl.find_opt idx.extents_ x.id, Style.get styles x with
+                    | Some e, Some cs when e.er > min_int && (cs.position = Static || cs.position = Relative) ->
+                      let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
+                      right := max !right (e.er + m 1 + pad 1 - px0);
+                      bottom := max !bottom (e.eb + m 2 + pad 2 - py0)
+                    | _ -> ());
+                   child x.next in
+               child n.first_child;
+               [ 0; 0; !right; !bottom; pw; ph ]
+             | _ -> []
+           end in
+         if Layout.checking then begin
+           let w = scroll_area_walked idx styles n in
+           if w <> l then !Layout.on_check_fail (Printf.sprintf "the scrolling area of %s: %s, by a walk %s" (Dom.name n)
+                                                   (String.concat " " (List.map string_of_int l)) (String.concat " " (List.map string_of_int w)))
+         end;
+         Hashtbl.replace idx.sizes n.id l;
+         l) in
   let offset_parent (n : Dom.node) =
     let styles = styled_now s in
     match Style.get styles n with

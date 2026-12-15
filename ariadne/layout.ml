@@ -6202,9 +6202,16 @@ type tables = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
 (* (the tables made once they are worth it: a script that changes a style
    and reads one box, again and again, had them made of all the page's
    boxes for each; 8 ms of 22 on a list of 1500 rows, mynos-3a9g.89.8) *)
-type index = { ipage : page; mutable tables_ : tables option; mutable asked : int }
+(* how far right and down an element's boxes as laid out go ({!extents}):
+   its own box ([er], [eb]: {!element_box}'s), what it adds to the box of
+   an ancestor with none of its own ([ur], [ub]), the boxes below it in the
+   flat tree ([cr], [cb]); min_int: none *)
+type extent = { er : int; eb : int; ur : int; ub : int; cr : int; cb : int }
+type index = { ipage : page; mutable tables_ : tables option; mutable asked : int;
+               extents_ : (int, extent) Hashtbl.t;
+               sizes : (int, int list) Hashtbl.t }        (* the scrolling areas told to scripts, by element *)
 
-let index page = { ipage = page; tables_ = None; asked = 0 }
+let index page = { ipage = page; tables_ = None; asked = 0; extents_ = Hashtbl.create 1; sizes = Hashtbl.create 1 }
 
 (* [only]: of those nodes alone *)
 let make_tables ?only page =
@@ -6283,6 +6290,50 @@ let element_box ?(laid = false) idx (n : Dom.node) =
          | Some r when x != n -> acc := Some (match !acc with Some u -> union u r | None -> r); false
          | _ -> true));
     !acc
+
+(* [n]'s extent and, kept with the index, those of all below it, each node
+   looked at once a layout: Gmail reads scrollWidth and scrollHeight of
+   each ancestor of its recipients' field, up to the page's root, 470 times
+   a letter typed; a walk of the subtree at each was a third of a letter's
+   time on a Pi 400 (mynos-3a9g.157) *)
+let no_extent = { er = min_int; eb = min_int; ur = min_int; ub = min_int; cr = min_int; cb = min_int }
+let extents idx (n : Dom.node) =
+  let known (x : Dom.node) = Hashtbl.find_opt idx.extents_ x.id in
+  match known n with
+  | Some e -> e
+  | None ->
+    let t = tables idx in
+    (* (the open elements' children so far: what they add to a box, their
+       boxes and those below) *)
+    let open_ = Stack.create () and last = ref no_extent in
+    let tell (e : extent) =
+      last := e;
+      match Stack.top_opt open_ with
+      | Some a -> a := { !a with ur = max !a.ur e.ur; ub = max !a.ub e.ub;
+                                 cr = max !a.cr (max e.er e.cr); cb = max !a.cb (max e.eb e.cb) }
+      | None -> () in
+    Nodes.flat_walk n
+      ~enter:(fun x -> if known x <> None then false else (Stack.push (ref no_extent) open_; true))
+      ~leave:(fun x -> match known x with
+          | Some e -> tell e
+          | None ->
+            let a = !(Stack.pop open_) in
+            let ir, ib = match Hashtbl.find_opt t.uinline x.id with Some r -> (r.rx + r.rw, r.ry + r.rh) | None -> (min_int, min_int) in
+            let e = match (match Hashtbl.find_opt t.ublocks x.id with Some r -> Some r | None -> Hashtbl.find_opt t.blocks x.id) with
+              | Some r ->
+                let er = r.rx + r.rw and eb = r.ry + r.rh in
+                { a with er; eb; ur = max ir er; ub = max ib eb }
+              | None -> let er = max ir a.ur and eb = max ib a.ub in { a with er; eb; ur = er; ub = eb } in
+            if e <> no_extent then Hashtbl.replace idx.extents_ x.id e;
+            tell e);
+    !last
+
+(* whether [n]'s subtree is a few nodes: its boxes then found without the
+   tables, when those are not made yet *)
+let few_below (n : Dom.node) =
+  let rec go k (x : Dom.node) = if k <= 0 then 0 else List.fold_left go (k - 1) (Nodes.flat_children x) in
+  go (few + 1) n > 0
+let tables_made idx = idx.tables_ <> None
 
 (* what is under a point: the innermost element with a box there (an
    inline element's fragment, else a block) *)
