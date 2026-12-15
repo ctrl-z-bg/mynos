@@ -355,7 +355,12 @@ int mynos_hwinfoDir(char * out, int max);
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its
    physical address, size and pitch (bytes) in out[0..2], the kernel's
    text console no more drawn; op 1, the screen back to the console;
-   op 2, whether there is a screen. 0, or an error (elsewhere: always) */
+   op 2, whether there is a screen; op 3, a Pi 5's screen's width, height
+   and depth in out[0..2]; op 4, a Pi 5 whose firmware gave no screen:
+   the driver's own (it drives HDMI itself) at physical page w, h's top 16
+   bits its width, the bottom 16 its height, 32 bits a pixel: the console
+   drawn there, the screen ops 0 and 3 give. 0, or an error (elsewhere:
+   always) */
 int mynos_piScreen(int op, int w, int h, unsigned long * out);
 /* a Raspberry Pi's firmware (native call 105; drivers only): a property
    request of len bytes (up to 256: its size, a request code, the tags,
