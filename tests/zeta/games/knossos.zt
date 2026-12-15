@@ -650,9 +650,14 @@ var at_bones: bool = false                  # on a hero's bones (their close-up 
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
-const LEV_X = 17                            # a lever's place: out of the west wall, its cell 4
-const LEV_Y = 70
-const LEV_Z = 14
+# a lever's place: out of the west wall, its cell 4; drawn at (17, 70,
+# 14), but placed 6 back along the line of sight (x, y and z each 6 less:
+# the same pixels): its depth (x + y of its box's middle) 83, behind
+# Theseus wherever he pulls it from (87 and more; at 17, 70 it was 95,
+# drawn over him: the owner's) and still before its wall's block (80)
+const LEV_X = 11
+const LEV_Y = 64
+const LEV_Z = 8
 var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
