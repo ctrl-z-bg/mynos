@@ -69,6 +69,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 #include "hvs6.h"
+#include "hvs5.h"
 #include "vlayer.h"
 #include "hdmi6.h"
 
@@ -2138,6 +2139,7 @@ static void start_session(int w, int h)
     fb = pifb_map;
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
+    else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
