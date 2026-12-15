@@ -106,6 +106,21 @@ val load : t -> string -> string
     not read meanwhile. Played out, the live machine goes on. Another
     load, or a reset, ends it. *)
 
+val rzx_record : t -> unit
+(** From now on, a recording (an RZX): the machine as it is (a .z80; this
+    frame's interrupt taken first, if it is still to come: a replay's
+    frames begin just after theirs), then each frame's fetches and port
+    values, as [load] plays them back. A load or a reset ends it. *)
+
+val rzx_recorded : t -> int
+(** The frames recorded so far (0: none, or not recording). *)
+
+val rzx_record_save : t -> string -> unit
+(** The recording so far, as an .rzx (v0.13, nothing packed); the
+    recording goes on. [Failure] if none. *)
+
+val rzx_record_stop : t -> unit
+
 val rzx_report : t -> string option
 (** The recording played (or playing): its frames played of all, the port
     reads past a frame's values and the frames whose values were not all

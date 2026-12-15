@@ -284,10 +284,14 @@ let () =
     | _ ->
       b_room := -1;
       set_keys (if f mod 60 < 3 then "SPACE" else "") in
+  (* RZXOUT: recorded from frame RZXFROM on (1 by default; after the
+     POKES, which a replay cannot make) *)
+  let rzx_from = match env "RZXOUT", env "RZXFROM" with "", _ -> 0 | _, "" -> 1 | _, n -> int_of_string n in
   for f = 1 to frames do
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
+    if f = rzx_from then Spectrum.rzx_record m;
     run_frame ();
     watch f;
     if bot && f > 40 then bot_step f;
@@ -310,6 +314,10 @@ let () =
       (if !caught > 0 then Printf.sprintf " (the first in frame %d)" !caught_first else "");
   if env "SOUND" <> "" then
     Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
+  (* RZXOUT: the run recorded as an .rzx (from its first frame) *)
+  (match env "RZXOUT" with
+   | "" -> ()
+   | f -> Spectrum.rzx_record_save m f; Printf.printf "rzx: %d frames recorded in %s\n" (Spectrum.rzx_recorded m) f);
   (* an .rzx played: how far, how well (the recording kept to: 0 and 0) *)
   (match Spectrum.rzx_report m with Some r -> print_endline r | None -> ());
   (match env "WAV" with

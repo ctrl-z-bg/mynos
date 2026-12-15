@@ -42,6 +42,16 @@ type rzx_play = {
   mutable active : bool;
 }
 
+(* an RZX being recorded: its snapshot (.z80), the frames so far (each
+   its fetches, its port values: the file's layout), this frame's *)
+type rzx_rec = {
+  snap : string;
+  frames_data : Buffer.t;
+  mutable nframes : int;
+  mutable rfetched : int;
+  rins : Buffer.t;
+}
+
 type t = {
   mem : Bytes.t;
   z : Z80.t;
@@ -73,6 +83,7 @@ type t = {
   alias : int ref;                      (* 2 or 5 paged: its other place, 0x8000 or 0x4000; else 0 *)
   ay : Ay8910.t;                        (* a 128K's sound (a 48K's: never written) *)
   mutable rzx : rzx_play option;        (* a recording played (and played out: kept for rzx_report) *)
+  mutable recording : rzx_rec option;   (* a recording being made *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
@@ -195,7 +206,7 @@ let create ~rom =
             tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
-            port_7ffd = 0; paged = 0; alias; rzx = None;
+            port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   t
@@ -208,7 +219,9 @@ let reset t =
     Bytes.blit_string t.roms.(0) 0 t.mem 0 16384;
     Ay8910.reset t.ay
   end;
-  (match t.rzx with Some p when p.active -> p.active <- false; Z80.set_bus t.z t.direct | _ -> ());
+  (match t.rzx with Some p when p.active -> p.active <- false | _ -> ());
+  t.recording <- None;
+  Z80.set_bus t.z t.direct;
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
@@ -268,6 +281,20 @@ let rzx_bus t p =
                  d.Z80.input port
                end) }
 
+(* the bus while an RZX is recorded: the fetches counted, each port
+   read's value kept *)
+let rec_bus t r =
+  let d = t.direct in
+  { d with Z80.fetch = (fun a -> r.rfetched <- r.rfetched + 1; d.Z80.fetch a);
+           Z80.input = (fun port -> let v = d.Z80.input port in Buffer.add_char r.rins (Char.unsafe_chr v); v) }
+
+(* the bus under the watchpoints: a recording's played or made, or the direct one *)
+let base_bus t =
+  match t.rzx, t.recording with
+  | Some p, _ when p.active -> rzx_bus t p
+  | _, Some r -> rec_bus t r
+  | _ -> t.direct
+
 (* an RZX's frame over: its fetches done (halted, once the frame's
    interrupt was taken or its /INT is over, the rest of them: the CPU
    fetches HALT again till the next) *)
@@ -282,7 +309,7 @@ let frame_over t =
   | _ -> t.ft >= t.flen
 
 (* the recording played out: the live machine's bus, keys and timing again *)
-let rzx_stop t p = p.active <- false; Z80.set_bus t.z t.direct
+let rzx_stop t p = p.active <- false; Z80.set_bus t.z (base_bus t)
 
 (* the frame's end: its picture, the next frame begun (an RZX's: its next
    frame's, the interrupt at its start, its T-state 0) *)
@@ -298,6 +325,15 @@ let end_frame t =
      t.ft <- 0;
      if p.fi >= Array.length p.rec_frames then rzx_stop t p
    | _ -> t.ft <- t.ft - t.flen);
+  (* a recording's frame: its fetches, its port values (the same as the
+     frame before's: 65535, the format's repeat) *)
+  (match t.recording with
+   | Some r ->
+     let ins = Buffer.contents r.rins in
+     let w16 v = Buffer.add_char r.frames_data (Char.unsafe_chr (v land 0xFF)); Buffer.add_char r.frames_data (Char.unsafe_chr ((v lsr 8) land 0xFF)) in
+     w16 r.rfetched; w16 (String.length ins); Buffer.add_string r.frames_data ins;
+     r.nframes <- r.nframes + 1; r.rfetched <- 0; Buffer.clear r.rins
+   | None -> ());
   t.frame <- t.frame + 1;
   t.int_taken <- false;
   keys_frame t
@@ -348,8 +384,8 @@ let step t =
   else Frame_done
 
 let set_watch t w =
-  (* (over an RZX's bus while one plays) *)
-  let base = match t.rzx with Some p when p.active -> rzx_bus t p | _ -> t.direct in
+  (* (over an RZX's bus while one plays or is recorded) *)
+  let base = base_bus t in
   match w with
   | None -> Z80.set_bus t.z base
   | Some f ->
@@ -452,7 +488,9 @@ let put_image t im =
   Ula.invalidate t.ula
 
 let rec load_data t name ext data =
+  t.recording <- None;
   if ext <> ".rzx" then (match t.rzx with Some p when p.active -> rzx_stop t p | _ -> ());
+  Z80.set_bus t.z (base_bus t);
   match ext with
   | ".szx" ->
     let im = Snapshot.read_szx data t.z in
@@ -525,14 +563,17 @@ let load_state t file =
   (let mem, base = shown t in Ula.restart t.ula mem ~base ~flash:(flash t) ~tstate:t.ft);
   r
 
+(* the machine as a .z80 (a 128K's: its banks, paging, AY) *)
+let z80_data t =
+  let border = Ula.border t.ula in
+  if t.m128 then Snapshot.save_z80_128 t.z (bank t) ~port_7ffd:t.port_7ffd ~ay:(Ay8910.registers t.ay) ~ay_sel:0 ~border
+  else Snapshot.save_z80 t.z t.mem ~border
+
 let save_state t file =
   let border = Ula.border t.ula in
   let data = match ext file with
     | ".sna" -> Snapshot.save_sna t.z t.mem ~border
-    | ".z80" when t.m128 ->
-      let r = Ay8910.registers t.ay in
-      Snapshot.save_z80_128 t.z (bank t) ~port_7ffd:t.port_7ffd ~ay:r ~ay_sel:0 ~border
-    | ".z80" -> Snapshot.save_z80 t.z t.mem ~border
+    | ".z80" -> z80_data t
     | e -> failwith ("a state is a .z80 or .sna: " ^ e) in
   let oc = open_out_bin file in
   output_string oc data;
@@ -541,6 +582,49 @@ let save_state t file =
   let oc = open_out_bin (file ^ ".ft") in
   output_string oc (Printf.sprintf "%d %d" t.ft (if Z80.halted t.z then 1 else 0));
   close_out oc
+
+(* ---- recording an RZX ---- *)
+
+(* from now on: the machine as it is (a .z80), then its frames. A replay's
+   frames begin just after their interrupt: this frame's taken first, if
+   it is still to come (the instructions till then not recorded) *)
+let rzx_record t =
+  while not t.int_taken && t.ft < t.ilen do one t done;
+  let r = { snap = z80_data t; frames_data = Buffer.create 65536; nframes = 0; rfetched = 0; rins = Buffer.create 64 } in
+  t.recording <- Some r;
+  Z80.set_bus t.z (base_bus t)
+
+let rzx_recorded t = match t.recording with Some r -> r.nframes | None -> 0
+
+let rzx_record_stop t =
+  t.recording <- None;
+  Z80.set_bus t.z (base_bus t)
+
+(* the recording so far, as an .rzx (v0.13, nothing packed: the creator,
+   the snapshot, the input); the recording goes on *)
+let rzx_record_save t file =
+  match t.recording with
+  | None -> failwith "rzx: nothing recorded (rzx_record first)"
+  | Some r ->
+    let b = Buffer.create (Buffer.length r.frames_data + String.length r.snap + 64) in
+    let u8 v = Buffer.add_char b (Char.unsafe_chr (v land 0xFF)) in
+    let u16 v = u8 v; u8 (v lsr 8) in
+    let u32 v = u16 v; u16 (v lsr 16) in
+    Buffer.add_string b "RZX!"; u8 0; u8 13; u32 0;
+    (* the creator: its name (20 bytes, ASCIIZ), its version *)
+    u8 0x10; u32 29;
+    let name = "MyNOS zxspectrum" in
+    Buffer.add_string b name; Buffer.add_string b (String.make (20 - String.length name) '\000');
+    u16 1; u16 8;
+    (* the snapshot: not external, not packed, a .z80 *)
+    u8 0x30; u32 (17 + String.length r.snap); u32 0; Buffer.add_string b "z80\000"; u32 (String.length r.snap);
+    Buffer.add_string b r.snap;
+    (* the input: its frames, the T-states at its start (0), not packed *)
+    u8 0x80; u32 (18 + Buffer.length r.frames_data); u32 r.nframes; u8 0; u32 0; u32 0;
+    Buffer.add_buffer b r.frames_data;
+    let oc = open_out_bin file in
+    Buffer.output_buffer oc b;
+    close_out oc
 
 (* the Kempston joystick alone (its bits: right 1, left 2, down 4, up 8,
    fire 16), no key with it *)
