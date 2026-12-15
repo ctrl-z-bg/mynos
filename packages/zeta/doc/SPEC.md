@@ -1026,6 +1026,27 @@ sfx crash = beep noise frames 8 [ms 3]
   audio bank's trampolines; the flush maps that bank back).
   tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
+- **`noise [ … ]`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  tone and noise mixed, a step at a time: `period` the tone's (0: none
+  that step), the list after `noise` the noise's (0 to 31, 0: none). Its
+  bytes as a tone effect's, 3 a step (the noise period / 2 in the high
+  byte's top four bits, the flags byte's bit 1); the player sets the
+  channel's mixer each step (runtime/sfx.asm's SFXMIX, assembled only for
+  a program with one). On the 128K for now; not the start of an
+  `sfx … from K`. Knossos's ratchet: rusty clicks of noise, each with an
+  iron ring.
+- **`repeat N`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  it plays N times (1 to 4), its steps stored once: the count is in its
+  flags byte (bits 6-7, the times it plays again), so its bytes are the
+  same; the player starts it over at its end (runtime/sfx.asm's SFXREP,
+  assembled only for a program with one). On the 128K for now. Knossos's
+  ratchet: `… noise bank auto repeat 3`.
+- **`sfx N = S from K`** (built, 2026-12-15, mynos-4zav.53): the effect S
+  from its step K to its end, in S's own bytes (none of N's own: its
+  label K steps into S's table). The byte before step K is read as N's
+  flags byte, so not every step can start one: the compiler names those
+  that can. A `tone` or `beep` effect declared before it; not an ayFX
+  bank's. Knossos's cry is its roar from step 28.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).

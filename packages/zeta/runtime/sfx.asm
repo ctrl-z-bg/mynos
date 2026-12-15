@@ -199,12 +199,24 @@ rt_snd_mix:
 ;@ram rv_sfx_noise 1
 rt_sfx_vars:
 
+;@@ rt_sfx_rep
+;@ram rv_sfx_rep 1
+;@ram rv_sfx_start 2
+; an effect's repeats (sfx … repeat N, mynos-4zav.53): the times it plays
+; again (its flags' bits 6-7), and its first step
+rt_sfx_rep:
+
 ;@@ rt_sfx_play
 ;@deps rt_sfx_vars rt_snd_rec rt_sfx_release rt_snd_mix
 ;@if SNDATT
 ;@deps rt_sfx_vol
 ;@endif
-; HL = effect (flags byte, then volume/lo/hi per frame, 0xFF), B = priority,
+;@if SFXREP
+;@deps rt_sfx_rep
+;@endif
+; HL = effect (flags byte: bit 0 noise, bit 1 tone and noise mixed, bits
+; 6-7 the times it plays again; then volume/lo/hi per frame, 0xFF; mixed,
+; hi's bits 4-7 the noise period / 2, 0 none, a period 0 no tone), B = priority,
 ; C = channel. Replaces the playing effect only if B >= its priority.
 rt_sfx_play:
     ld a,(rv_sfx_on)
@@ -235,7 +247,20 @@ rt_sfx_play:
     ld a,(hl)
     inc hl
     ld (rv_sfx_ptr),hl
+;@if SFXREP
+    ld (rv_sfx_start),hl
+    ld d,a
+    rlca
+    rlca
+    and 3
+    ld (rv_sfx_rep),a
+    ld a,d
+;@endif
+;@if SFXMIX
+    and 3                   ; (bit 1: tone and noise, step by step)
+;@else
     and 1
+;@endif
     ld (rv_sfx_noise),a
     ld b,a
     call rt_snd_rec
@@ -250,6 +275,9 @@ rt_sfx_play:
 ;@if SNDATT
 ;@deps rt_sfx_vol
 ;@endif
+;@if SFXREP
+;@deps rt_sfx_rep
+;@endif
 ; one frame of the current effect (VBLANK)
 rt_sfx_update:
     ld a,(rv_sfx_on)
@@ -258,7 +286,19 @@ rt_sfx_update:
     ld hl,(rv_sfx_ptr)
     ld a,(hl)
     cp 0xFF
+;@if SFXREP
+    jr nz,.st
+    ld a,(rv_sfx_rep)       ; its end: again from its first step, if it repeats
+    or a
     jp z,rt_sfx_release
+    dec a
+    ld (rv_sfx_rep),a
+    ld hl,(rv_sfx_start)
+    ld a,(hl)
+.st:
+;@else
+    jp z,rt_sfx_release
+;@endif
     inc hl
     ld e,a
 ;@if SNDATT
@@ -283,6 +323,10 @@ rt_sfx_update:
     inc hl
     ld (rv_sfx_ptr),hl
     ld a,(rv_sfx_noise)
+;@if SFXMIX
+    cp 2
+    jr z,.mixed
+;@endif
     or a
     jr nz,.noise
     ld a,c
@@ -303,6 +347,75 @@ rt_sfx_update:
     ld a,e
     out (PSG_WR),a
     ret
+;@if SFXMIX
+; a mixed step (sfx … noise [ … ], mynos-4zav.53): E the tone period's low
+; byte, D its high (bits 0-3) and the noise period / 2 (bits 4-7); the
+; channel's tone on unless its period is 0, its noise on unless 0
+.mixed:
+    ld a,c
+    add a,a
+    out (PSG_ADDR),a
+    ld a,e
+    out (PSG_WR),a
+    ld a,c
+    add a,a
+    inc a
+    out (PSG_ADDR),a
+    ld a,d
+    and 15
+    out (PSG_WR),a
+    or e
+    ld b,0                  ; B: bit 0 the tone off, bit 1 the noise off
+    jr nz,.mt
+    inc b
+.mt:
+    ld a,d
+    and 0xF0
+    jr z,.mo
+    rrca
+    rrca
+    rrca                    ; the noise period
+    ld e,a
+    ld a,6
+    out (PSG_ADDR),a
+    ld a,e
+    out (PSG_WR),a
+    jr .mm
+.mo:
+    set 1,b
+.mm:
+    ld a,c                  ; (rt_snd_mix's bits: channel C's tone, its noise)
+    cp 2
+    ld a,4
+    jr z,.mb
+    ld a,c
+    inc a
+.mb:
+    ld e,a
+    add a,a
+    add a,a
+    add a,a
+    ld d,a
+    or e
+    cpl
+    ld h,a
+    ld a,7
+    out (PSG_ADDR),a
+    in a,(PSG_RD)
+    and h
+    and 0x3F
+    or 0x80
+    bit 0,b
+    jr z,.m1
+    or e
+.m1:
+    bit 1,b
+    jr z,.m2
+    or d
+.m2:
+    out (PSG_WR),a
+    ret
+;@endif
 
 ;@@ rt_sfx_release
 ;@deps rt_sfx_vars rt_snd_rec rt_snd_mix
