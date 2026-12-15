@@ -240,6 +240,35 @@ let key (c : complex) =
       | Some k -> k
       | None -> K_any
 
+(* the keys the cascade files a rule by (Style.build_index): Selector.key's,
+   and for a subject with no id, class or type, an attribute's name it
+   needs; else those of an :is() or :where() in it whose every selector's
+   subject has one (the rule may match an element that has one of them
+   alone). [] (any element): none such, a :not(), :has(), a state's
+   pseudo-class, a structural one, * alone; or an :is() of none *)
+type ikey = I_id of string | I_class of string | I_tag of string | I_attr of string
+
+let rec compound_keys (comp : simple list) =
+  match List.find_map (function Id i -> Some (I_id i) | _ -> None) comp with
+  | Some k -> [ k ]
+  | None ->
+    match List.find_map (function Class cl -> Some (I_class cl) | _ -> None) comp with
+    | Some k -> [ k ]
+    | None ->
+      match List.find_map (function Type t -> Some (I_tag t) | _ -> None) comp with
+      | Some k -> [ k ]
+      | None ->
+        match List.find_map (function Attr (a, _, _, _) -> Some (I_attr a) | _ -> None) comp with
+        | Some k -> [ k ]
+        | None ->
+          (* (each :is() or :where() tried: the first whose every branch is keyed) *)
+          let branches l =
+            let ks = List.map (fun (c : complex) -> compound_keys c.comps.(Array.length c.comps - 1)) l in
+            if l <> [] && List.for_all (fun k -> k <> []) ks then Some (List.sort_uniq compare (List.concat ks)) else None in
+          Option.value ~default:[] (List.find_map (function Is l | Where l -> branches l | _ -> None) comp)
+
+let index_keys (c : complex) = compound_keys c.comps.(Array.length c.comps - 1)
+
 (* the ancestor filter's keys: the tags, classes and ids that an element's
    ancestors must have for the selector to match it ("#id", ".class",
    "tag"); taken from the compounds joined to the right by a descendant or
