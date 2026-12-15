@@ -29,6 +29,7 @@ struct hvs6_picture {
   unsigned long plane[3];
   int pitch[3];
   int width, height;
+  int colours;                         /* 0 BT.601, 1 BT.709, 2 BT.2020; + 3: full range */
 };
 
 /* 0: the HVS is there and the firmware's screen found in its list

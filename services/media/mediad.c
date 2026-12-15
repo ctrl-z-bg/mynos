@@ -128,6 +128,15 @@ struct session {
   long long vclock, vsince;
   long long aend;                /* when the sound ran out (us), 0: not yet */
   int vstarted;                  /* a picture shown since the start or seek */
+  /* a display layer (vlayer; displayd's video layers, a Pi 5's HVS:
+     mynos-lm9z.11.2): the pictures go there, as decoded (YUV 4:2:0), into
+     the memory displayd shares (vl_mem), the HVS scaling and converting
+     them; the ring's header still says each one shown, its pixels not
+     drawn. vl_token 0: none (the ring as before) */
+  int vl_token;
+  mynos_msg_t * vl_mem;
+  int vl_pw, vl_ph, vl_pitch, vl_slots, vl_next;
+  long long vl_frame;
 };
 
 static long long now_us(void)
@@ -365,6 +374,8 @@ static void drop(struct session * s)
   source_free(&s->src);
   free(s->hist);
   s->hist = NULL;
+  if (s->vl_mem) mynos_freeMsg(&s->vl_mem);
+  s->vl_token = 0;
   s->used = 0;
 }
 
@@ -740,6 +751,119 @@ static void timed_wait(pthread_cond_t * c, long long us)
 /* a ring taken (its pictures from now); the old one let go */
 static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph);
 
+/* ---- a display layer's pictures (vlayer): display/1's video_frames and
+   video_show, to displayd ---- */
+
+#define VL_SLOTS 3
+
+/* a request to displayd: 0 and its reply in *m (and the message after it
+   in *then), or -1 (its error, if any, in the log) */
+static int display_call(wire_writer * w, mynos_msg_t ** m, mynos_msg_t ** then)
+{
+  int port = mynos_registryLookUp("display"), ch, ok = -1;
+  wire_reader r;
+  if (port < 0 || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(w); return -1; }
+  if (mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, m, 0, 5000) >= 0) {
+    wire_reader_init(&r, (*m)->start, (*m)->size);
+    if (wire_get_int(&r) == 0) ok = !then || mynos_recv(ch, then, 0, 5000) >= 0 ? 0 : -1;
+    else {
+      unsigned int n;
+      const char * e = wire_get_string(&r, &n);
+      mynos_log("mediad: display: %.*s\n", e ? (int)n : 0, e ? e : "?");
+    }
+    if (ok < 0) mynos_freeMsg(m);
+  }
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+  return ok;
+}
+
+/* the layer's memory for pictures of the decoder's size (asked again when
+   it changes): 0, or -1 (the layer left: the ring's pictures again).
+   Called with the lock, which it lets go while it asks. */
+static int vl_prepare(struct session * s, const struct vpicture * pic)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m = NULL, * mem = NULL;
+  int token = s->vl_token, pw = pic->width & ~1, ph = pic->height & ~1;
+  if (pic->xs != 1 || pic->ys != 1) {
+    mynos_log("mediad: session %d: a layer takes 4:2:0 pictures only: the ring's\n", s->id);
+    s->vl_token = 0;
+    return -1;
+  }
+  if (s->vl_mem && s->vl_pw == pw && s->vl_ph == ph) return 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 32);                            /* video_frames */
+  wire_put_int(&w, token); wire_put_int(&w, pw);
+  wire_put_int(&w, ph); wire_put_int(&w, VL_SLOTS);
+  pthread_mutex_unlock(&lock);
+  if (display_call(&w, &m, &mem) < 0) m = NULL;
+  pthread_mutex_lock(&lock);
+  if (!m || s->vl_token != token) {
+    if (m) mynos_freeMsg(&m);
+    if (mem) mynos_freeMsg(&mem);
+    if (s->vl_token == token) {
+      mynos_log("mediad: session %d: no pictures from the layer: the ring's\n", s->id);
+      s->vl_token = 0;
+    }
+    return -1;
+  }
+  wire_reader_init(&r, m->start, m->size);
+  wire_get_int(&r);
+  s->vl_pitch = (int)wire_get_int(&r);
+  s->vl_frame = wire_get_int(&r);
+  mynos_freeMsg(&m);
+  if (s->vl_mem) mynos_freeMsg(&s->vl_mem);
+  s->vl_mem = mem;
+  s->vl_pw = pw; s->vl_ph = ph;
+  s->vl_slots = VL_SLOTS;
+  s->vl_next = 0;
+  mynos_log("mediad: session %d: video %dx%d into a display layer\n", s->id, pw, ph);
+  return 0;
+}
+
+/* the processor's cache written back: the display controller reads the
+   memory */
+static void vl_clean(const void * p, unsigned long len)
+{
+#ifdef __aarch64__
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
+  for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
+  __asm__ volatile ("dsb sy" : : : "memory");
+#else
+  (void)p; (void)len;
+#endif
+}
+
+/* a decoded picture's planes into the layer's slot (without the lock) */
+static void vl_copy(unsigned char * f, int pitch, int pw, int ph, const struct vpicture * pic)
+{
+  int y, k;
+  for (k = 0; k < 3; k++) {
+    int p = k ? pitch / 2 : pitch, w = k ? pw / 2 : pw, h = k ? ph / 2 : ph;
+    unsigned char * d = f + (k == 0 ? 0 : k == 1 ? (size_t)pitch * ph : (size_t)pitch * ph + (size_t)(pitch / 2) * (ph / 2));
+    for (y = 0; y < h; y++) memcpy(d + (size_t)y * p, pic->plane[k] + (size_t)y * pic->stride[k], (size_t)w);
+  }
+  vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+}
+
+/* the slot shown (without the lock): 0, or -1 */
+static int vl_show(int token, int slot, const struct vpicture * pic)
+{
+  wire_writer w;
+  mynos_msg_t * m = NULL;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 33);                            /* video_show */
+  wire_put_int(&w, token); wire_put_int(&w, slot);
+  wire_put_int(&w, (pic->bt709 ? 1 : 0) + (pic->full_range ? 3 : 0));
+  if (display_call(&w, &m, NULL) < 0) return -1;
+  mynos_freeMsg(&m);
+  return 0;
+}
+
 /* a picture of sw x sh pixels (0xRRGGBB) scaled to dw x dh (bilinear) */
 /* a slot's picture mirrored in place (the ring's VR_MIRROR) */
 static void mirror_slot(unsigned int * px, int w, int h, unsigned int how)
@@ -902,6 +1026,43 @@ static void * video_thread(void * arg)
         continue;
       }
       vring_take(s);
+      if (s->vl_token && vl_prepare(s, &pic) == 0) {   /* a display layer's */
+        int vslot = s->vl_next, token = s->vl_token, pitch = s->vl_pitch, pw = s->vl_pw, ph = s->vl_ph;
+        unsigned char * f = (unsigned char *)s->vl_mem->start + (size_t)vslot * s->vl_frame;
+        long long t0;
+        s->vbusy = 1;
+        pthread_mutex_unlock(&lock);
+        t0 = now_us();
+        vl_copy(f, pitch, pw, ph, &pic);
+        t0 = now_us() - t0;
+        pthread_mutex_lock(&lock);
+        s->vbusy = 0;
+        s->vconvert_us += t0;
+        while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
+          long long due;
+          if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
+          due = pic.pts - media_us(s);
+          if (due <= 1000) break;
+          timed_wait(&vwake, due > 20000 ? 20000 : due);
+        }
+        if (s->vstop || gen != s->vgen) break;
+        if (s->vl_token != token) continue;
+        pthread_mutex_unlock(&lock);
+        if (vl_show(token, vslot, &pic) < 0) {
+          pthread_mutex_lock(&lock);
+          if (s->vl_token == token) { s->vl_token = 0; mynos_log("mediad: session %d: the layer is gone: the ring's\n", s->id); }
+          continue;
+        }
+        pthread_mutex_lock(&lock);
+        s->vl_next = (vslot + 1) % s->vl_slots;
+        if (s->vhdr) vring_show(s, s->vnext, pic.pts, pic.width, pic.height);   /* (its header: what the owner reads) */
+        else s->vshown++;
+        if (!s->vstarted) {
+          s->vstarted = 1;
+          if (!s->m.codec) { if (pic.pts > s->vclock + 500000) s->vclock = pic.pts; if (s->state == S_PLAYING) s->vsince = now_us(); }
+        }
+        continue;
+      }
       if (!s->vshm) continue;
       slot = s->vnext;
       px = s->vpix + (size_t)slot * s->vw * s->vh;
@@ -1070,6 +1231,11 @@ static const wire_request_doc requests[] = {
   { 0, "camera_attach", "session:I", "U",
     "The session shows the camera's pictures (camera/1's, opened while something shows or "
     "sends them), live: no sound, no end. The caller asked the user (getUserMedia)." },
+  { 0, "vlayer", "(session:I,token:I)", "U",
+    "The video's pictures go to a display layer (display/1's video_layer token: a Pi 5's), as "
+    "they are decoded, the display controller scaling them; the ring's header still says each "
+    "picture shown, its pixels not drawn. Token 0: the ring's pictures again. A picture the "
+    "layer cannot take (not 4:2:0): the ring's, said in the log." },
 };
 
 static void describe(int ch)
@@ -1595,6 +1761,20 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (rtc_attach(&s->m, token, &err) < 0) { reply_error(ch, err); return; }
     reply_unit(ch);
     pthread_cond_signal(&wake);
+    return;
+  }
+  case 23: {                                       /* vlayer */
+    int sid = (int)wire_get_int(&r), token = (int)wire_get_int(&r);
+    END();
+    const char * err;
+    if (!(s = owned(ch, sid, caller))) return;
+    s->vl_token = token;
+    if (!token && s->vl_mem) mynos_freeMsg(&s->vl_mem);
+    s->vl_pw = s->vl_ph = 0;
+    /* (the video's thread, as a ring starts it: a layer may be all there is) */
+    if (token && (err = video_start(s))) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_broadcast(&vwake);
     return;
   }
   case 22: {                                       /* camera_attach */

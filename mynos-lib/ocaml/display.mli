@@ -80,7 +80,7 @@ type _ request =
   | Screen_off : unit request
   | Video_layer : int * (int * int) * (int * int) -> int request
   | Video_frames : (int * int) * (int * int) -> (int * int) request
-  | Video_show : int * int -> unit request
+  | Video_show : int * int * int -> unit request
       (** the screen off, until a key, the pointer or the wheel *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

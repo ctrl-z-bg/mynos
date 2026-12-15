@@ -1190,6 +1190,7 @@ static struct vlayer {
   int pw, ph, pitch, slots;            /* the pictures' size, Y's pitch */
   unsigned long frame;                 /* one picture's bytes */
   int slot;                            /* the one shown, or -1: none yet */
+  int colours;                         /* its colours (hvs6_picture's) */
   int set[8];                          /* what hvs6 was told last */
 } vls[HVS6_LAYERS];
 static int next_token = 0x5a17;
@@ -1211,7 +1212,7 @@ static void video_sync(void)
     if (w && w->shown && v->slot >= 0 && (fullscreen < 0 || &win[fullscreen] == w)) {
       int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
       if (fullscreen >= 0) full_geometry(w, &k, &ox, &oy);
-      now[0] = 1; now[1] = v->slot;
+      now[0] = 1; now[1] = v->slot; now[6] = v->colours;
       now[2] = ox + v->x * k; now[3] = oy + v->y * k; now[4] = v->w * k; now[5] = v->h * k;
     }
     if (memcmp(now, v->set, sizeof now)) {
@@ -1224,6 +1225,7 @@ static void video_sync(void)
         p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
         p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
         p.width = v->pw; p.height = v->ph;
+        p.colours = now[6];
         hvs6_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
       } else
         hvs6_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
@@ -1248,7 +1250,14 @@ static void video_holes(struct window * w, int x0, int y0, int k)
   if (b < cy0) b = cy0;
   if (c > cx1) c = cx1;
   if (d > cy1) d = cy1;
-  if (a < w->x && fullscreen < 0) a = w->x;
+  /* (never outside the window's content: a window made smaller before
+     its program moved the rectangle left holes on the desktop) */
+  if (fullscreen < 0) {
+    if (a < w->x) a = w->x;
+    if (b < w->y) b = w->y;
+    if (c > w->x + SW(w)) c = w->x + SW(w);
+    if (d > w->y + SH(w)) d = w->y + SH(w);
+  }
   for (y = b; y < d; y++)
     for (x = a; x < c; x++) back[y * W + x] = HOLE;
 }
@@ -2997,8 +3006,9 @@ static const wire_request_doc requests[] = {
     "then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the "
     "same connection then carries it, a shared message. Written, then shown with "
     "video_show; the processor's caches cleaned first (the controller reads the memory)." },
-  { 0, "video_show", "(token:I,slot:I)", "U",
-    "The layer shows that picture, from the next frame of the screen." },
+  { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
+    "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, "
+    "1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)." },
 };
 
 static void describe(int ch)
@@ -3551,8 +3561,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->video = i;
     }
     v = &vls[w->video];
-    v->x = x; v->y = y; v->w = vw; v->h = vh;
-    reply_int(ch, v->token);
+    {                                  /* where it was too: its holes gone */
+      int k = ZK(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
+      v->x = x; v->y = y; v->w = vw; v->h = vh;
+      reply_int(ch, v->token);
+      if (ow > 0 && oh > 0) compose(w->x + ox * k, w->y + oy * k, w->x + (ox + ow) * k, w->y + (oy + oh) * k);
+    }
     compose_window(w);
     break;
   }
@@ -3594,13 +3608,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     break;
   }
   case 33: {                                       /* video_show */
-    int token = wire_get_int(&r), slot = wire_get_int(&r);
+    int token = wire_get_int(&r), slot = wire_get_int(&r), colours = wire_get_int(&r);
     struct vlayer * v;
     struct window * vw;
     END();
     if (!(v = video_by_token(token)) || !v->frames || !v->pw) { reply_error(ch, "video_show: no such layer, or no pictures"); return; }
     if (slot < 0 || slot >= v->slots) { reply_error(ch, "video_show: no such picture"); return; }
     reply_unit(ch);
+    v->colours = colours >= 0 && colours < 6 ? colours : 0;
     if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
       v->slot = slot;
       holes_live = 1;
