@@ -451,7 +451,8 @@ static void send_pointer(int dx, int dy, int b, int wh)
 static int last_x = -1, last_y = -1, shown;
 static int t_n, t_cid[MAXF], t_x[MAXF], t_y[MAXF];    /* the fingers down, last report */
 static int acc_x, acc_y, last_b;                       /* (what a move left: 256ths of a pixel) */
-static int scroll_acc;                                 /* (the two fingers' move, not a notch yet) */
+static int scroll_acc, scrolling;                      /* (the two fingers' move, not a notch yet) */
+static unsigned int st_moves, st_notches, st_palms, st_jumps;   /* (said every 10 s, for the trace) */
 /* the pointer's speed: pixels a unit of the pad's, in 256ths, from 0.25
    for a slow finger to 2 for a fast one (by its move in one report, about
    10 ms); a notch of the wheel each 50 units (3 mm on the Y11's pad) */
@@ -468,7 +469,7 @@ static void handle(const unsigned char * r, int len)
 {
   int x, y, b, wh = 0;
   if (len >= 1) per_id[r[0]]++;
-  if (shown < 40 && (len != prev_len || memcmp(r, prev, len < 64 ? len : 64))) {
+  if (shown < 400 && (len != prev_len || memcmp(r, prev, len < 64 ? len : 64))) {
     char hex[3 * 32 + 1];                       /* those that differ, for the trace */
     int i;
     for (i = 0; i < len && i < 32; i++) sprintf(hex + 3 * i, "%02x ", r[i]);
@@ -506,9 +507,10 @@ static void handle(const unsigned char * r, int len)
      (a finger taken for another) not followed. */
   if (nf > 0) {
     int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0, matched = 0, sy = 0;
+    int mdy[MAXF], mdx[MAXF], palms = 0;
     for (i = 0; i < nf; i++) {
       if (!bits(r, len, f_tip[i], 1, 0)) continue;
-      if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) continue;   /* (a palm) */
+      if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) { palms++; continue; }   /* (a palm) */
       cid[n] = f_cid[i] >= 0 ? bits(r, len, f_cid[i], f_cids[i], 0) : i;
       fx[n] = bits(r, len, f_x[i], f_xs, 0);
       fy[n] = bits(r, len, f_y[i], f_ys, 0);
@@ -518,26 +520,37 @@ static void handle(const unsigned char * r, int len)
       for (j = 0; j < t_n; j++)
         if (t_cid[j] == cid[i]) {
           int dx = fx[i] - t_x[j], dy = fy[i] - t_y[j], m = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+          mdx[matched] = dx; mdy[matched] = dy;
           matched++;
           sy += dy;
           if (m > best) { best = m; bx = dx; by = dy; }
         }
     for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; }
     t_n = n;
-    if (n != 2 || b) scroll_acc = 0;
+    if (palms) st_palms++;
+    if (n != 2 || b) { scroll_acc = 0; scrolling = 0; }
     if (!n) acc_x = acc_y = 0;
-    if (n == 2 && !b) {                         /* two fingers: the wheel */
+    /* two fingers: the wheel, once both move the same way up or down (as
+       libinput: a thumb resting while a finger moves is the pointer's,
+       not a scroll that never comes); a scroll begun goes on till a
+       finger is lifted */
+    if (n == 2 && !b && matched == 2 && !scrolling) {
+      int a0 = mdy[0] < 0 ? -mdy[0] : mdy[0], a1 = mdy[1] < 0 ? -mdy[1] : mdy[1];
+      int h0 = mdx[0] < 0 ? -mdx[0] : mdx[0], h1 = mdx[1] < 0 ? -mdx[1] : mdx[1];
+      if (a0 >= 2 && a1 >= 2 && (mdy[0] > 0) == (mdy[1] > 0) && a0 >= h0 && a1 >= h1) scrolling = 1;
+    }
+    if (scrolling) {
       if (matched == 2) {
         scroll_acc += sy / 2;
         wh = scroll_acc / SCROLL_STEP;
         scroll_acc -= wh * SCROLL_STEP;
-        if (wh) send_pointer(0, 0, b, wh);
+        if (wh) { send_pointer(0, 0, b, wh); st_notches += wh < 0 ? -wh : wh; }
       }
       acc_x = acc_y = 0;
       last_b = b;
       return;
     }
-    if (best > JUMP) bx = by = 0;
+    if (best > JUMP) { bx = by = 0; st_jumps++; }
     {
       int sp = (bx < 0 ? -bx : bx) + (by < 0 ? -by : by);
       int g = GAIN_MIN + sp * GAIN_SLOPE;        /* pixels a unit, in 256ths */
@@ -546,7 +559,7 @@ static void handle(const unsigned char * r, int len)
     }
     x = acc_x / 256; y = acc_y / 256;
     acc_x -= x * 256; acc_y -= y * 256;
-    if (x || y || b != last_b) send_pointer(x, y, b, 0);
+    if (x || y || b != last_b) { send_pointer(x, y, b, 0); st_moves++; }
     last_b = b;
     return;
   }
@@ -651,13 +664,16 @@ int main(void)
       if (n <= 2 || n > (int)in_max) { empty++; mynos_sleep(2000); goto tick; }   /* (empty) */
       handle(report + 2, n - 2);
     tick:
-      if (rounds < 6 && polls >= 2000) {             /* about 10 s: what came */
+      if (rounds < 60 && polls >= 2000) {            /* about 10 s: what came (10 minutes) */
         char ids[128];
         int k, at = 0;
         for (k = 0; k < 256 && at < 100; k++)
           if (per_id[k]) at += snprintf(ids + at, sizeof ids - at, "%d:%u ", k, per_id[k]);
         ids[at] = 0;
-        say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s", polls, lows, reads, empty, ids);
+        say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s; pointer moves %u, wheel notches %u, "
+            "reports with a palm %u, jumps not followed %u", polls, lows, reads, empty, ids, st_moves, st_notches,
+            st_palms, st_jumps);
+        st_moves = st_notches = st_palms = st_jumps = 0;
         polls = lows = reads = empty = 0;
         rounds++;
       }
