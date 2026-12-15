@@ -1139,6 +1139,11 @@ proc title_text() bank 0:
     color cyan on black
     text center 20, "SPACE JUMPS AND FIGHTS"
     color white on black
+    credits()
+
+# the credits, bottom right (in bank 4: bank 0 is full; the font: capitals)
+proc credits() bank 4:
+    text 15, 23, "BY THE MYNOS TEAM"
 
 screen Welcome keep music labyrinth_m bank 0:
     title_text()
@@ -1157,7 +1162,7 @@ screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
-scene Play music labyrinth_m bank 4:
+scene Play music keep bank 4:              # (labyrinth_m: the title's, the close-ups' kept)
     enter:
         icons.load()
         cadu.load()
@@ -1906,7 +1911,7 @@ proc draw_plan():
 # a gate's sign walked into: its close-up, the map painted on it (drawn
 # from the labyrinth, of glyphs), what Theseus makes of it (the owner's
 # words), and back where he stood (Play: back_x, back_y)
-screen Plan:
+screen Plan music keep:
     enter:
         plan_a.load()
         plan_b.load()
@@ -1920,7 +1925,7 @@ screen Plan:
 # a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
 # bank 1), the room's message about it revealed under it, and back to the
 # room (Play: back_x, back_y)
-screen Fresco picture "knossos/fresco.png" data 1 bank 4:
+screen Fresco picture "knossos/fresco.png" data 1 music keep bank 4:
     enter:
         set_msg(M_FRESCO)                   # (the room's words, the owner's), all at once
         m_shown = 255
@@ -1930,7 +1935,7 @@ screen Fresco picture "knossos/fresco.png" data 1 bank 4:
 # Hermes's idol set on his altar: his close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 0), "GUIDE OF
 # TRAVELLERS, SPEED MY WAY HOME", and back where he stood
-screen Hermes picture "knossos/hermes.png" data 6 bank 4:
+screen Hermes picture "knossos/hermes.png" data 6 music keep bank 4:
     enter:
         set_msg(M_HERMES)
         m_shown = 255
@@ -1940,7 +1945,7 @@ screen Hermes picture "knossos/hermes.png" data 6 bank 4:
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
 # YOU.", and back where he stood (Play: back_x, back_y)
-screen Bones picture "knossos/skeleton.png" data 1 bank 4:
+screen Bones picture "knossos/skeleton.png" data 1 music keep bank 4:
     enter:
         set_msg(M_RESPECT)
         m_shown = 255
