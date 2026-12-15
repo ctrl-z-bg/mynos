@@ -287,6 +287,13 @@ let rec uses_has (c : complex) =
    may change otherwise than by such an element in a change's subtree: a
    sibling combinator, a structural pseudo-class, a subject without keys,
    a :has() within). Style's rechecks of a change's ancestors *)
+type has_use = {
+  h_anchor : string list option;   (* its anchor's keys (None: any element) *)
+  h_arg : string list option;      (* its argument's subjects' keys (None: any change may flip it) *)
+  h_sib : bool;                    (* its anchor may be an earlier sibling of a change's ancestor or of the change *)
+  h_ctx : string list;             (* the keys its anchor's ancestors must have (the compounds before it, joined to it by descendant or child combinators) *)
+}
+
 let has_uses (c : complex) =
   let keys comp = List.filter_map (function
       | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) comp in
@@ -304,17 +311,31 @@ let has_uses (c : complex) =
       if List.exists (fun k -> k = []) ks then None else Some (List.concat ks)
     else None in
   let out = ref [] in
-  let rec in_comp ~anchor comp =
+  let rec in_comp ~anchor ~subject ~ctx comp =
     List.iter (function
-        | Has l -> out := (anchor, arg l) :: !out
-        | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
+        | Has l ->
+          (* (in the subject, or in an :is() or :not() of one compound there:
+             its anchor is the element restyled, an ancestor of the change
+             unless its argument begins with + or ~; elsewhere, the elements
+             its anchor sets apart may be anywhere: ancestors and their
+             earlier siblings, as they were all rechecked) *)
+          let sib = not subject || List.exists (fun (cb, _) -> cb = Next || cb = Subsequent) l in
+          out := { h_anchor = anchor; h_arg = arg l; h_sib = sib; h_ctx = (if subject then ctx else []) } :: !out
+        | (Not l | Is l | Where l | Nth_child (_, _, Some l, _)) as s ->
+          let nth = match s with Nth_child _ -> true | _ -> false in
           List.iter (fun (x : complex) ->
               (* (within a :not() of one compound: the same anchor; else
-                 any element's) *)
-              let anchor = if Array.length x.comps = 1 then anchor else None in
-              Array.iter (in_comp ~anchor) x.comps) l
+                 any element's. Within :nth-child(of): its siblings') *)
+              let one = Array.length x.comps = 1 in
+              let anchor = if one then anchor else None in
+              Array.iter (in_comp ~anchor ~subject:(subject && one && not nth) ~ctx) x.comps) l
         | _ -> ()) comp in
-  Array.iter (fun comp -> in_comp ~anchor:(opt (keys comp)) comp) c.comps;
+  let n = Array.length c.comps in
+  (* (the keys of the compounds before the subject joined to it, or to one
+     of its ancestors, by a descendant or child combinator: its ancestors') *)
+  let ctx = List.concat (List.filteri (fun j _ -> j < n - 1 && (c.combs.(j) = Descendant || c.combs.(j) = Child))
+                           (Array.to_list (Array.map keys c.comps))) in
+  Array.iteri (fun i comp -> in_comp ~anchor:(opt (keys comp)) ~subject:(i = n - 1) ~ctx comp) c.comps;
   !out
 
 (* where :hover sits in a selector (the elements a change of the hovered
@@ -362,7 +383,8 @@ and focus_simple = function
    before a sibling combinator (its later siblings); in :is(), :not(),
    :has()...: anywhere (7). The focus as two attributes of the elements
    whose state it changes (Dom_api's setFocus): ":focus" (:focus,
-   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has() *)
+   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has();
+   and ":empty", an element's children changed (Dom_api's mark_dirt) *)
 let features (c : complex) (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
@@ -373,6 +395,7 @@ let features (c : complex) (add : string -> int -> unit) =
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
         | Focus | Focus_visible -> add "a::focus" w
         | Focus_within -> add "a::focus-within" w
+        | Empty -> add "a::empty" w
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
           List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
         | Has l ->

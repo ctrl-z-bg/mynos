@@ -31,6 +31,16 @@ VICTORY = [
     [0x88,0x44,0x83,0x48,0x82,0x44,0x84,0x21,0x20,0x85,0x42,0x83,
      0x48,0x81,0x45,0x84,0x21,0x20,0x88,0x44,0x83,0x48,0x84,0x41,
      0xa8,0x20]]
+# the owner's (2026-12-15): the victory's bass held through its two
+# rests (a G2 eighth, then an eighth where all three voices rested: a
+# gap): a G2 quarter each
+def held(bs):
+    out = []
+    for b in bs:
+        if b == 0x20 and out and out[-1] == 0x21: out[-1] = 0x41
+        else: out.append(b)
+    return out
+VICTORY[2] = held(VICTORY[2])
 # its pitch table, as named there (index 1 on)
 PITCH = ['G2','A2','Bb2','C3','D3','Eb3','E3','F3','G3','A3','Bb3','C4',
          'C#4','D4','Eb4','E4','F4','G4','A4','Bb4','C5','C#5','D5','F5']
