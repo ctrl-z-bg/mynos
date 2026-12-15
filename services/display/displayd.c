@@ -1193,6 +1193,7 @@ static struct vlayer {
   int set[8];                          /* what hvs6 was told last */
 } vls[HVS6_LAYERS];
 static int next_token = 0x5a17;
+static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
 
 static struct window * find(int id);
 static void full_geometry(struct window * w, int * k, int * ox, int * oy);
@@ -1230,6 +1231,7 @@ static void video_sync(void)
     }
   }
   if (changed) hvs6_commit();
+  for (holes_live = 0, i = 0; i < HVS6_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -1544,7 +1546,7 @@ static void compose(int x0, int y0, int x1, int y1)
       unsigned int * d = fb + y * W + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
-      if (hvs6_ready())                  /* (a layer's hole: alpha 0, the layer shows) */
+      if (holes_live)                    /* (a layer's hole: alpha 0, the layer shows) */
         for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE ? 0 : *p | 0xFF000000u;
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
@@ -3601,6 +3603,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
       v->slot = slot;
+      holes_live = 1;
       compose_window(vw);
     } else {
       v->slot = slot;
