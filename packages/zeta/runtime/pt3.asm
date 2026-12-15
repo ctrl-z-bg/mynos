@@ -130,11 +130,20 @@ rt_pt3_load:
 
 ;@@ rt_pt3_play
 ;@deps rt_pt3_vars rt_pt3_load rt_pt3_empty
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; HL = module, DE = tone table, BC = volume table,
 ; A = version (bits 0-6) + 0x80 to loop. Uses AF BC DE HL.
+; SNDATT: a module begins at full volume, its channels' music volume 15
 rt_pt3_play:
     push af
     xor a
+;@if SNDATT
+    ld (rv_mus_att),a
+    ld (rv_mus_att+1),a
+    ld (rv_mus_att+2),a
+;@endif
     ld (rv_pt3_on),a
     ld (rv_snd_ch+1),a      ; the music's channel records: silent, period 0
     ld (rv_snd_ch+15),a

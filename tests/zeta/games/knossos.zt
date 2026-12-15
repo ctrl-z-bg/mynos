@@ -1126,7 +1126,6 @@ proc new_game() bank 0:
 # kept, the instructions under it; after a game, the Title draws it again
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
-    music volume 15
     music volume 12 channel 1               # the tune as at the entrance (nearness)
     music volume 12 channel 2
     color light_yellow on black
@@ -1318,7 +1317,6 @@ scene Escape music escape_m bank 4:
         icons.load()
         cadu.load()
         scrolls.load()
-        music volume 15
         escaping = true
         if idol_set: swift = 3              # Hermes's gift: quicker feet
         left = SECONDS
