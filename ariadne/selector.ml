@@ -362,7 +362,8 @@ and focus_simple = function
    before a sibling combinator (its later siblings); in :is(), :not(),
    :has()...: anywhere (7). The focus as two attributes of the elements
    whose state it changes (Dom_api's setFocus): ":focus" (:focus,
-   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has() *)
+   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has();
+   and ":empty", an element's children changed (Dom_api's mark_dirt) *)
 let features (c : complex) (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
@@ -373,6 +374,7 @@ let features (c : complex) (add : string -> int -> unit) =
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
         | Focus | Focus_visible -> add "a::focus" w
         | Focus_within -> add "a::focus-within" w
+        | Empty -> add "a::empty" w
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
           List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
         | Has l ->
