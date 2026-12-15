@@ -1463,8 +1463,10 @@ let rec call_ t op (args : string list) : string list =
      objects: "A", name, index, start, paused at ("": running; the epoch's
      ms), duration, delay (ms), iterations, direction, fill, timing,
      cancelled; "T", property, start (its delay's end), duration (ms) *)
-  | "cssAnims", [ n ] ->
+  | "cssAnims", n :: pseudo ->
     let e = node t n in
+    (* (a ::before's or ::after's: under its box's id) *)
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     let rec doc_of (x : Dom.node) = match x.kind, x.parent, x.host with
       | Dom.Document _, _, _ -> x.id
       | _, Some p, _ -> doc_of p
@@ -1473,13 +1475,13 @@ let rec call_ t op (args : string list) : string list =
     let doc_id = doc_of e in
     let ms f = Printf.sprintf "%.3f" (f *. 1000.) in
     Mutex.protect Style.anim_lock (fun () ->
-        let starts = Option.value (Hashtbl.find_opt Style.anim_starts e.id) ~default:[] in
-        let info = Option.value (Hashtbl.find_opt Style.anim_info e.id) ~default:[] in
+        let starts = Option.value (Hashtbl.find_opt Style.anim_starts key) ~default:[] in
+        let info = Option.value (Hashtbl.find_opt Style.anim_info key) ~default:[] in
         let anims = List.concat_map (fun (name, i, start, paused) ->
             match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
             | None -> []
             | Some (_, _, dur, delay, iters, dir, fill, timing) ->
-              let cancelled = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with Some h -> h.h_cancelled | None -> false in
+              let cancelled = match Hashtbl.find_opt Style.css_holds (key, name, i) with Some h -> h.h_cancelled | None -> false in
               (* its keyframes: each offset, declarations' count, (property, value) pairs *)
               let frames = match Hashtbl.find_opt Style.doc_keyframes doc_id with
                 | Some kt -> Option.value (Hashtbl.find_opt kt name) ~default:[]
@@ -1494,7 +1496,7 @@ let rec call_ t op (args : string list) : string list =
                   :: List.concat_map (fun (d : Css.decl) -> [ d.name; String.trim (Css.to_string d.value) ]) ds) frames)
             starts in
         let trans = List.concat_map (fun (prop, _, _, start, dur, _) -> [ "T"; prop; ms start; ms dur ])
-            (Option.value (Hashtbl.find_opt Style.trans_running e.id) ~default:[]) in
+            (Option.value (Hashtbl.find_opt Style.trans_running key) ~default:[]) in
         trans @ anims)
   (* the elements of a subtree with CSS animations or transitions, in tree order *)
   | "cssAnimated", [ n ] ->
@@ -1506,24 +1508,29 @@ let rec call_ t op (args : string list) : string list =
         h) in
     if Hashtbl.length ids = 0 then []
     else begin
+      (* (its pseudo-elements' too, "handle::before": the owning elements'
+         order of CSS Animations 2 as WPT's getAnimations tests have it, an
+         element, its ::before, its ::after, then its descendants) *)
       let out = ref [] in
-      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out) root;
+      let add (x : Dom.node) w = if Hashtbl.mem ids (Dom.generated_id x w) then out := (handle t x ^ "::" ^ w) :: !out in
+      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out; add x "before"; add x "after") root;
       List.rev !out
     end
   (* a script's hold on a CSS animation: pause, play, cancel, or a new
      start ("seek", the epoch's ms; a paused one's paused time kept) *)
-  | "cssAnimCtl", [ n; name; i; what; arg ] ->
+  | "cssAnimCtl", n :: name :: i :: what :: arg :: pseudo ->
     let e = node t n and i = int_of_string i in
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     Mutex.protect Style.anim_lock (fun () ->
-        let h = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with
+        let h = match Hashtbl.find_opt Style.css_holds (key, name, i) with
           | Some h -> h
           | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
-          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (key, name, i) h; h in
         (* (its state now, as the next style pass would make it: a
            script reads its playState at once, CSS Animations 2) *)
         let now = !Style.clock () in
-        let turn f = match Hashtbl.find_opt Style.anim_starts e.id with
-          | Some l -> Hashtbl.replace Style.anim_starts e.id
+        let turn f = match Hashtbl.find_opt Style.anim_starts key with
+          | Some l -> Hashtbl.replace Style.anim_starts key
                         (List.map (fun ((nm, j, _, _) as x) -> if nm = name && j = i then f x else x) l)
           | None -> () in
         (match what with
@@ -1535,14 +1542,14 @@ let rec call_ t op (args : string list) : string list =
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.trans_running e.id with
-            | Some l -> Hashtbl.replace Style.trans_running e.id
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l -> Hashtbl.replace Style.trans_running key
                           (List.map (fun ((p, f, tv, _, d, tf) as x) -> if p = name then (p, f, tv, st, d, tf) else x) l)
             | None -> ())
          | "seek" ->
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.anim_starts e.id with
-            | Some l -> Hashtbl.replace Style.anim_starts e.id
+           (match Hashtbl.find_opt Style.anim_starts key with
+            | Some l -> Hashtbl.replace Style.anim_starts key
                           (List.map (fun ((nm, j, _, p) as x) -> if nm = name && j = i then (nm, j, st, p) else x) l)
             | None -> ())
          | _ -> ()));
