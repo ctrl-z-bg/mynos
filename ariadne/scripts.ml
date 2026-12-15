@@ -755,6 +755,24 @@ let geometry_of s : Dom_api.geometry =
       let side i = [| "top"; "right"; "bottom"; "left" |].(i) in
       let find a name = let rec go i = if i = 4 then None else if name = side i then Some a.(i) else go (i + 1) in go 0 in
       match prop with
+      (* (CSS Transforms 1, its resolved value: none, or the functions as one
+         matrix, a translation's percentages of the border box; numbers to
+         six significant digits, as browsers write them. It was the
+         functions as written, an animation's too: translatex(50.2px),
+         which libraries reading it as a matrix (new DOMMatrix(...)) could
+         not use, mynos-3a9g.155) *)
+      | "transform" | "-webkit-transform" ->
+        (match st.tfm with
+         | [] -> "none"
+         | fs ->
+           let bw, bh = match box n with Some r -> (r.rw, r.rh) | None -> (0, 0) in
+           let len v of_ = match v with Style.Len (p, pc) -> p +. pc *. float of_ /. 100. | Style.Auto -> 0. in
+           let m = List.fold_left (fun acc f ->
+               Layout.mat_mul acc (match f with
+                   | Style.Tf_translate (x, y) -> Layout.mat_translate (len x bw) (len y bh)
+                   | f -> Layout.tf_matrix [ f ] ~bw ~bh)) [| 1.; 0.; 0.; 1.; 0.; 0. |] fs in
+           let num x = if x = 0. then "0" else Printf.sprintf "%g" x in
+           "matrix(" ^ String.concat ", " (Array.to_list (Array.map num m)) ^ ")")
       (* (CSS Display §2.7: an absolutely positioned or floated box blockified) *)
       | "display" ->
         let d = display_name st.display in
