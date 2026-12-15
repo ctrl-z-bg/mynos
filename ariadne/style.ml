@@ -2332,11 +2332,51 @@ and font_face ?base (decls : decl list) =
   | Some f, _ :: _ -> Some { ff_family = String.lowercase_ascii f; ff_src = src; ff_wmin = wmin; ff_wmax = wmax; ff_italic = italic }
   | _ -> None
 
+(* a rule whose selector list has parts that end in ::-webkit-scrollbar,
+   and whose declarations hide that bar (display: none; width or height
+   0): those parts without it, and the list's other parts (None: not so) *)
+let hides_webkit_bar (prelude : Css.cv list) (decls : Css.decl list) =
+  let parts = List.fold_right (fun c acc -> match c, acc with
+      | Css.Tok Comma, _ -> [] :: acc
+      | c, cur :: more -> (c :: cur) :: more
+      | c, [] -> [ [ c ] ]) prelude [ [] ] in
+  let rec strip = function
+    | Css.Tok Whitespace :: r -> strip r
+    | r -> r in
+  let bar part = match strip (List.rev part) with
+    | Css.Tok (Ident pe) :: Css.Tok Colon :: Css.Tok Colon :: before
+      when String.lowercase_ascii pe = "-webkit-scrollbar" && strip before <> [] -> Some (List.rev before)
+    | _ -> None in
+  let zero v = match List.filter (fun c -> c <> Css.Tok Whitespace) v with
+    | [ Css.Tok (Number (0., _)) ] | [ Css.Tok (Dimension (0., _)) ] -> true | _ -> false in
+  let hides = List.exists (fun (d : Css.decl) -> match d.name with
+      | "display" -> (match List.filter (fun c -> c <> Css.Tok Whitespace) d.value with
+          | [ Css.Tok (Ident k) ] -> String.lowercase_ascii k = "none" | _ -> false)
+      | "width" | "height" -> zero d.value
+      | _ -> false) decls in
+  let bars = List.filter_map bar parts and others = List.filter (fun p -> bar p = None) parts in
+  if bars = [] || not hides then None
+  else
+    let join l = List.concat (List.mapi (fun i p -> if i = 0 then p else Css.Tok Comma :: p) l) in
+    Some (join bars, if List.for_all (fun p -> strip p = []) others then [] else join others)
+
 let flatten ~origin ?base ?(media = []) rules_in =
   let out = ref [] and imports = ref [] and faces = ref [] and keyframes = ref [] in
   let counter = ref 0 in
   let rec go media = function
     | [] -> ()
+    | Css.Style { prelude; decls } :: rest when hides_webkit_bar prelude decls <> None ->
+      (* (X::-webkit-scrollbar { display: none }, or its width or height 0:
+         the bar of the scroll containers X names hidden, as
+         scrollbar-width: none, which Ariadne's bars read (WebKit's and
+         Blink's way, most sites': suno.ai's chips' carousel). The rest of
+         the list, if any, as the rule says) *)
+      (match hides_webkit_bar prelude decls with
+       | Some (bars, others) ->
+         go media [ Css.Style { prelude = bars; decls = [ { Css.name = "scrollbar-width"; value = [ Tok (Ident "none") ]; important = false } ] } ];
+         if others <> [] then go media [ Css.Style { prelude = others; decls } ]
+       | None -> ());
+      go media rest
     | Css.Style { prelude; decls } :: rest ->
       (* the author's checked; the browser's own sheet may use its own values *)
       let decls = if origin = Author then valid_decls decls else decls in
