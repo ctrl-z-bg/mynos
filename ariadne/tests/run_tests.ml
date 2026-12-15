@@ -572,6 +572,42 @@ let sources () =
             && (get st0 "t").color <> 0xff0000 && (get st1 "t").color = 0xff0000 && (get st1 "p").color = 0x00ff00
             && Selector.hover_where (List.hd (List.hd sheets).Style.rules).sel = 1 in
    check "style: :hover, the element under the pointer and its ancestors" ok);
+  (* :hover's flips restyled as attributes changed (Selector.features'
+     "a::hover@KEY", Style.hover_changes): the elements a rule's :hover may
+     reach, as a whole restyle makes them, the rest kept (a big list beside
+     the pointer's path not restyled: Gmail's 0.3 s at each move onto a
+     button); a :has() with :hover the same, only where it matches
+     otherwise *)
+  (let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it>item %d</li>" i)) in
+   let moves css =
+     let doc = Html.parse (Printf.sprintf {|<style>%s</style><main id=m><div class=card id=card><button id=b><span id=s>Next</span></button><span class=t id=t>title</span><i class=z id=z>z</i></div><p id=p>after</p><section class=x id=x data-k=1><b class=y id=y>y</b><svg id=v viewBox="0 0 1 1"></svg></section><ul id=u>%s</ul></main>|} css items) in
+     let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+     let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+     let st = ref (Style.compute ~width:800 ~height:600 sheets doc) and hovered = ref None and ok = ref true and counts = ref [] in
+     List.iter (fun target ->
+         let ch = Style.hover_changes sheets ~old:!hovered ~now:target (fun () -> Nodes.set_hovered doc target) in
+         hovered := target;
+         let changes = Hashtbl.create 8 in
+         List.iter (fun ((x : Dom.node), name) ->
+             let l = match Hashtbl.find_opt changes x.id with Some (_, l) -> l | None -> [] in
+             Hashtbl.replace changes x.id (x, (name, Some "") :: l)) ch;
+         let s1 = Style.compute ~prev:(!st, Hashtbl.create 1, Hashtbl.create 1, changes) ~width:800 ~height:600 sheets doc in
+         counts := snd !Style.last_counts :: !counts;
+         let full = Style.compute ~width:800 ~height:600 sheets doc in
+         Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+             | Some a, Some b -> if not (Style.equal a b) then ok := false
+             | None, None -> () | _ -> ok := false) doc;
+         st := s1) [ Some (el "s"); Some (el "y"); Some (el "t"); None; Some (Option.get (el "u").first_child) ];
+     Nodes.set_hovered doc None;
+     (!ok, List.rev !counts) in
+   let css = "button:hover{cursor:pointer}.card:hover .t{color:#ff0000}.card:hover+p{color:#00ff00}.x:is(:hover) .y{color:#0000ff}li:hover{color:#ff00ff}.x:not(:hover) .y{padding:1px}[data-k]:hover b{letter-spacing:1px}.card:hover :is(.t,.z){word-spacing:2px}.x:hover [viewbox]{opacity:0.5}:is(.x:hover,.q) .y{margin:2px}" in
+   (* (and :has() with :hover: Gmail's .a:has(.b:hover) .c; one with +) *)
+   let ok1, c1 = moves css
+   and ok2, c2 = moves (css ^ "div:has(> button:hover) .z{color:#123456}.x:has(+ ul li:hover) .y{color:#abcdef}div:has(.t:hover){margin:1px}") in
+   let small = List.for_all (fun c -> c < 40) (c1 @ c2) in
+   let counts l = String.concat " " (List.map string_of_int l) in
+   if not (ok1 && ok2 && small) then Printf.printf ":hover flips: same %b %b, restyled %s; with :has() %s\n" ok1 ok2 (counts c1) (counts c2);
+   check "style: :hover's flips restyled as its rules reach, as a whole restyle" (ok1 && ok2 && small));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)

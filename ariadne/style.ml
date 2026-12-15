@@ -3017,7 +3017,8 @@ let indexes ~width ~height sheets =
     place_sheets ix sheets; pix.places <- ix.places;
     (* the features the rules read, and where (Selector.features) *)
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
-        let subj = Selector.subject_keys r.sel in
+        (* (the subject's keys: one of them it needs, Selector.compound_keys) *)
+        let subj = match Selector.index_keys r.sel with [] -> None | ks -> Some (List.map Selector.key_name ks) in
         Selector.features r.sel (fun k w ->
             let f = match Hashtbl.find_opt feats k with
               | Some f -> f
@@ -3025,7 +3026,7 @@ let indexes ~width ~height sheets =
             f.where <- f.where lor w;
             if w land 6 <> 0 then
               match f.targets, subj with
-              | Some t, Some s -> Hashtbl.replace t s ()
+              | Some t, Some s -> List.iter (fun k -> Hashtbl.replace t k ()) s
               | Some _, None -> f.targets <- None
               | None, _ -> ()))
         sh.rules) todo;
@@ -3286,6 +3287,71 @@ let sheets_hover sheets =
         List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
     Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
     v
+
+(* these sheets' compounds with a :has() that has :hover in it
+   (Selector.hover_has), the same ones once; kept for the same sheets *)
+let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) option ref = ref None
+let sheets_hover_has sheets =
+  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
+  match Mutex.protect hover_lock (fun () -> !hover_has_memo) with
+  | Some (s, v) when same s sheets -> v
+  | _ ->
+    let seen = Hashtbl.create 16 in
+    let v = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) ->
+        List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
+          (Selector.hover_has r.sel)) s.rules) sheets in
+    Mutex.protect hover_lock (fun () -> hover_has_memo := Some (sheets, v));
+    v
+
+(* the pointer moved from [old] to [now] (the elements under it; [set]
+   makes [now] the hovered one): the elements to tell as attributes
+   changed, (x, ":hover") for those whose :hover flipped (the two chains'
+   elements not in both, in the flat tree), (x, ":has-hover") for those
+   whose :has() with :hover matches otherwise (sheets_hover_has: of its
+   compound's key, among the chains' elements, and their earlier siblings
+   where + or ~ may reach; matched before and after); none where no rule
+   has :hover *)
+let hover_changes sheets ~(old : Dom.node option) ~(now : Dom.node option) set =
+  let where = sheets_hover sheets in
+  let hh = if where = 0 then [] else sheets_hover_has sheets in
+  let chain (x : Dom.node) =
+    let rec up acc (x : Dom.node) =
+      let acc = match x.kind with Dom.Element _ -> x :: acc | _ -> acc in
+      match x.parent, x.host with
+      | Some p, _ -> up acc p
+      | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+      | _ -> List.rev acc in
+    up [] x in
+  let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain now in
+  let before = if hh = [] then [] else begin
+      let seen = Hashtbl.create 64 and cands = ref [] in
+      let add (x : Dom.node) = if not (Hashtbl.mem seen x.id) then (Hashtbl.replace seen x.id (); cands := x :: !cands) in
+      List.iter add ca; List.iter add cb;
+      if List.exists (fun (_, _, s) -> s) hh then
+        List.iter (fun (x : Dom.node) ->
+            let rec back (s : Dom.node option) = match s with
+              | Some s -> (match s.kind with Dom.Element _ -> add s | _ -> ()); back s.prev
+              | None -> () in
+            back x.prev) !cands;
+      let has_key (x : Dom.node) ks =
+        ks = [] || List.exists (fun k ->
+            let v = String.sub k 2 (String.length k - 2) in
+            match k.[0] with
+            | 'c' -> List.mem v (Dom.classes x)
+            | 'i' -> Dom.attr x "id" = Some v
+            | 'a' -> List.exists (fun (a : Dom.attr) -> String.lowercase_ascii a.name = v) (Dom.attrs x)
+            | _ -> String.lowercase_ascii (Dom.name x) = v) ks in
+      List.concat_map (fun (x : Dom.node) ->
+          List.filter_map (fun (comp, k, _) ->
+              if has_key x k then Some (x, comp, Selector.compound_matches x comp) else None) hh) !cands
+    end in
+  set ();
+  let has_flips = List.sort_uniq (fun (a : Dom.node) (b : Dom.node) -> compare a.id b.id)
+      (List.filter_map (fun ((x : Dom.node), comp, was) ->
+           if Selector.compound_matches x comp <> was then Some x else None) before) in
+  let flips = if where = 0 then []
+    else List.filter (fun x -> not (List.memq x cb)) ca @ List.filter (fun x -> not (List.memq x ca)) cb in
+  List.map (fun x -> (x, ":hover")) flips @ List.map (fun x -> (x, ":has-hover")) has_flips
 
 (* whether these sheets have a rule with :has(): asked at each restyle, a
    walk of all their rules (5500 on radio24, 1 ms); kept for the same
@@ -3570,12 +3636,33 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               (* (the focus read in a :has(): the element whose state
                  changed a root, the :has()s' anchors rechecked below) *)
               if (name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has" then Hashtbl.replace roots e.id e;
+              (* (:hover in a :has(): the topmost flipped element of
+                 its chain restyled with its subtree, as all :hover's were:
+                 what such a :has() sets apart may be beside the chain) *)
+              if name = ":hover" && Hashtbl.mem feats "a::hover-has"
+                 && not (match (match e.parent with Some p -> Some p | None -> e.host) with
+                     | Some p -> (match Hashtbl.find_opt changes p.id with
+                         | Some (_, l) -> List.mem_assoc ":hover" l | None -> false)
+                     | None -> false)
+              then Hashtbl.replace roots e.id e;
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->
                   let a = tokens old and b = tokens now in
                   List.map (fun c -> "c:" ^ c) (List.filter (fun c -> not (List.mem c b)) a @ List.filter (fun c -> not (List.mem c a)) b)
                 | "id" -> List.filter_map (Option.map (fun i -> "i:" ^ i)) [ old; now ]
+                (* (:hover flipped: the rules whose :hover's compound
+                   needs none of the keys, or one of the element's) *)
+                (* (and its :has() with :hover matching otherwise: the
+                   rules with such a :has() in its compound) *)
+                | ":hover" | ":has-hover" ->
+                  let base = "a:" ^ name ^ "@" in
+                  let tn = match e.kind with
+                    | Dom.Element { name; _ } -> [ base ^ "t:" ^ String.lowercase_ascii name ] | _ -> [] in
+                  base :: tn
+                  @ (match Dom.attr e "id" with Some v -> [ base ^ "i:" ^ v ] | None -> [])
+                  @ List.map (fun c -> base ^ "c:" ^ c) (Dom.classes e)
+                  @ List.map (fun (a : Dom.attr) -> base ^ "a:" ^ String.lowercase_ascii a.name) (Dom.attrs e)
                 | n -> [ "a:" ^ n ] in
               List.iter (fun k ->
                   match Hashtbl.find_opt feats k with
@@ -4416,7 +4503,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let is_target = all_targets <> [] && (
           let keys = ("t:" ^ String.lowercase_ascii (match n.kind with Element { name; _ } -> name | _ -> ""))
                      :: (match Dom.attr n "id" with Some i -> [ "i:" ^ i ] | None -> [])
-                     @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:""))) in
+                     @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:"")))
+                     (* (an attribute's name: a rule's subject [viewbox]) *)
+                     @ List.map (fun (a : Dom.attr) -> "a:" ^ String.lowercase_ascii a.name) (Dom.attrs n) in
           List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t k) keys) all_targets) in
       (* an element :has() may restyle (or a change's targets): its own style again, compared *)
       let is_dirty =

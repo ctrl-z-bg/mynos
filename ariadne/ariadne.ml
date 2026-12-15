@@ -115,7 +115,7 @@ type loaded = {
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
   anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
-  hover_dirt : (int, Dom.node) Hashtbl.t;         (* elements whose :hover changed: their subtrees restyled at the next frame *)
+  hover_dirt : (int * string, Dom.node) Hashtbl.t; (* elements whose :hover changed (":hover"), whose :has() with :hover matches otherwise (":has-hover"): as attributes changed at the next restyle *)
   mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
   snapped : (int, int option * int option) Hashtbl.t;   (* ... the elements they are snapped to, across and down (CSS Scroll Snap) *)
@@ -927,37 +927,26 @@ let anim_tick l ~left ~top ~view_h =
 
 (* the element under the pointer, [n] (Selectors 4, :hover: it and its
    ancestors in the flat tree), in a page's document: if another, those
-   whose :hover changed restyled (the sheets' rules with :hover say how:
-   the topmost of each changed chain with its subtree; their later
-   siblings too where :hover is before + or ~; none without such rules) *)
+   whose :hover changed restyled as the sheets' rules with :hover say,
+   each as an attribute changed (Selector.features: the element itself,
+   the subtree's elements such a rule's subject may be, later siblings;
+   only for rules whose :hover's compound the element may match). The
+   topmost of each changed chain was restyled with its whole subtree: on
+   a Pi 400, Gmail's pointer moved onto a button cost 0.26-0.32 s of
+   restyle, a click pressed meanwhile waiting for it. A :has() with :hover
+   in it (Gmail's .a:has(.b:hover) .c, 16 kinds): the elements it may be
+   on, those of its compound's key among the changed elements' ancestors
+   (their earlier siblings too for + and ~), matched before the change and
+   after; those that match otherwise told as ":has-hover" (their subject's
+   elements restyled as the rule says). Gmail had each move restyle
+   2400-3600 elements for them, 0.3-0.5 s *)
 let set_hover (l : loaded) (n : Dom.node option) =
   let old = Nodes.hovered_in l.doc in
   let same = match old, n with Some a, Some b -> a == b | None, None -> true | _ -> false in
   if not same then begin
-    Nodes.set_hovered l.doc n;
-    let where = Style.sheets_hover l.sheets in
-    if where <> 0 then begin
-      let chain (x : Dom.node) =
-        let rec up acc (x : Dom.node) =
-          let acc = match x.kind with Element _ -> x :: acc | _ -> acc in
-          match x.parent, x.host with
-          | Some p, _ -> up acc p
-          | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
-          | _ -> List.rev acc in
-        up [] x in
-      let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain n in
-      let flipped_a = List.filter (fun x -> not (List.memq x cb)) ca
-      and flipped_b = List.filter (fun x -> not (List.memq x ca)) cb in
-      let mark (x : Dom.node) = Hashtbl.replace l.hover_dirt x.id x in
-      List.iter (fun fl -> match List.rev fl with top :: _ -> mark top | [] -> ()) [ flipped_a; flipped_b ];
-      if where land 4 <> 0 then
-        List.iter (fun (x : Dom.node) ->
-            let rec later (s : Dom.node option) = match s with
-              | Some s -> (match s.kind with Element _ -> mark s | _ -> ()); later s.next
-              | None -> () in
-            later x.next) (flipped_a @ flipped_b);
-      if flipped_a <> [] || flipped_b <> [] then (l.restyle <- true; l.laid <- None)
-    end
+    let ch = Style.hover_changes l.sheets ~old ~now:n (fun () -> Nodes.set_hovered l.doc n) in
+    List.iter (fun ((x : Dom.node), name) -> Hashtbl.replace l.hover_dirt (x.id, name) x) ch;
+    if ch <> [] then (l.restyle <- true; l.laid <- None)
   end
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
@@ -1020,16 +1009,20 @@ let restyle_at l ~width ~height =
               | None -> None in
             Hashtbl.reset l.anim_dirt; d
           end in
-        (* (the elements whose :hover changed: their subtrees, as a
-           script's changes, selectors matched again) *)
+        (* (the elements whose :hover changed, whose :has() with :hover
+           matches otherwise: as attributes ":hover", ":has-hover" changed,
+           Style.compute's invalidation sets) *)
         let dirt =
           if Hashtbl.length l.hover_dirt = 0 then dirt
           else begin
-            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.hover_dirt in
+            let add changes = Hashtbl.iter (fun (id, name) n ->
+                let prev = match Hashtbl.find_opt changes id with Some (_, l) -> l | None -> [] in
+                if not (List.mem_assoc name prev) then Hashtbl.replace changes id (n, (name, Some "") :: prev))
+                l.hover_dirt in
             let d = match dirt with
-              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | Some (roots, checks, changes) -> add changes; Some (roots, checks, changes)
               | None when l.session = None && not l.sharing ->
-                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+                let changes = Hashtbl.create 8 in add changes; Some (Hashtbl.create 1, Hashtbl.create 1, changes)
               | None -> None in
             Hashtbl.reset l.hover_dirt; d
           end in
