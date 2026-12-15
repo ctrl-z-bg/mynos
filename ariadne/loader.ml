@@ -216,11 +216,21 @@ let note_timing url t =
       Hashtbl.replace timings (fst (Url.strip_fragment url)) t)
 let timing url = Mutex.protect timings_lock (fun () -> Hashtbl.find_opt timings (fst (Url.strip_fragment url)))
 
+(* (written whole to a file beside it, then renamed over it: fatfs swaps
+   them in one request. Written in place, Ariadne killed between the
+   file's truncation and its writing left it empty or cut, and the next
+   run's jar empty: signed out of every site, mynos-irm9) *)
 let save_cookies () =
   match cookie_file with
   | Some f ->
-    (try Out_channel.with_open_bin f (fun oc -> output_string oc (Cookies.to_string (Lazy.force jar) ~now:(now ())))
-     with Sys_error _ -> ())
+    let tmp = f ^ ".new" and text = Cookies.to_string (Lazy.force jar) ~now:(now ()) in
+    let write f = Out_channel.with_open_bin f (fun oc -> output_string oc text) in
+    (try write tmp; Sys.rename tmp f
+     with Sys_error _ ->
+       (* (refused: written in place, as before; a system whose fatfs kept
+          a killed run's descriptor of the jar refused the rename) *)
+       (try Sys.remove tmp with Sys_error _ -> ());
+       try write f with Sys_error _ -> ())
   | None -> ()
 
 (* a URL's host, path (without the query), and whether it is https *)
@@ -240,15 +250,21 @@ let cookie_header ?script url =
 (* (the jar written at most once a second, in the background, and as
    Ariadne ends: each script's document.cookie write made the jar's text
    twice to compare and wrote the file, 2.5 ms; Repubblica's 400 a
-   minute) *)
-let save_pending = ref false
-let save_soon () =
-  if not !save_pending then begin
-    save_pending := true;
-    ignore (Thread.create (fun () ->
-        Thread.delay 1.0;
-        Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ()))) ())
-  end
+   minute. A server's Set-Cookie within 0.1 s: a site's session cookies,
+   renewed while its page is open (Google's), were lost to a kill in the
+   second after, the old ones kept, the site's session ended, mynos-irm9;
+   a kill runs no at_exit) *)
+let save_pending = ref false and fast_pending = ref false
+let save_soon ~fast =
+  let wait = if fast && not !fast_pending then (fast_pending := true; Some 0.1)
+    else if not !save_pending then Some 1.0 else None in
+  save_pending := true;
+  Option.iter (fun d ->
+      ignore (Thread.create (fun () ->
+          Thread.delay d;
+          Mutex.protect cookie_lock (fun () ->
+              if d < 1.0 then fast_pending := false;
+              if !save_pending then (save_pending := false; save_cookies ()))) ())) wait
 let () = at_exit (fun () -> Mutex.protect cookie_lock (fun () -> if !save_pending then (save_pending := false; save_cookies ())))
 
 (* (a cookie ignored, RFC 6265bis's rules: the window's trace, with
@@ -263,7 +279,7 @@ let store_cookie ?http url header =
         let before = j.Cookies.cookies in
         let name = match String.index_opt header '=' with Some i -> String.trim (String.sub header 0 i) | None -> "" in
         Cookies.set ?http ~why:(fun r -> !cookie_ignored host name r) j ~now:(now ()) ~host ~path ~secure_origin:secure header;
-        if (try j.cookies <> before with Invalid_argument _ -> true) then save_soon ())
+        if (try j.cookies <> before with Invalid_argument _ -> true) then save_soon ~fast:(http <> Some false))
   | None -> ()
 
 (* document.cookie: the page's cookies (not HttpOnly); one set by a script *)
