@@ -56,7 +56,7 @@
 #            of QEMU's (pipewire, pa, alsa, coreaudio...), or wav:FILE to
 #            record it; run-demo.sh picks one. The card: a virtio one
 #            (virtio-sound-pci) on AArch64 and with VIRTIO on the x86-64,
-#            else a Sound Blaster 16; SOUNDCARD=sb16 or virtio chooses
+#            else a Sound Blaster 16; SOUNDCARD=sb16, virtio or hda (a PC's Intel HD Audio) chooses
 #   MIC      if set, with SOUND: the host's microphone, through the same
 #            backend (record; nothing hears it unless a program records),
 #            on a virtio card, which it chooses on the x86-64
@@ -111,7 +111,7 @@ if [ -z "$modules" ] && [ -z "${KERNEL_ONLY:-}" ]; then
     exec "$root/tools/run-demo.sh" -- "$@"
 fi
 
-# the sound card (SOUNDCARD: sb16 or virtio): a virtio one on AArch64
+# the sound card (SOUNDCARD: sb16, virtio or hda): a virtio one on AArch64
 # and, with VIRTIO, on the x86-64 (media.md, choice 5); the i386 keeps
 # the Sound Blaster 16 of its PC
 card=${SOUNDCARD:-}
@@ -125,6 +125,9 @@ fi
 case $card in
     # (its input, the host's own microphone, only when asked: MIC)
     virtio) snddev="-device virtio-sound-pci,audiodev=snd,streams=$([ -n "${MIC:-}" ] && echo 2 || echo 1)" ;;
+    # a PC's Intel HD Audio and a codec with a line out (soundd's hda.c:
+    # the Y11's kind, mynos-gx3x.13)
+    hda) snddev="-device ich9-intel-hda -device hda-output,audiodev=snd" ;;
     *) snddev="-device sb16,audiodev=snd"
        [ -z "${MIC:-}" ] || echo "run-qemu.sh: MIC needs a virtio sound card (the x86-64 or AArch64, or SOUNDCARD=virtio): no microphone" >&2 ;;
 esac

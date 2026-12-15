@@ -56,6 +56,11 @@
  * USB (a Pi 500 without a screen that takes sound), soundd stays: the
  * mix then goes nowhere, at the clock's pace, until a sink comes.
  *
+ * On a PC's HD Audio (hda.c, mynos-gx3x.13: the controller and its
+ * analog codec, the paths to its speaker and headphone pins found in its
+ * widgets) the mix goes into two buffers of HDA_FRAMES that its DMA
+ * plays in turn, as HDMI's below (buffer_thread).
+ *
  * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
  * a thread that looks every 10 ms which one it plays; after two silent
@@ -79,6 +84,7 @@
 #include <mynos_wire.h>
 #include <mynos_sound.h>
 #include "hdmi.h"
+#include "hda.h"
 #include "vcout.h"
 #include "vsnd.h"
 
@@ -203,7 +209,8 @@ static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
-static int hdmi;                     /* the output is HDMI's (hdmi.c, or vcout.c) */
+static int hdmi;                     /* the output is buffers its own thread fills: HDMI's
+                                        (hdmi.c, vcout.c), HD Audio's (hda.c) */
 static int vsnd;                     /* the output is a virtio card's (vsnd.c) */
 static int vsnd_free[VSND_PERIODS], vsnd_nfree;  /* its periods not offered */
 static int lag = 2;                  /* buffers mixed, the one the card plays the
@@ -511,24 +518,38 @@ static void * irq_thread(void * arg)
   return NULL;
 }
 
-/* HDMI: the buffer the DMA has just left, filled again (the DMA has
-   moved on when its current buffer changes) */
-static void * hdmi_thread(void * arg)
+/* an output of buffers a DMA plays in turn (HDMI's, hda.c's: as usbd's
+   controllers, each its own file behind a few calls): the buffer the
+   DMA has just left, filled again (the DMA has moved on when its
+   current buffer changes); after two silent ones, no more mixing (the
+   DMA goes on, playing the silence they hold) */
+struct buffered {
+  int frames;
+  int (*current)(void);
+  void (*put)(int h, const short * pcm);
+  void (*tick)(void);                   /* (now and then: a jack looked at), or NULL */
+};
+static const struct buffered hdmi_out = { HDMI_FRAMES, hdmi_current, hdmi_put, NULL };
+static const struct buffered hda_out = { HDA_FRAMES, hda_current, hda_put, hda_tick };
+
+static void * buffer_thread(void * arg)
 {
-  static short pcm[HDMI_FRAMES * 2];
+  const struct buffered * o = arg;
+  short * pcm = malloc((size_t)o->frames * 4);
   int cur = 0;
-  (void)arg;
+  if (!pcm) return NULL;
   for (;;) {
     int h;
     mynos_sleep(10000);
-    h = hdmi_current();
+    if (o->tick) o->tick();
+    h = o->current();
     if (h < 0 || h == cur) continue;
     pthread_mutex_lock(&lock);
     half_began = now_ms();
     if (playing) {
-      if (mix_into(pcm, HDMI_FRAMES)) idle = 0;
+      if (mix_into(pcm, o->frames)) idle = 0;
       else if (++idle >= 2) playing = 0;        /* both buffers silent */
-      hdmi_put(cur, pcm);
+      o->put(cur, pcm);
     }
     pthread_mutex_unlock(&lock);
     cur = h;
@@ -1392,7 +1413,7 @@ int main(void)
   switch (hdmi_open(what, sizeof what)) {
   case 1:
     hdmi = 1;
-    pthread_create(&t, NULL, hdmi_thread, NULL);
+    pthread_create(&t, NULL, buffer_thread, (void *)&hdmi_out);
     goto serve;
   case -1:
     if (!no_card("no screen on HDMI that takes sound", what, sizeof what)) return 0;
@@ -1406,6 +1427,15 @@ int main(void)
     lag = 4;
     pthread_create(&t, NULL, vc_thread, NULL);
     goto serve;
+  }
+  switch (hda_open(what, sizeof what)) {        /* a PC's HD Audio (mynos-gx3x.13) */
+  case 1:
+    hdmi = 1;
+    pthread_create(&t, NULL, buffer_thread, (void *)&hda_out);
+    goto serve;
+  case -1:
+    mynos_log("soundd: %s: trying others\n", what);
+    break;
   }
   if (dsp_reset() < 0) {
     if (!no_card("no sound card", what, sizeof what)) return 0;
