@@ -199,12 +199,23 @@ rt_snd_mix:
 ;@ram rv_sfx_noise 1
 rt_sfx_vars:
 
+;@@ rt_sfx_rep
+;@ram rv_sfx_rep 1
+;@ram rv_sfx_start 2
+; an effect's repeats (sfx … repeat N, mynos-4zav.53): the times it plays
+; again (its flags' bits 6-7), and its first step
+rt_sfx_rep:
+
 ;@@ rt_sfx_play
 ;@deps rt_sfx_vars rt_snd_rec rt_sfx_release rt_snd_mix
 ;@if SNDATT
 ;@deps rt_sfx_vol
 ;@endif
-; HL = effect (flags byte, then volume/lo/hi per frame, 0xFF), B = priority,
+;@if SFXREP
+;@deps rt_sfx_rep
+;@endif
+; HL = effect (flags byte: bit 0 noise, bits 6-7 the times it plays again;
+; then volume/lo/hi per frame, 0xFF), B = priority,
 ; C = channel. Replaces the playing effect only if B >= its priority.
 rt_sfx_play:
     ld a,(rv_sfx_on)
@@ -235,6 +246,15 @@ rt_sfx_play:
     ld a,(hl)
     inc hl
     ld (rv_sfx_ptr),hl
+;@if SFXREP
+    ld (rv_sfx_start),hl
+    ld d,a
+    rlca
+    rlca
+    and 3
+    ld (rv_sfx_rep),a
+    ld a,d
+;@endif
     and 1
     ld (rv_sfx_noise),a
     ld b,a
@@ -250,6 +270,9 @@ rt_sfx_play:
 ;@if SNDATT
 ;@deps rt_sfx_vol
 ;@endif
+;@if SFXREP
+;@deps rt_sfx_rep
+;@endif
 ; one frame of the current effect (VBLANK)
 rt_sfx_update:
     ld a,(rv_sfx_on)
@@ -258,7 +281,19 @@ rt_sfx_update:
     ld hl,(rv_sfx_ptr)
     ld a,(hl)
     cp 0xFF
+;@if SFXREP
+    jr nz,.st
+    ld a,(rv_sfx_rep)       ; its end: again from its first step, if it repeats
+    or a
     jp z,rt_sfx_release
+    dec a
+    ld (rv_sfx_rep),a
+    ld hl,(rv_sfx_start)
+    ld a,(hl)
+.st:
+;@else
+    jp z,rt_sfx_release
+;@endif
     inc hl
     ld e,a
 ;@if SNDATT

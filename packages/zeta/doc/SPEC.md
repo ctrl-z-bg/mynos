@@ -1026,6 +1026,12 @@ sfx crash = beep noise frames 8 [ms 3]
   audio bank's trampolines; the flush maps that bank back).
   tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
+- **`repeat N`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  it plays N times (1 to 4), its steps stored once: the count is in its
+  flags byte (bits 6-7, the times it plays again), so its bytes are the
+  same; the player starts it over at its end (runtime/sfx.asm's SFXREP,
+  assembled only for a program with one). On the 128K for now. Knossos's
+  ratchet: `… noise bank auto repeat 3`.
 - **`sfx N = S from K`** (built, 2026-12-15, mynos-4zav.53): the effect S
   from its step K to its end, in S's own bytes (none of N's own: its
   label K steps into S's table). The byte before step K is read as N's
