@@ -104,7 +104,7 @@ int hdmi6_up(void)
   }
   /* reset, packets off, pixels stopped (vc5_hdmi_reset) */
   HD(0x000) = 0;
-  CORE(0x0c4) = 0x00010000;                     /* RAM_PACKET_CONFIG: enabled, none */
+  CORE(0x0c4) = 0x00010000;                     /* RAM_PACKET_CONFIG: enabled, none yet */
   DVP(0x0bc) = 3;                               /* CLOCK_STOP */
   sync_();
   /* the PHY (vc6_hdmi_phy_init, 148.5 MHz) */
@@ -156,7 +156,7 @@ int hdmi6_up(void)
   usleep(50000);
   /* the AVI infoframe (packet 2), then the packets on */
   for (i = 0; i < 9; i++) PKT(0x048 + 4 * i) = i < 3 ? avi[i] : 0;
-  CORE(0x0c4) = 0x00010004;
+  CORE(0x0c4) |= 0x00010004;                    /* (soundd's audio infoframe kept) */
   /* HDMI mode, and its scheduler running */
   CORE(0x0e8) = (CORE(0x0e8) & ~2u) | 1;
   sync_();
