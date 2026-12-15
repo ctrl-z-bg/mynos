@@ -1026,6 +1026,12 @@ sfx crash = beep noise frames 8 [ms 3]
   audio bank's trampolines; the flush maps that bank back).
   tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
+- **`sfx N = S from K`** (built, 2026-12-15, mynos-4zav.53): the effect S
+  from its step K to its end, in S's own bytes (none of N's own: its
+  label K steps into S's table). The byte before step K is read as N's
+  flags byte, so not every step can start one: the compiler names those
+  that can. A `tone` or `beep` effect declared before it; not an ayFX
+  bank's. Knossos's cry is its roar from step 28.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).

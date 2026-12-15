@@ -70,7 +70,7 @@ tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br groun
 # Minotaur's guard
 song duel_m = mml "duel/sound/duel.mml" packed bank auto
 sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1183, 936, 1217, 922, 1199, 896, 1165, 906, 1178, 943, 1226, 954, 1240, 930, 1209, 920, 1196, 951, 1236, 983, 1278, 975, 1268, 952, 1238, 966, 1256, 1007, 1309, 1021, 1327, 1000, 1300, 994, 1292, 1028, 1336, 1063, 1382, 1057, 1374, 1037, 1348, 1054, 1370, 1097, 1426, 1114, 1448, 1095, 1424] bank auto
-sfx cry = tone volume [15, 15, 14, 14, 13, 12, 11, 10, 9, 8, 6, 4, 2, 0] period [380, 400, 420, 450, 480, 520, 560, 600, 640, 680, 720, 760, 800, 840] bank auto
+sfx cry = roar from 28                       # (his cry when struck: the roar's last 24 steps, its bytes: the owner's, 2026-12-15, for a falling tone, a laser's)
 sfx uh = tone volume [12, 13, 12, 10, 8, 5, 2, 0] period [520, 540, 560, 600, 640, 680, 720, 760] bank auto
 sfx snort = tone volume [3, 6, 9, 11, 12, 10, 6, 2] period [31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
 sfx grunt = tone volume [9, 14, 15, 13, 10, 6, 2] period [1300, 1625, 1330, 1665, 1365, 1715, 1430] bank auto

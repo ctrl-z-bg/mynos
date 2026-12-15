@@ -6282,6 +6282,33 @@ let check (decls : Syntax.decl list) : game =
                 to_audio line full opts [ s ];
                 sfxs := full :: !sfxs; afxs := full :: !afxs
               end) names
+      | Sfx (n, opts) when List.mem_assoc "from" opts ->
+        (* sfx N = S from K (mynos-4zav.53): S from its step K to its end,
+           in S's own bytes: its label K steps into S's table, the byte
+           before that step (the step before's last: an AY period's high
+           byte, a beep's word's) read as N's flags byte, so it must say
+           what S's says (bit 0, noise) *)
+        let src = match List.assoc_opt "from" opts with Some (Some { e = Name s; _ }) -> s | _ -> assert false in
+        if List.mem src !afxs then err line "sfx %s = %s from K: an ayFX bank's effect (its steps not of one size)" n src;
+        if not (List.mem src !sfxs) then err line "sfx %s = %s from K: no sfx %s before it" n src src;
+        let s = match Hashtbl.find_opt globals src with Some (GRom s, _) -> s | _ -> err line "%s is not an sfx" src in
+        if String.contains s.label '+' then err line "sfx %s = %s from K: %s is itself part of another" n src src;
+        let k = match List.assoc_opt "step" opts with Some (Some e) -> int_of line (eval [] e) | _ -> assert false in
+        let bytes = List.map (function VInt b -> b | _ -> 0) s.rom in
+        let beep = List.mem src !beeps in
+        let size = if beep then 4 else 3 in
+        let steps = (List.length bytes - (if beep then 3 else 2)) / size in
+        let can k = k >= 1 && k < steps && List.nth bytes (size * k) land 1 = List.hd bytes land 1 in
+        if not (can k) then begin
+          let ks = List.filter can (List.init steps Fun.id) in
+          err line "sfx %s = %s from %d: %s can start at %s" n src k src
+            (if ks = [] then "none of its steps" else String.concat ", " (List.map string_of_int ks))
+        end;
+        let off = size * k in
+        define n (GRom { sname = n; label = Printf.sprintf "%s+%d" s.label off; sty = Rom (U8, List.length bytes - off);
+                         owner = ""; init = None; rom = [] }) line;
+        sfxs := n :: !sfxs;
+        if beep then beeps := n :: !beeps
       | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
         (* the beeper: a beep, or a tone's derived beep on the 48K *)
         let opt k = List.assoc_opt k opts in
@@ -7231,7 +7258,8 @@ let check (decls : Syntax.decl list) : game =
   if !font_codes <> [] then
     define "zt_font_codes" (GRom { sname = "zt_font_codes"; label = "zt_font_codes"; sty = Rom (U8, List.length !font_codes + 1);
                                    owner = ""; init = None; rom = List.map (fun b -> VInt b) (!font_codes @ [ 0 ]) }) 0;
-  let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
+  (* (an sfx … from K's label is inside another's table: no table of its own) *)
+  let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s when not (String.contains s.label '+') -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
