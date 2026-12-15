@@ -544,6 +544,8 @@ song labyrinth_m = mml "knossos/sound/labyrinth.mml" packed bank auto
 song escape_m = mml "knossos/sound/escape.mml" packed bank auto
 song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
 song victory_m = mml "knossos/sound/victory.mml" packed bank auto
+song lament_m = mml "knossos/sound/lament.mml" packed bank auto     # the bones' close-up
+song mystery_m = mml "knossos/sound/mystery.mml" packed bank auto   # the fresco's, the map's, Hermes's
 # a gate rising, somewhere (mynos-4zav.25): a rusty iron ratchet (the
 # owner's, 2026-12-15, mynos-4zav.53): uneven clicks of dark noise, each
 # with a dull iron ring at a pitch picked from a clashing set (about 300
@@ -1140,9 +1142,9 @@ proc title_text() bank 0:
     text center 20, "SPACE JUMPS AND FIGHTS"
     credits()
 
-# the credits, bottom right, white (as PRESS SPACE after them) (in bank 4:
-# bank 0 is full; the font: capitals)
-proc credits() bank 4:
+# the credits, bottom right, white (as PRESS SPACE after them) (in the
+# home: banks 0 and 4 full; the font: capitals)
+proc credits():
     color white on black
     text 15, 23, "BY THE MYNOS TEAM"
 
@@ -1163,7 +1165,7 @@ screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
-scene Play music keep bank 4:              # (labyrinth_m: the title's, the close-ups' kept)
+scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
         icons.load()
         cadu.load()
@@ -1911,7 +1913,7 @@ proc draw_plan():
 # a gate's sign walked into: its close-up, the map painted on it (drawn
 # from the labyrinth, of glyphs), what Theseus makes of it (the owner's
 # words), and back where he stood (Play: back_x, back_y)
-screen Plan music keep:
+screen Plan music mystery_m:
     enter:
         plan_a.load()
         plan_b.load()
@@ -1921,35 +1923,32 @@ screen Plan music keep:
     text center 20, "LOOKS LIKE A SMALL MAP"
     after 500 or fire after 25: go Play
 
+# a close-up's words, all at once (the fresco's, Hermes's, the bones')
+proc closeup(m: u8) bank 4:
+    set_msg(m)
+    m_shown = 255
+    show_msg()
+
 # the fresco walked into: its close-up (the owner's picture, 2026-12-12:
 # a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
 # bank 1), the room's message about it revealed under it, and back to the
 # room (Play: back_x, back_y)
-screen Fresco picture "knossos/fresco.png" data 1 music keep bank 4:
-    enter:
-        set_msg(M_FRESCO)                   # (the room's words, the owner's), all at once
-        m_shown = 255
-        show_msg()
+screen Fresco picture "knossos/fresco.png" data 1 music mystery_m bank 4:
+    enter: closeup(M_FRESCO)                # (the room's words, the owner's)
     after 500 or fire after 25: go Play
 
 # Hermes's idol set on his altar: his close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 0), "GUIDE OF
 # TRAVELLERS, SPEED MY WAY HOME", and back where he stood
-screen Hermes picture "knossos/hermes.png" data 6 music keep bank 4:
-    enter:
-        set_msg(M_HERMES)
-        m_shown = 255
-        show_msg()
+screen Hermes picture "knossos/hermes.png" data 6 music mystery_m bank 4:
+    enter: closeup(M_HERMES)
     after 500 or fire after 25: go Play
 
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
 # YOU.", and back where he stood (Play: back_x, back_y)
-screen Bones picture "knossos/skeleton.png" data 1 music keep bank 4:
-    enter:
-        set_msg(M_RESPECT)
-        m_shown = 255
-        show_msg()
+screen Bones picture "knossos/skeleton.png" data 1 music lament_m bank 4:
+    enter: closeup(M_RESPECT)
     after 500 or fire after 25: go Play
 
 # the victory: the owner's picture (Theseus out of the ruins, the
