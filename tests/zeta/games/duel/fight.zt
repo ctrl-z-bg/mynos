@@ -128,7 +128,7 @@ const BACKX = 128 + 2 * ML - MIRROR     # the Minotaur's frames not yet turned: 
 const LEAPY: rom u8[] = [13, 22, 28, 33, 38, 41, 43, 44, 44, 43, 41, 38, 33, 28, 22, 13]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
-var flash: u8 = 0                        # frames of a blow's red border
+var flash: u8 = 0                        # steps of the border's flash (a blow's red, a parry's cyan)
 # each column's sag: the vase's bands and floor lower toward the middle
 # (art/vase.py's), VASE_SAG_MAX in the middle
 const VASE_SAG_MAX = 4
@@ -390,8 +390,7 @@ actor Fighter bank 4:
         if st == S_DOWN: return
         if DUEL_LOG: log "t hit {}", n
         sound uh priority 3
-        flash = 3
-        freeze = 4
+        jolt()
         if hp <= n:
             hp = 0
             st = S_DOWN
@@ -684,8 +683,10 @@ actor Beast bank 4:
         if up and fighter.pa <= TIMELY:
             # parried (raised in time): he staggers, open where the parry
             # leaves him (the fist's, low; the kick's, high; the charge's,
-            # the chest); a ting: strike now
-            flash = 1
+            # the chest); a ting, the border cyan (the shield's ring: its
+            # own flash, the owner's): strike now
+            border cyan
+            flash = 2
             if blow == HIGH: open = open_fist
             elif blow == LOW: open = open_kick
             else: open = MID
@@ -707,8 +708,7 @@ actor Beast bank 4:
         if st == S_DOWN: return
         if DUEL_LOG: log "m hit {}", n
         sound cry priority 3
-        flash = 3
-        freeze = 4
+        jolt()
         if hp <= n:
             hp = 0
             st = S_DOWN
@@ -720,6 +720,12 @@ actor Beast bank 4:
             st = S_HURT
             play(M_HURT_A, M_HURT_N, 3, false)
         bars()
+
+# a blow landed: the border red a moment, both still
+proc jolt() bank 4:
+    border red
+    flash = 2                           # (set before the scene's update: 2 steps, as when it set the red)
+    freeze = 4
 
 # a sheet turned over steps (all at once holds the game a fraction of a
 # second: about 30000 T a frame, zxfig.asm's zf_turn). Theseus's, n a
@@ -1341,7 +1347,6 @@ scene Fight music duel_m bank 4:
         if flash > 0:
             flash -= 1
             if flash == 0: border black
-            else: border red
         if over > 0:
             over += 1
             if over == 2:
