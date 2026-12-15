@@ -5162,7 +5162,21 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
         match s with
         | Some s when s.scrollable_y || not spans_auto_min -> 0
         | _ -> if fixed_max then min h (area_h - m) else h in
-      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max auto_min (area_h - m)) else None in
+      (* (stretched: within its max-height, then min-height, CSS Box
+         Alignment 3 6.1, a percentage of its area's height; an aside's
+         max-height: 420px, overflow: auto, in a taller row) *)
+      let clamp v = match s with
+        | None -> v
+        | Some s ->
+          let vf = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:area_w + px s.padding.(2) ~of_:area_w in
+          let to_border l = match l with
+            | Len (p, pct) ->
+              let v = int_of_float (p +. pct *. float area_h /. 100.) in
+              Some (if s.border_box then max v vf else max 0 v + vf)
+            | _ -> None in
+          let v = match to_border s.max_height with Some mx -> min v mx | None -> v in
+          (match to_border s.min_height with Some mn -> max v mn | None -> v) in
+      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (clamp (max auto_min (area_h - m))) else None in
       let hh = Option.value bh ~default:h in
       let free = area_h - hh - m in
       let dy = match mt, mb with
