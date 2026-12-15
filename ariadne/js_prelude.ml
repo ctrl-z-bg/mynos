@@ -13094,7 +13094,7 @@ let source = {js|
       else {
         const e = { kind: "A", name: r[i + 1], idx: +r[i + 2], start: +r[i + 3], paused: r[i + 4] === "" ? null : +r[i + 4],
                     dur: +r[i + 5], delay: +r[i + 6], iters: r[i + 7] === "inf" ? Infinity : +r[i + 7], dir: r[i + 8],
-                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", frames: [] };
+                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", ended: r[i + 11] === "2", frames: [] };
         const nf = +r[i + 12];
         i += 13;
         for (let k = 0; k < nf; k++) {
@@ -13194,6 +13194,9 @@ let source = {js|
     const out = [];
     for (const e of cssEntries(el, pw)) {
       if (e.kind === "A" && e.cancelled) continue;
+      // (ended by the styles' clock, which the timeline's frame time may
+      // trail: at its animationend, gone unless it fills forwards)
+      if (e.kind === "A" && e.ended && !/forwards|both/.test(e.fill)) continue;
       const key = el[$h] + (pw ? "::" + pw : "") + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
       let a = cssObjs.get(key);
       if (!a) {
@@ -13208,9 +13211,14 @@ let source = {js|
       const t = a[$timingOf](e), lt = (e.kind === "A" && e.paused !== null ? e.paused : nowEpoch()) - e.start;
       const ct = computedTiming(t, lt, 1);
       if (ct.progress === null && ct.phase === "after") continue;
-      out.push(a);
+      out.push([a, e]);
     }
-    return out.sort((x, y) => (x[$kind] === y[$kind] ? 0 : x[$kind] === "T" ? -1 : 1));
+    // (transitions first, by their generation, then their property's name,
+    // as CSS Transitions 2 sorts them: those a style change made together
+    // share their start; then the animations, in animation-name's order)
+    return out.sort(([x, ex], [y, ey]) => x[$kind] !== y[$kind] ? (x[$kind] === "T" ? -1 : 1)
+                    : x[$kind] === "A" ? 0 : ex.start - ey.start || (ex.prop < ey.prop ? -1 : ex.prop > ey.prop ? 1 : 0))
+      .map(([a]) => a);
   }
   const allOf = (root, subtree) => {
     // (the styles first: what a script changed starts its animations)

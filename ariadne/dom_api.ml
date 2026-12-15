@@ -1477,8 +1477,14 @@ let rec call_ t op (args : string list) : string list =
     Mutex.protect Style.anim_lock (fun () ->
         let starts = Option.value (Hashtbl.find_opt Style.anim_starts key) ~default:[] in
         let info = Option.value (Hashtbl.find_opt Style.anim_info key) ~default:[] in
+        (* (CSS Animations 1: animation-name none, or a name no @keyframes
+           rule of the document has, makes no animation; getAnimations()
+           gave an object for each) *)
+        let has_rule name = match Hashtbl.find_opt Style.doc_keyframes doc_id with
+          | Some kt -> Hashtbl.mem kt name | None -> false in
         let anims = List.concat_map (fun (name, i, start, paused) ->
             match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+            | _ when name = "none" || not (has_rule name) -> []
             | None -> []
             | Some (_, _, dur, delay, iters, dir, fill, timing) ->
               let cancelled = match Hashtbl.find_opt Style.css_holds (key, name, i) with Some h -> h.h_cancelled | None -> false in
@@ -1489,7 +1495,8 @@ let rec call_ t op (args : string list) : string list =
               let frames = List.concat_map (fun (offs, ds) -> List.map (fun o -> (o, ds)) offs) frames in
               let frames = List.stable_sort (fun (a, _) (b, _) -> compare a b) frames in
               [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
-                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (if cancelled then "1" else "0");
+                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (* (ended, as the styles' last pass found it: "2") *)
+                (if cancelled then "1" else if Hashtbl.find_opt Style.anim_phases (key, name, i) = Some max_int then "2" else "0");
                 string_of_int (List.length frames) ]
               @ List.concat_map (fun (o, (ds : Css.decl list)) ->
                   Printf.sprintf "%g" o :: string_of_int (List.length ds)
