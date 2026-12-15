@@ -245,24 +245,40 @@ CAMLprim value caml_gfx_draw_mask(value t, value vx, value vy, value ink, value 
   unsigned int col = Long_val(c), * p = PIX(t);
   const unsigned char * m = (const unsigned char *)String_val(ink);
   int cr = (col >> 16) & 255, cg = (col >> 8) & 255, cb = col & 255;
+  int i0, i1, last_m = -1, a = 0;
   if (caml_string_length(ink) < (mlsize_t)(w * h)) caml_invalid_argument("Gfx.draw_mask");
   bounds(t, &bx0, &by0, &bx1, &by1);
+  /* (the columns within the bounds: found once, not tested at each pixel) */
+  i0 = bx0 - x > 0 ? bx0 - x : 0;
+  i1 = bx1 - x < w ? bx1 - x : w;
+  /* (each division by 255 as DIV255, the same quotient for any product
+     of two bytes and their sums here, 0 to 65025, checked for each: the
+     same pixels, without a division's cost, four a pixel, 10-20 cycles
+     each on a Pi's Cortex-A72; text, translucent fills and borders) */
+#define DIV255(v) (((v) + 1 + ((v) >> 8)) >> 8)
   for (j = 0; j < h; j++) {
     int yy = y + j;
+    const unsigned char * mr;
+    unsigned int * pr;
     if (yy < by0 || yy >= by1) continue;
-    for (i = 0; i < w; i++) {
-      int xx = x + i, a;
+    mr = m + (long)j * w; pr = p + (long)yy * bw + x;
+    for (i = i0; i < i1; i++) {
       unsigned int d;
-      if (xx < bx0 || xx >= bx1) continue;
-      a = (255 - m[j * w + i]) * opacity / 255;
+      int na;
+      /* (the mask's level the same as the last one's: its alpha too) */
+      if (mr[i] != last_m) { last_m = mr[i]; a = DIV255((255 - last_m) * opacity); }
       if (a == 0) continue;
-      d = p[yy * bw + xx];
-      p[yy * bw + xx] =
-	((((d >> 16) & 255) * (255 - a) + cr * a) / 255) << 16 |
-	((((d >> 8) & 255) * (255 - a) + cg * a) / 255) << 8 |
-	(((d & 255) * (255 - a) + cb * a) / 255);
+      /* (all ink at full opacity: the colour itself, as the blend gives) */
+      if (a == 255) { pr[i] = col & 0xFFFFFF; continue; }
+      d = pr[i];
+      na = 255 - a;
+      pr[i] =
+	DIV255(((d >> 16) & 255) * na + cr * a) << 16 |
+	DIV255(((d >> 8) & 255) * na + cg * a) << 8 |
+	DIV255((d & 255) * na + cb * a);
     }
   }
+#undef DIV255
   return Val_unit;
 }
 
