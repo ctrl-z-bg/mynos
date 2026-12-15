@@ -96,6 +96,48 @@ static char module_cmdline[MAXMODULES][MODULE_CMDLINE];
 static char module_cut[MAXMODULES];
 static char * module_argv[MAXMODULES][MODULE_MAXARGS + 1];
 
+/* a module's checksum (CRC-32, zlib's), given as the last word of its
+   line, "crc32=HEX" (the PC's stick: tools/make-usb-pc.sh), taken off
+   the line (not an argument) and checked at boot: a module damaged
+   between the stick and the kernel said at once (mynos-gx3x.12) */
+static uint32_t module_crc[MAXMODULES];
+static char module_has_crc[MAXMODULES];
+/* where a module was before the architecture moved it (x86-64's boot.c:
+   GRUB's below 4 MB); 0: where the boot loader put it */
+uint32_t module_moved_from[MAXMODULES] __attribute__((weak));
+
+static void module_take_crc(int i) {
+  char * s = module_cmdline[i], * w = NULL;
+  uint32_t v = 0;
+  int k, n = 0;
+  for (k = 0; s[k]; k++)
+    if ((k == 0 || s[k - 1] == ' ') && !kmemcmp(s + k, "crc32=", 6)) w = s + k;
+  if (!w) return;
+  for (k = 6; w[k] && w[k] != ' '; k++, n++) {
+    char c = w[k];
+    v = v << 4 | (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                            c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
+  }
+  if (n != 8) return;
+  module_crc[i] = v;
+  module_has_crc[i] = 1;
+  while (w > s && w[-1] == ' ') w--;
+  *w = 0;
+}
+
+static uint32_t crc32_of(const uint8_t * p, uint32_t n) {
+  static uint32_t table[256];
+  uint32_t c = 0xFFFFFFFFu, i, k;
+  if (!table[1])
+    for (i = 0; i < 256; i++) {
+      uint32_t x = i;
+      for (k = 0; k < 8; k++) x = (x & 1) ? 0xEDB88320u ^ (x >> 1) : x >> 1;
+      table[i] = x;
+    }
+  for (i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+  return c ^ 0xFFFFFFFFu;
+}
+
 /* split module i's command line in place into its argv */
 static char ** module_args(int i) {
   char * s = module_cmdline[i];
@@ -181,6 +223,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 	module_cmdline[i][j] = s[j];
       module_cmdline[i][j] = 0;
       module_cut[i] = s[j] != 0;          /* said at start, not in silence */
+      module_take_crc(i);
     }
   }
 
@@ -195,6 +238,30 @@ void mynos_main(multiboot_info_t *boot_info) {
 #ifdef ARCH_FB_LATE
   ARCH_FB_LATE();                 /* the framebuffer mapped, the text drawn there */
 #endif
+
+  /* the modules: where they are, their checksums (when given) */
+  for (i = 0; i < nmodules; i++) {
+    if (!module_has_crc[i] && !module_moved_from[i]) continue;
+    printk("Module ");
+    print_uint(i);
+    printk(" at ");
+    print_uint_hex((uint32_t)(vaddr_t)modinfo[i].start);
+    printk(", ");
+    print_uint(modinfo[i].len);
+    printk(" bytes");
+    if (module_moved_from[i]) {
+      printk(" (moved from ");
+      print_uint_hex(module_moved_from[i]);
+      printk(": below 4 MB)");
+    }
+    if (module_has_crc[i]) {
+      if (crc32_of((const uint8_t *)modinfo[i].start, modinfo[i].len) == module_crc[i])
+        printk(": checksum right");
+      else
+        printk(": CHECKSUM WRONG: damaged before the kernel ran (the boot loader's read)");
+    }
+    printk("\n");
+  }
 
 #ifdef RAMDISK
   /* modules above 4MB are readable only after init_memory has mapped them */
