@@ -58,6 +58,7 @@
  */
 
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -70,6 +71,8 @@
 #include <mynos_wire.h>
 #include "iwmcompat.h"
 #include "iwmreg.h"
+#include "ccmp.h"
+#include "wpa.h"
 
 #define FW_FILE "/usr/local/firmware/wifi/iwlwifi-7265D-29.ucode"
 #define PAGE 4096
@@ -391,6 +394,8 @@ static int rfkill;
 static struct dma fw_dma, kw_dma, sched_dma, rx_desc, rx_stat, rx_bufs;
 static struct dma txq_desc[IWM_MAX_QUEUES];
 static struct dma cmd_bufs;
+static struct dma tx_bufs;                /* (stage 3: the frames' slots, TX_SLOT each) */
+#define TX_SLOT 4096                      /* a slot: the TX command and header, then the body at +512 */
 static int cmdqid = IWM_CMD_QUEUE;
 static int cmd_cur, cmd_queued;
 static int rx_cur;
@@ -497,6 +502,7 @@ static int unhandled_said;
    heard (their beacons and probe responses) */
 static struct iwm_rx_phy_info last_phy;
 static void rx_mpdu(const uint8_t * d, uint32_t plen);
+static void rx_tx_done(struct iwm_rx_packet * pkt, uint32_t plen);
 static volatile int scan_complete;
 static struct iwm_lmac_scan_complete_notif scan_notif;
 
@@ -518,6 +524,17 @@ static void rx_packet(struct iwm_rx_packet * pkt, uint32_t len)
     break;
   case IWM_SCAN_OFFLOAD_COMPLETE:
     scan_complete = 1;
+    break;
+  case IWM_TX_CMD:
+    rx_tx_done(pkt, plen);
+    return;                                    /* (a frame's, on its own queue) */
+  case IWM_TIME_EVENT_NOTIFICATION: {
+    struct iwm_time_event_notif n;
+    if (plen >= sizeof n) { memcpy(&n, pkt->data, sizeof n); say("  time event: action %x, status %u", n.action, n.status); }
+    break;
+  }
+  case IWM_MISSED_BEACONS_NOTIFICATION:
+    say("  beacons missed");
     break;
   case IWM_MCC_CHUB_UPDATE_CMD: {
     const uint8_t * m = pkt->data;             /* (its MCC: two letters, the first byte the second) */
@@ -1407,7 +1424,17 @@ static int rt_setup(void)
 }
 
 /* the networks heard (as wifid's: the Wi-Fi window's list) */
-struct bss { uint8_t bssid[6]; char ssid[33]; int channel, rssi, secured; };
+struct bss {
+  uint8_t bssid[6];
+  char ssid[33];
+  int channel, rssi, secured, group;          /* secured: 0 open, 1 WEP or WPA1, 2 WPA2 (its group cipher) */
+  uint16_t bintval, cap;                      /* the beacon interval (TU), the capabilities */
+  uint8_t dtim_period, dtim_count;
+  uint8_t rates[16];                          /* (in 500 kb/s, 0x80 basic) */
+  int nrates, ht, wmm;
+  uint64_t tsf;                               /* the last beacon's timestamp, */
+  uint32_t rstamp;                            /* the chip's time when it came */
+};
 #define MAX_BSS 64
 static struct bss bsses[MAX_BSS];
 static int nbss, nframes;
@@ -1427,22 +1454,30 @@ static int phy_rssi(const struct iwm_rx_phy_info * p)
 }
 
 /* a beacon or a probe response: its network kept (its strongest) */
-static void rx_mgmt(const uint8_t * f, uint32_t len, int rssi, int phychan)
+static void rx_beacon(const uint8_t * f, uint32_t len, int rssi, int phychan)
 {
-  int sub = f[0] & 0xf0, at, i, ch = phychan, sec;
+  int at, i, ch = phychan, sec, nr = 0, ht = 0, wmm = 0, group = 0, dp = 0, dc = 0;
   char ssid[33] = "";
-  if ((f[0] & 0x0c) != 0 || (sub != 0x80 && sub != 0x50) || len < 36) return;
+  uint8_t rates[16];
+  if (len < 36) return;
   nframes++;
   sec = (f[34] & 0x10) ? 1 : 0;                /* (the capability's privacy bit) */
   for (at = 36; at + 2 <= (int)len && at + 2 + f[at + 1] <= (int)len; at += 2 + f[at + 1]) {
-    int t = f[at], l = f[at + 1];
+    int t = f[at], l = f[at + 1], k;
     const uint8_t * v = f + at + 2;
     if (t == 0 && l <= 32) {
-      int k, named = 0;
+      int named = 0;
       for (k = 0; k < l; k++) named |= v[k] != 0;
       if (named) { memcpy(ssid, v, (size_t)l); ssid[l] = 0; }
     } else if (t == 3 && l == 1) ch = v[0];
-    else if (t == 0x30 && l >= 2) sec = 2;     /* RSN: WPA2 */
+    else if ((t == 1 || t == 50) && l) { for (k = 0; k < l && nr < 16; k++) rates[nr++] = v[k]; }
+    else if (t == 5 && l >= 2) { dc = v[0]; dp = v[1]; }
+    else if (t == 45 && l >= 26) ht = 1;
+    else if (t == 221 && l >= 7 && v[0] == 0x00 && v[1] == 0x50 && v[2] == 0xf2 && v[3] == 2 && v[4] == 0) wmm = 1;
+    else if (t == 0x30 && l >= 2) {             /* RSN: WPA2, its group cipher */
+      sec = 2;
+      if (l >= 6 && v[2] == 0x00 && v[3] == 0x0f && v[4] == 0xac) group = v[5];
+    }
   }
   for (i = 0; i < (int)strlen(ssid); i++) if ((unsigned char)ssid[i] < 32) ssid[i] = '?';
   pthread_mutex_lock(&qlock);
@@ -1454,24 +1489,46 @@ static void rx_mgmt(const uint8_t * f, uint32_t len, int rssi, int phychan)
     bsses[i].rssi = -256;
     nbss++;
   }
-  if (ssid[0]) memcpy(bsses[i].ssid, ssid, sizeof ssid);
-  if (ch) bsses[i].channel = ch;
-  if (rssi > bsses[i].rssi) bsses[i].rssi = rssi;
-  bsses[i].secured = sec;
+  {
+    struct bss * x = &bsses[i];
+    if (ssid[0]) memcpy(x->ssid, ssid, sizeof ssid);
+    if (ch) x->channel = ch;
+    if (rssi > x->rssi) x->rssi = rssi;
+    x->secured = sec;
+    x->group = group;
+    x->bintval = (uint16_t)(f[32] | f[33] << 8);
+    x->cap = (uint16_t)(f[34] | f[35] << 8);
+    if (nr) { memcpy(x->rates, rates, (size_t)nr); x->nrates = nr; }
+    x->ht = ht;
+    x->wmm = wmm;
+    if (dp) { x->dtim_period = (uint8_t)dp; x->dtim_count = (uint8_t)dc; }
+    memcpy(&x->tsf, f + 24, 8);
+    x->rstamp = last_phy.system_timestamp;
+  }
   pthread_mutex_unlock(&qlock);
 }
+
+static void rx_join_mgmt(const uint8_t * f, uint32_t len);
+static void rx_data(const uint8_t * f, uint32_t len, int rssi);
 
 static void rx_mpdu(const uint8_t * d, uint32_t plen)
 {
   struct iwm_rx_mpdu_res_start rs;
   uint32_t len, st;
+  const uint8_t * f;
+  int sub;
   if (plen < sizeof rs + 4) return;
   memcpy(&rs, d, sizeof rs);
   len = rs.byte_count;
   if (len < sizeof (struct ieee80211_frame) || len > plen - sizeof rs - 4 || last_phy.cfg_phy_cnt > 20) return;
   memcpy(&st, d + sizeof rs + len, 4);
   if (!(st & IWM_RX_MPDU_RES_STATUS_CRC_OK) || !(st & IWM_RX_MPDU_RES_STATUS_OVERRUN_OK)) return;
-  rx_mgmt(d + sizeof rs, len, phy_rssi(&last_phy), last_phy.channel);
+  f = d + sizeof rs;
+  sub = f[0] & 0xf0;
+  if ((f[0] & 0x0c) == 0x08) rx_data(f, len, phy_rssi(&last_phy));
+  else if ((f[0] & 0x0c) != 0) return;
+  else if (sub == 0x80 || sub == 0x50) rx_beacon(f, len, phy_rssi(&last_phy), last_phy.channel);
+  else rx_join_mgmt(f, len);
 }
 
 /* a probe request's template (iwm_fill_probe_req: the SSID element the
@@ -1689,7 +1746,8 @@ static int alloc_dma(void)
       dma_alloc(&sched_dma, IWM_MAX_QUEUES * sizeof (struct iwm_agn_scd_bc_tbl)) < 0 ||
       dma_alloc(&rx_desc, RX_COUNT * 4) < 0 || dma_alloc(&rx_stat, 16) < 0 ||
       dma_alloc(&rx_bufs, (unsigned long)RX_COUNT * IWM_RBUF_SIZE_) < 0 ||
-      dma_alloc(&cmd_bufs, (unsigned long)TX_COUNT * CMD_SLOT) < 0)
+      dma_alloc(&cmd_bufs, (unsigned long)TX_COUNT * CMD_SLOT) < 0 ||
+      dma_alloc(&tx_bufs, (unsigned long)TX_COUNT * TX_SLOT) < 0)
     return -1;
   for (q = 0; q < IWM_MAX_QUEUES; q++)
     if (dma_alloc(&txq_desc[q], TX_COUNT * sizeof (struct iwm_tfd)) < 0) return -1;
@@ -1699,15 +1757,654 @@ static int alloc_dma(void)
   return 0;
 }
 
-/* ---- wifi/1, as wifid serves it (the Pi's): "wifi" (0 the MAC address,
-   2 the status, 4 the signal, 8 on, asked), "wifirx" (3 the frames),
-   "wifictl" (5 scan: the networks, the strongest first, each name once;
-   6 join, 7 disconnect, 8 on or off). So far (stage 2): the scan; no
-   frames, no join. The main thread alone speaks to the chip: a scan
-   asked is handed to it under qlock. ---- */
+/* ---- stage 3: joining a network (iwm_auth, iwm_run, net80211's
+   station side) and stage 4: its frames to netd. One TX queue (DQA's
+   first, AC BE) for every frame; legacy rates (no HT yet: 24 Mb/s for
+   data, the lowest for the rest); CCMP on the host (ccmp.c), the
+   handshakes in wpa.c (the Pi's): no key in the firmware ---- */
 
+#define TXQ      IWM_DQA_MIN_MGMT_QUEUE
+#define TX_BODY  512
+#define TB0_SIZE 16
+
+static uint8_t tx_kind[TX_COUNT];             /* 0 data, 1 management or EAPOL (logged) */
+static int tx_fail_said;
+
+enum { L_IDLE, L_AUTH, L_ASSOC, L_KEYS, L_RUN };
+static struct {
+  int state;
+  struct bss b;                               /* the network, as its beacons told */
+  char ssid[33];
+  volatile int got_auth, got_assoc, auth_status, assoc_status;
+  uint16_t aid;
+  int rsn, have_ptk, have_gtk, gtk_idx;
+  uint8_t tk[16], gtk[16];
+  uint64_t tx_pn;
+  int mac_added, binding_added, sta_added;
+  int rssi, count;                            /* the AP's signal; connections so far */
+  int lost;                                   /* deauthenticated or disassociated: its reason */
+} lk;
+
+static uint8_t mgmt_rate_cck(void) { return lk.b.channel <= 14; }
+
+static uint32_t ant_mask(void)
+{
+  return (valid_tx_ant() & 1) ? IWM_RATE_MCS_ANT_A_MSK : (1u << (IWM_RATE_MCS_ANT_POS + 1));
+}
+
+/* an 802.11 frame (its header, its body) to the AP, on TXQ: 0, or -1 */
+static int tx_frame(const uint8_t * wh, int hdrlen, const uint8_t * body, int blen, int kind)
+{
+  int slot = txq_cur[TXQ], type = wh[0] & 0x0c, sub = wh[0] & 0xf0;
+  unsigned char * base = (unsigned char *)tx_bufs.va + (unsigned long)slot * TX_SLOT;
+  unsigned long pa = tx_bufs.pa + (unsigned long)slot * TX_SLOT;
+  struct iwm_cmd_header * h = (void *)base;
+  struct iwm_tx_cmd * tx = (void *)(base + sizeof *h);
+  struct iwm_tfd * desc = (struct iwm_tfd *)txq_desc[TXQ].va + slot;
+  int pad = (hdrlen & 3) ? 4 - (hdrlen & 3) : 0, first = (int)(sizeof *h + sizeof *tx) + hdrlen + pad;
+  uint32_t flags = IWM_TX_CMD_FLG_BT_DIS | IWM_TX_CMD_FLG_SEQ_CTL, lo;
+  if (blen < 0 || blen > TX_SLOT - TX_BODY || first > TX_BODY) return -1;
+  memset(base, 0, (size_t)first);
+  h->code = IWM_TX_CMD;
+  h->flags = 0;
+  h->qid = TXQ;
+  h->idx = (uint8_t)slot;
+  if (!(wh[4] & 1)) flags |= IWM_TX_CMD_FLG_ACK;
+  if (pad) { flags |= IWM_TX_CMD_FLG_MH_PAD; tx->offload_assist |= IWM_TX_CMD_OFFLD_PAD; }
+  tx->tx_flags = flags;
+  tx->rts_retry_limit = IWM_RTS_DFAULT_RETRY_LIMIT;
+  if (type == 0x08 && kind == 0) {
+    tx->data_retry_limit = IWM_LOW_RETRY_LIMIT;
+    tx->rate_n_flags = IWM_RATE_24M_PLCP | ant_mask();
+  } else {
+    tx->data_retry_limit = IWM_MGMT_DFAULT_RETRY_LIMIT;
+    tx->rate_n_flags = mgmt_rate_cck() ? (IWM_RATE_1M_PLCP | IWM_RATE_MCS_CCK_MSK | ant_mask()) : (IWM_RATE_6M_PLCP | ant_mask());
+  }
+  tx->sta_id = IWM_STATION_ID;
+  tx->sec_ctl = 0;
+  tx->len = (uint16_t)(hdrlen + blen);
+  tx->tid_tspec = type == 0x08 ? IWM_TID_NON_QOS : IWM_MAX_TID_COUNT;
+  tx->life_time = IWM_TX_CMD_LIFE_TIME_INFINITE;
+  tx->pm_frame_timeout = type == 0 ? (sub == 0x00 || sub == 0x20 ? 3 : 2) : 0;
+  {
+    unsigned long sp = pa + sizeof *h + offsetof(struct iwm_tx_cmd, scratch);
+    tx->dram_lsb_ptr = (uint32_t)sp;
+    tx->dram_msb_ptr = (uint8_t)iwm_get_dma_hi_addr(sp);
+  }
+  memcpy((uint8_t *)tx + sizeof *tx, wh, (size_t)hdrlen);
+  if (blen) memcpy(base + TX_BODY, body, (size_t)blen);
+  memset(desc, 0, sizeof *desc);
+  lo = (uint32_t)pa;
+  memcpy(&desc->tbs[0].lo, &lo, 4);
+  desc->tbs[0].hi_n_len = (uint16_t)(iwm_get_dma_hi_addr(pa) | (TB0_SIZE << 4));
+  lo = (uint32_t)(pa + TB0_SIZE);
+  memcpy(&desc->tbs[1].lo, &lo, 4);
+  desc->tbs[1].hi_n_len = (uint16_t)(iwm_get_dma_hi_addr(pa + TB0_SIZE) | ((first - TB0_SIZE) << 4));
+  desc->num_tbs = 2;
+  if (blen) {
+    lo = (uint32_t)(pa + TX_BODY);
+    memcpy(&desc->tbs[2].lo, &lo, 4);
+    desc->tbs[2].hi_n_len = (uint16_t)(iwm_get_dma_hi_addr(pa + TX_BODY) | (blen << 4));
+    desc->num_tbs = 3;
+  }
+  tx_kind[slot] = (uint8_t)kind;
+  update_sched(TXQ, slot, IWM_STATION_ID, (uint16_t)(hdrlen + blen));
+  txq_cur[TXQ] = (slot + 1) % TX_COUNT;
+  __sync_synchronize();
+  wr(IWM_HBUS_TARG_WRPTR, (uint32_t)(TXQ << 8 | txq_cur[TXQ]));
+  return 0;
+}
+
+/* a frame sent: its status (iwm_rx_tx_cmd); management's and EAPOL's said */
+static void rx_tx_done(struct iwm_rx_packet * pkt, uint32_t plen)
+{
+  struct iwm_tx_resp r;
+  int status, idx = pkt->hdr.idx;
+  if (plen < sizeof r) return;
+  memcpy(&r, pkt->data, sizeof r);
+  status = r.status.status & IWM_TX_STATUS_MSK;
+  if (tx_kind[idx] || ((status != IWM_TX_STATUS_SUCCESS && status != IWM_TX_STATUS_DIRECT_DONE) && tx_fail_said < 10)) {
+    if (!tx_kind[idx]) tx_fail_said++;
+    say("  sent: frame %02x, status %02x after %u retries%s", r.frame_ctrl & 0xff, status, r.failure_frame,
+        status == IWM_TX_STATUS_SUCCESS || status == IWM_TX_STATUS_DIRECT_DONE ? "" : " (not acknowledged)");
+  }
+}
+
+/* ---- the firmware's contexts for a network (MAC, binding, station) ---- */
+
+static const uint8_t rate_val[12] = { 2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108 };
+
+static void ack_rates(int * cck_out, int * ofdm_out)    /* (iwm_ack_rates) */
+{
+  int i, j, lc = -1, lo = -1, cck = 0, ofdm = 0;
+  for (i = 0; i < lk.b.nrates; i++) {
+    if (!(lk.b.rates[i] & 0x80)) continue;
+    for (j = 0; j < 12; j++) if (rate_val[j] == (lk.b.rates[i] & 0x7f)) break;
+    if (j == 12) continue;
+    if (j < 4) { if (lk.b.channel <= 14) { cck |= 1 << j; if (lc < 0 || lc > j) lc = j; } }
+    else { ofdm |= 1 << (j - 4); if (lo < 0 || lo > j) lo = j; }
+  }
+  if (8 < lo) ofdm |= 1 << 4;                  /* 24 Mb/s */
+  if (6 < lo) ofdm |= 1 << 2;                  /* 12 */
+  ofdm |= 1;                                   /* 6 */
+  if (3 < lc) cck |= 1 << 3;
+  if (2 < lc) cck |= 1 << 2;
+  if (1 < lc) cck |= 1 << 1;
+  cck |= 1;
+  *cck_out = cck;
+  *ofdm_out = ofdm;
+}
+
+static int mac_ctxt_cmd(uint32_t action, int assoc)     /* (iwm_mac_ctxt_cmd) */
+{
+  static const struct { uint8_t ecwmin, ecwmax, aifsn; uint16_t txop; } edca[4] = {
+    { 4, 10, 3, 0 }, { 4, 10, 7, 0 }, { 3, 4, 2, 94 }, { 2, 3, 2, 47 } };   /* BE, BK, VI, VO */
+  struct iwm_mac_ctx_cmd c;
+  int i, cck, ofdm;
+  memset(&c, 0, sizeof c);
+  c.id_and_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.action = action;
+  c.mac_type = IWM_FW_MAC_TYPE_BSS_STA;
+  c.tsf_id = IWM_TSF_ID_A;
+  memcpy(c.node_addr, nvm.hw_addr, 6);
+  memcpy(c.bssid_addr, lk.b.bssid, 6);
+  ack_rates(&cck, &ofdm);
+  c.cck_rates = (uint32_t)cck;
+  c.ofdm_rates = (uint32_t)ofdm;
+  c.cck_short_preamble = (lk.b.cap & 0x20) ? IWM_MAC_FLG_SHORT_PREAMBLE : 0;
+  c.short_slot = (lk.b.cap & 0x400) || lk.b.channel > 14 ? IWM_MAC_FLG_SHORT_SLOT : 0;
+  for (i = 0; i < 4; i++) {
+    int f = ac_to_fifo[i];
+    c.ac[f].cw_min = (uint16_t)((1 << edca[i].ecwmin) - 1);
+    c.ac[f].cw_max = (uint16_t)((1 << edca[i].ecwmax) - 1);
+    c.ac[f].aifsn = edca[i].aifsn;
+    c.ac[f].fifos_mask = (uint8_t)(1 << f);
+    c.ac[f].edca_txop = (uint16_t)(edca[i].txop * 32);
+  }
+  c.filter_flags = IWM_MAC_FILTER_ACCEPT_GRP;
+  if (!assoc || !lk.aid || !lk.b.dtim_period || !lk.b.bintval)
+    c.filter_flags |= IWM_MAC_FILTER_IN_BEACON;
+  else {                                       /* (iwm_mac_ctxt_cmd_fill_sta) */
+    uint32_t dtim_off = (uint32_t)lk.b.dtim_count * lk.b.bintval * 1024;
+    c.sta.is_assoc = 1;
+    c.sta.dtim_time = lk.b.rstamp + dtim_off;
+    c.sta.dtim_tsf = lk.b.tsf + dtim_off;
+    c.sta.bi = lk.b.bintval;
+    c.sta.bi_reciprocal = iwm_reciprocal(lk.b.bintval);
+    c.sta.dtim_interval = (uint32_t)lk.b.bintval * lk.b.dtim_period;
+    c.sta.dtim_reciprocal = iwm_reciprocal(c.sta.dtim_interval);
+    c.sta.listen_interval = 10;
+    c.sta.assoc_id = lk.aid;
+    c.sta.assoc_beacon_arrive_time = lk.b.rstamp;
+  }
+  return send_cmd(IWM_MAC_CONTEXT_CMD, 0, &c, sizeof c);
+}
+
+static int binding_cmd(uint32_t action)                 /* (iwm_binding_cmd, its v1) */
+{
+  struct iwm_binding_cmd_v1 c;
+  uint32_t status = 0;
+  int i;
+  memset(&c, 0, sizeof c);
+  c.id_and_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.action = action;
+  c.phy = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.macs[0] = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  for (i = 1; i < IWM_MAX_MACS_IN_BINDING; i++) c.macs[i] = IWM_FW_CTXT_INVALID;
+  if (send_cmd_status(IWM_BINDING_CONTEXT_CMD, &c, sizeof c, &status) < 0) return -1;
+  if (status) { say("BINDING: status %u", status); return -1; }
+  return 0;
+}
+
+static int add_sta_cmd(int update)                      /* (iwm_add_sta_cmd, without HT) */
+{
+  struct iwm_add_sta_cmd c;
+  uint32_t status = 0;
+  int i;
+  memset(&c, 0, sizeof c);
+  c.sta_id = IWM_STATION_ID;
+  c.mac_id_n_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  for (i = 0; i < 4; i++) c.tfd_queue_msk |= 1u << (IWM_DQA_MIN_MGMT_QUEUE + i);
+  if (!update) memcpy(c.addr, lk.b.bssid, 6);
+  c.add_modify = update ? 1 : 0;
+  c.station_flags_msk = IWM_STA_FLG_FAT_EN_MSK | IWM_STA_FLG_MIMO_EN_MSK;
+  if (update) c.modify_mask = IWM_STA_MODIFY_QUEUES | IWM_STA_MODIFY_TID_DISABLE_TX;
+  c.tid_disable_tx = 0xffff;
+  if (send_cmd_status(IWM_ADD_STA, &c, isset(ucode_api, IWM_UCODE_TLV_API_STA_TYPE) ? (int)sizeof c
+                      : (int)sizeof (struct iwm_add_sta_cmd_v7), &status) < 0) return -1;
+  if ((status & IWM_ADD_STA_STATUS_MASK) != IWM_ADD_STA_SUCCESS) { say("ADD_STA: status %x", status); return -1; }
+  return 0;
+}
+
+static int rm_sta_cmd(void)
+{
+  struct iwm_rm_sta_cmd c;
+  memset(&c, 0, sizeof c);
+  c.sta_id = IWM_STATION_ID;
+  return send_cmd(IWM_REMOVE_STA, 0, &c, sizeof c);
+}
+
+/* the firmware kept on the network's channel while joining (iwm_protect_session) */
+static void protect_session(uint32_t duration, uint32_t max_delay)
+{
+  struct iwm_time_event_cmd c;
+  static unsigned char resp[64];
+  int rlen = 0;
+  memset(&c, 0, sizeof c);
+  c.id_and_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.action = IWM_FW_CTXT_ACTION_ADD;
+  c.id = IWM_TE_BSS_STA_AGGRESSIVE_ASSOC;
+  c.apply_time = 0;
+  c.max_frags = IWM_TE_V2_FRAG_NONE;
+  c.max_delay = max_delay;
+  c.interval = 1;
+  c.duration = duration;
+  c.repeat = 1;
+  c.policy = IWM_TE_V2_NOTIF_HOST_EVENT_START | IWM_TE_V2_NOTIF_HOST_EVENT_END | IWM_T2_V2_START_IMMEDIATELY;
+  if (send_cmd2(IWM_TIME_EVENT_CMD, 0, &c, sizeof c, NULL, 0, resp, sizeof resp, &rlen) < 0) say("TIME_EVENT refused");
+  else if (rlen >= (int)sizeof (struct iwm_rx_packet) + 4 && *(uint32_t *)((struct iwm_rx_packet *)resp)->data)
+    say("TIME_EVENT: status %u", *(uint32_t *)((struct iwm_rx_packet *)resp)->data);
+}
+
+static int update_quotas(int running)                   /* (iwm_update_quotas, v1) */
+{
+  struct iwm_time_quota_cmd_v1 c;
+  int i;
+  memset(&c, 0, sizeof c);
+  for (i = 0; i < IWM_MAX_BINDINGS; i++) c.quotas[i].id_and_color = IWM_FW_CTXT_INVALID;
+  c.quotas[0].id_and_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.quotas[0].quota = running ? IWM_MAX_QUOTA : 0;
+  c.quotas[0].max_duration = 0;
+  return send_cmd(IWM_TIME_QUOTA_CMD, 0, &c, sizeof c);
+}
+
+static int allow_mcast(void)
+{
+  uint8_t buf[(sizeof (struct iwm_mcast_filter_cmd) + 3) & ~3u];
+  struct iwm_mcast_filter_cmd * c = (void *)buf;
+  memset(buf, 0, sizeof buf);
+  c->filter_own = 1;
+  c->pass_all = 1;
+  memcpy(c->bssid, lk.b.bssid, 6);
+  return send_cmd(IWM_MCAST_FILTER_CMD, 0, buf, sizeof buf);
+}
+
+static int mac_power_cmd(void)                          /* (iwm_power_mac_update_mode: no power save) */
+{
+  struct iwm_mac_power_cmd c;
+  memset(&c, 0, sizeof c);
+  c.id_and_color = IWM_FW_CMD_ID_AND_COLOR(0, 0);
+  c.keep_alive_seconds = 25;
+  c.flags = IWM_POWER_FLAGS_POWER_SAVE_ENA_MSK;
+  return send_cmd(IWM_MAC_PM_POWER_TABLE, 0, &c, sizeof c);
+}
+
+/* ---- the frames of joining ---- */
+
+static void hdr80211(uint8_t * h, uint8_t fc0, uint8_t fc1, const uint8_t * a1, const uint8_t * a3)
+{
+  memset(h, 0, 24);
+  h[0] = fc0;
+  h[1] = fc1;
+  memcpy(h + 4, a1, 6);
+  memcpy(h + 10, nvm.hw_addr, 6);
+  memcpy(h + 16, a3, 6);
+}
+
+static int send_auth(void)
+{
+  uint8_t h[24], b[6] = { 0, 0, 1, 0, 0, 0 };   /* open system, sequence 1, status 0 */
+  hdr80211(h, 0xb0, 0, lk.b.bssid, lk.b.bssid);
+  return tx_frame(h, 24, b, 6, 1);
+}
+
+static int send_assoc(void)
+{
+  uint8_t h[24], b[256];
+  int n = 0, i, nr = 0, rl = 0;
+  uint16_t cap = 0x0001;                       /* ESS */
+  const unsigned char * rsn = lk.rsn ? wpa_ie(&rl) : NULL;
+  if (lk.b.cap & 0x10) cap |= 0x0010;          /* privacy */
+  if (lk.b.cap & 0x20) cap |= 0x0020;          /* short preamble */
+  if (lk.b.cap & 0x400) cap |= 0x0400;         /* short slot */
+  hdr80211(h, 0x00, 0, lk.b.bssid, lk.b.bssid);
+  b[n++] = (uint8_t)cap; b[n++] = (uint8_t)(cap >> 8);
+  b[n++] = 10; b[n++] = 0;                     /* listen interval */
+  b[n++] = 0; b[n++] = (uint8_t)strlen(lk.ssid);
+  memcpy(b + n, lk.ssid, strlen(lk.ssid)); n += (int)strlen(lk.ssid);
+  {                                            /* the rates: ours as the network's, basic ones as it says */
+    uint8_t r[12];
+    for (i = lk.b.channel <= 14 ? 0 : 4; i < 12; i++) {
+      int j, basic = 0;
+      for (j = 0; j < lk.b.nrates; j++) if ((lk.b.rates[j] & 0x7f) == rate_val[i]) basic = lk.b.rates[j] & 0x80;
+      r[nr++] = (uint8_t)(rate_val[i] | basic);
+    }
+    b[n++] = 1; b[n++] = (uint8_t)(nr > 8 ? 8 : nr);
+    memcpy(b + n, r, (size_t)(nr > 8 ? 8 : nr)); n += nr > 8 ? 8 : nr;
+    if (nr > 8) { b[n++] = 50; b[n++] = (uint8_t)(nr - 8); memcpy(b + n, r + 8, (size_t)(nr - 8)); n += nr - 8; }
+  }
+  if (rsn && rl > 0 && n + rl < (int)sizeof b - 16) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
+  if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
+    static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
+    memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
+  }
+  return tx_frame(h, 24, b, n, 1);
+}
+
+static void send_deauth(int reason)
+{
+  uint8_t h[24], b[2] = { (uint8_t)reason, 0 };
+  hdr80211(h, 0xc0, 0, lk.b.bssid, lk.b.bssid);
+  tx_frame(h, 24, b, 2, 1);
+}
+
+/* the AP's answers while joining; its deauthentication or disassociation */
+static void rx_join_mgmt(const uint8_t * f, uint32_t len)
+{
+  int sub = f[0] & 0xf0;
+  if (lk.state == L_IDLE || memcmp(f + 10, lk.b.bssid, 6) || memcmp(f + 4, nvm.hw_addr, 6)) return;
+  if (sub == 0xb0 && len >= 30) {               /* authentication: algorithm, sequence, status */
+    if ((f[26] | f[27] << 8) == 2) { lk.auth_status = f[28] | f[29] << 8; lk.got_auth = 1; }
+  } else if ((sub == 0x10 || sub == 0x30) && len >= 30) {   /* (re)association response */
+    lk.assoc_status = f[26] | f[27] << 8;
+    lk.aid = (uint16_t)((f[28] | f[29] << 8) & 0x3fff);
+    lk.got_assoc = 1;
+  } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
+    lk.lost = f[24] | f[25] << 8;
+    say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", lk.lost);
+    if (!lk.lost) lk.lost = -1;
+  }
+}
+
+/* ---- data frames: Ethernet's to 802.11's and back ---- */
+
+#define QLEN   64
+#define QFRAME 1600
+struct fq { unsigned char d[QLEN][QFRAME]; int len[QLEN], head, n; };
+static struct fq rxq, txq;
+static pthread_cond_t rx_ready = PTHREAD_COND_INITIALIZER;
+static int rx_attached;
+
+static int fq_put(struct fq * q, const unsigned char * d, int n)
+{
+  int i;
+  if (q->n == QLEN || n > QFRAME) return -1;
+  i = (q->head + q->n) % QLEN;
+  memcpy(q->d[i], d, (size_t)n);
+  q->len[i] = n;
+  q->n++;
+  return 0;
+}
+
+static int fq_get(struct fq * q, unsigned char * d)
+{
+  int n;
+  if (!q->n) return -1;
+  n = q->len[q->head];
+  memcpy(d, q->d[q->head], (size_t)n);
+  q->head = (q->head + 1) % QLEN;
+  q->n--;
+  return n;
+}
+
+/* an Ethernet frame (ours) to the AP: LLC/SNAP, CCMP once the PTK is
+   known (EAPOL's first replies before it); kind 1: logged */
+static int send_eth(const uint8_t * eth, int n, int kind)
+{
+  uint8_t h[24], body[QFRAME + 16], out[QFRAME + 32];
+  int bl;
+  if (n < 14 || n > QFRAME) return -1;
+  hdr80211(h, 0x08, 0x01, lk.b.bssid, eth);     /* ToDS: A1 the AP, A2 us, A3 the destination */
+  memcpy(body, "\xaa\xaa\x03\x00\x00\x00", 6);
+  memcpy(body + 6, eth + 12, (size_t)(n - 12));
+  bl = 6 + n - 12;
+  if (!lk.have_ptk) return tx_frame(h, 24, body, bl, kind);
+  h[1] |= 0x40;                                /* protected */
+  bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
+  if (bl < 0) return -1;
+  return tx_frame(h, 24, out, bl, kind);
+}
+
+static void eapol(const uint8_t * eth, int n)
+{
+  unsigned char reply[300];
+  int rl = 0, r;
+  struct wpa_keys k;
+  if (!lk.rsn) return;
+  memset(&k, 0, sizeof k);
+  r = wpa_eapol(eth, n, reply, &rl, &k);
+  if (r & WPA_REPLY) send_eth(reply, rl, 1);
+  if (r & WPA_PTK) { memcpy(lk.tk, k.tk, 16); lk.have_ptk = 1; lk.tx_pn = 0; say("WPA2: the pairwise key"); }
+  if (r & WPA_GTK) {
+    if (k.gtk_len != 16) say("WPA2: a group key of %d bytes (not CCMP): broadcasts lost", k.gtk_len);
+    else { memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1; say("WPA2: the group key (index %d)", k.gtk_idx); }
+  }
+}
+
+static int data_said;
+
+/* a data frame from the AP: decrypted, to Ethernet, to netd (EAPOL to wpa.c) */
+static void rx_data(const uint8_t * f, uint32_t len, int rssi)
+{
+  static uint8_t plain[4096], eth[QFRAME + 32];
+  int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, type;
+  const uint8_t * body;
+  static int last_seq = -1;
+  int seq = f[22] | f[23] << 8;
+  if (lk.state < L_ASSOC || !lk.got_assoc || (f[1] & 3) != 2 || memcmp(f + 10, lk.b.bssid, 6)) return;
+  if (f[0] & 0x40) return;                     /* (no data: a null frame) */
+  if ((f[4] & 1) && !memcmp(f + 16, nvm.hw_addr, 6)) return;   /* (our own broadcast, sent back) */
+  if (!(f[4] & 1)) {                           /* a retry of the last one: dropped */
+    if ((f[1] & 0x08) && seq == last_seq) return;
+    last_seq = seq;
+  }
+  if (qos && (f[1] & 0x80)) hl += 4;           /* (an HT control field) */
+  if ((int)len < hl + 8) return;
+  if (rssi > -256) lk.rssi = rssi;
+  body = f + hl;
+  bl = (int)len - hl;
+  if (f[1] & 0x40) {                           /* protected: the pairwise key, or the group's */
+    int group = f[4] & 1;
+    const uint8_t * key = group ? lk.gtk : lk.tk;
+    if (group ? !lk.have_gtk : !lk.have_ptk) return;
+    bl = ccmp_decrypt(key, f, hl, body, bl, plain, NULL, NULL);
+    if (bl < 0) { if (data_said++ < 5) say("a %s frame not decrypted", group ? "group" : "unicast"); return; }
+    body = plain;
+  } else if (lk.have_ptk && !(bl >= 8 && body[6] == 0x88 && body[7] == 0x8e))
+    return;                                    /* (unprotected: only EAPOL) */
+  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) return;
+  type = body[6] << 8 | body[7];
+  if (bl - 8 + 14 > (int)sizeof eth) return;
+  memcpy(eth, f + 4, 6);                       /* DA: A1 */
+  memcpy(eth + 6, f + 16, 6);                  /* SA: A3 */
+  eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
+  memcpy(eth + 14, body + 8, (size_t)(bl - 8));
+  if (type == 0x888e) { eapol(eth, bl - 8 + 14); return; }
+  if (lk.state != L_RUN) return;
+  pthread_mutex_lock(&qlock);
+  if (rx_attached && fq_put(&rxq, eth, bl - 8 + 14) == 0) pthread_cond_signal(&rx_ready);
+  pthread_mutex_unlock(&qlock);
+}
+
+/* ---- joining and leaving ---- */
+
+static void leave(int deauth)
+{
+  if (lk.state == L_IDLE && !lk.mac_added) return;
+  if (!nic_lock()) return;
+  if (deauth && lk.state >= L_ASSOC) send_deauth(3);
+  if (lk.state == L_RUN) update_quotas(0);
+  if (lk.sta_added) { rm_sta_cmd(); lk.sta_added = 0; }
+  if (lk.binding_added) { binding_cmd(IWM_FW_CTXT_ACTION_REMOVE); lk.binding_added = 0; }
+  if (lk.mac_added) { mac_ctxt_cmd(IWM_FW_CTXT_ACTION_REMOVE, 0); lk.mac_added = 0; }
+  nic_unlock();
+  pthread_mutex_lock(&qlock);
+  lk.state = L_IDLE;
+  lk.have_ptk = lk.have_gtk = 0;
+  memset(lk.tk, 0, sizeof lk.tk);
+  memset(lk.gtk, 0, sizeof lk.gtk);
+  pthread_mutex_unlock(&qlock);
+}
+
+/* wait (polling) for a flag, up to ms */
+static int wait_flag(volatile int * flag, int ms)
+{
+  long long end = now_us() + ms * 1000LL;
+  while (!*flag && now_us() < end) {
+    rx_poll();
+    if (check_errors() < 0) return -1;
+    mynos_sleep(1000);
+  }
+  return *flag ? 0 : -1;
+}
+
+static void want(const char * why, char * err, int errlen) { snprintf(err, (size_t)errlen, "%s", why); say("join: %s", why); }
+
+/* the network named, its strongest access point: 0 joined, or -1 and why */
+static int join(const char * ssid, const char * pass, char * err, int errlen)
+{
+  int i, k, found = -1;
+  long long t0 = now_us();
+  leave(1);
+  for (k = 0; k < 2 && found < 0; k++) {
+    if (k == 1 || !nbss) lmac_scan();
+    pthread_mutex_lock(&qlock);
+    for (i = 0; i < nbss; i++) if (!strcmp(bsses[i].ssid, ssid) && bsses[i].channel) { found = i; break; }
+    if (found >= 0) lk.b = bsses[found];
+    pthread_mutex_unlock(&qlock);
+  }
+  if (found < 0) { want("the network is not in range", err, errlen); return -1; }
+  snprintf(lk.ssid, sizeof lk.ssid, "%s", ssid);
+  lk.rsn = lk.b.secured == 2;
+  if (lk.b.secured == 1) { want("the network is not WPA2 (WEP or WPA1): not supported", err, errlen); return -1; }
+  if (lk.rsn && !pass[0]) { want("the network needs a passphrase", err, errlen); return -1; }
+  if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
+  say("join: \"%s\", %02x:%02x:%02x:%02x:%02x:%02x, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
+      ssid, lk.b.bssid[0], lk.b.bssid[1], lk.b.bssid[2], lk.b.bssid[3], lk.b.bssid[4], lk.b.bssid[5],
+      lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
+      lk.b.bintval, lk.b.dtim_period);
+  if (lk.rsn) wpa_start(ssid, pass, nvm.hw_addr, lk.b.group);
+  lk.rssi = lk.b.rssi;
+  lk.aid = 0;
+  lk.lost = 0;
+  if (!nic_lock()) { want("the chip did not wake", err, errlen); return -1; }
+  if (phy_ctxt_cmd(0, lk.b.channel, IWM_FW_CTXT_ACTION_MODIFY) < 0) { nic_unlock(); want("the PHY context refused the channel", err, errlen); return -1; }
+  if (mac_ctxt_cmd(IWM_FW_CTXT_ACTION_ADD, 0) < 0) { nic_unlock(); want("the MAC context refused", err, errlen); return -1; }
+  lk.mac_added = 1;
+  if (binding_cmd(IWM_FW_CTXT_ACTION_ADD) < 0) { nic_unlock(); leave(0); want("the binding refused", err, errlen); return -1; }
+  lk.binding_added = 1;
+  if (add_sta_cmd(0) < 0) { nic_unlock(); leave(0); want("the station refused", err, errlen); return -1; }
+  lk.sta_added = 1;
+  protect_session((uint32_t)(lk.b.bintval ? lk.b.bintval : 100) * 5, (uint32_t)(lk.b.bintval ? lk.b.bintval : 100) / 2);
+  nic_unlock();
+  mynos_sleep(20000);
+  lk.state = L_AUTH;
+  for (i = 0, lk.got_auth = 0; i < 4 && !lk.got_auth; i++) {
+    send_auth();
+    wait_flag(&lk.got_auth, 300);
+  }
+  if (!lk.got_auth || lk.auth_status) {
+    leave(0);
+    snprintf(err, (size_t)errlen, lk.got_auth ? "the access point refused the authentication (status %d)" :
+             "no answer from the access point", lk.auth_status);
+    say("join: %s", err);
+    return -1;
+  }
+  lk.state = L_ASSOC;
+  for (i = 0, lk.got_assoc = 0; i < 4 && !lk.got_assoc; i++) {
+    send_assoc();
+    wait_flag(&lk.got_assoc, 500);
+  }
+  if (!lk.got_assoc || lk.assoc_status) {
+    leave(1);
+    snprintf(err, (size_t)errlen, lk.got_assoc ? "the access point refused the association (status %d)" :
+             "no answer to the association", lk.assoc_status);
+    say("join: %s", err);
+    return -1;
+  }
+  say("join: authenticated and associated (AID %u) in %lld ms", lk.aid, (now_us() - t0) / 1000);
+  pthread_mutex_lock(&qlock);                  /* (its latest beacon's time, for the DTIM) */
+  for (i = 0; i < nbss; i++)
+    if (!memcmp(bsses[i].bssid, lk.b.bssid, 6)) {
+      lk.b.tsf = bsses[i].tsf; lk.b.rstamp = bsses[i].rstamp; lk.b.dtim_count = bsses[i].dtim_count;
+      if (bsses[i].dtim_period) lk.b.dtim_period = bsses[i].dtim_period;
+    }
+  pthread_mutex_unlock(&qlock);
+  if (!nic_lock()) { leave(0); want("the chip did not wake", err, errlen); return -1; }
+  if (add_sta_cmd(1) < 0 || mac_ctxt_cmd(IWM_FW_CTXT_ACTION_MODIFY, 1) < 0 || allow_mcast() < 0 ||
+      mac_power_cmd() < 0 || update_quotas(1) < 0) {
+    nic_unlock();
+    leave(1);
+    want("the firmware refused the association's settings", err, errlen);
+    return -1;
+  }
+  nic_unlock();
+  lk.state = L_KEYS;
+  if (lk.rsn) {
+    long long end = now_us() + 8000000LL;
+    while (!(lk.have_ptk && lk.have_gtk) && !lk.lost && now_us() < end) {
+      rx_poll();
+      if (check_errors() < 0) break;
+      mynos_sleep(1000);
+    }
+    if (!(lk.have_ptk && lk.have_gtk)) {
+      leave(1);
+      want(lk.have_ptk ? "no group key from the access point" : "the WPA2 handshake failed (a wrong passphrase?)", err, errlen);
+      return -1;
+    }
+  }
+  pthread_mutex_lock(&qlock);
+  lk.state = L_RUN;
+  lk.count++;
+  pthread_mutex_unlock(&qlock);
+  say("join: connected to \"%s\" in %lld ms", ssid, (now_us() - t0) / 1000);
+  return 0;
+}
+
+/* ---- wifi/1, as wifid serves it (the Pi's): "wifi" (0 the MAC address,
+   1 send a frame, 2 the status, 4 the signal, 8 on, asked), "wifirx" (3
+   the frames), "wifictl" (5 scan: the networks, the strongest first,
+   each name once; 6 join, remembered in /etc/secrets/wifi.env;
+   7 disconnect; 8 on or off). The main thread alone speaks to the
+   chip: what is asked is handed to it under qlock. ---- */
+
+enum { OP_NONE, OP_SCAN, OP_JOIN, OP_LEAVE, OP_ON, OP_OFF };
 static pthread_cond_t op_cond = PTHREAD_COND_INITIALIZER, op_done = PTHREAD_COND_INITIALIZER;
-static int op_scan, op_result, ctl_port = -1;
+static int op, op_result, ctl_port = -1, enabled = 1;
+static char op_ssid[33], op_pass[65], op_error[128];
+static char env_ssid[33], env_pass[65];
+static int want_join;
+static long long next_join;
+
+#define ENV_FILE "/etc/secrets/wifi.env"
+
+static void read_env(void)
+{
+  FILE * f = fopen(ENV_FILE, "r");
+  char line[160];
+  if (!f) return;
+  while (fgets(line, sizeof line, f)) {
+    char * v = strchr(line, '=');
+    size_t n;
+    if (!v) continue;
+    *v++ = 0;
+    n = strlen(v);
+    while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) v[--n] = 0;
+    if (!strcmp(line, "SSID")) snprintf(env_ssid, sizeof env_ssid, "%s", v);
+    else if (!strcmp(line, "PASSPHRASE")) snprintf(env_pass, sizeof env_pass, "%s", v);
+    else if (!strcmp(line, "ENABLED")) enabled = strcmp(v, "0") != 0;
+  }
+  fclose(f);
+}
+
+static void write_env(void)
+{
+  FILE * f = fopen(ENV_FILE, "w");
+  if (!f) { say(ENV_FILE " not written"); return; }
+  fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
+  if (!enabled) fprintf(f, "ENABLED=0\n");
+  fclose(f);
+}
 
 static void deadline(struct timespec * t, int ms)
 {
@@ -1717,49 +2414,95 @@ static void deadline(struct timespec * t, int ms)
   t->tv_nsec %= 1000000000L;
 }
 
+/* an operation for the main thread, waited for (a minute at most) */
+static int operate(int what, const char * ssid, const char * pass, char * err, int errlen)
+{
+  struct timespec t;
+  int r;
+  pthread_mutex_lock(&qlock);
+  while (op != OP_NONE) pthread_cond_wait(&op_done, &qlock);
+  op = what;
+  snprintf(op_ssid, sizeof op_ssid, "%s", ssid ? ssid : "");
+  snprintf(op_pass, sizeof op_pass, "%s", pass ? pass : "");
+  op_error[0] = 0;
+  pthread_cond_broadcast(&op_cond);
+  deadline(&t, 60000);
+  while (op == what && pthread_cond_timedwait(&op_done, &qlock, &t) == 0) ;
+  if (op == what) { r = -1; snprintf(err, (size_t)errlen, "the Wi-Fi did not answer"); }
+  else { r = op_result; snprintf(err, (size_t)errlen, "%s", op_error); }
+  pthread_mutex_unlock(&qlock);
+  return r;
+}
+
+static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned int hi, int ascii)
+{
+  unsigned int i;
+  if (n < lo || n > hi) return 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 32 || c == 127 || (ascii && c > 126)) return 0;
+  }
+  return 1;
+}
+
 static void serve(wire_reader * r, wire_writer * w, int ctl)
 {
   long long k = wire_get_int(r);
+  char err[128];
   if (r->error) { wire_reply_error(w, "invalid: wifi speaks wifi/1"); return; }
   if (k == 0) {
     wire_reply_ok(w);
     wire_put_string(w, (const char *)nvm.hw_addr, 6);
+  } else if (k == 1) {
+    unsigned int n;
+    const char * f = wire_get_string(r, &n);
+    int e;
+    if (r->error || n < 14 || n > QFRAME) { wire_reply_error(w, "invalid: a frame"); return; }
+    pthread_mutex_lock(&qlock);
+    e = lk.state == L_RUN ? fq_put(&txq, (const unsigned char *)f, (int)n) : 0;
+    pthread_cond_broadcast(&op_cond);
+    pthread_mutex_unlock(&qlock);
+    if (e) wire_reply_error(w, "busy: the queue is full");
+    else wire_reply_ok(w);
   } else if (k == 2) {
+    pthread_mutex_lock(&qlock);
     wire_reply_ok(w);
-    wire_put_int(w, 0);
-    wire_put_cstring(w, "");
+    wire_put_int(w, lk.state == L_RUN);
+    wire_put_cstring(w, lk.state == L_RUN ? lk.ssid : "");
+    pthread_mutex_unlock(&qlock);
   } else if (k == 4) {
     wire_reply_ok(w);
-    wire_put_int(w, 0);
-  } else if (k == 8) {
-    long long v = wire_get_int(r);
-    if (r->error || (v != -1 && !ctl)) { wire_reply_error(w, "invalid: wifi/1's 8 turns it on or off on wifictl"); return; }
-    wire_reply_ok(w);
-    wire_put_int(w, 1);
+    wire_put_int(w, lk.state == L_RUN && lk.rssi > -256 ? lk.rssi : 0);
   } else if (k == 3) {
+    static unsigned char out[16384], fr[QFRAME];
     struct timespec t;
     long long ms = wire_get_int(r);
+    int used = 0, n;
     if (ms < 0 || ms > 10000) ms = 1000;
     deadline(&t, (int)ms);
-    pthread_mutex_lock(&qlock);                /* (no frames yet: the time waited) */
-    while (pthread_cond_timedwait(&op_cond, &qlock, &t) == 0) ;
+    pthread_mutex_lock(&qlock);
+    rx_attached = 1;
+    while (!rxq.n && pthread_cond_timedwait(&rx_ready, &qlock, &t) == 0) ;
+    while (rxq.n && used + 2 + rxq.len[rxq.head] <= (int)sizeof out) {
+      n = fq_get(&rxq, fr);
+      out[used] = (unsigned char)n; out[used + 1] = (unsigned char)(n >> 8);
+      memcpy(out + used + 2, fr, (size_t)n);
+      used += 2 + n;
+    }
     pthread_mutex_unlock(&qlock);
     wire_reply_ok(w);
-    wire_put_string(w, "", 0);
+    wire_put_string(w, (const char *)out, (unsigned int)used);
+  } else if (k == 8) {
+    long long v = wire_get_int(r);
+    if (r->error || (v != -1 && !ctl) || (v != -1 && v != 0 && v != 1)) { wire_reply_error(w, "invalid: 1 on, 0 off, -1 asked (on wifictl)"); return; }
+    if (v != -1) operate(v ? OP_ON : OP_OFF, NULL, NULL, err, sizeof err);
+    wire_reply_ok(w);
+    wire_put_int(w, enabled);
   } else if (ctl && k == 5) {
-    struct timespec t;
-    int i, j, n = 0, r2;
+    int i, j, n = 0;
     static int keep[MAX_BSS];
+    if (operate(OP_SCAN, NULL, NULL, err, sizeof err) < 0) { wire_reply_error(w, err[0] ? err : "the scan failed"); return; }
     pthread_mutex_lock(&qlock);
-    while (op_scan) pthread_cond_wait(&op_done, &qlock);
-    op_scan = 1;
-    pthread_cond_broadcast(&op_cond);
-    deadline(&t, 60000);
-    while (op_scan == 1 && pthread_cond_timedwait(&op_done, &qlock, &t) == 0) ;
-    r2 = op_scan == 1 ? -1 : op_result;
-    op_scan = 0;
-    pthread_cond_broadcast(&op_done);
-    if (r2 < 0) { pthread_mutex_unlock(&qlock); wire_reply_error(w, "the scan failed (iwmd: /var/hwinfo's iwm.txt)"); return; }
     for (i = 0; i < nbss; i++) {               /* named ones, each name once: its strongest */
       if (!bsses[i].ssid[0]) continue;
       for (j = 0; j < n; j++) if (!strcmp(bsses[keep[j]].ssid, bsses[i].ssid)) break;
@@ -1774,11 +2517,21 @@ static void serve(wire_reader * r, wire_writer * w, int ctl)
       wire_put_int(w, bsses[keep[j]].secured);
     }
     pthread_mutex_unlock(&qlock);
-  } else if (ctl && k == 6)
-    wire_reply_error(w, "not yet: this PC's Wi-Fi scans but cannot join yet (mynos-gx3x.8)");
-  else if (ctl && k == 7)
-    wire_reply_ok(w);
-  else
+  } else if (ctl && k == 6) {
+    unsigned int sn, pn;
+    char ssid[33], pass[65];
+    const char * sp = wire_get_string(r, &sn), * pp = wire_get_string(r, &pn);
+    if (r->error || !valid_text(sp, sn, 1, 32, 0)) { wire_reply_error(w, "invalid: a network's name is 1 to 32 bytes"); return; }
+    if (pn && !valid_text(pp, pn, 8, 63, 1)) { wire_reply_error(w, "invalid: a WPA2 passphrase is 8 to 63 characters"); return; }
+    memcpy(ssid, sp, sn); ssid[sn] = 0;
+    memcpy(pass, pp, pn); pass[pn] = 0;
+    if (operate(OP_JOIN, ssid, pass, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
+    memset(pass, 0, sizeof pass);
+  } else if (ctl && k == 7) {
+    if (operate(OP_LEAVE, NULL, NULL, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
+  } else
     wire_reply_error(w, "invalid: wifi speaks wifi/1");
 }
 
@@ -1813,23 +2566,63 @@ static void start_services(void)
   pthread_create(&t, NULL, listener, (void *)(long)p1);
   pthread_create(&t, NULL, listener, (void *)(long)p2);
   pthread_create(&t, NULL, listener, (void *)(long)ctl_port);
-  say("wifi/1 served: wifi, wifirx, wifictl (the scan; no join yet)");
+  say("wifi/1 served: wifi, wifirx, wifictl");
 }
 
-/* the main thread's: a scan asked, done */
+/* the main thread's: what was asked, done */
 static void do_asked(void)
 {
-  int r;
+  int what, r = 0;
+  char ssid[33], pass[65], err[128] = "";
   pthread_mutex_lock(&qlock);
-  r = op_scan == 1;
+  what = op;
+  memcpy(ssid, op_ssid, sizeof ssid);
+  memcpy(pass, op_pass, sizeof pass);
   pthread_mutex_unlock(&qlock);
-  if (!r) return;
-  r = lmac_scan();
+  if (what == OP_NONE) return;
+  if ((what == OP_SCAN || what == OP_JOIN) && !enabled) { r = -1; snprintf(err, sizeof err, "the Wi-Fi is off (wifi on)"); }
+  else if (what == OP_SCAN) { r = lmac_scan(); if (r < 0) snprintf(err, sizeof err, "the scan failed (/var/hwinfo's iwm.txt)"); }
+  else if (what == OP_ON) {
+    if (!enabled) { enabled = 1; write_env(); want_join = env_ssid[0] != 0; next_join = 0; say("the Wi-Fi turned on"); }
+  } else if (what == OP_OFF) {
+    want_join = 0;
+    leave(1);
+    if (enabled) { enabled = 0; write_env(); say("the Wi-Fi turned off"); }
+  } else if (what == OP_LEAVE) { want_join = 0; leave(1); }
+  else {                                       /* join: remembered if it worked */
+    want_join = 0;
+    r = join(ssid, pass, err, sizeof err);
+    if (r == 0) {
+      want_join = 1;
+      if (strcmp(env_ssid, ssid) || strcmp(env_pass, pass)) {
+        snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
+        snprintf(env_pass, sizeof env_pass, "%s", pass);
+        write_env();
+      }
+    }
+  }
+  memset(pass, 0, sizeof pass);
   pthread_mutex_lock(&qlock);
+  memset(op_pass, 0, sizeof op_pass);
   op_result = r;
-  op_scan = 2;
+  snprintf(op_error, sizeof op_error, "%s", err);
+  op = OP_NONE;
   pthread_cond_broadcast(&op_done);
   pthread_mutex_unlock(&qlock);
+}
+
+/* netd's frames, queued, to the AP */
+static void send_queued(void)
+{
+  static unsigned char fr[QFRAME];
+  int n;
+  for (;;) {
+    pthread_mutex_lock(&qlock);
+    n = fq_get(&txq, fr);
+    pthread_mutex_unlock(&qlock);
+    if (n < 0) break;
+    if (lk.state == L_RUN) send_eth(fr, n, 0);
+  }
 }
 
 int main(void)
@@ -1869,11 +2662,31 @@ int main(void)
   if (init_hw() < 0) { say("the RT firmware's start failed"); stop_device(); return 1; }
   if (lmac_scan() == 0) say_networks();       /* (the first, for the trace) */
   start_services();
-  for (;;) {                                    /* the firmware's notifications, the scans asked */
+  read_env();
+  if (!enabled) say("the Wi-Fi is off (" ENV_FILE "'s ENABLED=0; wifi on)");
+  else if (env_ssid[0]) { say("%s: \"%s\", a passphrase of %d characters", ENV_FILE, env_ssid, (int)strlen(env_pass)); want_join = 1; }
+  else say("no network to join (wifi connect NAME PASSPHRASE)");
+  for (;;) {                                    /* the firmware's notifications, what is asked, the frames */
     rx_poll();
     if (check_errors() < 0) break;
     do_asked();
-    mynos_sleep(20000);
+    send_queued();
+    if (lk.lost && lk.state != L_IDLE) {        /* dropped by the AP: joined again soon */
+      leave(0);
+      lk.lost = 0;
+      next_join = now_us() + 3000000LL;
+    }
+    if (want_join && enabled && lk.state == L_IDLE && now_us() >= next_join) {
+      char err[128];
+      if (join(env_ssid, env_pass, err, sizeof err) < 0) next_join = now_us() + 20000000LL;
+    }
+    pthread_mutex_lock(&qlock);                 /* (asleep till asked, or a frame to send: 2 ms at most) */
+    if (op == OP_NONE && !txq.n) {
+      struct timespec t;
+      deadline(&t, lk.state == L_RUN ? 2 : 20);
+      pthread_cond_timedwait(&op_cond, &qlock, &t);
+    }
+    pthread_mutex_unlock(&qlock);
   }
   stop_device();
   return 1;
