@@ -25,6 +25,7 @@ type _ request =
   | Spectrum : int -> string request
   | Rtc_attach : int * int -> unit request
   | Camera_attach : int -> unit request
+  | Vlayer : int * int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -130,7 +131,13 @@ module Protocol = struct
       request 22 "camera_attach"
         "The session shows the camera's pictures (camera/1's, opened while something shows or \
          sends them), live: no sound, no end. The caller asked the user (getUserMedia)."
-        session_f Wire.unit ]
+        session_f Wire.unit;
+      request 23 "vlayer"
+        "The video's pictures go to a display layer (display/1's video_layer token: a Pi 5's), as \
+         they are decoded, the display controller scaling them; the ring's header still says each \
+         picture shown, its pixels not drawn. Token 0: the ring's pictures again. A picture the \
+         layer cannot take (not 4:2:0): the ring's, said in the log."
+        Wire.(pair session_f (field "token" int)) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -161,6 +168,7 @@ module Protocol = struct
     | Spectrum s -> case 20; Wire.write w session_f s
     | Rtc_attach (s, t) -> case 21; Wire.write w rtc_args (s, t)
     | Camera_attach s -> case 22; Wire.write w session_f s
+    | Vlayer (s, t) -> case 23; Wire.write w Wire.(pair session_f (field "token" int)) (s, t)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -187,6 +195,7 @@ module Protocol = struct
     | 20 -> Request (Spectrum (Wire.read r session_f))
     | 21 -> let s, t = Wire.read r rtc_args in Request (Rtc_attach (s, t))
     | 22 -> Request (Camera_attach (Wire.read r session_f))
+    | 23 -> let s, t = Wire.read r Wire.(pair session_f (field "token" int)) in Request (Vlayer (s, t))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -213,6 +222,7 @@ module Protocol = struct
     | Spectrum _ -> Wire.string
     | Rtc_attach _ -> Wire.unit
     | Camera_attach _ -> Wire.unit
+    | Vlayer _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -256,6 +266,7 @@ let vinfo s = call s.media (Vinfo s.id)
 let mse_attach s source = call s.media (Mse_attach (s.id, source))
 let rtc_attach s token = call s.media (Rtc_attach (s.id, token))
 let camera_attach s = call s.media (Camera_attach s.id)
+let vlayer s token = call s.media (Vlayer (s.id, token))
 
 (* the request, then the ring, shared, on the same connection (as
    Display.window attaches a window's pixels) *)

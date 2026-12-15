@@ -4,7 +4,7 @@
 # sound to soundd, a video's pictures into a shared ring), which stays in
 # the system.
 NAME=orpheus
-VERSION=0.3
+VERSION=0.4
 DESCRIPTION='Orpheus, the media player: music (MP3, Ogg, Opus, FLAC, AAC, WAV) and video (WebM, MP4: VP8, VP9, AV1, H.264) in a window, files of any length; title, artist and album; a folder or an M3U playlist, the next one at the end'
 CATEGORY=multimedia
 LICENSE=MIT
