@@ -597,6 +597,23 @@ let sfx ~noise (vol : int list) (per : int list) =
   ((if noise then 1 else 0) :: List.concat (List.mapi (fun i v -> let p = List.nth per i in [ v; p land 0xFF; p lsr 8 ]) vol))
   @ [ 0xFF ]
 
+(* a mixed effect (sfx … noise [ … ], mynos-4zav.53): tone and noise a
+   step each, either 0 for none: the flags byte 2 (bit 1), then per step
+   the volume, the tone period's low byte, its high (bits 0-3) with the
+   noise period / 2 (bits 4-7: 2 to 30, 0 none), then 0xFF *)
+let sfx_mixed (vol : int list) (per : int list) (noi : int list) =
+  if vol = [] then err "sfx: an empty volume list";
+  if List.exists (fun v -> v < 0 || v > 15) vol then err "sfx: volumes are 0..15";
+  let pad l = let l = if l = [] then [ 0 ] else l in
+    let last = List.nth l (List.length l - 1) in l @ List.init (max 0 (List.length vol - List.length l)) (fun _ -> last) in
+  let per = pad per and noi = pad noi in
+  if List.exists (fun p -> p < 0 || p > 4095) per then err "sfx: tone periods are 0..4095 (0: none)";
+  if List.exists (fun p -> p < 0 || p > 31) noi then err "sfx: noise periods are 0..31 (0: none)";
+  (2 :: List.concat (List.mapi (fun i v ->
+       let p = List.nth per i and q = List.nth noi i in
+       let q = if q = 0 then 0 else max 1 (min 15 ((q + 1) / 2)) in
+       [ v; p land 0xFF; (p lsr 8) lor (q lsl 4) ]) vol)) @ [ 0xFF ]
+
 (* {1 The beeper (ZX 48K)}
 
    An effect a step a frame, each sounding [ms] milliseconds within the

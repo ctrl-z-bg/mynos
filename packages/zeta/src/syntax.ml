@@ -1401,6 +1401,13 @@ let rec decl ?(at = 0) src =
         | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
         | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"] [bank auto]" n in
       mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
+    | TName "sfx" :: TName n :: TOp "=" :: TName src :: TName "from" :: rest ->
+      (* sfx NAME = S from K: S's own steps from its K-th to its end, in
+         S's bytes (none of its own) *)
+      let st = { toks = rest; no } in
+      let k = expr st in
+      (match peek st with None -> () | Some t -> err no "%s is not expected: sfx %s = %s from K" (show t) n src);
+      mk (Sfx (n, [ "from", Some { e = Name src; at = no }; "step", Some k ]))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)
       mk (Sfx (n, [ "kind " ^ kind, None ]))
@@ -1409,7 +1416,11 @@ let rec decl ?(at = 0) src =
       let rec opts acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName "noise") -> advance st; opts (("noise", None) :: acc)
+        (* noise [ … ]: a noise period a step, with the tone's (mixed) *)
+        | Some (TName "noise") -> advance st;
+          (match peek st with
+           | Some (TOp "[") -> let e = expr st in opts (("noise", Some e) :: acc)
+           | _ -> opts (("noise", None) :: acc))
         | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected in an sfx" (show t) in
       mk (Sfx (n, opts []))

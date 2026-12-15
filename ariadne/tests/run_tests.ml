@@ -643,6 +643,18 @@ let sources () =
    let clipped = Array.exists (fun (h : Layout.hit) ->
        Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
    check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
+  (* a scroll container's bar hidden by scrollbar-width: none, and by
+     ::-webkit-scrollbar { display: none } read as it (the list's other
+     selectors kept their rule: #q display none, no box) *)
+  (let doc = Html.parse {|<style>.c{overflow:auto;width:100px;height:40px}.w::-webkit-scrollbar,#q{display:none}.n{scrollbar-width:none}</style><body style="margin:0"><div id=a class=c><p style="height:200px">x</div><div id=b class="c w"><p style="height:200px">x</div><div id=c class="c n"><p style="height:200px">x</div><div id=q class=c><p style="height:200px">x</div>|} in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let bar id = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some id then Some sc.sbar else None) page.scrollers in
+   check "layout: scrollbar-width: none and ::-webkit-scrollbar's display: none hide a scroll container's bar"
+     (bar "a" = Some true && bar "b" = Some false && bar "c" = Some false && bar "q" = None));
   (* the root's overflow, or (the root's visible) the body's, is the
      viewport's (CSS Overflow 3 §3.3): a body as high as the window does
      not cut the page there (Bluesky's lists, blank past the first

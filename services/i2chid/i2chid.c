@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/stat.h>
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -301,10 +302,12 @@ static void keep(struct lay * l) {
 #define MAXF 8
 static int nf, f_tip[MAXF], f_cid[MAXF], f_cids[MAXF], f_x[MAXF], f_y[MAXF], f_xs, f_ys;
 static int f_conf[MAXF];                      /* its Confidence bit (-1: none): 0, a palm (the pad says) */
+static int cc_off = -1, cc_size;
+static int f_ymax;                             /* Y's largest: the button area its bottom fifth */              /* the report's Contact Count: the fingers in it that count */
 
 static void fingers(const unsigned char * p, int len, int rid)
 {
-  int page = 0, size = 0, count = 0, id = 0, off = 0, i, umin = 0, umax = -1, nu = 0, conf = -1;
+  int page = 0, size = 0, count = 0, id = 0, off = 0, i, umin = 0, umax = -1, nu = 0, conf = -1, lmax = 0;
   int usages[16];
   unsigned int v;
   nf = 0;
@@ -318,6 +321,7 @@ static void fingers(const unsigned char * p, int len, int rid)
       else if (tag == 7) size = (int)v;
       else if (tag == 9) count = (int)v;
       else if (tag == 8) { id = (int)v; off = 8; }
+      else if (tag == 2) lmax = (int)v;         /* (the logical maximum: Y's, the pad's height) */
     } else if (type == 2) {
       if (tag == 0 && nu < 16) usages[nu++] = (int)(sz == 4 ? v & 0xFFFF : v);
       else if (tag == 1) umin = (int)v;
@@ -328,12 +332,13 @@ static void fingers(const unsigned char * p, int len, int rid)
           int u = i < nu ? usages[i] : nu ? usages[nu - 1] : umin + i, at = off + i * size;
           if ((v & 1) || id != rid) continue;
           if (page == 0x0D && u == 0x47) conf = at;  /* (before its tip, or after: below) */
+          else if (page == 0x0D && u == 0x54) { cc_off = at; cc_size = size; }
           else if (page == 0x0D && u == 0x42 && nf < MAXF) {
             f_tip[nf] = at; f_cid[nf] = -1; f_x[nf] = f_y[nf] = -1; f_conf[nf] = conf; conf = -1; nf++;
           }
           else if (nf && page == 0x0D && u == 0x51) { f_cid[nf - 1] = at; f_cids[nf - 1] = size; }
           else if (nf && page == 1 && u == 0x30) { f_x[nf - 1] = at; f_xs = size; }
-          else if (nf && page == 1 && u == 0x31) { f_y[nf - 1] = at; f_ys = size; }
+          else if (nf && page == 1 && u == 0x31) { f_y[nf - 1] = at; f_ys = size; if (lmax > 0) f_ymax = lmax; }
         }
         off += count * size;
         if (conf >= 0 && nf && f_conf[nf - 1] < 0) { f_conf[nf - 1] = conf; conf = -1; }
@@ -450,8 +455,27 @@ static void send_pointer(int dx, int dy, int b, int wh)
 
 static int last_x = -1, last_y = -1, shown;
 static int t_n, t_cid[MAXF], t_x[MAXF], t_y[MAXF];    /* the fingers down, last report */
+static int t_zone[MAXF];                               /* (begun in the button area, still there) */
 static int acc_x, acc_y, last_b;                       /* (what a move left: 256ths of a pixel) */
-static int scroll_acc;                                 /* (the two fingers' move, not a notch yet) */
+static int scroll_acc, scrolling;                      /* (the two fingers' move, not a notch yet) */
+static unsigned int st_moves, st_notches, st_palms, st_jumps, st_taps;   /* (said every 10 s, for the trace) */
+static int tap_n, tap_max, tap_moved;
+static long long tap_start;
+enum { DRAG_NONE, DRAG_WAIT, DRAG_ON };
+static int drag_state;
+static long long drag_until;
+static void send_pointer(int dx, int dy, int b, int wh);
+/* a tap's button let go when no finger came back in time */
+static void tap_timer(long long t)
+{
+  if (drag_state == DRAG_WAIT && t >= drag_until) { send_pointer(0, 0, 0, 0); drag_state = DRAG_NONE; last_b = 0; }
+}
+static long long now_ms(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
 /* the pointer's speed: pixels a unit of the pad's, in 256ths, from 0.25
    for a slow finger to 2 for a fast one (by its move in one report, about
    10 ms); a notch of the wheel each 50 units (3 mm on the Y11's pad) */
@@ -468,7 +492,7 @@ static void handle(const unsigned char * r, int len)
 {
   int x, y, b, wh = 0;
   if (len >= 1) per_id[r[0]]++;
-  if (shown < 40 && (len != prev_len || memcmp(r, prev, len < 64 ? len : 64))) {
+  if (shown < 400 && (len != prev_len || memcmp(r, prev, len < 64 ? len : 64))) {
     char hex[3 * 32 + 1];                       /* those that differ, for the trace */
     int i;
     for (i = 0; i < len && i < 32; i++) sprintf(hex + 3 * i, "%02x ", r[i]);
@@ -506,38 +530,101 @@ static void handle(const unsigned char * r, int len)
      (a finger taken for another) not followed. */
   if (nf > 0) {
     int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0, matched = 0, sy = 0;
-    for (i = 0; i < nf; i++) {
+    int mdy[MAXF], mdx[MAXF], palms = 0, zone[MAXF];
+    int count = cc_off >= 0 ? bits(r, len, cc_off, cc_size, 0) : nf, seen;
+    if (count > nf) count = nf;
+    for (i = 0; i < count; i++) {               /* (the slots past the count: stale, the Y11's pad
+                                                   keeps an old finger there, its tip set: the
+                                                   pointer flew between the two) */
       if (!bits(r, len, f_tip[i], 1, 0)) continue;
-      if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) continue;   /* (a palm) */
+      if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) { palms++; continue; }   /* (a palm) */
       cid[n] = f_cid[i] >= 0 ? bits(r, len, f_cid[i], f_cids[i], 0) : i;
+      for (seen = 0; seen < n && cid[seen] != cid[n]; seen++) ;
+      if (seen < n) continue;                   /* (a contact once) */
       fx[n] = bits(r, len, f_x[i], f_xs, 0);
       fy[n] = bits(r, len, f_y[i], f_ys, 0);
       n++;
     }
+    /* the button area (a clickpad's bottom fifth, where the click is
+       pressed): a finger that comes down there moves nothing till it
+       leaves it (as libinput: the pointer stays put while the button is
+       pressed); one that came from above goes on moving it */
+    for (i = 0; i < n; i++) {
+      int bottom = f_ymax > 0 && fy[i] >= f_ymax * 4 / 5;
+      zone[i] = bottom;
+      for (j = 0; j < t_n; j++) if (t_cid[j] == cid[i]) zone[i] = t_zone[j] && bottom;
+    }
     for (i = 0; i < n; i++)
       for (j = 0; j < t_n; j++)
-        if (t_cid[j] == cid[i]) {
+        if (t_cid[j] == cid[i] && !zone[i]) {
           int dx = fx[i] - t_x[j], dy = fy[i] - t_y[j], m = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+          mdx[matched] = dx; mdy[matched] = dy;
           matched++;
           sy += dy;
           if (m > best) { best = m; bx = dx; by = dy; }
         }
-    for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; }
+    for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; t_zone[i] = zone[i]; }
     t_n = n;
-    if (n != 2 || b) scroll_acc = 0;
+    if (palms) st_palms++;
+    /* a tap: one finger (or two) down and up within 180 ms, hardly moved
+       (40 units, 2.5 mm), no click pressed: the left button (two: the
+       right one), pressed and let go */
+    /* tap and drag: a tap's button kept down 220 ms; a finger down again
+       by then drags (the button held till it is lifted), or, a tap
+       again, clicks twice; else the button let go (tap_timer) */
+    {
+      long long t = now_ms();
+      int was_drag = drag_state == DRAG_ON;
+      if (drag_state == DRAG_WAIT && n > 0 && tap_n == 0) drag_state = DRAG_ON;
+      tap_timer(t);
+      if (n > 0 && tap_n == 0 && !b) { tap_start = t; tap_moved = 0; }
+      if (n > tap_max) tap_max = n;
+      if (b) tap_max = 9;                       /* (a real click: no tap) */
+      if (n > 0 && matched) tap_moved += best > 0 ? best : 0;
+      if (n == 0 && tap_n > 0) {
+        int quick = tap_max <= 2 && t - tap_start <= 180 && tap_moved <= 40;
+        if (was_drag || drag_state == DRAG_ON) {
+          send_pointer(0, 0, 0, 0);             /* the drag's end */
+          if (quick && tap_max == 1) { send_pointer(0, 0, 1, 0); send_pointer(0, 0, 0, 0); st_taps++; }   /* a double click */
+          drag_state = DRAG_NONE;
+        } else if (quick && tap_max == 1) {
+          send_pointer(0, 0, 1, 0);             /* pressed: let go by tap_timer, or held by a drag */
+          drag_state = DRAG_WAIT;
+          drag_until = t + 220;
+          st_taps++;
+        } else if (quick) {
+          send_pointer(0, 0, 2, 0);
+          send_pointer(0, 0, 0, 0);
+          st_taps++;
+        }
+        tap_max = 0;
+      }
+      tap_n = n;
+    }
+    if (drag_state != DRAG_NONE) b |= 1;        /* (the tap's button, while it waits or drags) */
+    if (n != 2 || b) { scroll_acc = 0; scrolling = 0; }
     if (!n) acc_x = acc_y = 0;
-    if (n == 2 && !b) {                         /* two fingers: the wheel */
+    /* two fingers: the wheel, once both move the same way up or down (as
+       libinput: a thumb resting while a finger moves is the pointer's,
+       not a scroll that never comes); a scroll begun goes on till a
+       finger is lifted */
+    if (n == 2 && !b && matched == 2 && !scrolling) {
+      int a0 = mdy[0] < 0 ? -mdy[0] : mdy[0], a1 = mdy[1] < 0 ? -mdy[1] : mdy[1];
+      int h0 = mdx[0] < 0 ? -mdx[0] : mdx[0], h1 = mdx[1] < 0 ? -mdx[1] : mdx[1];
+      if (a0 >= 2 && a1 >= 2 && (mdy[0] > 0) == (mdy[1] > 0) && a0 >= h0 && a1 >= h1) scrolling = 1;
+    }
+    if (scrolling) {
       if (matched == 2) {
         scroll_acc += sy / 2;
         wh = scroll_acc / SCROLL_STEP;
         scroll_acc -= wh * SCROLL_STEP;
-        if (wh) send_pointer(0, 0, b, wh);
+        if (wh) { send_pointer(0, 0, b, wh); st_notches += wh < 0 ? -wh : wh; }
       }
       acc_x = acc_y = 0;
       last_b = b;
       return;
     }
-    if (best > JUMP) bx = by = 0;
+    if (best > JUMP) { bx = by = 0; st_jumps++; }
     {
       int sp = (bx < 0 ? -bx : bx) + (by < 0 ? -by : by);
       int g = GAIN_MIN + sp * GAIN_SLOPE;        /* pixels a unit, in 256ths */
@@ -546,7 +633,7 @@ static void handle(const unsigned char * r, int len)
     }
     x = acc_x / 256; y = acc_y / 256;
     acc_x -= x * 256; acc_y -= y * 256;
-    if (x || y || b != last_b) send_pointer(x, y, b, 0);
+    if (x || y || b != last_b) { send_pointer(x, y, b, 0); st_moves++; }
     last_b = b;
     return;
   }
@@ -593,7 +680,9 @@ static int hid_init(void)
     say("a digitizer: report %d, X at %d (%d bits), Y at %d, the tip at %d, %d buttons",
         m_id, m_x, m_xs, m_y, m_tip, m_nbtn);
     fingers(rdesc, rd_len, digi.id);
-    say("its fingers: %d, each its tip, contact id, X and Y%s", nf, nf && f_conf[0] >= 0 ? ", its confidence (palms told)" : "");
+    say("its fingers: %d, each its tip, contact id, X and Y%s%s; Y up to %d (the button area from %d)", nf,
+      nf && f_conf[0] >= 0 ? ", its confidence (palms told)" : "", cc_off >= 0 ? ", the contact count" : "",
+      f_ymax, f_ymax * 4 / 5);
   }
   if (!mouse.ok && !digi.ok) { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
   /* a precision touchpad: asked to be a mouse (SET_REPORT, the feature
@@ -651,13 +740,17 @@ int main(void)
       if (n <= 2 || n > (int)in_max) { empty++; mynos_sleep(2000); goto tick; }   /* (empty) */
       handle(report + 2, n - 2);
     tick:
-      if (rounds < 6 && polls >= 2000) {             /* about 10 s: what came */
+      tap_timer(now_ms());
+      if (rounds < 60 && polls >= 2000) {            /* about 10 s: what came (10 minutes) */
         char ids[128];
         int k, at = 0;
         for (k = 0; k < 256 && at < 100; k++)
           if (per_id[k]) at += snprintf(ids + at, sizeof ids - at, "%d:%u ", k, per_id[k]);
         ids[at] = 0;
-        say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s", polls, lows, reads, empty, ids);
+        say("in %u polls: pin low %u, reads %u, empty %u; reports by id: %s; pointer moves %u, wheel notches %u, "
+            "reports with a palm %u, jumps not followed %u, taps %u", polls, lows, reads, empty, ids, st_moves, st_notches,
+            st_palms, st_jumps, st_taps);
+        st_moves = st_notches = st_palms = st_jumps = st_taps = 0;
         polls = lows = reads = empty = 0;
         rounds++;
       }

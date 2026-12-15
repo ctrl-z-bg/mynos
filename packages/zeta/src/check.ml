@@ -687,6 +687,8 @@ let game_font : Syntax.font option ref = ref None   (* font T … (SPEC B1): the
 (* music volume, sound … volume (SPEC B3): the players' attenuation
    assembled (SNDATT); without them the players as they were *)
 let uses_volume = ref false
+let uses_mixed = ref false                 (* an sfx … noise [ … ]: the player's SFXMIX *)
+let uses_repeat = ref false                (* an sfx … repeat N: the player's SFXREP *)
 let font_after_screen : (unit -> st list) ref = ref (fun () -> [])   (* its call after a screen statement *)
 let tiles_at : string list ref = ref []     (* the tiles placed by at N (or shifted sheets): may share numbers *)
 
@@ -1051,12 +1053,23 @@ let iso_rom (_, i) =
         if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
         Some (bk, u - 0xC000)
       | _ -> None) in
+  (* each bank's bytes so far, the pictures' and the program's *)
+  let used_in = Hashtbl.create 8 in
+  (match !cur with Some (bk, u) -> Hashtbl.replace used_in bk u | None -> ());
   let place size =
     if not banked then 255 else begin
       let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
-      match fits with
-      | Some bk -> cur := Some (bk, snd (Option.get !cur) + size); bk
-      | None ->
+      (* (in the audio bank, a bank filled before it first, if it has
+         room: the songs, effects and players go in the audio bank after
+         the pictures, uncounted here; mynos-4zav.53, Knossos's scream) *)
+      let earlier = match fits with
+        | Some bk when bk = !audio_bank ->
+          List.find_opt (fun (b, _) -> b <> bk && Hashtbl.mem used_in b && Hashtbl.find used_in b + size <= 0xFDFD - 0xC000) !iso_banks
+        | _ -> None in
+      match earlier, fits with
+      | Some (b, _), _ -> Hashtbl.replace used_in b (Hashtbl.find used_in b + size); b
+      | None, Some bk -> cur := Some (bk, snd (Option.get !cur) + size); Hashtbl.replace used_in bk (snd (Option.get !cur)); bk
+      | None, None ->
         (* the audio bank last: its songs, effects and players go after
            the pictures there, so the others are filled first *)
         let free = List.filter (fun bk -> not (List.mem bk !reserved_banks) && hand_bytes bk + size <= 0xFDFD - 0xC000)
@@ -1067,7 +1080,7 @@ let iso_rom (_, i) =
            if size > 0xFDFD - 0xC000 then err 0 "an isometric picture of %d bytes: a bank holds %d" size (0xFDFD - 0xC000);
            reserved_banks := bk :: !reserved_banks;
            iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
-           cur := Some (bk, hand_bytes bk + size); bk
+           cur := Some (bk, hand_bytes bk + size); Hashtbl.replace used_in bk (hand_bytes bk + size); bk
          | [] -> err 0 "the isometric pictures: no bank of the 128K left (1, 3, 4, 6, 7, less those the program, the large sprites and the songs take)")
     end in
   (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
@@ -5245,7 +5258,7 @@ let check (decls : Syntax.decl list) : game =
   scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
-  tilesets := []; game_font := None; uses_volume := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
+  tilesets := []; game_font := None; uses_volume := false; uses_repeat := false; uses_mixed := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
   let actor_decls = ref [] in
@@ -6282,6 +6295,34 @@ let check (decls : Syntax.decl list) : game =
                 to_audio line full opts [ s ];
                 sfxs := full :: !sfxs; afxs := full :: !afxs
               end) names
+      | Sfx (n, opts) when List.mem_assoc "from" opts ->
+        (* sfx N = S from K (mynos-4zav.53): S from its step K to its end,
+           in S's own bytes: its label K steps into S's table, the byte
+           before that step (the step before's last: an AY period's high
+           byte, a beep's word's) read as N's flags byte, so it must say
+           what S's says (bit 0, noise) *)
+        let src = match List.assoc_opt "from" opts with Some (Some { e = Name s; _ }) -> s | _ -> assert false in
+        if List.mem src !afxs then err line "sfx %s = %s from K: an ayFX bank's effect (its steps not of one size)" n src;
+        if not (List.mem src !sfxs) then err line "sfx %s = %s from K: no sfx %s before it" n src src;
+        let s = match Hashtbl.find_opt globals src with Some (GRom s, _) -> s | _ -> err line "%s is not an sfx" src in
+        if String.contains s.label '+' then err line "sfx %s = %s from K: %s is itself part of another" n src src;
+        (match s.rom with VInt f :: _ when f land 2 <> 0 -> err line "sfx %s = %s from K: %s mixes tone and noise (its steps' bytes not read as flags)" n src src | _ -> ());
+        let k = match List.assoc_opt "step" opts with Some (Some e) -> int_of line (eval [] e) | _ -> assert false in
+        let bytes = List.map (function VInt b -> b | _ -> 0) s.rom in
+        let beep = List.mem src !beeps in
+        let size = if beep then 4 else 3 in
+        let steps = (List.length bytes - (if beep then 3 else 2)) / size in
+        let can k = k >= 1 && k < steps && List.nth bytes (size * k) land 1 = List.hd bytes land 1 in
+        if not (can k) then begin
+          let ks = List.filter can (List.init steps Fun.id) in
+          err line "sfx %s = %s from %d: %s can start at %s" n src k src
+            (if ks = [] then "none of its steps" else String.concat ", " (List.map string_of_int ks))
+        end;
+        let off = size * k in
+        define n (GRom { sname = n; label = Printf.sprintf "%s+%d" s.label off; sty = Rom (U8, List.length bytes - off);
+                         owner = ""; init = None; rom = [] }) line;
+        sfxs := n :: !sfxs;
+        if beep then beeps := n :: !beeps
       | Sfx (n, opts) when List.mem_assoc "beep" opts || is_zx48 () ->
         (* the beeper: a beep, or a tone's derived beep on the 48K *)
         let opt k = List.assoc_opt k opts in
@@ -6302,6 +6343,7 @@ let check (decls : Syntax.decl list) : game =
             List.iter (fun (k, _) ->
                 if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
                 if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
+            (match opt "noise" with Some (Some _) -> err line "sfx %s … noise [ … ]: tone and noise mixed, not on the beeper" n | _ -> ());
             Mml.beep_of_tone ~noise:(opt "noise" <> None) (ints "volume") (ints "period")
           end in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
@@ -6312,14 +6354,26 @@ let check (decls : Syntax.decl list) : game =
         let opt k = List.assoc_opt k opts in
         List.iter (fun (k, _) ->
             if String.starts_with ~prefix:"kind " k then err line "sfx %s = %s: not on this machine" n (String.sub k 5 (String.length k - 5));
-            if not (List.mem k [ "volume"; "period"; "noise"; "bank" ]) then err line "sfx … %s: not yet" k) opts;
+            if not (List.mem k [ "volume"; "period"; "noise"; "bank"; "repeat" ]) then err line "sfx … %s: not yet" k) opts;
         let ints k = match opt k with
           | Some (Some e) -> (match eval [] e with VList l -> List.map (int_of line) l | v -> [ int_of line v ])
           | _ -> [] in
         (* a tone's periods for this machine's AY (noise periods as they are) *)
-        let periods = if opt "noise" <> None then ints "period" else List.map Mml.rescale (ints "period") in
-        let bytes = try Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") periods
+        let mixed = (match opt "noise" with Some (Some _) -> true | _ -> false) in
+        let periods = if opt "noise" <> None && not mixed then ints "period"
+          else List.map (fun p -> if mixed && p = 0 then 0 else Mml.rescale p) (ints "period") in
+        (* repeat N (mynos-4zav.53): played N times, its bytes once (the
+           flags byte's bits 6-7: the times it plays again) *)
+        let times = match ints "repeat" with [] -> 1 | [ t ] -> t | _ -> err line "sfx %s … repeat N: one number" n in
+        if times < 1 || times > 4 then err line "sfx %s … repeat %d: 1 to 4 times" n times;
+        if times > 1 && !build_target <> "zx128" then err line "sfx %s … repeat: on the 128K only, for now" n;
+        if times > 1 then uses_repeat := true;
+        if mixed && !build_target <> "zx128" then err line "sfx %s … noise [ … ]: tone and noise mixed, on the 128K only, for now" n;
+        if mixed then uses_mixed := true;
+        let bytes = try (if mixed then Mml.sfx_mixed (ints "volume") periods (ints "noise")
+                         else Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") periods)
           with Mml.Error m -> err line "%s: %s" n m in
+        let bytes = match bytes with f :: r -> (f lor ((times - 1) lsl 6)) :: r | [] -> [] in
         let s = { sname = n; label = "t_" ^ n; sty = Rom (U8, List.length bytes); owner = ""; init = None;
                   rom = List.map (fun b -> VInt b) bytes } in
         define n (GRom s) line;
@@ -6328,7 +6382,10 @@ let check (decls : Syntax.decl list) : game =
       | Main _ -> mains := d :: !mains
       | Cheat _ -> ()                             (* (below, the variables known) *)
       | On (ev, _, _) -> if ev <> "vblank" then err line "on %s: only on vblank so far" ev; handlers := d :: !handlers)
-    decls;
+    (* (an sfx … from K last: its effect may be a used file's, read after
+       the program's own declarations) *)
+    (let from (d : Syntax.decl) = match d.d with Sfx (_, o) -> List.mem_assoc "from" o | _ -> false in
+     List.filter (fun d -> not (from d)) decls @ List.filter from decls);
   if !title = "" then err 1 "the game line is missing: game \"Name\" for msx1";
   (match !mains with
    | [] -> if not (List.exists (function { Syntax.d = Scene _; _ } -> true | _ -> false) decls) then err 1 "main: is missing (or a scene)"
@@ -7231,7 +7288,8 @@ let check (decls : Syntax.decl list) : game =
   if !font_codes <> [] then
     define "zt_font_codes" (GRom { sname = "zt_font_codes"; label = "zt_font_codes"; sty = Rom (U8, List.length !font_codes + 1);
                                    owner = ""; init = None; rom = List.map (fun b -> VInt b) (!font_codes @ [ 0 ]) }) 0;
-  let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s -> s :: acc | _ -> acc) globals [] in
+  (* (an sfx … from K's label is inside another's table: no table of its own) *)
+  let tables = Hashtbl.fold (fun _ (d, _) acc -> match d with GRom s when not (String.contains s.label '+') -> s :: acc | _ -> acc) globals [] in
   let banked_syms = List.filter_map (fun (b, l) -> Option.map (fun s -> b, s) (List.find_opt (fun s -> s.label = l) tables)) !banked in
   let tables = List.filter (fun s -> not (List.mem_assoc s.label (List.map (fun (b, l) -> l, b) !banked))) tables in
   let by_name l = List.sort (fun a b -> compare a.sname b.sname) l in
@@ -7296,6 +7354,8 @@ let check (decls : Syntax.decl list) : game =
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])
       @ (if !uses_volume then [ "ZT_SNDATT", 1 ] else [])
+      @ (if !uses_repeat then [ "ZT_SFXREP", 1 ] else [])
+      @ (if !uses_mixed then [ "ZT_SFXMIX", 1 ] else [])
       @ (if !Mml.any_tones then [ "ZT_TONES", 1 ] else [])
       @ (if !Mml.any_echo then [ "ZT_ECHO", 1 ] else [])
       @ (if !packed_songs <> [] then [ "ZT_SONGZ", 1 ] else [])
