@@ -12,10 +12,11 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: displayd
 
-displayd: displayd.c igfx.c igfx.h Makefile ../../mynos-lib/lib/libmynos.a
+displayd: displayd.c igfx.c igfx.h hvs6.c hvs6.h Makefile ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c displayd.c -o displayd.o
 	$(CC) $(CFLAGS) -c igfx.c -o igfx.o
-	$(CC) displayd.o igfx.o -o $@ -lpthread $(LDFLAGS)
+	$(CC) $(CFLAGS) -c hvs6.c -o hvs6.o
+	$(CC) displayd.o igfx.o hvs6.o -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -f *.o displayd

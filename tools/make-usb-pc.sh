@@ -216,7 +216,7 @@ PY
     mcopy -i \$img services/registry/registry services/fs/memrofs/memrofsd \
       system/ramdisk.dsk ::/boot/mynos/i386/
   fi
-  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is MyNOS's disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
+  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is the MyNOS disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
   if [ -n '$iwlfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi

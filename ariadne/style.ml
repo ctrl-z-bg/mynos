@@ -3,7 +3,8 @@
 
    Style sheets are flattened to rules with the media conditions they sit
    in, so a new window width only re-evaluates the conditions. Rules are
-   indexed by their rightmost compound's id, class or tag (Selector.key):
+   indexed by their rightmost compound's id, class, tag or attribute's name
+   (Selector.index_keys, an :is()'s keys):
    an element is matched only against the rules that could apply to it.
    Lengths are resolved to pixels here, except percentages, which layout
    resolves against the containing block. *)
@@ -2228,6 +2229,8 @@ type rule = {
   media : cv list list;         (* the conditions it sits in: all must hold *)
   origin : origin;
   pseudo : string option;       (* "before", "after": a pseudo-element's rule *)
+  keys : int;                   (* the keys it is filed by (Selector.index_keys): two or more, an
+                                   element may find it twice *)
 }
 
 (* an @font-face rule (CSS Fonts): its family, its sources (an absolute
@@ -2345,7 +2348,8 @@ let flatten ~origin ?base ?(media = []) rules_in =
              if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
                incr counter;
                out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
-                        order = !counter; sheet = 0; decls; media; origin; pseudo } :: !out
+                        order = !counter; sheet = 0; decls; media; origin; pseudo;
+                        keys = List.length (Selector.index_keys sel) } :: !out
              end) sels
        | None -> ());
       go media rest
@@ -2689,12 +2693,14 @@ type index = {
   by_id : (string, rule list) Hashtbl.t;
   by_class : (string, rule list) Hashtbl.t;
   by_tag : (string, rule list) Hashtbl.t;
+  by_attr : (string, rule list) Hashtbl.t;  (* by an attribute's name, lower case *)
   mutable any : rule list;
   mutable linkish : rule list;             (* the rules :link or :visited sit in (Selector.visited_in) *)
   mutable places : (int, int) Hashtbl.t;   (* a sheet's number: its place in the index's sheets *)
 }
 
-let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = []; linkish = [];
+let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64;
+                       by_attr = Hashtbl.create 64; any = []; linkish = [];
                        places = Hashtbl.create 16 }
 
 (* the sheets' places, in their order (a sheet given twice: its last) *)
@@ -2716,11 +2722,13 @@ let build_index ?(pseudo = false) ?into ~width ~height sheets =
       List.iter (fun r ->
           if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then begin
             if Selector.visited_in r.sel then ix.linkish <- r :: ix.linkish;
-            match Selector.key r.sel with
-            | Selector.K_id i -> add ix.by_id i r
-            | Selector.K_class c -> add ix.by_class c r
-            | Selector.K_tag t -> add ix.by_tag t r
-            | Selector.K_any -> ix.any <- r :: ix.any end) sh.rules) sheets;
+            match Selector.index_keys r.sel with
+            | [] -> ix.any <- r :: ix.any
+            | ks -> List.iter (function
+                | Selector.I_id i -> add ix.by_id i r
+                | I_class c -> add ix.by_class c r
+                | I_tag t -> add ix.by_tag t r
+                | I_attr a -> add ix.by_attr a r) ks end) sh.rules) sheets;
   ix
 
 type styles = {
@@ -2778,13 +2786,22 @@ let rec declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) 
 (* the rules that match an element (in no order) *)
 and matched_rules ~filter ?pseudo ix (n : Dom.node) =
   let candidates = ref [] in
+  (* (a rule filed by two keys or more, found again by another: once) *)
   let take l = List.iter (fun r ->
-      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && (r.keys < 2 || not (List.memq r !candidates))
+         && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
         candidates := r :: !candidates) l in
   take ix.any;
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
-  take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
+  let tag = Dom.name n in
+  take (Option.value (Hashtbl.find_opt ix.by_tag tag) ~default:[]);
+  (* (a foreign element's name in any case: a type selector matches it as
+     Selector's simple_matches does, lower case) *)
+  (let lt = String.lowercase_ascii tag in if lt <> tag then take (Option.value (Hashtbl.find_opt ix.by_tag lt) ~default:[]));
+  if Hashtbl.length ix.by_attr > 0 then
+    List.iter (fun a -> take (Option.value (Hashtbl.find_opt ix.by_attr a) ~default:[]))
+      (List.sort_uniq compare (List.map (fun (a : Dom.attr) -> String.lowercase_ascii a.name) (Dom.attrs n)));
   !candidates
 
 (* their declarations, from the lowest priority to the highest *)
@@ -2863,7 +2880,7 @@ let index_memo : (sheet list * int * int * index * index * (string, feature) Has
 let index_lock = Mutex.create ()
 (* (a copy to add to: the lists are shared, the tables and features not) *)
 let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
-                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; linkish = ix.linkish; places = ix.places }
+                      by_tag = Hashtbl.copy ix.by_tag; by_attr = Hashtbl.copy ix.by_attr; any = ix.any; linkish = ix.linkish; places = ix.places }
 let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
@@ -3425,7 +3442,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let p_recheck_w = ref 0. and p_w0 = Gc.minor_words () in
   let p_recheck_n = ref 0 and p_recheck_t = ref 0. and p_pseudo_t = ref 0. in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
-                   || Hashtbl.length pix.by_tag > 0 in
+                   || Hashtbl.length pix.by_tag > 0 || Hashtbl.length pix.by_attr > 0 in
   let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
   (* a restyle of parts: not with :has() (the whole then) *)
   (* with :has(): a change's ancestors (and their earlier siblings) may
