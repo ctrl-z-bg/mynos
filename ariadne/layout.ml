@@ -329,6 +329,19 @@ let natural_concrete n =
     else if 300. *. n.natr <= 150. then (300, i (300. *. n.natr))
     else (i (150. /. n.natr), 150)
 
+(* the measures kept: by element, each its sizes measured at (width, cbh)
+   and what was found; by element so that a layout's dirty elements' are
+   dropped alone, not the table walked (two of 7,500 entries walked at
+   each of Gmail's forced layouts, 5.6 ms of 19 on a Pi 400) *)
+type measure = int * int * int * int * bool
+type measures = (int, ((int * int) * measure) list) Hashtbl.t
+let measure_find (t : measures) (id, w, h) = match Hashtbl.find_opt t id with
+  | Some l -> List.assoc_opt (w, h) l
+  | None -> None
+let measure_set (t : measures) (id, w, h) v =
+  let l = Option.value (Hashtbl.find_opt t id) ~default:[] in
+  Hashtbl.replace t id (((w, h), v) :: List.remove_assoc (w, h) l)
+
 type out = {
   items_ : item Buf.t;
   links_ : link Buf.t;
@@ -364,7 +377,7 @@ type out = {
   item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
   mutable scrollers_ : (int * scroller) list;
-  measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  measures : measures;
     (* element, width, cbh (-1: none) -> border box w, h; its first and last line boxes' baselines from its border box's top (-1: none);
        whether its flex and grid items' were looked at (item_bl) *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
@@ -2589,7 +2602,7 @@ let grid_line (v : Css.cv list) =
 
 (* a measure, an element's intrinsic widths: this layout's, or (a worker's
    copy) its caller's *)
-let rec find_measure o k = match Hashtbl.find_opt o.measures k with
+let rec find_measure o k = match measure_find o.measures k with
   | Some _ as r -> r
   | None -> (match o.caller with Some b -> find_measure b k | None -> None)
 let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
@@ -2605,7 +2618,7 @@ let fork_out o =
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
-  Hashtbl.iter (Hashtbl.replace o.measures) c.measures;
+  Hashtbl.iter (fun id l -> List.iter (fun ((w, h), v) -> measure_set o.measures (id, w, h) v) (List.rev l)) c.measures;
   Hashtbl.iter (Hashtbl.replace o.intrinsics) c.intrinsics;
   List.iter (fun u -> if not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_) (List.rev c.unsized_)
 
@@ -2667,7 +2680,7 @@ let rec measure_forced ?(natural = false) ?(fresh = false) o (node : Dom.node) (
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     let from_top b = if b < 0 then -1 else b - r.mt in
-    Hashtbl.replace o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
+    measure_set o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
     (r.w, r.h)
 
 (* a box's first and last line boxes' baselines from its border box's
@@ -5417,7 +5430,7 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
    (the incremental cascade keeps those it did not change), a node the
    scripts changed in it *)
 type cache = {
-  c_measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  c_measures : measures;
   c_intrinsics : (int, int * int) Hashtbl.t;
   c_svgs : (int, svg_kept) Hashtbl.t;                 (* its inline svgs' pictures *)
   c_svg_was : (string, string) Hashtbl.t;             (* ... each one's element's before it: shown till it is decoded *)
@@ -5478,6 +5491,14 @@ let first_unequal_field (a : Style.t) (b : Style.t) =
       if (try Obj.field a i = Obj.field b i with Invalid_argument _ -> false) then go (i + 1)
       else "field " ^ string_of_int i in
   go 0
+
+(* the dirty elements' measures and intrinsic widths dropped: by them, when
+   they are fewer than the entries; else the tables walked *)
+let forget dirty c =
+  let drop : 'v. (int, 'v) Hashtbl.t -> unit = fun t ->
+    if Hashtbl.length dirty < Hashtbl.length t then Hashtbl.iter (fun id () -> Hashtbl.remove t id) dirty
+    else Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) t in
+  drop c.c_measures; drop c.c_intrinsics
 
 let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
@@ -5626,8 +5647,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   (* the tree changed, all of it by the scripts ([tracked]: the page
@@ -5672,8 +5692,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty;
     c.c_nodes_at <- mutations
@@ -5736,8 +5755,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       ok in
     ignore (clean doc);
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | _ ->
