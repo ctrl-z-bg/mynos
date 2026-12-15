@@ -19,6 +19,7 @@
 
 #define PROTOCOL "display/1"
 static int port;
+static char last_error[128];           /* the last refusal's text */
 
 /* said on its output and in the system's log (a test reads it there) */
 static void say(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -57,7 +58,7 @@ static int call(wire_writer * w, void * shared, unsigned int size, wire_reader *
     } else {
       unsigned int n;
       const char * e = wire_get_string(r, &n);
-      say("vlayer: no layer: %.*s\n", e ? (int)n : 0, e ? e : "");
+      snprintf(last_error, sizeof last_error, "%.*s", e ? (int)n : 0, e ? e : "");
       mynos_freeMsg(m);
       ok = -2;
     }
@@ -89,6 +90,16 @@ int main(int argc, char ** argv)
   wire_reader rd;
   mynos_msg_t * m, * shared;
   if ((port = mynos_registryLookUp("display")) < 0) { say("vlayer: no display\n"); return 1; }
+  /* layers at all? asked first, with no window (none opened where there
+     are none: the next windows' places stay as they were) */
+  start(&w, 31);
+  wire_put_int(&w, -1);
+  wire_put_int(&w, 0); wire_put_int(&w, 0);
+  wire_put_int(&w, 16); wire_put_int(&w, 16);
+  if (call(&w, NULL, 0, &rd, &m, NULL) == -2 && strncmp(last_error, "no such window", 14)) {
+    say("vlayer: no layer: %s\n", last_error);
+    return 0;
+  }
   start(&w, 1);                                    /* create */
   wire_put_cstring(&w, "video layer");
   wire_put_int(&w, WW);
@@ -106,14 +117,14 @@ int main(int argc, char ** argv)
   wire_put_int(&w, wid);
   wire_put_int(&w, 20); wire_put_int(&w, 20);
   wire_put_int(&w, 720); wire_put_int(&w, 405);
-  if ((r = call(&w, NULL, 0, &rd, &m, NULL)) == -2) return 0;
+  if ((r = call(&w, NULL, 0, &rd, &m, NULL)) == -2) { say("vlayer: no layer: %s\n", last_error); return 0; }
   if (r < 0) { say("vlayer: video_layer failed\n"); return 1; }
   token = (int)wire_get_int(&rd);
   mynos_freeMsg(&m);
   start(&w, 32);                                   /* video_frames */
   wire_put_int(&w, token); wire_put_int(&w, PW);
   wire_put_int(&w, PH); wire_put_int(&w, SLOTS);
-  if ((r = call(&w, NULL, 0, &rd, &m, &shared)) == -2) return 0;
+  if ((r = call(&w, NULL, 0, &rd, &m, &shared)) == -2) { say("vlayer: no layer: %s\n", last_error); return 0; }
   if (r < 0) { say("vlayer: video_frames failed\n"); return 1; }
   pitch = (int)wire_get_int(&rd);
   frame = wire_get_int(&rd);

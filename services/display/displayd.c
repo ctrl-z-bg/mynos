@@ -3528,13 +3528,15 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int vw = wire_get_int(&r), vh = wire_get_int(&r), i;
     struct vlayer * v;
     END();
+    /* (said before the window is looked at: a program may ask first,
+       with no window yet, and open none where there are no layers) */
+    if (vw > 0 && !hvs6_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (!(w = owned(ch, wid, caller))) return;
     if (vw <= 0 || vh <= 0) {
       if (w->video >= 0) { video_drop(w->video); compose_window(w); }
       reply_int(ch, 0);
       break;
     }
-    if (!hvs6_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (w->video < 0) {
       for (i = 0; i < HVS6_LAYERS && vls[i].used; i++) ;
       if (i == HVS6_LAYERS) { reply_error(ch, "no video layer free"); return; }
