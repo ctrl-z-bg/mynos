@@ -24,7 +24,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
-# expect peek: g_spool 32
+# expect peek: g_spool 36
 # expect peek: g_room 64
 # expect sound: yes
 # scenario: north
@@ -69,7 +69,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66: 140:SPACE 144:
+# input: 60:SPACE 66: 160:SPACE 164:
 # expect scene: Fight
 # expect scene: Chamber
 # scenario: escape
@@ -123,11 +123,11 @@
 # poke: 120:g_st_y:50
 # poke: 120:g_st_z:8
 # poke: 120:g_st_on:1
-# input: 60:SPACE 66: 200:LEFT 640:
+# input: 60:SPACE 66: 200:RIGHT 640:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
-# expect peek: g_room 34
-# expect peek: g_ex 96
+# expect peek: g_room 36
+# expect peek: g_ex 2
 # scenario: over
 # The thread across a pit: room 4 entered first by its west door
 # (start_came 1), its pit next to the middle on the way (2, 3; the
@@ -183,20 +183,45 @@
 # expect peek: g_ey 82
 # scenario: lever
 # Seed 1782's gate: room 36's west door, into his chamber; its lever in
-# room 34 (art/maze.py). Theseus put by its west wall (a poke), against
+# room 37 (art/maze.py). Theseus put by its west wall (a poke), against
 # it, SPACE: the lever pulled (no jump), somewhere a gate rises. The last
 # frame: the lever down.
 # frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:34
+# poke: 30:g_start_room:37
 # poke: 250:f_Hero_wx:24
 # poke: 250:f_Hero_wy:64
 # input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
 # expect peek: g_lock_room 36
-# expect peek: g_lever_room 34
+# expect peek: g_lever_room 37
 # expect peek: g_pulled 1
+# scenario: trap
+# Seed 1782's false lever, in room 38 (art/maze.py's): pulled, as above:
+# no gate rises, the floor opens under him, down he goes, a life lost.
+# frames: 440
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:38
+# poke: 250:f_Hero_wx:24
+# poke: 250:f_Hero_wy:64
+# input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
+# expect peek: g_pulled 4
+# expect peek: g_dying 40
+# expect peek: g_lives 2
+# scenario: nolever
+# A gate going north, in room 46 (seed 9's): no lever there, nor one to
+# pull (its way's bit was taken for one).
+# frames: 340
+# poke: 30:g_maze_seed:9
+# poke: 30:g_start_room:46
+# poke: 250:f_Hero_wx:16
+# poke: 250:f_Hero_wy:64
+# input: 60:SPACE 66: 260:SPACE 266:
+# expect peek: g_room 46
+# expect no peek: g_pulled 8
 # scenario: front
 # The front walls rise to the ceiling (drawn low, to see in): in the
 # entrance (bare), Theseus walks east to its wall (x 82) and jumps,
@@ -328,13 +353,13 @@
 # input: 60:SPACE 66:
 # expect scene: Shaking
 # scenario: scroll
-# Room 42 (seed 1782's first scroll, in its middle): Theseus walks up to it
+# Room 19 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
 # frames: 320
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:42
+# poke: 30:g_start_room:19
 # input: 60:SPACE 66: 130:UP 260:
 # expect peek: g_scrolls_got 1
 # expect peek: g_msg 14
@@ -408,20 +433,20 @@
 # expect peek: g_lives 2
 # expect peek: g_room 4
 # scenario: trail
-# The escape begun in the Minotaur's room, first entered from the west
-# (start_came 1); out west and back in: the thread from his room's middle
+# The escape begun in the Minotaur's room, first entered from the east
+# (start_came 2); out east and back in: the thread from his room's middle
 # to that door (its last frame shows it; the first room built has none,
 # as in thread).
-# frames: 360
+# frames: 420
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
-# poke: 30:g_start_came:1
-# input: 60:SPACE 66: 100:LEFT 260: 270:RIGHT 330:
+# poke: 30:g_start_came:2
+# input: 60:SPACE 66: 110:RIGHT 290: 300:LEFT 380:
 # expect scene: Escape
-# expect peek: g_room 34
+# expect peek: g_room 36
 # expect peek: zi_rbuf+24 8
 # scenario: field
 # The courtyard is an open field: its edges keep Theseus in (only the
@@ -583,7 +608,7 @@ var ey: u8 = 50
 # Sized to the labyrinth: the rooms of the shortest way to the Minotaur
 # (the entrance's and his own counted), and ROAM more to explore (the
 # owner's: searching is slow, the rooms worth looking into)
-const ROAM = 14
+const ROAM = 18                             # (14 before the gates' levers had to be found: mynos-4zav.49)
 
 # the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
 # from knossos.pok, written beside the image; each held while it is on
@@ -727,18 +752,19 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         palace.place(3, ariadne, AX, AY, 0)
     else:
         # its labrys, if not taken: on its larnax (furnish's, as built)
-        for k in 0 .. LABS:
-            if lab_room[k] == r and got & BIT[k] == 0 and not escaping: lab = k
+        scr = 255
+        if not escaping:
+            for k in 0 .. LABS:
+                if lab_room[k] == r and got & BIT[k] == 0: lab = k
+            for k in 0 .. 4:
+                if scroll_room[k] == r and scrolls_got & BIT[k] == 0: scr = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
         # its scroll, if not found: in its middle
-        scr = 255
-        for k in 0 .. 4:
-            if scroll_room[k] == r and scrolls_got & BIT[k] == 0 and not escaping: scr = k
         if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
         # its lever (not in the escape: slot 6 the stones')
         palace.hide(6)
-        let lk: u8 = (gate_of[r] >> 4) - 1
-        if lk != 255 and not escaping:
+        let lk: u8 = lever_in(r)
+        if lk != 255:
             if pulled & BIT[lk] != 0: palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
             else: palace.place(6, lever_up, LEV_X, LEV_Y, LEV_Z)
         if escaping: thread_over(r, side)
@@ -1067,6 +1093,7 @@ proc new_game() bank 0:
     msg = 0
     scrolls_got = 0
     wisdom = 0
+    pulled = 0
     labyrinth()
     spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
 
@@ -1132,13 +1159,19 @@ scene Play music labyrinth_m bank 4:
         # his call, when due (ticks past next_call, within a while)
         if ticks - next_call < 1000: call()
 
+# Theseus's box on the w x w one at (x, y)
+proc on(x: u8, y: u8, w: u8) -> bool bank 4:
+    return hero.wx + W > x and hero.wx < x + w and hero.wy + W > y and hero.wy < y + w
+
 # Theseus in the labyrinth, a step: the doorways (room = N my + mx: only on
 # the floor, through a door; the walls keep him from the edges elsewhere),
 # the way out (escaping, the entrance's south door), the labrys, the spikes
 # and the pits. True when he left the room (the step's end)
 proc step() -> bool bank 4:
     if dying != 0:
-        if m_shown >= m_len: dying -= 1     # (counted once his message is out)
+        if m_shown >= m_len:                # (counted once his message is out)
+            dying -= 1
+            if msg != M_SPIKES: palace.hide(4)  # (down the pit)
         if dying == 0: fallen()
         return true
     if room == OUTSIDE:
@@ -1147,7 +1180,7 @@ proc step() -> bool bank 4:
         if hero.wx > 96: hero.wx = 96
         if hero.wy > 96: hero.wy = 96
         # nor does he walk through Ariadne: a step into her is undone
-        if hero.wx + W > AX and hero.wx < AX + 14 and hero.wy + W > AY and hero.wy < AY + 14:
+        if on(AX, AY, 14):
             hero.wx = ox
             hero.wy = oy
             hero.shown = false
@@ -1193,10 +1226,8 @@ proc step() -> bool bank 4:
     else: at_wall = false
     # the labrys: Theseus's box on it
     if lab != 255:
-        let cx: u8 = 16 * top_x + 4
-        let cy: u8 = 16 * top_y + 4
         let cz: u8 = 12 * top_z + 12
-        if hero.wx + W > cx and hero.wx < cx + 8 and hero.wy + W > cy and hero.wy < cy + 8 and hero.wz + H > cz and hero.wz < cz + 8:
+        if on(16 * top_x + 4, 16 * top_y + 4, 8) and hero.wz + H > cz and hero.wz < cz + 8:
             got |= BIT[lab]
             lab = 255
             axes += 1
@@ -1206,7 +1237,7 @@ proc step() -> bool bank 4:
             else: say(M_AXE)
     # a scroll: Theseus's box on it
     if scr != 255:
-        if hero.wx + W > SCX and hero.wx < SCX + 8 and hero.wy + W > SCX and hero.wy < SCX + 8 and hero.wz < 8:
+        if on(SCX, SCX, 8) and hero.wz < 8:
             scrolls_got |= BIT[scr]
             wisdom += 1
             palace.hide(3)
@@ -1219,7 +1250,7 @@ proc step() -> bool bank 4:
         # (the owner's: not at once) his cry, frozen there while the
         # message says what befell him, a while more; then back (step)
         if under == SPIKES: say(M_SPIKES)
-        else: say(M_PIT)
+        elif msg != M_TRAP: say(M_PIT)      # (the false lever's: its own words)
         sound shriek priority 3
         dying = DYING
         return true
@@ -1268,7 +1299,7 @@ scene Escape music escape_m bank 4:
         if step(): return
         if room == OUTSIDE:
             # out: the clock stopped, no stones; Ariadne waiting
-            if hero.wx + 33 > AX + 7 and hero.wx < AX + 33 and hero.wy + 33 > AY + 7 and hero.wy < AY + 33:
+            if on(AX - 12, AY - 12, 45):        # (19 about her)
                 go Escaped
             return
         quake()
@@ -1315,7 +1346,7 @@ proc land(k: u8) bank 4:
     let cy: u8 = st_y[k] >> 4
     palace.hide(6 + k)
     sound rumble priority 1
-    if hero.wz < 12 and hero.wx + W > cx * 16 and hero.wx < cx * 16 + 16 and hero.wy + W > cy * 16 and hero.wy < cy * 16 + 16:
+    if hero.wz < 12 and on(cx * 16, cy * 16, 16):
         say(M_STONE)
         sound uh priority 3
         border white
@@ -1485,6 +1516,7 @@ const GT: rom u8[] = [2, 0, 1, SIGN_N, 3, 0, 1, GATE_LOL, 3, 0, 2, GATE_HIL, 3, 
                       0, 2, 1, SIGN_W, 0, 3, 1, GATE_LOR, 0, 3, 2, GATE_HIR, 6, 3, 0, GATE_LOR] bank 4
 proc gates_in(r: u8) bank 4:
     if escaping: return
+    if lever_in(r) == 2 and pulled & 4 != 0: palace.set(1, 4, 0, 0)
     let g: u8 = gate_of[r]
     let k: u8 = (g & 3) - 1
     if k != 255:
@@ -1498,15 +1530,27 @@ proc gt(e: u8, n: u8) bank 4:
         e += 4
         n -= 1
 
+# room r's lever (255 none, nor in the escape): a gate's, or 2, the false
+# one (bits 4-5: 6 and 7 are the gates' ways)
+proc lever_in(r: u8) -> u8 bank 4:
+    if escaping: return 255
+    return ((gate_of[r] >> 4) & 3) - 1
+
 # SPACE against a lever not pulled: pulled (its gate rises, somewhere);
-# true if so (no jump then)
+# true if so (no jump then). The false one (Daedalus's trap, on no gate's
+# map: mynos-72se): the floor under him opens, a pit (step: a life),
+# there from then on
 proc pull() -> bool bank 4:
-    let k: u8 = (gate_of[room] >> 4) - 1
-    if escaping or k == 255 or pulled & BIT[k] != 0 or hero.wx != 16 or hero.wz != 0 or hero.wy < 57 or hero.wy > 72: return false
+    let k: u8 = lever_in(room)
+    if k == 255 or pulled & BIT[k] != 0 or hero.wx != 16 or hero.wz != 0 or hero.wy < 57 or hero.wy > 72: return false
     pulled = pulled | BIT[k]
     palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
     sound ratchet priority 2
-    say(M_GATE)
+    if k == 2:
+        palace.set(1, 4, 0, 0)
+        palace.refresh(1, 4, 0, 6)
+        say(M_TRAP)
+    else: say(M_GATE)
     return true
 
 # SPACE against a jar: searched (Hermes's idol in one), or against his
