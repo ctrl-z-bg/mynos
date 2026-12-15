@@ -67,6 +67,7 @@ static unsigned int screen_el[8];      /* the firmware's screen element */
 static unsigned int firmware_list;     /* its list, given back at the end */
 static unsigned int lists[2], kernel_at, shown = 1;
 static int SW, SH;
+static unsigned int commits;
 
 static struct layer {
   int on;
@@ -276,6 +277,15 @@ void hvs6_commit(void)
   __asm__ volatile ("dsb sy" : : : "memory");
   wr(R_LPTRS, next);
   shown ^= 1;
+  /* (the first commits and then every 512th, in the log: what the HVS
+     was given, and whether it took it) */
+  if (commits < 4 || (commits & 511) == 0) {
+    mynos_sleep(40000);
+    mynos_log("displayd: HVS commit %u: list %u (%u words), the HVS on %u, status %08x, "
+              "first element %08x %08x %08x %08x\n", commits, next, at + 9 - next,
+              rd(R_DL) & 0xfff, rd(R_STATUS), dl_rd(next), dl_rd(next + 1), dl_rd(next + 3), dl_rd(next + 4));
+  }
+  commits++;
 }
 
 void hvs6_release(void)

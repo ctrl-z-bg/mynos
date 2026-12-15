@@ -3570,7 +3570,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     need = frame * slots;
     if (!v->frames) {                    /* (enough for any video's: kept) */
       unsigned long most = (((unsigned long)1920 * 1088 * 3 / 2 + 4095) & ~4095UL) * VL_SLOTS_MAX;
-      v->frames = mynos_dmaAlloc((int)(most / 4096), &v->phys);
+      /* (uncached here: displayd's own writes, the zeros below, must not
+         reach the memory later, over the pictures written meanwhile) */
+      v->frames = mynos_dmaAlloc((int)(most / 4096) | MYNOS_DMA_UNCACHED, &v->phys);
       v->bytes = v->frames ? most : 0;
     }
     if (!v->frames || need > v->bytes) { reply_error(ch, "video_frames: no memory for the pictures"); return; }
