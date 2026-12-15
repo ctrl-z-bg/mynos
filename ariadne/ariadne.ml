@@ -3310,6 +3310,82 @@ let offset = ref 0          (* how far the page is scrolled, as last drawn *)
    was over the page in the last frame; whether the last press's events
    were prevented (then no focus change, no text selection) *)
 let last_buttons = ref 0 and last_pointer = ref (-1, -1) and pointer_inside = ref false
+
+(* ---- the scroll containers' bars (CSS Overflow 3: a scroll container
+   has a scrollbar). Only the page's own bar was drawn: a box with
+   overflow auto or scroll scrolled by the wheel alone, no bar shown nor
+   any other way to move it (YouTube's consent box, its buttons below its
+   edge: a pointer without a wheel never reached them). Now each one
+   whose content overflows it has a bar inside its edge, drawn with the
+   page (in its painting: a frame kept keeps them), where the box is seen
+   (not under a dialog over it); dragged or pressed, the box scrolls ---- *)
+type inner_bar = { ibx : int; iby : int; ibw : int; ibh : int; bnode : Dom.node; bvert : bool;
+                   btpos : int; btlen : int; bsize : int; bext : int; bother : int }
+let inner_bars : inner_bar list ref = ref []
+(* the bar the pointer holds: its box, vertical or not, where in the thumb it took it *)
+let bar_grab : (Dom.node * bool * int) option ref = ref None
+(* the view's band, the window's rows the page is drawn in *)
+let view_band = ref (0, 0)
+let inner_bar_w = 8
+(* (a bar's being seen, kept by its box and axis with the rectangle and
+   time it was found for: a hit test walks all the page's boxes, and on a
+   page animated beside two bars it doubled each frame's time, 22 -> 45 ms
+   on a Pi 4's bytecode, ~6 ms a hit test. Found again when the bar moves,
+   when the page's boxes are not as many as then (a dialog put over it),
+   or after 5 s) *)
+(* (ARIADNE_STATS: the bars' own parts timed, as the painting's kinds) *)
+let bar_timed : (string -> (unit -> bool) -> bool) ref = ref (fun _ f -> f ())
+let bar_seen : (int * bool, (int * int * int * int * int * int) * float * bool) Hashtbl.t = Hashtbl.create 8
+let bars_of (page : Layout.page) ~ox ~oy ~vy0 ~vy1 =
+  let within (target : Dom.node) n =
+    let rec go (x : Dom.node) = x == target || (match x.parent with Some p -> go p | None -> false) in go n in
+  if Hashtbl.length bar_seen > 200 then Hashtbl.reset bar_seen;
+  let t = Unix.gettimeofday () in
+  List.concat_map (fun (_, (sc : Layout.scroller)) ->
+      let ys = sc.sys && sc.sext_h > sc.sph and xs = sc.sxs && sc.sext_w > sc.spw in
+      List.filter_map (fun vert ->
+          let size, ext, pos, other = if vert then (sc.sph, sc.sext_h, sc.stop, sc.sleft) else (sc.spw, sc.sext_w, sc.sleft, sc.stop) in
+          if not (if vert then ys else xs) || size < 30 then None
+          else begin
+            let corner = if ys && xs then inner_bar_w else 0 in
+            let x, y, w, h =
+              if vert then (ox + sc.spx + sc.spw - inner_bar_w - 1, oy + sc.spy + 1, inner_bar_w, sc.sph - 2 - corner)
+              else (ox + sc.spx + 1, oy + sc.spy + sc.sph - inner_bar_w - 1, sc.spw - 2 - corner, inner_bar_w) in
+            (* (seen: the box itself, or what it holds, the top one at the
+               middle of the bar's part within the view: a box taller than
+               the view, its bar's middle below it) *)
+            let v0 = max y vy0 and v1 = min (y + h) vy1 in
+            let cx = x + w / 2 and cy = (v0 + v1) / 2 in
+            let seen () =
+              let key = (sc.snode.Dom.id, vert)
+              and rect = (x, v0, w, v1 - v0, Array.length page.Layout.hits, Array.length page.Layout.frags) in
+              match Hashtbl.find_opt bar_seen key with
+              | Some (r, at, yes) when r = rect && t -. at < 5. -> yes
+              | _ ->
+                let yes = !bar_timed "bar hit test" (fun () ->
+                    match Layout.element_at () page ~x:(cx - ox) ~y:(cy - oy) with Some n -> within sc.snode n | None -> false) in
+                Hashtbl.replace bar_seen key (rect, t, yes); yes in
+            if w <= 0 || h <= 0 || v1 <= v0 || not (seen ()) then None
+            else
+              let len = if vert then h else w in
+              let tlen = min len (max 20 (len * size / ext)) in
+              let tpos = (len - tlen) * (max 0 (min pos (ext - size))) / max 1 (ext - size) in
+              Some { ibx = x; iby = y; ibw = w; ibh = h; bnode = sc.snode; bvert = vert; btpos = tpos; btlen = tlen;
+                     bsize = size; bext = ext; bother = other }
+          end) [ true; false ]) page.Layout.scrollers
+let draw_bars g bars =
+  List.iter (fun b ->
+      Gfx.fill g b.ibx b.iby b.ibw b.ibh 0xEDF1F4;
+      if b.bvert then Gfx.fill g (b.ibx + 2) (b.iby + b.btpos) (b.ibw - 4) b.btlen 0xA9B4BE
+      else Gfx.fill g (b.ibx + b.btpos) (b.iby + 2) b.btlen (b.ibh - 4) 0xA9B4BE) bars
+(* the bars changed since the last drawn: their rectangles, old and new
+   (a frame painted where it changed paints them again) *)
+let bar_changes nw old =
+  let same a b = a.bnode == b.bnode && a.bvert = b.bvert && a.ibx = b.ibx && a.iby = b.iby && a.ibw = b.ibw
+                 && a.ibh = b.ibh && a.btpos = b.btpos && a.btlen = b.btlen in
+  let r b = (b.ibx, b.iby, b.ibw, b.ibh) in
+  List.filter_map (fun b -> if List.exists (same b) old then None else Some (r b)) nw
+  @ List.filter_map (fun b -> if List.exists (same b) nw then None else Some (r b)) old
 (* the frame whose scripts the pointer's last move went to, where in it *)
 let pointer_frame : (Scripts.session * int * int) option ref = ref None
 let press_prevented = ref false
@@ -3739,6 +3815,7 @@ let paint_timed depth k f =
           | Some p -> p | None -> let p = (ref 0, ref 0.) in Hashtbl.replace paint_kinds k p; p in
         incr c; t := !t +. (Unix.gettimeofday () -. t0))
   end
+let () = bar_timed := (fun k f -> let r = ref false in paint_timed 0 k (fun () -> r := f ()); !r)
 let same_key a b = List.length a = List.length b && List.for_all2 ( == ) a b
 (* (ARIADNE_DEBUG: the window's frames, painted or copied, and its time in
    them, told every 10 s) *)
@@ -4701,17 +4778,43 @@ let window first =
          if b land 4 = 0 && b0 land 4 <> 0 then middle_request := Some (mx, my)
        end;
        let move_to x y bs = if (x, y) <> !last_pointer then (push (`Move (x, y, bs)); last_pointer := (x, y)) in
-       if b <> b0 then
-         List.iter (fun (bit, button) ->
-             if b land bit <> 0 && b0 land bit = 0 then begin
-               let px, py = if bit = 1 then ui.Gui.press else (mx, my) in
-               move_to px py b0;
-               push (`Down (px, py, button, b0 lor bit, max 1 ui.Gui.clicks))
-             end else if b land bit = 0 && b0 land bit <> 0 then begin
-               move_to mx my b0;
-               push (`Up (mx, my, button, b0 land (lnot bit), max 1 ui.Gui.clicks))
-             end) [ (1, 0); (2, 2); (4, 1) ];
-       move_to mx my b;
+       (* (a press on a scroll container's bar: the bar's, its moves and
+          release too, not the page's; dragged, the box follows: the thumb
+          where the pointer took it, or its middle at the pointer) *)
+       (if b land 1 <> 0 && b0 land 1 = 0 && !bar_grab = None then
+          let px, py = ui.Gui.press in
+          match List.find_opt (fun r -> px >= r.ibx && px < r.ibx + r.ibw && py >= r.iby && py < r.iby + r.ibh) !inner_bars with
+          | Some r ->
+            let along = if r.bvert then py - r.iby else px - r.ibx in
+            bar_grab := Some (r.bnode, r.bvert, if along >= r.btpos && along < r.btpos + r.btlen then along - r.btpos else r.btlen / 2)
+          | None -> ());
+       (match !bar_grab with
+        | Some (n, vert, grab) ->
+          ui.Gui.clicked <- false;
+          (match List.find_opt (fun r -> r.bnode == n && r.bvert = vert) !inner_bars with
+           | Some r when b land 1 <> 0 ->
+             let len = if vert then r.ibh else r.ibw in
+             let room = max 1 (len - r.btlen) in
+             let along = (if vert then my - r.iby else mx - r.ibx) - grab in
+             let want = unzoom z (max 0 (min room along) * (r.bext - r.bsize) / room) and other = unzoom z r.bother in
+             let x, y = if vert then (other, want) else (want, other) in
+             if set_scroll st.shown n x y then
+               Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s n)) st.shown.session
+           | _ -> ());
+          if b land 1 = 0 then bar_grab := None;
+          last_pointer := (mx, my)
+        | None ->
+          if b <> b0 then
+            List.iter (fun (bit, button) ->
+                if b land bit <> 0 && b0 land bit = 0 then begin
+                  let px, py = if bit = 1 then ui.Gui.press else (mx, my) in
+                  move_to px py b0;
+                  push (`Down (px, py, button, b0 lor bit, max 1 ui.Gui.clicks))
+                end else if b land bit = 0 && b0 land bit <> 0 then begin
+                  move_to mx my b0;
+                  push (`Up (mx, my, button, b0 land (lnot bit), max 1 ui.Gui.clicks))
+                end) [ (1, 0); (2, 2); (4, 1) ];
+          move_to mx my b);
        last_buttons := b);
       (* the keys as the page's events first (keydown, keypress at its
          focused element, keyup): one it prevented is not typed, nor
@@ -4915,7 +5018,32 @@ let window first =
       let still = page_still st.shown in
       if ui.Gui.field <> 1 && ui.Gui.field <> find_field && st.focus = None then
         List.iter (fun k ->
-            let by d = if not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
+            (* (a scroll container first, before the page: the focus's,
+               else the innermost under the pointer, one that can move
+               that way; the wheel's step and events) *)
+            let inner_by d =
+              match st.shown.last with
+              | None -> false
+              | Some lp ->
+                let can (sc : Layout.scroller) = sc.sys && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0) in
+                let rec focus_box (n : Dom.node) =
+                  match List.assoc_opt n.Dom.id lp.Layout.scrollers with
+                  | Some sc when can sc -> Some sc
+                  | _ -> (match n.parent with Some p -> focus_box p | None -> None) in
+                let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y - 1 + !offset in
+                let under () =
+                  List.filter (fun (_, (sc : Layout.scroller)) ->
+                      can sc && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph) lp.Layout.scrollers
+                  |> List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph))
+                  |> function (_, sc) :: _ -> Some sc | [] -> None in
+                match (match Option.bind !key_focus focus_box with Some sc -> Some sc | None -> under ()) with
+                | None -> false
+                | Some sc ->
+                  (match wheel_scroll ~z st.shown sc d with
+                   | `Moved -> Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session; true
+                   | `Taken -> true
+                   | `Left -> false) in
+            let by d = if not (inner_by d) && not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             match k with
             | "\027[6~" -> by (box_h - 40)
             (* (Space: a button's, a check box's the keyboard focused: below) *)
@@ -5388,7 +5516,15 @@ let window first =
                               | None -> ())
                           (Layout.tiles ~zoom:z ~x ~y ~w ~h layer ~natural))
                 | None -> ())
-             | _ -> ())) (Option.value items ~default:page.items)
+             | _ -> ())) (Option.value items ~default:page.items);
+      (* (the page's own painting, not a frame's nor a group's: its scroll
+         containers' bars over it) *)
+      if depth = 0 && target = None && items = None && l == st.shown then begin
+        paint_timed 0 "bars" (fun () ->
+            let bars = bars_of page ~ox ~oy ~vy0:(fst !view_band) ~vy1:(snd !view_band) in
+            draw_bars g bars;
+            inner_bars := bars)
+      end
       (* a transformed element (CSS Transforms): its items drawn as laid
          out on two surfaces of their own, over black and over white (what
          the view needs of them: the destination's box taken back through
@@ -5930,6 +6066,7 @@ let window first =
             let ax = max box_x x and ay = max box_y y and bx = min (box_x + box_w) (x + w) and by = min (box_y + box_h) (y + h) in
             if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
           let vd_paint : [ `Kept | `Whole | `Part of (int * int * int * int) list ] ref = ref `Kept in
+          view_band := (box_y, box_y + box_h);
           let draw_whole () =
             vd_paint := `Whole; videos_drawn := [];
             Hashtbl.reset !controls_drawn;
@@ -5965,6 +6102,9 @@ let window first =
                | Some r, Some controls ->
                  let r = r @ controls in
                  let r = List.filter_map (fun (x, y, w, h) -> clip_box (x + page_x, y + top, w, h)) r in
+                 (* (the scroll containers' bars that moved, came or went) *)
+                 let r = r @ List.filter_map clip_box
+                           (bar_changes (bars_of page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h)) !inner_bars) in
                  let fr = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
                      match Hashtbl.find_opt before id with
                      | Some (a0, b0, a1, b1, _, _, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
@@ -6416,7 +6556,7 @@ incr frames_painted;
       let px0, py0 = ui.Gui.press in
       let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
       let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
-      if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None
+      if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None && !bar_grab = None
          && control_at px0 py0 = None && not !press_prevented then
         st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
       if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
