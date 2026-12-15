@@ -283,7 +283,8 @@
 # expect peek: g_back_y 16
 # scenario: bones
 # Room 5 (seed 1782's): a hero's bones at (2, 4). Theseus put north of
-# them walks onto them: their close-up, "MY RESPECTS TO YOU."; fire, and
+# them walks onto them: their close-up, "OH, UNFORTUNATE PREDECESSOR, MY
+# RESPECTS."; fire, and
 # back where he stood, on them (not shown again till he steps off).
 # frames: 520
 # poke: 30:g_maze_seed:246
@@ -1137,11 +1138,12 @@ proc title_text() bank 0:
     text 3, 18, "SCROLLS TELL HOW TO FIGHT"
     color cyan on black
     text center 20, "SPACE JUMPS AND FIGHTS"
-    color white on black
     credits()
 
-# the credits, bottom right (in bank 4: bank 0 is full; the font: capitals)
+# the credits, bottom right, white (as PRESS SPACE after them) (in bank 4:
+# bank 0 is full; the font: capitals)
 proc credits() bank 4:
+    color white on black
     text 15, 23, "BY THE MYNOS TEAM"
 
 screen Welcome keep music labyrinth_m bank 0:

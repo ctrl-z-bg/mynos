@@ -82,8 +82,10 @@ MSGS = [
     ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
     # the false one (mynos-72se): the floor opens
     ('M_TRAP', [['A TRAP!', 'CURSE YOU, DAEDALUS!']]),
-    # the bones' close-up (the owner's, mynos-4zav.26)
-    ('M_RESPECT', [['MY RESPECTS TO YOU.']]),
+    # the bones' close-up (the owner's, mynos-4zav.26; 2026-12-15, the
+    # owner's: whose they are said, not Theseus's: the close-up read as his
+    # death, the death screen's skeleton its twin)
+    ('M_RESPECT', [['OH, UNFORTUNATE PREDECESSOR, MY RESPECTS.']]),
     # Hermes's altar, his idol, the other jars (mynos-4zav.26)
     ('M_ALTAR', [['THE ALTAR IS EMPTY.', 'IT AWAITS ITS GOD.']]),
     ('M_IDOL', [['INSIDE: A GOLDEN HERMES.', 'HE BELONGS SOMEWHERE.']]),
