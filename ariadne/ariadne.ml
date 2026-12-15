@@ -899,8 +899,13 @@ let layout_cost = ref 0. and show_cost = ref 0.01 and last_input = ref neg_infin
 let show_pace () =
   if now () -. !last_input < 1. then Float.max 0.016 (Float.min 1. !show_cost)
   else Float.max 0.033 (Float.min 1. (3. *. !show_cost))
-(* a change shown, at this cost: at once if more, little by little if less *)
-let shown_at cost = show_cost := Float.max cost (0.8 *. !show_cost +. 0.2 *. cost)
+(* a change shown, at this cost: the next one paced by it alone (three
+   times it, a third of the time, as above). It was an average, at once if
+   more, a fifth of the way down if less: one costly showing, a page's
+   first layout (1.5 s), kept the pace at a second for the next eight, by
+   count: eight seconds of animation frames one a second (a script's
+   scrolling, its animations) *)
+let shown_at cost = show_cost := cost
 
 (* CSS animations running on a page: their elements restyled (and the
    page laid out again) at that pace; whether some run in view *)
@@ -6854,9 +6859,13 @@ incr frames_painted;
                      && not (Mutex.protect Loader.downloads_lock (fun () ->
                          List.exists (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads));
       frames_time := !frames_time +. (now () -. t_frame);
-      (* (a frame that painted: what showing a change costs) *)
+      (* (a frame that painted: what showing a change costs; a layout made
+         behind, its cost in this one alone, the frame that showed it. It
+         was in every frame after, till the window laid the page out
+         itself: a page's first layout, 1.4 s on a Pi, kept a script's
+         scrolling and animations at one frame a second for good) *)
       let painted = !frames_painted + !frames_damaged in
-      if painted <> !painted_before then shown_at (!layout_cost +. now () -. t_frame);
+      if painted <> !painted_before then (shown_at (!layout_cost +. now () -. t_frame); layout_cost := 0.);
       painted_before := painted;
       mark "end";
       if debug && now () -. t_frame > 0.15 then begin
