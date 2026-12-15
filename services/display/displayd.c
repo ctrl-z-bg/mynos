@@ -2082,6 +2082,9 @@ static void start_session(int w, int h)
       return;
     }
     pifb16 = 0;
+    /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
+       holes 0, at the copy to the screen) */
+    pifb_map = own_map;
     fb = own_map;
   } else if (pifb) {
     if (pifb_mode() < 0) {
