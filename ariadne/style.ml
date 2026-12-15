@@ -3240,7 +3240,7 @@ let sheets_hover sheets =
 let has_memo : (sheet list * bool) option ref = ref None
 let has_lock = Mutex.create ()
 (* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
-let has_uses_memo : (sheet list * (string list option * string list option) list) option ref = ref None
+let has_uses_memo : (sheet list * Selector.has_use list) option ref = ref None
 let sheets_has_uses sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
   match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
@@ -3546,11 +3546,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
          if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
-     let all_args = List.sort_uniq compare (List.concat_map (fun (_, a) -> Option.value a ~default:[]) uses) in
+     let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
      let args = tables all_args and n_args = List.length all_args in
-     let any_arg = List.exists (fun (_, a) -> a = None) uses in
-     (* the anchors' keys of the :has()s [n]'s change may flip; None: any element *)
-     let anchors_for (n : Dom.node) =
+     let any_arg = List.exists (fun (u : Selector.has_use) -> u.h_arg = None) uses in
+     (* the :has()s [n]'s change may flip (all, for a subtree too big to look at) *)
+     let flipped_for (n : Dom.node) =
        let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
        let note k = Hashtbl.replace found k () in
        (* (all of them found: no need to look further; a subtree of more
@@ -3570,42 +3570,57 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | "id", Some v -> if Hashtbl.mem ai v then note ("i:" ^ v)
               | _ -> ()) l
         | None -> ());
-       let flipped = List.filter (fun (_, a) -> match a with
+       if !big then uses
+       else List.filter (fun (u : Selector.has_use) -> match u.h_arg with
            | None -> true
            | Some ks -> List.exists (Hashtbl.mem found) ks) uses in
-       if !big || List.exists (fun (an, _) -> an = None) flipped then None
-       else Some (List.sort_uniq compare (List.concat_map (fun (an, _) -> Option.value an ~default:[]) flipped)) in
-     (* (the elements looked at, by the anchors' keys asked for: a walk up
-        stops where one of the same keys went) *)
-     let seen_by : (string list option, (int, unit) Hashtbl.t) Hashtbl.t = Hashtbl.create 4 in
+     (* an element's keys, as the uses name them *)
+     let keys_of (x : Dom.node) = match x.kind with
+       | Dom.Element { name; _ } ->
+         ("t:" ^ lower name) :: (match Dom.attr x "id" with Some v -> [ "i:" ^ v ] | None -> [])
+         @ List.map (fun c -> "c:" ^ c) (Dom.classes x)
+       | _ -> [] in
+     (* (the anchors a flipped :has() may have: the change's ancestors, and
+        their earlier siblings (and its own) for one whose argument begins
+        with + or ~ or which is not in its rule's subject; only those with
+        its anchor's keys, and with the keys of its anchor's ancestors above
+        them. Gmail's :has()s on any element of some context had every
+        ancestor and every earlier sibling of every ancestor rechecked at
+        each change: 81% of its restyles' rechecks) *)
      Hashtbl.iter (fun _ n ->
          if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
-           let anchors = anchors_for n in
-           if anchors <> Some [] then begin
-             let seen = match Hashtbl.find_opt seen_by anchors with
-               | Some t -> t
-               | None -> let t = Hashtbl.create 64 in Hashtbl.replace seen_by anchors t; t in
-             let anchor_tables = Option.map tables anchors in
-             let add (x : Dom.node) = match anchor_tables with
-               | None -> Hashtbl.replace recheck x.id x
-               | Some tb ->
-                 let hit = ref false in
-                 named tb x (fun _ -> hit := true);
-                 if !hit then Hashtbl.replace recheck x.id x in
-             let rec before (x : Dom.node option) = match x with
-               | Some x -> add x; before x.prev
-               | None -> () in
-             let rec up (n : Dom.node) =
-               let p = match n.parent with Some p -> Some p | None -> n.host in
-               match p with
-               | Some p when not (Hashtbl.mem seen p.id) ->
-                 Hashtbl.replace seen p.id ();
-                 add p;
-                 before p.prev;
-                 up p
+           let flipped = flipped_for n in
+           if flipped <> [] then begin
+             let sib = List.exists (fun (u : Selector.has_use) -> u.h_sib) flipped in
+             (* the change's ancestors, the topmost first *)
+             let rec chain (x : Dom.node) acc = match (match x.parent with Some p -> Some p | None -> x.host) with
+               | Some p -> chain p (p :: acc)
+               | None -> acc in
+             let up = Array.of_list (chain n []) in
+             (* each ancestor key the uses ask for: where it is first met from
+                the top (an element below that index has it above it) *)
+             let ctx = Hashtbl.create 8 in
+             List.iter (fun (u : Selector.has_use) -> List.iter (fun k -> Hashtbl.replace ctx k max_int) u.h_ctx) flipped;
+             if Hashtbl.length ctx > 0 then
+               Array.iteri (fun d x -> List.iter (fun k -> match Hashtbl.find_opt ctx k with
+                   | Some i when d < i -> Hashtbl.replace ctx k d
+                   | _ -> ()) (keys_of x)) up;
+             (* [x], with [d] ancestors on the chain above it *)
+             let add ~ancestor (x : Dom.node) d =
+               match x.kind with
+               | Dom.Element _ when not (Hashtbl.mem recheck x.id) ->
+                 let ks = lazy (keys_of x) in
+                 if List.exists (fun (u : Selector.has_use) ->
+                     (ancestor || u.h_sib)
+                     && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some i -> i < d | None -> false) u.h_ctx
+                     && (match u.h_anchor with None -> true | Some a -> List.exists (fun k -> List.mem k a) (Lazy.force ks))) flipped
+                 then Hashtbl.replace recheck x.id x
                | _ -> () in
-             before n.Dom.prev;
-             up n
+             let rec before (x : Dom.node option) d = match x with
+               | Some x -> add ~ancestor:false x d; before x.prev d
+               | None -> () in
+             Array.iteri (fun d p -> add ~ancestor:true p d; if sib then before p.Dom.prev d) up;
+             if sib then before n.Dom.prev (Array.length up)
            end
          end) roots
    | _ -> ());

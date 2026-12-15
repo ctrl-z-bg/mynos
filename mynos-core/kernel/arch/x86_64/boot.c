@@ -88,6 +88,71 @@ int x86_64_device_phys_ok(paddr_t phys, uint32_t npages)
   return 1;
 }
 
+/* The modules GRUB put below 4 MB, moved above it (mynos-gx3x.12). The
+   kernel takes the first 4 MB for its own and writes there before it
+   reserves the modules' pages: its page bitmap at 0x32000 (320 KB for a
+   machine of 8 GB), the processors' trampoline at 0x7000, the pages past
+   its image. Under UEFI GRUB puts a module wherever the firmware's map
+   has room, low too: on the BMAX Y11 the RAM disk came back damaged
+   (programs "not the right magic number", others crashing) once its
+   size changed. Moved into the RAM the map gives, above 4 MB and within
+   start.asm's identity map (1 GB), clear of the other modules and of
+   Multiboot2's information; their lines copied into the kernel too.
+   main.c says where each went (module_moved_from) and checks the
+   checksums the stick's menu gives. */
+#define LOW_TOP   0x400000u
+#define IDENT_TOP 0x40000000u
+uint32_t module_moved_from[MAXMODULES];
+static char module_lines[MAXMODULES][256];
+
+static int clear_of(uint32_t a, uint32_t len, uint32_t mbi, uint32_t mbi_len)
+{
+  uint32_t i;
+  if (a < mbi + mbi_len && mbi < a + len) return 0;
+  for (i = 0; i < info.mods_count; i++)
+    if (a < modules[i].mod_end && modules[i].mod_start < a + len) return 0;
+  return 1;
+}
+
+static uint32_t room_for(uint32_t len, uint32_t mbi, uint32_t mbi_len)
+{
+  int i;
+  for (i = 0; i < map_n; i++) {
+    uint64_t base = ((uint64_t)map[i].base_addr_high << 32) | map[i].base_addr_low;
+    uint64_t top = base + (((uint64_t)map[i].length_high << 32) | map[i].length_low), a;
+    if (map[i].type != 1) continue;
+    if (top > IDENT_TOP) top = IDENT_TOP;
+    for (a = base < LOW_TOP ? LOW_TOP : (base + 0xFFF) & ~0xFFFULL; a + len <= top; a += 0x1000)
+      if (clear_of((uint32_t)a, len, mbi, mbi_len)) return (uint32_t)a;
+  }
+  return 0;
+}
+
+static void move_low_modules(uint32_t mbi, uint32_t mbi_len)
+{
+  uint32_t i, k;
+  for (i = 0; i < info.mods_count; i++) {          /* their lines first: in the kernel */
+    const char * s = (const char *)(vaddr_t)modules[i].string;
+    for (k = 0; s && s[k] && k < sizeof module_lines[i] - 1; k++) module_lines[i][k] = s[k];
+    module_lines[i][k] = 0;
+    modules[i].string = (uint32_t)(vaddr_t)module_lines[i];
+  }
+  for (i = 0; i < info.mods_count; i++) {
+    uint32_t len = modules[i].mod_end - modules[i].mod_start, to;
+    const uint8_t * from;
+    uint8_t * dst;
+    if (modules[i].mod_start >= LOW_TOP) continue;
+    to = room_for(len, mbi, mbi_len);
+    if (!to) continue;                               /* (said by main.c: not moved) */
+    from = (const uint8_t *)(vaddr_t)modules[i].mod_start;
+    dst = (uint8_t *)(vaddr_t)to;
+    for (k = 0; k < len; k++) dst[k] = from[k];
+    module_moved_from[i] = modules[i].mod_start;
+    modules[i].mod_start = to;
+    modules[i].mod_end = to + len;
+  }
+}
+
 static multiboot_info_t * from_multiboot2(uint32_t addr)
 {
   uint8_t * p = (uint8_t *)(vaddr_t)addr;
@@ -163,6 +228,7 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
       break;
     }
   }
+  move_low_modules((uint32_t)addr, (uint32_t)(end - (uint8_t *)(vaddr_t)addr));
   /* the memory: to the RAM's end (the holes reserved) */
   if (ram_top > BOOT_BITMAP_TOP) ram_top = BOOT_BITMAP_TOP;
   if (ram_top) _asm_global_mem_size = (uint32_t)(ram_top >> 20);
