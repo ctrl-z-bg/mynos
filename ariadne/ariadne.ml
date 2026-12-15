@@ -3228,7 +3228,8 @@ let free_mb () = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1
    MB), looked at every 3 s by a thread of its own; the window then gives
    its heap back, or discards a tab (its frame's maintain). And with no
    input for 15 s, the heap grown past what the last compaction left by
-   150 MB or half: given back then too. OCaml's heap keeps what it has
+   150 MB or half, and the system's free memory less than the heap (no
+   more than one a minute): given back then too. OCaml's heap keeps what it has
    used, and five heavy tabs' 70-90 MB of live data were 600-800 MB of it
    (mynos-3a9g.134, mynos-h2cp): Gc.compact hands the rest to the system
    (OCaml 5's pools, through the regions' munmap), 400-500 MB at a time *)
@@ -3251,8 +3252,16 @@ let memory_watch = lazy (ignore (Thread.create (fun () -> Loader.name_thread "me
       let f = free_mb () in
       let short = f >= 0 && f < discard_mb in
       let h, _ = heap_mb () in
-      (* (not while a video plays: the pause would show) *)
+      (* (not while a video plays: the pause would show. And only when the
+         system has less free memory than the heap: OCaml lets a heap grow
+         to about twice what is live before its collector catches up, and
+         a page that keeps working (Gmail: 235 MB live, back at 550 within
+         a minute) was compacted again each minute it was not touched,
+         every domain stopped 1.1 s on a Pi 400 with 1.8 GB free. With
+         room for the heap twice over, nothing is gained; at most one a
+         minute when there is not, memory short apart) *)
       let due = now () -. !last_input >= 15. && h > !heap_floor + max 150 (!heap_floor / 2)
+                && (f < 0 || f < h) && now () -. !last_compact >= 60.
                 && not (Media_element.videos_playing ()) in
       Atomic.set memory_short short;
       Atomic.set compact_due due;
