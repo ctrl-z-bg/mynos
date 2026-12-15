@@ -1250,7 +1250,14 @@ static void video_holes(struct window * w, int x0, int y0, int k)
   if (b < cy0) b = cy0;
   if (c > cx1) c = cx1;
   if (d > cy1) d = cy1;
-  if (a < w->x && fullscreen < 0) a = w->x;
+  /* (never outside the window's content: a window made smaller before
+     its program moved the rectangle left holes on the desktop) */
+  if (fullscreen < 0) {
+    if (a < w->x) a = w->x;
+    if (b < w->y) b = w->y;
+    if (c > w->x + SW(w)) c = w->x + SW(w);
+    if (d > w->y + SH(w)) d = w->y + SH(w);
+  }
   for (y = b; y < d; y++)
     for (x = a; x < c; x++) back[y * W + x] = HOLE;
 }
@@ -3554,8 +3561,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->video = i;
     }
     v = &vls[w->video];
-    v->x = x; v->y = y; v->w = vw; v->h = vh;
-    reply_int(ch, v->token);
+    {                                  /* where it was too: its holes gone */
+      int k = ZK(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
+      v->x = x; v->y = y; v->w = vw; v->h = vh;
+      reply_int(ch, v->token);
+      if (ow > 0 && oh > 0) compose(w->x + ox * k, w->y + oy * k, w->x + (ox + ow) * k, w->y + (oy + oh) * k);
+    }
     compose_window(w);
     break;
   }
