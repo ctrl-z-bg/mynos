@@ -458,6 +458,15 @@ static int scroll_acc, scrolling;                      /* (the two fingers' move
 static unsigned int st_moves, st_notches, st_palms, st_jumps, st_taps;   /* (said every 10 s, for the trace) */
 static int tap_n, tap_max, tap_moved;
 static long long tap_start;
+enum { DRAG_NONE, DRAG_WAIT, DRAG_ON };
+static int drag_state;
+static long long drag_until;
+static void send_pointer(int dx, int dy, int b, int wh);
+/* a tap's button let go when no finger came back in time */
+static void tap_timer(long long t)
+{
+  if (drag_state == DRAG_WAIT && t >= drag_until) { send_pointer(0, 0, 0, 0); drag_state = DRAG_NONE; last_b = 0; }
+}
 static long long now_ms(void)
 {
   struct timespec ts;
@@ -548,16 +557,31 @@ static void handle(const unsigned char * r, int len)
     /* a tap: one finger (or two) down and up within 180 ms, hardly moved
        (40 units, 2.5 mm), no click pressed: the left button (two: the
        right one), pressed and let go */
+    /* tap and drag: a tap's button kept down 220 ms; a finger down again
+       by then drags (the button held till it is lifted), or, a tap
+       again, clicks twice; else the button let go (tap_timer) */
     {
       long long t = now_ms();
+      int was_drag = drag_state == DRAG_ON;
+      if (drag_state == DRAG_WAIT && n > 0 && tap_n == 0) drag_state = DRAG_ON;
+      tap_timer(t);
       if (n > 0 && tap_n == 0 && !b) { tap_start = t; tap_moved = 0; }
       if (n > tap_max) tap_max = n;
       if (b) tap_max = 9;                       /* (a real click: no tap) */
       if (n > 0 && matched) tap_moved += best > 0 ? best : 0;
       if (n == 0 && tap_n > 0) {
-        if (tap_max <= 2 && t - tap_start <= 180 && tap_moved <= 40) {
-          int tb = tap_max == 2 ? 2 : 1;
-          send_pointer(0, 0, tb, 0);
+        int quick = tap_max <= 2 && t - tap_start <= 180 && tap_moved <= 40;
+        if (was_drag || drag_state == DRAG_ON) {
+          send_pointer(0, 0, 0, 0);             /* the drag's end */
+          if (quick && tap_max == 1) { send_pointer(0, 0, 1, 0); send_pointer(0, 0, 0, 0); st_taps++; }   /* a double click */
+          drag_state = DRAG_NONE;
+        } else if (quick && tap_max == 1) {
+          send_pointer(0, 0, 1, 0);             /* pressed: let go by tap_timer, or held by a drag */
+          drag_state = DRAG_WAIT;
+          drag_until = t + 220;
+          st_taps++;
+        } else if (quick) {
+          send_pointer(0, 0, 2, 0);
           send_pointer(0, 0, 0, 0);
           st_taps++;
         }
@@ -565,6 +589,7 @@ static void handle(const unsigned char * r, int len)
       }
       tap_n = n;
     }
+    if (drag_state != DRAG_NONE) b |= 1;        /* (the tap's button, while it waits or drags) */
     if (n != 2 || b) { scroll_acc = 0; scrolling = 0; }
     if (!n) acc_x = acc_y = 0;
     /* two fingers: the wheel, once both move the same way up or down (as
@@ -702,6 +727,7 @@ int main(void)
       if (n <= 2 || n > (int)in_max) { empty++; mynos_sleep(2000); goto tick; }   /* (empty) */
       handle(report + 2, n - 2);
     tick:
+      tap_timer(now_ms());
       if (rounds < 60 && polls >= 2000) {            /* about 10 s: what came (10 minutes) */
         char ids[128];
         int k, at = 0;
