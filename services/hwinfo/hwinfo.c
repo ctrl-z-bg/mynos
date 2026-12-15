@@ -134,8 +134,8 @@ static void hda_codec(FILE * f, int cad)
         fprintf(f, ", pin caps %08x, config %08x (%s, %s, location %02x, association %u.%u)", pc, cfg,
                 pdev[(cfg >> 20) & 0xF], pconn[cfg >> 30], (cfg >> 24) & 0x3F, (cfg >> 4) & 0xF, cfg & 0xF);
       }
-      if (caps & 2) fprintf(f, ", out amp %08x", PARAM(cad, w, 0x12));
-      if (caps & 4) fprintf(f, ", in amp %08x", PARAM(cad, w, 0x0D));
+      if (caps & 4) fprintf(f, ", out amp %08x", (caps & 8) ? PARAM(cad, w, 0x12) : 0);   /* (0: the group's) */
+      if (caps & 2) fprintf(f, ", in amp %08x", (caps & 8) ? PARAM(cad, w, 0x0D) : 0);
       if ((caps & 0x100) && (cl & 0x7F)) {        /* its connections */
         unsigned int len = cl & 0x7F, i, e;
         fprintf(f, ", from");
