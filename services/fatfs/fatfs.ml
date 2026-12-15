@@ -667,10 +667,23 @@ let clusters_of (f : file) =
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 
-(* the file of an entry, if someone has it open *)
+(* the file of an entry, if someone has it open. A descriptor of a process
+   that ended without closing it (killed while it had the file open) is
+   forgotten here, as tmpfs's sweep does: it held the file open for good,
+   and its removal and a rename onto it were refused till a restart
+   (Ariadne's cookie jar, killed while writing it: mynos-irm9) *)
+let alive pid = match Mynos.process_info pid with
+  | Some { Mynos.alive; _ } -> alive
+  | None -> false
+  | exception Mynos.Error _ -> false
 let opened d slot =
-  Hashtbl.fold (fun _ x acc ->
-      if x.file.fdir = d && x.file.fslot = slot then Some x.file else acc) descs None
+  let dead = ref [] in
+  let f = Hashtbl.fold (fun fd x acc ->
+      if x.file.fdir = d && x.file.fslot = slot then
+        (if alive x.client then Some x.file else (dead := fd :: !dead; acc))
+      else acc) descs None in
+  List.iter (Hashtbl.remove descs) !dead;
+  f
 let is_open d slot = opened d slot <> None
 
 (* write back the first cluster, size and time of an open file's entry *)
