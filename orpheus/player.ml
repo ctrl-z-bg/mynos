@@ -18,13 +18,20 @@ type t = {
   mutable video : (string * int * int) option;  (* codec, width, height (none: "") *)
   mutable ring : (int * int * Gfx.t) option;    (* the pictures' ring: its size *)
   mutable ring_failed : (int * int) option;
+  (* a display layer (a Pi 5's: Display.video_layer), the pictures shown by
+     the display controller, scaled there: its rectangle in the window and
+     token; the session given it; refused (none here: the ring, as before) *)
+  mutable layer : (int * int * int * int * int) option;
+  mutable layer_session : Media.session option;
+  mutable layer_refused : bool;
   mutable volume : int;
   mutable want_play : bool;            (* playing, or to play once it can *)
 }
 
 let create () =
   { m = Mutex.create (); session = None; path = ""; gen = 0; error = "";
-    info = None; tags = None; video = None; ring = None; ring_failed = None; volume = 80; want_play = false }
+    info = None; tags = None; video = None; ring = None; ring_failed = None; volume = 80; want_play = false;
+    layer = None; layer_session = None; layer_refused = false }
 
 let message = function
   | Ipc.Remote_error (_, m) | Failure m | Sys_error m -> m
@@ -48,6 +55,7 @@ let close p =
       p.gen <- p.gen + 1;
       Option.iter (fun s -> try Media.close s with _ -> ()) p.session;
       p.session <- None; p.info <- None; p.tags <- None; p.video <- None; p.ring <- None; p.ring_failed <- None;
+      p.layer_session <- None;
       p.error <- ""; p.want_play <- false)
 
 (* a file, played from its start *)
@@ -137,3 +145,30 @@ let picture p ~w ~h =
         if seq > 0 && slot >= 0 && slot < ring_slots then Some (g, Media.vring_rows rw + slot * rh, rw, rh, seq)
         else None)
   | _ -> None
+
+(* the video in a display layer over the window's rectangle (x, y, w, h):
+   true if it is shown so (draw nothing there, and no frame for it); false:
+   draw the ring's pictures (picture), as before. w = 0: the layer gone *)
+let layer p win ~x ~y ~w ~h =
+  if p.layer_refused then false
+  else if w <= 0 || h <= 0 then begin
+    (match p.layer with
+     | Some _ -> ignore (Display.video_layer win ~x:0 ~y:0 ~w:0 ~h:0); p.layer <- None
+     | None -> ());
+    false
+  end else begin
+    let token = match p.layer with
+      | Some (lx, ly, lw, lh, t) when (lx, ly, lw, lh) = (x, y, w, h) -> Some t
+      | _ ->
+        (match Display.video_layer win ~x ~y ~w ~h with
+         | Some t -> p.layer <- Some (x, y, w, h, t); Some t
+         | None -> p.layer_refused <- true; p.layer <- None; None) in
+    match token, session p with
+    | Some t, Some s ->
+      if (match p.layer_session with Some g -> g != s | None -> true) then begin
+        (try Media.vlayer s t; p.layer_session <- Some s
+         with _ -> p.layer_refused <- true)
+      end;
+      not p.layer_refused
+    | _ -> false
+  end

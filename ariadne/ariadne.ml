@@ -899,8 +899,13 @@ let layout_cost = ref 0. and show_cost = ref 0.01 and last_input = ref neg_infin
 let show_pace () =
   if now () -. !last_input < 1. then Float.max 0.016 (Float.min 1. !show_cost)
   else Float.max 0.033 (Float.min 1. (3. *. !show_cost))
-(* a change shown, at this cost: at once if more, little by little if less *)
-let shown_at cost = show_cost := Float.max cost (0.8 *. !show_cost +. 0.2 *. cost)
+(* a change shown, at this cost: the next one paced by it alone (three
+   times it, a third of the time, as above). It was an average, at once if
+   more, a fifth of the way down if less: one costly showing, a page's
+   first layout (1.5 s), kept the pace at a second for the next eight, by
+   count: eight seconds of animation frames one a second (a script's
+   scrolling, its animations) *)
+let shown_at cost = show_cost := cost
 
 (* CSS animations running on a page: their elements restyled (and the
    page laid out again) at that pace; whether some run in view *)
@@ -3223,7 +3228,8 @@ let free_mb () = try (Mynos.stats ()).Mynos.free_pages * 4 / 1024 with _ -> -1
    MB), looked at every 3 s by a thread of its own; the window then gives
    its heap back, or discards a tab (its frame's maintain). And with no
    input for 15 s, the heap grown past what the last compaction left by
-   150 MB or half: given back then too. OCaml's heap keeps what it has
+   150 MB or half, and the system's free memory less than the heap (no
+   more than one a minute): given back then too. OCaml's heap keeps what it has
    used, and five heavy tabs' 70-90 MB of live data were 600-800 MB of it
    (mynos-3a9g.134, mynos-h2cp): Gc.compact hands the rest to the system
    (OCaml 5's pools, through the regions' munmap), 400-500 MB at a time *)
@@ -3246,8 +3252,16 @@ let memory_watch = lazy (ignore (Thread.create (fun () -> Loader.name_thread "me
       let f = free_mb () in
       let short = f >= 0 && f < discard_mb in
       let h, _ = heap_mb () in
-      (* (not while a video plays: the pause would show) *)
+      (* (not while a video plays: the pause would show. And only when the
+         system has less free memory than the heap: OCaml lets a heap grow
+         to about twice what is live before its collector catches up, and
+         a page that keeps working (Gmail: 235 MB live, back at 550 within
+         a minute) was compacted again each minute it was not touched,
+         every domain stopped 1.1 s on a Pi 400 with 1.8 GB free. With
+         room for the heap twice over, nothing is gained; at most one a
+         minute when there is not, memory short apart) *)
       let due = now () -. !last_input >= 15. && h > !heap_floor + max 150 (!heap_floor / 2)
+                && (f < 0 || f < h) && now () -. !last_compact >= 60.
                 && not (Media_element.videos_playing ()) in
       Atomic.set memory_short short;
       Atomic.set compact_due due;
@@ -3737,6 +3751,44 @@ let paint_time = ref 0.
 let page_box ~full ~strip_h width height =
   let x, y, h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
   (x, y, (if full then width + 14 else width - 8), h)
+(* the text control with the keys: its node, its caret, its text; a count that
+   grows when one changes, in the painting's key: a page the same otherwise
+   is not copied then *)
+let focus_last : (Dom.node * int * string) option ref = ref None and focus_gen = ref 0
+let focus_key (focus : (Dom.node * int) option) =
+  let now = Option.map (fun (n, c) -> (n, c, Forms.value n)) focus in
+  let same = match !focus_last, now with
+    | None, None -> true
+    | Some (n, c, v), Some (n', c', v') -> n == n' && c = c' && String.equal v v'
+    | _ -> false in
+  if not same then (focus_last := now; incr focus_gen);
+  !focus_gen
+(* what the form controls painted show (their text, mark, caret), by node:
+   painted from their state, which a page's items do not tell (a value set by
+   a script leaves its control's item as it was). [controls_drawn]: in this
+   frame; [controls_kept]: in the frame kept, the text control with the keys
+   then beside *)
+let controls_drawn : (int, Forms.shown * int option) Hashtbl.t ref = ref (Hashtbl.create 16)
+let controls_kept = ref (Hashtbl.create 16) and focus_kept : Dom.node option ref = ref None
+let control_state focus (n : Dom.node) =
+  (Forms.shown n, match focus with Some (f, c) when f == n -> Some c | _ -> None)
+(* where a page's controls show other than in the frame kept, in the page;
+   None: not told so (one in a transformed group; [refocused]: the text
+   control with the keys, or its caret, another, in a frame's page) *)
+let controls_damage ~refocused ~focus (items : Layout.item array) =
+  let rects = ref [] and whole = ref false and seen = Hashtbl.create 8 in
+  let rec go grouped items = Array.iter (fun (it : Layout.item) -> match it with
+      | Control { x; y; w; h; node; pt; pb; _ } ->
+        Hashtbl.replace seen node.id ();
+        (match Hashtbl.find_opt !controls_kept node.id with
+         | Some was when was <> control_state focus node ->
+           if grouped then whole := true else rects := (x - 1, y - pt - 1, w + 2, h + pt + pb + 2) :: !rects
+         | _ -> ())
+      | Group g -> go true g.items
+      | _ -> ()) items in
+  go false items;
+  let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id | None -> true in
+  if !whole || (refocused && not (here !focus_kept && here (Option.map fst focus))) then None else Some !rects
 (* (Gui.run ~clear:false, Gui.scroll ~fill:false: the window's frames
    draw all of it, the page's box but when kept. A frame that shows the
    page as the last did, nothing over it in either (a menu, a popup, the
@@ -5233,6 +5285,7 @@ let window first =
             if paint && sy + h + pb > vy0 && sy - pt < vy1 && w > 2 && h + pt + pb > 2 then begin
               incr drawn;
               let sh = Forms.shown node in
+              Hashtbl.replace !controls_drawn node.id (control_state st.focus node);
               (match Forms.kind node, sh.mark with
                | Forms.Check, `Check ->
                  Gfx.fill g sx sy w h accent;
@@ -5838,13 +5891,19 @@ let window first =
                        never the same object, no frame was ever kept) *)
                     :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.canvas_gen))
                     :: Obj.repr (Mutex.protect Dom_api.canvas_lock (fun () -> !Dom_api.media_gen))
-                    :: Obj.repr (version l) :: Obj.repr (st.popup = None) :: frames in
+                    :: Obj.repr (version l) :: Obj.repr (st.popup = None)
+                    :: Obj.repr (focus_key st.focus) :: frames in
           (* (the videos' pictures apart: a new one alone, only their boxes
              painted again, over the page kept) *)
           let key = Obj.repr (if !vd_covering then 0 else Media_element.video_seq ()) :: key in
-          (* (a focused field's caret needs the painting; the frames' lives
-             too while the tree is held, for a copy of the last frame) *)
-          let keepable = st.focus = None && st.popup = None && not no_paint_cache in
+          (* (a focused field's caret and text: in the key (focus_key), its box
+             painted again when they change (controls_damage). It was a whole
+             painting at each frame while a field had the focus: Gmail's
+             suggestions ask for a frame again and again, 17 whole paintings
+             a second, half a Pi's main thread, mynos-3a9g.156.
+             The frames' lives need the painting while the tree is held,
+             for a copy of the last frame) *)
+          let keepable = st.popup = None && not no_paint_cache in
           let copyable = keepable && not (locked && Hashtbl.length l.frames > 0) in
           (* only the page and its frames changed (the same view, pictures,
              fonts...; the tree's version apart): the frames' lives run
@@ -5858,8 +5917,9 @@ let window first =
           let base_same k =
             let rec go i a b = i >= nbase || (match a, b with
                 (* (the page, 1, and the tree's version, 12, apart: what the
-                   tree's changes change is in the page compared) *)
-                | x :: xs, y :: ys -> (i = 1 || i = 12 || x == y) && go (i + 1) xs ys
+                   tree's changes change is in the page compared; the
+                   focused control, 14: in the controls compared) *)
+                | x :: xs, y :: ys -> (i = 1 || i = 12 || i = 14 || x == y) && go (i + 1) xs ys
                 | _ -> false) in
             List.length k = List.length key && go 0 k key in
           let rec frame_in_group (items : Layout.item array) = Array.exists (fun (it : Layout.item) -> match it with
@@ -5872,6 +5932,7 @@ let window first =
           let vd_paint : [ `Kept | `Whole | `Part of (int * int * int * int) list ] ref = ref `Kept in
           let draw_whole () =
             vd_paint := `Whole; videos_drawn := [];
+            Hashtbl.reset !controls_drawn;
             Gfx.fill g box_x box_y box_w box_h page.background;
             frame_mode := `Draw;
             Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
@@ -5881,6 +5942,7 @@ let window first =
              its inside) and drawn *)
           let reuse = !last_clean && (match !last_g with Some g' -> g' == g | None -> false) && not over_start in
           box_parts := [];
+          controls_drawn := Hashtbl.copy !controls_kept;
           (match !page_painted, !painted_page with
            | Some (buf, k), _ when copyable && not !kept_incomplete && same_key k key ->
              incr frames_kept;
@@ -5897,9 +5959,11 @@ let window first =
                  run_frames l page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h) ~depth:0);
              (* what changed: the page's items; the frames whose page,
                 place or scroll did, the frames gone *)
-             let rects = match Layout.damage old page with
-               | None -> None
-               | Some r ->
+             let rects = match Layout.damage old page,
+                               controls_damage ~refocused:(List.nth k 14 != List.nth key 14) ~focus:st.focus page.items with
+               | None, _ | _, None -> None
+               | Some r, Some controls ->
+                 let r = r @ controls in
                  let r = List.filter_map (fun (x, y, w, h) -> clip_box (x + page_x, y + top, w, h)) r in
                  let fr = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
                      match Hashtbl.find_opt before id with
@@ -5958,6 +6022,7 @@ incr frames_painted;
            | _ ->
 incr frames_painted;
              vd_paint := `Whole; videos_drawn := [];
+             Hashtbl.reset !controls_drawn;
              Gfx.fill g box_x box_y box_w box_h page.background;
              frames_drawn := [];
              Hashtbl.reset frames_prepared;
@@ -6119,6 +6184,7 @@ incr frames_painted;
           | _ -> Gfx.blit g box_x box_y buf 0 0 box_w box_h);
          page_painted := Some (buf, key);
          painted_page := !to_keep_page;
+         controls_kept := !controls_drawn; focus_kept := Option.map fst st.focus;
          kept_incomplete := !paint_incomplete
        | None -> ());
       (* find in page: its matches, translucent over the text; the one
@@ -6802,9 +6868,13 @@ incr frames_painted;
                      && not (Mutex.protect Loader.downloads_lock (fun () ->
                          List.exists (fun d -> not d.Loader.d_done || now () -. d.d_ended < 10.) !Loader.downloads));
       frames_time := !frames_time +. (now () -. t_frame);
-      (* (a frame that painted: what showing a change costs) *)
+      (* (a frame that painted: what showing a change costs; a layout made
+         behind, its cost in this one alone, the frame that showed it. It
+         was in every frame after, till the window laid the page out
+         itself: a page's first layout, 1.4 s on a Pi, kept a script's
+         scrolling and animations at one frame a second for good) *)
       let painted = !frames_painted + !frames_damaged in
-      if painted <> !painted_before then shown_at (!layout_cost +. now () -. t_frame);
+      if painted <> !painted_before then (shown_at (!layout_cost +. now () -. t_frame); layout_cost := 0.);
       painted_before := painted;
       mark "end";
       if debug && now () -. t_frame > 0.15 then begin

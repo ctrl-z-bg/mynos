@@ -37,6 +37,11 @@ for f in $kernel $t/system/ocamlrun $t/services/registry/registry \
     [ -f "$f" ] || { echo "make-usb-pc.sh: no $f: build first (tools/build-x86_64.sh)" >&2; exit 1; }
 done
 version=$(cat $t/VERSION 2>/dev/null || tools/version.sh)
+# each module's checksum (CRC-32, zlib's) on its line: the kernel checks
+# it at boot and says it (mynos-gx3x.12: a damaged RAM disk on the Y11)
+crc() { python3 -c 'import sys, zlib; print("crc32=%08x" % (zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff))' "$1"; }
+c_run=$(crc $t/system/ocamlrun) c_reg=$(crc $t/services/registry/registry)
+c_mem=$(crc $t/services/fs/memrofs/memrofsd) c_rd=$(crc $t/system/ramdisk.dsk)
 # the i386's, if built (and wanted)
 i386=
 if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/ramdisk.dsk ] &&
@@ -44,6 +49,8 @@ if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/r
     i386=yes
     ocamlrun32=$(tools/ocamlrun-path.sh)
     ocamlrun32=${ocamlrun32#"$root"/}      # (the container sees the repository only)
+    c_run32=$(crc "$ocamlrun32") c_reg32=$(crc services/registry/registry)
+    c_mem32=$(crc services/fs/memrofs/memrofsd) c_rd32=$(crc system/ramdisk.dsk)
 fi
 w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
@@ -108,28 +115,28 @@ if [ "\$grub_platform" = pc ]; then
 fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=800x600x32,auto
     boot
 }
@@ -149,10 +156,10 @@ if [ -n "$i386" ]; then
         cat >> "$w/grub.cfg" <<CFG
 menuentry "MyNOS $version (${e%%|*})" {
     multiboot /boot/mynos/i386/kernel.elf
-    module /boot/mynos/i386/ocamlrun ocamlrun
-    module /boot/mynos/i386/registry registry
-    module /boot/mynos/i386/memrofsd memrofsd
-    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk
+    module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
+    module /boot/mynos/i386/registry registry $c_reg32
+    module /boot/mynos/i386/memrofsd memrofsd $c_mem32
+    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk $c_rd32
     set gfxpayload=${e#*|}
     boot
 }
@@ -216,7 +223,7 @@ PY
     mcopy -i \$img services/registry/registry services/fs/memrofs/memrofsd \
       system/ramdisk.dsk ::/boot/mynos/i386/
   fi
-  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is MyNOS's disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
+  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is the MyNOS disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
   if [ -n '$iwlfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi

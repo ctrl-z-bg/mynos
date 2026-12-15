@@ -1463,8 +1463,10 @@ let rec call_ t op (args : string list) : string list =
      objects: "A", name, index, start, paused at ("": running; the epoch's
      ms), duration, delay (ms), iterations, direction, fill, timing,
      cancelled; "T", property, start (its delay's end), duration (ms) *)
-  | "cssAnims", [ n ] ->
+  | "cssAnims", n :: pseudo ->
     let e = node t n in
+    (* (a ::before's or ::after's: under its box's id) *)
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     let rec doc_of (x : Dom.node) = match x.kind, x.parent, x.host with
       | Dom.Document _, _, _ -> x.id
       | _, Some p, _ -> doc_of p
@@ -1473,13 +1475,19 @@ let rec call_ t op (args : string list) : string list =
     let doc_id = doc_of e in
     let ms f = Printf.sprintf "%.3f" (f *. 1000.) in
     Mutex.protect Style.anim_lock (fun () ->
-        let starts = Option.value (Hashtbl.find_opt Style.anim_starts e.id) ~default:[] in
-        let info = Option.value (Hashtbl.find_opt Style.anim_info e.id) ~default:[] in
+        let starts = Option.value (Hashtbl.find_opt Style.anim_starts key) ~default:[] in
+        let info = Option.value (Hashtbl.find_opt Style.anim_info key) ~default:[] in
+        (* (CSS Animations 1: animation-name none, or a name no @keyframes
+           rule of the document has, makes no animation; getAnimations()
+           gave an object for each) *)
+        let has_rule name = match Hashtbl.find_opt Style.doc_keyframes doc_id with
+          | Some kt -> Hashtbl.mem kt name | None -> false in
         let anims = List.concat_map (fun (name, i, start, paused) ->
             match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+            | _ when name = "none" || not (has_rule name) -> []
             | None -> []
             | Some (_, _, dur, delay, iters, dir, fill, timing) ->
-              let cancelled = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with Some h -> h.h_cancelled | None -> false in
+              let cancelled = match Hashtbl.find_opt Style.css_holds (key, name, i) with Some h -> h.h_cancelled | None -> false in
               (* its keyframes: each offset, declarations' count, (property, value) pairs *)
               let frames = match Hashtbl.find_opt Style.doc_keyframes doc_id with
                 | Some kt -> Option.value (Hashtbl.find_opt kt name) ~default:[]
@@ -1487,14 +1495,15 @@ let rec call_ t op (args : string list) : string list =
               let frames = List.concat_map (fun (offs, ds) -> List.map (fun o -> (o, ds)) offs) frames in
               let frames = List.stable_sort (fun (a, _) (b, _) -> compare a b) frames in
               [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
-                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (if cancelled then "1" else "0");
+                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (* (ended, as the styles' last pass found it: "2") *)
+                (if cancelled then "1" else if Hashtbl.find_opt Style.anim_phases (key, name, i) = Some max_int then "2" else "0");
                 string_of_int (List.length frames) ]
               @ List.concat_map (fun (o, (ds : Css.decl list)) ->
                   Printf.sprintf "%g" o :: string_of_int (List.length ds)
                   :: List.concat_map (fun (d : Css.decl) -> [ d.name; String.trim (Css.to_string d.value) ]) ds) frames)
             starts in
         let trans = List.concat_map (fun (prop, _, _, start, dur, _) -> [ "T"; prop; ms start; ms dur ])
-            (Option.value (Hashtbl.find_opt Style.trans_running e.id) ~default:[]) in
+            (Option.value (Hashtbl.find_opt Style.trans_running key) ~default:[]) in
         trans @ anims)
   (* the elements of a subtree with CSS animations or transitions, in tree order *)
   | "cssAnimated", [ n ] ->
@@ -1506,24 +1515,29 @@ let rec call_ t op (args : string list) : string list =
         h) in
     if Hashtbl.length ids = 0 then []
     else begin
+      (* (its pseudo-elements' too, "handle::before": the owning elements'
+         order of CSS Animations 2 as WPT's getAnimations tests have it, an
+         element, its ::before, its ::after, then its descendants) *)
       let out = ref [] in
-      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out) root;
+      let add (x : Dom.node) w = if Hashtbl.mem ids (Dom.generated_id x w) then out := (handle t x ^ "::" ^ w) :: !out in
+      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out; add x "before"; add x "after") root;
       List.rev !out
     end
   (* a script's hold on a CSS animation: pause, play, cancel, or a new
      start ("seek", the epoch's ms; a paused one's paused time kept) *)
-  | "cssAnimCtl", [ n; name; i; what; arg ] ->
+  | "cssAnimCtl", n :: name :: i :: what :: arg :: pseudo ->
     let e = node t n and i = int_of_string i in
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     Mutex.protect Style.anim_lock (fun () ->
-        let h = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with
+        let h = match Hashtbl.find_opt Style.css_holds (key, name, i) with
           | Some h -> h
           | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
-          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (key, name, i) h; h in
         (* (its state now, as the next style pass would make it: a
            script reads its playState at once, CSS Animations 2) *)
         let now = !Style.clock () in
-        let turn f = match Hashtbl.find_opt Style.anim_starts e.id with
-          | Some l -> Hashtbl.replace Style.anim_starts e.id
+        let turn f = match Hashtbl.find_opt Style.anim_starts key with
+          | Some l -> Hashtbl.replace Style.anim_starts key
                         (List.map (fun ((nm, j, _, _) as x) -> if nm = name && j = i then f x else x) l)
           | None -> () in
         (match what with
@@ -1535,14 +1549,14 @@ let rec call_ t op (args : string list) : string list =
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.trans_running e.id with
-            | Some l -> Hashtbl.replace Style.trans_running e.id
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l -> Hashtbl.replace Style.trans_running key
                           (List.map (fun ((p, f, tv, _, d, tf) as x) -> if p = name then (p, f, tv, st, d, tf) else x) l)
             | None -> ())
          | "seek" ->
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.anim_starts e.id with
-            | Some l -> Hashtbl.replace Style.anim_starts e.id
+           (match Hashtbl.find_opt Style.anim_starts key with
+            | Some l -> Hashtbl.replace Style.anim_starts key
                           (List.map (fun ((nm, j, _, p) as x) -> if nm = name && j = i then (nm, j, st, p) else x) l)
             | None -> ())
          | _ -> ()));
@@ -2196,6 +2210,27 @@ let note_focus t (x : Dom.node) name =
   let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
   if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, Some "") :: prev)
 
+(* an element whose children changed, its :empty perhaps with them: told
+   as an attribute's change (the rules' :empty, as Selector.features has
+   them, say what it restyles: the element, its subtree, its later
+   siblings). [p]'s :empty may have changed if it has one child at most
+   that is not empty now (an element, or a text with data); [many]: an
+   operation that may have put in or taken out several at once. Its own
+   style was rechecked already (recheck_children); a rule with :empty
+   before a + or ~ or a descendant combinator was not: YouTube's menu
+   button's margin, its previous siblings' :not(:empty) *)
+let note_empty t ?(many = false) (p : Dom.node) =
+  match p.kind with
+  | Dom.Element _ ->
+    let rec count n (c : Dom.node option) = match c with
+      | None -> n
+      | Some c ->
+        let full = match c.kind with Dom.Element _ -> true | Dom.Text { data } -> data <> "" | _ -> false in
+        let n = if full then n + 1 else n in
+        if n > 1 then n else count n c.next in
+    if many || count 0 p.first_child <= 1 then note_focus t p ":empty"
+  | _ -> ()
+
 let mark_dirt ?old ?old_focus ?old_parent t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
@@ -2254,11 +2289,15 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
        if elem c then (Hashtbl.replace t.check c.id c; Hashtbl.replace t.dirt c.id c)
      | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
      | Some p, None -> recheck_children t p
-     | _ -> t.dirt_all <- true)
+     | _ -> t.dirt_all <- true);
+    (match arg 0, arg 1 with
+     | Some p, Some c -> note_empty t ~many:(op = "replaceChild" || (match c.kind with Dom.Fragment -> true | _ -> false)) p
+     | Some p, None -> note_empty t ~many:true p
+     | _ -> ())
   (* (a text's own data: its parent rechecked, as setData's; a <style>'s
      text changing its sheet is the restyle's to see, Style.sheet_targets) *)
   | "setText", _ when (match arg 0 with Some { kind = Dom.Text _ | Dom.Comment _ | Dom.Pi _; _ } -> true | _ -> false) ->
-    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> ())
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p; note_empty t p | _ -> ())
   (* document.title: its <title> again (and its parent's children, as the
      element may be new), not all *)
   | "setTitle", _ ->
@@ -2268,18 +2307,18 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
         | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
         | _ -> ())
      | None -> t.dirt_all <- true)
-  | "remove", _ -> Option.iter (recheck_children t) old_parent
+  | "remove", _ -> Option.iter (fun p -> recheck_children t p; note_empty t p) old_parent
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
-    (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+    (match arg 0 with Some p -> recheck_children t p; note_empty t ~many:(op <> "removeChild") p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent
      they went in, and its children, rechecked *)
   | "insertHtml", [ _; where; _ ] ->
     (match arg 0 with
      | Some n ->
        (match String.lowercase_ascii where, n.parent with
-        | ("beforebegin" | "afterend"), Some p -> recheck_children t p
+        | ("beforebegin" | "afterend"), Some p -> recheck_children t p; note_empty t ~many:true p
         | ("beforebegin" | "afterend"), None -> ()
-        | _ -> recheck_children t n)
+        | _ -> recheck_children t n; note_empty t ~many:true n)
      | None -> t.dirt_all <- true)
   (* a custom element defined: :defined matches it now, its subtree and its
      later siblings (descendant and sibling combinators) again, not all (a
@@ -2291,7 +2330,7 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
   | "attachShadow", _ ->
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
-    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p; note_empty t p | _ -> t.dirt_all <- true)
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
   | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()

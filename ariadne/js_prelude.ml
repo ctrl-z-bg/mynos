@@ -90,7 +90,7 @@ let source = {js|
     $headers = privateName("__headers"), $hi = privateName("__hi"), $hiOpen = privateName("__hiOpen"),
     $hideSource = privateName("__hideSource"), $hold = privateName("__hold"), $host = privateName("__host"),
     $href = privateName("__href"), $huge = privateName("__huge"), $hwm = privateName("__hwm"),
-    $i = privateName("__i"), $id = privateName("__id"), $idx = privateName("__idx"),
+    $i = privateName("__i"), $id = privateName("__id"), $idx = privateName("__idx"), $pw = privateName("__pw"),
     $ignoreBOM = privateName("__ignoreBOM"), $images = privateName("__images"), $img = privateName("__img"),
     $impl = privateName("__impl"), $importUrl = privateName("__importUrl"),
     $inFlightClose = privateName("__inFlightClose"), $inFlightWrite = privateName("__inFlightWrite"),
@@ -13000,7 +13000,8 @@ let source = {js|
   const animationsOf = (root, subtree) => allAnimations.filter(a => {
     const t = a[$effect] && a[$effect][$target];
     if (!t || !relevant(a)) return false;
-    return subtree ? root === t || root.contains(t) : root === t;
+    // (a pseudo-element's: only with subtree, as its element's descendant)
+    return subtree ? root === t || root.contains(t) : root === t && !a[$effect][$pseudo];
   });
   Element.prototype.getAnimations = function (options) { return animationsOf(this, !!(options && options.subtree)); };
   Document.prototype.getAnimations = function () { return animationsOf(this, true).filter(a => a[$effect][$target].isConnected); };
@@ -13085,14 +13086,15 @@ let source = {js|
   // keeps them; a script's play, pause, seek and cancel held there ----
   const cssObjs = new Map();
   const nowEpoch = () => perfEpoch + timelineNow();
-  function cssEntries(el) {
-    const r = D("cssAnims", el[$h]), out = [];
+  // (pw: "before" or "after", a pseudo-element's, its box's state)
+  function cssEntries(el, pw) {
+    const r = D("cssAnims", el[$h], pw || ""), out = [];
     for (let i = 0; i < r.length;) {
       if (r[i] === "T") { out.push({ kind: "T", prop: r[i + 1], start: +r[i + 2], dur: +r[i + 3] }); i += 4; }
       else {
         const e = { kind: "A", name: r[i + 1], idx: +r[i + 2], start: +r[i + 3], paused: r[i + 4] === "" ? null : +r[i + 4],
                     dur: +r[i + 5], delay: +r[i + 6], iters: r[i + 7] === "inf" ? Infinity : +r[i + 7], dir: r[i + 8],
-                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", frames: [] };
+                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", ended: r[i + 11] === "2", frames: [] };
         const nf = +r[i + 12];
         i += 13;
         for (let k = 0; k < nf; k++) {
@@ -13120,7 +13122,7 @@ let source = {js|
       if (i >= 0) allAnimations.splice(i, 1);
     }
     [$entry]() {
-      const e = cssEntries(this[$el]).find(x => this[$kind] === "T" ? x.kind === "T" && x.prop === this[$prop]
+      const e = cssEntries(this[$el], this[$pw]).find(x => this[$kind] === "T" ? x.kind === "T" && x.prop === this[$prop]
                                                 : x.kind === "A" && x.name === this[$name] && x.idx === this[$idx]);
       return e && !e.cancelled ? e : null;
     }
@@ -13133,7 +13135,7 @@ let source = {js|
     get effect() {
       const e = this[$entry]();
       if (!this[$fx]) {
-        this[$fx] = new KeyframeEffect(this[$el], null, {});
+        this[$fx] = new KeyframeEffect(this[$el], null, this[$pw] ? { pseudoElement: "::" + this[$pw] } : {});
         this[$fx][$anim] = this;
       }
       if (e) { this[$fx][$timing] = this[$timingOf](e); if (e.frames && !this[$fx][$scriptFrames]) this[$fx][$frames] = e.frames; }
@@ -13144,16 +13146,16 @@ let source = {js|
     set startTime(v) {
       const e = this[$entry]();
       if (!e || v === null) return;
-      D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "seek", String(perfEpoch + +v));
-      if (e.paused !== null) D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "play", "");
+      D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "seek", String(perfEpoch + +v), this[$pw]);
+      if (e.paused !== null) D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "play", "", this[$pw]);
     }
     get currentTime() { const e = this[$entry](); return e ? (e.paused !== null ? e.paused : nowEpoch()) - e.start : null; }
     set currentTime(v) {
       if (v === null) throw new TypeError("currentTime: null");
       const e = this[$entry]();
       if (!e) return;
-      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "seek", String(nowEpoch() - +v));
-      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - +v));
+      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "seek", String(nowEpoch() - +v), this[$pw]);
+      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - +v), this[$pw]);
     }
     get playbackRate() { return 1; }
     set playbackRate(v) {}
@@ -13165,11 +13167,11 @@ let source = {js|
       const end = computedTiming(this[$timingOf](e), 0, 1).endTime;
       return nowEpoch() - e.start >= end ? "finished" : "running";
     }
-    play() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", ""); }
-    pause() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", ""); }
+    play() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", "", this[$pw]); }
+    pause() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", "", this[$pw]); }
     cancel() {
       if (this[$kind] !== "A" || !this[$entry]()) return;
-      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "");
+      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "", this[$pw]);
       const tt = timelineNow();
       g.setTimeout(() => this.dispatchEvent(new AnimationPlaybackEvent("cancel", { currentTime: null, timelineTime: tt })), 0);
     }
@@ -13178,7 +13180,7 @@ let source = {js|
       if (!e || this[$kind] !== "A") return;
       const end = computedTiming(this[$timingOf](e), 0, 1).endTime;
       if (end === Infinity) throw new g.DOMException("finish: no end to go to", "InvalidStateError");
-      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - end));
+      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - end), this[$pw]);
     }
     reverse() {}
     updatePlaybackRate() {}
@@ -13188,16 +13190,19 @@ let source = {js|
   g.CSSAnimation = CSSAnimation; g.CSSTransition = CSSTransition;
   // an element's CSS transitions, then its CSS animations (their order in
   // animation-name), as objects kept while they last
-  function cssAnimationsOf(el) {
+  function cssAnimationsOf(el, pw = "") {
     const out = [];
-    for (const e of cssEntries(el)) {
+    for (const e of cssEntries(el, pw)) {
       if (e.kind === "A" && e.cancelled) continue;
-      const key = el[$h] + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
+      // (ended by the styles' clock, which the timeline's frame time may
+      // trail: at its animationend, gone unless it fills forwards)
+      if (e.kind === "A" && e.ended && !/forwards|both/.test(e.fill)) continue;
+      const key = el[$h] + (pw ? "::" + pw : "") + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
       let a = cssObjs.get(key);
       if (!a) {
         cssMaking = true;
         try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
-        definePropertiesAll(a, { [$el]: { value: el }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
+        definePropertiesAll(a, { [$el]: { value: el }, [$pw]: { value: pw }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
           [$idx]: { value: e.idx }, [$prop]: { value: e.prop }, [$fx]: { value: null, writable: true } });
         if (cssObjs.size > 2000) cssObjs.clear();
         cssObjs.set(key, a);
@@ -13206,16 +13211,24 @@ let source = {js|
       const t = a[$timingOf](e), lt = (e.kind === "A" && e.paused !== null ? e.paused : nowEpoch()) - e.start;
       const ct = computedTiming(t, lt, 1);
       if (ct.progress === null && ct.phase === "after") continue;
-      out.push(a);
+      out.push([a, e]);
     }
-    return out.sort((x, y) => (x[$kind] === y[$kind] ? 0 : x[$kind] === "T" ? -1 : 1));
+    // (transitions first, by their generation, then their property's name,
+    // as CSS Transitions 2 sorts them: those a style change made together
+    // share their start; then the animations, in animation-name's order)
+    return out.sort(([x, ex], [y, ey]) => x[$kind] !== y[$kind] ? (x[$kind] === "T" ? -1 : 1)
+                    : x[$kind] === "A" ? 0 : ex.start - ey.start || (ex.prop < ey.prop ? -1 : ex.prop > ey.prop ? 1 : 0))
+      .map(([a]) => a);
   }
   const allOf = (root, subtree) => {
     // (the styles first: what a script changed starts its animations)
     try { D("computed", root[$h], "animation-name"); } catch (e) {}
-    const els = subtree ? D("cssAnimated", root[$h]).map(h => one(D("node", h))).filter(Boolean) : [root];
+    // (with subtree, the pseudo-elements' too, "handle::before", in the
+    // owning elements' order: CSS Animations 2, Web Animations' subtree)
+    const els = subtree ? D("cssAnimated", root[$h]).map(s => { const [h, pw] = s.split("::"); return [one(D("node", h)), pw || ""]; })
+                            .filter(x => x[0]) : [[root, ""]];
     const out = [];
-    for (const el of els) out.push(...cssAnimationsOf(el));
+    for (const [el, pw] of els) out.push(...cssAnimationsOf(el, pw));
     return out.concat(animationsOf(root, subtree));
   };
   Element.prototype.getAnimations = function (options) { return allOf(this, !!(options && options.subtree)); };

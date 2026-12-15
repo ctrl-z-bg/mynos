@@ -329,6 +329,19 @@ let natural_concrete n =
     else if 300. *. n.natr <= 150. then (300, i (300. *. n.natr))
     else (i (150. /. n.natr), 150)
 
+(* the measures kept: by element, each its sizes measured at (width, cbh)
+   and what was found; by element so that a layout's dirty elements' are
+   dropped alone, not the table walked (two of 7,500 entries walked at
+   each of Gmail's forced layouts, 5.6 ms of 19 on a Pi 400) *)
+type measure = int * int * int * int * bool
+type measures = (int, ((int * int) * measure) list) Hashtbl.t
+let measure_find (t : measures) (id, w, h) = match Hashtbl.find_opt t id with
+  | Some l -> List.assoc_opt (w, h) l
+  | None -> None
+let measure_set (t : measures) (id, w, h) v =
+  let l = Option.value (Hashtbl.find_opt t id) ~default:[] in
+  Hashtbl.replace t id (((w, h), v) :: List.remove_assoc (w, h) l)
+
 type out = {
   items_ : item Buf.t;
   links_ : link Buf.t;
@@ -364,7 +377,7 @@ type out = {
   item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
   mutable scrollers_ : (int * scroller) list;
-  measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  measures : measures;
     (* element, width, cbh (-1: none) -> border box w, h; its first and last line boxes' baselines from its border box's top (-1: none);
        whether its flex and grid items' were looked at (item_bl) *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
@@ -2589,7 +2602,7 @@ let grid_line (v : Css.cv list) =
 
 (* a measure, an element's intrinsic widths: this layout's, or (a worker's
    copy) its caller's *)
-let rec find_measure o k = match Hashtbl.find_opt o.measures k with
+let rec find_measure o k = match measure_find o.measures k with
   | Some _ as r -> r
   | None -> (match o.caller with Some b -> find_measure b k | None -> None)
 let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
@@ -2605,7 +2618,7 @@ let fork_out o =
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
-  Hashtbl.iter (Hashtbl.replace o.measures) c.measures;
+  Hashtbl.iter (fun id l -> List.iter (fun ((w, h), v) -> measure_set o.measures (id, w, h) v) (List.rev l)) c.measures;
   Hashtbl.iter (Hashtbl.replace o.intrinsics) c.intrinsics;
   List.iter (fun u -> if not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_) (List.rev c.unsized_)
 
@@ -2667,7 +2680,7 @@ let rec measure_forced ?(natural = false) ?(fresh = false) o (node : Dom.node) (
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     let from_top b = if b < 0 then -1 else b - r.mt in
-    Hashtbl.replace o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
+    measure_set o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
     (r.w, r.h)
 
 (* a box's first and last line boxes' baselines from its border box's
@@ -5417,7 +5430,7 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
    (the incremental cascade keeps those it did not change), a node the
    scripts changed in it *)
 type cache = {
-  c_measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  c_measures : measures;
   c_intrinsics : (int, int * int) Hashtbl.t;
   c_svgs : (int, svg_kept) Hashtbl.t;                 (* its inline svgs' pictures *)
   c_svg_was : (string, string) Hashtbl.t;             (* ... each one's element's before it: shown till it is decoded *)
@@ -5478,6 +5491,14 @@ let first_unequal_field (a : Style.t) (b : Style.t) =
       if (try Obj.field a i = Obj.field b i with Invalid_argument _ -> false) then go (i + 1)
       else "field " ^ string_of_int i in
   go 0
+
+(* the dirty elements' measures and intrinsic widths dropped: by them, when
+   they are fewer than the entries; else the tables walked *)
+let forget dirty c =
+  let drop : 'v. (int, 'v) Hashtbl.t -> unit = fun t ->
+    if Hashtbl.length dirty < Hashtbl.length t then Hashtbl.iter (fun id () -> Hashtbl.remove t id) dirty
+    else Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) t in
+  drop c.c_measures; drop c.c_intrinsics
 
 let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
@@ -5626,8 +5647,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   (* the tree changed, all of it by the scripts ([tracked]: the page
@@ -5672,8 +5692,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty;
     c.c_nodes_at <- mutations
@@ -5736,8 +5755,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       ok in
     ignore (clean doc);
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | _ ->
@@ -6202,9 +6220,16 @@ type tables = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
 (* (the tables made once they are worth it: a script that changes a style
    and reads one box, again and again, had them made of all the page's
    boxes for each; 8 ms of 22 on a list of 1500 rows, mynos-3a9g.89.8) *)
-type index = { ipage : page; mutable tables_ : tables option; mutable asked : int }
+(* how far right and down an element's boxes as laid out go ({!extents}):
+   its own box ([er], [eb]: {!element_box}'s), what it adds to the box of
+   an ancestor with none of its own ([ur], [ub]), the boxes below it in the
+   flat tree ([cr], [cb]); min_int: none *)
+type extent = { er : int; eb : int; ur : int; ub : int; cr : int; cb : int }
+type index = { ipage : page; mutable tables_ : tables option; mutable asked : int;
+               extents_ : (int, extent) Hashtbl.t;
+               sizes : (int, int list) Hashtbl.t }        (* the scrolling areas told to scripts, by element *)
 
-let index page = { ipage = page; tables_ = None; asked = 0 }
+let index page = { ipage = page; tables_ = None; asked = 0; extents_ = Hashtbl.create 1; sizes = Hashtbl.create 1 }
 
 (* [only]: of those nodes alone *)
 let make_tables ?only page =
@@ -6283,6 +6308,50 @@ let element_box ?(laid = false) idx (n : Dom.node) =
          | Some r when x != n -> acc := Some (match !acc with Some u -> union u r | None -> r); false
          | _ -> true));
     !acc
+
+(* [n]'s extent and, kept with the index, those of all below it, each node
+   looked at once a layout: Gmail reads scrollWidth and scrollHeight of
+   each ancestor of its recipients' field, up to the page's root, 470 times
+   a letter typed; a walk of the subtree at each was a third of a letter's
+   time on a Pi 400 (mynos-3a9g.157) *)
+let no_extent = { er = min_int; eb = min_int; ur = min_int; ub = min_int; cr = min_int; cb = min_int }
+let extents idx (n : Dom.node) =
+  let known (x : Dom.node) = Hashtbl.find_opt idx.extents_ x.id in
+  match known n with
+  | Some e -> e
+  | None ->
+    let t = tables idx in
+    (* (the open elements' children so far: what they add to a box, their
+       boxes and those below) *)
+    let open_ = Stack.create () and last = ref no_extent in
+    let tell (e : extent) =
+      last := e;
+      match Stack.top_opt open_ with
+      | Some a -> a := { !a with ur = max !a.ur e.ur; ub = max !a.ub e.ub;
+                                 cr = max !a.cr (max e.er e.cr); cb = max !a.cb (max e.eb e.cb) }
+      | None -> () in
+    Nodes.flat_walk n
+      ~enter:(fun x -> if known x <> None then false else (Stack.push (ref no_extent) open_; true))
+      ~leave:(fun x -> match known x with
+          | Some e -> tell e
+          | None ->
+            let a = !(Stack.pop open_) in
+            let ir, ib = match Hashtbl.find_opt t.uinline x.id with Some r -> (r.rx + r.rw, r.ry + r.rh) | None -> (min_int, min_int) in
+            let e = match (match Hashtbl.find_opt t.ublocks x.id with Some r -> Some r | None -> Hashtbl.find_opt t.blocks x.id) with
+              | Some r ->
+                let er = r.rx + r.rw and eb = r.ry + r.rh in
+                { a with er; eb; ur = max ir er; ub = max ib eb }
+              | None -> let er = max ir a.ur and eb = max ib a.ub in { a with er; eb; ur = er; ub = eb } in
+            if e <> no_extent then Hashtbl.replace idx.extents_ x.id e;
+            tell e);
+    !last
+
+(* whether [n]'s subtree is a few nodes: its boxes then found without the
+   tables, when those are not made yet *)
+let few_below (n : Dom.node) =
+  let rec go k (x : Dom.node) = if k <= 0 then 0 else List.fold_left go (k - 1) (Nodes.flat_children x) in
+  go (few + 1) n > 0
+let tables_made idx = idx.tables_ <> None
 
 (* what is under a point: the innermost element with a box there (an
    inline element's fragment, else a block) *)

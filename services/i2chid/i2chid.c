@@ -300,10 +300,11 @@ static void keep(struct lay * l) {
    in one report, each in a collection of its own), mynos-gx3x.7 */
 #define MAXF 8
 static int nf, f_tip[MAXF], f_cid[MAXF], f_cids[MAXF], f_x[MAXF], f_y[MAXF], f_xs, f_ys;
+static int f_conf[MAXF];                      /* its Confidence bit (-1: none): 0, a palm (the pad says) */
 
 static void fingers(const unsigned char * p, int len, int rid)
 {
-  int page = 0, size = 0, count = 0, id = 0, off = 0, i, umin = 0, umax = -1, nu = 0;
+  int page = 0, size = 0, count = 0, id = 0, off = 0, i, umin = 0, umax = -1, nu = 0, conf = -1;
   int usages[16];
   unsigned int v;
   nf = 0;
@@ -326,12 +327,16 @@ static void fingers(const unsigned char * p, int len, int rid)
         for (i = 0; i < count; i++) {
           int u = i < nu ? usages[i] : nu ? usages[nu - 1] : umin + i, at = off + i * size;
           if ((v & 1) || id != rid) continue;
-          if (page == 0x0D && u == 0x42 && nf < MAXF) { f_tip[nf] = at; f_cid[nf] = -1; f_x[nf] = f_y[nf] = -1; nf++; }
+          if (page == 0x0D && u == 0x47) conf = at;  /* (before its tip, or after: below) */
+          else if (page == 0x0D && u == 0x42 && nf < MAXF) {
+            f_tip[nf] = at; f_cid[nf] = -1; f_x[nf] = f_y[nf] = -1; f_conf[nf] = conf; conf = -1; nf++;
+          }
           else if (nf && page == 0x0D && u == 0x51) { f_cid[nf - 1] = at; f_cids[nf - 1] = size; }
           else if (nf && page == 1 && u == 0x30) { f_x[nf - 1] = at; f_xs = size; }
           else if (nf && page == 1 && u == 0x31) { f_y[nf - 1] = at; f_ys = size; }
         }
         off += count * size;
+        if (conf >= 0 && nf && f_conf[nf - 1] < 0) { f_conf[nf - 1] = conf; conf = -1; }
       }
       nu = 0; umin = 0; umax = -1;
     }
@@ -445,7 +450,16 @@ static void send_pointer(int dx, int dy, int b, int wh)
 
 static int last_x = -1, last_y = -1, shown;
 static int t_n, t_cid[MAXF], t_x[MAXF], t_y[MAXF];    /* the fingers down, last report */
-static int acc_x, acc_y, last_b;                       /* (what a move's /4 left) */
+static int acc_x, acc_y, last_b;                       /* (what a move left: 256ths of a pixel) */
+static int scroll_acc;                                 /* (the two fingers' move, not a notch yet) */
+/* the pointer's speed: pixels a unit of the pad's, in 256ths, from 0.25
+   for a slow finger to 2 for a fast one (by its move in one report, about
+   10 ms); a notch of the wheel each 50 units (3 mm on the Y11's pad) */
+#define GAIN_MIN   64
+#define GAIN_SLOPE 6
+#define GAIN_MAX   512
+#define SCROLL_STEP 50
+#define JUMP       350
 static unsigned char prev[64];
 static int prev_len;
 static unsigned int per_id[256];
@@ -479,16 +493,22 @@ static void handle(const unsigned char * r, int len)
     send_pointer(x, y, b, wh);
     return;
   }
-  /* a precision touchpad: its fingers, each known by its contact id; the
-     pointer moves as the finger that moves most (another may only hold
-     the click down), never from one finger's place to another's (that
-     jumped: a drag that clicks with one finger and moves another sent the
-     pointer to the top, mynos-gx3x.7); the moves' remainders kept, so
-     that a slow one moves too */
+  /* a precision touchpad: its fingers, each known by its contact id, a
+     palm (Confidence 0) none of them. One finger, or one moving while
+     another holds the click: the pointer moves as the finger that moves
+     most, never from one finger's place to another's (that jumped: a drag
+     that clicks with one finger and moves another sent the pointer to the
+     top, mynos-gx3x.7), faster the faster it goes (the pad's 1,400
+     units across were a flat quarter: a whole swipe 350 pixels of 1,920).
+     Two fingers and no click: the wheel, the page following the fingers
+     (as Windows and macOS do). The moves' remainders kept, so that a slow
+     one moves too; a jump of more than a quarter of the pad in one report
+     (a finger taken for another) not followed. */
   if (nf > 0) {
-    int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0;
+    int n = 0, i, j, cid[MAXF], fx[MAXF], fy[MAXF], best = -1, bx = 0, by = 0, matched = 0, sy = 0;
     for (i = 0; i < nf; i++) {
       if (!bits(r, len, f_tip[i], 1, 0)) continue;
+      if (f_conf[i] >= 0 && !bits(r, len, f_conf[i], 1, 0)) continue;   /* (a palm) */
       cid[n] = f_cid[i] >= 0 ? bits(r, len, f_cid[i], f_cids[i], 0) : i;
       fx[n] = bits(r, len, f_x[i], f_xs, 0);
       fy[n] = bits(r, len, f_y[i], f_ys, 0);
@@ -498,14 +518,34 @@ static void handle(const unsigned char * r, int len)
       for (j = 0; j < t_n; j++)
         if (t_cid[j] == cid[i]) {
           int dx = fx[i] - t_x[j], dy = fy[i] - t_y[j], m = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+          matched++;
+          sy += dy;
           if (m > best) { best = m; bx = dx; by = dy; }
         }
     for (i = 0; i < n; i++) { t_cid[i] = cid[i]; t_x[i] = fx[i]; t_y[i] = fy[i]; }
     t_n = n;
+    if (n != 2 || b) scroll_acc = 0;
     if (!n) acc_x = acc_y = 0;
-    acc_x += bx; acc_y += by;
-    x = acc_x / 4; y = acc_y / 4;
-    acc_x -= x * 4; acc_y -= y * 4;
+    if (n == 2 && !b) {                         /* two fingers: the wheel */
+      if (matched == 2) {
+        scroll_acc += sy / 2;
+        wh = scroll_acc / SCROLL_STEP;
+        scroll_acc -= wh * SCROLL_STEP;
+        if (wh) send_pointer(0, 0, b, wh);
+      }
+      acc_x = acc_y = 0;
+      last_b = b;
+      return;
+    }
+    if (best > JUMP) bx = by = 0;
+    {
+      int sp = (bx < 0 ? -bx : bx) + (by < 0 ? -by : by);
+      int g = GAIN_MIN + sp * GAIN_SLOPE;        /* pixels a unit, in 256ths */
+      if (g > GAIN_MAX) g = GAIN_MAX;
+      acc_x += bx * g; acc_y += by * g;
+    }
+    x = acc_x / 256; y = acc_y / 256;
+    acc_x -= x * 256; acc_y -= y * 256;
     if (x || y || b != last_b) send_pointer(x, y, b, 0);
     last_b = b;
     return;
@@ -553,7 +593,7 @@ static int hid_init(void)
     say("a digitizer: report %d, X at %d (%d bits), Y at %d, the tip at %d, %d buttons",
         m_id, m_x, m_xs, m_y, m_tip, m_nbtn);
     fingers(rdesc, rd_len, digi.id);
-    say("its fingers: %d, each its tip, contact id, X and Y", nf);
+    say("its fingers: %d, each its tip, contact id, X and Y%s", nf, nf && f_conf[0] >= 0 ? ", its confidence (palms told)" : "");
   }
   if (!mouse.ok && !digi.ok) { say("neither a mouse nor a digitizer in its report descriptor"); return -1; }
   /* a precision touchpad: asked to be a mouse (SET_REPORT, the feature
