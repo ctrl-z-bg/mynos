@@ -3657,6 +3657,18 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
   let attr_changes = match prev with Some (_, _, _, ch) -> ch | None -> Hashtbl.create 1 in
+  (* [x]'s subtree, where the elements of [targets]' keys are rechecked
+     (None: all of it restyled) *)
+  let target_in (roots : (int, Dom.node) Hashtbl.t) targets (x : Dom.node) =
+    match targets with
+    | None -> Hashtbl.replace roots x.id x
+    | Some t ->
+      let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
+      if not (List.memq t cur) then Hashtbl.replace targeted x.id (t :: cur);
+      Hashtbl.replace targeted_nodes x.id x in
+  (* the elements whose attributes changed, with the keys that changed
+     (a class, an id, "a:" an attribute's name): what a :has() may read *)
+  let has_src : (int, Dom.node * string list) Hashtbl.t = Hashtbl.create 8 in
   let prev = match prev with
     | Some (ps, (roots : (int, Dom.node) Hashtbl.t), checks, (changes : (int, Dom.node * (string * string option) list) Hashtbl.t)) ->
       let roots = Hashtbl.copy roots in
@@ -3696,6 +3708,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   @ List.map (fun c -> base ^ "c:" ^ c) (Dom.classes e)
                   @ List.map (fun (a : Dom.attr) -> base ^ "a:" ^ String.lowercase_ascii a.name) (Dom.attrs e)
                 | n -> [ "a:" ^ n ] in
+              if has && name <> "" && name.[0] <> ':' then begin
+                let cur = match Hashtbl.find_opt has_src e.id with Some (_, l) -> l | None -> [] in
+                Hashtbl.replace has_src e.id (e, keys @ cur)
+              end;
               List.iter (fun k ->
                   match Hashtbl.find_opt feats k with
                   | None -> ()
@@ -3703,12 +3719,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                     if f.where land 1 <> 0 then Hashtbl.replace recheck e.id e;
                     (* its subtree, later siblings': those the rules' subjects
                        may be (all, if a subject may be any element) *)
-                    let target (x : Dom.node) =
-                      match f.targets with
-                      | None -> Hashtbl.replace roots x.id x
-                      | Some t ->
-                        let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
-                        Hashtbl.replace targeted x.id (t :: cur); Hashtbl.replace targeted_nodes x.id x in
+                    let target = target_in roots f.targets in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
                       let rec after (x : Dom.node option) = match x with
@@ -3785,42 +3796,64 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         them. Gmail's :has()s on any element of some context had every
         ancestor and every earlier sibling of every ancestor rechecked at
         each change: 81% of its restyles' rechecks) *)
-     Hashtbl.iter (fun _ n ->
-         if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
-           let flipped = flipped_for n in
-           if flipped <> [] then begin
-             let sib = List.exists (fun (u : Selector.has_use) -> u.h_sib) flipped in
-             (* the change's ancestors, the topmost first *)
-             let rec chain (x : Dom.node) acc = match (match x.parent with Some p -> Some p | None -> x.host) with
-               | Some p -> chain p (p :: acc)
-               | None -> acc in
-             let up = Array.of_list (chain n []) in
-             (* each ancestor key the uses ask for: where it is first met from
-                the top (an element below that index has it above it) *)
-             let ctx = Hashtbl.create 8 in
-             List.iter (fun (u : Selector.has_use) -> List.iter (fun k -> Hashtbl.replace ctx k max_int) u.h_ctx) flipped;
-             if Hashtbl.length ctx > 0 then
-               Array.iteri (fun d x -> List.iter (fun k -> match Hashtbl.find_opt ctx k with
-                   | Some i when d < i -> Hashtbl.replace ctx k d
-                   | _ -> ()) (keys_of x)) up;
-             (* [x], with [d] ancestors on the chain above it *)
-             let add ~ancestor (x : Dom.node) d =
-               match x.kind with
-               | Dom.Element _ when not (Hashtbl.mem recheck x.id) ->
-                 let ks = lazy (keys_of x) in
-                 if List.exists (fun (u : Selector.has_use) ->
-                     (ancestor || u.h_sib)
-                     && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some i -> i < d | None -> false) u.h_ctx
-                     && (match u.h_anchor with None -> true | Some a -> List.exists (fun k -> List.mem k a) (Lazy.force ks))) flipped
-                 then Hashtbl.replace recheck x.id x
-               | _ -> () in
-             let rec before (x : Dom.node option) d = match x with
-               | Some x -> add ~ancestor:false x d; before x.prev d
-               | None -> () in
-             Array.iteri (fun d p -> add ~ancestor:true p d; if sib then before p.Dom.prev d) up;
-             if sib then before n.Dom.prev (Array.length up)
-           end
-         end) roots
+     (* the anchors of [flipped], the :has()s [n]'s change may flip:
+        restyled as each :has() reaches (its rule's subject keys) *)
+     let anchors (n : Dom.node) flipped =
+       if flipped <> [] then begin
+         let sib = List.exists (fun (u : Selector.has_use) -> u.h_sib) flipped in
+         (* the change's ancestors, the topmost first *)
+         let rec chain (x : Dom.node) acc = match (match x.parent with Some p -> Some p | None -> x.host) with
+           | Some p -> chain p (p :: acc)
+           | None -> acc in
+         let up = Array.of_list (chain n []) in
+         (* each ancestor key the uses ask for: where it is first met from
+            the top (an element below that index has it above it) *)
+         let ctx = Hashtbl.create 8 in
+         List.iter (fun (u : Selector.has_use) -> List.iter (fun k -> Hashtbl.replace ctx k max_int) u.h_ctx) flipped;
+         if Hashtbl.length ctx > 0 then
+           Array.iteri (fun d x -> List.iter (fun k -> match Hashtbl.find_opt ctx k with
+               | Some i when d < i -> Hashtbl.replace ctx k d
+               | _ -> ()) (keys_of x)) up;
+         (* [x], with [d] ancestors on the chain above it: rechecked for a
+            :has() in its rule's subject, its subtree or later siblings
+            (and their subtrees) targeted for one before a combinator *)
+         let add ~ancestor (x : Dom.node) d =
+           match x.kind with
+           | Dom.Element _ ->
+             let ks = lazy (keys_of x) in
+             List.iter (fun (u : Selector.has_use) ->
+                 if (ancestor || u.h_sib)
+                 && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some i -> i < d | None -> false) u.h_ctx
+                 && (match u.h_anchor with None -> true | Some a -> List.exists (fun k -> List.mem k a) (Lazy.force ks))
+                 then begin
+                   if u.h_where land 1 <> 0 then Hashtbl.replace recheck x.id x;
+                   if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
+                   if u.h_where land 4 <> 0 then begin
+                     let rec after (y : Dom.node option) = match y with
+                       | Some y -> target_in roots u.h_targets y; after y.next
+                       | None -> () in
+                     after x.next
+                   end;
+                   if u.h_where land 8 <> 0 then
+                     (match x.parent with Some p -> target_in roots u.h_targets p | None -> Hashtbl.replace roots x.id x)
+                 end) flipped
+           | _ -> () in
+         let rec before (x : Dom.node option) d = match x with
+           | Some x -> add ~ancestor:false x d; before x.prev d
+           | None -> () in
+         Array.iteri (fun d p -> add ~ancestor:true p d; if sib then before p.Dom.prev d) up;
+         if sib then before n.Dom.prev (Array.length up)
+       end in
+     let animated_node (n : Dom.node) = match animated with Some a -> Hashtbl.mem a n.id | None -> false in
+     let sources = Hashtbl.fold (fun _ n acc -> if animated_node n then acc else (n, flipped_for n) :: acc) roots [] in
+     (* (an element whose attributes alone changed: the :has()s that read
+        one of the keys changed, or that may read anything) *)
+     let sources = Hashtbl.fold (fun _ ((n : Dom.node), changed) acc ->
+         if Hashtbl.mem roots n.id || animated_node n then acc
+         else (n, List.filter (fun (u : Selector.has_use) -> match u.h_reads with
+             | None -> true
+             | Some r -> List.exists (fun k -> List.mem k r) changed) uses) :: acc) has_src sources in
+     List.iter (fun (n, flipped) -> anchors n flipped) sources
    | _ -> ());
   match prev with
   | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
