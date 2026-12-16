@@ -163,7 +163,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 226:g_spool:1
+# poke: 232:g_spool:1
 # input: 60:SPACE 66: 80:UP 716:
 # expect peek: g_spool 0
 # expect peek: g_short 1

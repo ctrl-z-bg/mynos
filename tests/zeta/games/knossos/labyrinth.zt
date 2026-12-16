@@ -251,11 +251,11 @@ proc labyrinth() bank 0:
 # Minotaur through no gate; the loops led round them in four labyrinths
 # of five): every other way from its room to those beyond it walled
 # (place_lever). Its lever in a room within 2 across and down, off the
-# way in, reached with its gate shut, the farthest walk of LEVER_WALK at
-# most. None found: no gate (lock_room 255). A gate shut is its door's
-# bit cleared, search() the walks (md[]: the way in, scratch till the
-# labryses); no random number taken
-const LEVER_WALK = 7
+# way in, reached with its gate shut, the farthest walk that never turns
+# back (across + down: the gate's sign shows it whole). None found: no
+# gate (lock_room 255). A gate shut is its door's bit cleared, search()
+# the walks (md[]: the way in, scratch till the labryses); no random
+# number taken
 proc gates() bank 0:
     for r in 0 .. NR + 1: gate_of[r] = 0
     let n: u8 = path_n
@@ -321,8 +321,9 @@ proc set_door(r: u8, w: u8, on: bool) bank 0:
         .end:
 
 # gate k, at md[i] on the way in (md[0 .. n], n path_n): the other ways round it
-# walled, and its lever's room: the farthest walk (LEVER_WALK at most)
-# from the gate's room (a), that gate shut, within 2 across and down, off
+# walled, and its lever's room: the farthest walk from the gate's room (a),
+# that gate shut, within 2 across and down and never turning back (its
+# walk as long as across + down: the sign's map holds it, mynos-4zav.65), off
 # the way in, not the entrance, his room or lever 0's; false if none. A
 # way round: while his room is still reached, back from him to the first
 # door in from a room not beyond the gate on the way in: that one walled
@@ -374,8 +375,6 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
         ld a,(hl)
         cp {UNSEEN}
         jr z,.next
-        cp {LEVER_WALK} + 1
-        jr nc,.next
         cp c
         jr c,.next
         jr z,.next
@@ -392,7 +391,8 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
         ld a,({&lever_room} + 1)    ; (the second gate's too: a third's lever not in its room)
         cp b
         jr z,.next
-        ; within 2 across and down of the gate's room
+        ; within 2 across and down of the gate's room, its walk never
+        ; turning back (across + down: the sign's map shows it whole)
         ld a,{lv_a}
         ld d,a
         and 15
@@ -400,9 +400,12 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
         ld a,b
         and 15
         sub l
-        add a,2
-        cp 5
+        jr nc,.ax
+        neg
+        .ax:
+        cp 3
         jr nc,.next
+        ld h,a
         ld a,d
         rrca
         rrca
@@ -417,9 +420,14 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
         rrca
         and 15
         sub l
-        add a,2
-        cp 5
+        jr nc,.ay
+        neg
+        .ay:
+        cp 3
         jr nc,.next
+        add a,h
+        cp e
+        jr nz,.next
         ; off the way in
         ld hl,{&md}
         ld a,({&path_n})
