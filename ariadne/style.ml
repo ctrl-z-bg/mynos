@@ -3305,35 +3305,71 @@ let last_skip = ref ""
 (* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
 let phases : (string * float) list ref = ref []
 
-(* where these sheets' rules have :hover (Selector.hover_where, all
-   theirs or'ed): asked as the hovered element changes; kept for the same
-   sheets *)
-let hover_memo : (sheet list * int) option ref = ref None
-let hover_lock = Mutex.create ()
-let sheets_hover sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect hover_lock (fun () -> !hover_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.fold_left (fun acc (s : sheet) ->
-        List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
-    Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
+(* what a sheet's rules ask of the restyles besides their matching (where
+   they have :hover, their :has()s), worked out once per sheet, kept while
+   it is in use. The lists of sheets they are asked for change a sheet at
+   a time, and a page's documents take turns: kept for the last list
+   alone, all the rules of every sheet were walked again at each such
+   turn (Gmail's frames: 42 restyles a session, 65-117 ms each on the Pi
+   400, the most of their :has() time) *)
+type facts = {
+  f_rules : rule list;          (* the sheet's (the same list: still its facts) *)
+  f_hover : int;                (* Selector.hover_where, all its rules' or'ed *)
+  f_hover_has : (Selector.simple list * string list * bool) list; (* Selector.hover_has, each once *)
+  f_has_uses : Selector.has_use list; (* Selector.has_uses *)
+  f_uses_has : bool;            (* Selector.uses_has, one rule's at least *)
+}
+let facts_lock = Mutex.create ()
+(* (by the sheet's number, its rules' [sheet]: a sheet numbered again,
+   [number], is another; a thousand at most, then begun again) *)
+let facts_tbl : (int, facts) Hashtbl.t = Hashtbl.create 64
+let no_facts = { f_rules = []; f_hover = 0; f_hover_has = []; f_has_uses = []; f_uses_has = false }
+let sheet_facts (s : sheet) =
+  match s.rules with
+  | [] -> no_facts
+  | r :: _ ->
+    match Mutex.protect facts_lock (fun () -> Hashtbl.find_opt facts_tbl r.sheet) with
+    | Some f when f.f_rules == s.rules -> f
+    | _ ->
+      let seen = Hashtbl.create 8 in
+      let f = {
+        f_rules = s.rules;
+        f_hover = List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) 0 s.rules;
+        f_hover_has = List.concat_map (fun (r : rule) ->
+            List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
+              (Selector.hover_has r.sel)) s.rules;
+        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
+      Mutex.protect facts_lock (fun () ->
+          if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
+          Hashtbl.replace facts_tbl r.sheet f);
+      f
+
+(* a value of a list of sheets, from their facts: kept for the last four
+   lists (a page's documents, its frames) *)
+let same_sheets a b = List.compare_lengths a b = 0 && List.for_all2 ( == ) a b
+let by_sheets (memo : (sheet list * 'a) list ref) sheets (make : facts list -> 'a) =
+  match Mutex.protect facts_lock (fun () -> List.find_opt (fun (s, _) -> same_sheets s sheets) !memo) with
+  | Some (_, v) -> v
+  | None ->
+    let v = make (List.map sheet_facts sheets) in
+    Mutex.protect facts_lock (fun () ->
+        memo := (sheets, v) :: List.filteri (fun i (s, _) -> i < 3 && not (same_sheets s sheets)) !memo);
     v
 
+(* where these sheets' rules have :hover: asked as the hovered element changes *)
+let hover_memo : (sheet list * int) list ref = ref []
+let sheets_hover sheets =
+  by_sheets hover_memo sheets (List.fold_left (fun acc f -> acc lor f.f_hover) 0)
+
 (* these sheets' compounds with a :has() that has :hover in it
-   (Selector.hover_has), the same ones once; kept for the same sheets *)
-let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) option ref = ref None
+   (Selector.hover_has), the same ones once *)
+let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) list ref = ref []
 let sheets_hover_has sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect hover_lock (fun () -> !hover_has_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let seen = Hashtbl.create 16 in
-    let v = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) ->
-        List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
-          (Selector.hover_has r.sel)) s.rules) sheets in
-    Mutex.protect hover_lock (fun () -> hover_has_memo := Some (sheets, v));
-    v
+  by_sheets hover_has_memo sheets (fun fs ->
+      let seen = Hashtbl.create 16 in
+      List.concat_map (fun f ->
+          List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true)) f.f_hover_has) fs)
 
 (* the pointer moved from [old] to [now] (the elements under it; [set]
    makes [now] the hovered one): the elements to tell as attributes
@@ -3385,11 +3421,6 @@ let hover_changes sheets ~(old : Dom.node option) ~(now : Dom.node option) set =
     else List.filter (fun x -> not (List.memq x cb)) ca @ List.filter (fun x -> not (List.memq x ca)) cb in
   List.map (fun x -> (x, ":hover")) flips @ List.map (fun x -> (x, ":has-hover")) has_flips
 
-(* whether these sheets have a rule with :has(): asked at each restyle, a
-   walk of all their rules (5500 on radio24, 1 ms); kept for the same
-   sheets *)
-let has_memo : (sheet list * bool) option ref = ref None
-let has_lock = Mutex.create ()
 (* the matched-properties caches, by document: kept from cascade to
    cascade while the viewport's size and the sheets are the same (the
    root's font size in each entry); a lock, the walk's parts being
@@ -3416,26 +3447,15 @@ let mpc_equal (a : t) (b : t) =
           || ((try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)
               && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
 
-(* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
-let has_uses_memo : (sheet list * Selector.has_use list) option ref = ref None
+(* the sheets' :has()s (Selector.has_uses) *)
+let has_uses_memo : (sheet list * Selector.has_use list) list ref = ref []
 let sheets_has_uses sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
-  | Some u -> u
-  | None ->
-    let u = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules) sheets in
-    let u = List.sort_uniq compare u in
-    Mutex.protect has_lock (fun () -> has_uses_memo := Some (sheets, u));
-    u
+  by_sheets has_uses_memo sheets (fun fs -> List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs))
 
+(* whether these sheets have a rule with :has(): asked at each restyle *)
+let has_memo : (sheet list * bool) list ref = ref []
 let sheets_use_has sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> !has_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
-    Mutex.protect has_lock (fun () -> has_memo := Some (sheets, v));
-    v
+  by_sheets has_memo sheets (List.exists (fun f -> f.f_uses_has))
 
 (* [animated]: of [prev]'s roots, the elements restyled only because their
    animations or transitions run: their values change, nothing a selector

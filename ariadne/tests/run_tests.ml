@@ -679,6 +679,25 @@ let sources () =
    let st = Option.get (Dom.find (fun n -> Dom.is_html n "style") doc) and p = Option.get (Dom.find (fun n -> Dom.is_html n "p") doc) in
    let a = Dom.text_content st and b = Dom.text_content st in
    check "dom: text_content, one text node's own string; several joined" (a == b && a = "a{color:red}" && Dom.text_content p = "xyz"));
+  (* the sheets' :has()s, :hover and :has() with :hover, kept by sheet:
+     lists taking turns (a page's frames), a sheet numbered again, each
+     answered as a walk of its rules answers *)
+  (let a = Style.parse_sheet "a:hover { color: red } .x:has(> .y) { color: blue }"
+   and b = Style.parse_sheet "p { color: green } .z:has(.w:hover) { color: red }"
+   and c = Style.parse_sheet "q { color: red }" in
+   let direct sheets =
+     let rules = List.concat_map (fun (s : Style.sheet) -> s.rules) sheets in
+     (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.has_uses r.sel) rules),
+      List.exists (fun (r : Style.rule) -> Selector.uses_has r.sel) rules,
+      List.fold_left (fun acc (r : Style.rule) -> acc lor Selector.hover_where r.sel) 0 rules,
+      List.length (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.hover_has r.sel) rules))) in
+   let kept sheets = (Style.sheets_has_uses sheets, Style.sheets_use_has sheets, Style.sheets_hover sheets,
+                      List.length (Style.sheets_hover_has sheets)) in
+   let lists = [ [ a; c ]; [ b; c ]; [ a; b; c ]; [ c ]; [ a; c ]; [ b; c ]; [ Style.number a; c ]; [ c; b; a ]; [ a; c ] ] in
+   check "style: a sheet's :has() and :hover facts kept by sheet, lists taking turns"
+     (List.for_all (fun l -> kept l = direct l) lists
+      && (let (u, h, _, _) = kept [ a; c ] in u <> [] && h)
+      && (let (u, h, _, _) = kept [ c ] in u = [] && not h)));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)
