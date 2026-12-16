@@ -1,8 +1,9 @@
 # labyrinth.zt: Knossos's labyrinth, a new one each game (mynos-4zav.20;
 # no game line: knossos.zt's, by use "knossos"). Made on the Spectrum as
-# the game begins (labyrinth()), from maze_seed: 0, the ticks Theseus
-# waited at the title (a new one each game); else that one (a test's
-# poke: art/maze.py makes the same, to read it).
+# the title is shown (labyrinth(), the next game's), from maze_seed: 0,
+# the frames since the machine started and R (a new one each game); else
+# that one (a test's poke, before the title: art/maze.py makes the same,
+# to read it).
 #
 # N x NY rooms, 16 x 8 (room = N my + mx; mynos-4zav.58: 8 x 8 before). The entrance the room nearest us (its
 # south door the way out). The maze a walk from it: each room reached
@@ -115,7 +116,16 @@ var path_n: u8 = 0                          # (labyrinth's: the way in's length)
 # half (bank 4 is full; calls within a bank: no trampoline)
 proc labyrinth() bank 0:
     base = maze_seed
-    if base == 0: base = ticks
+    if base == 0:
+        # (built at the title: the frames since the machine started, the
+        # last game's length in them; R mixed in, the first game's: how
+        # long the machine waited before its tape)
+        asm:
+            ld a,r
+            ld hl,(sys_frame)
+            xor h
+            ld h,a
+            ld ({&base}),hl
     seed(base)
     for r in 0 .. NR:
         cell[r] = 0
