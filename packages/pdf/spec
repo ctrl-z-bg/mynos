@@ -1,0 +1,11 @@
+# The package pdf (tools/pkg-build.sh): a PDF reader (doc/decisions/pdf.md)
+NAME=pdf
+VERSION=0.1
+DESCRIPTION='A PDF reader, in a window: text, pictures, drawings, fonts embedded or not, encrypted files; zoom, links'
+CATEGORY=productivity
+LICENSE=MIT
+LIBRARIES=threads
+SRC=packages/pdf
+SOURCES='pdf_tables.ml glyphs.ml mac_names.ml pdfobj.ml filters.ml pdffile.ml crypt.ml doc.ml path.ml raster.ml truetype.ml cff.ml type1.ml cmap.ml font.ml fn.ml colour.ml render.ml pdf.ml'
+RUN=pdf
+DOC=packages/pdf/README.md

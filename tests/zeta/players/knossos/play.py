@@ -4,13 +4,16 @@
    then what the labyrinth has to show within the thread (the maps on the
    gates' signs, the frescoes, the bones, the scrolls, the axes, Hermes's
    idol and altar, the false lever), then the lair; else the shortest way.
+   review: the tour, and the duel played to be watched (duel_show: his
+   every move let through once, a parry too soon, the leap over the bull).
    Exit 0 if he escaped."""
 import os, sys
 from emu import Emu
-from player import Player, Tour, duel, escape, log
+from player import Player, Tour, duel, duel_show, escape, log
 
 root, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-tour = len(sys.argv) > 4 and sys.argv[4] == 'tour'
+mode = sys.argv[4] if len(sys.argv) > 4 else ''
+tour = mode in ('tour', 'review')
 env = dict(os.environ, CONTAINER_STDIN='1')
 e = Emu([os.path.join(root, 'tools/in-container.sh'), 'dev', 'sh', '-c',
          'cd tests/zeta/_t_player && SERVE=1 MODEL=128 SYM=knossos.sym exec ocamlrun run_zx.byte /mynos knossos.z80 0'],
@@ -25,13 +28,13 @@ p = Player(e)
 while p.scene() != 'Play':
     p.press_on()
 log('the labyrinth from frame', e.frame)
-res = Tour(p).run() if tour else p.labyrinth()
+res = Tour(p, stumble=mode == 'review').run() if tour else p.labyrinth()
 log('labyrinth:', res, 'frame', e.frame)
 for _ in range(10):
     if p.scene() == 'Fight':
         break
     p.press_on()
-res = duel(p)
+res = duel_show(p) if mode == 'review' else duel(p)
 log('duel:', res, 'frame', e.frame, 'his health', e.peek('f_Fighter_hp'))
 res = escape(p)
 log('escape:', res, 'frame', e.frame)

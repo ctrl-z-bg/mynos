@@ -1497,6 +1497,8 @@ let rec call_ t op (args : string list) : string list =
               [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
                 (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (* (ended, as the styles' last pass found it: "2") *)
                 (if cancelled then "1" else if Hashtbl.find_opt Style.anim_phases (key, name, i) = Some max_int then "2" else "0");
+                (* (its serial: the same animation's at another index) *)
+                string_of_int (Option.value (Hashtbl.find_opt Style.anim_serials (key, name, i)) ~default:0);
                 string_of_int (List.length frames) ]
               @ List.concat_map (fun (o, (ds : Css.decl list)) ->
                   Printf.sprintf "%g" o :: string_of_int (List.length ds)
@@ -1545,6 +1547,15 @@ let rec call_ t op (args : string list) : string list =
            turn (function (nm, j, st, None) -> (nm, j, st, Some now) | x -> x)
          | "play" -> h.h_paused <- Some false; h.h_cancelled <- false;
            turn (function (nm, j, st, Some at) -> (nm, j, st +. (now -. at), None) | x -> x)
+         | "cancel" when i < 0 ->
+           (* (a transition's, by its property: dropped, its value the
+              element's own at once, transitioncancel told) *)
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l ->
+              let gone, keep = List.partition (fun (p, _, _, _, _, _) -> p = name) l in
+              Style.cancel_transitions e gone ~now;
+              if keep = [] then Hashtbl.remove Style.trans_running key else Hashtbl.replace Style.trans_running key keep
+            | None -> ())
          | "cancel" -> h.h_cancelled <- true
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)

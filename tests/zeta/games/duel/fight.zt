@@ -1332,7 +1332,6 @@ proc vase_frame(first: u8):
 
 scene Fight music duel_m bank 4:
     enter:
-        music volume 15
         vase_drawn()
         backdrop tiles
         side = 0

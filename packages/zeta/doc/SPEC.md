@@ -935,7 +935,9 @@ sfx crash = beep noise frames 8 [ms 3]
   S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
   **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
   [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
-  that loud from then on, on every channel or on channel c (0-2: a part
+  that loud from then on, till a song begins (each song, MML or PT3,
+  begins at full volume on its three channels: 2026-12-15, the owner's),
+  on every channel or on channel c (0-2: a part
   of the song alone, its bass swelling under its tune), each volume less
   15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
   that loud (the same effect at any volume: n an expression). An
@@ -1702,7 +1704,9 @@ for `test` and `profile`. v0.6: `--debug` (`log` is built only with it:
 `log` is checked and leaves nothing); `--tap`, a tape for the 48K or the
 128K instead of a snapshot (a BASIC loader, a loader of the blocks at
 0x6000, the program, the 128K's banks), loaded by the ROM as by a real
-machine; `--report` prints the files in their order of declaration.
+machine, its memory then as a snapshot's (the banks, the RAM past the
+program and under it, from 0x5C00, cleared: 2026-12-16, mynos-4zav.54);
+`--report` prints the files in their order of declaration.
 Not built: `zt assets`.
 
 **Testing a game:** its first comment lines are scenarios (**zt today:**
