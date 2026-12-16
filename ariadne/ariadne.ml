@@ -3578,7 +3578,12 @@ let vlayers : vlayer list Atomic.t = Atomic.make []
    never ---- *)
 type hwlayer = { h_id : int; h_ring : Gfx.t; h_rect : int * int * int * int; h_session : Media.session }
 let hw_layer : hwlayer option Atomic.t = Atomic.make None
-let in_hw l = match Atomic.get hw_layer with Some h -> h.h_ring == l.ring | None -> false
+(* (the display controller's while its layer has it and mediad put the
+   last picture there: the ring's header word 9; 0, the layer failed or
+   cannot take it: the picture is in the ring, the domain shows it) *)
+let in_hw l =
+  (match Atomic.get hw_layer with Some h -> h.h_ring == l.ring | None -> false)
+  && Int32.to_int (Bigarray.Array1.get l.ring.Gfx.pixels 9) land 0xFFFFFF = 1
 let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)

@@ -3683,12 +3683,16 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     frame = vl_layout() == VL_NV12 ? ((((unsigned long)pitch * ph + 4095) & ~4095UL) + (unsigned long)pitch * ph / 2 + 4095) & ~4095UL
                                    : ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
     need = frame * slots;
-    if (!v->frames) {                    /* (enough for any video's: kept) */
-      unsigned long most = (((unsigned long)1920 * 1088 * 3 / 2 + 4095) & ~4095UL) * VL_SLOTS_MAX;
-      /* (uncached here: displayd's own writes, the zeros below, must not
-         reach the memory later, over the pictures written meanwhile) */
-      v->frames = mynos_dmaAlloc((int)(most / 4096) | MYNOS_DMA_UNCACHED, &v->phys);
-      v->bytes = v->frames ? most : 0;
+    if (!v->frames || need > v->bytes) {
+      /* (the video's size, kept for the next: 12 MB for any video's was
+         too much at once on a Pi 400, its second layer refused; a larger
+         video's: another, the smaller one kept, the maker may still map
+         it. Uncached here: displayd's own writes, the zeros below, must
+         not reach the memory later, over the pictures written meanwhile) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (m) { v->frames = m; v->phys = phys; v->bytes = need; }
+      else mynos_log("displayd: video_frames: no %lu bytes of DMA memory\n", need);
     }
     if (!v->frames || need > v->bytes) { reply_error(ch, "video_frames: no memory for the pictures"); return; }
     memset(v->frames, 0, need);

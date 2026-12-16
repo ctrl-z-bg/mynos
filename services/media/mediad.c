@@ -737,6 +737,10 @@ static void * player(void * arg)
                                     left to right, 2 top to bottom (a video
                                     under transform: scaleX(-1), Meet's own
                                     camera: shown by Ariadne's video domain) */
+#define VR_LAYER    9            /* 1: the picture shown went to a display layer
+                                    (vlayer: its pixels not in the ring); 0:
+                                    in the ring (none, or the layer failed:
+                                    the owner draws it again) */
 #define VR_WORDS    16
 #define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
 #define VR_SLOTS    3
@@ -1086,7 +1090,10 @@ static void * video_thread(void * arg)
         }
         pthread_mutex_lock(&lock);
         s->vl_next = (vslot + 1) % s->vl_slots;
-        if (s->vhdr) vring_show(s, s->vnext, pic.pts, pic.width, pic.height);   /* (its header: what the owner reads) */
+        if (s->vhdr) {                   /* (its header: what the owner reads) */
+          s->vhdr[VR_LAYER] = 1;
+          vring_show(s, s->vnext, pic.pts, pic.width, pic.height);
+        }
         else s->vshown++;
         if (!s->vstarted) {
           s->vstarted = 1;
@@ -1137,6 +1144,7 @@ static void * video_thread(void * arg)
         s->vbusy = 0;
         if (s->vnew || s->vstop || gen != s->vgen) continue;
       }
+      s->vhdr[VR_LAYER] = 0;              /* (in the ring: the owner draws it) */
       vring_show(s, slot, pic.pts, pic.width, pic.height);
       s->vnext = (slot + 1) % s->vslots;
       if (!s->vstarted) {
@@ -1263,10 +1271,11 @@ static const wire_request_doc requests[] = {
     "The session shows the camera's pictures (camera/1's, opened while something shows or "
     "sends them), live: no sound, no end. The caller asked the user (getUserMedia)." },
   { 0, "vlayer", "(session:I,token:I)", "U",
-    "The video's pictures go to a display layer (display/1's video_layer token: a Pi 5's), as "
-    "they are decoded, the display controller scaling them; the ring's header still says each "
-    "picture shown, its pixels not drawn. Token 0: the ring's pictures again. A picture the "
-    "layer cannot take (not 4:2:0): the ring's, said in the log." },
+    "The video's pictures go to a display layer (display/1's video_layer token), as they are "
+    "decoded, the display controller scaling them; the ring's header still says each picture "
+    "shown, its word 9 where: 1 the layer (its pixels not drawn), 0 the ring (a picture the "
+    "layer cannot take, or the layer failed: said in the log; the owner draws it). Token 0: "
+    "the ring's pictures again." },
 };
 
 static void describe(int ch)
