@@ -1239,6 +1239,8 @@ static void * net_thread(void * arg)
 
 #define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
 #define VL_SLOTS_MAX 4
+#define VL_POOLS 4
+#define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
 static struct vlayer {
   int used, window, token;
   int x, y, w, h;                      /* in the window, its own pixels */
@@ -1246,9 +1248,16 @@ static struct vlayer {
   unsigned long phys, bytes;           /* kept for the next video: never freed */
   int pw, ph, pitch, slots;            /* the pictures' size, Y's pitch */
   unsigned long frame;                 /* one picture's bytes */
-  int slot;                            /* the one shown, or -1: none yet */
+  int slot;                            /* the one shown, or -1: none yet; VL_AT: at */
   int colours;                         /* its colours (vl_picture's) */
   int set[8];                          /* what hvs6 was told last */
+  /* pools the decoder writes its pictures into, shown where they are
+     (video_pool, video_show_at: mynos-lm9z.11.5): kept for the next video */
+  unsigned char * pool[VL_POOLS];
+  unsigned long pool_phys[VL_POOLS], pool_bytes[VL_POOLS];
+  int pools_given;                     /* this video's (from 0 at video_layer) */
+  struct vl_picture at;                /* the picture shown in a pool */
+  int at_seq;
 } vls[VL_LAYERS];
 static int next_token = 0x5a17;
 static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
@@ -1269,12 +1278,16 @@ static void video_sync(void)
     if (w && w->shown && v->slot >= 0 && (fullscreen < 0 || &win[fullscreen] == w)) {
       int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
       if (fullscreen >= 0) full_geometry(w, &k, &ox, &oy);
-      now[0] = 1; now[1] = v->slot; now[6] = v->colours;
+      now[0] = 1; now[1] = v->slot == VL_AT ? VL_AT + (v->at_seq & 0xffff) : v->slot; now[6] = v->colours;
       now[2] = ox + v->x * k; now[3] = oy + v->y * k; now[4] = v->w * k; now[5] = v->h * k;
     }
     if (memcmp(now, v->set, sizeof now)) {
       memcpy(v->set, now, sizeof now);
-      if (now[0]) {
+      if (now[0] && v->slot == VL_AT) {    /* (a pool's picture, where it is) */
+        struct vl_picture p = v->at;
+        p.colours = now[6];
+        vl_layer(i, &p, 0, 0, p.width, p.height, now[2], now[3], now[4], now[5]);
+      } else if (now[0]) {
         struct vl_picture p;
         unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
         p.plane[0] = f;
@@ -3104,6 +3117,14 @@ static const wire_request_doc requests[] = {
   { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
     "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, "
     "1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)." },
+  { 0, "video_pool", "(token:I,bytes:I)", "I",
+    "Memory of the layer's that the decoder writes its pictures into, shown where they are "
+    "(video_show_at): no copy. Its number (up to 4 a video), then the same connection carries "
+    "it, a shared message, zeroed. Layout 0 only (three planes); refused elsewhere." },
+  { 0, "video_show_at", "((token:I,pool:I,y:I),((cb:I,cr:I,ypitch:I),((cpitch:I,width:I,height:I),colours:I)))", "U",
+    "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's "
+    "rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as "
+    "video_show's. The processor's caches cleaned first." },
 };
 
 static void describe(int ch)
@@ -3652,6 +3673,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       vls[i].token = next_token = next_token * 1103515245 + 12345 + (int)now_ms();
       vls[i].token &= 0x7FFFFFFF;
       vls[i].slot = -1;
+      vls[i].pools_given = 0;
       memset(vls[i].set, 0, sizeof vls[i].set);
       w->video = i;
     }
@@ -3707,6 +3729,76 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_writer_free(&o);
     mynos_send(ch, v->frames, (unsigned int)need, MYNOS_IPC_SHARED);
     mynos_freeChannel(ch);
+    break;
+  }
+  case 34: {                                       /* video_pool */
+    int token = wire_get_int(&r), k;
+    long long bytes = wire_get_int(&r);
+    struct vlayer * v;
+    unsigned long need;
+    wire_writer o;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_pool: no such layer"); return; }
+    if (vl_layout() != VL_I420) { reply_error(ch, "video_pool: not in this layout"); return; }
+    if (bytes < 65536 || bytes > (16LL << 20) || v->pools_given >= VL_POOLS) {
+      reply_error(ch, "video_pool: 64 KB to 16 MB, 4 a video");
+      return;
+    }
+    need = ((unsigned long)bytes + 4095) & ~4095UL;
+    k = v->pools_given;
+    if (!v->pool[k] || v->pool_bytes[k] < need) {   /* (a smaller one kept: still mapped, maybe) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (!m) { reply_error(ch, "video_pool: no memory"); return; }
+      v->pool[k] = m; v->pool_phys[k] = phys; v->pool_bytes[k] = need;
+    }
+    memset(v->pool[k], 0, need);
+    v->pools_given++;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, k);
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    mynos_send(ch, v->pool[k], (unsigned int)need, MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 35: {                                       /* video_show_at */
+    int token = wire_get_int(&r), k = wire_get_int(&r);
+    long long y = wire_get_int(&r), cb = wire_get_int(&r), cr = wire_get_int(&r);
+    int yp = wire_get_int(&r), cp = wire_get_int(&r), pw = wire_get_int(&r), ph = wire_get_int(&r);
+    int colours = wire_get_int(&r);
+    struct vlayer * v;
+    struct window * vw;
+    unsigned long b;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_show_at: no such layer"); return; }
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
+    if (k < 0 || k >= v->pools_given || !v->pool[k]) { reply_error(ch, "video_show_at: no such pool"); return; }
+    b = v->pool_bytes[k];
+    if (pw < 16 || ph < 16 || pw > 4096 || ph > 4096 || yp < pw || cp < pw / 2 || y < 0 || cb < 0 || cr < 0 ||
+        (unsigned long)y + (unsigned long)yp * ph > b || (unsigned long)cb + (unsigned long)cp * (ph / 2) > b ||
+        (unsigned long)cr + (unsigned long)cp * (ph / 2) > b) {
+      reply_error(ch, "video_show_at: the picture is not in the pool");
+      return;
+    }
+    reply_unit(ch);
+    v->at.plane[0] = v->pool_phys[k] + (unsigned long)y;
+    v->at.plane[1] = v->pool_phys[k] + (unsigned long)cb;
+    v->at.plane[2] = v->pool_phys[k] + (unsigned long)cr;
+    v->at.pitch[0] = yp; v->at.pitch[1] = v->at.pitch[2] = cp;
+    v->at.width = pw & ~1; v->at.height = ph & ~1;
+    v->colours = colours >= 0 && colours < 6 ? colours : 0;
+    v->at.colours = v->colours;
+    v->at_seq++;
+    if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
+      v->slot = VL_AT;
+      holes_live = 1;
+      compose_window(vw);
+    } else {
+      v->slot = VL_AT;
+      video_sync();
+    }
     break;
   }
   case 33: {                                       /* video_show */
