@@ -61,6 +61,8 @@ static volatile unsigned char * r;     /* the controller's registers */
 static int sd;                          /* our stream descriptor's offset */
 static int cad = -1;                    /* the codec's address */
 static unsigned char * bufs;            /* NBUF buffers, then the BDL */
+static int pbus, pdev, pfn;             /* the controller's PCI address */
+static int mlcap = -1, ppcap = -1;      /* Intel's extended capabilities: multi-link, processing pipe */
 static unsigned long bufs_phys;
 
 static unsigned int r32(int o) { return *(volatile unsigned int *)(r + o); }
@@ -262,6 +264,53 @@ static int setup_codec(char * what, int len)
 
 static void stream_start(void);
 
+/* Intel's controllers from Skylake on (Gemini Lake's 3198 among them):
+   what Linux's snd_hda_intel does past the specification, out of reset
+   and before the codecs are asked. Their extended capabilities (a list
+   from LLCH, 0x14): the multi-link one's link control (LCTL) with its
+   sync clock (SCF) at 6 MHz is set to the fastest it offers
+   (intel_init_lctl: the link powered down, SCF, up); the processing
+   pipe's GPROCEN off (the streams the host's, not a DSP's); Apollo and
+   Gemini Lake's DMA latency reduced (bxt_reduce_dma_latency: EM4L) */
+static void intel_extras(void)
+{
+  unsigned int id = pci_read32(pbus, pdev, pfn, 0), off = r16(0x14), hdr, dev = id >> 16;
+  int n, i;
+  if ((id & 0xFFFF) != 0x8086) return;
+  for (n = 0; off && off < 0x4000 && n < 16; n++, off = hdr & 0xFFFF) {
+    hdr = r32((int)off);
+    if (((hdr >> 16) & 0xFFF) == 1) mlcap = (int)off;
+    if (((hdr >> 16) & 0xFFF) == 3) ppcap = (int)off;
+  }
+  if (mlcap >= 0) {
+    unsigned int lcap = r32(mlcap + 0x40), lctl = r32(mlcap + 0x44);
+    mynos_log("soundd: HD Audio link: LCAP %08x, LCTL %08x\n", lcap, lctl);
+    if (!(lctl & 0xF)) {
+      static const int pref[] = { 2, 3, 1, 4, 5 };
+      unsigned int scf = 0;
+      for (i = 0; i < 5 && !scf; i++) if (lcap & (1u << pref[i])) scf = (unsigned int)pref[i];
+      w32(mlcap + 0x44, lctl & ~(1u << 16));                       /* SPA 0 */
+      for (i = 0; i < 50 && (r32(mlcap + 0x44) & (1u << 23)); i++) mynos_sleep(10);
+      mynos_sleep(100);
+      w32(mlcap + 0x44, (r32(mlcap + 0x44) & ~0xFu) | scf);
+      w32(mlcap + 0x44, r32(mlcap + 0x44) | (1u << 16));           /* SPA 1 */
+      for (i = 0; i < 50 && !(r32(mlcap + 0x44) & (1u << 23)); i++) mynos_sleep(10);
+      mynos_sleep(10000);                                           /* (the codecs back) */
+      mynos_log("soundd: HD Audio link: its clock from 6 MHz to SCF %u: LCTL %08x\n", scf, r32(mlcap + 0x44));
+    }
+  }
+  if (ppcap >= 0) {
+    unsigned int ppctl = r32(ppcap + 4);
+    if (ppctl & (1u << 30)) w32(ppcap + 4, ppctl & ~(1u << 30));
+    mynos_log("soundd: HD Audio processing pipe: PPCTL %08x, now %08x\n", ppctl, r32(ppcap + 4));
+  }
+  if (dev == 0x3198 || dev == 0x5A98 || dev == 0x1A98) {
+    unsigned int em4l = r32(0x1040);
+    w32(0x1040, em4l & (3u << 20));
+    mynos_log("soundd: HD Audio DMA latency: EM4L %08x, now %08x\n", em4l, r32(0x1040));
+  }
+}
+
 static int find_controller(int * bus, int * dev, int * fn)
 {
   int b, d, f;
@@ -282,6 +331,7 @@ int hda_open(char * what, int len)
   unsigned long long bar;
   unsigned int cmd, *bdl, states;
   if (find_controller(&bus, &dev, &fn) < 0) return 0;
+  pbus = bus; pdev = dev; pfn = fn;
   cmd = pci_read32(bus, dev, fn, 4);
   pci_write32(bus, dev, fn, 4, (cmd & 0xFFFF) | 0x6 | 0x400);   /* memory, bus master; INTx off */
   if ((pci_read32(bus, dev, fn, 0) & 0xFFFF) == 0x8086) {
@@ -301,6 +351,7 @@ int hda_open(char * what, int len)
   w32(0x08, r32(0x08) | 1);
   for (i = 0; i < 100 && !(r32(0x08) & 1); i++) mynos_sleep(1000);
   mynos_sleep(10000);                           /* (the codecs say they are there) */
+  intel_extras();
   w32(0x20, 0);                                 /* INTCTL: no interrupt */
   states = r16(0x0E);
   for (i = 0; i < 15 && cad < 0; i++)
@@ -338,11 +389,13 @@ int hda_open(char * what, int len)
 static void stream_start(void)
 {
   int i;
+  w8(sd, r8(sd) & ~2u);                         /* stopped first: RUN 0, read back 0 */
+  for (i = 0; i < 100 && (r8(sd) & 2); i++) mynos_sleep(100);
   w8(sd, r8(sd) | 1);                           /* SRST */
   for (i = 0; i < 100 && !(r8(sd) & 1); i++) mynos_sleep(100);
   w8(sd, r8(sd) & ~1u);
   for (i = 0; i < 100 && (r8(sd) & 1); i++) mynos_sleep(100);
-  w8(sd + 2, STREAM_TAG << 4);                  /* the stream's tag */
+  w32(sd, (r32(sd) & ~0xF00000u) | STREAM_TAG << 20);   /* the stream's tag (a 32-bit write, as Linux) */
   w32(sd + 0x08, NBUF * BUF_BYTES);             /* CBL */
   w16(sd + 0x0C, NBUF - 1);                     /* LVI */
   w16(sd + 0x12, FORMAT);
@@ -377,8 +430,14 @@ static void report(const char * when)
 {
   char line[400];
   int i, j, at;
-  mynos_log("soundd: HD Audio %s: GCTL %08x, stream %02x: CTL %06x STS %02x LPIB %u, SSYNC %08x\n", when,
-            r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), r32(sd + 4), r32(0x38));
+  unsigned int wc0 = r32(0x30), lp0 = r32(sd + 4), wc1, lp1;
+  mynos_sleep(20000);
+  wc1 = r32(0x30); lp1 = r32(sd + 4);
+  mynos_log("soundd: HD Audio %s: GCTL %08x, stream %02x: CTL %06x STS %02x LPIB %u then %u (20 ms), FIFOS %u, SSYNC %08x; "
+            "wall clock %u then %u; PCI status %04x, PM %08x; INTSTS %08x; EM4L %08x D0I3C %02x; LCTL %08x PPCTL %08x\n", when,
+            r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), lp0, lp1, r16(sd + 0x10), r32(0x38),
+            wc0, wc1, pci_read32(pbus, pdev, pfn, 4) >> 16, pci_read32(pbus, pdev, pfn, 0x54), r32(0x24),
+            r32(0x1040), r8(0x104A), mlcap >= 0 ? r32(mlcap + 0x44) : 0, ppcap >= 0 ? r32(ppcap + 4) : 0);
   for (i = 0; i < nouts; i++) {
     const struct path * p = &outs[i].p;
     at = snprintf(line, sizeof line, "soundd:   output %d:", i);
@@ -401,7 +460,7 @@ void hda_tick(void)
   static int ticks, plugged = -1, reports;
   int now, i;
   if (!r || (ticks++ % 50)) return;             /* (every 50 calls: half a second at 10 ms) */
-  if (!(r8(sd) & 2) || !(r32(0x08) & 1)) {      /* our stream stopped: the controller reset under us */
+  if (ticks > 100 && (!(r8(sd) & 2) || !(r32(0x08) & 1))) {   /* our stream stopped: the controller reset under us */
     mynos_log("soundd: HD Audio's stream stopped (GCTL %08x, CTL %02x): set up again\n", r32(0x08), r8(sd));
     report("stopped");
     if (!(r32(0x08) & 1)) {
