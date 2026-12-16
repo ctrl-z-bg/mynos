@@ -337,8 +337,22 @@ let tap ~name ~m128 (o : Gen.output) =
   let blocks = screen @ ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks @ last in
   let table = String.concat "\n" (List.map (fun (pg, clear, at, d) ->
       Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d)) blocks) in
-  let asm = String.concat "\n" [
-      "    org 0x6000";
+  (* a 128K's tape on a 48K: a message, not a game falling over (a 48K
+     ignores 0x7FFD: the banks would load on each other) *)
+  let need128 = if not m128 then [] else [
+      "    ld bc,0x7FFD"; "    ld hl,0xC000"; "    ld (hl),0x55"; "    ld a,0x11"; "    out (c),a";
+      "    ld (hl),0xAA"; "    ld a,0x10"; "    out (c),a"; "    ld a,(hl)"; "    cp 0x55"; "    jr z,is128";
+      "    xor a"; "    ld hl,0x4000"; "    ld de,0x4001"; "    ld bc,0x1AFF"; "    ld (hl),a"; "    ldir";
+      "    ld hl,need"; "    ld de,0x4860";
+      "n48a:"; "    ld a,(hl)"; "    or a"; "    jr z,n48c"; "    push hl"; "    push de"; "    ld l,a"; "    ld h,0";
+      "    add hl,hl"; "    add hl,hl"; "    add hl,hl"; "    ld bc,0x3C00"; "    add hl,bc"; "    ld b,8";
+      "n48b:"; "    ld a,(hl)"; "    ld (de),a"; "    inc hl"; "    inc d"; "    djnz n48b"; "    pop de"; "    pop hl";
+      "    inc hl"; "    inc e"; "    jr n48a";
+      "n48c:"; "    ld hl,0x5960"; "    ld de,0x5961"; "    ld bc,31"; "    ld (hl),0x47"; "    ldir"; "    di";
+      "n48d:"; "    ld a,2"; "    out (0xFE),a"; "    jr n48d";
+      "need:"; "    db \"THIS GAME NEEDS A 128K SPECTRUM\", 0";
+      "is128:" ] in
+  let asm = String.concat "\n" ([ "    org 0x6000" ] @ need128 @ [
       "    ld hl,table";
       "next:";
       "    ld a,(hl)";
@@ -418,7 +432,7 @@ let tap ~name ~m128 (o : Gen.output) =
       "table:";
       table;
       "    db 0xFE";
-      "" ] in
+      "" ]) in
   let loader = (Zasm.assemble ~file:"tap" asm).Zasm.bytes in
   header 0 (String.length prog) 10 (String.length prog) ^ block 0xFF prog
   ^ header 3 (String.length loader) 0x6000 0x8000 ^ block 0xFF loader
@@ -531,7 +545,10 @@ let tzx ~name ~m128 (o : Gen.output) =
     let es = [ e 0x00 (String.capitalize_ascii name); e 0x01 "the MyNOS team"; e 0x03 "2026";
                e 0x08 "Zeta's turbo loader: Ariadne's thread" ] in
     let body = String.make 1 (Char.chr (List.length es)) ^ String.concat "" es in
-    "\x32" ^ le16 (String.length body) ^ body in
+    "\x32" ^ le16 (String.length body) ^ body
+    (* the machine (0x33): the 128K's, its features used, not a 48K; or
+       a 48K's, on it *)
+    ^ (if m128 then "\x33\x02\x00\x03\x01\x00\x01\x02" else "\x33\x01\x00\x01\x00") in
   "ZXTape!\x1A\x01\x14" ^ info
   ^ std 0x00 (header 0 (String.length prog) 10 (String.length prog)) 1000 ^ std 0xFF prog 1000
   ^ std 0x00 (header 3 (String.length loader) 0x6000 0x8000) 1000 ^ std 0xFF loader 1000

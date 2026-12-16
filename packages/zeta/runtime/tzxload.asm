@@ -55,6 +55,21 @@ tl_start:
     ld bc,0x1AFF
     ld (hl),a
     ldir
+    if TL_M128
+    ; a 128K? (a 48K ignores 0x7FFD: its banks would load on each other,
+    ; the game fall over after its title) bank 1's byte must not be bank 0's
+    ld bc,0x7FFD
+    ld hl,0xC000
+    ld (hl),0x55
+    ld a,0x11
+    out (c),a
+    ld (hl),0xAA
+    ld a,0x10
+    out (c),a
+    ld a,(hl)
+    cp 0x55
+    jp nz,tl_48k
+    endif
     ; the labyrinth's seed: R now (when the tape and the hand brought us
     ; here), mixed with BASIC's FRAMES (the fiftieths since the machine
     ; was switched on: when LOAD was typed; an emulator, exact, varies by
@@ -144,6 +159,46 @@ tl_more:
 tl_chunks_end:
     ld hl,(tl_tbl)
     jr tl_next
+
+; a 48K: "THIS GAME NEEDS A 128K SPECTRUM" in the ROM's letters, the
+; border red, the machine stopped
+tl_48k:
+    ld hl,tl_need
+    ld de,0x4860                        ; (row 11)
+tl_48k1:
+    ld a,(hl)
+    or a
+    jr z,tl_48k3
+    push hl
+    push de
+    ld l,a
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld bc,0x3C00                        ; (the ROM's font, from its space)
+    add hl,bc
+    ld b,8
+tl_48k2:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz tl_48k2
+    pop de
+    pop hl
+    inc hl
+    inc e
+    jr tl_48k1
+tl_48k3:
+    ld hl,0x5960
+    ld de,0x5961
+    ld bc,31
+    ld (hl),0x47
+    ldir
+    jr tl_fail1
+tl_need:
+    db "THIS GAME NEEDS A 128K SPECTRUM", 0
 
 ; a tape error: the border red, the machine stopped (rewind, and load again)
 tl_fail:
