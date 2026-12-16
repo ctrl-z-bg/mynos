@@ -93,6 +93,10 @@ static unsigned int verb(int nid, unsigned int v, unsigned int payload)
 }
 #define PARAM(nid, p) verb(nid, 0xF00, p)
 
+/* a Realtek's processing coefficient (its vendor widget 0x20) */
+static unsigned int coef_get(int idx) { verb(0x20, 0x5, (unsigned int)idx); return verb(0x20, 0xC, 0) & 0xFFFF; }
+static void coef_set(int idx, unsigned int v) { verb(0x20, 0x5, (unsigned int)idx); verb(0x20, 0x4, v); }
+
 /* ---- the codec's widgets ---- */
 
 #define MAXW 128
@@ -239,6 +243,20 @@ static int setup_codec(char * what, int len)
       }
     }
   }
+  /* Realtek: the EAPD coefficient (coefficient 0x10's bit 9 cleared, as
+     Linux's alc_fill_eapd_coef for the ALC282 and its kin): else the
+     EAPD pin, an external amplifier's enable, may stay low */
+  if ((vid >> 16) == 0x10EC) {
+    static const unsigned short kin[] = { 0x0233, 0x0235, 0x0236, 0x0255, 0x0256, 0x0257, 0x0282, 0x0283,
+                                          0x0285, 0x0286, 0x0288, 0x0289, 0x0298, 0x0300 };
+    for (k = 0; k < (int)(sizeof kin / sizeof kin[0]); k++)
+      if ((vid & 0xFFFF) == kin[k]) {
+        unsigned int c = coef_get(0x10);
+        coef_set(0x10, c & ~(1u << 9));
+        mynos_log("soundd: Realtek %04x: EAPD coefficient 10 was %04x, now %04x\n", vid & 0xFFFF, c, coef_get(0x10));
+        break;
+      }
+  }
   /* EAPD on at every pin that has it, ours or not: a Realtek's EAPD pin,
      an external amplifier's enable, follows pin 14's (Linux's
      alc_auto_setup_eapd: 0x14, 0x15); the Y11's speaker is on pin 1b,
@@ -264,6 +282,7 @@ static int setup_codec(char * what, int len)
 
 static void stream_start(void);
 
+
 /* Intel's controllers from Skylake on (Gemini Lake's 3198 among them):
    what Linux's snd_hda_intel does past the specification, out of reset
    and before the codecs are asked. Their extended capabilities (a list
@@ -279,13 +298,13 @@ static void intel_extras(void)
   if ((id & 0xFFFF) != 0x8086) return;
   for (n = 0; off && off < 0x4000 && n < 16; n++, off = hdr & 0xFFFF) {
     hdr = r32((int)off);
-    if (((hdr >> 16) & 0xFFF) == 1) mlcap = (int)off;
+    if (((hdr >> 16) & 0xFFF) == 2) mlcap = (int)off;          /* (1 is the time stamps', GTS) */
     if (((hdr >> 16) & 0xFFF) == 3) ppcap = (int)off;
   }
   if (mlcap >= 0) {
     unsigned int lcap = r32(mlcap + 0x40), lctl = r32(mlcap + 0x44);
     mynos_log("soundd: HD Audio link: LCAP %08x, LCTL %08x\n", lcap, lctl);
-    if (!(lctl & 0xF)) {
+    if (lcap && !(lctl & 0xF)) {
       static const int pref[] = { 2, 3, 1, 4, 5 };
       unsigned int scf = 0;
       for (i = 0; i < 5 && !scf; i++) if (lcap & (1u << pref[i])) scf = (unsigned int)pref[i];
@@ -416,9 +435,13 @@ int hda_current(void)
   return (int)(pos / BUF_BYTES);
 }
 
+static int peak;                                /* the loudest sample put since the last say */
+
 void hda_put(int h, const short * pcm)
 {
+  int i;
   if (h < 0 || h >= NBUF) return;
+  for (i = 0; i < HDA_FRAMES * 2; i += 7) { int v = pcm[i] < 0 ? -pcm[i] : pcm[i]; if (v > peak) peak = v; }
   memcpy(bufs + (unsigned long)h * BUF_BYTES, pcm, BUF_BYTES);
   __sync_synchronize();
 }
@@ -438,6 +461,12 @@ static void report(const char * when)
             r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), lp0, lp1, r16(sd + 0x10), r32(0x38),
             wc0, wc1, pci_read32(pbus, pdev, pfn, 4) >> 16, pci_read32(pbus, pdev, pfn, 0x54), r32(0x24),
             r32(0x1040), r8(0x104A), mlcap >= 0 ? r32(mlcap + 0x44) : 0, ppcap >= 0 ? r32(ppcap + 4) : 0);
+  mynos_log("soundd:   GPIO data %02x mask %02x direction %02x\n", verb(afg, 0xF15, 0) & 0xFF,
+            verb(afg, 0xF16, 0) & 0xFF, verb(afg, 0xF17, 0) & 0xFF);
+  for (i = 0; i < wcount; i++)
+    if (wd[i].type == 4 && (wd[i].pincaps & 0x10000))
+      mynos_log("soundd:   pin %02x: EAPD %02x, control %02x, power D%u\n", wfirst + i, verb(wfirst + i, 0xF0C, 0) & 0xFF,
+                verb(wfirst + i, 0xF07, 0) & 0xFF, verb(wfirst + i, 0xF05, 0) & 0xF);
   for (i = 0; i < nouts; i++) {
     const struct path * p = &outs[i].p;
     at = snprintf(line, sizeof line, "soundd:   output %d:", i);
@@ -478,6 +507,10 @@ void hda_tick(void)
   if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */
     reports++;
     report(reports == 1 ? "at 2 s" : "at 30 s");
+  }
+  if (peak && ticks % 500 == 1) {               /* (every 5 s: sound went out, how loud) */
+    mynos_log("soundd: HD Audio: sound out in the last 5 s, peak %d\n", peak);
+    peak = 0;
   }
   if (hp_jack < 0) return;
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
