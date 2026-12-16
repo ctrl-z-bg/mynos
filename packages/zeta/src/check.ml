@@ -2664,8 +2664,12 @@ let scene_music (sd : Syntax.scene) =
 (* a screen chosen by the code before run (screen bitmap16): run keeps it *)
 let screen_set = ref false
 (* game … loading "f.png" (the Spectrum): the screen's 6912 bytes as the
-   snapshot and the tape hold them, the picture at the top; "" without *)
+   snapshot and the tape hold them, the picture at the top; "" without;
+   with title "t.png": the title's (the screen the game starts on), and
+   loading_tape the loading picture's, the tape's while it loads (its
+   last block the title then) *)
 let loading = ref ""
+let loading_tape = ref ""
 
 let run_loop sc line first =
   let enter = Option.get (Hashtbl.find_opt helper_by_name "zt_enter")
@@ -5272,7 +5276,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5419,8 +5423,17 @@ let check (decls : Syntax.decl list) : game =
               (* a loading screen (the Spectrum's): in the snapshot's and
                  the tape's screen, kept by the start (its first screen a
                  keep one draws over it); other machines ignore it *)
+              if String.starts_with ~prefix:"zx" !build_target then begin
+                let s = zx_loading_screen line f in
+                if List.mem_assoc "title" opts then loading_tape := s else loading := s
+              end
+            | "title", Some { e = Str f; _ } ->
+              (* loading … title "t.png": the screen the game starts on
+                 (the snapshot's; the tape's last block, over the loading
+                 picture) *)
+              if not (List.mem_assoc "loading" opts) then err line "title \"t.png\": with loading \"f.png\" (the picture the tape ends on)";
               if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\")" o) opts
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"])" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->

@@ -154,6 +154,16 @@ if [ -z "$only" ]; then
     else echo "FAIL tape/$g@$t: no \"$*\": $(cat build.txt "$g.tap.out" | head -5 | tr "\n" " ")"; fail=1; fi
   done
 fi
+# the turbo tape (zt build --tzx): Knossos read edge by edge by its own
+# loader (the palace, the labyrinth, the thread, the title), some 18,500
+# frames; SPACE on its title starts the game
+if [ -z "$only" ]; then
+  if ZETA_RUNTIME=runtime ocamlrun zt.byte build ../games/knossos.zt --tzx --target zx128 -o knossos.tzx --sym knossos.tzx.sym >build.txt 2>&1 &&
+     MODEL=128 SYM=knossos.tzx.sym PEEKS=g_zt_scene INPUT="19500:SPACE 19506:" ocamlrun run_zx.byte /mynos knossos.tzx 20000 >knossos.tzx.out 2>&1 &&
+     grep -q "^scene: Play" knossos.tzx.out; then
+    echo "ok   tzx/knossos@zx128"
+  else echo "FAIL tzx/knossos@zx128: no scene Play: $(cat build.txt knossos.tzx.out | head -5 | tr "\n" " ")"; fail=1; fi
+fi
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then
     echo "FAIL $1: $(cat err.txt)"; fail=1; return

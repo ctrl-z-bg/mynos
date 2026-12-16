@@ -1,9 +1,10 @@
 (* zt: Zeta's compiler from the command line (doc/SPEC.md, Part D).
 
-     zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap]
+     zt build GAME.zt [-o OUT] [--target T] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap|--tzx]
                                     a cartridge (msx1: GAME.rom) or a snapshot
                                     (zx48: GAME.z80; zx128: a 128K's) for each machine of its
-                                    game line, or for T; --tap: a tape (GAME.tap)
+                                    game line, or for T; --tap: a tape (GAME.tap); --tzx: a
+                                    turbo tape (GAME.tzx: its loader's labyrinth)
                                     for the Spectrum instead; --debug: log built
      zt run GAME.zt [--target T]    built, then played in its machine's
                                     window (msx, zxspectrum, zx128; one
@@ -19,7 +20,7 @@
    ZETA_RUNTIME says. Errors: FILE:LINE: message, exit status 1. *)
 
 let usage () =
-  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
+  prerr_endline "usage: zt build GAME.zt [-o OUT] [--target msx1|msx2|zx48|zx128] [--asm OUT.asm] [--sym OUT.sym] [--report] [--debug] [--tap|--tzx]\n       zt run|test GAME.zt [--target T] | zt profile GAME.zt [--target T] [--from F] [--frames N]\n       zt asm SOURCE [--raw=OUT] [--sym=SYM]   (or zasm)";
   exit 2
 
 (* a game compiled: its cartridge, symbols, report; the errors said and
@@ -328,9 +329,12 @@ let tap ~name ~m128 (o : Gen.output) =
       List.map (fun b -> 0x10 lor b, true, 0xC000,
                          match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "")
         ((if len <= 0x4000 then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
-  (* game … loading: the screen first, shown as the rest loads *)
-  let screen = if !Check.loading = "" then [] else [ (-1, false, 0x4000, !Check.loading) ] in
-  let blocks = screen @ ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
+  (* game … loading: the screen first, shown as the rest loads; with
+     title, the loading picture first, the title's screen last *)
+  let first = if !Check.loading_tape <> "" then !Check.loading_tape else !Check.loading in
+  let screen = if first = "" then [] else [ (-1, false, 0x4000, first) ] in
+  let last = if !Check.loading_tape <> "" then [ (-1, false, 0x4000, !Check.loading) ] else [] in
+  let blocks = screen @ ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks @ last in
   let table = String.concat "\n" (List.map (fun (pg, clear, at, d) ->
       Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d)) blocks) in
   let asm = String.concat "\n" [
@@ -421,6 +425,90 @@ let tap ~name ~m128 (o : Gen.output) =
   ^ String.concat "" (List.filter_map (fun (_, _, _, d) -> if d = "" then None else Some (block 0xFF d)) blocks)
 
 (* the file of a machine's image: a cartridge, or a snapshot *)
+(* a .tzx (zt build --tzx; mynos-4zav.57): as the .tap, the BASIC and a
+   loader in the ROM's timing, but the loader is Zeta's turbo loader
+   (runtime/tzxload.asm: about twice the ROM's speed, a labyrinth drawn
+   under the loading screen and Ariadne's thread through it as the game
+   loads), the rest in its chunks, each a turbo block (0x11) in its
+   timing; an archive block (0x32) names the game. The timings: a 0 two
+   430 T-state halves, a 1 two 860, the pilot 1600, the sync 450 and 500;
+   the loader's counts (its sampling loop 54 T-states, its delay 70)
+   split them halfway, a tape 20% fast or slow still read: a 0 some 10,
+   a 1 some 26 (17 and more), a pilot pair some 53 against a 1's 26 (39
+   and more), a sync half some 5 against a pilot's 27 (13). *)
+let tzx ~name ~m128 (o : Gen.output) =
+  let le16 v = String.init 2 (fun i -> Char.chr ((v lsr (8 * i)) land 0xFF)) in
+  let le24 v = String.init 3 (fun i -> Char.chr ((v lsr (8 * i)) land 0xFF)) in
+  let xor_all s = String.fold_left (fun a c -> a lxor Char.code c) 0 s in
+  (* a block in the ROM's timing (0x10): its flag, data, XOR; its pause *)
+  let std flag data pause =
+    let b = String.make 1 (Char.chr flag) ^ data in
+    let b = b ^ String.make 1 (Char.chr (xor_all b)) in
+    "\x10" ^ le16 pause ^ le16 (String.length b) ^ b in
+  let header kind len p1 p2 =
+    let n = String.sub (name ^ String.make 10 ' ') 0 10 in
+    String.make 1 (Char.chr kind) ^ n ^ le16 len ^ le16 p1 ^ le16 p2 in
+  let line = "\xFD\xB0\"24575\":\xEF\"\"\xAF:\xF9\xC0\xB0\"24576\"\r" in
+  let prog = "\x00\x0A" ^ le16 (String.length line) ^ line in
+  let rom = o.Gen.rom in
+  let len = String.length rom in
+  let trim d = let n = ref (String.length d) in while !n > 0 && d.[!n - 1] = '\000' do decr n done; String.sub d 0 !n in
+  let bank0 = m128 && len <= 0x4000 in
+  let banks = if not m128 then [] else
+      List.map (fun b -> 0x10 lor b, true, 0xC000,
+                         match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "")
+        ((if bank0 then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
+  (* the loading screen's top (the picture: its two upper thirds' lines,
+     the attributes of its rows 0-11) before the labyrinth *)
+  let ls = !Check.loading in
+  let top s = [ (-1, false, 0x4000, String.sub s 0 4096); (-1, false, 0x5800, String.sub s 6144 384) ] in
+  let first = if !Check.loading_tape <> "" then !Check.loading_tape else ls in
+  let screen = if first = "" then [] else top first in
+  (* with title: its picture last, over the loading one, the thread done *)
+  let last = if !Check.loading_tape <> "" then top ls else [] in
+  let after = ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
+  let ch = 1024 in
+  let chunks d = (String.length d + ch - 1) / ch in
+  let k = List.fold_left (fun n (_, _, _, d) -> n + chunks d) 0 after in
+  let entry (pg, clear, at, d) =
+    Printf.sprintf "    db %d, %d\n    dw 0x%04X, %d" (if pg < 0 then 255 else pg) (if clear then 1 else 0) at (String.length d) in
+  let table = String.concat "\n" (List.map entry screen @ [ "    db 0xFD" ] @ List.map entry after @ [ "    db 0xFC" ]
+                                   @ List.map entry last @ [ "    db 0xFE"; "" ]) in
+  let top = if bank0 then 0x4000 else 0x8000 in
+  let attr = if ls = "" then 0 else Char.code ls.[6144 + 12 * 32] in
+  let consts = [ "TL_M128", (if m128 then 1 else 0); "TL_CH", ch; "TL_K", max 1 k;
+                 "TL_PAST", (if len < top then 1 else 0); "TL_PASTA", 0x8000 + len; "TL_PASTN", max 0 (top - 1 - len);
+                 "TL_CLS", (if ls = "" then 1 else 0); "TL_ATTR", attr;
+                 "TL_D", 4; "TL_DB0", 0xA0; "TL_DTHR", 0xA0 + 16;
+                 "TL_PB0", 0x80; "TL_PTHR", 0x80 + 38; "TL_PN", 256 - 64;
+                 "TL_SB0", 0xC0; "TL_STHR", 0xC0 + 12 ] in
+  let asm = String.concat "\n" (List.map (fun (n, v) -> Printf.sprintf "%s equ %d" n v) consts)
+            ^ "\n" ^ Gen.read (Filename.concat (Gen.find_runtime ()) "tzxload.asm") ^ "\n" ^ table in
+  let loader = (Zasm.assemble ~file:"tzxload" asm).Zasm.bytes in
+  (* a chunk: a turbo block, its pilot (longer for the first after the
+     labyrinth: its drawing takes a moment), no pause *)
+  let turbo pilot_n data =
+    let b = "\xFF" ^ data in
+    let b = b ^ String.make 1 (Char.chr (xor_all b)) in
+    "\x11" ^ le16 1600 ^ le16 450 ^ le16 500 ^ le16 430 ^ le16 860 ^ le16 pilot_n ^ "\x08" ^ le16 0
+    ^ le24 (String.length b) ^ b in
+  let pieces d = List.init (chunks d) (fun i -> String.sub d (i * ch) (min ch (String.length d - i * ch))) in
+  let first = ref true in
+  let turbos l ~maze = String.concat "" (List.concat_map (fun (_, _, _, d) ->
+      List.map (fun p -> let n = if maze && !first then (first := false; 5000) else 400 in turbo n p) (pieces d)) l) in
+  let info =
+    let e id t = String.make 1 (Char.chr id) ^ String.make 1 (Char.chr (String.length t)) ^ t in
+    let es = [ e 0x00 (String.capitalize_ascii name); e 0x01 "the MyNOS team"; e 0x03 "2026";
+               e 0x08 "Zeta's turbo loader: Ariadne's thread" ] in
+    let body = String.make 1 (Char.chr (List.length es)) ^ String.concat "" es in
+    "\x32" ^ le16 (String.length body) ^ body in
+  "ZXTape!\x1A\x01\x14" ^ info
+  ^ std 0x00 (header 0 (String.length prog) 10 (String.length prog)) 1000 ^ std 0xFF prog 1000
+  ^ std 0x00 (header 3 (String.length loader) 0x6000 0x8000) 1000 ^ std 0xFF loader 1000
+  ^ turbos screen ~maze:false ^ turbos after ~maze:true
+  ^ (String.concat "" (List.map (fun (_, _, _, d) ->
+       String.concat "" (List.mapi (fun i p -> turbo (if i = 0 then 6000 else 400) p) (pieces d))) last))
+
 let image_ext t = if String.length t >= 2 && String.sub t 0 2 = "zx" then ".z80" else ".rom"
 let image t (o : Gen.output) =
   if t = "zx128" then z80_snapshot_128 o else if image_ext t = ".z80" then z80_snapshot o else o.Gen.rom
@@ -519,7 +607,7 @@ let main () =
      | Some f -> f c rest
      | None -> prerr_endline ("zt " ^ c ^ ": in MyNOS, with the msx package (its emulator over emu/1)"); exit 2)
   | "build" :: rest ->
-    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" and tgt = ref "" and tape = ref false in
+    let out = ref "" and asm = ref "" and report = ref false and src = ref "" and sym = ref "" and tgt = ref "" and tape = ref "" in
     let rec opts = function
       | "-o" :: f :: r -> out := f; opts r
       | "--asm" :: f :: r -> asm := f; opts r
@@ -527,7 +615,8 @@ let main () =
       | "--target" :: t :: r -> tgt := t; opts r
       | "--report" :: r -> report := true; opts r
       | "--debug" :: r -> Check.debug := true; opts r
-      | "--tap" :: r -> tape := true; opts r
+      | "--tap" :: r -> tape := ".tap"; opts r
+      | "--tzx" :: r -> tape := ".tzx"; opts r
       | f :: r when f <> "" && f.[0] <> '-' && !src = "" -> src := f; opts r
       | [] -> ()
       | a :: _ -> prerr_endline ("zt: " ^ a ^ "?"); usage () in
@@ -543,10 +632,13 @@ let main () =
       else if !out <> "" then (match ours with t :: _ -> [ t ] | [] -> [ List.hd named ])
       else if ours = [] then [ List.hd named ] else ours in
     let many = List.length targets > 1 in
-    if !tape then List.iter (fun t -> if image_ext t <> ".z80" then (Printf.eprintf "zt: --tap: a tape for the Spectrum (zx48, zx128), not %s\n" t; exit 1)) targets;
-    let image_ext t = if !tape then ".tap" else image_ext t in
+    if !tape <> "" then List.iter (fun t -> if image_ext t <> ".z80" then (Printf.eprintf "zt: %s: a tape for the Spectrum (zx48, zx128), not %s\n" !tape t; exit 1)) targets;
+    let image_ext t = if !tape <> "" then !tape else image_ext t in
     let image t o =
-      if !tape then tap ~name:(Filename.remove_extension (Filename.basename !src)) ~m128:(t = "zx128") o else image t o in
+      let name = Filename.remove_extension (Filename.basename !src) in
+      if !tape = ".tap" then tap ~name ~m128:(t = "zx128") o
+      else if !tape = ".tzx" then tzx ~name ~m128:(t = "zx128") o
+      else image t o in
     List.iter (fun t ->
         let o = compile ~target:t !src in
         let suffix f = if many then Filename.remove_extension f ^ "-" ^ t ^ Filename.extension f else f in
