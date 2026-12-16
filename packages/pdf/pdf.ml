@@ -1,6 +1,7 @@
 (* pdf: a PDF reader, in a window.
 
      pdf [FILE] [PAGE]      FILE (from PAGE), or a file picker
+     pdf --info FILE, pdf --render FILE PAGE SCALE OUT: for Ariadne (below)
 
    The pages one under the other, as wide as the window at first. The wheel,
    the arrows, Page Up and Page Down (or Space) scroll; Home and End go to
@@ -85,6 +86,88 @@ let worker () =
             shared.wanted <- List.filter (fun x -> x <> j) shared.wanted
           end)
   done
+
+(* ---- without a window: for Ariadne (its PDF viewer) ----
+
+     pdf --info FILE                    what the file is: a line each,
+                                        fields split by tabs:
+       title TEXT
+       page W H                         each page's size, in points (turned)
+       link PAGE X Y W H uri URL        a link, its rectangle in points from
+       link PAGE X Y W H page N TOP     the page's top left; N from 1, TOP
+                                        the place on it (points, -1: none)
+     pdf --render FILE PAGE SCALE OUT   page PAGE (from 1) drawn at SCALE
+                                        pixels a point, as a BMP file OUT
+
+   Exit code 0, else 1 (the reason on the standard error). *)
+
+let clean s = String.map (fun c -> if c = '\t' || c = '\n' || c = '\r' then ' ' else c) s
+
+let info path =
+  let d = Doc.of_string (In_channel.with_open_bin path In_channel.input_all) in
+  let b = Buffer.create 1024 in
+  (match Doc.title d with Some t -> Printf.bprintf b "title\t%s\n" (clean t) | None -> ());
+  Array.iter (fun p -> let w, h = Doc.size p in Printf.bprintf b "page\t%g\t%g\n" w h) d.Doc.pages;
+  Array.iteri (fun i p ->
+      let m = Render.page_matrix p 1. in
+      List.iter (fun ((x0, y0, x1, y1), target) ->
+          let ax, ay = Path.apply m x0 y0 and bx, by = Path.apply m x1 y1 in
+          let x = Float.min ax bx and y = Float.min ay by
+          and w = Float.abs (bx -. ax) and h = Float.abs (by -. ay) in
+          match target with
+          | Doc.Uri u -> Printf.bprintf b "link\t%d\t%g\t%g\t%g\t%g\turi\t%s\n" (i + 1) x y w h (clean u)
+          | Doc.Internal (j, top) ->
+            let top = match top with
+              | Some t when j < Array.length d.Doc.pages ->
+                let (_, _, _, y1) = d.Doc.pages.(j).Doc.crop in Float.max 0. (y1 -. t)
+              | _ -> -1. in
+            Printf.bprintf b "link\t%d\t%g\t%g\t%g\t%g\tpage\t%d\t%g\n" (i + 1) x y w h (j + 1) top)
+        (try Doc.links d i with _ -> [])) d.Doc.pages;
+  print_string (Buffer.contents b)
+
+(* a canvas as a BMP file: 24 bits, rows from the bottom, each padded to 4 bytes *)
+let bmp (cv : Raster.canvas) =
+  let w = cv.Raster.w and h = cv.Raster.h in
+  let row = (3 * w + 3) land (lnot 3) in
+  let size = 54 + row * h in
+  let b = Bytes.make size '\000' in
+  let u16 o v = Bytes.set_uint16_le b o v and u32 o v = Bytes.set_int32_le b o (Int32.of_int v) in
+  Bytes.set b 0 'B'; Bytes.set b 1 'M';
+  u32 2 size; u32 10 54; u32 14 40; u32 18 w; u32 22 h; u16 26 1; u16 28 24; u32 34 (row * h);
+  u32 38 2835; u32 42 2835;
+  for y = 0 to h - 1 do
+    let o = 54 + (h - 1 - y) * row in
+    for x = 0 to w - 1 do
+      let c = Array.unsafe_get cv.Raster.px (y * w + x) in
+      Bytes.unsafe_set b (o + 3 * x) (Char.unsafe_chr (c land 0xFF));
+      Bytes.unsafe_set b (o + 3 * x + 1) (Char.unsafe_chr ((c lsr 8) land 0xFF));
+      Bytes.unsafe_set b (o + 3 * x + 2) (Char.unsafe_chr ((c lsr 16) land 0xFF))
+    done
+  done;
+  b
+
+let render path page scale out =
+  let d = Doc.of_string (In_channel.with_open_bin path In_channel.input_all) in
+  if page < 1 || page > Array.length d.Doc.pages then failwith (Printf.sprintf "no page %d" page);
+  let cv = Render.page (Render.new_cache ()) d (page - 1) scale in
+  let tmp = out ^ ".new" in
+  Out_channel.with_open_bin tmp (fun oc -> Out_channel.output_bytes oc (bmp cv));
+  Sys.rename tmp out
+
+let () =
+  let fail m = prerr_endline ("pdf: " ^ m); exit 1 in
+  let guard f = try f (); exit 0 with
+    | Pdffile.Damaged m -> fail m
+    | Sys_error m | Failure m -> fail m
+    | e -> fail (Printexc.to_string e) in
+  match List.tl (Array.to_list Sys.argv) with
+  | [ "--info"; f ] -> guard (fun () -> info f)
+  | [ "--render"; f; p; s; out ] ->
+    (match int_of_string_opt p, float_of_string_opt s with
+     | Some p, Some s when s > 0. && s <= 8. -> guard (fun () -> render f p s out)
+     | _ -> fail "--render FILE PAGE SCALE OUT")
+  | ("--info" | "--render") :: _ -> fail "--info FILE, or --render FILE PAGE SCALE OUT"
+  | _ -> ()
 
 (* ---- the reader ---- *)
 

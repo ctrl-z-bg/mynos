@@ -1276,9 +1276,46 @@ let source = {js|
   };
   const makeRectList = listInterface("DOMRectList");
   const makeFileList = listInterface("FileList");
-  const makePluginArray = listInterface("PluginArray", { namedItem() { return null; }, refresh() {} });
-  const makeMimeTypeArray = listInterface("MimeTypeArray", { namedItem() { return null; } });
-  opaqueInterface("Plugin"); opaqueInterface("MimeType");
+  const makePluginArray = listInterface("PluginArray", {
+    namedItem(n) { return this[$items].find(p => p.name === String(n)) ?? null; }, refresh() {} });
+  const makeMimeTypeArray = listInterface("MimeTypeArray", {
+    namedItem(n) { return this[$items].find(m => m.type === String(n)) ?? null; } });
+  const PluginI = opaqueInterface("Plugin"), MimeTypeI = opaqueInterface("MimeType");
+  // the PDF viewer's plugins and types (the HTML Standard's "PDF viewing
+  // support"): when Ariadne shows PDFs (the PDF reader installed), the
+  // five plugins every such browser lists, application/pdf and text/pdf;
+  // else none. Made once a window, the same objects each time
+  let pdfLists = null;
+  const pdfViewerSupported = () => { try { return D("pdfViewer")[0] === "1"; } catch (e) { return false; } };
+  const pdfObjects = () => {
+    if (pdfLists) return pdfLists;
+    if (!pdfViewerSupported()) return (pdfLists = { plugins: [], types: [] });
+    const ro = (o, k, v) => Object.defineProperty(o, k, { value: v, enumerable: false, configurable: true });
+    const plugins = ["PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "Microsoft Edge PDF Viewer", "WebKit built-in PDF"]
+      .map(name => { const p = Object.create(PluginI.prototype); ro(p, $items, name); return p; });
+    const types = ["application/pdf", "text/pdf"]
+      .map(type => { const m = Object.create(MimeTypeI.prototype); ro(m, $items, type); return m; });
+    plugins.forEach(p => {
+      types.forEach((m, i) => { Object.defineProperty(p, i, { value: m, enumerable: true, configurable: true }); ro(p, m[$items], m); });
+    });
+    return (pdfLists = { plugins, types });
+  };
+  const brand = (o, C) => { if (!(o instanceof C)) throw new TypeError("Illegal invocation"); return o; };
+  Object.defineProperties(PluginI.prototype, {
+    name: { configurable: true, enumerable: true, get() { return brand(this, PluginI)[$items]; } },
+    description: { configurable: true, enumerable: true, get() { brand(this, PluginI); return "Portable Document Format"; } },
+    filename: { configurable: true, enumerable: true, get() { brand(this, PluginI); return "internal-pdf-viewer"; } },
+    length: { configurable: true, enumerable: true, get() { brand(this, PluginI); return pdfObjects().types.length; } },
+    item: { configurable: true, enumerable: true, writable: true, value(i) { brand(this, PluginI); return pdfObjects().types[i >>> 0] ?? null; } },
+    namedItem: { configurable: true, enumerable: true, writable: true, value(n) { brand(this, PluginI); return pdfObjects().types.find(m => m[$items] === String(n)) ?? null; } },
+    [Symbol.iterator]: { configurable: true, writable: true, value() { return pdfObjects().types[Symbol.iterator](); } },
+  });
+  Object.defineProperties(MimeTypeI.prototype, {
+    type: { configurable: true, enumerable: true, get() { return brand(this, MimeTypeI)[$items]; } },
+    description: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return "Portable Document Format"; } },
+    suffixes: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return "pdf"; } },
+    enabledPlugin: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return pdfObjects().plugins[0]; } },
+  });
   const TextMetricsI = opaqueInterface("TextMetrics");
   const UserActivationI = opaqueInterface("UserActivation");
   const DOMStringMapI = opaqueInterface("DOMStringMap");
@@ -15710,7 +15747,8 @@ let source = {js|
   Object.defineProperty(g, "event", { configurable: true, enumerable: true, get() { return g[$currentEvent]; }, set(v) {} });
   // Navigator (the HTML Standard's): the compatibility values every browser
   // gives (appCodeName, appName, appVersion, product, productSub; vendor
-  // may be ""), the language, the platform, no plugins; sendBeacon: a POST
+  // may be ""), the language, the platform, the PDF viewer's plugins
+  // (above: none without the PDF reader); sendBeacon: a POST
   // sent after this run, its answer unread
   // (Ariadne's User-Agent, its requests': loader.ml's user_agent; the
   // processor, uname's)
@@ -15729,6 +15767,7 @@ let source = {js|
     write() { return Promise.reject(new g.DOMException("clipboard.write: only text", "NotAllowedError")); },
     read() { return Promise.reject(new g.DOMException("clipboard.read: only text", "NotAllowedError")); },
   });
+  let pluginArray = null, mimeTypeArray = null;
   class Navigator {
     get clipboard() { return asyncClipboard; }
     get userAgent() { return uaOf()[0]; }
@@ -15750,7 +15789,7 @@ let source = {js|
     get hardwareConcurrency() { return 1; }
     get maxTouchPoints() { return 0; }
     get webdriver() { return false; }
-    get pdfViewerEnabled() { return false; }
+    get pdfViewerEnabled() { return pdfViewerSupported(); }
     get doNotTrack() { return null; }
     // the user's activation (the HTML Standard's): clicked ever, and lately
     // Media Capabilities (W3C): decoding, as mediad does it (in software:
@@ -15762,8 +15801,24 @@ let source = {js|
       Object.defineProperties(u, { hasBeenActive: { value: a[0] === "1", enumerable: true }, isActive: { value: a[1] === "1", enumerable: true } });
       return u;
     }
-    get plugins() { return makePluginArray([]); }
-    get mimeTypes() { return makeMimeTypeArray([]); }
+    // (one PluginArray, one MimeTypeArray a window; their named
+    // properties not enumerable: LegacyUnenumerableNamedProperties)
+    get plugins() {
+      if (!pluginArray) {
+        const ps = pdfObjects().plugins;
+        pluginArray = makePluginArray(ps);
+        ps.forEach(p => Object.defineProperty(pluginArray, p.name, { value: p, enumerable: false, configurable: true }));
+      }
+      return pluginArray;
+    }
+    get mimeTypes() {
+      if (!mimeTypeArray) {
+        const ts = pdfObjects().types;
+        mimeTypeArray = makeMimeTypeArray(ts);
+        ts.forEach(m => Object.defineProperty(mimeTypeArray, m.type, { value: m, enumerable: false, configurable: true }));
+      }
+      return mimeTypeArray;
+    }
     javaEnabled() { return false; }
     sendBeacon(url, data) {
       const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
