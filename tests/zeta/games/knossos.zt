@@ -200,7 +200,7 @@
 # scenario: trap
 # Seed 1782's false lever, in room 38 (art/maze.py's): pulled, as above:
 # no gate rises, the floor opens under him, down he goes, a life lost.
-# frames: 440
+# frames: 600
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -209,7 +209,7 @@
 # poke: 250:f_Hero_wy:64
 # input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
 # expect peek: g_pulled 4
-# expect peek: g_dying 40
+# expect peek: g_dying 140
 # expect peek: g_lives 2
 # scenario: nolever
 # A gate going north, in room 46 (seed 9's): no lever there, nor one to
@@ -396,7 +396,7 @@
 # The last life lost: Theseus (one life left) put on room 4's spikes
 # (cell 2, 3, art/maze.py's), the room entered: lost in the labyrinth,
 # its picture.
-# frames: 240
+# frames: 400
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -419,7 +419,7 @@
 # poke: 160:f_Hero_wx:33
 # poke: 160:f_Hero_wy:49
 # input: 60:SPACE 66:
-# expect peek: g_dying 40
+# expect peek: g_dying 140
 # expect no peek: g_lives 2
 # scenario: back
 # Then, the message out and a while more: back at the door, a life less.
@@ -677,7 +677,7 @@ var st_z: u8[2]
 # stands dazed, stars over his head, the clock running on. (No RAM to
 # spare: ko the second it began, 0 none; the stars' picture in stars_t)
 const KO = 3
-const DYING = 40                            # steps he stands, fallen, his message out
+const DYING = 140                           # steps he stands, fallen, his message out (some 2.8 s: the owner's, 40 too quick to read it)
 # (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
 # first, under the higher). Slide 3: his side caught on a jamb or a
