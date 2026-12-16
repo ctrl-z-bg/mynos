@@ -73,7 +73,8 @@ static void pci(void)
 }
 
 /* hda.txt: each Intel HD Audio controller's codecs (mynos-gx3x.13): the
-   controller reset, the codecs that answer (STATESTS), each asked through
+   controller taken out of reset if it is in it (never reset: soundd may
+   be playing), the codecs that answer (STATESTS), each asked through
    the Immediate Command interface for its vendor and revision, its
    function groups and every widget of its audio one: the widget's type
    and capabilities, a pin's capabilities and configuration default (where
@@ -175,13 +176,15 @@ static void hda_probe(void)
           hda = bar == (unsigned long)bar ? mynos_mapPhysical((unsigned long)bar, 4) : NULL;
           if (!hda) { fprintf(f, "  its registers not mapped\n"); continue; }
           fprintf(f, "  GCAP %04x, version %u.%u, GCTL %08x, STATESTS %04x\n", hr16(0), hda[3], hda[2], hr32(8), hr16(0x0E));
-          hw32(8, hr32(8) & ~1u);                         /* reset: CRST 0, */
-          for (i = 0; i < 100 && (hr32(8) & 1); i++) mynos_sleep(1000);
-          mynos_sleep(1000);
-          hw32(8, hr32(8) | 1);                           /* then 1 */
-          for (i = 0; i < 100 && !(hr32(8) & 1); i++) mynos_sleep(1000);
-          mynos_sleep(10000);                             /* (the codecs say they are there: 521 us) */
-          fprintf(f, "  after the reset: GCTL %08x, STATESTS %04x\n", hr32(8), hr16(0x0E));
+          /* out of reset already (soundd's, or the firmware's): only
+             asked, never reset (a reset took soundd's stream and the
+             codec's paths away: the Y11 silent, 12-16) */
+          if (!(hr32(8) & 1)) {
+            hw32(8, hr32(8) | 1);                         /* CRST 1 */
+            for (i = 0; i < 100 && !(hr32(8) & 1); i++) mynos_sleep(1000);
+            mynos_sleep(10000);                           /* (the codecs say they are there: 521 us) */
+            fprintf(f, "  out of reset: GCTL %08x, STATESTS %04x\n", hr32(8), hr16(0x0E));
+          }
           for (i = 0; i < 15; i++)
             if (hr16(0x0E) & (1u << i)) hda_codec(f, (int)i);
           n++;

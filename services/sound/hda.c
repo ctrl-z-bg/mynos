@@ -237,6 +237,12 @@ static int setup_codec(char * what, int len)
       }
     }
   }
+  /* EAPD on at every pin that has it, ours or not: a Realtek's EAPD pin,
+     an external amplifier's enable, follows pin 14's (Linux's
+     alc_auto_setup_eapd: 0x14, 0x15); the Y11's speaker is on pin 1b,
+     which has none */
+  for (k = 0; k < wcount; k++)
+    if (wd[k].type == 4 && (wd[k].pincaps & 0x10000)) verb(wfirst + k, 0x70C, 2);
   for (i = 0; i < nouts; i++) {
     set_path(&outs[i].p);
     pin_out(&outs[i], 1);
@@ -253,6 +259,8 @@ static int setup_codec(char * what, int len)
 }
 
 /* ---- the controller and its stream ---- */
+
+static void stream_start(void);
 
 static int find_controller(int * bus, int * dev, int * fn)
 {
@@ -321,6 +329,15 @@ int hda_open(char * what, int len)
   }
   iss = (r16(0x00) >> 8) & 0xF;
   sd = 0x80 + iss * 0x20;                       /* the first output stream */
+  stream_start();
+  hda_tick();
+  return 1;
+}
+
+/* the stream: reset, set up (our buffers' list), run */
+static void stream_start(void)
+{
+  int i;
   w8(sd, r8(sd) | 1);                           /* SRST */
   for (i = 0; i < 100 && !(r8(sd) & 1); i++) mynos_sleep(100);
   w8(sd, r8(sd) & ~1u);
@@ -332,10 +349,9 @@ int hda_open(char * what, int len)
   w32(sd + 0x18, (unsigned int)(bufs_phys + NBUF * BUF_BYTES));
   w32(sd + 0x1C, (unsigned int)((unsigned long long)(bufs_phys + NBUF * BUF_BYTES) >> 32));
   w8(sd + 3, 0x1C);                             /* (its status bits cleared) */
+  w32(0x38, r32(0x38) & ~(1u << (sd - 0x80) / 0x20));   /* SSYNC: ours not held */
   __sync_synchronize();
   w8(sd, r8(sd) | 2);                           /* RUN */
-  hda_tick();
-  return 1;
 }
 
 int hda_current(void)
@@ -354,11 +370,57 @@ void hda_put(int h, const short * pcm)
   __sync_synchronize();
 }
 
+/* what the controller and the codec are at, in the log: the stream
+   (control, status, position), each output's path read back (power
+   state; amplifiers' gain and mute; a pin's control and EAPD) */
+static void report(const char * when)
+{
+  char line[400];
+  int i, j, at;
+  mynos_log("soundd: HD Audio %s: GCTL %08x, stream %02x: CTL %06x STS %02x LPIB %u, SSYNC %08x\n", when,
+            r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), r32(sd + 4), r32(0x38));
+  for (i = 0; i < nouts; i++) {
+    const struct path * p = &outs[i].p;
+    at = snprintf(line, sizeof line, "soundd:   output %d:", i);
+    for (j = 0; j < p->n && at < (int)sizeof line - 80; j++) {
+      int nid = p->node[j];
+      struct w * x = widget(nid);
+      at += snprintf(line + at, sizeof line - at, " %02x[D%u", nid, verb(nid, 0xF05, 0) & 0xF);
+      if (x->caps & 4) at += snprintf(line + at, sizeof line - at, " out %02x", verb(nid, 0xB, 0xA000) & 0xFF);
+      if ((x->caps & 2) && j + 1 < p->n) at += snprintf(line + at, sizeof line - at, " in%d %02x", p->sel[j], verb(nid, 0xB, 0x2000 | p->sel[j]) & 0xFF);
+      if (x->type == 4) at += snprintf(line + at, sizeof line - at, " ctl %02x eapd %x sense %08x", verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF, verb(nid, 0xF09, 0));
+      if (x->type == 0) at += snprintf(line + at, sizeof line - at, " stream %02x fmt %04x", verb(nid, 0xF06, 0) & 0xFF, verb(nid, 0xA, 0) & 0xFFFF);
+      at += snprintf(line + at, sizeof line - at, "]");
+    }
+    mynos_log("%s\n", line);
+  }
+}
+
 void hda_tick(void)
 {
-  static int ticks, plugged = -1;
+  static int ticks, plugged = -1, reports;
   int now, i;
-  if (hp_jack < 0 || (ticks++ % 50)) return;    /* (every 50 calls: half a second at 10 ms) */
+  if (!r || (ticks++ % 50)) return;             /* (every 50 calls: half a second at 10 ms) */
+  if (!(r8(sd) & 2) || !(r32(0x08) & 1)) {      /* our stream stopped: the controller reset under us */
+    mynos_log("soundd: HD Audio's stream stopped (GCTL %08x, CTL %02x): set up again\n", r32(0x08), r8(sd));
+    report("stopped");
+    if (!(r32(0x08) & 1)) {
+      w32(0x08, r32(0x08) | 1);
+      for (i = 0; i < 100 && !(r32(0x08) & 1); i++) mynos_sleep(1000);
+      mynos_sleep(10000);
+    }
+    {
+      char what[160];
+      setup_codec(what, sizeof what);
+    }
+    stream_start();
+    plugged = -1;
+  }
+  if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */
+    reports++;
+    report(reports == 1 ? "at 2 s" : "at 30 s");
+  }
+  if (hp_jack < 0) return;
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
   if (now == plugged) return;
   plugged = now;
