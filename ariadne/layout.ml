@@ -191,6 +191,10 @@ and pins = { pitems : int array; phits : int array; pfrags : int array; plinks :
    offsets it was laid out at *)
 and scroller = { snode : Dom.node; spx : int; spy : int; spw : int; sph : int; sext_w : int; sext_h : int;
                  sxs : bool; sys : bool; sleft : int; stop : int;
+                 (* (sxs, sys: the axes it scrolls in, a script's scroll
+                    too: overflow auto, scroll or hidden; uxs, uys: the
+                    user's, the wheel's and the keys': not hidden) *)
+                 uxs : bool; uys : bool;
                  sbar : bool (* its scrollbar shown: not scrollbar-width: none *) }
 
 (* a float's margin box, in page coordinates *)
@@ -3322,10 +3326,17 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
   let clips = st.overflow_clip && not (viewports_overflow o n st) in
-  let scroller = (st.scroll_x || st.scroll_y) && clips && repl = None in
+  (* (overflow: hidden is a scroll container too, CSS Overflow 3: a
+     script's to scroll, not the user's; one only once a script scrolled
+     it, as most such boxes never are: no scrollable overflow measured for
+     them) *)
+  let hidden_x = st.overflow_xy land 3 = 1 and hidden_y = (st.overflow_xy lsr 2) land 3 = 1 in
+  let axis_x = st.scroll_x || hidden_x and axis_y = st.scroll_y || hidden_y in
+  let scroller = (st.scroll_x || st.scroll_y || ((hidden_x || hidden_y) && o.scroll_of n.id <> (0, 0)))
+                 && clips && repl = None in
   (* a scroll container's content: laid out moved by its offsets *)
   let sleft, stop = if scroller then o.scroll_of n.id else (0, 0) in
-  let sleft = if st.scroll_x then sleft else 0 and stop = if st.scroll_y then stop else 0 in
+  let sleft = if axis_x then sleft else 0 and stop = if axis_y then stop else 0 in
   if clips && o.dry = 0 then begin
     let x0 = bx + b 3 and x1 = bx + bw - b 1 in
     let y0, y1 = match definite_h, st.max_height with
@@ -3411,7 +3422,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       for i = hits_before to Buf.length o.hits_ - 1 do see (Buf.get o.hits_ i) done;
       for i = frags_before to Buf.length o.frags_ - 1 do see (Buf.get o.frags_ i) done;
       o.scrollers_ <- (n.id, { snode = n; spx = px0; spy = py0; spw = pw; sph = ph; sext_w = max pw !right;
-                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop;
+                              sext_h = max ph !bottom; sxs = axis_x; sys = axis_y; uxs = st.scroll_x; uys = st.scroll_y; sleft; stop;
                               sbar = (match List.assoc_opt "scrollbar-width" st.extra with
                                   | Some v -> not (List.exists (function Css.Tok (Css.Ident k) -> String.lowercase_ascii k = "none" | _ -> false) v)
                                   | None -> true) })
@@ -5971,6 +5982,15 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
       | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ | Round _ -> m
       | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)), i + 1) (total, 0) o.items_ |> fst in
+  (* (and every box, one that paints nothing too: an empty positioned
+     wrapper of a set height, CSS Overflow 3's scrollable overflow; within
+     the overflow clip it is in) *)
+  let pinned_hit = Array.make (Buf.length o.hits_) false in
+  List.iter (fun (a, b) -> Array.fill pinned_hit a.mh (max 0 (b.mh - a.mh)) true) !fixed;
+  let bottom = Buf.fold_left (fun (m, i) (hb : hit) ->
+      ((if pinned_hit.(i) || hb.htext <> None then m
+        else let y1 = hb.hy + hb.hh in max m (match hb.hclip with Some (_, _, _, c1) -> min y1 c1 | None -> y1)), i + 1))
+      (bottom, 0) o.hits_ |> fst in
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)

@@ -655,6 +655,21 @@ let sources () =
    let bar id = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some id then Some sc.sbar else None) page.scrollers in
    check "layout: scrollbar-width: none and ::-webkit-scrollbar's display: none hide a scroll container's bar"
      (bar "a" = Some true && bar "b" = Some false && bar "c" = Some false && bar "q" = None));
+  (* overflow: hidden, a scroll container (CSS Overflow 3) once a script
+     scrolled it: its content moved, its axes a script's, not the user's
+     (no wheel, no bar); overflow-x: hidden with overflow-y: auto, the
+     user's in y alone *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=h style="overflow:hidden;width:100px;height:50px"><p id=p style="margin:0;width:300px;height:200px">x</div><div id=m style="overflow-x:hidden;overflow-y:auto;width:100px;height:50px"><p style="margin:0;width:300px;height:200px">y</div><div id=u style="overflow:hidden;width:100px;height:50px"><p style="height:200px">z</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let id_of k = match Dom.find (fun n -> Dom.attr n "id" = Some k) doc with Some n -> n.Dom.id | None -> -1 in
+   let scroll_of i = if i = id_of "h" || i = id_of "m" then (20, 30) else (0, 0) in
+   let page = Layout.layout ~scroll_of ~width:800 ~height:600 st doc in
+   let sc k = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some k then Some sc else None) page.scrollers in
+   let p_y = Array.to_list page.hits |> List.find_map (fun (h : Layout.hit) -> if Dom.attr h.hnode "id" = Some "p" then Some h.hy else None) in
+   let ok = (match sc "h" with Some s -> s.sxs && s.sys && not s.uxs && not s.uys && s.stop = 30 && s.sleft = 20 | None -> false)
+            && (match sc "m" with Some s -> s.sxs && s.sys && not s.uxs && s.uys && s.sleft = 20 | None -> false)
+            && sc "u" = None && p_y = Some (-30) in
+   check "layout: overflow: hidden, a script's scroll container" ok);
   (* a stretched grid item within its max-height and min-height (CSS Box
      Alignment 3 6.1): an aside of max-height 420px, overflow auto, beside
      a taller main column, a scroll container of 420px, not its row's
