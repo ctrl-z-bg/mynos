@@ -1129,8 +1129,7 @@ proc new_game() bank 0:
 # kept, the instructions under it; after a game, the Title draws it again
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
-    music volume 12 channel 1               # the tune as at the entrance (nearness)
-    music volume 12 channel 2
+    music volume 12 channel 1               # the tune as at the entrance (nearness; channel 2 in credits())
     color light_yellow on black
     text center 13, "KNOSSOS"
     color white on black
@@ -1145,6 +1144,7 @@ proc title_text() bank 0:
 # the credits, bottom right, white (as PRESS SPACE after them) (in the
 # home: banks 0 and 4 full; the font: capitals)
 proc credits():
+    music volume 12 channel 2               # (the title's mix, its other half: bank 0 full)
     color white on black
     text 15, 23, "BY THE MYNOS TEAM"
 

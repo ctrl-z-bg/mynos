@@ -591,13 +591,14 @@ proc furnish(r: u8, put: bool) bank 0:
             alt_y = QUART[c >> 2]
             if put: palace.set(alt_x, alt_y, 0, ALTAR)
     # larnakes, up to three, some stacked (none right behind another, nor
-    # right before one: its labrys in sight)
+    # right before one: its labrys in sight); the first, the labrys's, never
+    # (two high, 24 units: a jump reaches 20; the owner's playtest)
     n = rand(5)
     if n > 1: n -= 1
     for i in 0 .. n:
         let c: u8 = free(shade | near)
         let z: u8 = 0
-        if rand(10) < 3: z = 1
+        if rand(10) < 3 and top_x != 255: z = 1
         if c != 255:
             marks(c, 42)
             if put:
