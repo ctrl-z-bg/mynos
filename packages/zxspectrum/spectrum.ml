@@ -156,7 +156,10 @@ let make_bus t_ref alias mem =
     if t.m128 && port land 0xC003 = 0xC001 then Ay8910.read t.ay
     else if port land 1 = 0 then
       (Keyboard.read t.kb (port lsr 8) land Keyboard.read t.kq (port lsr 8) land Keyboard.read t.kp (port lsr 8))
-      lor 0xA0 lor (if t.ear_out <> 0 then 0x40 else 0)
+      lor 0xA0
+      lor (match t.tape with
+           | Some tp when Tape.playing tp -> if Tape.level tp then 0x40 else 0   (* EAR: the tape's signal *)
+           | _ -> if t.ear_out <> 0 then 0x40 else 0)
     else if port land 0xFF = 0x1F then t.kempston
     else
       (* the floating bus: the IN's read, ~8 T-states into it *)
@@ -356,6 +359,7 @@ let render t =
    brings it) *)
 let one t =
   let z = t.z in
+  let ft0 = t.ft in
   let n = if not t.int_taken && t.ft < t.ilen then Z80.interrupt z 0xFF else 0 in
   if n > 0 then begin
     t.int_taken <- true; t.ft <- t.ft + n;
@@ -368,7 +372,9 @@ let one t =
      then t.ft <- t.ft + 10
      else t.ft <- t.ft + Z80.step z
    | _ -> t.ft <- t.ft + Z80.step z
-  end
+  end;
+  (* the tape on, as long (its signal read by the next IN) *)
+  match t.tape with Some tp -> Tape.advance tp (t.ft - ft0) | None -> ()
 
 let run_fast t =
   (match t.rzx with
@@ -536,15 +542,15 @@ and load_file_data t name ext data =
     let im = Snapshot.read_z80 data t.z in
     put_image t im;
     Printf.sprintf "snapshot %s (.z80%s)" name (if im.m128 then ", 128K" else "")
-  | ".tap" ->
-    let tape = Tape.of_string data in
+  | ".tap" | ".tzx" ->
+    let tape = if ext = ".tzx" then Tape.of_tzx ~m128:t.m128 data else Tape.of_string data in
     reset t;
     t.tape <- Some tape;
     (* the ROM ready (its tests of memory, its message), then LOAD ""; a
        128K's menu: its first entry, the Tape Loader *)
     queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else "J SS+P SS+P ENTER"));
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
-  | e -> failwith ("not a .sna, .z80, .szx, .rzx or .tap: " ^ e)
+  | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
 let load t file = load_data t (Filename.basename file) (ext file) (read_file file)
 

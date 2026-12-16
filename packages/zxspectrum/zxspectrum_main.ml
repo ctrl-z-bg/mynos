@@ -4,7 +4,7 @@
    (doc/decisions/retro-emulators.md); the window, the service and the
    command line are Emu_frontend's.
 
-     zxspectrum [FILE|GAME]               a window; FILE a .tap, .sna or .z80
+     zxspectrum [FILE|GAME]               a window; FILE a .tap, .tzx, .sna or .z80
      zx128 [FILE|GAME]                    the same, a 128K (its ROMs, banks, AY)
      zxspectrum --headless [FILE|GAME]    no window: the machine and its service
      zxspectrum --bench N [--no-service] [FILE|GAME]
@@ -68,7 +68,7 @@ module Machine (P : sig val m128 : bool end) = struct
   let width = Ula.width
   let height = Ula.height
   let x_scale = 2
-  let game_exts = [ ".tap"; ".z80"; ".sna" ]
+  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna" ]
 
   let create () =
     let names = if P.m128 then [ "128-0.rom"; "128-1.rom" ] else [ "48.rom" ] in
