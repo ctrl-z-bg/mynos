@@ -338,8 +338,9 @@ void igfx_cursor_hide(void)
 static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
 /* (PROBE, the Y11's underrun: /home/user/igfxvideo's first word: "desktop",
    only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
-   desktop's own picture through the scaler at the video's rectangle; each
-   checked, told and undone. Else, or empty: the video) */
+   desktop's own picture through the scaler at the video's rectangle;
+   "nv12", the video's switch; "all", the three in turn at one video; each
+   checked, told and undone, then no layers. Else, or empty: the video) */
 static int vid_diag;
 static int vid_w, vid_h;                           /* the screen */
 static volatile unsigned long * vid_gtt;           /* the GTT's pages of the slots */
@@ -495,7 +496,7 @@ static void vid_off(const char * why)
 
 /* the switch: the desktop to plane 2 (alpha per pixel), the video on plane
    1; checked two frames later. 0, or -1 (undone) */
-static int vid_start(unsigned int y)
+static int vid_try(int mode, unsigned int y)
 {
   unsigned int live1, live2, iir;
   vid_read_plane(0, &sv1);
@@ -514,14 +515,14 @@ static int vid_start(unsigned int y)
   wr(P2(PLANE_CTL(pipe)), sv1.ctl);
   wr(P2(PLANE_SURF(pipe)), sv1.surf);
   wr(BOTTOM_COLOR(pipe), sv_bottom & 0xC0000000u);  /* black under them */
-  if (vid_diag == 1) {                             /* (PROBE: plane 1 off) */
+  if (mode == 1) {                                 /* (PROBE: plane 1 off) */
     int l;
     for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l), 0);
     wr(PLANE_WM_TRANS(pipe), 0);
     wr(PLANE_BUF_CFG(pipe), 0); wr(PLANE_NV12_BUF_CFG(pipe), 0);
     wr(PLANE_CTL(pipe), 0); wr(PLANE_SURF(pipe), 0);
     y = 0;
-  } else if (vid_diag == 2) {                      /* (PROBE: plane 1 RGB, the desktop's, scaled 1:1) */
+  } else if (mode == 2) {                          /* (PROBE: plane 1 RGB, the desktop's, scaled 1:1) */
     unsigned int hs = 1u << 16, vs = 1u << 16;
     wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 2u << 25);
     wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16);
@@ -557,13 +558,12 @@ static int vid_start(unsigned int y)
   live2 = rd(P2(PLANE_SURFLIVE(pipe))) & ~0xFFFu;
   iir = rd(DE_PIPE_IIR(pipe));
   wr(DE_PIPE_IMR(pipe), sv_imr);
-  if (vid_diag) {                                  /* (PROBE: told, undone) */
+  if (mode) {                                      /* (PROBE: told, undone) */
     say("video: PROBE %s: plane 1 %08x (expected %08x), plane 2 %08x (the desktop %08x), pipe IIR after the switch %08x: %s\n",
-        vid_diag == 1 ? "desktop on plane 2, plane 1 off" : "plane 1 RGB through the scaler, the desktop on plane 2",
+        mode == 1 ? "desktop on plane 2, plane 1 off" : mode == 2 ? "plane 1 RGB through the scaler, the desktop on plane 2"
+                  : "plane 1 the video NV12 through the scaler, the desktop on plane 2",
         live1, y, live2, sv1.surf, iir, iir & UNDERRUN ? "AN UNDERRUN" : "no underrun");
     vid_off("the probe's check done");
-    vid_ok = 0;
-    vl_use(NULL);
     return -1;
   }
   if (live1 == y && live2 == (sv1.surf & ~0xFFFu) && !(iir & (UNDERRUN | FAULT_P1 | FAULT_P2))) {
@@ -575,6 +575,22 @@ static int vid_start(unsigned int y)
       live1, y, live2, sv1.surf, iir);
   mynos_log("displayd: Intel's planes did not show the video right: undone, no video layers\n");
   vid_off("its check failed");
+  vid_ok = 0;
+  vl_use(NULL);
+  return -1;
+}
+
+/* the switch, or (PROBE) its parts tried in turn, each undone; then no
+   layers (the video drawn by the window) */
+static int vid_start(unsigned int y)
+{
+  int m;
+  if (!vid_diag) return vid_try(0, y);
+  for (m = vid_diag == 4 ? 1 : vid_diag; m <= (vid_diag == 4 ? 3 : vid_diag); m++) {
+    if (m == 3 && !(y = vid_map(&vl.p))) { say("video: PROBE: its picture not mapped\n"); break; }
+    vid_try(m, y);
+    next_frame();
+  }
   vid_ok = 0;
   vl_use(NULL);
   return -1;
@@ -631,7 +647,7 @@ static void vid_init(int w, int h)
     FILE * f = fopen("/home/user/igfxvideo", "r");
     char word[16] = "";
     if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
-    vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : 0;
+    vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : !strcmp(word, "nv12") ? 3 : !strcmp(word, "all") ? 4 : 0;
     if (vid_diag) say("video: PROBE mode \"%s\": the switch tried in part, then undone\n", word);
   }
   if (rd(FBC_CTL) & 0x80000000u) { say("video: frame buffer compression on: no video layers\n"); return; }
