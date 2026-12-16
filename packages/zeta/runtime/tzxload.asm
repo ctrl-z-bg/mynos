@@ -15,7 +15,9 @@
 ; nothing. The edges read as the ROM's own method (a count while the level
 ; holds, the border striped at each edge: red and black), its own code.
 ;
-; From zt: TL_M128; TL_CH (a chunk's bytes); TL_K (the chunks after the
+; From zt: TL_M128; TL_R, TL_BLOCK, TL_CORE_LEN (tzxcore.asm, the tape's
+; reading: where it runs, its entry, its bytes); TL_BUF, TL_BUFN (the
+; program's bytes at TL_R, loaded aside, put there last); TL_CH (a chunk's bytes); TL_K (the chunks after the
 ; labyrinth); TL_PAST, TL_PASTA, TL_PASTN (the RAM past the program
 ; cleared: from TL_PASTA, TL_PASTN + 1 bytes); TL_CLS (no loading
 ; screen: cleared at the end); TL_ATTR (the attribute under the picture);
@@ -36,7 +38,11 @@ TL_DOOR  equ 9 * 32                     ; the door, in the left wall
     org 0x6000
 tl_start:
     di
-    ld sp,0x5FF0
+    ld sp,TL_SP                         ; (TL_R + 0x100; 0 on the 48K: its pushes at 0xFFFF down)
+    ld hl,tl_core                       ; the tape's reading, where nothing slows it
+    ld de,TL_R
+    ld bc,TL_CORE_LEN
+    ldir
     if TL_M128
     ld a,0x10
     ld bc,0x7FFD
@@ -131,7 +137,7 @@ tl_chunk:
     ld hl,0
 tl_more:
     ld (tl_rest),hl
-    call tl_block
+    call TL_BLOCK
     jp nc,tl_fail
     call tl_step
     jr tl_chunk
@@ -141,110 +147,76 @@ tl_chunks_end:
 
 ; a tape error: the border red, the machine stopped (rewind, and load again)
 tl_fail:
+    if TL_DEBUG
+    ; (a debugging build: the state shown at the screen's bottom row,
+    ; each byte a pixel row 8 wide, white: IX, DE, B, H, L, C, the table
+    ; entry's address, the bytes left of it)
+    ld (tl_dbg),ix
+    ld (tl_dbg + 2),de
+    ld a,b
+    ld (tl_dbg + 4),a
+    ld a,h
+    ld (tl_dbg + 5),a
+    ld a,l
+    ld (tl_dbg + 6),a
+    ld a,c
+    ld (tl_dbg + 7),a
+    ld hl,(tl_tbl)
+    ld (tl_dbg + 8),hl
+    ld hl,(tl_rest)
+    ld (tl_dbg + 10),hl
+    ld hl,tl_dbg
+    ld de,0x50E0
+    ld b,12
+tl_fd1:
+    ld a,(hl)
+    push de
+    push bc
+    ld b,8
+tl_fd2:
+    ld (de),a
+    inc d
+    djnz tl_fd2
+    pop bc
+    pop de
+    inc e
+    inc e
+    inc hl
+    djnz tl_fd1
+    ld hl,0x5AE0
+    ld b,32
+tl_fd3:
+    ld (hl),0x47
+    inc hl
+    djnz tl_fd3
+    ; the counts' tallies (0x7200, 256 bytes) on row 22: line l its 32 from l * 32
+    ld hl,0x7200
+    ld de,0x50C0
+    ld c,8
+tl_fd4:
+    push de
+    ld b,32
+tl_fd5:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc e
+    djnz tl_fd5
+    pop de
+    inc d
+    dec c
+    jr nz,tl_fd4
+    ld hl,0x5AC0
+    ld b,32
+tl_fd6:
+    ld (hl),0x47
+    inc hl
+    djnz tl_fd6
+    endif
+tl_fail1:
     ld a,2
     out (0xFE),a
-    jr tl_fail
-
-; ---- the tape ----
-
-; a chunk: its pilot, its sync, the flag, DE bytes to IX, the XOR; carry
-; set if all went well
-tl_block:
-    ld a,0x7F
-    in a,(0xFE)
-    rra
-    and 0x20
-    ld c,a                              ; the level now (bit 5), the border black
-tl_pilot:
-    ld h,TL_PN
-tl_p1:
-    ld b,TL_PB0
-    call tl_edge2
-    jr nc,tl_pilot
-    ld a,TL_PTHR
-    cp b
-    jr nc,tl_pilot                      ; a pair too short: not the pilot
-    inc h
-    jr nz,tl_p1
-tl_sync:
-    ld b,TL_SB0
-    call tl_edge1
-    jr nc,tl_pilot
-    ld a,TL_STHR
-    cp b
-    jr c,tl_sync                        ; a long half: the pilot still
-    ld b,TL_SB0
-    call tl_edge1                       ; the sync's second half
-    jr nc,tl_pilot
-    call tl_byte                        ; the flag
-    ret nc
-    ld a,l
-    cp 0xFF
-    jr nz,tl_bad
-    ld h,l
-tl_bytes:
-    call tl_byte
-    ret nc
-    ld (ix+0),l
-    ld a,h
-    xor l
-    ld h,a
-    inc ix
-    dec de
-    ld a,d
-    or e
-    jr nz,tl_bytes
-    call tl_byte                        ; the XOR
-    ret nc
-    ld a,h
-    xor l
-    jr nz,tl_bad
-    scf
-    ret
-tl_bad:
-    and a
-    ret
-
-; a byte into L, its bits each two edges: a long pair a 1
-tl_byte:
-    ld l,1
-tl_by:
-    ld b,TL_DB0
-    call tl_edge2
-    ret nc
-    ld a,TL_DTHR
-    cp b
-    rl l
-    jr nc,tl_by
-    ret                                 ; (the carry: the 1 put in first, out)
-
-; two edges, or one: B counted up while the level holds, from where it
-; is (0: too long, no carry); C's bit 5 the level, its bit 1 the border's
-tl_edge2:
-    call tl_edge1
-    ret nc
-tl_edge1:
-    ld a,TL_D
-tl_e_d:
-    dec a
-    jr nz,tl_e_d
-    and a
-tl_e_s:
-    inc b
-    ret z
-    ld a,0x7F
-    in a,(0xFE)
-    rra
-    xor c
-    and 0x20
-    jr z,tl_e_s
-    ld a,c
-    xor 0x22                            ; the level the other, the border red or black
-    ld c,a
-    and 7
-    out (0xFE),a
-    scf
-    ret
+    jr tl_fail1
 
 ; ---- the labyrinth ----
 
@@ -856,6 +828,12 @@ tl_go:
     ldir
     jp 0x5B00
 tl_tail:
+    if TL_BUFN
+    ld hl,TL_BUF                        ; the program's bytes where the tape's reading was
+    ld de,TL_R
+    ld bc,TL_BUFN
+    ldir
+    endif
     ld hl,0x5C00
     ld de,0x5C01
     ld bc,0x23FF
@@ -889,4 +867,5 @@ tl_nbp:  dw 0
 tl_nb:   ds 8, 0
 tl_qh:   dw 0
 tl_qt:   dw 0
-tl_table:
+tl_dbg:  ds 12, 0
+; (then zt's: tl_core, the tape's reading's bytes; tl_table)

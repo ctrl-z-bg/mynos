@@ -466,7 +466,17 @@ let tzx ~name ~m128 (o : Gen.output) =
   let screen = if first = "" then [] else top first in
   (* with title: its picture last, over the loading one, the thread done *)
   let last = if !Check.loading_tape <> "" then top ls else [] in
-  let after = ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
+  (* the tape's reading runs at win (tzxcore.asm: memory never contended,
+     the stack beside it); the program's bytes there load aside (buf)
+     and are put there last *)
+  let win = if m128 then 0xBF00 else 0xFF00 and buf = 0x7100 in
+  let cut a b = let a = max 0 (min len a) and b = max 0 (min len b) in String.sub rom a (b - a) in
+  let pg = if m128 then 0x10 else -1 in
+  let below = cut 0 (win - 0x8000) and aside = cut (win - 0x8000) (win - 0x8000 + 0x100)
+  and above = cut (win - 0x8000 + 0x100) len in
+  let home = (pg, false, 0x8000, below) :: (if aside = "" then [] else [ (pg, false, buf, aside) ])
+             @ (if above = "" then [] else [ (pg, false, win + 0x100, above) ]) in
+  let after = home @ banks in
   let ch = 1024 in
   let chunks d = (String.length d + ch - 1) / ch in
   let k = List.fold_left (fun n (_, _, _, d) -> n + chunks d) 0 after in
@@ -476,26 +486,46 @@ let tzx ~name ~m128 (o : Gen.output) =
                                    @ List.map entry last @ [ "    db 0xFE"; "" ]) in
   let top = if bank0 then 0x4000 else 0x8000 in
   let attr = if ls = "" then 0 else Char.code ls.[6144 + 12 * 32] in
-  let consts = [ "TL_M128", (if m128 then 1 else 0); "TL_CH", ch; "TL_K", max 1 k;
-                 "TL_PAST", (if len < top then 1 else 0); "TL_PASTA", 0x8000 + len; "TL_PASTN", max 0 (top - 1 - len);
-                 "TL_CLS", (if ls = "" then 1 else 0); "TL_ATTR", attr;
-                 "TL_D", 4; "TL_DB0", 0xA0; "TL_DTHR", 0xA0 + 16;
+  let timing = [ "TL_D", 4; "TL_DB0", 0xA0; "TL_DTHR", 0xA0 + 16;
                  "TL_PB0", 0x80; "TL_PTHR", 0x80 + 38; "TL_PN", 256 - 64;
                  "TL_SB0", 0xC0; "TL_STHR", 0xC0 + 12 ] in
-  let asm = String.concat "\n" (List.map (fun (n, v) -> Printf.sprintf "%s equ %d" n v) consts)
-            ^ "\n" ^ Gen.read (Filename.concat (Gen.find_runtime ()) "tzxload.asm") ^ "\n" ^ table in
+  let equs l = String.concat "\n" (List.map (fun (n, v) -> Printf.sprintf "%s equ %d" n v) l) in
+  let rt f = Gen.read (Filename.concat (Gen.find_runtime ()) f) in
+  (* ZT_TZX_DEBUG: a loader that shows its state at a tape error (the
+     screen's bottom rows: where it was, the odd counts of the chunk's
+     bits, each with its number; mynos-4zav.57, read off Fuse's screen) *)
+  let debug = [ "TL_DEBUG", (if Sys.getenv_opt "ZT_TZX_DEBUG" <> None then 1 else 0) ] in
+  let core = Zasm.assemble ~file:"tzxcore" (equs (timing @ debug) ^ Printf.sprintf "\n    org 0x%04X\n" win ^ rt "tzxcore.asm") in
+  let block = List.assoc "tl_block" core.Zasm.symbols in
+  let consts = timing @ [ "TL_M128", (if m128 then 1 else 0); "TL_CH", ch; "TL_K", max 1 k;
+                 "TL_R", win; "TL_SP", (win + 0x100) land 0xFFFF; "TL_BLOCK", block; "TL_CORE_LEN", String.length core.Zasm.bytes;
+                 "TL_BUF", buf; "TL_BUFN", String.length aside;
+                 "TL_PAST", (if len < top then 1 else 0); "TL_PASTA", 0x8000 + len; "TL_PASTN", max 0 (top - 1 - len);
+                 "TL_CLS", (if ls = "" then 1 else 0); "TL_ATTR", attr ] @ debug in
+  let db s = String.concat "\n" (List.init ((String.length s + 15) / 16) (fun i ->
+      "    db " ^ String.concat ", " (List.init (min 16 (String.length s - 16 * i)) (fun j -> string_of_int (Char.code s.[16 * i + j]))))) in
+  let asm = equs consts ^ "\n" ^ rt "tzxload.asm" ^ "\ntl_core:\n" ^ db core.Zasm.bytes ^ "\ntl_table:\n" ^ table in
   let loader = (Zasm.assemble ~file:"tzxload" asm).Zasm.bytes in
   (* a chunk: a turbo block, its pilot (longer for the first after the
-     labyrinth: its drawing takes a moment), no pause *)
+     labyrinth: its drawing takes a moment), a pause of 1 ms (its last
+     bit's closing edge sure: without a pause the next block's first one
+     closes it, and Fuse starts a block at its own level: a chunk misread) *)
   let turbo pilot_n data =
     let b = "\xFF" ^ data in
     let b = b ^ String.make 1 (Char.chr (xor_all b)) in
-    "\x11" ^ le16 1600 ^ le16 450 ^ le16 500 ^ le16 430 ^ le16 860 ^ le16 pilot_n ^ "\x08" ^ le16 0
+    "\x11" ^ le16 1600 ^ le16 450 ^ le16 500 ^ le16 430 ^ le16 860 ^ le16 pilot_n ^ "\x08" ^ le16 1
     ^ le24 (String.length b) ^ b in
   let pieces d = List.init (chunks d) (fun i -> String.sub d (i * ch) (min ch (String.length d - i * ch))) in
   let first = ref true in
-  let turbos l ~maze = String.concat "" (List.concat_map (fun (_, _, _, d) ->
-      List.map (fun p -> let n = if maze && !first then (first := false; 5000) else 400 in turbo n p) (pieces d)) l) in
+  (* a chunk's pilot: 400 pulses; 5000 for the first after the labyrinth
+     (drawn meanwhile), 3000 for a bank's first (cleared meanwhile, by code
+     in contended memory: in Fuse a shorter pilot was over first, the
+     loader took the bank's second chunk for its first, a chunk behind to
+     the bank's end) *)
+  let turbos l ~maze = String.concat "" (List.concat_map (fun (_, clear, _, d) ->
+      List.mapi (fun i p ->
+          let n = if maze && !first then (first := false; 5000) else if clear && i = 0 then 3000 else 400 in
+          turbo n p) (pieces d)) l) in
   let info =
     let e id t = String.make 1 (Char.chr id) ^ String.make 1 (Char.chr (String.length t)) ^ t in
     let es = [ e 0x00 (String.capitalize_ascii name); e 0x01 "the MyNOS team"; e 0x03 "2026";
