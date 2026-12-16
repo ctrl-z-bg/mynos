@@ -140,12 +140,16 @@ while read -r g t; do
 done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
 # game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K;
-# the loading screen of knossos.zt loads first, its start keeps it
+# the loading screen of knossos.zt loads first, its start keeps it, and
+# SPACE on its title starts the game (its RAM zeroed, as in a snapshot:
+# mynos-4zav.54, the title stuck on what the loader left there)
 if [ -z "$only" ]; then
-  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done" "knossos zx128 log: title"; do
-    set -- $c; g=$1; t=$2; shift 2
-    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
-       MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then
+  for c in "hello zx48 - screen: HELLO MSX" "banks zx128 - log: done" "knossos zx128 400:SPACE scene: Play"; do
+    set -- $c; g=$1; t=$2; in=$3; shift 3
+    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" --sym "$g.tap.sym" >build.txt 2>&1 &&
+       if [ "$in" = - ]; then MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900
+       else MODEL=$([ $t = zx128 ] && echo 128) SYM="$g.tap.sym" PEEKS=g_zt_scene INPUT="$in $((${in%%:*} + 6)):" ocamlrun run_zx.byte /mynos "$g.tap" 900; fi >"$g.tap.out" 2>&1 &&
+       grep -qF -- "$*" "$g.tap.out"; then
       echo "ok   tape/$g@$t"
     else echo "FAIL tape/$g@$t: no \"$*\": $(cat build.txt "$g.tap.out" | head -5 | tr "\n" " ")"; fail=1; fi
   done

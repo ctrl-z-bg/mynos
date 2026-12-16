@@ -300,8 +300,14 @@ let z80_snapshot_128 (o : Gen.output) =
    keeps its paging code there), then headerless blocks: the program from
    0x8000, and on the 128K each bank the game fills. The loader calls the
    ROM's LD-BYTES (0x0556) with the 48K BASIC's ROM paged in, clears the
-   banks 1, 3, 4, 6, 7 and the RAM past the program, as a snapshot has
-   them, the screen, the border, then jumps to the game's boot. *)
+   banks 1, 3, 4, 6, 7, and 0 when the program ends under 0xC000 (each
+   before its block: bank 0 a program's too, Knossos's), and the RAM past
+   the program (to 0xBFFF then: it wiped bank 0's code, Knossos's title
+   stuck, mynos-4zav.54), as a snapshot has them, the screen, the border,
+   then the RAM under the program (its variables from 0x5C00: zero, as a
+   snapshot has them, not what BASIC and the loader left there) by its
+   last steps copied to 0x5B00 (the loader is in that RAM), which jump to
+   the game's boot. *)
 let tap ~name ~m128 (o : Gen.output) =
   let le16 v = String.init 2 (fun i -> Char.chr ((v lsr (8 * i)) land 0xFF)) in
   let block flag data =
@@ -321,7 +327,7 @@ let tap ~name ~m128 (o : Gen.output) =
   let banks = if not m128 then [] else
       List.map (fun b -> 0x10 lor b, true, 0xC000,
                          match List.assoc_opt b o.Gen.zx_banks with Some d -> trim d | None -> "")
-        ((if List.mem_assoc 0 o.Gen.zx_banks then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
+        ((if len <= 0x4000 then [ 0 ] else []) @ [ 1; 3; 4; 6; 7 ]) in
   (* game … loading: the screen first, shown as the rest loads *)
   let screen = if !Check.loading = "" then [] else [ (-1, false, 0x4000, !Check.loading) ] in
   let blocks = screen @ ((if m128 then 0x10 else -1), false, 0x8000, rom) :: banks in
@@ -379,7 +385,11 @@ let tap ~name ~m128 (o : Gen.output) =
       "go:";
       "    di";
       (if m128 then "    ld a,0x10\n    ld bc,0x7FFD\n    out (c),a" else "");
-      (if len < 0x8000 then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (0x7FFF - len) else "");
+      (* the RAM past the program: on the 128K to 0xBFFF only (bank 0, at
+         0xC000, cleared and loaded as the others: its code, Knossos's,
+         wiped here, mynos-4zav.54) *)
+      (let top = if m128 && len <= 0x4000 then 0x4000 else 0x8000 in
+       if len < top then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (top - 1 - len) else "");
       "    xor a";
       "    out (0xFE),a";
       (if !Check.loading <> "" then "" else String.concat "\n" [
@@ -388,7 +398,19 @@ let tap ~name ~m128 (o : Gen.output) =
       "    ld bc,0x1AFF";
       "    ld (hl),a";
       "    ldir" ]);
+      "    ld hl,tail";
+      "    ld de,0x5B00";
+      "    ld bc,tail_end - tail";
+      "    ldir";
+      "    jp 0x5B00";
+      "tail:";
+      "    ld hl,0x5C00";
+      "    ld de,0x5C01";
+      "    ld bc,0x23FF";
+      "    ld (hl),0";
+      "    ldir";
       "    jp 0x8000";
+      "tail_end:";
       "table:";
       table;
       "    db 0xFE";

@@ -1704,7 +1704,9 @@ for `test` and `profile`. v0.6: `--debug` (`log` is built only with it:
 `log` is checked and leaves nothing); `--tap`, a tape for the 48K or the
 128K instead of a snapshot (a BASIC loader, a loader of the blocks at
 0x6000, the program, the 128K's banks), loaded by the ROM as by a real
-machine; `--report` prints the files in their order of declaration.
+machine, its memory then as a snapshot's (the banks, the RAM past the
+program and under it, from 0x5C00, cleared: 2026-12-16, mynos-4zav.54);
+`--report` prints the files in their order of declaration.
 Not built: `zt assets`.
 
 **Testing a game:** its first comment lines are scenarios (**zt today:**
