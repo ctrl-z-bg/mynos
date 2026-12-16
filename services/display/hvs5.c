@@ -26,10 +26,16 @@
    - the line buffer (LBM) a pool of 61440 words, each layer a slot of
      its own at its top; positions' sizes not minus 1.
 
-   Written from Linux's source; on a Pi 4 to check: where the firmware
-   keeps its lists (displayd's at the top 512 words), whether DISPLACT
-   holds the list's start while it is shown, the pointer's alias in the
-   firmware's element. */
+   Read on the owner's Pi 400 (2026-12-16): HDMI 0 fed by channel 1
+   (DISPEOLN 0x4000c000); DISPLACT holds the list's start (as DISPLIST);
+   the firmware's screen element SCALED (its framebuffer, 640 x 400 for
+   the console, enlarged to the display's 1280 x 800: 15 words, its
+   pointer word 6, an LBM word, two PPFs, its filter at list word 0xff4,
+   the top of the list memory, its LBM at 0xa800). So: displayd's lists
+   below the firmware's filter (0xd00, 0xe00), the layers' LBM slots at
+   the bottom (checked against the firmware's), and the layers placed in
+   the display's coordinates (the framebuffer's scaled as the screen's
+   element scales it). */
 
 #include <stdio.h>
 #include <string.h>
@@ -66,7 +72,8 @@
 #define KERNEL_WORDS  11
 #define FW_MAX        64               /* the firmware's list, kept */
 #define LBM_WORDS     61440            /* the line buffer: 60K words of 4 pixels */
-#define LBM_SLOT      16384            /* a layer's: 4096 pixels wide at most */
+#define LBM_SLOT      16384            /* a layer's: 4096 pixels wide at most, from 0 */
+#define LISTS_AT      0xd00            /* displayd's two lists: below the firmware's filter */
 #define BUS(p)        (0xC0000000u | (unsigned)(p))
 
 static volatile unsigned int * hvs;
@@ -75,7 +82,9 @@ static unsigned int fw[FW_MAX];        /* the firmware's list, its screen's CTL2
 static int nfw, screen_at;
 static unsigned int firmware_list, bkgnd;
 static unsigned int lists[2], kernel_at, shown = 1;
-static int SW, SH;
+static int SW, SH;                     /* the display's size (the channel's) */
+static int FW, FH;                     /* the framebuffer's, and where the screen's element shows it */
+static int el_x, el_y, el_w, el_h;
 static unsigned int commits;
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
@@ -137,8 +146,8 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
     return -1;
   }
   ctrl = rd(R_CTRL(chan));
-  if (!(ctrl & (1u << 31)) || ((ctrl >> 16) & 0x1fff) != (unsigned)w || (ctrl & 0x1fff) != (unsigned)h) {
-    mynos_log("displayd: the HVS's channel %d is not the screen's (%08x): no layers\n", chan, ctrl);
+  if (!(ctrl & (1u << 31))) {
+    mynos_log("displayd: the HVS's channel %d is off (%08x): no layers\n", chan, ctrl);
     return -1;
   }
   /* the firmware's list, its screen found: unity, RGBA8888, 8 words, the
@@ -152,35 +161,50 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
     if (el0 & CTL0_END) break;
     n = CTL0_SIZE(el0);
     if (!(el0 & CTL0_VALID) || n == 0 || nfw + (int)n >= FW_MAX) { nfw = 0; break; }
-    if ((el0 & 0x1f) == FMT_RGBA8888 && (el0 & CTL0_UNITY) && n == 8 &&
-        (dl_rd(at + 5) & 0x3fffffff) == (fb_phys & 0x3fffffff) && screen_at < 0)
+    /* (unity: its pointer word 5; scaled, with POS1: word 6) */
+    if ((el0 & 0x1f) == FMT_RGBA8888 && n >= 8 && screen_at < 0 &&
+        (dl_rd(at + ((el0 & CTL0_UNITY) ? 5 : 6)) & 0x3fffffff) == (fb_phys & 0x3fffffff))
       screen_at = nfw;
     for (i = 0; i < n; i++) fw[nfw + i] = dl_rd(at + i);
     nfw += (int)n;
     at += n;
   }
-  if (screen_at < 0 || nfw == 0 || list + (unsigned)nfw + 1 >= DLIST_WORDS - 2 * LIST_WORDS - 16) {
+  if (screen_at < 0 || nfw == 0 || list + (unsigned)nfw + 1 >= LISTS_AT - 16) {
     mynos_log("displayd: the HVS's list (at %u) does not show the screen as expected: no layers\n", list);
     return -1;
+  }
+  /* where the screen's element shows the framebuffer (scaled or not) */
+  FW = w; FH = h;
+  el_x = (int)(fw[screen_at + 1] & 0x3fff); el_y = (int)((fw[screen_at + 1] >> 16) & 0xfff);
+  if (fw[screen_at] & CTL0_UNITY) { el_w = w; el_h = h; }
+  else { el_w = (int)(fw[screen_at + 3] & 0x1fff); el_h = (int)((fw[screen_at + 3] >> 16) & 0x1fff); }
+  /* the firmware's own LBM (a scaled screen's: the word after its pitch)
+     not under the layers' slots */
+  if (!(fw[screen_at] & CTL0_UNITY)) {
+    unsigned int fl = fw[screen_at + 9];
+    if (fl < (unsigned)(VL_LAYERS * LBM_SLOT)) {
+      mynos_log("displayd: the firmware's screen uses the HVS's line buffer at %u: no layers\n", fl);
+      return -1;
+    }
   }
   /* the screen: its pixels' own alpha (straight: the holes' 0 alpha shows
      what is under them), its plane alpha kept */
   fw[screen_at + 2] &= ~(0xfu << 28);
   firmware_list = list;
-  lists[0] = DLIST_WORDS - 2 * LIST_WORDS;
-  lists[1] = DLIST_WORDS - LIST_WORDS;
+  lists[0] = LISTS_AT;
+  lists[1] = LISTS_AT + LIST_WORDS;
   kernel_at = lists[0] - 16;
   for (k = 0; k < KERNEL_WORDS; k++) dl_wr(kernel_at + k, mitchell[k < 6 ? k : 10 - k]);
   /* where the screen has alpha 0 and no layer: black (the background
      fill, as Linux always sets it); given back at the end */
   bkgnd = rd(R_BKGND(chan));
   wr(R_BKGND(chan), (bkgnd & ~(0xe0ffffffu)) | 1u << 24);
-  SW = w; SH = h;
+  SW = (int)((ctrl >> 16) & 0x1fff); SH = (int)(ctrl & 0x1fff);
   memset(layers, 0, sizeof layers);
   ready = 1;
   vl_use(&ops);
-  mynos_log("displayd: the HVS (Pi 4, id %x, channel %d): %d layers under the screen, lists at %u and %u\n",
-            rd(R_DISPID), chan, VL_LAYERS, lists[0], lists[1]);
+  mynos_log("displayd: the HVS (Pi 4, id %x, channel %d, %dx%d, the screen %dx%d at %d,%d as %dx%d): %d layers under it, lists at %u and %u\n",
+            rd(R_DISPID), chan, SW, SH, w, h, el_x, el_y, el_w, el_h, VL_LAYERS, lists[0], lists[1]);
   return 0;
 }
 
@@ -197,6 +221,14 @@ static void set_layer(int i, const struct vl_picture * p, int sx, int sy, int sw
       mynos_log("displayd: a video's pictures above 1 GB: not shown by the HVS\n");
       return;
     }
+  /* the framebuffer's rectangle in the display's coordinates (as the
+     screen's element scales it) */
+  {
+    int x1 = dx + dw, y1 = dy + dh;
+    dx = el_x + (int)((long long)dx * el_w / FW); dy = el_y + (int)((long long)dy * el_h / FH);
+    dw = el_x + (int)((long long)x1 * el_w / FW) - dx; dh = el_y + (int)((long long)y1 * el_h / FH) - dy;
+    if (dw <= 0 || dh <= 0) return;
+  }
   if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
   if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
   if (dx + dw > SW) { int c = (int)((long long)(dx + dw - SW) * sw / dw); sw -= c; dw = SW - dx; }
@@ -272,7 +304,7 @@ static int element(unsigned int at, int i, struct layer * l)
     int c = l->p.colours >= 0 && l->p.colours < 6 ? l->p.colours : 0;
     for (k = 0; k < 3; k++) w[n++] = csc[c][k];
   }
-  w[n++] = LBM_WORDS - (unsigned)(i + 1) * LBM_SLOT;   /* LBM: the layer's slot */
+  w[n++] = (unsigned)i * LBM_SLOT;                 /* LBM: the layer's slot (the firmware's above) */
   if (xc == 1) w[n++] = ppf(l->sw / 2, l->dw, 1);   /* channel 0, the chroma */
   if (yc == 1) { w[n++] = ppf(l->sh / 2, l->dh, 1); w[n++] = 0xc0c0c0c0; }
   if (xc == 2) tpz(w, &n, l->sw / 2, l->dw);

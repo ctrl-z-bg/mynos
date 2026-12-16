@@ -230,8 +230,8 @@ module Protocol = struct
       request 32 "video_frames"
         "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as \
          the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch \
-         bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then Cb and Cr interleaved, \
-         both pitch bytes a row). The same connection then carries it, a shared message. \
+         bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then from the next 4 KB Cb and \
+         Cr interleaved, both pitch bytes a row). The same connection then carries it, a shared message. \
          Written, then shown with video_show; the processor's caches cleaned first (the \
          controller reads the memory)."
         video_frames_args video_frames_reply;
