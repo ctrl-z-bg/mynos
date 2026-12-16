@@ -79,6 +79,11 @@
 
 #define VP_POOLS  4
 #define VP_BLOCKS 32
+#define VP_HOLD   4                /* shown pictures held: displayd puts a list on
+                                      the screen a frame later, asynchronously
+                                      (with 2 held, VP9 flickered now and then
+                                      on the Pi 500: libvpx reused one still
+                                      on the screen) */
 
 struct session {
   int used, id, owner;
@@ -154,7 +159,7 @@ struct session {
     int refs[VP_BLOCKS];
   } vp[VP_POOLS];
   int nvp, vp_failed;
-  int vp_held[2];                  /* 1 + pool * VP_BLOCKS + block; 0: none */
+  int vp_held[VP_HOLD];            /* 1 + pool * VP_BLOCKS + block; 0: none */
   long long vp_direct;             /* pictures shown where decoded */
   long long vl_frame;
   long long vl_clean_us;           /* (of vconvert_us: the caches cleaned) */
@@ -1044,17 +1049,18 @@ static int vl_show_at(struct session * s, int token, int code, const struct vpic
   return 0;
 }
 
-/* a picture shown from its block: held (the display reads it until two
-   more are shown), the one shown two before let go */
+/* a picture shown from its block: held (the display may read it until
+   VP_HOLD more are shown), the oldest held let go */
 static void vp_hold(struct session * s, int code)
 {
+  int i;
   pthread_mutex_lock(&s->vp_mx);
   if (code > 0) {
     int k = (code - 1) / VP_BLOCKS, b = (code - 1) % VP_BLOCKS;
     s->vp[k].refs[b]++;
   }
-  vp_unref(s, s->vp_held[1]);
-  s->vp_held[1] = s->vp_held[0];
+  vp_unref(s, s->vp_held[VP_HOLD - 1]);
+  for (i = VP_HOLD - 1; i > 0; i--) s->vp_held[i] = s->vp_held[i - 1];
   s->vp_held[0] = code;
   pthread_mutex_unlock(&s->vp_mx);
 }
@@ -1066,7 +1072,7 @@ static void vp_free(struct session * s)
   pthread_mutex_lock(&s->vp_mx);
   for (k = 0; k < s->nvp; k++) if (s->vp[k].msg) mynos_freeMsg(&s->vp[k].msg);
   s->nvp = 0;
-  s->vp_held[0] = s->vp_held[1] = 0;
+  memset(s->vp_held, 0, sizeof s->vp_held);
   s->vp_failed = 0;
   pthread_mutex_unlock(&s->vp_mx);
 }
