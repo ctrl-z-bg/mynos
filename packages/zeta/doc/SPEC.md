@@ -634,7 +634,16 @@ game "Castle" for msx1 megarom 128
   as the rest loads; the start keeps it (only the maps cleared), so the
   first screen, a `keep` one, draws over it (the instructions under the
   picture). It costs no memory: the next screen that clears it, it is
-  gone. Other machines ignore it. **Built** (2026-12-11).
+  gone. Other machines ignore it. **Built** (2026-12-11). With `title
+  "t.png"` after it (2026-12-16, Knossos: its palace while it loads, its
+  title picture to start on): the tape shows the loading picture as it
+  loads and ends on the title's (its last block, over it); the snapshot
+  holds the title's; the start keeps it as before. `zt build --tzx`
+  (2026-12-16): a turbo tape, its loader Zeta's (runtime/tzxload.asm),
+  about twice the ROM's speed, the loading picture's top half first,
+  then a labyrinth drawn under it (a new one each load) and Ariadne's
+  thread through it as the game loads, the Minotaur at its heart when
+  the last block is in, then the title picture.
 - **A screen's picture** (the Spectrum's): `screen Over picture "f.png"
   [data N] bank M:`, a picture as the loading screen's, up to 256 x 192
   (narrower: centred), drawn at the screen's top as it begins (after its

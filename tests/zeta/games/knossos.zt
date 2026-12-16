@@ -10,7 +10,7 @@
 # (maze_seed's two bytes, 246 and 6: art/maze.py --find, which draws it),
 # his chamber room 35 (lair_at: its chamber as before the owner's chance
 # one, mynos-4zav.32; art/maze.py --chance the chance's).
-# frames: 200
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -18,25 +18,25 @@
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
 # out in the field, no thread laid yet; the spool sized to the labyrinth
-# (seed 1782's: the shortest way 18 rooms, and ROAM 14).
-# frames: 200
+# (seed 1782's, his chamber 35: the shortest way 23 rooms, and ROAM 27).
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
-# expect peek: g_spool 36
-# expect peek: g_room 64
+# expect peek: g_spool 51
+# expect peek: g_room 128
 # expect sound: yes
 # scenario: north
 # Up through the palace's door, the entrance, its north door: the next
 # room.
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 60:SPACE 66: 80:UP 600:
+# input: 60:SPACE 66: 80:UP 716:
 # expect peek: g_msg 1
-# expect peek: g_room 55
+# expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: jamb
 # A step east (2 units), then north: past the column (inset, as narrow as
@@ -44,37 +44,37 @@
 # he sidesteps (slide 3, as Filmation's doorways do) until he walks on,
 # through the door. (Without slide he stays against the jamb; two steps
 # east, 4 units, he does.)
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 60:SPACE 66: 170:RIGHT 171: 200:UP 700:
-# expect peek: g_room 55
+# input: 60:SPACE 66: 286:RIGHT 287: 316:UP 816:
+# expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: joystick
 # The Kempston joystick alone: fire starts, up walks north (as north).
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# kempston: 60:F 66: 80:U 600:
+# kempston: 60:F 66: 80:U 716:
 # expect peek: g_msg 1
-# expect peek: g_room 55
+# expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
-# frames: 300
+# frames: 416
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66: 160:SPACE 164:
+# input: 60:SPACE 66: 276:SPACE 280:
 # expect scene: Fight
 # expect scene: Chamber
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
-# frames: 300
+# frames: 416
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -84,46 +84,46 @@
 # expect peek: g_room 35
 # scenario: collapse
 # The clock run out (g_left poked to 2): the palace falls, its picture.
-# frames: 400
+# frames: 516
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 200:g_left:2
+# poke: 316:g_left:2
 # input: 60:SPACE 66:
 # expect scene: Collapse
 # scenario: call
 # The Minotaur heard in the labyrinth: from the courtyard, far (18 rooms
 # and more), a moment after Theseus enters; the music and his call the
 # softer for it.
-# frames: 200
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
 # expect peek: rv_mus_att+2 3
 # scenario: near
-# Next to his chamber (room 34: one room from him), his call louder.
-# frames: 200
+# Next to his chamber (room 36: one room from him), his call louder.
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:34
+# poke: 30:g_start_room:36
 # input: 60:SPACE 66:
-# expect peek: g_cell+34&63 1
+# expect peek: g_dist+36 1
 # scenario: stone
 # A stone falls on Theseus in the escape (poked over him: the Minotaur's
 # room's middle): knocked out, not killed; he comes to and walks on.
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 120:g_st_x:50
-# poke: 120:g_st_y:50
-# poke: 120:g_st_z:8
-# poke: 120:g_st_on:1
-# input: 60:SPACE 66: 200:RIGHT 640:
+# poke: 236:g_st_x:50
+# poke: 236:g_st_y:50
+# poke: 236:g_st_z:8
+# poke: 236:g_st_on:1
+# input: 60:SPACE 66: 316:RIGHT 756:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -132,7 +132,7 @@
 # The thread across a pit: room 4 entered first by its west door
 # (start_came 1), its pit next to the middle on the way (2, 3; the
 # labyrinth of seed 1782, art/maze.py's); the escape from there.
-# frames: 200
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -145,81 +145,81 @@
 # scenario: rubble
 # A stone falls beside Theseus (poked over cell 1, 1 of the Minotaur's
 # room): rubble there, that cell alone drawn again, Theseus untouched.
-# frames: 300
+# frames: 416
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 120:g_st_x:18
-# poke: 120:g_st_y:18
-# poke: 120:g_st_z:8
-# poke: 120:g_st_on:1
+# poke: 236:g_st_x:18
+# poke: 236:g_st_y:18
+# poke: 236:g_st_z:8
+# poke: 236:g_st_on:1
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+8 7
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 110:g_spool:1
-# input: 60:SPACE 66: 80:UP 600:
+# poke: 226:g_spool:1
+# input: 60:SPACE 66: 80:UP 716:
 # expect peek: g_spool 0
 # expect peek: g_short 1
-# expect peek: g_room 55
+# expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: fresco
-# Room 23 (seed 1782's: a third of the way to the Minotaur): the
+# Room 15 (seed 1782's: a third of the way to the Minotaur): the
 # bull-leaping fresco on its north wall, right of the door.
-# frames: 200
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:23
+# poke: 30:g_start_room:15
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+102 23
-# expect peek: g_room 23
+# expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
-# Seed 1782's gate: room 36's west door, into his chamber; its lever in
-# room 37 (art/maze.py). Theseus put by its west wall (a poke), against
+# Seed 1782's first gate: room 63's north door; its lever in room 93
+# (art/maze.py). Theseus put by its west wall (a poke), against
 # it, SPACE: the lever pulled (no jump), somewhere a gate rises. The last
 # frame: the lever down.
-# frames: 420
+# frames: 536
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:37
-# poke: 250:f_Hero_wx:24
-# poke: 250:f_Hero_wy:64
-# input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
-# expect peek: g_lock_room 36
-# expect peek: g_lever_room 37
+# poke: 30:g_start_room:93
+# poke: 366:f_Hero_wx:24
+# poke: 366:f_Hero_wy:64
+# input: 60:SPACE 66: 376:LEFT 416: 446:SPACE 452:
+# expect peek: g_lock_room 63
+# expect peek: g_lever_room 93
 # expect peek: g_pulled 1
 # scenario: trap
-# Seed 1782's false lever, in room 38 (art/maze.py's): pulled, as above:
+# Seed 1782's first false lever, in room 94 (art/maze.py's): pulled, as above:
 # no gate rises, the floor opens under him, down he goes, a life lost.
-# frames: 440
+# frames: 716
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:38
-# poke: 250:f_Hero_wx:24
-# poke: 250:f_Hero_wy:64
-# input: 60:SPACE 66: 260:LEFT 300: 330:SPACE 336:
-# expect peek: g_pulled 4
-# expect peek: g_dying 40
+# poke: 30:g_start_room:94
+# poke: 366:f_Hero_wx:24
+# poke: 366:f_Hero_wy:64
+# input: 60:SPACE 66: 376:LEFT 416: 446:SPACE 452:
+# expect peek: g_pulled 8
+# expect peek: g_dying 140
 # expect peek: g_lives 2
 # scenario: nolever
 # A gate going north, in room 46 (seed 9's): no lever there, nor one to
 # pull (its way's bit was taken for one).
-# frames: 340
+# frames: 456
 # poke: 30:g_maze_seed:9
 # poke: 30:g_start_room:46
-# poke: 250:f_Hero_wx:16
-# poke: 250:f_Hero_wy:64
-# input: 60:SPACE 66: 260:SPACE 266:
+# poke: 366:f_Hero_wx:16
+# poke: 366:f_Hero_wy:64
+# input: 60:SPACE 66: 376:SPACE 382:
 # expect peek: g_room 46
 # expect no peek: g_pulled 8
 # scenario: front
@@ -227,57 +227,57 @@
 # entrance (bare), Theseus walks east to its wall (x 82) and jumps,
 # twice, the stick held: he comes down where he jumped, never on top of
 # the wall (x 96, as far as the room lets him, before)
-# frames: 520
+# frames: 636
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:63
-# input: 60:SPACE 66: 200:RIGHT 300:RIGHT+SPACE 306:RIGHT 380:RIGHT+SPACE 386:RIGHT 520:
+# input: 60:SPACE 66: 316:RIGHT 416:RIGHT+SPACE 422:RIGHT 496:RIGHT+SPACE 502:RIGHT 636:
 # expect peek: g_room 63
 # expect peek: f_Hero_wx 82
-# expect peek: f_Hero_wz 20
+# expect peek: f_Hero_wz 16
 # expect no peek: f_Hero_wx 96
 # scenario: leap
 # Over the spikes (room 4's, at 2, 3: art/maze.py's), as fast down as
 # up: Theseus put east of them (x 50, a poke), a jump west, the stick
 # held: he lands past them, on cell 1 (x 14), alive
-# frames: 420
+# frames: 536
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 250:f_Hero_wx:50
-# poke: 250:f_Hero_wy:50
-# input: 60:SPACE 66: 262:LEFT+SPACE 268:LEFT 340:
+# poke: 366:f_Hero_wx:50
+# poke: 366:f_Hero_wy:50
+# input: 60:SPACE 66: 378:LEFT+SPACE 384:LEFT 456:
 # expect peek: g_room 4
-# expect peek: f_Hero_wz 20
+# expect peek: f_Hero_wz 16
 # expect peek: f_Hero_wx 20
 # expect no peek: g_lives 2
 # scenario: sign
-# Room 36, its gate shut, its sign beside it on the west wall: Theseus
-# walks into the sign, its close-up: the map round the gate.
-# frames: 400
+# Room 63, its gate shut (north), its sign beside it on the north wall:
+# Theseus walks into the sign, its close-up: the map round the gate.
+# frames: 516
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:36
-# poke: 250:f_Hero_wx:18
-# poke: 250:f_Hero_wy:32
-# input: 60:SPACE 66: 260:LEFT 300:
+# poke: 30:g_start_room:63
+# poke: 366:f_Hero_wx:32
+# poke: 366:f_Hero_wy:18
+# input: 60:SPACE 66: 376:UP 416:
 # expect scene: Plan
 # scenario: closeup
-# In room 23, Theseus put before the fresco (a poke: its larnakes make the
+# In room 15, Theseus put before the fresco (a poke: its spikes make the
 # way there long) walks north into it: its close-up, the text under it;
 # fire, and back where he stood. The last frame: the room again, him
 # against the fresco.
-# frames: 600
+# frames: 716
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:23
-# poke: 250:f_Hero_wx:74
-# poke: 250:f_Hero_wy:22
-# input: 60:SPACE 66: 260:UP 300: 420:SPACE 426:
+# poke: 30:g_start_room:15
+# poke: 366:f_Hero_wx:74
+# poke: 366:f_Hero_wy:22
+# input: 60:SPACE 66: 376:UP 416: 536:SPACE 542:
 # expect scene: Fresco
 # expect peek: g_back_x 74
 # expect peek: g_back_y 16
@@ -286,52 +286,52 @@
 # them walks onto them: their close-up, "OH, UNFORTUNATE PREDECESSOR, MY
 # RESPECTS."; fire, and
 # back where he stood, on them (not shown again till he steps off).
-# frames: 520
+# frames: 636
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:5
-# poke: 250:f_Hero_wx:34
-# poke: 250:f_Hero_wy:46
-# input: 60:SPACE 66: 260:DOWN 300: 420:SPACE 426:
+# poke: 366:f_Hero_wx:34
+# poke: 366:f_Hero_wy:46
+# input: 60:SPACE 66: 376:DOWN 416: 536:SPACE 542:
 # expect scene: Bones
 # expect peek: g_at_bones 1
 # expect peek: g_room 5
 # scenario: idol
-# Seed 1782's idol: in room 48's jar, at (4, 2) (art/maze.py). Theseus put
-# west of it, against it: SPACE, the jar searched, the idol found (no
+# Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
+# east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
 # jump); the caduceus top left (the last frame).
-# frames: 320
-# poke: 30:g_maze_seed:246
-# poke: 30:g_maze_seed+1:6
-# poke: 30:g_lair_at:35
-# poke: 30:g_start_room:48
-# poke: 250:f_Hero_wx:52
-# poke: 250:f_Hero_wy:36
-# poke: 250:f_Hero_shown:0
-# input: 60:SPACE 66: 270:SPACE 276:
-# expect peek: g_idol_room 48
-# expect peek: g_altar_room 14
-# expect peek: g_has_idol 1
-# scenario: altar
-# Seed 1782's altar: room 14, at (5, 1). Theseus with the idol (a poke)
-# put west of it, against it: SPACE, the idol set, Hermes's close-up.
-# frames: 340
+# frames: 436
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:14
-# poke: 250:f_Hero_wx:67
-# poke: 250:f_Hero_wy:17
-# poke: 250:f_Hero_shown:0
-# poke: 250:g_has_idol:1
-# input: 60:SPACE 66: 270:SPACE 276:
+# poke: 366:f_Hero_wx:48
+# poke: 366:f_Hero_wy:84
+# poke: 366:f_Hero_shown:0
+# input: 60:SPACE 66: 386:SPACE 392:
+# expect peek: g_idol_room 14
+# expect peek: g_altar_room 80
+# expect peek: g_has_idol 1
+# scenario: altar
+# Seed 1782's altar: room 80, at (5, 5). Theseus with the idol (a poke)
+# put west of it, against it: SPACE, the idol set, Hermes's close-up.
+# frames: 456
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:80
+# poke: 366:f_Hero_wx:67
+# poke: 366:f_Hero_wy:81
+# poke: 366:f_Hero_shown:0
+# poke: 366:g_has_idol:1
+# input: 60:SPACE 66: 386:SPACE 392:
 # expect scene: Hermes
 # expect peek: g_idol_set 1
 # scenario: swift
-# The escape with Hermes's idol set (a poke): Theseus quicker, 3 units a
-# frame.
-# frames: 200
+# The escape with Hermes's idol set (a poke): Theseus quicker, 4 units a
+# frame (3 without).
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
@@ -339,29 +339,29 @@
 # poke: 70:g_idol_set:1
 # input: 60:SPACE 66:
 # expect scene: Escape
-# expect peek: g_swift 3
+# expect peek: g_swift 4
 # scenario: hermes
 # The palace trembling (the card before the escape, reached by a poke),
 # Hermes's idol set: Theseus's answer under the call to run (the last
 # frame).
-# frames: 230
+# frames: 346
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 70:g_idol_set:1
-# poke: 200:g_zt_next:zt_scene_Shaking
-# poke: 200:rv_attr:0
+# poke: 316:g_zt_next:zt_scene_Shaking
+# poke: 316:rv_attr:0
 # input: 60:SPACE 66:
 # expect scene: Shaking
 # scenario: scroll
-# Room 19 (seed 1782's first scroll, in its middle): Theseus walks up to it
+# Room 124 (seed 1782's first scroll, in its middle): Theseus walks up to it
 # and takes it; its piece bottom left, the message bottom right.
-# frames: 320
+# frames: 436
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:19
-# input: 60:SPACE 66: 130:UP 260:
+# poke: 30:g_start_room:124
+# input: 60:SPACE 66: 246:UP 376:
 # expect peek: g_scrolls_got 1
 # expect peek: g_msg 14
 # scenario: thread
@@ -370,40 +370,40 @@
 # through the middle (the room built before any was drawn has none: the
 # game always draws one first, the courtyard), Theseus walking on it (the
 # last frame shows them).
-# frames: 360
+# frames: 476
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:0
 # poke: 30:g_start_came:4
-# input: 60:SPACE 66: 100:DOWN 260: 270:UP 330:
-# expect peek: g_room 8
+# input: 60:SPACE 66: 216:DOWN 376: 386:UP 446:
+# expect peek: g_room 16
 # expect peek: zi_rbuf+38 9
 # scenario: again
 # The escape's end (as home), then SPACE: the Title, its picture drawn
 # from bank 0.
-# frames: 700
+# frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 30:g_start_room:63
-# input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560: 640:SPACE 644:
+# poke: 30:g_start_room:127
+# input: 60:SPACE 66: 216:DOWN 546: 546:LEFT 676: 756:SPACE 760:
 # expect scene: Escaped
 # expect scene: Title
 # scenario: dead
 # The last life lost: Theseus (one life left) put on room 4's spikes
 # (cell 2, 3, art/maze.py's), the room entered: lost in the labyrinth,
 # its picture.
-# frames: 240
+# frames: 516
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 160:g_lives:1
-# poke: 160:f_Hero_wx:33
-# poke: 160:f_Hero_wy:49
+# poke: 276:g_lives:1
+# poke: 276:f_Hero_wx:33
+# poke: 276:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect peek: g_lives 0
 # expect scene: Lost
@@ -411,97 +411,98 @@
 # On room 4's spikes with lives to spare (as lost, three lives): his
 # cry, Theseus frozen where he fell while the message comes out, his life
 # not yet taken (the owner's: not at once, mynos-4zav.32)
-# frames: 200
+# frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 160:f_Hero_wx:33
-# poke: 160:f_Hero_wy:49
+# poke: 276:f_Hero_wx:33
+# poke: 276:f_Hero_wy:49
 # input: 60:SPACE 66:
-# expect peek: g_dying 40
+# expect peek: g_dying 140
 # expect no peek: g_lives 2
 # scenario: back
 # Then, the message out and a while more: back at the door, a life less.
-# frames: 330
+# frames: 446
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 160:f_Hero_wx:33
-# poke: 160:f_Hero_wy:49
+# poke: 276:f_Hero_wx:33
+# poke: 276:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect peek: g_lives 2
 # expect peek: g_room 4
 # scenario: trail
 # The escape begun in the Minotaur's room, first entered from the east
-# (start_came 2); out east and back in: the thread from his room's middle
+# (start_came 2); out east (a few steps into room 36: Theseus quicker
+# now, a long walk east takes him on to 37) and back in: the thread from his room's middle
 # to that door (its last frame shows it; the first room built has none,
 # as in thread).
-# frames: 420
+# frames: 536
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
 # poke: 30:g_start_came:2
-# input: 60:SPACE 66: 110:RIGHT 290: 300:LEFT 380:
+# input: 60:SPACE 66: 226:RIGHT 345: 360:LEFT 460:
 # expect scene: Escape
 # expect peek: g_room 36
 # expect peek: zi_rbuf+24 8
 # scenario: field
 # The courtyard is an open field: its edges keep Theseus in (only the
 # palace's door leads on). The last frame: him at its west corner.
-# frames: 760
+# frames: 876
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 60:SPACE 66: 80:LEFT 400: 400:DOWN 700:
-# expect peek: g_room 64
+# input: 60:SPACE 66: 80:LEFT 516: 516:DOWN 816:
+# expect peek: g_room 128
 # scenario: wall
 # Theseus against the palace's front, his head before its stones: the
 # black outline round his helmet keeps it apart from them (the last frame).
-# frames: 300
+# frames: 416
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 60:SPACE 66: 80:LEFT 130: 130:UP 260:
-# expect peek: g_room 64
+# input: 60:SPACE 66: 80:LEFT 246: 246:UP 376:
+# expect peek: g_room 128
 # scenario: meet
 # Theseus does not walk through Ariadne: he stops beside her (the last
 # frame).
-# frames: 400
+# frames: 516
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 60:SPACE 66: 80:DOWN 160: 160:LEFT 360:
-# expect peek: g_room 64
+# input: 60:SPACE 66: 80:DOWN 276: 276:LEFT 476:
+# expect peek: g_room 128
 # scenario: back
 # Out of the palace on the way back: the thread on the grass, from the
 # door turning to Ariadne's hand (the last frame shows it).
-# frames: 330
+# frames: 446
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 30:g_start_room:63
-# input: 60:SPACE 66: 100:DOWN 280:
-# expect peek: g_room 64
+# poke: 30:g_start_room:127
+# input: 60:SPACE 66: 216:DOWN 396:
+# expect peek: g_room 128
 # expect peek: g_ey 2
 # scenario: home
 # The escape's end: from the entrance out by its south door into the
 # courtyard (the clock stopped), and up to Ariadne.
-# frames: 620
+# frames: 736
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 30:g_start_room:63
-# input: 60:SPACE 66: 100:DOWN 430: 430:LEFT 560:
-# expect peek: g_room 64
+# poke: 30:g_start_room:127
+# input: 60:SPACE 66: 216:DOWN 546: 546:LEFT 676:
+# expect peek: g_room 128
 # expect peek: g_ey 2
 # expect scene: Escaped
-game "Knossos" for zx128 loading "knossos/welcome.png"
+game "Knossos" for zx128 loading "knossos/palace.png" title "knossos/welcome.png"
 
 use "duel"
 use "knossos"
@@ -597,7 +598,7 @@ const GRASS = 12                            # outside: the courtyard's
 const TURN_NW = 13                          # the thread turning in a cell's middle, from north to west
 const MAZE = 14                             # the labyrinth of the coins, carved in a wall
 const HORNS = 15                            # the horns of consecration
-const OUTSIDE = 64                          # the courtyard before the palace: a room of its own
+const OUTSIDE = 128                         # the courtyard before the palace: a room of its own
 const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
 const THREAD_Y = 9
 const TURN_NE = 10                          # (north to east, south to west, south to east)
@@ -612,7 +613,6 @@ var start_room: u8 = OUTSIDE                # the first room (a scenario's poke)
 var start_escape: u8 = 0                    # 1: the escape at once, from start_room's (a scenario's poke)
 var start_came: u8 = 0                      # the door start_room was first come in by, then (a scenario's poke)
 var room: u8 = 0
-var got: u8 = 0                             # the labryes taken, a bit each
 var axes: u8 = 0
 var lives: u8 = 3
 var stars_t: u8 = 0                         # the stars' picture shown (knocked out)
@@ -625,16 +625,16 @@ var ey: u8 = 50
 # Sized to the labyrinth: the rooms of the shortest way to the Minotaur
 # (the entrance's and his own counted), and ROAM more to explore (the
 # owner's: searching is slow, the rooms worth looking into)
-const ROAM = 18                             # (14 before the gates' levers had to be found: mynos-4zav.49)
+const ROAM = 27                             # (14 before the gates' levers had to be found: mynos-4zav.49; 18 in the 64 rooms)
 
 # the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
 # from knossos.pok, written beside the image; each held while it is on
 cheat "Lives without end": lives = 255
 cheat "A harmless Minotaur (he only walks)": ai = 0
-cheat "All eight double axes": axes = 8, got = 255
+cheat "All twelve double axes": axes = 12
 cheat "Thread without end": spool = 255
 cheat "The escape's clock stopped": left = 255
-cheat "Theseus swifter": swift = 4
+cheat "Theseus swifter": swift = 5
 cheat "Straight to the escape (at the title)": start_escape = 1
 cheat "Start in room ... (at the title)": start_room = ask
 var spool: u8 = 26
@@ -643,12 +643,13 @@ var ox: u8 = 50                             # where the hero was (Ariadne stops 
 var oy: u8 = 50
 # Ariadne's thread: each room's door Theseus first came in by (1 west,
 # 2 east, 3 north, 4 south; 0 never there): the way he came, back
-var came: u8[65]
+var came: u8[129]
+var in_side: u8 = 0                         # the door Theseus came into this room by (enter_room's: a fall draws the room again)
 var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
 var has_idol: bool = false                  # Hermes's idol found (in its jar)
 var idol_set: bool = false                  # set on his altar: the escape quicker
-var swift: u8 = 2                           # Theseus's units a frame (3 in the escape, the idol set)
+var swift: u8 = 3                           # Theseus's units a frame (4 in the escape, the idol set; 2 and 3 before the owner's quicker Theseus, 2026-12-16)
 var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
@@ -677,14 +678,16 @@ var st_z: u8[2]
 # stands dazed, stars over his head, the clock running on. (No RAM to
 # spare: ko the second it began, 0 none; the stars' picture in stars_t)
 const KO = 3
-const DYING = 40                            # steps he stands, fallen, his message out
+const DYING = 140                           # steps he stands, fallen, his message out (some 2.8 s: the owner's, 40 too quick to read it)
 # (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
 # first, under the higher). Slide 3: his side caught on a jamb or a
-# column by 3 units or less (of his 14), he sidesteps round it. He falls
-# as fast as he rose (fall 2: in the air 19 frames, 38 units walked, a
-# pit or the spikes 16). The front walls keep him off their tops (bound)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 fall 2 speed swift slot 4 slide 3 bound wall bank 4:
+# column by 3 units or less (of his 14), he sidesteps round it. A jump 16
+# units high (jump 8, 2 a frame), down at 3 a frame: some 14 frames in
+# the air, 42 units walked at 3 a frame (the owner's quicker Theseus,
+# 2026-12-16: it was 20 high and 2 a frame down, 40 units at 2), a pit or
+# the spikes 16; a larnax's top (12) still reached. The front walls keep him off their tops (bound)
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 8 fall 3 speed swift slot 4 slide 3 bound wall bank 4:
     ko: u8
     update:
         if dying != 0: return               # (fallen: still, till he is back)
@@ -742,8 +745,9 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             elif spool == 3:
                 set_msg(M_SHORT)
     if r == lair and not escaping:
+        in_side = 0                         # (the escape begins in his room: no door come in by)
         hero.kill()
-        duel_hp = 48 + 6 * axes
+        duel_hp = 48 + 4 * axes                 # (twelve axes: 96, as eight at 6 each were)
         open_fist = HIGH if foe & 1 != 0 else LOW
         open_kick = LOW if foe & 2 != 0 else HIGH
         wise = wisdom
@@ -759,6 +763,11 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         st_on[1] = 0
     palace.hide(0)                          # (the thread over a pit: thread_over)
     palace.hide(2)
+    # (a fall, side 0: the door he came in by, kept: the thread's other half
+    # drawn again; mynos-4zav.63, the owner's: after a death on spikes the
+    # room had half its thread)
+    if side == 0: side = in_side
+    in_side = side
     if r == OUTSIDE: courtyard()
     else:
         build(r)
@@ -780,7 +789,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         scr = 255
         if not escaping:
             for k in 0 .. LABS:
-                if lab_room[k] == r and got & BIT[k] == 0: lab = k
+                if lab_room[k] == r: lab = k         # (taken: its room 255, none)
             for k in 0 .. 4:
                 if scroll_room[k] == r and scrolls_got & BIT[k] == 0: scr = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
@@ -793,28 +802,31 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             if pulled & BIT[lk] != 0: palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
             else: palace.place(6, lever_up, LEV_X, LEV_Y, LEV_Z)
         if escaping: thread_over(r, side)
+    # (the message chosen, then said once: a say a branch cost 3 bytes more)
+    let m: u8 = 0
     if not escaping:
         nearness()
         # what he finds, the first time
-        if first and r == ENTRANCE: say(M_PALACE)
-        elif first and has_fresco(r): say(M_FRESCO)
-        elif first and gate_of[r] & 0x30 != 0: say(M_MECHANISM)
-        elif first and r == altar_room: say(M_ALTAR)
-        elif far() <= 2 and r != OUTSIDE and msg == 0: say(M_NEAR)
+        if first and r == ENTRANCE: m = M_PALACE
+        elif first and has_fresco(r): m = M_FRESCO
+        elif first and lever_in(r) != 255: m = M_MECHANISM
+        elif first and r == altar_room: m = M_ALTAR
+        elif far() <= 2 and r != OUTSIDE and msg == 0: m = M_NEAR
         # what the room holds (the owner's): a scroll, a hero's bones
-        elif first and scr != 255: say(M_KNOWLEDGE)
-        elif first and bones and msg == 0: say(M_BONES + rand(M_BONES_N))
+        elif first and scr != 255: m = M_KNOWLEDGE
+        elif first and bones and msg == 0: m = M_BONES + rand(M_BONES_N)
         # farther from him, nearer: the sound, now and then remarked
-        elif r != OUTSIDE and far() > was and rand(2) == 0: say(M_QUIETER)
-        elif r != OUTSIDE and far() < was and rand(2) == 0: say(M_LOUDER)
+        elif r != OUTSIDE and far() > was and rand(2) == 0: m = M_QUIETER
+        elif r != OUTSIDE and far() < was and rand(2) == 0: m = M_LOUDER
         # and now and then his thoughts, nothing else said
-        elif r != OUTSIDE and msg == 0 and rand(4) == 0: say(M_ROAM + rand(M_ROAM_N))
+        elif r != OUTSIDE and msg == 0 and rand(4) == 0: m = M_ROAM + rand(M_ROAM_N)
     elif r != OUTSIDE and msg == 0 and rand(2) == 0:
         # the escape (the owner's): near the way out; the thread there
         # (came: laid through the room), or not
-        if (cell[r] & UNSEEN) + 2 >= (cell[ENTRANCE] & UNSEEN): say(M_OUT + rand(M_OUT_N))
-        elif came[r] != 0 and rand(2) == 0: say(M_THREAD + rand(M_THREAD_N))
-        else: say(M_RUN + rand(M_RUN_N))
+        if dist[r] + 2 >= dist[ENTRANCE]: m = M_OUT + rand(M_OUT_N)
+        elif came[r] != 0 and rand(2) == 0: m = M_THREAD + rand(M_THREAD_N)
+        else: m = M_RUN + rand(M_RUN_N)
+    if m != 0: say(m)
     hud()
     draw_scrolls()
     if msg != 0: show_msg()
@@ -916,8 +928,8 @@ proc thread_to(d: u8) bank 4:
 # rooms from him (DIST; outside, farther than any)
 const CALL = 600                            # ticks between his calls
 proc far() -> u8 bank 4:
-    if room == OUTSIDE: return 18
-    return cell[room] & UNSEEN
+    if room == OUTSIDE or dist[room] > 48: return 48   # (the faintest: 48 rooms and more; outside farther than any)
+    return dist[room]
 
 proc nearness() bank 4:
     # the tune's lyre fainter, its bass and the heartbeat louder as the
@@ -928,7 +940,7 @@ proc nearness() bank 4:
     # the courtyard's 12 up to full by three sevenths of the thread, the
     # lyre down to 10 (15, 15, 14, 13, 12, 12, 11, 10: the owner's mix of
     # 2026-12-15, heard at the entrance, the middle and deep in)
-    let full: u16 = u16(cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+    let full: u16 = u16(dist[ENTRANCE]) + 1 + ROAM
     let d: u8 = u8((u16(7) * (full - u16(spool))) // full)
     music volume 15 - ((d * 3) >> 2) channel 0
     let v: u8 = 12 + d if d < 3 else 15
@@ -939,7 +951,7 @@ proc nearness() bank 4:
     if next_call - ticks > CALL + 200: next_call = ticks + 60
 
 proc call() bank 4:
-    sound roar priority 1 volume 15 - ((far() * 5) >> 3)
+    sound roar priority 1 volume 15 - ((far() * 5) >> 4)   # (48 the faintest: 24 in the 64 rooms)
     # now and then, while he is still faint (FAINT rooms away or more):
     # what is it? (the player made to listen)
     if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
@@ -992,7 +1004,7 @@ proc bare(x: u8, y: u8) -> bool bank 4:
 # show_msg, msg_clear): written dark, revealed a letter a step (msg_tick),
 # then a while (MSG_T ticks); a new one in its place; shown again when a
 # room is drawn
-const FAINT = 7                             # rooms away: his call faint
+const FAINT = 10                            # rooms away: his call faint (7 in the 64 rooms)
 const MSG_T = 150
 var msg: u8 = 0
 var m_row: u8 = 24                          # its first row, its letters (msg_find: in ml_buf)
@@ -1053,11 +1065,9 @@ const SCX = 52                              # a scroll's place: the room's middl
 # a tile's colours, its yellow grey (white without BRIGHT): ink or paper,
 # whichever the tile made it (a tile mostly lit has the yellow as its paper)
 proc greyed(a: u8) -> u8 bank 4:
-    let ink: u8 = a & 7
-    let paper: u8 = (a >> 3) & 7
-    if ink == 6: ink = 7
-    if paper == 6: paper = 7
-    return ink | (paper << 3)
+    # (ink and paper each 6 made 7: bit 0 of each set where its bits 2 and
+    # 1 are, BRIGHT and FLASH dropped: the same for all 256, in fewer bytes)
+    return (a | ((a >> 1) & (a >> 2) & 9)) & 63
 proc draw_scrolls() bank 4:
     for k in 0 .. 4:
         if scrolls_got & BIT[k] != 0:
@@ -1085,17 +1095,17 @@ proc icon(c: u8, t: u8) bank 4:
 proc hud() bank 4:
     if escaping:
         text 0, 0, "          "
-        text 0, 1, "TIME"
+        text 0, 1, "TIME "
         number 5, 1, left digits 3
-        text 8, 1, "  "
+        text 8, 1, "   "
         text 21, 0, "     "
         text 21, 1, "     "
     else:
         # each its colour: the axes gold, the thread red, the lives cyan
         icon(0, icons.axe)
         color light_yellow on black
-        number 3, 1, axes digits 1
-        text 5, 1, "OF 8"
+        number 3, 1, axes digits 2
+        text 6, 1, "OF 12"
         icon(21, icons.spool)
         color light_red on black
         number 24, 1, spool digits 2
@@ -1109,28 +1119,27 @@ proc hud() bank 4:
 
 # a new game: its values, its labyrinth, the thread for it
 proc new_game() bank 0:
-    got = 0
     axes = 0
     lives = 3
     escaping = false
     short = false
     has_idol = false
     idol_set = false
-    swift = 2
+    swift = 3
     msg = 0
     scrolls_got = 0
     wisdom = 0
     pulled = 0
+    text center 22, "DAEDALUS IS AT WORK..."  # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making)
     labyrinth()
-    spool = (cell[ENTRANCE] & UNSEEN) + 1 + ROAM
+    spool = dist[ENTRANCE] + 1 + ROAM
 
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
 # kept, the instructions under it; after a game, the Title draws it again
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
-    music volume 12 channel 1               # the tune as at the entrance (nearness)
-    music volume 12 channel 2
+    music volume 12 channel 1               # the tune as at the entrance (nearness; channel 2 in credits())
     color light_yellow on black
     text center 13, "KNOSSOS"
     color white on black
@@ -1145,6 +1154,7 @@ proc title_text() bank 0:
 # the credits, bottom right, white (as PRESS SPACE after them) (in the
 # home: banks 0 and 4 full; the font: capitals)
 proc credits():
+    music volume 12 channel 2               # (the title's mix, its other half: bank 0 full)
     color white on black
     text 15, 23, "BY THE MYNOS TEAM"
 
@@ -1264,7 +1274,7 @@ proc step() -> bool bank 4:
     if lab != 255:
         let cz: u8 = 12 * top_z + 12
         if on(16 * top_x + 4, 16 * top_y + 4, 8) and hero.wz + H > cz and hero.wz < cz + 8:
-            got |= BIT[lab]
+            lab_room[lab] = 255                 # (taken: no bit kept, its room forgotten)
             lab = 255
             axes += 1
             palace.hide(1)
@@ -1322,7 +1332,7 @@ scene Escape music escape_m bank 4:
         cadu.load()
         scrolls.load()
         escaping = true
-        if idol_set: swift = 3              # Hermes's gift: quicker feet
+        if idol_set: swift = 4              # Hermes's gift: quicker feet
         left = SECONDS
         last_t = ticks
         if not hero.alive: spawn Hero()
@@ -1554,7 +1564,8 @@ const GT: rom u8[] = [2, 0, 1, SIGN_N, 3, 0, 1, GATE_LOL, 3, 0, 2, GATE_HIL, 3, 
                       0, 2, 1, SIGN_W, 0, 3, 1, GATE_LOR, 0, 3, 2, GATE_HIR, 6, 3, 0, GATE_LOR] bank 4
 proc gates_in(r: u8) bank 4:
     if escaping: return
-    if lever_in(r) == 2 and pulled & 4 != 0: palace.set(1, 4, 0, 0)
+    let t: u8 = lever_in(r)
+    if t >= NLOCKS and t != 255 and pulled & BIT[t] != 0: palace.set(1, 4, 0, 0)
     let g: u8 = gate_of[r]
     let k: u8 = (g & 3) - 1
     if k != 255:
@@ -1568,11 +1579,14 @@ proc gt(e: u8, n: u8) bank 4:
         e += 4
         n -= 1
 
-# room r's lever (255 none, nor in the escape): a gate's, or 2, the false
-# one (bits 4-5: 6 and 7 are the gates' ways)
+# room r's lever (255 none, nor in the escape): a gate's (0 to NLOCKS -
+# 1: bits 4-5), or NLOCKS and NLOCKS + 1, the false ones (0x40, 0x80 alone)
 proc lever_in(r: u8) -> u8 bank 4:
     if escaping: return 255
-    return ((gate_of[r] >> 4) & 3) - 1
+    let g: u8 = gate_of[r]
+    if g == 0x40: return NLOCKS
+    if g == 0x80: return NLOCKS + 1
+    return ((g >> 4) & 3) - 1
 
 # SPACE against a lever not pulled: pulled (its gate rises, somewhere);
 # true if so (no jump then). The false one (Daedalus's trap, on no gate's
@@ -1584,7 +1598,7 @@ proc pull() -> bool bank 4:
     pulled = pulled | BIT[k]
     palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
     sound ratchet priority 2
-    if k == 2:
+    if k >= NLOCKS:
         palace.set(1, 4, 0, 0)
         palace.refresh(1, 4, 0, 6)
         say(M_TRAP)
@@ -1657,31 +1671,36 @@ proc paint_sign(k: u8):
         ld a,{pl}
         ld b,a
         ld a,c
-        and 7
+        and 15
         ld d,a
         ld a,b
-        and 7
+        and 15
+        ld l,13                 ; (across: 12 at most, 16 rooms)
         call .win
         ld e,a
         ld a,c
         rrca
         rrca
         rrca
-        and 7
+        rrca
+        and 15
         ld d,a
         ld a,b
         rrca
         rrca
         rrca
-        and 7
+        rrca
+        and 15
+        ld l,5                  ; (down: 4 at most, 8 rooms)
         call .win
+        add a,a
         add a,a
         add a,a
         add a,a
         add a,e
         ld ({&pr0}),a
         jr .made
-        ; (A the lever's, D the gate's: the first of the window)
+        ; (A the lever's, D the gate's, L the last first + 1: the first of the window)
         .win:
         cp d
         jr c,.w4
@@ -1690,9 +1709,10 @@ proc paint_sign(k: u8):
         jr z,.w4
         dec a
         .w4:
-        cp 5
+        cp l
         ret c
-        ld a,4
+        ld a,l
+        dec a
         ret
         .made:
     asm:
@@ -1713,7 +1733,7 @@ proc paint_sign(k: u8):
         inc hl
         pop bc
         ld a,c
-        add a,8
+        add a,{N}
         ld c,a
         djnz .row
         jr .done
@@ -1866,7 +1886,7 @@ proc draw_plan():
         cp 25
         jr nz,.ri
         ld a,l
-        add a,4
+        add a,{N} - 4
         ld l,a
         ld a,b
         add a,4

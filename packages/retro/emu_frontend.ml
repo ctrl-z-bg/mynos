@@ -51,6 +51,7 @@ module type MACHINE = sig
   val rzx_record : t -> unit
   val rzx_save : t -> string -> int
   val rzx_stop : t -> unit
+  val tape_playing : t -> bool
   val reset_keeps_loaded : bool
 end
 
@@ -486,6 +487,8 @@ module Make (M : MACHINE) = struct
     let stream = try Some (Sound.open_stream ()) with _ -> None in
     let chunks = Queue.create () and lock = Mutex.create () and ready = Condition.create () in
     let muted = ref true and too_slow = ref false in
+    (* a tape playing: flat out (F3: real time) *)
+    let fast_load = ref true in
     let windows = ref 0 and slow_windows = ref 0 in
     (* the poke screen (F2): the cheat chosen, the value being typed for
        an asked one; the machine still while it is open *)
@@ -568,6 +571,7 @@ module Make (M : MACHINE) = struct
              | None, "\027[5~" ->
                if st.paused then st.paused <- false else pause st;
                start := now; done_frames := 0; audio ()
+             | None, "\027[13~" -> fast_load := not !fast_load
              | None, "\027[6~" ->
                if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
                else muted := not !muted;
@@ -585,7 +589,18 @@ module Make (M : MACHINE) = struct
          release now_down;
          if ui.Gui.tick then begin
            serve st;
-           if not st.paused && !menu = None then begin
+           if not st.paused && !menu = None && !fast_load && M.tape_playing st.m then begin
+             (* loading flat out: frames for some 15 ms, their sound
+                dropped, the pace started again after *)
+             let t0 = Mynos.uptime () in
+             let k = ref 0 in
+             while !k < 400 && not st.paused && M.tape_playing st.m && Mynos.uptime () -. t0 < 0.015 do
+               if run_frame st then begin incr frames; ignore (M.audio_samples st.m) end;
+               incr k
+             done;
+             start := Mynos.uptime (); done_frames := 0
+           end
+           else if not st.paused && !menu = None then begin
              let hz = M.hz st.m in
              if hz <> !rate then begin rate := hz; start := now; done_frames := 0 end;
              let due = int_of_float ((now -. !start) *. hz) - !done_frames in
@@ -615,8 +630,10 @@ module Make (M : MACHINE) = struct
          Option.iter (draw_menu ui.Gui.g) !menu;
          Gfx.fill ui.Gui.g 0 pic_h width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (pic_h + 4)
-                   (Printf.sprintf "%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
-                      (if st.paused then "paused  " else "") st.fps
+                   (Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
+                      (if st.paused then "paused  " else "")
+                      (if M.tape_playing st.m then (if !fast_load then "loading fast (F3: real time)  " else "loading (F3: fast)  ") else "")
+                      st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
                       (Emu_service.name st.svc)

@@ -3,7 +3,9 @@
 # Chrome into knossos-manual.pdf. Its fonts the system's: URW's P052 (a
 # Palatino) and GFS Baskerville (fonts-urw-base35, fonts-gfs-baskerville);
 # its pictures the game's screens from the emulator (img/, 4x, the border
-# cut), the title the owner's welcome picture as the game shows it.
+# cut), the cover the loading screen as the turbo tape (.tzx) draws it
+# near its end; the duel's page a vase painting, the owner's choice
+# (img/asterion.jpg, its panel cropped from the picture the owner gave).
 #   sh tests/zeta/games/knossos/manual/make.sh
 set -eu
 cd "$(dirname "$0")"
