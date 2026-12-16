@@ -887,7 +887,7 @@ proc vase_cell(c: u8, r: u8, t: u8):
 # the charge's puff by his frame, and as its cloud forms (frame 1) the
 # roar (the snort heard with the puff: the owner's, 2026-12-15); in the
 # main page (bank 4's bytes)
-proc snorted():
+proc snorted() bank 4:                      # (in the Minotaur's bank: the home full, Knossos's 128 rooms)
     puff(vase.blank)
     if beast.fi == 1: sound roar priority 1
 
