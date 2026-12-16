@@ -672,6 +672,13 @@ let sources () =
        n <= 5
      | None -> false in
    check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet));
+  (* a <style>'s text: its text node's own string, the same while it is
+     unchanged (its sheet's key without a digest of it again); several
+     text nodes joined *)
+  (let doc = Html.parse "<style>a{color:red}</style><p>x<b>y</b>z</p>" in
+   let st = Option.get (Dom.find (fun n -> Dom.is_html n "style") doc) and p = Option.get (Dom.find (fun n -> Dom.is_html n "p") doc) in
+   let a = Dom.text_content st and b = Dom.text_content st in
+   check "dom: text_content, one text node's own string; several joined" (a == b && a = "a{color:red}" && Dom.text_content p = "xyz"));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)

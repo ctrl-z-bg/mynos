@@ -309,8 +309,11 @@ let rec with_imports ?get ?parsed ~base ~depth ?media text =
 
 (* (a long text by its digest, made once for the same string: a sheet
    a script changed, its whole text, 1.5 MB on bsky.app, was in its key,
-   copied and hashed at each restyle: 20 ms) *)
-let text_keys = Array.make 16 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
+   copied and hashed at each restyle: 20 ms. The same string: a <style>'s
+   text node's own, Dom.text_content; 64 of them, a page's and its
+   frames' sheets: Gmail's, more than 16 long ones, had each hashed again
+   at each new collection of the sheets, 2.3 MB, 97 ms on a Pi 400) *)
+let text_keys = Array.make 64 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
 let text_key t =
   if String.length t < 4096 then t
   else Mutex.protect text_keys_lock (fun () ->
@@ -366,17 +369,18 @@ let rec current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
     sheets
 and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let parsed k = Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) in
+  (* (each source's key, once) *)
+  let keyed = List.map (fun src -> (src, source_key src)) sources in
   (* the sheets to parse now: their base, text (None: a fetch that failed)
      and media, by key *)
-  let todo = List.filter_map (fun src ->
-      let k = source_key src in
+  let todo = List.filter_map (fun (src, k) ->
       if parsed k <> None then None
       else match src with
         | Style.Inline_sheet (t, media) -> Some (k, (c.sheet_base, Some t, media))
         | Style.Linked_text (href, media, t) -> Some (k, (Url.resolve c.sheet_base href, Some t, media))
         | Style.Linked (href, media) ->
           let u = Url.resolve c.sheet_base href in
-          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) sources in
+          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) keyed in
   (* parsed together, in the worker domains (Par); numbered below, in order *)
   Style.prepare ();
   let tp = now () in
@@ -387,7 +391,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let ready = List.combine (List.map fst todo) sheets in
   Mutex.protect sheets_lock (fun () ->
       c.gen <- c.gen + 1;
-      List.iter (fun src -> Hashtbl.replace c.used (source_key src) c.gen) sources;
+      List.iter (fun (_, k) -> Hashtbl.replace c.used k c.gen) keyed;
       if c.gen mod 8 = 0 then begin
         let old = Hashtbl.fold (fun k _ acc ->
             let text_keyed = k <> "" && (k.[0] = 's' || k.[0] = 't') in
@@ -395,8 +399,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
         List.iter (fun k -> Hashtbl.remove c.parsed k; Hashtbl.remove c.used k) old;
         if old <> [] then c.pgen <- c.pgen + 1
       end);
-  List.concat_map (fun src ->
-      let k = source_key src in
+  List.concat_map (fun (src, k) ->
       match parsed k with
       | Some s -> s
       | None ->
@@ -413,7 +416,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
             let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
           | Style.Linked_text (href, media, t) ->
             let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s)
-    sources
+    keyed
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
