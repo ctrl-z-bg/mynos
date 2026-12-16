@@ -276,6 +276,23 @@ static int setup_codec(char * what, int len)
     outs[nouts].dev = dev;
     nouts++;
   }
+  /* a machine whose firmware says the speaker is elsewhere than it is:
+     the BMAX Y11 (ALC282, subsystem 1e63:3d0a) says pin 1b, which is
+     silent (its headphones on 21 play); the codec's own class D speaker
+     amplifier is on pin 14, its other line out on 17, both "not
+     connected" by the firmware: both driven as speakers too */
+  if (vid == 0x10EC0282 && verb(afg, 0xF20, 0) == 0x1E633D0A) {
+    static const int extra[] = { 0x14, 0x17 };
+    for (i = 0; i < 2 && nouts < MAXOUT; i++) {
+      struct w * x = widget(extra[i]);
+      struct path p;
+      memset(&p, 0, sizeof p);
+      if (!x || x->type != 4 || !(x->pincaps & 0x10) || !find_dac(extra[i], &p, 0)) continue;
+      outs[nouts].p = p;
+      outs[nouts].dev = 1;
+      nouts++;
+    }
+  }
   if (!nouts) return 0;
   /* one DAC for all of them, if one reaches each: the speaker's first */
   for (i = 0; i < nouts; i++) if (outs[i].dev == 1) { struct out t = outs[0]; outs[0] = outs[i]; outs[i] = t; break; }
@@ -324,6 +341,10 @@ static int setup_codec(char * what, int len)
   }
   verb(dac, 0x706, STREAM_TAG << 4);            /* the stream, channel 0 */
   verb(dac, 0x2, FORMAT);
+  for (i = 1; i < nouts; i++) {                 /* (a pin that only another DAC reaches: that one on the stream too) */
+    int d = outs[i].p.node[outs[i].p.n - 1];
+    if (d != dac) { verb(d, 0x706, STREAM_TAG << 4); verb(d, 0x2, FORMAT); }
+  }
   {
     int at = snprintf(what, (size_t)len, "HD Audio, codec %04x:%04x, DAC %02x to", vid >> 16, vid & 0xFFFF, dac);
     for (i = 0; i < nouts && at < len; i++)
@@ -540,6 +561,25 @@ static void report(const char * when)
   }
 }
 
+/* a test of the GPIOs (an external amplifier's enable on some
+   machines): /etc/hda-gpio holding a number, looked at every 2 s; when
+   it changes, the GPIOs it sets driven high, the others low (all
+   outputs); no file: left alone */
+static void gpio_file(void)
+{
+  static int last = -1;
+  int v = -1;
+  FILE * f = fopen("/etc/hda-gpio", "r");
+  if (f) { if (fscanf(f, "%i", &v) != 1) v = -1; fclose(f); }
+  if (v < 0 || v == last) return;
+  last = v;
+  v &= 0xFF;
+  verb(afg, 0x716, 0xFF);                       /* mask: all */
+  verb(afg, 0x717, 0xFF);                       /* direction: all out */
+  verb(afg, 0x715, (unsigned int)v);            /* data */
+  mynos_log("soundd: GPIOs set to %02x (/etc/hda-gpio): data now %02x\n", v, verb(afg, 0xF15, 0) & 0xFF);
+}
+
 void hda_tick(void)
 {
   static int ticks, plugged = -1, reports;
@@ -568,6 +608,7 @@ void hda_tick(void)
     mynos_log("soundd: HD Audio: sound out in the last 5 s, peak %d\n", peak);
     peak = 0;
   }
+  if (ticks % 200 == 1) gpio_file();
   if (hp_jack < 0) return;
   if (widget(outs[hp_jack].p.node[0])->pincaps & 8) verb(outs[hp_jack].p.node[0], 0x709, 0);   /* (trigger required: the sense measured first) */
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
