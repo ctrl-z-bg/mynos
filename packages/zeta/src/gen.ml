@@ -2125,7 +2125,7 @@ let build (g : game) =
     end;
     let far tr b target = zx () && not (stages && b = g.sbank)
                           && String.length target > 2 && String.sub target 0 2 = "p_" && not (Hashtbl.mem hot target) && tr <> "" in
-    let fars = ref 0 in
+    let fars = ref 0 and maps = ref 0 in
     Hashtbl.iter (fun tr (b, target) ->
         if far tr b target then begin
           incr fars;
@@ -2133,8 +2133,13 @@ let build (g : game) =
         end else begin
         (* a stage's routine: the stage's bank, rv_sbank *)
         let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (if zx () then Check.phys_bank b else b) in
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
+        (* on the Spectrum the mapping shared (zt_map, zt_mapx: 19 bytes a
+           trampoline, not 40; 37 T more a call, Knossos's play some 7
+           calls a frame: 0.4% of it) *)
+        if zx () then (incr maps; pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n    call zt_map\n    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n    jp zt_mapx\n" tr load target)
+        else pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
         end) tramps;
+    if !maps > 0 then pr "zt_map:\n%s    ret\nzt_mapx:\n%s    ex af,af'\n    ret\n" map map;
     (* zt_far: the stub's bank mapped, its procedure called (A kept: a
        method's self; BC kept: the caller's), its result (A, HL, the
        flags) back through the bank before *)
