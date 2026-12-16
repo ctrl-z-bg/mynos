@@ -2465,22 +2465,40 @@ let source = {js|
   // each scrolling box the element is in, innermost first, then the
   // viewport's, unless a box fixed to the viewport holds it (the
   // viewport's scroll moves it not)
+  // (an element's scroll-margin, a scroll container's scroll-padding: top,
+  // right, bottom, left in pixels, a percentage of its scrollport's width or
+  // height, auto 0: CSS Scroll Snap 1's, which scrollIntoView heeds too)
+  function scrollSides(h, prop, w, ht) {
+    return ["top", "right", "bottom", "left"].map((side, i) => {
+      const v = String(D("computed", h, prop + "-" + side)[0] || ""), n = parseFloat(v);
+      if (!Number.isFinite(n)) return 0;
+      return v.endsWith("%") ? n * (i % 2 ? w : ht) / 100 : n;
+    });
+  }
   function scrollToShow(el, block, inline = "nearest", behavior) {
     if (!boxOf(el)) return;
+    const mg = scrollSides(el[$h], "scroll-margin", 0, 0);
     // (the element where the smooth scrolls under way will have it)
     let ox = 0, oy = 0;
     const smooth = (a) => behavior === "smooth" || (behavior !== "instant" && D("computed", a[$h], "scroll-behavior")[0] === "smooth");
     const root = g.document.documentElement, body = g.document.body;
-    let fixed = false;
+    let fixed = false, stuck = false;
     for (let a = el; a && a !== root && a !== body; a = flatParent(a)) {
+      let scrolls = false;
       if (a !== el) {
         const i = D("scrollInfo", a[$h]);
         if (i.length) {
-          const b = boxOf(el), ab = boxOf(a);
+          const pw = Number(i[4]), ph = Number(i[5]);
+          scrolls = Number(i[2]) > pw || Number(i[3]) > ph;
+          // (a box with nothing to scroll: not one to scroll, nor its
+          // scroll-padding read)
+          const b = scrolls ? boxOf(el) : null, ab = b && boxOf(a);
           if (b && ab) {
-            const pw = Number(i[4]), ph = Number(i[5]);
-            const dx = alignDelta(inline, b[0] - ox, b[2], ab[0] + ab[7], pw);
-            const dy = alignDelta(block, b[1] - oy, b[3], ab[1] + ab[4], ph);
+            // (in a sticky box stuck to it: its scroll-padding not heeded,
+            // the box where that would have it, Gecko's, bug 1795661)
+            const pd = stuck ? [0, 0, 0, 0] : scrollSides(a[$h], "scroll-padding", pw, ph);
+            const dx = alignDelta(inline, b[0] - ox - mg[3], b[2] + mg[3] + mg[1], ab[0] + ab[7] + pd[3], pw - pd[3] - pd[1]);
+            const dy = alignDelta(block, b[1] - oy - mg[0], b[3] + mg[0] + mg[2], ab[1] + ab[4] + pd[0], ph - pd[0] - pd[2]);
             if (dx || dy) {
               const x = Math.max(0, Math.min(Number(i[0]) + dx, Math.max(0, Number(i[2]) - pw)));
               const y = Math.max(0, Math.min(Number(i[1]) + dy, Math.max(0, Number(i[3]) - ph)));
@@ -2490,15 +2508,22 @@ let source = {js|
           }
         }
       }
-      if (g.getComputedStyle(a).position === "fixed") { fixed = true; break; }
+      const pos = g.getComputedStyle(a).position;
+      if (pos === "fixed") { fixed = true; break; }
+      // (a sticky box: stuck to the next scrolling box out, the viewport
+      // if none)
+      if (scrolls) stuck = false;
+      if (pos === "sticky") stuck = true;
     }
     if (fixed) return;
     const b = boxOf(el);
     if (!b) return;
     const v = view();
-    const x = v.sx + alignDelta(inline, b[0] - ox, b[2], v.sx, v.w);
-    const y = v.sy + alignDelta(block, b[1] - oy, b[3], v.sy, v.h);
-    if (x !== v.sx || y !== v.sy) g.scrollTo(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
+    // (the viewport's scroll-padding: the root's, a fixed header's room)
+    const pd = root && !stuck ? scrollSides(root[$h], "scroll-padding", v.w, v.h) : [0, 0, 0, 0];
+    const x = v.sx + alignDelta(inline, b[0] - ox - mg[3], b[2] + mg[3] + mg[1], v.sx + pd[3], v.w - pd[3] - pd[1]);
+    const y = v.sy + alignDelta(block, b[1] - oy - mg[0], b[3] + mg[0] + mg[2], v.sy + pd[0], v.h - pd[0] - pd[2]);
+    if (x !== v.sx || y !== v.sy) g.scrollTo({ left: Math.max(0, Math.round(x)), top: Math.max(0, Math.round(y)), behavior });
   }
   // Document: the page's (g.document), or another (new Document(),
   // DOMImplementation's); its members the DOM Standard's core's below
@@ -16124,14 +16149,51 @@ let source = {js|
   // allow-modals, not even logged)
   g.alert = m => { if (!sandboxed("modals")) console.log("alert: " + m); };
   g.confirm = () => false; g.prompt = () => null;
+  // (options: what is not given stays; behavior, CSSOM View's: smooth, or
+  // auto with the root's scroll-behavior smooth, in a few steps over a
+  // fifth of a second as an element's (elementScroll); given up when the
+  // page moved meanwhile otherwise, the user's wheel or keys)
+  let windowSmooth = null;
   g.scrollTo = g.scroll = function (x, y) {
-    // (options: what is not given stays)
-    if (typeof x === "object" && x) { const v = view(); y = x.top === undefined ? v.sy : x.top; x = x.left === undefined ? v.sx : x.left; }
-    D("scrollTo", String(Math.round(+x || 0)), String(Math.round(+y || 0)));
+    let behavior;
+    if (typeof x === "object" && x) {
+      const v = view(); behavior = x.behavior;
+      y = x.top === undefined ? v.sy : x.top; x = x.left === undefined ? v.sx : x.left;
+    }
+    const l = Math.round(+x || 0), t = Math.round(+y || 0);
+    const v0 = view(), going = windowSmooth;
+    const root = g.document && g.document.documentElement;
+    const smooth = (going || l !== v0.sx || t !== v0.sy)
+      && (behavior === "smooth" || (behavior !== "instant" && !!root && D("computed", root[$h], "scroll-behavior")[0] === "smooth"));
+    if (smooth && going && going.l === l && going.t === t) return;
+    windowSmooth = null;
+    if (!smooth || (l === v0.sx && t === v0.sy)) { D("scrollTo", String(l), String(t)); return; }
+    const turn = { l, t }, steps = 5;
+    let k = 0, at = v0;
+    windowSmooth = turn;
+    const step = () => {
+      if (windowSmooth !== turn) return;
+      const v = view();
+      if (v.sx !== at.sx || v.sy !== at.sy) { windowSmooth = null; return; }
+      const p = ++k / steps, e = 1 - (1 - p) * (1 - p);
+      if (k < steps) {
+        D("scrollTo", String(Math.round(v0.sx + (l - v0.sx) * e)), String(Math.round(v0.sy + (t - v0.sy) * e)));
+        at = view();
+        g.setTimeout(step, 40);
+      } else {
+        windowSmooth = null;
+        D("scrollTo", String(l), String(t));
+      }
+    };
+    g.setTimeout(step, 0);
   };
   g.scrollBy = function (dx, dy) {
-    if (typeof dx === "object" && dx) { dy = dx.top; dx = dx.left; }
-    const v = view(); g.scrollTo(v.sx + (+dx || 0), v.sy + (+dy || 0));
+    const v = view();
+    if (typeof dx === "object" && dx) {
+      g.scrollTo({ left: v.sx + (+dx.left || 0), top: v.sy + (+dx.top || 0), behavior: dx.behavior });
+      return;
+    }
+    g.scrollTo(v.sx + (+dx || 0), v.sy + (+dy || 0));
   };
   g[$readyState] = "loading";
 
