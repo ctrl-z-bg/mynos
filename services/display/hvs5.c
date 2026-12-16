@@ -150,24 +150,30 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
     mynos_log("displayd: the HVS's channel %d is off (%08x): no layers\n", chan, ctrl);
     return -1;
   }
-  /* the firmware's list, its screen found: unity, RGBA8888, 8 words, the
-     framebuffer's address (whatever its bus alias) */
-  list = rd(R_LIST(chan)) & 0xfff;
-  nfw = 0;
-  screen_at = -1;
-  for (at = list; nfw < FW_MAX - 1 && at < DLIST_WORDS; ) {
-    unsigned int n;
-    el0 = dl_rd(at);
-    if (el0 & CTL0_END) break;
-    n = CTL0_SIZE(el0);
-    if (!(el0 & CTL0_VALID) || n == 0 || nfw + (int)n >= FW_MAX) { nfw = 0; break; }
-    /* (unity: its pointer word 5; scaled, with POS1: word 6) */
-    if ((el0 & 0x1f) == FMT_RGBA8888 && n >= 8 && screen_at < 0 &&
-        (dl_rd(at + ((el0 & CTL0_UNITY) ? 5 : 6)) & 0x3fffffff) == (fb_phys & 0x3fffffff))
-      screen_at = nfw;
-    for (i = 0; i < n; i++) fw[nfw + i] = dl_rd(at + i);
-    nfw += (int)n;
-    at += n;
+  /* the firmware's list, its screen found: RGBA8888, the framebuffer's
+     address (whatever its bus alias). A new framebuffer (the session's,
+     just asked) gets a new list from the firmware within a frame or two
+     (seen on a Pi 400: 0x664 the console's, then 0x994): awaited */
+  for (k = 0; k < 30; k++) {
+    if (k) mynos_sleep(10000);
+    list = rd(R_LIST(chan)) & 0xfff;
+    nfw = 0;
+    screen_at = -1;
+    for (at = list; nfw < FW_MAX - 1 && at < DLIST_WORDS; ) {
+      unsigned int n;
+      el0 = dl_rd(at);
+      if (el0 & CTL0_END) break;
+      n = CTL0_SIZE(el0);
+      if (!(el0 & CTL0_VALID) || n == 0 || nfw + (int)n >= FW_MAX) { nfw = 0; break; }
+      /* (unity: its pointer word 5; scaled, with POS1: word 6) */
+      if ((el0 & 0x1f) == FMT_RGBA8888 && n >= 8 && screen_at < 0 &&
+          (dl_rd(at + ((el0 & CTL0_UNITY) ? 5 : 6)) & 0x3fffffff) == (fb_phys & 0x3fffffff))
+        screen_at = nfw;
+      for (i = 0; i < n; i++) fw[nfw + i] = dl_rd(at + i);
+      nfw += (int)n;
+      at += n;
+    }
+    if (screen_at >= 0) break;
   }
   if (screen_at < 0 || nfw == 0 || list + (unsigned)nfw + 1 >= LISTS_AT - 16) {
     mynos_log("displayd: the HVS's list (at %u) does not show the screen as expected: no layers\n", list);
