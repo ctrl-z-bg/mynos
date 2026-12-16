@@ -1130,6 +1130,7 @@ proc new_game() bank 0:
     scrolls_got = 0
     wisdom = 0
     pulled = 0
+    text center 22, "DAEDALUS IS AT WORK..."  # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making)
     labyrinth()
     spool = dist[ENTRANCE] + 1 + ROAM
 
