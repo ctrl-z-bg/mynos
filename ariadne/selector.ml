@@ -289,12 +289,18 @@ let rec uses_has (c : complex) =
    the keys of what it looks for, its argument's subjects (None: its match
    may change otherwise than by such an element in a change's subtree: a
    sibling combinator, a structural pseudo-class, a subject without keys,
-   a :has() within). Style's rechecks of a change's ancestors *)
+   a :has() within). Style's rechecks of a change's ancestors; and the
+   elements a flipped one restyles, beside its anchor itself: in a
+   compound before a combinator (.a:has(.on) .z), the anchor's subtree or
+   its later siblings', those the rule's subject may be *)
 type has_use = {
   h_anchor : string list option;   (* its anchor's keys (None: any element) *)
   h_arg : string list option;      (* its argument's subjects' keys (None: any change may flip it) *)
   h_sib : bool;                    (* its anchor may be an earlier sibling of a change's ancestor or of the change *)
   h_ctx : string list;             (* the keys its anchor's ancestors must have (the compounds before it, joined to it by descendant or child combinators) *)
+  h_where : int;                   (* what its match restyles: 1 the anchor, 2 its subtree, 4 its later siblings and theirs, 8 its parent's subtree *)
+  h_reads : string list option;    (* the keys its argument reads anywhere ("a:" an attribute's name; None: it may read more, a state, a place) *)
+  h_targets : (string, unit) Hashtbl.t option; (* the rule's subject's keys (index_keys, one of them needed; None: any element) *)
 }
 
 let has_uses (c : complex) =
@@ -313,32 +319,55 @@ let has_uses (c : complex) =
       let ks = List.map (fun (_, (x : complex)) -> keys x.comps.(Array.length x.comps - 1)) l in
       if List.exists (fun k -> k = []) ks then None else Some (List.concat ks)
     else None in
+  (* (every key an argument reads, in any of its compounds: a class, id,
+     type or attribute name changed elsewhere does not change its match;
+     nor do :hover's, the focus' (their own changes, Style's), the tree's
+     places (an insertion's walk). None: one whose match may hang on an
+     attribute otherwise (:checked, :disabled, :link...) or a :has()) *)
+  let reads l =
+    let exception Any in
+    let rec simple = function
+      | Class k -> [ "c:" ^ k ] | Id k -> [ "i:" ^ k ] | Type t -> [ "t:" ^ t ] | Attr (a, _, _, _) -> [ "a:" ^ a ]
+      | Universal | Root | First_child | Last_child | Only_child | First_of_type | Last_of_type | Only_of_type
+      | Nth_child (_, _, None, _) | Nth_of_type _ | Empty | Focus | Focus_within | Focus_visible | Hover | Never
+      | Anchor | Pseudo_element _ -> []
+      | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.concat_map complex l
+      | _ -> raise Any
+    and complex (x : complex) = List.concat_map (List.concat_map simple) (Array.to_list x.comps) in
+    try Some (List.sort_uniq compare (List.concat_map (fun (_, x) -> complex x) l)) with Any -> None in
   let out = ref [] in
-  let rec in_comp ~anchor ~subject ~ctx comp =
+  let targets = match index_keys c with
+    | [] -> None
+    | ks -> let t = Hashtbl.create 4 in List.iter (fun k -> Hashtbl.replace t (key_name k) ()) ks; Some t in
+  let rec in_comp ~anchor ~subject ~ctx ~where comp =
     List.iter (function
         | Has l ->
-          (* (in the subject, or in an :is() or :not() of one compound there:
-             its anchor is the element restyled, an ancestor of the change
-             unless its argument begins with + or ~; elsewhere, the elements
-             its anchor sets apart may be anywhere: ancestors and their
-             earlier siblings, as they were all rechecked) *)
-          let sib = not subject || List.exists (fun (cb, _) -> cb = Next || cb = Subsequent) l in
-          out := { h_anchor = anchor; h_arg = arg l; h_sib = sib; h_ctx = (if subject then ctx else []) } :: !out
+          (* (its anchor an ancestor of the change, or an earlier sibling
+             of one if its argument begins with + or ~) *)
+          let sib = List.exists (fun (cb, _) -> cb = Next || cb = Subsequent) l in
+          out := { h_anchor = anchor; h_arg = arg l; h_sib = sib; h_ctx = (if subject then ctx else []);
+                   h_where = where; h_targets = targets; h_reads = reads l } :: !out
         | (Not l | Is l | Where l | Nth_child (_, _, Some l, _)) as s ->
           let nth = match s with Nth_child _ -> true | _ -> false in
           List.iter (fun (x : complex) ->
-              (* (within a :not() of one compound: the same anchor; else
-                 any element's. Within :nth-child(of): its siblings') *)
+              (* (within a :not() of one compound: the same anchor and
+                 place; else any element's, restyling its subtree and later
+                 siblings' (what follows it in the selector within, and
+                 after: below or after it). Within :nth-child(of): its
+                 siblings', their parent's subtree) *)
               let one = Array.length x.comps = 1 in
               let anchor = if one then anchor else None in
-              Array.iter (in_comp ~anchor ~subject:(subject && one && not nth) ~ctx) x.comps) l
+              let where = if nth then 8 else if one then where else where lor 7 in
+              Array.iter (in_comp ~anchor ~subject:(subject && one && not nth) ~ctx ~where) x.comps) l
         | _ -> ()) comp in
   let n = Array.length c.comps in
   (* (the keys of the compounds before the subject joined to it, or to one
      of its ancestors, by a descendant or child combinator: its ancestors') *)
   let ctx = List.concat (List.filteri (fun j _ -> j < n - 1 && (c.combs.(j) = Descendant || c.combs.(j) = Child))
                            (Array.to_list (Array.map keys c.comps))) in
-  Array.iteri (fun i comp -> in_comp ~anchor:(opt (keys comp)) ~subject:(i = n - 1) ~ctx comp) c.comps;
+  Array.iteri (fun i comp ->
+      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
+      in_comp ~anchor:(opt (keys comp)) ~subject:(i = n - 1) ~ctx ~where comp) c.comps;
   !out
 
 (* where :hover sits in a selector (the elements a change of the hovered

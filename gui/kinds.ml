@@ -13,6 +13,7 @@ let table = [
   "recording", Recordings, [ ".trc"; ".trace" ];
   "picture", Picture, [ ".png"; ".jpg"; ".jpeg"; ".gif"; ".bmp"; ".svg"; ".pgm" ];
   "web page", Package ("ariadne", "Ariadne"), [ ".html"; ".htm"; ".xhtml" ];
+  "PDF document", Package ("pdf", "the PDF reader"), [ ".pdf" ];
   "music", Package ("orpheus", "Orpheus"),
   [ ".mp3"; ".ogg"; ".oga"; ".opus"; ".flac"; ".wav"; ".m4a"; ".aac"; ".m3u"; ".m3u8" ];
   "video", Package ("orpheus", "Orpheus"), [ ".mp4"; ".m4v"; ".webm" ];
@@ -30,7 +31,18 @@ let of_name name =
   | Some (kind, opener, _) -> (kind, opener)
   | None -> ("file", Text)
 
-(* a package's program, its native code if pkg optimize made it *)
+(* a package's program, and the arguments it takes before a file's: its
+   native code if pkg optimize made it, its bytecode, or a native package's
+   (pkg makes its command a script "#!!PROGRAM ARGS" in /usr/local/bin,
+   which Gui.spawn does not run: the program it names, with its ARGS) *)
 let installed package =
-  List.find_opt Sys.file_exists
-    [ "/usr/local/bin/" ^ package ^ ".opt"; "/usr/local/bin/" ^ package ^ ".byte" ]
+  match List.find_opt Sys.file_exists
+          [ "/usr/local/bin/" ^ package ^ ".opt"; "/usr/local/bin/" ^ package ^ ".byte" ] with
+  | Some p -> Some (p, [])
+  | None ->
+    match In_channel.with_open_bin ("/usr/local/bin/" ^ package) In_channel.input_line with
+    | Some l when String.length l > 3 && String.sub l 0 3 = "#!!" ->
+      (match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim (String.sub l 3 (String.length l - 3)))) with
+       | program :: args when Sys.file_exists program -> Some (program, args)
+       | _ -> None)
+    | _ | exception Sys_error _ -> None

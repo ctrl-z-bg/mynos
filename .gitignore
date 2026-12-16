@@ -149,6 +149,8 @@ ariadne/tests/json.ml
 ariadne/tests/json.mli
 # Orpheus's core, built on the host (make -C orpheus test)
 orpheus/host/
+# the PDF reader's core, built on the host (make -C packages/pdf test)
+packages/pdf/host/
 
 tests/emu/zxspectrum.byte
 tests/emu/emutest.byte

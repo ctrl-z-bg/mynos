@@ -608,6 +608,70 @@ let sources () =
    let counts l = String.concat " " (List.map string_of_int l) in
    if not (ok1 && ok2 && small) then Printf.printf ":hover flips: same %b %b, restyled %s; with :has() %s\n" ok1 ok2 (counts c1) (counts c2);
    check "style: :hover's flips restyled as its rules reach, as a whole restyle" (ok1 && ok2 && small));
+  (* a :has() flipped by a script's change (a class, an id, an attribute
+     set or removed, a child inserted): what its rule reaches restyled,
+     its anchor's own style and, for a :has() before a combinator
+     (.a:has(.on) .z, .a:has(.on) + .z), the anchor's subtree or later
+     siblings, as a whole restyle makes them (mynos-ogsm) *)
+  (let case (name, html, css, op) =
+     let doc = Html.parse html in
+     let css = Style.number (Style.parse_sheet_unnumbered css) in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     let s = List.hd (call "byId" [ d; "s" ]) in
+     (match op with
+      | `Set (a, v) -> ignore (call "setAttr" [ s; a; v ])
+      | `Remove a -> ignore (call "removeAttr" [ s; a ])
+      | `Html h -> ignore (call "insertHtml" [ s; "beforeend"; h ]));
+     let s1 = match Dom_api.take_dirt t with
+       | Some (roots, checks, changes) -> Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc
+       | None -> Style.compute ~width:800 ~height:600 [ css ] doc in
+     let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+     let bad = ref 0 in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+         | Some a, Some b -> if not (Style.equal a b) then incr bad
+         | None, None -> () | _ -> incr bad) doc;
+     if !bad > 0 then Printf.printf ":has() after a change, %s: %d elements differ\n" name !bad;
+     !bad = 0 in
+   let cases = [
+     "subject", {|<div class=a id=a><p id=s>s</p></div>|}, ".a:has(.on){color:#ff0000}", `Set ("class", "on");
+     "earlier sibling", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Set ("class", "on");
+     "cousin", {|<div class=a><section><i class=z>z</i></section><article><p id=s>s</p></article></div>|}, ".a:has(.on) .z{color:#ff0000}", `Set ("class", "on");
+     "anchor's later sibling", {|<div class=a><p id=s>s</p></div><i class=z>z</i>|}, ".a:has(.on) + .z{color:#ff0000}", `Set ("class", "on");
+     "class removed", {|<div class=a><i class=z>z</i><p id=s class=on>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Remove "class";
+     "id", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(#k) .z{color:#ff0000}", `Set ("id", "k");
+     "attribute", {|<div class=a><p id=s>s</p></div><i class=z>z</i><i class=z>z</i>|}, ".a:has([data-x]) ~ .z{color:#ff0000}", `Set ("data-x", "1");
+     "child inserted", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Html "<b class=on>b</b>";
+     "in :is()", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ":is(.a:has(.on)) .z{color:#ff0000}", `Set ("class", "on");
+     "in :not()", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:not(:has(.on)) .z{color:#ff0000}", `Set ("class", "on");
+     "with context", {|<main><div class=a><i class=z>z</i><p id=s>s</p></div></main>|}, "main .a:has(> .on) > .z{color:#ff0000}", `Set ("class", "on");
+     "anchor before", {|<div class=a><i class=z>z</i></div><p id=s>s</p>|}, ".a:has(+ .on) .z{color:#ff0000}", `Set ("class", "on");
+     "no key", {|<div><i class=z>z</i><p id=s>s</p></div>|}, ":has(> .on) .z{color:#ff0000}", `Set ("class", "on");
+   ] in
+   let ok = List.for_all Fun.id (List.map case cases) in
+   (* (a class no :has() reads, :hover's ones among them: little restyled,
+      a list of 200 beside it kept) *)
+   let quiet =
+     let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it>item %d</li>" i)) in
+     let doc = Html.parse (Printf.sprintf {|<main class=a><i class=z>z</i><p id=s>s</p><ul>%s</ul></main>|} items) in
+     let css = Style.number (Style.parse_sheet_unnumbered ".a:has(.b:hover) .it{color:#ff0000}.a:has(.on) .z{color:#00ff00}.a:has(> :first-child.q) li{margin:1px}.x{color:#0000ff}") in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     ignore (call "setAttr" [ List.hd (call "byId" [ d; "s" ]); "class"; "x" ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       ignore (Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc);
+       let n = snd !Style.last_counts in
+       if n > 5 then Printf.printf ":has() after a class none reads: %d computed\n" n;
+       n <= 5
+     | None -> false in
+   check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)
