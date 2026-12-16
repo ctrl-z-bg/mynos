@@ -864,7 +864,11 @@ tl_go:
     ld de,TL_PASTA + 1
     ld bc,TL_PASTN
     ld (hl),0
+    ld a,b                  ; (TL_PASTN 0, a program ending a byte short of
+    or c                    ; the top: that byte alone; an ldir of 0 would
+    jr z,tl_past1           ; clear 64 KB, this loader with them)
     ldir
+tl_past1:
     endif
     xor a
     out (0xFE),a

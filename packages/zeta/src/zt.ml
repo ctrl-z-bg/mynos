@@ -407,7 +407,10 @@ let tap ~name ~m128 (o : Gen.output) =
          0xC000, cleared and loaded as the others: its code, Knossos's,
          wiped here, mynos-4zav.54) *)
       (let top = if m128 && len <= 0x4000 then 0x4000 else 0x8000 in
-       if len < top then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (top - 1 - len) else "");
+       (* (a program ending at top - 1: its one byte past, no ldir: one of
+          0 bytes would clear 64 KB, the loader with them) *)
+       if len = top - 1 then Printf.sprintf "    ld hl,0x%04X\n    ld (hl),0" (0x8000 + len)
+       else if len < top then Printf.sprintf "    ld hl,0x%04X\n    ld de,0x%04X\n    ld bc,%d\n    ld (hl),0\n    ldir" (0x8000 + len) (0x8001 + len) (top - 1 - len) else "");
       "    xor a";
       "    out (0xFE),a";
       (if !Check.loading <> "" then "" else String.concat "\n" [
