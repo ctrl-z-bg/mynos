@@ -848,6 +848,7 @@ static int ipc_shown(void)
 #define IPC_X (REM_X - IPC_W)
 #define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
+static int alpha_screen(void);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 static int tabs(int * slots)
@@ -1278,7 +1279,8 @@ static void video_sync(void)
         unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
         p.plane[0] = f;
         p.plane[1] = f + (unsigned long)v->pitch * v->ph;
-        if (vl_layout() == VL_NV12) {      /* (Cb and Cr interleaved) */
+        if (vl_layout() == VL_NV12) {      /* (Cb and Cr interleaved, from the next 4 KB) */
+          p.plane[1] = (p.plane[1] + 4095) & ~4095UL;
           p.plane[2] = 0;
           p.pitch[0] = p.pitch[1] = v->pitch; p.pitch[2] = 0;
         } else {
@@ -1608,11 +1610,11 @@ static void compose(int x0, int y0, int x1, int y1)
       for (x = x0; x < x1; x++, p++)
         *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
     }
-#ifdef __aarch64__
-  } else if (!screen_dark && fb == pifb_map) {
+  } else if (!screen_dark && alpha_screen()) {
     for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
                                                0 a transparent pixel, a Pi 5's screen
-                                               black: mynos-lm9z.15) */
+                                               black: mynos-lm9z.15; a PC's with video
+                                               layers, its screen on an alpha plane) */
       unsigned int * d = fb + y * W + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
@@ -1621,7 +1623,6 @@ static void compose(int x0, int y0, int x1, int y1)
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
     }
-#endif
   } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
       memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
@@ -1629,6 +1630,17 @@ static void compose(int x0, int y0, int x1, int y1)
   }
   viewers_damage(x0, y0, x1, y1);
   video_sync();
+}
+
+/* the screen's pixels with their alpha: a Pi's firmware screen at 32
+   bits (its display controller reads the alpha: mynos-lm9z.15), and any
+   screen with video layers (a PC's then on an alpha plane: mynos-ea1p) */
+static int alpha_screen(void)
+{
+#ifdef __aarch64__
+  if (fb == pifb_map) return 1;
+#endif
+  return vl_ready();
 }
 
 static void set_dark(int on)
@@ -3085,8 +3097,8 @@ static const wire_request_doc requests[] = {
   { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I,layout:I)",
     "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as "
     "the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch "
-    "bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then Cb and Cr interleaved, "
-    "both pitch bytes a row). The same connection then carries it, a shared message. "
+    "bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then from the next 4 KB Cb and "
+    "Cr interleaved, both pitch bytes a row). The same connection then carries it, a shared message. "
     "Written, then shown with video_show; the processor's caches cleaned first (the "
     "controller reads the memory)." },
   { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
@@ -3667,7 +3679,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     pw &= ~1; ph &= ~1;
     pitch = (pw + 63) & ~63;
-    frame = ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
+    /* (NV12: Cb and Cr from the next 4 KB, Intel's planes' rule) */
+    frame = vl_layout() == VL_NV12 ? ((((unsigned long)pitch * ph + 4095) & ~4095UL) + (unsigned long)pitch * ph / 2 + 4095) & ~4095UL
+                                   : ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
     need = frame * slots;
     if (!v->frames) {                    /* (enough for any video's: kept) */
       unsigned long most = (((unsigned long)1920 * 1088 * 3 / 2 + 4095) & ~4095UL) * VL_SLOTS_MAX;
@@ -3697,6 +3711,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct window * vw;
     END();
     if (!(v = video_by_token(token)) || !v->frames || !v->pw) { reply_error(ch, "video_show: no such layer, or no pictures"); return; }
+    /* (the controller's layers gone: its check failed: the pictures' maker
+       back to its ring, as for a layer gone) */
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
     if (slot < 0 || slot >= v->slots) { reply_error(ch, "video_show: no such picture"); return; }
     reply_unit(ch);
     v->colours = colours >= 0 && colours < 6 ? colours : 0;

@@ -858,7 +858,7 @@ static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, int layou
     int y, x;
     for (y = 0; y < ph; y++) memcpy(f + (size_t)y * pitch, pic->plane[0] + (size_t)y * pic->stride[0], (size_t)pw);
     for (y = 0; y < ph / 2; y++) {
-      unsigned char * d = f + (size_t)pitch * ph + (size_t)y * pitch;
+      unsigned char * d = f + (((size_t)pitch * ph + 4095) & ~(size_t)4095) + (size_t)y * pitch;
       const unsigned char * u = pic->plane[1] + (size_t)y * pic->stride[1], * v = pic->plane[2] + (size_t)y * pic->stride[2];
       for (x = 0; x < pw / 2; x++) { d[2 * x] = u[x]; d[2 * x + 1] = v[x]; }
     }
