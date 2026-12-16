@@ -19,9 +19,8 @@ e = Emu([os.path.join(root, 'tools/in-container.sh'), 'dev', 'sh', '-c',
          'cd tests/zeta/_t_player && SERVE=1 MODEL=128 SYM=knossos.sym exec ocamlrun run_zx.byte /mynos knossos.z80 0'],
         env=env, cwd=root)
 # the labyrinth's seed (a test's poke, as the scenarios'), then the recording:
-# a replay cannot make a poke, so it begins after it (frame 3: the title
-# builds the labyrinth, its seed read at frame 9)
-e.run(3)
+# a replay cannot make a poke, so it begins after it
+e.run(30)
 e.poke('g_maze_seed', seed & 255)
 e.poke('g_maze_seed+1', seed >> 8)
 e.cmd('rec start')
