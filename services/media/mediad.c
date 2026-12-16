@@ -978,7 +978,7 @@ static void * vp_get(void * cookie, size_t bytes, void ** handle)
     if (!r && !s->vp_failed && (k = vp_new(s, bytes)) >= 0) {
       s->vp[k].refs[0] = 1;
       r = s->vp[k].base;
-      *handle = (void *)(((uintptr_t)(k * VP_BLOCKS)) + 1 << 1);
+      *handle = (void *)(((uintptr_t)(k * VP_BLOCKS) + 1) << 1);
     }
   }
   pthread_mutex_unlock(&s->vp_mx);
