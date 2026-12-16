@@ -83,6 +83,7 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg);            /* libmyn
 
 static volatile unsigned int * mmio;          /* BAR0's first 2 MB */
 static volatile unsigned long * gtt_end;      /* the GTT's last page: its last 512 entries */
+static unsigned long gtt_base;                /* the GTT's physical address (BAR0 + 8 MB) */
 static unsigned int gtt_entries;
 static int pipe = -1, lp;                     /* lp: Apollo or Gemini Lake */
 static int edp_pipe = -1;                     /* the pipe the eDP transcoder takes, if on */
@@ -282,6 +283,399 @@ void igfx_cursor_hide(void)
   cur_shown = 0;
 }
 
+/* ---- video layers (mynos-ea1p): a video under the desktop, Gemini Lake's ----
+
+   As the Pi's (vlayer.h): the video shown by the display engine, scaled
+   there, under the desktop, whose pixels have alpha (displayd writes 0xFF,
+   0 in a video's rectangle: a hole). Planes are stacked by number (plane
+   1 the lowest), so, while a video shows: plane 1 the video (NV12, a pipe
+   scaler to its rectangle), plane 2 the desktop (the firmware's surface as
+   it is, its alpha now read: per pixel, straight); the cursor over them.
+   Without a video, all as the firmware left it.
+
+   From Linux's i915 (6.12: skl_universal_plane.c, skl_scaler.c,
+   skl_watermark.c; Gemini Lake is display version 10): NV12 on planes 1
+   and 2, linear, a scaler always (even 1:1); its Y share of the display
+   buffer in PLANE_NV12_BUF_CFG, its CbCr's in PLANE_BUF_CFG, the
+   watermark the Y plane's; Cb and Cr at PLANE_AUX_DIST from Y (4 KB
+   aligned, after it in the GTT), Y on 256 KB; the colour conversion and
+   the alpha in PLANE_COLOR_CTL. The pictures' pages put in the GTT below
+   the cursor's, saved and given back.
+
+   Gemini Lake only for now (the BMAX Y11): Kaby Lake's class also needs
+   its NV12 clock gating workaround and SAGV off; Skylake and Apollo Lake
+   have no NV12. Refused (nothing done) with frame buffer compression or
+   panel self refresh on, a tiled screen, plane 2 in use, or no scaler
+   free. Checked as the cursor is: two frames after the switch, plane 1's
+   live surface the picture's, plane 2's the screen's, no underrun nor
+   fault latched; else all undone, and displayd draws the video itself. */
+
+#define PLANE_KEYVAL(p)       PIPE(p, 0x70194)
+#define PLANE_KEYMSK(p)       PIPE(p, 0x70198)
+#define PLANE_KEYMAX(p)       PIPE(p, 0x701A0)
+#define PLANE_SURFLIVE(p)     PIPE(p, 0x701AC)
+#define PLANE_AUX_DIST(p)     PIPE(p, 0x701C0)
+#define PLANE_AUX_OFFSET(p)   PIPE(p, 0x701C4)
+#define PLANE_COLOR_CTL(p)    PIPE(p, 0x701CC)
+#define PLANE_NV12_BUF_CFG(p) PIPE(p, 0x70278)
+#define P2(r)                 ((r) + 0x100)        /* plane 2's register */
+#define BOTTOM_COLOR(p)       PIPE(p, 0x70034)
+#define PS(p, id, o)          (0x68100 + (o) + (p) * 0x800 + (id) * 0x100)
+#define PS_CTRL               0x80
+#define PS_WIN_POS            0x70
+#define PS_WIN_SZ             0x74
+#define PS_VPHASE             0x88
+#define PS_HPHASE             0x94
+#define FBC_CTL               0x43208
+#define EDP_PSR_CTL           0x6F800
+#define FAULT_P1              (1u << 7)
+#define FAULT_P2              (1u << 8)
+#define VID_SLOTS             8                    /* pictures mapped in the GTT */
+#define VID_SLOT_PAGES        1024                 /* 4 MB each: a 1920 x 1088 NV12 */
+
+#include "vlayer.h"
+
+static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
+/* (PROBE, the Y11's underrun: /home/user/igfxvideo's first word: "desktop",
+   only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
+   desktop's own picture through the scaler at the video's rectangle;
+   "nv12", the video's switch; "all", the three in turn at one video; each
+   checked, told and undone, then no layers. Else, or empty: the video) */
+static int vid_diag;
+static int vid_w, vid_h;                           /* the screen */
+static volatile unsigned long * vid_gtt;           /* the GTT's pages of the slots */
+static unsigned int vid_gtt_first;                 /* their first entry */
+static unsigned long vid_gtt_saved[VID_SLOTS * VID_SLOT_PAGES];
+static struct { unsigned long key; unsigned int gtt; unsigned long uv; unsigned int use; } slot[VID_SLOTS];
+static unsigned int vid_use;
+static struct { int on; struct vl_picture p; int sx, sy, sw, sh, dx, dy, dw, dh; } vl;
+static unsigned int vid_cur_surf;
+/* plane 1's and 2's registers, the scaler's, the bottom colour, as found */
+static struct {
+  unsigned int ctl, color, stride, pos, size, offset, surf, aux, auxo, kv, km, kx, wm[8], wmt, buf, nv12;
+} sv1, sv2;
+static unsigned int sv_bottom, sv_imr;
+
+static void vid_read_plane(unsigned int d, typeof(sv1) * s)
+{
+  int l;
+  s->ctl = rd(PLANE_CTL(pipe) + d); s->color = rd(PLANE_COLOR_CTL(pipe) + d);
+  s->stride = rd(PLANE_STRIDE(pipe) + d); s->pos = rd(PLANE_POS(pipe) + d); s->size = rd(PLANE_SIZE(pipe) + d);
+  s->offset = rd(PLANE_OFFSET(pipe) + d); s->surf = rd(PLANE_SURF(pipe) + d);
+  s->aux = rd(PLANE_AUX_DIST(pipe) + d); s->auxo = rd(PLANE_AUX_OFFSET(pipe) + d);
+  s->kv = rd(PLANE_KEYVAL(pipe) + d); s->km = rd(PLANE_KEYMSK(pipe) + d); s->kx = rd(PLANE_KEYMAX(pipe) + d);
+  for (l = 0; l < 8; l++) s->wm[l] = rd(PLANE_WM(pipe, l) + d);
+  s->wmt = rd(PLANE_WM_TRANS(pipe) + d); s->buf = rd(PLANE_BUF_CFG(pipe) + d); s->nv12 = rd(PLANE_NV12_BUF_CFG(pipe) + d);
+}
+
+/* a plane's registers as saved, its surface last (armed at the next frame) */
+static void vid_write_plane(unsigned int d, const typeof(sv1) * s)
+{
+  int l;
+  for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l) + d, s->wm[l]);
+  wr(PLANE_WM_TRANS(pipe) + d, s->wmt);
+  wr(PLANE_BUF_CFG(pipe) + d, s->buf); wr(PLANE_NV12_BUF_CFG(pipe) + d, s->nv12);
+  wr(PLANE_STRIDE(pipe) + d, s->stride); wr(PLANE_POS(pipe) + d, s->pos); wr(PLANE_SIZE(pipe) + d, s->size);
+  wr(PLANE_KEYVAL(pipe) + d, s->kv); wr(PLANE_KEYMSK(pipe) + d, s->km); wr(PLANE_KEYMAX(pipe) + d, s->kx);
+  wr(PLANE_OFFSET(pipe) + d, s->offset); wr(PLANE_AUX_DIST(pipe) + d, s->aux); wr(PLANE_AUX_OFFSET(pipe) + d, s->auxo);
+  wr(PLANE_COLOR_CTL(pipe) + d, s->color);
+  wr(PLANE_CTL(pipe) + d, s->ctl);
+  wr(PLANE_SURF(pipe) + d, s->surf);
+}
+
+/* a scaler's phase (skl_scaler_calc_phase) */
+static unsigned int vid_phase(int sub, unsigned int scale, int cosited)
+{
+  int phase = -0x8000, trip;
+  if (cosited) phase += (sub - 1) * 0x8000 / sub;
+  phase += (int)(scale / (2u * (unsigned)sub));
+  trip = phase >= 0;
+  if (phase < 0) phase += 0x10000;
+  return (((unsigned)phase >> 2) & 0xFFFE) | (unsigned)trip;
+}
+
+/* the picture's pages in the GTT (a slot of 4 MB, 256 KB aligned), Y then
+   Cb Cr: its GTT address, or 0 */
+static unsigned int vid_map(const struct vl_picture * p)
+{
+  unsigned long bytes = p->plane[1] - p->plane[0] + (unsigned long)p->pitch[1] * (unsigned long)(p->height / 2);
+  unsigned int pages = (unsigned int)((bytes + 4095) / 4096), i, k, best = 0;
+  for (k = 0; k < VID_SLOTS; k++)
+    if (slot[k].key == p->plane[0] && slot[k].uv == p->plane[1]) { slot[k].use = ++vid_use; return slot[k].gtt; }
+  if (pages > VID_SLOT_PAGES || (p->plane[0] & 4095) || (p->plane[1] & 4095)) return 0;
+  for (k = 1; k < VID_SLOTS; k++)                  /* the least used, not the one shown */
+    if (slot[k].gtt != vid_cur_surf && (slot[best].gtt == vid_cur_surf || slot[k].use < slot[best].use)) best = k;
+  for (i = 0; i < pages; i++)
+    vid_gtt[best * VID_SLOT_PAGES + i] = (p->plane[0] + (unsigned long)i * 4096) | 1;
+  (void)vid_gtt[best * VID_SLOT_PAGES + pages - 1];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  slot[best].key = p->plane[0]; slot[best].uv = p->plane[1]; slot[best].use = ++vid_use;
+  return slot[best].gtt;
+}
+
+/* plane 1 and the scaler as the layer says (its picture in the GTT at y):
+   written as one frame's, the surface last */
+static void vid_program(unsigned int y)
+{
+  const struct vl_picture * p = &vl.p;
+  unsigned int hs = (unsigned int)(((unsigned long)vl.sw << 16) / (unsigned)vl.dw);
+  unsigned int vs = (unsigned int)(((unsigned long)vl.sh << 16) / (unsigned)vl.dh);
+  unsigned int csc = (p->colours % 3) == 0 ? 1u << 17 : 2u << 17;   /* BT.601, else 709 */
+  wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 0x20000000u /* planar */ | 2u << 25 /* plane 1 */);
+  wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16 | vid_phase(2, vs, 0));
+  wr(PS(pipe, vid_scaler, PS_HPHASE), vid_phase(1, hs, 0) << 16 | vid_phase(2, hs, 1));
+  wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
+  wr(PS(pipe, vid_scaler, PS_WIN_SZ), (unsigned)vl.dw << 16 | (unsigned)vl.dh);
+  wr(PLANE_STRIDE(pipe), (unsigned)p->pitch[0] / 64);
+  wr(PLANE_POS(pipe), 0);
+  wr(PLANE_SIZE(pipe), (unsigned)(vl.sh - 1) << 16 | (unsigned)(vl.sw - 1));
+  wr(PLANE_KEYVAL(pipe), 0); wr(PLANE_KEYMSK(pipe), 0); wr(PLANE_KEYMAX(pipe), 0xFF000000u);
+  wr(PLANE_OFFSET(pipe), (unsigned)vl.sy << 16 | (unsigned)vl.sx);
+  wr(PLANE_AUX_DIST(pipe), (unsigned)(p->plane[1] - p->plane[0]) | (unsigned)p->pitch[1] / 64);
+  wr(PLANE_AUX_OFFSET(pipe), (unsigned)(vl.sy / 2) << 16 | (unsigned)(vl.sx / 2));
+  wr(PLANE_COLOR_CTL(pipe), (sv1.color & (1u << 30 | 1u << 23)) | 1u << 13 /* its gamma off */ | csc |
+                            (p->colours >= 3 ? 1u << 28 : 0) /* full range */);
+  wr(PLANE_CTL(pipe), 0x80000000u | 1u << 24);    /* on, NV12, linear */
+  wr(PLANE_SURF(pipe), y);
+  vid_cur_surf = y;
+}
+
+/* the display buffer split (plane 1's share as found: [s, e]): the video
+   the first quarter (Cb Cr a third of it, then Y), the desktop the rest;
+   level 0 watermarks only (the others off: as the cursor's already) */
+static void vid_ddb(void)
+{
+  unsigned int s = sv1.buf & 0x3FF, e = (sv1.buf >> 16) & 0x3FF, total = e - s + 1;
+  unsigned int k = total / 4, u = k / 3, l, y0 = s + u, d0 = s + k;
+  for (l = 0; l < 8; l++) {                        /* the desktop's levels that fit its share */
+    unsigned int v = sv1.wm[l];
+    wr(P2(PLANE_WM(pipe, l)), (v & WM_ENABLE) && WM_BLOCKS(v) < e - d0 ? v : 0);
+  }
+  wr(P2(PLANE_WM_TRANS(pipe)), 0);
+  wr(P2(PLANE_BUF_CFG(pipe)), d0 | e << 16);
+  wr(P2(PLANE_NV12_BUF_CFG(pipe)), 0);
+  wr(PLANE_WM(pipe, 0), WM_ENABLE | 4u << 14 | (k - u) / 2);   /* the Y plane's */
+  for (l = 1; l < 8; l++) wr(PLANE_WM(pipe, l), 0);
+  wr(PLANE_WM_TRANS(pipe), 0);
+  wr(PLANE_BUF_CFG(pipe), s | (y0 - 1) << 16);    /* Cb Cr */
+  wr(PLANE_NV12_BUF_CFG(pipe), y0 | (d0 - 1) << 16);   /* Y */
+  say("video: display buffer: Cb Cr %u-%u, Y %u-%u, desktop %u-%u\n", s, y0 - 1, y0, d0 - 1, d0, e);
+  say("video: %dx%d at %d,%d from %dx%d (scale %d.%02d x %d.%02d)\n", vl.dw, vl.dh, vl.dx, vl.dy, vl.sw, vl.sh,
+      vl.sw / vl.dw, vl.sw * 100 / vl.dw % 100, vl.sh / vl.dh, vl.sh * 100 / vl.dh % 100);
+}
+
+/* back as the firmware left it: plane 1 the desktop, plane 2 and the
+   scaler off; then the GTT's entries */
+static void vid_off(const char * why)
+{
+  int l, k;
+  if (!vid_on) return;
+  next_frame();
+  wr(PS(pipe, vid_scaler, PS_CTRL), 0);
+  wr(PS(pipe, vid_scaler, PS_WIN_POS), 0);
+  wr(PS(pipe, vid_scaler, PS_WIN_SZ), 0);
+  for (l = 0; l < 8; l++) wr(P2(PLANE_WM(pipe, l)), 0);
+  wr(P2(PLANE_WM_TRANS(pipe)), 0);
+  wr(P2(PLANE_BUF_CFG(pipe)), 0); wr(P2(PLANE_NV12_BUF_CFG(pipe)), 0);
+  wr(P2(PLANE_CTL(pipe)), sv2.ctl); wr(P2(PLANE_SURF(pipe)), sv2.surf);
+  vid_write_plane(0, &sv1);
+  wr(BOTTOM_COLOR(pipe), sv_bottom);
+  next_frame();
+  next_frame();
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) vid_gtt[k] = vid_gtt_saved[k];
+  (void)vid_gtt[0];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  memset(slot, 0, sizeof slot);
+  for (k = 0; k < VID_SLOTS; k++) slot[k].gtt = (vid_gtt_first + (unsigned)k * VID_SLOT_PAGES) * 4096u;
+  vid_on = 0;
+  vid_cur_surf = 0;
+  say("video: off (%s): the planes as the firmware left them\n", why);
+}
+
+/* the switch: the desktop to plane 2 (alpha per pixel), the video on plane
+   1; checked two frames later. 0, or -1 (undone) */
+static int vid_try(int mode, unsigned int y)
+{
+  unsigned int live1, live2, iir;
+  vid_read_plane(0, &sv1);
+  vid_read_plane(0x100, &sv2);
+  sv_bottom = rd(BOTTOM_COLOR(pipe));
+  sv_imr = rd(DE_PIPE_IMR(pipe));
+  wr(DE_PIPE_IMR(pipe), sv_imr & ~(UNDERRUN | FAULT_P1 | FAULT_P2));
+  wr(DE_PIPE_IIR(pipe), UNDERRUN | FAULT_P1 | FAULT_P2);
+  next_frame();                                    /* (early in a frame: all in this one) */
+  vid_ddb();
+  /* plane 2: the desktop, as plane 1 showed it, its alpha straight */
+  wr(P2(PLANE_STRIDE(pipe)), sv1.stride); wr(P2(PLANE_POS(pipe)), sv1.pos); wr(P2(PLANE_SIZE(pipe)), sv1.size);
+  wr(P2(PLANE_KEYVAL(pipe)), 0); wr(P2(PLANE_KEYMSK(pipe)), 0); wr(P2(PLANE_KEYMAX(pipe)), 0xFF000000u);
+  wr(P2(PLANE_OFFSET(pipe)), sv1.offset); wr(P2(PLANE_AUX_DIST(pipe)), 0); wr(P2(PLANE_AUX_OFFSET(pipe)), 0);
+  wr(P2(PLANE_COLOR_CTL(pipe)), (sv1.color & ~0x30u) | 3u << 4);
+  wr(P2(PLANE_CTL(pipe)), sv1.ctl);
+  wr(P2(PLANE_SURF(pipe)), sv1.surf);
+  wr(BOTTOM_COLOR(pipe), sv_bottom & 0xC0000000u);  /* black under them */
+  if (mode == 1) {                                 /* (PROBE: plane 1 off) */
+    int l;
+    for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l), 0);
+    wr(PLANE_WM_TRANS(pipe), 0);
+    wr(PLANE_BUF_CFG(pipe), 0); wr(PLANE_NV12_BUF_CFG(pipe), 0);
+    wr(PLANE_CTL(pipe), 0); wr(PLANE_SURF(pipe), 0);
+    y = 0;
+  } else if (mode == 2) {                          /* (PROBE: plane 1 RGB, the desktop's, scaled 1:1) */
+    unsigned int hs = 1u << 16, vs = 1u << 16;
+    wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 2u << 25);
+    wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16);
+    wr(PS(pipe, vid_scaler, PS_HPHASE), vid_phase(1, hs, 0) << 16);
+    wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
+    wr(PS(pipe, vid_scaler, PS_WIN_SZ), (unsigned)vl.dw << 16 | (unsigned)vl.dh);
+    wr(PLANE_NV12_BUF_CFG(pipe), 0);
+    wr(PLANE_BUF_CFG(pipe), (sv1.buf & 0x3FF) | ((sv1.buf & 0x3FF) + (((sv1.buf >> 16) & 0x3FF) - (sv1.buf & 0x3FF) + 1) / 4 - 1) << 16);
+    wr(PLANE_STRIDE(pipe), sv1.stride); wr(PLANE_POS(pipe), 0);
+    wr(PLANE_SIZE(pipe), (unsigned)(vl.dh - 1) << 16 | (unsigned)(vl.dw - 1));
+    wr(PLANE_OFFSET(pipe), (unsigned)vl.dy << 16 | (unsigned)vl.dx);
+    wr(PLANE_AUX_DIST(pipe), 0); wr(PLANE_AUX_OFFSET(pipe), 0);
+    wr(PLANE_COLOR_CTL(pipe), sv1.color & ~0x30u);
+    wr(PLANE_CTL(pipe), sv1.ctl);
+    wr(PLANE_SURF(pipe), sv1.surf);
+    y = sv1.surf & ~0xFFFu;
+  } else
+    vid_program(y);
+  vid_on = 1;
+  /* (the switch's own frame may underrun, the display buffer split while
+     plane 1 changes: seen on the Y11, 12-16; what counts is the frames
+     after it: the latches cleared once it is past) */
+  next_frame();
+  {
+    unsigned int was = rd(DE_PIPE_IIR(pipe));
+    wr(DE_PIPE_IIR(pipe), UNDERRUN | FAULT_P1 | FAULT_P2);
+    say("video: switched (pipe IIR at the switch %08x: cleared)\n", was);
+  }
+  next_frame();
+  next_frame();
+  next_frame();
+  live1 = rd(PLANE_SURFLIVE(pipe)) & ~0xFFFu;
+  live2 = rd(P2(PLANE_SURFLIVE(pipe))) & ~0xFFFu;
+  iir = rd(DE_PIPE_IIR(pipe));
+  wr(DE_PIPE_IMR(pipe), sv_imr);
+  if (mode) {                                      /* (PROBE: told, undone) */
+    say("video: PROBE %s: plane 1 %08x (expected %08x), plane 2 %08x (the desktop %08x), pipe IIR after the switch %08x: %s\n",
+        mode == 1 ? "desktop on plane 2, plane 1 off" : mode == 2 ? "plane 1 RGB through the scaler, the desktop on plane 2"
+                  : "plane 1 the video NV12 through the scaler, the desktop on plane 2",
+        live1, y, live2, sv1.surf, iir, iir & UNDERRUN ? "AN UNDERRUN" : "no underrun");
+    vid_off("the probe's check done");
+    return -1;
+  }
+  if (live1 == y && live2 == (sv1.surf & ~0xFFFu) && !(iir & (UNDERRUN | FAULT_P1 | FAULT_P2))) {
+    say("video: plane 1 the video (%08x), plane 2 the desktop (%08x): live, no underrun\n", live1, live2);
+    mynos_log("displayd: Intel's planes show a video under the desktop\n");
+    return 0;
+  }
+  say("video: not live (plane 1 %08x, ours %08x; plane 2 %08x, the desktop %08x; pipe IIR %08x): undone\n",
+      live1, y, live2, sv1.surf, iir);
+  mynos_log("displayd: Intel's planes did not show the video right: undone, no video layers\n");
+  vid_off("its check failed");
+  vid_ok = 0;
+  vl_use(NULL);
+  return -1;
+}
+
+/* the switch, or (PROBE) its parts tried in turn, each undone; then no
+   layers (the video drawn by the window) */
+static int vid_start(unsigned int y)
+{
+  int m;
+  if (!vid_diag) return vid_try(0, y);
+  for (m = vid_diag == 4 ? 1 : vid_diag; m <= (vid_diag == 4 ? 3 : vid_diag); m++) {
+    if (m == 3 && !(y = vid_map(&vl.p))) { say("video: PROBE: its picture not mapped\n"); break; }
+    vid_try(m, y);
+    next_frame();
+  }
+  vid_ok = 0;
+  vl_use(NULL);
+  return -1;
+}
+
+static void vid_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh)
+{
+  if (i != 0) return;                              /* (one: plane 1) */
+  vl.on = 0;
+  if (!p || sw < 16 || sh < 16 || dw <= 0 || dh <= 0) return;
+  /* clipped to the screen (the scaler's window within the pipe, its left
+     edge 4 pixels from the screen's right: Display WA #1175) */
+  if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
+  if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
+  if (dx + dw > vid_w) { int c = (int)((long long)(dx + dw - vid_w) * sw / dw); sw -= c; dw = vid_w - dx; }
+  if (dy + dh > vid_h) { int c = (int)((long long)(dy + dh - vid_h) * sh / dh); sh -= c; dh = vid_h - dy; }
+  if (dx > vid_w - 4 || dw < 8 || dh < 8) return;
+  sx &= ~1; sy &= ~1; sw &= ~1; sh &= ~1;
+  if (sw < 16 || sh < 16 || sw > 4096 || sh > 4096 || sw >= 3 * dw || sh >= 3 * dh) return;  /* (downscaled under a third: no) */
+  vl.p = *p;
+  vl.sx = sx; vl.sy = sy; vl.sw = sw; vl.sh = sh; vl.dx = dx; vl.dy = dy; vl.dw = dw; vl.dh = dh;
+  vl.on = 1;
+}
+
+static void vid_commit(void)
+{
+  unsigned int y;
+  if (!vid_ok) return;
+  if (!vl.on) { vid_off("no video"); return; }
+  if (!(y = vid_map(&vl.p))) { say("video: its picture does not fit a slot\n"); vid_off("a picture too big"); return; }
+  if (!vid_on) { vid_start(y); return; }
+  vid_program(y);
+}
+
+static void vid_release(void) { vid_off("the session's end"); }
+
+static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release };
+
+/* whether this engine can show video layers: then vl_use (the planes not
+   touched until a video shows) */
+static void vid_init(int w, int h)
+{
+  unsigned int ctl = rd(PLANE_CTL(pipe)), k;
+  int id;
+  struct stat st;
+  vid_glk = device == 0x3184 || device == 0x3185;
+  if (!vid_glk) { say("video: not a Gemini Lake: no video layers (yet)\n"); return; }
+  /* (until it passes on the Y11: on only with /home/user/igfxvideo; the
+     12-16 rounds underran, a downscaled plane above the firmware's CDCLK
+     likely) */
+  if (stat("/home/user/igfxvideo", &st) != 0) { say("video: off (no /home/user/igfxvideo)\n"); return; }
+  {
+    FILE * f = fopen("/home/user/igfxvideo", "r");
+    char word[16] = "";
+    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : !strcmp(word, "nv12") ? 3 : !strcmp(word, "all") ? 4 : 0;
+    if (vid_diag) say("video: PROBE mode \"%s\": the switch tried in part, then undone\n", word);
+  }
+  if (rd(FBC_CTL) & 0x80000000u) { say("video: frame buffer compression on: no video layers\n"); return; }
+  if (rd(EDP_PSR_CTL) & 0x80000000u) { say("video: panel self refresh on: no video layers\n"); return; }
+  if (ctl & (7u << 10)) { say("video: the screen is tiled (%08x): no video layers\n", ctl); return; }
+  if (rd(P2(PLANE_CTL(pipe))) & 0x80000000u || rd(P2(PLANE_BUF_CFG(pipe)))) { say("video: plane 2 in use: no video layers\n"); return; }
+  for (id = 0; id < (pipe == 2 ? 1 : 2) && vid_scaler < 0; id++)
+    if (!(rd(PS(pipe, id, PS_CTRL)) & 0x80000000u)) vid_scaler = id;
+  if (vid_scaler < 0) { say("video: no pipe scaler free: no video layers\n"); return; }
+  /* the GTT's entries of the slots: the 8192 below the last page's (the
+     cursor's), 4 MB each slot, 256 KB aligned (a page of entries apart) */
+  vid_gtt_first = (gtt_entries - 512 - VID_SLOTS * VID_SLOT_PAGES) & ~511u;
+  vid_gtt = mynos_mapPhysical(gtt_base + (unsigned long)vid_gtt_first * 8, VID_SLOTS * VID_SLOT_PAGES * 8 / 4096);
+  if (!vid_gtt) { say("video: the GTT's entries not mapped: no video layers\n"); return; }
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) vid_gtt_saved[k] = vid_gtt[k];
+  for (k = 0; k < VID_SLOTS; k++) slot[k].gtt = (vid_gtt_first + k * VID_SLOT_PAGES) * 4096u;
+  say("video: Gemini Lake, scaler %d, the GTT's entries %u-%u (were %016lx...): video layers ready\n",
+      vid_scaler, vid_gtt_first, vid_gtt_first + VID_SLOTS * VID_SLOT_PAGES - 1, vid_gtt_saved[0]);
+  /* (the display's clock, CDCLK_CTL, and the pipe's: a downscaled plane
+     needs the clock above its scale times the pixel rate: Linux raises it,
+     MyNOS does not yet) */
+  say("video: CDCLK_CTL %08x, DE_PLL %08x %08x, the pipe's timings %08x %08x %08x %08x\n",
+      rd(0x46000), rd(0x46070), rd(0x46074), rd(0x6F000), rd(0x6F004), rd(0x6F00C), rd(0x6F010));
+  vid_w = w; vid_h = h;
+  vid_ok = 1;
+  vl_use(&vid_ops);
+}
+
 /* ---- the backlight ---- */
 
 static int bl_ctl = -1;                       /* Apollo/Gemini Lake: its controller */
@@ -350,7 +744,7 @@ int igfx_init(int w, int h)
       device, lp ? "Apollo/Gemini Lake" : "Skylake to Comet Lake", bar0, pci_read32(0, 2, 0, 0x18),
       ggc, gtt_entries, gms < 0xF0 ? gms * 32 : (gms - 0xF0 + 1) * 4);
   if (!bar0 || !gtt_entries || !(mmio = mynos_mapPhysical(bar0, 512)) ||
-      !(gtt_end = mynos_mapPhysical(bar0 + (8ul << 20) + (unsigned long)gtt_entries * 8 - 4096, 1))) {
+      !(gtt_end = mynos_mapPhysical((gtt_base = bar0 + (8ul << 20)) + (unsigned long)gtt_entries * 8 - 4096, 1))) {
     say("igfx: cannot map its registers\n");
     mynos_log("displayd: Intel graphics %04x: cannot map its registers\n", device);
     if (trace) fclose(trace);
@@ -389,6 +783,7 @@ int igfx_init(int w, int h)
     return 0;
   }
   cursor_init();
+  vid_init(w, h);
   mynos_log("displayd: Intel Gen9 graphics %04x, pipe %c: hardware cursor %s, backlight %s\n",
             device, 'A' + pipe, cur_ok ? "ready (checked at its first showing)" : "not",
             bl_ctl >= 0 || bl_pch ? "Ctrl-Alt-Up/Down" : "not");

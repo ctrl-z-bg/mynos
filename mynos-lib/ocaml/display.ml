@@ -52,8 +52,10 @@ type _ request =
   | Wait_idle : int -> bool request
   | Screen_off : unit request
   | Video_layer : int * (int * int) * (int * int) -> int request
-  | Video_frames : (int * int) * (int * int) -> (int * int) request
+  | Video_frames : (int * int) * (int * int) -> (int * int * int) request
   | Video_show : int * int * int -> unit request
+  | Video_pool : int * int -> int request
+  | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -67,8 +69,13 @@ let video_layer_args =
   Wire.(triple window_f (pair (field "x" int) (field "y" int)) (pair (field "width" int) (field "height" int)))
 let video_frames_args =
   Wire.(pair (pair (field "token" int) (field "width" int)) (pair (field "height" int) (field "slots" int)))
-let video_frames_reply = Wire.(pair (field "pitch" int) (field "frame" int))
+let video_frames_reply = Wire.(triple (field "pitch" int) (field "frame" int) (field "layout" int))
 let video_show_args = Wire.(triple (field "token" int) (field "slot" int) (field "colours" int))
+let video_pool_args = Wire.(pair (field "token" int) (field "bytes" int))
+let video_show_at_args =
+  Wire.(pair (triple (field "token" int) (field "pool" int) (field "y" int))
+          (pair (triple (field "cb" int) (field "cr" int) (field "ypitch" int))
+             (pair (triple (field "cpitch" int) (field "width" int) (field "height" int)) (field "colours" int))))
 let put_args = Wire.(pair window_f
                        (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
                                                size_codec (field "pixels" string)))))
@@ -228,15 +235,27 @@ module Protocol = struct
          none free: the window draws the pictures itself."
         video_layer_args Wire.int;
       request 32 "video_frames"
-        "Memory for slots pictures of width x height, YUV 4:2:0 in three planes (Y, then Cb, \
-         then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the \
-         same connection then carries it, a shared message. Written, then shown with \
-         video_show; the processor's caches cleaned first (the controller reads the memory)."
+        "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as \
+         the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch \
+         bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then from the next 4 KB Cb and \
+         Cr interleaved, both pitch bytes a row). The same connection then carries it, a shared message. \
+         Written, then shown with video_show; the processor's caches cleaned first (the \
+         controller reads the memory)."
         video_frames_args video_frames_reply;
       request 33 "video_show"
         "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, \
          1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)."
-        video_show_args Wire.unit ]
+        video_show_args Wire.unit;
+      request 34 "video_pool"
+        "Memory of the layer's that the decoder writes its pictures into, shown where they are \
+         (video_show_at): no copy. Its number (up to 4 a video), then the same connection carries \
+         it, a shared message, zeroed. Layout 0 only (three planes); refused elsewhere."
+        video_pool_args Wire.int;
+      request 35 "video_show_at"
+        "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's \
+         rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as \
+         video_show's. The processor's caches cleaned first."
+        video_show_at_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -278,6 +297,8 @@ module Protocol = struct
     | Video_layer (i, xy, wh) -> case 31; Wire.write w video_layer_args (i, xy, wh)
     | Video_frames (a, b) -> case 32; Wire.write w video_frames_args (a, b)
     | Video_show (t, k, c) -> case 33; Wire.write w video_show_args (t, k, c)
+    | Video_pool (a, b) -> case 34; Wire.write w video_pool_args (a, b)
+    | Video_show_at (a, b) -> case 35; Wire.write w video_show_at_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -317,6 +338,8 @@ module Protocol = struct
     | 31 -> let i, xy, wh = Wire.read r video_layer_args in Request (Video_layer (i, xy, wh))
     | 32 -> let a, b = Wire.read r video_frames_args in Request (Video_frames (a, b))
     | 33 -> let t, k, c = Wire.read r video_show_args in Request (Video_show (t, k, c))
+    | 34 -> let a, b = Wire.read r video_pool_args in Request (Video_pool (a, b))
+    | 35 -> let a, b = Wire.read r video_show_at_args in Request (Video_show_at (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -354,6 +377,8 @@ module Protocol = struct
     | Video_layer _ -> Wire.int
     | Video_frames _ -> video_frames_reply
     | Video_show _ -> Wire.unit
+    | Video_pool _ -> Wire.int
+    | Video_show_at _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

@@ -133,10 +133,11 @@ module Protocol = struct
          sends them), live: no sound, no end. The caller asked the user (getUserMedia)."
         session_f Wire.unit;
       request 23 "vlayer"
-        "The video's pictures go to a display layer (display/1's video_layer token: a Pi 5's), as \
-         they are decoded, the display controller scaling them; the ring's header still says each \
-         picture shown, its pixels not drawn. Token 0: the ring's pictures again. A picture the \
-         layer cannot take (not 4:2:0): the ring's, said in the log."
+        "The video's pictures go to a display layer (display/1's video_layer token), as they are \
+         decoded, the display controller scaling them; the ring's header still says each picture \
+         shown, its word 9 where: 1 the layer (its pixels not drawn), 0 the ring (a picture the \
+         layer cannot take, or the layer failed: said in the log; the owner draws it). Token 0: \
+         the ring's pictures again."
         Wire.(pair session_f (field "token" int)) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
