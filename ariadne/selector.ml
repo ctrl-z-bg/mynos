@@ -269,6 +269,9 @@ let rec compound_keys (comp : simple list) =
 
 let index_keys (c : complex) = compound_keys c.comps.(Array.length c.comps - 1)
 
+(* the keys as the invalidation sets name them: "i:", "c:", "t:", "a:" *)
+let key_name = function I_id k -> "i:" ^ k | I_class k -> "c:" ^ k | I_tag t -> "t:" ^ t | I_attr a -> "a:" ^ a
+
 (* the ancestor filter's keys: the tags, classes and ids that an element's
    ancestors must have for the selector to match it ("#id", ".class",
    "tag"); taken from the compounds joined to the right by a descendant or
@@ -384,25 +387,66 @@ and focus_simple = function
    :has()...: anywhere (7). The focus as two attributes of the elements
    whose state it changes (Dom_api's setFocus): ":focus" (:focus,
    :focus-visible), ":focus-within"; ":focus-has", one of them in a :has();
-   and ":empty", an element's children changed (Dom_api's mark_dirt) *)
+   ":empty", an element's children changed (Dom_api's mark_dirt); and
+   ":hover", the elements whose :hover flipped (Ariadne's set_hover), with
+   the keys its compound needs (compound_keys: one of them; an id, a
+   class, a type, an attribute's name, or those of an :is() whose every
+   branch has one): "a::hover@c:menu" for .menu:hover, read only for a
+   flipped element of class menu ("a::hover@": any element); in :is(),
+   :not(), :where() of compounds alone, the branch's own keys, else the
+   compound's (the :hover of the same element); within other selectors
+   there: any element, anywhere. A :has() with :hover in it, in a compound of the selector
+   itself: ":has-hover", its anchor's (Ariadne's set_hover tells the
+   elements whose :has() matches otherwise, hover_has below), with the
+   compound's key as for :hover ("a::has-hover@c:menu" for
+   .menu:has(.x:hover) .y); one within :is(), :not()...: ":hover-has" *)
 let features (c : complex) (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
       let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
-      let rec simple w = function
+      (* (the compound's keys for its :hover; [""]: none) *)
+      let keys_of comp = match compound_keys comp with [] -> [ "" ] | ks -> List.map key_name ks in
+      let anchor = keys_of comp in
+      (* (hw: where and with which keys a :hover found here acts) *)
+      let rec simple ?(top = false) ((anchor, hw) as h) w = function
         | Class k -> add ("c:" ^ k) w
         | Id k -> add ("i:" ^ k) w
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
         | Focus | Focus_visible -> add "a::focus" w
         | Focus_within -> add "a::focus-within" w
         | Empty -> add "a::empty" w
+        | Hover -> if hw > 0 then List.iter (fun a -> add ("a::hover@" ^ a) hw) anchor
+        | Not l | Is l | Where l when List.for_all (fun (c : complex) -> Array.length c.comps = 1) l ->
+          List.iter (fun (c : complex) ->
+              let h = match compound_keys c.comps.(0) with [] -> h | ks -> (List.map key_name ks, hw) in
+              Array.iter (List.iter (simple h 7)) c.comps) l
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
-          List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
+          List.iter (fun (c : complex) -> Array.iter (List.iter (simple ([ "" ], 7) 7)) c.comps) l
         | Has l ->
           if List.exists (fun (_, c) -> focus_in c) l then add "a::focus-has" 7;
-          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
+          let hov = List.exists (fun (_, c) -> hover_in c) l in
+          if hov && top then List.iter (fun a -> add ("a::has-hover@" ^ a) where) anchor
+          else if hov then add "a::hover-has" 7;
+          (* (its :hover's: the anchors' told, ":has-hover") *)
+          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple ([ "" ], if top then 0 else 7) 7)) c.comps) l
         | _ -> () in
-      List.iter (simple where) comp) c.comps
+      List.iter (simple ~top:true (anchor, where) where) comp) c.comps
+
+(* the compounds of a selector with a :has() that has :hover in it (not
+   within :is(), :not()...: those restyle as ":hover-has"), each with its
+   keys as features has them ([]: none) and whether its anchor may be an earlier
+   sibling of the element its argument finds (+ or ~ in it). The elements
+   whose :has() may flip when the pointer moves: those of the key among
+   the flipped elements' ancestors (and their earlier siblings) *)
+let hover_has (c : complex) =
+  List.filter_map (fun comp ->
+      let hl = List.filter_map (function Has l when List.exists (fun (_, c) -> hover_in c) l -> Some l | _ -> None) comp in
+      if hl = [] then None
+      else
+        let key = List.map key_name (compound_keys comp) in
+        let sib = List.exists (List.exists (fun (cb, (x : complex)) ->
+            cb = Next || cb = Subsequent || Array.exists (fun b -> b = Next || b = Subsequent) x.combs)) hl in
+        Some (comp, key, sib)) (Array.to_list c.comps)
 
 (* what a selector's subject needs: a class, an id, a type (any of
    them: enough to rule an element out); None: it may be any element *)

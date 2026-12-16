@@ -324,6 +324,12 @@ int hdmi_open(char * what, int len)
     mynos_log("soundd: HDMI: the firmware has no screen's EDID\n");
     return -1;
   }
+  if (pi5) {
+    /* a port with its video on (HD's VID_CTL): the firmware's, or one
+       displayd starts at boot (no screen from the firmware): awaited */
+    int ms;
+    for (ms = 0; ms < 5000 && !((R(hd, 0x44) | R(hd, 0x48)) & (1u << 31)); ms += 10) mynos_sleep(10000);
+  }
   /* the HDMI the firmware drives as HDMI (not DVI): 0, else 1 */
   for (n = 0; n < 2; n++) {
     base = pi5 ? (n ? 0x6400 : 0x1400) : n ? 0x5700 : 0x700;
@@ -349,6 +355,18 @@ int hdmi_open(char * what, int len)
       }
       R(hdmi, RAM_PACKET_CONFIG) = RAM_PACKET_ENABLE;
       mynos_log("soundd: HDMI%d: switched from DVI to HDMI, for its sound\n", n);
+    }
+  }
+  if (n < 2 && pi5 && !(R(hdmi, SCHEDULER_CONTROL) & 2u)) {
+    /* a port displayd is starting itself (no screen from the firmware at
+       boot, mynos-lm9z.11): its timings and packets are final once it is
+       HDMI active; read before, they were the firmware's 640x480 and the
+       audio clock's CTS wrong */
+    int ms;
+    for (ms = 0; ms < 5000 && !(R(hdmi, SCHEDULER_CONTROL) & 2u); ms += 10) mynos_sleep(10000);
+    if (!(R(hdmi, SCHEDULER_CONTROL) & 2u)) {
+      mynos_log("soundd: HDMI%d: not HDMI active after 5 s (scheduler %08x)\n", n, R(hdmi, SCHEDULER_CONTROL));
+      return -1;
     }
   }
   if (n == 2) {

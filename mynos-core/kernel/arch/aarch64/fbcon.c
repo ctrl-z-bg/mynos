@@ -59,6 +59,11 @@ static int cur_r = ROWS, cur_c = 0;     /* the cursor drawn */
 static uint32_t scale = 1, off_x, off_y;  /* the text's (a Pi 5's: the display's size) */
 static uint32_t bpp = 32, org;            /* a Pi 5's firmware's own buffer: its depth (32
                                              or 16), the pixel the display shows first */
+/* a Pi 5 whose firmware gave no screen (its display off at boot): the
+   screen displayd makes and shows itself (op 4: its HDMI started by it,
+   mynos-lm9z.11), the console drawn there */
+static paddr_t own_phys;
+static uint32_t own_w, own_h;
 static uint32_t alpha;                    /* a Pi 5's at 32 bits: ARGB, the alpha opaque
                                              (0 a transparent pixel: the screen black,
                                              mynos-lm9z.15) */
@@ -244,7 +249,13 @@ static int text_screen(void)
 {
   uint32_t w, h, y, x;
   scale = 1; off_x = off_y = 0; bpp = 32; org = 0; alpha = 0;
-  if (raspi_pi5 && (fb_get() == 0 ||
+  if (raspi_pi5 && own_phys) {           /* displayd's own: 32 bits, opaque */
+    fb_phys = own_phys; fb_w = own_w; fb_h = own_h; fb_pitch = own_w;
+    fb_bytes = own_w * own_h * 4;
+    alpha = 0xFF000000u;
+    fb = DEVICE(fb_phys);
+  }
+  if (raspi_pi5 && (own_phys || fb_get() == 0 ||
                     (display_size(&w, &h) == 0 && fb_set(w, h) == 0)) &&
       fb_w >= TEXT_W && fb_h >= TEXT_H) {
     scale = fb_w / TEXT_W < fb_h / TEXT_H ? fb_w / TEXT_W : fb_h / TEXT_H;
@@ -291,9 +302,25 @@ long raspi_fb_call(long op, long w, long h, unsigned long * out)
      its colours wrong): the session takes the firmware's own buffer as
      it is (op 3 its size, op 0 its address and pitch: 2 bytes a pixel
      at 16 bits, displayd converting) */
+  /* op 4: no screen from the firmware, displayd's own at page w
+     (physical), h's top 16 bits its width, the bottom its height, 32 bits
+     a pixel: the console drawn there from now on (again after each
+     session), the screen the sessions take (op 0, 3) */
+  if (op == 4) {
+    uint32_t ww = (uint32_t)h >> 16, hh = (uint32_t)h & 0xFFFF;
+    if (!raspi_pi5 || (fb && !own_phys) || w <= 0 || ww < TEXT_W || hh < TEXT_H || ww > 4096 || hh > 4096)
+      return MYNOS_ERR_INVALID;
+    own_phys = (paddr_t)w << 12;
+    own_w = ww; own_h = hh;
+    if (text_screen() != 0) { own_phys = 0; fb = NULL; return MYNOS_ERR_INVALID; }
+    text_on = 1;
+    shadow_ok = 0;
+    cur_r = ROWS;
+    return 0;
+  }
   if (raspi_pi5 && (op == 0 || op == 3)) {
     if (!__mem_userArea(out, 3 * sizeof *out)) return MYNOS_ERR_INVALID;
-    if (fb_get() != 0) return MYNOS_ERR_INVALID;
+    if (!own_phys && fb_get() != 0) return MYNOS_ERR_INVALID;
     if (op == 3) { out[0] = fb_w; out[1] = fb_h; out[2] = bpp; return 0; }
     if ((uint32_t)w != fb_w || (uint32_t)h != fb_h) return MYNOS_ERR_INVALID;
     text_on = 0;

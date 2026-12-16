@@ -69,6 +69,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 #include "hvs6.h"
+#include "hdmi6.h"
 
 #define FONT "/share/fonts/terminus16.psf"
 #define FONT_BOLD "/share/fonts/terminus16-bold.psf"
@@ -298,6 +299,35 @@ static int pifb_fixed = 0;
    each session's start, so that gui works once the display is on
    (mynos-lm9z) */
 static int pifb_late = 0;
+/* and then, none from it at a session's start either: a screen of
+   displayd's own (mynos-lm9z.11): its framebuffer in DMA memory, shown by
+   the HVS, HDMI 0 started by hdmi6 at 1920 x 1080: a display turned on
+   after boot shows it */
+static unsigned int * own_map;
+static unsigned long own_phys;
+static int own_screen;
+
+/* displayd's own screen shown (the HVS's list with it, HDMI 0 started
+   once), the kernel's console drawn there (op 4): at boot, so that a
+   display turned on later shows the console, and after each session.
+   0, or -1 (said in the log) */
+static int own_up(void)
+{
+  if (!own_map)
+    own_map = mynos_dmaAlloc(((HDMI6_W * HDMI6_H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &own_phys);
+  if (!own_map) {
+    mynos_log("displayd: no memory for a screen of displayd's own\n");
+    return -1;
+  }
+  if (hvs6_init_own(own_phys, HDMI6_W, HDMI6_H) < 0 || hdmi6_up() < 0) {
+    mynos_log("displayd: no screen of displayd's own\n");
+    return -1;
+  }
+  if (!own_screen && mynos_piScreen(4, (int)(own_phys >> 12), HDMI6_W << 16 | HDMI6_H, NULL) != 0)
+    mynos_log("displayd: the kernel draws no console on displayd's screen\n");
+  own_screen = 1;
+  return 0;
+}
 #if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
@@ -2040,11 +2070,11 @@ static void start_session(int w, int h)
   if (active) return;
   if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
     int fw, fh;
-    if (pifb_size(&fw, &fh) != 0) {
-      mynos_log("displayd: still no screen from the Pi's firmware\n");
+    if (!own_screen && own_up() < 0) {
+      mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
       return;
     }
-    w = fw; h = fh;
+    w = fw = HDMI6_W; h = fh = HDMI6_H;
     vram = (unsigned long)fw * fh * 4;
   } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
@@ -2059,6 +2089,20 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+  } else if (own_screen) {
+    /* displayd's own screen (own_up: shown, HDMI started): the console
+       no more drawn there (op 0); the HVS's list again (a session's end
+       gave it back) */
+    unsigned long out[3];
+    if (mynos_piScreen(0, W, H, out) != 0 || own_up() < 0) {
+      mynos_log("displayd: no screen of displayd's own\n");
+      return;
+    }
+    pifb16 = 0;
+    /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
+       holes 0, at the copy to the screen) */
+    pifb_map = own_map;
+    fb = own_map;
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
@@ -2109,7 +2153,10 @@ static void end_session(void)
   igfx_cursor_hide();
   for (i = 0; i < HVS6_LAYERS; i++) if (vls[i].used) video_drop(i);
   hvs6_release();
-  if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
+  if (vgpu) vgpu_off();
+  else if (own_screen) { own_up(); pifb_off(); }   /* (its list again, the console drawn there) */
+  else if (pifb) pifb_off();
+  else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -3710,7 +3757,8 @@ int main(void)
     pifb_late = 1;
     lfb = 0;
     vram = 64UL << 20;
-    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): asked again at each gui\n");
+    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): its own\n");
+    own_up();
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */

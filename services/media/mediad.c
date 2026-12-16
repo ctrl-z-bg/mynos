@@ -137,6 +137,7 @@ struct session {
   mynos_msg_t * vl_mem;
   int vl_pw, vl_ph, vl_pitch, vl_slots, vl_next;
   long long vl_frame;
+  long long vl_clean_us;           /* (of vconvert_us: the caches cleaned) */
 };
 
 static long long now_us(void)
@@ -335,6 +336,9 @@ static void log_video(struct session * s, const char * how)
     mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
               "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
               s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
+  if (s->vl_clean_us)
+    mynos_log("mediad: video %dx%d into a display layer: of the conversion, %lld ms cleaning the caches\n",
+              s->vl_pw, s->vl_ph, s->vl_clean_us / 1000);
 }
 
 /* the end of a session's playing: ended or failed; wait answered */
@@ -837,16 +841,20 @@ static void vl_clean(const void * p, unsigned long len)
 #endif
 }
 
-/* a decoded picture's planes into the layer's slot (without the lock) */
-static void vl_copy(unsigned char * f, int pitch, int pw, int ph, const struct vpicture * pic)
+/* a decoded picture's planes into the layer's slot (without the lock):
+   the time the caches' cleaning took (us) */
+static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, const struct vpicture * pic)
 {
+  long long t;
   int y, k;
   for (k = 0; k < 3; k++) {
     int p = k ? pitch / 2 : pitch, w = k ? pw / 2 : pw, h = k ? ph / 2 : ph;
     unsigned char * d = f + (k == 0 ? 0 : k == 1 ? (size_t)pitch * ph : (size_t)pitch * ph + (size_t)(pitch / 2) * (ph / 2));
     for (y = 0; y < h; y++) memcpy(d + (size_t)y * p, pic->plane[k] + (size_t)y * pic->stride[k], (size_t)w);
   }
+  t = now_us();
   vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+  return now_us() - t;
 }
 
 /* the slot shown (without the lock): 0, or -1 */
@@ -1033,9 +1041,12 @@ static void * video_thread(void * arg)
         s->vbusy = 1;
         pthread_mutex_unlock(&lock);
         t0 = now_us();
-        vl_copy(f, pitch, pw, ph, &pic);
-        t0 = now_us() - t0;
-        pthread_mutex_lock(&lock);
+        {
+          long long c = vl_copy(f, pitch, pw, ph, &pic);
+          t0 = now_us() - t0;
+          pthread_mutex_lock(&lock);
+          s->vl_clean_us += c;
+        }
         s->vbusy = 0;
         s->vconvert_us += t0;
         while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
