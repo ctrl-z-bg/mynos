@@ -319,6 +319,19 @@ let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.paddi
                       border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
                       border_color = Array.copy s.border_color }
 
+(* a copy that shares nothing mutable with [s] (the matched-properties
+   cache's: its entry and each element given it changed apart, by an
+   animation's values say) *)
+let copy_all s = { (copy s) with inset = Array.copy s.inset; border_outset = Array.copy s.border_outset;
+                                 clip_inset = Option.map Array.copy s.clip_inset; radii = Option.map Array.copy s.radii;
+                                 bg = copy_layer s.bg; mask = copy_layer s.mask }
+
+
+(* ARIADNE_STYLE_CHECK's: each style the matched-properties cache gave,
+   computed again and compared (Ariadne sets it; the counts taken) *)
+let mpc_check = ref false
+let mpc_checked = Atomic.make 0 and mpc_differ = Atomic.make 0
+
 (* the border's used width: 0 without a visible style *)
 let border s i = if s.border_style.(i) then s.border_width.(i) else 0.
 
@@ -3279,6 +3292,32 @@ let sheets_hover sheets =
    sheets *)
 let has_memo : (sheet list * bool) option ref = ref None
 let has_lock = Mutex.create ()
+(* the matched-properties caches, by document: kept from cascade to
+   cascade while the viewport's size and the sheets are the same (the
+   root's font size in each entry); a lock, the walk's parts being
+   computed in worker domains *)
+type mpc_entry = { e_parent : t; e_decls : decl list; e_style : t; e_root_fs : float }
+type mpc_state = { mutable m_size : int * int; mutable m_sheets : sheet list; m_tbl : (int, mpc_entry list) Hashtbl.t;
+                   mutable m_n : int }
+let mpc_states : (int, mpc_state) Hashtbl.t = Hashtbl.create 4
+let mpc_lock = Mutex.create ()
+let mpc_hits = Atomic.make 0 and mpc_misses = Atomic.make 0
+(* (at most so many entries, then all dropped; a bucket's at most 8, the
+   oldest dropped) *)
+let mpc_max = 4096
+(* (two parents' custom properties, maps made apart that are equal: the
+   pairs found so, the last 64, not compared whole again; Gmail's Material
+   components declare dozens each, compared at most of the cache's hits) *)
+let mpc_maps : (cv list Smap.t * cv list Smap.t) list ref = ref []
+let mpc_equal (a : t) (b : t) =
+  a == b
+  || (equal_but_custom a b
+      && (a.custom == b.custom
+          || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
+          || Mutex.protect mpc_lock (fun () -> List.exists (fun (x, y) -> x == a.custom && y == b.custom) !mpc_maps)
+          || ((try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)
+              && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
+
 (* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
 let has_uses_memo : (sheet list * Selector.has_use list) option ref = ref None
 let sheets_has_uses sheets =
@@ -3726,86 +3765,146 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
+  (* The matched-properties cache (the document's, kept while its sheets and
+     the viewport are the same): an element's values from
+     its declarations (the rules it matched, its style attribute's, its
+     hints) are those of another element with the same declarations and a
+     parent of the same style (the same, or equal): they are copied, not
+     computed again (its animations, transitions and the steps after are
+     its own still). Gmail's Compose on a Pi 400: 70% of the elements a
+     restyle computed had another's declarations and an equal parent; each
+     some 14 declarations applied, 3.3 us each *)
+  let mpc = Mutex.protect mpc_lock (fun () ->
+      let same a b = List.compare_lengths a b = 0 && List.for_all2 ( == ) a b in
+      match Hashtbl.find_opt mpc_states doc.id with
+      | Some m when m.m_size = (width, height) && same m.m_sheets sheets -> m
+      | _ ->
+        let m = { m_size = (width, height); m_sheets = sheets; m_tbl = Hashtbl.create 1024; m_n = 0 } in
+        Hashtbl.replace mpc_states doc.id m; m) in
+  let same_decls a b =
+    List.compare_lengths a b = 0
+    && List.for_all2 (fun (x : decl) (y : decl) -> x == y || (x.name = y.name && x.important = y.important && (try x.value = y.value with Invalid_argument _ -> false))) a b in
   let rec cascade ?node ?pseudo_of ?base ?(item = node <> None) ~is_root parent decls =
-      let s = match base with Some b -> b | None -> inherit_from parent in
-      let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
-                   parent_fs = parent.font_size } in
-      (* custom properties first, then font-size, then the rest *)
-      List.iter (fun d ->
-          if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
-            (s.custom <- Smap.add d.name d.value s.custom; s.custom_own <- (d.name, d.value) :: s.custom_own)) decls;
-      let value d =
-        if has_var d.value then substitute s.custom 0 d.value else Some d.value in
-      let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
-        | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
-            | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
-        | _ -> None in
-      let reset ?(ctx = ctx0) d k =
-        (* inherit: the parent's value; initial, unset: a fresh style's *)
-        let src = match k with "inherit" -> parent | _ -> initial () in
-        let src = match k with
-          | ("unset" | "revert" | "revert-layer") ->
-            (* an inherited property takes its parent's value *)
-            if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
-                                 "text-align"; "text-indent"; "white-space"; "overflow-wrap"; "word-wrap"; "word-break"; "visibility"; "pointer-events"; "list-style-type";
-                                 "list-style-position"; "list-style"; "text-transform" ] then parent else src
-          | _ -> src in
-        match d.name with
-        | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
-        | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
-        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
-        | "color" -> s.color <- src.color; s.color_a <- src.color_a
-        | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
-        | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
-        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
-        | "background-color" -> s.background <- src.background
-        | "background-image" | "background-repeat" | "background-position" | "background-size" ->
-          s.bg <- copy_layer src.bg
-        | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" ->
-          s.masked <- src.masked; s.mask <- copy_layer src.mask
-        | "font-size" -> s.font_size <- src.font_size
-        | "font-weight" -> s.font_weight <- src.font_weight
-        | "font-family" -> s.font_family <- src.font_family
-        | "font-style" -> s.italic <- src.italic
-        | "line-height" -> s.line_height <- src.line_height
-        | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
-        | "white-space" -> s.white_space <- src.white_space
-        | "overflow-wrap" | "word-wrap" -> s.overflow_wrap <- src.overflow_wrap
-        | "word-break" -> s.word_break <- src.word_break
-        | "visibility" -> s.visible <- src.visible
-        | "list-style-type" -> s.list_style <- src.list_style
-        | "list-style-position" -> s.list_inside <- src.list_inside
-        | "list-style" -> s.list_style <- src.list_style; s.list_inside <- src.list_inside
-        | "pointer-events" -> s.pointer_events <- src.pointer_events
-        | "text-decoration" | "text-decoration-line" ->
-          s.underline <- src.underline; s.line_through <- src.line_through
-        | "margin" -> s.margin <- Array.copy src.margin
-        | "padding" -> s.padding <- Array.copy src.padding
-        | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
-        | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
-        | "max-width" -> s.max_width <- src.max_width
-        | "position" -> s.position <- src.position
-        | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
-        | "float" -> s.float_ <- src.float_
-        | "opacity" -> s.own_opacity <- src.own_opacity
-        | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
-        | "z-index" -> s.z_index <- src.z_index
-        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_xy <- src.overflow_xy; s.overflow_bfc <- src.overflow_bfc;
-          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
-        (* any other property: apply's (the keyword resolved there) *)
-        | name -> apply ctx s parent name [ Tok (Ident k) ] in
-      List.iter (fun d ->
-          if d.name = "font-size" || d.name = "font" then
-            match keyword d.value with
-            | Some k -> reset d k
-            | None -> Option.iter (fun v -> apply ctx0 s parent d.name v) (value d)) decls;
-      let ctx = { ctx0 with fs = s.font_size } in
-      if is_root then root_fs := s.font_size;
-      List.iter (fun d ->
-          if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
-            match keyword d.value with
-            | Some k -> reset ~ctx d k
-            | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+    (* (an element's, not the root's, nor a pseudo-element's, nor one on
+       another style: those apart) *)
+    let cacheable = base = None && pseudo_of = None && node <> None && not is_root in
+    let key = if cacheable then Hashtbl.hash (List.length decls, List.map (fun (d : decl) -> d.name) decls) else 0 in
+    let cached =
+      if not cacheable then None
+      else begin
+        let l = Mutex.protect mpc_lock (fun () -> Option.value (Hashtbl.find_opt mpc.m_tbl key) ~default:[]) in
+        let rfs = !root_fs in
+        let r = List.find_map (fun e ->
+            if e.e_root_fs = rfs && same_decls e.e_decls decls && mpc_equal e.e_parent parent then Some e.e_style else None) l in
+        Atomic.incr (if r = None then mpc_misses else mpc_hits);
+        r
+      end in
+    let values () =
+        let s = match base with Some b -> b | None -> inherit_from parent in
+        let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
+                     parent_fs = parent.font_size } in
+        (* custom properties first, then font-size, then the rest *)
+        List.iter (fun d ->
+            if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
+              (s.custom <- Smap.add d.name d.value s.custom; s.custom_own <- (d.name, d.value) :: s.custom_own)) decls;
+        let value d =
+          if has_var d.value then substitute s.custom 0 d.value else Some d.value in
+        let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
+          | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
+              | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
+          | _ -> None in
+        let reset ?(ctx = ctx0) d k =
+          (* inherit: the parent's value; initial, unset: a fresh style's *)
+          let src = match k with "inherit" -> parent | _ -> initial () in
+          let src = match k with
+            | ("unset" | "revert" | "revert-layer") ->
+              (* an inherited property takes its parent's value *)
+              if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
+                                   "text-align"; "text-indent"; "white-space"; "overflow-wrap"; "word-wrap"; "word-break"; "visibility"; "pointer-events"; "list-style-type";
+                                   "list-style-position"; "list-style"; "text-transform" ] then parent else src
+            | _ -> src in
+          match d.name with
+          | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
+          | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
+          | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
+          | "color" -> s.color <- src.color; s.color_a <- src.color_a
+          | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
+          | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
+          | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
+          | "background-color" -> s.background <- src.background
+          | "background-image" | "background-repeat" | "background-position" | "background-size" ->
+            s.bg <- copy_layer src.bg
+          | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" ->
+            s.masked <- src.masked; s.mask <- copy_layer src.mask
+          | "font-size" -> s.font_size <- src.font_size
+          | "font-weight" -> s.font_weight <- src.font_weight
+          | "font-family" -> s.font_family <- src.font_family
+          | "font-style" -> s.italic <- src.italic
+          | "line-height" -> s.line_height <- src.line_height
+          | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
+          | "white-space" -> s.white_space <- src.white_space
+          | "overflow-wrap" | "word-wrap" -> s.overflow_wrap <- src.overflow_wrap
+          | "word-break" -> s.word_break <- src.word_break
+          | "visibility" -> s.visible <- src.visible
+          | "list-style-type" -> s.list_style <- src.list_style
+          | "list-style-position" -> s.list_inside <- src.list_inside
+          | "list-style" -> s.list_style <- src.list_style; s.list_inside <- src.list_inside
+          | "pointer-events" -> s.pointer_events <- src.pointer_events
+          | "text-decoration" | "text-decoration-line" ->
+            s.underline <- src.underline; s.line_through <- src.line_through
+          | "margin" -> s.margin <- Array.copy src.margin
+          | "padding" -> s.padding <- Array.copy src.padding
+          | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
+          | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
+          | "max-width" -> s.max_width <- src.max_width
+          | "position" -> s.position <- src.position
+          | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
+          | "float" -> s.float_ <- src.float_
+          | "opacity" -> s.own_opacity <- src.own_opacity
+          | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
+          | "z-index" -> s.z_index <- src.z_index
+          | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_xy <- src.overflow_xy; s.overflow_bfc <- src.overflow_bfc;
+            s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
+          (* any other property: apply's (the keyword resolved there) *)
+          | name -> apply ctx s parent name [ Tok (Ident k) ] in
+        List.iter (fun d ->
+            if d.name = "font-size" || d.name = "font" then
+              match keyword d.value with
+              | Some k -> reset d k
+              | None -> Option.iter (fun v -> apply ctx0 s parent d.name v) (value d)) decls;
+        let ctx = { ctx0 with fs = s.font_size } in
+        if is_root then root_fs := s.font_size;
+        List.iter (fun d ->
+            if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
+              match keyword d.value with
+              | Some k -> reset ~ctx d k
+              | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+        (s, ctx) in
+    let s, ctx = match cached with
+      | Some r ->
+        let s = copy_all r in
+        (* (its parent's custom properties, the same by its equal style:
+           shared, as an element declaring none has them) *)
+        if r.custom == r.custom_from then s.custom <- parent.custom;
+        s.custom_from <- parent.custom;
+        if !mpc_check then begin
+          let n, _ = values () in
+          Atomic.incr mpc_checked;
+          if not (equal n s) then Atomic.incr mpc_differ
+        end;
+        (s, { vw = float width; vh = float height; root_fs = !root_fs; fs = s.font_size; parent_fs = parent.font_size })
+      | None ->
+        let s, ctx = values () in
+        if cacheable then begin
+          (* (the parent as it was: a copy, compared later by its values) *)
+          let e = { e_parent = copy_all parent; e_decls = decls; e_style = copy_all s; e_root_fs = !root_fs } in
+          Mutex.protect mpc_lock (fun () ->
+              if mpc.m_n >= mpc_max then (Hashtbl.reset mpc.m_tbl; mpc.m_n <- 0);
+              let l = Option.value (Hashtbl.find_opt mpc.m_tbl key) ~default:[] in
+              Hashtbl.replace mpc.m_tbl key (e :: List.filteri (fun i _ -> i < 7) l);
+              mpc.m_n <- mpc.m_n + 1)
+        end;
+        (s, ctx) in
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
        | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls

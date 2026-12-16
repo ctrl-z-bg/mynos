@@ -3,7 +3,8 @@
 # repository mounted at /mynos. Rootless podman maps the container's root to
 # your user, so files created by the build stay owned by you.
 #
-# Usage: tools/in-container.sh <image> [command...]   (the image: dev)
+# Usage: tools/in-container.sh <image> [command...]   (the image: dev;
+#        CONTAINER_STDIN=1: a pipe on stdin passed in)
 #   tools/in-container.sh dev make -C mynos-core
 #   tools/in-container.sh dev               # interactive shell
 set -eu
@@ -14,6 +15,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 
 tty=
 [ -t 0 ] && tty=-it
+# CONTAINER_STDIN=1: stdin passed in though not a terminal (a program
+# driving the command through a pipe: tests/zeta/players)
+[ -z "$tty" ] && [ -n "${CONTAINER_STDIN:-}" ] && tty=-i
 
 [ $# -eq 0 ] && set -- bash
 

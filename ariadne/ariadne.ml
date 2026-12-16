@@ -961,6 +961,8 @@ let set_hover (l : loaded) (n : Dom.node option) =
   end
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
+(* (and the matched-properties cache's styles each computed again) *)
+let () = Style.mpc_check := style_check
 
 (* the screen's size, displayd's (Display.Info), once known *)
 let screen_size : (int * int) option ref = ref None
@@ -1137,6 +1139,7 @@ let restyle_at l ~width ~height =
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
+          trace "style check: the matched-properties cache's styles: %d checked, %d differ" (Atomic.exchange Style.mpc_checked 0) (Atomic.exchange Style.mpc_differ 0);
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
@@ -3571,6 +3574,18 @@ let video_domain =
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
+(* ---- a video in a display layer (mynos-lm9z.11.4): where displayd has
+   them (a Pi 5's HVS), a video the page draws nothing over, wholly seen,
+   straight (not mirrored, not through a transform) is shown by the
+   display controller: mediad gives it its pictures as decoded (media/1
+   vlayer), scaled and turned into colours there, and the domain composes
+   it no more (on a Pi 500, Orpheus's 720p: mediad's time halved). One a
+   window (displayd's); the others, and anything over it (its controls, a
+   caption, a list open): the domain, as before. ARIADNE_VIDEO_LAYER=0:
+   never ---- *)
+type hwlayer = { h_id : int; h_ring : Gfx.t; h_rect : int * int * int * int; h_session : Media.session }
+let hw_layer : hwlayer option Atomic.t = Atomic.make None
+let in_hw l = match Atomic.get hw_layer with Some h -> h.h_ring == l.ring | None -> false
 let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)
@@ -3589,7 +3604,8 @@ external video_compose : Gfx.t -> int -> int -> Gfx.t -> Gfx.t -> Gfx.t -> int -
   = "caml_gfx_video_compose_byte" "caml_gfx_video_compose"
 let compose_layer (win : Display.window) l =
   let seq, slot = Media_element.shown l.ring in
-  if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+  if in_hw l then None                          (* (the display controller's) *)
+  else if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
     video_compose win.Display.pixels l.lx l.ly l.lb l.lwh l.ring (l.lx - l.bx)
       (Media.vring_rows l.bw + slot * l.bh + (l.ly - l.by)) l.lw l.lh;
     l.seq <- seq;
@@ -3608,7 +3624,7 @@ let start_video_domain () =
         let rec loop () =
           (match Atomic.get vwindow with
            | Some win ->
-             let fresh = List.filter (fun l -> fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
+             let fresh = List.filter (fun l -> not (in_hw l) && fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
              if fresh <> [] then begin
                let rects = Mutex.protect Gui.present_lock (fun () -> List.filter_map (compose_layer win) fresh) in
                List.iter (fun (x, y, w, h) ->
@@ -3620,6 +3636,60 @@ let start_video_domain () =
           loop () in
         try loop () with e -> Mynos.log (Printf.sprintf "ariadne: the video domain stopped: %s\n" (Printexc.to_string e))))
   end
+
+let hw_wanted = Sys.getenv_opt "ARIADNE_VIDEO_LAYER" <> Some "0"
+(* (refused: no layers here, or none free, Orpheus's: asked again later) *)
+let hw_retry = ref 0.
+(* nothing of the page over the video: its box black in one painting,
+   white in the other, every pixel *)
+let bare l =
+  let pb = l.lb.Gfx.pixels and pw = l.lwh.Gfx.pixels and n = l.lw * l.lh in
+  let rec go i =
+    i >= n || (Int32.logand (Bigarray.Array1.get pb i) 0xFFFFFFl = 0l
+               && Int32.logand (Bigarray.Array1.get pw i) 0xFFFFFFl = 0xFFFFFFl && go (i + 1)) in
+  Bigarray.Array1.dim pb >= n && Bigarray.Array1.dim pw >= n && go 0
+let hw_session vid =
+  match Option.bind (Dom_api.video_res vid) Media_element.find with
+  | Some r -> Mutex.protect r.Media_element.m (fun () -> r.Media_element.session)
+  | None -> None
+let hw_release (win : Display.window) =
+  match Atomic.get hw_layer with
+  | None -> ()
+  | Some h ->
+    (* (mediad's ring first: its pictures there again, then the layer gone) *)
+    (try Media.vlayer h.h_session 0 with _ -> ());
+    Atomic.set hw_layer None;
+    (try ignore (Display.video_layer win ~x:0 ~y:0 ~w:0 ~h:0) with _ -> ())
+(* the domain's new layers: the first that can be the display controller's *)
+let hw_choose (win : Display.window) ls =
+  let fit l =
+    (l.lx, l.ly, l.lw, l.lh) = (l.bx, l.by, l.bw, l.bh)
+    && Int32.to_int (Bigarray.Array1.get l.ring.Gfx.pixels 8) land 3 = 0   (* (mirrored: mediad's ring) *)
+    && bare l in
+  let pick = if not hw_wanted || Unix.gettimeofday () < !hw_retry then None else List.find_opt fit ls in
+  match pick, Atomic.get hw_layer with
+  | None, None -> ()
+  | None, Some _ -> hw_release win
+  | Some l, Some h when h.h_ring == l.ring && h.h_rect = (l.lx, l.ly, l.lw, l.lh) -> ()
+  | Some l, old ->
+    match hw_session l.lid with
+    | None -> hw_release win
+    | Some s ->
+      match Display.video_layer win ~x:l.lx ~y:l.ly ~w:l.lw ~h:l.lh with
+      | None -> hw_release win; hw_retry := Unix.gettimeofday () +. 10.
+      | Some token ->
+        let h = { h_id = l.lid; h_ring = l.ring; h_rect = (l.lx, l.ly, l.lw, l.lh); h_session = s } in
+        (match old with
+         | Some o when o.h_session == s -> Atomic.set hw_layer (Some h)    (* (moved: the same token) *)
+         | _ ->
+           Option.iter (fun o -> try Media.vlayer o.h_session 0 with _ -> ()) old;
+           match Media.vlayer s token with
+           | () -> Atomic.set hw_layer (Some h);
+             Mynos.log (Printf.sprintf "ariadne: video %d in a display layer, %dx%d\n" l.lid l.lw l.lh)
+           | exception _ ->
+             Atomic.set hw_layer None;
+             (try ignore (Display.video_layer win ~x:0 ~y:0 ~w:0 ~h:0) with _ -> ());
+             hw_retry := Unix.gettimeofday () +. 10.)
 
 (* text selected on the page shown: from and to in reading order (page
    coordinates), what painting and copying read; a word is in it if it is
@@ -6298,6 +6368,7 @@ incr frames_painted;
               let places = List.map (fun l -> (l.lid, l.lx, l.ly, l.lw, l.lh)) in
               if places ls <> places (Atomic.get vlayers) then Gui.present_whole ();
               Atomic.set vlayers ls;
+              Option.iter (fun win -> hw_choose win ls) (Atomic.get vwindow);
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in
             (match !vd_paint with

@@ -36,6 +36,10 @@ struct hvs6_picture {
    (fb_phys, the framebuffer's physical address, w x h); then the layers
    may be used. Else <0 (said in the log), and no layer ever. */
 int hvs6_init(unsigned long fb_phys, int w, int h);
+/* the same with no screen from the firmware (a display off at boot):
+   displayd's own framebuffer (fb_phys, w x h, 32 bits a pixel) shown by
+   the HVS, its channel 0 started at that size; HDMI is hdmi6's */
+int hvs6_init_own(unsigned long fb_phys, int w, int h);
 int hvs6_ready(void);
 
 /* layer [i] (0: the lowest): the picture's rectangle (sx, sy, sw, sh) shown

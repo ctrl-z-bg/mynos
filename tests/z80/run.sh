@@ -21,11 +21,12 @@ ocamlc -I +unix unix.cma z80.mli z80.ml cpm.ml -o cpm.byte
 ocamlrun fuse.byte ../tests.in ../tests.expected | tail -1
 ocamlrun disasm.byte | tail -1
 # the Spectrum 128K (Emu_proto: its type of space only)
-for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
+for f in ula beeper keyboard tape snapshot rzx spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
+cp ../../../packages/zeta/src/inflate.ml .
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../m128.ml .
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
-  keyboard.mli keyboard.ml tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
+  keyboard.mli keyboard.ml tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
 ocamlrun m128.byte /mynos
 if [ "${1:-}" = zex ]; then
   ocamlrun cpm.byte ../zexdoc.com > zexdoc.out 2>&1 &

@@ -115,6 +115,10 @@ module Machine (P : sig val m128 : bool end) = struct
   let save_state = Spectrum.save_state
   let reset = Spectrum.reset
   let reset_keeps_loaded = false              (* the tape is gone *)
+  (* emu/1's recordings: an RZX (Spectrum.rzx_record) *)
+  let rzx_record = Spectrum.rzx_record
+  let rzx_save t f = Spectrum.rzx_record_save t f; Spectrum.rzx_recorded t
+  let rzx_stop = Spectrum.rzx_record_stop
 end
 
 module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))

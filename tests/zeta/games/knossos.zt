@@ -650,9 +650,14 @@ var at_bones: bool = false                  # on a hero's bones (their close-up 
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
-const LEV_X = 17                            # a lever's place: out of the west wall, its cell 4
-const LEV_Y = 70
-const LEV_Z = 14
+# a lever's place: out of the west wall, its cell 4; drawn at (17, 70,
+# 14), but placed 6 back along the line of sight (x, y and z each 6 less:
+# the same pixels): its depth (x + y of its box's middle) 83, behind
+# Theseus wherever he pulls it from (87 and more; at 17, 70 it was 95,
+# drawn over him: the owner's) and still before its wall's block (80)
+const LEV_X = 11
+const LEV_Y = 64
+const LEV_Z = 8
 var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
@@ -704,11 +709,14 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # south ones: drawn one block high, to see into the room, they rise to
 # the ceiling as the back ones; on the floor their blocks keep him off
 # them, in the air this): the east one (but its doorway, if it has one:
-# the box within it), the south one. Not in the courtyard (its edges kept)
+# the box within it), the south one. Not in the courtyard (its edges kept).
+# A doorway: its cell not the wall's ashlar (a slab; the escape's thread
+# on it too: a slab's test kept him from going out by an east or a south
+# door along the thread, found by a player of the game, mynos-4zav.55)
 proc wall(x: u8, y: u8) -> bool:
     if room == OUTSIDE: return false
-    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) != SLAB): return true
-    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) != SLAB)
+    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) == ASHLAR): return true
+    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) == ASHLAR)
 
 # a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
 # again): drawn, its labrys (if not taken), Theseus at (x, y); the first

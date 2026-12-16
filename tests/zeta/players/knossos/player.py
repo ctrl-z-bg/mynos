@@ -1,0 +1,594 @@
+"""Knossos played from its memory (mynos-4h2w, the owner's: a playthrough
+recorded as an RZX, replayed as a test). The labyrinth read from the
+game (cell[]: each room's doors and distance from the lair; gate_of[], the
+levers; came[] and spool: the thread), routes of the fewest new rooms (the
+thread's length), a gate's lever first when it is shut (never the false
+one's); a room crossed on its 7x7 floor (zi_rbuf: a pit, spikes, rubble
+jumped only if there is no way round), the game given the frames it
+takes to draw a room; the duel by the Minotaur's state (his blow's height,
+his wind-up's countdown: the parry raised when it is 2, held till he
+staggers, then the blow where he is open); the escape out by each room's
+first door (came[]), then to Ariadne."""
+import heapq
+
+N = 8
+ENTRANCE, OUTSIDE = 63, 64
+FLOOR = {2, 8, 9, 10, 13, 16, 17, 12}       # slab, thread, turns, grass
+BONES = {18, 19}
+HAZARD = {0, 3, 7}                          # a pit, spikes, a fallen stone's rubble (jumped over)
+KEY = {(-1, 0): '5', (1, 0): '8', (0, -1): '7', (0, 1): '6'}
+DOOR_DIR = {1: (-1, 0), 2: (1, 0), 3: (0, -1), 4: (0, 1)}
+DOOR_CELL = {1: (0, 3), 2: (6, 3), 3: (3, 0), 4: (3, 6)}
+SCENE = {1: 'Welcome', 2: 'Title', 3: 'Play', 4: 'Escape', 5: 'Chamber', 6: 'Shaking', 7: 'Over', 8: 'Plan',
+         9: 'Fresco', 10: 'Hermes', 11: 'Bones', 12: 'Lost', 13: 'Escaped', 14: 'Collapse', 15: 'Fight'}
+
+def log(*a):
+    print(*a, flush=True)
+
+class Player:
+    def __init__(self, e):
+        self.e = e
+
+    # ---- what the game knows ----
+    def scene(self):
+        return SCENE.get(self.e.peek('g_zt_scene'), '?')
+
+    def hero(self):
+        s = self.e.peeks(['g_room', 'f_Hero_wx', 'f_Hero_wy', 'f_Hero_wz', 'g_zt_scene', 'g_dying'])
+        return s['g_room'], s['f_Hero_wx'], s['f_Hero_wy'], s['f_Hero_wz'], SCENE.get(s['g_zt_scene'], '?'), s['g_dying']
+
+    def maze(self):
+        e = self.e
+        self.cell = e.peek('g_cell', 64)
+        self.gate = e.peek('g_gate_of', 65)
+        self.pulled = e.peek('g_pulled')
+        self.lair = e.peek('g_lair')
+        self.came = e.peek('g_came', 65)
+        self.spool = e.peek('g_spool')
+        self.lever_room = e.peek('g_lever_room', 2)
+
+    def door_open(self, room, d):
+        """as the game has it: a door's passage, a gate shut till its lever is pulled"""
+        c, g, pulled = self.cell, self.gate[room], self.pulled
+        up = lambda k: k >= 0 and pulled & (1 << k)
+        here, beyond = (g & 3) - 1, ((g >> 2) & 3) - 1
+        if room == OUTSIDE:
+            return d == 3
+        if here >= 0 and d == (3 if g & 0x40 else 1):
+            return up(here)
+        if beyond >= 0 and d == (4 if g & 0x80 else 2):
+            return up(beyond)
+        if d == 1: return room % 8 != 0 and c[room - 1] & 64 != 0
+        if d == 2: return room % 8 != 7 and c[room] & 64 != 0
+        if d == 3: return room >= 8 and c[room - 8] & 128 != 0
+        return (room < 56 and c[room] & 128 != 0) or room == 63
+
+    @staticmethod
+    def beyond(room, d):
+        if room == OUTSIDE: return ENTRANCE
+        if room == ENTRANCE and d == 4: return OUTSIDE
+        return room + {1: -1, 2: 1, 3: -8, 4: 8}[d]
+
+    def route(self, start, goal, thread=True):
+        """the doors to take: fewest new rooms first (the thread's length),
+        then fewest rooms; thread=False, fewest rooms (the escape)"""
+        dist = {start: (0, 0)}
+        prev = {}
+        q = [(0, 0, start)]
+        while q:
+            nw, ln, r = heapq.heappop(q)
+            if r == goal:
+                break
+            if (nw, ln) > dist[r]:
+                continue
+            for d in (1, 2, 3, 4):
+                if r == ENTRANCE and d == 4 and goal != OUTSIDE:
+                    continue
+                if not self.door_open(r, d):
+                    continue
+                n = self.beyond(r, d)
+                cost = (nw + (1 if thread and n < 64 and self.came[n] == 0 else 0), ln + 1)
+                if n not in dist or cost < dist[n]:
+                    dist[n] = cost
+                    prev[n] = (r, d)
+                    heapq.heappush(q, (cost[0], cost[1], n))
+        if goal not in dist:
+            return None, None
+        doors, r = [], goal
+        while r != start:
+            p, d = prev[r]
+            doors.append(d)
+            r = p
+        return doors[::-1], dist[goal][0]
+
+    # ---- a room's floor ----
+    def floor(self):
+        rb = self.e.peek('zi_rbuf', 98)
+        l0, l1 = rb[:49], rb[49:]
+        kind = {}
+        for y in range(7):
+            for x in range(7):
+                a, b = l0[y * 7 + x], l1[y * 7 + x]
+                if b != 0: kind[(x, y)] = 'solid'
+                elif a in FLOOR: kind[(x, y)] = 'floor'
+                elif a in BONES: kind[(x, y)] = 'bones'
+                elif a in HAZARD: kind[(x, y)] = 'hazard'
+                else: kind[(x, y)] = 'solid'
+        return kind
+
+    def cell_path(self, kind, a, b):
+        """cells from a to b: walking (bones dearer), a jump over one hazard"""
+        dist, prev = {a: 0}, {}
+        q = [(0, a)]
+        while q:
+            dd, c = heapq.heappop(q)
+            if c == b: break
+            if dd > dist[c]: continue
+            for (dx, dy) in KEY:
+                n = (c[0] + dx, c[1] + dy)
+                steps = []
+                if kind.get(n) in ('floor', 'bones'):
+                    steps.append((n, 1 if kind[n] == 'floor' else 6, None))
+                elif kind.get(n) == 'hazard':
+                    n2 = (c[0] + 2 * dx, c[1] + 2 * dy)
+                    if kind.get(n2) in ('floor', 'bones'):
+                        steps.append((n2, 8, (dx, dy)))
+                for m, w, jump in steps:
+                    nd = dd + w
+                    if m not in dist or nd < dist[m]:
+                        dist[m] = nd; prev[m] = (c, jump); heapq.heappush(q, (nd, m))
+        if b not in dist:
+            return None
+        out, c = [], b
+        while c != a:
+            p, jump = prev[c]
+            out.append((c, jump))
+            c = p
+        return out[::-1]
+
+    # ---- moving ----
+    def go_to(self, tx, ty, room, tol=0):
+        """walk straight to (tx, ty): x first then y (the path's steps are straight)"""
+        stuck = 0
+        last = None
+        for _ in range(400):
+            r, x, y, z, sc, dying = self.hero()
+            if r != room or sc not in ('Play', 'Escape') or dying:
+                return False
+            dx, dy = tx - x, ty - y
+            if abs(dx) <= tol and abs(dy) <= tol:
+                self.e.run(1, '-')
+                return True
+            if abs(dx) > tol and (abs(dy) <= tol or abs(dx) >= abs(dy)):
+                k, d = ('8' if dx > 0 else '5'), abs(dx)
+            else:
+                k, d = ('6' if dy > 0 else '7'), abs(dy)
+            self.e.run(max(1, min(18, 3 * d - 2)), k)
+            if (x, y) == last:
+                stuck += 1
+                if stuck > 4:
+                    log(f'  stuck at ({x},{y}) going to ({tx},{ty}) in room {r}')
+                    return False
+            else:
+                stuck = 0
+            last = (x, y)
+        return False
+
+    def jump(self, d, room):
+        k = KEY[d]
+        self.e.run(2, 'SPACE+' + k)
+        for _ in range(60):
+            self.e.run(2, k)
+            r, x, y, z, sc, dying = self.hero()
+            if r != room or dying: return False
+            if z == 0:
+                return True
+        return True
+
+    def cross_room(self, room, door):
+        """from where he stands to the door, then through it"""
+        r, x, y, z, sc, dying = self.hero()
+        kind = self.floor()
+        here = ((x + 7) >> 4, (y + 7) >> 4)
+        goal = DOOR_CELL[door]
+        path = self.cell_path(kind, here, goal)
+        if path is None:
+            log(f'  no way on the floor of room {room} from {here} to door {door}')
+            return False
+        for c, jump in path:
+            if jump:
+                # to the cell's edge, then over
+                if not self.jump(jump, room):
+                    return False
+            else:
+                if not self.go_to(16 * c[0] + 2, 16 * c[1] + 2, room, tol=1):
+                    r2, *_ = self.hero()
+                    if r2 != room:
+                        self.settle()
+                        return True
+                    return False
+        # through the doorway
+        k = KEY[DOOR_DIR[door]]
+        for _ in range(60):
+            self.e.run(2, k)
+            r2, x, y, z, sc, dying = self.hero()
+            if r2 != room or sc not in ('Play', 'Escape'):
+                self.e.keys = '-'
+                self.settle()
+                return True
+        return False
+
+    def settle(self):
+        """a room entered: the game draws it (some 20 frames), then puts him at
+        its door (ex, ey): till then his place reads the last room's"""
+        for _ in range(40):
+            self.e.run(2, '-')
+            s = self.e.peeks(['f_Hero_wx', 'f_Hero_wy', 'g_ex', 'g_ey', 'g_zt_scene'])
+            if s['g_zt_scene'] not in (3, 4) or (s['f_Hero_wx'], s['f_Hero_wy']) == (s['g_ex'], s['g_ey']):
+                return
+
+    def walk_to_cell(self, room, cell):
+        """over the floor (round pits, over them if need be) to a cell's middle"""
+        r, x, y, z, sc, dying = self.hero()
+        path = self.cell_path(self.floor(), ((x + 7) >> 4, (y + 7) >> 4), cell)
+        if path is None:
+            log(f'  no way on the floor of room {room} to {cell}')
+            return False
+        for c, jump in path:
+            if jump:
+                if not self.jump(jump, room): return False
+            elif not self.go_to(16 * c[0] + 2, 16 * c[1] + 2, room, tol=1):
+                return False
+        return True
+
+    def pull_lever(self, room):
+        if not self.walk_to_cell(room, (1, 4)) or not self.go_to(16, 64, room):
+            return False
+        self.e.run(4, 'SPACE'); self.e.run(4, '-')
+        self.maze()
+        log(f'  lever pulled in room {room}: pulled {self.pulled}')
+        return True
+
+    # ---- the screens ----
+    def press_on(self):
+        self.e.run(6, 'SPACE'); self.e.run(30, '-')
+
+    def labyrinth(self, max_rooms=80):
+        """to the Minotaur's room: the levers the gates in the way need"""
+        for _ in range(max_rooms):
+            r, x, y, z, sc, dying = self.hero()
+            if sc != 'Play':
+                return sc
+            if dying:
+                self.e.run(20, '-'); continue
+            self.maze()
+            doors, new = self.route(r, self.lair)
+            target = self.lair
+            if doors is None:
+                # a gate in the way: the nearest lever not pulled (never the false one)
+                best = None
+                for k, lr in enumerate(self.lever_room):
+                    if lr == 255 or self.pulled & (1 << k): continue
+                    if r == lr:
+                        best = (0, [], lr); break
+                    d2, n2 = self.route(r, lr)
+                    if d2 is not None and (best is None or (n2, len(d2)) < best[0:1] + (len(best[1]),)):
+                        best = (n2, d2, lr)
+                if best is None:
+                    log(f'room {r}: no way to the lair, no lever to reach'); return 'stuck'
+                if best[2] == r:
+                    log(f'room {r}: its lever')
+                    if not self.pull_lever(r): return 'stuck'
+                    continue
+                doors, target = best[1], best[2]
+            log(f'room {r} ({x},{y}) spool {self.spool}: to {target} by doors {doors} ({new if target == self.lair else "?"} new)')
+            if not self.cross_room(r, doors[0]):
+                r2, *_ = self.hero()
+                if r2 == r:
+                    log(f'  could not leave room {r} by door {doors[0]}')
+                    self.e.cmd(f'png /mynos/rzxt/stuck{r}.png')
+                    return 'stuck'
+        return 'too long'
+
+# ---- the tour: what the labyrinth has to show (the owner's: the maps,
+# the close-ups, the levers), within the thread ----
+CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes')
+
+class Tour:
+    def __init__(self, p, trap=True):
+        self.p, self.e = p, p.e
+        self.seen = set()           # (kind, room) done
+        self.tried = set()          # (kind, room) set out for: not again
+        self.trap = trap
+
+    def back_to_play(self):
+        """a close-up shown: a moment, then SPACE (or its time) back"""
+        for _ in range(30):
+            sc = self.p.scene()
+            if sc not in CLOSEUPS:
+                return sc
+            self.e.run(40, '-'); self.e.run(6, 'SPACE'); self.e.run(4, '-')
+        return self.p.scene()
+
+    def targets(self):
+        """the rooms with something still to see, by kind"""
+        e, p = self.e, self.p
+        t = []
+        lock = e.peek('g_lock_room', 2)
+        for r in lock:
+            if r != 255 and ('sign', r) not in self.seen: t.append(('sign', r))
+        for r in e.peek('g_fresco_room', 3):
+            if r != 255 and ('fresco', r) not in self.seen: t.append(('fresco', r))
+        got, labs = e.peek('g_got'), e.peek('g_lab_room', 8)
+        for k, r in enumerate(labs):
+            if not got & (1 << k): t.append(('labrys', r))
+        sg, scr = e.peek('g_scrolls_got'), e.peek('g_scroll_room', 4)
+        for k, r in enumerate(scr):
+            if not sg & (1 << k): t.append(('scroll', r))
+        idol, iset = e.peek('g_has_idol'), e.peek('g_idol_set')
+        if not idol and e.peek('g_idol_room') != 255: t.append(('jar', e.peek('g_idol_room')))
+        if idol and not iset: t.append(('altar', e.peek('g_altar_room')))
+        if self.trap:
+            for r in range(64):
+                if (p.gate[r] >> 4) & 3 == 3 and not e.peek('g_pulled') & 4: t.append(('trap', r))
+        return t
+
+    # ---- a room's sights, as he stands in it ----
+    def sights(self, r):
+        e, p = self.e, self.p
+        did = []
+        def closeup(kind):
+            sc = self.back_to_play(); p.settle()
+            did.append(kind); self.seen.add((kind, r))
+            return sc
+        # a scroll in the room's middle
+        if e.peek('g_scr') != 255:
+            if p.walk_to_cell(r, (3, 3)): did.append('scroll')
+        # a labrys on a larnax: from beside it, a jump onto it
+        if e.peek('g_lab') != 255:
+            if self.labrys(r): did.append('labrys')
+        # the gate's sign (its map), on its wall
+        g = p.gate[r]
+        if g & 3 and ('sign', r) not in self.seen:
+            north = g & 0x40
+            cell, spot, key = ((2, 1), (32, 18), '7') if north else ((1, 2), (18, 32), '5')
+            self.seen.add(('sign', r))      # (tried once: no loop)
+            if p.walk_to_cell(r, cell) and p.go_to(*spot, r, tol=1):
+                for _ in range(10):
+                    e.run(3, key)
+                    if p.scene() == 'Plan': break
+                if p.scene() == 'Plan':
+                    log(f'  the map on the sign, room {r}'); closeup('sign')
+        # a fresco on the north wall
+        if r in e.peek('g_fresco_room', 3) and ('fresco', r) not in self.seen:
+            self.seen.add(('fresco', r))
+            if p.walk_to_cell(r, (4, 1)) and p.go_to(72, 18, r, tol=1):
+                for _ in range(10):
+                    e.run(3, '7')
+                    if p.scene() == 'Fresco': break
+                if p.scene() == 'Fresco':
+                    log(f'  the fresco, room {r}'); closeup('fresco')
+        # Hermes's jar, his altar
+        if r == e.peek('g_idol_room') and not e.peek('g_has_idol'):
+            if self.beside_and_space(r, 'g_jar_x', 'g_jar_y') and e.peek('g_has_idol'):
+                log(f'  the idol found, room {r}'); did.append('jar')
+        if r == e.peek('g_altar_room') and e.peek('g_has_idol') and not e.peek('g_idol_set'):
+            if self.beside_and_space(r, 'g_alt_x', 'g_alt_y'):
+                if p.scene() == 'Hermes':
+                    log(f'  the idol set on the altar, room {r}'); closeup('altar')
+        # a hero's bones
+        if ('bones', r) not in self.seen:
+            kind = p.floor()
+            bones = [c for c, k in kind.items() if k == 'bones']
+            if bones:
+                self.seen.add(('bones', r))
+                rr, x, y, *_ = p.hero()
+                path = p.cell_path(kind, ((x + 7) >> 4, (y + 7) >> 4), bones[0])
+                if path:
+                    for c, jump in path:
+                        if jump: p.jump(jump, r)
+                        else: p.go_to(16 * c[0] + 2, 16 * c[1] + 2, r, tol=1)
+                        if p.scene() == 'Bones': break
+                    if p.scene() == 'Bones':
+                        log(f'  the bones, room {r}'); closeup('bones')
+        # the false lever: Daedalus's trap, a life
+        if self.trap and (g >> 4) & 3 == 3 and not e.peek('g_pulled') & 4:
+            log(f'  the false lever, room {r}')
+            p.pull_lever(r)
+            for _ in range(60):
+                e.run(10, '-')
+                if not e.peek('g_dying'): break
+            p.settle(); p.maze()
+            did.append('trap')
+        return did
+
+    def beside_and_space(self, r, xs, ys):
+        """beside a thing on the floor (a jar, the altar), SPACE"""
+        e, p = self.e, self.p
+        cx, cy = e.peek(xs), e.peek(ys)
+        if cx == 255: return False
+        kind = p.floor()
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            c = (cx + dx, cy + dy)
+            if kind.get(c) == 'floor' and p.walk_to_cell(r, c):
+                e.run(4, 'SPACE'); e.run(4, '-')
+                if p.scene() != 'Play' or e.peek(xs) == 255 or True:
+                    return True
+        return False
+
+    def labrys(self, r):
+        """beside the larnax, a jump onto it: taken in the air over it"""
+        e, p = self.e, self.p
+        tx, ty = e.peek('g_top_x'), e.peek('g_top_y')
+        axes = e.peek('g_axes')
+        kind = p.floor()
+        for (dx, dy) in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            c = (tx + dx, ty + dy)
+            if kind.get(c) != 'floor' or not p.walk_to_cell(r, c): continue
+            d = (-dx, -dy)
+            k = KEY[d]
+            e.run(2, 'SPACE+' + k)
+            for _ in range(12):
+                e.run(2, k)
+                if e.peek('g_axes') != axes: break
+            e.run(20, '-')
+            if e.peek('g_axes') != axes:
+                log(f'  a double axe, room {r}: {e.peek("g_axes")}')
+                return True
+        log(f'  the double axe in room {r} not reached (its larnax at {tx},{ty})')
+        return False
+
+    def summary(self):
+        e = self.e
+        kinds = {}
+        for k, r in self.seen: kinds[k] = kinds.get(k, 0) + 1
+        log(f'the tour: seen {kinds}; axes {e.peek("g_axes")}, scrolls {bin(e.peek("g_scrolls_got")).count("1")}, '
+            f'idol {"set" if e.peek("g_idol_set") else "found" if e.peek("g_has_idol") else "no"}, levers {e.peek("g_pulled")}, '
+            f'lives {e.peek("g_lives")}, spool {e.peek("g_spool")}')
+
+    def run(self):
+        """the levers the gates need, the sights within the thread, then the lair"""
+        try:
+            return self.walk()
+        finally:
+            self.summary()
+
+    def walk(self):
+        e, p = self.e, self.p
+        for _ in range(200):
+            r, x, y, z, sc, dying = p.hero()
+            if sc in CLOSEUPS:
+                self.back_to_play(); continue
+            if sc != 'Play':
+                return sc
+            if dying:
+                e.run(20, '-'); continue
+            p.maze()
+            if r != OUTSIDE:
+                self.sights(r)
+                if p.scene() != 'Play': continue
+            p.maze()
+            # the levers first (the gates shut the way)
+            target = None
+            for k, lr in enumerate(p.lever_room):
+                if lr != 255 and not p.pulled & (1 << k):
+                    if lr == r:
+                        p.pull_lever(r); target = 'again'; break
+                    d, n = p.route(r, lr)
+                    if d is not None and (target is None or n < target[1]):
+                        target = (lr, n, d)
+            if target == 'again':
+                continue
+            if target is None:
+                # the nearest sight whose thread still lets him reach the lair
+                best = None
+                for kind, tr in self.targets():
+                    if tr == r or (kind, tr) in self.tried: continue
+                    d, n = p.route(r, tr)
+                    if d is None: continue
+                    _, back = p.route(tr, p.lair)
+                    if back is None: continue
+                    if n + back + 1 <= p.spool and (best is None or (n, len(d)) < (best[1], len(best[2]))):
+                        best = (tr, n, d, kind)
+                if best:
+                    target = best[:3]
+                    self.tried.add((best[3], best[0]))
+                    log(f'room {r}: to see {best[3]} in room {best[0]} ({best[1]} new, spool {p.spool})')
+                else:
+                    d, n = p.route(r, p.lair)
+                    if d is None:
+                        log(f'room {r}: no way to the lair'); return 'stuck'
+                    target = (p.lair, n, d)
+                    log(f'room {r}: to the lair ({n} new, spool {p.spool})')
+            doors = target[2]
+            if not p.cross_room(r, doors[0]):
+                r2, *_ = p.hero()
+                if r2 == r and p.scene() == 'Play':
+                    log(f'  could not leave room {r} by door {doors[0]}')
+                    e.run(10, '-')
+        return 'too long'
+
+# ---- the duel ----
+S_WIND, S_BLOW, S_STUN, S_RUSH, S_CROUCH, S_DOWN = 1, 2, 11, 10, 9, 7
+HIGH, MID, LOW = 1, 2, 3
+DUEL = ['f_Beast_st', 'f_Beast_blow', 'f_Beast_fi', 'f_Beast_wind', 'f_Beast_t', 'f_Beast_u', 'f_Beast_open',
+        'f_Beast_hp', 'f_Fighter_st', 'f_Fighter_u', 'f_Fighter_hp', 'f_Fighter_pa', 'g_side', 'g_zt_scene']
+
+def duel(p, verbose=False):
+    e = p.e
+    parry = None            # the parry held, till he staggers
+    struck = 0
+    last_log = None
+    for _ in range(6000):
+        s = e.peeks(DUEL)
+        if s['g_zt_scene'] != 15:
+            return SCENE.get(s['g_zt_scene'], '?')
+        st, blow, fi, wind, t = s['f_Beast_st'], s['f_Beast_blow'], s['f_Beast_fi'], s['f_Beast_wind'], s['f_Beast_t']
+        gap = s['f_Beast_u'] - s['f_Fighter_u']
+        toward, away = ('8', '5') if s['g_side'] == 0 else ('5', '8')
+        if s['f_Beast_hp'] == 0 or s['f_Fighter_hp'] == 0:
+            e.run(4, '-'); continue
+        keys = '-'
+        if st == S_STUN:
+            parry = None
+            opn = s['f_Beast_open']
+            # (each a few frames: the duel reads its keys a step at a time)
+            if gap > 56:
+                keys = toward
+            elif struck < 3:
+                keys = '-'
+            elif struck < 7:
+                keys = 'SPACE'
+            elif struck < 12:
+                keys = {HIGH: 'SPACE+7', LOW: 'SPACE+6'}.get(opn, 'SPACE')
+            else:
+                keys = '-'
+            struck += 1
+        else:
+            struck = 0
+            if st == S_WIND and blow in (HIGH, LOW) and fi + 1 >= wind and t <= 2:
+                parry = '7' if blow == HIGH else '6'
+            elif st == S_BLOW and blow in (HIGH, LOW):
+                parry = parry or ('7' if blow == HIGH else '6')
+            elif st == S_RUSH and gap < 80:
+                parry = parry or '7'
+            elif st not in (S_WIND, S_BLOW, S_RUSH, S_CROUCH):
+                parry = None
+            keys = parry or '-'
+        e.run(1, keys)
+        if verbose:
+            k = (st, blow, s['f_Beast_hp'], s['f_Fighter_hp'], s['f_Fighter_st'], keys)
+            if k != last_log:
+                log(e.frame, f"beast st {st} blow {blow} fi {fi} t {t} hp {s['f_Beast_hp']} open {s['f_Beast_open']} gap {gap} | theseus st {s['f_Fighter_st']} hp {s['f_Fighter_hp']} pa {s['f_Fighter_pa']} | keys {keys}")
+                last_log = k
+    return 'too long'
+
+# ---- the escape ----
+def escape(p):
+    e = p.e
+    for _ in range(200):
+        r, x, y, z, sc, dying = p.hero()
+        if sc == 'Shaking':
+            p.press_on(); continue
+        if sc != 'Escape':
+            return sc
+        if dying or e.peek('f_Hero_ko'):
+            e.run(10, '-'); continue
+        if r == OUTSIDE:
+            # up to Ariadne (her box: 45 wide from (5, 69))
+            log(f'courtyard ({x},{y}): to Ariadne, {e.peek("g_left")} s left')
+            p.go_to(50, 75, r, tol=1)
+            p.go_to(40, 75, r, tol=1)
+            e.run(10, '-')
+            continue
+        # the shortest way out over the open doors (the thread winds as
+        # the way in did: its doors are open too, and others)
+        p.maze()
+        doors, _ = p.route(r, OUTSIDE, thread=False)
+        door = doors[0] if doors else e.peek(f'g_came+{r}')
+        log(f'room {r} ({x},{y}): out by door {door} ({len(doors or [])} rooms to go), {e.peek("g_left")} s left')
+        if not p.cross_room(r, door):
+            r2, *_ = p.hero()
+            if r2 == r:
+                e.run(10, '-')       # (a stone, the dark: again)
+    return 'too long'

@@ -36,6 +36,11 @@ type _ request =
   | Profile : int -> (int * int) list request
   | Queue_keys : string -> unit request
   | Hold : string -> unit request
+  | Rzx_record : unit request
+  | Rzx_save : string -> int request
+  | Rzx_stop : unit request
+  | Symbols : string -> int request
+  | Symbol : string -> int request
 
 (* ---- codecs: names as text, for the Services window and the agent ---- *)
 
@@ -150,7 +155,21 @@ module Protocol = struct
       request 24 "hold"
         "The keys held from now on, exactly (names joined by +; empty: none), until \
          the next hold; allowed when paused (a recorded play, frame by frame)."
-        Wire.(field "keys" string) Wire.unit ]
+        Wire.(field "keys" string) Wire.unit;
+      request 25 "rzx_record"
+        "Record from now on: the machine as it is, then each frame's input (an RZX, \
+         a Spectrum's: a bot's play kept, replayed by load). An error on a machine \
+         without recordings." Wire.unit Wire.unit;
+      request 26 "rzx_save"
+        "Write the recording so far to a file (.rzx); it goes on recording: its \
+         frames." file_f Wire.int;
+      request 27 "rzx_stop" "Stop recording (what was not saved is lost)." Wire.unit Wire.unit;
+      request ~safe:true 28 "symbols"
+        "Read a symbol file (NAME: EQU 0x1234, as Zeta's and zasm's --sym write it): \
+         its names for symbol; how many." file_f Wire.int;
+      request ~safe:true 29 "symbol"
+        "An address by name (NAME, or NAME+N: N bytes past it), from the symbol file \
+         read: for peek, poke, break." Wire.(field "name" string) Wire.int ]
 
   type 'a r = 'a request
   type 'a request = 'a r
@@ -184,6 +203,11 @@ module Protocol = struct
     | Profile n -> case 22; Wire.write w Wire.int n
     | Queue_keys k -> case 23; Wire.write w Wire.string k
     | Hold k -> case 24; Wire.write w Wire.string k
+    | Rzx_record -> case 25
+    | Rzx_save f -> case 26; Wire.write w file_f f
+    | Rzx_stop -> case 27
+    | Symbols f -> case 28; Wire.write w file_f f
+    | Symbol n -> case 29; Wire.write w Wire.string n
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -212,6 +236,11 @@ module Protocol = struct
     | 22 -> Request (Profile (Wire.read r Wire.int))
     | 23 -> Request (Queue_keys (Wire.read r Wire.string))
     | 24 -> Request (Hold (Wire.read r Wire.string))
+    | 25 -> Request Rzx_record
+    | 26 -> Request (Rzx_save (Wire.read r file_f))
+    | 27 -> Request Rzx_stop
+    | 28 -> Request (Symbols (Wire.read r file_f))
+    | 29 -> Request (Symbol (Wire.read r Wire.string))
     | n -> raise (Wire.Error (Printf.sprintf "emu: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -240,6 +269,11 @@ module Protocol = struct
     | Profile _ -> Wire.(list (pair int int))
     | Queue_keys _ -> Wire.unit
     | Hold _ -> Wire.unit
+    | Rzx_record -> Wire.unit
+    | Rzx_save _ -> Wire.int
+    | Rzx_stop -> Wire.unit
+    | Symbols _ -> Wire.int
+    | Symbol _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

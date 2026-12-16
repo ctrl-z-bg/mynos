@@ -1,0 +1,42 @@
+"""Knossos played through, recorded (tests/zeta/players/knossos/play.sh):
+   python3 play.py ROOT SEED OUT.rzx [tour]   (ROOT: the repository; OUT
+   inside the container, from its tests/zeta/_t_player). tour: the levers,
+   then what the labyrinth has to show within the thread (the maps on the
+   gates' signs, the frescoes, the bones, the scrolls, the axes, Hermes's
+   idol and altar, the false lever), then the lair; else the shortest way.
+   Exit 0 if he escaped."""
+import os, sys
+from emu import Emu
+from player import Player, Tour, duel, escape, log
+
+root, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+tour = len(sys.argv) > 4 and sys.argv[4] == 'tour'
+env = dict(os.environ, CONTAINER_STDIN='1')
+e = Emu([os.path.join(root, 'tools/in-container.sh'), 'dev', 'sh', '-c',
+         'cd tests/zeta/_t_player && SERVE=1 MODEL=128 SYM=knossos.sym exec ocamlrun run_zx.byte /mynos knossos.z80 0'],
+        env=env, cwd=root)
+# the labyrinth's seed (a test's poke, as the scenarios'), then the recording:
+# a replay cannot make a poke, so it begins after it
+e.run(30)
+e.poke('g_maze_seed', seed & 255)
+e.poke('g_maze_seed+1', seed >> 8)
+e.cmd('rec start')
+p = Player(e)
+while p.scene() != 'Play':
+    p.press_on()
+log('the labyrinth from frame', e.frame)
+res = Tour(p).run() if tour else p.labyrinth()
+log('labyrinth:', res, 'frame', e.frame)
+for _ in range(10):
+    if p.scene() == 'Fight':
+        break
+    p.press_on()
+res = duel(p)
+log('duel:', res, 'frame', e.frame, 'his health', e.peek('f_Fighter_hp'))
+res = escape(p)
+log('escape:', res, 'frame', e.frame)
+e.run(60, '-')
+log(e.cmd(f'rec save {out}'), 'scene', p.scene())
+won = p.scene() == 'Escaped'
+e.close()
+sys.exit(0 if won else 1)
