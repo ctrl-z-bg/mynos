@@ -1067,11 +1067,38 @@ let before_value (st : t) prop : cv list option =
         | [] -> [ Tok (Ident "none") ]
         | l -> List.concat (List.mapi (fun i f -> if i = 0 then [ cv_tf f ] else [ Tok Whitespace; cv_tf f ]) l))
   | _ ->
+    (* (a border's side: border-top-width, its computed 0 with no style;
+       border-top-color, currentcolor the element's colour) *)
+    let border what = match String.split_on_char '-' prop with
+      | [ "border"; sd; w ] when w = what -> side sd
+      | _ -> None in
     match side prop, after "margin-", after "padding-" with
     | Some i, _, _ -> Some (cv_length st.inset.(i))
     | _, Some i, _ -> Some (cv_length st.margin.(i))
     | _, _, Some i -> Some (cv_length st.padding.(i))
-    | _ -> None
+    | _ ->
+      match border "width", border "color" with
+      | Some i, _ -> Some [ Tok (Dimension ((if st.border_style.(i) then st.border_width.(i) else 0.), "px")) ]
+      | _, Some i ->
+        let c = st.border_color.(i) in
+        Some [ color_cv (rgba_of (if c = Argb.none then Argb.make st.color_a st.color else c)) ]
+      | _ -> None
+
+(* a shorthand of four sides' longhands: their names, top, right,
+   bottom, left (CSS Transitions 1: the longhands transition) *)
+let short_sides = function
+  | "margin" | "padding" as p -> Some (List.map (fun sd -> p ^ "-" ^ sd) [ "top"; "right"; "bottom"; "left" ])
+  | "inset" -> Some [ "top"; "right"; "bottom"; "left" ]
+  | "border-width" -> Some (List.map (fun sd -> "border-" ^ sd ^ "-width") [ "top"; "right"; "bottom"; "left" ])
+  | "border-color" -> Some (List.map (fun sd -> "border-" ^ sd ^ "-color") [ "top"; "right"; "bottom"; "left" ])
+  | _ -> None
+(* whether transition-property's [p] names a shorthand of [prop] (border
+   and border-top too, for border-top-width) *)
+let short_of prop p =
+  (match short_sides p with Some l -> List.mem prop l | None -> false)
+  || (match String.split_on_char '-' prop with
+      | [ "border"; sd; ("width" | "color") ] -> p = "border" || p = "border-" ^ sd
+      | _ -> false)
 
 (* two values of a property, [t] of the way from [a] to [b] (CSS Values
    4's interpolation, token by token: numbers, lengths of one unit (a 0
@@ -3078,6 +3105,11 @@ let script_anims : (int, script_anim list) Hashtbl.t = Hashtbl.create 8
    fill, timing function: seconds), for getAnimations *)
 type css_hold = { mutable h_paused : bool option; mutable h_cancelled : bool }
 let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
+(* each CSS animation's serial, by element, name, index: the same one's
+   when animation-name's list changes about it (matched by name from the
+   list's end, CSS Animations 1 4.2), a script's object for it kept *)
+let anim_serials : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
+let anim_serial_n = ref 0
 let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
 (* each document's @keyframes as its last cascade had them (getKeyframes) *)
 let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
@@ -3090,14 +3122,14 @@ let snapshot_anim () =
       let copy t = Hashtbl.copy t in
       let starts = copy anim_starts and phases = copy anim_phases and seen = copy trans_seen
       and running = copy trans_running and holds = copy css_holds and info = copy anim_info
-      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n
+      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n and serials = copy anim_serials
       and events = Queue.copy anim_events
       and anim = Hashtbl.fold (fun k v acc -> (k, Hashtbl.copy v) :: acc) animating [] in
       fun () ->
         Mutex.protect anim_lock (fun () ->
             let put t c = Hashtbl.reset t; Hashtbl.iter (Hashtbl.replace t) c in
             put anim_starts starts; put anim_phases phases; put trans_seen seen; put trans_running running;
-            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf;
+            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf; put anim_serials serials;
             anim_state_n := n;
             Queue.clear anim_events; Queue.transfer (Queue.copy events) anim_events;
             Hashtbl.reset animating;
@@ -3218,7 +3250,7 @@ let cancel_animations (n : Dom.node) id l ~now =
          let t = (match paused_at with Some a -> a | None -> now) -. start -. delay in
          Queue.push (n, "animationcancel", name, Float.max 0. (Float.min t (dur *. iters)), pseudo_of_key id) anim_events
        | _ -> ());
-      Hashtbl.remove anim_phases key) l
+      Hashtbl.remove anim_phases key; Hashtbl.remove anim_serials key) l
 
 (* CSS Transitions 2: running transitions of [n] dropped before their end
    (replaced, no longer transitioned, the element gone or display: none):
@@ -4044,19 +4076,42 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (id, name, i)) in
       let starts = Mutex.protect anim_lock (fun () ->
           let prev = Option.value (Hashtbl.find_opt anim_starts id) ~default:[] in
+          (* (the list changed: each name's animations matched from its
+             end, CSS Animations 1 4.2: animation: a, then b, a keeps a
+             running at index 1; their state moved to their new index) *)
+          let names = Array.of_list s.a_names in
+          let same = List.length prev = Array.length names && List.for_all (fun (nm, j, _, _) -> j < Array.length names && names.(j) = nm) prev in
+          let prev = if same then prev else begin
+              let used = Hashtbl.create 4 and moved = ref [] in
+              for i = Array.length names - 1 downto 0 do
+                let last = List.fold_left (fun acc ((nm, j, _, _) as x) ->
+                    if nm <> names.(i) || Hashtbl.mem used j then acc
+                    else match acc with Some (_, k, _, _) when k > j -> acc | _ -> Some x) None prev in
+                Option.iter (fun ((nm, j, st, at) as x) -> Hashtbl.replace used j (); moved := (x, (nm, i, st, at)) :: !moved) last
+              done;
+              (* (those not matched: cancelled; the moved ones' tables rekeyed) *)
+              (match List.filter (fun (_, j, _, _) -> not (Hashtbl.mem used j)) prev with
+               | [] -> ()
+               | gone -> cancel_animations n id gone ~now);
+              let take t = List.map (fun ((nm, j, _, _), _) -> let v = Hashtbl.find_opt t (id, nm, j) in Hashtbl.remove t (id, nm, j); v) !moved in
+              let put t vs = List.iter2 (fun (_, (nm, i, _, _)) v -> Option.iter (Hashtbl.replace t (id, nm, i)) v) !moved vs in
+              let ph = take anim_phases and ho = take css_holds and se = take anim_serials in
+              put anim_phases ph; put css_holds ho; put anim_serials se;
+              List.map snd !moved
+            end in
           let starts = List.mapi (fun i name ->
               let paused = match Hashtbl.find_opt css_holds (id, name, i) with
                 | Some { h_paused = Some p; _ } -> p
                 | _ -> nth s.a_paused i false in
+              (* (a name with no @keyframes yet starts when its rule comes) *)
               match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
+              | Some _ when not (Hashtbl.mem keyframes name) -> (name, i, now, if paused then Some now else None)
               | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
               | Some (_, _, start, None) when paused -> (name, i, start, Some now)
               | Some (_, _, start, at) -> (name, i, start, at)
-              | None -> (name, i, now, if paused then Some now else None)) s.a_names in
-          (* (those no longer named: cancelled) *)
-          (match List.filter (fun (nm, j, _, _) -> not (List.exists (fun (m, k, _, _) -> m = nm && k = j) starts)) prev with
-           | [] -> ()
-           | gone -> cancel_animations n id gone ~now);
+              | None ->
+                incr anim_serial_n; Hashtbl.replace anim_serials (id, name, i) !anim_serial_n;
+                (name, i, now, if paused then Some now else None)) s.a_names in
           Hashtbl.replace anim_starts id starts; starts) in
       Mutex.protect anim_lock (fun () ->
           incr anim_state_n;
@@ -4165,12 +4220,23 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     let seen = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_seen n.id) ~default:[]) in
     let running0 = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_running n.id) ~default:[]) in
     let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+    (* (CSS Transitions 1: a shorthand's longhands transition, each its
+       own: padding, margin, inset, border-width and border-color as their
+       four sides, in the declarations' place; one with var() kept whole) *)
+    let decls = List.concat_map (fun (d : decl) ->
+        match short_sides d.name with
+        | Some names when not (has_var d.value) ->
+          (match four (parts d.value) with
+           | Some vs -> List.mapi (fun i name -> { d with name; value = vs.(i) }) names
+           | None -> [ d ])
+        | _ -> [ d ]) decls in
     let declared prop = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
     (* each transitioned property: its duration, delay, timing (the last
-       in transition-property naming it, all counting for any) *)
+       in transition-property naming it, all counting for any, a
+       shorthand for its longhands) *)
     let spec_for prop =
       let found = ref None in
-      List.iteri (fun i p -> if p = prop || p = "all" then found := Some i) s.t_props;
+      List.iteri (fun i p -> if p = prop || p = "all" || short_of prop p then found := Some i) s.t_props;
       Option.bind !found (fun i ->
           let dur = nth s.t_durs i 0. and delay = nth s.t_delays i 0. in
           if dur +. Float.max 0. delay <= 0. then None
@@ -4794,7 +4860,7 @@ let () = Nodes.forget_also := (fun mine ->
     and drop3 t = Hashtbl.filter_map_inplace (fun (id, _, _) v -> if mine id then None else Some v) t in
     Mutex.protect anim_lock (fun () ->
         drop animating; drop sampled; drop waiting; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
-        drop doc_keyframes; drop3 anim_phases; drop3 css_holds;
+        drop doc_keyframes; drop3 anim_phases; drop3 css_holds; drop3 anim_serials;
         let events = List.filter (fun ((n : Dom.node), _, _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
         Queue.clear anim_events; List.iter (fun e -> Queue.push e anim_events) events;
         script_n := Hashtbl.length script_anims;

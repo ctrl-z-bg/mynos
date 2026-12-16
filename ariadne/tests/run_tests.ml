@@ -1029,6 +1029,47 @@ let sources () =
    check "transition: done, the new value" (near (ml s3) 100.);
    check "transition: transitionend"
      (List.exists (fun (_, t, p, _, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+  (* CSS Transitions 1: a shorthand's longhands transition, each its own
+     (padding: its four sides; transition-property naming the shorthand) *)
+  (let html = {|<style>#t { padding: 0px; transition: padding 1s linear }
+     #t.on { padding: 10px 20px }</style><div id=t></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "t") doc) in
+   let pad st i = match Style.get st el with Some s -> (match s.Style.padding.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (Style.take_anim_events ());
+   ignore (at 3000.);
+   Nodes.set_attribute el "class" "on";
+   ignore (at 3000.);
+   let s1 = at 3000.5 in
+   check "transition: padding's sides half way (5px, 10px)" (near (pad s1 0) 5. && near (pad s1 1) 10. && near (pad s1 3) 10.);
+   let runs = List.filter_map (fun (_, t, p, _, _) -> if t = "transitionrun" then Some p else None) (Style.take_anim_events ()) in
+   check "transition: padding's four longhands, each its transitionrun"
+     (List.sort compare runs = [ "padding-bottom"; "padding-left"; "padding-right"; "padding-top" ]));
+  (* CSS Animations 1 4.2: animation-name's list changed, an animation
+     still named keeps running (matched from the list's end), a new one starts *)
+  (let html = {|<style>@keyframes slide { from { margin-left: 0px } to { margin-left: 100px } }
+     @keyframes up { from { margin-top: 0px } to { margin-top: 100px } }
+     #a { animation: slide 2s linear } #a.two { animation: up 2s linear, slide 2s linear }</style><div id=a></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "a") doc) in
+   let side st i = match Style.get st el with Some s -> (match s.Style.margin.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (at 4000.);
+   ignore (Style.take_anim_events ());
+   Nodes.set_attribute el "class" "two";
+   let s1 = at 4001. in
+   check "animation: one moved in animation-name's list keeps its start (50px)" (near (side s1 3) 50.);
+   check "animation: the new one at its start (0px)" (near (side s1 0) 0.);
+   let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   check "animation: no cancel for the moved one, a start for the new"
+     (not (List.mem "animationcancel slide" evs) && List.mem "animationstart up" evs));
   (* z-index (CSS 2.1 Appendix E): the painting order *)
   (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
      <div style="position:absolute;z-index:2;background:#ff0000"></div>
