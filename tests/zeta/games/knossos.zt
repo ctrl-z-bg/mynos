@@ -235,7 +235,7 @@
 # input: 60:SPACE 66: 200:RIGHT 300:RIGHT+SPACE 306:RIGHT 380:RIGHT+SPACE 386:RIGHT 520:
 # expect peek: g_room 63
 # expect peek: f_Hero_wx 82
-# expect peek: f_Hero_wz 20
+# expect peek: f_Hero_wz 16
 # expect no peek: f_Hero_wx 96
 # scenario: leap
 # Over the spikes (room 4's, at 2, 3: art/maze.py's), as fast down as
@@ -250,7 +250,7 @@
 # poke: 250:f_Hero_wy:50
 # input: 60:SPACE 66: 262:LEFT+SPACE 268:LEFT 340:
 # expect peek: g_room 4
-# expect peek: f_Hero_wz 20
+# expect peek: f_Hero_wz 16
 # expect peek: f_Hero_wx 20
 # expect no peek: g_lives 2
 # scenario: sign
@@ -329,8 +329,8 @@
 # expect scene: Hermes
 # expect peek: g_idol_set 1
 # scenario: swift
-# The escape with Hermes's idol set (a poke): Theseus quicker, 3 units a
-# frame.
+# The escape with Hermes's idol set (a poke): Theseus quicker, 4 units a
+# frame (3 without).
 # frames: 200
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -339,7 +339,7 @@
 # poke: 70:g_idol_set:1
 # input: 60:SPACE 66:
 # expect scene: Escape
-# expect peek: g_swift 3
+# expect peek: g_swift 4
 # scenario: hermes
 # The palace trembling (the card before the escape, reached by a poke),
 # Hermes's idol set: Theseus's answer under the call to run (the last
@@ -634,7 +634,7 @@ cheat "A harmless Minotaur (he only walks)": ai = 0
 cheat "All eight double axes": axes = 8, got = 255
 cheat "Thread without end": spool = 255
 cheat "The escape's clock stopped": left = 255
-cheat "Theseus swifter": swift = 4
+cheat "Theseus swifter": swift = 5
 cheat "Straight to the escape (at the title)": start_escape = 1
 cheat "Start in room ... (at the title)": start_room = ask
 var spool: u8 = 26
@@ -648,7 +648,7 @@ var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
 var has_idol: bool = false                  # Hermes's idol found (in its jar)
 var idol_set: bool = false                  # set on his altar: the escape quicker
-var swift: u8 = 2                           # Theseus's units a frame (3 in the escape, the idol set)
+var swift: u8 = 3                           # Theseus's units a frame (4 in the escape, the idol set; 2 and 3 before the owner's quicker Theseus, 2026-12-16)
 var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
@@ -681,10 +681,12 @@ const DYING = 140                           # steps he stands, fallen, his messa
 # (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
 # Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
 # first, under the higher). Slide 3: his side caught on a jamb or a
-# column by 3 units or less (of his 14), he sidesteps round it. He falls
-# as fast as he rose (fall 2: in the air 19 frames, 38 units walked, a
-# pit or the spikes 16). The front walls keep him off their tops (bound)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 10 fall 2 speed swift slot 4 slide 3 bound wall bank 4:
+# column by 3 units or less (of his 14), he sidesteps round it. A jump 16
+# units high (jump 8, 2 a frame), down at 3 a frame: some 14 frames in
+# the air, 42 units walked at 3 a frame (the owner's quicker Theseus,
+# 2026-12-16: it was 20 high and 2 a frame down, 40 units at 2), a pit or
+# the spikes 16; a larnax's top (12) still reached. The front walls keep him off their tops (bound)
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 8 fall 3 speed swift slot 4 slide 3 bound wall bank 4:
     ko: u8
     update:
         if dying != 0: return               # (fallen: still, till he is back)
@@ -1116,7 +1118,7 @@ proc new_game() bank 0:
     short = false
     has_idol = false
     idol_set = false
-    swift = 2
+    swift = 3
     msg = 0
     scrolls_got = 0
     wisdom = 0
@@ -1322,7 +1324,7 @@ scene Escape music escape_m bank 4:
         cadu.load()
         scrolls.load()
         escaping = true
-        if idol_set: swift = 3              # Hermes's gift: quicker feet
+        if idol_set: swift = 4              # Hermes's gift: quicker feet
         left = SECONDS
         last_t = ticks
         if not hero.alive: spawn Hero()
