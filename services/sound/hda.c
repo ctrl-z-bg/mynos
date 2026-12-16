@@ -95,7 +95,59 @@ static unsigned int verb(int nid, unsigned int v, unsigned int payload)
 
 /* a Realtek's processing coefficient (its vendor widget 0x20) */
 static unsigned int coef_get(int idx) { verb(0x20, 0x5, (unsigned int)idx); return verb(0x20, 0xC, 0) & 0xFFFF; }
+static int realtek;                     /* the codec a Realtek: its coefficients there */
 static void coef_set(int idx, unsigned int v) { verb(0x20, 0x5, (unsigned int)idx); verb(0x20, 0x4, v); }
+
+/* the ALC282's own defaults, written at every start as Linux does
+   (alc282_coefs in sound/hda/codecs/realtek/alc269.c): index, mask (0:
+   the whole word written), value. Its power-down control, LDOs to the
+   DAC and ADC, the DAC's "simple content protection", the class D
+   amplifier... the firmware leaves them as it likes */
+static const unsigned short alc282_coefs[][3] = {
+  { 0x03, 0, 0x0002 },          /* Power Down Control */
+  { 0x05, 0xff3f, 0x0700 },     /* FIFO and filter clock */
+  { 0x07, 0, 0x0200 },          /* DMIC control */
+  { 0x06, 0x00f0, 0 },          /* Analog clock */
+  { 0x08, 0xfffc, 0x0c2c },     /* JD */
+  { 0x0a, 0, 0xcccc },          /* JD offset1 */
+  { 0x0b, 0, 0xcccc },          /* JD offset2 */
+  { 0x0e, 0, 0x6e00 },          /* LDO1/2/3, DAC/ADC */
+  { 0x0f, 0xf800, 0x1000 },     /* JD */
+  { 0x10, 0xfc00, 0x0c00 },     /* Capless */
+  { 0x6f, 0, 0x0 },             /* Class D test 4 */
+  { 0x0c, 0xfe00, 0 },          /* IO power down directly */
+  { 0x34, 0, 0xa0c0 },          /* ANC */
+  { 0x16, 0x0008, 0 },          /* AGC MUX */
+  { 0x1d, 0x00e0, 0 },          /* DAC simple content protection */
+  { 0x1f, 0x00e0, 0 },          /* ADC simple content protection */
+  { 0x21, 0, 0x8804 },          /* DAC ADC Zero Detection */
+  { 0x63, 0, 0x2902 },          /* PLL */
+  { 0x68, 0, 0xa080 },          /* capless control 2 */
+  { 0x69, 0, 0x3400 },          /* capless control 3 */
+  { 0x6a, 0, 0x2f3e },          /* capless control 4 */
+  { 0x6b, 0, 0x0 },             /* capless control 5 */
+  { 0x6d, 0x0fff, 0x0900 },     /* class D test 2 */
+  { 0x6e, 0, 0x110a },          /* class D test 3 */
+  { 0x70, 0x00f8, 0x00d8 },     /* class D test 5 */
+  { 0x71, 0, 0x0014 },          /* class D test 6 */
+  { 0x72, 0, 0xc2ba },          /* classD OCP */
+  { 0x77, 0x0f80, 0 },          /* classD pure DC test */
+  { 0x6c, 0, 0xfc06 },          /* Class D amp control */
+};
+
+static void alc282_init(void)
+{
+  char line[400];
+  int i, at = snprintf(line, sizeof line, "soundd: ALC282's defaults (index was>now where changed):");
+  for (i = 0; i < (int)(sizeof alc282_coefs / sizeof alc282_coefs[0]); i++) {
+    unsigned int idx = alc282_coefs[i][0], mask = alc282_coefs[i][1], val = alc282_coefs[i][2];
+    unsigned int was = coef_get((int)idx), now = mask ? (was & ~mask) | val : val;
+    coef_set((int)idx, now);
+    now = coef_get((int)idx);
+    if (now != was && at < (int)sizeof line - 20) at += snprintf(line + at, sizeof line - at, " %02x %04x>%04x", idx, was, now);
+  }
+  mynos_log("%s\n", line);
+}
 
 /* ---- the codec's widgets ---- */
 
@@ -246,6 +298,8 @@ static int setup_codec(char * what, int len)
   /* Realtek: the EAPD coefficient (coefficient 0x10's bit 9 cleared, as
      Linux's alc_fill_eapd_coef for the ALC282 and its kin): else the
      EAPD pin, an external amplifier's enable, may stay low */
+  realtek = (vid >> 16) == 0x10EC;
+  if (vid == 0x10EC0282) alc282_init();
   if ((vid >> 16) == 0x10EC) {
     static const unsigned short kin[] = { 0x0233, 0x0235, 0x0236, 0x0255, 0x0256, 0x0257, 0x0282, 0x0283,
                                           0x0285, 0x0286, 0x0288, 0x0289, 0x0298, 0x0300 };
@@ -281,6 +335,7 @@ static int setup_codec(char * what, int len)
 /* ---- the controller and its stream ---- */
 
 static void stream_start(void);
+
 
 
 /* Intel's controllers from Skylake on (Gemini Lake's 3198 among them):
@@ -461,8 +516,9 @@ static void report(const char * when)
             r32(0x08), (sd - 0x80) / 0x20, r32(sd) & 0xFFFFFF, r8(sd + 3), lp0, lp1, r16(sd + 0x10), r32(0x38),
             wc0, wc1, pci_read32(pbus, pdev, pfn, 4) >> 16, pci_read32(pbus, pdev, pfn, 0x54), r32(0x24),
             r32(0x1040), r8(0x104A), mlcap >= 0 ? r32(mlcap + 0x44) : 0, ppcap >= 0 ? r32(ppcap + 4) : 0);
-  mynos_log("soundd:   GPIO data %02x mask %02x direction %02x\n", verb(afg, 0xF15, 0) & 0xFF,
-            verb(afg, 0xF16, 0) & 0xFF, verb(afg, 0xF17, 0) & 0xFF);
+  mynos_log("soundd:   function group power %02x, stream format %04x; GPIO data %02x mask %02x direction %02x; coefficients 03 %04x 0e %04x 1d %04x 6c %04x\n",
+            verb(afg, 0xF05, 0) & 0xFF, r16(sd + 0x12), verb(afg, 0xF15, 0) & 0xFF, verb(afg, 0xF16, 0) & 0xFF, verb(afg, 0xF17, 0) & 0xFF,
+            realtek ? coef_get(0x03) : 0, realtek ? coef_get(0x0e) : 0, realtek ? coef_get(0x1d) : 0, realtek ? coef_get(0x6c) : 0);
   for (i = 0; i < wcount; i++)
     if (wd[i].type == 4 && (wd[i].pincaps & 0x10000))
       mynos_log("soundd:   pin %02x: EAPD %02x, control %02x, power D%u\n", wfirst + i, verb(wfirst + i, 0xF0C, 0) & 0xFF,
@@ -476,7 +532,7 @@ static void report(const char * when)
       at += snprintf(line + at, sizeof line - at, " %02x[D%u", nid, verb(nid, 0xF05, 0) & 0xF);
       if (x->caps & 4) at += snprintf(line + at, sizeof line - at, " out %02x", verb(nid, 0xB, 0xA000) & 0xFF);
       if ((x->caps & 2) && j + 1 < p->n) at += snprintf(line + at, sizeof line - at, " in%d %02x", p->sel[j], verb(nid, 0xB, 0x2000 | p->sel[j]) & 0xFF);
-      if (x->type == 4) at += snprintf(line + at, sizeof line - at, " ctl %02x eapd %x sense %08x", verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF, verb(nid, 0xF09, 0));
+      if (x->type == 4) at += snprintf(line + at, sizeof line - at, " ctl %02x eapd %x sel %x sense %08x", verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF, verb(nid, 0xF01, 0) & 0xFF, verb(nid, 0xF09, 0));
       if (x->type == 0) at += snprintf(line + at, sizeof line - at, " stream %02x fmt %04x", verb(nid, 0xF06, 0) & 0xFF, verb(nid, 0xA, 0) & 0xFFFF);
       at += snprintf(line + at, sizeof line - at, "]");
     }
@@ -513,6 +569,7 @@ void hda_tick(void)
     peak = 0;
   }
   if (hp_jack < 0) return;
+  if (widget(outs[hp_jack].p.node[0])->pincaps & 8) verb(outs[hp_jack].p.node[0], 0x709, 0);   /* (trigger required: the sense measured first) */
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
   if (now == plugged) return;
   plugged = now;
