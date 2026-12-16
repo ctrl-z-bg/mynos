@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KNOSSOS: The House of the Double Axe</title>
+<style>
+@font-face { font-family: "Pal"; src: url("file:///usr/share/fonts/opentype/urw-base35/P052-Roman.otf"); }
+@font-face { font-family: "Pal"; font-style: italic; src: url("file:///usr/share/fonts/opentype/urw-base35/P052-Italic.otf"); }
+@font-face { font-family: "Pal"; font-weight: bold; src: url("file:///usr/share/fonts/opentype/urw-base35/P052-Bold.otf"); }
+@font-face { font-family: "Bask"; src: url("file:///usr/share/fonts/truetype/baskerville/GFSBaskerville.otf"); }
+
+@page { size: 148mm 210mm; margin: 0; }
+:root { --clay: #c4622d; --clay-pale: #f1e2c6; --ink: #1b1410; --rust: #9c3f17; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: "Pal", serif; color: var(--ink); font-size: 9.4pt; line-height: 1.38; }
+
+.page { width: 148mm; height: 210mm; position: relative; overflow: hidden;
+        page-break-after: always; background: var(--clay-pale); padding: 17mm 15mm 16mm 15mm; }
+.page::before, .page::after { content: ""; position: absolute; left: 0; right: 0; height: 5mm;
+        background: url("keyd.svg") repeat-x; background-size: auto 5mm; opacity: .55; }
+.page::before { top: 6mm; }
+.page::after { bottom: 6mm; transform: scaleY(-1); }
+.folio { position: absolute; bottom: 11.5mm; left: 0; right: 0; text-align: center;
+         font-family: "Bask", serif; font-size: 8pt; letter-spacing: .25em; color: var(--rust); }
+
+h1, h2, h3 { font-family: "Bask", serif; font-weight: normal; letter-spacing: .14em; margin: 0; }
+h2 { font-size: 15pt; text-align: center; margin: 0 0 1mm; text-transform: uppercase; }
+h2 + .sub { text-align: center; font-style: italic; color: var(--rust); margin-bottom: 5mm; font-size: 9pt; }
+h3 { font-size: 10.5pt; text-transform: uppercase; margin: 4mm 0 1.2mm; color: var(--rust); }
+p { margin: 0 0 2.2mm; text-align: justify; hyphens: auto; }
+p.lead::first-letter { font-family: "Bask", serif; float: left; font-size: 30pt; line-height: .9;
+        padding: 1mm 1.5mm 0 0; color: var(--rust); }
+em { font-style: italic; }
+.voice { font-style: italic; margin: 3mm 6mm; text-align: left; }
+.voice .who { font-style: normal; font-family: "Bask", serif; letter-spacing: .12em; font-size: 8pt;
+        display: block; text-align: right; margin-top: 1mm; color: var(--rust); }
+.rule { text-align: center; color: var(--rust); letter-spacing: .6em; margin: 3mm 0; font-size: 9pt; }
+
+table.keys { border-collapse: collapse; width: 100%; margin: 1.5mm 0 3mm; font-size: 9pt; }
+table.keys td { padding: 1.1mm 1.5mm; border-bottom: .3pt solid #b58c63; vertical-align: top; }
+table.keys td:first-child { font-family: "Pal", serif; letter-spacing: .08em; white-space: nowrap; width: 33%; }
+.kbd { font-family: "Bask", serif; letter-spacing: .06em; border: .4pt solid var(--ink); border-radius: 1mm;
+       padding: 0 1mm; font-size: 8pt; }
+
+figure { margin: 3mm auto 3mm; text-align: center; }
+figure img { image-rendering: pixelated; display: block; margin: 0 auto; border: 1.2mm solid var(--ink); }
+figcaption { font-style: italic; font-size: 8pt; color: var(--rust); margin-top: 1.2mm; }
+
+/* the cover: a black-figure vase */
+.cover { background: var(--clay); color: var(--ink); padding: 0; }
+.cover::before, .cover::after { display: none; }
+.band { position: absolute; left: 0; right: 0; height: 9mm; background: url("key.svg") repeat-x; background-size: auto 9mm; }
+.band.top { top: 12mm; } .band.bottom { bottom: 12mm; transform: scaleY(-1); }
+.cover .inner { position: absolute; top: 27mm; left: 12mm; right: 12mm; text-align: center; }
+.cover h1 { font-size: 40pt; letter-spacing: .32em; margin-left: .32em; }
+.cover .tag { font-family: "Bask", serif; letter-spacing: .3em; font-size: 10pt; margin-top: 2mm; }
+.cover figure img { border: 1.5mm solid var(--ink); width: 104mm; }
+.cover .rays { position: absolute; bottom: 24mm; left: 0; right: 0; height: 14mm;
+        background: repeating-linear-gradient(90deg, transparent 0 3.2mm, var(--ink) 3.2mm 3.6mm, transparent 3.6mm 7mm);
+        -webkit-mask: linear-gradient(to top, #000, transparent); opacity: .85; }
+.cover .foot { position: absolute; bottom: 41mm; left: 0; right: 0; text-align: center;
+        font-family: "Bask", serif; letter-spacing: .25em; font-size: 9pt; }
+.cover .foot b { font-weight: normal; display: block; font-size: 8pt; letter-spacing: .3em; margin-top: 1.5mm; }
+
+/* the last page */
+.dark { background: var(--ink); color: var(--clay-pale); }
+.dark::before, .dark::after { opacity: .9; background-image: url("key.svg"); }
+.dark .folio { color: var(--clay); }
+.dark h2 { color: var(--clay); }
+.center { text-align: center; }
+.small { font-size: 8pt; }
+</style>
+</head>
+<body>
+
+<!-- 1. cover -->
+<section class="page cover">
+  <div class="band top"></div>
+  <div class="inner">
+    <h1>KNOSSOS</h1>
+    <div class="tag">THE HOUSE OF THE DOUBLE AXE</div>
+    <figure><img src="img/title.png" alt=""></figure>
+  </div>
+  <div class="foot">ZX SPECTRUM <span style="font-family:Pal">128K</span><b>BY THE MYNOS TEAM</b></div>
+  <div class="rays"></div>
+  <div class="band bottom"></div>
+</section>
+
+<!-- 2. the tribute -->
+<section class="page">
+  <h2>The Tribute</h2>
+  <div class="sub">as the old women of Athens tell it</div>
+  <p class="lead">Every ninth spring a ship with black sails leaves the harbour of Athens, and every ninth spring the city counts its children. Seven youths, seven maidens: the price of a war lost long ago to Minos, king of Crete, lord of a hundred ships and of the palace men call Knossos.</p>
+  <p>No one who sails returns. Some say the tribute is fed to the king's lions. Some say it is sold beyond the sea. The fishermen of Crete, who hear things at night, say otherwise. Beneath the palace, they say, the craftsman Daedalus built a house with no outside: corridors folded upon corridors, doors that open on doors, stairs that climb and climb and arrive below where they began. And in its heart lives the queen's shame, the king's secret: <em>Asterion</em>, the bull that walks like a man.</p>
+  <p>This spring the lots fell as they always fall. But when the fourteenth name was read, a young man stepped from the crowd and took the lot from the boy who had drawn it. His name was Theseus, son of Aegeus, and he did not intend to be eaten.</p>
+  <div class="rule">· · ·</div>
+  <p>At Knossos, the tribute is kept one night in the palace courtyard before the descent. That night a woman came to Theseus in the dark: Ariadne, daughter of Minos, half-sister of the thing below. She pressed a spool of red thread into his hands.</p>
+  <div class="voice">“Tie it at the palace door. Unwind it as you go, a room’s length at a time, and it will always lead you back to me. But the spool is not endless, Theseus. Where the thread ends, the way home ends with it.”<span class="who">ARIADNE</span></div>
+  <p>Then she was gone, and the doors of the palace stood open, breathing out cold air that smelled of stone, and of something else.</p>
+  <div class="folio">II</div>
+</section>
+
+<!-- 3. loading and controls -->
+<section class="page">
+  <h2>Before the Descent</h2>
+  <div class="sub">loading, and the keys</div>
+  <h3>Loading</h3>
+  <p>KNOSSOS needs a ZX Spectrum 128K, +2, +2A or +3. Insert the tape, choose <em>Tape Loader</em> from the opening menu, and press PLAY. In an emulator, choose a 128K machine.</p>
+  <h3>The keys</h3>
+  <table class="keys">
+    <tr><td>Q &nbsp;·&nbsp; ↑</td><td>north, into the palace (up and to the right)</td></tr>
+    <tr><td>O &nbsp;·&nbsp; ←</td><td>west (up and to the left)</td></tr>
+    <tr><td>A &nbsp;·&nbsp; ↓</td><td>south, back toward the light (down and to the left)</td></tr>
+    <tr><td>P &nbsp;·&nbsp; →</td><td>east (down and to the right)</td></tr>
+    <tr><td>SPACE &nbsp;·&nbsp; 0</td><td>jump; and, where there is something to grasp, to grasp it</td></tr>
+  </table>
+  <p>The arrows are the Spectrum’s cursor keys, 5 to 8. A Kempston joystick works as well: its fire button is SPACE.</p>
+  <p>The palace is seen from above its south-eastern corner, as a bird would see it if a bird could fly beneath the earth. The walls to the west and to the north stand before you; their doorways are gaps in the stone. To the east and south the rooms lie open, and the way through is wherever the floor goes on.</p>
+  <figure><img src="img/room.png" alt="" style="width:62mm"><figcaption>A chamber of the labyrinth. Not all floors are what they seem.</figcaption></figure>
+  <div class="folio">III</div>
+</section>
+
+<!-- 4. the house -->
+<section class="page">
+  <h2>The House With No Outside</h2>
+  <div class="sub">what Theseus carries, and what he must watch</div>
+  <p class="lead">Daedalus built the labyrinth to forget. It is never the same house twice: those who have gone in before you would not recognise your corridors, and your map would be no use to the next fool. Learn its habits, not its rooms.</p>
+  <h3>The top of the wall</h3>
+  <p>Above the rooms, three signs keep count. On the left, a double axe: the axes you have found, out of eight. On the right, Ariadne’s spool, and the thread still on it, counted in rooms. Beside it, a helmet: the lives that remain to you. Three, at the start. The labyrinth will want them back.</p>
+  <h3>Ariadne’s thread</h3>
+  <p>Each room you enter for the first time takes a room’s length from the spool. Rooms you have threaded already cost nothing to cross again. The spool was measured for the way in, and a little more; it was not measured for wandering. When it runs out you may go on, but the thread will not follow you, and what lies past its end is yours alone.</p>
+  <p>Listen as you go. The house has music in it, and the music knows how much thread you have left.</p>
+  <h3>The floor, and what is under it</h3>
+  <p>Iron spikes grow from some floors. Others are not floors at all. Either costs a life, and Theseus wakes where he came into the room, a little wiser and a little less brave. A jump will carry you over a pit, or up onto a stone, if you judge it well.</p>
+  <h3>The mechanisms</h3>
+  <p>Daedalus was a craftsman before he was a jailer, and he could not resist his machines. Gates of bronze bar the deeper ways; somewhere, a lever raises each. The gates are marked. Look at the marks closely, and longer than you think you should.</p>
+  <p>And remember that Daedalus was not a kind man. Not every lever is honest.</p>
+  <div class="folio">IV</div>
+</section>
+
+<!-- 5. what the house keeps -->
+<section class="page">
+  <h2>What the House Keeps</h2>
+  <div class="sub">for those who look</div>
+  <h3>The double axe</h3>
+  <p>The <em>labrys</em>, the double axe, is the sign of this house: it is carved on its pillars and gilded on its altars, and eight of them were laid on the stone coffins of the labyrinth by priests who never came back up. Each one you carry into the heart of the palace is a little more strength in your arm. A coffin is high, and a jump is short: think about where you jump from.</p>
+  <h3>The scrolls</h3>
+  <p>Some who went before wrote down what they saw, and left it where they fell. The scrolls are older than you would like. They speak of the thing in the heart of the house: how it moves, and where it is weakest. Each one you find, you will understand it a little better.</p>
+  <h3>The painted walls</h3>
+  <p>The palace was beautiful once, and the walls remember it. Stand before the paintings and look. The young men and women of Crete were not always fed to the bull; once they danced with it. Painters are not always only painters.</p>
+  <h3>The dead</h3>
+  <p>You are not the first. You will find what is left of those who were. Stop, and pay your respects: it costs a moment, and the dead have so few visitors.</p>
+  <h3>The jars</h3>
+  <p>The great storage jars of Knossos once held oil and wine and grain. Most hold dust now. One holds a god, the god of travellers and of those who must be quick. He was not made to live in a jar. He belongs somewhere, and he does not forget a favour.</p>
+  <div class="folio">V</div>
+</section>
+
+<!-- 6. Asterion -->
+<section class="page">
+  <h2>Asterion</h2>
+  <div class="sub">the heart of the house</div>
+  <p class="lead">When you step into his chamber, there is no more labyrinth: only a floor of beaten earth, painted walls the colour of fired clay, and him. He is larger than you were told. He has been waiting a long time, and he is not in a hurry.</p>
+  <figure><img src="img/duel.png" alt="" style="width:92mm"><figcaption>Black figures on red clay, as the vase painters drew it.</figcaption></figure>
+  <h3>How Theseus fights</h3>
+  <table class="keys">
+    <tr><td>← &nbsp;→</td><td>a step toward him, or away</td></tr>
+    <tr><td>↑</td><td>the shield raised high</td></tr>
+    <tr><td>↓</td><td>the shield low, the knees bent</td></tr>
+    <tr><td>SPACE</td><td>a thrust at the chest</td></tr>
+    <tr><td>SPACE with ↑</td><td>a cut at the head</td></tr>
+    <tr><td>SPACE with ↓</td><td>a lunge at the legs</td></tr>
+  </table>
+  <div class="folio">VI</div>
+</section>
+
+<!-- 7. Asterion's ways -->
+<section class="page">
+  <h2>His Ways</h2>
+  <div class="sub">what the scrolls began to say</div>
+  <p>He has three ways of killing a man. His fist, at the head. His hoof, at the legs. And his horns: for those he backs away, paws the earth, snorts and roars, and comes across the chamber like a falling wall.</p>
+  <p>He is proud, and he always lets you see what is coming: the set of his shoulders, a grunt of effort, the colour the light takes on. Watch him, not the walls. Raise the shield at the height of the blow, and raise it <em>late</em>, as the blow falls: a shield held up too long tires the arm, and a tired arm is thrown aside. The horns may be stopped by either shield.</p>
+  <p>A blow well stopped leaves him staggering, and for a moment he is open. Strike then, and strike <em>where</em> he is open, for anywhere else he will turn your blade aside as if it were a reed. Where is that? The scrolls know. The bull’s body knows too, if you watch how a parry leaves him.</p>
+  <p>As he weakens he grows quicker, and angrier. So will you.</p>
+  <div class="voice">The youths on the painted wall do not run from the bull. They run <em>at</em> it, as it comes, and take it by the horns.<span class="who">FROM A SCROLL, MUCH DAMAGED</span></div>
+  <p>Step toward him and jump as the horns come, not before. Too early, and you will land where you started, which is to say in front of them.</p>
+  <p>Your strength in the chamber is what you brought into it: the axes you found make it greater. His is the strength of a bull. Five horns of it, the old women say.</p>
+  <div class="folio">VII</div>
+</section>
+
+<!-- 8. the flight -->
+<section class="page">
+  <h2>The Flight</h2>
+  <div class="sub">if there is an after</div>
+  <p class="lead">Daedalus built the house to hold the bull, and the bull held the house. When Asterion falls, the labyrinth begins to die with him. The stones of the ceiling remember that they are heavy. Dust runs from the joints of the walls like water.</p>
+  <p>Above the rooms, the count is no longer of axes and lives but of <em>time</em>: the moments the palace has left before it buries everything inside it. Follow the red thread. It was laid for this. Where you laid none, you will have to remember the way, and the palace will not wait while you remember.</p>
+  <p>Mind the falling stones. Mind the floors, which have not become any kinder. And if a god owes you a favour, this is when he pays it.</p>
+  <figure><img src="img/escape.png" alt="" style="width:92mm"><figcaption>The walls are coming down.</figcaption></figure>
+  <p>At the palace door, in the grey light of the courtyard, someone is waiting.</p>
+  <div class="folio">VIII</div>
+</section>
+
+<!-- 9. last words -->
+<section class="page dark">
+  <h2>Last Words</h2>
+  <div class="sub" style="color:#e0a679">for those about to go in</div>
+  <p class="lead">Count your thread before you count your courage. Look at the marks by the gates. Do not trust a lever because it is there. Pay your respects. Read what the dead have written. Watch the bull, not the walls; and when the horns come, remember the painted youths.</p>
+  <p>The labyrinth is never the same twice. Neither, if you live, will you be.</p>
+  <div class="rule" style="color:#c4622d">· · ·</div>
+  <p class="center small" style="margin-top:10mm; letter-spacing:.2em; font-family:'Bask',serif;">KNOSSOS<br>THE HOUSE OF THE DOUBLE AXE</p>
+  <p class="center small" style="letter-spacing:.2em; font-family:'Bask',serif;">FOR THE ZX SPECTRUM <span style="font-family:Pal">128K</span><br>BY THE MYNOS TEAM</p>
+  <div class="folio">IX</div>
+</section>
+
+</body>
+</html>
