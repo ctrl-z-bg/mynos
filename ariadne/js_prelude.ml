@@ -187,7 +187,7 @@ let source = {js|
 
   // (the entries Ariadne and jsd call, Js.run's and call_global's, and
   // jsd's own functions: the window's under these names, not a page's)
-  const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
+  const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"), $cssEventAnim = privateName("__cssEventAnim"), $cssEventSettle = privateName("__cssEventSettle"), $lazyAnim = privateName("__lazyAnim"), $serial = privateName("__serial"),
     $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $locationOps = privateName("__locationOps"), $requested = privateName("__requested"),
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
@@ -1241,10 +1241,11 @@ let source = {js|
   // WebIDL attributes: accessors on the interface's prototype (enumerable),
   // their values in the object's slots (set by the constructors, and by
   // the dispatch); read on the prototype itself, a TypeError
-  const slotted = (C, names) => {
+  // (ro: readonly attributes, no setter: their constructor writes the slots)
+  const slotted = (C, names, ro = false) => {
     for (const k of names) Object.defineProperty(C.prototype, k, { configurable: true, enumerable: true,
       get() { const s = this[$s]; if (s === undefined) throw new TypeError("Illegal invocation"); return s[k]; },
-      set(v) { slotsOf(this)[k] = v; } });
+      set: ro ? undefined : function (v) { slotsOf(this)[k] = v; } });
   };
   // list interfaces (DOMRectList, FileList, PluginArray...): indexed,
   // length, item(i), iterable; not constructible by scripts; [make] makes one
@@ -1416,17 +1417,24 @@ let source = {js|
   // tells: DOMString, boolean, a number; or by its own converter)
   const memberOf = (d, conv) => conv || (typeof d === "string" ? String : typeof d === "boolean" ? Boolean
     : typeof d === "number" ? Number : null);
-  const simpleEvent = (name, fields) => {
+  // (ro: its attributes readonly, as WebIDL has them)
+  const simpleEvent = (name, fields, ro = false) => {
     const C = ({ [name]: class extends Event {
       constructor(type, init = undefined) {
         if (arguments.length < 1) throw new TypeError(name + ": a type is needed");
         super(type, init);
-        for (const [k, d, conv] of fields) { const v = initOf(init, k, d), c = memberOf(d, conv); this[k] = c ? c(v) : v; }
+        const s = ro ? slotsOf(this) : null;
+        for (const [k, d, conv] of fields) {
+          const v = initOf(init, k, d), c = memberOf(d, conv), x = c ? c(v) : v;
+          if (ro) s[k] = x; else this[k] = x;
+        }
       }
     } })[name];
-    slotted(C, fields.map(f => f[0]));
+    slotted(C, fields.map(f => f[0]), ro);
     return C;
   };
+  // (WebIDL's double: a finite number, else a TypeError)
+  const finiteDouble = v => { v = +v; if (!Number.isFinite(v)) throw new TypeError("not a finite number"); return v; };
   const HashChangeEvent = simpleEvent("HashChangeEvent", [["oldURL", ""], ["newURL", ""]]);
   const PopStateEvent = simpleEvent("PopStateEvent", [["state", null], ["hasUAVisualTransition", false]]);
   const PageTransitionEvent = simpleEvent("PageTransitionEvent", [["persisted", false]]);
@@ -1452,8 +1460,15 @@ let source = {js|
   const MediaQueryListEvent = simpleEvent("MediaQueryListEvent", [["media", ""], ["matches", false]]);
   // (their animation: the CSSTransition or CSSAnimation given, CSS
   // Transitions 2's and Animations 2's drafts; null by default)
-  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
-  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""], ["animation", null]]);
+  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0, finiteDouble], ["pseudoElement", ""], ["animation", null]], true);
+  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0, finiteDouble], ["pseudoElement", ""], ["animation", null]], true);
+  // (the window's events: their animation found when read, once)
+  for (const C of [TransitionEvent, AnimationEvent])
+    Object.defineProperty(C.prototype, "animation", { configurable: true, enumerable: true, get() {
+      const s = this[$s]; if (s === undefined) throw new TypeError("Illegal invocation");
+      let v = s.animation;
+      if (v && typeof v[$lazyAnim] === "function") { try { v = v[$lazyAnim](); } catch (e) { v = null; } s.animation = v; }
+      return v; } });
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);
@@ -1810,12 +1825,17 @@ let source = {js|
   g[$animationEvent] = function (h, type, name, elapsed, pseudoElement = "") {
     const el = one(D("node", h));
     if (!el) return;
+    // (its CSSTransition or CSSAnimation, the event's animation: found
+    // when a script reads it; an existing one's finished promise settled)
+    const pw = pseudoElement.replace(/^::/, "");
+    const animation = { [$lazyAnim]: () => g[$cssEventAnim](el, pw, type, name) };
+    try { g[$cssEventSettle](el, pw, type, name); } catch (e) {}
     // (a transition's: a TransitionEvent, its propertyName the property)
     if (type.startsWith("transition"))
-      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed, pseudoElement }));
+      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed, pseudoElement, animation }));
     else
       // (a ::before's or ::after's: at its element, its pseudoElement named)
-      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed, pseudoElement }));
+      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed, pseudoElement, animation }));
   };
   g[$parseEnded] = function () {
     // (the parser changed the tree since its last script: the reads kept
@@ -13119,9 +13139,9 @@ let source = {js|
       else {
         const e = { kind: "A", name: r[i + 1], idx: +r[i + 2], start: +r[i + 3], paused: r[i + 4] === "" ? null : +r[i + 4],
                     dur: +r[i + 5], delay: +r[i + 6], iters: r[i + 7] === "inf" ? Infinity : +r[i + 7], dir: r[i + 8],
-                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", ended: r[i + 11] === "2", frames: [] };
-        const nf = +r[i + 12];
-        i += 13;
+                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", ended: r[i + 11] === "2", serial: r[i + 12], frames: [] };
+        const nf = +r[i + 13];
+        i += 14;
         for (let k = 0; k < nf; k++) {
           const off = +r[i], nd = +r[i + 1], props = new Map();
           let easing = "ease";
@@ -13147,8 +13167,10 @@ let source = {js|
       if (i >= 0) allAnimations.splice(i, 1);
     }
     [$entry]() {
+      // (an animation by its serial: its index may have changed since)
       const e = cssEntries(this[$el], this[$pw]).find(x => this[$kind] === "T" ? x.kind === "T" && x.prop === this[$prop]
-                                                : x.kind === "A" && x.name === this[$name] && x.idx === this[$idx]);
+                                                : x.kind === "A" && x.name === this[$name] && x.serial === this[$serial]);
+      if (e && e.kind === "A") this[$idx] = e.idx;
       return e && !e.cancelled ? e : null;
     }
     [$timingOf](e) {
@@ -13192,11 +13214,13 @@ let source = {js|
       const end = computedTiming(this[$timingOf](e), 0, 1).endTime;
       return nowEpoch() - e.start >= end ? "finished" : "running";
     }
-    play() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", "", this[$pw]); }
-    pause() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", "", this[$pw]); }
+    // (its index now: [$entry] sets it)
+    play() { if (this[$kind] === "A") { this[$entry](); D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", "", this[$pw]); } }
+    pause() { if (this[$kind] === "A") { this[$entry](); D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", "", this[$pw]); } }
     cancel() {
-      if (this[$kind] !== "A" || !this[$entry]()) return;
-      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "", this[$pw]);
+      if (!this[$entry]()) return;
+      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "cancel", "", this[$pw]);
+      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "", this[$pw]);
       const tt = timelineNow();
       g.setTimeout(() => this.dispatchEvent(new AnimationPlaybackEvent("cancel", { currentTime: null, timelineTime: tt })), 0);
     }
@@ -13213,6 +13237,48 @@ let source = {js|
   class CSSAnimation extends CSSAnimationBase { get animationName() { return this[$name]; } }
   class CSSTransition extends CSSAnimationBase { get transitionProperty() { return this[$prop]; } }
   g.CSSAnimation = CSSAnimation; g.CSSTransition = CSSTransition;
+  // an entry's object, the one kept while it lasts (e: kind, name, idx, prop)
+  function cssObj(el, pw, e) {
+    const key = el[$h] + (pw ? "::" + pw : "") + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.serial);
+    let a = cssObjs.get(key);
+    if (!a) {
+      cssMaking = true;
+      try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
+      definePropertiesAll(a, { [$el]: { value: el }, [$pw]: { value: pw }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
+        [$idx]: { value: e.idx, writable: true }, [$serial]: { value: e.serial }, [$prop]: { value: e.prop }, [$fx]: { value: null, writable: true } });
+      if (cssObjs.size > 2000) { cssObjs.clear(); cssByName.clear(); }
+      cssObjs.set(key, a);
+      if (e.kind === "A") cssByName.set(el[$h] + (pw ? "::" + pw : "") + "|A|" + e.name, a);
+    }
+    if (e.kind === "A") a[$idx] = e.idx;
+    return a;
+  }
+  // an event's animation (CSS Transitions 2, CSS Animations 2: the
+  // event's animation member), when a script reads it: the object kept
+  // for it (an animation's last made by its name), else one made
+  const cssByName = new Map();
+  g[$cssEventAnim] = function (el, pw, type, name) {
+    const T = type.startsWith("transition"), base = el[$h] + (pw ? "::" + pw : "");
+    const kept = T ? cssObjs.get(base + "|T|" + name) : cssByName.get(base + "|A|" + name);
+    if (kept) return kept;
+    let e = T ? { kind: "T", prop: name } : cssEntries(el, pw).find(x => x.kind === "A" && x.name === name);
+    if (!e) e = { kind: "A", name, idx: 0, serial: "0" };
+    return cssObj(el, pw, e);
+  };
+  // (its end resolves an existing object's finished promise, its cancel
+  // rejects it: Web Animations' finished and cancel; none made for it)
+  g[$cssEventSettle] = function (el, pw, type, name) {
+    const base = el[$h] + (pw ? "::" + pw : "");
+    const a = type.startsWith("transition") ? cssObjs.get(base + "|T|" + name) : cssByName.get(base + "|A|" + name);
+    if (!a) return;
+    const f = a[$finished];
+    if (/end$/.test(type) && !f.done) { f.done = true; f.res(a); }
+    else if (/cancel$/.test(type)) {
+      if (!f.done) { f.done = true; f.rej(new g.DOMException("The animation was cancelled", "AbortError")); }
+      a[$finished] = deferred();
+    }
+    else if ((type === "transitionrun" || type === "animationstart") && f.done) a[$finished] = deferred();
+  };
   // an element's CSS transitions, then its CSS animations (their order in
   // animation-name), as objects kept while they last
   function cssAnimationsOf(el, pw = "") {
@@ -13222,16 +13288,7 @@ let source = {js|
       // (ended by the styles' clock, which the timeline's frame time may
       // trail: at its animationend, gone unless it fills forwards)
       if (e.kind === "A" && e.ended && !/forwards|both/.test(e.fill)) continue;
-      const key = el[$h] + (pw ? "::" + pw : "") + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
-      let a = cssObjs.get(key);
-      if (!a) {
-        cssMaking = true;
-        try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
-        definePropertiesAll(a, { [$el]: { value: el }, [$pw]: { value: pw }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
-          [$idx]: { value: e.idx }, [$prop]: { value: e.prop }, [$fx]: { value: null, writable: true } });
-        if (cssObjs.size > 2000) cssObjs.clear();
-        cssObjs.set(key, a);
-      }
+      const a = cssObj(el, pw, e);
       // (in effect: a finished one without a forwards fill is not)
       const t = a[$timingOf](e), lt = (e.kind === "A" && e.paused !== null ? e.paused : nowEpoch()) - e.start;
       const ct = computedTiming(t, lt, 1);
