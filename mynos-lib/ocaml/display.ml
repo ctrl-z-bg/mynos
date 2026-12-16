@@ -297,8 +297,8 @@ module Protocol = struct
     | Video_layer (i, xy, wh) -> case 31; Wire.write w video_layer_args (i, xy, wh)
     | Video_frames (a, b) -> case 32; Wire.write w video_frames_args (a, b)
     | Video_show (t, k, c) -> case 33; Wire.write w video_show_args (t, k, c)
-    | Video_pool a -> case 34; Wire.write w video_pool_args a
-    | Video_show_at a -> case 35; Wire.write w video_show_at_args a
+    | Video_pool (a, b) -> case 34; Wire.write w video_pool_args (a, b)
+    | Video_show_at (a, b) -> case 35; Wire.write w video_show_at_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -338,8 +338,8 @@ module Protocol = struct
     | 31 -> let i, xy, wh = Wire.read r video_layer_args in Request (Video_layer (i, xy, wh))
     | 32 -> let a, b = Wire.read r video_frames_args in Request (Video_frames (a, b))
     | 33 -> let t, k, c = Wire.read r video_show_args in Request (Video_show (t, k, c))
-    | 34 -> Request (Video_pool (Wire.read r video_pool_args))
-    | 35 -> Request (Video_show_at (Wire.read r video_show_at_args))
+    | 34 -> let a, b = Wire.read r video_pool_args in Request (Video_pool (a, b))
+    | 35 -> let a, b = Wire.read r video_show_at_args in Request (Video_show_at (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
