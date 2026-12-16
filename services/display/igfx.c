@@ -455,6 +455,8 @@ static void vid_ddb(void)
   wr(PLANE_BUF_CFG(pipe), s | (y0 - 1) << 16);    /* Cb Cr */
   wr(PLANE_NV12_BUF_CFG(pipe), y0 | (d0 - 1) << 16);   /* Y */
   say("video: display buffer: Cb Cr %u-%u, Y %u-%u, desktop %u-%u\n", s, y0 - 1, y0, d0 - 1, d0, e);
+  say("video: %dx%d at %d,%d from %dx%d (scale %d.%02d x %d.%02d)\n", vl.dw, vl.dh, vl.dx, vl.dy, vl.sw, vl.sh,
+      vl.sw / vl.dw, vl.sw * 100 / vl.dw % 100, vl.sh / vl.dh, vl.sh * 100 / vl.dh % 100);
 }
 
 /* back as the firmware left it: plane 1 the desktop, plane 2 and the
@@ -597,6 +599,11 @@ static void vid_init(int w, int h)
   for (k = 0; k < VID_SLOTS; k++) slot[k].gtt = (vid_gtt_first + k * VID_SLOT_PAGES) * 4096u;
   say("video: Gemini Lake, scaler %d, the GTT's entries %u-%u (were %016lx...): video layers ready\n",
       vid_scaler, vid_gtt_first, vid_gtt_first + VID_SLOTS * VID_SLOT_PAGES - 1, vid_gtt_saved[0]);
+  /* (the display's clock, CDCLK_CTL, and the pipe's: a downscaled plane
+     needs the clock above its scale times the pixel rate: Linux raises it,
+     MyNOS does not yet) */
+  say("video: CDCLK_CTL %08x, DE_PLL %08x %08x, the pipe's timings %08x %08x %08x %08x\n",
+      rd(0x46000), rd(0x46070), rd(0x46074), rd(0x6F000), rd(0x6F004), rd(0x6F00C), rd(0x6F010));
   vid_w = w; vid_h = h;
   vid_ok = 1;
   vl_use(&vid_ops);
