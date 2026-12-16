@@ -98,11 +98,14 @@ let frame ui st =
     match p.Player.video with
     | Some (_, vw, vh) ->
       let x, y, fw, fh = Core.fit ~w:vw ~h:vh ~bw:(w - lx) ~bh:main_h in
-      if Player.layer p ui.Gui.window ~x:(lx + x) ~y ~w:fw ~h:fh then in_layer := true
-      else
-        (match Player.picture p ~w:fw ~h:fh with
-         | Some (ring, row, rw, rh, _) -> Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
-         | None -> ())
+      let layered = Player.layer p ui.Gui.window ~x:(lx + x) ~y ~w:fw ~h:fh in
+      (* (the ring kept with a layer too: mediad says in it where each
+         picture went; one in the ring, the layer having failed, drawn) *)
+      (match Player.picture p ~w:fw ~h:fh with
+       | Some (ring, row, rw, rh, _) when not (layered && Player.picture_in_layer p) ->
+         Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
+       | _ -> ());
+      if layered && Player.picture_in_layer p then in_layer := true
     | None -> ()
   end else ignore (Player.layer p ui.Gui.window ~x:0 ~y:0 ~w:0 ~h:0);
   (* (a video playing: a frame every 60th of a second, unless the display

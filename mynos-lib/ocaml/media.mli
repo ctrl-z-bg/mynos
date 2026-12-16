@@ -140,8 +140,9 @@ val vlayer : session -> int -> unit
 (** [vlayer s token]: the video's pictures go to a display layer
     ({!Display.video_layer}'s token: a Pi 5's), as decoded, the display
     controller scaling them; the ring's header still says each picture
-    shown (its pixels are not drawn: do not draw them). [0]: the ring's
-    pictures again. *)
+    shown, its word 9 where: 1 the layer (its pixels not drawn: do not
+    draw them), 0 the ring (the layer failed, or a picture it cannot
+    take: draw it). [0]: the ring's pictures again. *)
 
 val live : session -> unit
 (** The media is a live stream (internet radio: its length not known, no

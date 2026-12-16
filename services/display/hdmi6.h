@@ -18,11 +18,34 @@
 #ifndef HDMI6_H
 #define HDMI6_H
 
-#define HDMI6_W 1920
-#define HDMI6_H 1080
+/* the largest screen it gives (its framebuffer's size at most) */
+#define HDMI6_MAX_W 1920
+#define HDMI6_MAX_H 1080
 
-/* 0: HDMI 0 runs (started now, or already); < 0: it could not (said in
-   the log). After hvs6_init_own, the channel feeding it on. */
-int hdmi6_up(void);
+/* a mode: its pixel clock (Hz), sizes and porches (pixels, lines), the
+   syncs' polarities (1: positive), its CEA format's number (0: none) and
+   whether it is 16:9 */
+struct hdmi6_mode {
+  unsigned int clock;
+  int w, hfp, hsync, hbp, hpos;
+  int h, vfp, vsync, vbp, vpos;
+  int vic, wide;
+};
+
+/* the mode to start with, before the display is asked: 1920 x 1080 at
+   60 Hz (CEA 16) */
+void hdmi6_default(struct hdmi6_mode * m);
+
+/* the display's mode, from its EDID (read over HDMI 0's DDC: only once
+   HDMI 0 runs; the CEC block froze the SoC, the DDC's did not): its
+   native CEA format if known here, else its preferred timing if it fits,
+   else another CEA format it lists. 1 and *m set, or 0 (no display
+   answered, or nothing here fits: *m unchanged), said in the log */
+int hdmi6_choose(struct hdmi6_mode * m);
+
+/* HDMI 0 started in mode *m (or changed to it): 0, or < 0 (said in the
+   log). After hvs6_init_own at the mode's size, the channel feeding it
+   on. */
+int hdmi6_up(const struct hdmi6_mode * m);
 
 #endif

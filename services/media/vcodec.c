@@ -34,6 +34,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <pthread.h>
 #include "media.h"
@@ -56,6 +58,7 @@
 
 struct vdec {
   int codec, threads;
+  void * cookie;                /* the caller's, for its buffers (vcodec_buffers) */
   int rw, rh;                   /* (raw: the pictures' size) */
   const unsigned char * raw;    /* (raw: the packet given, until received) */
   vpx_codec_ctx_t vpx;
@@ -100,6 +103,73 @@ const char * vcodec_name(int codec)
   }
 }
 
+/* ---- the decoders' frame buffers from the caller (vcodec_buffers) ---- */
+
+static const struct vbuf_ops * buf_ops;
+
+void vcodec_buffers(const struct vbuf_ops * ops) { buf_ops = ops; }
+void vdec_set_cookie(struct vdec * d, void * cookie) { if (d) d->cookie = cookie; }
+
+/* libvpx's (VP9): the caller's buffer, else calloc's (a NULL priv) */
+static int vpx_get(void * priv, size_t min_size, vpx_codec_frame_buffer_t * fb)
+{
+  struct vdec * d = priv;
+  void * h = NULL, * p = buf_ops ? buf_ops->get(d->cookie, min_size, &h) : NULL;
+  if (!p) { p = calloc(1, min_size); h = NULL; }
+  if (!p) return -1;
+  fb->data = p;
+  fb->size = min_size;
+  fb->priv = h;
+  return 0;
+}
+
+static int vpx_put(void * priv, vpx_codec_frame_buffer_t * fb)
+{
+  struct vdec * d = priv;
+  if (fb->priv) buf_ops->put(d->cookie, fb->priv);
+  else free(fb->data);
+  return 0;
+}
+
+/* dav1d's (AV1): as its own allocator lays a picture out (picture.c's
+   dav1d_default_picture_alloc); the caller's buffer at 8 bits 4:2:0, else
+   posix_memalign's (its handle tagged: bit 0) */
+static int dav_alloc(Dav1dPicture * p, void * cookie)
+{
+  struct vdec * d = cookie;
+  int hbd = p->p.bpc > 8, aw = (p->p.w + 127) & ~127, ah = (p->p.h + 127) & ~127;
+  int chroma = p->p.layout != DAV1D_PIXEL_LAYOUT_I400, sv = p->p.layout == DAV1D_PIXEL_LAYOUT_I420,
+      sh = p->p.layout != DAV1D_PIXEL_LAYOUT_I444;
+  ptrdiff_t ys = (ptrdiff_t)aw << hbd, uvs = chroma ? ys >> sh : 0;
+  size_t ysz, uvsz, total;
+  void * h = NULL, * buf = NULL;
+  if (!(ys & 1023)) ys += DAV1D_PICTURE_ALIGNMENT;
+  if (chroma && !(uvs & 1023)) uvs += DAV1D_PICTURE_ALIGNMENT;
+  ysz = (size_t)ys * (size_t)ah;
+  uvsz = (size_t)uvs * (size_t)(ah >> sv);
+  total = ysz + 2 * uvsz + DAV1D_PICTURE_ALIGNMENT;
+  if (buf_ops && !hbd && p->p.layout == DAV1D_PIXEL_LAYOUT_I420) buf = buf_ops->get(d->cookie, total, &h);
+  if (!buf) {
+    if (posix_memalign(&buf, DAV1D_PICTURE_ALIGNMENT, total) != 0) return DAV1D_ERR(ENOMEM);
+    h = (void *)((uintptr_t)buf | 1);
+  }
+  p->stride[0] = ys;
+  p->stride[1] = uvs;
+  p->allocator_data = h;
+  p->data[0] = buf;
+  p->data[1] = chroma ? (unsigned char *)buf + ysz : NULL;
+  p->data[2] = chroma ? (unsigned char *)buf + ysz + uvsz : NULL;
+  return 0;
+}
+
+static void dav_release(Dav1dPicture * p, void * cookie)
+{
+  struct vdec * d = cookie;
+  uintptr_t h = (uintptr_t)p->allocator_data;
+  if (h & 1) free((void *)(h & ~(uintptr_t)1));
+  else if (h) buf_ops->put(d->cookie, (void *)h);
+}
+
 static int vpx_start(struct vdec * d, const char ** err)
 {
   vpx_codec_dec_cfg_t cfg;
@@ -109,6 +179,9 @@ static int vpx_start(struct vdec * d, const char ** err)
     *err = "libvpx refused the decoder";
     return -1;
   }
+  /* (VP9: its frame buffers the caller's, if it gives them; VP8 cannot) */
+  if (buf_ops && d->codec == VCODEC_VP9)
+    vpx_codec_set_frame_buffer_functions(&d->vpx, vpx_get, vpx_put, d);
   d->iter = NULL;
   return 0;
 }
@@ -123,6 +196,11 @@ static int dav1d_start(struct vdec * d, const char ** err)
      pictures it hands back meanwhile kept in order (q) */
   s.max_frame_delay = d->threads > 1 ? 0 : 1;
   s.logger.callback = NULL;
+  if (buf_ops) {                                /* (its pictures in the caller's buffers) */
+    s.allocator.cookie = d;
+    s.allocator.alloc_picture_callback = dav_alloc;
+    s.allocator.release_picture_callback = dav_release;
+  }
   if (dav1d_open(&d->dav1d, &s) < 0) { *err = "dav1d refused the decoder"; return -1; }
   return 0;
 }
