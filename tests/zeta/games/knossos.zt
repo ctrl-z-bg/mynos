@@ -283,7 +283,8 @@
 # expect peek: g_back_y 16
 # scenario: bones
 # Room 5 (seed 1782's): a hero's bones at (2, 4). Theseus put north of
-# them walks onto them: their close-up, "MY RESPECTS TO YOU."; fire, and
+# them walks onto them: their close-up, "OH, UNFORTUNATE PREDECESSOR, MY
+# RESPECTS."; fire, and
 # back where he stood, on them (not shown again till he steps off).
 # frames: 520
 # poke: 30:g_maze_seed:246
@@ -543,6 +544,8 @@ song labyrinth_m = mml "knossos/sound/labyrinth.mml" packed bank auto
 song escape_m = mml "knossos/sound/escape.mml" packed bank auto
 song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
 song victory_m = mml "knossos/sound/victory.mml" packed bank auto
+song lament_m = mml "knossos/sound/lament.mml" packed bank auto     # the bones' close-up
+song mystery_m = mml "knossos/sound/mystery.mml" packed bank auto   # the fresco's, the map's, Hermes's
 # a gate rising, somewhere (mynos-4zav.25): a rusty iron ratchet (the
 # owner's, 2026-12-15, mynos-4zav.53): uneven clicks of dark noise, each
 # with a dull iron ring at a pitch picked from a clashing set (about 300
@@ -650,9 +653,14 @@ var at_bones: bool = false                  # on a hero's bones (their close-up 
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
-const LEV_X = 17                            # a lever's place: out of the west wall, its cell 4
-const LEV_Y = 70
-const LEV_Z = 14
+# a lever's place: out of the west wall, its cell 4; drawn at (17, 70,
+# 14), but placed 6 back along the line of sight (x, y and z each 6 less:
+# the same pixels): its depth (x + y of its box's middle) 83, behind
+# Theseus wherever he pulls it from (87 and more; at 17, 70 it was 95,
+# drawn over him: the owner's) and still before its wall's block (80)
+const LEV_X = 11
+const LEV_Y = 64
+const LEV_Z = 8
 var short: bool = false                     # the thread spent before his chamber
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
@@ -704,11 +712,14 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # south ones: drawn one block high, to see into the room, they rise to
 # the ceiling as the back ones; on the floor their blocks keep him off
 # them, in the air this): the east one (but its doorway, if it has one:
-# the box within it), the south one. Not in the courtyard (its edges kept)
+# the box within it), the south one. Not in the courtyard (its edges kept).
+# A doorway: its cell not the wall's ashlar (a slab; the escape's thread
+# on it too: a slab's test kept him from going out by an east or a south
+# door along the thread, found by a player of the game, mynos-4zav.55)
 proc wall(x: u8, y: u8) -> bool:
     if room == OUTSIDE: return false
-    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) != SLAB): return true
-    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) != SLAB)
+    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) == ASHLAR): return true
+    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) == ASHLAR)
 
 # a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
 # again): drawn, its labrys (if not taken), Theseus at (x, y); the first
@@ -1118,7 +1129,6 @@ proc new_game() bank 0:
 # kept, the instructions under it; after a game, the Title draws it again
 # the instructions, under the picture (the Welcome's and the Title's)
 proc title_text() bank 0:
-    music volume 15
     music volume 12 channel 1               # the tune as at the entrance (nearness)
     music volume 12 channel 2
     color light_yellow on black
@@ -1130,7 +1140,13 @@ proc title_text() bank 0:
     text 3, 18, "SCROLLS TELL HOW TO FIGHT"
     color cyan on black
     text center 20, "SPACE JUMPS AND FIGHTS"
+    credits()
+
+# the credits, bottom right, white (as PRESS SPACE after them) (in the
+# home: banks 0 and 4 full; the font: capitals)
+proc credits():
     color white on black
+    text 15, 23, "BY THE MYNOS TEAM"
 
 screen Welcome keep music labyrinth_m bank 0:
     title_text()
@@ -1149,7 +1165,7 @@ screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
-scene Play music labyrinth_m bank 4:
+scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
         icons.load()
         cadu.load()
@@ -1305,7 +1321,6 @@ scene Escape music escape_m bank 4:
         icons.load()
         cadu.load()
         scrolls.load()
-        music volume 15
         escaping = true
         if idol_set: swift = 3              # Hermes's gift: quicker feet
         left = SECONDS
@@ -1898,7 +1913,7 @@ proc draw_plan():
 # a gate's sign walked into: its close-up, the map painted on it (drawn
 # from the labyrinth, of glyphs), what Theseus makes of it (the owner's
 # words), and back where he stood (Play: back_x, back_y)
-screen Plan:
+screen Plan music mystery_m:
     enter:
         plan_a.load()
         plan_b.load()
@@ -1908,35 +1923,32 @@ screen Plan:
     text center 20, "LOOKS LIKE A SMALL MAP"
     after 500 or fire after 25: go Play
 
+# a close-up's words, all at once (the fresco's, Hermes's, the bones')
+proc closeup(m: u8) bank 4:
+    set_msg(m)
+    m_shown = 255
+    show_msg()
+
 # the fresco walked into: its close-up (the owner's picture, 2026-12-12:
 # a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
 # bank 1), the room's message about it revealed under it, and back to the
 # room (Play: back_x, back_y)
-screen Fresco picture "knossos/fresco.png" data 1 bank 4:
-    enter:
-        set_msg(M_FRESCO)                   # (the room's words, the owner's), all at once
-        m_shown = 255
-        show_msg()
+screen Fresco picture "knossos/fresco.png" data 1 music mystery_m bank 4:
+    enter: closeup(M_FRESCO)                # (the room's words, the owner's)
     after 500 or fire after 25: go Play
 
 # Hermes's idol set on his altar: his close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 0), "GUIDE OF
 # TRAVELLERS, SPEED MY WAY HOME", and back where he stood
-screen Hermes picture "knossos/hermes.png" data 6 bank 4:
-    enter:
-        set_msg(M_HERMES)
-        m_shown = 255
-        show_msg()
+screen Hermes picture "knossos/hermes.png" data 6 music mystery_m bank 4:
+    enter: closeup(M_HERMES)
     after 500 or fire after 25: go Play
 
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
 # YOU.", and back where he stood (Play: back_x, back_y)
-screen Bones picture "knossos/skeleton.png" data 1 bank 4:
-    enter:
-        set_msg(M_RESPECT)
-        m_shown = 255
-        show_msg()
+screen Bones picture "knossos/skeleton.png" data 1 music lament_m bank 4:
+    enter: closeup(M_RESPECT)
     after 500 or fire after 25: go Play
 
 # the victory: the owner's picture (Theseus out of the ruins, the

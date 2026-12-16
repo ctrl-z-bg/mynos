@@ -115,7 +115,7 @@ type loaded = {
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
   anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
-  hover_dirt : (int, Dom.node) Hashtbl.t;         (* elements whose :hover changed: their subtrees restyled at the next frame *)
+  hover_dirt : (int * string, Dom.node) Hashtbl.t; (* elements whose :hover changed (":hover"), whose :has() with :hover matches otherwise (":has-hover"): as attributes changed at the next restyle *)
   mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
   snapped : (int, int option * int option) Hashtbl.t;   (* ... the elements they are snapped to, across and down (CSS Scroll Snap) *)
@@ -927,40 +927,31 @@ let anim_tick l ~left ~top ~view_h =
 
 (* the element under the pointer, [n] (Selectors 4, :hover: it and its
    ancestors in the flat tree), in a page's document: if another, those
-   whose :hover changed restyled (the sheets' rules with :hover say how:
-   the topmost of each changed chain with its subtree; their later
-   siblings too where :hover is before + or ~; none without such rules) *)
+   whose :hover changed restyled as the sheets' rules with :hover say,
+   each as an attribute changed (Selector.features: the element itself,
+   the subtree's elements such a rule's subject may be, later siblings;
+   only for rules whose :hover's compound the element may match). The
+   topmost of each changed chain was restyled with its whole subtree: on
+   a Pi 400, Gmail's pointer moved onto a button cost 0.26-0.32 s of
+   restyle, a click pressed meanwhile waiting for it. A :has() with :hover
+   in it (Gmail's .a:has(.b:hover) .c, 16 kinds): the elements it may be
+   on, those of its compound's key among the changed elements' ancestors
+   (their earlier siblings too for + and ~), matched before the change and
+   after; those that match otherwise told as ":has-hover" (their subject's
+   elements restyled as the rule says). Gmail had each move restyle
+   2400-3600 elements for them, 0.3-0.5 s *)
 let set_hover (l : loaded) (n : Dom.node option) =
   let old = Nodes.hovered_in l.doc in
   let same = match old, n with Some a, Some b -> a == b | None, None -> true | _ -> false in
   if not same then begin
-    Nodes.set_hovered l.doc n;
-    let where = Style.sheets_hover l.sheets in
-    if where <> 0 then begin
-      let chain (x : Dom.node) =
-        let rec up acc (x : Dom.node) =
-          let acc = match x.kind with Element _ -> x :: acc | _ -> acc in
-          match x.parent, x.host with
-          | Some p, _ -> up acc p
-          | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
-          | _ -> List.rev acc in
-        up [] x in
-      let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain n in
-      let flipped_a = List.filter (fun x -> not (List.memq x cb)) ca
-      and flipped_b = List.filter (fun x -> not (List.memq x ca)) cb in
-      let mark (x : Dom.node) = Hashtbl.replace l.hover_dirt x.id x in
-      List.iter (fun fl -> match List.rev fl with top :: _ -> mark top | [] -> ()) [ flipped_a; flipped_b ];
-      if where land 4 <> 0 then
-        List.iter (fun (x : Dom.node) ->
-            let rec later (s : Dom.node option) = match s with
-              | Some s -> (match s.kind with Element _ -> mark s | _ -> ()); later s.next
-              | None -> () in
-            later x.next) (flipped_a @ flipped_b);
-      if flipped_a <> [] || flipped_b <> [] then (l.restyle <- true; l.laid <- None)
-    end
+    let ch = Style.hover_changes l.sheets ~old ~now:n (fun () -> Nodes.set_hovered l.doc n) in
+    List.iter (fun ((x : Dom.node), name) -> Hashtbl.replace l.hover_dirt (x.id, name) x) ch;
+    if ch <> [] then (l.restyle <- true; l.laid <- None)
   end
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
+(* (and the matched-properties cache's styles each computed again) *)
+let () = Style.mpc_check := style_check
 
 (* the screen's size, displayd's (Display.Info), once known *)
 let screen_size : (int * int) option ref = ref None
@@ -1018,16 +1009,20 @@ let restyle_at l ~width ~height =
               | None -> None in
             Hashtbl.reset l.anim_dirt; d
           end in
-        (* (the elements whose :hover changed: their subtrees, as a
-           script's changes, selectors matched again) *)
+        (* (the elements whose :hover changed, whose :has() with :hover
+           matches otherwise: as attributes ":hover", ":has-hover" changed,
+           Style.compute's invalidation sets) *)
         let dirt =
           if Hashtbl.length l.hover_dirt = 0 then dirt
           else begin
-            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.hover_dirt in
+            let add changes = Hashtbl.iter (fun (id, name) n ->
+                let prev = match Hashtbl.find_opt changes id with Some (_, l) -> l | None -> [] in
+                if not (List.mem_assoc name prev) then Hashtbl.replace changes id (n, (name, Some "") :: prev))
+                l.hover_dirt in
             let d = match dirt with
-              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | Some (roots, checks, changes) -> add changes; Some (roots, checks, changes)
               | None when l.session = None && not l.sharing ->
-                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+                let changes = Hashtbl.create 8 in add changes; Some (Hashtbl.create 1, Hashtbl.create 1, changes)
               | None -> None in
             Hashtbl.reset l.hover_dirt; d
           end in
@@ -1137,6 +1132,7 @@ let restyle_at l ~width ~height =
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
+          trace "style check: the matched-properties cache's styles: %d checked, %d differ" (Atomic.exchange Style.mpc_checked 0) (Atomic.exchange Style.mpc_differ 0);
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
@@ -2968,7 +2964,28 @@ let set_scroll ?(toward = false) l (n : Dom.node) x y =
     | Some p, _ -> Some p
     | None, Some s -> (try let p, _, _ = Scripts.laid_out s in Some p with _ -> None)
     | None, None -> None in
-  match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+  (* (a box of overflow: hidden no script scrolled yet: no scroll
+     container in the layout, its scrolling area the scripts' measure of
+     it; the next layout makes it one) *)
+  let hidden_box () = match l.js with
+    | None -> None
+    | Some s ->
+      (try
+         let _, idx, styles = Scripts.laid_out s in
+         match Style.get styles n, Layout.laid_block idx n.Dom.id with
+         | Some st, Some r when st.Style.overflow_clip && (st.overflow_xy land 3 = 1 || (st.overflow_xy lsr 2) land 3 = 1) ->
+           (match s.Scripts.dom.Dom_api.geometry.scroll_info n with
+            | [ _; _; sw; sh; pw; ph ] ->
+              let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+              Some { Layout.snode = n; spx = r.rx + bw 3; spy = r.ry + bw 0; spw = pw; sph = ph; sext_w = sw; sext_h = sh;
+                     sxs = st.scroll_x || st.overflow_xy land 3 = 1; sys = st.scroll_y || (st.overflow_xy lsr 2) land 3 = 1;
+                     uxs = st.scroll_x; uys = st.scroll_y; sleft = 0; stop = 0; sbar = false }
+            | _ -> None)
+         | _ -> None
+       with _ -> None) in
+  match (match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+      | Some sc -> Some sc
+      | None -> hidden_box ()) with
   | None -> false
   | Some sc ->
     let x = if sc.sxs then max 0 (min x (sc.sext_w - sc.spw)) else 0
@@ -2999,8 +3016,12 @@ let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
 (* the wheel over a scroll container. One that snaps goes a position at a
    time: its next turns, within a quarter of a second of one that did, are
    the same gesture's (a wheel's few notches would pass as many of YouTube's
-   Shorts). Whether it took it, and moved *)
-let wheel_scroll ?(z = 1.) l (sc : Layout.scroller) d =
+   Shorts). Whether it took it, and moved. [x]: sideways (Shift and the
+   wheel) *)
+let wheel_can ?(x = false) (sc : Layout.scroller) d =
+  if x then sc.uxs && (if d > 0 then sc.sleft < sc.sext_w - sc.spw else sc.sleft > 0)
+  else sc.uys && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)
+let wheel_scroll ?(z = 1.) ?(x = false) l (sc : Layout.scroller) d =
   let on () = Hashtbl.find_opt l.snapped sc.snode.Dom.id in
   let before = on () in
   if before <> None && now () -. l.snap_wheel < 0.25 then `Taken
@@ -3009,7 +3030,8 @@ let wheel_scroll ?(z = 1.) l (sc : Layout.scroller) d =
     let sc = if z = 1. then sc else match l.last with
         | Some p -> Option.value (List.assoc_opt sc.snode.Dom.id p.Layout.scrollers) ~default:sc
         | None -> sc in
-    let moved = set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + unzoom z d) in
+    let moved = if x then set_scroll ~toward:true l sc.snode (sc.sleft + unzoom z d) sc.stop
+      else set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + unzoom z d) in
     if moved && on () <> before then l.snap_wheel <- now ();
     if moved then `Moved else `Left
   end
@@ -3344,7 +3366,7 @@ let bars_of (page : Layout.page) ~ox ~oy ~vy0 ~vy1 =
   List.concat_map (fun (_, (sc : Layout.scroller)) ->
       (* (scrollbar-width: none, ::-webkit-scrollbar's display: none: no bar,
          the box scrolled as before: a carousel of chips) *)
-      let ys = sc.sbar && sc.sys && sc.sext_h > sc.sph and xs = sc.sbar && sc.sxs && sc.sext_w > sc.spw in
+      let ys = sc.sbar && sc.uys && sc.sext_h > sc.sph and xs = sc.sbar && sc.uxs && sc.sext_w > sc.spw in
       List.filter_map (fun vert ->
           let size, ext, pos, other = if vert then (sc.sph, sc.sext_h, sc.stop, sc.sleft) else (sc.spw, sc.sext_w, sc.sleft, sc.stop) in
           if not (if vert then ys else xs) || size < 30 then None
@@ -3812,6 +3834,24 @@ let find_reveal = ref 0
 
 (* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
    root's, else the body's if the root's is visible *)
+(* a fragment's place in the page (the page as drawn, zoomed by z): its
+   element's top, less its scroll-margin-top and the root's
+   scroll-padding-top (CSS Scroll Snap 1: a sticky header's room, as
+   scrollIntoView has it) *)
+let fragment_y ?(z = 1.) l (page : Layout.page) f ~view_h =
+  match List.assoc_opt f page.Layout.anchors with
+  | None -> None
+  | Some y ->
+    match l.styled with
+    | None -> Some y
+    | Some (_, styles) ->
+      let top (n : Dom.node option) prop = match Option.bind n (Style.get styles) with
+        | Some st when List.exists (fun (k, _) -> String.starts_with ~prefix:prop k) st.Style.extra ->
+          (snap_sides st prop ~w:0 ~h:view_h).(0)
+        | _ -> 0 in
+      let pad = top (Nodes.document_element l.doc) "scroll-padding"
+      and mg = top (Dom.find (fun n -> Dom.attr n "id" = Some f) l.doc) "scroll-margin" in
+      Some (max 0 (y - zoomv z (pad + mg)))
 let viewport_style l =
   match l.styled, Nodes.document_element l.doc with
   | Some (_, styles), Some root ->
@@ -4799,7 +4839,7 @@ let window first =
       (match st.want_scroll with
        | Some s ->
          let s = match snd (Url.strip_fragment st.address) with
-           | Some f when s = 0 -> (match List.assoc_opt f page.anchors with Some y -> y | None -> s)
+           | Some f when s = 0 -> Option.value (fragment_y ~z st.shown page f ~view_h:!view_h) ~default:s
            | _ -> s in
          Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None
        | None -> ());
@@ -4899,6 +4939,14 @@ let window first =
         List.iter (fun k -> push_input (`KeyUp k)) (!held_released @ ui.Gui.released);
         held_keys := []; held_released := []; ui.Gui.keys <- []
       end;
+      (* Shift and Ctrl held (Gui's, from displayd's scan codes): the
+         mouse's and the wheel's events carry them (UI Events' modifier
+         keys); Shift turns the wheel sideways (its deltaX, as browsers
+         do), Ctrl's zooms unless the page cancels its event *)
+      let shift_held, ctrl_held = Gui.modifiers ui in
+      let pmods = (if shift_held then "s" else "") ^ (if ctrl_held then "c" else "") in
+      let wheel_x = shift_held && not ctrl_held in
+      let wheel_dx d = if wheel_x then d * 100 else 0 and wheel_dy d = if wheel_x then 0 else d * 100 in
       let typed_now = ref [] in
       (match (if locked && st.popup = None then st.shown.session else None) with
        | Some s ->
@@ -4945,7 +4993,7 @@ let window first =
                if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ]
              | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
              | `Wheel (x, y, d) ->
-               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:0 ~dy:(d * 100) ~mods:""))
+               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:(wheel_dx d) ~dy:(wheel_dy d) ~mods:pmods))
                  (route x y)
              | `Move (x, y, bs) ->
                let ins = inside x y in
@@ -4959,7 +5007,7 @@ let window first =
                 | Some (fs, lx, ly), _ ->
                   pointer_frame := None;
                   if not fs.Scripts.closed then
-                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None, _ -> ());
                (match r with
                 | Some (rs, t, cx, cy) ->
@@ -4970,15 +5018,15 @@ let window first =
                       (match frame_at x y with
                        | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
                          ignore (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
-                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                        | _ -> ());
                     pointer_frame := Some (rs, cx, cy)
                   end;
-                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
                if !pointer_inside && not ins then
-                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
                (match route x y with
@@ -4988,7 +5036,7 @@ let window first =
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
                   Nodes.focus_by_key := false; key_focus := None;
-                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
+                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods in
                   (* (contextmenu not canceled: the window's menu) *)
                   if button = 2 && String.contains !Scripts.pointer_defaults 'm' then menu_request := Some (x, y);
                   (* (the keys follow the focus: a press whose mousedown was
@@ -5000,12 +5048,12 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"");
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
                   (* (auxclick not canceled: a middle click's link, in a tab) *)
                   if button = 1 && String.contains !Scripts.pointer_defaults 'a' then middle_request := Some (x, y)
                 | None ->
                   if !pointer_inside then
-                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:"")))
+                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
@@ -5014,7 +5062,7 @@ let window first =
          if ui.Gui.wheel <> 0 then
            (match route mx my with
             | Some (rs, t, cx, cy) ->
-              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:(wheel_dx ui.Gui.wheel) ~dy:(wheel_dy ui.Gui.wheel) ~mods:pmods then ui.Gui.wheel <- 0
             | None -> ())
        | None when st.shown.session = None || st.popup <> None -> input_queue := []; held_wheel := None
        (* (the scripts busy: the wheel scrolls at once, its event queued as
@@ -5090,11 +5138,11 @@ let window first =
             (* (a scroll container first, before the page: the focus's,
                else the innermost under the pointer, one that can move
                that way; the wheel's step and events) *)
-            let inner_by d =
+            let inner_by ?(x = false) d =
               match st.shown.last with
               | None -> false
               | Some lp ->
-                let can (sc : Layout.scroller) = sc.sys && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0) in
+                let can sc = wheel_can ~x sc d in
                 let rec focus_box (n : Dom.node) =
                   match List.assoc_opt n.Dom.id lp.Layout.scrollers with
                   | Some sc when can sc -> Some sc
@@ -5108,7 +5156,7 @@ let window first =
                 match (match Option.bind !key_focus focus_box with Some sc -> Some sc | None -> under ()) with
                 | None -> false
                 | Some sc ->
-                  (match wheel_scroll ~z st.shown sc d with
+                  (match wheel_scroll ~z ~x st.shown sc d with
                    | `Moved -> Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session; true
                    | `Taken -> true
                    | `Left -> false) in
@@ -5131,8 +5179,9 @@ let window first =
                 | Some sel -> (let t = selected_text page (ordered sel) in if t <> "" then Clipboard.set t)
                 | None -> ())
             (* sideways: the arrows, a page wider than the view *)
-            | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
-            | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
+            (* (a scroll container first: the focus's, else under the pointer) *)
+            | "\027[C" -> if not (inner_by ~x:true 48) then st.hscroll <- min max_h (st.hscroll + 48)
+            | "\027[D" -> if not (inner_by ~x:true (-48)) then st.hscroll <- max 0 (st.hscroll - 48)
             | _ -> ()) ui.Gui.keys;
       (* find in page: Ctrl-F (not prevented by the page) opens its bar, in
          the status line's place, its text selected (to type over); Enter
@@ -5277,6 +5326,13 @@ let window first =
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
+      (* Ctrl and the wheel over the page (its event not canceled): the
+         zoom, a step a notch *)
+      let over_page = ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h in
+      (if ui.Gui.wheel <> 0 && ctrl_held && over_page then begin
+         for _ = 1 to abs ui.Gui.wheel do zoom_step st.shown (if ui.Gui.wheel < 0 then 1 else -1) done;
+         ui.Gui.wheel <- 0
+       end);
       (* the wheel over a scroll container in a frame's page (the innermost
          that can move that way): it scrolls, before the frame's page *)
       (if ui.Gui.wheel <> 0 then
@@ -5285,11 +5341,11 @@ let window first =
            let px = ui.Gui.mx - cox and py = ui.Gui.my - coy in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
-               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
-               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
+               px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && wheel_can ~x:wheel_x sc d) cp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll ~z c sc d with
+              (match wheel_scroll ~z ~x:wheel_x c sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
@@ -5303,7 +5359,7 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
          | Some (_, _, _, _, f, c, cp, _, _)
-           when cp.height > zoomv z f.fh && not (page_still c)
+           when not wheel_x && cp.height > zoomv z f.fh && not (page_still c)
                 && (match Dom.attr f.felement "scrolling" with
                     | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
            let target = max 0 (min (unzoom z cp.height - f.fh) (f.fscroll + unzoom z (ui.Gui.wheel * 48))) in
@@ -5317,11 +5373,11 @@ let window first =
            let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y - 1 + !offset in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
-               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
-               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
+               px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && wheel_can ~x:wheel_x sc d) lp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll ~z st.shown sc d with
+              (match wheel_scroll ~z ~x:wheel_x st.shown sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
@@ -5329,6 +5385,12 @@ let window first =
                | `Left -> ())
             | [] -> ())
          | None -> ());
+      (* (sideways, no box that moves: the page, if it is wider than the
+         view; never down) *)
+      (if ui.Gui.wheel <> 0 && wheel_x && over_page then begin
+         st.hscroll <- max 0 (min max_h (st.hscroll + ui.Gui.wheel * 48));
+         ui.Gui.wheel <- 0
+       end);
       (* (nor a page that is still: it has no more to scroll than where it is) *)
       if still && ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h then ui.Gui.wheel <- 0;
       let top_ref = ref box_y in
@@ -6769,7 +6831,7 @@ incr frames_painted;
               Scripts.refresh_pending s
             | (t, Some f), _ when t = here ->
               st.address <- target;
-              (match List.assoc_opt f page.anchors with
+              (match fragment_y ~z st.shown page f ~view_h:!view_h with
                | Some y -> Gui.scroll_to ui 2 y | None -> ())
             | _, _ ->
               (* a download attribute: the hyperlink downloaded (same

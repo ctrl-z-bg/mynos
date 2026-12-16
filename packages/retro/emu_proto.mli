@@ -96,6 +96,20 @@ type _ request =
       (** the keys held from now on, exactly ("RIGHT+SPACE"; "" none),
           until the next [Hold]; allowed when paused: a recorded play
           replayed frame by frame *)
+  | Rzx_record : unit request
+      (** recording from now on: the machine as it is, then each frame's
+          input (an RZX: a Spectrum's; a bot's play kept, [Load] replays
+          it). [Failure] on a machine without recordings *)
+  | Rzx_save : string -> int request
+      (** the recording so far written to the file (.rzx), recording on:
+          its frames *)
+  | Rzx_stop : unit request
+  | Symbols : string -> int request
+      (** safe: a symbol file read ("NAME: EQU 0x1234", as Zeta's and
+          zasm's --sym write it), its names for [Symbol]: how many *)
+  | Symbol : string -> int request
+      (** safe: an address by name, NAME or NAME+N (N bytes past it):
+          for [Peek], [Poke], [Break] *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 module I : module type of Ipc.Make (Protocol)

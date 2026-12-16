@@ -572,6 +572,42 @@ let sources () =
             && (get st0 "t").color <> 0xff0000 && (get st1 "t").color = 0xff0000 && (get st1 "p").color = 0x00ff00
             && Selector.hover_where (List.hd (List.hd sheets).Style.rules).sel = 1 in
    check "style: :hover, the element under the pointer and its ancestors" ok);
+  (* :hover's flips restyled as attributes changed (Selector.features'
+     "a::hover@KEY", Style.hover_changes): the elements a rule's :hover may
+     reach, as a whole restyle makes them, the rest kept (a big list beside
+     the pointer's path not restyled: Gmail's 0.3 s at each move onto a
+     button); a :has() with :hover the same, only where it matches
+     otherwise *)
+  (let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it>item %d</li>" i)) in
+   let moves css =
+     let doc = Html.parse (Printf.sprintf {|<style>%s</style><main id=m><div class=card id=card><button id=b><span id=s>Next</span></button><span class=t id=t>title</span><i class=z id=z>z</i></div><p id=p>after</p><section class=x id=x data-k=1><b class=y id=y>y</b><svg id=v viewBox="0 0 1 1"></svg></section><ul id=u>%s</ul></main>|} css items) in
+     let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+     let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+     let st = ref (Style.compute ~width:800 ~height:600 sheets doc) and hovered = ref None and ok = ref true and counts = ref [] in
+     List.iter (fun target ->
+         let ch = Style.hover_changes sheets ~old:!hovered ~now:target (fun () -> Nodes.set_hovered doc target) in
+         hovered := target;
+         let changes = Hashtbl.create 8 in
+         List.iter (fun ((x : Dom.node), name) ->
+             let l = match Hashtbl.find_opt changes x.id with Some (_, l) -> l | None -> [] in
+             Hashtbl.replace changes x.id (x, (name, Some "") :: l)) ch;
+         let s1 = Style.compute ~prev:(!st, Hashtbl.create 1, Hashtbl.create 1, changes) ~width:800 ~height:600 sheets doc in
+         counts := snd !Style.last_counts :: !counts;
+         let full = Style.compute ~width:800 ~height:600 sheets doc in
+         Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+             | Some a, Some b -> if not (Style.equal a b) then ok := false
+             | None, None -> () | _ -> ok := false) doc;
+         st := s1) [ Some (el "s"); Some (el "y"); Some (el "t"); None; Some (Option.get (el "u").first_child) ];
+     Nodes.set_hovered doc None;
+     (!ok, List.rev !counts) in
+   let css = "button:hover{cursor:pointer}.card:hover .t{color:#ff0000}.card:hover+p{color:#00ff00}.x:is(:hover) .y{color:#0000ff}li:hover{color:#ff00ff}.x:not(:hover) .y{padding:1px}[data-k]:hover b{letter-spacing:1px}.card:hover :is(.t,.z){word-spacing:2px}.x:hover [viewbox]{opacity:0.5}:is(.x:hover,.q) .y{margin:2px}" in
+   (* (and :has() with :hover: Gmail's .a:has(.b:hover) .c; one with +) *)
+   let ok1, c1 = moves css
+   and ok2, c2 = moves (css ^ "div:has(> button:hover) .z{color:#123456}.x:has(+ ul li:hover) .y{color:#abcdef}div:has(.t:hover){margin:1px}") in
+   let small = List.for_all (fun c -> c < 40) (c1 @ c2) in
+   let counts l = String.concat " " (List.map string_of_int l) in
+   if not (ok1 && ok2 && small) then Printf.printf ":hover flips: same %b %b, restyled %s; with :has() %s\n" ok1 ok2 (counts c1) (counts c2);
+   check "style: :hover's flips restyled as its rules reach, as a whole restyle" (ok1 && ok2 && small));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)
@@ -655,6 +691,33 @@ let sources () =
    let bar id = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some id then Some sc.sbar else None) page.scrollers in
    check "layout: scrollbar-width: none and ::-webkit-scrollbar's display: none hide a scroll container's bar"
      (bar "a" = Some true && bar "b" = Some false && bar "c" = Some false && bar "q" = None));
+  (* overflow: hidden, a scroll container (CSS Overflow 3) once a script
+     scrolled it: its content moved, its axes a script's, not the user's
+     (no wheel, no bar); overflow-x: hidden with overflow-y: auto, the
+     user's in y alone *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=h style="overflow:hidden;width:100px;height:50px"><p id=p style="margin:0;width:300px;height:200px">x</div><div id=m style="overflow-x:hidden;overflow-y:auto;width:100px;height:50px"><p style="margin:0;width:300px;height:200px">y</div><div id=u style="overflow:hidden;width:100px;height:50px"><p style="height:200px">z</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let id_of k = match Dom.find (fun n -> Dom.attr n "id" = Some k) doc with Some n -> n.Dom.id | None -> -1 in
+   let scroll_of i = if i = id_of "h" || i = id_of "m" then (20, 30) else (0, 0) in
+   let page = Layout.layout ~scroll_of ~width:800 ~height:600 st doc in
+   let sc k = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some k then Some sc else None) page.scrollers in
+   let p_y = Array.to_list page.hits |> List.find_map (fun (h : Layout.hit) -> if Dom.attr h.hnode "id" = Some "p" then Some h.hy else None) in
+   let ok = (match sc "h" with Some s -> s.sxs && s.sys && not s.uxs && not s.uys && s.stop = 30 && s.sleft = 20 | None -> false)
+            && (match sc "m" with Some s -> s.sxs && s.sys && not s.uxs && s.uys && s.sleft = 20 | None -> false)
+            && sc "u" = None && p_y = Some (-30) in
+   check "layout: overflow: hidden, a script's scroll container" ok);
+  (* a stretched grid item within its max-height and min-height (CSS Box
+     Alignment 3 6.1): an aside of max-height 420px, overflow auto, beside
+     a taller main column, a scroll container of 420px, not its row's
+     height; min-height raises a short one *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:grid;grid-template-columns:1fr 260px"><main style="height:1000px">m</main><aside id=a style="max-height:420px;overflow:auto"><p style="height:800px">x</aside></div><div style="display:grid;grid-template-columns:1fr 1fr;grid-template-rows:100px"><i>x</i><b id=b style="min-height:150px;max-height:30%">y</b></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let box id = Array.to_list page.hits |> List.find_map (fun (h : Layout.hit) -> if Dom.attr h.hnode "id" = Some id then Some h.hh else None) in
+   let sc = List.exists (fun (_, (sc : Layout.scroller)) -> Dom.attr sc.snode "id" = Some "a") page.scrollers in
+   if box "a" <> Some 420 || box "b" <> Some 150 then
+     Printf.printf "grid item heights: aside %s, b %s\n" (match box "a" with Some h -> string_of_int h | None -> "-") (match box "b" with Some h -> string_of_int h | None -> "-");
+   check "layout: a stretched grid item within its max-height and min-height" (box "a" = Some 420 && box "b" = Some 150 && sc));
   (* the root's overflow, or (the root's visible) the body's, is the
      viewport's (CSS Overflow 3 §3.3): a body as high as the window does
      not cut the page there (Bluesky's lists, blank past the first
@@ -966,6 +1029,47 @@ let sources () =
    check "transition: done, the new value" (near (ml s3) 100.);
    check "transition: transitionend"
      (List.exists (fun (_, t, p, _, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+  (* CSS Transitions 1: a shorthand's longhands transition, each its own
+     (padding: its four sides; transition-property naming the shorthand) *)
+  (let html = {|<style>#t { padding: 0px; transition: padding 1s linear }
+     #t.on { padding: 10px 20px }</style><div id=t></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "t") doc) in
+   let pad st i = match Style.get st el with Some s -> (match s.Style.padding.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (Style.take_anim_events ());
+   ignore (at 3000.);
+   Nodes.set_attribute el "class" "on";
+   ignore (at 3000.);
+   let s1 = at 3000.5 in
+   check "transition: padding's sides half way (5px, 10px)" (near (pad s1 0) 5. && near (pad s1 1) 10. && near (pad s1 3) 10.);
+   let runs = List.filter_map (fun (_, t, p, _, _) -> if t = "transitionrun" then Some p else None) (Style.take_anim_events ()) in
+   check "transition: padding's four longhands, each its transitionrun"
+     (List.sort compare runs = [ "padding-bottom"; "padding-left"; "padding-right"; "padding-top" ]));
+  (* CSS Animations 1 4.2: animation-name's list changed, an animation
+     still named keeps running (matched from the list's end), a new one starts *)
+  (let html = {|<style>@keyframes slide { from { margin-left: 0px } to { margin-left: 100px } }
+     @keyframes up { from { margin-top: 0px } to { margin-top: 100px } }
+     #a { animation: slide 2s linear } #a.two { animation: up 2s linear, slide 2s linear }</style><div id=a></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "a") doc) in
+   let side st i = match Style.get st el with Some s -> (match s.Style.margin.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (at 4000.);
+   ignore (Style.take_anim_events ());
+   Nodes.set_attribute el "class" "two";
+   let s1 = at 4001. in
+   check "animation: one moved in animation-name's list keeps its start (50px)" (near (side s1 3) 50.);
+   check "animation: the new one at its start (0px)" (near (side s1 0) 0.);
+   let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   check "animation: no cancel for the moved one, a start for the new"
+     (not (List.mem "animationcancel slide" evs) && List.mem "animationstart up" evs));
   (* z-index (CSS 2.1 Appendix E): the painting order *)
   (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
      <div style="position:absolute;z-index:2;background:#ff0000"></div>

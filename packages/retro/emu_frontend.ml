@@ -48,6 +48,9 @@ module type MACHINE = sig
   val load : t -> string -> string
   val save_state : t -> string -> unit
   val reset : t -> unit
+  val rzx_record : t -> unit
+  val rzx_save : t -> string -> int
+  val rzx_stop : t -> unit
   val reset_keeps_loaded : bool
 end
 
@@ -226,6 +229,38 @@ module Make (M : MACHINE) = struct
 
   (* ---- emu/1's requests ---- *)
 
+  (* the names of a symbol file (symbols), for symbol: "NAME: EQU 0x1234"
+     (Zeta's, zasm's --sym), "NAME = 1234", "NAME EQU 1234" *)
+  let syms : (string, int) Hashtbl.t = Hashtbl.create 1024
+
+  let read_symbols f =
+    let ic = open_in f in
+    Hashtbl.reset syms;
+    (try
+       while true do
+         let l = String.trim (input_line ic) in
+         let words = List.filter (( <> ) "") (String.split_on_char ' ' (String.map (fun c -> if c = '\t' || c = ':' || c = '=' then ' ' else c) l)) in
+         match words with
+         | name :: rest when name <> "" && name.[0] <> ';' ->
+           let v = List.find_map (fun w -> match int_of_string_opt (String.lowercase_ascii w) with
+               | Some v -> Some v
+               | None -> if String.length w > 1 && (w.[0] = '$' || w.[0] = '#') then int_of_string_opt ("0x" ^ String.sub w 1 (String.length w - 1)) else None) rest in
+           (match v with Some v -> Hashtbl.replace syms name (v land 0xFFFF) | None -> ())
+         | _ -> ()
+       done
+     with End_of_file -> ());
+    close_in ic;
+    Hashtbl.length syms
+
+  let symbol w =
+    let name, off = match String.index_opt w '+' with
+      | Some i -> String.sub w 0 i, (match int_of_string_opt (String.sub w (i + 1) (String.length w - i - 1)) with
+          | Some n -> n | None -> failwith ("symbol: " ^ w ^ "?"))
+      | None -> w, 0 in
+    match Hashtbl.find_opt syms name with
+    | Some a -> (a + off) land 0xFFFF
+    | None -> failwith (if Hashtbl.length syms = 0 then "symbol: no symbol file read (symbols)" else "symbol: no " ^ name)
+
   let info st : Emu_proto.info =
     { machine = M.machine st.m; rom = M.rom_name st.m; loaded = st.loaded;
       frame = M.frame st.m; fps = st.fps; paused = st.paused; key_names = M.key_names }
@@ -306,6 +341,11 @@ module Make (M : MACHINE) = struct
         List.iter (fun x -> if not (List.mem x ks) then M.press st.m x false) st.held;
         List.iter (fun x -> M.press st.m x true) ks;
         st.held <- ks; ok ()
+      | Rzx_record -> M.rzx_record st.m; ok ()
+      | Rzx_save f -> ok (M.rzx_save st.m f)
+      | Rzx_stop -> M.rzx_stop st.m; ok ()
+      | Symbols f -> ok (read_symbols f)
+      | Symbol n -> ok (symbol n)
       | Debug_text -> ok (M.debug_output st.m)
       | Cycles -> ok (M.cycles st.m)
       | Profile n ->

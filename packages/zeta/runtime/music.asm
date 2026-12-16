@@ -54,13 +54,25 @@ rt_music_tempo:
 ;@if SONGZ
 ;@deps zx_dzx0
 ;@endif
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ; HL = song image (dw off_a, off_b, off_c, then the streams); SONGZ: the
 ; program's songs packed (song … packed, ZX0: the 128K's), unpacked into
-; zt_song_buf first (the music off meanwhile: the frame's update leaves it)
+; zt_song_buf first (the music off meanwhile: the frame's update leaves it);
+; SNDATT: a song begins at full volume, its channels' music volume 15
 rt_music_play:
     xor a
     ld (rv_mus_on),a
     ld (rv_mus_nstop),a
+;@if SNDATT
+    ld de,rv_mus_att        ; (DE free here: set below)
+    ld (de),a
+    inc de
+    ld (de),a
+    inc de
+    ld (de),a
+;@endif
 ;@if SONGZ
     ld de,zt_song_buf
     call zx_dzx0
