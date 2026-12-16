@@ -336,6 +336,11 @@ void igfx_cursor_hide(void)
 #include "vlayer.h"
 
 static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
+/* (PROBE, the Y11's underrun: /home/user/igfxvideo's first word: "desktop",
+   only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
+   desktop's own picture through the scaler at the video's rectangle; each
+   checked, told and undone. Else, or empty: the video) */
+static int vid_diag;
 static int vid_w, vid_h;                           /* the screen */
 static volatile unsigned long * vid_gtt;           /* the GTT's pages of the slots */
 static unsigned int vid_gtt_first;                 /* their first entry */
@@ -509,7 +514,32 @@ static int vid_start(unsigned int y)
   wr(P2(PLANE_CTL(pipe)), sv1.ctl);
   wr(P2(PLANE_SURF(pipe)), sv1.surf);
   wr(BOTTOM_COLOR(pipe), sv_bottom & 0xC0000000u);  /* black under them */
-  vid_program(y);
+  if (vid_diag == 1) {                             /* (PROBE: plane 1 off) */
+    int l;
+    for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l), 0);
+    wr(PLANE_WM_TRANS(pipe), 0);
+    wr(PLANE_BUF_CFG(pipe), 0); wr(PLANE_NV12_BUF_CFG(pipe), 0);
+    wr(PLANE_CTL(pipe), 0); wr(PLANE_SURF(pipe), 0);
+    y = 0;
+  } else if (vid_diag == 2) {                      /* (PROBE: plane 1 RGB, the desktop's, scaled 1:1) */
+    unsigned int hs = 1u << 16, vs = 1u << 16;
+    wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 2u << 25);
+    wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16);
+    wr(PS(pipe, vid_scaler, PS_HPHASE), vid_phase(1, hs, 0) << 16);
+    wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
+    wr(PS(pipe, vid_scaler, PS_WIN_SZ), (unsigned)vl.dw << 16 | (unsigned)vl.dh);
+    wr(PLANE_NV12_BUF_CFG(pipe), 0);
+    wr(PLANE_BUF_CFG(pipe), (sv1.buf & 0x3FF) | ((sv1.buf & 0x3FF) + (((sv1.buf >> 16) & 0x3FF) - (sv1.buf & 0x3FF) + 1) / 4 - 1) << 16);
+    wr(PLANE_STRIDE(pipe), sv1.stride); wr(PLANE_POS(pipe), 0);
+    wr(PLANE_SIZE(pipe), (unsigned)(vl.dh - 1) << 16 | (unsigned)(vl.dw - 1));
+    wr(PLANE_OFFSET(pipe), (unsigned)vl.dy << 16 | (unsigned)vl.dx);
+    wr(PLANE_AUX_DIST(pipe), 0); wr(PLANE_AUX_OFFSET(pipe), 0);
+    wr(PLANE_COLOR_CTL(pipe), sv1.color & ~0x30u);
+    wr(PLANE_CTL(pipe), sv1.ctl);
+    wr(PLANE_SURF(pipe), sv1.surf);
+    y = sv1.surf & ~0xFFFu;
+  } else
+    vid_program(y);
   vid_on = 1;
   /* (the switch's own frame may underrun, the display buffer split while
      plane 1 changes: seen on the Y11, 12-16; what counts is the frames
@@ -527,6 +557,15 @@ static int vid_start(unsigned int y)
   live2 = rd(P2(PLANE_SURFLIVE(pipe))) & ~0xFFFu;
   iir = rd(DE_PIPE_IIR(pipe));
   wr(DE_PIPE_IMR(pipe), sv_imr);
+  if (vid_diag) {                                  /* (PROBE: told, undone) */
+    say("video: PROBE %s: plane 1 %08x (expected %08x), plane 2 %08x (the desktop %08x), pipe IIR after the switch %08x: %s\n",
+        vid_diag == 1 ? "desktop on plane 2, plane 1 off" : "plane 1 RGB through the scaler, the desktop on plane 2",
+        live1, y, live2, sv1.surf, iir, iir & UNDERRUN ? "AN UNDERRUN" : "no underrun");
+    vid_off("the probe's check done");
+    vid_ok = 0;
+    vl_use(NULL);
+    return -1;
+  }
   if (live1 == y && live2 == (sv1.surf & ~0xFFFu) && !(iir & (UNDERRUN | FAULT_P1 | FAULT_P2))) {
     say("video: plane 1 the video (%08x), plane 2 the desktop (%08x): live, no underrun\n", live1, live2);
     mynos_log("displayd: Intel's planes show a video under the desktop\n");
@@ -588,6 +627,13 @@ static void vid_init(int w, int h)
      12-16 rounds underran, a downscaled plane above the firmware's CDCLK
      likely) */
   if (stat("/home/user/igfxvideo", &st) != 0) { say("video: off (no /home/user/igfxvideo)\n"); return; }
+  {
+    FILE * f = fopen("/home/user/igfxvideo", "r");
+    char word[16] = "";
+    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : 0;
+    if (vid_diag) say("video: PROBE mode \"%s\": the switch tried in part, then undone\n", word);
+  }
   if (rd(FBC_CTL) & 0x80000000u) { say("video: frame buffer compression on: no video layers\n"); return; }
   if (rd(EDP_PSR_CTL) & 0x80000000u) { say("video: panel self refresh on: no video layers\n"); return; }
   if (ctl & (7u << 10)) { say("video: the screen is tiled (%08x): no video layers\n", ctl); return; }
