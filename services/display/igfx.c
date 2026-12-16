@@ -447,7 +447,10 @@ static void vid_program(unsigned int y)
 static void vid_ddb(void)
 {
   unsigned int s = sv1.buf & 0x3FF, e = (sv1.buf >> 16) & 0x3FF, total = e - s + 1;
-  unsigned int k = total / 4, u = k / 3, l, y0 = s + u, d0 = s + k;
+  /* (a third for the video, Cb Cr and Y halves of it: the watermark below
+     both shares; with Cb Cr's 39 blocks and a watermark of 40 the Y11
+     underran, the hardware likely checking it against PLANE_BUF_CFG's) */
+  unsigned int k = total / 3, u = k / 2, l, y0 = s + u, d0 = s + k;
   for (l = 0; l < 8; l++) {                        /* the desktop's levels that fit its share */
     unsigned int v = sv1.wm[l];
     wr(P2(PLANE_WM(pipe, l)), (v & WM_ENABLE) && WM_BLOCKS(v) < e - d0 ? v : 0);
@@ -455,7 +458,7 @@ static void vid_ddb(void)
   wr(P2(PLANE_WM_TRANS(pipe)), 0);
   wr(P2(PLANE_BUF_CFG(pipe)), d0 | e << 16);
   wr(P2(PLANE_NV12_BUF_CFG(pipe)), 0);
-  wr(PLANE_WM(pipe, 0), WM_ENABLE | 4u << 14 | (k - u) / 2);   /* the Y plane's */
+  wr(PLANE_WM(pipe, 0), WM_ENABLE | 4u << 14 | (u < k - u ? u : k - u) / 2);   /* below both shares */
   for (l = 1; l < 8; l++) wr(PLANE_WM(pipe, l), 0);
   wr(PLANE_WM_TRANS(pipe), 0);
   wr(PLANE_BUF_CFG(pipe), s | (y0 - 1) << 16);    /* Cb Cr */
@@ -530,7 +533,7 @@ static int vid_try(int mode, unsigned int y)
     wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
     wr(PS(pipe, vid_scaler, PS_WIN_SZ), (unsigned)vl.dw << 16 | (unsigned)vl.dh);
     wr(PLANE_NV12_BUF_CFG(pipe), 0);
-    wr(PLANE_BUF_CFG(pipe), (sv1.buf & 0x3FF) | ((sv1.buf & 0x3FF) + (((sv1.buf >> 16) & 0x3FF) - (sv1.buf & 0x3FF) + 1) / 4 - 1) << 16);
+    wr(PLANE_BUF_CFG(pipe), (sv1.buf & 0x3FF) | ((sv1.buf & 0x3FF) + (((sv1.buf >> 16) & 0x3FF) - (sv1.buf & 0x3FF) + 1) / 3 - 1) << 16);
     wr(PLANE_STRIDE(pipe), sv1.stride); wr(PLANE_POS(pipe), 0);
     wr(PLANE_SIZE(pipe), (unsigned)(vl.dh - 1) << 16 | (unsigned)(vl.dw - 1));
     wr(PLANE_OFFSET(pipe), (unsigned)vl.dy << 16 | (unsigned)vl.dx);
