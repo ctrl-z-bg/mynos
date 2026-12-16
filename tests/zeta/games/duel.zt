@@ -33,6 +33,15 @@
 # poke: 30:g_ai:0
 # input: 60:RIGHT 160: 164:SPACE+UP 168:
 # expect log: m parry
+# scenario: aim
+# In close, DOWN held (the shield low) a while, then SPACE: the low blow,
+# the shield's height (the owner's: before, SPACE did nothing past a
+# parry's first 4 steps, the low blow hard to land); he guards it low.
+# frames: 400
+# poke: 30:g_ai:0
+# input: 60:RIGHT 160: 164:DOWN 200:DOWN+SPACE 204:DOWN 240:
+# expect log: m parry
+# expect peek: f_Beast_st 5
 # scenario: fist
 # His fist only (g_ai 2), the shield raised again and again (held 14
 # frames, 2 down: one in time): parried, he is open low; the low blow then lands.
