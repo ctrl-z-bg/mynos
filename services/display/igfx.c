@@ -581,8 +581,13 @@ static void vid_init(int w, int h)
 {
   unsigned int ctl = rd(PLANE_CTL(pipe)), k;
   int id;
+  struct stat st;
   vid_glk = device == 0x3184 || device == 0x3185;
   if (!vid_glk) { say("video: not a Gemini Lake: no video layers (yet)\n"); return; }
+  /* (until it passes on the Y11: on only with /home/user/igfxvideo; the
+     12-16 rounds underran, a downscaled plane above the firmware's CDCLK
+     likely) */
+  if (stat("/home/user/igfxvideo", &st) != 0) { say("video: off (no /home/user/igfxvideo)\n"); return; }
   if (rd(FBC_CTL) & 0x80000000u) { say("video: frame buffer compression on: no video layers\n"); return; }
   if (rd(EDP_PSR_CTL) & 0x80000000u) { say("video: panel self refresh on: no video layers\n"); return; }
   if (ctl & (7u << 10)) { say("video: the screen is tiled (%08x): no video layers\n", ctl); return; }
