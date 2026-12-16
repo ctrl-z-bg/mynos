@@ -6837,9 +6837,12 @@ let check (decls : Syntax.decl list) : game =
              that runs a go closes the frame *)
           let ons, timers = List.partition (fun (k, _, _) -> k = "on") sd.handlers in
           let everies = ref 0 in
-          let closes = SIf (mk (Cmp ("!=", mk (V zt_next) U8, mk (K 0) U8)) Bool, [ SReturn None ], []) in
-          let handlers = List.concat_map (fun (kind, arg, body) ->
-              let b = stmts su body @ [ closes ] in
+          let hs = ons @ timers in
+          let handlers = List.concat (List.mapi (fun i (kind, arg, body) ->
+              (* (the last handler's: none, the frame's update ends there) *)
+              let closes = if i = List.length hs - 1 then []
+                else [ SIf (mk (Cmp ("!=", mk (V zt_next) U8, mk (K 0) U8)) Bool, [ SReturn None ], []) ] in
+              let b = stmts su body @ closes in
               match kind, arg with
               | "every", Some n ->
                 let n, c = match n.e with Syntax.List [ n; c ] -> n, Some c | _ -> n, None in
@@ -6854,14 +6857,23 @@ let check (decls : Syntax.decl list) : game =
                    once in a frame *)
                 let t = mk (V zt_timer) U16 in
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
+                (match stmts su body, Controls.find k with
+                 (* its body a go alone, the button in the input's first
+                    byte: the runtime's zt_after_go (13 bytes a line, not 56:
+                    Knossos's close-ups) *)
+                 | [ SSet (v, { k = K sc; _ }) ], Some c when v == zt_next && sc <> 0 && c.byte = 0 && not c.stick ->
+                   uses_input := true;
+                   SExpr (mk (Rt ("zt_after_go", [ "hl", convert 0 U16 (elab su (Some U16) n); "de", convert 0 U16 (elab su (Some U16) m);
+                                                   "a", mk (K sc) U8; "b", mk (K (1 lsl c.bit)) U8 ])) Void) :: closes
+                 | _ ->
                 [ SIf (mk (Cmp ("==", t, convert 0 U16 (elab su (Some U16) n))) Bool, b,
                        [ SIf (elab su (Some Bool) probe,
-                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body @ [ closes ], []) ], []) ]) ]
+                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body @ closes, []) ], []) ]) ])
               | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
               | "on", Some { e = Name k; at } ->
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
                 [ SIf (elab su (Some Bool) probe, b, []) ]
-              | _ -> err 0 "on BUTTON:, after N: or every N:") (ons @ timers) in
+              | _ -> err 0 "on BUTTON:, after N: or every N:") hs) in
           pu.body <- !ups @ !nums @ handlers;
           x.sc_enter <- Some pe; x.sc_update <- Some pu;
           typed := pe :: pu :: !typed
