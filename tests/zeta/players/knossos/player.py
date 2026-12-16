@@ -335,7 +335,7 @@ class Tour:
         if idol and not iset: t.append(('altar', e.peek('g_altar_room')))
         if self.trap:
             for r in range(NR):                 # (the false levers: 0x40 and 0x80 alone, bits NLOCKS and NLOCKS + 1)
-                if p.gate[r] in (0x40, 0x80) and not e.peek('g_pulled') & (1 << (NLOCKS + (p.gate[r] >> 7))): t.append(('trap', r))
+                if p.gate[r] in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS): t.append(('trap', r))   # (one shown: a life each)
         return t
 
     # ---- a room's sights, as he stands in it ----
@@ -415,7 +415,7 @@ class Tour:
                     did.append('spikes')
                     break
         # the false lever: Daedalus's trap, a life
-        if self.trap and g in (0x40, 0x80) and not e.peek('g_pulled') & (1 << (NLOCKS + (g >> 7))):
+        if self.trap and g in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS):
             log(f'  the false lever, room {r}')
             p.pull_lever(r)
             for _ in range(60):
@@ -451,9 +451,13 @@ class Tour:
             d = (-dx, -dy)
             k = KEY[d]
             e.run(2, 'SPACE+' + k)
-            for _ in range(12):
+            up = False
+            for _ in range(60):                 # (held till taken or down again: the jump slow to rise, 12 high in some 28 frames)
                 e.run(2, k)
                 if e.peek('g_axes') != axes: break
+                z = p.hero()[3]
+                if z > 0: up = True
+                elif up: break
             e.run(20, '-')
             if e.peek('g_axes') != axes:
                 log(f'  a double axe, room {r}: {e.peek("g_axes")}')
