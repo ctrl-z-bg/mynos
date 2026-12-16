@@ -509,6 +509,16 @@ static int vid_start(unsigned int y)
   wr(BOTTOM_COLOR(pipe), sv_bottom & 0xC0000000u);  /* black under them */
   vid_program(y);
   vid_on = 1;
+  /* (the switch's own frame may underrun, the display buffer split while
+     plane 1 changes: seen on the Y11, 12-16; what counts is the frames
+     after it: the latches cleared once it is past) */
+  next_frame();
+  {
+    unsigned int was = rd(DE_PIPE_IIR(pipe));
+    wr(DE_PIPE_IIR(pipe), UNDERRUN | FAULT_P1 | FAULT_P2);
+    say("video: switched (pipe IIR at the switch %08x: cleared)\n", was);
+  }
+  next_frame();
   next_frame();
   next_frame();
   live1 = rd(PLANE_SURFLIVE(pipe)) & ~0xFFFu;
