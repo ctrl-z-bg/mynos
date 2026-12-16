@@ -1278,8 +1278,13 @@ static void video_sync(void)
         unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
         p.plane[0] = f;
         p.plane[1] = f + (unsigned long)v->pitch * v->ph;
-        p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
-        p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
+        if (vl_layout() == VL_NV12) {      /* (Cb and Cr interleaved) */
+          p.plane[2] = 0;
+          p.pitch[0] = p.pitch[1] = v->pitch; p.pitch[2] = 0;
+        } else {
+          p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
+          p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
+        }
         p.width = v->pw; p.height = v->ph;
         p.colours = now[6];
         vl_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
@@ -3077,11 +3082,13 @@ static const wire_request_doc requests[] = {
     "replaced. A token, for who makes the pictures (video_frames, video_show); again: the "
     "rectangle moved; width 0: no layer. Refused where there is no such controller, or "
     "none free: the window draws the pictures itself." },
-  { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I)",
-    "Memory for slots pictures of width x height, YUV 4:2:0 in three planes (Y, then Cb, "
-    "then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the "
-    "same connection then carries it, a shared message. Written, then shown with "
-    "video_show; the processor's caches cleaned first (the controller reads the memory)." },
+  { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I,layout:I)",
+    "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as "
+    "the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch "
+    "bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then Cb and Cr interleaved, "
+    "both pitch bytes a row). The same connection then carries it, a shared message. "
+    "Written, then shown with video_show; the processor's caches cleaned first (the "
+    "controller reads the memory)." },
   { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
     "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, "
     "1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)." },
@@ -3677,6 +3684,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_reply_ok(&o);
     wire_put_int(&o, pitch);
     wire_put_int(&o, (long long)frame);
+    wire_put_int(&o, vl_layout());
     if (!o.error) mynos_send(ch, o.buf, o.len, 0);
     wire_writer_free(&o);
     mynos_send(ch, v->frames, (unsigned int)need, MYNOS_IPC_SHARED);

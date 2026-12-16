@@ -79,7 +79,7 @@ type _ request =
           session ended, or another program waits instead (one at a time) *)
   | Screen_off : unit request
   | Video_layer : int * (int * int) * (int * int) -> int request
-  | Video_frames : (int * int) * (int * int) -> (int * int) request
+  | Video_frames : (int * int) * (int * int) -> (int * int * int) request
   | Video_show : int * int * int -> unit request
       (** the screen off, until a key, the pointer or the wheel *)
 

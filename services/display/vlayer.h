@@ -32,9 +32,15 @@ struct vl_picture {
   int colours;                         /* 0 BT.601, 1 BT.709, 2 BT.2020; + 3: full range */
 };
 
+/* how a backend's controller reads a picture: three planes (the Pi's
+   HVS), or NV12, Y then Cb and Cr interleaved (Intel's planes) */
+#define VL_I420 0
+#define VL_NV12 1
+
 /* a backend's operations (see hvs6.h for their meaning) */
 struct vl_ops {
   const char * name;
+  int layout;                          /* VL_I420 or VL_NV12: plane[2] unused in NV12 */
   void (*layer)(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
                 int dx, int dy, int dw, int dh);
   void (*commit)(void);
@@ -46,6 +52,9 @@ void vl_use(const struct vl_ops * ops);
 
 /* 1 if layers may be used now */
 int vl_ready(void);
+
+/* the backend's layout (VL_I420 without one) */
+int vl_layout(void);
 
 /* layer [i] (0: the lowest): the picture's rectangle (sx, sy, sw, sh) at
    (dx, dy) as dw x dh on the screen; NULL: off. Shown at vl_commit, from

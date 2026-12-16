@@ -20,6 +20,8 @@ void vl_use(const struct vl_ops * ops) { in_use = ops; }
 
 int vl_ready(void) { return in_use != NULL; }
 
+int vl_layout(void) { return in_use ? in_use->layout : VL_I420; }
+
 void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
               int dx, int dy, int dw, int dh)
 {

@@ -52,7 +52,7 @@ type _ request =
   | Wait_idle : int -> bool request
   | Screen_off : unit request
   | Video_layer : int * (int * int) * (int * int) -> int request
-  | Video_frames : (int * int) * (int * int) -> (int * int) request
+  | Video_frames : (int * int) * (int * int) -> (int * int * int) request
   | Video_show : int * int * int -> unit request
 
 let window_f = Wire.(field "window" int)
@@ -67,7 +67,7 @@ let video_layer_args =
   Wire.(triple window_f (pair (field "x" int) (field "y" int)) (pair (field "width" int) (field "height" int)))
 let video_frames_args =
   Wire.(pair (pair (field "token" int) (field "width" int)) (pair (field "height" int) (field "slots" int)))
-let video_frames_reply = Wire.(pair (field "pitch" int) (field "frame" int))
+let video_frames_reply = Wire.(triple (field "pitch" int) (field "frame" int) (field "layout" int))
 let video_show_args = Wire.(triple (field "token" int) (field "slot" int) (field "colours" int))
 let put_args = Wire.(pair window_f
                        (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
@@ -228,10 +228,12 @@ module Protocol = struct
          none free: the window draws the pictures itself."
         video_layer_args Wire.int;
       request 32 "video_frames"
-        "Memory for slots pictures of width x height, YUV 4:2:0 in three planes (Y, then Cb, \
-         then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the \
-         same connection then carries it, a shared message. Written, then shown with \
-         video_show; the processor's caches cleaned first (the controller reads the memory)."
+        "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as \
+         the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch \
+         bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then Cb and Cr interleaved, \
+         both pitch bytes a row). The same connection then carries it, a shared message. \
+         Written, then shown with video_show; the processor's caches cleaned first (the \
+         controller reads the memory)."
         video_frames_args video_frames_reply;
       request 33 "video_show"
         "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, \

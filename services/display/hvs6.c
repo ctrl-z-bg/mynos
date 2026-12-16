@@ -228,7 +228,7 @@ static void load_csc(void)
   }
 }
 
-static const struct vl_ops ops = { "the Pi 5's HVS", hvs6_layer, hvs6_commit, hvs6_release };
+static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release };
 
 static void finish(int w, int h)
 {

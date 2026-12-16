@@ -136,6 +136,7 @@ struct session {
   int vl_token;
   mynos_msg_t * vl_mem;
   int vl_pw, vl_ph, vl_pitch, vl_slots, vl_next;
+  int vl_layout;                   /* 0 three planes, 1 NV12 (displayd's video_frames) */
   long long vl_frame;
   long long vl_clean_us;           /* (of vconvert_us: the caches cleaned) */
 };
@@ -818,6 +819,7 @@ static int vl_prepare(struct session * s, const struct vpicture * pic)
   wire_get_int(&r);
   s->vl_pitch = (int)wire_get_int(&r);
   s->vl_frame = wire_get_int(&r);
+  s->vl_layout = (int)wire_get_int(&r);           /* (0 from a displayd without it) */
   mynos_freeMsg(&m);
   if (s->vl_mem) mynos_freeMsg(&s->vl_mem);
   s->vl_mem = mem;
@@ -836,16 +838,34 @@ static void vl_clean(const void * p, unsigned long len)
   unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
   for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
   __asm__ volatile ("dsb sy" : : : "memory");
+#elif defined __x86_64__ || defined __i386__
+  /* (an Intel display engine reads the memory, not the caches) */
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
+  for (; a < end; a += 64) __asm__ volatile ("clflush (%0)" : : "r"(a) : "memory");
+  __asm__ volatile ("mfence" : : : "memory");
 #else
   (void)p; (void)len;
 #endif
 }
 
-/* a decoded picture's planes into the layer's slot (without the lock):
-   the time the caches' cleaning took (us) */
-static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, const struct vpicture * pic)
+/* a decoded picture's planes into the layer's slot (without the lock), as
+   the controller reads them (layout 1: NV12, Cb and Cr interleaved): the
+   time the caches' cleaning took (us) */
+static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, int layout, const struct vpicture * pic)
 {
   long long t;
+  if (layout == 1) {
+    int y, x;
+    for (y = 0; y < ph; y++) memcpy(f + (size_t)y * pitch, pic->plane[0] + (size_t)y * pic->stride[0], (size_t)pw);
+    for (y = 0; y < ph / 2; y++) {
+      unsigned char * d = f + (size_t)pitch * ph + (size_t)y * pitch;
+      const unsigned char * u = pic->plane[1] + (size_t)y * pic->stride[1], * v = pic->plane[2] + (size_t)y * pic->stride[2];
+      for (x = 0; x < pw / 2; x++) { d[2 * x] = u[x]; d[2 * x + 1] = v[x]; }
+    }
+    t = now_us();
+    vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+    return now_us() - t;
+  }
   int y, k;
   for (k = 0; k < 3; k++) {
     int p = k ? pitch / 2 : pitch, w = k ? pw / 2 : pw, h = k ? ph / 2 : ph;
@@ -1035,14 +1055,14 @@ static void * video_thread(void * arg)
       }
       vring_take(s);
       if (s->vl_token && vl_prepare(s, &pic) == 0) {   /* a display layer's */
-        int vslot = s->vl_next, token = s->vl_token, pitch = s->vl_pitch, pw = s->vl_pw, ph = s->vl_ph;
+        int vslot = s->vl_next, token = s->vl_token, pitch = s->vl_pitch, pw = s->vl_pw, ph = s->vl_ph, layout = s->vl_layout;
         unsigned char * f = (unsigned char *)s->vl_mem->start + (size_t)vslot * s->vl_frame;
         long long t0;
         s->vbusy = 1;
         pthread_mutex_unlock(&lock);
         t0 = now_us();
         {
-          long long c = vl_copy(f, pitch, pw, ph, &pic);
+          long long c = vl_copy(f, pitch, pw, ph, layout, &pic);
           t0 = now_us() - t0;
           pthread_mutex_lock(&lock);
           s->vl_clean_us += c;
