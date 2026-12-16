@@ -617,6 +617,8 @@ let rzx_record t =
 
 let rzx_recorded t = match t.recording with Some r -> r.nframes | None -> 0
 
+let tape_playing t = match t.tape with Some tp -> Tape.playing tp | None -> false
+
 let rzx_record_stop t =
   t.recording <- None;
   Z80.set_bus t.z (base_bus t)

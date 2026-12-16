@@ -123,6 +123,9 @@ val rzx_record_save : t -> string -> unit
 
 val rzx_record_stop : t -> unit
 
+val tape_playing : t -> bool
+(** A tape in it, playing (its signal on EAR). *)
+
 val rzx_report : t -> string option
 (** The recording played (or playing): its frames played of all, the port
     reads past a frame's values and the frames whose values were not all
