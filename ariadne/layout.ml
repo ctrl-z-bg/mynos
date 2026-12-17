@@ -3847,12 +3847,26 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
       | `Up up -> (max a up, max b (h - up), t, bo)
       | `Top -> (a, b, max t h, bo)
       | `Bottom -> (a, b, t, max bo h) in
+    (* an atomic box in the line by its margin box (CSS 2.1 10.8.1, 10.6.2:
+       its vertical margins count, an inline box's not): that box's height,
+       how far it reaches above its baseline (one with no baseline of its
+       own: its margin box's bottom), its margin's top *)
+    let margin_box at = match at.kind with
+      | Box { h; ins; _ } when ins != gap_ins ->
+        let mt = px at.st.margin.(0) ~of_:w and mb = px at.st.margin.(2) ~of_:w in
+        let up = box_above at in
+        (mt + h + mb, (if up >= h then mt + h + mb else mt + up), mt)
+      | Box { h; _ } -> (h, box_above at, 0)
+      | Ibox { bh; _ } ->
+        let mt = px at.st.margin.(0) ~of_:w and mb = px at.st.margin.(2) ~of_:w in
+        let up = ibox_up0 at bh in
+        (mt + bh + mb, (if up >= bh then mt + bh + mb else mt + up), mt)
+      | _ -> (0, 0, 0) in
     let above, below, tops, bottoms = List.fold_left (fun ((a, b, t, bo) as acc) at ->
         match at.kind with
         (* (text raised or lowered: the line around it, its half-leading's too) *)
         | Word _ | Space -> let x, y = parts at.font (Metrics.line_height at.st) in (max a (x - at.dy), max b (y + at.dy), t, bo)
-        | Box { h; _ } -> boxed acc h (place at ~bh:h ~up0:(box_above at))
-        | Ibox { bh; _ } -> boxed acc bh (place at ~bh ~up0:(ibox_up0 at bh))
+        | Box _ | Ibox _ -> let mh, up0, _ = margin_box at in boxed acc mh (place at ~bh:mh ~up0)
         | _ -> acc) (sa, sb, 0, 0) line in
     (* (boxes at the line's top or bottom: the line as tall as they are;
        a bottom one taller than the rest: the rest at its bottom) *)
@@ -3922,6 +3936,8 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
       | `Up up -> baseline - up
       | `Top -> line_y
       | `Bottom -> line_y + lh - bh in
+    (* (an atomic box's border box's top: its margin box's, and its margin) *)
+    let box_top at = let mh, up0, mt = margin_box at in top_of at ~bh:mh ~up0 + mt in
     if clamp_state <> `Discard then
     List.iteri (fun i a ->
         let aw = atom_width a + shares.(i) in
@@ -3947,7 +3963,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         (match a.owner with
          | Some owner when o.dry = 0 && (aw > 0 || (match a.kind with Box _ -> true | _ -> false)) ->
            let fy, fh = match a.kind with
-             | Box { h = bh; _ } -> (top_of a ~bh ~up0:(box_above a) + rdy, bh)
+             | Box { h = bh; _ } -> (box_top a + rdy, bh)
              | _ -> (ty - f.ascent, f.ascent + f.descent) in
            let htext = match a.src, a.kind with
              | Some (tnode, tstart, tend), Word w -> Some { tnode; tstart; tend; tshown = w; tfont = f }
@@ -3966,7 +3982,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
              (* its border box (its background: a control's, below), its
                 border, then its content in its content box *)
-             let ox = !cx + rdx and oy = top_of a ~bh ~up0:(box_above a) + rdy in
+             let ox = !cx + rdx and oy = box_top a + rdy in
              (* (a control's background, an iframe's own (under its
                 document's): its border box's, under its border, as CSS
                 paints a background; it was its content box's, a field
@@ -4021,7 +4037,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
              end
            | Ibox { node; bw; bh; ml; _ } ->
              let bv = button_valign a in
-             let by = top_of a ~bh ~up0:(ibox_up0 a bh) in
+             let by = box_top a in
              (* (measuring: its size is all that counts, measured) *)
              if o.dry = 0 then
              (match bv with
@@ -4043,7 +4059,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         end;
         (match tf, a.kind with
          | Some (m0, clip), Box { w = bw; h = bh; _ } ->
-           group o m0 st ~bx:(!cx + rdx) ~by:(top_of a ~bh ~up0:(box_above a) + rdy) ~bw ~bh ~clip;
+           group o m0 st ~bx:(!cx + rdx) ~by:(box_top a + rdy) ~bw ~bh ~clip;
            o.clip <- clip
          | _ -> ());
         (match a.link with
