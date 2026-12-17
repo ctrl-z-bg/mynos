@@ -1877,6 +1877,7 @@ proc swim() -> bool bank 0:
 # there): one from his head every 10 loops and at each stroke, rising 2
 # units a loop, a unit aside every other, gone past the roof
 var swum: u8 = 255                          # the picture last put (255: none, or walking)
+var stroke: u8 = 0                          # loops swum: the stroke's picture
 var bub_x: u8[2]                               # the bubbles: where (bub_z 0: none)
 var bub_y: u8[2]
 var bub_z: u8[2]
@@ -1909,11 +1910,14 @@ proc pose() bank 0:
         swum = 255
         return
     swift = 2
-    let p: u8 = 0 if hero.look == 0 or hero.look == 2 else 1
+    # the stroke's four pictures, the next every 4 loops (left on the
+    # screen swim_l0..3, right their mirrors, swim_r0..3)
+    stroke += 1
+    let p: u8 = (stroke >> 2) & 3
+    if hero.look == 1 or hero.look == 3: p += 4
     if p != swum or hero.moved:
         swum = p
-        if p == 0: palace.place(4, swim_l, hero.wx, hero.wy, hero.wz)
-        else: palace.place(4, swim_r, hero.wx, hero.wy, hero.wz)
+        palace.place(4, swim_l0 + p, hero.wx, hero.wy, hero.wz)
 
 scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
