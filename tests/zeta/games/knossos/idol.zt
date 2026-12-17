@@ -4,3 +4,10 @@
 # before this file; CADU their places, 0 none)
 tiles cadu = txt "knossos/cadu.txt" palette {'W': white, 'Y': light_yellow} at 244
 const CADU: rom u8[] = [244, 245, 246, 247, 248, 249, 250, 251, 252, 0, 253, 0, 0, 254, 0, 0, 255, 0] bank 4
+
+# Ariadne's crown given (mynos-4zav.69): its sign in the HUD, top right
+# under the lives (knossos/art/crown.py: 24 x 16, the Corona Borealis's
+# stars white over the gold crown; its 6 cells at 232, the duel's vase's
+# there, unused in the labyrinth)
+tiles crown = txt "knossos/crown.txt" palette {'W': white, 'Y': light_yellow} at 232
+const CROWN: rom u8[] = [232, 233, 234, 235, 236, 237] bank 4

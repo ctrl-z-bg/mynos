@@ -9,9 +9,10 @@
    Exit 0 if he escaped."""
 import os, sys
 from emu import Emu
-from player import Player, Tour, duel, duel_show, escape, log
+from player import Player, Tour, duel, duel_show, escape, log, load_scenes
 
 root, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+load_scenes(os.path.join(root, 'tests/zeta/_t_player/knossos.sym'))
 mode = sys.argv[4] if len(sys.argv) > 4 else ''
 tour = mode in ('tour', 'review')
 env = dict(os.environ, CONTAINER_STDIN='1')
