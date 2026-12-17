@@ -193,8 +193,10 @@ int _mynos_syscall_disableIrq(ushort16_t n) {
 
 #if defined(__i386__) || defined(__x86_64__)
 /* pciConfig (103): a register of PCI's configuration space read (op 0,
-   the value) or written (op 1), at a configuration address (bit 31 set,
-   bus, device, function, register: the 0xCF8 port's). Two port accesses,
+   the value) or written (op 1; op 2 one byte, op 3 two, the register's
+   others not written again: a firmware's AML writes a byte, as Linux's
+   drivers do), at a configuration address (bit 31 set, bus, device,
+   function, register: the 0xCF8 port's). Two port accesses,
    the address then the data: done by drivers themselves, another driver
    could put its own address in between. At boot displayd, netd, vblkd
    and consoled all look for their devices: with four processors under
@@ -203,10 +205,19 @@ int _mynos_syscall_disableIrq(ushort16_t n) {
 int32_t _mynos_syscall_pciConfig(uint32_t op, uint32_t address, uint32_t value) {
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO))
     return MYNOS_ERR_DENY;
+  uint16_t data = (uint16_t)(0xCFC + (address & 3));
   address = 0x80000000u | (address & 0x00FFFFFCu);
   __asm__ volatile ("outl %0, %w1" : : "a"(address), "Nd"((uint16_t)0xCF8));
   if (op == 1) {
     __asm__ volatile ("outl %0, %w1" : : "a"(value), "Nd"((uint16_t)0xCFC));
+    return 0;
+  }
+  if (op == 2) {
+    __asm__ volatile ("outb %b0, %w1" : : "a"((uint8_t)value), "Nd"(data));
+    return 0;
+  }
+  if (op == 3) {
+    __asm__ volatile ("outw %w0, %w1" : : "a"((uint16_t)value), "Nd"((uint16_t)(data & ~1u)));
     return 0;
   }
   __asm__ volatile ("inl %w1, %0" : "=a"(value) : "Nd"((uint16_t)0xCFC));

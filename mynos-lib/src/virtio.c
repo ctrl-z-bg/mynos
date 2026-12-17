@@ -72,6 +72,19 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v)
   if (r) *r = v;
 }
 
+/* one byte, two, of a register: the others not written again */
+void pci_write8(int bus, int dev, int fn, int reg, unsigned int v)
+{
+  volatile unsigned int * r = pci_reg(bus, dev, fn, reg);
+  if (r) *((volatile unsigned char *)r + (reg & 3)) = (unsigned char)v;
+}
+
+void pci_write16(int bus, int dev, int fn, int reg, unsigned int v)
+{
+  volatile unsigned int * r = pci_reg(bus, dev, fn, reg);
+  if (r) *(volatile unsigned short *)((volatile unsigned char *)r + (reg & 2)) = (unsigned short)v;
+}
+
 /* the Pi 4's outbound window (pcie4.c): PCI 0xC000_0000, 1 GB, at the
    processor's 0x6_0000_0000; virt's PCI addresses are the processor's */
 unsigned long pci_cpu_address(unsigned long a)
@@ -101,6 +114,18 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg)
 void pci_write32(int bus, int dev, int fn, int reg, unsigned int v)
 {
   __mynos_syscall(103, 1, pci_address(bus, dev, fn, reg), v, 0, 0);
+}
+
+/* one byte, two, of a register (the kernel's ops 2 and 3): the others
+   not written again */
+void pci_write8(int bus, int dev, int fn, int reg, unsigned int v)
+{
+  __mynos_syscall(103, 2, pci_address(bus, dev, fn, reg) | (reg & 3), v & 0xFF, 0, 0);
+}
+
+void pci_write16(int bus, int dev, int fn, int reg, unsigned int v)
+{
+  __mynos_syscall(103, 3, pci_address(bus, dev, fn, reg) | (reg & 2), v & 0xFFFF, 0, 0);
 }
 
 unsigned long pci_cpu_address(unsigned long a)

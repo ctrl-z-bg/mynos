@@ -1,0 +1,413 @@
+/*
+  MyNOS: acpid, a PC's ACPI through ACPICA (mynos-gx3x.14)
+
+  Copyright (C) 2026 MyNOS's authors.
+  SPDX-License-Identifier: GPL-2.0-or-later
+
+  The firmware's tables loaded and its AML run by ACPICA (third_party/
+  acpica, its OS layer in osmynos.c). The namespace built and its objects
+  initialized (_INI, _STA), the machine left in the mode the firmware
+  gave it (no SCI nor events yet: mynos-gx3x.14.3); what was found in the
+  log: the tables, the devices, \_S5's values (power-off,
+  mynos-gx3x.14.4).
+
+  The batteries (mynos-gx3x.14.2): their methods read the embedded
+  controller (a laptop's: the Y11's _BST its fields B1RC, B1ST...), so
+  the EC's address space is ours to serve (its two ports, from its _CRS
+  or the ECDT: ACPI's protocol, read 0x80 and write 0x81). Each battery's
+  _BIX (or _BIF) and _BST, the AC adapter's _PSR, every 15 s, served as
+  "battery" (protocol battery/1) for the top bar:
+
+    status   (batteries, percent, state, ac, remaining, full, rate, unit)
+
+  state: _BST's bits (1 discharging, 2 charging, 4 critical); ac: 1 on
+  the mains, 0 not, -1 unknown; remaining, full, rate in unit's (0 mWh
+  and mW, 1 mAh and mA); percent -1 when not known. Without a battery
+  nothing is served and acpid ends; without ACPI (a Raspberry Pi, a PC
+  whose tables the kernel does not give) at once.
+*/
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <pthread.h>
+#include <mynos.h>
+#include <mynos_wire.h>
+
+#include "acpi.h"
+
+#define SERVICE "battery"
+#define PROTOCOL "battery/1"
+
+static int devices, shown;
+
+/* ---- what was found ---- */
+
+/* a device of the namespace: counted; its path and _HID logged, the
+   first 40 */
+static ACPI_STATUS one_device(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
+{
+  ACPI_DEVICE_INFO * info;
+  char path[128];
+  ACPI_BUFFER b = { sizeof path, path };
+  (void)level; (void)ctx; (void)ret;
+  devices++;
+  if (AcpiGetName(h, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
+  if (AcpiGetObjectInfo(h, &info) != AE_OK) return AE_OK;
+  if ((info->Valid & ACPI_VALID_HID) && shown < 40) {
+    ACPI_OBJECT sta;
+    ACPI_BUFFER sb = { sizeof sta, &sta };
+    int absent = AcpiEvaluateObjectTyped(h, "_STA", NULL, &sb, ACPI_TYPE_INTEGER) == AE_OK &&
+                 !(sta.Integer.Value & ACPI_STA_DEVICE_PRESENT);
+    shown++;
+    mynos_log("acpid:   %s %s%s\n", path, info->HardwareId.String, absent ? " (not present)" : "");
+  }
+  ACPI_FREE(info);
+  return AE_OK;
+}
+
+/* ---- the embedded controller: ACPI's EC protocol on its two ports ---- */
+
+#define EC_OBF 0x01                              /* (status: output full) */
+#define EC_IBF 0x02                              /* (input full) */
+static unsigned int ec_data, ec_cmd;              /* 0: none */
+static pthread_mutex_t ec_mx = PTHREAD_MUTEX_INITIALIZER;
+static int ec_errors;
+
+static UINT32 ec_status(void) { UINT32 v = 0xFF; AcpiOsReadPort(ec_cmd, &v, 8); return v; }
+
+/* until the status bit is as asked (set or clear), 100 ms at most */
+static int ec_wait(UINT32 bit, int set)
+{
+  int i;
+  for (i = 0; i < 2000; i++) {
+    if (!!(ec_status() & bit) == set) return 0;
+    if (i < 100) AcpiOsStall(10); else mynos_sleep(50);
+  }
+  return -1;
+}
+
+static int ec_read(UINT8 addr, UINT8 * out)
+{
+  UINT32 v;
+  if (ec_wait(EC_IBF, 0)) return -1;
+  AcpiOsWritePort(ec_cmd, 0x80, 8);
+  if (ec_wait(EC_IBF, 0)) return -1;
+  AcpiOsWritePort(ec_data, addr, 8);
+  if (ec_wait(EC_OBF, 1)) return -1;
+  AcpiOsReadPort(ec_data, &v, 8);
+  *out = (UINT8)v;
+  return 0;
+}
+
+static int ec_write(UINT8 addr, UINT8 value)
+{
+  if (ec_wait(EC_IBF, 0)) return -1;
+  AcpiOsWritePort(ec_cmd, 0x81, 8);
+  if (ec_wait(EC_IBF, 0)) return -1;
+  AcpiOsWritePort(ec_data, addr, 8);
+  if (ec_wait(EC_IBF, 0)) return -1;
+  AcpiOsWritePort(ec_data, value, 8);
+  return ec_wait(EC_IBF, 0);
+}
+
+/* AML's access to an EC field: a byte at a time, as wide as asked */
+static ACPI_STATUS ec_space(UINT32 function, ACPI_PHYSICAL_ADDRESS address, UINT32 bits, UINT64 * value,
+                            void * handler_ctx, void * region_ctx)
+{
+  UINT32 i, n = bits / 8;
+  int bad = 0;
+  (void)handler_ctx; (void)region_ctx;
+  if (!n || n > 8 || address + n > 0x100) return AE_BAD_PARAMETER;
+  pthread_mutex_lock(&ec_mx);
+  if ((function & ACPI_IO_MASK) == ACPI_READ) {
+    *value = 0;
+    for (i = 0; i < n && !bad; i++) {
+      UINT8 b;
+      if (ec_read((UINT8)(address + i), &b)) bad = 1;
+      else *value |= (UINT64)b << (8 * i);
+    }
+  } else
+    for (i = 0; i < n && !bad; i++)
+      if (ec_write((UINT8)(address + i), (UINT8)(*value >> (8 * i)))) bad = 1;
+  pthread_mutex_unlock(&ec_mx);
+  if (bad && ec_errors++ < 5)
+    mynos_log("acpid: the embedded controller did not answer (%s at %02llx, status %02x)\n",
+              (function & ACPI_IO_MASK) == ACPI_READ ? "read" : "write", (unsigned long long)address, ec_status());
+  return bad ? AE_TIME : AE_OK;
+}
+
+static ACPI_STATUS ec_setup(ACPI_HANDLE function, UINT32 op, void * handler_ctx, void ** region_ctx)
+{
+  (void)function; (void)handler_ctx;
+  *region_ctx = op == ACPI_REGION_DEACTIVATE ? NULL : handler_ctx;
+  return AE_OK;
+}
+
+/* the EC's ports: its _CRS's two I/O ranges, data then command */
+static int ec_ports_n;
+static ACPI_STATUS ec_resource(ACPI_RESOURCE * r, void * ctx)
+{
+  unsigned int port = 0;
+  (void)ctx;
+  if (r->Type == ACPI_RESOURCE_TYPE_IO) port = r->Data.Io.Minimum;
+  else if (r->Type == ACPI_RESOURCE_TYPE_FIXED_IO) port = r->Data.FixedIo.Address;
+  else return AE_OK;
+  if (ec_ports_n == 0) ec_data = port;
+  else if (ec_ports_n == 1) ec_cmd = port;
+  ec_ports_n++;
+  return AE_OK;
+}
+
+static ACPI_HANDLE ec_dev;
+static ACPI_STATUS found_ec(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
+{
+  (void)level; (void)ctx; (void)ret;
+  if (!ec_dev) ec_dev = h;
+  return AE_OK;
+}
+
+static void ec_start(void)
+{
+  ACPI_TABLE_ECDT * ecdt;
+  ACPI_STATUS s;
+  char path[128];
+  ACPI_BUFFER b = { sizeof path, path };
+  AcpiGetDevices("PNP0C09", found_ec, NULL, NULL);
+  if (ec_dev) AcpiWalkResources(ec_dev, METHOD_NAME__CRS, ec_resource, NULL);
+  if ((!ec_data || !ec_cmd) && AcpiGetTable(ACPI_SIG_ECDT, 1, (ACPI_TABLE_HEADER **)&ecdt) == AE_OK) {
+    ec_cmd = (unsigned int)ecdt->Control.Address;
+    ec_data = (unsigned int)ecdt->Data.Address;
+    if (!ec_dev) AcpiGetHandle(NULL, (const char *)ecdt->Id, &ec_dev);
+  }
+  if (!ec_dev || !ec_data || !ec_cmd) {
+    if (ec_dev) mynos_log("acpid: an embedded controller without its ports\n");
+    return;
+  }
+  if (AcpiGetName(ec_dev, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
+  /* (its _REG run here: the firmware told the EC is ours, ECAV on the Y11) */
+  s = AcpiInstallAddressSpaceHandler(ec_dev, ACPI_ADR_SPACE_EC, ec_space, ec_setup, NULL);
+  mynos_log("acpid: the embedded controller %s, ports %x (data) and %x (command), status %02x: %s\n", path,
+            ec_data, ec_cmd, ec_status(), s == AE_OK ? "served" : AcpiFormatException(s));
+}
+
+/* ---- the batteries and the AC adapter ---- */
+
+#define MAXBAT 4
+static ACPI_HANDLE bats[MAXBAT], acs[2];
+static int nbats, nacs;
+
+static ACPI_STATUS found(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
+{
+  char path[128];
+  ACPI_BUFFER b = { sizeof path, path };
+  int ac = ctx != NULL;
+  (void)level; (void)ret;
+  if (ac ? nacs >= 2 : nbats >= MAXBAT) return AE_OK;
+  if (ac) acs[nacs++] = h; else bats[nbats++] = h;
+  if (AcpiGetName(h, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
+  mynos_log("acpid: %s at %s\n", ac ? "an AC adapter" : "a battery", path);
+  return AE_OK;
+}
+
+struct status { int batteries, percent, state, ac, remaining, full, rate, unit; };
+static struct status st = { 0, -1, 0, -1, -1, -1, -1, -1 };
+static pthread_mutex_t st_mx = PTHREAD_MUTEX_INITIALIZER;
+
+static long long integer(ACPI_OBJECT * p, UINT32 i)
+{
+  if (i >= p->Package.Count || p->Package.Elements[i].Type != ACPI_TYPE_INTEGER) return -1;
+  if (p->Package.Elements[i].Integer.Value >= 0xFFFFFFFFULL) return -1;       /* (unknown) */
+  return (long long)p->Package.Elements[i].Integer.Value;
+}
+
+static int evaluate(ACPI_HANDLE h, const char * name, ACPI_BUFFER * b)
+{
+  b->Length = ACPI_ALLOCATE_BUFFER;
+  b->Pointer = NULL;
+  if (AcpiEvaluateObject(h, (char *)name, NULL, b) != AE_OK) return -1;
+  if (((ACPI_OBJECT *)b->Pointer)->Type != ACPI_TYPE_PACKAGE) { ACPI_FREE(b->Pointer); return -1; }
+  return 0;
+}
+
+/* each battery's figures now (the full charge once: _BIX/_BIF) */
+static void measure(void)
+{
+  static long long full[MAXBAT], unit[MAXBAT] = { -1, -1, -1, -1 };
+  struct status n = { 0, -1, 0, -1, 0, 0, 0, -1 };
+  int i, known = 0;
+  for (i = 0; i < nbats; i++) {
+    ACPI_OBJECT o;
+    ACPI_BUFFER sb = { sizeof o, &o }, b;
+    if (AcpiEvaluateObjectTyped(bats[i], "_STA", NULL, &sb, ACPI_TYPE_INTEGER) == AE_OK && !(o.Integer.Value & 0x10))
+      continue;                                  /* (bit 4: a battery is in) */
+    n.batteries++;
+    if (unit[i] < 0 || full[i] <= 0) {
+      if (evaluate(bats[i], "_BIX", &b) == 0) {  /* ACPI 4: revision first */
+        unit[i] = integer(b.Pointer, 1);
+        full[i] = integer(b.Pointer, 3);
+        if (full[i] <= 0) full[i] = integer(b.Pointer, 2);
+        ACPI_FREE(b.Pointer);
+      } else if (evaluate(bats[i], "_BIF", &b) == 0) {
+        unit[i] = integer(b.Pointer, 0);
+        full[i] = integer(b.Pointer, 2);
+        if (full[i] <= 0) full[i] = integer(b.Pointer, 1);
+        ACPI_FREE(b.Pointer);
+      }
+    }
+    if (evaluate(bats[i], "_BST", &b) == 0) {
+      long long state = integer(b.Pointer, 0), rate = integer(b.Pointer, 1), left = integer(b.Pointer, 2);
+      ACPI_FREE(b.Pointer);
+      if (state >= 0) n.state |= (int)state;
+      if (left >= 0 && full[i] > 0) {
+        n.remaining += (int)left;
+        n.full += (int)full[i];
+        known = 1;
+      }
+      if (rate > 0) n.rate += (int)rate;
+      n.unit = (int)unit[i];
+    }
+  }
+  if (known && n.full > 0) {
+    n.percent = (int)(100LL * n.remaining / n.full);
+    if (n.percent > 100) n.percent = 100;
+  } else
+    n.remaining = n.full = -1;
+  for (i = 0; i < nacs; i++) {
+    ACPI_OBJECT o;
+    ACPI_BUFFER b = { sizeof o, &o };
+    if (AcpiEvaluateObjectTyped(acs[i], "_PSR", NULL, &b, ACPI_TYPE_INTEGER) == AE_OK)
+      n.ac = n.ac == 1 || o.Integer.Value ? 1 : 0;
+  }
+  pthread_mutex_lock(&st_mx);
+  if (n.batteries != st.batteries || n.ac != st.ac || (n.state & 3) != (st.state & 3) || (n.state & 4) != (st.state & 4) ||
+      (n.percent >= 0) != (st.percent >= 0))
+    mynos_log("acpid: battery %d%%, %s%s; %s (%d of %d %s, rate %d)\n", n.percent,
+              n.state & 2 ? "charging" : n.state & 1 ? "discharging" : "neither charging nor discharging",
+              n.state & 4 ? ", critical" : "", n.ac == 1 ? "on the mains" : n.ac == 0 ? "not on the mains" : "the mains not known",
+              n.remaining, n.full, n.unit == 1 ? "mAh" : n.unit == 0 ? "mWh" : "units", n.rate);
+  st = n;
+  pthread_mutex_unlock(&st_mx);
+}
+
+static void * poll_thread(void * arg)
+{
+  (void)arg;
+  for (;;) {
+    mynos_sleep(15000000);
+    measure();
+  }
+  return NULL;
+}
+
+/* ---- the service ---- */
+
+static const wire_request_doc docs[] = {
+  { 1, "status", "U",
+    "(batteries:I,percent:I,state:I,ac:I,remaining:I,full:I,rate:I,unit:I)",
+    "The batteries in, the charge (percent, -1 unknown), the state (bits: 1 discharging, 2 "
+    "charging, 4 critical), on the mains (1, 0 not, -1 unknown); the charge left and full, the "
+    "rate, in unit's (0 mWh and mW, 1 mAh and mA): -1 unknown. From the firmware's ACPI, "
+    "every 15 s." },
+};
+
+static void serve(int port)
+{
+  for (;;) {
+    int ch = mynos_listenPort(port);
+    mynos_msg_t * msg;
+    wire_reader r;
+    wire_writer w;
+    const char * id;
+    unsigned int idlen;
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &msg, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    wire_writer_init(&w);
+    wire_reader_init(&r, msg->start, msg->size);
+    id = wire_get_string(&r, &idlen);
+    if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen) && wire_at_end(&r))
+      wire_reply_description(&w, PROTOCOL, "A laptop's batteries and its AC adapter (acpid, ACPI).",
+                             docs, sizeof docs / sizeof docs[0]);
+    else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen) &&
+             wire_get_int(&r) == 0 && wire_at_end(&r) && !r.error) {
+      struct status s;
+      pthread_mutex_lock(&st_mx);
+      s = st;
+      pthread_mutex_unlock(&st_mx);
+      wire_reply_ok(&w);
+      wire_put_int(&w, s.batteries);
+      wire_put_int(&w, s.percent);
+      wire_put_int(&w, s.state);
+      wire_put_int(&w, s.ac);
+      wire_put_int(&w, s.remaining);
+      wire_put_int(&w, s.full);
+      wire_put_int(&w, s.rate);
+      wire_put_int(&w, s.unit);
+    } else
+      wire_reply_error(&w, "invalid: " SERVICE " speaks " PROTOCOL);
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&msg);
+    mynos_freeChannel(ch);
+  }
+}
+
+int main(void)
+{
+  ACPI_STATUS s;
+  ACPI_BUFFER b = { ACPI_ALLOCATE_BUFFER, NULL };
+  UINT32 i, sci = 0;
+  int port;
+  pthread_t t;
+#if !defined __x86_64__ && !defined __i386__
+  return 0;                                     /* (no ACPI here) */
+#endif
+  if ((s = AcpiInitializeSubsystem()) != AE_OK) {
+    mynos_log("acpid: ACPICA not started (%s)\n", AcpiFormatException(s));
+    return 1;
+  }
+  if ((s = AcpiInitializeTables(NULL, 32, FALSE)) != AE_OK) {
+    mynos_log("acpid: no ACPI tables (%s)\n", AcpiFormatException(s));
+    return 0;
+  }
+  for (i = 0;; i++) {
+    ACPI_TABLE_HEADER * h;
+    if (AcpiGetTableByIndex(i, &h) != AE_OK) break;
+    mynos_log("acpid: table %.4s, %u bytes, revision %u, %.6s %.8s\n", h->Signature, h->Length, h->Revision,
+              h->OemId, h->OemTableId);
+  }
+  if ((s = AcpiLoadTables()) != AE_OK) {
+    mynos_log("acpid: the tables not loaded (%s)\n", AcpiFormatException(s));
+    return 1;
+  }
+  /* the machine in the mode the firmware left it: no SCI, no events yet
+     (mynos-gx3x.14.3) */
+  if ((s = AcpiEnableSubsystem(ACPI_NO_ACPI_ENABLE | ACPI_NO_EVENT_INIT | ACPI_NO_HANDLER_INIT)) != AE_OK)
+    mynos_log("acpid: AcpiEnableSubsystem: %s\n", AcpiFormatException(s));
+  AcpiReadBitRegister(ACPI_BITREG_SCI_ENABLE, &sci);
+  mynos_log("acpid: the firmware's mode: %s\n", sci ? "ACPI (SCI_EN set)" : "legacy (SCI_EN clear: the firmware's SMM may use the EC too)");
+  ec_start();
+  if ((s = AcpiInitializeObjects(ACPI_FULL_INITIALIZATION)) != AE_OK)
+    mynos_log("acpid: AcpiInitializeObjects: %s\n", AcpiFormatException(s));
+  AcpiWalkNamespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX, one_device, NULL, NULL, NULL);
+  mynos_log("acpid: %d devices in the namespace (%d with a _HID shown)\n", devices, shown);
+  if ((s = AcpiEvaluateObject(NULL, "\\_S5", NULL, &b)) == AE_OK) {
+    ACPI_OBJECT * o = b.Pointer;
+    if (o->Type == ACPI_TYPE_PACKAGE && o->Package.Count >= 2 && o->Package.Elements[0].Type == ACPI_TYPE_INTEGER &&
+        o->Package.Elements[1].Type == ACPI_TYPE_INTEGER)
+      mynos_log("acpid: \\_S5: SLP_TYPa %llu, SLP_TYPb %llu\n",
+                (unsigned long long)o->Package.Elements[0].Integer.Value,
+                (unsigned long long)o->Package.Elements[1].Integer.Value);
+    ACPI_FREE(b.Pointer);
+  } else
+    mynos_log("acpid: \\_S5: %s\n", AcpiFormatException(s));
+  AcpiGetDevices("PNP0C0A", found, NULL, NULL);
+  AcpiGetDevices("ACPI0003", found, "ac", NULL);
+  if (!nbats) return 0;                          /* (nothing to serve yet) */
+  measure();
+  port = mynos_registryRegister(SERVICE);
+  if (port < 0) { mynos_log("acpid: cannot register (%d)\n", port); return 1; }
+  pthread_create(&t, NULL, poll_thread, NULL);
+  serve(port);
+  return 0;
+}

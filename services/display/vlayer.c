@@ -30,6 +30,8 @@ void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh
 
 void vl_commit(void) { if (in_use) in_use->commit(); }
 
+int vl_has_capture(void) { return in_use && in_use->capture; }
+
 int vl_capture(unsigned long phys, int pitch)
 {
   return in_use && in_use->capture ? in_use->capture(phys, pitch) : -1;

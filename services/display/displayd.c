@@ -832,8 +832,17 @@ static int net_open = 0, net_refresh = 0;
 static int net_wifi(void);
 #define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
-#define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
-#define REM_X (NET_X - REM_W)
+/* the battery (acpid's "battery": a laptop's, mynos-gx3x.14.2), left of
+   the network, when there is one: its charge drawn in an outline, the
+   percentage, a flash while it charges; amber at 20%, red at 10% unless
+   it charges. Asked by the network's thread every 15 s */
+struct batinfo { int batteries, percent, state, ac; };
+static struct batinfo bat;               /* under lock */
+#define BAT_W (bat.batteries > 0 ? 64 : 0)
+#define BAT_X (NET_X - BAT_W)
+#define BAT_CHANGED() compose(BAT_X, 0, BAT_X + BAT_W, TOP)
+#define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the battery */
+#define REM_X (BAT_X - REM_W)
 /* the processes that say this machine's services are being called from
    another machine (ipcd: doc/decisions/remote-ipc.md): IPC in the bar */
 #define MAXIPC 4
@@ -887,6 +896,34 @@ static int net_bars(void)
 {
   int r = net.rssi;
   return !r || r >= -55 ? 4 : r >= -65 ? 3 : r >= -75 ? 2 : 1;
+}
+
+/* the battery's icon: an outline 18 x 10 with its nub, filled to the
+   charge; a flash over it while it charges; the percentage beside it */
+static void draw_bat_icon(void)
+{
+  int x = BAT_X + 6, w, charging = (bat.state & 2) != 0;
+  unsigned int c = C_BAR_TEXT;
+  char v[8];
+  if (bat.batteries <= 0) return;
+  if (!charging && bat.percent >= 0 && bat.percent <= 10) c = 0xE06C6C;
+  else if (!charging && bat.percent >= 0 && bat.percent <= 20) c = 0xE8B04A;
+  fill(x, 7, x + 18, 8, c);                      /* the outline */
+  fill(x, 16, x + 18, 17, c);
+  fill(x, 7, x + 1, 17, c);
+  fill(x + 17, 7, x + 18, 17, c);
+  fill(x + 18, 10, x + 20, 14, c);               /* its nub */
+  w = bat.percent >= 0 ? (14 * bat.percent + 50) / 100 : 0;
+  if (w > 0) fill(x + 2, 9, x + 2 + w, 15, c);
+  if (charging) {                                /* a flash, dark on the fill */
+    unsigned int f = w >= 9 ? C_BAR : C_BAR_TEXT;
+    fill(x + 9, 8, x + 11, 12, f);
+    fill(x + 7, 11, x + 12, 13, f);
+    fill(x + 8, 12, x + 10, 16, f);
+  }
+  if (bat.percent >= 0) snprintf(v, sizeof v, "%d%%", bat.percent);
+  else snprintf(v, sizeof v, "?");
+  text(x + 24, 4, v, 4, c, 0);
 }
 
 /* the icon: Wi-Fi's bars, or a cable's three nodes; light on the
@@ -1055,6 +1092,7 @@ static void draw_desktop(void)
     text(VOL_X + 26, 4, v, 4, c, 0);
   }
   draw_net_icon();
+  draw_bat_icon();
   if (viewers_open()) {                /* the screen is read, or driven, from elsewhere */
     int v = viewers_open();
     fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
@@ -1160,13 +1198,32 @@ static int ask_case(const char * service, const char * proto, int kind, const ch
 
 static void * net_thread(void * arg)
 {
-  long last_check = -100000;
+  long last_check = -100000, last_bat = -100000;
   (void)arg;
   for (;;) {
     struct netinfo n;
     mynos_msg_t * m;
     wire_reader r;
     int i, refresh;
+    if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
+      struct batinfo b = { 0, -1, 0, -1 };
+      last_bat = now_ms();
+      if (ask_case("battery", "battery/1", 0, NULL, 1000, &m, &r) == 0) {
+        b.batteries = (int)wire_get_int(&r);
+        b.percent = (int)wire_get_int(&r);
+        b.state = (int)wire_get_int(&r);
+        b.ac = (int)wire_get_int(&r);
+        if (r.error) b.batteries = 0;
+        mynos_freeMsg(&m);
+      }
+      pthread_mutex_lock(&lock);
+      if (memcmp(&b, &bat, sizeof b)) {
+        int moved = (b.batteries > 0) != (bat.batteries > 0);
+        bat = b;
+        if (moved) BAR_CHANGED(); else BAT_CHANGED();
+      }
+      pthread_mutex_unlock(&lock);
+    }
     memset(&n, 0, sizeof n);
     n.link = 1;
     if (ask_case("net", "net/1", 0, NULL, 2000, &m, &r) == 0) {   /* config */
@@ -1351,6 +1408,78 @@ static void video_drop(int i, const char * why)
   memset(v->set, 0, sizeof v->set);
   vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
   vl_commit();
+}
+
+/* a pool's picture's plane: its address in displayd's map of the pool
+   (from the controller's physical one), or NULL */
+static const unsigned char * pool_plane(const struct vlayer * v, unsigned long phys)
+{
+  int k;
+  for (k = 0; k < VL_POOLS; k++)
+    if (v->pool[k] && phys >= v->pool_phys[k] && phys < v->pool_phys[k] + v->pool_bytes[k])
+      return v->pool[k] + (phys - v->pool_phys[k]);
+  return NULL;
+}
+
+/* a viewer's rectangle (x, y, fw x fh of the screen, in rect): its holes
+   painted from the layers' pictures, converted here (a controller with no
+   writeback: Intel's planes; mynos-lm9z.11.3's software side). The
+   nearest sample, the picture's colours (BT.601 or 709, limited or full
+   range); only while a viewer asks, never for the screen itself */
+static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
+{
+  /* 1024ths: the Y gain; Cr to R, Cb to G, Cr to G, Cb to B */
+  static const int k[4][5] = {
+    { 1192, 1634, 401, 832, 2066 },              /* BT.601, limited */
+    { 1192, 1836, 218, 546, 2163 },              /* BT.709, limited */
+    { 1024, 1436, 352, 731, 1815 },              /* BT.601, full */
+    { 1024, 1613, 192, 479, 1900 },              /* BT.709, full */
+  };
+  int i;
+  for (i = 0; i < VL_LAYERS; i++) {
+    const struct vlayer * v = &vls[i];
+    const unsigned char * py, * pu, * pv;
+    int ys, cs, step, pw, ph, rx0, ry0, rw, rh, cx0, cy0, cx1, cy1, row, col, c;
+    const int * m;
+    if (!v->used || !v->set[0] || v->set[4] <= 0 || v->set[5] <= 0) continue;
+    if (v->slot == VL_AT) {                      /* (a pool's: three planes) */
+      if (!(py = pool_plane(v, v->at.plane[0])) || !(pu = pool_plane(v, v->at.plane[1])) ||
+          !(pv = pool_plane(v, v->at.plane[2]))) continue;
+      ys = v->at.pitch[0]; cs = v->at.pitch[1]; step = 1; pw = v->at.width; ph = v->at.height;
+    } else if (v->frames && v->slot >= 0 && v->slot < v->slots) {
+      const unsigned char * f = v->frames + (unsigned long)v->slot * v->frame;
+      py = f; ys = v->pitch; pw = v->pw; ph = v->ph;
+      if (vl_layout() == VL_NV12) {
+        pu = f + (((unsigned long)v->pitch * v->ph + 4095) & ~4095UL); pv = pu + 1; cs = v->pitch; step = 2;
+      } else {
+        pu = f + (unsigned long)v->pitch * v->ph; pv = pu + (unsigned long)(v->pitch / 2) * (v->ph / 2);
+        cs = v->pitch / 2; step = 1;
+      }
+    } else continue;
+    if (pw <= 0 || ph <= 0) continue;
+    c = v->colours;
+    m = k[(c == 1 || c == 2 || c == 4 || c == 5 ? 1 : 0) + (c >= 3 ? 2 : 0)];
+    rx0 = v->set[2]; ry0 = v->set[3]; rw = v->set[4]; rh = v->set[5];
+    cx0 = rx0 > x ? rx0 : x; cy0 = ry0 > y ? ry0 : y;
+    cx1 = rx0 + rw < x + fw ? rx0 + rw : x + fw; cy1 = ry0 + rh < y + fh ? ry0 + rh : y + fh;
+    for (row = cy0; row < cy1; row++) {
+      int sy = (int)((long long)(row - ry0) * ph / rh);
+      const unsigned int * b = back + (unsigned long)row * W;
+      unsigned int * d = rect + (unsigned long)(row - y) * fw - x;
+      const unsigned char * yl = py + (unsigned long)sy * ys, * ul = pu + (unsigned long)(sy / 2) * cs,
+                          * vl = pv + (unsigned long)(sy / 2) * cs;
+      for (col = cx0; col < cx1; col++) {
+        int sx, Y, U, V, r, g, bl;
+        if (b[col] != HOLE) continue;
+        sx = (int)((long long)(col - rx0) * pw / rw);
+        Y = (yl[sx] - (c >= 3 ? 0 : 16)) * m[0];
+        U = ul[(sx / 2) * step] - 128; V = vl[(sx / 2) * step] - 128;
+        r = (Y + m[1] * V) >> 10; g = (Y - m[2] * U - m[3] * V) >> 10; bl = (Y + m[4] * U) >> 10;
+        r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+        d[col] = (unsigned)r << 16 | (unsigned)g << 8 | (unsigned)bl;
+      }
+    }
+  }
 }
 
 /* a new picture of a layer's: its rectangle changed, for the viewers
@@ -3512,12 +3641,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         static int cap_w, cap_h, cap_ok;
         static long cap_ms = -1000;
         long t = now_ms();
-        if (!cap || cap_w != W || cap_h != H) {
+        if (vl_has_capture() && (!cap || cap_w != W || cap_h != H)) {
           cap = mynos_dmaAlloc(((W * H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &cap_phys);
           cap_w = W; cap_h = H; cap_ms = -1000;
         }
         if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
-        if (cap && cap_ok)
+        if (!cap || !cap_ok) video_fill(rect, x, y, fw, fh);   /* (no writeback: converted here) */
+        else
           for (row = 0; row < fh; row++) {
             unsigned int * d = rect + row * fw;
             const unsigned int * b = back + (y + row) * W + x, * c = cap + (y + row) * W + x;
