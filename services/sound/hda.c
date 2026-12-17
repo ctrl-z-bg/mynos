@@ -553,6 +553,59 @@ static void report(const char * when)
   }
 }
 
+/* every widget's state in the log, a line each: power, a pin's control,
+   EAPD and selection, a converter's stream, the amplifiers (out L/R, each
+   input's L) */
+static void dump_widgets(const char * when)
+{
+  char line[300];
+  int k, i, at;
+  mynos_log("soundd: HD Audio widgets %s:\n", when);
+  for (k = 0; k < wcount; k++) {
+    struct w * x = &wd[k];
+    int nid = wfirst + k;
+    at = snprintf(line, sizeof line, "soundd:   %02x t%d D%u", nid, x->type, verb(nid, 0xF05, 0) & 0xF);
+    if (x->type == 4) at += snprintf(line + at, sizeof line - at, " ctl %02x eapd %x", verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF);
+    if (x->nconn > 1) at += snprintf(line + at, sizeof line - at, " sel %x", verb(nid, 0xF01, 0) & 0xFF);
+    if (x->type == 0) at += snprintf(line + at, sizeof line - at, " stream %02x", verb(nid, 0xF06, 0) & 0xFF);
+    if (x->caps & 4) at += snprintf(line + at, sizeof line - at, " out %02x/%02x", verb(nid, 0xB, 0xA000) & 0xFF, verb(nid, 0xB, 0x8000) & 0xFF);
+    if (x->caps & 2)
+      for (i = 0; i < (x->nconn ? x->nconn : 1) && at < (int)sizeof line - 12; i++)
+        at += snprintf(line + at, sizeof line - at, " in%d %02x", i, verb(nid, 0xB, 0x2000 | (unsigned int)i) & 0xFF);
+    mynos_log("%s\n", line);
+  }
+}
+
+/* a test of the codec's settings: /etc/hda-verbs, lines of "node verb
+   payload" in hex (a 4-bit verb such as 3, the amplifiers, takes 16 bits
+   of payload; '#' a comment), looked at every 2 s; when it changes, its
+   verbs sent once and the widgets logged at the next sound. Also sent
+   again after the codec is set up anew */
+static unsigned int verbs_sum;
+static int dumped;
+static void verbs_file(void)
+{
+  char buf[2048];
+  unsigned int sum = 5381, nid, v, pl;
+  size_t n = 0, i;
+  int sent = 0;
+  char * p;
+  FILE * f = fopen("/etc/hda-verbs", "r");
+  if (!f) return;
+  n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = 0;
+  for (i = 0; i < n; i++) sum = sum * 33 + (unsigned char)buf[i];
+  if (sum == verbs_sum) return;
+  verbs_sum = sum;
+  for (p = buf; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : p) {
+    if (*p == '#' || *p == '\n') continue;
+    if (sscanf(p, "%x %x %x", &nid, &v, &pl) == 3 && nid < 0x100 && v < 0x1000) { verb((int)nid, v, pl); sent++; }
+  }
+  mynos_log("soundd: /etc/hda-verbs (%08x): %d verbs sent\n", sum, sent);
+  dumped = 0;
+}
+
 void hda_tick(void)
 {
   static int ticks, plugged = -1, reports;
@@ -572,11 +625,14 @@ void hda_tick(void)
     }
     stream_start();
     plugged = -1;
+    verbs_sum = 0;
   }
   if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */
     reports++;
     report(reports == 1 ? "at 2 s" : "at 30 s");
   }
+  if (ticks % 200 == 1) verbs_file();
+  if (peak && !dumped) { dumped = 1; dump_widgets("while sound goes out"); }
   if (peak && ticks % 500 == 1) {               /* (every 5 s: sound went out, how loud) */
     mynos_log("soundd: HD Audio: sound out in the last 5 s, peak %d\n", peak);
     peak = 0;
