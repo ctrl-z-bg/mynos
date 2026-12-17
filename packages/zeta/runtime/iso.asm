@@ -177,9 +177,14 @@ zi_block:
 ;@if ZIRBUF
 ;@deps zi_rvars
 ;@endif
+;@if ZIDARK
+;@ram zi_attr 1
+;@endif
 ; A = a room: the screen cleared, the room's colours, its blocks drawn
 ; from the back (cx + cy, then cz from the floor up): each in front of
-; what is behind it. A = 255: the room the game built (zi_set)
+; what is behind it. A = 255: the room the game built (zi_set). ZIDARK
+; (world … dark): its colours zi_attr's, the game's (0: a dark room, its
+; light the game's)
 zi_draw:
 ;@if ZIRBUF
     cp 255
@@ -207,7 +212,12 @@ zi_draw:
     ld hl,0x5800            ; the room's colours
     ld de,0x5801
     ld bc,767
+;@if ZIDARK
+    ld a,(zi_attr)
+    ld (hl),a
+;@else
     ld (hl),ZI_ATTR
+;@endif
     ldir
     xor a
     ld (zi_s),a

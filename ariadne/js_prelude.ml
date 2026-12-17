@@ -29,7 +29,7 @@ let source = {js|
     $abortNavigation = privateName("__abortNavigation"), $ac = privateName("__ac"),
     $activation = privateName("__activation"), $adopted = privateName("__adopted"),
     $adoptedChanged = privateName("__adoptedChanged"), $again = privateName("__again"), $all = privateName("__all"),
-    $anchors = privateName("__anchors"), $anim = privateName("__anim"),
+    $anchors = privateName("__anchors"), $applets = privateName("__applets"), $anim = privateName("__anim"),
     $applyPendingRate = privateName("__applyPendingRate"), $args = privateName("__args"),
     $aria = privateName("__aria"), $ariadneActivate = privateName("__ariadneActivate"),
     $ariadneActivateOne = privateName("__ariadneActivateOne"),
@@ -6175,6 +6175,17 @@ let source = {js|
       let get, set = function (v) { this.setAttribute(a, v); };
       switch (kind) {
         case "s": get = function () { const v = this.getAttribute(a); return v === null ? (def ?? "") : v; }; break;
+        // (a [LegacyNullToEmptyString] one: null set as "")
+        case "sn": get = function () { const v = this.getAttribute(a); return v === null ? "" : v; };
+          set = function (v) { this.setAttribute(a, v === null ? "" : v); }; break;
+        // (an unsigned long: the rules for parsing non-negative integers,
+        // 0 to 2147483647, else its default; set past that range, the
+        // default set)
+        case "un": get = function () {
+          const m = /^[\t\n\f\r ]*\+?(\d+)/.exec(this.getAttribute(a) || "");
+          const v = m ? Number(m[1]) : NaN;
+          return v >= 0 && v <= 2147483647 ? v : (def ?? 0);
+        }; set = function (v) { let n = Number(v) >>> 0; if (n > 2147483647) n = def ?? 0; this.setAttribute(a, String(n)); }; break;
         case "u": get = function () {
           const v = this.getAttribute(a);
           if (v === null) return def === "document" ? g.location.href : "";
@@ -6784,6 +6795,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
+    if (s.lazyResume) { s.lazyResume = null; lazyStop(el); }
     s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
@@ -6814,7 +6826,8 @@ let source = {js|
   const mediaSelect = (el) => {
     const s = mediaOf(el), gen = s.gen;
     s.network = 3;
-    mediaDelay(el, true);
+    // (its step 4: the load event delayed by an eager one only)
+    if (!willLazyLoad(el)) mediaDelay(el, true);
     // (awaiting a stable state)
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
@@ -6923,7 +6936,8 @@ let source = {js|
       // a node after the pointer now: the next candidate looked for
       if (mediaAfterPointer(el, s.pointer) !== null) {
         s.waitSource = null; s.network = 2;
-        mediaDelay(el, true);
+        // (the resource selection's step 24: an eager one's load event delayed)
+        if (!willLazyLoad(el)) mediaDelay(el, true);
         mediaSources(el, s.gen);
       }
     } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
@@ -6951,8 +6965,40 @@ let source = {js|
     const v = (el.getAttribute("preload") || "").toLowerCase();
     return v === "none" ? "none" : v === "metadata" ? "metadata" : el.hasAttribute("preload") ? "auto" : "metadata";
   };
-  const mediaFetch = (el, url, hint, fail) => {
+  // ---- lazy loading (the HTML Standard's, for media elements): the will
+  // lazy load element steps (scripting is enabled here); the document's
+  // lazy load intersection observer, its scroll margin ours (200px); an
+  // element's lazy load resumption steps, run when it is about to be in
+  // view (an audio without controls, a display: none one: never), when
+  // it is played, or its loading set to eager
+  const $lazyIO = privateName("__lazyIO");
+  const willLazyLoad = el => String(el.getAttribute("loading") || "").toLowerCase() === "lazy";
+  const lazyObserve = el => {
+    const doc = el.ownerDocument;
+    let io = doc[$lazyIO];
+    if (!io) io = doc[$lazyIO] = new g.IntersectionObserver(entries => {
+      for (const e of entries) if (e.isIntersecting && mediaOf(e.target).lazyResume) lazyResume(e.target);
+    }, { scrollMargin: "200px" });
+    io.observe(el);
+  };
+  const lazyStop = el => { const io = el.ownerDocument && el.ownerDocument[$lazyIO]; if (io) io.unobserve(el); };
+  const lazyResume = el => {
+    const s = mediaOf(el), f = s.lazyResume;
+    if (!f) return;
+    s.lazyResume = null;
+    lazyStop(el);
+    f();
+  };
+  // the resource fetch algorithm ([resumed]: from its step "Let mode be
+  // remote", a lazy one's resumption)
+  const mediaFetch = (el, url, hint, fail, resumed) => {
     const s = mediaOf(el), gen = s.gen;
+    // (its step 1: lazy, the rest of it waits; the load event not delayed)
+    if (!resumed && willLazyLoad(el)) {
+      s.lazyResume = () => { if (s.gen === gen) mediaFetch(el, url, hint, fail, true); };
+      lazyObserve(el);
+      return;
+    }
     // (a MediaSource's object URL: attached, nothing fetched)
     const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
     if (ms) { mseAttach(el, ms, fail); return; }
@@ -6963,7 +7009,7 @@ let source = {js|
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
-      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail, true); };
       return;
     }
     s.waitNone = null;
@@ -7208,12 +7254,16 @@ let source = {js|
     }
   };
   Object.assign(media.prototype, {
-    load() { mediaLoad(this); },
+    // (its lazy load resumption steps: the load algorithm that follows
+    // aborts them at once; dropped)
+    load() { const s = mediaOf(this); if (s.lazyResume) { s.lazyResume = null; lazyStop(this); } mediaLoad(this); },
     canPlayType(type) { return D("mediaCanPlay", String(type))[0] || ""; },
     play() {
       const el = this, s = mediaOf(el);
       if (!mediaAllowed(el)) return Promise.reject(new g.DOMException("play() is not allowed: the user has not used the page yet.", "NotAllowedError"));
       if (s.error && s.error.code === 4) return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+      // (lazy, waiting: it loads now)
+      lazyResume(el);
       let resolve, reject;
       const p = new Promise((a, b) => { resolve = a; reject = b; });
       s.promises.push({ resolve, reject });
@@ -8438,6 +8488,8 @@ let source = {js|
         try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
         s.srcSeen = true; mediaLoad(el);
       }
+      // (loading no longer lazy: a lazy one's waiting steps run)
+      if (ns === "" && name === "loading" && !willLazyLoad(el)) lazyResume(el);
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
@@ -10290,6 +10342,69 @@ let source = {js|
        ["HTMLSlotElement", ["SLOT"]], ["HTMLTableCaptionElement", ["CAPTION"]], ["HTMLTableColElement", ["COL", "COLGROUP"]],
        ["HTMLUnknownElement", []]])
     iface(n, tags);
+  // ---- the HTML Standard's obsolete features (16.3), as its IDL still
+  // has them: the obsolete elements' interfaces, and the old attributes
+  // of the others, reflected (their effects, where Ariadne's rendering has
+  // them, its own; a marquee does not move) ----
+  iface("HTMLDirectoryElement", ["DIR"], [["compact", "b"]]);
+  iface("HTMLFontElement", ["FONT"], [["color", "sn"], ["face", "s"], ["size", "s"]]);
+  iface("HTMLFrameSetElement", ["FRAMESET"], [["cols", "s"], ["rows", "s"]]);
+  const frameEl = iface("HTMLFrameElement", ["FRAME"], [["name", "s"], ["scrolling", "s"], ["src", "u"], ["frameBorder", "s", "frameborder"],
+    ["longDesc", "u", "longdesc"], ["noResize", "b", "noresize"], ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]]);
+  // (a frame shows no document here)
+  Object.defineProperties(frameEl.prototype, {
+    contentDocument: { configurable: true, enumerable: true, get() { return null; } },
+    contentWindow: { configurable: true, enumerable: true, get() { return null; } } });
+  const marqueeEl = iface("HTMLMarqueeElement", ["MARQUEE"], [["behavior", "s"], ["bgColor", "s", "bgcolor"], ["direction", "s"],
+    ["height", "s"], ["hspace", "un"], ["scrollAmount", "un", "scrollamount", 6], ["scrollDelay", "un", "scrolldelay", 85],
+    ["trueSpeed", "b", "truespeed"], ["vspace", "un"], ["width", "s"]]);
+  // (loop: its attribute as an integer, -1 for none, 0, or less than -1;
+  // set: -1 or more than 0, else IndexSizeError)
+  Object.defineProperty(marqueeEl.prototype, "loop", { configurable: true, enumerable: true,
+    get() { const v = parseInt(this.getAttribute("loop"), 10); return isNaN(v) || v === 0 || v < -1 ? -1 : v; },
+    set(v) { v = Math.trunc(Number(v)) | 0; if (v !== -1 && v <= 0) throw new g.DOMException("loop: -1 or more than 0", "IndexSizeError"); this.setAttribute("loop", String(v)); } });
+  Object.assign(marqueeEl.prototype, { start() {}, stop() {} });
+  iface("HTMLParamElement", ["PARAM"], [["name", "s"], ["value", "s"], ["type", "s"], ["valueType", "s", "valuetype"]]);
+  const obsoleteAttributes = {
+    HTMLAnchorElement: [["coords", "s"], ["charset", "s"], ["name", "s"], ["rev", "s"], ["shape", "s"]],
+    HTMLAreaElement: [["noHref", "b", "nohref"]],
+    HTMLBodyElement: [["text", "sn"], ["link", "sn"], ["vLink", "sn", "vlink"], ["aLink", "sn", "alink"], ["bgColor", "sn", "bgcolor"], ["background", "s"]],
+    HTMLBRElement: [["clear", "s"]],
+    HTMLTableCaptionElement: [["align", "s"]],
+    HTMLTableColElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["width", "s"]],
+    HTMLDivElement: [["align", "s"]],
+    HTMLDListElement: [["compact", "b"]],
+    HTMLEmbedElement: [["align", "s"], ["name", "s"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLHeadingElement: [["align", "s"]],
+    HTMLHRElement: [["align", "s"], ["color", "s"], ["noShade", "b", "noshade"], ["size", "s"], ["width", "s"]],
+    HTMLHtmlElement: [["version", "s"]],
+    HTMLIFrameElement: [["align", "s"], ["scrolling", "s"], ["frameBorder", "s", "frameborder"], ["longDesc", "u", "longdesc"],
+                        ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]],
+    HTMLImageElement: [["name", "s"], ["lowsrc", "u"], ["align", "s"], ["hspace", "un"], ["vspace", "un"], ["longDesc", "u", "longdesc"], ["border", "sn"]],
+    HTMLInputElement: [["align", "s"], ["useMap", "s", "usemap"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLLegendElement: [["align", "s"]],
+    HTMLLIElement: [["type", "s"]],
+    HTMLLinkElement: [["charset", "s"], ["rev", "s"], ["target", "s"]],
+    HTMLMenuElement: [["compact", "b"]],
+    HTMLMetaElement: [["scheme", "s"]],
+    HTMLObjectElement: [["align", "s"], ["archive", "s"], ["code", "s"], ["declare", "b"], ["hspace", "un"], ["standby", "s"], ["vspace", "un"],
+                        ["codeBase", "u", "codebase"], ["codeType", "s", "codetype"], ["useMap", "s", "usemap"], ["border", "sn"]],
+    HTMLOListElement: [["compact", "b"]],
+    HTMLParagraphElement: [["align", "s"]],
+    HTMLPreElement: [["width", "n"]],
+    HTMLStyleElement: [["type", "s"]],
+    HTMLScriptElement: [["charset", "s"], ["event", "s"], ["htmlFor", "s", "for"]],
+    HTMLTableElement: [["align", "s"], ["border", "s"], ["frame", "s"], ["rules", "s"], ["summary", "s"], ["width", "s"],
+                       ["bgColor", "sn", "bgcolor"], ["cellPadding", "sn", "cellpadding"], ["cellSpacing", "sn", "cellspacing"]],
+    HTMLTableSectionElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"]],
+    HTMLTableCellElement: [["align", "s"], ["axis", "s"], ["height", "s"], ["width", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"],
+                           ["noWrap", "b", "nowrap"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLTableRowElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLUListElement: [["compact", "b"], ["type", "s"]],
+  };
+  // (those an interface has already, as its own, kept)
+  for (const [n, spec] of Object.entries(obsoleteAttributes))
+    if (ifaces[n]) reflect(ifaces[n], spec.filter(([p]) => !Object.getOwnPropertyDescriptor(ifaces[n].prototype, p)));
   // another frame's window (each frame is a context of its own): what a
   // cross-origin window offers, postMessage (the data as JSON: the
   // structured clone's plain values); Ariadne carries it
@@ -12334,7 +12449,15 @@ let source = {js|
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     anchors: { configurable: true, get() { return this[$anchors] || (this[$anchors] = liveList(HTMLCollection, () => D("queryAll", this[$h], "a[name]"))); } },
+    // (none: no applets here; the same collection each time)
+    applets: { configurable: true, get() { return this[$applets] || (this[$applets] = liveList(HTMLCollection, () => [])); } },
   });
+  // the obsolete colours (the HTML Standard's 16.3.4): the body element's
+  // attributes (a frameset's or none: "", nothing set)
+  for (const [prop, a] of [["fgColor", "text"], ["linkColor", "link"], ["vlinkColor", "vlink"], ["alinkColor", "alink"], ["bgColor", "bgcolor"]])
+    Object.defineProperty(Document.prototype, prop, { configurable: true, enumerable: true,
+      get() { const b = this.body; return b && b.localName === "body" ? (b.getAttribute(a) ?? "") : ""; },
+      set(v) { const b = this.body; if (b && b.localName === "body") b.setAttribute(a, v === null ? "" : v); } });
   Object.assign(Document.prototype, {
     elementFromPoint(x, y) { return one(D("elementAt", String(Math.round(+x || 0)), String(Math.round(+y || 0)))); },
     elementsFromPoint(x, y) {
