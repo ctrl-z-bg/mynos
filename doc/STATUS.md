@@ -5090,3 +5090,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   guessed from the PC): a state loaded into a halted machine no longer
   resumes a byte late at the next interrupt (mynos-kwex). tests/msx: all
   checks passed.
+- **2026-12-17** — adventure.zt's run2 (MSX2) and archipelago.zt's run
+  found again for the V9938's timed commands and back on
+  (mynos-qe3k): the searches kept in tests/zeta/search (a beam search
+  in native code over Msx.state, new in msx 2.8; README there).
+  tests/zeta: adventure and archipelago all ok.
