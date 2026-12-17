@@ -294,6 +294,7 @@ type recorded = {
   r_oprefix : int list; r_oseq : int; mutable r_otop : int;
   (* its stacking contexts' ranges (seal), from its first item, box, fragment *)
   r_seals : range list * range list * range list;
+  r_nsticky : int;   (* the sticky boxes it emitted (or more), for out.nsticky *)
 }
 
 (* a stacking context's entries in an output buffer, [ra, rb[: all of one
@@ -378,6 +379,7 @@ type out = {
   mutable oprefix : int list;
   mutable oseq : int;
   mutable absn : int;                                (* the positioned boxes registered, numbered (pnum) *)
+  mutable nsticky : int;                             (* the sticky boxes emitted or replayed so far (or more: none, no sticky pass) *)
   okeys_ : int list Buf.t;
   item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
@@ -1312,6 +1314,7 @@ let round_group ?key o m rr =
 let sticky_group o m (k : sticky) =
   let n = Buf.length o.items_ in
   if o.dry = 0 then begin
+    o.nsticky <- o.nsticky + 1;
     (* (nothing painted, an empty box: a group of nothing, for where the
        box sticks: what a script reads of it, an observer's sentinel) *)
     let empty okey items =
@@ -2625,7 +2628,7 @@ let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
 let fork_out o =
   { o with caller = Some o; measures = Hashtbl.create 64; intrinsics = Hashtbl.create 16; dry = o.dry + 1;
            items_ = Buf.create (); links_ = Buf.create (); hits_ = Buf.create ();
-           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1; sealed_i = []; sealed_h = []; sealed_f = [] }
+           frags_ = Buf.create (); zkeys_ = Buf.create (); zctx = []; oprefix = []; oseq = 0; absn = 0; nsticky = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 16; recorded_ = Hashtbl.create 1; sealed_i = []; sealed_h = []; sealed_f = [] }
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
@@ -3052,7 +3055,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
   let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ and cbh_in = o.cbh in
   (* (its items' order keys, kept relative to where it began: the prefix
      then, and the number, both of the next item's) *)
-  let oprefix0 = o.oprefix and oseq0 = o.oseq in
+  let oprefix0 = o.oprefix and oseq0 = o.oseq and nsticky0 = o.nsticky in
   let rec record res = timed "record" (fun () -> record_ res)
   and record_ res =
     let slice d from = Buf.sub d from (Buf.length d - from) in
@@ -3067,7 +3070,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
         r_okeys = slice o.okeys_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
-        r_result = res; r_oprefix = oprefix0; r_oseq = oseq0; r_otop = -2;
+        r_result = res; r_oprefix = oprefix0; r_oseq = oseq0; r_otop = -2; r_nsticky = o.nsticky - nsticky0;
         r_seals = (let from k l = let rec go = function r :: rest when r.ra >= k -> shift (- k) r :: go rest | _ -> [] in go l in
                    (from m.mi o.sealed_i, from m.mh o.sealed_h, from m.mf o.sealed_f)) } in
   match found with
@@ -3078,6 +3081,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
      o.sealed_h <- List.map (shift m.mh) h @ o.sealed_h;
      o.sealed_f <- List.map (shift m.mf) f @ o.sealed_f);
     Buf.append_array o.items_ r.r_items;
+    o.nsticky <- o.nsticky + r.r_nsticky;
     Buf.append_array o.zkeys_ r.r_zkeys;
     (* (each key: prefix0 @ [ seq ] @ rest, made o.oprefix @ [ o.oseq +
        seq - seq0 ] @ rest; the same if they are those it was made under) *)
@@ -5931,7 +5935,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
             svgs; svg_was; replay; dirty; recorded_ = (match cache with Some _ when replaying && keep_boxes -> replay | _ -> Hashtbl.create (if cache = None then 1 else 256)); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
-            zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
+            zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; nsticky = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
   let total =
@@ -6067,20 +6071,35 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
   if !keep_keys then last_keys := Array.map (fun i -> (zkeys.(i), okeys.(i))) order;
   ph "sort";
   (* sticky boxes: their containing blocks' boxes, now that they are laid out *)
+  (* (none emitted nor replayed: no walk. Else one walk of the items finds
+     the containing blocks wanted and the top items holding sticky boxes,
+     the boxes for the pointer looked up for those alone: a walk of all
+     the items, a table of all the boxes, and a walk again within each
+     group, took 1.5-2 ms of each of Gmail's layouts on a Pi 400, mynos-00p8) *)
+  let sticky_top = Array.make (Array.length items) false in
   let items =
-    if not (Array.exists has_sticky items) then items
+    if o.nsticky = 0 then items
     else begin
-      let boxes = Hashtbl.create 64 in
-      Buf.iter (fun h -> Hashtbl.replace boxes h.hnode.Dom.id h) o.hits_;
-      let rec fill = function
-        | Group ({ sticky = Some k; _ } as gr) ->
-          let kcbr = Option.map (fun h -> (h.hx + k.kpad.(3), h.hy + k.kpad.(0),
-                                           max 0 (h.hw - k.kpad.(3) - k.kpad.(1)), max 0 (h.hh - k.kpad.(0) - k.kpad.(2))))
-              (Hashtbl.find_opt boxes k.kcb) in
-          Group { gr with sticky = Some { k with kcbr }; items = Array.map fill gr.items }
-        | Group gr as it when has_sticky it -> Group { gr with items = Array.map fill gr.items }
-        | it -> it in
-      Array.map fill items
+      let want = Hashtbl.create 8 in
+      let rec scan = function
+        | Group gr ->
+          let own = match gr.sticky with Some k -> Hashtbl.replace want k.kcb None; true | None -> false in
+          Array.fold_left (fun acc it -> scan it || acc) own gr.items
+        | _ -> false in
+      Array.iteri (fun i it -> sticky_top.(i) <- scan it) items;
+      if Hashtbl.length want = 0 then items
+      else begin
+        Buf.iter (fun h -> if Hashtbl.mem want h.hnode.Dom.id then Hashtbl.replace want h.hnode.Dom.id (Some h)) o.hits_;
+        let rec fill = function
+          | Group ({ sticky = Some k; _ } as gr) ->
+            let kcbr = Option.map (fun h -> (h.hx + k.kpad.(3), h.hy + k.kpad.(0),
+                                             max 0 (h.hw - k.kpad.(3) - k.kpad.(1)), max 0 (h.hh - k.kpad.(0) - k.kpad.(2))))
+                (Option.join (Hashtbl.find_opt want k.kcb)) in
+            Group { gr with sticky = Some { k with kcbr }; items = Array.map fill gr.items }
+          | Group gr as it when has_sticky it -> Group { gr with items = Array.map fill gr.items }
+          | it -> it in
+        Array.mapi (fun i it -> if sticky_top.(i) then fill it else it) items
+      end
     end in
   ph "sticky";
   (* (the indices where [f] holds, by a loop: few do, and the lists of
@@ -6091,7 +6110,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
     for i = Array.length a - 1 downto 0 do if f a.(i) then acc := i :: !acc done;
     Array.of_list !acc in
   let hits_a = Buf.to_array o.hits_ and frags_a = Buf.to_array o.frags_ and links_a = Buf.to_array o.links_ in
-  let sticks = { pitems = indices items has_sticky; phits = indices hits_a (fun h -> h.hstick <> 0);
+  let sticks = { pitems = indices sticky_top Fun.id; phits = indices hits_a (fun h -> h.hstick <> 0);
                  pfrags = indices frags_a (fun h -> h.hstick <> 0); plinks = indices links_a (fun l -> l.lstick <> 0);
                  pscrollers = [] } in
   let pins = { pitems = indices order (fun i -> pinned_item.(i));
