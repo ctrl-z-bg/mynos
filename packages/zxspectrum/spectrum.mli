@@ -95,10 +95,12 @@ val audio_samples : t -> string
 (** {2 Files} *)
 
 val load : t -> string -> string
-(** A .sna, .z80, .szx, .rzx or .tap, by its name: what it was. A tape's
-    blocks go to the ROM's LD-BYTES at once, through a trap on 0x0556;
-    loading one resets the machine and types LOAD "" when the ROM is
-    ready. An .rzx (an input recording, Rzx): its snapshot loaded, then
+(** A .sna, .z80, .szx, .rzx, .tap or .tzx, by its name: what it was. A
+    tape (Tape) plays its signal on EAR (bit 6 of port 0xFE) once the ROM
+    wants it, timed in T-states: a loader of its own reads it (a .tzx's
+    turbo blocks); its blocks in the ROM's own timing go to LD-BYTES at
+    once, through a trap on 0x0556; loading one resets the machine and
+    types LOAD "" when the ROM is ready. An .rzx (an input recording, Rzx): its snapshot loaded, then
     its frames played, each its recorded fetches long (the R register's
     increments, the interrupt's not), its port reads answered by the
     recorded values in order, the interrupt at its end: the recorded run,
@@ -120,6 +122,9 @@ val rzx_record_save : t -> string -> unit
     recording goes on. [Failure] if none. *)
 
 val rzx_record_stop : t -> unit
+
+val tape_playing : t -> bool
+(** A tape in it, playing (its signal on EAR). *)
 
 val rzx_report : t -> string option
 (** The recording played (or playing): its frames played of all, the port

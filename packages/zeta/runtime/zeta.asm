@@ -1592,6 +1592,33 @@ zt_vblit:
     ei
     ret
 
+;@@ zt_after_go
+; a screen's after N or BUTTON after M: go S (check.ml: its body the go
+; alone): HL = N, DE = M, A = S, B = the button's bit (zt_in_cur's first
+; byte); at frame N, or the button pressed from frame M on, zt_next = S
+zt_after_go:
+    ld c,a
+    push de
+    ld de,(g_zt_timer)
+    or a
+    sbc hl,de
+    pop hl
+    jr z,.go
+    ex de,hl
+    ld a,(zt_in_prev)
+    cpl
+    and b
+    ld b,a
+    ld a,(zt_in_cur)
+    and b
+    ret z
+    sbc hl,de
+    ret c
+.go:
+    ld a,c
+    ld (g_zt_next),a
+    ret
+
 ;@@ zt_vshow
 ;@deps rt_vdp_blank
 ; A = 0: the display off, else on

@@ -3305,35 +3305,71 @@ let last_skip = ref ""
 (* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
 let phases : (string * float) list ref = ref []
 
-(* where these sheets' rules have :hover (Selector.hover_where, all
-   theirs or'ed): asked as the hovered element changes; kept for the same
-   sheets *)
-let hover_memo : (sheet list * int) option ref = ref None
-let hover_lock = Mutex.create ()
-let sheets_hover sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect hover_lock (fun () -> !hover_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.fold_left (fun acc (s : sheet) ->
-        List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
-    Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
+(* what a sheet's rules ask of the restyles besides their matching (where
+   they have :hover, their :has()s), worked out once per sheet, kept while
+   it is in use. The lists of sheets they are asked for change a sheet at
+   a time, and a page's documents take turns: kept for the last list
+   alone, all the rules of every sheet were walked again at each such
+   turn (Gmail's frames: 42 restyles a session, 65-117 ms each on the Pi
+   400, the most of their :has() time) *)
+type facts = {
+  f_rules : rule list;          (* the sheet's (the same list: still its facts) *)
+  f_hover : int;                (* Selector.hover_where, all its rules' or'ed *)
+  f_hover_has : (Selector.simple list * string list * bool) list; (* Selector.hover_has, each once *)
+  f_has_uses : Selector.has_use list; (* Selector.has_uses *)
+  f_uses_has : bool;            (* Selector.uses_has, one rule's at least *)
+}
+let facts_lock = Mutex.create ()
+(* (by the sheet's number, its rules' [sheet]: a sheet numbered again,
+   [number], is another; a thousand at most, then begun again) *)
+let facts_tbl : (int, facts) Hashtbl.t = Hashtbl.create 64
+let no_facts = { f_rules = []; f_hover = 0; f_hover_has = []; f_has_uses = []; f_uses_has = false }
+let sheet_facts (s : sheet) =
+  match s.rules with
+  | [] -> no_facts
+  | r :: _ ->
+    match Mutex.protect facts_lock (fun () -> Hashtbl.find_opt facts_tbl r.sheet) with
+    | Some f when f.f_rules == s.rules -> f
+    | _ ->
+      let seen = Hashtbl.create 8 in
+      let f = {
+        f_rules = s.rules;
+        f_hover = List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) 0 s.rules;
+        f_hover_has = List.concat_map (fun (r : rule) ->
+            List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
+              (Selector.hover_has r.sel)) s.rules;
+        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
+      Mutex.protect facts_lock (fun () ->
+          if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
+          Hashtbl.replace facts_tbl r.sheet f);
+      f
+
+(* a value of a list of sheets, from their facts: kept for the last four
+   lists (a page's documents, its frames) *)
+let same_sheets a b = List.compare_lengths a b = 0 && List.for_all2 ( == ) a b
+let by_sheets (memo : (sheet list * 'a) list ref) sheets (make : facts list -> 'a) =
+  match Mutex.protect facts_lock (fun () -> List.find_opt (fun (s, _) -> same_sheets s sheets) !memo) with
+  | Some (_, v) -> v
+  | None ->
+    let v = make (List.map sheet_facts sheets) in
+    Mutex.protect facts_lock (fun () ->
+        memo := (sheets, v) :: List.filteri (fun i (s, _) -> i < 3 && not (same_sheets s sheets)) !memo);
     v
 
+(* where these sheets' rules have :hover: asked as the hovered element changes *)
+let hover_memo : (sheet list * int) list ref = ref []
+let sheets_hover sheets =
+  by_sheets hover_memo sheets (List.fold_left (fun acc f -> acc lor f.f_hover) 0)
+
 (* these sheets' compounds with a :has() that has :hover in it
-   (Selector.hover_has), the same ones once; kept for the same sheets *)
-let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) option ref = ref None
+   (Selector.hover_has), the same ones once *)
+let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) list ref = ref []
 let sheets_hover_has sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect hover_lock (fun () -> !hover_has_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let seen = Hashtbl.create 16 in
-    let v = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) ->
-        List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
-          (Selector.hover_has r.sel)) s.rules) sheets in
-    Mutex.protect hover_lock (fun () -> hover_has_memo := Some (sheets, v));
-    v
+  by_sheets hover_has_memo sheets (fun fs ->
+      let seen = Hashtbl.create 16 in
+      List.concat_map (fun f ->
+          List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true)) f.f_hover_has) fs)
 
 (* the pointer moved from [old] to [now] (the elements under it; [set]
    makes [now] the hovered one): the elements to tell as attributes
@@ -3385,11 +3421,6 @@ let hover_changes sheets ~(old : Dom.node option) ~(now : Dom.node option) set =
     else List.filter (fun x -> not (List.memq x cb)) ca @ List.filter (fun x -> not (List.memq x ca)) cb in
   List.map (fun x -> (x, ":hover")) flips @ List.map (fun x -> (x, ":has-hover")) has_flips
 
-(* whether these sheets have a rule with :has(): asked at each restyle, a
-   walk of all their rules (5500 on radio24, 1 ms); kept for the same
-   sheets *)
-let has_memo : (sheet list * bool) option ref = ref None
-let has_lock = Mutex.create ()
 (* the matched-properties caches, by document: kept from cascade to
    cascade while the viewport's size and the sheets are the same (the
    root's font size in each entry); a lock, the walk's parts being
@@ -3416,26 +3447,15 @@ let mpc_equal (a : t) (b : t) =
           || ((try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)
               && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
 
-(* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
-let has_uses_memo : (sheet list * Selector.has_use list) option ref = ref None
+(* the sheets' :has()s (Selector.has_uses) *)
+let has_uses_memo : (sheet list * Selector.has_use list) list ref = ref []
 let sheets_has_uses sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
-  | Some u -> u
-  | None ->
-    let u = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules) sheets in
-    let u = List.sort_uniq compare u in
-    Mutex.protect has_lock (fun () -> has_uses_memo := Some (sheets, u));
-    u
+  by_sheets has_uses_memo sheets (fun fs -> List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs))
 
+(* whether these sheets have a rule with :has(): asked at each restyle *)
+let has_memo : (sheet list * bool) list ref = ref []
 let sheets_use_has sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> !has_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
-    Mutex.protect has_lock (fun () -> has_memo := Some (sheets, v));
-    v
+  by_sheets has_memo sheets (List.exists (fun f -> f.f_uses_has))
 
 (* [animated]: of [prev]'s roots, the elements restyled only because their
    animations or transitions run: their values change, nothing a selector
@@ -3677,9 +3697,6 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               let now = Dom.attr e name in
               (* (a presentational hint's: its subtree) *)
               if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
-              (* (the focus read in a :has(): the element whose state
-                 changed a root, the :has()s' anchors rechecked below) *)
-              if (name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has" then Hashtbl.replace roots e.id e;
               (* (:hover in a :has(): the topmost flipped element of
                  its chain restyled with its subtree, as all :hover's were:
                  what such a :has() sets apart may be beside the chain) *)
@@ -3708,7 +3725,12 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   @ List.map (fun c -> base ^ "c:" ^ c) (Dom.classes e)
                   @ List.map (fun (a : Dom.attr) -> base ^ "a:" ^ String.lowercase_ascii a.name) (Dom.attrs e)
                 | n -> [ "a:" ^ n ] in
-              if has && name <> "" && name.[0] <> ':' then begin
+              (* (and the focus, for a :has() that reads it: the anchors
+                 of those that do rechecked below, as for an attribute's
+                 change. Its element was a root: a focus moved told
+                 :focus-within to each of its ancestors, the document
+                 restyled whole, ~2,200 elements a time on Gmail) *)
+              if has && name <> "" && (name.[0] <> ':' || ((name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has")) then begin
                 let cur = match Hashtbl.find_opt has_src e.id with Some (_, l) -> l | None -> [] in
                 Hashtbl.replace has_src e.id (e, keys @ cur)
               end;
@@ -3738,6 +3760,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         them rechecked at each change, a quarter of its forced restyles).
         A :has() whose argument or anchor may be anything: all, as before *)
      let uses = sheets_has_uses sheets in
+     let uses_a = Array.of_list uses in
+     let n_uses = Array.length uses_a in
      (* (keys as three tables: types, ids, classes; an element looked up in
         them without a string made) *)
      let tables ks =
@@ -3757,18 +3781,18 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
        | _ -> () in
      let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
      let args = tables all_args and n_args = List.length all_args in
-     let any_arg = List.exists (fun (u : Selector.has_use) -> u.h_arg = None) uses in
      (* the :has()s [n]'s change may flip (all, for a subtree too big to look at) *)
      let flipped_for (n : Dom.node) =
        let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
        let note k = Hashtbl.replace found k () in
-       (* (all of them found: no need to look further; a subtree of more
-          than 2000 nodes: not looked at, any anchor) *)
+       (* (all of them found: no need to look further, the :has()s that
+          any change may flip being flipped anyway; a subtree of more than
+          2000 nodes: not looked at, any anchor) *)
        (try Dom.walk n ~leave:ignore ~enter:(fun x ->
             named args x note;
             incr visited;
             if !visited > 2000 then (big := true; raise Exit);
-            if not any_arg && Hashtbl.length found >= n_args then raise Exit;
+            if Hashtbl.length found >= n_args then raise Exit;
             true)
         with Exit -> ());
        (match Hashtbl.find_opt attr_changes n.id with
@@ -3779,16 +3803,39 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | "id", Some v -> if Hashtbl.mem ai v then note ("i:" ^ v)
               | _ -> ()) l
         | None -> ());
-       if !big then uses
-       else List.filter (fun (u : Selector.has_use) -> match u.h_arg with
+       if !big then Array.make n_uses true
+       else Array.map (fun (u : Selector.has_use) -> match u.h_arg with
            | None -> true
-           | Some ks -> List.exists (Hashtbl.mem found) ks) uses in
+           | Some ks -> List.exists (Hashtbl.mem found) ks) uses_a in
      (* an element's keys, as the uses name them *)
-     let keys_of (x : Dom.node) = match x.kind with
-       | Dom.Element { name; _ } ->
-         ("t:" ^ lower name) :: (match Dom.attr x "id" with Some v -> [ "i:" ^ v ] | None -> [])
-         @ List.map (fun c -> "c:" ^ c) (Dom.classes x)
-       | _ -> [] in
+     let keys_memo = Hashtbl.create 64 in
+     let keys_of (x : Dom.node) = match Hashtbl.find_opt keys_memo x.id with
+       | Some k -> k
+       | None ->
+         let k = match x.kind with
+           | Dom.Element { name; _ } ->
+             ("t:" ^ lower name) :: (match Dom.attr x "id" with Some v -> [ "i:" ^ v ] | None -> [])
+             @ List.map (fun c -> "c:" ^ c) (Dom.classes x)
+           | _ -> [] in
+         Hashtbl.replace keys_memo x.id k; k in
+     (* the uses by their anchor's keys (an element looks up its own keys:
+        only the :has()s that may be on it, not all of them; Gmail's
+        hundreds, tried at each ancestor and earlier sibling of each change,
+        were the most of its restyles' :has() time), and those on any
+        element; each use applied to an element once in a restyle *)
+     let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
+     Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
+         | None -> any_anchor := i :: !any_anchor
+         | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
+     let any_anchor = List.rev !any_anchor in
+     (* the uses by the keys their arguments read (an attribute's change
+        looks up its changed keys alone), and those that may read anything *)
+     let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
+     let read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a in
+     Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
+         | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
+         | None -> ()) uses_a;
+     let applied : (int * int, unit) Hashtbl.t = Hashtbl.create 64 in
      (* (the anchors a flipped :has() may have: the change's ancestors, and
         their earlier siblings (and its own) for one whose argument begins
         with + or ~ or which is not in its rule's subject; only those with
@@ -3798,9 +3845,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         each change: 81% of its restyles' rechecks) *)
      (* the anchors of [flipped], the :has()s [n]'s change may flip:
         restyled as each :has() reaches (its rule's subject keys) *)
-     let anchors (n : Dom.node) flipped =
-       if flipped <> [] then begin
-         let sib = List.exists (fun (u : Selector.has_use) -> u.h_sib) flipped in
+     let anchors (n : Dom.node) (flipped : bool array) =
+       if Array.exists Fun.id flipped then begin
+         let sib = ref false in
+         Array.iteri (fun i f -> if f && uses_a.(i).Selector.h_sib then sib := true) flipped;
+         let sib = !sib in
          (* the change's ancestors, the topmost first *)
          let rec chain (x : Dom.node) acc = match (match x.parent with Some p -> Some p | None -> x.host) with
            | Some p -> chain p (p :: acc)
@@ -3809,7 +3858,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          (* each ancestor key the uses ask for: where it is first met from
             the top (an element below that index has it above it) *)
          let ctx = Hashtbl.create 8 in
-         List.iter (fun (u : Selector.has_use) -> List.iter (fun k -> Hashtbl.replace ctx k max_int) u.h_ctx) flipped;
+         Array.iteri (fun i f -> if f then List.iter (fun k -> Hashtbl.replace ctx k max_int) uses_a.(i).Selector.h_ctx) flipped;
          if Hashtbl.length ctx > 0 then
            Array.iteri (fun d x -> List.iter (fun k -> match Hashtbl.find_opt ctx k with
                | Some i when d < i -> Hashtbl.replace ctx k d
@@ -3817,26 +3866,28 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          (* [x], with [d] ancestors on the chain above it: rechecked for a
             :has() in its rule's subject, its subtree or later siblings
             (and their subtrees) targeted for one before a combinator *)
+         let try_use ~ancestor (x : Dom.node) d i =
+           let u = uses_a.(i) in
+           if flipped.(i) && (ancestor || u.h_sib) && not (Hashtbl.mem applied (x.id, i))
+              && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some j -> j < d | None -> false) u.h_ctx
+           then begin
+             Hashtbl.replace applied (x.id, i) ();
+             if u.h_where land 1 <> 0 then Hashtbl.replace recheck x.id x;
+             if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
+             if u.h_where land 4 <> 0 then begin
+               let rec after (y : Dom.node option) = match y with
+                 | Some y -> target_in roots u.h_targets y; after y.next
+                 | None -> () in
+               after x.next
+             end;
+             if u.h_where land 8 <> 0 then
+               (match x.parent with Some p -> target_in roots u.h_targets p | None -> Hashtbl.replace roots x.id x)
+           end in
          let add ~ancestor (x : Dom.node) d =
            match x.kind with
            | Dom.Element _ ->
-             let ks = lazy (keys_of x) in
-             List.iter (fun (u : Selector.has_use) ->
-                 if (ancestor || u.h_sib)
-                 && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some i -> i < d | None -> false) u.h_ctx
-                 && (match u.h_anchor with None -> true | Some a -> List.exists (fun k -> List.mem k a) (Lazy.force ks))
-                 then begin
-                   if u.h_where land 1 <> 0 then Hashtbl.replace recheck x.id x;
-                   if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
-                   if u.h_where land 4 <> 0 then begin
-                     let rec after (y : Dom.node option) = match y with
-                       | Some y -> target_in roots u.h_targets y; after y.next
-                       | None -> () in
-                     after x.next
-                   end;
-                   if u.h_where land 8 <> 0 then
-                     (match x.parent with Some p -> target_in roots u.h_targets p | None -> Hashtbl.replace roots x.id x)
-                 end) flipped
+             List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
+             List.iter (try_use ~ancestor x d) any_anchor
            | _ -> () in
          let rec before (x : Dom.node option) d = match x with
            | Some x -> add ~ancestor:false x d; before x.prev d
@@ -3850,9 +3901,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         one of the keys changed, or that may read anything) *)
      let sources = Hashtbl.fold (fun _ ((n : Dom.node), changed) acc ->
          if Hashtbl.mem roots n.id || animated_node n then acc
-         else (n, List.filter (fun (u : Selector.has_use) -> match u.h_reads with
-             | None -> true
-             | Some r -> List.exists (fun k -> List.mem k r) changed) uses) :: acc) has_src sources in
+         else begin
+           let f = Array.copy read_any in
+           List.iter (fun k -> List.iter (fun i -> f.(i) <- true) (Hashtbl.find_all by_read k)) changed;
+           (n, f) :: acc
+         end) has_src sources in
      List.iter (fun (n, flipped) -> anchors n flipped) sources
    | _ -> ());
   match prev with

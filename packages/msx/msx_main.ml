@@ -132,6 +132,7 @@ module Machine (P : sig val msx2 : bool end) = struct
   let rzx_record _ = failwith "rzx: no recordings on the MSX (RZX is the Spectrum's)"
   let rzx_save _ _ = failwith "rzx: no recordings on the MSX (RZX is the Spectrum's)"
   let rzx_stop _ = ()
+  let tape_playing _ = false
 end
 
 module F1 = Emu_frontend.Make (Machine (struct let msx2 = false end))

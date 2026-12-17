@@ -234,6 +234,7 @@ let rec value (n : Dom.node) =
 
 (* setting it: the value (dirty, sanitized); default modes set the attribute *)
 and set_value (n : Dom.node) v =
+  Hashtbl.remove Nodes.field_text n.id;
   if Dom.is_html n "textarea" then Hashtbl.replace Nodes.dirty_value n.id (lf v)
   else if Dom.is_html n "select" then begin
     (* the first option of that value chosen; none: none *)
@@ -249,6 +250,20 @@ and set_value (n : Dom.node) v =
     | Mode_default | Mode_default_on -> set_attr n "value" (Some v)
     | Mode_filename -> ()
   else set_attr n "value" (Some v)
+
+(* a text control's text, as the user edits it: an input's typed text
+   (Nodes.field_text) where its value is other, else its value *)
+and text (n : Dom.node) =
+  match Hashtbl.find_opt Nodes.field_text n.id with Some t -> t | None -> value n
+
+(* the user's edit: the text, and its value sanitized from it *)
+and set_text (n : Dom.node) t =
+  if Dom.is_html n "input" && value_mode n = Mode_value then begin
+    let t = strip_newlines t in
+    let v = sanitize n t in
+    Hashtbl.replace Nodes.dirty_value n.id v;
+    if v <> t then Hashtbl.replace Nodes.field_text n.id t else Hashtbl.remove Nodes.field_text n.id
+  end else set_value n t
 
 and checked n = Nodes.checkedness n
 and set_checked (n : Dom.node) b = Hashtbl.replace Nodes.dirty_checked n.id b
@@ -272,6 +287,25 @@ and selected sel =
   | [] -> List.find_opt (fun o -> attr o "disabled" = None) opts
 
 (* an option chosen (a single select's: the others not) *)
+(* ---- a text control's selection (Nodes.field_sel): within its value,
+   at characters' starts; as the window edits it, a caret (where keys go,
+   the selection's focus) and an anchor (where it started) ---- *)
+let rec char_start v b =
+  if b <= 0 then 0 else if b >= String.length v then String.length v
+  else if Char.code v.[b] land 0xC0 = 0x80 then char_start v (b - 1) else b
+let selection (n : Dom.node) =
+  let v = text n in
+  let s, e, d = Option.value (Hashtbl.find_opt Nodes.field_sel n.id) ~default:(0, 0, 0) in
+  let e = char_start v e in
+  (char_start v (min s e), e, d)
+let set_selection (n : Dom.node) s e d = Hashtbl.replace Nodes.field_sel n.id (s, e, d)
+let caret n = let s, e, d = selection n in if d = 2 then s else e
+let anchor n = let s, e, d = selection n in if d = 2 then e else s
+let select_range n ~anchor ~caret =
+  if caret < anchor then set_selection n caret anchor 2
+  else set_selection n anchor caret (if caret = anchor then 0 else 1)
+let collapse n c = set_selection n c c 0
+
 let select sel (o : Dom.node) =
   if attr sel "multiple" <> None then Hashtbl.replace Nodes.dirty_selected o.id true
   else List.iter (fun (p : Dom.node) -> Hashtbl.replace Nodes.dirty_selected p.id (p == o)) (options sel)
@@ -285,6 +319,7 @@ let set_selected (o : Dom.node) b =
 (* the HTML Standard's type change steps: the value carried from the old
    value mode to the new one, then sanitized for the new type *)
 let type_changed (n : Dom.node) ~old_mode ~old_value =
+  Hashtbl.remove Nodes.field_text n.id;
   let dirty = Hashtbl.mem Nodes.dirty_value n.id in
   match old_mode, value_mode n with
   | Mode_value, (Mode_default | Mode_default_on) ->
@@ -297,6 +332,9 @@ let type_changed (n : Dom.node) ~old_mode ~old_value =
 (* the reset algorithm: a control's dirty state dropped *)
 let reset_control (n : Dom.node) =
   Hashtbl.remove Nodes.dirty_value n.id;
+  Hashtbl.remove Nodes.field_text n.id;
+  (* (the selection kept, within the value's text: past a shorter one,
+     at its end) *)
   Hashtbl.remove Nodes.dirty_checked n.id;
   if Dom.is_html n "select" then List.iter (fun (o : Dom.node) -> Hashtbl.remove Nodes.dirty_selected o.id) (options n)
 
@@ -412,8 +450,15 @@ let shown (n : Dom.node) =
   let plain text = { text; placeholder = false; centred = false; mark = `None } in
   match kind n with
   | Field { password } ->
-    let v = value n in
-    if v = "" then { (plain (Option.value (attr n "placeholder") ~default:"")) with placeholder = true }
+    let v = text n in
+    (* (a date's or time's empty field, without a placeholder: the form
+       to type, as a hint) *)
+    let hint () = match attr n "placeholder" with
+      | Some p -> p
+      | None -> (match type_of n with
+          | "date" -> "yyyy-mm-dd" | "month" -> "yyyy-mm" | "week" -> "yyyy-Www" | "time" -> "hh:mm"
+          | "datetime-local" -> "yyyy-mm-ddThh:mm" | _ -> "") in
+    if v = "" then { (plain (hint ())) with placeholder = true }
     else if password then plain (String.concat "" (List.init (utf8_length v) (fun _ -> "\xe2\x80\xa2")))
     else plain v
   | Area ->
@@ -508,6 +553,78 @@ let data ?submitter (form : Dom.node) =
              | Not_control -> ());
       true);
   List.rev !out
+
+(* a number input's value a step up or down (the HTML Standard's
+   stepUp/stepDown, as its arrows do; a page with scripts: the prelude's):
+   from its value (none: 0), to the step's grid from min, within min and
+   max. None: step any *)
+let stepped (n : Dom.node) ~up =
+  let num k = Option.bind (attr n k) (fun s -> if valid_float (String.trim s) then float_of_string_opt (String.trim s) else None) in
+  let step = match attr n "step" with
+    | Some s when String.lowercase_ascii (String.trim s) = "any" -> None
+    | _ -> Some (match num "step" with Some s when s > 0. -> s | _ -> 1.) in
+  match step with
+  | None -> None
+  | Some step ->
+    let base = match num "min" with Some m -> m | None -> (match num "value" with Some v -> v | None -> 0.) in
+    let x = match float_of_string_opt (value n) with Some x when value n <> "" -> x | _ -> 0. in
+    let q = (x -. base) /. step in
+    let on_grid = Float.abs (q -. Float.round q) < 1e-9 in
+    let q' = if on_grid then Float.round q +. (if up then 1. else -1.) else if up then Float.ceil q else Float.floor q in
+    let y = base +. q' *. step in
+    let y = match num "min" with Some m when y < m -> m | _ -> y in
+    let y = match num "max" with Some m when y > m -> base +. Float.floor ((m -. base) /. step) *. step | _ -> y in
+    (* (the step's precision: no float noise) *)
+    let y = Float.round (y *. 1e9) /. 1e9 in
+    Some (if Float.is_integer y then Printf.sprintf "%.0f" y else Printf.sprintf "%.9g" y)
+
+(* ---- constraint validation, a page without scripts' (the HTML
+   Standard's 4.10.21; the prelude's validityOf for pages with them):
+   missing, bad input, an email's or URL's mismatch, a number's or date's
+   range. Not here: pattern (a JavaScript regular expression), lengths
+   (only after the user's own edits) ---- *)
+let email_ok e =
+  let label l = l <> "" && String.length l <= 63 && l.[0] <> '-' && l.[String.length l - 1] <> '-'
+                && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '-') l in
+  match String.split_on_char '@' e with
+  | [ local; domain ] ->
+    local <> "" && String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                                             || String.contains ".!#$%&'*+/=?^_`{|}~-" c) local
+    && List.for_all label (String.split_on_char '.' domain)
+  | _ -> false
+
+(* a control's problem, its message (Chrome's words, as the prelude's) *)
+let problem (n : Dom.node) =
+  let required = attr n "required" <> None in
+  let barred = disabled n || attr n "readonly" <> None
+               || (let rec up (x : Dom.node) = Dom.is_html x "datalist" || (match x.parent with Some p -> up p | None -> false) in up n) in
+  if barred then None
+  else if Dom.is_html n "input" then begin
+    let t = type_of n and v = value n in
+    let numeric = List.mem t [ "number"; "date"; "month"; "week"; "time"; "datetime-local" ] in
+    let bad = numeric && v = "" && text n <> "" in
+    let num s = if t = "number" then float_of_string_opt s else None in
+    if bad then Some (if t = "number" then "Please enter a number." else "Please enter a valid value.")
+    else if required && (match t with
+        | "checkbox" -> not (checked n)
+        | "radio" -> not (List.exists checked (match attr n "name" with Some _ -> group n | None -> [ n ]))
+        | "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button" | "file" -> false
+        | _ -> v = "") then Some "Please fill in this field."
+    else if v <> "" && t = "email"
+            && not (List.for_all email_ok (if attr n "multiple" <> None then String.split_on_char ',' v else [ v ])) then
+      Some "Please enter an email address."
+    else if v <> "" && t = "url" && not (String.contains v ':') then Some "Please enter a URL."
+    else match num v, Option.bind (attr n "min") num, Option.bind (attr n "max") num with
+      | Some x, Some lo, _ when x < lo -> Some ("Value must be greater than or equal to " ^ Option.get (attr n "min") ^ ".")
+      | Some x, _, Some hi when x > hi -> Some ("Value must be less than or equal to " ^ Option.get (attr n "max") ^ ".")
+      | _ -> None
+  end
+  else if Dom.is_html n "textarea" then (if required && value n = "" then Some "Please fill in this field." else None)
+  else if Dom.is_html n "select" then
+    (* (required: an option chosen whose value is not empty, the
+       placeholder label option aside) *)
+    (if required && (match selected n with Some o -> option_value o = "" | None -> true) then Some "Please select an item in the list." else None)
+  else None
 
 type request = Get of string | Post of string * (string * string)    (* the URL; the content type, the body *)
 

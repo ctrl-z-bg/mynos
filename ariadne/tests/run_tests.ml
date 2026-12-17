@@ -619,13 +619,16 @@ let sources () =
      let t = Dom_api.create doc in
      let call op args = Dom_api.call t op args in
      let d = List.hd (call "document" []) in
+     let s = List.hd (call "byId" [ d; "s" ]) in
+     (match op with `Blur -> ignore (call "setFocus" [ d; s ]) | _ -> ());
      let st = Style.compute ~width:800 ~height:600 [ css ] doc in
      ignore (Dom_api.take_dirt t);
-     let s = List.hd (call "byId" [ d; "s" ]) in
      (match op with
       | `Set (a, v) -> ignore (call "setAttr" [ s; a; v ])
       | `Remove a -> ignore (call "removeAttr" [ s; a ])
-      | `Html h -> ignore (call "insertHtml" [ s; "beforeend"; h ]));
+      | `Html h -> ignore (call "insertHtml" [ s; "beforeend"; h ])
+      | `Focus -> ignore (call "setFocus" [ d; s ])
+      | `Blur -> ignore (call "setFocus" [ d; "" ]));
      let s1 = match Dom_api.take_dirt t with
        | Some (roots, checks, changes) -> Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc
        | None -> Style.compute ~width:800 ~height:600 [ css ] doc in
@@ -650,6 +653,10 @@ let sources () =
      "with context", {|<main><div class=a><i class=z>z</i><p id=s>s</p></div></main>|}, "main .a:has(> .on) > .z{color:#ff0000}", `Set ("class", "on");
      "anchor before", {|<div class=a><i class=z>z</i></div><p id=s>s</p>|}, ".a:has(+ .on) .z{color:#ff0000}", `Set ("class", "on");
      "no key", {|<div><i class=z>z</i><p id=s>s</p></div>|}, ":has(> .on) .z{color:#ff0000}", `Set ("class", "on");
+     "focus", {|<div class=a><i class=z>z</i><p id=s tabindex=0>s</p></div>|}, ".a:has(:focus) .z{color:#ff0000}", `Focus;
+     "focus left", {|<div class=a><i class=z>z</i><p id=s tabindex=0>s</p></div>|}, ".a:has(p:focus) .z{color:#ff0000}", `Blur;
+     "focus-within", {|<main><div class=a><i class=z>z</i><section><p id=s tabindex=0>s</p></section></div></main>|}, ".a:has(section:focus-within) + .z, .a:has(section:focus-within) .z{color:#ff0000}", `Focus;
+     "focus, anchor before", {|<div class=a><i class=z>z</i></div><p id=s tabindex=0>s</p>|}, ".a:has(+ :focus) .z{color:#ff0000}", `Focus;
    ] in
    let ok = List.for_all Fun.id (List.map case cases) in
    (* (a class no :has() reads, :hover's ones among them: little restyled,
@@ -671,7 +678,55 @@ let sources () =
        if n > 5 then Printf.printf ":has() after a class none reads: %d computed\n" n;
        n <= 5
      | None -> false in
-   check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet));
+   (* (the focus moved into a list of 200, a :has() reading it: its
+      anchors rechecked, not the document restyled from its root, which
+      :focus-within's ancestors made it) *)
+   let quiet_focus =
+     let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it%s>item %d</li>" (if i = 150 then " id=s tabindex=0" else "") i)) in
+     let doc = Html.parse (Printf.sprintf {|<main class=a><i class=z>z</i><ul>%s</ul></main>|} items) in
+     let css = Style.number (Style.parse_sheet_unnumbered ".a:has(:focus) .z{color:#ff0000}.x{color:#0000ff}") in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     ignore (call "setFocus" [ d; List.hd (call "byId" [ d; "s" ]) ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       let n = snd !Style.last_counts in
+       let z = Option.get (Dom.find (fun n -> Dom.is_html n "i") doc) in
+       let red = match Style.get s1 z with Some a -> Style.equal a (Option.get (Style.get (Style.compute ~width:800 ~height:600 [ css ] doc) z)) | None -> false in
+       if n > 10 || not red then Printf.printf ":has(:focus) after a focus moved: %d computed, its rule's subject right %b\n" n red;
+       n <= 10 && red
+     | None -> false in
+   check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet && quiet_focus));
+  (* a <style>'s text: its text node's own string, the same while it is
+     unchanged (its sheet's key without a digest of it again); several
+     text nodes joined *)
+  (let doc = Html.parse "<style>a{color:red}</style><p>x<b>y</b>z</p>" in
+   let st = Option.get (Dom.find (fun n -> Dom.is_html n "style") doc) and p = Option.get (Dom.find (fun n -> Dom.is_html n "p") doc) in
+   let a = Dom.text_content st and b = Dom.text_content st in
+   check "dom: text_content, one text node's own string; several joined" (a == b && a = "a{color:red}" && Dom.text_content p = "xyz"));
+  (* the sheets' :has()s, :hover and :has() with :hover, kept by sheet:
+     lists taking turns (a page's frames), a sheet numbered again, each
+     answered as a walk of its rules answers *)
+  (let a = Style.parse_sheet "a:hover { color: red } .x:has(> .y) { color: blue }"
+   and b = Style.parse_sheet "p { color: green } .z:has(.w:hover) { color: red }"
+   and c = Style.parse_sheet "q { color: red }" in
+   let direct sheets =
+     let rules = List.concat_map (fun (s : Style.sheet) -> s.rules) sheets in
+     (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.has_uses r.sel) rules),
+      List.exists (fun (r : Style.rule) -> Selector.uses_has r.sel) rules,
+      List.fold_left (fun acc (r : Style.rule) -> acc lor Selector.hover_where r.sel) 0 rules,
+      List.length (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.hover_has r.sel) rules))) in
+   let kept sheets = (Style.sheets_has_uses sheets, Style.sheets_use_has sheets, Style.sheets_hover sheets,
+                      List.length (Style.sheets_hover_has sheets)) in
+   let lists = [ [ a; c ]; [ b; c ]; [ a; b; c ]; [ c ]; [ a; c ]; [ b; c ]; [ Style.number a; c ]; [ c; b; a ]; [ a; c ] ] in
+   check "style: a sheet's :has() and :hover facts kept by sheet, lists taking turns"
+     (List.for_all (fun l -> kept l = direct l) lists
+      && (let (u, h, _, _) = kept [ a; c ] in u <> [] && h)
+      && (let (u, h, _, _) = kept [ c ] in u = [] && not h)));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)

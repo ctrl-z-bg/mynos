@@ -12,7 +12,8 @@ first door (came[]), then to Ariadne."""
 import heapq
 
 N = 8
-ENTRANCE, OUTSIDE = 63, 64
+ENTRANCE, OUTSIDE = 127, 128                 # (16 x 8 rooms: mynos-4zav.58; 63, 64 in 8 x 8)
+N, NR, NLOCKS = 16, 128, 3
 FLOOR = {2, 8, 9, 10, 13, 16, 17, 12}       # slab, thread, turns, grass
 BONES = {18, 19}
 HAZARD = {0, 3, 7}                          # a pit, spikes, a fallen stone's rubble (jumped over)
@@ -39,13 +40,14 @@ class Player:
 
     def maze(self):
         e = self.e
-        self.cell = e.peek('g_cell', 64)
-        self.gate = e.peek('g_gate_of', 65)
+        self.cell = e.peek('g_cell', NR)
+        self.dist = e.peek('g_dist', NR)
+        self.gate = e.peek('g_gate_of', NR + 1)
         self.pulled = e.peek('g_pulled')
         self.lair = e.peek('g_lair')
-        self.came = e.peek('g_came', 65)
+        self.came = e.peek('g_came', NR + 1)
         self.spool = e.peek('g_spool')
-        self.lever_room = e.peek('g_lever_room', 2)
+        self.lever_room = e.peek('g_lever_room', NLOCKS)
 
     def door_open(self, room, d):
         """as the game has it: a door's passage, a gate shut till its lever is pulled"""
@@ -58,16 +60,16 @@ class Player:
             return up(here)
         if beyond >= 0 and d == (4 if g & 0x80 else 2):
             return up(beyond)
-        if d == 1: return room % 8 != 0 and c[room - 1] & 64 != 0
-        if d == 2: return room % 8 != 7 and c[room] & 64 != 0
-        if d == 3: return room >= 8 and c[room - 8] & 128 != 0
-        return (room < 56 and c[room] & 128 != 0) or room == 63
+        if d == 1: return room % N != 0 and c[room - 1] & 64 != 0
+        if d == 2: return room % N != N - 1 and c[room] & 64 != 0
+        if d == 3: return room >= N and c[room - N] & 128 != 0
+        return (room < NR - N and c[room] & 128 != 0) or room == ENTRANCE
 
     @staticmethod
     def beyond(room, d):
         if room == OUTSIDE: return ENTRANCE
         if room == ENTRANCE and d == 4: return OUTSIDE
-        return room + {1: -1, 2: 1, 3: -8, 4: 8}[d]
+        return room + {1: -1, 2: 1, 3: -N, 4: N}[d]
 
     def route(self, start, goal, thread=True):
         """the doors to take: fewest new rooms first (the thread's length),
@@ -87,7 +89,7 @@ class Player:
                 if not self.door_open(r, d):
                     continue
                 n = self.beyond(r, d)
-                cost = (nw + (1 if thread and n < 64 and self.came[n] == 0 else 0), ln + 1)
+                cost = (nw + (1 if thread and n < NR and self.came[n] == 0 else 0), ln + 1)
                 if n not in dist or cost < dist[n]:
                     dist[n] = cost
                     prev[n] = (r, d)
@@ -147,7 +149,7 @@ class Player:
         return out[::-1]
 
     # ---- moving ----
-    def go_to(self, tx, ty, room, tol=0):
+    def go_to(self, tx, ty, room, tol=1):
         """walk straight to (tx, ty): x first then y (the path's steps are straight)"""
         stuck = 0
         last = None
@@ -163,7 +165,7 @@ class Player:
                 k, d = ('8' if dx > 0 else '5'), abs(dx)
             else:
                 k, d = ('6' if dy > 0 else '7'), abs(dy)
-            self.e.run(max(1, min(18, 3 * d - 2)), k)
+            self.e.run(max(1, min(18, (3 * d) // 2 - 1)), k)   # (3 units every 4 or 5 frames)
             if (x, y) == last:
                 stuck += 1
                 if stuck > 4:
@@ -242,8 +244,11 @@ class Player:
         return True
 
     def pull_lever(self, room):
-        if not self.walk_to_cell(room, (1, 4)) or not self.go_to(16, 64, room):
+        if not self.walk_to_cell(room, (1, 4)) or not self.go_to(17, 64, room, tol=2):
             return False
+        for _ in range(8):                  # (flat against the wall: x 16, as pull() wants)
+            if self.hero()[1] <= 16: break
+            self.e.run(4, '5')
         self.e.run(4, 'SPACE'); self.e.run(4, '-')
         self.maze()
         log(f'  lever pulled in room {room}: pulled {self.pulled}')
@@ -315,14 +320,13 @@ class Tour:
         """the rooms with something still to see, by kind"""
         e, p = self.e, self.p
         t = []
-        lock = e.peek('g_lock_room', 2)
+        lock = e.peek('g_lock_room', NLOCKS)
         for r in lock:
             if r != 255 and ('sign', r) not in self.seen: t.append(('sign', r))
-        for r in e.peek('g_fresco_room', 3):
+        for r in e.peek('g_fresco_room', 5):
             if r != 255 and ('fresco', r) not in self.seen: t.append(('fresco', r))
-        got, labs = e.peek('g_got'), e.peek('g_lab_room', 8)
-        for k, r in enumerate(labs):
-            if not got & (1 << k): t.append(('labrys', r))
+        for r in e.peek('g_lab_room', 12):       # (taken: 255)
+            if r != 255: t.append(('labrys', r))
         sg, scr = e.peek('g_scrolls_got'), e.peek('g_scroll_room', 4)
         for k, r in enumerate(scr):
             if not sg & (1 << k): t.append(('scroll', r))
@@ -330,8 +334,8 @@ class Tour:
         if not idol and e.peek('g_idol_room') != 255: t.append(('jar', e.peek('g_idol_room')))
         if idol and not iset: t.append(('altar', e.peek('g_altar_room')))
         if self.trap:
-            for r in range(64):
-                if (p.gate[r] >> 4) & 3 == 3 and not e.peek('g_pulled') & 4: t.append(('trap', r))
+            for r in range(NR):                 # (the false levers: 0x40 and 0x80 alone, bits NLOCKS and NLOCKS + 1)
+                if p.gate[r] in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS): t.append(('trap', r))   # (one shown: a life each)
         return t
 
     # ---- a room's sights, as he stands in it ----
@@ -411,7 +415,7 @@ class Tour:
                     did.append('spikes')
                     break
         # the false lever: Daedalus's trap, a life
-        if self.trap and (g >> 4) & 3 == 3 and not e.peek('g_pulled') & 4:
+        if self.trap and g in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS):
             log(f'  the false lever, room {r}')
             p.pull_lever(r)
             for _ in range(60):
@@ -447,9 +451,13 @@ class Tour:
             d = (-dx, -dy)
             k = KEY[d]
             e.run(2, 'SPACE+' + k)
-            for _ in range(12):
+            up = False
+            for _ in range(60):                 # (held till taken or down again: the jump slow to rise, 12 high in some 28 frames)
                 e.run(2, k)
                 if e.peek('g_axes') != axes: break
+                z = p.hero()[3]
+                if z > 0: up = True
+                elif up: break
             e.run(20, '-')
             if e.peek('g_axes') != axes:
                 log(f'  a double axe, room {r}: {e.peek("g_axes")}')

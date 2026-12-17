@@ -329,8 +329,10 @@ let has_uses (c : complex) =
     let rec simple = function
       | Class k -> [ "c:" ^ k ] | Id k -> [ "i:" ^ k ] | Type t -> [ "t:" ^ t ] | Attr (a, _, _, _) -> [ "a:" ^ a ]
       | Universal | Root | First_child | Last_child | Only_child | First_of_type | Last_of_type | Only_of_type
-      | Nth_child (_, _, None, _) | Nth_of_type _ | Empty | Focus | Focus_within | Focus_visible | Hover | Never
+      | Nth_child (_, _, None, _) | Nth_of_type _ | Empty | Hover | Never
       | Anchor | Pseudo_element _ -> []
+      (* (the focus as the attributes Dom_api's setFocus tells, features') *)
+      | Focus | Focus_visible -> [ "a::focus" ] | Focus_within -> [ "a::focus-within" ]
       | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.concat_map complex l
       | _ -> raise Any
     and complex (x : complex) = List.concat_map (List.concat_map simple) (Array.to_list x.comps) in
