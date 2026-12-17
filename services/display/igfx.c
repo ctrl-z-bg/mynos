@@ -422,7 +422,7 @@ static void vid_program(unsigned int y)
   unsigned int hs = (unsigned int)(((unsigned long)vl.sw << 16) / (unsigned)vl.dw);
   unsigned int vs = (unsigned int)(((unsigned long)vl.sh << 16) / (unsigned)vl.dh);
   unsigned int csc = (p->colours % 3) == 0 ? 1u << 17 : 2u << 17;   /* BT.601, else 709 */
-  wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 0x20000000u /* planar */ | 2u << 25 /* plane 1 */);
+  wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 0x20000000u /* planar */ | 1u << 25 /* plane 1: its id 0, + 1 */);
   wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16 | vid_phase(2, vs, 0));
   wr(PS(pipe, vid_scaler, PS_HPHASE), vid_phase(1, hs, 0) << 16 | vid_phase(2, hs, 1));
   wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
@@ -527,7 +527,7 @@ static int vid_try(int mode, unsigned int y)
     y = 0;
   } else if (mode == 2) {                          /* (PROBE: plane 1 RGB, the desktop's, scaled 1:1) */
     unsigned int hs = 1u << 16, vs = 1u << 16;
-    wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 2u << 25);
+    wr(PS(pipe, vid_scaler, PS_CTRL), 0x80000000u | 1u << 25);
     wr(PS(pipe, vid_scaler, PS_VPHASE), vid_phase(1, vs, 0) << 16);
     wr(PS(pipe, vid_scaler, PS_HPHASE), vid_phase(1, hs, 0) << 16);
     wr(PS(pipe, vid_scaler, PS_WIN_POS), (unsigned)vl.dx << 16 | (unsigned)vl.dy);
