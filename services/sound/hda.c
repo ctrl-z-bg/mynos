@@ -426,8 +426,10 @@ int hda_open(char * what, int len)
      output streams' (bit 0). Without them it read the buffers from memory
      while the samples were still in the cache: the N510 played, crackling */
   if ((pci_read32(bus, dev, fn, 0) & 0xFFFF) == 0x10DE) {
-    unsigned int was = pci_read32(bus, dev, fn, 0x4C), now = (was & ~0x0F0101u) | 0x0F0101u;
-    pci_write32(bus, dev, fn, 0x4C, now);
+    unsigned int was = pci_read32(bus, dev, fn, 0x4C);   /* (each byte alone, as Linux's update_pci_byte) */
+    pci_write8(bus, dev, fn, 0x4E, ((was >> 16) & 0xF0) | 0x0F);
+    pci_write8(bus, dev, fn, 0x4D, ((was >> 8) & 0xFE) | 0x01);
+    pci_write8(bus, dev, fn, 0x4C, (was & 0xFE) | 0x01);
     mynos_log("soundd: NVIDIA HD Audio: snooped (4C-4F %08x, now %08x)\n", was, pci_read32(bus, dev, fn, 0x4C));
   }
   bar = pci_read32(bus, dev, fn, 0x10);

@@ -27,6 +27,7 @@ void x86_tick_eoi(void);
 const uint8_t * acpi_table(const char * sig);
 /* ACPI's table number i (-1: the DSDT), or NULL */
 const uint8_t * acpi_table_at(long i);
+const uint8_t * acpi_rsdp(void);           /* the root pointer, NULL if none */
 
 /* boot.c: "nopit" on the command line */
 extern int x86_option_nopit;

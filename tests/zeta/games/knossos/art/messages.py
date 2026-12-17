@@ -100,6 +100,9 @@ MSGS = [
     ('M_LOST_Y', [['A YOUTH OF ATHENS.', 'WITHOUT A THREAD HE KNOWS NO WAY BACK']]),
     ('M_LOST_M', [['A MAIDEN OF ATHENS.', 'WITHOUT A THREAD SHE KNOWS NO WAY BACK']]),
     ('M_KEEP', [["SHE HOLDS ARIADNE'S CROWN,", 'BUT KNOWS NO WAY BACK']]),
+    # Ariadne's dancing floor (mynos-4zav.68)
+    ('M_FLOOR', [['A DANCING FLOOR.', 'DANCERS PAINTED ON THE WALL']]),
+    ('M_DANCED', [['THE CRANE DANCE!', 'SOMEWHERE, A GATE RISES']]),
 ]
 
 def lay(parts):

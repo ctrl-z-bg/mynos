@@ -306,17 +306,24 @@ static const uint8_t * rsdp_in(paddr_t from, paddr_t to)
   return NULL;
 }
 
+/* ACPI's root pointer: Multiboot2's copy (UEFI has no BIOS areas); else
+   the BIOS's places; NULL if none */
+const uint8_t * acpi_rsdp(void)
+{
+  const uint8_t * rsdp = x86_boot_rsdp;
+  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
+  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
+  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  return rsdp;
+}
+
 /* ACPI's table of this signature (4 letters), or NULL */
 const uint8_t * acpi_table(const char * sig)
 {
   const uint8_t * rsdp, * sdt;
-  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
   uint32_t n, i, entry_size;
 
-  /* Multiboot2's copy (UEFI has no BIOS areas); else the BIOS's places */
-  rsdp = x86_boot_rsdp;
-  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
-  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  rsdp = acpi_rsdp();
   if (!rsdp) return NULL;
   /* ACPI 2: the XSDT (64-bit entries); else the RSDT */
   if (rsdp[15] >= 2 && *(uint64_t *)(rsdp + 24)) {
@@ -341,7 +348,6 @@ const uint8_t * acpi_table(const char * sig)
 const uint8_t * acpi_table_at(long i)
 {
   const uint8_t * rsdp, * sdt;
-  paddr_t ebda = (paddr_t)*(uint16_t *)PHYS_TO_VIRT(0x40E) << 4;
   uint32_t n, entry_size;
 
   if (i == -1) {
@@ -352,9 +358,7 @@ const uint8_t * acpi_table_at(long i)
       ? *(const uint64_t *)(f + 140) : *(const uint32_t *)(f + 40);
     return d ? PHYS_TO_VIRT(d) : NULL;
   }
-  rsdp = x86_boot_rsdp;
-  if (!rsdp) rsdp = ebda ? rsdp_in(ebda, ebda + 1024) : NULL;
-  if (!rsdp) rsdp = rsdp_in(0xE0000, 0x100000);
+  rsdp = acpi_rsdp();
   if (!rsdp || i < 0) return NULL;
   if (rsdp[15] >= 2 && *(uint64_t *)(rsdp + 24)) {
     sdt = PHYS_TO_VIRT(*(uint64_t *)(rsdp + 24));

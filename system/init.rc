@@ -130,6 +130,9 @@ driver hwinfo
 # a laptop's I2C touchpad (HID over I2C), if its /etc/i2chid.conf says
 # where (mynos-gx3x.7); else it ends at once
 driver i2chid
+# a PC's ACPI: the firmware's tables and AML through ACPICA (mynos-gx3x.14);
+# for now what it finds, in its log; without ACPI it ends at once
+driver acpid
 # a PC's SATA disk through AHCI, read only, as the block service ahci0
 # (not /home/user: fatfs does not look for it; mynos-gx3x.4)
 driver ahcid

@@ -60,6 +60,8 @@ hwinfo: ../services/hwinfo/hwinfo
 	$(STRIP) -o $@ $<
 i2chid: ../services/i2chid/i2chid
 	$(STRIP) -o $@ $<
+acpid: ../services/acpi/acpid
+	$(STRIP) -o $@ $<
 ahcid: ../services/ahci/ahcid
 	$(STRIP) -o $@ $<
 ucdcd: ../services/ucdc/ucdcd
@@ -84,7 +86,7 @@ NUM_CMI = $(addprefix ../third_party/num/, num.cmi big_int.cmi nat.cmi ratio.cmi
 # the commands, /lib/ocaml the OCaml interfaces and libraries (OCAMLLIB),
 # /share the fonts, pictures and texts. A bare program name is looked up
 # in /sbin, then /bin (libmynos's spawn, init).
-SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd consoled netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd iwmd wifid vchiqd \
+SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd consoled netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid acpid ahcid ucdcd iwmd wifid vchiqd \
 	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
@@ -154,4 +156,4 @@ $(DISK):
 	rm -f $@.readme
 
 clean:
-	rm -f mountd ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid ahcid ucdcd iwmd wifid vchiqd ocamlc.byte ramdisk.dsk
+	rm -f mountd ocamlrun consoled kilo netd displayd soundd imaged mediad rtcd compd fontd jsd vblkd sdhcid usbd uaudiod uvcd umsd hidpadd pistatd hwinfo i2chid acpid ahcid ucdcd iwmd wifid vchiqd ocamlc.byte ramdisk.dsk
