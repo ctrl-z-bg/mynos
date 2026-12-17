@@ -128,6 +128,11 @@ module Machine (P : sig val msx2 : bool end) = struct
   let save_state t f = Msx.save_state t.m f
   let reset t = Msx.reset t.m
   let reset_keeps_loaded = true
+  (* (emu/1's recordings: RZX is the Spectrum's; the MSX has none yet) *)
+  let rzx_record _ = failwith "rzx: no recordings on the MSX (RZX is the Spectrum's)"
+  let rzx_save _ _ = failwith "rzx: no recordings on the MSX (RZX is the Spectrum's)"
+  let rzx_stop _ = ()
+  let tape_playing _ = false
 end
 
 module F1 = Emu_frontend.Make (Machine (struct let msx2 = false end))

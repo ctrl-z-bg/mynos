@@ -69,6 +69,9 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 #include "hvs6.h"
+#include "hvs5.h"
+#include "vlayer.h"
+#include "hdmi6.h"
 
 #define FONT "/share/fonts/terminus16.psf"
 #define FONT_BOLD "/share/fonts/terminus16-bold.psf"
@@ -298,6 +301,59 @@ static int pifb_fixed = 0;
    each session's start, so that gui works once the display is on
    (mynos-lm9z) */
 static int pifb_late = 0;
+/* and then, none from it at a session's start either: a screen of
+   displayd's own (mynos-lm9z.11): its framebuffer in DMA memory, shown by
+   the HVS, HDMI 0 started by hdmi6 at 1920 x 1080: a display turned on
+   after boot shows it */
+static unsigned int * own_map;
+static unsigned long own_phys;
+static int own_screen;
+
+/* displayd's own screen shown (the HVS's list with it, HDMI 0 started
+   once), the kernel's console drawn there (op 4): at boot, so that a
+   display turned on later shows the console, and after each session.
+   0, or -1 (said in the log) */
+static struct hdmi6_mode own_mode;
+static int own_told;                     /* the size the kernel's console was told */
+static int own_asked;                    /* the display answered its EDID */
+
+/* with ask, the display's EDID asked (at boot, and at each session's
+   start until one answered: a display turned on later), its mode taken
+   if it is another */
+static int own_up(int ask)
+{
+  struct hdmi6_mode m;
+  if (!own_map)
+    own_map = mynos_dmaAlloc(((HDMI6_MAX_W * HDMI6_MAX_H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &own_phys);
+  if (!own_map) {
+    mynos_log("displayd: no memory for a screen of displayd's own\n");
+    return -1;
+  }
+  if (!own_mode.clock) hdmi6_default(&own_mode);
+  if (hvs6_init_own(own_phys, own_mode.w, own_mode.h) < 0 || hdmi6_up(&own_mode) < 0) {
+    mynos_log("displayd: no screen of displayd's own\n");
+    return -1;
+  }
+  m = own_mode;
+  if (ask && !own_asked && hdmi6_choose(&m)) {
+    own_asked = 1;
+    if (m.w != own_mode.w || m.h != own_mode.h || m.clock != own_mode.clock || m.vic != own_mode.vic) {
+      vl_release();
+      own_mode = m;
+      if (hvs6_init_own(own_phys, m.w, m.h) < 0 || hdmi6_up(&m) < 0) {
+        mynos_log("displayd: the display's mode not set\n");
+        return -1;
+      }
+    }
+  }
+  if (own_told != (own_mode.w << 16 | own_mode.h)) {
+    if (mynos_piScreen(4, (int)(own_phys >> 12), own_mode.w << 16 | own_mode.h, NULL) != 0)
+      mynos_log("displayd: the kernel draws no console on displayd's screen\n");
+    own_told = own_mode.w << 16 | own_mode.h;
+  }
+  own_screen = 1;
+  return 0;
+}
 #if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
@@ -792,6 +848,7 @@ static int ipc_shown(void)
 #define IPC_X (REM_X - IPC_W)
 #define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
+static int alpha_screen(void);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 static int tabs(int * slots)
@@ -1182,6 +1239,8 @@ static void * net_thread(void * arg)
 
 #define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
 #define VL_SLOTS_MAX 4
+#define VL_POOLS 4
+#define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
 static struct vlayer {
   int used, window, token;
   int x, y, w, h;                      /* in the window, its own pixels */
@@ -1189,10 +1248,17 @@ static struct vlayer {
   unsigned long phys, bytes;           /* kept for the next video: never freed */
   int pw, ph, pitch, slots;            /* the pictures' size, Y's pitch */
   unsigned long frame;                 /* one picture's bytes */
-  int slot;                            /* the one shown, or -1: none yet */
-  int colours;                         /* its colours (hvs6_picture's) */
+  int slot;                            /* the one shown, or -1: none yet; VL_AT: at */
+  int colours;                         /* its colours (vl_picture's) */
   int set[8];                          /* what hvs6 was told last */
-} vls[HVS6_LAYERS];
+  /* pools the decoder writes its pictures into, shown where they are
+     (video_pool, video_show_at: mynos-lm9z.11.5): kept for the next video */
+  unsigned char * pool[VL_POOLS];
+  unsigned long pool_phys[VL_POOLS], pool_bytes[VL_POOLS];
+  int pools_given;                     /* this video's (from 0 at video_layer) */
+  struct vl_picture at;                /* the picture shown in a pool */
+  int at_seq;
+} vls[VL_LAYERS];
 static int next_token = 0x5a17;
 static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
 
@@ -1204,36 +1270,46 @@ static void full_geometry(struct window * w, int * k, int * ox, int * oy);
 static void video_sync(void)
 {
   int i, changed = 0;
-  if (!hvs6_ready()) return;
-  for (i = 0; i < HVS6_LAYERS; i++) {
+  if (!vl_ready()) return;
+  for (i = 0; i < VL_LAYERS; i++) {
     struct vlayer * v = &vls[i];
     struct window * w = v->used ? find(v->window) : NULL;
     int now[8] = { 0 };
     if (w && w->shown && v->slot >= 0 && (fullscreen < 0 || &win[fullscreen] == w)) {
       int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
       if (fullscreen >= 0) full_geometry(w, &k, &ox, &oy);
-      now[0] = 1; now[1] = v->slot; now[6] = v->colours;
+      now[0] = 1; now[1] = v->slot == VL_AT ? VL_AT + (v->at_seq & 0xffff) : v->slot; now[6] = v->colours;
       now[2] = ox + v->x * k; now[3] = oy + v->y * k; now[4] = v->w * k; now[5] = v->h * k;
     }
     if (memcmp(now, v->set, sizeof now)) {
       memcpy(v->set, now, sizeof now);
-      if (now[0]) {
-        struct hvs6_picture p;
+      if (now[0] && v->slot == VL_AT) {    /* (a pool's picture, where it is) */
+        struct vl_picture p = v->at;
+        p.colours = now[6];
+        vl_layer(i, &p, 0, 0, p.width, p.height, now[2], now[3], now[4], now[5]);
+      } else if (now[0]) {
+        struct vl_picture p;
         unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
         p.plane[0] = f;
         p.plane[1] = f + (unsigned long)v->pitch * v->ph;
-        p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
-        p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
+        if (vl_layout() == VL_NV12) {      /* (Cb and Cr interleaved, from the next 4 KB) */
+          p.plane[1] = (p.plane[1] + 4095) & ~4095UL;
+          p.plane[2] = 0;
+          p.pitch[0] = p.pitch[1] = v->pitch; p.pitch[2] = 0;
+        } else {
+          p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
+          p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
+        }
         p.width = v->pw; p.height = v->ph;
         p.colours = now[6];
-        hvs6_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
+        vl_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
       } else
-        hvs6_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+        vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
       changed = 1;
     }
   }
-  if (changed) hvs6_commit();
-  for (holes_live = 0, i = 0; i < HVS6_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+  if (changed) vl_commit();
+  for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -1242,7 +1318,7 @@ static void video_holes(struct window * w, int x0, int y0, int k)
 {
   struct vlayer * v;
   int y, x, a, b, c, d;
-  if (w->video < 0 || !hvs6_ready()) return;
+  if (w->video < 0 || !vl_ready()) return;
   v = &vls[w->video];
   if (v->slot < 0) return;
   a = x0 + v->x * k; b = y0 + v->y * k; c = a + v->w * k; d = b + v->h * k;
@@ -1270,14 +1346,14 @@ static void video_drop(int i)
   v->used = 0;
   v->slot = -1;
   memset(v->set, 0, sizeof v->set);
-  hvs6_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
-  hvs6_commit();
+  vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+  vl_commit();
 }
 
 static struct vlayer * video_by_token(int token)
 {
   int i;
-  for (i = 0; i < HVS6_LAYERS; i++)
+  for (i = 0; i < VL_LAYERS; i++)
     if (vls[i].used && vls[i].token == token) return &vls[i];
   return NULL;
 }
@@ -1547,11 +1623,11 @@ static void compose(int x0, int y0, int x1, int y1)
       for (x = x0; x < x1; x++, p++)
         *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
     }
-#ifdef __aarch64__
-  } else if (!screen_dark && fb == pifb_map) {
+  } else if (!screen_dark && alpha_screen()) {
     for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
                                                0 a transparent pixel, a Pi 5's screen
-                                               black: mynos-lm9z.15) */
+                                               black: mynos-lm9z.15; a PC's with video
+                                               layers, its screen on an alpha plane) */
       unsigned int * d = fb + y * W + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
@@ -1560,7 +1636,6 @@ static void compose(int x0, int y0, int x1, int y1)
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
     }
-#endif
   } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
       memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
@@ -1570,12 +1645,23 @@ static void compose(int x0, int y0, int x1, int y1)
   video_sync();
 }
 
+/* the screen's pixels with their alpha: a Pi's firmware screen at 32
+   bits (its display controller reads the alpha: mynos-lm9z.15), and any
+   screen with video layers (a PC's then on an alpha plane: mynos-ea1p) */
+static int alpha_screen(void)
+{
+#ifdef __aarch64__
+  if (fb == pifb_map) return 1;
+#endif
+  return vl_ready();
+}
+
 static void set_dark(int on)
 {
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
-  if (on && hvs6_ready()) {               /* (black, opaque: no layer shows through) */
+  if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)W * H; i++) fb[i] = 0xFF000000u;
   } else if (on) {
@@ -2047,11 +2133,13 @@ static void start_session(int w, int h)
   if (active) return;
   if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
     int fw, fh;
-    if (pifb_size(&fw, &fh) != 0) {
-      mynos_log("displayd: still no screen from the Pi's firmware\n");
+    /* (the display asked again if it did not answer at boot: its mode
+       before the session's size is taken) */
+    if (own_up(1) < 0) {
+      mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
       return;
     }
-    w = fw; h = fh;
+    w = fw = own_mode.w; h = fh = own_mode.h;
     vram = (unsigned long)fw * fh * 4;
   } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
@@ -2066,6 +2154,20 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+  } else if (own_screen) {
+    /* displayd's own screen (own_up: shown, HDMI started): the console
+       no more drawn there (op 0); the HVS's list again (a session's end
+       gave it back) */
+    unsigned long out[3];
+    if (mynos_piScreen(0, W, H, out) != 0 || own_up(0) < 0) {
+      mynos_log("displayd: no screen of displayd's own\n");
+      return;
+    }
+    pifb16 = 0;
+    /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
+       holes 0, at the copy to the screen) */
+    pifb_map = own_map;
+    fb = own_map;
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
@@ -2074,6 +2176,7 @@ static void start_session(int w, int h)
     fb = pifb_map;
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
+    else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
@@ -2114,9 +2217,12 @@ static void end_session(void)
   active = 0;
   viewers_all();
   igfx_cursor_hide();
-  for (i = 0; i < HVS6_LAYERS; i++) if (vls[i].used) video_drop(i);
-  hvs6_release();
-  if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i);
+  vl_release();
+  if (vgpu) vgpu_off();
+  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
+  else if (pifb) pifb_off();
+  else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -3025,14 +3131,24 @@ static const wire_request_doc requests[] = {
     "replaced. A token, for who makes the pictures (video_frames, video_show); again: the "
     "rectangle moved; width 0: no layer. Refused where there is no such controller, or "
     "none free: the window draws the pictures itself." },
-  { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I)",
-    "Memory for slots pictures of width x height, YUV 4:2:0 in three planes (Y, then Cb, "
-    "then Cr, Y's rows pitch bytes apart, the others' pitch / 2), frame bytes each: the "
-    "same connection then carries it, a shared message. Written, then shown with "
-    "video_show; the processor's caches cleaned first (the controller reads the memory)." },
+  { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I,layout:I)",
+    "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as "
+    "the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch "
+    "bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then from the next 4 KB Cb and "
+    "Cr interleaved, both pitch bytes a row). The same connection then carries it, a shared message. "
+    "Written, then shown with video_show; the processor's caches cleaned first (the "
+    "controller reads the memory)." },
   { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
     "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, "
     "1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)." },
+  { 0, "video_pool", "(token:I,bytes:I)", "I",
+    "Memory of the layer's that the decoder writes its pictures into, shown where they are "
+    "(video_show_at): no copy. Its number (up to 4 a video), then the same connection carries "
+    "it, a shared message, zeroed. Layout 0 only (three planes); refused elsewhere." },
+  { 0, "video_show_at", "((token:I,pool:I,y:I),((cb:I,cr:I,ypitch:I),((cpitch:I,width:I,height:I),colours:I)))", "U",
+    "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's "
+    "rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as "
+    "video_show's. The processor's caches cleaned first." },
 };
 
 static void describe(int ch)
@@ -3566,7 +3682,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     /* (said before the window is looked at: a program may ask first,
        with no window yet, and open none where there are no layers) */
-    if (vw > 0 && !hvs6_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
+    if (vw > 0 && !vl_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (!(w = owned(ch, wid, caller))) return;
     if (vw <= 0 || vh <= 0) {
       if (w->video >= 0) { video_drop(w->video); compose_window(w); }
@@ -3574,13 +3690,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       break;
     }
     if (w->video < 0) {
-      for (i = 0; i < HVS6_LAYERS && vls[i].used; i++) ;
-      if (i == HVS6_LAYERS) { reply_error(ch, "no video layer free"); return; }
+      for (i = 0; i < VL_LAYERS && vls[i].used; i++) ;
+      if (i == VL_LAYERS) { reply_error(ch, "no video layer free"); return; }
       vls[i].used = 1;
       vls[i].window = w->id;
       vls[i].token = next_token = next_token * 1103515245 + 12345 + (int)now_ms();
       vls[i].token &= 0x7FFFFFFF;
       vls[i].slot = -1;
+      vls[i].pools_given = 0;
       memset(vls[i].set, 0, sizeof vls[i].set);
       w->video = i;
     }
@@ -3608,14 +3725,20 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     pw &= ~1; ph &= ~1;
     pitch = (pw + 63) & ~63;
-    frame = ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
+    /* (NV12: Cb and Cr from the next 4 KB, Intel's planes' rule) */
+    frame = vl_layout() == VL_NV12 ? ((((unsigned long)pitch * ph + 4095) & ~4095UL) + (unsigned long)pitch * ph / 2 + 4095) & ~4095UL
+                                   : ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
     need = frame * slots;
-    if (!v->frames) {                    /* (enough for any video's: kept) */
-      unsigned long most = (((unsigned long)1920 * 1088 * 3 / 2 + 4095) & ~4095UL) * VL_SLOTS_MAX;
-      /* (uncached here: displayd's own writes, the zeros below, must not
-         reach the memory later, over the pictures written meanwhile) */
-      v->frames = mynos_dmaAlloc((int)(most / 4096) | MYNOS_DMA_UNCACHED, &v->phys);
-      v->bytes = v->frames ? most : 0;
+    if (!v->frames || need > v->bytes) {
+      /* (the video's size, kept for the next: 12 MB for any video's was
+         too much at once on a Pi 400, its second layer refused; a larger
+         video's: another, the smaller one kept, the maker may still map
+         it. Uncached here: displayd's own writes, the zeros below, must
+         not reach the memory later, over the pictures written meanwhile) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (m) { v->frames = m; v->phys = phys; v->bytes = need; }
+      else mynos_log("displayd: video_frames: no %lu bytes of DMA memory\n", need);
     }
     if (!v->frames || need > v->bytes) { reply_error(ch, "video_frames: no memory for the pictures"); return; }
     memset(v->frames, 0, need);
@@ -3625,10 +3748,81 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_reply_ok(&o);
     wire_put_int(&o, pitch);
     wire_put_int(&o, (long long)frame);
+    wire_put_int(&o, vl_layout());
     if (!o.error) mynos_send(ch, o.buf, o.len, 0);
     wire_writer_free(&o);
     mynos_send(ch, v->frames, (unsigned int)need, MYNOS_IPC_SHARED);
     mynos_freeChannel(ch);
+    break;
+  }
+  case 34: {                                       /* video_pool */
+    int token = wire_get_int(&r), k;
+    long long bytes = wire_get_int(&r);
+    struct vlayer * v;
+    unsigned long need;
+    wire_writer o;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_pool: no such layer"); return; }
+    if (vl_layout() != VL_I420) { reply_error(ch, "video_pool: not in this layout"); return; }
+    if (bytes < 65536 || bytes > (16LL << 20) || v->pools_given >= VL_POOLS) {
+      reply_error(ch, "video_pool: 64 KB to 16 MB, 4 a video");
+      return;
+    }
+    need = ((unsigned long)bytes + 4095) & ~4095UL;
+    k = v->pools_given;
+    if (!v->pool[k] || v->pool_bytes[k] < need) {   /* (a smaller one kept: still mapped, maybe) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (!m) { reply_error(ch, "video_pool: no memory"); return; }
+      v->pool[k] = m; v->pool_phys[k] = phys; v->pool_bytes[k] = need;
+    }
+    memset(v->pool[k], 0, need);
+    v->pools_given++;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, k);
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    mynos_send(ch, v->pool[k], (unsigned int)need, MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 35: {                                       /* video_show_at */
+    int token = wire_get_int(&r), k = wire_get_int(&r);
+    long long y = wire_get_int(&r), cb = wire_get_int(&r), cr = wire_get_int(&r);
+    int yp = wire_get_int(&r), cp = wire_get_int(&r), pw = wire_get_int(&r), ph = wire_get_int(&r);
+    int colours = wire_get_int(&r);
+    struct vlayer * v;
+    struct window * vw;
+    unsigned long b;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_show_at: no such layer"); return; }
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
+    if (k < 0 || k >= v->pools_given || !v->pool[k]) { reply_error(ch, "video_show_at: no such pool"); return; }
+    b = v->pool_bytes[k];
+    if (pw < 16 || ph < 16 || pw > 4096 || ph > 4096 || yp < pw || cp < pw / 2 || y < 0 || cb < 0 || cr < 0 ||
+        (unsigned long)y + (unsigned long)yp * ph > b || (unsigned long)cb + (unsigned long)cp * (ph / 2) > b ||
+        (unsigned long)cr + (unsigned long)cp * (ph / 2) > b) {
+      reply_error(ch, "video_show_at: the picture is not in the pool");
+      return;
+    }
+    reply_unit(ch);
+    v->at.plane[0] = v->pool_phys[k] + (unsigned long)y;
+    v->at.plane[1] = v->pool_phys[k] + (unsigned long)cb;
+    v->at.plane[2] = v->pool_phys[k] + (unsigned long)cr;
+    v->at.pitch[0] = yp; v->at.pitch[1] = v->at.pitch[2] = cp;
+    v->at.width = pw & ~1; v->at.height = ph & ~1;
+    v->colours = colours >= 0 && colours < 6 ? colours : 0;
+    v->at.colours = v->colours;
+    v->at_seq++;
+    if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
+      v->slot = VL_AT;
+      holes_live = 1;
+      compose_window(vw);
+    } else {
+      v->slot = VL_AT;
+      video_sync();
+    }
     break;
   }
   case 33: {                                       /* video_show */
@@ -3637,6 +3831,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct window * vw;
     END();
     if (!(v = video_by_token(token)) || !v->frames || !v->pw) { reply_error(ch, "video_show: no such layer, or no pictures"); return; }
+    /* (the controller's layers gone: its check failed: the pictures' maker
+       back to its ring, as for a layer gone) */
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
     if (slot < 0 || slot >= v->slots) { reply_error(ch, "video_show: no such picture"); return; }
     reply_unit(ch);
     v->colours = colours >= 0 && colours < 6 ? colours : 0;
@@ -3734,7 +3931,8 @@ int main(void)
     pifb_late = 1;
     lfb = 0;
     vram = 64UL << 20;
-    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): asked again at each gui\n");
+    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): its own\n");
+    own_up(1);
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */

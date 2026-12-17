@@ -307,10 +307,24 @@ let find p root =
   | () -> None
   | exception Found n -> Some n
 
+(* (one text node's: its own string, not a copy; a <style>'s text, the
+   same string while it is unchanged: its sheet's key found without a
+   digest of it, Ariadne's text_key) *)
 let text_content root =
-  let b = Buffer.create 256 in
-  iter (fun n -> match n.kind with Text t -> Buffer.add_string b t.data | _ -> ()) root;
-  Buffer.contents b
+  let first = ref None and b = ref None in
+  iter (fun n -> match n.kind with
+      | Text t ->
+        (match !b, !first with
+         | Some b, _ -> Buffer.add_string b t.data
+         | None, None -> first := Some t.data
+         | None, Some f ->
+           let x = Buffer.create (String.length f + String.length t.data + 256) in
+           Buffer.add_string x f; Buffer.add_string x t.data; b := Some x)
+      | _ -> ()) root;
+  match !b, !first with
+  | Some b, _ -> Buffer.contents b
+  | None, Some f -> f
+  | None, None -> ""
 
 let count root =
   let k = ref 0 in

@@ -52,6 +52,20 @@ void vdec_flush(struct vdec * d);
 /* its state forgotten (a seek): the next packet must be a key frame */
 void vdec_reset(struct vdec * d);
 void vdec_close(struct vdec * d);
+
+/* the decoders' frame buffers from the caller (mynos-lm9z.11.5: a display
+   layer's memory, the pictures shown where they are decoded): VP9's
+   (libvpx's external frame buffers) and AV1's at 8 bits 4:2:0 (dav1d's
+   picture allocator), for the decoders opened from now on. get: bytes,
+   zeroed, aligned to 64, and a handle (not NULL) for put; NULL: refused
+   (then malloc's). Thread-safe (dav1d's frame threads put). */
+struct vbuf_ops {
+  void * (*get)(void * cookie, size_t bytes, void ** handle);
+  void (*put)(void * cookie, void * handle);
+};
+void vcodec_buffers(const struct vbuf_ops * ops);
+/* the cookie given to get and put for this decoder's buffers */
+void vdec_set_cookie(struct vdec * d, void * cookie);
 /* the codec's name */
 const char * vcodec_name(int codec);
 /* a decoder's: its codec's, and whose (the VideoCore's) */

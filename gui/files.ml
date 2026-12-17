@@ -248,8 +248,8 @@ let open_entry st (e : Gui.entry) =
     | Text -> view_text st path
     | Package (package, name) ->
       match Kinds.installed package with
-      | Some program ->
-        Gui.spawn ~args:[ path ] program;
+      | Some (program, before) ->
+        Gui.spawn ~args:(before @ [ path ]) program;
         st.message <- Printf.sprintf "opened with %s: %s" name path
       | None ->
         st.message <- Printf.sprintf "%s opens this: install the package %s (the menu's Packages)" name package

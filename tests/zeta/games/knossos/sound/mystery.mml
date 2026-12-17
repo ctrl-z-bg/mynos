@@ -1,0 +1,29 @@
+; KNOSSOS, the close-ups (a fresco, a gate's map, Hermes's altar):
+; mystery. E Phrygian as the labyrinth, 96 a minute, 4 bars of 4/4 (10 s,
+; a close-up's length), loops. A harp turning on the minor chord with a
+; major seventh (E G B D sharp), then the Phrygian F; a bell high over it;
+; the pad's E under all; the last bar the tritone, B flat, and up to B,
+; unresolved.
+;   bar 1   E minor, D sharp on top
+;   bar 2   F major seventh
+;   bar 3   E minor again
+;   bar 4   B flat, B
+loop: yes
+
+A: T96 V9 O4 L8 @harp
+A: E G B >D#< B G E R
+A: F A >C E C< A F R
+A: E G B >D#< B G E G
+A: B-2 B2
+
+B: T96 V7 O3 L1 @pad
+B: E
+B: F
+B: E
+B: E
+
+C: T96 V7 O6 L2 @bell
+C: R B
+C: R >C<
+C: R <D#>
+C: R <B->

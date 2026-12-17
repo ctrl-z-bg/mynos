@@ -6,13 +6,15 @@
 #   python3 art/maze.py --find        the tests' seed
 import sys
 
-N, ENTRANCE, LABS = 8, 63, 8
-NLOCKS = 2
-LEVER_WALK = 7
-EAST, SOUTH, UNSEEN = 64, 128, 63
+N, NY, ENTRANCE, LABS = 16, 8, 127, 12      # (16 x 8: mynos-4zav.58; 8 x 8, 63, 8 before)
+NR = N * NY
+NLOCKS = 2 + 1
+FRESCOES = 5
+EAST, SOUTH, UNSEEN = 64, 128, 255           # (the distance apart: self.dist)
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
 SKELETON, PITHOS, LAMP, ALTAR = 18, 20, 21, 22
 QUART = [1, 2, 4, 5]
+MID = (55, 56, 71, 72)                       # the four in the middle (27, 28, 35, 36 in 8 x 8)
 CROSS_X, CROSS_Y = [3, 3, 2, 4], [2, 4, 3, 3]
 BEHIND = [0, 1, 0, 4, 1, 19, 4, 76, 0, 256, 0, 1024, 256, 4864, 1024, 19456]
 FRONT = [50, 32, 200, 128, 32, 0, 128, 0, 12800, 8192, 51200, 32768, 8192, 0, 32768, 0]
@@ -45,14 +47,15 @@ class Maze:
     def __init__(self, base, lair_at=255):
         self.base = base
         g = Rng(); g.seed(base)
-        cell = [UNSEEN] * 64
-        cell[ENTRANCE] = 0
+        cell = [0] * NR
+        dist = [UNSEEN] * NR
+        dist[ENTRANCE] = 0
         stack = [ENTRANCE]
         def unseen(r, d):
-            if d == 1: return r & 7 != 0 and cell[r - 1] & UNSEEN == UNSEEN
-            if d == 2: return r & 7 != 7 and cell[r + 1] & UNSEEN == UNSEEN
-            if d == 3: return r >= N and cell[r - N] & UNSEEN == UNSEEN
-            return r < 56 and cell[r + N] & UNSEEN == UNSEEN
+            if d == 1: return r & 15 != 0 and dist[r - 1] == UNSEEN
+            if d == 2: return r & 15 != 15 and dist[r + 1] == UNSEEN
+            if d == 3: return r >= N and dist[r - N] == UNSEEN
+            return r < NR - N and dist[r + N] == UNSEEN
         def carve(r, d):
             if d == 1: cell[r - 1] |= EAST; return r - 1
             if d == 2: cell[r] |= EAST; return r + 1
@@ -66,81 +69,86 @@ class Maze:
             for d in range(1, 5):
                 if k != 255 and unseen(r, d):
                     if k == 0:
-                        m = carve(r, d); cell[m] &= EAST | SOUTH; stack.append(m); k = 255
+                        m = carve(r, d); dist[m] = 0; stack.append(m); k = 255
                     else: k -= 1
         opened = 0
         while opened < N:
-            r = g.randn(64)
+            r = g.randn(NR)
             if g.randn(2) == 0:
-                if r & 7 != 7 and cell[r] & EAST == 0: cell[r] |= EAST; opened += 1
-            elif r < 56 and cell[r] & SOUTH == 0: cell[r] |= SOUTH; opened += 1
+                if r & 15 != 15 and cell[r] & EAST == 0: cell[r] |= EAST; opened += 1
+            elif r < NR - N and cell[r] & SOUTH == 0: cell[r] |= SOUTH; opened += 1
         self.cell = cell
+        self.dist = dist
         self.search(ENTRANCE)
-        d4 = max(cell[r] & UNSEEN for r in (27, 28, 35, 36))
-        self.mid_far = max((27, 28, 35, 36), key=lambda r: cell[r] & UNSEEN)   # (the chamber before the chance)
-        near = [r for r in range(64) if (cell[r] & UNSEEN) + 2 >= d4 and cell[r] & UNSEEN <= d4 + 2]
+        dist = self.dist
+        d4 = max(dist[r] for r in MID)
+        self.mid_far = max(MID, key=lambda r: dist[r])   # (the chamber before the chance)
+        near = [r for r in range(NR) if dist[r] + 2 >= d4 and dist[r] <= d4 + 2]
         lair = lair_at if lair_at != 255 else near[g.randn(len(near), const=False)]
         self.lair = lair
         self.search(lair)
         # the frescoes: a third of the way in, and anywhere
         f = ENTRANCE
-        for _ in range(max(1, (cell[ENTRANCE] & UNSEEN) // 3)):
+        for _ in range(max(1, self.dist[ENTRANCE] // 3)):
             w = self.way(f)
             f = {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}.get(w, f)
-        self.frescoes = [f, 255, 255]
-        for k in range(1, 3):
-            o = g.randn(64)
-            while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 63
+        self.frescoes = [f] + [255] * (FRESCOES - 1)
+        for k in range(1, FRESCOES):
+            o = g.randn(NR)
+            while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 127
             self.frescoes[k] = o
         self.gates()
         # Hermes's altar (labyrinth.zt's): anywhere but the entrance, his
         # chamber, a gate's rooms, a fresco's; his idol in the jar farthest
         # (first the false lever: the next such room after the first gate's)
         def plain(a):
-            while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 63
+            while a in (ENTRANCE, lair) or self.gated(a) or a in self.frescoes: a = (a + 1) & 127
             return a
-        self.trap = plain((self.lever[0] + 1) & 63)
-        a = self.altar = plain(g.randn(64))
+        # (the false levers, two: after the first gate's lever, after the second's)
+        self.traps = []
+        self.traps.append(plain((self.lever[0] + 1) & 255 & 127))
+        self.traps.append(plain((self.lever[1] + 1) & 255 & 127))
+        a = self.altar = plain(g.randn(NR))
         self.idol = 255; fj = 0
-        cand = [0] * 64
-        for r in range(64):
+        cand = [0] * NR
+        for r in range(NR):
             if r not in (ENTRANCE, lair):
                 if self.furnish(r)[1] is not None: cand[r] = 1
                 if self.jar and r != a and self.apart(r, a) > fj: fj, self.idol = self.apart(r, a), r
         labs = []
-        md = [self.apart(r, ENTRANCE) for r in range(64)]
+        md = [self.apart(r, ENTRANCE) for r in range(NR)]
         for k in range(LABS):
             best = score = 0
-            for r in range(64):
+            for r in range(NR):
                 if cand[r]:
-                    s = (16 * md[r] + ((cell[r] & UNSEEN) >> 2)) & 255
+                    s = (8 * md[r] + (self.dist[r] >> 3)) & 255
                     if s >= score: score, best = s, r
             labs.append(best); cand[best] = 0
-            md = [min(md[r], self.apart(r, best)) for r in range(64)]
+            md = [min(md[r], self.apart(r, best)) for r in range(NR)]
         self.labs = labs
         scrolls = []
         for k in range(4):
             best = score = 0
-            for r in range(64):
+            for r in range(NR):
                 if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= score: score, best = md[r], r
             scrolls.append(best)
-            md = [min(md[r], self.apart(r, best)) for r in range(64)]
+            md = [min(md[r], self.apart(r, best)) for r in range(NR)]
         self.scrolls = scrolls
         self.foe = (base >> 4) & 3
     # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
     # each north or west (in the back wall of the room before it), a quarter
     # and half of the way along (or the next such door on); each its
     # lever's room reachable with it shut, within 2 rooms across and down,
-    # off the way in, the farthest walk, LEVER_WALK at most; the other ways
+    # off the way in, the farthest walk that never turns back; the other ways
     # round a gate walled (mynos-4zav.49)
     def next(self, f): return {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}[self.way(f)]
     def beyond(self, k): return self.lock[k] - (1 if self.lockw[k] == 1 else N)
     def reach(self, f, mask):
-        md = [255] * 64; md[f] = 0; q = [f]; h = 0
+        md = [255] * NR; md[f] = 0; q = [f]; h = 0
         while h < len(q):
             r = q[h]; h += 1; ds = self.doors(r)
             for k in range(1, 5):
-                if ds & (1 << (k - 1)) and (k != 4 or r < 56):
+                if ds & (1 << (k - 1)) and (k != 4 or r < NR - N):
                     m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[k]
                     shut = any(mask & (1 << j) and self.lock[j] != 255 and {r, m} == {self.lock[j], self.beyond(j)} for j in range(NLOCKS))
                     if md[m] == 255 and not shut: md[m] = md[r] + 1; q.append(m)
@@ -157,18 +165,19 @@ class Maze:
                 ds = self.doors(r)
                 for w in (1, 2, 3, 4):      # (way()'s order)
                     m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[w]
-                    if ds & (1 << (w - 1)) and (w != 4 or r < 56) and md[m] < md[r] and {r, m} != {a, self.beyond(k)}: break
+                    if ds & (1 << (w - 1)) and (w != 4 or r < NR - N) and md[m] < md[r] and {r, m} != {a, self.beyond(k)}: break
                 if m not in far: self.wall(r, w); break
                 r = m
         best, walk = 255, 0
-        for r in range(64):
-            if md[r] <= LEVER_WALK and r not in (a, ENTRANCE, self.lair) and r not in self.path \
-               and abs((r & 7) - (a & 7)) <= 2 and abs((r >> 3) - (a >> 3)) <= 2 and r not in self.lever[:k] and md[r] > walk:
+        for r in range(NR):
+            if r not in (a, ENTRANCE, self.lair) and md[r] != 255 and r not in self.path \
+               and abs((r & 15) - (a & 15)) <= 2 and abs((r >> 4) - (a >> 4)) <= 2 and r not in self.lever[:k] and md[r] > walk \
+               and md[r] == self.apart(r, a):       # (a walk that never turns back: within the sign's map, mynos-4zav.65)
                 walk, best = md[r], r
         self.lever[k] = best
         return best != 255
     def gates(self):
-        self.trap = None; self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
+        self.traps = []; self.lock = [255] * NLOCKS; self.lockw = [0] * NLOCKS; self.lever = [255] * NLOCKS
         self.path = [ENTRANCE]
         while self.path[-1] != self.lair: self.path.append(self.next(self.path[-1]))
         n = len(self.path) - 1; at = 0
@@ -184,47 +193,47 @@ class Maze:
             if self.lock[k] == 255: at = n
         self.search(self.lair)              # (the walls made: the distances again)
     def gated(self, r):
-        if r == self.trap: return True
+        if r in self.traps: return True
         for k in range(NLOCKS):
             if self.lock[k] == 255: continue
             if r in (self.lock[k], self.lock[k] - (1 if self.lockw[k] == 1 else N), self.lever[k]): return True
         return False
     def reserved(self, r):
-        u = 0x100 if r == self.trap else 0
+        u = 0x100 if r in self.traps else 0
         for k in range(NLOCKS):
             if self.lever[k] == r: u |= 0x100                # the floor before the lever: (1, 4)
             if self.lock[k] == r: u |= 0x02 if self.lockw[k] == 3 else 0x10   # before the sign: (2, 1), (1, 2)
         return u
-    def apart(self, r, m): return abs((r & 7) - (m & 7)) + abs((r >> 3) - (m >> 3))
+    def apart(self, r, m): return abs((r & 15) - (m & 15)) + abs((r >> 4) - (m >> 4))
     def doors(self, r):
         c = self.cell; d = 0
-        if r & 7 and c[r - 1] & EAST: d |= 1
+        if r & 15 and c[r - 1] & EAST: d |= 1
         if c[r] & EAST: d |= 2
         if r >= N and c[r - N] & SOUTH: d |= 4
         if c[r] & SOUTH or r == ENTRANCE: d |= 8
         return d
     def way(self, r):
-        c = self.cell; d = c[r] & UNSEEN
+        c = self.dist; d = c[r]
         if d == 0: return 0
         ds = self.doors(r)
-        if ds & 1 and c[r - 1] & UNSEEN < d: return 1
-        if ds & 2 and c[r + 1] & UNSEEN < d: return 2
-        if ds & 4 and c[r - N] & UNSEEN < d: return 3
-        if ds & 8 and r < 56 and c[r + N] & UNSEEN < d: return 4
+        if ds & 1 and c[r - 1] < d: return 1
+        if ds & 2 and c[r + 1] < d: return 2
+        if ds & 4 and c[r - N] < d: return 3
+        if ds & 8 and r < NR - N and c[r + N] < d: return 4
         return 0
     def search(self, f):
-        c = self.cell
-        for r in range(64): c[r] = (c[r] & (EAST | SOUTH)) | UNSEEN
-        c[f] &= EAST | SOUTH
+        c = self.dist
+        for r in range(NR): c[r] = UNSEEN
+        c[f] = 0
         q = [f]; h = 0
         while h < len(q):
             r = q[h]; h += 1
-            d = min((c[r] & UNSEEN) + 1, 62)
+            d = c[r] + 1
             ds = self.doors(r)
             for k in range(1, 5):
-                if ds & (1 << (k - 1)) and (k != 4 or r < 56):
+                if ds & (1 << (k - 1)) and (k != 4 or r < NR - N):
                     m = {1: r - 1, 2: r + 1, 3: r - N, 4: r + N}[k]
-                    if c[m] & UNSEEN == UNSEEN: c[m] = (c[m] & (EAST | SOUTH)) | d; q.append(m)
+                    if c[m] == UNSEEN: c[m] = d; q.append(m)
     def furnish(self, r):
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
@@ -242,7 +251,7 @@ class Maze:
                 c = (c + 1) & 15
             return None
         shade = near = clear = solid = 0
-        lever = r == self.trap or any(self.lever[k] == r for k in range(NLOCKS))
+        lever = r in self.traps or any(self.lever[k] == r for k in range(NLOCKS))
         items = []; top = None; self.jar = self.alt = None
         n = g.randn(4)
         if n == 3: n = 1
@@ -262,7 +271,7 @@ class Maze:
         if n > 1: n -= 1
         for _ in range(n):
             c = free(shade | near)
-            z = 1 if g.randn(10, const=False) < 3 else 0
+            z = 1 if g.randn(10, const=False) < 3 and top is not None else 0   # (the first, the labrys's, never stacked)
             if c is None: continue
             shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
             x, y = QUART[c & 3], QUART[c >> 2]
@@ -297,15 +306,15 @@ class Maze:
         return items, top
     def draw(self):
         out = []
-        for y in range(N):
+        for y in range(NY):
             out.append(''.join('+' + ('  ' if self.doors(y * N + x) & 4 else '--') for x in range(N)) + '+')
             row = ''
             for x in range(N):
                 r = y * N + x
                 row += (' ' if self.doors(r) & 1 else '|')
-                row += 'MM' if r == self.lair else 'LL' if r in self.labs else 'EE' if r == ENTRANCE else 'FF' if r in self.frescoes else '%2d' % (self.cell[r] & UNSEEN)
+                row += 'MM' if r == self.lair else 'LL' if r in self.labs else 'EE' if r == ENTRANCE else 'FF' if r in self.frescoes else '%2d' % (self.dist[r] % 100)
             out.append(row + '|')
-        out.append(''.join('+' + ('  ' if self.doors(56 + x) & 8 else '--') for x in range(N)) + '+')
+        out.append(''.join('+' + ('  ' if self.doors(NR - N + x) & 8 else '--') for x in range(N)) + '+')
         return '\n'.join(out)
 
 def hazard_on(m, r, cx, cy):
@@ -351,4 +360,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.trap)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps)

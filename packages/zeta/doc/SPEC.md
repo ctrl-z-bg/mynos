@@ -634,7 +634,16 @@ game "Castle" for msx1 megarom 128
   as the rest loads; the start keeps it (only the maps cleared), so the
   first screen, a `keep` one, draws over it (the instructions under the
   picture). It costs no memory: the next screen that clears it, it is
-  gone. Other machines ignore it. **Built** (2026-12-11).
+  gone. Other machines ignore it. **Built** (2026-12-11). With `title
+  "t.png"` after it (2026-12-16, Knossos: its palace while it loads, its
+  title picture to start on): the tape shows the loading picture as it
+  loads and ends on the title's (its last block, over it); the snapshot
+  holds the title's; the start keeps it as before. `zt build --tzx`
+  (2026-12-16): a turbo tape, its loader Zeta's (runtime/tzxload.asm),
+  about twice the ROM's speed, the loading picture's top half first,
+  then a labyrinth drawn under it (a new one each load) and Ariadne's
+  thread through it as the game loads, the Minotaur at its heart when
+  the last block is in, then the title picture.
 - **A screen's picture** (the Spectrum's): `screen Over picture "f.png"
   [data N] bank M:`, a picture as the loading screen's, up to 256 x 192
   (narrower: centred), drawn at the screen's top as it begins (after its
@@ -814,7 +823,7 @@ sprites masked                                          # ZX: masked, timed agai
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
   runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
-  figure (w, h) [mirror] [shifts N [nomask] [clip N]]` (or the art below the line): one
+  figure (w, h) [mirror] [shifts N [nomask] [clip N] [runs]]` (or the art below the line): one
   sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
   ink, `-` paper inside the figure, `.` nothing; frames side by side.
   `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
@@ -832,7 +841,13 @@ sprites masked                                          # ZX: masked, timed agai
   paper inside the figure shows it); with `shifts 1`, `clip N` (N 0 to 8,
   the same for all the program's), the figures clipped to the screen's
   columns less N each side (a border there left alone), their x biased
-  by 64 (0 to 255 for -64 to 191). The program
+  by 64 (0 to 255 for -64 to 191). With `shifts 1 nomask`, `runs`
+  (2026-12-17, the owner's, for Knossos's duel): each frame's lines kept
+  in runs, a run the lines with the same first byte and count, said
+  once (a byte, first and count; a byte, its lines) rather than a line
+  (2 bytes); what a run's lines draw is worked out once a run. Knossos's
+  duel frames 22,204 bytes, not 29,538; their drawing some 23% quicker
+  (8.5 kT a frame, not 11); a sheet without it as before. The program
   must end under 0xC000 (their banks are mapped there). `S.turn()`
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
@@ -935,7 +950,9 @@ sfx crash = beep noise frames 8 [ms 3]
   S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
   **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
   [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
-  that loud from then on, on every channel or on channel c (0-2: a part
+  that loud from then on, till a song begins (each song, MML or PT3,
+  begins at full volume on its three channels: 2026-12-15, the owner's),
+  on every channel or on channel c (0-2: a part
   of the song alone, its bass swelling under its tune), each volume less
   15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
   that loud (the same effect at any volume: n an expression). An
@@ -1702,7 +1719,9 @@ for `test` and `profile`. v0.6: `--debug` (`log` is built only with it:
 `log` is checked and leaves nothing); `--tap`, a tape for the 48K or the
 128K instead of a snapshot (a BASIC loader, a loader of the blocks at
 0x6000, the program, the 128K's banks), loaded by the ROM as by a real
-machine; `--report` prints the files in their order of declaration.
+machine, its memory then as a snapshot's (the banks, the RAM past the
+program and under it, from 0x5C00, cleared: 2026-12-16, mynos-4zav.54);
+`--report` prints the files in their order of declaration.
 Not built: `zt assets`.
 
 **Testing a game:** its first comment lines are scenarios (**zt today:**

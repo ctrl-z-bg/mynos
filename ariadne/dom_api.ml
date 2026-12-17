@@ -68,6 +68,8 @@ type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable
 (* the browser's User-Agent and the processor (Loader's, set by Scripts:
    Loader comes after this module) *)
 let user_agent = ref ("Mozilla/5.0", "x86_64")
+(* whether Ariadne shows PDF documents (Loader.pdf_viewer: the PDF reader installed) *)
+let pdf_viewer = ref (fun () -> false)
 
 type t = {
   doc : Dom.node;
@@ -152,6 +154,7 @@ type t = {
          read), then [write] each piece; Failure: a network error *)
   event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
+  mutable invalid_report : (Dom.node * string) option;  (* a control's problem to tell the user (a form not submitted): the window shows it *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
      subtrees need their style again (all: dirt_all) *)
@@ -258,7 +261,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -1426,6 +1429,7 @@ let rec call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  | "pdfViewer", [] -> [ if !pdf_viewer () then "1" else "0" ]
   (* (with the document's entries: the current one, their number, how it
      changed: push, replace, traverse) *)
   | "urlChanged", u :: rest ->
@@ -1497,6 +1501,8 @@ let rec call_ t op (args : string list) : string list =
               [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
                 (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (* (ended, as the styles' last pass found it: "2") *)
                 (if cancelled then "1" else if Hashtbl.find_opt Style.anim_phases (key, name, i) = Some max_int then "2" else "0");
+                (* (its serial: the same animation's at another index) *)
+                string_of_int (Option.value (Hashtbl.find_opt Style.anim_serials (key, name, i)) ~default:0);
                 string_of_int (List.length frames) ]
               @ List.concat_map (fun (o, (ds : Css.decl list)) ->
                   Printf.sprintf "%g" o :: string_of_int (List.length ds)
@@ -1545,6 +1551,15 @@ let rec call_ t op (args : string list) : string list =
            turn (function (nm, j, st, None) -> (nm, j, st, Some now) | x -> x)
          | "play" -> h.h_paused <- Some false; h.h_cancelled <- false;
            turn (function (nm, j, st, Some at) -> (nm, j, st +. (now -. at), None) | x -> x)
+         | "cancel" when i < 0 ->
+           (* (a transition's, by its property: dropped, its value the
+              element's own at once, transitioncancel told) *)
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l ->
+              let gone, keep = List.partition (fun (p, _, _, _, _, _) -> p = name) l in
+              Style.cancel_transitions e gone ~now;
+              if keep = [] then Hashtbl.remove Style.trans_running key else Hashtbl.replace Style.trans_running key keep
+            | None -> ())
          | "cancel" -> h.h_cancelled <- true
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)
@@ -1679,7 +1694,39 @@ let rec call_ t op (args : string list) : string list =
                         (dt *. 1000.) (List.length obs) !nr (Hashtbl.length Nodes.watched) (!tn *. 1000.) ((dt -. !tn) *. 1000.));
     out
   | "value", [ n ] -> [ Forms.value (node t n) ]
-  | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
+  (* (a text control's value changed: its cursor at the end, nothing
+     selected, the HTML Standard's value setter) *)
+  | "setValue", [ n; v ] ->
+    let n = node t n in
+    let old = Forms.value n in
+    Forms.set_value n v;
+    if Forms.value n <> old then Forms.collapse n (String.length (Forms.text n));
+    []
+  (* a text control's text as the user edits it (Forms.text: an input's
+     typed text, its value sanitized from it), its selection
+     (Nodes.field_sel, the window's too) in UTF-16 offsets of that text,
+     the direction's word *)
+  (* the HTML Standard's "report the problem": the window shows the message *)
+  | "reportInvalid", [ n; m ] -> t.invalid_report <- Some (node t n, m); []
+  | "fieldText", [ n ] -> [ Forms.text (node t n) ]
+  | "setFieldText", [ n; v ] -> Forms.set_text (node t n) v; []
+  | "fieldSel", [ n ] ->
+    let n = node t n in
+    let v = Forms.text n and s, e, d = Forms.selection n in
+    [ string_of_int (utf16_of_byte v s); string_of_int (utf16_of_byte v e);
+      (match d with 1 -> "forward" | 2 -> "backward" | _ -> "none") ]
+  (* (set: an end past the text at its end, a start past the end at the
+     end; whether it changed, "1") *)
+  | "setFieldSel", [ n; s; e; d ] ->
+    let n = node t n in
+    let v = Forms.text n in
+    let b x = byte_of_utf16 v (Option.value (int_of_string_opt x) ~default:0) in
+    let e = b e in
+    let s = min (b s) e in
+    let d = match d with "forward" -> 1 | "backward" -> 2 | _ -> 0 in
+    let was = Forms.selection n in
+    Forms.set_selection n s e d;
+    [ if Forms.selection n <> was then "1" else "0" ]
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
   | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
   (* ---- document.write, open, close (the HTML Standard's 8.4): the text

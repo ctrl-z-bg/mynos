@@ -104,6 +104,15 @@ let ce_custom : (int, unit) Hashtbl.t = Hashtbl.create 8
 let dirty_value : (int, string) Hashtbl.t = Hashtbl.create 16
 let dirty_checked : (int, bool) Hashtbl.t = Hashtbl.create 16
 let dirty_selected : (int, bool) Hashtbl.t = Hashtbl.create 16
+(* a text control's selection (the HTML Standard's 4.10.20): its start and
+   end (bytes of its value) and direction (0 none, 1 forward, 2 backward).
+   The window's editing and painting and the scripts' selectionStart,
+   setSelectionRange... read and write this one; none kept: at the start *)
+let field_sel : (int, int * int * int) Hashtbl.t = Hashtbl.create 16
+(* an input's text as the user typed it, where its value (sanitized) is
+   other: a number's "1." on the way to "1.5", a date half typed (the
+   HTML Standard's: the user's text kept, the value the sanitized one) *)
+let field_text : (int, string) Hashtbl.t = Hashtbl.create 8
 
 let checkedness (n : Dom.node) =
   match Hashtbl.find_opt dirty_checked n.id with Some b -> b | None -> Dom.attr n "checked" <> None
@@ -1252,7 +1261,7 @@ let forget (doc : Dom.node) =
   (* (the element the pointer was over as the page closed) *)
   Atomic.set hovered (List.filter (fun (_, n) -> not (mine n)) (Atomic.get hovered));
   dropn inert; dropn parser_form; dropn fullscreen; dropn focused; dropl manual; dropl autofocus_candidates;
-  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop inert;
+  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop field_sel; drop field_text; drop inert;
   drop parser_form; drop face; drop shadows; drop manual;
   drop popover_open; drop dialog_modal; drop fullscreen; drop autofocus_candidates; drop Dom.scripted;
   List.iter (fun f -> f (Hashtbl.mem ids)) !forget_also;

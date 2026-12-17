@@ -48,6 +48,10 @@ module type MACHINE = sig
   val load : t -> string -> string
   val save_state : t -> string -> unit
   val reset : t -> unit
+  val rzx_record : t -> unit
+  val rzx_save : t -> string -> int
+  val rzx_stop : t -> unit
+  val tape_playing : t -> bool
   val reset_keeps_loaded : bool
 end
 
@@ -226,6 +230,38 @@ module Make (M : MACHINE) = struct
 
   (* ---- emu/1's requests ---- *)
 
+  (* the names of a symbol file (symbols), for symbol: "NAME: EQU 0x1234"
+     (Zeta's, zasm's --sym), "NAME = 1234", "NAME EQU 1234" *)
+  let syms : (string, int) Hashtbl.t = Hashtbl.create 1024
+
+  let read_symbols f =
+    let ic = open_in f in
+    Hashtbl.reset syms;
+    (try
+       while true do
+         let l = String.trim (input_line ic) in
+         let words = List.filter (( <> ) "") (String.split_on_char ' ' (String.map (fun c -> if c = '\t' || c = ':' || c = '=' then ' ' else c) l)) in
+         match words with
+         | name :: rest when name <> "" && name.[0] <> ';' ->
+           let v = List.find_map (fun w -> match int_of_string_opt (String.lowercase_ascii w) with
+               | Some v -> Some v
+               | None -> if String.length w > 1 && (w.[0] = '$' || w.[0] = '#') then int_of_string_opt ("0x" ^ String.sub w 1 (String.length w - 1)) else None) rest in
+           (match v with Some v -> Hashtbl.replace syms name (v land 0xFFFF) | None -> ())
+         | _ -> ()
+       done
+     with End_of_file -> ());
+    close_in ic;
+    Hashtbl.length syms
+
+  let symbol w =
+    let name, off = match String.index_opt w '+' with
+      | Some i -> String.sub w 0 i, (match int_of_string_opt (String.sub w (i + 1) (String.length w - i - 1)) with
+          | Some n -> n | None -> failwith ("symbol: " ^ w ^ "?"))
+      | None -> w, 0 in
+    match Hashtbl.find_opt syms name with
+    | Some a -> (a + off) land 0xFFFF
+    | None -> failwith (if Hashtbl.length syms = 0 then "symbol: no symbol file read (symbols)" else "symbol: no " ^ name)
+
   let info st : Emu_proto.info =
     { machine = M.machine st.m; rom = M.rom_name st.m; loaded = st.loaded;
       frame = M.frame st.m; fps = st.fps; paused = st.paused; key_names = M.key_names }
@@ -306,6 +342,11 @@ module Make (M : MACHINE) = struct
         List.iter (fun x -> if not (List.mem x ks) then M.press st.m x false) st.held;
         List.iter (fun x -> M.press st.m x true) ks;
         st.held <- ks; ok ()
+      | Rzx_record -> M.rzx_record st.m; ok ()
+      | Rzx_save f -> ok (M.rzx_save st.m f)
+      | Rzx_stop -> M.rzx_stop st.m; ok ()
+      | Symbols f -> ok (read_symbols f)
+      | Symbol n -> ok (symbol n)
       | Debug_text -> ok (M.debug_output st.m)
       | Cycles -> ok (M.cycles st.m)
       | Profile n ->
@@ -446,6 +487,8 @@ module Make (M : MACHINE) = struct
     let stream = try Some (Sound.open_stream ()) with _ -> None in
     let chunks = Queue.create () and lock = Mutex.create () and ready = Condition.create () in
     let muted = ref true and too_slow = ref false in
+    (* a tape playing: flat out (F3: real time) *)
+    let fast_load = ref true in
     let windows = ref 0 and slow_windows = ref 0 in
     (* the poke screen (F2): the cheat chosen, the value being typed for
        an asked one; the machine still while it is open *)
@@ -528,6 +571,7 @@ module Make (M : MACHINE) = struct
              | None, "\027[5~" ->
                if st.paused then st.paused <- false else pause st;
                start := now; done_frames := 0; audio ()
+             | None, "\027[13~" -> fast_load := not !fast_load
              | None, "\027[6~" ->
                if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
                else muted := not !muted;
@@ -545,7 +589,18 @@ module Make (M : MACHINE) = struct
          release now_down;
          if ui.Gui.tick then begin
            serve st;
-           if not st.paused && !menu = None then begin
+           if not st.paused && !menu = None && !fast_load && M.tape_playing st.m then begin
+             (* loading flat out: frames for some 15 ms, their sound
+                dropped, the pace started again after *)
+             let t0 = Mynos.uptime () in
+             let k = ref 0 in
+             while !k < 400 && not st.paused && M.tape_playing st.m && Mynos.uptime () -. t0 < 0.015 do
+               if run_frame st then begin incr frames; ignore (M.audio_samples st.m) end;
+               incr k
+             done;
+             start := Mynos.uptime (); done_frames := 0
+           end
+           else if not st.paused && !menu = None then begin
              let hz = M.hz st.m in
              if hz <> !rate then begin rate := hz; start := now; done_frames := 0 end;
              let due = int_of_float ((now -. !start) *. hz) - !done_frames in
@@ -575,8 +630,10 @@ module Make (M : MACHINE) = struct
          Option.iter (draw_menu ui.Gui.g) !menu;
          Gfx.fill ui.Gui.g 0 pic_h width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (pic_h + 4)
-                   (Printf.sprintf "%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
-                      (if st.paused then "paused  " else "") st.fps
+                   (Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
+                      (if st.paused then "paused  " else "")
+                      (if M.tape_playing st.m then (if !fast_load then "loading fast (F3: real time)  " else "loading (F3: fast)  ") else "")
+                      st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
                       (Emu_service.name st.svc)

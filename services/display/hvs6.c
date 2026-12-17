@@ -98,6 +98,14 @@ static const unsigned int csc[6][3][2] = {
   { { 0x00002000, 0x00002f30 }, { 0x18002000, 0xfabcedb7 }, { 0x18002000, 0x3c340000 } },
 };
 
+/* the scaling filter when the firmware left none (no screen at boot: the
+   list memory not set up): Linux's, Mitchell-Netravali B = C = 1/3
+   (vc4_hvs.c), six words then the first five mirrored */
+#define KW(a, b, c) (((unsigned)(a) & 0x1ff) | ((unsigned)(b) & 0x1ff) << 9 | ((unsigned)(c) & 0x1ff) << 18)
+static const unsigned int mitchell[6] = {
+  KW(0, -2, -6), KW(-8, -10, -8), KW(-3, 2, 18), KW(50, 82, 119), KW(155, 187, 213), KW(227, 227, 0)
+};
+
 /* the scaling filter: the firmware's own (at the list memory's word 1,
    eleven words, symmetric), copied beside displayd's lists; 0 if it is not
    there as expected */
@@ -111,6 +119,60 @@ static int copy_kernel(unsigned int at)
 }
 
 int hvs6_ready(void) { return ready; }
+
+static void load_csc(void);
+static void finish(int w, int h);
+static void put_list(void);
+
+/* no screen from the firmware (the display off at boot): displayd's own
+   framebuffer (fb_phys, w x h, 32 bits a pixel) as the screen's element,
+   channel 0 started at its size if it is not (hdmi6 then drives HDMI 0,
+   mynos-lm9z.11) */
+int hvs6_init_own(unsigned long fb_phys, int w, int h)
+{
+  unsigned int size, i, ctrl;
+  if (ready) return 0;
+  if (!(mynos_piDevices() & MYNOS_PI_RP1)) return -1;
+  if (!hvs && !(hvs = mynos_mapPhysical(HVS_PHYS, HVS_PAGES))) {
+    mynos_log("displayd: no HVS mapped: no screen of its own\n");
+    return -1;
+  }
+  size = rd(R_CXM_SIZE);
+  if (size < 0x800 || size > 0x4000 || (fb_phys >> 40) != 0) {
+    mynos_log("displayd: the HVS's list memory (%u words), the screen at %lx: no screen of its own\n", size, fb_phys);
+    return -1;
+  }
+  /* the list the channel shows now (the firmware's empty one), given
+     back at the end: black, the HDMI signal kept */
+  firmware_list = rd(R_LPTRS) & 0xfff;
+  lists[0] = size - 2 * LIST_WORDS;
+  lists[1] = size - LIST_WORDS;
+  kernel_at = lists[0] - 16;
+  if (!copy_kernel(kernel_at))
+    for (i = 0; i < KERNEL_WORDS; i++) dl_wr(kernel_at + i, mitchell[i < 6 ? i : 10 - i]);
+  /* as the firmware's: unity, RGBA8888 (its alpha the pixels'), at 0,0 */
+  screen_el[0] = 0x600cc007;
+  screen_el[1] = 0;
+  screen_el[2] = 0xfff0;
+  screen_el[3] = (unsigned)(h - 1) << 16 | (unsigned)(w - 1);
+  screen_el[4] = 0;
+  screen_el[5] = (unsigned)(fb_phys >> 32) & 0xff;
+  screen_el[6] = (unsigned)fb_phys;
+  screen_el[7] = (unsigned)w * 4;
+  load_csc();
+  finish(w, h);
+  pthread_mutex_lock(&mx);
+  put_list();
+  pthread_mutex_unlock(&mx);
+  ctrl = rd(R_CTRL0);
+  if (!(ctrl & (1u << 31)) || ((ctrl >> 16) & 0x1fff) != (unsigned)w - 1 || (ctrl & 0x1fff) != (unsigned)h - 1) {
+    /* (Linux's vc4_hvs_atomic_enable: reset, progressive, on) */
+    wr(R_CTRL0, 1u << 30);
+    wr(R_CTRL0 + 4, rd(R_CTRL0 + 4) & ~1u);
+    wr(R_CTRL0, 1u << 31 | (unsigned)(w - 1) << 16 | (unsigned)(h - 1));
+  }
+  return 0;
+}
 
 int hvs6_init(unsigned long fb_phys, int w, int h)
 {
@@ -148,6 +210,14 @@ int hvs6_init(unsigned long fb_phys, int w, int h)
     mynos_log("displayd: no scaling filter in the HVS's list memory: no layers\n");
     return -1;
   }
+  load_csc();
+  finish(w, h);
+  return 0;
+}
+
+static void load_csc(void)
+{
+  int i;
   for (i = 0; i < 6; i++) {
     wr(R_CSC(i) + 0x00, csc[i][0][0]); wr(R_CSC(i) + 0x04, csc[i][0][1]);
     wr(R_CSC(i) + 0x08, 0xfff00000); wr(R_CSC(i) + 0x0c, 1);
@@ -156,12 +226,18 @@ int hvs6_init(unsigned long fb_phys, int w, int h)
     wr(R_CSC(i) + 0x20, csc[i][2][0]); wr(R_CSC(i) + 0x24, csc[i][2][1]);
     wr(R_CSC(i) + 0x28, 0xfff00000);
   }
+}
+
+static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release };
+
+static void finish(int w, int h)
+{
   SW = w; SH = h;
   memset(layers, 0, sizeof layers);
   ready = 1;
+  vl_use(&ops);
   mynos_log("displayd: the HVS (version %x): %d layers under the screen, lists at %u and %u\n",
             rd(R_VERSION), HVS6_LAYERS, lists[0], lists[1]);
-  return 0;
 }
 
 static void set_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
@@ -344,6 +420,7 @@ void hvs6_release(void)
 #else
 
 int hvs6_init(unsigned long fb_phys, int w, int h) { (void)fb_phys; (void)w; (void)h; return -1; }
+int hvs6_init_own(unsigned long fb_phys, int w, int h) { (void)fb_phys; (void)w; (void)h; return -1; }
 int hvs6_ready(void) { return 0; }
 void hvs6_layer(int i, const struct hvs6_picture * p, int sx, int sy, int sw, int sh,
                 int dx, int dy, int dw, int dh)

@@ -115,7 +115,7 @@ type loaded = {
   mutable load_waits : string;
   mutable relaid : bool;                          (* laid out anew since its scripts were told (their observers) *)
   anim_dirt : (int, Dom.node) Hashtbl.t;          (* elements whose CSS animations run: restyled at the next frame *)
-  hover_dirt : (int, Dom.node) Hashtbl.t;         (* elements whose :hover changed: their subtrees restyled at the next frame *)
+  hover_dirt : (int * string, Dom.node) Hashtbl.t; (* elements whose :hover changed (":hover"), whose :has() with :hover matches otherwise (":has-hover"): as attributes changed at the next restyle *)
   mutable anim_last : float;                      (* when they were last *)
   el_scroll : (int, int * int) Hashtbl.t;         (* its scroll containers' offsets (left, top), by element *)
   snapped : (int, int option * int option) Hashtbl.t;   (* ... the elements they are snapped to, across and down (CSS Scroll Snap) *)
@@ -309,8 +309,11 @@ let rec with_imports ?get ?parsed ~base ~depth ?media text =
 
 (* (a long text by its digest, made once for the same string: a sheet
    a script changed, its whole text, 1.5 MB on bsky.app, was in its key,
-   copied and hashed at each restyle: 20 ms) *)
-let text_keys = Array.make 16 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
+   copied and hashed at each restyle: 20 ms. The same string: a <style>'s
+   text node's own, Dom.text_content; 64 of them, a page's and its
+   frames' sheets: Gmail's, more than 16 long ones, had each hashed again
+   at each new collection of the sheets, 2.3 MB, 97 ms on a Pi 400) *)
+let text_keys = Array.make 64 ("", "") and text_keys_next = ref 0 and text_keys_lock = Mutex.create ()
 let text_key t =
   if String.length t < 4096 then t
   else Mutex.protect text_keys_lock (fun () ->
@@ -366,17 +369,18 @@ let rec current_sheets ?(wait = false) ?(wait_for = fun _ -> false) ?get c doc =
     sheets
 and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let parsed k = Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt c.parsed k) in
+  (* (each source's key, once) *)
+  let keyed = List.map (fun src -> (src, source_key src)) sources in
   (* the sheets to parse now: their base, text (None: a fetch that failed)
      and media, by key *)
-  let todo = List.filter_map (fun src ->
-      let k = source_key src in
+  let todo = List.filter_map (fun (src, k) ->
       if parsed k <> None then None
       else match src with
         | Style.Inline_sheet (t, media) -> Some (k, (c.sheet_base, Some t, media))
         | Style.Linked_text (href, media, t) -> Some (k, (Url.resolve c.sheet_base href, Some t, media))
         | Style.Linked (href, media) ->
           let u = Url.resolve c.sheet_base href in
-          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) sources in
+          if wait || wait_for u then Some (k, (u, fetch_css ?get u, media)) else None) keyed in
   (* parsed together, in the worker domains (Par); numbered below, in order *)
   Style.prepare ();
   let tp = now () in
@@ -387,7 +391,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
   let ready = List.combine (List.map fst todo) sheets in
   Mutex.protect sheets_lock (fun () ->
       c.gen <- c.gen + 1;
-      List.iter (fun src -> Hashtbl.replace c.used (source_key src) c.gen) sources;
+      List.iter (fun (_, k) -> Hashtbl.replace c.used k c.gen) keyed;
       if c.gen mod 8 = 0 then begin
         let old = Hashtbl.fold (fun k _ acc ->
             let text_keyed = k <> "" && (k.[0] = 's' || k.[0] = 't') in
@@ -395,8 +399,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
         List.iter (fun k -> Hashtbl.remove c.parsed k; Hashtbl.remove c.used k) old;
         if old <> [] then c.pgen <- c.pgen + 1
       end);
-  List.concat_map (fun src ->
-      let k = source_key src in
+  List.concat_map (fun (src, k) ->
       match parsed k with
       | Some s -> s
       | None ->
@@ -413,7 +416,7 @@ and current_sheets_ ~wait ~wait_for ?get ~pending c sources =
             let s = with_imports ?get ~base:c.sheet_base ~depth:0 ?media t in store s; s
           | Style.Linked_text (href, media, t) ->
             let s = with_imports ?get ~base:(Url.resolve c.sheet_base href) ~depth:0 ?media t in store s; s)
-    sources
+    keyed
 
 (* realm_frame, defined below (it loads a page itself) *)
 let realm_frame_ref : (loaded -> Scripts.session -> Dom.node -> string list) ref = ref (fun _ _ _ -> [])
@@ -927,40 +930,31 @@ let anim_tick l ~left ~top ~view_h =
 
 (* the element under the pointer, [n] (Selectors 4, :hover: it and its
    ancestors in the flat tree), in a page's document: if another, those
-   whose :hover changed restyled (the sheets' rules with :hover say how:
-   the topmost of each changed chain with its subtree; their later
-   siblings too where :hover is before + or ~; none without such rules) *)
+   whose :hover changed restyled as the sheets' rules with :hover say,
+   each as an attribute changed (Selector.features: the element itself,
+   the subtree's elements such a rule's subject may be, later siblings;
+   only for rules whose :hover's compound the element may match). The
+   topmost of each changed chain was restyled with its whole subtree: on
+   a Pi 400, Gmail's pointer moved onto a button cost 0.26-0.32 s of
+   restyle, a click pressed meanwhile waiting for it. A :has() with :hover
+   in it (Gmail's .a:has(.b:hover) .c, 16 kinds): the elements it may be
+   on, those of its compound's key among the changed elements' ancestors
+   (their earlier siblings too for + and ~), matched before the change and
+   after; those that match otherwise told as ":has-hover" (their subject's
+   elements restyled as the rule says). Gmail had each move restyle
+   2400-3600 elements for them, 0.3-0.5 s *)
 let set_hover (l : loaded) (n : Dom.node option) =
   let old = Nodes.hovered_in l.doc in
   let same = match old, n with Some a, Some b -> a == b | None, None -> true | _ -> false in
   if not same then begin
-    Nodes.set_hovered l.doc n;
-    let where = Style.sheets_hover l.sheets in
-    if where <> 0 then begin
-      let chain (x : Dom.node) =
-        let rec up acc (x : Dom.node) =
-          let acc = match x.kind with Element _ -> x :: acc | _ -> acc in
-          match x.parent, x.host with
-          | Some p, _ -> up acc p
-          | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
-          | _ -> List.rev acc in
-        up [] x in
-      let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain n in
-      let flipped_a = List.filter (fun x -> not (List.memq x cb)) ca
-      and flipped_b = List.filter (fun x -> not (List.memq x ca)) cb in
-      let mark (x : Dom.node) = Hashtbl.replace l.hover_dirt x.id x in
-      List.iter (fun fl -> match List.rev fl with top :: _ -> mark top | [] -> ()) [ flipped_a; flipped_b ];
-      if where land 4 <> 0 then
-        List.iter (fun (x : Dom.node) ->
-            let rec later (s : Dom.node option) = match s with
-              | Some s -> (match s.kind with Element _ -> mark s | _ -> ()); later s.next
-              | None -> () in
-            later x.next) (flipped_a @ flipped_b);
-      if flipped_a <> [] || flipped_b <> [] then (l.restyle <- true; l.laid <- None)
-    end
+    let ch = Style.hover_changes l.sheets ~old ~now:n (fun () -> Nodes.set_hovered l.doc n) in
+    List.iter (fun ((x : Dom.node), name) -> Hashtbl.replace l.hover_dirt (x.id, name) x) ch;
+    if ch <> [] then (l.restyle <- true; l.laid <- None)
   end
 
 let style_check = Sys.getenv_opt "ARIADNE_STYLE_CHECK" <> None
+(* (and the matched-properties cache's styles each computed again) *)
+let () = Style.mpc_check := style_check
 
 (* the screen's size, displayd's (Display.Info), once known *)
 let screen_size : (int * int) option ref = ref None
@@ -1018,16 +1012,20 @@ let restyle_at l ~width ~height =
               | None -> None in
             Hashtbl.reset l.anim_dirt; d
           end in
-        (* (the elements whose :hover changed: their subtrees, as a
-           script's changes, selectors matched again) *)
+        (* (the elements whose :hover changed, whose :has() with :hover
+           matches otherwise: as attributes ":hover", ":has-hover" changed,
+           Style.compute's invalidation sets) *)
         let dirt =
           if Hashtbl.length l.hover_dirt = 0 then dirt
           else begin
-            let add roots = Hashtbl.iter (fun id n -> Hashtbl.replace roots id n) l.hover_dirt in
+            let add changes = Hashtbl.iter (fun (id, name) n ->
+                let prev = match Hashtbl.find_opt changes id with Some (_, l) -> l | None -> [] in
+                if not (List.mem_assoc name prev) then Hashtbl.replace changes id (n, (name, Some "") :: prev))
+                l.hover_dirt in
             let d = match dirt with
-              | Some (roots, checks, changes) -> add roots; Some (roots, checks, changes)
+              | Some (roots, checks, changes) -> add changes; Some (roots, checks, changes)
               | None when l.session = None && not l.sharing ->
-                let roots = Hashtbl.create 8 in add roots; Some (roots, Hashtbl.create 1, Hashtbl.create 1)
+                let changes = Hashtbl.create 8 in add changes; Some (Hashtbl.create 1, Hashtbl.create 1, changes)
               | None -> None in
             Hashtbl.reset l.hover_dirt; d
           end in
@@ -1137,6 +1135,7 @@ let restyle_at l ~width ~height =
                     | _ -> "" in
                   bad := Printf.sprintf "%s#%s [%s%s]" (path d 4) (Option.value (Dom.attr d "id") ~default:"") fields ext :: !bad
                 end) l.doc;
+          trace "style check: the matched-properties cache's styles: %d checked, %d differ" (Atomic.exchange Style.mpc_checked 0) (Atomic.exchange Style.mpc_differ 0);
           trace "style check: %s%s" (if !n = 0 then "the same" else Printf.sprintf "%d elements differ (%s)" !n (String.concat ", " (List.rev !bad)))
             (if !animated > 0 then Printf.sprintf " (%d animated, not compared)" !animated else "")
         end;
@@ -1814,8 +1813,9 @@ type st = {
   mutable arrival_scroll : int option;
   mutable fetching : Loader.progress;                (* the page coming's requests (the bar before it is shown) *)               (* the scroll of the page coming: given when it is shown (the page shown stays put meanwhile) *)
   mutable hover : string option;
-  mutable focus : (Dom.node * int) option;           (* a text control with the keys: its caret (a byte) *)
+  mutable focus : Dom.node option;                   (* a text control with the keys (its selection: Forms.selection) *)
   mutable popup : (Dom.node * int * int * int * Fonts.font) option;
+  mutable bubble : (Dom.node * string * float) option;   (* a control's problem told (a form not sent): its message, shown until then *)
                                                      (* a select's options shown: x, y, w on the page *)
   mutable scroll : int;                              (* a tab not shown: where it was scrolled *)
   mutable hscroll : int;                             (* the page scrolled sideways (wider than the view) *)
@@ -2006,11 +2006,40 @@ let next_char s i =
 
 (* what a control shows before byte c of its value (a password's dots) *)
 let shown_prefix node c =
-  let v = Forms.value node in
+  let v = Forms.text node in
   let before = String.sub v 0 (min c (String.length v)) in
   match Forms.kind node with
   | Forms.Field { password = true } -> String.concat "" (List.init (Forms.utf8_length before) (fun _ -> "\xe2\x80\xa2"))
   | _ -> before
+
+(* the byte of a value's text nearest to x (pixels from its start; a
+   password's by its dots) *)
+let field_byte node (font : Fonts.font) v x =
+  let rec go c = if c >= String.length v then String.length v
+    else let n = next_char v c in
+      let w0 = Fonts.width font (shown_prefix node c) and w1 = Fonts.width font (shown_prefix node n) in
+      if x < (w0 + w1) / 2 then c else go n in
+  go 0
+(* ... in a row of a textarea's *)
+let area_byte (font : Fonts.font) t x =
+  let rec go c = if c >= String.length t then String.length t
+    else let n = next_char t c in
+      let w0 = Fonts.width font (String.sub t 0 c) and w1 = Fonts.width font (String.sub t 0 n) in
+      if x < (w0 + w1) / 2 then c else go n in
+  go 0
+(* a text control's text as last painted, by node: its font, its rows'
+   wrap and width (a textarea's), how far its text was moved to keep the
+   caret in sight (a field's left, a textarea's up): where a click puts
+   the caret, where Up and Down move it *)
+let text_painted : (int, Fonts.font * bool * int * int) Hashtbl.t = Hashtbl.create 8
+(* the selection's colour, under its text *)
+let selection_bg = 0xB4D5FE
+(* a select's open list: the option marked (the pointer's, the keys') *)
+let popup_mark = ref (-1) and popup_pointer = ref (-1, -1)
+let option_index sel (o : Dom.node option) =
+  match o with
+  | Some o -> let r = ref (-1) in List.iteri (fun i x -> if x == o then r := i) (Forms.options sel); !r
+  | None -> -1
 
 (* ---- iframes ---- *)
 
@@ -2968,7 +2997,28 @@ let set_scroll ?(toward = false) l (n : Dom.node) x y =
     | Some p, _ -> Some p
     | None, Some s -> (try let p, _, _ = Scripts.laid_out s in Some p with _ -> None)
     | None, None -> None in
-  match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+  (* (a box of overflow: hidden no script scrolled yet: no scroll
+     container in the layout, its scrolling area the scripts' measure of
+     it; the next layout makes it one) *)
+  let hidden_box () = match l.js with
+    | None -> None
+    | Some s ->
+      (try
+         let _, idx, styles = Scripts.laid_out s in
+         match Style.get styles n, Layout.laid_block idx n.Dom.id with
+         | Some st, Some r when st.Style.overflow_clip && (st.overflow_xy land 3 = 1 || (st.overflow_xy lsr 2) land 3 = 1) ->
+           (match s.Scripts.dom.Dom_api.geometry.scroll_info n with
+            | [ _; _; sw; sh; pw; ph ] ->
+              let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+              Some { Layout.snode = n; spx = r.rx + bw 3; spy = r.ry + bw 0; spw = pw; sph = ph; sext_w = sw; sext_h = sh;
+                     sxs = st.scroll_x || st.overflow_xy land 3 = 1; sys = st.scroll_y || (st.overflow_xy lsr 2) land 3 = 1;
+                     uxs = st.scroll_x; uys = st.scroll_y; sleft = 0; stop = 0; sbar = false }
+            | _ -> None)
+         | _ -> None
+       with _ -> None) in
+  match (match Option.bind page (fun p -> List.assoc_opt n.Dom.id p.Layout.scrollers) with
+      | Some sc -> Some sc
+      | None -> hidden_box ()) with
   | None -> false
   | Some sc ->
     let x = if sc.sxs then max 0 (min x (sc.sext_w - sc.spw)) else 0
@@ -2999,8 +3049,12 @@ let () = set_scroll_ref := (fun l n x y -> ignore (set_scroll l n x y))
 (* the wheel over a scroll container. One that snaps goes a position at a
    time: its next turns, within a quarter of a second of one that did, are
    the same gesture's (a wheel's few notches would pass as many of YouTube's
-   Shorts). Whether it took it, and moved *)
-let wheel_scroll ?(z = 1.) l (sc : Layout.scroller) d =
+   Shorts). Whether it took it, and moved. [x]: sideways (Shift and the
+   wheel) *)
+let wheel_can ?(x = false) (sc : Layout.scroller) d =
+  if x then sc.uxs && (if d > 0 then sc.sleft < sc.sext_w - sc.spw else sc.sleft > 0)
+  else sc.uys && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)
+let wheel_scroll ?(z = 1.) ?(x = false) l (sc : Layout.scroller) d =
   let on () = Hashtbl.find_opt l.snapped sc.snode.Dom.id in
   let before = on () in
   if before <> None && now () -. l.snap_wheel < 0.25 then `Taken
@@ -3009,7 +3063,8 @@ let wheel_scroll ?(z = 1.) l (sc : Layout.scroller) d =
     let sc = if z = 1. then sc else match l.last with
         | Some p -> Option.value (List.assoc_opt sc.snode.Dom.id p.Layout.scrollers) ~default:sc
         | None -> sc in
-    let moved = set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + unzoom z d) in
+    let moved = if x then set_scroll ~toward:true l sc.snode (sc.sleft + unzoom z d) sc.stop
+      else set_scroll ~toward:true l sc.snode sc.sleft (sc.stop + unzoom z d) in
     if moved && on () <> before then l.snap_wheel <- now ();
     if moved then `Moved else `Left
   end
@@ -3344,7 +3399,7 @@ let bars_of (page : Layout.page) ~ox ~oy ~vy0 ~vy1 =
   List.concat_map (fun (_, (sc : Layout.scroller)) ->
       (* (scrollbar-width: none, ::-webkit-scrollbar's display: none: no bar,
          the box scrolled as before: a carousel of chips) *)
-      let ys = sc.sbar && sc.sys && sc.sext_h > sc.sph and xs = sc.sbar && sc.sxs && sc.sext_w > sc.spw in
+      let ys = sc.sbar && sc.uys && sc.sext_h > sc.sph and xs = sc.sbar && sc.uxs && sc.sext_w > sc.spw in
       List.filter_map (fun vert ->
           let size, ext, pos, other = if vert then (sc.sph, sc.sext_h, sc.stop, sc.sleft) else (sc.spw, sc.sext_w, sc.sleft, sc.stop) in
           if not (if vert then ys else xs) || size < 30 then None
@@ -3545,6 +3600,23 @@ let video_domain =
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
+(* ---- a video in a display layer (mynos-lm9z.11.4): where displayd has
+   them (a Pi 5's HVS), a video the page draws nothing over, wholly seen,
+   straight (not mirrored, not through a transform) is shown by the
+   display controller: mediad gives it its pictures as decoded (media/1
+   vlayer), scaled and turned into colours there, and the domain composes
+   it no more (on a Pi 500, Orpheus's 720p: mediad's time halved). One a
+   window (displayd's); the others, and anything over it (its controls, a
+   caption, a list open): the domain, as before. ARIADNE_VIDEO_LAYER=0:
+   never ---- *)
+type hwlayer = { h_id : int; h_ring : Gfx.t; h_rect : int * int * int * int; h_session : Media.session }
+let hw_layer : hwlayer option Atomic.t = Atomic.make None
+(* (the display controller's while its layer has it and mediad put the
+   last picture there: the ring's header word 9; 0, the layer failed or
+   cannot take it: the picture is in the ring, the domain shows it) *)
+let in_hw l =
+  (match Atomic.get hw_layer with Some h -> h.h_ring == l.ring | None -> false)
+  && Int32.to_int (Bigarray.Array1.get l.ring.Gfx.pixels 9) land 0xFFFFFF = 1
 let vwindow : Display.window option Atomic.t = Atomic.make None
 let video_shown_by_domain = Atomic.make 0
 (* painting the layers: a video's box filled with this colour *)
@@ -3563,7 +3635,8 @@ external video_compose : Gfx.t -> int -> int -> Gfx.t -> Gfx.t -> Gfx.t -> int -
   = "caml_gfx_video_compose_byte" "caml_gfx_video_compose"
 let compose_layer (win : Display.window) l =
   let seq, slot = Media_element.shown l.ring in
-  if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+  if in_hw l then None                          (* (the display controller's) *)
+  else if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
     video_compose win.Display.pixels l.lx l.ly l.lb l.lwh l.ring (l.lx - l.bx)
       (Media.vring_rows l.bw + slot * l.bh + (l.ly - l.by)) l.lw l.lh;
     l.seq <- seq;
@@ -3582,7 +3655,7 @@ let start_video_domain () =
         let rec loop () =
           (match Atomic.get vwindow with
            | Some win ->
-             let fresh = List.filter (fun l -> fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
+             let fresh = List.filter (fun l -> not (in_hw l) && fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
              if fresh <> [] then begin
                let rects = Mutex.protect Gui.present_lock (fun () -> List.filter_map (compose_layer win) fresh) in
                List.iter (fun (x, y, w, h) ->
@@ -3594,6 +3667,60 @@ let start_video_domain () =
           loop () in
         try loop () with e -> Mynos.log (Printf.sprintf "ariadne: the video domain stopped: %s\n" (Printexc.to_string e))))
   end
+
+let hw_wanted = Sys.getenv_opt "ARIADNE_VIDEO_LAYER" <> Some "0"
+(* (refused: no layers here, or none free, Orpheus's: asked again later) *)
+let hw_retry = ref 0.
+(* nothing of the page over the video: its box black in one painting,
+   white in the other, every pixel *)
+let bare l =
+  let pb = l.lb.Gfx.pixels and pw = l.lwh.Gfx.pixels and n = l.lw * l.lh in
+  let rec go i =
+    i >= n || (Int32.logand (Bigarray.Array1.get pb i) 0xFFFFFFl = 0l
+               && Int32.logand (Bigarray.Array1.get pw i) 0xFFFFFFl = 0xFFFFFFl && go (i + 1)) in
+  Bigarray.Array1.dim pb >= n && Bigarray.Array1.dim pw >= n && go 0
+let hw_session vid =
+  match Option.bind (Dom_api.video_res vid) Media_element.find with
+  | Some r -> Mutex.protect r.Media_element.m (fun () -> r.Media_element.session)
+  | None -> None
+let hw_release (win : Display.window) =
+  match Atomic.get hw_layer with
+  | None -> ()
+  | Some h ->
+    (* (mediad's ring first: its pictures there again, then the layer gone) *)
+    (try Media.vlayer h.h_session 0 with _ -> ());
+    Atomic.set hw_layer None;
+    (try ignore (Display.video_layer win ~x:0 ~y:0 ~w:0 ~h:0) with _ -> ())
+(* the domain's new layers: the first that can be the display controller's *)
+let hw_choose (win : Display.window) ls =
+  let fit l =
+    (l.lx, l.ly, l.lw, l.lh) = (l.bx, l.by, l.bw, l.bh)
+    && Int32.to_int (Bigarray.Array1.get l.ring.Gfx.pixels 8) land 3 = 0   (* (mirrored: mediad's ring) *)
+    && bare l in
+  let pick = if not hw_wanted || Unix.gettimeofday () < !hw_retry then None else List.find_opt fit ls in
+  match pick, Atomic.get hw_layer with
+  | None, None -> ()
+  | None, Some _ -> hw_release win
+  | Some l, Some h when h.h_ring == l.ring && h.h_rect = (l.lx, l.ly, l.lw, l.lh) -> ()
+  | Some l, old ->
+    match hw_session l.lid with
+    | None -> hw_release win
+    | Some s ->
+      match Display.video_layer win ~x:l.lx ~y:l.ly ~w:l.lw ~h:l.lh with
+      | None -> hw_release win; hw_retry := Unix.gettimeofday () +. 10.
+      | Some token ->
+        let h = { h_id = l.lid; h_ring = l.ring; h_rect = (l.lx, l.ly, l.lw, l.lh); h_session = s } in
+        (match old with
+         | Some o when o.h_session == s -> Atomic.set hw_layer (Some h)    (* (moved: the same token) *)
+         | _ ->
+           Option.iter (fun o -> try Media.vlayer o.h_session 0 with _ -> ()) old;
+           match Media.vlayer s token with
+           | () -> Atomic.set hw_layer (Some h);
+             Mynos.log (Printf.sprintf "ariadne: video %d in a display layer, %dx%d\n" l.lid l.lw l.lh)
+           | exception _ ->
+             Atomic.set hw_layer None;
+             (try ignore (Display.video_layer win ~x:0 ~y:0 ~w:0 ~h:0) with _ -> ());
+             hw_retry := Unix.gettimeofday () +. 10.)
 
 (* text selected on the page shown: from and to in reading order (page
    coordinates), what painting and copying read; a word is in it if it is
@@ -3745,6 +3872,24 @@ let find_reveal = ref 0
 
 (* the style whose overflow is the viewport's (CSS Overflow 3 §3.3): the
    root's, else the body's if the root's is visible *)
+(* a fragment's place in the page (the page as drawn, zoomed by z): its
+   element's top, less its scroll-margin-top and the root's
+   scroll-padding-top (CSS Scroll Snap 1: a sticky header's room, as
+   scrollIntoView has it) *)
+let fragment_y ?(z = 1.) l (page : Layout.page) f ~view_h =
+  match List.assoc_opt f page.Layout.anchors with
+  | None -> None
+  | Some y ->
+    match l.styled with
+    | None -> Some y
+    | Some (_, styles) ->
+      let top (n : Dom.node option) prop = match Option.bind n (Style.get styles) with
+        | Some st when List.exists (fun (k, _) -> String.starts_with ~prefix:prop k) st.Style.extra ->
+          (snap_sides st prop ~w:0 ~h:view_h).(0)
+        | _ -> 0 in
+      let pad = top (Nodes.document_element l.doc) "scroll-padding"
+      and mg = top (Dom.find (fun n -> Dom.attr n "id" = Some f) l.doc) "scroll-margin" in
+      Some (max 0 (y - zoomv z (pad + mg)))
 let viewport_style l =
   match l.styled, Nodes.document_element l.doc with
   | Some (_, styles), Some root ->
@@ -3830,12 +3975,12 @@ let paint_time = ref 0.
 let page_box ~full ~strip_h width height =
   let x, y, h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
   (x, y, (if full then width + 14 else width - 8), h)
-(* the text control with the keys: its node, its caret, its text; a count that
-   grows when one changes, in the painting's key: a page the same otherwise
-   is not copied then *)
-let focus_last : (Dom.node * int * string) option ref = ref None and focus_gen = ref 0
-let focus_key (focus : (Dom.node * int) option) =
-  let now = Option.map (fun (n, c) -> (n, c, Forms.value n)) focus in
+(* the text control with the keys: its node, its selection, its text; a
+   count that grows when one changes, in the painting's key: a page the
+   same otherwise is not copied then *)
+let focus_last : (Dom.node * (int * int * int) * string) option ref = ref None and focus_gen = ref 0
+let focus_key (focus : Dom.node option) =
+  let now = Option.map (fun n -> (n, Forms.selection n, Forms.text n)) focus in
   let same = match !focus_last, now with
     | None, None -> true
     | Some (n, c, v), Some (n', c', v') -> n == n' && c = c' && String.equal v v'
@@ -3847,10 +3992,10 @@ let focus_key (focus : (Dom.node * int) option) =
    a script leaves its control's item as it was). [controls_drawn]: in this
    frame; [controls_kept]: in the frame kept, the text control with the keys
    then beside *)
-let controls_drawn : (int, Forms.shown * int option) Hashtbl.t ref = ref (Hashtbl.create 16)
+let controls_drawn : (int, Forms.shown * (int * int * int) option) Hashtbl.t ref = ref (Hashtbl.create 16)
 let controls_kept = ref (Hashtbl.create 16) and focus_kept : Dom.node option ref = ref None
 let control_state focus (n : Dom.node) =
-  (Forms.shown n, match focus with Some (f, c) when f == n -> Some c | _ -> None)
+  (Forms.shown n, match focus with Some f when f == n -> Some (Forms.selection n) | _ -> None)
 (* where a page's controls show other than in the frame kept, in the page;
    None: not told so (one in a transformed group; [refocused]: the text
    control with the keys, or its caret, another, in a frame's page) *)
@@ -3867,7 +4012,7 @@ let controls_damage ~refocused ~focus (items : Layout.item array) =
       | _ -> ()) items in
   go false items;
   let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id | None -> true in
-  if !whole || (refocused && not (here !focus_kept && here (Option.map fst focus))) then None else Some !rects
+  if !whole || (refocused && not (here !focus_kept && here focus)) then None else Some !rects
 (* (Gui.run ~clear:false, Gui.scroll ~fill:false: the window's frames
    draw all of it, the page's box but when kept. A frame that shows the
    page as the last did, nothing over it in either (a menu, a popup, the
@@ -3948,7 +4093,7 @@ let window first =
   let page_height = ref (640 - 28 - 44 - 24) in
   let tab_count = ref 0 in    (* the view's (vh), as last drawn *)
   let new_tab () = { tab_id = (incr tab_count; !tab_count); shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
-                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0;
+                     want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; bubble = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0;
                      shown_at = now (); discarded = None } in
   (* the tabs, in their order; the one shown *)
   (* navigations (their numbers) that ended without a page (lock): those
@@ -4156,7 +4301,21 @@ let window first =
        | None -> Scripts.implicit_submit s node)
     | None, Some form ->
       let submitter = match submitter with Some s -> Some s | None -> Forms.default_button form in
-      navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form))
+      (* (validated, unless the form or its button says novalidate: the
+         first control with a problem focused, its message shown; the
+         form not sent) *)
+      let validate = Dom.attr form "novalidate" = None
+                     && (match submitter with Some b -> Dom.attr b "formnovalidate" = None | None -> true) in
+      let first_problem = if not validate then None
+        else List.find_map (fun n -> Option.map (fun m -> (n, m)) (Forms.problem n)) (Forms.submittable_elements form) in
+      (match first_problem with
+       | Some (n, m) ->
+         (match Forms.kind n with
+          | Forms.Field _ | Forms.Area -> st.focus <- Some n
+          | _ -> st.focus <- None);
+         st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
+       | None ->
+         navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form)))
     | _, None -> () in
   let view_h = ref 600 in
   let held_keys = ref [] and held_released = ref [] in
@@ -4732,7 +4891,7 @@ let window first =
       (match st.want_scroll with
        | Some s ->
          let s = match snd (Url.strip_fragment st.address) with
-           | Some f when s = 0 -> (match List.assoc_opt f page.anchors with Some y -> y | None -> s)
+           | Some f when s = 0 -> Option.value (fragment_y ~z st.shown page f ~view_h:!view_h) ~default:s
            | _ -> s in
          Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None
        | None -> ());
@@ -4825,6 +4984,7 @@ let window first =
          frame's: the focus's) when the frame has the tree; what they did
          not prevent typed then. A page without: typed, as they come *)
       if ui.Gui.field = 1 || ui.Gui.field = find_field then st.focus <- None;
+      if ui.Gui.keys <> [] then st.bubble <- None;
       let page_keys = ui.Gui.field <> 1 && ui.Gui.field <> find_field && st.popup = None && (st.shown.session <> None || st.focus <> None) in
       let queued_keys = page_keys && st.shown.session <> None in
       if queued_keys then begin
@@ -4832,6 +4992,14 @@ let window first =
         List.iter (fun k -> push_input (`KeyUp k)) (!held_released @ ui.Gui.released);
         held_keys := []; held_released := []; ui.Gui.keys <- []
       end;
+      (* Shift and Ctrl held (Gui's, from displayd's scan codes): the
+         mouse's and the wheel's events carry them (UI Events' modifier
+         keys); Shift turns the wheel sideways (its deltaX, as browsers
+         do), Ctrl's zooms unless the page cancels its event *)
+      let shift_held, ctrl_held = Gui.modifiers ui in
+      let pmods = (if shift_held then "s" else "") ^ (if ctrl_held then "c" else "") in
+      let wheel_x = shift_held && not ctrl_held in
+      let wheel_dx d = if wheel_x then d * 100 else 0 and wheel_dy d = if wheel_x then 0 else d * 100 in
       let typed_now = ref [] in
       (match (if locked && st.popup = None then st.shown.session else None) with
        | Some s ->
@@ -4878,7 +5046,7 @@ let window first =
                if not (Scripts.key ks ~kind:"down" k ~repeat:false) then typed_now := !typed_now @ [ k ]
              | `KeyUp k -> ignore (Scripts.key (key_scripts ()) ~kind:"up" k ~repeat:false)
              | `Wheel (x, y, d) ->
-               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:0 ~dy:(d * 100) ~mods:""))
+               Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:(wheel_dx d) ~dy:(wheel_dy d) ~mods:pmods))
                  (route x y)
              | `Move (x, y, bs) ->
                let ins = inside x y in
@@ -4892,7 +5060,7 @@ let window first =
                 | Some (fs, lx, ly), _ ->
                   pointer_frame := None;
                   if not fs.Scripts.closed then
-                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None, _ -> ());
                (match r with
                 | Some (rs, t, cx, cy) ->
@@ -4903,15 +5071,15 @@ let window first =
                       (match frame_at x y with
                        | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
                          ignore (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
-                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                        | _ -> ());
                     pointer_frame := Some (rs, cx, cy)
                   end;
-                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:"")
+                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
                if !pointer_inside && not ins then
-                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:"");
+                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
                (match route x y with
@@ -4921,7 +5089,7 @@ let window first =
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
                   Nodes.focus_by_key := false; key_focus := None;
-                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"" in
+                  let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods in
                   (* (contextmenu not canceled: the window's menu) *)
                   if button = 2 && String.contains !Scripts.pointer_defaults 'm' then menu_request := Some (x, y);
                   (* (the keys follow the focus: a press whose mousedown was
@@ -4933,12 +5101,12 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:"");
+                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
                   (* (auxclick not canceled: a middle click's link, in a tab) *)
                   if button = 1 && String.contains !Scripts.pointer_defaults 'a' then middle_request := Some (x, y)
                 | None ->
                   if !pointer_inside then
-                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:"")))
+                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
@@ -4947,7 +5115,7 @@ let window first =
          if ui.Gui.wheel <> 0 then
            (match route mx my with
             | Some (rs, t, cx, cy) ->
-              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:0 ~dy:(ui.Gui.wheel * 100) ~mods:"" then ui.Gui.wheel <- 0
+              if Scripts.wheel rs t ~x:cx ~y:cy ~dx:(wheel_dx ui.Gui.wheel) ~dy:(wheel_dy ui.Gui.wheel) ~mods:pmods then ui.Gui.wheel <- 0
             | None -> ())
        | None when st.shown.session = None || st.popup <> None -> input_queue := []; held_wheel := None
        (* (the scripts busy: the wheel scrolls at once, its event queued as
@@ -4978,44 +5146,123 @@ let window first =
           keys
         end in
       (match (if locked then st.focus else None) with
-       | Some (node, caret) ->
-         let v = ref (Forms.value node) in
-         let c = ref (min caret (String.length !v)) in
+       | Some node ->
+         (* the keys the page's scripts left (all of a page without
+            scripts; with, those of a type their editor does not take, a
+            date's, and Up and Down in a textarea): as their editor does
+            (the prelude's controlKey), at the selection *)
+         let v = ref (Forms.text node) in
+         let a = ref (Forms.anchor node) and c = ref (Forms.caret node) in
+         let lo () = min !a !c and hi () = max !a !c in
+         let keep () = Forms.select_range node ~anchor:!a ~caret:!c in
+         let read_only = Dom.attr node "readonly" <> None in
+         let secret = (match Forms.kind node with Forms.Field { password } -> password | _ -> false) in
+         let area = Forms.kind node = Forms.Area in
+         (* (a listener that set the value: its value kept, the caret at
+            its end; one that moved the selection: there) *)
+         let reread () =
+           let now = Forms.text node in
+           if now <> !v then (v := now; c := String.length now; a := !c; keep ())
+           else (a := Forms.anchor node; c := Forms.caret node) in
          (* each edit as the user's (Input Events 2): beforeinput, which
-            may cancel it; the value changed; input. A handler that set
-            the value itself: its value kept, the caret at its end *)
+            may cancel it; the value changed; input *)
          let edit input_type data f =
            let session = !cur.shown.session in
            let ask before = match session with
              | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
-           let reread () = let now = Forms.value node in
-             if now <> !v then (v := now; c := String.length now) in
-           if ask true then begin
-             reread ();
-             f ();
-             Forms.set_value node !v;
-             ignore (ask false);
-             reread ()
-           end else reread () in
-         let insert t = edit (if t = "\n" then "insertLineBreak" else "insertText") (if t = "\n" then None else Some t)
-             (fun () -> v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t) in
+           if not read_only then begin
+             keep ();
+             if ask true then begin
+               reread ();
+               f ();
+               Forms.set_text node !v;
+               let now = Forms.text node in
+               if now <> !v then (v := now; c := min !c (String.length now));
+               a := !c; keep ();
+               ignore (ask false);
+               reread ()
+             end else reread ()
+           end in
+         let cut () = v := String.sub !v 0 (lo ()) ^ String.sub !v (hi ()) (String.length !v - hi ()); c := lo (); a := !c in
+         let insert input_type data t = edit input_type data (fun () ->
+             cut (); v := String.sub !v 0 !c ^ t ^ String.sub !v !c (String.length !v - !c); c := !c + String.length t; a := !c) in
+         let delete input_type range = edit input_type None (fun () ->
+             if lo () < hi () then cut ()
+             else let f, t = range !c in
+               if t > f then (v := String.sub !v 0 f ^ String.sub !v t (String.length !v - t); c := f; a := f)) in
+         let word_char i = let ch = !v.[i] in ch = '_' || Char.code ch >= 0x80
+                                               || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') in
+         let word_back i = let i = ref i in
+           while !i > 0 && not (word_char (!i - 1)) do decr i done;
+           while !i > 0 && word_char (!i - 1) do decr i done;
+           Forms.char_start !v !i in
+         let word_on i = let i = ref i and n = String.length !v in
+           while !i < n && not (word_char !i) do incr i done;
+           while !i < n && word_char !i do incr i done;
+           !i in
+         (* (a textarea's rows as last painted: Up, Down, Home, End by them) *)
+         let rows () = match Hashtbl.find_opt text_painted node.id with
+           | Some (font, wrap, width, _) when area -> Some (font, Array.of_list (Forms.area_rows font ~wrap ~width !v))
+           | _ -> None in
+         let row_of rows b = let r = ref 0 in Array.iteri (fun i (o, _) -> if o <= b then r := i) rows; !r in
+         let line_start b = match rows () with
+           | Some (_, rows) -> fst rows.(row_of rows b)
+           | None -> if area then (match String.rindex_from_opt !v (max 0 (b - 1)) '\n' with
+               | Some i when b > 0 -> i + 1 | _ -> 0) else 0 in
+         let line_end b = match rows () with
+           | Some (_, rows) -> let o, t = rows.(row_of rows b) in o + String.length t
+           | None -> if area then (match String.index_from_opt !v b '\n' with Some i -> i | None -> String.length !v)
+             else String.length !v in
+         let vertical b d = match rows () with
+           | Some (font, rows) ->
+             let r = row_of rows b in
+             let o, t = rows.(r) in
+             let x = Fonts.width font (String.sub t 0 (min (String.length t) (b - o))) in
+             if r + d < 0 then 0 else if r + d >= Array.length rows then String.length !v
+             else let o', t' = rows.(r + d) in o' + area_byte font t' x
+           | None -> if d < 0 then 0 else String.length !v in
+         let move ~shift t = c := t; if not shift then a := t in
          List.iter (fun k ->
+             let shift = String.length k > 4 && String.sub k 0 4 = "\027[1;" && (k.[4] = '2' || k.[4] = '6') in
              match k with
-             | "\r" | "\n" -> (match Forms.kind node with Forms.Area -> insert "\n" | _ -> submit node)
-             | "\127" | "\b" -> if !c > 0 then edit "deleteContentBackward" None (fun () ->
-                 let p = prev_char !v !c in
-                 v := String.sub !v 0 p ^ String.sub !v !c (String.length !v - !c); c := p)
-             | "\027[3~" -> if !c < String.length !v then edit "deleteContentForward" None (fun () ->
-                 let nx = next_char !v !c in
-                 v := String.sub !v 0 !c ^ String.sub !v nx (String.length !v - nx))
-             | "\027[D" -> c := prev_char !v !c
-             | "\027[C" -> c := next_char !v !c
-             | "\027[H" | "\027[1~" | "\001" -> c := 0
-             | "\027[F" | "\027[4~" | "\005" -> c := String.length !v
+             | "\r" | "\n" -> if area then insert "insertLineBreak" None "\n" else submit node
+             | "\127" | "\b" -> delete "deleteContentBackward" (fun c -> (prev_char !v c, c))
+             | "\027[3~" -> delete "deleteContentForward" (fun c -> (c, next_char !v c))
+             | "\027[D" -> move ~shift:false (if lo () < hi () then lo () else prev_char !v !c)
+             | "\027[C" -> move ~shift:false (if lo () < hi () then hi () else next_char !v !c)
+             | "\027[1;2D" -> move ~shift (prev_char !v !c)
+             | "\027[1;2C" -> move ~shift (next_char !v !c)
+             | "\027[1;5D" | "\027[1;6D" -> move ~shift (word_back !c)
+             | "\027[1;5C" | "\027[1;6C" -> move ~shift (word_on !c)
+             | "\027[H" | "\027[1~" | "\027[1;2H" -> move ~shift (line_start !c)
+             | "\027[F" | "\027[4~" | "\005" | "\027[1;2F" -> move ~shift (line_end !c)
+             | "\027[1;5H" | "\027[1;6H" -> move ~shift 0
+             | "\027[1;5F" | "\027[1;6F" -> move ~shift (String.length !v)
+             (* (a number's Up and Down: a step, input and change) *)
+             | "\027[A" | "\027[B" when Forms.type_of node = "number" && Dom.is_html node "input" ->
+               (match Forms.stepped node ~up:(k = "\027[A") with
+                | Some t when t <> !v ->
+                  edit "insertReplacementText" None (fun () -> v := t; c := String.length t; a := !c);
+                  ignore (event node "change")
+                | _ -> ())
+             | "\027[A" | "\027[1;2A" -> move ~shift (vertical !c (-1))
+             | "\027[B" | "\027[1;2B" -> move ~shift (vertical !c 1)
+             (* Ctrl+A, C, X, V: all selected, the clipboard (a password's
+                text not copied) *)
+             | "\001" -> a := 0; c := String.length !v
+             | "\003" -> if lo () < hi () && not secret then Clipboard.set (String.sub !v (lo ()) (hi () - lo ()))
+             | "\024" -> if lo () < hi () && not secret && not read_only then begin
+                 Clipboard.set (String.sub !v (lo ()) (hi () - lo ()));
+                 delete "deleteByCut" (fun c -> (c, c))
+               end
+             | "\022" ->
+               let t = try Clipboard.get () with _ -> "" in
+               let t = if area then t else String.concat " " (List.filter (( <> ) "") (String.split_on_char '\n' (String.concat "" (String.split_on_char '\r' t)))) in
+               if t <> "" then insert "insertFromPaste" (Some t) t
              | "\027" -> st.focus <- None
-             | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert k
+             | k when String.length k > 0 && k.[0] <> '\027' && Char.code k.[0] >= 32 -> insert "insertText" (Some k) k
              | _ -> ()) typed;
-         (match st.focus with Some (n, _) when n == node -> st.focus <- Some (node, !c) | _ -> ())
+         keep ()
        | None -> ());
       let still = page_still st.shown in
       if ui.Gui.field <> 1 && ui.Gui.field <> find_field && st.focus = None then
@@ -5023,11 +5270,11 @@ let window first =
             (* (a scroll container first, before the page: the focus's,
                else the innermost under the pointer, one that can move
                that way; the wheel's step and events) *)
-            let inner_by d =
+            let inner_by ?(x = false) d =
               match st.shown.last with
               | None -> false
               | Some lp ->
-                let can (sc : Layout.scroller) = sc.sys && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0) in
+                let can sc = wheel_can ~x sc d in
                 let rec focus_box (n : Dom.node) =
                   match List.assoc_opt n.Dom.id lp.Layout.scrollers with
                   | Some sc when can sc -> Some sc
@@ -5041,22 +5288,25 @@ let window first =
                 match (match Option.bind !key_focus focus_box with Some sc -> Some sc | None -> under ()) with
                 | None -> false
                 | Some sc ->
-                  (match wheel_scroll ~z st.shown sc d with
+                  (match wheel_scroll ~z ~x st.shown sc d with
                    | `Moved -> Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session; true
                    | `Taken -> true
                    | `Left -> false) in
             let by d = if not (inner_by d) && not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
+            (* (a select with the focus: its keys, below) *)
+            let on_select = match Hashtbl.find_opt Nodes.focused st.shown.doc.Dom.id with
+              | Some n -> Dom.is_html n "select" | None -> false in
             match k with
             | "\027[6~" -> by (box_h - 40)
             (* (Space: a button's, a check box's the keyboard focused: below) *)
-            | " " -> if not (match !key_focus with
+            | " " -> if not (on_select || match !key_focus with
                 | Some n -> Nodes.is_focused n && (Dom.is_html n "button" || Dom.is_html n "summary" || Dom.is_html n "input")
                 | None -> false) then by (box_h - 40)
             | "\027[5~" -> by (-(box_h - 40))
-            | "\027[B" -> by 48
-            | "\027[A" -> by (-48)
-            | "\027[H" | "\027[1~" -> if not still then Gui.scroll_to ui 2 0
-            | "\027[F" | "\027[4~" -> if not still then Gui.scroll_to_end ui 2
+            | "\027[B" -> if not on_select then by 48
+            | "\027[A" -> if not on_select then by (-48)
+            | "\027[H" | "\027[1~" -> if not still && not on_select then Gui.scroll_to ui 2 0
+            | "\027[F" | "\027[4~" -> if not still && not on_select then Gui.scroll_to_end ui 2
             (* Ctrl-A: all the page's text selected *)
             | "\001" -> st.sel <- Some ((0, 0), (max_int / 2, page.height + 1))
             (* Ctrl-C: the selected text, to the clipboard *)
@@ -5064,8 +5314,9 @@ let window first =
                 | Some sel -> (let t = selected_text page (ordered sel) in if t <> "" then Clipboard.set t)
                 | None -> ())
             (* sideways: the arrows, a page wider than the view *)
-            | "\027[C" -> st.hscroll <- min max_h (st.hscroll + 48)
-            | "\027[D" -> st.hscroll <- max 0 (st.hscroll - 48)
+            (* (a scroll container first: the focus's, else under the pointer) *)
+            | "\027[C" -> if not (inner_by ~x:true 48) then st.hscroll <- min max_h (st.hscroll + 48)
+            | "\027[D" -> if not (inner_by ~x:true (-48)) then st.hscroll <- max 0 (st.hscroll - 48)
             | _ -> ()) ui.Gui.keys;
       (* find in page: Ctrl-F (not prevented by the page) opens its bar, in
          the status line's place, its text selected (to type over); Enter
@@ -5169,8 +5420,10 @@ let window first =
                (match l.session with
                 | Some s -> Scripts.focus_to s (Some el)
                 | None -> Hashtbl.replace Nodes.focused l.doc.Dom.id el);
+               (* (a text control: its text all selected, as browsers do) *)
                st.focus <- (match Forms.kind el with
-                   | Forms.Field _ | Forms.Area -> Some (el, String.length (Forms.value el))
+                   | Forms.Field _ | Forms.Area ->
+                     Forms.select_range el ~anchor:0 ~caret:(String.length (Forms.text el)); Some el
                    | _ -> None);
                (match node_box base el with
                 | Some (x, y, w, h) ->
@@ -5182,6 +5435,48 @@ let window first =
              | None -> ()
            end
          end;
+         (* a select with the focus, its list closed (one choice, not a
+            list box): Up, Down, Home, End choose the option before, after,
+            first, last (input, change); a letter, the next whose label
+            starts with it; Space or Alt+Down open its list *)
+         (match Hashtbl.find_opt Nodes.focused l.doc.Dom.id with
+          | Some el when Dom.is_html el "select" && st.focus = None && ui.Gui.field <> 1 && not (Forms.disabled el)
+                         && Dom.attr el "multiple" = None ->
+            let opts = Array.of_list (Forms.options el) in
+            let n = Array.length opts in
+            let cur () = option_index el (Forms.selected el) in
+            let choose i =
+              if i >= 0 && i < n && i <> cur () && not (Forms.disabled opts.(i)) then begin
+                Forms.select el opts.(i);
+                ignore (event el "input"); ignore (event el "change")
+              end in
+            let rec step i d = if i < 0 || i >= n then cur () else if Forms.disabled opts.(i) then step (i + d) d else i in
+            List.iter (fun k -> match k with
+                | "\027[A" -> choose (step (cur () - 1) (-1))
+                | "\027[B" -> choose (step (cur () + 1) 1)
+                | "\027[H" | "\027[1~" -> choose (step 0 1)
+                | "\027[F" | "\027[4~" -> choose (step (n - 1) (-1))
+                | " " | "\027[1;3B" ->
+                  let rec find (items : Layout.item array) i = if i >= Array.length items then None
+                    else match items.(i) with
+                      | Control { node; x; y; w; h; font; _ } when node == el -> Some (x, y, w, h, font)
+                      | Group { items = inner; _ } -> (match find inner 0 with Some r -> Some r | None -> find items (i + 1))
+                      | _ -> find items (i + 1) in
+                  (match (match find page.items 0 with Some r -> Some r | None -> find base.items 0) with
+                   | Some (x, y, w, h, font) ->
+                     st.popup <- Some (el, x, y + h, w, font);
+                     popup_mark := cur (); popup_pointer := (ui.Gui.mx, ui.Gui.my)
+                   | None -> ())
+                | k when String.length k = 1 && k.[0] > ' ' ->
+                  let c = String.lowercase_ascii k in
+                  let starts i = let l = String.lowercase_ascii (Forms.option_label opts.(i)) in
+                    String.length l > 0 && String.sub l 0 1 = c && not (Forms.disabled opts.(i)) in
+                  let rec look j = if j >= n then () else let i = (cur () + 1 + j) mod n in if starts i then choose i else look (j + 1) in
+                  look 0
+                | _ -> ()) ui.Gui.keys;
+            (* (its list opened: the key that opened it taken) *)
+            if st.popup <> None then ui.Gui.keys <- []
+          | _ -> ());
          (* Enter, Space on the element the keyboard focused *)
          (match !key_focus with
           | Some el when Nodes.is_focused el && st.focus = None && ui.Gui.field <> 1 ->
@@ -5210,6 +5505,13 @@ let window first =
       let link_in (cp : Layout.page) x y =
         Array.fold_left (fun found (k : Layout.link) ->
             if x >= k.lx && x < k.lx + k.lw && y >= k.ly && y < k.ly + k.lh then Some k else found) None cp.links in
+      (* Ctrl and the wheel over the page (its event not canceled): the
+         zoom, a step a notch *)
+      let over_page = ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h in
+      (if ui.Gui.wheel <> 0 && ctrl_held && over_page then begin
+         for _ = 1 to abs ui.Gui.wheel do zoom_step st.shown (if ui.Gui.wheel < 0 then 1 else -1) done;
+         ui.Gui.wheel <- 0
+       end);
       (* the wheel over a scroll container in a frame's page (the innermost
          that can move that way): it scrolls, before the frame's page *)
       (if ui.Gui.wheel <> 0 then
@@ -5218,11 +5520,11 @@ let window first =
            let px = ui.Gui.mx - cox and py = ui.Gui.my - coy in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
-               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
-               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) cp.Layout.scrollers in
+               px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && wheel_can ~x:wheel_x sc d) cp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll ~z c sc d with
+              (match wheel_scroll ~z ~x:wheel_x c sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) c.session
@@ -5236,7 +5538,7 @@ let window first =
       (if ui.Gui.wheel <> 0 then
          match frame_at ui.Gui.mx ui.Gui.my with
          | Some (_, _, _, _, f, c, cp, _, _)
-           when cp.height > zoomv z f.fh && not (page_still c)
+           when not wheel_x && cp.height > zoomv z f.fh && not (page_still c)
                 && (match Dom.attr f.felement "scrolling" with
                     | Some v -> String.lowercase_ascii (String.trim v) <> "no" | None -> true) ->
            let target = max 0 (min (unzoom z cp.height - f.fh) (f.fscroll + unzoom z (ui.Gui.wheel * 48))) in
@@ -5250,11 +5552,11 @@ let window first =
            let px = ui.Gui.mx - page_x and py = ui.Gui.my - box_y - 1 + !offset in
            let d = ui.Gui.wheel * 48 in
            let under = List.filter (fun (_, (sc : Layout.scroller)) ->
-               sc.sys && px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
-               && (if d > 0 then sc.stop < sc.sext_h - sc.sph else sc.stop > 0)) lp.Layout.scrollers in
+               px >= sc.spx && px < sc.spx + sc.spw && py >= sc.spy && py < sc.spy + sc.sph
+               && wheel_can ~x:wheel_x sc d) lp.Layout.scrollers in
            (match List.sort (fun (_, (a : Layout.scroller)) (_, (b : Layout.scroller)) -> compare (a.spw * a.sph) (b.spw * b.sph)) under with
             | (_, sc) :: _ ->
-              (match wheel_scroll ~z st.shown sc d with
+              (match wheel_scroll ~z ~x:wheel_x st.shown sc d with
                | `Moved ->
                  ui.Gui.wheel <- 0;
                  Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled s sc.snode)) st.shown.session
@@ -5262,6 +5564,12 @@ let window first =
                | `Left -> ())
             | [] -> ())
          | None -> ());
+      (* (sideways, no box that moves: the page, if it is wider than the
+         view; never down) *)
+      (if ui.Gui.wheel <> 0 && wheel_x && over_page then begin
+         st.hscroll <- max 0 (min max_h (st.hscroll + ui.Gui.wheel * 48));
+         ui.Gui.wheel <- 0
+       end);
       (* (nor a page that is still: it has no more to scroll than where it is) *)
       if still && ui.Gui.mx >= box_x && ui.Gui.mx < box_x + box_w && ui.Gui.my >= box_y && ui.Gui.my < box_y + box_h then ui.Gui.wheel <- 0;
       let top_ref = ref box_y in
@@ -5431,7 +5739,10 @@ let window first =
                  let rx = sx + w - 13 and cy = sy + h / 2 - 2 in
                  for i = 0 to 3 do Gfx.fill g (rx + i) (cy + i) (7 - 2 * i) 1 color done
                | _ -> ());
-              let caret = match st.focus with Some (n, c) when n == node -> Some c | _ -> None in
+              let focused = (match st.focus with Some n -> n == node | None -> false) in
+              let caret, sel_lo, sel_hi =
+                if focused then let lo, hi, d = Forms.selection node in (Some (if d = 2 then lo else hi), lo, hi)
+                else (None, 0, 0) in
               if sh.text <> "" || caret <> None then
                 (* (its text centred in its content box, seen in its
                    padding box: a field shorter than its font, its padding
@@ -5439,25 +5750,37 @@ let window first =
                 let cy0 = if pt > 0 then sy - pt else sy + 1 and cy1 = if pb > 0 then sy + h + pb else sy + h - 1 in
                 Gfx.with_clip (sx + 1) cy0 (w - (if Forms.kind node = Forms.Select then 16 else 2)) (cy1 - cy0) (fun () ->
                     let colour = if sh.placeholder then 0x757575 else color in
+                    let selected = sel_lo < sel_hi && not sh.placeholder in
                     match Forms.kind node with
                     | Forms.Area ->
                       (* its rows from the top, wrapped at its width
                          (mynos-3a9g.47); the caret at its row's place (at
                          a soft wrap: the next row's start, as browsers),
-                         that row kept in sight *)
+                         that row kept in sight; the selection under its
+                         text, row by row *)
                       let rows = Forms.area_rows font ~wrap ~width:(w - 8) sh.text in
+                      let x_in (o, text) b = Fonts.width font (String.sub text 0 (max 0 (min (String.length text) (b - o)))) in
+                      let row_of b = List.fold_left (fun (r, st) (i, (o, _)) -> if o <= b then (i, o) else (r, st))
+                          (0, 0) (List.mapi (fun i r -> (i, r)) rows) in
                       let caret_at = match caret with
                         | Some c when not sh.placeholder ->
-                          let b = String.length (shown_prefix node c) in
-                          let row, start = List.fold_left (fun (r, st) (i, (o, _)) -> if o <= b then (i, o) else (r, st))
-                              (0, 0) (List.mapi (fun i r -> (i, r)) rows) in
-                          let text = snd (List.nth rows row) in
-                          Some (row, Fonts.width font (String.sub text 0 (min (String.length text) (b - start))))
+                          let row, _ = row_of c in
+                          Some (row, x_in (List.nth rows row) c)
                         | Some _ -> Some (0, 0)
                         | None -> None in
                       let shift = match caret_at with
                         | Some (row, _) -> max 0 ((row + 1) * font.line - (h - 4))
                         | None -> 0 in
+                      Hashtbl.replace text_painted node.id (font, wrap, w - 8, shift);
+                      if selected then
+                        List.iteri (fun i ((o, text) as r) ->
+                            let e = o + String.length text in
+                            if sel_lo <= e && sel_hi > o then begin
+                              let x0 = x_in r (max o sel_lo) and x1 = x_in r (min e sel_hi) in
+                              (* (a row's end selected, its newline: a space's width) *)
+                              let x1 = if sel_hi > e then x1 + Fonts.width font " " else x1 in
+                              if x1 > x0 then Gfx.fill g (sx + 4 + x0) (sy + 2 - shift + i * font.line) (x1 - x0) font.line selection_bg
+                            end) rows;
                       List.iteri (fun i (_, l) ->
                           draw_string g (sx + 4) (sy + 2 - shift + font.ascent + i * font.line) l colour font) rows;
                       (match caret_at with
@@ -5467,12 +5790,18 @@ let window first =
                     | _ ->
                       let base = sy + (h + font.ascent - font.descent) / 2 in
                       let tw = Fonts.width font sh.text in
+                      let at b = Fonts.width font (shown_prefix node b) in
                       let caret_px = match caret with
-                        | Some c when not sh.placeholder -> Fonts.width font (shown_prefix node c)
+                        | Some c when not sh.placeholder -> at c
                         | _ -> 0 in
                       (* the text moved left, to keep the caret in sight *)
                       let shift = max 0 (caret_px - (w - 10)) in
+                      Hashtbl.replace text_painted node.id (font, false, w - 8, shift);
                       let tx = if sh.centred then sx + (w - tw) / 2 else sx + 4 - shift in
+                      if selected && not sh.centred then begin
+                        let x0 = at sel_lo and x1 = at sel_hi in
+                        Gfx.fill g (tx + x0) (base - font.ascent) (x1 - x0) (font.ascent + font.descent) selection_bg
+                      end;
                       draw_string g tx base sh.text colour font;
                       if caret <> None then
                         Gfx.fill g (sx + 4 - shift + caret_px) (base - font.ascent) 1
@@ -5992,7 +6321,7 @@ let window first =
       (* what is drawn over the page in its box after it (the same tests as
          where they are drawn below): then the box is not the page alone *)
       let over_page () =
-        st.popup <> None || st.find <> None || max_h > 0 || !menu <> None || !suggest_rect <> None
+        st.popup <> None || st.find <> None || st.bubble <> None || max_h > 0 || !menu <> None || !suggest_rect <> None
         || (match !key_focus with Some el -> Nodes.is_focused el && not full | None -> false)
         || (match (match !key_session with Some ks when not ks.Scripts.closed -> Some ks | _ -> st.shown.session) with
             | Some ks -> ks.Scripts.dom.caret <> None || ks.Scripts.dom.caret_range <> None || ks.Scripts.dom.sel_segments <> []
@@ -6232,6 +6561,7 @@ incr frames_painted;
               let places = List.map (fun l -> (l.lid, l.lx, l.ly, l.lw, l.lh)) in
               if places ls <> places (Atomic.get vlayers) then Gui.present_whole ();
               Atomic.set vlayers ls;
+              Option.iter (fun win -> hw_choose win ls) (Atomic.get vwindow);
               vd_covering := covering && ls <> [];
               if ls <> [] then start_video_domain () in
             (match !vd_paint with
@@ -6306,7 +6636,9 @@ incr frames_painted;
              let chosen = Forms.selected sel in
              List.iteri (fun i o ->
                  let ry = sy + 1 + i * rowh in
-                 let over = ui.Gui.mx >= sx && ui.Gui.mx < sx + ow && ui.Gui.my >= ry && ui.Gui.my < ry + rowh in
+                 let pointed = ui.Gui.mx >= sx && ui.Gui.mx < sx + ow && ui.Gui.my >= ry && ui.Gui.my < ry + rowh in
+                 if pointed && (ui.Gui.mx, ui.Gui.my) <> !popup_pointer then (popup_mark := i; popup_pointer := (ui.Gui.mx, ui.Gui.my));
+                 let over = i = !popup_mark in
                  if over then Gfx.fill g (sx + 1) ry (ow - 2) rowh 0x1A73E8
                  else if (match chosen with Some c -> c == o | None -> false) then Gfx.fill g (sx + 1) ry (ow - 2) rowh 0xE8EEF7;
                  draw_string g (sx + 8) (ry + 2 + font.ascent) (Forms.option_label o) (if over then 0xFFFFFF else 0x202122) font)
@@ -6326,7 +6658,7 @@ incr frames_painted;
           | _ -> Gfx.blit g box_x box_y buf 0 0 box_w box_h);
          page_painted := Some (buf, key);
          painted_page := !to_keep_page;
-         controls_kept := !controls_drawn; focus_kept := Option.map fst st.focus;
+         controls_kept := !controls_drawn; focus_kept := st.focus;
          kept_incomplete := !paint_incomplete
        | None -> ());
       (* find in page: its matches, translucent over the text; the one
@@ -6418,6 +6750,22 @@ incr frames_painted;
           let here = controls page.items (float px) (float py) [] in
           if here = [] then None
           else Option.map (fun c -> List.assq c here) (flat_ancestor (fun a -> List.mem_assq a here) n) in
+      (* the byte of a text control's value at a point of the window (out
+         of it: the nearest), by its text as last painted *)
+      let text_pos (node : Dom.node) (_, x, y, _, _, (font : Fonts.font)) mx my =
+        let v = Forms.text node in
+        match Forms.kind node, Hashtbl.find_opt text_painted node.id with
+        | Forms.Area, Some (font, wrap, width, shift) ->
+          let rows = Array.of_list (Forms.area_rows font ~wrap ~width v) in
+          if Array.length rows = 0 then 0
+          else
+            let r = max 0 (min (Array.length rows - 1) ((my - (!top_ref + y + 2) + shift) / max 1 font.line)) in
+            let o, t = rows.(r) in
+            o + area_byte font t (mx - (page_x + x + 4))
+        | _, painted ->
+          let shift = match painted with Some (_, _, _, sh) -> sh | None -> 0 in
+          field_byte node font v (mx - (page_x + x + 4) + shift) in
+      let is_text n = match Forms.kind n with Forms.Field _ | Forms.Area -> not (Forms.disabled n) | _ -> false in
       (* the open select's option under the pointer *)
       let popup_at mx my =
         match st.popup with
@@ -6478,7 +6826,29 @@ incr frames_painted;
              | _ -> ())
           | _ -> ())
        | _ -> ui.Gui.pointer <- Display.Arrow);
-      if List.mem "\027" ui.Gui.keys then st.popup <- None;
+      (* a select's list open: Up, Down, Home, End mark an option; Enter
+         or Space chooses it (input, change); Escape or Tab closes it *)
+      (match st.popup with
+       | Some (sel, _, _, _, _) ->
+         let opts = Array.of_list (Forms.options sel) in
+         let n = Array.length opts in
+         List.iter (fun k -> if st.popup <> None then match k with
+             | "\027[A" -> popup_mark := max 0 (!popup_mark - 1)
+             | "\027[B" -> popup_mark := min (n - 1) (!popup_mark + 1)
+             | "\027[H" | "\027[1~" -> popup_mark := 0
+             | "\027[F" | "\027[4~" -> popup_mark := n - 1
+             | "\r" | "\n" | " " ->
+               if !popup_mark >= 0 && !popup_mark < n && not (Forms.disabled opts.(!popup_mark)) then begin
+                 let o = opts.(!popup_mark) in
+                 let was = Forms.selected sel in
+                 Forms.select sel o;
+                 if (match was with Some w -> w != o | None -> true) then (ignore (event sel "input"); ignore (event sel "change"))
+               end;
+               st.popup <- None
+             | "\027" | "\t" -> st.popup <- None
+             | _ -> ()) ui.Gui.keys;
+         ui.Gui.keys <- []
+       | None -> ());
       (* a click: an event for the scripts at what is under it (the
          innermost element with a box there: Layout.element_at); its
          default action unless they prevent it *)
@@ -6597,6 +6967,15 @@ incr frames_painted;
             ok
           | None -> true
         else true in
+      (* a press in a text control, the button held: the caret there, the
+         text from there to the pointer selected as it moves *)
+      (if ui.Gui.buttons land 1 <> 0 && locked && st.popup = None && not !press_prevented then
+         let px, py = ui.Gui.press in
+         match control_at px py with
+         | Some ((n, _, _, _, _, _) as geo) when is_text n && Hashtbl.mem text_painted n.id ->
+           st.focus <- Some n;
+           Forms.select_range n ~anchor:(text_pos n geo px py) ~caret:(text_pos n geo ui.Gui.mx ui.Gui.my)
+         | _ -> ());
       let control_clicked =
         page_clicked && locked && (st.popup <> None
                            || (let px, py = ui.Gui.press in control_at px py <> None)) in
@@ -6604,7 +6983,12 @@ incr frames_painted;
          let px, py = ui.Gui.press in
          match st.popup with
          | Some (sel, _, _, _, _) ->
-           (match popup_at px py with Some o -> Forms.select sel o; ignore (event sel "change") | None -> ());
+           (match popup_at px py with
+            | Some o when not (Forms.disabled o) ->
+              let was = Forms.selected sel in
+              Forms.select sel o;
+              if (match was with Some w -> w != o | None -> true) then (ignore (event sel "input"); ignore (event sel "change"))
+            | _ -> ());
            st.popup <- None
          | None ->
            match control_at px py, control_at ui.Gui.mx ui.Gui.my with
@@ -6643,17 +7027,28 @@ incr frames_painted;
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
+           (* a text control: the caret where pressed, the text to where
+              released selected (released out of it: to its nearest);
+              a double click, a word (as browsers: the HTML Standard leaves
+              it to the platform) *)
+           | Some ((node, _, _, _, _, _) as geo), _ when is_text node ->
+             let a0 = text_pos node geo px py and c0 = text_pos node geo ui.Gui.mx ui.Gui.my in
+             st.focus <- Some node;
+             (* (a page without scripts: the document's focus here too, where
+                Tab goes on from) *)
+             if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+             (if ui.Gui.clicks >= 2 && a0 = c0 then begin
+                let v = Forms.text node in
+                let word i = i >= 0 && i < String.length v && (let ch = v.[i] in ch = '_' || Char.code ch >= 0x80
+                                                                 || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) in
+                let b = ref a0 and e = ref a0 in
+                while word (!b - 1) do decr b done;
+                while word !e do incr e done;
+                Forms.select_range node ~anchor:(Forms.char_start v !b) ~caret:!e
+              end else Forms.select_range node ~anchor:a0 ~caret:c0);
+             ui.Gui.field <- -1
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
-              | Forms.Field _ | Forms.Area ->
-                (* the caret at the click, along the first line *)
-                let v = Forms.value node in
-                let target = px - (page_x + x + 4) in
-                let rec find c = if c >= String.length v then c
-                  else if Fonts.width font (shown_prefix node (next_char v c)) > target then c
-                  else find (next_char v c) in
-                st.focus <- Some (node, if Forms.kind node = Forms.Area then String.length v else find 0);
-                ui.Gui.field <- -1
               (* (a page with scripts: ticked in the click's dispatch, its
                  activation behavior, before its listeners, the DOM Standard's
                  order; without, here) *)
@@ -6661,7 +7056,15 @@ incr frames_painted;
                 if st.shown.session = None then (Forms.toggle node; ignore (event node "change"));
                 st.focus <- None
               | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
-              | Forms.Select -> st.focus <- None; st.popup <- Some (node, x, y + h, w, font)
+              (* a reset button, a page without scripts (with: the
+                 prelude's activation): its form's controls reset *)
+              | Forms.Button { reset = true; _ } when st.shown.session = None ->
+                st.focus <- None;
+                Option.iter (fun f -> List.iter Forms.reset_control (Forms.controls f)) (Forms.form_of node)
+              | Forms.Select ->
+                if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+                st.focus <- None; st.popup <- Some (node, x, y + h, w, font);
+                popup_mark := option_index node (Forms.selected node); popup_pointer := (ui.Gui.mx, ui.Gui.my)
               | _ -> ())
            | _ -> ()
        end
@@ -6701,7 +7104,7 @@ incr frames_painted;
               Scripts.refresh_pending s
             | (t, Some f), _ when t = here ->
               st.address <- target;
-              (match List.assoc_opt f page.anchors with
+              (match fragment_y ~z st.shown page f ~view_h:!view_h with
                | Some y -> Gui.scroll_to ui 2 y | None -> ())
             | _, _ ->
               (* a download attribute: the hyperlink downloaded (same
@@ -6770,9 +7173,17 @@ incr frames_painted;
                  if t == st then
                    (match req with
                     | Some n when (match Forms.kind n with Forms.Field _ | Forms.Area -> true | _ -> false) ->
-                      if (match t.focus with Some (f, _) -> f != n | None -> true) then
-                        t.focus <- Some (n, String.length (Forms.value n))
+                      (* (its selection as it was: the HTML Standard's focusing
+                         steps leave it) *)
+                      t.focus <- Some n
                     | Some _ | None -> t.focus <- None)
+               | None -> ());
+              (* a control's problem to tell (the HTML Standard's
+                 interactive validation, reportValidity()) *)
+              (match s.dom.invalid_report with
+               | Some (n, m) ->
+                 s.dom.invalid_report <- None;
+                 if m <> "" then t.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
                | None -> ());
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)
@@ -6868,6 +7279,30 @@ incr frames_painted;
          let x = max 0 (min x (width - w)) and y = if y + h > height then max 0 (y - h) else y in
          menu := Some (x, y, entries)
        | None -> ());
+      (* a control's problem, its form not sent (the HTML Standard's
+         interactive validation): its message in a bubble under it, until
+         a key, a press, or 6 s *)
+      (match st.bubble with
+       | Some (n, msg, until) when not full ->
+         if Unix.gettimeofday () > until then st.bubble <- None
+         else begin
+           let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
+           match node_box sp n with
+           | Some (x, y, _, h) ->
+             let bx = max box_x (page_x + x) and by = !top_ref + y + h + 6 in
+             let bw = String.length msg * Gfx.char_w + 40 and bh = Gfx.char_h + 14 in
+             let bx = min bx (box_x + box_w - 14 - bw) in
+             Gfx.fill g (bx + 2) (by + 2) bw bh 0x8090A0;
+             Gfx.fill g bx by bw bh 0xFFFFFF;
+             Gfx.rect g bx by bw bh 0x8FA3B8;
+             for i = 0 to 5 do Gfx.fill g (bx + 14 - i) (by - 6 + i) (2 * i + 1) 1 (if i = 5 then 0xFFFFFF else 0x8FA3B8) done;
+             for i = 1 to 4 do Gfx.fill g (bx + 14 - i + 1) (by - 6 + i) (2 * i - 1) 1 0xFFFFFF done;
+             Gfx.fill g (bx + 8) (by + 7) 16 16 0xE8710A;
+             ignore (Gfx.text ~bold:true g (bx + 12) (by + 7) "!" 0xFFFFFF);
+             ignore (Gfx.text g (bx + 30) (by + 7) msg 0x1B2B3A)
+           | None -> st.bubble <- None
+         end
+       | _ -> ());
       (match !menu with
        | Some (x0, y0, entries) ->
          let w, h = menu_size entries in

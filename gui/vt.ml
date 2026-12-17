@@ -384,8 +384,12 @@ let set_mode priv on v =
       else (if !alternate <> None then (for r = 0 to !rows - 1 do erase r 0 !cols done); set_alternate false)
     | 1048 -> if on then save_cursor () else restore_cursor ()
     | 1049 ->
+      (* (left only from the alternate screen: the cursor restored then. sh
+         sends it whenever a program ends by Ctrl-C, whatever the program
+         did; out of the alternate screen, with none saved, it put the
+         cursor at the top, the prompt over the lines there) *)
       if on then (save_cursor (); set_alternate true)
-      else (set_alternate false; restore_cursor ())
+      else if !alternate <> None then (set_alternate false; restore_cursor ())
     | 9 | 1000 | 1002 | 1003 -> mouse_mode := if on then (if v = 9 then 1000 else v) else 0
     | 1006 -> mouse_sgr := on
     | 2004 -> bracketed_paste := on

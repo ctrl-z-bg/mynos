@@ -106,6 +106,19 @@ module type MACHINE = sig
   val save_state : t -> string -> unit
   val reset : t -> unit
 
+  val rzx_record : t -> unit
+  val rzx_save : t -> string -> int
+  val rzx_stop : t -> unit
+  (** emu/1's rzx_record, rzx_save (the frames so far), rzx_stop: a
+      recording of the input (a Spectrum's RZX); [Failure] on a machine
+      without one *)
+
+  val tape_playing : t -> bool
+  (** A tape playing (its signal read): the window runs the machine flat
+      out meanwhile, its sound dropped, unless F3 asks for real time (a
+      loader's stripes and pictures at their true pace); [false] on a
+      machine without tapes *)
+
   val reset_keeps_loaded : bool
   (** After a reset, is what was loaded still there (an MSX's cartridge)
       or gone (a Spectrum's tape)? [info]'s [loaded] says so. *)

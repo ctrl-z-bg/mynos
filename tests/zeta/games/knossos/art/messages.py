@@ -15,7 +15,7 @@ WHITE, MAGENTA = 0x47, 0x43
 MSGS = [
     ('M_PALACE', [['HOUSE OF THE DOUBLE AXE.', 'THE BEAST WAITS WITHIN']]),
     ('M_AXE', [['A DOUBLE AXE!', 'YOUR ARM GROWS STRONGER']]),
-    ('M_AXES', [['ALL EIGHT AXES!', 'STRONG AS A BULL!']]),
+    ('M_AXES', [['ALL TWELVE AXES!', 'STRONG AS A BULL!']]),
     ('M_FRESCO', [['A FRESCO: YOUTHS LEAP OVER A CHARGING BULL']]),
     ('M_NEAR', [['THE WALLS SHAKE.', 'HE IS VERY NEAR.']]),
     ('M_SHORT', [['THE SPOOL GROWS LIGHT']]),
@@ -82,8 +82,10 @@ MSGS = [
     ('M_GATE', [['SOMEWHERE, A GATE RISES']]),
     # the false one (mynos-72se): the floor opens
     ('M_TRAP', [['A TRAP!', 'CURSE YOU, DAEDALUS!']]),
-    # the bones' close-up (the owner's, mynos-4zav.26)
-    ('M_RESPECT', [['MY RESPECTS TO YOU.']]),
+    # the bones' close-up (the owner's, mynos-4zav.26; 2026-12-15, the
+    # owner's: whose they are said, not Theseus's: the close-up read as his
+    # death, the death screen's skeleton its twin)
+    ('M_RESPECT', [['OH, UNFORTUNATE PREDECESSOR, MY RESPECTS.']]),
     # Hermes's altar, his idol, the other jars (mynos-4zav.26)
     ('M_ALTAR', [['THE ALTAR IS EMPTY.', 'IT AWAITS ITS GOD.']]),
     ('M_IDOL', [['INSIDE: A GOLDEN HERMES.', 'HE BELONGS SOMEWHERE.']]),

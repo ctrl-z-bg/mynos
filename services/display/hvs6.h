@@ -21,21 +21,19 @@
 #ifndef HVS6_H
 #define HVS6_H
 
-#define HVS6_LAYERS 2                 /* layers under the screen */
+#include "vlayer.h"
 
-/* a picture in memory the HVS reads (mynos_dmaAlloc's physical
-   addresses): YUV 4:2:0 in three planes, its rows pitch[] bytes apart */
-struct hvs6_picture {
-  unsigned long plane[3];
-  int pitch[3];
-  int width, height;
-  int colours;                         /* 0 BT.601, 1 BT.709, 2 BT.2020; + 3: full range */
-};
+#define HVS6_LAYERS VL_LAYERS         /* layers under the screen */
+#define hvs6_picture vl_picture       /* (vlayer.h's) */
 
 /* 0: the HVS is there and the firmware's screen found in its list
    (fb_phys, the framebuffer's physical address, w x h); then the layers
    may be used. Else <0 (said in the log), and no layer ever. */
 int hvs6_init(unsigned long fb_phys, int w, int h);
+/* the same with no screen from the firmware (a display off at boot):
+   displayd's own framebuffer (fb_phys, w x h, 32 bits a pixel) shown by
+   the HVS, its channel 0 started at that size; HDMI is hdmi6's */
+int hvs6_init_own(unsigned long fb_phys, int w, int h);
 int hvs6_ready(void);
 
 /* layer [i] (0: the lowest): the picture's rectangle (sx, sy, sw, sh) shown

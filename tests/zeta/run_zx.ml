@@ -1,6 +1,7 @@
 (* tests/zeta: a Zeta game built for the ZX Spectrum (a .z80 snapshot) run
    in packages/zxspectrum's emulator, as run_rom.ml runs an MSX cartridge:
-   ROOT FILE.z80 FRAMES [N]. What it shows: the screen's text (the cells
+   ROOT FILE.z80 FRAMES [N] (or a .sna, a .szx, or an .rzx: a recording
+   played, Spectrum.rzx_report at the end). What it shows: the screen's text (the cells
    that are the ROM's characters), the debug port's log (port 0x2F); with
    N, N frames' costs. KEYS, INPUT, POKES with SYM, PNG as run_rom's;
    SOUND: the frames that made a sound (the beeper, a 128K's AY); WAV:
@@ -283,10 +284,73 @@ let () =
     | _ ->
       b_room := -1;
       set_keys (if f mod 60 < 3 then "SPACE" else "") in
+  (* SERVE: the emulator driven a command a line on stdin, each answered
+     a line on stdout (a player of the game reading its memory, recording
+     its play: the owner's): frames N [KEYS] (N frames run, KEYS held:
+     Keyboard's names, "SPACE+8"; "-" none), keys KEYS, peek A [N], poke A
+     V (A an address or a symbol of SYM, SYMBOL+N), png FILE, text (the
+     screen's, its lines joined by |), log (the debug port's since),
+     regs, frame, save FILE / load FILE (a state: Spectrum.save_state's),
+     rec start / rec save FILE / rec stop, quit. An error:
+     "error: …" *)
+  if env "SERVE" <> "" then begin
+    let addr w =
+      let base, off = match String.index_opt w '+' with
+        | Some i -> String.sub w 0 i, int_of_string (String.sub w (i + 1) (String.length w - i - 1))
+        | None -> w, 0 in
+      (match int_of_string_opt base with
+       | Some a -> a
+       | None -> (match List.assoc_opt base syms with Some a -> a | None -> failwith ("no symbol " ^ base))) + off in
+    let hold k =
+      let ks = if k = "-" || k = "" then [] else List.concat_map fst (Keyboard.parse k) in
+      List.iter (fun x -> if not (List.mem x ks) then Spectrum.press m x false) !held;
+      List.iter (fun x -> Spectrum.press m x true) ks;
+      held := ks in
+    let pk a = Spectrum.peek m Emu_proto.Cpu (a land 0xFFFF) in
+    let one_line s = String.concat "|" (String.split_on_char '\n' (String.trim s)) in
+    let rec loop () =
+      match In_channel.input_line stdin with
+      | None -> ()
+      | Some line ->
+        let words = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim line)) in
+        let go = ref true in
+        let reply =
+          try match words with
+            | [ "frames"; n ] | [ "frames"; n; _ ] ->
+              (match words with [ _; _; k ] -> hold k | _ -> ());
+              for _ = 1 to int_of_string n do run_frame () done;
+              Printf.sprintf "frame %d" (Spectrum.frame m)
+            | [ "keys"; k ] -> hold k; "ok"
+            | [ "peek"; a ] -> string_of_int (pk (addr a))
+            | [ "peek"; a; n ] -> let a = addr a in String.concat " " (List.init (int_of_string n) (fun i -> string_of_int (pk (a + i))))
+            | [ "poke"; a; v ] -> Spectrum.poke m Emu_proto.Cpu (addr a) (int_of_string v); "ok"
+            | [ "png"; f ] ->
+              Out_channel.with_open_bin f (fun oc -> output_string oc (Png.to_string ~width:320 ~height:240 (Spectrum.screen m))); "ok"
+            | [ "text" ] -> one_line (Spectrum.screen_text m)
+            | [ "log" ] -> one_line (Spectrum.debug_output m)
+            | [ "regs" ] -> String.concat " " (List.map (fun (n, v) -> Printf.sprintf "%s=%04X" n v) (Z80.registers z))
+            | [ "frame" ] -> string_of_int (Spectrum.frame m)
+            | [ "save"; f ] -> Spectrum.save_state m f; "ok"
+            | [ "load"; f ] -> held := []; Spectrum.load_state m f
+            | [ "rec"; "start" ] -> Spectrum.rzx_record m; "ok"
+            | [ "rec"; "save"; f ] -> Spectrum.rzx_record_save m f; Printf.sprintf "ok %d frames" (Spectrum.rzx_recorded m)
+            | [ "rec"; "stop" ] -> Spectrum.rzx_record_stop m; "ok"
+            | [ "quit" ] -> go := false; "bye"
+            | _ -> "error: " ^ line ^ "?"
+          with Failure e | Invalid_argument e -> "error: " ^ e in
+        print_endline reply; flush stdout;
+        if !go then loop () in
+    loop ();
+    exit 0
+  end;
+  (* RZXOUT: recorded from frame RZXFROM on (1 by default; after the
+     POKES, which a replay cannot make) *)
+  let rzx_from = match env "RZXOUT", env "RZXFROM" with "", _ -> 0 | _, "" -> 1 | _, n -> int_of_string n in
   for f = 1 to frames do
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
+    if f = rzx_from then Spectrum.rzx_record m;
     run_frame ();
     watch f;
     if bot && f > 40 then bot_step f;
@@ -309,6 +373,12 @@ let () =
       (if !caught > 0 then Printf.sprintf " (the first in frame %d)" !caught_first else "");
   if env "SOUND" <> "" then
     Printf.printf "sound: %s, %d frames of %d\n" (if !loud > 0 then "yes" else "none") !loud frames;
+  (* RZXOUT: the run recorded as an .rzx (from its first frame) *)
+  (match env "RZXOUT" with
+   | "" -> ()
+   | f -> Spectrum.rzx_record_save m f; Printf.printf "rzx: %d frames recorded in %s\n" (Spectrum.rzx_recorded m) f);
+  (* an .rzx played: how far, how well (the recording kept to: 0 and 0) *)
+  (match Spectrum.rzx_report m with Some r -> print_endline r | None -> ());
   (match env "WAV" with
    | "" -> ()
    | f ->

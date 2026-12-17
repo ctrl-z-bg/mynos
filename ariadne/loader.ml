@@ -25,7 +25,7 @@ let machine = try Machine.name () with _ -> "x86_64"
 
 (* Ariadne's version: its package's (packages/ariadne/spec, VERSION), on
    its start page, from ariadne --version and in the User-Agent *)
-let version = "0.14"
+let version = "0.15"
 (* (no X11 among its system's tokens, the owner's, 2026-12-07: Google
    named the system of a sign-in Linux from it) *)
 let user_agent = Printf.sprintf "Mozilla/5.0 (MyNOS %s; rv:128.0) Gecko/20100101 Firefox/128.0 Ariadne/%s" machine version
@@ -426,6 +426,182 @@ let save_download ~url ~name data =
    | exception Sys_error m -> end_download d ~error:m ());
   d
 
+(* ---- PDF documents: shown by the PDF reader (the package pdf, from 0.2)
+   when it is installed, the HTML Standard's "PDF viewer supported"; else
+   downloaded. The viewer is a page of Ariadne's (pdf_page): each of the
+   document's pages a picture, ariadne-pdf:TOKEN/N, drawn when it comes near
+   the view (loading=lazy) by the reader in a process of its own (pdf
+   --render), the links over them. The document is kept in /tmp/ariadne-pdf
+   while Ariadne runs; its pictures only for the viewer's page (the
+   referrer), the token unguessable ---- *)
+
+let pdf_dir = "/tmp/ariadne-pdf"
+let pdf_scale = 96. /. 72.          (* CSS pixels a point, as browsers show PDFs at 100% *)
+
+let version_at_least v (a, b) =
+  match List.map int_of_string_opt (String.split_on_char '.' (String.trim v)) with
+  | Some x :: Some y :: _ -> x > a || (x = a && y >= b)
+  | [ Some x ] -> x > a
+  | _ -> false
+
+(* the reader's command: as Files finds a package's (gui/kinds.ml) *)
+let pdf_reader = lazy (
+  match In_channel.with_open_bin "/usr/local/pkg/pdf/installed" In_channel.input_line with
+  | Some v when version_at_least v (0, 2) ->
+    (match List.find_opt Sys.file_exists [ "/usr/local/bin/pdf.opt"; "/usr/local/bin/pdf.byte" ] with
+     | Some p -> Some (p, [])
+     | None ->
+       match In_channel.with_open_bin "/usr/local/bin/pdf" In_channel.input_line with
+       | Some l when String.length l > 3 && String.sub l 0 3 = "#!!" ->
+         (match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim (String.sub l 3 (String.length l - 3)))) with
+          | program :: args when Sys.file_exists program -> Some (program, args)
+          | _ -> None)
+       | _ | exception Sys_error _ -> None)
+  | _ | exception Sys_error _ -> None)
+
+let pdf_viewer () = Lazy.force pdf_reader <> None
+
+(* the reader run with [args], its output to [out]: Ok, or its error *)
+let pdf_run args ~out =
+  match Lazy.force pdf_reader with
+  | None -> Error "no PDF reader"
+  | Some (program, before) ->
+    let err = out ^ ".err" in
+    let env = Mynos.environment () |> Array.to_list
+              |> List.filter (fun e -> not (String.starts_with ~prefix:"MYNOS_STD" e)) in
+    let env = Array.of_list (env @ [ "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ err ]) in
+    let elf = try In_channel.with_open_bin program (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+    let argv = (if elf then [ program ] else [ "ocamlrun"; program ]) @ before @ args in
+    let said () =
+      let m = try String.trim (In_channel.with_open_bin err In_channel.input_all) with Sys_error _ -> "" in
+      (try Sys.remove err with Sys_error _ -> ());
+      m in
+    match Mynos.spawn ~env (List.hd argv) (Array.of_list argv) with
+    | pid ->
+      (match Mynos.wait pid with
+       | Mynos.Exited 0 -> ignore (said ()); Ok ()
+       | Mynos.Exited _ -> Error (match said () with "" -> "the PDF reader failed" | m -> m)
+       | Mynos.Signaled n -> ignore (said ()); Error (Printf.sprintf "the PDF reader ended (signal %d)" n)
+       | exception Mynos.Error (m, _) -> Error m)
+    | exception Mynos.Error (m, _) -> Error ("the PDF reader did not start: " ^ m)
+
+(* the documents shown: token -> (file, the viewer's URL) *)
+let pdf_docs : (string, string * string) Hashtbl.t = Hashtbl.create 4
+let pdf_lock = Mutex.create ()
+let pdf_random = lazy (Random.State.make_self_init ())
+
+let pdf_cleanup () =
+  Mutex.protect pdf_lock (fun () ->
+      Hashtbl.iter (fun _ (f, _) -> try Sys.remove f with Sys_error _ -> ()) pdf_docs;
+      Hashtbl.reset pdf_docs)
+let () = at_exit pdf_cleanup
+
+let pdf_token body =
+  let r = Lazy.force pdf_random in
+  let noise = String.init 16 (fun _ -> Char.chr (Random.State.int r 256)) in
+  Digest.to_hex (Digest.string (noise ^ string_of_float (Unix.gettimeofday ()) ^ string_of_int (String.length body)
+                                ^ Digest.string body))
+
+type pdf_link = { l_page : int; lx : float; ly : float; lw : float; lh : float; target : string }
+
+(* the reader's --info: title, pages' sizes, links *)
+let pdf_info text =
+  let title = ref None and pages = ref [] and links = ref [] in
+  List.iter (fun line ->
+      match String.split_on_char '\t' line with
+      | [ "title"; t ] -> title := Some t
+      | [ "page"; w; h ] ->
+        (match float_of_string_opt w, float_of_string_opt h with
+         | Some w, Some h -> pages := (w, h) :: !pages
+         | _ -> ())
+      | "link" :: p :: x :: y :: w :: h :: rest ->
+        (match int_of_string_opt p, float_of_string_opt x, float_of_string_opt y, float_of_string_opt w, float_of_string_opt h, rest with
+         | Some p, Some lx, Some ly, Some lw, Some lh, [ "uri"; u ] ->
+           links := { l_page = p; lx; ly; lw; lh; target = u } :: !links
+         | Some p, Some lx, Some ly, Some lw, Some lh, "page" :: n :: _ ->
+           links := { l_page = p; lx; ly; lw; lh; target = "#page" ^ n } :: !links
+         | _ -> ())
+      | _ -> ()) (String.split_on_char '\n' text);
+  (!title, Array.of_list (List.rev !pages), List.rev !links)
+
+(* the viewer's page for a PDF document's answer *)
+let pdf_page r =
+  let name = let path, _ = Url.strip_fragment r.url in
+    let path = match String.index_opt path '?' with Some i -> String.sub path 0 i | None -> path in
+    match String.rindex_opt path '/' with
+    | Some i when i + 1 < String.length path -> percent_decode (String.sub path (i + 1) (String.length path - i - 1))
+    | _ -> "document.pdf" in
+  let fail m = message name ("This PDF document cannot be shown: " ^ m ^ ".") in
+  let token = pdf_token r.body in
+  let file = Filename.concat pdf_dir (token ^ ".pdf") and info = Filename.concat pdf_dir (token ^ ".info") in
+  match
+    (try if not (Sys.file_exists pdf_dir) then Sys.mkdir pdf_dir 0o700 with Sys_error _ -> ());
+    Out_channel.with_open_bin file (fun oc -> Out_channel.output_string oc r.body)
+  with
+  | exception Sys_error m -> fail m
+  | () ->
+    match pdf_run [ "--info"; file ] ~out:info with
+    | Error m -> (try Sys.remove file with Sys_error _ -> ()); (try Sys.remove info with Sys_error _ -> ()); fail m
+    | Ok () ->
+      let text = try In_channel.with_open_bin info In_channel.input_all with Sys_error _ -> "" in
+      (try Sys.remove info with Sys_error _ -> ());
+      let title, pages, links = pdf_info text in
+      if pages = [||] then ((try Sys.remove file with Sys_error _ -> ()); fail "it has no pages")
+      else begin
+        let page_url, _ = Url.strip_fragment r.url in
+        Mutex.protect pdf_lock (fun () -> Hashtbl.replace pdf_docs token (file, page_url));
+        let title = match title with Some t when String.trim t <> "" -> t | _ -> name in
+        let b = Buffer.create 4096 in
+        let px v = Float.round (v *. pdf_scale) in
+        Printf.bprintf b {|<!DOCTYPE html><html><head><meta charset="utf-8"><title>%s</title>
+<style>
+html{background:#525659}
+body{margin:0;padding:0 0 8px}
+.bar{display:flex;gap:24px;align-items:center;padding:8px 16px;margin-bottom:8px;background:#323639;color:#f1f1f1;font:14px sans-serif}
+.bar .t{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bar a{color:#f1f1f1}
+.p{position:relative;margin:0 auto 8px;background:#fff;max-width:calc(100%% - 16px);box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.p img{display:block;width:100%%;height:100%%}
+.p a{position:absolute;display:block}
+</style></head><body>
+<div class="bar"><span class="t">%s</span><span>%d %s</span>%s</div>
+|} (escape title) (escape title) (Array.length pages) (if Array.length pages = 1 then "page" else "pages")
+          (if Url.scheme_of r.url = Some "file" then ""
+           else Printf.sprintf {|<a href="%s" download="%s">Download</a>|} (escape page_url) (escape name));
+        Array.iteri (fun i (w, h) ->
+            let n = i + 1 in
+            Printf.bprintf b {|<div class="p" id="page%d" style="width:%.0fpx;aspect-ratio:%.0f/%.0f"><img src="ariadne-pdf:%s/%d" alt="Page %d" loading="%s" width="%.0f" height="%.0f">|}
+              n (px w) (px w) (px h) token n n (if i < 2 then "eager" else "lazy") (px w) (px h);
+            List.iter (fun l ->
+                if l.l_page = n && w > 0. && h > 0. then
+                  Printf.bprintf b {|<a href="%s" style="left:%.3f%%;top:%.3f%%;width:%.3f%%;height:%.3f%%"></a>|}
+                    (escape l.target) (100. *. l.lx /. w) (100. *. l.ly /. h) (100. *. l.lw /. w) (100. *. l.lh /. h)) links;
+            Buffer.add_string b "</div>\n") pages;
+        Buffer.add_string b "</body></html>\n";
+        Buffer.contents b
+      end
+
+(* ariadne-pdf:TOKEN/N: page N drawn, as a BMP picture; only for the
+   viewer's own page *)
+let pdf_picture ?referrer url =
+  let what = String.sub url 12 (String.length url - 12) in
+  let fail m = { url; status = ""; content_type = "text/plain"; body = m; headers = [] } in
+  match String.split_on_char '/' what with
+  | [ token; n ] ->
+    (match Mutex.protect pdf_lock (fun () -> Hashtbl.find_opt pdf_docs token), int_of_string_opt n, referrer with
+     | Some (file, page_url), Some n, Some rf when fst (Url.strip_fragment rf) = page_url ->
+       let out = Filename.concat pdf_dir (Printf.sprintf "%s-%d.bmp" token n) in
+       (match pdf_run [ "--render"; file; string_of_int n; Printf.sprintf "%.6f" pdf_scale; out ] ~out:(out ^ ".log") with
+        | Ok () ->
+          let body = try Some (In_channel.with_open_bin out In_channel.input_all) with Sys_error _ -> None in
+          List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ out; out ^ ".log" ];
+          (match body with
+           | Some body -> { url; status = "a file"; content_type = "image/bmp"; body; headers = [] }
+           | None -> fail "not drawn")
+        | Error m -> (try Sys.remove (out ^ ".log") with Sys_error _ -> ()); fail m)
+     | _ -> fail "not found")
+  | _ -> fail "not found"
+
 (* types Ariadne shows as pages (else: a download) *)
 let shown_type ct =
   let ct = String.lowercase_ascii (String.trim (List.hd (String.split_on_char ';' ct))) in
@@ -433,6 +609,7 @@ let shown_type ct =
   || String.ends_with ~suffix:"+xml" ct || String.ends_with ~suffix:"/xml" ct
   || ct = "application/json" || ct = "application/javascript" || ct = "application/x-javascript"
   || (String.starts_with ~prefix:"image/" ct)
+  || (ct = "application/pdf" && pdf_viewer ())
 
 (* the writer for an answer that is a download (None: shown); [forced]: a
    download attribute's (its suggested name) *)
@@ -508,6 +685,7 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?use
           | Some p -> html ~status:"a test page" url p
           | None -> html ~status:"not found" url (message "Not found" ("There is no test page " ^ name ^ ".")))
        | _ -> html ~status:"not found" url (message "Not found" ("Ariadne has no page " ^ url ^ ".")))
+    | Some "ariadne-pdf" -> pdf_picture ?referrer url
     | Some "file" ->
       let path = file_path url in
       let path = if path = "" then "/" else path in
@@ -515,7 +693,9 @@ let load_ ?post ?download ?on_download ?(dest = Document) ?referrer ?policy ?use
       else (match In_channel.with_open_bin path In_channel.input_all with
           | body ->
             let ct = if Filename.check_suffix path ".html" || Filename.check_suffix path ".htm"
-              then "text/html" else "text/plain" in
+              then "text/html"
+              else if String.lowercase_ascii (Filename.extension path) = ".pdf" && pdf_viewer () then "application/pdf"
+              else "text/plain" in
             { url; status = "a file"; content_type = ct; body; headers = [] }
           | exception Sys_error m -> html ~status:m url (message "Cannot open" m))
     | Some ("http" | "https") ->
@@ -599,6 +779,7 @@ let document r =
   else if String.starts_with ~prefix:"text/" ct then
     let e, text = Encoding.to_utf8 ?transport:charset r.body in
     ("<pre>" ^ escape text ^ "</pre>", Encoding.name e)
+  else if String.starts_with ~prefix:"application/pdf" ct && pdf_viewer () then (pdf_page r, "UTF-8")
   else if String.starts_with ~prefix:"image/" ct then
     (* a picture alone: shown on a dark page, as browsers do *)
     ("<!doctype html><title>" ^ escape (Filename.basename (fst (Url.strip_fragment r.url))) ^ "</title>"

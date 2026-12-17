@@ -172,3 +172,11 @@ let layer p win ~x ~y ~w ~h =
       not p.layer_refused
     | _ -> false
   end
+
+(* the last picture shown went to the display layer (the ring's header
+   word 9, mediad's): not to be drawn. 0 there: in the ring (the layer
+   failed, or a picture it cannot take): drawn by the window *)
+let picture_in_layer p =
+  match p.ring with
+  | Some (_, _, g) -> Gfx.get g (9 mod g.Gfx.width) (9 / g.Gfx.width) = 1
+  | None -> false
