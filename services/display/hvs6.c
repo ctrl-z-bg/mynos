@@ -50,6 +50,20 @@
 #define R_STATUS     0x118
 #define R_DL         0x11c
 #define R_CSC(i)     (0x200 + (i) * 0x40)
+/* channel 2, which feeds the MOP (the writeback: the screen as composed,
+   layers included, into memory; Linux's vc4_txp.c, bcm2712_mop_data) */
+#define R2_CTRL0     0x180
+#define R2_CTRL1     0x184
+#define R2_LPTRS     0x190
+#define R2_COB       0x194
+#define R2_STATUS    0x198
+#define MOP_PHYS     0x107c500000UL
+#define MOP_DST_PTR  0x00
+#define MOP_PITCH    0x04
+#define MOP_DIM      0x08              /* (h - 1) << 16 | (w - 1) */
+#define MOP_CTRL     0x0c
+#define MOP_PROGRESS 0x10
+#define MOP_PTR_HIGH 0x24
 #define DLIST        0x4000            /* the list memory, in bytes */
 
 #define CTL0_END     (1u << 31)
@@ -66,7 +80,9 @@ static volatile unsigned int * hvs;
 static int ready;
 static unsigned int screen_el[8];      /* the firmware's screen element */
 static unsigned int firmware_list;     /* its list, given back at the end */
-static unsigned int lists[2], kernel_at, shown = 1;
+static unsigned int lists[3], kernel_at, shown = 1;   /* [2]: the capture's */
+static volatile unsigned int * mop;
+static int captures;
 static int SW, SH;
 static unsigned int commits;
 /* the layers and the lists, between displayd's threads and the one that
@@ -145,9 +161,10 @@ int hvs6_init_own(unsigned long fb_phys, int w, int h)
   /* the list the channel shows now (the firmware's empty one), given
      back at the end: black, the HDMI signal kept */
   firmware_list = rd(R_LPTRS) & 0xfff;
+  lists[2] = size - 3 * LIST_WORDS;
   lists[0] = size - 2 * LIST_WORDS;
   lists[1] = size - LIST_WORDS;
-  kernel_at = lists[0] - 16;
+  kernel_at = lists[2] - 16;
   if (!copy_kernel(kernel_at))
     for (i = 0; i < KERNEL_WORDS; i++) dl_wr(kernel_at + i, mitchell[i < 6 ? i : 10 - i]);
   /* as the firmware's: unity, RGBA8888 (its alpha the pixels'), at 0,0 */
@@ -203,9 +220,10 @@ int hvs6_init(unsigned long fb_phys, int w, int h)
     return -1;
   }
   firmware_list = list;
+  lists[2] = size - 3 * LIST_WORDS;
   lists[0] = size - 2 * LIST_WORDS;
   lists[1] = size - LIST_WORDS;
-  kernel_at = lists[0] - 16;
+  kernel_at = lists[2] - 16;
   if (!copy_kernel(kernel_at)) {
     mynos_log("displayd: no scaling filter in the HVS's list memory: no layers\n");
     return -1;
@@ -228,7 +246,8 @@ static void load_csc(void)
   }
 }
 
-static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release };
+static int hvs6_capture(unsigned long phys, int pitch);
+static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release, hvs6_capture };
 
 static void finish(int w, int h)
 {
@@ -346,21 +365,28 @@ static int element(unsigned int at, int i, struct layer * l)
   return n;
 }
 
+/* the layers, then the screen over them (its pixels' own alpha), into
+   the list at word at (under mx): its length */
+static unsigned int build_list(unsigned int at)
+{
+  unsigned int first = at;
+  int i;
+  for (i = 0; i < HVS6_LAYERS; i++)
+    if (layers[i].on) at += element(at, i, &layers[i]);
+  for (i = 1; i < 8; i++) dl_wr(at + i, screen_el[i]);
+  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
+  dl_wr(at + 8, CTL0_END);
+  __asm__ volatile ("dsb sy" : : : "memory");
+  return at + 9 - first;
+}
+
 /* the layers into the list not on the screen, which the HVS takes at the
    next frame (under mx) */
 static void put_list(void)
 {
   unsigned int at, next;
-  int i;
   next = lists[shown ^ 1];
-  at = next;
-  for (i = 0; i < HVS6_LAYERS; i++)
-    if (layers[i].on) at += element(at, i, &layers[i]);
-  /* the screen, over them: its pixels' own alpha */
-  for (i = 1; i < 8; i++) dl_wr(at + i, screen_el[i]);
-  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
-  dl_wr(at + 8, CTL0_END);
-  __asm__ volatile ("dsb sy" : : : "memory");
+  at = next + build_list(next) - 9;
   wr(R_LPTRS, next);
   shown ^= 1;
   if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + 9 - next);
@@ -389,6 +415,50 @@ static void * lister(void * arg)
     put_list();
   }
   return NULL;
+}
+
+/* the screen as composed (its layers included) written into memory at
+   phys (32-bit ARGB, the alpha 0xff, its rows pitch bytes apart) by the
+   MOP, from channel 2 in one-shot mode on a copy of the list (the HVS
+   writes a list's context words: the screen's own list not shared). 0
+   once written, or -1 (none within 100 ms) */
+static int hvs6_capture(unsigned long phys, int pitch)
+{
+  unsigned int ctrl = 0;
+  int t;
+  if (!ready) return -1;
+  if (!mop && !(mop = mynos_mapPhysical(MOP_PHYS, 1))) return -1;
+  pthread_mutex_lock(&mx);
+  if (!captures) {
+    /* (its share of the composite output buffer: Linux's, 3840 pixels
+       from 0, if the firmware left it none) */
+    if (!rd(R2_COB)) wr(R2_COB, 3840u << 16);
+    mynos_log("displayd: the HVS's writeback: channel 2 (COB %08x), the MOP (control %08x)\n",
+              rd(R2_COB), mop[MOP_CTRL / 4]);
+  }
+  build_list(lists[2]);
+  wr(R2_CTRL0, 1u << 30);                          /* reset */
+  wr(R2_CTRL1, rd(R2_CTRL1) & ~1u);                /* progressive */
+  wr(R2_LPTRS, lists[2]);
+  wr(R2_CTRL0, 1u << 31 | 1u << 15 /* one-shot */ | (unsigned)(SW - 1) << 16 | (unsigned)(SH - 1));
+  mop[MOP_DST_PTR / 4] = (unsigned int)phys;
+  mop[MOP_PTR_HIGH / 4] = (unsigned int)(phys >> 32) & 0xff;
+  mop[MOP_PITCH / 4] = (unsigned int)pitch;
+  mop[MOP_DIM / 4] = (unsigned)(SH - 1) << 16 | (unsigned)(SW - 1);
+  __asm__ volatile ("dsb sy" : : : "memory");
+  /* go; ARGB8888, every byte written, the alpha forced 0xff */
+  mop[MOP_CTRL / 4] = 1u | 0xfu << 16 | 13u << 8 | 1u << 12;
+  pthread_mutex_unlock(&mx);
+  for (t = 0; t < 100; t++) {
+    ctrl = mop[MOP_CTRL / 4];
+    if (!(ctrl & 3u)) break;                       /* (neither go nor busy) */
+    mynos_sleep(1000);
+  }
+  if (captures++ < 3)
+    mynos_log("displayd: a capture: %s after %d ms (MOP control %08x, progress %08x; channel 2 status %08x)\n",
+              ctrl & 3u ? "NOT DONE" : "done", t, ctrl, mop[MOP_PROGRESS / 4], rd(R2_STATUS));
+  if (ctrl & 3u) { mop[MOP_CTRL / 4] = 1u << 14; return -1; }   /* (abort) */
+  return 0;
 }
 
 void hvs6_commit(void)

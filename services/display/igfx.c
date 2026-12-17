@@ -631,7 +631,7 @@ static void vid_commit(void)
 
 static void vid_release(void) { vid_off("the session's end"); }
 
-static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release };
+static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release, NULL };
 
 /* whether this engine can show video layers: then vl_use (the planes not
    touched until a video shows) */
