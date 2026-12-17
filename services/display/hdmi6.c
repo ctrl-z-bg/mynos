@@ -38,8 +38,8 @@
    divider computed as vc6_hdmi_phy_init does), even horizontal numbers
    (the pixel valve's two pixels a clock), progressive.
 
-   Not yet: audio's clock told again after a mode change (soundd measures
-   it at its start), the display unplugged. */
+   After a mode change soundd sets the audio clock and its packet again
+   (it watches the timings). Not yet: the display unplugged. */
 
 #include <stdio.h>
 #include <string.h>

@@ -4558,3 +4558,37 @@ there (`pkg optimize -u zeta`, then `pkg optimize zeta`).
 
 **Lesson.** A program that starts another should start it as its
 command does, whatever the command is.
+
+## 2026-12-17 — A state loaded into a halted machine skipped a byte (mynos-kwex)
+
+**Symptom.** Starvein's search (2026-12-05) found that saving a state,
+playing something else on the same machine and loading the state back
+did not give the run a fresh machine makes from that state: the RAM
+differed from a straight run some frames later (0xF36C, C-BIOS's work
+area, at frame 5235).
+**Diagnosis.** A scan over the save points 5200-5260, each state loaded
+into a machine that had played 16 frames of other keys and stopped in a
+HALT: every state saved while the CPU was halted ran on as the straight
+run; 12 of those saved while it ran (Starvein's busy frames overrun into
+the next one) differed, within a frame or a few.
+**Cause.** packages/msx's state held the registers but not the Z80's
+HALT. A HALT keeps the PC on the instruction and leaves a flag that the
+interrupt reads to resume a byte later. Loaded into a halted machine, a
+state saved outside a HALT kept the flag: the next interrupt that came
+before the program reached a HALT of its own pushed PC + 1, and the
+program came back a byte past where it was. The flag only matters at an
+interrupt, so a game that always waits in a HALT (Westen House) never
+showed it. The Spectrum's state has kept the HALT since 2026-12-06; the
+MSX's had a byte for the PSG's latch, always written 0.
+**Fix.** State version 3: the CPU's hidden state (Z80.hidden: the HALT,
+an EI just run, Q) and the PSG's latch (Ay8910.selected). States of
+versions 1 and 2 are still read: their HALT is guessed from the PC (on
+a HALT instruction). The scan now gives the straight run's RAM at every
+save point. tests/msx: a Westen state taken outside a HALT, loaded into
+the same machine after 16 frames of other keys, stopped in a HALT: not
+halted after the load, and the next 300 frames' RAM are a fresh
+machine's (fails without the fix).
+**Lesson.** A savestate holds everything the next instruction depends
+on, flags the debugger shows apart from the registers too. Test the
+round trip from a machine in a different state (halted, other keys),
+and at save points where the program is mid-work, not only idle.

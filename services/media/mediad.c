@@ -893,7 +893,10 @@ static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, int layou
       for (x = 0; x < pw / 2; x++) { d[2 * x] = u[x]; d[2 * x + 1] = v[x]; }
     }
     t = now_us();
-    vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+    /* (Y, then Cb and Cr from the next 4 KB: both, not 1.5 times Y's
+       size from f, which left the last of Cb and Cr in the caches) */
+    vl_clean(f, (unsigned long)pitch * ph);
+    vl_clean(f + (((size_t)pitch * ph + 4095) & ~(size_t)4095), (unsigned long)pitch * (ph / 2));
     return now_us() - t;
   }
   int y, k;

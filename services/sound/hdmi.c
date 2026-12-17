@@ -54,6 +54,7 @@
  * a screen, whose EDID the firmware has read.
  */
 
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <mynos.h>
@@ -302,12 +303,58 @@ static int screen_edid(void)
          b[7] == 0xFFFFFF00u && b[8] == 0x00FFFFFFu;
 }
 
+/* the frame's size (htotal << 16 | vtotal), from the core's timings */
+static unsigned int geometry(void)
+{
+  unsigned int a = R(hdmi, HORZA), b = R(hdmi, HORZB), va = R(hdmi, VERTA0), vb = R(hdmi, VERTB0);
+  unsigned int ht = (a & 0x3FFF) + (a >> 16 & 0x1FFF) + (b & 0x7FF) + (b >> 16 & 0x7FF);
+  unsigned int vt = (va & 0x1FFF) + (va >> 16 & 0x7F) + (va >> 24 & 0x1F) + (vb & 0x1FF);
+  /* (a Pi 5's front porch: in the word after VERTB0, VERTA0's field 0,
+     as its firmware and displayd write them: 1080p's 4 lines, 720p's 5;
+     without it the CTS was 0.4 to 0.7 % low) */
+  if (pi5 && !(va >> 16 & 0x7F)) vt += R(hdmi, VERTB0 + 4) & 0x7F;
+  return ht << 16 | vt;
+}
+
+/* a Pi 5's mode changes (displayd's own HDMI choosing another one, or
+   its 720p test): the core's packets are reset and the audio clock's CTS
+   is the old mode's. Every second: other timings, or the audio packet
+   gone, and once HDMI is active again, the CTS for the new pixel clock
+   and the audio infoframe again (mynos-lm9z.11.6) */
+static void * mode_watch(void * arg)
+{
+  unsigned int last = (unsigned int)(unsigned long)arg, g;
+  for (;;) {
+    mynos_sleep(1000000);
+    g = geometry();
+    if (g == last && (R(hdmi, RAM_PACKET_CONFIG) & PACKET_AUDIO)) continue;
+    {
+      unsigned long rate, pix, cts;
+      int ms;
+      for (ms = 0; ms < 5000 && !(R(hdmi, SCHEDULER_CONTROL) & 2u); ms += 10) mynos_sleep(10000);
+      g = geometry();
+      if ((g >> 16) < 100 || (g & 0xFFFF) < 100) continue;
+      rate = frame_rate();
+      pix = (unsigned long)(g >> 16) * (g & 0xFFFF) * rate / 1000;
+      cts = pix * OUT_N / (128UL * OUT_RATE);
+      R(hdmi, CRP_CFG) = 1u << 24 | OUT_N;
+      R(hdmi, CTS_0) = (unsigned int)cts;
+      R(hdmi, CTS_1) = (unsigned int)cts;
+      if (audio_infoframe() < 0) mynos_log("soundd: HDMI's audio infoframe not taken again\n");
+      mynos_log("soundd: HDMI: another mode, %ux%u at %lu.%03lu Hz: CTS %lu\n",
+                g >> 16, g & 0xFFFF, rate / 1000, rate % 1000, cts);
+      last = g;
+    }
+  }
+  return NULL;
+}
+
 int hdmi_open(char * what, int len)
 {
   static const unsigned char cs[5] = { 0x04, 0, 0, 0x00, 0x0B | 15 << 4 }; /* consumer, PCM,
                        copying allowed; 44.1 kHz; 24-bit samples, originally 44.1 kHz */
   unsigned long phys, pix, rate, htotal, vtotal, cts;
-  unsigned int a, b, va, vb, base = 0, dreq = 10;
+  unsigned int a, va, vb, base = 0, dreq = 10;
   volatile unsigned int * hdmis;
   int i, n;
 
@@ -389,9 +436,9 @@ int hdmi_open(char * what, int len)
   if (pi5 && (mynos_piDevices() & MYNOS_PI_BCM2712D0)) dreq = n ? 13 : 12;
 
   /* the pixel clock: the frame's size times its rate */
-  a = R(hdmi, HORZA); b = R(hdmi, HORZB); va = R(hdmi, VERTA0); vb = R(hdmi, VERTB0);
-  htotal = (a & 0x3FFF) + (a >> 16 & 0x1FFF) + (b & 0x7FF) + (b >> 16 & 0x7FF);
-  vtotal = (va & 0x1FFF) + (va >> 16 & 0x7F) + (va >> 24 & 0x1F) + (vb & 0x1FF);
+  va = R(hdmi, VERTA0); vb = R(hdmi, VERTB0);
+  htotal = geometry() >> 16;
+  vtotal = geometry() & 0xFFFF;
   if (htotal < 100 || vtotal < 100) return -1;
   rate = frame_rate();
   pix = htotal * vtotal * rate / 1000;
@@ -519,6 +566,10 @@ int hdmi_open(char * what, int len)
     snprintf(what, len, "HDMI%d, %lux%lu at %lu.%03lu Hz (pixel clock %lu Hz, N %d, CTS %lu)%s",
              n, htotal, vtotal, rate / 1000, rate % 1000, pix, OUT_N, cts,
              (a & D40_ERR) ? ", DMA error" : !(a & D40_ACTIVE) ? ", DMA stopped" : "");
+    {
+      pthread_t t;
+      pthread_create(&t, NULL, mode_watch, (void *)(unsigned long)(htotal << 16 | vtotal));
+    }
     return 1;
   }
 

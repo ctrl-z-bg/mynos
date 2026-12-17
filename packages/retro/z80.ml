@@ -93,6 +93,10 @@ let create bus =
 let halted t = t.halted
 (* a saved machine's HALT given back (its PC on the HALT, as when it halted) *)
 let set_halted t b = t.halted <- b
+
+let hidden t = Bool.to_int t.halted lor (Bool.to_int t.ei_just lsl 1) lor (t.q lsl 8)
+let set_hidden t v =
+  t.halted <- v land 1 <> 0; t.ei_just <- v land 2 <> 0; t.q <- (v lsr 8) land 0xFF
 let tstates t = t.tstates
 let set_tstates t n = t.tstates <- n
 

@@ -978,6 +978,13 @@ zi_robjs:
 ;@endif
 ;@ram zi_ccopy 1
 ;@ram zi_cbank 1
+;@if ZIFLIP
+;@ram zi_cflip 1
+;@ram zi_flines 1
+;@ram zi_fn 1
+;@ram zi_fbytes 2
+;@ram zi_fbuf 64
+;@endif
 ;@ram zi_crest 1
 ;@ram zi_cdst 2
 ; IX = an object's record, IY = its picture's entry, zi_ccopy its shifted
@@ -1027,6 +1034,10 @@ zi_comp:
     ld a,(iy+7)
     call zi_mapb
 ;@endif
+;@if ZIFLIP
+    ld a,(iy+3)             ; (the top's data facing the way wanted)
+    call .orient
+;@endif
     ; the top's copy into the buffer
     ld e,(iy+2)
     ld a,(iy+3)
@@ -1063,6 +1074,11 @@ zi_comp:
 ;@if ZIBANKS
     ld a,(iy+7)
     call zi_mapb
+;@endif
+;@if ZIFLIP
+    ld a,(iy+3)             ; (its data facing the way wanted: its own lines)
+    sub c
+    call .orient
 ;@endif
     ld a,c                  ; the buffer from line C: C x bw x 2 on
     ld e,(iy+2)
@@ -1105,6 +1121,23 @@ zi_comp:
     inc hl
     inc de
     djnz .pair
+;@if ZIFLIP
+    ; drawn from its second pair (zi_cflip 2): a pair of nothing after its
+    ; last line
+    ld a,(zi_cflip)
+    cp 2
+    jr nz,.nfl
+    ld e,(iy+2)
+    ld a,(iy+3)
+    call zi_mul
+    add hl,hl
+    ld de,zi_cbuf
+    add hl,de
+    ld (hl),255
+    inc hl
+    ld (hl),0
+.nfl:
+;@endif
 ;@if ZIBANKS
     ld a,(zi_cbank)
     call zi_mapb
@@ -1112,9 +1145,130 @@ zi_comp:
     pop bc
     pop iy
     ld hl,zi_cbuf
+;@if ZIFLIP
+    ld a,(zi_cflip)
+    cp 2
+    jr nz,.src
+    inc hl                  ; (a byte further right: from its second pair)
+    inc hl
+.src:
+;@endif
     ld (ix+ZIO_SRC),l
     ld (ix+ZIO_SRC+1),h
     ret
+;@if ZIFLIP
+.orient:
+    ; IY's picture (A its lines a copy; its bank mapped) facing the way
+    ; wanted (zi_cflip: 0 as drawn, else mirrored): its data's state, the
+    ; byte before it (Knight Lore's way: a sprite flipped in place when
+    ; the way it faces is not the one wanted, its state kept); not: its 4
+    ; copies flipped in place, the state toggled
+    push bc
+    push de
+    push hl
+    ld b,a
+    ld l,(iy+0)
+    ld h,(iy+1)
+    dec hl
+    ld a,(zi_cflip)
+    or a
+    jr z,.o0
+    ld a,1
+.o0:
+    cp (hl)
+    jr z,.odone
+    ld (hl),a
+    inc hl
+    ld a,b
+    add a,a
+    add a,a                 ; its 4 copies' lines
+    ld (zi_flines),a
+.fch:
+    ; 8 lines at a time: into zi_fbuf each line's pairs the other way (its
+    ; bank), each byte's bits reversed (the tables' bank), back
+    ld a,(zi_flines)
+    cp 8
+    jr c,.fn
+    ld a,8
+.fn:
+    ld (zi_fn),a
+    push hl
+    ld de,zi_fbuf
+    ld b,a
+.f1:
+    push bc
+    ld a,(iy+2)
+    ld c,a
+    dec a
+    add a,a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: this line's last pair, in the buffer
+.f1p:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    dec de
+    dec de
+    dec de
+    dec c
+    jr nz,.f1p
+    ld a,(iy+2)             ; (DE: the line's first - 2: the next line's)
+    add a,a
+    add a,2
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a
+    pop bc
+    djnz .f1
+    ld a,(zi_fn)
+    ld e,(iy+2)
+    call zi_mul
+    add hl,hl
+    ld (zi_fbytes),hl
+;@if ZIBANKS
+    ld a,ZI_SHB
+    call zi_mapb
+;@endif
+    ld a,(zi_fbytes)
+    ld b,a
+    ld hl,zi_fbuf
+    ld d,(zi_shtab >> 8) + 6
+.f2:
+    ld e,(hl)
+    ld a,(de)
+    ld (hl),a
+    inc hl
+    djnz .f2
+;@if ZIBANKS
+    ld a,(iy+7)
+    call zi_mapb
+;@endif
+    pop de                  ; back, in place
+    ld hl,zi_fbuf
+    ld bc,(zi_fbytes)
+    ldir
+    ex de,hl
+    ld a,(zi_fn)
+    ld b,a
+    ld a,(zi_flines)
+    sub b
+    ld (zi_flines),a
+    jr nz,.fch
+.odone:
+    pop hl
+    pop de
+    pop bc
+    ret
+;@endif
 
 ; HL = A x DE (A small)
 zi_mul16:
@@ -1302,6 +1456,48 @@ zi_place:
 .pre:
     ld a,17
     ld (zi_ouse),a
+;@endif
+;@if ZIFLIP
+    ; flipped (bit 7 alone: a figure in two parts' mirror, its picture's
+    ; copies, flipped when composed, zi_comp): the shift wanted t = left &
+    ; 6; its picture's copy s = (8 wb - w - t) & 7 flipped is it, (8 wb -
+    ; w - t) / 8 bytes (0 or 1) further right: then the composed lines
+    ; moved a pair left (zi_cflip 2: their first pair nothing), the same
+    ; columns as the mirror kept whole; the left's low bits s (its column
+    ; its high ones, as it was)
+    xor a
+    ld (zi_cflip),a
+    bit 7,(iy+4)
+    jr z,.nfp
+    ld a,(iy+2)
+    add a,a
+    add a,a
+    add a,a
+    ld e,a                  ; 8 wb
+    ld a,(iy+4)
+    and 63
+    neg
+    add a,e
+    ld e,a                  ; 8 wb - w
+    ld a,l
+    and 6
+    neg
+    add a,e                 ; u = 8 wb - w - t
+    ld c,a
+    ld b,1
+    cp 8
+    jr c,.fp1
+    inc b                   ; (a byte further right: moved a pair left)
+.fp1:
+    and 7
+    ld c,a
+    ld a,l
+    and 0xF8
+    or c
+    ld l,a                  ; its low bits s
+    ld a,b
+    ld (zi_cflip),a
+.nfp:
 ;@endif
     ld a,l
     and 7                   ; the shifted copy: data + shift x (bw x h x 2)

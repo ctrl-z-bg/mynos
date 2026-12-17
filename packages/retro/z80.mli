@@ -47,6 +47,14 @@ val set_halted : t -> bool -> unit
 (** A saved machine's HALT given back (its PC on the HALT instruction, as
     the CPU leaves it while halted). *)
 
+val hidden : t -> int
+val set_hidden : t -> int -> unit
+(** What the registers do not show and the next instructions depend on,
+    for a state: HALT (bit 0: an interrupt then resumes after the HALT),
+    the last instruction an EI (bit 1: no interrupt before the next one),
+    Q (bits 8-15: the flags the last instruction set, which SCF and CCF
+    read). *)
+
 val tstates : t -> int
 val set_tstates : t -> int -> unit
 
