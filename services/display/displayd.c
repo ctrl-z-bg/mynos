@@ -1350,6 +1350,14 @@ static void video_drop(int i)
   vl_commit();
 }
 
+/* a new picture of a layer's: its rectangle changed, for the viewers
+   (their frames take it from the controller's writeback) */
+static void video_seen(struct vlayer * v)
+{
+  if (viewers_open() && v->set[0] && v->set[4] > 0 && v->set[5] > 0)
+    viewers_damage(v->set[2], v->set[3], v->set[2] + v->set[4], v->set[3] + v->set[5]);
+}
+
 static struct vlayer * video_by_token(int token)
 {
   int i;
@@ -3459,6 +3467,27 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
             rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
           }
       }
+      /* a video's holes: the controller's picture there (its writeback,
+         taken again at most every 30 ms: mynos-lm9z.11.3), not black */
+      if (holes_live) {
+        static unsigned int * cap;
+        static unsigned long cap_phys;
+        static int cap_w, cap_h, cap_ok;
+        static long cap_ms = -1000;
+        long t = now_ms();
+        if (!cap || cap_w != W || cap_h != H) {
+          cap = mynos_dmaAlloc(((W * H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &cap_phys);
+          cap_w = W; cap_h = H; cap_ms = -1000;
+        }
+        if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        if (cap && cap_ok)
+          for (row = 0; row < fh; row++) {
+            unsigned int * d = rect + row * fw;
+            const unsigned int * b = back + (y + row) * W + x, * c = cap + (y + row) * W + x;
+            int col;
+            for (col = 0; col < fw; col++) if (b[col] == HOLE) d[col] = c[col] & 0xFFFFFFu;
+          }
+      }
       wire_put_string(&o, rect, (unsigned)fw * fh * 4);
       free(rect);
     }
@@ -3799,6 +3828,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       v->slot = VL_AT;
       video_sync();
     }
+    video_seen(v);
     break;
   }
   case 33: {                                       /* video_show */
@@ -3821,6 +3851,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       v->slot = slot;
       video_sync();
     }
+    video_seen(v);
     break;
   }
   case 30:                                         /* screen_off */

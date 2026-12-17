@@ -1172,7 +1172,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" | "runs" as w)) -> advance st; options ((w, None) :: acc)
         (* turn [N]: N quarter turns clockwise (1 without N) *)
         | Some (TName "turn") ->
           advance st;
@@ -1311,7 +1311,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName "once") -> advance st; options (("once", None) :: acc)   (* (a flag: iso's pictures stored once) *)
+        | Some (TName ("once" | "flip" as k)) -> advance st; options ((k, None) :: acc)   (* (flags: iso's pictures stored once; a two-part figure's mirrors flipped as composed) *)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let wopts = options [] in

@@ -46,8 +46,8 @@
 # duel_over(won: bool), called when it ends (the screen cleared); const
 # DUEL_LOG, its blows logged (a test's; false: not even built).
 
-sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1
-sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask clip 1
+sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1 runs
+sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask clip 1 runs
 tiles vase = txt "duel/tiles.txt" names "blank key_tl key_tr key_bl key_br ground line ray_t ray_b bottom horns_l horns_r labrys_l labrys_r puff_a puff_b" palette {'.': dark_red, 'K': black, 'W': gray}
 
 # (the frames, T_* and M_*, and where blows land: poses.zt)

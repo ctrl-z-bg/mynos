@@ -45,6 +45,9 @@ struct vl_ops {
                 int dx, int dy, int dw, int dh);
   void (*commit)(void);
   void (*release)(void);
+  /* the screen as composed, layers included, into memory (32-bit, rows
+     pitch bytes apart): 0, or -1; NULL: the controller cannot */
+  int (*capture)(unsigned long phys, int pitch);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -66,5 +69,9 @@ void vl_commit(void);
 /* the layers gone, the controller as its firmware left it; vl_ready 0
    until a backend's init again */
 void vl_release(void);
+
+/* the screen as the controller composes it, layers included, into
+   memory at phys: 0, or -1 (none: no backend, or it cannot) */
+int vl_capture(unsigned long phys, int pitch);
 
 #endif

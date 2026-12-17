@@ -1461,7 +1461,7 @@ let box_above (a : atom) =
   match a.kind with
   | Box { h; ctl = Some n; _ } ->
     (match Forms.kind n with
-     | Forms.Field _ | Button _ | Select -> (h + a.font.ascent - a.font.descent) / 2
+     | Forms.Field _ | Button _ | Select | Chooser -> (h + a.font.ascent - a.font.descent) / 2
      | _ -> h)
   | Box { h; _ } -> h
   | _ -> 0
@@ -1875,6 +1875,12 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
      | Radio -> Some (Box { ins = no_ins; w = 13; h = 13; label = ""; frame = false; img = None; ctl = Some n; nested = None })
      | Button _ ->
        let w, h = size (Metrics.width st shown + 16) (Metrics.line_height st + 4) in ctl w h
+     (* a file input: its button, then its files' names (a width of its
+        own, as browsers: a name too long cut) *)
+     | Chooser ->
+       let names = max (Metrics.width st "No file chosen") (20 * Metrics.width st "n") in
+       let w, h = size (Metrics.width st shown + 16 + 8 + names) (Metrics.line_height st + 4) in
+       Some (Box { ins = no_ins; w; h; label = ""; frame = false; img = None; ctl = Some n; nested = None })
      | Select ->
        (* the chosen option, and its arrow *)
        let w, h = size (Metrics.width st shown + 28) (Metrics.line_height st + 4) in ctl w h

@@ -823,7 +823,7 @@ sprites masked                                          # ZX: masked, timed agai
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
   runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
-  figure (w, h) [mirror] [shifts N [nomask] [clip N]]` (or the art below the line): one
+  figure (w, h) [mirror] [shifts N [nomask] [clip N] [runs]]` (or the art below the line): one
   sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
   ink, `-` paper inside the figure, `.` nothing; frames side by side.
   `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
@@ -841,7 +841,13 @@ sprites masked                                          # ZX: masked, timed agai
   paper inside the figure shows it); with `shifts 1`, `clip N` (N 0 to 8,
   the same for all the program's), the figures clipped to the screen's
   columns less N each side (a border there left alone), their x biased
-  by 64 (0 to 255 for -64 to 191). The program
+  by 64 (0 to 255 for -64 to 191). With `shifts 1 nomask`, `runs`
+  (2026-12-17, the owner's, for Knossos's duel): each frame's lines kept
+  in runs, a run the lines with the same first byte and count, said
+  once (a byte, first and count; a byte, its lines) rather than a line
+  (2 bytes); what a run's lines draw is worked out once a run. Knossos's
+  duel frames 22,204 bytes, not 29,538; their drawing some 23% quicker
+  (8.5 kT a frame, not 11); a sheet without it as before. The program
   must end under 0xC000 (their banks are mapped there). `S.turn()`
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
@@ -1795,7 +1801,17 @@ step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
 through tables in the bank of those pictures); a figure in two parts
 (`top`) and its mirrors keep their shifted copies, placed at every step
 (composed as now: no slower). Knossos: its seven others in 616 bytes, not
-3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
+3.3 KB. With `flip` too (2026-12-17, the owner's; ZIFLIP; a branch,
+isoflip): the two-part figure's mirrors not kept either, Knight Lore's
+way: each picture they mirror keeps a state byte before its data (0 as
+drawn, 1 flipped) and, composed facing the other way, its four copies
+are flipped in place first (through the shift tables' bit-reversal
+page, 8 lines at a time) and the state toggled; a mirror at shift t its
+picture's copy 8 - t flipped (t = 0: copy 0, drawn from its second
+pair). Knossos: Theseus's 16 mirrors, 8,640 bytes; walking straight as
+fast, each way (its pixels the same, every loop); a turn between a way
+and its mirror (up and left, down and right) some 8 frames, the
+pictures of the way turned to flipped back. Painted blocks (2026-12-11, mynos-4zav.21): in
 blocks.txt, after the others, `block NAME face BASE left|right` and 12
 lines of 16 (X ink, - paper): BASE with that picture painted on its left
 or right face (its lines 1 to 12, along the face's slope), the engine

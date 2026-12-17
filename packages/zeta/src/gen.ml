@@ -1714,7 +1714,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZT_SFXREP" g.equates then [ "SFXREP" ] else []) @ (if List.mem_assoc "ZT_SFXMIX" g.equates then [ "SFXMIX" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_CLIP equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFCLIP" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if List.mem_assoc "ZI_FLIP" g.equates then [ "ZIFLIP" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZT_SFXREP" g.equates then [ "SFXREP" ] else []) @ (if List.mem_assoc "ZT_SFXMIX" g.equates then [ "SFXMIX" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_CLIP equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFCLIP" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_RUNS equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFRUNS" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -2125,7 +2125,7 @@ let build (g : game) =
     end;
     let far tr b target = zx () && not (stages && b = g.sbank)
                           && String.length target > 2 && String.sub target 0 2 = "p_" && not (Hashtbl.mem hot target) && tr <> "" in
-    let fars = ref 0 in
+    let fars = ref 0 and maps = ref 0 in
     Hashtbl.iter (fun tr (b, target) ->
         if far tr b target then begin
           incr fars;
@@ -2133,8 +2133,13 @@ let build (g : game) =
         end else begin
         (* a stage's routine: the stage's bank, rv_sbank *)
         let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (if zx () then Check.phys_bank b else b) in
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
+        (* on the Spectrum the mapping shared (zt_map, zt_mapx: 19 bytes a
+           trampoline, not 40; 37 T more a call, Knossos's play some 7
+           calls a frame: 0.4% of it) *)
+        if zx () then (incr maps; pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n    call zt_map\n    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n    jp zt_mapx\n" tr load target)
+        else pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
         end) tramps;
+    if !maps > 0 then pr "zt_map:\n%s    ret\nzt_mapx:\n%s    ex af,af'\n    ret\n" map map;
     (* zt_far: the stub's bank mapped, its procedure called (A kept: a
        method's self; BC kept: the caller's), its result (A, HL, the
        flags) back through the bank before *)

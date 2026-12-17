@@ -758,6 +758,7 @@ type fig = { fg_first : int; fg_frames : int; fg_w : int; fg_h : int; fg_mirrore
 let figs : (string * fig) list ref = ref []
 let fig_frames : (int * int * int * string list * int * int * int) list ref = ref []   (* bytes a line, lines, copies (0: none), a mask and a picture byte each 8 pixels, the crop's place, its x mirrored (S.turn) *)
 let fig_turn = ref false         (* S.turn(): zf_turn *)
+let fig_runs = ref false         (* a sheet with runs: its lines in runs (ZF_RUNS) *)
 let fig_clip = ref None          (* a sheet with clip N: x biased by 64 (left of the screen), clipped, N columns each side left alone (ZF_CLIP N) *)
 let fig_spare : (int * int) option ref = ref None   (* the figures' bank with the most room, its next address: the isometric pictures' first *)
 let fig_slots : (string * (int * int)) list ref = ref []  (* an actor's first slot, how many *)
@@ -785,7 +786,7 @@ let fig_layout ~second_screen =
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     (* the shift tables only for frames shifted as drawn (no shifts N):
        else the banks are the frames' up to the interrupt's table *)
-    let tabled = List.exists (fun (_, _, sh, _, _, _, _) -> sh land 127 = 0) !fig_frames in
+    let tabled = List.exists (fun (_, _, sh, _, _, _, _) -> sh land 63 = 0) !fig_frames in
     let top = if tabled then 0xED00 else 0xFDFD in
     (* S.turn(): each figure bank begins with the table of the bits
        reversed (page 0xC0; the backdrop's bank, after its copy: 0xD8) *)
@@ -810,7 +811,7 @@ let fig_layout ~second_screen =
         Hashtbl.replace used b ((if copy then 0xC000 + 6144 else 0xC000) + (if !fig_turn then 256 else 0) + hand_bytes b); b
       | [] -> err 0 "the large sprites' frames: no bank of the 128K left (1, 3, 4, 6, 7, less those the program names)" in
     let size_of (_, _, shf, copies, _, _, _) =
-      let shifts = shf land 127 in
+      let shifts = shf land 63 in
       List.fold_left (fun a c -> a + String.length c) (if shifts = 0 then 0 else 2 * shifts) copies in
     let frames = Array.of_list !fig_frames in
     (* a frame the same as one before it (its bytes, its width and lines,
@@ -828,7 +829,7 @@ let fig_layout ~second_screen =
     ignore (open_bank ());
     List.iter (fun k ->
         let (_, _, shf, copies, _, _, _) as fr = frames.(k) in
-        let shifts = shf land 127 in
+        let shifts = shf land 63 in
         let size = size_of fr in
         if size > top - 0xC000 then err 0 "a large sprite's frame of %d bytes: a bank holds %d" size (top - 0xC000);
         let b = match List.find_opt (fun (b, _) -> Hashtbl.find used b + size <= top) !banks with
@@ -849,8 +850,8 @@ let fig_layout ~second_screen =
     let entries = Buffer.create 1024 in
     Array.iteri (fun k (wb, h, shf, _, x0, y0, xm) ->
         let j = if dup_of.(k) < 0 then k else dup_of.(k) in
-        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(j) j wb h (shf land 127)
-          ((shf lsr 7) lor (if j <> k && !fig_turn then 2 else 0)) xm x0 y0) frames;
+        Printf.bprintf entries "    db %d\n    dw zf_fr_%d\n    db %d,%d,%d\n    db %d,%d\n    db %d,%d\n" bank_of.(j) j wb h (shf land 63)
+          ((shf lsr 7) lor (if j <> k && !fig_turn then 2 else 0) lor (if shf land 64 <> 0 then 4 else 0)) xm x0 y0) frames;
     let tables = Buffer.create 4096 in
     for s = 0 to 7 do
       List.iter (fun f ->
@@ -864,7 +865,8 @@ let fig_layout ~second_screen =
     reserved_banks := List.sort_uniq compare (!reserved_banks @ List.map fst !banks);
     let home = Printf.sprintf "ZF_N equ %d\nZF_BBANK equ %d\n%s%szf_frames:\n%s" slots (fst (List.hd !banks))
         ((if !fig_tiles then "ZF_TILES equ 1\n" else "") ^ (match !fig_clip with Some m -> Printf.sprintf "ZF_CLIP equ %d\n" m | None -> ""))
-        (if !fig_turn then Printf.sprintf "ZF_TURN equ 1\nZF_REVP equ 0xC0\nZF_REVB equ 0x%02X\n" (if !fig_tiles then 0xC0 else 0xD8) else "")
+        ((if !fig_turn then Printf.sprintf "ZF_TURN equ 1\nZF_REVP equ 0xC0\nZF_REVB equ 0x%02X\n" (if !fig_tiles then 0xC0 else 0xD8) else "")
+         ^ (if !fig_runs then "ZF_RUNS equ 1\n" else ""))
         (Buffer.contents entries) in
     (* the bank with the most room left: the isometric pictures may go on
        there (not with the shift tables, at its top) *)
@@ -1020,7 +1022,8 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_tops : (int * int) list;   (* each picture's top (top NAME LINE): its number and the line it starts at; 255 none *)
                   i_top : int;                 (* top N: the room's top line (-1: in the middle) *)
                   i_once : bool;               (* once: each picture stored once (a mask of its own, 1 opaque), shifted and mirrored as drawn *)
-                  i_mirror : int list }        (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
+                  i_mirror : int list;         (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
+                  i_flip : int list }          (* flip: a figure in two parts' mirror, its picture's copies flipped as composed (its number); -1 none *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -1122,32 +1125,45 @@ let iso_rom (_, i) =
     Buffer.add_string b "zi_pics:\n";
     (* (once: a mirror's entry its picture's, its width's top bit set) *)
     let mir k = List.nth i.i_mirror k in
+    let flp k = List.nth i.i_flip k in
     (* (the pictures stored once in one bank, with the shift tables) *)
     let once_bank = if banked && once_ks <> [] then
         Some (place (List.fold_left (fun a (_, (_, _, _, _, _, d)) -> a + String.length d) (7 * 256 + 255) once_ks))
       else None in
+    (* (flip: a picture with mirrors flipped from it, its state the byte
+       before its data: 0 as drawn, 1 flipped, Knight Lore's way) *)
+    let flipped_from k = List.exists (fun j -> j = k) i.i_flip in
     let banks0 = List.mapi (fun k (_, (_, _, _, _, _, d)) ->
-        if mir k >= 0 then 0
-        else match once_bank with Some bk when mir k = -1 -> bk | _ -> place (String.length d)) i.i_pics in
-    let banks = List.mapi (fun k bk -> if mir k >= 0 then List.nth banks0 (mir k) else bk) banks0 in
+        if mir k >= 0 || flp k >= 0 then 0
+        else match once_bank with Some bk when mir k = -1 -> bk | _ -> place (String.length d + (if flipped_from k then 1 else 0))) i.i_pics in
+    let banks = List.mapi (fun k bk -> if mir k >= 0 then List.nth banks0 (mir k) else if flp k >= 0 then List.nth banks0 (flp k) else bk) banks0 in
     (* (its width's bit 6: stored once; bit 7: flipped) *)
     List.iteri (fun k (_, (wb, h, w, f, base, _)) ->
-        let src = if mir k >= 0 then mir k else k in
-        let w' = w lor (if mir k >= -1 then 64 else 0) lor (if mir k >= 0 then 128 else 0) in
+        let src = if mir k >= 0 then mir k else if flp k >= 0 then flp k else k in
+        (* (flipped: bit 7 alone, its picture's copies) *)
+        let w' = w lor (if mir k >= -1 then 64 else 0) lor (if mir k >= 0 || flp k >= 0 then 128 else 0) in
         Buffer.add_string b (Printf.sprintf "    dw zi_pic_%d\n    db %d,%d,%d,%d,%d,%d\n" src wb h w' f base (List.nth banks k))) i.i_pics;
     List.iteri (fun k (_, (_, _, _, _, _, d)) ->
-        if mir k < 0 then begin
+        if mir k < 0 && flp k < 0 then begin
           let bk = List.nth banks k in
           let out = if bk = 255 then b else List.assoc bk !iso_banks in
+          if flipped_from k then Buffer.add_string out "    db 0\n";
           Buffer.add_string out (Printf.sprintf "zi_pic_%d:\n" k); bytes_to out d
         end) i.i_pics;
     (match once_bank with Some bk -> shift_tables (List.assoc bk !iso_banks) | None -> ());
+    (* (flip: the shift tables' bank, mapped as a figure is flipped) *)
+    if List.exists (fun k -> k >= 0) i.i_flip then
+      Buffer.add_string b (Printf.sprintf "ZI_SHB equ %d\n" (match once_bank with Some bk -> bk | None -> 0));
     if List.exists (fun (t, _) -> t <> 255) i.i_tops then begin
       Buffer.add_string b "zi_tops:\n";
-      List.iter (fun (t, k) -> Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
+      (* (a flipped one's top: its top's picture, flipped with it) *)
+      List.iteri (fun j (t, k) ->
+          let t = if t <> 255 && flp j >= 0 && flp t >= 0 then flp t else t in
+          Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
       (* zi_comp's buffer: the largest whole *)
       let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
-      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" most)
+      (* (flip: 2 more, a pair of nothing after a figure drawn from its second pair) *)
+      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" (most + (if List.exists (fun k -> k >= 0) i.i_flip then 2 else 0)))
     end
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
@@ -3775,7 +3791,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "top" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "flip"; "top" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -3913,9 +3929,15 @@ let load_iso line (w : Syntax.world) =
     | Some (Some { Syntax.e = Int 4; _ }) -> 4
     | Some (Some { Syntax.e = Int 8; _ }) | None -> 8
     | Some _ -> err line "world %s = iso … shifts 4 (or 8)" w.wname in
-  let tops_out = ref [] and mirror_out = ref [] in
+  let tops_out = ref [] and mirror_out = ref [] and flip_out = ref [] in
   let once = List.mem_assoc "once" w.wopts in
   if once && iso_shifts <> 4 then err line "world %s = iso … once: with shifts 4 (shifted as drawn by 2 pixels)" w.wname;
+  (* flip (with once): a figure in two parts' mirrors (Theseus facing the
+     other ways) not kept: their picture's shifted copies composed, then
+     the whole flipped (zi_comp, ZIFLIP: the bits reversed through the
+     shift tables' last page), as it is placed; Knossos's 16, 8.6 KB *)
+  let flip = List.mem_assoc "flip" w.wopts in
+  if flip && not once then err line "world %s = iso … flip: with once" w.wname;
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
@@ -3984,11 +4006,19 @@ let load_iso line (w : Syntax.world) =
           else match m with
             | Some o -> (match List.find_index (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with Some i -> i | None -> -1)
             | None -> -1) drawn;
-      List.map2 (fun ((n, base), foot, rows, w) mi ->
+      flip_out := List.map (fun ((n, _), _, _, m) ->
+          match m with
+          | Some o when flip && Hashtbl.mem pre n ->
+            (match List.find_index (fun ((n', _), _, _, m') -> n' = o && m' = None) drawn with Some i -> i | None -> -1)
+          | _ -> -1) drawn;
+      List.map2 (fun (((n, base), foot, rows, w), fl) mi ->
           let h = List.length rows in
           if w < 1 || w > 24 || h < 1 || h > 48 then err line "%s: object %s: 1 to 24 pixels across, 1 to 48 lines" f n;
           let wb = (w + 7) / 8 + 1 in
           let b = Buffer.create (8 * wb * h * 2) in
+          (* (flipped: its copies its picture's, an even width: a copy each 2 pixels) *)
+          if fl >= 0 && w land 1 <> 0 then err line "%s: object %s: flip, an even width (%d)" f n w;
+          if fl >= 0 then () else
           (* once: one copy, wb - 1 bytes a line, each its mask (1:
              opaque, so that shifted in, the zeros are nothing) and its
              picture; a mirror none (its picture's, flipped as drawn) *)
@@ -4020,7 +4050,7 @@ let load_iso line (w : Syntax.world) =
                   Buffer.add_char b (Char.chr !m); Buffer.add_char b (Char.chr !p)
                 done) rows
           done;
-          (n, (wb, h, w, foot, base, Buffer.contents b))) ps !mirror_out
+          (n, (wb, h, w, foot, base, Buffer.contents b))) (List.combine ps !flip_out) !mirror_out
       |> fun pics ->
       (* top OTHER LINE: OTHER drawn over this picture, this one from
          OTHER's line LINE on (a figure in two parts, composed as it is
@@ -4055,7 +4085,8 @@ let load_iso line (w : Syntax.world) =
           if t < 0 || t + 8 * (nx + ny) + 12 * nz > 192 then err line "world %s = iso … top %d: the room from 0 to %d" w.wname t (192 - 8 * (nx + ny) - 12 * nz);
           t
         | _ -> -1);
-    i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics) }
+    i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics);
+    i_flip = (if !flip_out <> [] then !flip_out else List.map (fun _ -> -1) pics) }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -5276,7 +5307,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5493,7 +5524,7 @@ let check (decls : Syntax.decl list) : game =
             | _ -> err line "sprite … figure (w, h)" in
           if w < 8 || w > 128 || w mod 8 <> 0 || h < 1 || h > 128 then
             err line "sprite %s … figure (%d, %d): on the Spectrum w 8 to 128, a multiple of 8; h 1 to 128" n w h;
-          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts"; "nomask"; "clip" ]) then
+          List.iter (fun (k, _) -> if not (List.mem k [ "figure"; "mirror"; "shifts"; "nomask"; "clip"; "runs" ]) then
                         err line "sprite %s … figure: %s, not yet on the Spectrum" n k) opts;
           (* shifts N: each frame in N copies, each 8 / N pixels further
              right (drawn as they are: faster; x in steps of 8 / N); none:
@@ -5509,6 +5540,14 @@ let check (decls : Syntax.decl list) : game =
              shifts N only *)
           let nomask = List.mem_assoc "nomask" opts in
           if nomask && shifts = 0 then err line "sprite %s … nomask: with shifts N" n;
+          (* runs (nomask, shifts 1): the lines kept in runs, each a run of
+             lines with the same first byte and count, said once (a byte:
+             first << 4 | count - 1, 0xFF none; a byte: its lines), not a
+             line (2 bytes): Knossos's duel, a quarter of its frames' bytes;
+             drawn as fast (zxfig.asm, ZFRUNS) *)
+          let runs = List.mem_assoc "runs" opts in
+          if runs && not (nomask && shifts = 1) then err line "sprite %s … runs: with shifts 1 and nomask" n;
+          if runs then fig_runs := true;
           (* clip N (shifts 1): its x biased by 64 (0 to 255 for -64 to
              191: the frame starting left of the screen), each figure
              clipped to the screen's columns less N each side (a border
@@ -5582,6 +5621,27 @@ let check (decls : Syntax.decl list) : game =
                  something in it, how many, those bytes *)
               let spans data =
                 let b = Buffer.create (String.length data) in
+                if runs then begin
+                  (* each line's first byte and count (nomask: the picture's bytes) *)
+                  let lhead y =
+                    let ks = List.filter (fun k -> Char.code data.[2 * (y * wb + k) + 1] <> 0) (List.init wb Fun.id) in
+                    match ks with
+                    | [] -> (0, 0)
+                    | k0 :: _ -> (k0, List.fold_left max k0 ks - k0 + 1) in
+                  let y = ref 0 in
+                  while !y < ch do
+                    let (k0, cnt) as h = lhead !y in
+                    let y1 = ref (!y + 1) in
+                    while !y1 < ch && !y1 - !y < 255 && lhead !y1 = h do incr y1 done;
+                    if cnt > 16 || k0 > 15 then err line "sprite %s … runs: a line of %d bytes from %d" n cnt k0;
+                    Buffer.add_char b (Char.chr (if cnt = 0 then 0xFF else (k0 lsl 4) lor (cnt - 1)));
+                    Buffer.add_char b (Char.chr (!y1 - !y));
+                    for yy = !y to !y1 - 1 do
+                      for k = k0 to k0 + cnt - 1 do Buffer.add_char b data.[2 * (yy * wb + k) + 1] done
+                    done;
+                    y := !y1
+                  done
+                end else
                 for y = 0 to ch - 1 do
                   let m k = Char.code data.[2 * (y * wb + k)] in
                   let ks = List.filter (fun k -> (if nomask then Char.code data.[2 * (y * wb + k) + 1] else m k) <> 0) (List.init wb Fun.id) in
@@ -5596,7 +5656,7 @@ let check (decls : Syntax.decl list) : game =
                 done;
                 Buffer.contents b in
               let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
-              (wb, ch, (if nomask then 128 else 0) lor shifts, copies, x0, y0, max 0 (w - x0 - cw))) all;
+              (wb, ch, (if nomask then 128 else 0) lor (if runs then 64 else 0) lor shifts, copies, x0, y0, max 0 (w - x0 - cw))) all;
           figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored; fg_shifts = shifts }) :: !figs;
           raise_notrace Exit
         end;
@@ -6837,9 +6897,12 @@ let check (decls : Syntax.decl list) : game =
              that runs a go closes the frame *)
           let ons, timers = List.partition (fun (k, _, _) -> k = "on") sd.handlers in
           let everies = ref 0 in
-          let closes = SIf (mk (Cmp ("!=", mk (V zt_next) U8, mk (K 0) U8)) Bool, [ SReturn None ], []) in
-          let handlers = List.concat_map (fun (kind, arg, body) ->
-              let b = stmts su body @ [ closes ] in
+          let hs = ons @ timers in
+          let handlers = List.concat (List.mapi (fun i (kind, arg, body) ->
+              (* (the last handler's: none, the frame's update ends there) *)
+              let closes = if i = List.length hs - 1 then []
+                else [ SIf (mk (Cmp ("!=", mk (V zt_next) U8, mk (K 0) U8)) Bool, [ SReturn None ], []) ] in
+              let b = stmts su body @ closes in
               match kind, arg with
               | "every", Some n ->
                 let n, c = match n.e with Syntax.List [ n; c ] -> n, Some c | _ -> n, None in
@@ -6854,14 +6917,23 @@ let check (decls : Syntax.decl list) : game =
                    once in a frame *)
                 let t = mk (V zt_timer) U16 in
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
+                (match stmts su body, Controls.find k with
+                 (* its body a go alone, the button in the input's first
+                    byte: the runtime's zt_after_go (13 bytes a line, not 56:
+                    Knossos's close-ups) *)
+                 | [ SSet (v, { k = K sc; _ }) ], Some c when v == zt_next && sc <> 0 && c.byte = 0 && not c.stick ->
+                   uses_input := true;
+                   SExpr (mk (Rt ("zt_after_go", [ "hl", convert 0 U16 (elab su (Some U16) n); "de", convert 0 U16 (elab su (Some U16) m);
+                                                   "a", mk (K sc) U8; "b", mk (K (1 lsl c.bit)) U8 ])) Void) :: closes
+                 | _ ->
                 [ SIf (mk (Cmp ("==", t, convert 0 U16 (elab su (Some U16) n))) Bool, b,
                        [ SIf (elab su (Some Bool) probe,
-                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body @ [ closes ], []) ], []) ]) ]
+                              [ SIf (mk (Cmp (">=", t, convert 0 U16 (elab su (Some U16) m))) Bool, stmts su body @ closes, []) ], []) ]) ])
               | "after", Some n -> [ SIf (mk (Cmp ("==", mk (V zt_timer) U16, convert 0 U16 (elab su (Some U16) n))) Bool, b, []) ]
               | "on", Some { e = Name k; at } ->
                 let probe = { Syntax.e = Probe ("pressed", k); at } in
                 [ SIf (elab su (Some Bool) probe, b, []) ]
-              | _ -> err 0 "on BUTTON:, after N: or every N:") (ons @ timers) in
+              | _ -> err 0 "on BUTTON:, after N: or every N:") hs) in
           pu.body <- !ups @ !nums @ handlers;
           x.sc_enter <- Some pe; x.sc_update <- Some pu;
           typed := pe :: pu :: !typed
@@ -7363,6 +7435,7 @@ let check (decls : Syntax.decl list) : game =
       @ (if List.exists (fun (_, i) -> List.exists (fun (t, _) -> t <> 255) i.i_tops) !iso_worlds then [ "ZI_COMP", 1 ] else [])
       @ (match !iso_blk_bank with Some bk -> [ "ZI_BLKB", bk ] | None -> [])
       @ (if List.exists (fun (_, i) -> i.i_once) !iso_worlds then [ "ZI_ONCE", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> List.exists (fun k -> k >= 0) i.i_flip) !iso_worlds then [ "ZI_FLIP", 1 ] else [])
       @ (match List.find_opt (fun (_, i) -> i.i_faces <> []) !iso_worlds with
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])

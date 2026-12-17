@@ -242,7 +242,7 @@ let source = {js|
   const mutating = new Set(["insert", "replaceChild", "removeChild", "remove", "replaceAll", "setHtml", "insertHtml",
     "setText", "setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "adopt", "setTitle", "replaceData", "setData",
     "splitText", "rangeExtract", "rangeDelete", "rangeInsert", "rangeSurround", "slotAssign", "setValue", "setChecked",
-    "setSelected", "formReset", "docWrite", "docResume", "docOpen", "docClose", "docUnblock"]);
+    "setSelected", "formReset", "setFieldText", "docWrite", "docResume", "docOpen", "docClose", "docUnblock"]);
   let observing = false, notifyQueued = false;   // MutationObserver's (below)
   let customConstruct = null, ceAfter = null, ceAttrBefore = null, ceAttrAfter = null;   // custom elements' (below)
   let slotCheck = null;                           // shadow trees' slotchange (below)
@@ -262,7 +262,7 @@ let source = {js|
   // each on a list of 2000 (mynos-3a9g.89)
   let treeClock = { n: 0 };
   const flatOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "replaceData", "setData",
-                           "setValue", "setChecked", "setSelected", "formReset"]);
+                           "setValue", "setChecked", "setSelected", "formReset", "setFieldText"]);
   const cachedTree = (n, key, f) => {
     let c = n[$tc];
     if (!c || c.at !== treeClock.n) c = freshTree(n, c);
@@ -466,7 +466,7 @@ let source = {js|
     if (namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
-    if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
+    if (selBefore === false && selApplies(typed)) D("setFieldSel", typed[$h], "0", "0", "none");
     if (detailsAfter) detailsAfter();
     // (the custom elements' observer has the child lists alone: after a
     // change of attributes, text or values it has nothing; asked anyway it
@@ -2910,10 +2910,11 @@ let source = {js|
   const crlfOf = s => String(s).replace(/\r\n|\r|\n/g, "\r\n");
   const pairsOf = list => list.map(([n, v]) => [crlfOf(n), v instanceof File ? v.name : crlfOf(v)]);
   // interactive validation: an invalid event at each invalid control
+  // the HTML Standard's interactive validation: the controls' invalid
+  // events; one whose event nobody canceled, its problem told the user
   function validates(form) {
-    let ok = true;
-    for (const c of nodesOf(D("formSubmittable", form[$h])))
-      if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    const [ok, unhandled] = unhandledInvalid(nodesOf(D("formSubmittable", form[$h])));
+    if (!ok && unhandled.length && unhandled[0].isConnected) reportProblem(unhandled[0]);
     return ok;
   }
   // the form submission algorithm (form, submitter: a submit button or the
@@ -3011,7 +3012,7 @@ let source = {js|
     switch (el.localName) {
       case "a": case "area": return el.hasAttribute("href");
       case "button": case "label": return true;
-      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button"].includes(el.type);
+      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button", "file"].includes(el.type);
       case "summary": { const d = el.parentNode; return !!d && d.localName === "details" && d.querySelector(":scope > summary") === el; }
     }
     return false;
@@ -3061,6 +3062,8 @@ let source = {js|
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+      // (a file input: its picker, the window's, if the user's act is recent)
+      else if (el.type === "file" && !el.matches(":disabled")) D("openPicker", el[$h]);
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
@@ -6258,9 +6261,8 @@ let source = {js|
       // a file input's value: only "" (it empties the chosen files)
       if (this.localName === "input" && (this.getAttribute("type") || "").toLowerCase() === "file" && v !== "")
         throw new g.DOMException("value: a file input's value can only be emptied", "InvalidStateError");
-      const old = this.localName === "select" ? null : String(D("value", this[$h])[0]);
+      // (a text control's value changed: its cursor to the end, there)
       D("setValue", this[$h], v);
-      if (old !== null) valueSetSelection(this, old);
     } });
   // the form owner (the HTML Standard's: Ariadne's form_of)
   const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true, enumerable: true,
@@ -11583,6 +11585,10 @@ let source = {js|
   }
   const offStep = (n, step, base) => { const q = (n - base) / step; return Math.abs(q - Math.round(q)) > 1e-7 * Math.max(1, Math.abs(q)); };
   const emailRe = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  // the user's text not a value of its type (a number's "1.2.", a date
+  // half typed): its value is empty, the text is not (Forms.text)
+  const badInput = (el, type, value) => value === "" && ["number", "date", "month", "week", "time", "datetime-local"].includes(type)
+    && D("fieldText", el[$h])[0] !== "";
   // a control's validity states (the HTML Standard's 4.10.21.1), barred or not
   function validityOf(el) {
     const v = {};
@@ -11599,13 +11605,14 @@ let source = {js|
             .filter(r => r.type === "radio" && r.name === name && r.form === el.form);
           if (!group.some(r => r.checked)) v.valueMissing = true;
         } else if (type === "file") { if (!el.files || !el.files.length) v.valueMissing = true; }
-        else if (!["hidden", "range", "color", "submit", "image", "reset", "button"].includes(type) && mutable(el) && value === "") v.valueMissing = true;
+        else if (!["hidden", "range", "color", "submit", "image", "reset", "button"].includes(type) && mutable(el) && value === "" && !badInput(el, type, value)) v.valueMissing = true;
       } else if (type === "radio" && el.name !== "") {
         // another of its group required
         const root = el.form || el.getRootNode();
         const group = [...(root.querySelectorAll ? root.querySelectorAll("input") : [])].filter(r => r.type === "radio" && r.name === el.name && r.form === el.form);
         if (group.some(r => r.hasAttribute("required")) && !group.some(r => r.checked)) v.valueMissing = true;
       }
+      if (badInput(el, type, value)) v.badInput = true;
       if (value !== "") {
         if (type === "email" && !(el.hasAttribute("multiple") ? value.split(",") : [value]).every(x => emailRe.test(x))) v.typeMismatch = true;
         if (type === "url") { try { new URL(value); } catch (e) { v.typeMismatch = true; } }
@@ -11663,6 +11670,7 @@ let source = {js|
       if (barred(this)) return "";
       const v = validityOf(this);
       if (v.customError) return this[$customError];
+      if (v.badInput) return this.type === "number" ? "Please enter a number." : "Please enter a valid value.";
       if (v.valueMissing) return "Please fill in this field.";
       if (v.typeMismatch) return this.type === "email" ? "Please enter an email address." : "Please enter a URL.";
       if (v.patternMismatch) return "Please match the requested format.";
@@ -11680,13 +11688,35 @@ let source = {js|
       return out;
     } },
   };
+  // a control's invalid event (the user agent's: trusted): whether nobody
+  // canceled it
+  const fireInvalid = el => { const ev = new Event("invalid", { cancelable: true }); ev[$byUser] = true; return el.dispatchEvent(ev); };
+  // the user told of a control's problem (the HTML Standard's "report the
+  // problem"): the control focused, its message shown by it (the window's)
+  const reportProblem = el => {
+    try { el.focus(); } catch (e) {}
+    D("reportInvalid", el[$h], String(el.validationMessage || ""));
+  };
+  // static validation: whether all are valid; the invalid ones whose
+  // invalid event nobody canceled
+  function unhandledInvalid(list) {
+    let ok = true;
+    const out = [];
+    for (const c of list)
+      if (typeof c.checkValidity === "function" && !barred(c) && !c.validity.valid) { ok = false; if (fireInvalid(c)) out.push(c); }
+    return [ok, out];
+  }
   const validationMethods = {
     checkValidity() {
       if (barred(this) || this.validity.valid) return true;
-      this.dispatchEvent(new Event("invalid", { cancelable: true }));
+      fireInvalid(this);
       return false;
     },
-    reportValidity() { return this.checkValidity(); },
+    reportValidity() {
+      if (barred(this) || this.validity.valid) return true;
+      if (fireInvalid(this) && this.isConnected) reportProblem(this);
+      return false;
+    },
     setCustomValidity(m) { this[$customError] = String(m) || ""; if (!this[$customError]) delete this[$customError]; },
   };
   for (const C of [ifaces.HTMLInputElement, ifaces.HTMLTextAreaElement, ifaces.HTMLSelectElement, ifaces.HTMLButtonElement,
@@ -11697,11 +11727,13 @@ let source = {js|
     Object.assign(C.prototype, validationMethods);
   }
   ifaces.HTMLFormElement.prototype.checkValidity = function () {
-    let ok = true;
-    for (const c of nodesOf(D("formElements", this[$h]))) if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    return unhandledInvalid(nodesOf(D("formElements", this[$h])))[0];
+  };
+  ifaces.HTMLFormElement.prototype.reportValidity = function () {
+    const [ok, unhandled] = unhandledInvalid(nodesOf(D("formElements", this[$h])));
+    if (!ok && unhandled.length && unhandled[0].isConnected) reportProblem(unhandled[0]);
     return ok;
   };
-  ifaces.HTMLFormElement.prototype.reportValidity = ifaces.HTMLFormElement.prototype.checkValidity;
   // inputs' numbers and dates, their text's selection
   // ---- the text controls' selection (the HTML Standard's 4.10.20): a
   // start, an end (UTF-16 offsets in the value), a direction; for text,
@@ -11712,28 +11744,23 @@ let source = {js|
   const selCheck = (el, what) => {
     if (!selApplies(el)) throw new g.DOMException(what + ": no selection for a " + el.type + " input", "InvalidStateError");
   };
-  const selValue = el => String(el.value);
+  // (the text the user edits: the value, or an input's typed text where
+  // its sanitized value is other, a number's "1." on the way to "1.5")
+  const selValue = el => D("fieldText", el[$h])[0];
+  // (kept by the window, Nodes.field_sel: the one it draws and edits too)
   function selOf(el) {
-    const c = el[$sel] || (el[$sel] = { s: 0, e: 0, d: "none" });
-    const n = selValue(el).length;
-    if (c.e > n) c.e = n;
-    if (c.s > c.e) c.s = c.e;
-    return c;
+    const r = D("fieldSel", el[$h]);
+    return { s: +r[0], e: +r[1], d: r[2] };
   }
-  function setSelection(el, start, end, dir) {
-    const c = selOf(el), n = selValue(el).length;
-    if (end > n) end = n;
-    if (start > end) start = end;
+  // ([quiet]: the user's caret moved, typing: a select event only for
+  // text selected)
+  // (one call: the window's side clamps it to the text, and says whether
+  // it changed)
+  function setSelection(el, start, end, dir, quiet) {
     dir = dir === "forward" || dir === "backward" ? dir : "none";
-    const changed = c.s !== start || c.e !== end || c.d !== dir;
-    c.s = start; c.e = end; c.d = dir;
-    if (changed) g.setTimeout(() => el.dispatchEvent(new Event("select", { bubbles: true })), 0);
-  }
-  // the value set: the cursor at its end, nothing selected
-  function valueSetSelection(el, old) {
-    if (old === String(el.value) || !selApplies(el)) return;
-    const n = String(el.value).length;
-    el[$sel] = { s: n, e: n, d: "none" };
+    const changed = D("setFieldSel", el[$h], String(Math.min(start, 0x3fffffff)), String(Math.min(end, 0x3fffffff)), dir)[0] === "1";
+    if (changed && (!quiet || start < end))
+      g.setTimeout(() => { const ev = new Event("select", { bubbles: true }); ev[$byUser] = true; el.dispatchEvent(ev); }, 0);
   }
   function stepBy(el, n, down) {
     if (!numericType(el)) throw new g.DOMException("stepUp/stepDown: not for a " + el.type + " input", "InvalidStateError");
@@ -11761,6 +11788,21 @@ let source = {js|
     if (el.type === "number" || el.type === "range") value = +value.toFixed(Math.min(20, digits + 6));
     el.value = fromNumber(el.type, value);
   }
+  // a chosen file: a File whose bytes are read when first asked (the
+  // window's read, from the disk), its size known before
+  const $chosen = privateName("__chosen");
+  const chosenFile = (el, i, name, type, size, mtime) => {
+    const f = new File([], name, { type, lastModified: mtime });
+    let bytes = null;
+    Object.defineProperty(f, $bytes, { configurable: true,
+      get() {
+        if (bytes === null) { const r = D("fileBytes", el[$h], String(i)); bytes = r.length ? bytesOfWire(r[0]) : new Uint8Array(0); }
+        return bytes;
+      },
+      set(v) { bytes = v; } });
+    Object.defineProperty(f, "size", { configurable: true, get() { return bytes === null ? size : bytes.length; } });
+    return f;
+  };
   const typedValue = {
     // valueAsNumber, valueAsDate: the value's number (a date's time), set
     // as the type's string
@@ -11788,7 +11830,19 @@ let source = {js|
         if (this.type === "month") { const x = new Date(n); n = (x.getUTCFullYear() - 1970) * 12 + x.getUTCMonth(); }
         this.value = fromNumber(this.type, n);
       } },
-    files: { get() { if (this.type !== "file") return null; return makeFileList([]); } },
+    // (a file input's: its chosen files, the window's, Nodes.chosen_files;
+    // the same FileList until they change)
+    files: { get() {
+      if (this.type !== "file") return null;
+      const r = D("chosenFiles", this[$h]);
+      const c = this[$chosen];
+      if (c && c.gen === r[0]) return c.list;
+      const fs = [];
+      for (let i = 1; i + 3 < r.length; i += 4) fs.push(chosenFile(this, (i - 1) / 4, r[i], r[i + 1], +r[i + 2], +r[i + 3]));
+      const list = makeFileList(fs);
+      this[$chosen] = { gen: r[0], list };
+      return list;
+    } },
     list: { get() { const id = this.getAttribute("list"); return id ? g.document.getElementById(id) : null; } },
     indeterminate: { get() { return !!this[$indeterminate]; }, set(v) { this[$indeterminate] = !!v; } },
     selectionStart: { get() { return selApplies(this) ? selOf(this).s : null; },
@@ -11848,7 +11902,12 @@ let source = {js|
     // the HTML Standard's stepUp and stepDown
     stepUp(n = 1) { stepBy(this, n | 0, false); },
     stepDown(n = 1) { stepBy(this, n | 0, true); },
-    showPicker() {},
+    // (a file input's picker, the window's; the other types have none here)
+    showPicker() {
+      if (this.matches(":disabled")) throw new g.DOMException("showPicker: the input is disabled", "InvalidStateError");
+      if (this.type === "file" && D("openPicker", this[$h])[0] !== "1")
+        throw new g.DOMException("showPicker: only in answer to the user's act", "NotAllowedError");
+    },
   });
   // tables (the HTML Standard's table model): rows, sections, cells
   const tableKids = (el, names) => [...el.children].filter(c => names.includes(c.nodeName));
@@ -17836,6 +17895,8 @@ let source = {js|
                                        pointerType: "mouse", isPrimary: true, pointerId: 1 });
     else if (what === "input") ev = new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" });
     else if (what === "submit") ev = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+    // (a file input's files chosen: input, a plain Event)
+    else if (what === "fileInput") ev = new Event("input", { bubbles: true, composed: true });
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;
@@ -18075,78 +18136,106 @@ let source = {js|
     if (text) clipboardWrite(text);
     if (type === "cut" && text && did) did();
   }
-  // a text control's keys in a frame (the window types into the top page's
-  // fields itself, not a frame's): the text at its selection, Backspace and
-  // Delete, Enter in a textarea, the caret moved; beforeinput and input
-  // (CodeMirror's hidden textarea, in CryptPad's frame)
+  // a text control's keys (the page's and its frames'; a page without
+  // scripts: the window's own, the same): the text at its selection,
+  // Backspace and Delete (with Ctrl a word), Enter in a textarea; the
+  // caret moved by arrows, Home and End (with Ctrl by words, to the ends),
+  // with Shift the selection's focus; Ctrl+A, C, X, V, the clipboard's
+  // events; beforeinput and input. Up and Down in a textarea: the window's
+  // (it knows the rows). The selection is the one the window draws
+  // (Nodes.field_sel). CodeMirror's hidden textarea, in CryptPad's frame
   const textTypes = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
   const isTextControl = el => el && el.nodeType === 1 && el.namespaceURI === XHTML_NS
     && (el.localName === "textarea" || (el.localName === "input" && textTypes.has(el.type)))
     && !el.disabled && !el.readOnly;
+  const wordChar = ch => /[\p{L}\p{N}_]/u.test(ch);
   function controlKey(el, key, mods) {
-    const v = el.value, s = el.selectionStart ?? v.length, e = el.selectionEnd ?? s;
-    // (Ctrl+A, C, X, V: all selected, the clipboard's events and actions)
-    if (mods.includes("c") && !mods.includes("a") && !mods.includes("m")) {
-      const k = key.toLowerCase();
+    const v = selValue(el), c = selOf(el), s = c.s, e = c.e;
+    const back = c.d === "backward", anchor = back ? e : s, focus = back ? s : e;
+    const ctrl = mods.includes("c"), shift = mods.includes("s");
+    if (mods.includes("a") || mods.includes("m")) return false;
+    const textarea = el.localName === "textarea";
+    const prev = i => i <= 0 ? 0 : i - (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? 2 : 1);
+    const next = i => i >= v.length ? v.length : i + (/[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] || "") ? 2 : 1);
+    // (a word's start before i, a word's end after it)
+    const wordBack = i => { while (i > 0 && !wordChar(v[i - 1])) i--; while (i > 0 && wordChar(v[i - 1])) i--; return i; };
+    const wordOn = i => { while (i < v.length && !wordChar(v[i])) i++; while (i < v.length && wordChar(v[i])) i++; return i; };
+    const lineStart = i => textarea ? v.lastIndexOf("\n", i - 1) + 1 : 0;
+    const lineEnd = i => { const j = textarea ? v.indexOf("\n", i) : -1; return j < 0 ? v.length : j; };
+    const select = (a, f) => setSelection(el, Math.min(a, f), Math.max(a, f), f < a ? "backward" : f > a ? "forward" : "none", true);
+    const fire = (type, inputType, data) => {
+      const ev = new InputEvent(type, { bubbles: true, cancelable: type === "beforeinput", composed: true, inputType, data: data === undefined ? null : data });
+      ev[$byUser] = true;
+      return el.dispatchEvent(ev);
+    };
+    // an edit (Input Events 2): beforeinput, which may cancel it; the text
+    // at the selection replaced (none selected: [range] of the value, a
+    // deletion's, from the caret); input. (A listener that changed the
+    // value or the selection: the edit where they are then)
+    const edit = (inputType, data, text, range) => {
+      if (!fire("beforeinput", inputType, data)) return;
+      const v = selValue(el), c = selOf(el);
+      let [from, to] = c.s !== c.e || !range ? [c.s, c.e] : range(c.s);
+      from = Math.max(0, Math.min(from, v.length)); to = Math.max(from, Math.min(to, v.length));
+      D("setFieldText", el[$h], v.slice(0, from) + text + v.slice(to));
+      const at = Math.min(from + text.length, selValue(el).length);
+      setSelection(el, at, at, "none", true);
+      el[$userEdited] = true;
+      fire("input", inputType, data);
+    };
+    if (ctrl) {
+      const k = key.length === 1 ? key.toLowerCase() : key;
       const secret = el.localName === "input" && el.type === "password";
-      if (k === "a") { el.setSelectionRange(0, v.length); return true; }
+      if (k === "a") { setSelection(el, 0, v.length, "none", true); return true; }
       if (k === "c" || k === "x") {
-        copyOut(el, k === "c" ? "copy" : "cut", secret ? "" : v.slice(s, e), () => {
-          if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteByCut" }))) {
-            el.setRangeText("", s, e, "end");
-            el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteByCut" }));
-          }
-        });
+        copyOut(el, k === "c" ? "copy" : "cut", secret ? "" : v.slice(s, e), () => edit("deleteByCut", null, ""));
         return true;
       }
       if (k === "v") {
         let text = clipboardRead();
         const { ok } = clipboardEvent(el, "paste", text);
-        if (!ok) return true;
-        if (el.localName === "input") text = text.replace(/[\r\n]+/g, " ");
-        if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertFromPaste", data: text }))) {
-          el.setRangeText(text, s, e, "end");
-          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertFromPaste", data: text }));
-        }
+        if (!ok || !text) return true;
+        if (!textarea) text = text.replace(/[\r\n]+/g, " ");
+        edit("insertFromPaste", text, text);
         return true;
       }
-      return false;
-    }
-    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
-    // (Shift with an arrow, Home, End: the selection's focus moved, its
-    // anchor kept)
-    if (mods.includes("s") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
-      const back = el.selectionDirection === "backward";
-      const anchor = back ? e : s, focus = back ? s : e;
-      let f = focus;
-      if (key === "ArrowLeft") f = Math.max(0, focus - (focus >= 2 && /[\uDC00-\uDFFF]/.test(v[focus - 1]) ? 2 : 1));
-      else if (key === "ArrowRight") f = Math.min(v.length, focus + (/[\uD800-\uDBFF]/.test(v[focus]) ? 2 : 1));
-      else if (key === "Home") f = el.localName === "textarea" ? v.lastIndexOf("\n", focus - 1) + 1 : 0;
-      else { f = el.localName === "textarea" ? v.indexOf("\n", focus) : -1; if (f < 0) f = v.length; }
-      el.setSelectionRange(Math.min(anchor, f), Math.max(anchor, f), f < anchor ? "backward" : "forward");
+      if (k === "Backspace") { edit("deleteWordBackward", null, "", i => [wordBack(i), i]); return true; }
+      if (k === "Delete") { edit("deleteWordForward", null, "", i => [i, wordOn(i)]); return true; }
+      const to = k === "ArrowLeft" ? wordBack(focus) : k === "ArrowRight" ? wordOn(focus)
+        : k === "Home" ? 0 : k === "End" ? v.length : null;
+      if (to === null) return false;
+      if (shift) select(anchor, to); else select(to, to);
       return true;
     }
-    const edit = (inputType, data, text, from, to, caret) => {
-      if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
-      el.setRangeText(text, from, to, "end");
-      if (caret !== undefined) el.setSelectionRange(caret, caret);
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
-    };
-    const prev = i => i - (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? 2 : 1);
-    const next = i => i + (/[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] || "") ? 2 : 1);
-    if ([...key].length === 1) { edit("insertText", key, key, s, e); return true; }
-    if (key === "Enter") { if (el.localName !== "textarea") return false; edit("insertLineBreak", null, "\n", s, e); return true; }
-    if (key === "Backspace") { if (s !== e) edit("deleteContentBackward", null, "", s, e); else if (s > 0) edit("deleteContentBackward", null, "", prev(s), s); return true; }
-    if (key === "Delete") { if (s !== e) edit("deleteContentForward", null, "", s, e); else if (s < v.length) edit("deleteContentForward", null, "", s, next(s)); return true; }
-    if (key === "ArrowLeft") { const c = s !== e ? s : Math.max(0, prev(s)); el.setSelectionRange(c, c); return true; }
-    if (key === "ArrowRight") { const c = s !== e ? e : Math.min(v.length, next(e)); el.setSelectionRange(c, c); return true; }
-    if (key === "Home") { const c = el.localName === "textarea" ? v.lastIndexOf("\n", s - 1) + 1 : 0; el.setSelectionRange(c, c); return true; }
-    if (key === "End") { let c = el.localName === "textarea" ? v.indexOf("\n", e) : -1; if (c < 0) c = v.length; el.setSelectionRange(c, c); return true; }
-    return false;
+    if ([...key].length === 1) { edit("insertText", key, key); return true; }
+    if (key === "Enter") { if (!textarea) return false; edit("insertLineBreak", null, "\n"); return true; }
+    if (key === "Backspace") { edit("deleteContentBackward", null, "", i => [prev(i), i]); return true; }
+    if (key === "Delete") { edit("deleteContentForward", null, "", i => [i, next(i)]); return true; }
+    // (a number input's arrows: a step, input and change)
+    if (el.type === "number" && el.localName === "input" && (key === "ArrowUp" || key === "ArrowDown")) {
+      const old = el.value;
+      try { if (key === "ArrowUp") el.stepUp(); else el.stepDown(); } catch (x) { return true; }
+      if (el.value !== old) {
+        el[$userEdited] = true;
+        fire("input", "insertReplacementText");
+        const ev = new Event("change", { bubbles: true }); ev[$byUser] = true; el.dispatchEvent(ev);
+      }
+      return true;
+    }
+    let to;
+    if (key === "ArrowLeft") to = shift ? prev(focus) : s !== e ? s : prev(s);
+    else if (key === "ArrowRight") to = shift ? next(focus) : s !== e ? e : next(e);
+    else if (key === "Home") to = lineStart(focus);
+    else if (key === "End") to = lineEnd(focus);
+    else if (!textarea && key === "ArrowUp") to = 0;
+    else if (!textarea && key === "ArrowDown") to = v.length;
+    else return false;
+    if (shift) select(anchor, to); else select(to, to);
+    return true;
   }
   // the default action of a key in an editing host (keydown not canceled)
   g[$editKey] = function (target, key, mods) {
-    if (g.parent !== g && isTextControl(target)) return controlKey(target, key, mods);
+    if (isTextControl(target)) return controlKey(target, key, mods);
     const host = editingHost(target);
     if (!host) return false;
     g[$editingUsed]();
