@@ -77,6 +77,14 @@
 #define SPECTRUM_N 2048
 #define SPECTRUM_BANDS 32
 
+#define VP_POOLS  4
+#define VP_BLOCKS 32
+#define VP_HOLD   4                /* shown pictures held: displayd puts a list on
+                                      the screen a frame later, asynchronously
+                                      (with 2 held, VP9 flickered now and then
+                                      on the Pi 500: libvpx reused one still
+                                      on the screen) */
+
 struct session {
   int used, id, owner;
   char hint[64];
@@ -128,6 +136,33 @@ struct session {
   long long vclock, vsince;
   long long aend;                /* when the sound ran out (us), 0: not yet */
   int vstarted;                  /* a picture shown since the start or seek */
+  /* a display layer (vlayer; displayd's video layers, a Pi 5's HVS:
+     mynos-lm9z.11.2): the pictures go there, as decoded (YUV 4:2:0), into
+     the memory displayd shares (vl_mem), the HVS scaling and converting
+     them; the ring's header still says each one shown, its pixels not
+     drawn. vl_token 0: none (the ring as before) */
+  int vl_token;
+  mynos_msg_t * vl_mem;
+  int vl_pw, vl_ph, vl_pitch, vl_slots, vl_next;
+  int vl_layout;                   /* 0 three planes, 1 NV12 (displayd's video_frames) */
+  /* the decoder's pictures in the layer's pools, shown where decoded
+     (display/1 video_pool, video_show_at: mynos-lm9z.11.5): the blocks
+     a pool is cut in, each one's references (the decoder's, and the
+     display's: the last two shown held); vp_mx, not the lock (the
+     decoder asks without it, dav1d's frame threads put) */
+  pthread_mutex_t vp_mx;
+  struct vpool {
+    mynos_msg_t * msg;
+    unsigned char * base;
+    size_t bytes, bsize;
+    int idx, nblk;
+    int refs[VP_BLOCKS];
+  } vp[VP_POOLS];
+  int nvp, vp_failed;
+  int vp_held[VP_HOLD];            /* 1 + pool * VP_BLOCKS + block; 0: none */
+  long long vp_direct;             /* pictures shown where decoded */
+  long long vl_frame;
+  long long vl_clean_us;           /* (of vconvert_us: the caches cleaned) */
 };
 
 static long long now_us(void)
@@ -326,6 +361,9 @@ static void log_video(struct session * s, const char * how)
     mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
               "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
               s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
+  if (s->vl_clean_us)
+    mynos_log("mediad: video %dx%d into a display layer: of the conversion, %lld ms cleaning the caches; %lld pictures shown where decoded\n",
+              s->vl_pw, s->vl_ph, s->vl_clean_us / 1000, s->vp_direct);
 }
 
 /* the end of a session's playing: ended or failed; wait answered */
@@ -349,6 +387,7 @@ static void finish(struct session * s, int state)
 }
 
 static void video_stop(struct session * s);
+static void vp_free(struct session * s);
 
 static void drop(struct session * s)
 {
@@ -365,6 +404,9 @@ static void drop(struct session * s)
   source_free(&s->src);
   free(s->hist);
   s->hist = NULL;
+  if (s->vl_mem) mynos_freeMsg(&s->vl_mem);
+  vp_free(s);                           /* (the decoder closed by video_stop: no buffer of the pools' left) */
+  s->vl_token = 0;
   s->used = 0;
 }
 
@@ -721,6 +763,10 @@ static void * player(void * arg)
                                     left to right, 2 top to bottom (a video
                                     under transform: scaleX(-1), Meet's own
                                     camera: shown by Ariadne's video domain) */
+#define VR_LAYER    9            /* 1: the picture shown went to a display layer
+                                    (vlayer: its pixels not in the ring); 0:
+                                    in the ring (none, or the layer failed:
+                                    the owner draws it again) */
 #define VR_WORDS    16
 #define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
 #define VR_SLOTS    3
@@ -739,6 +785,297 @@ static void timed_wait(pthread_cond_t * c, long long us)
 
 /* a ring taken (its pictures from now); the old one let go */
 static void vring_show(struct session * s, int slot, long long pts_us, int pw, int ph);
+
+/* ---- a display layer's pictures (vlayer): display/1's video_frames and
+   video_show, to displayd ---- */
+
+#define VL_SLOTS 3
+
+/* a request to displayd: 0 and its reply in *m (and the message after it
+   in *then), or -1 (its error, if any, in the log) */
+static int display_call(wire_writer * w, mynos_msg_t ** m, mynos_msg_t ** then)
+{
+  int port = mynos_registryLookUp("display"), ch, ok = -1;
+  wire_reader r;
+  if (port < 0 || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(w); return -1; }
+  if (mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, m, 0, 5000) >= 0) {
+    wire_reader_init(&r, (*m)->start, (*m)->size);
+    if (wire_get_int(&r) == 0) ok = !then || mynos_recv(ch, then, 0, 5000) >= 0 ? 0 : -1;
+    else {
+      unsigned int n;
+      const char * e = wire_get_string(&r, &n);
+      mynos_log("mediad: display: %.*s\n", e ? (int)n : 0, e ? e : "?");
+    }
+    if (ok < 0) mynos_freeMsg(m);
+  }
+  mynos_freeChannel(ch);
+  wire_writer_free(w);
+  return ok;
+}
+
+/* the layer's memory for pictures of the decoder's size (asked again when
+   it changes): 0, or -1 (the layer left: the ring's pictures again).
+   Called with the lock, which it lets go while it asks. */
+static int vl_prepare(struct session * s, const struct vpicture * pic)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m = NULL, * mem = NULL;
+  int token = s->vl_token, pw = pic->width & ~1, ph = pic->height & ~1;
+  if (pic->xs != 1 || pic->ys != 1) {
+    mynos_log("mediad: session %d: a layer takes 4:2:0 pictures only: the ring's\n", s->id);
+    s->vl_token = 0;
+    return -1;
+  }
+  if (s->vl_mem && s->vl_pw == pw && s->vl_ph == ph) return 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 32);                            /* video_frames */
+  wire_put_int(&w, token); wire_put_int(&w, pw);
+  wire_put_int(&w, ph); wire_put_int(&w, VL_SLOTS);
+  pthread_mutex_unlock(&lock);
+  if (display_call(&w, &m, &mem) < 0) m = NULL;
+  pthread_mutex_lock(&lock);
+  if (!m || s->vl_token != token) {
+    if (m) mynos_freeMsg(&m);
+    if (mem) mynos_freeMsg(&mem);
+    if (s->vl_token == token) {
+      mynos_log("mediad: session %d: no pictures from the layer: the ring's\n", s->id);
+      s->vl_token = 0;
+    }
+    return -1;
+  }
+  wire_reader_init(&r, m->start, m->size);
+  wire_get_int(&r);
+  s->vl_pitch = (int)wire_get_int(&r);
+  s->vl_frame = wire_get_int(&r);
+  s->vl_layout = (int)wire_get_int(&r);           /* (0 from a displayd without it) */
+  mynos_freeMsg(&m);
+  if (s->vl_mem) mynos_freeMsg(&s->vl_mem);
+  s->vl_mem = mem;
+  s->vl_pw = pw; s->vl_ph = ph;
+  s->vl_slots = VL_SLOTS;
+  s->vl_next = 0;
+  mynos_log("mediad: session %d: video %dx%d into a display layer\n", s->id, pw, ph);
+  return 0;
+}
+
+/* the processor's cache written back: the display controller reads the
+   memory */
+static void vl_clean(const void * p, unsigned long len)
+{
+#ifdef __aarch64__
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
+  for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
+  __asm__ volatile ("dsb sy" : : : "memory");
+#elif defined __x86_64__ || defined __i386__
+  /* (an Intel display engine reads the memory, not the caches) */
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + len;
+  for (; a < end; a += 64) __asm__ volatile ("clflush (%0)" : : "r"(a) : "memory");
+  __asm__ volatile ("mfence" : : : "memory");
+#else
+  (void)p; (void)len;
+#endif
+}
+
+/* a decoded picture's planes into the layer's slot (without the lock), as
+   the controller reads them (layout 1: NV12, Cb and Cr interleaved): the
+   time the caches' cleaning took (us) */
+static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, int layout, const struct vpicture * pic)
+{
+  long long t;
+  if (layout == 1) {
+    int y, x;
+    for (y = 0; y < ph; y++) memcpy(f + (size_t)y * pitch, pic->plane[0] + (size_t)y * pic->stride[0], (size_t)pw);
+    for (y = 0; y < ph / 2; y++) {
+      unsigned char * d = f + (((size_t)pitch * ph + 4095) & ~(size_t)4095) + (size_t)y * pitch;
+      const unsigned char * u = pic->plane[1] + (size_t)y * pic->stride[1], * v = pic->plane[2] + (size_t)y * pic->stride[2];
+      for (x = 0; x < pw / 2; x++) { d[2 * x] = u[x]; d[2 * x + 1] = v[x]; }
+    }
+    t = now_us();
+    vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+    return now_us() - t;
+  }
+  int y, k;
+  for (k = 0; k < 3; k++) {
+    int p = k ? pitch / 2 : pitch, w = k ? pw / 2 : pw, h = k ? ph / 2 : ph;
+    unsigned char * d = f + (k == 0 ? 0 : k == 1 ? (size_t)pitch * ph : (size_t)pitch * ph + (size_t)(pitch / 2) * (ph / 2));
+    for (y = 0; y < h; y++) memcpy(d + (size_t)y * p, pic->plane[k] + (size_t)y * pic->stride[k], (size_t)w);
+  }
+  t = now_us();
+  vl_clean(f, (unsigned long)pitch * ph * 3 / 2);
+  return now_us() - t;
+}
+
+/* the slot shown (without the lock): 0, or -1 */
+static int vl_show(int token, int slot, const struct vpicture * pic)
+{
+  wire_writer w;
+  mynos_msg_t * m = NULL;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 33);                            /* video_show */
+  wire_put_int(&w, token); wire_put_int(&w, slot);
+  wire_put_int(&w, (pic->bt709 ? 1 : 0) + (pic->full_range ? 3 : 0));
+  if (display_call(&w, &m, NULL) < 0) return -1;
+  mynos_freeMsg(&m);
+  return 0;
+}
+
+/* ---- the decoder's pictures in the layer's pools (vcodec_buffers) ---- */
+
+/* a pool of the layer's for blocks of at least bytes (under vp_mx): its
+   number in s->vp, or -1 */
+static int vp_new(struct session * s, size_t bytes)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m = NULL, * mem = NULL;
+  size_t bsize = (bytes + 65535) & ~(size_t)65535, total;
+  int nblk = (int)((12u << 20) / bsize), k = s->nvp;
+  if (nblk > VP_BLOCKS) nblk = VP_BLOCKS;
+  if (nblk < 4) nblk = 4;
+  total = bsize * (size_t)nblk;
+  if (total > (16u << 20) || k >= VP_POOLS) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 34);                            /* video_pool */
+  wire_put_int(&w, s->vl_token); wire_put_int(&w, (long long)total);
+  if (display_call(&w, &m, &mem) < 0) {
+    s->vp_failed = 1;                              /* (not asked again this video) */
+    mynos_log("mediad: session %d: no pool from the layer: its pictures copied\n", s->id);
+    return -1;
+  }
+  wire_reader_init(&r, m->start, m->size);
+  wire_get_int(&r);
+  s->vp[k].idx = (int)wire_get_int(&r);
+  mynos_freeMsg(&m);
+  if (mem->size < total) { mynos_freeMsg(&mem); s->vp_failed = 1; return -1; }
+  s->vp[k].msg = mem;
+  s->vp[k].base = mem->start;
+  s->vp[k].bytes = total;
+  s->vp[k].bsize = bsize;
+  s->vp[k].nblk = nblk;
+  memset(s->vp[k].refs, 0, sizeof s->vp[k].refs);
+  s->nvp++;
+  mynos_log("mediad: session %d: a pool of %d pictures of %zu bytes: decoded where shown\n", s->id, nblk, bsize);
+  return k;
+}
+
+/* the decoder's buffer (vbuf_ops.get): a free block of a pool's while the
+   video has a layer that takes them (three planes), else NULL (malloc's) */
+static void * vp_get(void * cookie, size_t bytes, void ** handle)
+{
+  struct session * s = cookie;
+  void * r = NULL;
+  int k, b;
+  pthread_mutex_lock(&s->vp_mx);
+  if (s->vl_token && s->vl_mem && s->vl_layout == 0) {
+    for (k = 0; k < s->nvp && !r; k++)
+      if (s->vp[k].bsize >= bytes)
+        for (b = 0; b < s->vp[k].nblk; b++)
+          if (!s->vp[k].refs[b]) {
+            s->vp[k].refs[b] = 1;
+            r = s->vp[k].base + (size_t)b * s->vp[k].bsize;
+            *handle = (void *)(((uintptr_t)(k * VP_BLOCKS + b) + 1) << 1);
+            break;
+          }
+    if (!r && !s->vp_failed && (k = vp_new(s, bytes)) >= 0) {
+      s->vp[k].refs[0] = 1;
+      r = s->vp[k].base;
+      *handle = (void *)(((uintptr_t)(k * VP_BLOCKS) + 1) << 1);
+    }
+  }
+  pthread_mutex_unlock(&s->vp_mx);
+  return r;
+}
+
+static void vp_unref(struct session * s, int code)    /* (under vp_mx) code: 1 + k * VP_BLOCKS + b */
+{
+  int k = (code - 1) / VP_BLOCKS, b = (code - 1) % VP_BLOCKS;
+  if (code > 0 && k < s->nvp && s->vp[k].refs[b] > 0) s->vp[k].refs[b]--;
+}
+
+static void vp_put(void * cookie, void * handle)
+{
+  struct session * s = cookie;
+  pthread_mutex_lock(&s->vp_mx);
+  vp_unref(s, (int)((uintptr_t)handle >> 1));
+  pthread_mutex_unlock(&s->vp_mx);
+}
+
+static const struct vbuf_ops vp_ops = { vp_get, vp_put };
+
+/* the pool and block a picture is in (its three planes in one block): 1 +
+   k * VP_BLOCKS + b, or 0 */
+static int vp_find(struct session * s, const struct vpicture * pic)
+{
+  int k, code = 0;
+  pthread_mutex_lock(&s->vp_mx);
+  for (k = 0; k < s->nvp && !code; k++) {
+    const unsigned char * base = s->vp[k].base, * p0 = pic->plane[0];
+    if (p0 >= base && p0 < base + s->vp[k].bytes) {
+      size_t b = (size_t)(p0 - base) / s->vp[k].bsize;
+      const unsigned char * lo = base + b * s->vp[k].bsize, * hi = lo + s->vp[k].bsize;
+      int i, in = 1;
+      for (i = 1; i < 3; i++)
+        if (pic->plane[i] < lo || pic->plane[i] + (size_t)pic->stride[i] * (size_t)(pic->height / 2) > hi) in = 0;
+      if (pic->plane[0] + (size_t)pic->stride[0] * (size_t)pic->height > hi) in = 0;
+      if (in) code = 1 + k * VP_BLOCKS + (int)b;
+    }
+  }
+  pthread_mutex_unlock(&s->vp_mx);
+  return code;
+}
+
+/* a pool's picture shown where it is (without the lock): 0, or -1 */
+static int vl_show_at(struct session * s, int token, int code, const struct vpicture * pic)
+{
+  wire_writer w;
+  mynos_msg_t * m = NULL;
+  int k = (code - 1) / VP_BLOCKS;
+  const unsigned char * base = s->vp[k].base;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, 35);                            /* video_show_at */
+  wire_put_int(&w, token); wire_put_int(&w, s->vp[k].idx);
+  wire_put_int(&w, (long long)(pic->plane[0] - base)); wire_put_int(&w, (long long)(pic->plane[1] - base));
+  wire_put_int(&w, (long long)(pic->plane[2] - base));
+  wire_put_int(&w, pic->stride[0]); wire_put_int(&w, pic->stride[1]);
+  wire_put_int(&w, pic->width & ~1); wire_put_int(&w, pic->height & ~1);
+  wire_put_int(&w, (pic->bt709 ? 1 : 0) + (pic->full_range ? 3 : 0));
+  if (display_call(&w, &m, NULL) < 0) return -1;
+  mynos_freeMsg(&m);
+  return 0;
+}
+
+/* a picture shown from its block: held (the display may read it until
+   VP_HOLD more are shown), the oldest held let go */
+static void vp_hold(struct session * s, int code)
+{
+  int i;
+  pthread_mutex_lock(&s->vp_mx);
+  if (code > 0) {
+    int k = (code - 1) / VP_BLOCKS, b = (code - 1) % VP_BLOCKS;
+    s->vp[k].refs[b]++;
+  }
+  vp_unref(s, s->vp_held[VP_HOLD - 1]);
+  for (i = VP_HOLD - 1; i > 0; i--) s->vp_held[i] = s->vp_held[i - 1];
+  s->vp_held[0] = code;
+  pthread_mutex_unlock(&s->vp_mx);
+}
+
+/* the pools given back (the decoder closed: none of its buffers left) */
+static void vp_free(struct session * s)
+{
+  int k;
+  pthread_mutex_lock(&s->vp_mx);
+  for (k = 0; k < s->nvp; k++) if (s->vp[k].msg) mynos_freeMsg(&s->vp[k].msg);
+  s->nvp = 0;
+  memset(s->vp_held, 0, sizeof s->vp_held);
+  s->vp_failed = 0;
+  pthread_mutex_unlock(&s->vp_mx);
+}
 
 /* a picture of sw x sh pixels (0xRRGGBB) scaled to dw x dh (bilinear) */
 /* a slot's picture mirrored in place (the ring's VR_MIRROR) */
@@ -853,6 +1190,7 @@ static void * video_thread(void * arg)
     /* (a stream's new configuration, MSE's: a decoder for it) */
     if (r == MEDIA_OK && p.reconfig) {
       struct vdec * d = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err);
+      vdec_set_cookie(d, s);
       if (!d) { mynos_log("mediad: session %d: video: %s\n", s->id, err ? err : "?"); s->vended = 1; continue; }
       vdec_close(s->vdec);
       s->vdec = d;
@@ -902,6 +1240,61 @@ static void * video_thread(void * arg)
         continue;
       }
       vring_take(s);
+      if (s->vl_token && vl_prepare(s, &pic) == 0) {   /* a display layer's */
+        int vslot = s->vl_next, token = s->vl_token, pitch = s->vl_pitch, pw = s->vl_pw, ph = s->vl_ph, layout = s->vl_layout;
+        unsigned char * f = (unsigned char *)s->vl_mem->start + (size_t)vslot * s->vl_frame;
+        long long t0;
+        int code = layout == 0 ? vp_find(s, &pic) : 0;   /* (decoded in a pool: shown there) */
+        s->vbusy = 1;
+        pthread_mutex_unlock(&lock);
+        t0 = now_us();
+        if (code) {
+          long long c = now_us();
+          vl_clean(pic.plane[0], (unsigned long)pic.stride[0] * (unsigned long)pic.height);
+          vl_clean(pic.plane[1], (unsigned long)pic.stride[1] * (unsigned long)(pic.height / 2));
+          vl_clean(pic.plane[2], (unsigned long)pic.stride[2] * (unsigned long)(pic.height / 2));
+          c = now_us() - c;
+          t0 = now_us() - t0;
+          pthread_mutex_lock(&lock);
+          s->vl_clean_us += c;
+        } else {
+          long long c = vl_copy(f, pitch, pw, ph, layout, &pic);
+          t0 = now_us() - t0;
+          pthread_mutex_lock(&lock);
+          s->vl_clean_us += c;
+        }
+        s->vbusy = 0;
+        s->vconvert_us += t0;
+        while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
+          long long due;
+          if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
+          due = pic.pts - media_us(s);
+          if (due <= 1000) break;
+          timed_wait(&vwake, due > 20000 ? 20000 : due);
+        }
+        if (s->vstop || gen != s->vgen) break;
+        if (s->vl_token != token) continue;
+        pthread_mutex_unlock(&lock);
+        if (code ? vl_show_at(s, token, code, &pic) : vl_show(token, vslot, &pic)) {
+          pthread_mutex_lock(&lock);
+          if (s->vl_token == token) { s->vl_token = 0; mynos_log("mediad: session %d: the layer is gone: the ring's\n", s->id); }
+          continue;
+        }
+        vp_hold(s, code);                  /* (the last two shown held, the display reads them) */
+        pthread_mutex_lock(&lock);
+        if (code) s->vp_direct++;
+        s->vl_next = (vslot + 1) % s->vl_slots;
+        if (s->vhdr) {                   /* (its header: what the owner reads) */
+          s->vhdr[VR_LAYER] = 1;
+          vring_show(s, s->vnext, pic.pts, pic.width, pic.height);
+        }
+        else s->vshown++;
+        if (!s->vstarted) {
+          s->vstarted = 1;
+          if (!s->m.codec) { if (pic.pts > s->vclock + 500000) s->vclock = pic.pts; if (s->state == S_PLAYING) s->vsince = now_us(); }
+        }
+        continue;
+      }
       if (!s->vshm) continue;
       slot = s->vnext;
       px = s->vpix + (size_t)slot * s->vw * s->vh;
@@ -945,6 +1338,7 @@ static void * video_thread(void * arg)
         s->vbusy = 0;
         if (s->vnew || s->vstop || gen != s->vgen) continue;
       }
+      s->vhdr[VR_LAYER] = 0;              /* (in the ring: the owner draws it) */
       vring_show(s, slot, pic.pts, pic.width, pic.height);
       s->vnext = (slot + 1) % s->vslots;
       if (!s->vstarted) {
@@ -986,6 +1380,7 @@ static const char * video_start(struct session * s)
   const char * err = NULL;
   if (s->vthread_on) return NULL;
   if (!(s->vdec = vdec_open(s->m.vcodec, s->m.vconfig, s->m.vconfig_len, s->m.vwidth, s->m.vheight, vcodec_cpus(), &err))) return err;
+  vdec_set_cookie(s->vdec, s);
   s->vstop = 0;
   s->vsince = -1;
   pthread_attr_init(&attr);
@@ -1070,6 +1465,12 @@ static const wire_request_doc requests[] = {
   { 0, "camera_attach", "session:I", "U",
     "The session shows the camera's pictures (camera/1's, opened while something shows or "
     "sends them), live: no sound, no end. The caller asked the user (getUserMedia)." },
+  { 0, "vlayer", "(session:I,token:I)", "U",
+    "The video's pictures go to a display layer (display/1's video_layer token), as they are "
+    "decoded, the display controller scaling them; the ring's header still says each picture "
+    "shown, its word 9 where: 1 the layer (its pixels not drawn), 0 the ring (a picture the "
+    "layer cannot take, or the layer failed: said in the log; the owner draws it). Token 0: "
+    "the ring's pictures again." },
 };
 
 static void describe(int ch)
@@ -1597,6 +1998,20 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     pthread_cond_signal(&wake);
     return;
   }
+  case 23: {                                       /* vlayer */
+    int sid = (int)wire_get_int(&r), token = (int)wire_get_int(&r);
+    END();
+    const char * err;
+    if (!(s = owned(ch, sid, caller))) return;
+    s->vl_token = token;
+    if (!token && s->vl_mem) mynos_freeMsg(&s->vl_mem);
+    s->vl_pw = s->vl_ph = 0;
+    /* (the video's thread, as a ring starts it: a layer may be all there is) */
+    if (token && (err = video_start(s))) { reply_error(ch, err); return; }
+    reply_unit(ch);
+    pthread_cond_broadcast(&vwake);
+    return;
+  }
   case 22: {                                       /* camera_attach */
     int sid = (int)wire_get_int(&r);
     const char * err = NULL;
@@ -1683,6 +2098,7 @@ int main(void)
   pthread_attr_t attr;
   pthread_t t;
   int port = mynos_registryRegister(SERVICE);
+  vcodec_buffers(&vp_ops);              /* (VP9's and AV1's pictures in a layer's pools, when it has them) */
   if (port < 0) {
     mynos_log("mediad: cannot register (%d)\n", port);
     return 1;

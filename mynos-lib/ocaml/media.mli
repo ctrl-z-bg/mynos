@@ -49,6 +49,7 @@ type _ request =
   | Rtc_attach : int * int -> unit request
       (** a call's received video: rtcd's stream, its token *)
   | Camera_attach : int -> unit request
+  | Vlayer : int * int -> unit request
       (** the camera's pictures (getUserMedia's video) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -134,6 +135,14 @@ val camera_attach : session -> unit
     camera/1, while something shows or sends them), live: no sound, no
     end. The caller asked the user first (getUserMedia's permission). *)
 (** The header's rows in a ring of that width. *)
+
+val vlayer : session -> int -> unit
+(** [vlayer s token]: the video's pictures go to a display layer
+    ({!Display.video_layer}'s token: a Pi 5's), as decoded, the display
+    controller scaling them; the ring's header still says each picture
+    shown, its word 9 where: 1 the layer (its pixels not drawn: do not
+    draw them), 0 the ring (the layer failed, or a picture it cannot
+    take: draw it). [0]: the ring's pictures again. *)
 
 val live : session -> unit
 (** The media is a live stream (internet radio: its length not known, no

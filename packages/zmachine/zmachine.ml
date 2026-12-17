@@ -5,11 +5,11 @@
                                in the terminal (outside it)
      zmachine -t STORY         in the terminal
      zmachine NAME             the story of the installed package NAME
-                               (/disk/pkg/NAME: zmachine zork1)
+                               (/usr/local/pkg/NAME: zmachine zork1)
 
    The window keeps what was printed (the wheel, Page Up and Page Down
    scroll it); Up and Down recall the commands typed. SAVE and RESTORE
-   ask for a file name (by default the story's, .sav, on /disk). *)
+   ask for a file name (by default the story's, .sav, on /home/user). *)
 
 open Term
 
@@ -157,8 +157,8 @@ let window path =
              recall = -1; scroll = 0; file_default = default_save path; ready = path <> "" } in
   if path = "" then begin
     add_text st ("Choose a story: a file .z3, .z5 or .z8 (the installed ones are in \
-                  /disk/pkg, as zork1/zork1.z3).\n", Zvm.plain);
-    Gui.open_file_picker ~title:"A story" ~dir:"/disk/pkg" ~filter:stories 1
+                  /usr/local/pkg, as zork1/zork1.z3).\n", Zvm.plain);
+    Gui.open_file_picker ~title:"A story" ~dir:"/usr/local/pkg" ~filter:stories 1
   end else advance st;
   let title p = if p = "" then "Z-machine" else "Z-machine: " ^ Filename.basename p in
   Gui.run ~title:(title path) width height st (fun ui st ->
@@ -214,7 +214,7 @@ let session () =
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
   let term, args = match args with "-t" :: rest -> true, rest | a -> false, a in
-  (* a story's command is a script, "#!/disk/bin/zmachine.byte STORY":
+  (* a story's command is a script, "#!/usr/local/bin/zmachine.byte STORY":
      its own path comes after the story, and is not needed *)
   match args with
   | [] when not term && session () -> window ""

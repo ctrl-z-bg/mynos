@@ -4498,6 +4498,67 @@ a Z80 the time always goes the same way: unpacked data loads faster.
 When a port is slower than its original, compare what the original
 chose not to do.
 
+## 2026-12-13 — BASIC said "Model: none" with a model there
+
+**Symptom.** On the owner's Pi 500 (MyNOS 2.1), BASIC's start screen
+said `Model: none`, though /etc/secrets/llm.env was written and llmd
+answered.
+
+**Diagnosis.** The line was `Sys.file_exists "/etc/secrets/llm.env"`. In
+2.1 the secrets are secretsd's, which shows llm.env to llmd only: its log
+said "refused: /etc/secrets/llm.env to basic", at each start. The model
+itself worked: BASIC's questions go to llmd, which reads the file at
+each request.
+
+**Cause.** A check of a file the program has no right to see, written
+before the secrets had an owner.
+
+**Fix.** BASIC asks llmd its profiles (`Llm.Profiles`) and shows the
+default's name, or `none` when llmd has none or is not there. basic 1.2.
+secretsd's rules unchanged.
+
+**Lesson.** Ask the service, not its configuration: the file is the
+service's business, and its rules may change.
+
+## 2026-12-13 — The System monitor's file systems over each other
+
+**Symptom.** On the owner's Pi 500 (2.1, a 1920-pixel screen), the
+System monitor's row of file systems ran over itself and over the Pi's
+line (its clock, temperature): text drawn on text.
+
+**Diagnosis.** The row put the mounts side by side from the left, as many
+as there were, and the Pi's line at its right end, at the same height.
+2.1 mounts five (`/`, `/tmp`, `/mnt/disk0`, `/etc/secrets`, `/svc`); with
+1.x's two or three it had always fitted.
+
+**Fix.** sysmonitor 1.4: the file systems in rows, as many as fit (on the
+first, beside the Pi's line), the processes' list lower by the rows
+added. Tried on the Pi 500.
+
+**Lesson.** A row laid out by counting on a few items needs a rule for
+many.
+
+## 2026-12-13 — zt run: "the msx package is not installed", with msx there
+
+**Symptom.** On the owner's Pi 500 (2.1), `zt run` said the msx package
+was not installed; msx was installed and ran by itself. The same for
+the Spectrum's zx48 and zx128.
+
+**Diagnosis.** zt starts an emulator as its command does, through
+/usr/local/bin/PROGRAM.opt or PROGRAM.byte: an OCaml package, optimized
+or not. On a Pi, 2.1's msx and zxspectrum are native packages:
+/usr/local/bin/msx is a script whose `#!` names
+/usr/local/pkg/msx/bin/msx, and neither file zt looked for exists.
+
+**Fix.** zt_emu.ml: with neither, the command's `#!` line names the
+program (not ocamlrun), started as the others: [program; script;
+args], the script's name telling msx from msx2, zxspectrum from zx128.
+Tried on the Pi 500: zeta 0.10's sources with this file, optimized
+there (`pkg optimize -u zeta`, then `pkg optimize zeta`).
+
+**Lesson.** A program that starts another should start it as its
+command does, whatever the command is.
+
 ## 2026-12-17 — A state loaded into a halted machine skipped a byte (mynos-kwex)
 
 **Symptom.** Starvein's search (2026-12-05) found that saving a state,

@@ -6,5 +6,5 @@ CATEGORY=games
 LICENSE=MIT
 DEPENDS=zmachine
 COMMANDS=zork1
-RUN='zmachine /disk/pkg/zork1/zork1.z3'
+RUN='zmachine /usr/local/pkg/zork1/zork1.z3'
 EXTRA='third_party/zork/zork1.z3 third_party/zork/LICENSE'

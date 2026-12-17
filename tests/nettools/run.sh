@@ -1,7 +1,7 @@
 #!/bin/sh
 # nettools' modules on the host, in the dev container, as bytecode:
 # tests/nettools/cryptotest.ml (vectors of OpenSSL's and the RFCs') and
-# disctest.ml (ipcd's datagrams, the pairing code, /disk/ipc/peers),
+# disctest.ml (ipcd's datagrams, the pairing code, /etc/ipc/peers),
 # sshtest.ml (the SSH client against the server, over a pair of sockets;
 # a key file of the host's ssh-keygen, if there is one); it builds
 # hostsshd.byte for interop.sh. Num's C is

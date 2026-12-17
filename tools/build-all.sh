@@ -39,10 +39,12 @@
 #   system/ramdisk.dsk               the system RAM disk: init, consoled, the shell
 #                                    (the OCaml toplevel), programs
 #   tests/abi/abi                    system call checks
+#   tests/mounts/mounts              mount tables, namespaces (mountd)
 #   tests/bench/bench                page faults, system calls, IPC: their costs
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
+#   tests/vlayer/vlayer              a video layer's path (display/1, mynos-lm9z.11)
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/camera/testcam             a test camera (camera/1), a package's service
 #   tests/stress/stress, ramdisk.dsk kernel stress test
@@ -61,6 +63,7 @@
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   record/record.byte               the microphone into a WAV file (soundd)
 #   usb/usb.byte                     the USB devices connected (usbd)
+#   mounts/mount.byte                mount, umount, bind, ns, df: the mount tables
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
@@ -86,10 +89,12 @@ make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
+make -C tests/vlayer
 make -C tests/sound
 make -C tests/camera
 make -C tests/stress
 make -C mynos-lib/ocaml
+make -C tests/mounts
 make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)
@@ -143,6 +148,9 @@ make -C services/pager
 make -C tests/libs
 make -C services/ata
 make -C services/fatfs
+make -C services/secrets
+make -C services/svcfs
+make -C services/logd
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat
@@ -155,12 +163,14 @@ make -C log
 make -C play
 make -C record
 make -C usb
+make -C mounts
 make -C screenshot
 make -C vncd
 make -C services/llm
 make -C services/approvals
 make -C services/telegram
 make -C services/time
+make -C services/dev
 make -C services/agentd
 make -C services/board
 make -C llm
@@ -176,6 +186,7 @@ make -C services/js
 make -C services/sd
 make -C services/usb
 make -C services/uaudio
+make -C services/uvc
 make -C services/umsd
 make -C services/hidpad
 make -C services/pistat
@@ -183,6 +194,7 @@ make -C services/hwinfo
 make -C services/i2chid
 make -C services/ahci
 make -C services/ucdc
+make -C services/iwm
 make -C services/wifi
 make -C services/vc
 make -C gui
@@ -194,6 +206,8 @@ make -C shell
 # mynos-67if)
 make -C ariadne
 make -C tests/ariadne
+# (our change of lwIP, checked here on the host: mynos-19oz)
+make -C tests/lwip check
 make -C orpheus
 make -C pkg
 make -C system

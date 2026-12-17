@@ -12,20 +12,23 @@
 /*
  * wifid: the Wi-Fi of a Raspberry Pi 4, 400 or CM4 (btq.9, doc/decisions/
  * wifi.md): a Cypress (now Infineon/Synaptics) FullMAC chip, CYW43455 or
- * CYW43456 (chip 0x4345, revision 6 or 9), on SDIO (sdio.c). FullMAC: the
+ * CYW43456 (chip 0x4345, revision 6 or 9), on SDIO (sdio.c); and of a
+ * Zero 2 W (mynos-b66o.4): CYW43436 or 43436s (chip 0xA9A6 or 0xA9AC),
+ * whose ARM is a Cortex-M3 with its RAM (SOCRAM) at 0. FullMAC: the
  * chip's own ARM runs the 802.11 stack and WPA2; the host loads its
  * firmware and talks to it.
  *
  * As Linux's brcmfmac does (its register names kept), here so far:
- *   1. the board: a Pi 4, 400 or CM4 only (its revision code: on a Pi 3
- *      the same controller is the SD card's);
+ *   1. the board: a Pi 4, 400, CM4 or Zero 2 W (its revision code: on a
+ *      Pi 3 the same controller may be the SD card's; on a Zero 2 W the
+ *      card is on the SDHOST);
  *   2. the SDIO card (sdio_init), the chip's backplane clock (ALP), its
  *      id from the chipcommon core;
  *   3. its cores, from the enumeration ROM (EROM): chipcommon, the SDIO
  *      device core, the ARM Cortex-R4 and its RAM (TCM, from 0x198000),
  *      the 802.11 core;
  *   4. the ARM halted, the firmware written at the RAM's base, the NVRAM
- *      (the board's settings, /disk/wifi's .txt made into "key=value\0"s
+ *      (the board's settings, /usr/local/firmware/wifi's .txt made into "key=value\0"s
  *      and a length token) at its end, the reset vector at 0, the ARM
  *      released;
  *   5. the fast clock (HT), function 2 (the frames) enabled: the
@@ -40,20 +43,21 @@
  *
  * The firmware's files (Synaptics's licence: redistributed in binary
  * form for use with its chips only) are not in MyNOS: make-sd-raspi.sh
- * puts them on the card, in /disk/wifi.
+ * puts them on the card, in /usr/local/firmware/wifi.
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "sdio.h"
 #include "wpa.h"
 
-#define WIFI_DIR "/disk/wifi/"
+#define WIFI_DIR "/usr/local/firmware/wifi/"
 
 /* ---- the chip's cores ---- */
 
@@ -62,8 +66,10 @@
 #define CORE_D11   0x812
 #define CORE_SDIO  0x829
 #define CORE_CR4   0x83E
+#define CORE_CM3   0x82A               /* a 43430's ARM (the Zero 2 W's) */
+#define CORE_SOCRAM 0x80E              /* and its RAM, at 0 */
 
-struct core { unsigned int id, base, wrap; };
+struct core { unsigned int id, base, wrap, rev; };
 static struct core cores[32];
 static int ncores;
 
@@ -137,7 +143,7 @@ static int regaddr(unsigned int * at, unsigned int * base, unsigned int * wrap)
 
 static void erom_scan(void)
 {
-  unsigned int at = rd(CHIPCOMMON + 0xFC), v, id, base, wrap;
+  unsigned int at = rd(CHIPCOMMON + 0xFC), v, id, base, wrap, rev;
   int type = 0, n = 0;
   while (type != DESC_EOT && n++ < 1024) {
     v = desc(&at, &type);
@@ -145,12 +151,14 @@ static void erom_scan(void)
     id = (v >> 8) & 0xFFF;
     v = desc(&at, &type);
     if (DESC_TYPE(v) != DESC_COMPONENT) break;
+    rev = v >> 24;
     if (((v >> 14) & 0x1F) + ((v >> 19) & 0x1F) == 0) continue;   /* no wrappers */
     if (regaddr(&at, &base, &wrap) < 0) continue;
     if (ncores < 32) {
       cores[ncores].id = id;
       cores[ncores].base = base;
       cores[ncores].wrap = wrap;
+      cores[ncores].rev = rev;
       ncores++;
     }
   }
@@ -206,6 +214,36 @@ static unsigned int ram_size(struct core * arm)
   return size;
 }
 
+/* a core up: clocked, not forced, out of reset (brcmf_chip_ai_iscoreup) */
+static int core_up(struct core * c)
+{
+  return (rd(c->wrap + 0x408) & (IOCTL_FGC | IOCTL_CLK)) == IOCTL_CLK &&
+         !(rd(c->wrap + 0x800) & 1);
+}
+
+/* a SOCRAM's size (brcmf_chip_socram_ramsize): its banks, from its
+   CORE_INFO (0x00); before revision 8 (or the 12th) a bank size and a
+   last smaller one, after it each bank's (BANKIDX 0x10, BANKINFO 0x40) */
+static unsigned int socram_size(struct core * c)
+{
+  unsigned int info = rd(c->base), nb, size = 0, i, bank, lss;
+  if (c->rev <= 7 || c->rev == 12) {
+    nb = (info >> 4) & 0xF;
+    lss = (info >> 20) & 0xF;
+    if (lss) nb--;
+    size = nb * (1u << ((info & 0xF) + 14));
+    if (lss) size += 1u << ((lss - 1) + 14);
+    return size;
+  }
+  nb = (info & (c->rev >= 23 ? 0x1F0 : 0xF0)) >> 4;
+  for (i = 0; i < nb; i++) {
+    wr(c->base + 0x10, i);
+    bank = rd(c->base + 0x40);
+    size += ((bank & 0x7F) + 1) * 8192;
+  }
+  return size;
+}
+
 /* ---- the files ---- */
 
 static unsigned char * load(const char * name, long * len)
@@ -216,14 +254,18 @@ static unsigned char * load(const char * name, long * len)
   long n;
   int tries;
   snprintf(path, sizeof path, WIFI_DIR "%s", name);
-  for (tries = 0; tries < 30 && !(f = fopen(path, "rb")); tries++)
-    mynos_sleep(1000000);              /* (/disk comes up after us) */
+  for (tries = 0; tries < 90 && !(f = fopen(path, "rb")); tries++)
+    mynos_sleep(1000000);              /* (/home/user comes up after us: on a Zero 2 W late) */
   if (!f) return NULL;
   fseek(f, 0, SEEK_END);
   n = ftell(f);
   fseek(f, 0, SEEK_SET);
   b = malloc((size_t)n + 8);
-  if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+  if (b && fread(b, 1, (size_t)n, f) != (size_t)n) {
+    mynos_log("wifid: %s: %ld bytes, not read\n", path, n);
+    free(b);
+    b = NULL;
+  }
   fclose(f);
   if (b) memset(b + n, 0, 8);
   *len = n;
@@ -282,6 +324,11 @@ static int seen_ctl, seen_ev, seen_data, seen_other, seen_ids[4][3];
 static void on_event(const unsigned char * p, int len);
 static int handle_frames(int want_id, unsigned char * out, int max, int * status);
 static void rx_frame(const unsigned char * eth, int n);
+static void trace_frame(char dir, const unsigned char * eth, int n);
+static void trace_dump(void);
+#define TRACE_N 48
+static struct { long ms; char dir; unsigned char d[42]; int n; } trace[TRACE_N];
+static int trace_at, trace_count;
 
 /* EAPOL frames received, handled after the frames' loop (their replies
    and the keys go out through frame[]) */
@@ -422,8 +469,10 @@ static int handle_frames(int want_id, unsigned char * out, int max, int * status
           memcpy(eapol[neapol], eth, (size_t)n);
           eapol_len[neapol++] = n;
         }
-      } else
+      } else {
+        trace_frame('r', eth, n);
         rx_frame(eth, n);              /* to netd */
+      }
     } else {
       if (seen_other++ < 3)
         mynos_log("wifid: a frame on channel %d, %d bytes (flags %02x)\n", ch, len, frame[5]);
@@ -514,6 +563,29 @@ static int set_var(const char * name, const void * value, int len)
   return dcmd(C_SET_VAR, 1, b, n + len, dummy, 0) < 0 ? -1 : 0;
 }
 
+/* the firmware's keep-alive (mkeep_alive, as Broadcom's own driver,
+   bcmdhd, sets it): a null data frame to the access point every 20 s.
+   Without it an idle MyNOS sent nothing, and an access point that drops
+   the stations silent for a minute deauthenticated it every 64 s
+   (mynos-lm9z.16). Kept by the firmware across associations; set once */
+static int set_var(const char * name, const void * value, int len);
+static void keep_alive(void)
+{
+  static int done;
+  unsigned char k[12];
+  if (done) return;
+  done = 1;
+  memset(k, 0, sizeof k);
+  k[0] = 1;                            /* version */
+  k[2] = 11;                           /* the fixed part's length */
+  put32(k + 4, 20000);                 /* period, ms */
+  /* len_bytes 0 (k[8], k[9]): a null data frame; keep_alive_id 0 (k[10]) */
+  if (set_var("mkeep_alive", k, 11) < 0)
+    mynos_log("wifid: the firmware's keep-alive refused\n");
+  else
+    mynos_log("wifid: the firmware's keep-alive: a null frame every 20 s\n");
+}
+
 static int set_int(unsigned int cmd, int v)
 {
   unsigned char b[4], dummy[4];
@@ -544,6 +616,12 @@ static unsigned int be32(const unsigned char * p)
 struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group; };
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
+static int assoc_ie_asked;              /* the association's RSN element asked (assoc_rsn) */
+/* the network remembered is wanted (at the start, wifi on, a join that
+   worked): while not connected, joined again every 20 s (retry_join);
+   wifi disconnect and wifi off say it is not */
+static int want_join;
+static long next_join;
 /* the last join's outcome: E_SET_SSID's status (-1 none yet), the reason
    of the last deauthentication or disassociation (0 none) */
 static int ssid_status = -1, last_reason;
@@ -594,6 +672,31 @@ static long secs(void)
   return (long)(t.tv_sec - t0.tv_sec);
 }
 
+/* the bus at 50 MHz (mynos-lm9z.14), and its way back: a wifid that
+   ends while it is on (a firmware that did not start, a network never
+   joined, transfers failing) leaves HS_FAILED and ends with an error;
+   init starts it again, and that one stays at 25 MHz. netd finds the new
+   wifid's ports (wifinet.c) */
+#define HS_FAILED "/tmp/wifid.25mhz"
+static int hs_on;
+static long hs_since;
+static unsigned long hs_errors;
+
+static void hs_fallback(const char * why)
+{
+  FILE * f;
+  if (!hs_on) return;
+  hs_on = 0;
+  mynos_log("wifid: %s at 50 MHz: ending, to start again at 25 MHz\n", why);
+  if ((f = fopen(HS_FAILED, "w")) != NULL) fclose(f);
+  _exit(1);
+}
+
+static void hs_atexit(void)
+{
+  hs_fallback("ended");
+}
+
 static void on_event(const unsigned char * p, int len)
 {
   const unsigned char * eth, * ev;
@@ -620,7 +723,11 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_LINK:
     link_up = flags & 1;
-    mynos_log("wifid: [%lds] link %s (reason %u)\n", secs(), link_up ? "up" : "down", reason);
+    if (link_up) assoc_ie_asked = 0;   /* (a new association: its element asked again) */
+    /* (the event's address, at 24: the access point's, which of a
+       network's several the firmware chose) */
+    mynos_log("wifid: [%lds] link %s (reason %u, %02x:%02x:%02x:%02x:%02x:%02x)\n", secs(),
+              link_up ? "up" : "down", reason, ev[24], ev[25], ev[26], ev[27], ev[28], ev[29]);
     if (!link_up) keyed = 0;
     break;
   case E_PSK_SUP:
@@ -628,6 +735,7 @@ static void on_event(const unsigned char * p, int len)
     break;
   case E_DEAUTH: case E_DEAUTH_IND: case E_DISASSOC: case E_DISASSOC_IND:
     mynos_log("wifid: [%lds] disconnected (event %u, reason %u)\n", secs(), type, reason);
+    if (trace_count) { mynos_log("wifid: the last 20 s of frames:\n"); trace_dump(); trace_count = 0; }
     last_reason = (int)reason;
     break;
   case E_AUTH: case E_ASSOC:
@@ -648,6 +756,7 @@ static int send_data(const unsigned char * eth, int n)
   if (n > FRAME - 64) return -1;
   p[0] = 0x20; p[1] = 0; p[2] = 0; p[3] = 0;
   memcpy(p + 4, eth, (size_t)n);
+  trace_frame('s', eth, n);
   return send_frame(2, 4 + n);
 }
 
@@ -666,6 +775,31 @@ static int set_key(int index, const unsigned char * key, int len, const unsigned
   return set_var("wsec_key", k, sizeof k);
 }
 
+/* the RSN element of the association just made, as the firmware sent
+   it (brcmfmac's brcmf_get_assoc_ies: "assoc_info", the request's IEs'
+   length, then "assoc_req_ies"), for message 2 (wpa_assoc_ie); logged,
+   once an association (assoc_ie_asked: above) */
+static void assoc_rsn(void)
+{
+  unsigned char info[512], ies[512];
+  int n, i;
+  assoc_ie_asked = 1;
+  /* (the firmware's wl_assoc_info is longer than its two lengths: asked
+     with a short buffer it answers -14, too short; brcmfmac asks 512) */
+  if (get_var("assoc_info", info, sizeof info) < 0) return;
+  n = (int)(info[0] | info[1] << 8 | info[2] << 16 | (unsigned int)info[3] << 24);
+  if (n <= 0 || n > (int)sizeof ies || get_var("assoc_req_ies", ies, n) < 0) return;
+  for (i = 0; i + 2 <= n && i + 2 + ies[i + 1] <= n; i += 2 + ies[i + 1])
+    if (ies[i] == 0x30) {
+      char hex[3 * 64 + 1];
+      int j, l = 2 + ies[i + 1];
+      for (j = 0; j < l && j < 64; j++) snprintf(hex + 3 * j, 4, " %02x", ies[i + j]);
+      mynos_log("wifid: the association's RSN element:%s\n", hex);
+      wpa_assoc_ie(ies + i, l);
+      return;
+    }
+}
+
 static void handle_eapol(void)
 {
   static unsigned char reply[300], f[600];
@@ -680,6 +814,7 @@ static void handle_eapol(void)
     }
     neapol--;
     memset(&k, 0, sizeof k);
+    if (!assoc_ie_asked) assoc_rsn();
     r = wpa_eapol(f, fl, reply, &n, &k);
     if (r & WPA_REPLY) send_data(reply, n);
     {
@@ -771,7 +906,7 @@ static void scan(int log)
               bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open");
 }
 
-/* /disk/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
+/* /etc/secrets/wifi.env: SSID=, PASSPHRASE=, COUNTRY= (each line's value to its
    end, as written); ENABLED=0: the Wi-Fi turned off (wifi off, the Wi-Fi
    window: no network joined, scans refused; the radio stays powered) */
 static char env_ssid[33], env_pass[65], env_country[3];
@@ -781,7 +916,7 @@ static char cur_ssid[33];
 
 static void read_env(void)
 {
-  FILE * f = fopen("/disk/wifi.env", "r");
+  FILE * f = fopen("/etc/secrets/wifi.env", "r");
   char line[160];
   if (!f) return;
   while (fgets(line, sizeof line, f)) {
@@ -800,8 +935,8 @@ static void read_env(void)
 /* the network joined, remembered for the next start (wifi/1's join) */
 static void write_env(void)
 {
-  FILE * f = fopen("/disk/wifi.env", "w");
-  if (!f) { mynos_log("wifid: /disk/wifi.env not written\n"); return; }
+  FILE * f = fopen("/etc/secrets/wifi.env", "w");
+  if (!f) { mynos_log("wifid: /etc/secrets/wifi.env not written\n"); return; }
   fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
   if (env_country[0]) fprintf(f, "COUNTRY=%s\n", env_country);
   if (!enabled) fprintf(f, "ENABLED=0\n");
@@ -844,6 +979,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   memset(s, 0, sizeof s);
   put32(s, (unsigned int)n);
   memcpy(s + 4, ssid, (size_t)n);
+  keep_alive();
   mynos_log("wifid: joining \"%s\" (%s)\n", ssid, *pass ? "WPA2" : "open");
   snprintf(cur_ssid, sizeof cur_ssid, "%s", ssid);
   ssid_status = -1;
@@ -917,9 +1053,9 @@ static void leave(void)
    first, one line a name: its name, channel, signal in dBm, security 0
    open, 1 another than WPA2, 2 WPA2), 6 join (a name and a passphrase,
    "" an open network: left, the other network; joined, it is
-   remembered in /disk/wifi.env), 7 disconnect, 8 the Wi-Fi turned on
+   remembered in /etc/secrets/wifi.env), 7 disconnect, 8 the Wi-Fi turned on
    (1: the network remembered joined again) or off (0: left, nothing
-   joined until on; ENABLED=0 in /disk/wifi.env), its state back; and 2,
+   joined until on; ENABLED=0 in /etc/secrets/wifi.env), its state back; and 2,
    4 and 8 with -1 (asked) as on "wifi". The main thread does them (an
    operation handed over under qlock), one at a time. */
 
@@ -960,6 +1096,50 @@ static int fq_get(struct fq * q, unsigned char * d)
   q->head = (q->head + 1) % QLEN;
   q->n--;
   return n;
+}
+
+/* the last frames in and out, logged when the access point drops the
+   link (mynos-lm9z.16: every 64 s, while idle): what it sent us, and
+   what we answered */
+static long msecs(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+static void trace_frame(char dir, const unsigned char * eth, int n)
+{
+  int i = trace_at;
+  trace[i].ms = msecs();
+  trace[i].dir = dir;
+  trace[i].n = n;
+  memcpy(trace[i].d, eth, (size_t)(n < 42 ? n : 42));
+  trace_at = (trace_at + 1) % TRACE_N;
+  if (trace_count < TRACE_N) trace_count++;
+}
+static void trace_dump(void)
+{
+  long now = msecs();
+  int k;
+  for (k = trace_count; k > 0; k--) {
+    int i = (trace_at - k + TRACE_N) % TRACE_N;
+    const unsigned char * d = trace[i].d;
+    int t = trace[i].n >= 14 ? d[12] << 8 | d[13] : 0;
+    char what[96];
+    if (now - trace[i].ms > 20000) continue;
+    if (t == 0x0806 && trace[i].n >= 42)
+      snprintf(what, sizeof what, "ARP %s %d.%d.%d.%d -> %d.%d.%d.%d",
+               d[21] == 1 ? "who-has" : d[21] == 2 ? "is-at" : "?",
+               d[28], d[29], d[30], d[31], d[38], d[39], d[40], d[41]);
+    else if (t == 0x0800 && trace[i].n >= 34)
+      snprintf(what, sizeof what, "IPv4 proto %d %d.%d.%d.%d -> %d.%d.%d.%d",
+               d[23], d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33]);
+    else
+      snprintf(what, sizeof what, "type %04x", t);
+    mynos_log("wifid:   %+6ld ms %s %02x:%02x:%02x:%02x:%02x:%02x %d bytes %s\n",
+              trace[i].ms - now, trace[i].dir == 'r' ? "in " : "out",
+              d[0], d[1], d[2], d[3], d[4], d[5], trace[i].n, what);
+  }
 }
 
 static void rx_frame(const unsigned char * eth, int n)
@@ -1070,7 +1250,7 @@ static int operate(int what, const char * ssid, const char * pass, char * err, i
 }
 
 /* a name for a network: 1 to 32 bytes, no control characters (it is a
-   line of /disk/wifi.env); a WPA2 passphrase: 8 to 63 printable ASCII
+   line of /etc/secrets/wifi.env); a WPA2 passphrase: 8 to 63 printable ASCII
    characters, or none */
 static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned int hi, int ascii)
 {
@@ -1201,8 +1381,11 @@ static void do_operation(void)
       mynos_log("wifid: the Wi-Fi turned on\n");
       if (env_ssid[0] && join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
       err[0] = 0;
+      want_join = env_ssid[0] != 0;
+      next_join = secs() + 20;
     }
   } else if (what == OP_OFF) {
+    want_join = 0;
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
@@ -1214,12 +1397,14 @@ static void do_operation(void)
     }
   } else if (what == OP_SCAN) scan(0);
   else {
+    want_join = 0;                       /* (disconnect; a join says again below) */
     leave();
     pthread_mutex_lock(&qlock);
     cur_rssi = 0;
     pthread_mutex_unlock(&qlock);
     if (what == OP_JOIN) {
       r = join(ssid, pass, err, sizeof err);
+      if (r == 0) { want_join = 1; next_join = secs() + 20; }
       if (r == 0 && (strcmp(env_ssid, ssid) || strcmp(env_pass, pass))) {
         snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
         snprintf(env_pass, sizeof env_pass, "%s", pass);
@@ -1265,6 +1450,33 @@ static void service_loop(void)
     if (neapol) handle_eapol();
     send_queued();
     do_operation();
+    /* at 50 MHz: back to 25 if the network remembered is not joined in
+       four minutes (once joined, no more; this Pi's router held a
+       rebooted Pi's old connection over 90 s), or 20 transfers fail in
+       10 s */
+    if (hs_on) {
+      static long hs_check;
+      static int hs_joined;
+      if (CONNECTED()) hs_joined = 1;
+      if (!hs_joined && enabled && env_ssid[0] && secs() - hs_since > 240)
+        hs_fallback("the network not joined in 4 minutes");
+      if (secs() - hs_check >= 10) {
+        if (sdio_errors - hs_errors > 20) hs_fallback("over 20 SDIO errors in 10 s");
+        hs_errors = sdio_errors;
+        hs_check = secs();
+      }
+    }
+    /* the network remembered, not connected (the start's tries refused,
+       an access point that dropped us, rebooted): joined again every
+       20 s, as wpa_supplicant goes on trying (the Pi 500's router held
+       its previous connection more than 90 s after a reboot) */
+    if (want_join && enabled && env_ssid[0] && !CONNECTED() && secs() >= next_join) {
+      char err[96];
+      mynos_log("wifid: \"%s\" not connected: joining it again\n", env_ssid);
+      leave();
+      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      next_join = secs() + 20;
+    }
     deadline(&t, 5);
     pthread_mutex_lock(&qlock);
     if (!txq.n && op == OP_NONE) pthread_cond_timedwait(&work, &qlock, &t);
@@ -1274,7 +1486,9 @@ static void service_loop(void)
 
 /* ---- the board ---- */
 
-/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4 */
+/* the board's revision code's type: 0x11 a Pi 4 B, 0x13 a 400, 0x14 a CM4;
+   0x17 a Pi 5, 0x18 a CM5, 0x19 a 500 (their CYW43455 the same, on the
+   BCM2712's SDIO2: sdio.c) */
 static int board_type(void)
 {
   unsigned int rev;
@@ -1291,9 +1505,12 @@ int main(void)
   unsigned char * fw, * txt, * nv, check[64];
   char name[64], ver[256];
   const char * chip;
-  struct core * arm, * d11;
-  if (type != 0x11 && type != 0x13 && type != 0x14) {
-    mynos_log("wifid: not a Raspberry Pi 4, 400 or CM4: no Wi-Fi driven\n");
+  struct core * arm, * d11, * socram = NULL;
+  int cm3 = 0;
+  if (type == 0x12) sdio_bcm2837 = 1;  /* a Zero 2 W (mynos-b66o.4) */
+  else if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
+           type != 0x19) {
+    mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500, CM5 or Zero 2 W: no Wi-Fi driven\n");
     return 0;                          /* by choice: init does not start it again */
   }
   /* (the device tree's word: QEMU's raspi4b, whose firmware gives none,
@@ -1314,18 +1531,51 @@ int main(void)
   sdio_byte(1, SB_CHIPCLKCSR, CLK_FORCE_HW_OFF | CLK_FORCE_ALP);
   sdio_byte(1, SB_PULLUP, 0);
   id = rd(CHIPCOMMON);
+  /* the firmware by chip and revision, as the files' names in
+     RPi-Distro's firmware-nonfree say for each board: a Zero 2 W's 43430
+     of revision 1 ("43430") runs 43436s's, of a later one ("43430b0")
+     43436's, as a 43436 (0xA9AC) does */
   chip = (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 9 ? "43456" :
-         (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 6 ? "43455" : NULL;
+         (id & 0xFFFF) == 0x4345 && ((id >> 16) & 0xF) == 6 ? "43455" :
+         (id & 0xFFFF) == 0xA9A6 && ((id >> 16) & 0xF) == 1 ? "43436s" :
+         (id & 0xFFFF) == 0xA9A6 && ((id >> 16) & 0xF) >= 2 ? "43436" :
+         (id & 0xFFFF) == 0xA9AC ? "43436" : NULL;
   mynos_log("wifid: chip %04x revision %u (%s)\n", id & 0xFFFF, (id >> 16) & 0xF,
             chip ? chip : "not known");
   if (!chip) return 0;
+  /* the bus at 50 MHz where it can be (a Pi 5's): kept if the chip's id
+     and capabilities read the same, else back at 25 (mynos-lm9z.14) */
+  if (access(HS_FAILED, F_OK) == 0)
+    mynos_log("wifid: SDIO at 25 MHz (50 failed before: %s)\n", HS_FAILED);
+  else {
+    unsigned int caps = rd(CHIPCOMMON + 4), id2 = 0, caps2 = 0;
+    int hs = sdio_high_speed(1);
+    if (hs > 0 && bp_read32(CHIPCOMMON, &id2) == 0 && id2 == id &&
+        bp_read32(CHIPCOMMON + 4, &caps2) == 0 && caps2 == caps) {
+      mynos_log("wifid: SDIO at 50 MHz (high speed)\n");
+      hs_on = 1;
+      hs_since = secs();
+      hs_errors = sdio_errors;
+      atexit(hs_atexit);
+    } else if (hs != 0) {
+      sdio_high_speed(0);
+      mynos_log("wifid: SDIO at 50 MHz failed (%08x %08x, %08x %08x): 25 MHz\n",
+                id2, id, caps2, caps);
+    }
+  }
   erom_scan();
   arm = core(CORE_CR4);
+  if (!arm && (arm = core(CORE_CM3)) != NULL) {   /* a Cortex-M3: its RAM at 0 */
+    cm3 = 1;
+    socram = core(CORE_SOCRAM);
+    rambase = 0;
+  }
   d11 = core(CORE_D11);
   sdc = core(CORE_SDIO);
-  mynos_log("wifid: %d cores; ARM %08x, 802.11 %08x, SDIO %08x\n", ncores,
-            arm ? arm->base : 0, d11 ? d11->base : 0, sdc ? sdc->base : 0);
-  if (!arm || !d11 || !sdc) return 0;
+  mynos_log("wifid: %d cores; ARM %s %08x, 802.11 %08x, SDIO %08x%s\n", ncores,
+            cm3 ? "Cortex-M3" : "Cortex-R4", arm ? arm->base : 0, d11 ? d11->base : 0,
+            sdc ? sdc->base : 0, cm3 && !socram ? ", no SOCRAM" : "");
+  if (!arm || !d11 || !sdc || (cm3 && !socram)) return 0;
   /* the files */
   snprintf(name, sizeof name, "brcmfmac%s-sdio.bin", chip);
   fw = load(name, &fwlen);
@@ -1337,10 +1587,24 @@ int main(void)
   }
   nv = nvram(txt, txtlen, &nvlen);
   if (!nv) return 0;
-  /* the ARM halted, the 802.11 core reset; the firmware, the NVRAM */
-  core_reset(arm, rd(arm->wrap + 0x408) & CR4_CPUHALT, CR4_CPUHALT, CR4_CPUHALT);
-  core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
-  ramsize = ram_size(arm);
+  /* the ARM halted, the 802.11 core reset; the firmware, the NVRAM.
+     A Cortex-M3 (brcmf_chip_cm3_set_passive): disabled, and the SOCRAM
+     reset, its bank 3's remap off on a 43430 */
+  if (cm3) {
+    core_disable(arm, 0, 0);
+    core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
+    core_reset(socram, 0, 0, 0);
+    if ((id & 0xFFFF) == 0xA9A6) {
+      wr(socram->base + 0x10, 3);      /* BANKIDX */
+      wr(socram->base + 0x44, 0);      /* BANKPDA */
+    }
+    ramsize = socram_size(socram);
+    mynos_log("wifid: SOCRAM revision %u\n", socram->rev);
+  } else {
+    core_reset(arm, rd(arm->wrap + 0x408) & CR4_CPUHALT, CR4_CPUHALT, CR4_CPUHALT);
+    core_reset(d11, D11_PHYRESET | D11_PHYCLOCKEN, D11_PHYCLOCKEN, D11_PHYCLOCKEN);
+    ramsize = ram_size(arm);
+  }
   mynos_log("wifid: RAM %u KB at %06x; firmware %ld bytes, NVRAM %d\n", ramsize / 1024,
             rambase, fwlen, nvlen);
   if (ramsize < (unsigned int)fwlen + (unsigned int)nvlen) return 0;
@@ -1353,11 +1617,18 @@ int main(void)
     mynos_log("wifid: the firmware read back differs\n");
     return 0;
   }
-  /* the ARM released at the firmware's reset vector */
+  /* the ARM released at the firmware's reset vector; a Cortex-M3 starts
+     from its RAM's first word, the firmware's own (brcmf_chip_cm3_set_active:
+     the SOCRAM up, no vector written) */
   rstvec = get32(fw);
   wr(sdc->base + SDIO_INTSTATUS, 0xFFFFFFFF);
-  wr(0, rstvec);
-  core_reset(arm, CR4_CPUHALT, 0, 0);
+  if (cm3) {
+    if (!core_up(socram)) { mynos_log("wifid: the SOCRAM down after its reset\n"); return 0; }
+    core_reset(arm, 0, 0, 0);
+  } else {
+    wr(0, rstvec);
+    core_reset(arm, CR4_CPUHALT, 0, 0);
+  }
   /* the fast clock, function 2 */
   sdio_byte(1, SB_CHIPCLKCSR, CLK_HT_AVAIL_REQ);
   for (i = 0; i < 2000; i++) {
@@ -1417,14 +1688,31 @@ int main(void)
   }
   start_services();
   if (!enabled)
-    mynos_log("wifid: the Wi-Fi is off (/disk/wifi.env's ENABLED=0; wifi on)\n");
+    mynos_log("wifid: the Wi-Fi is off (/etc/secrets/wifi.env's ENABLED=0; wifi on)\n");
   else {
     scan(1);
     if (env_ssid[0]) {
       char err[96];
-      if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
+      int tries;
+      /* the network remembered: as wifi connect joins it (leave first),
+         again if refused, for a minute and a half. After a reboot an
+         access point may still hold this Pi's previous connection (it
+         was not ended: the power cut, the system restarted): it drops
+         the new one after the handshake's message 2 ("the previous
+         authentication no longer valid", reason 2) until it lets the
+         old one go, some 30 s on the Pi 500's network; a passphrase
+         that is wrong is refused as long */
+      mynos_log("wifid: /etc/secrets/wifi.env: \"%s\", a passphrase of %d characters\n",
+                env_ssid, (int)strlen(env_pass));
+      for (tries = 0; tries < 6; tries++) {
+        if (tries) { leave(); mynos_sleep(3000000); }
+        if (join(env_ssid, env_pass, err, sizeof err) == 0) break;
+        mynos_log("wifid: %s\n", err);
+      }
+      want_join = 1;                     /* (then every 20 s, service_loop) */
+      next_join = secs() + 20;
     } else
-      mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /disk/wifi.env: "
+      mynos_log("wifid: no network to join (wifi connect NAME PASSPHRASE, or /etc/secrets/wifi.env: "
                 "SSID=, PASSPHRASE=, COUNTRY=)\n");
   }
   service_loop();

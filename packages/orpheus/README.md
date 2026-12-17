@@ -5,9 +5,9 @@ whose songs moved stones and trees, and who went down to the underworld
 for Eurydice.
 
     pkg install orpheus
-    orpheus                      the media of /disk, to choose from (none
+    orpheus                      the media of /home/user, to choose from (none
                                  there: the package's sample)
-    orpheus /disk/Music          a folder's media
+    orpheus /home/user/Music          a folder's media
     orpheus song.mp3             a file, playing (its folder the list)
     orpheus party.m3u            a playlist, from its first
 
@@ -42,8 +42,14 @@ shares. mediad holds only a window of a long file, and says where it
 wants the bytes next (a seek, an index at the file's end): files of any
 length play, and seek.
 
+Where the display controller can show a video itself (a Raspberry Pi 5,
+from MyNOS 2.1: displayd's video layers), Orpheus asks for a layer over
+its picture and mediad sends it the pictures as decoded: the controller
+scales them and turns them into colours, and Orpheus draws only its
+controls. Elsewhere, or on an older system, the ring, as before.
+
 ## The sample
 
 `samples/the-minotaur-has-come-home.mp3`, "The Minotaur Has Come Home", by
 mixedupacidjazz301, MyNOS's owner, who gives it with Orpheus: what Orpheus
-opens when `/disk` has no media.
+opens when `/home/user` has no media.

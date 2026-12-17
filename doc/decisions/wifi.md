@@ -20,6 +20,16 @@ wants the Wi-Fi.
   (a Cortex-R4) runs the 802.11 stack, scanning, joining and WPA2; the
   host loads its firmware and exchanges commands, events and Ethernet
   frames with it.
+- **A Zero 2 W's** (mynos-b66o.4, 2026-12-11): a CYW43436 or 43436s, chip
+  id 0xA9A6 (revision 1: 43436s's firmware; 2 and later, "43430b0":
+  43436's) or 0xA9AC, as RPi-Distro's firmware-nonfree names them per
+  board. Its ARM is a Cortex-M3 with its RAM (SOCRAM, 512 KB) at 0:
+  brcmfmac's CM3 sequence (the ARM disabled, the SOCRAM reset, its bank
+  3's remap off; started with no vector written). The same Arasan in the
+  BCM2837 (0x3F300000, free: the SD card is on the SDHOST), the
+  BCM2835's pulls, WL_ON the processor's GPIO 41 and the 32 kHz clock on
+  GPIO 43 (both left set by the firmware: the chip turned off and on
+  again). The same protocol from there: WPA2, DHCP, on the board.
 - **The bus**: SDIO, 4 data lines, on the BCM2711's first SDHCI, Arasan's
   (`mmcnr`, 0xFE300000, the one a Pi 3's SD card uses), wired by GPIO
   34-39 (function ALT3, CMD and DAT0-3 pulled up). The SD card is on the

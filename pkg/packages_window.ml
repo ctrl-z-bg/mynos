@@ -1,6 +1,6 @@
 (* Packages: the graphical session's window on pkg (mynos-vcd,
    doc/decisions/packages.md). It reads the index and the installed
-   packages itself (module Pkgdb), and runs pkg (/pkg.byte) as a process
+   packages itself (module Pkgdb), and runs pkg (/bin/pkg.byte) as a process
    for what changes them: Update index, Install, Remove, Optimize (native
    code, where the card has the compiler) and back. The window keeps
    drawing while pkg works, and shows pkg's output as it comes, and a
@@ -77,8 +77,9 @@ let reload st =
       (n, ((match manifest n with Some m -> m.progs <> [] | None -> false), native n)))
       st.installed
 
-(* pkg optimize's compiler, on a Raspberry Pi's card made with TOOLCHAIN=1 *)
-let can_optimize = Sys.file_exists "/disk/ocaml/bin/ocamlopt"
+(* pkg optimize's compiler (the package ocamlopt's, or a card's), looked
+   at each time: installed meanwhile, from this window too *)
+let can_optimize () = Pkgdb.ocamlopt () <> None
 
 (* a program to run: its native code if pkg optimize made it *)
 let program p =
@@ -175,7 +176,7 @@ let start st what args =
       @ [ "MYNOS_STDIN=" ^ inp; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out;
           progress_env ^ "=" ^ progress ]) in
   st.output <- []; st.verdict <- None; st.download <- None;
-  match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/pkg.byte" :: args)) with
+  match Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: "/bin/pkg.byte" :: args)) with
   | pid -> st.job <- Some { pid; out; what; progress }
   | exception Mynos.Error (_, code) ->
     st.verdict <- Some (false, "cannot start pkg: " ^ Mynos.error_name code)
@@ -283,7 +284,7 @@ let details ui st x =
        | Some _, Some _ when newer -> [ "Upgrade", `Install ]
        | _ -> [])
       @ (if run <> [] then [ "Run", `Run ] else [])
-      @ (if inst <> None && has_progs && can_optimize then
+      @ (if inst <> None && has_progs && can_optimize () then
            [ (if is_native then "Bytecode" else "Optimize"), `Optimize ] else [])
       @ (if inst <> None then [ "Remove", `Remove ] else []) in
     List.iteri (fun i (label, act) ->

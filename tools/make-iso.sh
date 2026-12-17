@@ -2,7 +2,7 @@
 # A bootable ISO of MyNOS (mynos-sc9): GRUB for PC BIOS, the kernel, and
 # the modules in the order tools/run-demo.sh gives them (the runtime, the
 # registry, memrofs, the system RAM disk). Build first (tools/build-all.sh).
-# Beside it, a clean disk for /disk, made anew every time with
+# Beside it, a clean disk for /home/user, made anew every time with
 # system/Makefile's recipe (an empty FAT32 and a README): never the
 # developer's system/disk.img, which holds llm.env and their files.
 # Both go to tmp/ (not kept by git).

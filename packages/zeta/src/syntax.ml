@@ -266,6 +266,7 @@ and ddesc =
   | Song of string * (char * string) list * (string * expr option) list   (* mml a: "…", once, volume n *)
   | Wave of string * expr * (string * expr option) list  (* wave W = [32 samples] | saw … [decay n] *)
   | Sfx of string * (string * expr option) list          (* tone volume […] period […] noise *)
+  | Cheat of string * (string * expr option) list        (* cheat "Many lives": lives = 255, …: None asked (ask) *)
   | When of string list * decl list * decl list          (* when zx48: … else: … *)
   | Use of string                                        (* use "../common": its folder's files *)
   | Map of world                                         (* map M = txt "f.txt" tiles T: legend *)
@@ -1078,7 +1079,7 @@ let rec decl ?(at = 0) src =
         | Some (TName w) ->
           advance st;
           (match peek st with
-           | Some (TInt _) | Some (TOp "(") -> options ((w, Some (expr st)) :: acc)
+           | Some (TInt _) | Some (TOp "(") | Some (TStr _) -> options ((w, Some (expr st)) :: acc)
            | _ -> options ((w, None) :: acc))
         | Some t -> err no "%s is not expected here" (show t) in
       mk (Game (title, ts, options []))
@@ -1106,6 +1107,22 @@ let rec decl ?(at = 0) src =
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
       mk (Const (ns, t, vs))
+    | TName "cheat" :: _ ->
+      (* cheat "what it does": VAR = VALUE, …: the emulator's poke screen
+         (zt build writes them, GAME.pok beside the image); VAR = ask:
+         the player gives the value *)
+      advance st;
+      let title = match next st with TStr s -> s | t -> err no "cheat \"what it does\": VAR = VALUE, …, not %s" (show t) in
+      expect st ":";
+      let rec sets acc =
+        let n = name st in
+        expect st "=";
+        let v = if is_name st "ask" then (advance st; None) else Some (expr st) in
+        let acc = (n, v) :: acc in
+        if is_op st "," then (advance st; sets acc) else List.rev acc in
+      let s = sets [] in
+      finish st;
+      mk (Cheat (title, s))
     | TName "var" :: _ ->
       advance st;
       let n = name st in
@@ -1155,7 +1172,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None | Some (TOp ":") -> List.rev acc
-        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" as w)) -> advance st; options ((w, None) :: acc)
+        | Some (TName ("mirror" | "shared" | "overlap" | "nomask" | "runs" as w)) -> advance st; options ((w, None) :: acc)
         (* turn [N]: N quarter turns clockwise (1 without N) *)
         | Some (TName "turn") ->
           advance st;
@@ -1294,7 +1311,7 @@ let rec decl ?(at = 0) src =
       let rec options acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName "once") -> advance st; options (("once", None) :: acc)   (* (a flag: iso's pictures stored once) *)
+        | Some (TName ("once" | "flip" as k)) -> advance st; options ((k, None) :: acc)   (* (flags: iso's pictures stored once; a two-part figure's mirrors flipped as composed) *)
         | Some (TName w) -> advance st; let e = expr st in options ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let wopts = options [] in
@@ -1353,9 +1370,10 @@ let rec decl ?(at = 0) src =
            | TStr t -> parts ((c.[0], t) :: acc) opts
            | t -> err no "%s: the channel's MML in quotes, not %s" c (show t))
         | Some (TName "once") -> advance st; parts acc (("once", None) :: opts)
+        | Some (TName "packed") -> advance st; parts acc (("packed", None) :: opts)   (* (the 128K's: ZX0) *)
         | Some (TName w) -> advance st; let e = expr st in parts acc ((w, Some e) :: opts)
         | Some t -> err no "%s is not expected in a song" (show t) in
-      (* or: song NAME = mml "f.mml" [once] [volume n] (msxdsl's Song.from_file) *)
+      (* or: song NAME = mml "f.mml" [once] [volume n] [packed] (msxdsl's Song.from_file) *)
       let file = match peek st with Some (TStr f) -> advance st; [ ('f', f) ] | _ -> [] in
       let p, opts = parts file [] in
       if file <> [] && List.length p > 1 then err no "song %s = mml \"%s\": the channels are in the file" n (snd (List.hd file));
@@ -1383,6 +1401,13 @@ let rec decl ?(at = 0) src =
         | [ TName "names"; TStr s ] -> [ "names", Some { e = Str s; at = no } ]
         | _ -> err no "sfx %s = afb \"f.afb\" [names \"a b c\"] [bank auto]" n in
       mk (Sfx (n, ("afb", Some { e = Str path; at = no }) :: names))
+    | TName "sfx" :: TName n :: TOp "=" :: TName src :: TName "from" :: rest ->
+      (* sfx NAME = S from K: S's own steps from its K-th to its end, in
+         S's bytes (none of its own) *)
+      let st = { toks = rest; no } in
+      let k = expr st in
+      (match peek st with None -> () | Some t -> err no "%s is not expected: sfx %s = %s from K" (show t) n src);
+      mk (Sfx (n, [ "from", Some { e = Name src; at = no }; "step", Some k ]))
     | TName "sfx" :: TName n :: TOp "=" :: TName kind :: _ when kind <> "tone" ->
       (* another machine's kind: kept for the check to refuse if chosen *)
       mk (Sfx (n, [ "kind " ^ kind, None ]))
@@ -1391,7 +1416,11 @@ let rec decl ?(at = 0) src =
       let rec opts acc =
         match peek st with
         | None -> List.rev acc
-        | Some (TName "noise") -> advance st; opts (("noise", None) :: acc)
+        (* noise [ … ]: a noise period a step, with the tone's (mixed) *)
+        | Some (TName "noise") -> advance st;
+          (match peek st with
+           | Some (TOp "[") -> let e = expr st in opts (("noise", Some e) :: acc)
+           | _ -> opts (("noise", None) :: acc))
         | Some (TName w) -> advance st; let e = expr st in opts ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected in an sfx" (show t) in
       mk (Sfx (n, opts []))

@@ -49,8 +49,8 @@ if [ ! -f $deps/lib/libvorbis.a ]; then
 fi
 
 # ---- ScummVM: the SDL backend, the freeware games' engines and SCUMM ----
-# Its data (the engines' files) is read from /disk/scummvm/data, which
-# try.sh fills; saved games and scummvm.ini go under $HOME (sh: /disk).
+# Its data (the engines' files) is read from /home/user/scummvm/data, which
+# try.sh fills; saved games and scummvm.ini go under $HOME (sh: /home/user).
 engines=scumm,scumm_7_8,sky,queen,lure,drascula,dreamweb,cge,cge2
 # (configured on another SDL, the one this script built before ports/sdl:
 # again)
@@ -58,7 +58,7 @@ engines=scumm,scumm_7_8,sky,queen,lure,drascula,dreamweb,cge,cge2
 if [ ! -f $sv/config.mk ] || [ ! -f $sv/.mynos-configured ]; then
   (cd $sv && LDFLAGS="$ldflags" CXXFLAGS="-O2" ./configure --host=$t --backend=sdl \
      --enable-static --with-sdl-prefix=$inst \
-     --prefix=/disk/scummvm --datadir=/disk/scummvm/data \
+     --prefix=/home/user/scummvm --datadir=/home/user/scummvm/data \
      --disable-all-engines --enable-engine=$engines --disable-engine=he \
      --disable-detection-full --enable-release --disable-debug \
      --with-zlib-prefix=$deps --with-ogg-prefix=$deps --with-vorbis-prefix=$deps \

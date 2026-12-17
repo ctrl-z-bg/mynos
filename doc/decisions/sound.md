@@ -114,9 +114,17 @@ oldest of them.
 ## Not now
 
 The Game Boy's sound in camlboy (CAMLBOY does not emulate it); a shared
-buffer instead of copied samples. A Pi 3's HDMI
-(other addresses, its clocks read from the PLL) and the Pi 4's analogue
-jack (PWM); 48 kHz.
+buffer instead of copied samples. The Pi 4's analogue jack (PWM); 48 kHz.
+
+A Pi 3's and a Zero 2 W's HDMI (mynos-b66o.8, 2026-12-11) is not driven
+by soundd's registers (hdmi.c is the BCM2711's) but by the VideoCore's
+firmware, as Linux's snd-bcm2835: its audio service, AUDS, through
+vchiqd (VCHIQ, the firmware's messaging, which also gives the H.264
+decoder), offered to soundd as `vcaudio/1`; soundd (vcout.c) mixes
+blocks of 40 ms by the clock, three ahead, and sends them there; the
+firmware plays them on the HDMI (CONTROL: destination HDMI; CONFIG:
+44100 Hz, stereo, 16 bits; the samples in messages of 4000 bytes, AUDS
+version 2). Heard on a Zero 2 W's screen.
 
 ### 7. 44100 Hz, a stream's rate, its position (media.md, 2026-12-02)
 

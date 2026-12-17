@@ -60,6 +60,16 @@ static int request(int port, wire_writer * w, mynos_msg_t ** m, wire_reader * r,
   return 0;
 }
 
+/* wifid's ports again, after a request failed: a wifid started again
+   (init's, after it ended: its 50 MHz given up, mynos-lm9z.14) has new
+   ones */
+static void look_up_again(void)
+{
+  int a = mynos_registryLookUp((char *)svc_name), b = mynos_registryLookUp((char *)rx_name);
+  if (a >= 0) wifi_port = a;
+  if (b >= 0) rx_port = b;
+}
+
 static void * receiver(void * arg)
 {
   (void)arg;
@@ -77,6 +87,7 @@ static void * receiver(void * arg)
     if (request(rx_port, &w, &m, &r, 3000) < 0) {
       wire_writer_free(&w);
       mynos_sleep(100000);
+      look_up_again();
       continue;
     }
     wire_writer_free(&w);
@@ -128,7 +139,8 @@ static void * watcher(void * arg)
         strcpy(last, ssid);
       }
       mynos_freeMsg(&m);
-    }
+    } else
+      look_up_again();
     wire_writer_free(&w);
     mynos_sleep(1000000);
   }

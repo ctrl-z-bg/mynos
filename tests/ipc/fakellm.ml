@@ -2,7 +2,7 @@
    compare delegation, the contract net and the board (mynos-hhmr.14,
    lane h): the two machines there have no way out to the host's fake
    (tools/net-peer.py llm), so each runs this one on 127.0.0.1, its llmd
-   pointed at it (/disk/llm.env).
+   pointed at it (/etc/secrets/llm.env).
 
      fakellm.byte PORT SECONDS
 

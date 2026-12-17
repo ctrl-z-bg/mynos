@@ -49,7 +49,12 @@ type state = {
 
 let push a v = Array.append (Array.sub a 1 (Array.length a - 1)) [| v |]
 
-let mounts = [ "memrofs", "/"; "tmpfs", "/tmp"; "fatfs", "/disk" ]
+(* each service mounted (not its folders bound elsewhere), as df shows
+   them: the mount table (mynos-ewyy.2) *)
+let mounts () =
+  match Mount.call Mount.List with
+  | l -> List.filter_map (fun (e : Mount.entry) -> if e.root = "" then Some (e.service, e.path) else None) l
+  | exception _ -> [ "memrofs", "/" ]
 
 let sample st =
   let cpus = Cpus.times () in
@@ -63,7 +68,10 @@ let sample st =
       if pid = 0 then None
       else match Mynos.process_stats pid with
         | s -> Some (p, s)
-        | exception Mynos.Error _ -> None) (Mynos.processes ()) in
+        | exception Mynos.Error _ -> None)
+      (* each shown as its main thread names it: the command a program of
+         many runs (mynos-32ji) *)
+      (List.map (fun p -> { p with Mynos.name = Thread_info.shown_name p }) (Mynos.processes ())) in
   st.rows <- List.map (fun ((p : Mynos.process), (s : Mynos.process_stats)) ->
       let pid = p.p_pid in
       let faults = s.faults_alloc + s.faults_cow in
@@ -97,7 +105,7 @@ let sample st =
     st.disks <- List.filter_map (fun (service, at) ->
         match Fs.call (Fs.connect service) Fs.Space with
         | size, free -> Some (at, size, free)
-        | exception _ -> None) mounts;
+        | exception _ -> None) (mounts ());
     (* a Pi's figures (pistatd, mynos-sk1y): elsewhere none *)
     st.pi <- Option.map Pistat.describe (Pistat.status ())
   end
@@ -184,23 +192,32 @@ let frame ui st =
   (* each processor's, under the graph: the rows below go down *)
   if processors > 1 then cpu_bars ui 14 162 gw st;
   let down = 26 * cpu_rows st in
-  (* the file systems *)
+  (* the file systems, in rows: as many as fit beside a Pi's line (on the
+     first row, at the right), then the next row (2.1 mounts several:
+     they ran over each other and the Pi's line) *)
   let dy = 164 + down in
-  ignore (List.fold_left (fun x (at, size, free) ->
+  let pi_w = match st.pi with
+    | Some (s, _) -> Gfx.cells s * Gfx.char_w + 24
+    | None -> 0 in
+  let _, _, rows = List.fold_left (fun (x, row, _) (at, size, free) ->
       let used = max 0 (size - free) in
       let s = Printf.sprintf "%s  %s of %s" at (mb used) (mb size) in
-      Gui.label ~colour:Gui.muted ui x dy s;
-      let bx = x and by = dy + 20 and bw = 150 in
+      let cw = max 190 ((Gfx.cells s + 3) * Gfx.char_w) in
+      let right = w - 12 - (if row = 0 then pi_w else 0) in
+      let x, row = if x > 12 && x + cw - 3 * Gfx.char_w > right then 12, row + 1 else x, row in
+      let y = dy + 34 * row in
+      Gui.label ~colour:Gui.muted ui x y s;
+      let bx = x and by = y + 20 and bw = 150 in
       Gfx.fill ui.Gui.g bx by bw 6 0xE1E7ED;
       if size > 0 then Gfx.fill ui.Gui.g bx by (bw * used / size) 6 0xD9822B;
-      x + max 190 ((Gfx.cells s + 3) * Gfx.char_w)) 12 st.disks);
+      (x + cw, row, row + 1)) (12, 0, 1) st.disks in
   (match st.pi with                             (* a Pi: its clock, temperature, throttling *)
    | Some (s, bad) ->
      Gui.label ~bold:bad ~colour:(if bad then 0xC0392B else Gui.muted) ui
        (w - 12 - Gfx.cells s * Gfx.char_w) dy s
    | None -> ());
   (* the processes *)
-  let ty = 198 + down in
+  let ty = 198 + down + 34 * (rows - 1) in
   Gui.panel ui 12 ty (w - 24) (h - ty - 50);
   List.iter (fun (title, dx, sort) ->
       let x = 22 + dx in

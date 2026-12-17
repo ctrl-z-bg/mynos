@@ -22,7 +22,7 @@
    - a task handed on more than Agents.max_depth times is refused.
 
    Between peers (mynos-hhmr.10): a call for offers (Call) is answered
-   by the owner's rules, in /disk/agent.env (read at each call):
+   by the owner's rules, in /etc/agent.env (read at each call):
 
      AGENT_TASKS=3           tasks at once, offers held counted
      AGENT_LEND=all          the profiles other machines' tasks may use:
@@ -39,7 +39,7 @@
    refuses new ones for 30 s, and is passed on to every other machine's
    agent reachable from here, once.
 
-     agentd.byte [CONFIG]    the service; CONFIG: /disk/agent.env
+     agentd.byte [CONFIG]    the service; CONFIG: /etc/agent.env
      agentd.byte tasks       the tasks here
      agentd.byte stop        stop everything, here and on the peers
 
@@ -99,7 +99,7 @@ let status j =
     tokens_in = fst j.tokens; tokens_out = snd j.tokens }
 
 let machine_name () =
-  match In_channel.with_open_bin "/disk/ipc/name" In_channel.input_all with
+  match In_channel.with_open_bin "/etc/ipc/name" In_channel.input_all with
   | n -> String.trim n
   | exception Sys_error _ -> ""
 
@@ -112,12 +112,12 @@ let card () =
         List.length (List.filter (fun j -> j.state = Agents.Running) !jobs));
     free_mb = (Mynos.stats ()).Mynos.free_pages / 256 }
 
-(* --- the owner's rules: /disk/agent.env --- *)
+(* --- the owner's rules: /etc/agent.env --- *)
 
 let config_path =
   match List.tl (Array.to_list Sys.argv) with
   | [ p ] when p <> "tasks" && p <> "stop" -> p
-  | _ -> "/disk/agent.env"
+  | _ -> "/etc/agent.env"
 
 let vars () =
   match In_channel.with_open_bin config_path In_channel.input_all with
@@ -240,7 +240,16 @@ let run j machine =
        | Some a when j.task.max_tokens > 0 ->
          let i, o = Agent.tokens a in j.task.max_tokens - i - o
        | _ -> 0 in
+     (* confined (mynos-ewyy.4, doc/decisions/filesystem.md, proposal A):
+        its own folder read-write and its own /tmp (/tmp/task-N there),
+        the system and /etc read-only, each secret asked; more is a bind
+        asked of a person *)
+     let project = Printf.sprintf "/home/user/agents/task-%d" j.jid in
+     let task = Printf.sprintf "task-%d" j.jid in
+     List.iter (fun d -> try Sys.mkdir d 0o755 with Sys_error _ -> ())
+       [ "/home/user/agents"; project; "/tmp/" ^ task ];
      let a = Agent.create ~profile:j.task.profile ~services:(task_services ()) ~record:false
+         ~confine:("task", [ "PROJECT", project; "TASK", task ])
          ~max_tokens:j.task.max_tokens ~max_cost:j.task.max_cost
          ~yes_to_all:j.task.pre_authorized ~machine:(Machine.name ()) ~on_behalf:machine
          ~extra:(Agents.tools ~depth:j.task.depth ~left ()

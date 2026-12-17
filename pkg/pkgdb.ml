@@ -4,14 +4,21 @@
    doc/decisions/binary-packages.md). *)
 
 let default_url = "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
-let root = "/disk/pkg"
-let bin = "/disk/bin"
+let root = "/usr/local/pkg"
+let bin = "/usr/local/bin"
+
+(* MyNOS's native compiler, for pkg optimize: the package ocamlopt's
+   (mynos-gbwv), else a card's or a disk's /usr/local/ocaml
+   (make-sd-raspi.sh, toolchain-to-disk.sh); none on the i386 *)
+let ocamlopt () =
+  List.find_opt Sys.file_exists
+    [ root ^ "/ocamlopt/bin/ocamlopt"; "/usr/local/ocaml/bin/ocamlopt" ]
 let index_file = root ^ "/index.json"
 
 exception Fail of string
 let fail fmt = Printf.ksprintf (fun s -> raise (Fail s)) fmt
 
-(* the repository: MYNOS_PKG_URL, else the first line of /disk/pkg/url
+(* the repository: MYNOS_PKG_URL, else the first line of /usr/local/pkg/url
    (it holds for every program, the Packages window too), else GitHub *)
 let base () =
   let slash u = if String.ends_with ~suffix:"/" u then u else u ^ "/" in
@@ -62,10 +69,13 @@ let size_text n =
    run on this one. It changes only when the kernel stops running the
    programs built before (then every native package is built again), in
    the same commit; not at each release. The tools that build and publish
-   the packages read this line (tools/pkg-generation.sh): keep its form. *)
-let generation = "2.0"
+   the packages read this line (tools/pkg-generation.sh): keep its form.
+   2.1: the hierarchy of mynos-ewyy.2 (/etc, /home/user, /var, /usr/local;
+   no /disk): the packages built before name /disk, and 2.1 has its own
+   index of packages built again (mynos-ewyy.10) *)
+let generation = "2.1"
 
-(* the index of its packages: index-1.0.json, index-2.0.json *)
+(* the index of its packages: index-1.0.json, index-2.0.json, index-2.1.json *)
 let index_name = "index-" ^ generation ^ ".json"
 
 (* a version's numbers, to compare: "1.0.1+977-next-f0de406a" (977 commits
@@ -203,7 +213,7 @@ let entries text =
         else not (there true e.name) || (e.refused = None && not (runs true e.name))) es
   with Json.Error m -> fail "index: %s" m
 
-(* whether an index is another generation's: the copy on /disk of a system
+(* whether an index is another generation's: the copy on /home/user of a system
    upgraded since. (Format 1, bytecode only, is every generation's.) *)
 let foreign_index text =
   try
@@ -297,7 +307,7 @@ let installed_hash name =
   | _ -> ""
   | exception Sys_error _ -> ""
 
-(* the copy of the index on /disk, if there is one *)
+(* the copy of the index on /home/user, if there is one *)
 let cached_index () =
   try entries (read index_file) with Fail _ | Sys_error _ -> []
 
@@ -318,8 +328,8 @@ type program = { file : string; sources : string list }
 
 type manifest = {
   description : string;
-  progs : program list;        (* in /disk/bin *)
-  commands : string list;      (* scripts in /disk/bin that run the program *)
+  progs : program list;        (* in /usr/local/bin *)
+  commands : string list;      (* scripts in /usr/local/bin that run the program *)
   libraries : string list;
   needs : string list;         (* "depends" *)
   run : string list;           (* the window to start, and its arguments *)
@@ -330,15 +340,20 @@ type manifest = {
   binaries : (string * string * string list * bool) list;
   (* a native package's commands: name, its program's path in the
      package, the arguments it is given first, and whether it is given
-     the script's path too (a script /disk/bin/NAME runs it: "#!!PROGRAM
+     the script's path too (a script /usr/local/bin/NAME runs it: "#!!PROGRAM
      ARGS", or "#!PROGRAM ARGS" for a program that tells its commands
      apart by their scripts' names, as zxspectrum and zx128) *)
   config : (string * string) list;
-  (* files of the package copied, if not there yet, to a place on /disk
+  (* files of the package copied, if not there yet, to a place on /home/user
      where its programs look (a configuration): path in the package, place *)
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
-     by init at each boot (/disk/pkg/services/NAME.rc), never as drivers *)
+     by init at each boot (/usr/local/pkg/services/NAME.rc), never as drivers *)
+  manual_services : string list;
+  (* its services off at boot unless turned on (/etc/services: service on
+     NAME): "NAME PROGRAM ARGS" lines, as provides'
+     (doc/decisions/service-management.md, 4; a field the pkgs before it do
+     not read: they install the package without these services) *)
   provides : string list;
   (* the services it is a provider of: "NAME PROGRAM ARGS" lines (PROGRAM in
      the package), in the system's place (doc/decisions/service-providers.md) *)
@@ -395,7 +410,7 @@ let manifest_of text =
                                    strings "args" b,
                                    member "script" b = Bool true)) (to_list l));
     config = pairs "config" "file" "to"; services = strings "services" v;
-    provides = strings "provides" v;
+    provides = strings "provides" v; manual_services = strings "manual_services" v;
     on_install = script "install"; on_remove = script "remove";
     word_size = (match member "word_size" v with Null -> None | w -> Some (to_int w));
     variants = strings "variants" v }
@@ -440,7 +455,7 @@ let provider (i : Supervisor.info) =
 
 (* the services a package may provide: init.rc's provide lines *)
 let providable () =
-  match read "/init.rc" with
+  match read "/sbin/init.rc" with
   | text -> List.filter_map (fun l ->
       match String.split_on_char ' ' l with "provide" :: n :: _ -> Some n | _ -> None)
       (String.split_on_char '\n' text)
@@ -487,7 +502,7 @@ let upgrades (e : entry) =
         | 0 -> installed_hash e.name <> e.hash
         | c -> c > 0)
 
-(* a program to start, as a package's "run" names it: in /disk/bin, or
+(* a program to start, as a package's "run" names it: in /usr/local/bin, or
    (a native package's) its absolute path *)
 let program_path p = if Filename.is_relative p then Filename.concat bin p else p
 

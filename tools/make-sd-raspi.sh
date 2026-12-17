@@ -2,7 +2,7 @@
 # An SD card image of MyNOS for a Raspberry Pi 3, Zero 2 W, 4, 400, 5 or 500
 # (btq.7.4, btq.8, doc/decisions/aarch64.md, choice 11): one kernel8.img,
 # which finds out which Pi it is on. One FAT32 partition (an MBR: the
-# Pi's boot ROM wants one), which is also MyNOS's /disk (sdhcid, fatfs):
+# Pi's boot ROM wants one), which is also MyNOS's disk, /mnt/disk0 (sdhcid, fatfs):
 #   - the Pi's firmware: bootcode.bin, start.elf, fixup.dat (the Pi 3's
 #     and Zero 2 W's), start4.elf, fixup4.dat (the Pi 4's and 400's, whose
 #     boot loader is in their EEPROM; a Pi 5's and 500's firmware is
@@ -15,24 +15,32 @@
 #     tools/mkmodules.py: the modules run-demo.sh gives) at 64 MB, where
 #     the kernel looks, the UART on;
 #   - kernel8.img (tools/build-aarch64.sh), README.TXT;
-#   - wifi/: the Pi 400's Wi-Fi chip's (CYW43456) firmware, its CLM and
-#     its board's NVRAM, for wifid (btq.9), from github.com/RPi-Distro/
+#   - the folders of MyNOS's disk (tools/disk-folders.sh: etc, home,
+#     var, local; mynos-ewyy.2);
+#   - local/firmware/wifi/ (/usr/local/firmware/wifi): the Pi 400's Wi-Fi chip's (CYW43456) firmware, its CLM and
+#     its board's NVRAM, for wifid (btq.9), the Pi 4 B's, 5's and
+#     500's (CYW43455: the files their raspberrypi,* names link to, the
+#     "standard" firmware), and the Zero 2 W's (CYW43436, the same three;
+#     CYW43436s, no CLM: mynos-b66o.4), from github.com/RPi-Distro/
 #     firmware-nonfree at WIFI_COMMIT, checked against the sums below,
 #     kept in build/raspi-firmware/wifi-WIFI_COMMIT. Synaptics's licence
 #     (that repository's debian/copyright, "Synaptics"): reproduced and
 #     distributed in object code only, for use with its chips: on this
 #     card, for the Pi's own chip; never in MyNOS's repository.
-# Never the developer's system/disk.img (it holds llm.env): /disk starts
-# empty but for these files.
+# Never the developer's system/disk.img (it holds llm.env): the card's
+# MyNOS folders start empty but for these files.
 #
 # Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
 # PKGS: packages installed on the card already, as pkg install would (an
 #   OUT directory too: each replaced by this build's)
-#   (/disk/pkg/NAME with its "installed" record, its programs in /disk/bin),
+#   (/usr/local/pkg/NAME with its "installed" record, its programs in /usr/local/bin),
 #   from the tree's build (tmp/packages: tools/build-aarch64.sh), those
-#   not published yet too (Ariadne); bytecode packages with programs and
-#   commands only (no services, no native ones).
-# OCaml's native compiler for MyNOS goes in /disk/ocaml (about 35 MB:
+#   not published yet too (Ariadne); bytecode packages with programs,
+#   commands and services (/usr/local/pkg/services/NAME.rc, as pkg writes
+#   it: PKGS=nettools, then "on sshd" in /etc/services, gives a card sshd
+#   from its first boot); not native ones, nor those that provide a
+#   service or have scripts or settings (pkg install them on the Pi).
+# OCaml's native compiler for MyNOS goes in /usr/local/ocaml (about 35 MB:
 # pkg optimize, the Packages window's Optimize), built or brought up to
 # date first by tools/build-toolchain-mynos.sh (15 minutes and two
 # downloads the first time, seconds after); TOOLCHAIN=0 leaves it out.
@@ -43,7 +51,7 @@
 # Or OUT a directory: a card made so once, its partition mounted (the
 # desktop mounts it at /run/media/$USER/MYNOS): only what changed is
 # copied there (kernel8.img, mynos.mod, config.txt; the firmware if
-# missing), in seconds, and /disk's other files are kept.
+# missing), in seconds, and MyNOS's other files are kept.
 # The console: the screen (HDMI), and the UART (GPIO 14 TX, 15 RX,
 # 115200 8N1, 3.3 V). The keyboard: the UART's terminal; on a Pi 4 or 400
 # also a USB keyboard and mouse (usbd, behind the kernel's PCIe: btq.8.1-3,
@@ -56,7 +64,18 @@ FW_TAG=1.20260915
 fw=$root/build/raspi-firmware/$FW_TAG
 WIFI_COMMIT=b1833f18a816cf8fd73ca86e27f9eecea11bf991
 wifi=$root/build/raspi-firmware/wifi-$WIFI_COMMIT
-wifi_files="brcmfmac43456-sdio.bin brcmfmac43456-sdio.txt brcmfmac43456-sdio.clm_blob"
+wifi_files="brcmfmac43456-sdio.bin brcmfmac43456-sdio.txt brcmfmac43456-sdio.clm_blob
+brcmfmac43455-sdio.bin brcmfmac43455-sdio.txt brcmfmac43455-sdio.clm_blob
+brcmfmac43436-sdio.bin brcmfmac43436-sdio.txt brcmfmac43436-sdio.clm_blob
+brcmfmac43436s-sdio.bin brcmfmac43436s-sdio.txt"
+# a file's place in that repository (debian/added-firmware/)
+wifi_src() {
+    case $1 in
+    brcmfmac43455-sdio.bin) echo cypress/cyfmac43455-sdio-standard.bin ;;
+    brcmfmac43455-sdio.clm_blob) echo cypress/cyfmac43455-sdio.clm_blob ;;
+    *) echo "brcm/$1" ;;
+    esac
+}
 files="bootcode.bin start.elf fixup.dat bcm2710-rpi-3-b.dtb bcm2710-rpi-3-b-plus.dtb
 bcm2710-rpi-zero-2-w.dtb start4.elf fixup4.dat bcm2711-rpi-4-b.dtb bcm2711-rpi-400.dtb
 bcm2712-rpi-5-b.dtb bcm2712d0-rpi-5-b.dtb bcm2712-rpi-500.dtb overlays/disable-bt.dtbo"
@@ -101,13 +120,21 @@ for f in $wifi_files; do
     [ -s "$wifi/$f" ] && continue
     echo "make-sd-raspi.sh: downloading $f (RPi-Distro firmware-nonfree)" >&2
     curl -fsSL -o "$wifi/$f.part" \
-        "https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/$WIFI_COMMIT/debian/added-firmware/brcm/$f"
+        "https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/$WIFI_COMMIT/debian/added-firmware/$(wifi_src "$f")"
     mv "$wifi/$f.part" "$wifi/$f"
 done
 (cd "$wifi" && sha256sum -c --quiet) <<'SUMS'
 dc4429f13b59f8c271e940c28b2a197455a8e02270fcc7a2f9036aa1e4c739fb  brcmfmac43456-sdio.bin
 44e0bb322dc1f39a4b0a89f30ffdd28bc93f7d7aaf534d06d229fe56f6198194  brcmfmac43456-sdio.txt
 2dbd7d22fc9af0eb560ceab45b19646d211bc7b34a1dd00c6bfac5dd6ba25e8a  brcmfmac43456-sdio.clm_blob
+eaff8d2b6d2501bb5c477ba343900c7487af915898eac13bc91b33b1285dadce  brcmfmac43455-sdio.bin
+ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d  brcmfmac43455-sdio.txt
+9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1  brcmfmac43455-sdio.clm_blob
+1e939eda94c125d164091b4dbd559f26101bc5640cc3af382feb9a8aaec5945e  brcmfmac43436-sdio.bin
+4cda90facd8844cff60d80b34b24ecbae76adb9a62508a109461b8bf42b478d1  brcmfmac43436-sdio.txt
+fce7cbb62ffa6a5a65ca97b13f6fbf28d06c02d986c2072d65bf72164755fc34  brcmfmac43436-sdio.clm_blob
+68b9bcc9855d91733cd44c21de4cb507c91b0d32d838c0696def5eb96c99e2de  brcmfmac43436s-sdio.bin
+37a8b85a5a9742761101b764a07bc4d0c8b09f2e180eaea3b503a834277ad595  brcmfmac43436s-sdio.txt
 SUMS
 
 # (the work in the repository's tmp/: the build container sees it)
@@ -133,9 +160,15 @@ hdmi_force_hotplug=1
 # the PCIe to the RP1 (its USB: the keyboard) left up by the firmware for
 # MyNOS (mynos-lm9z.3)
 pciex4_reset=0
+# its own screen 32 bits a pixel (its default 16, RGB565's banding):
+# MyNOS cannot change it once booted, and draws on it as the firmware
+# leaves it; ARGB, MyNOS's pixels opaque, the alpha also ignored
+# (mynos-lm9z.15)
+framebuffer_depth=32
+framebuffer_ignore_alpha=1
 [all]
 CFG
-printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /disk.\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
+printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\nThe Pi boots from its files: leave them.\n' > "$w/README.TXT"
 
 # a card already made, mounted: its files brought up to date
 # PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
@@ -155,8 +188,9 @@ for n in names:
     with tarfile.open(os.path.join(src, e["archive"])) as t:
         t.extractall(d, filter="data")
     m = json.load(open(os.path.join(d, "package.json")))
-    if m.get("native") or m.get("services"):
-        sys.exit("make-sd-raspi.sh: PKGS: %s has services or is native: pkg install it on the Pi" % n)
+    if m.get("native") or m.get("provides") or m.get("scripts") or m.get("config"):
+        sys.exit("make-sd-raspi.sh: PKGS: %s is native, or provides a service, or has scripts "
+                 "or settings: pkg install it on the Pi" % n)
     for dep in m.get("depends", []):
         if dep not in names:
             sys.exit("make-sd-raspi.sh: PKGS: %s needs %s: name it too" % (n, dep))
@@ -165,35 +199,55 @@ for n in names:
     for p in progs:
         with open(os.path.join(d, p), "rb") as f, open(os.path.join(out, "bin", p), "wb") as g:
             g.write(f.read())
-    line = "/disk/bin/" + progs[0] if progs else None
+    line = "/usr/local/bin/" + progs[0] if progs else None
     for c in m.get("commands", []):
         if line:
             open(os.path.join(out, "bin", c), "w").write("#!%s\n" % line)
+    # its services, for init, as pkg writes them (pkg.ml, write_services):
+    # /usr/local/pkg/services/NAME.rc, the manual ones off at boot unless
+    # /etc/services turns them on (service on NAME)
+    def command(l):
+        w = l.split()
+        if not w or w[0].startswith("/") or ".." in w[0].split("/") or not os.path.isfile(os.path.join(d, w[0])):
+            sys.exit("make-sd-raspi.sh: PKGS: %s: a service not in the package: %s" % (n, l))
+        return " ".join(["/usr/local/pkg/%s/%s" % (n, w[0])] + w[1:])
+    rc = ["start %s\n" % command(l) for l in m.get("services", [])]
+    for l in m.get("manual_services", []):
+        w = l.split(None, 1)
+        if len(w) < 2:
+            sys.exit("make-sd-raspi.sh: PKGS: %s: manual_services: NAME PROGRAM ARGS: %s" % (n, l))
+        rc.append("manual -n %s %s\n" % (w[0], command(w[1])))
+    if rc:
+        os.makedirs(os.path.join(out, "pkg", "services"), exist_ok=True)
+        open(os.path.join(out, "pkg", "services", n + ".rc"), "w").write("".join(rc))
     how = "its bytecode" if progs else "data"
     open(os.path.join(d, "installed"), "w").write("%s\n%s\n%s\n" % (e["version"], how, e["blake2b-256"]))
     print("make-sd-raspi.sh: %s %s installed on the card" % (n, e["version"]), file=sys.stderr)
 PY
     pkgs_ready=yes
 fi
+# a MyNOS disk's folders (tools/disk-folders.sh's: mynos-ewyy.2)
+disk_folders="etc etc/secrets home home/user var var/log var/trace var/cache local local/bin local/pkg"
 if [ -d "$out" ]; then
     [ -f "$out/start4.elf" ] || [ -f "$out/kernel8.img" ] ||
         { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
     mkdir -p "$out/overlays"
     for f in $files; do [ -f "$out/$f" ] || cp "$fw/$f" "$out/$f"; done
-    mkdir -p "$out/wifi"
-    for f in $wifi_files; do cmp -s "$wifi/$f" "$out/wifi/$f" || cp "$wifi/$f" "$out/wifi/$f"; done
+    for d in $disk_folders local/firmware/wifi; do mkdir -p "$out/$d"; done
+    for f in $wifi_files; do
+        cmp -s "$wifi/$f" "$out/local/firmware/wifi/$f" || cp "$wifi/$f" "$out/local/firmware/wifi/$f"
+    done
     cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
     cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
     # (PKGS: each package replaced by this build's, as pkg install would)
     if [ -n "$pkgs_ready" ]; then
-        for n in $PKGS; do rm -rf "$out/pkg/$n"; done
-        mkdir -p "$out/pkg" "$out/bin"
-        cp -r "$w/pkgs/pkg/." "$out/pkg/"
-        cp "$w/pkgs/bin/"* "$out/bin/"
+        for n in $PKGS; do rm -rf "$out/local/pkg/$n"; done
+        cp -r "$w/pkgs/pkg/." "$out/local/pkg/"
+        cp "$w/pkgs/bin/"* "$out/local/bin/"
     fi
     if [ -n "$toolchain" ]; then        # only the files that changed
-        mkdir -p "$out/ocaml"
-        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/ocaml/"
+        mkdir -p "$out/local/ocaml"
+        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/local/ocaml/"
     fi
     sync
     echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
@@ -223,11 +277,12 @@ PY
 mt mkfs.fat -F 32 -n MYNOS --offset 2048 "$out" $(((size_mb - 1) * 1024)) >/dev/null
 img="$out@@1M"
 mt mmd -i "$img" ::/overlays
-mt mmd -i "$img" ::/wifi
-for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/wifi/$f"; done
+# (tools/disk-folders.sh's, and the firmware's)
+for d in $disk_folders local/firmware local/firmware/wifi; do mt mmd -i "$img" "::/$d"; done
+for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/local/firmware/wifi/$f"; done
 for f in $files; do mt mcopy -i "$img" "$fw/$f" "::/$f"; done
 mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/
-[ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/ocaml
-[ -z "$pkgs_ready" ] || mt mcopy -s -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/
+[ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/local/ocaml
+[ -z "$pkgs_ready" ] || mt mcopy -s -o -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/local/
 echo "make-sd-raspi.sh: $out ($(du -h --apparent-size "$out" | cut -f1)): firmware $FW_TAG, $(cat "$tree/VERSION")"

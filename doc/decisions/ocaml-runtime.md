@@ -138,7 +138,7 @@ OCaml's `Thread` module (systhreads), with `Mutex`, `Condition` and
   `threads.cma` with `-noautolink`: without it the bytecode asks for the
   shared libraries `dllunixbyt` and `dllthreads`, which a static runtime
   cannot load. Inside MyNOS they are on the RAM disk:
-  `ocamlc -use-prims /primitives unix.cma threads.cma -noautolink ...`.
+  `ocamlc -use-prims /lib/ocaml/primitives unix.cma threads.cma -noautolink ...`.
 - **The runtime lock**: a stub that waits must let the domain's other
   threads run (`caml_enter_blocking_section`). Most MyNOS stubs did
   already, for the domains (send, recv, connect, listen, sleep, wait,

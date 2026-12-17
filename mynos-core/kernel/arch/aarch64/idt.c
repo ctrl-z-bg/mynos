@@ -86,6 +86,8 @@ static void irq(void)
 
 /* a fault on memory, as x86's error code: present (a permission fault),
    write, user, an instruction fetch (bit 4) */
+static void process_fault(struct frame * f, const char * what);
+
 static void page_fault(struct frame * f, int user)
 {
   uint32_t ec = f->esr >> 26, dfsc = f->esr & 0x3F, err = 0;
@@ -95,6 +97,14 @@ static void page_fault(struct frame * f, int user)
     err |= 2;                                     /* a write (not a cache op) */
   if (user) err |= 4;
   if (ec == EC_IABT_LOW || ec == EC_IABT_CUR) err |= 0x10;
+  /* an alignment fault (DFSC 0x21: an unaligned access to device
+     memory): nothing for the pager to resolve; resumed, it would fault
+     again forever (displayd, a Pi 5's framebuffer: 100% of a processor,
+     no message answered). The process ends, saying where */
+  if (user && dfsc == 0x21) {
+    process_fault(f, "an unaligned access to device memory");
+    return;
+  }
   /* a jump to nothing (a null function pointer): where it came from */
   if (user && f->pc < 0x1000) {
     printk("process ");

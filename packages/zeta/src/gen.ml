@@ -45,13 +45,16 @@ let find_runtime () =
   else
     let exe = Filename.dirname Sys.executable_name in
     let candidates = [ Filename.concat exe "runtime"; Filename.concat exe "../runtime";
-                       Filename.concat exe "../../runtime"; "/disk/pkg/zeta/runtime";
+                       Filename.concat exe "../../runtime"; "/usr/local/pkg/zeta/runtime";
                        "packages/zeta/runtime" ] in
     match List.find_opt (fun d -> Sys.file_exists (Filename.concat d "bios.inc")) candidates with
     | Some d -> d
     | None -> fail "the runtime is not found (ZETA_RUNTIME, or beside zt)"
 
 let read f = In_channel.with_open_bin f In_channel.input_all
+
+(* the songs' tones' library (Mml.read_library): beside the runtime's files *)
+let () = Mml.library_file := (fun () -> Filename.concat (find_runtime ()) "tones.vt2")
 
 (* the text of a machine: ;@if blocks of other machines and features left out *)
 let select machine features text =
@@ -73,6 +76,14 @@ let select machine features text =
   Buffer.contents out
 
 let scr_sites = ref 0
+
+(* the songs' tones, echo and packing (music.asm's rt_mus_tones,
+   rt_mus_echo, rt_music_play): with them, the player's (MUSX: its
+   commands past 0x99) *)
+let tone_flags (g : Check.game) =
+  let t = List.mem_assoc "ZT_TONES" g.equates and e = List.mem_assoc "ZT_ECHO" g.equates in
+  (if t then [ "TONES" ] else []) @ (if e then [ "ECHO" ] else []) @ (if t || e then [ "MUSX" ] else [])
+  @ (if List.mem_assoc "ZT_SONGZ" g.equates then [ "SONGZ" ] else [])
 
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function
@@ -1041,9 +1052,11 @@ and for_loop marked s lo hi step incl body =
 and at x y = gen8 x; emit "push af"; gen8 y; emit "ld c,a"; emit "pop af"; emit "ld e,a"
 
 and command = function
-  | Screen _ when zx () ->
-    (* the sprites are drawn in software from spr_patterns: nothing to load *)
-    use "rt_screen"; di (); emit "call rt_screen"; ei ()
+  | Screen m when zx () ->
+    (* the sprites are drawn in software from spr_patterns: nothing to load;
+       "keep": the screen as it is (a loading screen), only the maps cleared *)
+    use (if m = "keep" then "rt_screen_keep" else "rt_screen"); di ();
+    emit (if m = "keep" then "call rt_screen_keep" else "call rt_screen"); ei ()
   | Screen "bitmap16" ->
     (* screen 5 (MSX2): 212 lines, the sprite tables at 0x7600 / 0x7800
        (R#14 = 1 around the patterns' copy) *)
@@ -1701,7 +1714,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if List.mem_assoc "ZI_FLIP" g.equates then [ "ZIFLIP" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZT_SFXREP" g.equates then [ "SFXREP" ] else []) @ (if List.mem_assoc "ZT_SFXMIX" g.equates then [ "SFXMIX" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_CLIP equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFCLIP" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_RUNS equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFRUNS" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -1720,7 +1733,8 @@ let build (g : game) =
          (* a road: the hardware scroller's rows made by a proc, a RAM ring *)
          @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
-         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])) in
+         @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])
+         @ tone_flags g) in
   (* a second Scroller hardware: a renamed copy of the scroller's routines
      (zh_ names become zhb_), and the line interrupt trying both splits *)
   if g.scroll_b then begin
@@ -1774,6 +1788,9 @@ let build (g : game) =
   let equs = Buffer.create 1024 in
   Hashtbl.iter (fun l a -> Printf.bprintf equs "%s equ 0x%04X\n" l a) columns;
   List.iter (fun (l, v) -> Printf.bprintf equs "%s equ %d\n" l v) g.equates;
+  (* each scene's number in zt_scene, named (no bytes: a test reads the
+     scene shown, run_zx's PEEKS) *)
+  List.iter (fun (x : Check.scene_info) -> Printf.bprintf equs "zt_scene_%s equ %d\n" x.sc_name (x.sc_index + 1)) !Check.scenes;
   let ram_base = columns_end in
   let addr = ref ram_base in
   let init_bytes = ref [] in
@@ -1938,13 +1955,20 @@ let build (g : game) =
   let stage_family r =
     stages && (List.exists (fun p -> String.starts_with ~prefix:p r) [ "zs_"; "zsx_" ] || r = "zw_tiles" || r = "zw_rows")
     && not (String.ends_with ~suffix:"_vars" r) in
+  (* the 128K's routines that read their caller's bank (a screen's picture
+     in it: zx_dzx0): below 0xC000 and called straight, no trampoline (one
+     maps bank 0 in page 2 for the home's routines) *)
+  (* (and a debug build's log printers: they only write to a port and read
+     the home, so a bank's code calls them as they are) *)
+  let direct = if zx () then List.filter (fun n -> List.exists (fun r -> r.rname = n) routines)
+                   [ "zx_dzx0"; "zx_dzx0_far"; "rt_dbg_str"; "zt_dbg_dec"; "zt_dbg_sdec"; "zt_dbg_nl" ] else [] in
   let pinned = if g.megarom > 0 then [ "zt_img_load_b"; "rt_img_load_di" ]
                                       @ List.filter stage_family (List.map (fun r -> r.rname) routines)
                                       (* the SCC's flush maps the SCC over page 2 *)
                                       @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       @ audio_rts
-    else audio_rts in
+    else direct @ audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)
   let pinned =
     let rec close acc = function
@@ -1954,7 +1978,12 @@ let build (g : game) =
         let deps = match List.find_opt (fun r -> r.rname = n) routines with Some r -> r.deps | None -> [] in
         close (n :: acc) (deps @ rest) in
     close [] pinned in
-  List.iter (fun r -> if List.mem r.rname pinned then pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
+  (* the 128K: the players themselves in the audio bank (mapped as they
+     run, by their za_ wrappers), and the AY's ports' (theirs alone): the
+     home's room kept (mynos-4zav.30) *)
+  let in_audio_bank = if !target = "zx128" && !audio_bank > 0 then audio_rts @ [ "zx_ay" ] else [] in
+  List.iter (fun r -> if List.mem r.rname pinned && not (List.mem r.rname in_audio_bank) then
+                pr ";@@ %s (page 1)\n%s\n" r.rname r.text) routines;
   (* the audio bank: a player called with its bank in page 2 (A kept
      through AF', as the trampolines; rv_bank first, so the interrupt
      maps it back) *)
@@ -2026,7 +2055,7 @@ let build (g : game) =
             let cc, target = match String.index_opt rest ',' with
               | Some i -> String.sub rest 0 (i + 1), String.sub rest (i + 1) (String.length rest - i - 1)
               | None -> "", rest in
-            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' then line
+            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' || List.mem target direct then line
             else begin
               let tb = match List.assoc_opt target banked_labels with Some b -> b | None -> 0 in
               let home = if zx () then 0 else 1 in
@@ -2076,10 +2105,46 @@ let build (g : game) =
        from every bank *)
     let map = if zx () then "    ld (rv_bank),a\n    or 0x10\n    push bc\n    ld bc,0x7FFD\n    out (c),a\n    pop bc\n"
       else "    ld (rv_bank),a\n" ^ p2 in
+    (* on the Spectrum, a procedure seldom called (a screen's, the
+       labyrinth's, a message's: not every frame of play) goes through
+       one shared trampoline, zt_far, from a stub of 6 bytes (its bank, its
+       address), not a trampoline of 39 of its own: the hot ones keep
+       theirs (the runtime's routines; the updates of the scenes played
+       and of the actors, and what those call), zt_far's 80 T more a call
+       spent only where no frame waits on it *)
+    let hot = Hashtbl.create 32 in
+    if zx () then begin
+      let byname n = List.find_opt (fun (p : proc) -> p.pname = n) g.procs in
+      let mark n = match byname n with
+        | Some p ->
+          Hashtbl.replace hot p.plabel ();
+          List.iter (fun c -> match byname c with Some q -> Hashtbl.replace hot q.plabel () | None -> ()) p.calls
+        | None -> () in
+      List.iter (fun (x : Check.scene_info) -> if not x.sc_screen then mark (x.sc_name ^ "_update")) !Check.scenes;
+      List.iter (fun (a, _) -> mark (a ^ "_update")) !Check.actors
+    end;
+    let far tr b target = zx () && not (stages && b = g.sbank)
+                          && String.length target > 2 && String.sub target 0 2 = "p_" && not (Hashtbl.mem hot target) && tr <> "" in
+    let fars = ref 0 and maps = ref 0 in
     Hashtbl.iter (fun tr (b, target) ->
+        if far tr b target then begin
+          incr fars;
+          pr "%s:\n    call zt_far\n    db %d\n    dw %s\n" tr (Check.phys_bank b) target
+        end else begin
         (* a stage's routine: the stage's bank, rv_sbank *)
-        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" b in
-        pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map) tramps;
+        let load = if stages && b = g.sbank then "ld a,(rv_sbank)" else Printf.sprintf "ld a,%d" (if zx () then Check.phys_bank b else b) in
+        (* on the Spectrum the mapping shared (zt_map, zt_mapx: 19 bytes a
+           trampoline, not 40; 37 T more a call, Knossos's play some 7
+           calls a frame: 0.4% of it) *)
+        if zx () then (incr maps; pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n    call zt_map\n    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n    jp zt_mapx\n" tr load target)
+        else pr "%s:\n    ex af,af'\n    ld a,(rv_bank)\n    push af\n    %s\n%s    ex af,af'\n    call %s\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n" tr load map target map
+        end) tramps;
+    if !maps > 0 then pr "zt_map:\n%s    ret\nzt_mapx:\n%s    ex af,af'\n    ret\n" map map;
+    (* zt_far: the stub's bank mapped, its procedure called (A kept: a
+       method's self; BC kept: the caller's), its result (A, HL, the
+       flags) back through the bank before *)
+    if !fars > 0 then
+      pr "zt_far:\n    ex af,af'\n    pop hl\n    ld a,(rv_bank)\n    push af\n    ld a,(hl)\n    inc hl\n    ld e,(hl)\n    inc hl\n    ld d,(hl)\n%s    ex de,hl\n    ex af,af'\n    call .go\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n.go:\n    jp (hl)\n" map map;
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
     print_tables ();
@@ -2297,6 +2362,8 @@ let build (g : game) =
               rows (List.map (Check.raw_of 0 et) s.rom)
             end) g.banked;
         if b = !audio_bank then
+          List.iter (fun r -> if List.mem r.rname in_audio_bank then pr ";@@ %s (the audio bank)\n%s\n" r.rname r.text) routines;
+        if b = !audio_bank then
           List.iter (fun (s : Check.sym) ->
               if in_audio s then begin
                 pr "%s:\n" s.label;
@@ -2319,6 +2386,9 @@ let build (g : game) =
     else if g.fig_banks <> [] then
       pr "rom_end:\n    ASSERT rom_end <= 0xC000, \"large sprites (figure), or an isometric world's pictures in banks: the program must end under 0xC000 (their banks are mapped there)\"\n"
     else pr "rom_end:\n    ASSERT rom_end <= 0xFDFD, \"the memory is full\"\n";
+    (* code in bank 0, the home's second half: the program under it *)
+    if List.mem_assoc Check.zx_bank0 bank_texts then
+      pr "    ASSERT rom_end <= 0xC000, \"code in bank 0: the program must end under 0xC000 (bank 0 is its second half)\"\n";
     (* the 128K's code banks, each at 0xC000 *)
     List.iter (fun b ->
         pr "; ---- bank %d\n    org 0xC000\n%s%s" b (match List.assoc_opt b bank_texts with Some t -> t | None -> "")
@@ -2336,6 +2406,8 @@ let build (g : game) =
                   rows rest in
               rows (List.map (Check.raw_of 0 et) s.rom)
             end) g.banked;
+        if b = !audio_bank then
+          List.iter (fun r -> if List.mem r.rname in_audio_bank then pr ";@@ %s (the audio bank)\n%s\n" r.rname r.text) routines;
         if b = !audio_bank then
           List.iter (fun (s : Check.sym) ->
               if in_audio s then begin
@@ -2394,8 +2466,28 @@ let build (g : game) =
        be over, with every call between them a trampoline) *)
     if strict && !Check.auto_top > 0 then assemble ~strict:false asm else
     let asm = if strict then asm else loose asm in
-    try Zasm.assemble ~file:"zeta" asm
-    with Zasm.Error (_, line, m) ->
+    try Zasm.assemble ~file:"zeta" ~lax:(not strict) asm
+    with Zasm.Error (_, line, m) when zx () && (let k = "must end under 0xC000" in
+                                                 let n = String.length k and l = String.length m in
+                                                 let rec has i = i + n <= l && (String.sub m i n = k || has (i + 1)) in has 0) ->
+      (* the 128K's home past 0xC000: how much, and its largest parts *)
+      let lines = String.split_on_char '\n' asm in
+      let free = String.concat "\n" (List.filter (fun l ->
+          let t = String.trim l in
+          not (String.starts_with ~prefix:"ASSERT" t || String.starts_with ~prefix:"ds 0x" t)) lines) in
+      (match Zasm.assemble ~file:"zeta" free with
+       | o ->
+         let rom_end = try List.assoc "rom_end" o.Zasm.symbols with Not_found -> 0 in
+         let syms = List.filter (fun (n, a) -> a >= 0x8000 && a <= rom_end && not (String.contains n '.')) o.Zasm.symbols
+                    |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
+         let rec sizes = function
+           | (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest
+           | _ -> [] in
+         let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 10) in
+         fail "%s: %d bytes over; the home's largest parts: %s" m (rom_end - 0xC000)
+           (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
+       | exception Zasm.Error _ -> fail "the assembly fails at its line %d (%s)" line m)
+    | Zasm.Error (_, line, m) ->
       let lines = String.split_on_char '\n' asm in
       if String.length m >= 15 && String.sub m (String.length m - 15) 15 = "the ROM is full" then begin
         (* how much over, and the largest parts (the ROM's labels' sizes) *)
@@ -2438,7 +2530,8 @@ let build (g : game) =
                      @ [ "end", e ] |> List.sort (fun (_, a) (_, b) -> Stdlib.compare a b) in
           let rec sizes = function (n, a) :: ((_, b) :: _ as rest) -> (b - a, n) :: sizes rest | _ -> [] in
           let big = List.sort Stdlib.compare (sizes syms) |> List.rev |> List.filteri (fun i _ -> i < 8) in
-          fail "bank %d is full: %d bytes over; the largest: %s" b (e - top - 0x4000)
+          (* (full: past 0xFDFD on the ZX, the IM2 table's; past the 16 KB on the MSX) *)
+          fail "bank %d is full: %d bytes over; the largest: %s" b (e - (if zx () then 0xFDFD else top + 0x4000))
             (String.concat ", " (List.map (fun (sz, n) -> Printf.sprintf "%s %d" n sz) big))
         | exception Zasm.Error _ -> fail "bank %d is full" b
       end else if String.starts_with ~prefix:"the tables do not fit" m
@@ -2562,6 +2655,6 @@ let build (g : game) =
       let bs = if not code_banks then List.sort_uniq Stdlib.compare (List.map fst g.banked @ (if !audio_bank > 0 then [ !audio_bank ] else []) @ List.map fst g.fig_banks)
         else zx_bank_list (Hashtbl.fold (fun b _ acc -> (b, ()) :: acc) bank_code []) in
       String.sub o.Zasm.bytes 0 main,
-      List.mapi (fun i b -> b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
+      List.mapi (fun i b -> Check.phys_bank b, String.sub o.Zasm.bytes (main + i * 0x4000) 0x4000) bs
     end else o.Zasm.bytes, [] in
   { rom; asm; symbols = o.Zasm.symbols; report; origin = (if zx () then 0x8000 else 0x4000); zx_banks }

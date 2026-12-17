@@ -35,6 +35,8 @@
 /* privileges of a process (doc/decisions/identity-and-permissions.md):
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
+#define MYNOS_PRIV_NS 2        /* a process's namespace changed: mountd
+                                  (mynos_namespace) */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
    may share; the kernel masks it at each interrupt, and each driver
    acknowledges with enableIrq once it has talked to its device: the line
@@ -171,6 +173,20 @@ int mynos_kill(int pid);
    SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
    stop it until SIGCONT (18); kill's rules; 0 or an error */
 int mynos_signal(int pid, int sig);
+/* namespaces (native 47; mynos-ewyy.1, doc/decisions/filesystem.md): a
+   process's namespace is a number, its parent's at spawn and fork, and
+   mountd keeps a mount table for each. MYNOS_NS_OF: pid's (0: ours);
+   MYNOS_NS_SET: pid's set to b (mountd's: MYNOS_PRIV_NS); MYNOS_NS_GENERATION:
+   a number that changes with our namespace's mount table (with b = 1,
+   namespace a's: a service's cache of what its callers see) (libmynos asks
+   mountd for its table again then; a change in another namespace may
+   change it too, rarely); MYNOS_NS_CHANGED: namespace a's table changed
+   (MYNOS_PRIV_NS). A number, 0 or an error */
+#define MYNOS_NS_OF         0
+#define MYNOS_NS_SET        1
+#define MYNOS_NS_GENERATION 2
+#define MYNOS_NS_CHANGED    3
+int mynos_namespace(int op, int a, int b);
 /* the same to a process and all it started (a shell's job: a script and the
    program it runs), it first; 0, or the error for pid itself */
 int mynos_signalTree(int pid, int sig);
@@ -308,7 +324,8 @@ void * mynos_ramdisk(unsigned long * len);
 /* start the ELF program in file path as a child process, with arguments
    and environment (NULL-terminated; argv may be NULL, envp NULL means our
    own environment); returns its pid or a MYNOS_ERR_* code. A bare name is
-   looked for at the root of the RAM disk, then in the current directory;
+   looked for in the RAM disk's /sbin and /bin (its root on a test's RAM
+   disk), then in the current directory;
    the child starts in our current directory (PWD). Wait for it with
    waitpid. */
 int mynos_spawn(const char * path, char ** argv, char ** envp);
@@ -331,14 +348,19 @@ void * mynos_mapFramebuffer(unsigned long phys, int npages);
 long mynos_acpiTable(int i, void * buf, unsigned long max);
 
 /* the folder for what a program found about this machine, brought back on
-   the USB stick: /disk/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
-   if /disk/hwinfo is there; its path in out: 0, or -1 (not asked) */
+   the USB stick: /var/hwinfo/PROCESSOR (Celeron-N4120, Atom-N270), made
+   if /var/hwinfo is there; its path in out: 0, or -1 (not asked) */
 int mynos_hwinfoDir(char * out, int max);
 /* a Raspberry Pi's screen (native call 104; drivers only: displayd):
    op 0, a framebuffer of w x h x 32 bits for the graphical session, its
    physical address, size and pitch (bytes) in out[0..2], the kernel's
    text console no more drawn; op 1, the screen back to the console;
-   op 2, whether there is a screen. 0, or an error (elsewhere: always) */
+   op 2, whether there is a screen; op 3, a Pi 5's screen's width, height
+   and depth in out[0..2]; op 4, a Pi 5 whose firmware gave no screen:
+   the driver's own (it drives HDMI itself) at physical page w, h's top 16
+   bits its width, the bottom 16 its height, 32 bits a pixel: the console
+   drawn there, the screen ops 0 and 3 give. 0, or an error (elsewhere:
+   always) */
 int mynos_piScreen(int op, int w, int h, unsigned long * out);
 /* a Raspberry Pi's firmware (native call 105; drivers only): a property
    request of len bytes (up to 256: its size, a request code, the tags,
@@ -346,16 +368,20 @@ int mynos_piScreen(int op, int w, int h, unsigned long * out);
    the firmware answered, or an error (elsewhere: always) */
 int mynos_piFirmware(unsigned int * buf, int len);
 /* a Raspberry Pi's devices, as its firmware's device tree says (native
-   call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi on
-   the Arasan SDHCI, which QEMU's raspi4b gives the SD card instead),
-   MYNOS_PI_USB_BOOT (the firmware started it from a USB drive),
-   MYNOS_PI_RP1 (a Pi 5's southbridge, left up by its firmware: its USB
-   controllers at 0x1F00200000 and 0x1F00300000); 0 elsewhere */
+   call 106): MYNOS_PI_PCIE, MYNOS_PI_GENET, MYNOS_PI_WIFI (the Wi-Fi: a
+   Pi 4's on the Arasan SDHCI, which QEMU's raspi4b gives the SD card
+   instead; a Pi 5's on the BCM2712's SDIO2), MYNOS_PI_USB_BOOT (the
+   firmware started it from a USB drive), MYNOS_PI_RP1 (a Pi 5's
+   southbridge, left up by its firmware: its USB controllers at
+   0x1C00200000 and 0x1C00300000, its Ethernet at 0x1C00100000),
+   MYNOS_PI_BCM2712D0 (a Pi 500's or a later Pi 5's BCM2712, its pin
+   multiplexer laid out otherwise than the C0's); 0 elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
 #define MYNOS_PI_USB_BOOT 8
 #define MYNOS_PI_RP1   16
+#define MYNOS_PI_BCM2712D0 32
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),

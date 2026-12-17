@@ -20,8 +20,9 @@ module Protocol = struct
         "Register a name: a new port, the caller's; the name is the caller's while \
          it runs." name Wire.int;
       request ~safe:true 1 "lookup" "The port of a name." name Wire.int;
-      request ~safe:true 2 "list" "Every name, with its port and the process that \
-                                  registered it." Wire.unit entries;
+      request ~safe:true 2 "list"
+        "Every name the caller sees (its namespace's and the system's), with its port and \
+         the process that registered it." Wire.unit entries;
       request 3 "keep"
         "Keep a name: from now on only the caller's children may register it (init's, for a \
          service with more than one provider). For a process with the io privilege."

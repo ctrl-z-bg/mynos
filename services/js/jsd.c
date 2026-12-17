@@ -73,6 +73,12 @@ struct rtstate {
   int dom_ch;                            /* its session with its DOM's service, -1: none */
   long deadline;                         /* ms, while running */
   struct context * running;
+  /* the run's script (its source, its name) and whether its cut was told:
+     the stack where a run hit its deadline, in the log (mynos-f4vc) */
+  const char * run_src;
+  size_t run_len;
+  const char * run_name;
+  int cut_told;
   /* what a freed context's functions find in its place (a page keeps a
      removed frame's): this runtime, no page, no number; not its entry in
      ctxs[], another page's by then */
@@ -150,7 +156,7 @@ static long long now_us(void)
    mynos-3a9g.81) ---- */
 static const char * const reads[] = {
   "body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "ends", "next", "prev",
-  "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+  "computed", "box", "boxes", "ioRects", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
   "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf",
   "domVersion", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssParseRule", "cssMediaList", NULL
 };
@@ -376,7 +382,7 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
   return JS_UNDEFINED;
 }
 
-/* ---- the profiler (mynos-3a9g.89): while /disk/jsd-profile exists, at
+/* ---- the profiler (mynos-3a9g.89): while /home/user/jsd-profile exists, at
    each interrupt poll (every 10 000 steps of the interpreter) the time
    since the last one, less what the DOM's calls waited, goes to the
    function running (self) and to each one on the stack (inclusive);
@@ -548,7 +554,7 @@ static int by_incl(const void * a, const void * b)
   return x < y ? 1 : x > y ? -1 : 0;
 }
 
-/* every 10 s: told (if on), emptied; on or off as /disk/jsd-profile is */
+/* every 10 s: told (if on), emptied; on or off as /home/user/jsd-profile is */
 static void prof_tick_(void)
 {
   long long t = now_us();
@@ -596,7 +602,7 @@ static void prof_tick_(void)
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
   if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
   memset(pkinds, 0, sizeof pkinds);
-  prof_on = access("/disk/jsd-profile", F_OK) == 0;
+  prof_on = access("/home/user/jsd-profile", F_OK) == 0;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
   if (prof_on && !psites) psites = calloc(PROF_SITES, sizeof *psites);
   if (!pfuncs) prof_on = 0;
@@ -608,11 +614,56 @@ static void prof_tick(void)
   pthread_mutex_unlock(&prof_lk);
 }
 
+/* a run cut at its deadline: where it was, once a run (its frames, line
+   and column; the source there when it is the run's script) */
+static void tell_cut(JSContext * cx, struct rtstate * rs)
+{
+  void * keys[12];
+  JSAtom names[12], files[12];
+  int lines[12], at[12], col[12], n, i, o = 0;
+  char line[1200];
+  const char * top = NULL;
+  n = JS_StackFunctions(cx, keys, names, files, lines, 12);
+  JS_StackPcPos(cx, at, col, n);
+  for (i = 0; i < n && o < (int)sizeof line - 1; i++) {
+    const char * nm = names[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, names[i]) : NULL;
+    const char * fl = files[i] != JS_ATOM_NULL ? JS_AtomToCString(cx, files[i]) : NULL;
+    const char * fb = fl ? strrchr(fl, '/') : NULL;
+    o += snprintf(line + o, sizeof line - o, "%s%s %.40s:%d:%d", i ? " < " : "", nm && *nm ? nm : "(anon)",
+                  fb ? fb + 1 : (fl ? fl : "?"), at[i], col[i]);
+    if (i == 0 && fl && rs->run_name && !strcmp(fl, rs->run_name)) top = "";
+    if (nm) JS_FreeCString(cx, nm);
+    if (fl) JS_FreeCString(cx, fl);
+  }
+  mynos_log("jsd: a run cut at its deadline (%.100s): %s\n", rs->run_name ? rs->run_name : "?", n ? line : "(no stack)");
+  /* the source there: 160 characters before the position, 160 after */
+  if (top && n && rs->run_src && at[0] > 0 && col[0] > 0) {
+    size_t k = 0, ln = 1, from, to;
+    char snip[400];
+    while (k < rs->run_len && ln < (size_t)at[0]) if (rs->run_src[k++] == '\n') ln++;
+    k += col[0] - 1;
+    if (k > rs->run_len) k = rs->run_len;
+    from = k > 160 ? k - 160 : 0;
+    to = k + 160 < rs->run_len ? k + 160 : rs->run_len;
+    for (i = 0; from + i < to && i < (int)sizeof snip - 1; i++) {
+      char ch = rs->run_src[from + i];
+      snip[i] = ch == '\n' || ch == '\r' || ch == '\t' ? ' ' : ch;
+    }
+    snip[i] = 0;
+    mynos_log("jsd: there (offset %zu): %.160s\n", k, snip);
+    if (i > 160) mynos_log("jsd: ... then: %s\n", snip + 160);
+  }
+}
+
 static int interrupt(JSContext * cx, void * opaque)
 {
   struct rtstate * rs = opaque;
   if (prof_on) prof_sample(cx);
-  return rs->deadline > 0 && now_ms() > rs->deadline;
+  if (rs->deadline > 0 && now_ms() > rs->deadline) {
+    if (!rs->cut_told) { rs->cut_told = 1; tell_cut(cx, rs); }
+    return 1;
+  }
+  return 0;
 }
 
 /* a promise rejected without a handler, or one given a handler later */
@@ -1049,9 +1100,15 @@ static JSValue dom_call(JSContext * cx, JSValueConst this, int argc, JSValueCons
   case -1:
     wire_writer_free(&w);
     return JS_ThrowInternalError(cx, "the DOM's service is not there");
-  default:
+  default: {
+    /* (mynos-f4vc: which call, after how long, in which run) */
+    const char * op = JS_ToCString(cx, argv[0]);
+    mynos_log("jsd: the DOM's service did not answer %s in %ld ms (%.100s)\n", op ? op : "?", now_ms() - t0,
+              c->rs->run_name ? c->rs->run_name : "?");
+    if (op) JS_FreeCString(cx, op);
     wire_writer_free(&w);
     return JS_ThrowInternalError(cx, "the DOM's service did not answer");
+  }
   }
   if (c->rs->deadline > 0) c->rs->deadline += now_ms() - t0;
   dom_calls++; dom_us += now_us() - u0;
@@ -1593,6 +1650,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   c->out_len = 0;
   c->rs->deadline = now_ms() + RUN_MS;
   c->rs->running = c;
+  c->rs->run_src = src; c->rs->run_len = clen; c->rs->run_name = fname; c->rs->cut_told = 0;
   long long run0 = now_us();
   long gc_runs0;
   long long gc_us0 = gc_us_of(c->rt, &gc_runs0);
@@ -1640,6 +1698,7 @@ static void run_request(int ch, struct context * c, const char * code, unsigned 
   }
   c->rs->deadline = 0;
   c->rs->running = NULL;
+  c->rs->run_src = NULL; c->rs->run_name = NULL;
   {
     long long run = now_us() - run0;
     long gc_runs;

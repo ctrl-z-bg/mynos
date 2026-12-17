@@ -144,7 +144,12 @@ All services are linked statically against `libmynos` and placed at
 
 - `registry`: maps names to ports, like a name server (`mynos_registry.h`).
   It serves one request at a time (2026; it used to start a thread per
-  request).
+  request). A name belongs to a namespace: the system's (0) is seen from
+  all, another only from its own (mynos-ewyy.1).
+- `mount` (`mountd`): the mount tables (`mynos_mount.h`, mount/1; module
+  `Mount`): where a path lives, a file service and the path inside it,
+  one table per namespace, the system's from `/etc/fstab`; `init.rc`'s
+  first line (doc/decisions/filesystem.md, mynos-ewyy.1).
 - `keyboard`, `serial`: drivers using `mynos_driverRegister` and port I/O.
 - `console`: the console service (2026). Owns the keyboard, edits the line
   being typed (Backspace; Up/Down or Ctrl-P/Ctrl-N recall the last 64
@@ -448,8 +453,9 @@ Decision and evidence: `doc/decisions/ocaml-runtime.md`.
    `ocamlrun`. A module's command line (`module /path args` in GRUB, `-initrd
    "path args"` in QEMU) is its `argv`.
 4. `ocamlrun` runs `init.byte` from the RAM disk if there is one (through
-   memrofs): with `system/ramdisk.dsk`, that is init, which starts the
-   console service and the shell. Otherwise, as
+   memrofs): with `system/ramdisk.dsk`, that is init, which starts
+   `mountd` first (the mount table, `/etc/fstab`), then the console
+   service and the shell. Otherwise, as
    originally, **module 1 is treated as the OCaml bytecode to execute**:
    the kernel serves it as the single file it knows.
 5. After that, the kernel runs the idle loop.
@@ -602,7 +608,7 @@ last commit that still builds with that toolchain `legacy-last`.
 | mynos-awn | `mynos-core/kernel/` | One CPU: threads and domains run in turn, not in parallel. |
 | mynos-37p | `mynos-core/kernel/` | The io privilege is all or nothing (no per-port I/O bitmap yet); copies to user memory go through `copy_to_user` only where a call blocks first (`recv`, `wait4`): elsewhere the entry check suffices, as the kernel is not preempted. |
 | — | `mynos-core/kernel/threads.c` | Native MyNOS threads (`mynos_threadCreate`) share their creator's TLS: code that uses the C library should use pthreads. |
-| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only and flat, `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
+| — | `mynos-lib/src/fileio.c` | `/` (memrofs) is read-only, its folders in its files' names (`/etc`); `/tmp` (tmpfs) flat and in memory; `/disk` (fatfs) has directories. A mount's read-only rule is libmynos's. A file `mmap`ped in a namespace of its own is reopened by `pagerd` in the system's (mynos-ewyy.1). `rename` within one service; paths up to 255 characters inside a service (63 until 2026-12-03, mynos-qm03). |
 | — | `services/ata/ata.ml` | One disk (primary master), PIO with polling, LBA28 (128 GB). |
 | — | `mynos-lib/src/socket.c`, `fileio.c` | BSD sockets: IPv4 only; no TLS (`net/1`'s `Connect_tls` is not a socket call); a non-blocking `connect` waits. `poll` with the console and sockets together asks each in turn every 20 ms. |
 | — | `services/net/netd.c` | TLS: clients only (no `Listen_tls`); no revocation checks (CRL, OCSP); Mozilla's list is parsed at the first TLS connection (about 1.5 s in QEMU), later handshakes take 0.2-0.4 s; the clear bytes travel between netd and the program over IPC. |
@@ -4828,7 +4834,258 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
-- 2026-12-17: msx states hold the Z80's HALT, EI and Q and the PSG's
+- **2026-12-11** — zeta 0.9 and qemacs 6.5.2-3 published
+  (mynos-packages 80ec46d, from next e54a0174), on the owner's go: Zeta's
+  Spectrum loading screens and ZX0-compressed pictures, ZX0's licence
+  (BSD 3-clause) in the package; QEmacs's Zeta mode with `loading`. Zeta
+  tried in QEMU first (i386, KVM): MyNOS installed 0.9 from a local copy
+  of the repository and its `zt` built Knossos (128K, the loading screen,
+  the three ZX0 pictures) and Hello. pkg-publish.sh for the bytecode
+  (PKG_SRC: the published repository, zeta's entry replaced), the three
+  older archives it removed (msx 2.5, zxspectrum 1.4, zeta 0.7) kept;
+  QEmacs's archives uploaded by hand, no release asset deleted. Every
+  other package as it was (the indexes diffed entry by entry).
+
+- **2026-12-14** — zxspectrum 1.7, msx 2.8, zeta 0.11 and qemacs 6.5.2-6
+  published (mynos-packages a313123), on the owner's go: the cheats (Zeta's
+  `cheat`, `zt build` writing GAME.pok; the emulators' poke screen, F2);
+  QEmacs's Zeta mode knows `cheat`. For MyNOS 2.1 (built from next
+  c8e8f9f7): the three bytecode packages, msx and zxspectrum native for
+  AArch64, qemacs for i386, x86_64 and aarch64; for 2.0 qemacs only
+  (revision 4's tree, next e54a0174, with zeta.c from c8e8f9f7). 2.0 keeps
+  zxspectrum 1.6 and msx 2.7: its zeta 0.9 writes no .pok. Tried in QEMU
+  (i386, KVM) on next's MyNOS first: pkg installed zeta 0.11, msx 2.8,
+  zxspectrum 1.7; zt built Knossos (128K) and its knossos.pok, the eight
+  cheats. The indexes diffed entry by entry (2.1's categories put back),
+  the archives' hashes checked against them; no archive or release asset
+  deleted.
+- **2026-12-13** — zeta 0.10 and qemacs 6.5.2-5 published (mynos-packages
+  fade59c), on the owner's go: Zeta's AY songs with tones (Vortex Tracker
+  samples), the echo and packed songs (ZX0), the Spectrum isometric rooms;
+  QEmacs's Zeta mode knows `fall` and `bound`. zeta 0.10 for MyNOS 2.1 only
+  (index-2.1.json: built from next 0873ab7b, its paths /usr/local's; 2.0
+  keeps 0.9); qemacs for 2.0 (revision 4's tree, next e54a0174, zeta.c from
+  next 0873ab7b) and for 2.1 (next 0873ab7b), i386, x86_64 and aarch64, the
+  archives uploaded to native-2.0 and native-2.1 by hand. Tried in QEMU
+  (i386, KVM) first: on next's MyNOS, pkg installed both, zt built Knossos
+  (128K: tones, echo, packed songs) and Hello, qe ran; on 2.0.1 pkg
+  installed qemacs 6.5.2-5 and qe ran. The three indexes diffed entry by
+  entry (pkg-publish.sh's 2.1 index lost its categories: put back); no
+  archive or release asset deleted.
+- **2026-12-12** — qemacs 6.5.2-4 published (mynos-packages f0d05d1), on
+  the owner's go: QEmacs's Zeta mode knows `slide`, `blocked`, `face_at`
+  (and `loading`). Built from revision 3's tree (next e54a0174, its
+  `/disk/pkg` prefix and libmynos, as installed devices run it) with
+  zeta.c from next dc04f395, for i386, x86_64 and aarch64; the archives
+  uploaded to native-2.0 by hand, qemacs's entry alone replaced in
+  index-2.0.json (the three indexes diffed entry by entry), no archive or
+  release asset deleted.
+- **2026-12-11** — The file system's names decided
+  (doc/decisions/filesystem.md, mynos-ewyy, with the owner on an RFC):
+  the mount table a service, `mountd`, with a namespace per process
+  that covers the registry's names too; Unix's hierarchy (`/etc`,
+  `/etc/secrets`, `/home/user`, `/var`, `/usr/local`, `/mnt`, `/net`),
+  `/disk` gone; no compatibility (development disks, rebuilt on an
+  agreed day); and five things only MyNOS has, all in the first version:
+  an agent's namespace widened on approval, the MyNOS network as
+  folders, every typed service a folder (svcfs), secrets with a keeper
+  (secretsd), mounts in the tracer. Steps: mynos-ewyy.1-.8.
+- **2026-12-11** — Linux mounts MyNOS's `/disk` with sshfs (mynos-rvp5,
+  part 1): `tools/sshfs-test.sh` (the suite's lane k, where sshfs and
+  /dev/fuse are) mounts it from the host through nettools' sshd and
+  checks reading, writing, appending, cutting short, folders, renaming
+  (over a file too), removing and a megabyte, then mounts again; 18 of
+  18. Found: an SFTP read answered with what one `input` gave, short in
+  the middle of a file, which sshfs took for the file's bytes there; the
+  read is now filled to the length asked unless the file ends. MyNOS
+  mounting another machine (sshfsd) is the file system's step 3,
+  mynos-ewyy.3.
+- **2026-12-11** — The Zero 2 W on the board (epic mynos-b66o, the
+  owner's tests): HDMI, the shell, `gui`; /disk on the SD card through
+  the SDHOST (b66o.3: a multiple read's stop before the controller's
+  state; a long response's CRC7 checked); USB on the port (b66o.5) and
+  behind a USB 2 hub (b66o.6: split transactions, an interrupt
+  endpoint's complete-split at once); the Wi-Fi (b66o.4: CYW43436 with a
+  Cortex-M3 in wifid, WPA2, DHCP; wifid and netd wait 90 s for /disk and
+  the Wi-Fi); the HDMI's sound through the VideoCore's AUDS (b66o.8:
+  vchiqd's vcaudio/1, soundd's vcout.c); OCaml's native compiler on the
+  card, pkg optimize. JOURNAL-next, the five entries of 2026-12-11.
+  Lane j passes.
+- **2026-12-11** — The mount table is a service (mynos-ewyy.1,
+  doc/decisions/filesystem.md step 1): `mountd` (mount/1: mount, umount,
+  bind, list, resolve, unshare), first in `init.rc` with the new
+  namespace privilege; `/etc/fstab` on the RAM disk, which has folders
+  now (memrofs, `createDisk NAME=FILE`); `fileio.c`'s fixed table gone.
+  A namespace per process, a number in the kernel, its parent's at spawn
+  and fork (native call 47, `mynos_namespace`), with a generation per
+  namespace; libmynos keeps its table and asks `mountd` again only when
+  it changed: measured against a question at each path (decision 5: an
+  open 10.9 us, 16.3 us asking, 15.1 us before, x86-64 KVM;
+  `tests/bench` times open, stat and spawn now). The registry's names
+  per namespace. Commands `mount`, `umount`, `bind`, `df`, `ns` (`df`
+  left utils: 1.5). Lane a: `tests/mounts`. Manual 7.10, 18.1, 13, E.19.
+  On branch `fs` (the owner: the whole epic stays there until it is done
+  and tried). Whole suite on `fs`: aarch64 407/407; i386 381/383 and
+  x86_64 381/384, the failures two of this work's (utils 1.5 expected,
+  the recorder's open flags), fixed and checked again with lanes e and
+  g, and x86_64's spawn, which runs out of its 120 s on `next` too.
+- **2026-12-11** — The hierarchy (mynos-ewyy.2, doc/decisions/filesystem.md
+  step 2, on branch `fs`): the disk is mounted whole at `/mnt/disk0`, its
+  folders bound to `/etc` (`/etc/secrets`), `/home` (`/home/user`, the
+  user's and `HOME`), `/var` and `/usr/local` (`pkg`'s `bin` and `pkg`,
+  the native compiler, the Wi-Fi firmware); `/disk` is gone from every
+  program, script, test, guide and the manual (the book is frozen;
+  JOURNAL, STATUS's log and the decisions keep their history). Where
+  each file went: the decision's table. `tools/disk-folders.sh` makes a
+  disk's folders (`system/disk.img`, the suite's FAT images, the Pi's
+  card, the PC's stick). The Files window, the file picker, sysmonitor,
+  `df` and the FAT case rule read the mount table instead of a list of
+  their own. A disk made before this has none of the folders: the day
+  of the change makes new disks and publishes the packages again.
+- **2026-12-11** — Mounted while running (mynos-ewyy.3, on branch `fs`):
+  the disk's `fatfs` starts a `fatfs` of its own for each drive that
+  comes after it (`fatfs.byte usb0`, at `/mnt/usb0`; unmounted when the
+  drive is taken out); `sshfs` (nettools 1.12) mounts another machine's
+  folder over SFTP at `/net/NAME` (`sshfs -u NAME`), mynos-rvp5's second
+  part. `Mount` no longer has the namespace primitive (`ns` has it), so
+  that packages may use it. The suite: a stick put in and taken out on
+  aarch64's USB boot (QEMU's monitor), and the machine mounted on itself
+  with sshfs in the IPC boot. Whole suite on `fs` for steps 2 and 3: all
+  passed but the new checks, whose lines did not reach the log and whose
+  USB boot had no disk of its own (the stick became the disk); both
+  fixed and checked again (lanes b and j); x86_64's spawn, at its 120 s.
+- **2026-12-11** — The file system's proposals (mynos-ewyy.4-.8, on branch
+  `fs`; the owner chose that the services check their callers): A,
+  confined namespaces from profiles (`/etc/profiles/task`), `ns -p`,
+  agentd's tasks confined in `/home/user/agents/task-N`, a mount or bind
+  there asked of a person; tmpfs, fatfs and sshfs hold a confined caller
+  to its table (`Fsguard`, mountd's `view`, the kernel's namespace of
+  another process's generation); B, an import of a file service mounted
+  at `/net/MACHINE/disk` (the exports found by themselves: not yet); C,
+  svcfs at `/svc`; D, secretsd keeps `/etc/secrets` (fatfs gives the
+  disk's etc/secrets to it alone, rules by the kernel's name and init's
+  children, a confined caller asks a person); E, resolve and mount marks
+  in recordings. nettools needs this tree's primitives (sshfs's check):
+  its min_mynos goes with the day of the change.
+- **2026-12-12** — An agent's task has a `/tmp` of its own (mynos-k633):
+  the task profile binds `/tmp/$TASK` at `/tmp` (tmpfs has folders
+  since mynos-0bvw: the decision and the manual's 7.1 and 7.3 said
+  otherwise, fixed), agentd makes `/tmp/task-N` and gives `TASK`, and the
+  agent's temporary files and tools find a task's `/tmp` there; a
+  profile's line with a variable not given is left out. secretsd passes
+  fatfs's errors on as they are (a folder's stat was `invalid`: sshd
+  ended). Lane b: a folder bound from a fence on a yes (the guide
+  agent-fence.md).
+- **2026-12-12** — The queue after step 4 checked: a task's own /tmp
+  (mynos-k633), ipcd holding a confined program's fs/1 requests to its
+  folders (mynos-ma7e), a trusted member's exported disk at /net/NAME by
+  itself (mynos-5igf). Whole suite on fs: x86_64 407/407; i386 406/407,
+  aarch64 430/436, then lane c on i386 and lane h on aarch64 green after
+  two waits made longer (the viewer's boot prompt, 60 s; A's graphical
+  session before B's window, 25 s × slow).
+- **2026-12-12** — The RAM disk in Unix's folders (mynos-ewyy.9, the
+  owner: `ls /` showed some 250 files): `/sbin` init and the services,
+  `/bin` the commands, `/lib/ocaml` the OCaml interfaces and libraries,
+  `/share` fonts, pictures, texts and the CA certificates. A bare
+  program name is looked for in `/sbin`, `/bin`, then the root (the
+  test RAM disks); `PATH=/usr/local/bin:/bin:/sbin`,
+  `OCAMLLIB=/lib/ocaml`; 215 names rewritten in 61 files.
+  `mynos-lib/ocaml`'s media rules name `gfx.cmi` and `display.cmi`.
+- **2026-12-12** — A shell starts in the user's home: `sh -l`, a login
+  shell, for the console (init.rc) and the Terminal; the manual's
+  prompts are `mynos:/home/user$`. After the RAM disk's folders: the
+  OCaml shell's library is `/lib/ocaml`, the tour's lessons name
+  `bin/hello.byte` and the others, sh's crashed-package check is
+  `/usr/local/pkg`'s. The suite: the GUI tests' disks get the local
+  repository's url again (since step 2 `mmd ::/local/pkg` failed and the
+  chain stopped: pkg fetched GitHub's Studio, of `/disk`), top's check
+  takes a processor's worth on one or two processors, ssh-keygen and
+  A's session waited for. Whole suite on the three after the folders and
+  sh -l, then lanes b, d, g, h on the three: green. Fsguard's cost
+  measured (`tools/bench-fsguard.sh`, the decision's "The cost of the
+  check"): nothing measurable outside a fence, about 5 us an open on
+  tmpfs inside one; ipcd decodes only a confined caller's messages.
+- **2026-12-12** — The System window, a recording's call between two
+  processes of one row too long for the window (studio(60), which
+  served calls, beside memrofsd among the services): the row scrolled to
+  show both when they fit, the server otherwise; an end still out of
+  sight ends at its row's arrow tab, its name above the kernel there
+  (the arrows went past the window's right edge). Lane d passes.
+- **2026-12-12** — Managing the services (mynos-td2l,
+  doc/decisions/service-management.md): init.rc in two phases (`await
+  disk`; the first essential: restarted, never stopped nor off), what
+  starts at boot in `/etc/services` (`service on|off|default`), the
+  drivers turned on or off at boot only, `needs` lines said when one is
+  stopped or turned off; supervisor/1's `details`, `on`, `off`,
+  `default`; logd (svclog/1, svcout): each service's lines, from the
+  kernel's log and its output, in `/var/log/services`; sh's `service`
+  (list, status, log); the Services window's Manage tab; nettools 1.13's
+  sshd and ipcd as services off at boot (MANUAL_SERVICES,
+  package.json's `manual_services`), started by the network window
+  through init; httpd waits for its port at start (`service restart
+  httpd` left it ended). The boot's pids changed once. Follow-ups:
+  mynos-q03m (sshfs mounts and Studio's services at boot), mynos-32ji
+  (processes named after the command).
+- **2026-12-12** — Processes shown by the command they run (mynos-32ji):
+  nettools 1.13, utils 1.6 and mount (umount, bind, ns, df) name their
+  main thread after their command, and ps, the System window, top, htop
+  and sysmonitor 1.3 show that name (Thread_info.shown_name): sshd, ipcd,
+  grep, df. The kernel's name, the program's, stays the identity
+  (secretsd's rules): making the thread's name the process's let a
+  service call itself llmd.
+- **2026-12-12** — next into main (1d3fe067), after the whole suite on
+  the three architectures (i386 419, x86_64 420, aarch64 447 ok; its one
+  failure, the contract net's spread under load, passed alone:
+  mynos-0ffz; spawn's 120 s, mynos-t3l2, did not show). nettools 1.13,
+  utils 1.6 and sysmonitor 1.3 published for 2.1 (mynos-packages
+  b5308e2). Process identity for the secrets analysed: mynos-ga6n.
+- **2026-12-13** — `tools/make-sd-raspi.sh`: a card's folder (an update,
+  or an empty FAT partition with an empty `kernel8.img` on it) works
+  again: the disk's folders were named after their first use, and
+  `set -u` stopped the script ("disk_folders: unbound variable"); found
+  making a Pi 500's card.
+- **2026-12-13** — The Pi 5's and 500's cards at the firmware's 16 bits
+  a pixel again: with `framebuffer_depth=32` (88608c6d) the owner's Pi
+  500 booted and ran but its HDMI stayed black (JOURNAL-next; 32 bits:
+  mynos-lm9z.15). Opened from its logs: the Wi-Fi deauthenticated every
+  64 s (mynos-lm9z.16), the placeholder MAC address (mynos-lm9z.17).
+- **2026-12-13** — Pi 5 and 500 at 32 bits a pixel again, the colours
+  without RGB565's banding: the kernel's console and displayd write
+  their pixels opaque (the firmware's plane is ARGB: alpha 0 was a black
+  screen). Seen on the owner's Pi 500 (mynos-lm9z.15 closed).
+- **2026-12-13** — basic 1.2: its start screen asks llmd for the model
+  (the default profile's name) instead of looking for
+  /etc/secrets/llm.env, which secretsd shows to llmd only: it said
+  "Model: none" on the owner's Pi 500 (JOURNAL-apps).
+- **2026-12-13** — sysmonitor 1.4: the file systems in rows, clear of a
+  Pi's line (2.1's five mounts ran over each other on the owner's Pi
+  500; JOURNAL-apps).
+- **2026-12-13** — wifid: the firmware's keep-alive (a null frame every
+  20 s, as bcmdhd): an idle Pi was deauthenticated every 64 s by the
+  owner's access point (mynos-lm9z.16 closed); at a deauthentication the
+  last 20 s of frames go to the log.
+- **2026-12-13** — next into main (4ccc683d), after the whole suite on
+  it, one architecture at a time: i386 419/419, aarch64 455/455, x86_64
+  420 and 1 failed (the contract net, mynos-0ffz: a timing flake, seen
+  on x86_64 alone too). The three at once on this machine failed 8, 14
+  and 17 checks by timing (spawn, the graphical session, sh's Ctrl-Z,
+  the fence's approve), all passing alone.
+- **2026-12-13** — README rewritten, shorter (315 lines to 187): the
+  history kept (an experimental OS for 32-bit x86, 2002-2004), then what
+  it is now (i386, x86-64, AArch64, the Raspberry Pis), what makes it
+  different, how to try it, the documentation; the usage details left to
+  the manual.
+- **2026-12-13** — zt run starts a native package's emulator (2.1's msx
+  and zxspectrum on a Pi) through its command's #! line: it said the
+  package was not installed (JOURNAL-apps). Not published: zeta's next
+  version carries it.
+- **2026-12-13** — The System window: a click on a row's arrow scrolls it
+  by a page (it did nothing; only the wheel scrolled), seen on the
+  owner's Pi 500 (JOURNAL).
+- **2026-12-13** — Print Screen in the graphical session: a screenshot
+  in /home/user (consoled sends it to displayd as CSI 57361 u; elsewhere
+  the key is what it was). Manual's SCREENSHOT; JOURNAL.
+- **2026-12-17** — msx states hold the Z80's HALT, EI and Q and the PSG's
   latch (state version 3; versions 1 and 2 still read, their HALT
   guessed from the PC): a state loaded into a halted machine no longer
   resumes a byte late at the next interrupt (mynos-kwex). tests/msx: all

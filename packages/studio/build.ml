@@ -1,4 +1,4 @@
-(* Building a file with the ocamlc inside MyNOS (/ocamlc.byte, on the RAM
+(* Building a file with the ocamlc inside MyNOS (/bin/ocamlc.byte, on the RAM
    disk): the libraries chosen as the agent chooses them (Agent's
    ocamlc_libraries: mynos.cma, and unix, threads, str... when the code
    names them), its program beside it (NAME.byte), the compiler's messages
@@ -90,8 +90,8 @@ let target ?machine file =
     Filename.remove_extension (zeta_root file) ^ (if first then "" else "-" ^ m) ^ ext m
 
 (* zt, the zeta package's program, as its command zt starts it *)
-let zt_program = "/disk/bin/zeta.byte"
-let zt_argv args = "ocamlrun" :: zt_program :: "/disk/bin/zt" :: args
+let zt_program = "/usr/local/bin/zeta.byte"
+let zt_argv args = "ocamlrun" :: zt_program :: "/usr/local/bin/zt" :: args
 
 (* the compiler, as a process: its messages into [out]; [args] what it
    is asked (by default: build [file] beside it) *)
@@ -105,9 +105,9 @@ let rec spawn ?args ?machine file out =
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                  [ "OCAMLLIB"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "MYNOS_STDIN"; "MYNOS_CONSOLE" ]))
         (Array.to_list (Mynos.environment ()))
-      @ [ "OCAMLLIB=/"; "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ out ]) in
+      @ [ "OCAMLLIB=/lib/ocaml"; "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ out ]) in
   Out_channel.with_open_bin out (fun _ -> ());
-  let argv = [ "ocamlrun"; "/ocamlc.byte"; "-use-prims"; "/primitives" ]
+  let argv = [ "ocamlrun"; "/bin/ocamlc.byte"; "-use-prims"; "/lib/ocaml/primitives" ]
              @ Agent.ocamlc_libraries code
              @ [ "-I"; dir ] @ args in
   Mynos.spawn ~env "ocamlrun" (Array.of_list argv)
@@ -123,7 +123,7 @@ and spawn_zt ?machine file out =
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                  [ "OCAMLLIB"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "MYNOS_STDIN"; "MYNOS_CONSOLE" ]))
         (Array.to_list (Mynos.environment ()))
-      @ [ "OCAMLLIB=/"; "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ out ]) in
+      @ [ "OCAMLLIB=/lib/ocaml"; "MYNOS_STDOUT=" ^ out; "MYNOS_STDERR=" ^ out ]) in
   Out_channel.with_open_bin out (fun _ -> ());
   Mynos.spawn ~env "ocamlrun" (Array.of_list (zt_argv [ "build"; zeta_root file; "--target"; m; "-o"; image ]))
 

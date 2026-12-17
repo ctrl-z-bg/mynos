@@ -74,7 +74,7 @@ let () =
       let save_now () =
         match st.path with
         | Some p -> save st p
-        | None -> st.mode <- Saving_as "/disk/untitled.txt"; ui.Gui.field <- 3 in
+        | None -> st.mode <- Saving_as "/home/user/untitled.txt"; ui.Gui.field <- 3 in
       let open_picker () =
         Gui.open_file_picker ~title:"A file to edit"
           ?dir:(Option.map Filename.dirname st.path) 1 in
@@ -91,7 +91,7 @@ let () =
       if Gui.button ui 62 4 56 "Open" then open_picker ();
       if Gui.button ui 122 4 56 "Save" then save_now ();
       if Gui.button ui 182 4 76 "Save as" then begin
-        st.mode <- Saving_as (Option.value st.path ~default:"/disk/untitled.txt");
+        st.mode <- Saving_as (Option.value st.path ~default:"/home/user/untitled.txt");
         ui.Gui.field <- 3
       end;
       let fx = max 266 (width - 290) in

@@ -266,9 +266,16 @@ let classify toks =
 let check env lo hi v what =
   if env.final && (v < lo || v > hi) then fail "%s %d is out of range (%d to %d)" what v lo hi
 
+(* assemble ~lax: a word out of range wraps (a measuring pass, its
+   labels' places all it is for: a bank past 0xFFFF with its jumps long
+   may end under 0xFDFD with them short) *)
+let lax_words = ref false
+
 let byte env toks = let v = eval env toks in check env (-128) 255 v "the byte"; v land 0xFF
 let word env toks =
-  let v = eval env toks in check env (-32768) 65535 v "the word"; [ v land 0xFF; (v lsr 8) land 0xFF ]
+  let v = eval env toks in
+  if not !lax_words then check env (-32768) 65535 v "the word";
+  [ v land 0xFF; (v lsr 8) land 0xFF ]
 let disp env toks =
   if toks = [] then 0 else (let v = eval env toks in check env (-128) 127 v "the displacement"; v land 0xFF)
 
@@ -614,7 +621,9 @@ let same a b =
   Hashtbl.length a = Hashtbl.length b
   && Hashtbl.fold (fun k v ok -> ok && Hashtbl.find_opt b k = Some v) a true
 
-let assemble ?(file = "") text =
+let assemble ?(file = "") ?(lax = false) text =
+  lax_words := lax;
+  Fun.protect ~finally:(fun () -> lax_words := false) @@ fun () ->
   let lines = parse_lines text in
   let rec settle prev k =
     let st = run_pass file lines prev false in

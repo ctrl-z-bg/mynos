@@ -48,11 +48,11 @@ let parse_keys s =
       List.map key_of_name (String.split_on_char '+' keys), max 1 n)
     (List.filter (( <> ) "") (String.split_on_char ' ' s))
 
-(* a game the package brings (/disk/pkg/camlboy/games): named without its
+(* a game the package brings (/usr/local/pkg/camlboy/games): named without its
    directory or its extension, [camlboy tobutobugirl] *)
 let games_dir () =
   let beside = Filename.concat (Filename.dirname Sys.argv.(0)) "games" in
-  if Sys.file_exists beside then beside else "/disk/pkg/camlboy/games"
+  if Sys.file_exists beside then beside else "/usr/local/pkg/camlboy/games"
 
 let games () =
   match Sys.readdir (games_dir ()) with
@@ -223,6 +223,8 @@ let () =
       | Save_state _ | Load_state _ -> failwith "camlboy: no saved states (yet)"
       | Debug_text -> ok ""
       | Queue_keys _ | Hold _ -> failwith "camlboy: keys, not queue_keys or hold"
+      | Rzx_record | Rzx_save _ | Rzx_stop -> failwith "camlboy: no recordings (RZX is the Spectrum's)"
+      | Symbols _ | Symbol _ -> failwith "camlboy: no symbols"
       | Cycles | Profile _ -> failwith "camlboy: no T-state counter (a Game Boy's CPU is not a Z80)"
       | Reset ->
         gb := C.create_with_rom ~rom_bytes ~print_serial_port:false;

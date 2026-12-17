@@ -17,9 +17,10 @@ init.byte: libs.ml $(LIBS)
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun ../../services/tmpfs/tmpfs.byte
+ramdisk.dsk: init.byte ocamlrun ../../services/tmpfs/tmpfs.byte ../../services/mount/mountd ../../system/fstab
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun \
-	  ../../services/tmpfs/tmpfs.byte >/dev/null
+	  ../../services/tmpfs/tmpfs.byte ../../services/mount/mountd \
+	  etc/fstab=../../system/fstab >/dev/null
 
 clean:
 	rm -f *.cm[io] *.byte ocamlrun ramdisk.dsk

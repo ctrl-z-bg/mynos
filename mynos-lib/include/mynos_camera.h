@@ -11,8 +11,8 @@
 */
 
 /* camera/1: a camera's pictures (doc/decisions/webrtc.md, choice 13).
-   A camera's driver (tests/camera/testcam, a test pattern; a USB video
-   class one later) registers "camera" and answers camera/1; only mediad,
+   A camera's driver (tests/camera/testcam, a test pattern; services/uvc/
+   uvcd, a USB camera's) registers "camera" and answers camera/1; only mediad,
    the process that registered "media", may open it (mediad gives the
    pictures to the pages the user allowed, as it records the microphone
    for them).

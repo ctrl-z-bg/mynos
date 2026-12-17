@@ -626,6 +626,34 @@ game "Castle" for msx1 megarom 128
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
+- **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
+  "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
+  in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two
+  a cell of 8 x 8 (an error names a cell with more). It is in the screen
+  of the `.z80`, and on the tape the first block, loaded into the screen
+  as the rest loads; the start keeps it (only the maps cleared), so the
+  first screen, a `keep` one, draws over it (the instructions under the
+  picture). It costs no memory: the next screen that clears it, it is
+  gone. Other machines ignore it. **Built** (2026-12-11). With `title
+  "t.png"` after it (2026-12-16, Knossos: its palace while it loads, its
+  title picture to start on): the tape shows the loading picture as it
+  loads and ends on the title's (its last block, over it); the snapshot
+  holds the title's; the start keeps it as before. `zt build --tzx`
+  (2026-12-16): a turbo tape, its loader Zeta's (runtime/tzxload.asm),
+  about twice the ROM's speed, the loading picture's top half first,
+  then a labyrinth drawn under it (a new one each load) and Ariadne's
+  thread through it as the game loads, the Minotaur at its heart when
+  the last block is in, then the title picture.
+- **A screen's picture** (the Spectrum's): `screen Over picture "f.png"
+  [data N] bank M:`, a picture as the loading screen's, up to 256 x 192
+  (narrower: centred), drawn at the screen's top as it begins (after its
+  clearing, before its lines). It is kept ZX0-compressed (src/zx0.ml,
+  Einar Saukas's, BSD: doc/ZX0-LICENSE) in the screen's bank, or in bank
+  N (`data N`: mapped while it is decompressed; the 128K's), and
+  decompressed straight into the screen (zx_dzx0, 68 bytes). Knossos's:
+  3,456 bytes a half screen, 2.1 to 2.8 KB kept. A table `const T: rom …
+  = … bank 0` is the 128K's own bank 0, as a proc's. **Built**
+  (2026-12-11).
 - **Build constants for the machines:** `msx1`, `msx2`, `msx` (`msx1 or
   msx2`), `zx48`, `zx128`, `zx`, `megarom`. They are used everywhere: `if
   msx2:` in the code, `X if zx else Y` in expressions, and in
@@ -795,7 +823,7 @@ sprites masked                                          # ZX: masked, timed agai
   clash with the singleton `hero`. **Built so far:** the `.afb` banks.
 - **Large sprites on the Spectrum 128K** (2026-12-10, mynos-4zav.9,
   runtime/zxfig.asm, tests/zeta/games/figtest.zt): `sprite S = txt "F"
-  figure (w, h) [mirror] [shifts N]` (or the art below the line): one
+  figure (w, h) [mirror] [shifts N [nomask] [clip N] [runs]]` (or the art below the line): one
   sprite drawn whole, w up to 128 (a multiple of 8), h up to 128; `X`
   ink, `-` paper inside the figure, `.` nothing; frames side by side.
   `draw S [frame F] [flip]` in an actor, `flush sprites` (the scenes'
@@ -808,11 +836,24 @@ sprites masked                                          # ZX: masked, timed agai
   live in the banks the program does not name (1, 3, 4, 6, from the
   last), stored once and shifted to the pixel as drawn (tables at the
   top of each bank), or, with `shifts N` (1, 2, 4, 8), in N copies made
-  by zt (x in steps of 8 / N; drawn as they are, faster). The program
+  by zt (x in steps of 8 / N; drawn as they are, faster). With `shifts`:
+  `nomask`, no mask kept, the ink alone ORed over what is there (the
+  paper inside the figure shows it); with `shifts 1`, `clip N` (N 0 to 8,
+  the same for all the program's), the figures clipped to the screen's
+  columns less N each side (a border there left alone), their x biased
+  by 64 (0 to 255 for -64 to 191). With `shifts 1 nomask`, `runs`
+  (2026-12-17, the owner's, for Knossos's duel): each frame's lines kept
+  in runs, a run the lines with the same first byte and count, said
+  once (a byte, first and count; a byte, its lines) rather than a line
+  (2 bytes); what a run's lines draw is worked out once a run. Knossos's
+  duel frames 22,204 bytes, not 29,538; their drawing some 23% quicker
+  (8.5 kT a frame, not 11); a sheet without it as before. The program
   must end under 0xC000 (their banks are mapped there). `S.turn()`
   (2026-12-11, mynos-4zav.17; a sheet with `shifts 1`, without
   `mirror`): its frames mirrored in place, drawn the other way from then
   on at no cost (`S.turn()` again: back; a fighter who changes sides);
+  (A game with an isometric world too: the figures' 2 KB buffer is the
+  world's, zi_buf, the two never drawn at once: 2 KB of RAM.)
   each line's bytes taken backwards and their bits reversed, through a
   table built in a page of the figures' buffer: about 35 T a byte (9 KB of
   frames, a sixth of a second), the figures showing them drawn again at
@@ -909,7 +950,9 @@ sfx crash = beep noise frames 8 [ms 3]
   S`, `music stop`, `sound S [priority p] [channel c] [volume n]`).
   **Volume** (built 2026-12-10, mynos-4zav.19): `music volume n
   [channel c]` (0-15, 15 as written) the AY's or PSG's songs (MML, PT3)
-  that loud from then on, on every channel or on channel c (0-2: a part
+  that loud from then on, till a song begins (each song, MML or PT3,
+  begins at full volume on its three channels: 2026-12-15, the owner's),
+  on every channel or on channel c (0-2: a part
   of the song alone, its bass swelling under its tune), each volume less
   15 - n as the player writes it, at once and while an effect plays; `sound S … volume n` one play of an effect
   that loud (the same effect at any volume: n an expression). An
@@ -936,6 +979,43 @@ sfx crash = beep noise frames 8 [ms 3]
   period, one with the noise only a noise step). The bytes are
   msxdsl's (tests/zeta/mml: files.out, afb.out). Not built: `sfx (a, b)
   = afb` by position, `.afx` files (`pt3` is built since: above).
+- **Built** (2026-12-13, mynos-4zav.28): an AY song's **tones**, its
+  **echo**, songs **packed**:
+
+  ```
+  ; in the song's file: a Vortex Tracker II sample (a line a frame: T/t
+  ; tone, N/n noise, E/e envelope, the tone and noise offsets, the
+  ; amplitude F..0 and its slide _ + -; L the loop's first line)
+  [Sample swell]
+  release 2 at 2                    ; Zeta's: the note's last 2 ticks at 2
+  Tne +000_ +00_ A_
+  Tne +000_ +00_ F_ L *64           ; Zeta's: *N, the line N frames
+  Tne +000_ +00_ E_ *64
+  echo: 12 4                        ; channel A again on C, 12 frames later, 4 steps down
+  A: T60 V8 O4 L8 @lyre             ; @name: the sample (the file's, or runtime/tones.vt2's)
+  B: T60 V8 O1 L1 @swell
+  ```
+
+  `@name` plays the notes after it with the sample (`@0` none): its
+  amplitude scales the note's volume as PT3's table, frame by frame;
+  the compiler works out each sample at the volumes the song plays it
+  at, into a few bytes in the song (a volume and its frames a byte),
+  only the samples it plays; the player (music.asm's rt_mus_tones) reads
+  a byte a step, about 230 T-states a frame with two channels toned.
+  `release R at V`: the last R ticks of a note not tied at volume V
+  (default none: the note to its end). The tone's volume only for now:
+  a sample with its tone off, noise, the envelope or a tone offset, and
+  ornaments, are refused (not yet). `echo: D K`: what channel A plays,
+  again on C D frames later (1 to 32) and K steps down (0 to 15), while
+  C is free (no note of its own, no effect: the heartbeat and the
+  effects keep it); written to the AY only as it changes (rt_mus_echo,
+  a 64-byte ring). A song with either may go down to octave 0 (the AY's
+  B0; msxdsl's PLAY, 1). `song S = mml "f.mml" packed` (the 128K's):
+  kept ZX0-packed, unpacked into a RAM buffer (the largest song's size)
+  as it begins, within a frame, the music off meanwhile; every song of
+  the program packed, or none. The tones, the echo and the unpacking are
+  their own parts of the player, assembled only for the songs that
+  have them (other games' images as they were).
 - **Built** (2026-12-05, mynos-3rsx.53.1.2): the SCC's music, on a
   Konami SCC MegaROM (`game … megarom N scc`, §B9):
 
@@ -963,6 +1043,27 @@ sfx crash = beep noise frames 8 [ms 3]
   audio bank's trampolines; the flush maps that bank back).
   tests/zeta/games/scc.zt (the
   emulator's SCC registers, `# expect scc: …`).
+- **`noise [ … ]`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  tone and noise mixed, a step at a time: `period` the tone's (0: none
+  that step), the list after `noise` the noise's (0 to 31, 0: none). Its
+  bytes as a tone effect's, 3 a step (the noise period / 2 in the high
+  byte's top four bits, the flags byte's bit 1); the player sets the
+  channel's mixer each step (runtime/sfx.asm's SFXMIX, assembled only for
+  a program with one). On the 128K for now; not the start of an
+  `sfx … from K`. Knossos's ratchet: rusty clicks of noise, each with an
+  iron ring.
+- **`repeat N`** on a `tone` effect (built, 2026-12-15, mynos-4zav.53):
+  it plays N times (1 to 4), its steps stored once: the count is in its
+  flags byte (bits 6-7, the times it plays again), so its bytes are the
+  same; the player starts it over at its end (runtime/sfx.asm's SFXREP,
+  assembled only for a program with one). On the 128K for now. Knossos's
+  ratchet: `… noise bank auto repeat 3`.
+- **`sfx N = S from K`** (built, 2026-12-15, mynos-4zav.53): the effect S
+  from its step K to its end, in S's own bytes (none of N's own: its
+  label K steps into S's table). The byte before step K is read as N's
+  flags byte, so not every step can start one: the compiler names those
+  that can. A `tone` or `beep` effect declared before it; not an ayFX
+  bank's. Knossos's cry is its roar from step 28.
 - **`period`** is in units of the MSX's AY (1.7897725 MHz): on the 128K
   the compiler rescales it for its clock (1.7734 MHz), so the pitch stays.
   With `noise`, `period` is the noise period (R6, 0..31).
@@ -1126,6 +1227,21 @@ The full signatures are in the annex.
 - **`mark NAME`** puts a mark for the profiler. **Not yet.**
 - **In the final ROM** both disappear, except with `--debug`. **Not
   yet:** zt keeps `log` in every build and has no `--debug`.
+- **`cheat "what it does": VAR = VALUE, …`** (built 2026-12-13,
+  mynos-4zav.31): a cheat for the player's emulator, the game's own
+  variables (`var`, a number's: u8, i8, u16, i16, bool) set to values
+  of the build (checked as an assignment's); `VAR = ask`, a byte's: the
+  player types it. `zt build` writes them beside the image, `GAME.pok`
+  (the .POK of Fuse and other Spectrum emulators: bank 8, each variable's
+  address in that build); MyNOS's emulators (zxspectrum, zx128, msx) read
+  it with the game and list them on their poke screen (F2), each held
+  (poked again after every frame) while it is on. Names 40 letters at
+  most. Nothing goes into the game itself.
+
+  ```
+  cheat "Lives without end": lives = 255
+  cheat "Start in room ... (at the title)": start_room = ask
+  ```
 
 ## B9. Memory and banks
 
@@ -1206,7 +1322,11 @@ the slimes, the archers, the Guardian, the title and the end in banks 3
 and 4). On the 128K the same (v0.5): `proc … bank N`
 with N among 1, 3, 4, 6, 7, the banks at 0xC000 (port 0x7FFD), the home's
 bank 0, the snapshot holding each bank; not with a world (it keeps bank
-7 there). The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
+7 there). `bank 0` too (2026-12-11, Knossos) when the program ends under
+0xC000 (large sprites, an isometric world's pictures in banks): bank 0,
+the home's second half, then holds only the interrupt's table, and its
+16 KB take code as the others (inside zt it is bank 8, 0 being the
+home). A home past 0xC000 is told with its largest parts. The audio bank: §B3. (The emulator takes a 64 KB file for a plain ROM: a MegaROM
 is 128 KB at least to be recognised.)
 
 **Built** (2026-12-05, mynos-3rsx.53.1.1): `game "…" for msx1 megarom N
@@ -1599,7 +1719,9 @@ for `test` and `profile`. v0.6: `--debug` (`log` is built only with it:
 `log` is checked and leaves nothing); `--tap`, a tape for the 48K or the
 128K instead of a snapshot (a BASIC loader, a loader of the blocks at
 0x6000, the program, the 128K's banks), loaded by the ROM as by a real
-machine; `--report` prints the files in their order of declaration.
+machine, its memory then as a snapshot's (the banks, the RAM past the
+program and under it, from 0x5C00, cleared: 2026-12-16, mynos-4zav.54);
+`--report` prints the files in their order of declaration.
 Not built: `zt assets`.
 
 **Testing a game:** its first comment lines are scenarios (**zt today:**
@@ -1646,25 +1768,50 @@ block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
 written in the game (`isoroom.zt`); and the same by the vocabulary,
 `actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
-[speed n] [jump j] [slot k] [turns] [steps n] [stride s]:` (a singleton: its place `wx`, `wy`, `wz`;
+[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n]:` (a singleton: its place `wx`, `wy`, `wz`;
+`speed`: units a frame, a number or a variable's name, the game's to change;
 `turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
 -y (down-left, down-right, up-left, up-right on the screen); `steps n`:
 each the first of n, in turn as it walks, a frame every 6; `stride s`:
 the first of the n standing, the others the walk, the next every s units
-walked (the feet keep to the ground, and stay still against a wall); `place`'s
+walked (the feet keep to the ground, and stay still against a wall); `slide n`:
+walking straight into a block that overlaps its side by n units or less
+(a doorway's jamb, a column's corner), it sidesteps toward the opening, a
+unit a frame, until it walks on, as Filmation's hero is sidestepped into
+a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place and
+the square that blocked it (`W.blocked`), the box tested only when it is
+n or less; `place`'s
 picture may be an expression with pictures' names in it, `P + look * 2
 + step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
 it is placed in the world when it moved; the game calls `W.update()`
 once a frame, after its actors: `isowalk.zt`); `W.cell(cx, cy, cz)`,
-the block in a cell (by its number in blocks.txt; 0 empty). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
+the block in a cell (by its number in blocks.txt; 0 empty); `block NAME
+inset N` (1 to 7; 2026-12-12): the block solid only in the square N
+units inside its cell each side, a column's shaft, a jar, so the walkers
+come as near as it is drawn (as Knight Lore's objects have each their
+size); `W.blocked(k)`: the square the last `free` found in the way (its
+x from, x to, y from, y to, both ends in it); `W.face_at(b)`: where painted
+block b's face is, 24 bytes (line k / 2's two, the leftmost pixel the top
+bit), drawn so the next time the block is (a sign the game paints from its
+state). `world W = iso … shifts 4 once` (2026-12-11, mynos-4zav.22,
 after Gunfright's Filmation II): each object's picture stored once (its
 lines, each byte a mask, 1 opaque, and a picture), shifted 2 pixels a
 step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
 through tables in the bank of those pictures); a figure in two parts
 (`top`) and its mirrors keep their shifted copies, placed at every step
 (composed as now: no slower). Knossos: its seven others in 616 bytes, not
-3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
+3.3 KB. With `flip` too (2026-12-17, the owner's; ZIFLIP; a branch,
+isoflip): the two-part figure's mirrors not kept either, Knight Lore's
+way: each picture they mirror keeps a state byte before its data (0 as
+drawn, 1 flipped) and, composed facing the other way, its four copies
+are flipped in place first (through the shift tables' bit-reversal
+page, 8 lines at a time) and the state toggled; a mirror at shift t its
+picture's copy 8 - t flipped (t = 0: copy 0, drawn from its second
+pair). Knossos: Theseus's 16 mirrors, 8,640 bytes; walking straight as
+fast, each way (its pixels the same, every loop); a turn between a way
+and its mirror (up and left, down and right) some 8 frames, the
+pictures of the way turned to flipped back. Painted blocks (2026-12-11, mynos-4zav.21): in
 blocks.txt, after the others, `block NAME face BASE left|right` and 12
 lines of 16 (X ink, - paper): BASE with that picture painted on its left
 or right face (its lines 1 to 12, along the face's slope), the engine

@@ -1,0 +1,22 @@
+# devd's rules (services/dev/devd.ml; doc/decisions/usb.md, choice 9): which
+# driver for which device. Each driver is started when a device it drives
+# is plugged in, stopped 30 s after the last one went. A line:
+#
+#   usb CLASS[/SUBCLASS[/PROTOCOL]]... DRIVER
+#
+# a USB interface of one of those classes (decimal, or 0x hexadecimal) that
+# nobody holds, in the device's configuration or in another it may be set
+# to. The drivers are init.rc's, declared manual.
+
+# drives: sticks, card readers, disks (mass storage, SCSI, Bulk-Only)
+usb 8/6/0x50 umsd
+# microphones and headsets (audio class, its control interface)
+usb 1/1 uaudiod
+# cameras (video class, its control interface)
+usb 14/1 uvcd
+# game controllers: HID interfaces usbd leaves (not a boot keyboard's or
+# mouse's); hidpadd keeps those whose report says joystick or game pad
+usb 3/0 hidpadd
+# Ethernet adapters and phones' tethering: CDC ECM; RNDIS (2/2/0xFF,
+# 0xE0/1/3, 0xEF/4/1)
+usb 2/6 2/2/0xFF 0xE0/1/3 0xEF/4/1 ucdcd

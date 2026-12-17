@@ -93,6 +93,7 @@ extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klo
 extern int _mynos_syscall_answers();
 extern int _mynos_syscall_faults(), _mynos_syscall_pager(), _mynos_syscall_procstat();
 extern int _mynos_syscall_threads(), _mynos_syscall_threadName(), _mynos_syscall_signal();
+extern int _mynos_syscall_namespace();
 extern long _mynos_syscall_region();
 extern int _mynos_syscall_enableIrq(), _mynos_syscall_disableIrq(), _mynos_syscall_pciConfig();
 extern int _mynos_syscall_setTimer();
@@ -151,6 +152,7 @@ static const struct call natives[NCALLS] = {
   [41] = { C(_mynos_syscall_threads) }, [42] = { C(_mynos_syscall_threadName) },
   [43] = { C(_mynos_syscall_region) }, [44] = { C(_mynos_syscall_answers) },
   [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
+  [47] = { C(_mynos_syscall_namespace) },
   [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
   [103] = { C(_mynos_syscall_pciConfig) }, [104] = { C(native_fb) }, [107] = { C(native_acpi) },
   [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },

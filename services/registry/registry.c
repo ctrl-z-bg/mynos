@@ -35,13 +35,24 @@
 
 /* a name, its port, and the process that registered it: the name is its
    own while it runs, free again when it ends
-   (doc/decisions/identity-and-permissions.md) */
+   (doc/decisions/identity-and-permissions.md). And the namespace it was
+   registered in (mynos-ewyy.1, doc/decisions/filesystem.md): a name of
+   namespace 0, the system's, is seen from every namespace; one of
+   another namespace only from that one (an agent's service, until pkg
+   installs it for all), where it hides a system's name like it. */
 struct table_entry_s {
   char name[MAXNAMELEN+1];
   int port;
   int owner;
+  int ns;
   struct table_entry_s * next;
 };
+
+/* the namespace of a caller (0 if it has ended) */
+static int ns_of(int pid) {
+  int ns = mynos_namespace(MYNOS_NS_OF, pid, 0);
+  return ns > 0 ? ns : 0;
+}
 
 static struct {
   int sem;
@@ -53,13 +64,14 @@ void initRegistry() {
   registry.head = NULL;
 }
 
-int insertIntoRegistry(char * name, int port, int owner) {
+int insertIntoRegistry(char * name, int port, int owner, int ns) {
   struct table_entry_s * el;
 
   mynos_P(registry.sem);
   el = (struct table_entry_s *)malloc(sizeof(struct table_entry_s));
   el->port = port;
   el->owner = owner;
+  el->ns = ns;
   strcpy(el->name, name);
   el->next = registry.head;
   registry.head = el;
@@ -73,10 +85,10 @@ int insertIntoRegistry(char * name, int port, int owner) {
 /* the name given back by its owner: 0, or -1 not found, -2 not the owner's */
 static int registryRemove(const char * name, int caller) {
   struct table_entry_s ** pp, * e;
-  int ret = -1;
+  int ret = -1, ns = ns_of(caller);
   mynos_P(registry.sem);
   for (pp = &registry.head; (e = *pp) != NULL; pp = &e->next)
-    if (!strcmp(e->name, name)) {
+    if (!strcmp(e->name, name) && (e->ns == ns || e->ns == 0)) {
       if (e->owner != caller) ret = -2;
       else { *pp = e->next; free(e); ret = 0; }
       break;
@@ -85,7 +97,9 @@ static int registryRemove(const char * name, int caller) {
   return ret;
 }
 
-int registryLookUp(char * name) {
+/* the port of a name seen from namespace ns: its own, else the
+   system's */
+int registryLookUp(char * name, int ns) {
   int ret = MYNOS_ERR_INVALID;
   struct table_entry_s ** pp, * e;
   mynos_P(registry.sem);
@@ -98,13 +112,25 @@ int registryLookUp(char * name) {
       continue;
     }
     if (!strcmp(e->name, name)) {
-      ret = e->port;
-      break;
+      if (e->ns == ns) { ret = e->port; break; }
+      if (e->ns == 0) ret = e->port;      /* unless the namespace has its own */
     }
     pp = &e->next;
   }
   mynos_V(registry.sem);
   return ret;
+}
+
+/* whether namespace ns has a name of its own (0: the system's) */
+static int registeredIn(const char * name, int ns) {
+  struct table_entry_s * e;
+  int yes = 0;
+  registryLookUp((char *)name, ns);      /* (the ended ones dropped) */
+  mynos_P(registry.sem);
+  for (e = registry.head; e != NULL && !yes; e = e->next)
+    yes = !strcmp(e->name, name) && e->ns == ns;
+  mynos_V(registry.sem);
+  return yes;
 }
 
 /* the names kept: registered by the keeper's children only, so that no
@@ -160,7 +186,8 @@ static const wire_request_doc requests[] = {
     "runs." },
   { 1, "lookup", "name:S", "I", "The port of a name." },
   { 1, "list", "U", "L<(name:S,port:I,owner:I)>",
-    "Every name, with its port and the process that registered it." },
+    "Every name the caller sees (its namespace's and the system's), with its port and "
+    "the process that registered it." },
   { 0, "keep", "name:S", "U",
     "Keep a name: from now on only the caller's children may register it (init's, for a "
     "service with more than one provider). For a process with the io privilege." },
@@ -180,8 +207,20 @@ static void describe(int channel)
   send_reply(channel, &w);
 }
 
-/* the live entries (the others dropped on the way, as in a lookup) */
-static void registryList(int channel) {
+/* whether e is seen from namespace ns: its own, or the system's and ns
+   has none of its own by that name */
+static int seen(struct table_entry_s * e, int ns) {
+  struct table_entry_s * o;
+  if (e->ns == ns) return 1;
+  if (e->ns != 0) return 0;
+  for (o = registry.head; o != NULL; o = o->next)
+    if (o->ns == ns && !strcmp(o->name, e->name)) return 0;
+  return 1;
+}
+
+/* the live entries the caller sees (the others dropped on the way, as in
+   a lookup) */
+static void registryList(int channel, int ns) {
   struct table_entry_s ** pp, * e;
   wire_writer w;
   int n = 0;
@@ -190,17 +229,18 @@ static void registryList(int channel) {
   while ((e = *pp) != NULL) {
     int info = mynos_processInfo(e->owner);
     if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { *pp = e->next; free(e); continue; }
-    n++;
     pp = &e->next;
   }
+  for (e = registry.head; e != NULL; e = e->next) n += seen(e, ns);
   wire_writer_init(&w);
   wire_reply_ok(&w);
   wire_put_int(&w, n);
-  for (e = registry.head; e != NULL; e = e->next) {
-    wire_put_cstring(&w, e->name);
-    wire_put_int(&w, e->port);
-    wire_put_int(&w, e->owner);
-  }
+  for (e = registry.head; e != NULL; e = e->next)
+    if (seen(e, ns)) {
+      wire_put_cstring(&w, e->name);
+      wire_put_int(&w, e->port);
+      wire_put_int(&w, e->owner);
+    }
   mynos_V(registry.sem);
   send_reply(channel, &w);
 }
@@ -229,9 +269,10 @@ static void serve(int channel) {
   } else if (r.error || n != strlen(REGISTRY_PROTOCOL) || memcmp(id, REGISTRY_PROTOCOL, n)) {
     reply_error(channel, "invalid: the registry speaks " REGISTRY_PROTOCOL);
   } else {
+    int ns = ns_of(mynos_channelPeer(channel));
     kind = wire_get_int(&r);
     if (kind == REGISTRY_LIST) {
-      registryList(channel);
+      registryList(channel, ns);
     } else {
       wire_get_cstring(&r, name, sizeof name);   /* a name too long: an error */
       if (r.error || (kind != REGISTRY_REGISTER && kind != REGISTRY_LOOKUP && kind != REGISTRY_KEEP
@@ -248,7 +289,7 @@ static void serve(int channel) {
           send_reply(channel, &w);
         }
       } else if (kind == REGISTRY_LOOKUP) {
-        int port = registryLookUp(name);
+        int port = registryLookUp(name, ns);
         if (port < 0) reply_error(channel, "not_found: no such name");
         else reply_int(channel, port);
       } else if (kind == REGISTRY_KEEP) {
@@ -273,7 +314,7 @@ static void serve(int channel) {
         mynos_log("Warning registry: name %s is kept, pid %d may not have it\n", name,
                   mynos_channelPeer(channel));
         reply_error(channel, "exists: the name is kept for init's services");
-      } else if (registryLookUp(name) >= 0) {
+      } else if (registeredIn(name, ns)) {
         mynos_log("Warning registry: name %s is already present\n", name);
         reply_error(channel, "exists: the name is taken");
       } else {
@@ -286,7 +327,7 @@ static void serve(int channel) {
           reply_error(channel, "invalid: no port");
         } else {
           mynos_changePortOwner(port, owner);
-          insertIntoRegistry(name, port, owner);
+          insertIntoRegistry(name, port, owner, ns);
           reply_int(channel, port);
         }
       }
@@ -311,7 +352,7 @@ int main() {
   }
 
   /* itself, by name: so that it can be described like any service */
-  insertIntoRegistry("registry", port, getpid());
+  insertIntoRegistry("registry", port, getpid(), 0);
 
   mynos_log("Registry: waiting requests\n");
   while (1) {

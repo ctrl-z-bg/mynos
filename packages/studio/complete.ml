@@ -159,7 +159,7 @@ type answer =
 
 (* "Gui.bu", "Sound.to": what completes it; [dir] the file's (its own
    modules' .cmi) *)
-let for_word ?(dir = "/disk") word =
+let for_word ?(dir = "/home/user") word =
   match String.rindex_opt word '.' with
   | None -> Nothing
   | Some i ->

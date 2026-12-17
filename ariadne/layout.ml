@@ -190,7 +190,12 @@ and pins = { pitems : int array; phits : int array; pfrags : int array; plinks :
    size (scrollWidth, scrollHeight), the axes it scrolls on, and the
    offsets it was laid out at *)
 and scroller = { snode : Dom.node; spx : int; spy : int; spw : int; sph : int; sext_w : int; sext_h : int;
-                 sxs : bool; sys : bool; sleft : int; stop : int }
+                 sxs : bool; sys : bool; sleft : int; stop : int;
+                 (* (sxs, sys: the axes it scrolls in, a script's scroll
+                    too: overflow auto, scroll or hidden; uxs, uys: the
+                    user's, the wheel's and the keys': not hidden) *)
+                 uxs : bool; uys : bool;
+                 sbar : bool (* its scrollbar shown: not scrollbar-width: none *) }
 
 (* a float's margin box, in page coordinates *)
 type flt = { left : bool; fx : int; fy : int; fw : int; fh : int }
@@ -277,6 +282,7 @@ type svg_kept = { mutable sw : int; mutable sh : int; s_url : string; mutable s_
 type recorded = {
   r_x : int; r_y : int; r_cw : int; r_fw : int option; r_fh : int option; r_valign : int; r_cbh : int option;
   r_legacy : Style.align option; r_clip : (int * int * int * int) option; r_own : bool;
+  r_zctx : (int * int) list;   (* the stacking context it was laid out in: a replay only in the same *)
   r_items : item array; r_zkeys : (int * int) list array; r_okeys : int list array; r_links : link array; r_hits : hit array; r_frags : hit array;
   r_anchors : (string * int) list; r_unsized : string list; r_grids : (int * (string * string)) list;
   r_scrollers : (int * scroller) list;
@@ -328,6 +334,19 @@ let natural_concrete n =
     else if 300. *. n.natr <= 150. then (300, i (300. *. n.natr))
     else (i (150. /. n.natr), 150)
 
+(* the measures kept: by element, each its sizes measured at (width, cbh)
+   and what was found; by element so that a layout's dirty elements' are
+   dropped alone, not the table walked (two of 7,500 entries walked at
+   each of Gmail's forced layouts, 5.6 ms of 19 on a Pi 400) *)
+type measure = int * int * int * int * bool
+type measures = (int, ((int * int) * measure) list) Hashtbl.t
+let measure_find (t : measures) (id, w, h) = match Hashtbl.find_opt t id with
+  | Some l -> List.assoc_opt (w, h) l
+  | None -> None
+let measure_set (t : measures) (id, w, h) v =
+  let l = Option.value (Hashtbl.find_opt t id) ~default:[] in
+  Hashtbl.replace t id (((w, h), v) :: List.remove_assoc (w, h) l)
+
 type out = {
   items_ : item Buf.t;
   links_ : link Buf.t;
@@ -363,7 +382,7 @@ type out = {
   item_keys : (int, int list) Hashtbl.t;              (* a flex or grid item's order key when it was laid out *)
   scroll_of : int -> int * int;                       (* a scroll container's offsets (left, top), by element *)
   mutable scrollers_ : (int * scroller) list;
-  measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  measures : measures;
     (* element, width, cbh (-1: none) -> border box w, h; its first and last line boxes' baselines from its border box's top (-1: none);
        whether its flex and grid items' were looked at (item_bl) *)
   intrinsics : (int, int * int) Hashtbl.t;             (* element -> min-, max-content widths *)
@@ -394,8 +413,17 @@ let visible_color c = Argb.alpha c <> 0
 (* a text's colour as its Text item has it: its fill (-webkit-text-fill-
    color) or its color, with the alpha (a byte of 0: opaque, as a Fill's;
    1: transparent, not drawn, but there for a background-clip: text's mask) *)
+(* the colours painted: a visited link's (Style.vis), their alpha the
+   unvisited ones' *)
+let shown_rgb (st : Style.t) = match st.vis with Some v -> v.v_color | None -> st.color
+let shown_bg (st : Style.t) = match st.vis with Some v -> Argb.make (Argb.alpha st.background) v.v_bg | None -> st.background
+let shown_border (st : Style.t) i =
+  match st.vis with
+  | Some v when not (Argb.is_none st.border_color.(i)) && v.v_border.(i) >= 0 -> Argb.make (Argb.alpha st.border_color.(i)) v.v_border.(i)
+  | _ -> st.border_color.(i)
+
 let text_color (st : Style.t) =
-  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (st.color, st.color_a) in
+  let c, a = if not (Argb.is_none st.text_fill) then (Argb.rgb st.text_fill, Argb.alpha st.text_fill) else (shown_rgb st, st.color_a) in
   if a >= 255 then Argb.of_rgb c else Argb.make (max 1 a) c
 
 let px (l : length) ~of_ = match l with
@@ -494,7 +522,16 @@ let clipped o it =
            Some (Gradient { gr with clip = Some clip }) else None
        | Text t ->
          let w = Fonts.width t.font t.s in
-         if t.y + t.font.descent > y0 && t.y - t.font.ascent < y1 && t.x < x1 && t.x + w > x0 then Some it else None
+         let top = t.y - t.font.ascent and bot = t.y + t.font.descent in
+         if bot > y0 && top < y1 && t.x < x1 && t.x + w > x0 then
+           if top >= y0 && bot <= y1 && t.x >= x0 && t.x + w <= x1 then Some it
+           (* (across an edge: cut there, CSS Overflow 3, not drawn whole
+              over the border and past it; in a group of its own, not
+              transformed, which the window draws straight within the
+              clip) *)
+           else Some (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx = t.x; gy = top; gw = w; gh = bot - top;
+                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None })
+         else None
        | Group _ -> Some it
        | Round r ->
          if r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0 then
@@ -1383,13 +1420,39 @@ type atom_kind =
   | Float of Dom.node                                                    (* a float met in a line *)
   | Abs of Dom.node                                                      (* where its static position is *)
 
-type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; bg : Argb.t;
+(* an inline box with something of its own to paint (a background, a
+   border): painted line by line, a piece in each line its atoms are in
+   (CSS 2.1 10.8, Backgrounds 3's box-decoration-break: slice); [did]
+   who it is, [ddy] its baseline's shift, [dfont] its font (its content
+   area's height) *)
+type deco = { did : int; dst : Style.t; ddy : int; dfont : Fonts.font }
+
+(* an atom's: the boxes it is in (innermost first), those it is the last
+   of (not a space: one at a line's end is dropped) *)
+type decos = { inside : deco list; ends : deco list }
+
+let no_decos = { inside = []; ends = [] }
+
+(* a deco's piece in a line: where it begins and ends, whether its last *)
+type deco_piece = { pd : deco; px0 : int; mutable px1 : int; mutable plast : bool }
+let next_deco = Atomic.make 0
+
+type atom = { kind : atom_kind; st : Style.t; font : Fonts.font; link : (string * Dom.node) option; deco : decos;
               dy : int;   (* raised (negative) or lowered by vertical-align: an atomic box's, its parent's baseline's *)
               pfont : Fonts.font;   (* its parent inline box's font (an atomic box's vertical-align: text-top, middle...) *)
               owner : Dom.node option;   (* the element it is of: a text's parent, an atomic element *)
               src : (Dom.node * int * int) option }   (* a word's or space's text node, and its bytes there *)
 
+let in_deco a = match a.deco.inside with [] -> false | _ :: _ -> true
+
 let no_ins = [| 0; 0; 0; 0 |]
+
+(* an inline box's margin, border and padding in the line: room only, a
+   Box with these insets (told by them, physically), nothing of it painted
+   (its deco paints the box: its border was drawn again round each such
+   room, a stray pixel or two) *)
+let gap_ins = [| 0; 0; 0; 0 |]
+let is_gap = function Box { ins; _ } -> ins == gap_ins | _ -> false
 
 (* how far a box reaches above the baseline: a form control's text sits on
    the line's baseline (the box reaching below it), any other box sits on
@@ -1398,7 +1461,7 @@ let box_above (a : atom) =
   match a.kind with
   | Box { h; ctl = Some n; _ } ->
     (match Forms.kind n with
-     | Forms.Field _ | Button _ | Select -> (h + a.font.ascent - a.font.descent) / 2
+     | Forms.Field _ | Button _ | Select | Chooser -> (h + a.font.ascent - a.font.descent) / 2
      | _ -> h)
   | Box { h; _ } -> h
   | _ -> 0
@@ -1408,9 +1471,9 @@ type piece =
   | P_float of Dom.node * Style.t
   | P_abs of Dom.node * Style.t
   | P_atom of atom
-  | P_text of string * Style.t * (string * Dom.node) option * Argb.t * int * Dom.node option * Dom.node option
+  | P_text of string * Style.t * (string * Dom.node) option * deco list * int * Dom.node option * Dom.node option
       (* (its text node, last: None for generated content) *)
-  | P_space of int * Style.t
+  | P_space of int * Style.t * deco list
 
 let block_level = function
   | Block | List_item | Table | Table_row | Table_group | Table_caption | Flex | Grid | Table_cell -> true
@@ -1658,11 +1721,13 @@ let density_corrected d (w, h) =
 (* a box's border, as CSS Backgrounds 3 draws it: each side its colour
    (currentcolor, -1; transparent ones not drawn), a ring where the corners
    are rounded *)
-let paint_border o (st : Style.t) ~bx ~y ~bw ~h ~radii =
-  let b i = int_of_float (border st i) in
+let paint_border ?(skip_l = false) ?(skip_r = false) o (st : Style.t) ~bx ~y ~bw ~h ~radii =
+  (* ([skip_l], [skip_r]: an inline box's piece, not its first or last) *)
+  let b i = if (i = 3 && skip_l) || (i = 1 && skip_r) then 0 else int_of_float (border st i) in
   if st.visible && not st.transparent && o.dry = 0 then begin
     (* a border's colour: currentcolor (-1), or 0xAARRGGBB; transparent ones are not drawn *)
-    let c i = Argb.of_rgb (if Argb.is_none st.border_color.(i) then st.color else rgb st.border_color.(i)) in
+    (* (translucent as given: rgba(0,0,0,.1) a faint line, not black) *)
+    let c i = if Argb.is_none st.border_color.(i) then Argb.of_rgb (shown_rgb st) else bg_color (shown_border st i) in
     let shown i = b i > 0 && (Argb.is_none st.border_color.(i) || visible_color st.border_color.(i)) in
     (* (rounded: a ring, each side its colour) *)
     let ring = match radii with
@@ -1810,6 +1875,12 @@ let atomic o (n : Dom.node) (st : Style.t) ~cw : atom_kind option =
      | Radio -> Some (Box { ins = no_ins; w = 13; h = 13; label = ""; frame = false; img = None; ctl = Some n; nested = None })
      | Button _ ->
        let w, h = size (Metrics.width st shown + 16) (Metrics.line_height st + 4) in ctl w h
+     (* a file input: its button, then its files' names (a width of its
+        own, as browsers: a name too long cut) *)
+     | Chooser ->
+       let names = max (Metrics.width st "No file chosen") (20 * Metrics.width st "n") in
+       let w, h = size (Metrics.width st shown + 16 + 8 + names) (Metrics.line_height st + 4) in
+       Some (Box { ins = no_ins; w; h; label = ""; frame = false; img = None; ctl = Some n; nested = None })
      | Select ->
        (* the chosen option, and its arrow *)
        let w, h = size (Metrics.width st shown + 28) (Metrics.line_height st + 4) in ctl w h
@@ -2016,18 +2087,66 @@ let generated_node o (n : Dom.node) which ps text =
    | _ -> Hashtbl.replace o.styles.Style.table b.id ps);
   b
 
+(* a list item's marker: its symbol or its number's text *)
+let list_marker (n : Dom.node) (st : Style.t) =
+  let ordinal () =
+    let start = match n.parent with
+      | Some p when Dom.is_html p "ol" -> Option.value (Option.bind (Dom.attr p "start") int_of_string_opt) ~default:1
+      | _ -> 1 in
+    let rec count (m : Dom.node option) k = match m with
+      | Some s when Dom.is_html s "li" -> count s.prev (k + 1)
+      | Some s -> count s.prev k
+      | None -> k in
+    match Option.bind (Dom.attr n "value") int_of_string_opt with
+    | Some v -> v
+    | None -> start + count n.prev 0 in
+  let roman k =
+    let table = [ 1000, "m"; 900, "cm"; 500, "d"; 400, "cd"; 100, "c"; 90, "xc"; 50, "l"; 40, "xl";
+                  10, "x"; 9, "ix"; 5, "v"; 4, "iv"; 1, "i" ] in
+    let b = Buffer.create 8 in
+    let k = ref k in
+    List.iter (fun (v, s) -> while !k >= v do Buffer.add_string b s; k := !k - v done) table;
+    Buffer.contents b in
+  match st.list_style with
+  | "none" -> None
+  | "disc" -> Some "\xe2\x80\xa2"
+  | "circle" -> Some "\xe2\x97\xa6"
+  | "square" -> Some "\xe2\x96\xaa"
+  | "disclosure-open" -> Some "\xe2\x96\xbe"
+  | "disclosure-closed" -> Some "\xe2\x96\xb8"
+  | "decimal" | "decimal-leading-zero" -> Some (string_of_int (ordinal ()) ^ ".")
+  | "lower-alpha" | "lower-latin" -> Some (String.make 1 (Char.chr (96 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "upper-alpha" | "upper-latin" -> Some (String.make 1 (Char.chr (64 + max 1 (min 26 (ordinal ())))) ^ ".")
+  | "lower-roman" -> Some (roman (ordinal ()) ^ ".")
+  | "upper-roman" -> Some (String.uppercase_ascii (roman (ordinal ())) ^ ".")
+  | _ -> Some "\xe2\x80\xa2"
+
 (* the pieces of a container's content: its inline descendants flattened
    (a loop: Dom.walk), its block-level, floating and positioned ones as
    boxes to lay out *)
 let rec pieces o container ~cw ~depth = timed "pieces" (fun () -> pieces_ o container ~cw ~depth)
 and pieces_ o (container : Dom.node) ~cw ~depth =
   let out = ref [] in
-  let links = ref [] and bgs = ref [] and shifts = ref [ 0 ] in
+  let links = ref [] and decs = ref [] and shifts = ref [ 0 ] in
   let pfonts = ref [ (match Style.get o.styles container with Some st -> Metrics.font st | None -> Metrics.font (Style.initial ())) ] in
   let add p = out := p :: !out in
   let dy () = List.hd !shifts in
   let pfont () = List.hd !pfonts in
   let top_link () = match !links with l :: _ -> l | [] -> None in
+  let cur () = match !decs with d :: _ -> d | [] -> [] in
+  let inside () = match cur () with [] -> no_decos | d -> { inside = d; ends = [] } in
+  (* (an inline box with a background or a border: a deco; its margin a
+     space outside it, its border and padding a space in it) *)
+  let deco_of (st : Style.t) ddy =
+    if visible_color st.background || border st 0 > 0. || border st 1 > 0. || border st 2 > 0. || border st 3 > 0.
+    then { did = Atomic.fetch_and_add next_deco 1; dst = st; ddy; dfont = Metrics.font st } :: cur ()
+    else cur () in
+  let edge (st : Style.t) i ~outer ds =
+    let m = px st.margin.(i) ~of_:cw and bp = int_of_float (border st i) + px st.padding.(i) ~of_:cw in
+    (* (the margin outside the box: before it on the left, after it on the right) *)
+    if i = 3 && m > 0 then add (P_space (m, st, outer));
+    if bp > 0 then add (P_space (bp, st, ds));
+    if i = 1 && m > 0 then add (P_space (m, st, outer)) in
   let flows_inline (n : Dom.node) (st : Style.t) =
     not (st.display = None_ || st.clipped || positioned st || st.float_ <> "none"
          || Dom.is_html n "br" || (block_level st.display && depth < max_depth)
@@ -2041,24 +2160,39 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
     | Some (ps, text) ->
       let boxed = positioned ps || ps.float_ <> "none"
                   || ((block_level ps.display || inline_box ps.display) && depth < max_depth) in
-      if not boxed then
-        add (P_text (text, ps, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), Some n, None))
+      if not boxed then begin
+        (* (an inline box as an inline element's: its background, borders,
+           padding and margins; CSS 2.1 12.1, Backgrounds 3) *)
+        let outer = cur () in
+        let ds = deco_of ps (dy ()) in
+        edge ps 3 ~outer ds;
+        add (P_text (text, ps, top_link (), ds, dy (), Some n, None));
+        edge ps 1 ~outer ds
+      end
       else begin
         let b = generated_node o n which ps text in
         if positioned ps then add (P_abs (b, ps))
         else if ps.float_ <> "none" then add (P_float (b, ps))
         else if block_level ps.display then add (P_block (b, ps))
         else add (P_atom { kind = Ibox { node = b; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st = ps; font = Metrics.font ps;
-                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None })
+                           link = top_link (); deco = inside (); dy = dy (); pfont = pfont (); owner = Some n; src = None })
       end
     | None -> () in
   let enter (n : Dom.node) =
-    if n == container then (generated n "before"; true)
+    if n == container then begin
+      (* (an inside marker: the first thing in its first line, before its
+         ::before, the symbol and a space; CSS Lists 3) *)
+      (match Style.get o.styles n with
+       | Some st when st.display = List_item && st.list_inside ->
+         Option.iter (fun mk -> add (P_text (mk ^ " ", st, top_link (), [], dy (), Some n, None))) (list_marker n st)
+       | _ -> ());
+      generated n "before"; true
+    end
     else match n.kind with
       | Text { data } ->
         (match Option.bind n.parent (fun p -> Style.get o.styles p) with
-         | Some st when st.display <> None_ ->
-           add (P_text (data, st, top_link (), (match !bgs with b :: _ -> b | [] -> Argb.transparent), dy (), n.parent, Some n))
+         | Some st when st.display <> None_ && not (Style.in_closed_details n) ->
+           add (P_text (data, st, top_link (), cur (), dy (), n.parent, Some n))
          | _ -> ());
         false
       | Element _ ->
@@ -2068,29 +2202,28 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
            if st.display = None_ || st.clipped || st.display = Table_column then false
            else if positioned st then (add (P_abs (n, st)); false)
            else if st.float_ <> "none" then (add (P_float (n, st)); false)
-           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }); false)
+           else if Dom.is_html n "br" then (add (P_atom { kind = Break; st; font = Metrics.font st; link = None; deco = no_decos; dy = 0; pfont = Metrics.font st; owner = None; src = None }); false)
            else if block_level st.display && depth < max_depth then (add (P_block (n, st)); false)
            (* a button: its content laid out as any (an inline-block's;
               HTML's rendering), not a control's label *)
            else if Dom.is_html n "button" && inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st; font = Metrics.font st;
-                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None });
+                           link = top_link (); deco = inside (); dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end
            else if is_atomic n then begin
              (match atomic o n st ~cw with
-              | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); bg = Argb.transparent; dy = dy ();
+              | Some kind -> add (P_atom { kind = with_insets st ~cw kind; st; font = Metrics.font st; link = top_link (); deco = inside (); dy = dy ();
                                            pfont = pfont (); owner = Some n; src = None })
               | None -> ());
              false
            end else if inline_box st.display && depth < max_depth then begin
              add (P_atom { kind = Ibox { node = n; bw = 0; bh = 0; ml = 0; mr = 0; bl = -1 }; st; font = Metrics.font st;
-                           link = top_link (); bg = Argb.transparent; dy = dy (); pfont = pfont (); owner = Some n; src = None });
+                           link = top_link (); deco = inside (); dy = dy (); pfont = pfont (); owner = Some n; src = None });
              false
            end else begin
              let href = if Dom.is_html n "a" then Dom.attr n "href" else None in
              links := (match href with Some h -> Some (h, n) | None -> top_link ()) :: !links;
-             bgs := (if visible_color st.background then st.background else (match !bgs with b :: _ -> b | [] -> Argb.transparent)) :: !bgs;
              (* (CSS 2.1 10.8.1: its baseline moved from its parent's; one
                 aligned with the line box's top or bottom: as baseline) *)
              let f = Metrics.font st and pf = pfont () in
@@ -2103,10 +2236,11 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
                  | "middle" -> (f.ascent - f.descent) / 2 - pf.size / 4
                  | _ -> 0)) :: !shifts;
              pfonts := f :: !pfonts;
-             if st.display <> Contents then begin
-               let left = px st.margin.(3) ~of_:cw + int_of_float (border st 3) + px st.padding.(3) ~of_:cw in
-               if left > 0 then add (P_space (left, st))
-             end;
+             (* (display: contents: no box, nothing of its own painted) *)
+             let outer = cur () in
+             let ds = if st.display <> Contents then deco_of st (dy ()) else outer in
+             decs := ds :: !decs;
+             if st.display <> Contents then edge st 3 ~outer ds;
              generated n "before";
              true
            end)
@@ -2117,14 +2251,12 @@ and pieces_ o (container : Dom.node) ~cw ~depth =
       match n.kind, Style.get o.styles n with
       | Element _, Some st when flows_inline n st ->
         generated n "after";
+        let ds = cur () in
         links := (match !links with _ :: r -> r | [] -> []);
-        bgs := (match !bgs with _ :: r -> r | [] -> []);
+        decs := (match !decs with _ :: r -> r | [] -> []);
         shifts := (match !shifts with _ :: (_ :: _ as r) -> r | l -> l);
         pfonts := (match !pfonts with _ :: (_ :: _ as r) -> r | l -> l);
-        if st.display <> Contents then begin
-          let right = px st.margin.(1) ~of_:cw + int_of_float (border st 1) + px st.padding.(1) ~of_:cw in
-          if right > 0 then add (P_space (right, st))
-        end
+        if st.display <> Contents then edge st 1 ~outer:(cur ()) ds
       | _ -> () in
   Nodes.flat_walk ~enter ~leave container;
   List.rev !out
@@ -2138,16 +2270,18 @@ let atoms_of pieces =
   let add a = out := a :: !out in
   List.iter (function
       | P_atom a -> add a; prev_space := (a.kind = Break)
-      | P_space (w, st) -> add { kind = Box { ins = no_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
-      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
-      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; bg = Argb.transparent; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_space (w, st, ds) -> add { kind = Box { ins = gap_ins; w; h = 0; label = ""; frame = false; img = None; ctl = None; nested = None }; st; font = Metrics.font st; link = None;
+                                     deco = (match ds with [] -> no_decos | _ -> { inside = ds; ends = [] }); dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_float (n, st) -> add { kind = Float n; st; font = Metrics.font st; link = None; deco = no_decos; dy = 0; pfont = Metrics.font st; owner = None; src = None }
+      | P_abs (n, st) -> add { kind = Abs n; st; font = Metrics.font st; link = None; deco = no_decos; dy = 0; pfont = Metrics.font st; owner = None; src = None }
       | P_block _ -> ()
-      | P_text (data, st, link, bg, dy, owner, tnode) ->
+      | P_text (data, st, link, ds, dy, owner, tnode) ->
         let font = Metrics.font st in
+        let deco = match ds with [] -> no_decos | _ -> { inside = ds; ends = [] } in
         (* (an atom's bytes in its text node's data: where a caret goes) *)
         let mk ?(at = (0, 0)) kind =
           let src = Option.map (fun t -> (t, fst at, snd at)) tnode in
-          { kind; st; font; link; bg; dy; pfont = font; owner; src } in
+          { kind; st; font; link; deco; dy; pfont = font; owner; src } in
         (match st.white_space with
          | Pre | Pre_wrap ->
            let lines = String.split_on_char '\n' data in
@@ -2182,6 +2316,22 @@ let atoms_of pieces =
                i := !j
              end
            done)) pieces;
+  (* (each deco's last atom, from the end: not a space, nor a break or a
+     box out of the flow) *)
+  if List.exists in_deco !out then begin
+    let ended = Hashtbl.create 8 in
+    let rec back acc = function
+      | [] -> acc
+      | a :: r ->
+        let a = match a.kind, a.deco.inside with
+          | (Space | Break | Float _ | Abs _), _ | _, [] -> a
+          | _, ins ->
+            let e = List.filter (fun d -> not (Hashtbl.mem ended d.did)) ins in
+            if e = [] then a
+            else (List.iter (fun d -> Hashtbl.replace ended d.did ()) e; { a with deco = { a.deco with ends = e } }) in
+        back (a :: acc) r in
+    back [] !out
+  end else
   List.rev !out
 
 let atom_width a =
@@ -2192,51 +2342,32 @@ let atom_width a =
   | Box { w; _ } -> w
   | Ibox { bw; ml; mr; _ } -> ml + bw + mr
 
-let cut_word a avail =
-  match a.kind with
-  | Word w when atom_width a > avail && avail > 0 ->
-    (* the longest prefixes that fit, one after the other *)
-    let rec cut w acc =
-      if w = "" then List.rev acc
-      else
-        let pw = Fonts.prefix_widths a.font w in
-        let pre = match List.rev (List.filter (fun (_, wd) -> wd <= avail) pw) with
-          | (p, _) :: _ -> p
-          | [] -> fst (List.hd pw) in
-        cut (String.sub w (String.length pre) (String.length w - String.length pre)) ({ a with kind = Word pre } :: acc) in
-    cut w []
-  | _ -> [ a ]
+(* CSS Text 3 5.2, 5.5: a word too long for its line may be broken
+   (overflow-wrap: break-word, anywhere; word-break: break-all,
+   break-word); otherwise it overflows *)
+let may_cut (st : Style.t) = st.overflow_wrap <> Ow_normal || st.word_break = Wb_break_all || st.word_break = Wb_break_word
 
-let list_marker (n : Dom.node) (st : Style.t) =
-  let ordinal () =
-    let start = match n.parent with
-      | Some p when Dom.is_html p "ol" -> Option.value (Option.bind (Dom.attr p "start") int_of_string_opt) ~default:1
-      | _ -> 1 in
-    let rec count (m : Dom.node option) k = match m with
-      | Some s when Dom.is_html s "li" -> count s.prev (k + 1)
-      | Some s -> count s.prev k
-      | None -> k in
-    match Option.bind (Dom.attr n "value") int_of_string_opt with
-    | Some v -> v
-    | None -> start + count n.prev 0 in
-  let roman k =
-    let table = [ 1000, "m"; 900, "cm"; 500, "d"; 400, "cd"; 100, "c"; 90, "xc"; 50, "l"; 40, "xl";
-                  10, "x"; 9, "ix"; 5, "v"; 4, "iv"; 1, "i" ] in
-    let b = Buffer.create 8 in
-    let k = ref k in
-    List.iter (fun (v, s) -> while !k >= v do Buffer.add_string b s; k := !k - v done) table;
-    Buffer.contents b in
-  match st.list_style with
-  | "none" -> None
-  | "disc" -> Some "\xe2\x80\xa2"
-  | "circle" -> Some "\xe2\x97\xa6"
-  | "square" -> Some "\xe2\x96\xaa"
-  | "decimal" | "decimal-leading-zero" -> Some (string_of_int (ordinal ()) ^ ".")
-  | "lower-alpha" | "lower-latin" -> Some (String.make 1 (Char.chr (96 + max 1 (min 26 (ordinal ())))) ^ ".")
-  | "upper-alpha" | "upper-latin" -> Some (String.make 1 (Char.chr (64 + max 1 (min 26 (ordinal ())))) ^ ".")
-  | "lower-roman" -> Some (roman (ordinal ()) ^ ".")
-  | "upper-roman" -> Some (String.uppercase_ascii (roman (ordinal ())) ^ ".")
-  | _ -> Some "\xe2\x80\xa2"
+(* (those breaks count for min-content too: not break-word's) *)
+let cuts_min (st : Style.t) = st.overflow_wrap = Ow_anywhere || st.word_break = Wb_break_all || st.word_break = Wb_break_word
+
+(* a word's longest prefix that fits in avail, and the rest (force: its
+   first character if none fits) *)
+let cut_word a avail ~force =
+  match a.kind with
+  | Word w when atom_width a > avail ->
+    let pw = Fonts.prefix_widths a.font w in
+    let pre = match List.rev (List.filter (fun (p, wd) -> wd <= avail && String.length p < String.length w) pw) with
+      | (p, _) :: _ -> Some p
+      | [] -> if force && List.length pw > 1 then Some (fst (List.hd pw)) else None in
+    Option.map (fun p -> ({ a with kind = Word p; deco = (if a.deco.ends = [] then a.deco else { a.deco with ends = [] }) },
+                          { a with kind = Word (String.sub w (String.length p) (String.length w - String.length p)) })) pre
+  | _ -> None
+
+(* a word's widest character: its min-content where it may break anywhere *)
+let widest_char a =
+  match a.kind with
+  | Word w -> fst (List.fold_left (fun (m, prev) (_, wd) -> (max m (wd - prev), wd)) (0, 0) (Fonts.prefix_widths a.font w))
+  | _ -> atom_width a
 
 (* two margins collapsed *)
 let collapse a b =
@@ -2305,6 +2436,9 @@ let stats_dry_replayed = ref 0   (* measurements' boxes given their last size *)
 let why_not = Array.make 4 0
 let replaying = Sys.getenv_opt "ARIADNE_NO_REPLAY" = None
 let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
+(* (the boxes' records kept from layout to layout: prepare_cache;
+   ARIADNE_KEEP_BOXES=0, the last layout's alone, for a comparison) *)
+let keep_boxes = Sys.getenv_opt "ARIADNE_KEEP_BOXES" <> Some "0"
 let on_check_fail : (string -> unit) ref = ref prerr_endline
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
@@ -2479,7 +2613,7 @@ let grid_line (v : Css.cv list) =
 
 (* a measure, an element's intrinsic widths: this layout's, or (a worker's
    copy) its caller's *)
-let rec find_measure o k = match Hashtbl.find_opt o.measures k with
+let rec find_measure o k = match measure_find o.measures k with
   | Some _ as r -> r
   | None -> (match o.caller with Some b -> find_measure b k | None -> None)
 let rec find_intrinsic o k = match Hashtbl.find_opt o.intrinsics k with
@@ -2495,7 +2629,7 @@ let fork_out o =
 
 (* what a copy found, its caller's: its measures, the pictures it waits for *)
 let join_out o c =
-  Hashtbl.iter (Hashtbl.replace o.measures) c.measures;
+  Hashtbl.iter (fun id l -> List.iter (fun ((w, h), v) -> measure_set o.measures (id, w, h) v) (List.rev l)) c.measures;
   Hashtbl.iter (Hashtbl.replace o.intrinsics) c.intrinsics;
   List.iter (fun u -> if not (List.mem u o.unsized_) then o.unsized_ <- u :: o.unsized_) (List.rev c.unsized_)
 
@@ -2557,7 +2691,7 @@ let rec measure_forced ?(natural = false) ?(fresh = false) o (node : Dom.node) (
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     let from_top b = if b < 0 then -1 else b - r.mt in
-    Hashtbl.replace o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
+    measure_set o.measures mkey (r.w, r.h, from_top r.fbl, from_top r.lbl, o.item_bl);
     (r.w, r.h)
 
 (* a box's first and last line boxes' baselines from its border box's
@@ -2661,6 +2795,9 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
                   line := !line + ml + bmax + mr; run := !run + ml + bmin + mr;
                   (* (a line may break after it, unless it does not wrap) *)
                   if wraps st then (mn := max !mn !run; run := 0)
+                | Word _ when cuts_min a.st && wraps a.st ->
+                  let w = atom_width a in
+                  line := !line + w; mn := max !mn (max !run (widest_char a)); run := 0
                 | _ -> let w = atom_width a in line := !line + w; run := !run + w) atoms;
             mx := max !mx !line; mn := max !mn !run;
             (* (the floats' run beside the longest line: what floats share
@@ -2888,7 +3025,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
     else match Hashtbl.find_opt o.replay n.id with
       | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
-                    && r.r_legacy = legacy && r.r_own = own
+                    && r.r_legacy = legacy && r.r_own = own && r.r_zctx = o.zctx
                     && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
       | None -> why_not.(2) <- why_not.(2) + 1; None in
@@ -2926,7 +3063,7 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
       take (List.length l - n0) l in
     Hashtbl.replace o.recorded_ n.id
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
-        r_clip = o.clip; r_own = own; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
+        r_clip = o.clip; r_own = own; r_zctx = o.zctx; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
         r_okeys = slice o.okeys_ m.mi; r_links = slice o.links_ m.ml;
         r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf; r_anchors = fresh o.anchors_ m.ma;
         r_unsized = fresh o.unsized_ nu; r_grids = fresh o.grids_ ng; r_scrollers = fresh o.scrollers_ m.ms;
@@ -3145,14 +3282,19 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   (* its background picture, or its mask (the background's colour through
      the picture's alpha): after the colour, before the content *)
   let picture = match st.masked, st.mask.image, st.bg.image with
-    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb st.background))
+    | true, Some _, _ when visible_color st.background -> Some (Style.copy_layer st.mask, Some (rgb (shown_bg st)))
     | false, _, Some _ -> Some (Style.copy_layer st.bg, None)
     | _ -> None in
   let picture = if st.visible && not st.transparent && o.dry = 0 then picture else None in
   let pic_slot = Buf.length o.items_ in
   if picture <> None then slot (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent });
   let first_item = Buf.length o.items_ in
-  let own_bfc = establishes_bfc st || is_item o.styles n in
+  (* (the root element's box too: an independent formatting context, CSS
+     Display 3 §2.1 (CSS 2 §8.3.1: its margins do not collapse), the
+     body's margin inside it, not through it: <html> at the canvas's top,
+     as browsers have it) *)
+  let own_bfc = establishes_bfc st || is_item o.styles n
+                || (match n.parent with Some d -> Option.is_none d.Dom.parent && Dom.is_html n "html" | None -> false) in
   let bfc' = if own_bfc then { floats = [] } else bfc in
   (* a positioned box is the containing block of its absolute descendants *)
   let is_cb = st.position <> Static && o.dry = 0 in
@@ -3190,10 +3332,17 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      is cut (its height: a definite one, else at most max-height's) *)
   let saved_clip = o.clip in
   let clips = st.overflow_clip && not (viewports_overflow o n st) in
-  let scroller = (st.scroll_x || st.scroll_y) && clips && repl = None in
+  (* (overflow: hidden is a scroll container too, CSS Overflow 3: a
+     script's to scroll, not the user's; one only once a script scrolled
+     it, as most such boxes never are: no scrollable overflow measured for
+     them) *)
+  let hidden_x = st.overflow_xy land 3 = 1 and hidden_y = (st.overflow_xy lsr 2) land 3 = 1 in
+  let axis_x = st.scroll_x || hidden_x and axis_y = st.scroll_y || hidden_y in
+  let scroller = (st.scroll_x || st.scroll_y || ((hidden_x || hidden_y) && o.scroll_of n.id <> (0, 0)))
+                 && clips && repl = None in
   (* a scroll container's content: laid out moved by its offsets *)
   let sleft, stop = if scroller then o.scroll_of n.id else (0, 0) in
-  let sleft = if st.scroll_x then sleft else 0 and stop = if st.scroll_y then stop else 0 in
+  let sleft = if axis_x then sleft else 0 and stop = if axis_y then stop else 0 in
   if clips && o.dry = 0 then begin
     let x0 = bx + b 3 and x1 = bx + bw - b 1 in
     let y0, y1 = match definite_h, st.max_height with
@@ -3279,7 +3428,10 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       for i = hits_before to Buf.length o.hits_ - 1 do see (Buf.get o.hits_ i) done;
       for i = frags_before to Buf.length o.frags_ - 1 do see (Buf.get o.frags_ i) done;
       o.scrollers_ <- (n.id, { snode = n; spx = px0; spy = py0; spw = pw; sph = ph; sext_w = max pw !right;
-                              sext_h = max ph !bottom; sxs = st.scroll_x; sys = st.scroll_y; sleft; stop })
+                              sext_h = max ph !bottom; sxs = axis_x; sys = axis_y; uxs = st.scroll_x; uys = st.scroll_y; sleft; stop;
+                              sbar = (match List.assoc_opt "scrollbar-width" st.extra with
+                                  | Some v -> not (List.exists (function Css.Tok (Css.Ident k) -> String.lowercase_ascii k = "none" | _ -> false) v)
+                                  | None -> true) })
                       :: o.scrollers_
     end in
   (* what follows is the box's own (its children's are emitted): its opacity *)
@@ -3333,8 +3485,8 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   let outer = Option.map (fun rr -> { rx = bx; ry = y; rw = bw; rh = h; rr }) radii in
   if has_backdrop then set_slot o backdrop_slot (Fill { x = bx; y; w = bw; h; color = Argb.of_rgb 0x000000 });
   if has_bg then set_slot o bg_slot (match radii with
-      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color st.background; sides = None; clip = None }
-      | None -> Fill { x = bx; y; w = bw; h; color = bg_color st.background });
+      | Some r -> Round { x = bx; y; w = bw; h; r; hole = None; color = bg_color (shown_bg st); sides = None; clip = None }
+      | None -> Fill { x = bx; y; w = bw; h; color = bg_color (shown_bg st) });
   (* (a background's picture or gradient: cut to the rounded box) *)
   let round_slot i = match outer with
     | Some rr when o.dry = 0 && i < Buf.length o.items_ ->
@@ -3400,13 +3552,14 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
   end;
   (* a border-image draws the border instead *)
   if st.border_image = None then paint_border o st ~bx ~y ~bw ~h ~radii;
-  if st.display = List_item && st.visible && not st.transparent && o.dry = 0 then begin
+  if st.display = List_item && not st.list_inside && st.visible && not st.transparent && o.dry = 0 then begin
     match list_marker n st with
     | Some mk ->
       let lh = Metrics.line_height st and f = Metrics.font st in
       let first_text_y =
         let rec find i = if i >= Buf.length o.items_ then None
-          else match Buf.get o.items_ i with Text t -> Some t.y | _ -> find (i + 1) in
+          else match Buf.get o.items_ i with
+            | Text t | Group { items = [| Text t |]; _ } -> Some t.y | _ -> find (i + 1) in
         find first_item in
       let ty = Option.value first_text_y ~default:(cy + (lh - f.ascent - f.descent) / 2 + f.ascent) in
       emit o (Text { x = cx - Metrics.width st mk - Metrics.width st " "; y = ty; s = mk; color = text_color st; font = f })
@@ -3601,6 +3754,8 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
   let strut = Metrics.line_height container in
   let y = ref y in
   let first_line = ref true in
+  (* (the inline boxes painted so far: their next pieces not their first) *)
+  let deco_seen = lazy (Hashtbl.create 8) in
   let edges () = (left_edge bfc !y strut x, right_edge bfc !y strut (x + w)) in
   (* [wrapped]: a line the next word did not fit on (not the last, nor one
      a forced break ends): the one text-align: justify stretches *)
@@ -3635,7 +3790,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               | _ -> (List.rev acc, used) in
         let kept, used = keep [] 0 line in
         let mark = { first with kind = Word mk; st = mst; font = mf; pfont = mf; dy = 0; owner = None; src = None;
-                                link = None; bg = Argb.transparent } in
+                                link = None; deco = no_decos } in
         (kept @ [ mark ], used + Fonts.width mf mk) in
     (* a line-clamp box's lines counted (laid out, not measured): its last
        one ending with an ellipsis if more follows it (block-ellipsis:
@@ -3716,17 +3871,60 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let k = ref 0 in
         fun a -> if a.kind = Space then (let i = !k in incr k; room / spaces + (if i < room mod spaces then 1 else 0)) else 0
       end else fun _ -> 0 in
+    let shares = Array.of_list (List.rev (List.rev_map share line)) in
     let cx = ref (l + indent + shift) in
     let line_y = !y in
     let baseline = line_y + above in
     let fb_line = o.firstbl in
+    (* the inline boxes' pieces in this line, outermost first: each one's
+       background over its content area and padding, its borders (the
+       left one on its first piece, the right one on its last, the
+       corners rounded there: box-decoration-break: slice), under the
+       line's content (CSS 2.1 10.8, Backgrounds 3 7.1) *)
+    if clamp_state <> `Discard && o.dry = 0 && List.exists in_deco line then begin
+      let pieces = ref [] and x = ref !cx in
+      List.iteri (fun i a ->
+          let aw = atom_width a + shares.(i) in
+          List.iter (fun d ->
+              let last = List.exists (fun e -> e.did = d.did) a.deco.ends in
+              match List.find_opt (fun p -> p.pd.did = d.did) !pieces with
+              | Some p -> p.px1 <- !x + aw; if last then p.plast <- true
+              | None -> pieces := { pd = d; px0 = !x; px1 = !x + aw; plast = last } :: !pieces) (List.rev a.deco.inside);
+          x := !x + aw) line;
+      let seen = Lazy.force deco_seen in
+      List.iter (fun p ->
+          let d = p.pd and st = p.pd.dst in
+          let first = not (Hashtbl.mem seen d.did) in
+          Hashtbl.replace seen d.did ();
+          if st.visible && not st.transparent then begin
+            let f = d.dfont and ty = baseline + d.ddy in
+            let top = ty - f.ascent - 1 - px st.padding.(0) ~of_:w - int_of_float (border st 0) in
+            let h = ty + f.descent + 1 + px st.padding.(2) ~of_:w + int_of_float (border st 2) - top in
+            let bw = p.px1 - p.px0 in
+            if bw > 0 && h > 0 then begin
+              o.op <- op_of st;
+              let radii = match radii_of st ~w:bw ~h with
+                | Some r when not first || not p.plast ->
+                  let r = Array.copy r in
+                  if not first then List.iter (fun i -> r.(i) <- 0.) [ 0; 1; 6; 7 ];
+                  if not p.plast then List.iter (fun i -> r.(i) <- 0.) [ 2; 3; 4; 5 ];
+                  if Array.for_all (fun v -> v = 0.) r then None else Some r
+                | r -> r in
+              if visible_color st.background then
+                emit o (match radii with
+                    | Some r -> Round { x = p.px0; y = top; w = bw; h; r; hole = None; color = bg_color (shown_bg st); sides = None; clip = None }
+                    | None -> Fill { x = p.px0; y = top; w = bw; h; color = bg_color (shown_bg st) });
+              paint_border ~skip_l:(not first) ~skip_r:(not p.plast) o st ~bx:p.px0 ~y:top ~bw ~h ~radii
+            end
+          end) (List.rev !pieces)
+    end;
     let top_of at ~bh ~up0 = match place at ~bh ~up0 with
       | `Up up -> baseline - up
       | `Top -> line_y
       | `Bottom -> line_y + lh - bh in
     if clamp_state <> `Discard then
-    List.iter (fun a ->
-        let aw = atom_width a + share a in
+    List.iteri (fun i a ->
+        let aw = atom_width a + shares.(i) in
         let st = a.st in
         let f = a.font in
         let ty = baseline + a.dy in
@@ -3741,7 +3939,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
            ancestors' clip the group's), as a transformed block's; an
            inline-block's own block does that (mynos-3a9g.76) *)
         let tf = match a.kind with
-          | Box _ when o.dry = 0 && transforms st <> [] -> let c = o.clip in o.clip <- None; Some (mark o, c)
+          | Box _ when o.dry = 0 && transforms st <> [] && not (is_gap a.kind) -> let c = o.clip in o.clip <- None; Some (mark o, c)
           | _ -> None in
         (* its box, for scripts and clicks: the font's height, or the box's
            (a replaced one's even empty, 0 x 0: where it is still counts,
@@ -3763,8 +3961,6 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
         let paints = st.visible && not st.transparent in
         if paints || (match a.kind with Ibox _ -> true | _ -> false) then begin
           o.op <- op_of st;
-          if paints && not (Argb.equal a.bg Argb.transparent) && aw > 0 then
-            emit o (Fill { x = !cx; y = ty - f.ascent - 1; w = aw; h = f.ascent + f.descent + 2; color = bg_color a.bg });
           (match a.kind with
            | Word s -> emit o (Text { x = !cx; y = ty; s; color = text_color st; font = f })
            | Box { w = bw; h = bh; label; frame; img; ctl; nested; ins } ->
@@ -3782,7 +3978,7 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               | None when nested <> None && visible_color st.background && bw > 0 && bh > 0 ->
                 emit o (Fill { x = ox; y = oy; w = bw; h = bh; color = bg_color st.background })
               | _ -> ());
-             if nested = None then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
+             if nested = None && ins != gap_ins then paint_border o st ~bx:ox ~y:oy ~bw ~h:bh ~radii:(radii_of st ~w:bw ~h:bh);
              let cx = ref (ox + ins.(3)) in
              let by = oy + ins.(0) in
              let bw = max 0 (bw - ins.(1) - ins.(3)) and bh = max 0 (bh - ins.(0) - ins.(2)) in
@@ -3840,9 +4036,9 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
           (match a.kind with
            | Word _ | Space when aw > 0 ->
              let t = max 1 (f.size / 14) in
-             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb st.color });
-             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb st.color })
+             if st.underline then emit o (Fill { x = !cx; y = ty + max 1 (f.descent / 3); w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.line_through then emit o (Fill { x = !cx; y = ty - f.ascent * 3 / 10; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) });
+             if st.overline then emit o (Fill { x = !cx; y = ty - f.ascent; w = aw; h = t; color = Argb.of_rgb (shown_rgb st) })
            | _ -> ())
         end;
         (match tf, a.kind with
@@ -3866,6 +4062,33 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
   let line = ref [] and lx = ref 0 in
   let avail () = let l, r = edges () in r - l - (if !first_line then px container.text_indent ~of_:w else 0) in
   let breakable a = a.kind = Space && a.st.white_space <> Nowrap in
+  (* (where one element's text ends and another's begins, the line may
+     break by overflow-wrap and word-break, if their nearest common
+     ancestor's text wraps, CSS Text 3 5.1: not after a space) *)
+  let boundary (p : atom) (e : atom) =
+    (match e.kind with Word _ -> may_cut e.st | _ -> false) && p.kind <> Space
+    && (match p.owner, e.owner with
+        | Some pn, Some en when pn != en ->
+          let rec up acc (n : Dom.node) = match n.parent with Some q -> up (q :: acc) q | None -> acc in
+          let pa = pn :: up [] pn in
+          let rec common (n : Dom.node) =
+            if List.memq n pa then Some n else Option.bind n.parent common in
+          (match Option.bind (common en) (Style.get o.styles) with
+           | Some st -> wraps st
+           | None -> wraps container)
+        | _ -> false) in
+  (* the last such place in a line (newest first), with the atom after it *)
+  let split_bound a line =
+    (* (out-of-flow boxes' places passed over: the text before them) *)
+    let rec prev = function
+      | { kind = Abs _ | Float _; _ } :: r -> prev r
+      | p :: _ -> Some p
+      | [] -> None in
+    let rec go acc = function
+      | e :: r when r <> [] && (match prev r with Some p -> boundary p e | None -> false) -> Some (List.rev r, e :: acc)
+      | e :: r -> go (e :: acc) r
+      | [] -> None in
+    go [] (a :: line) in
   let flush ?wrapped () = if !line <> [] then emit_line ?wrapped (List.rev !line); line := []; lx := 0 in
   let rec place_all atoms =
     match atoms with
@@ -3890,6 +4113,13 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
               snippets and their floated dash, its rows twice as high) *)
            (match next_bottom bfc !y with Some b -> y := b; place_all atoms
                                         | None -> line := [ a ]; lx := aw; place_all rest)
+         end else if !line <> [] && !lx + aw > av && a.kind <> Space
+                     && a.st.word_break = Wb_break_all && wraps a.st
+                     && (match cut_word a (av - !lx) ~force:false with Some _ -> true | None -> false) then begin
+           (* (break-all: a break between any two letters, the line filled) *)
+           match cut_word a (av - !lx) ~force:false with
+           | Some (first, more) -> line := first :: !line; flush ~wrapped:true (); place_all (more :: rest)
+           | None -> ()
          end else if !line <> [] && !lx + aw > av && a.kind <> Space then begin
            (* back to the last place the line may break *)
            let rec split_at acc = function
@@ -3906,13 +4136,20 @@ and inline_layout o ~bfc (container : Style.t) atoms ~x ~y ~w ~depth =
                   CSS Text 3 5.1, by the parent's white-space) *)
                | last :: _ when wraps container && (match last.kind with Box _ | Ibox _ -> true | _ -> false) ->
                  flush ~wrapped:true (); place_all (a :: rest)
+               (* (no other place to break: the last boundary between
+                  elements that may break, as Chrome does) *)
+               | _ when (match split_bound a !line with Some (b, _) -> b <> [] | None -> false) ->
+                 (match split_bound a !line with
+                  | Some (before, after) -> line := List.rev before; flush ~wrapped:true (); place_all (after @ rest)
+                  | None -> ())
                | _ -> line := a :: !line; lx := !lx + aw; place_all rest))
-         end else if !line = [] && aw > av && wraps a.st && (match a.kind with Word _ -> true | _ -> false) then begin
-           (* (nowrap, pre: not cut, past the edge; cut, Gmail's subjects in
+         end else if !line = [] && aw > av && wraps a.st && may_cut a.st && (match a.kind with Word _ -> true | _ -> false) then begin
+           (* (cut where the text wraps and the word may break, its rest
+              placed again; nowrap, pre: past the edge, Gmail's subjects in
               a narrow list had their ellipsis on a second line) *)
-           match cut_word a av with
-           | first :: (_ :: _ as more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more @ rest)
-           | _ -> line := [ a ]; lx := aw; place_all rest
+           match cut_word a av ~force:true with
+           | Some (first, more) -> line := [ first ]; lx := atom_width first; flush ~wrapped:true (); place_all (more :: rest)
+           | None -> line := [ a ]; lx := aw; place_all rest
          end else begin
            line := a :: !line; lx := !lx + aw; place_all rest
          end) in
@@ -3932,7 +4169,7 @@ and flex_items o (n : Dom.node) =
          if cst.display = Contents then List.iter add (box_children o c)
          else items := Item (c, cst) :: !items
        | _ -> ())
-    | Text { data } when String.exists (fun ch -> not (is_ws ch)) data ->
+    | Text { data } when String.exists (fun ch -> not (is_ws ch)) data && not (Style.in_closed_details c) ->
       (match Option.bind c.parent (Style.get o.styles) with
        | Some st -> items := Txt (data, st) :: !items
        | None -> ())
@@ -3949,8 +4186,8 @@ and item_intrinsic o it =
     let m = hframe cst ~cw:0 ~margins:true - hframe cst ~cw:0 ~margins:false in
     (a + m, b + m)
   | Txt (data, st) ->
-    let atoms = atoms_of [ P_text (data, st, None, Argb.transparent, 0, None, None) ] in
-    (List.fold_left (fun m a -> max m (atom_width a)) 0 atoms,
+    let atoms = atoms_of [ P_text (data, st, None, [], 0, None, None) ] in
+    (List.fold_left (fun m a -> max m (if cuts_min a.st && wraps a.st then widest_char a else atom_width a)) 0 atoms,
      List.fold_left (fun s a -> s + atom_width a) 0 atoms)
 
 and abs_children o (n : Dom.node) ~x ~y =
@@ -3974,7 +4211,7 @@ and lay_item o it ~ix ~iy ~bw ?bh ?cbw ~depth () =
     ignore (block o ~force_w:bw ?force_h:bh ~bfc:{ floats = [] } c { cst with margin = zero_margins }
               ~x:ix ~y:iy ~cw:(Option.value cbw ~default:bw) ~depth:(depth + 1))
   | Txt (data, tst) ->
-    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+    ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, [], 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
   end else if o.item_bl then begin
     (* (measuring an inline flex, grid or table: the item's line boxes'
        baselines, as measured, where it is: its container's first) *)
@@ -3984,7 +4221,7 @@ and lay_item o it ~ix ~iy ~bw ?bh ?cbw ~depth () =
       if f >= 0 && o.firstbl < 0 then o.firstbl <- iy + f;
       if l >= 0 then o.lastbl <- iy + l
     | Txt (data, tst) ->
-      ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
+      ignore (inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, [], 0, None, None) ]) ~x:ix ~y:iy ~w:bw ~depth)
   end
 
 and item_height ?natural o it ~bw ~depth =
@@ -3993,7 +4230,7 @@ and item_height ?natural o it ~bw ~depth =
   | Txt (data, tst) ->
     o.dry <- o.dry + 1;
     let fb0 = o.firstbl and lb0 = o.lastbl in
-    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, Argb.transparent, 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
+    let y' = inline_layout o ~bfc:{ floats = [] } tst (atoms_of [ P_text (data, tst, None, [], 0, None, None) ]) ~x:0 ~y:0 ~w:bw ~depth in
     o.dry <- o.dry - 1;
     o.firstbl <- fb0; o.lastbl <- lb0;
     y'
@@ -4942,7 +5179,21 @@ and grid_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~ch ~depth =
         match s with
         | Some s when s.scrollable_y || not spans_auto_min -> 0
         | _ -> if fixed_max then min h (area_h - m) else h in
-      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (max auto_min (area_h - m)) else None in
+      (* (stretched: within its max-height, then min-height, CSS Box
+         Alignment 3 6.1, a percentage of its area's height; an aside's
+         max-height: 420px, overflow: auto, in a taller row) *)
+      let clamp v = match s with
+        | None -> v
+        | Some s ->
+          let vf = int_of_float (border s 0 +. border s 2) + px s.padding.(0) ~of_:area_w + px s.padding.(2) ~of_:area_w in
+          let to_border l = match l with
+            | Len (p, pct) ->
+              let v = int_of_float (p +. pct *. float area_h /. 100.) in
+              Some (if s.border_box then max v vf else max 0 v + vf)
+            | _ -> None in
+          let v = match to_border s.max_height with Some mx -> min v mx | None -> v in
+          (match to_border s.min_height with Some mn -> max v mn | None -> v) in
+      let bh = match pct_h with Some v -> Some v | None -> if stretch then Some (clamp (max auto_min (area_h - m))) else None in
       let hh = Option.value bh ~default:h in
       let free = area_h - hh - m in
       let dy = match mt, mb with
@@ -5159,11 +5410,34 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
         end) measured;
     let row_y = Array.make (nrows + 1) (!cur_y + sp) in
     for i = 1 to nrows do row_y.(i) <- row_y.(i - 1) + heights.(i - 1) + sp done;
-    (* the rows' backgrounds, under the cells *)
+    (* the row groups' backgrounds (thead, tbody, tfoot: each over its
+       rows), then the rows', under the cells (CSS 2.1 17.5.1's layers);
+       translucent as given (a stripe of rgba(255,255,255,.03) on a dark
+       page was opaque white: sql.js's results) *)
+    let group_of i = match row_nodes.(i) with
+      | Some ((r : Dom.node), _) ->
+        (match r.parent with
+         | Some g when g != n ->
+           (match Style.get o.styles g with Some gst when gst.display = Table_group -> Some (g, gst) | _ -> None)
+         | _ -> None)
+      | None -> None in
+    let nr = Array.length row_nodes in
+    let i = ref 0 in
+    while !i < nr do
+      match group_of !i with
+      | Some (g, (gst : Style.t)) ->
+        let j = ref (!i + 1) in
+        while !j < nr && (match group_of !j with Some (g', _) -> g' == g | None -> false) do incr j done;
+        if visible_color gst.background && gst.visible && not gst.transparent then
+          emit o (Fill { x = x + sp; y = row_y.(!i); w = col_x.(ncols) - x - 2 * sp;
+                         h = row_y.(!j - 1) + heights.(!j - 1) - row_y.(!i); color = bg_color (shown_bg gst) });
+        i := !j
+      | None -> incr i
+    done;
     Array.iteri (fun i r -> match r with
         | Some (_, (rst : Style.t)) when visible_color rst.background && rst.visible && not rst.transparent ->
           emit o (Fill { x = x + sp; y = row_y.(i); w = col_x.(ncols) - x - 2 * sp; h = heights.(i);
-                         color = Argb.of_rgb (rgb rst.background) })
+                         color = bg_color (shown_bg rst) })
         | _ -> ()) row_nodes;
     List.iter (fun (c, cst, r, col, rs, w, h) ->
         if r < nrows then begin
@@ -5191,7 +5465,7 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
    (the incremental cascade keeps those it did not change), a node the
    scripts changed in it *)
 type cache = {
-  c_measures : (int * int * int, int * int * int * int * bool) Hashtbl.t;
+  c_measures : measures;
   c_intrinsics : (int, int * int) Hashtbl.t;
   c_svgs : (int, svg_kept) Hashtbl.t;                 (* its inline svgs' pictures *)
   c_svg_was : (string, string) Hashtbl.t;             (* ... each one's element's before it: shown till it is decoded *)
@@ -5252,6 +5526,14 @@ let first_unequal_field (a : Style.t) (b : Style.t) =
       if (try Obj.field a i = Obj.field b i with Invalid_argument _ -> false) then go (i + 1)
       else "field " ^ string_of_int i in
   go 0
+
+(* the dirty elements' measures and intrinsic widths dropped: by them, when
+   they are fewer than the entries; else the tables walked *)
+let forget dirty c =
+  let drop : 'v. (int, 'v) Hashtbl.t -> unit = fun t ->
+    if Hashtbl.length dirty < Hashtbl.length t then Hashtbl.iter (fun id () -> Hashtbl.remove t id) dirty
+    else Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) t in
+  drop c.c_measures; drop c.c_intrinsics
 
 let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.styles) (doc : Dom.node) (changed : (int, unit) Hashtbl.t option) =
   (* a picture whose size arrived (or changed) since: its element changed *)
@@ -5341,16 +5623,32 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     pass 0 in
   (* an element's own state: as it was laid out (its style the same, the
      scripts not changed it, its picture, its font) *)
+  (* its ::before and ::after as they were too, their styles and their
+     text: a pseudo-element's own change (YouTube's drawer's ::after, made
+     position: fixed when it opens) leaves its element's style the same, and
+     its box's record was replayed without it *)
+  let pseudos_same prev (n : Dom.node) =
+    let same = List.for_all (fun w -> match Style.pseudo prev n w, Style.pseudo styles n w with
+        | None, None -> true
+        | Some (a, ta), Some (b, tb) -> ta = tb && Style.equal_but_custom a b
+        | _ -> false) [ "before"; "after" ] in
+    if not same && prof_on then dirty_note "pseudo-element";
+    same in
+  (* a dirty element's ::before and ::after, if it has them: their boxes
+     are measured under their own ids (an inline-block's transform kept
+     with its measure: a spinner's frames stayed the first) *)
+  let dirty_pseudos dirty (n : Dom.node) =
+    List.iter (fun w -> if Style.pseudo styles n w <> None then Hashtbl.replace dirty (Dom.generated_id n w) ()) [ "before"; "after" ] in
   let own_clean prev (n : Dom.node) =
     match n.kind with
     | Dom.Element _ ->
-      let same_style = match Style.get prev n, Style.get styles n with
+      let same_style = (match Style.get prev n, Style.get styles n with
         | Some a, Some b ->
           let eq = Style.equal_but_custom a b in
           if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
           eq
         | None, None -> true
-        | _ -> if prof_on then dirty_note "style gained or lost"; false in
+        | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
       let ch = match changed with Some c -> Hashtbl.mem c n.id | None -> true in
       if ch && prof_on then dirty_note "changed";
       let pic = same_style && not ch && pic_changed n in
@@ -5372,6 +5670,9 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
         up dirty n;
+        (* (its ::before's and ::after's boxes too: measured under their own
+           ids, an inline-block's transform kept with its measure) *)
+        dirty_pseudos dirty n;
         (* (display: none now, or its styles gone: its subtree's as well) *)
         (match Style.get styles n with
          | Some st when st.display <> None_ -> ()
@@ -5381,8 +5682,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   (* the tree changed, all of it by the scripts ([tracked]: the page
@@ -5401,6 +5701,9 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
         up dirty n;
+        (* (its ::before's and ::after's boxes too: measured under their own
+           ids, an inline-block's transform kept with its measure) *)
+        dirty_pseudos dirty n;
         (match Style.get styles n with
          | Some st when st.display <> None_ -> ()
          | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
@@ -5424,8 +5727,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
     List.iter look c.c_imgs;
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty;
     c.c_nodes_at <- mutations
@@ -5444,7 +5746,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       let own = match n.kind with
         (* (an SVG <use>: by what it refers to, after the walk) *)
         | Dom.Element _ ->
-          let same_style = match Style.get prev n, Style.get styles n with
+          let same_style = (match Style.get prev n, Style.get styles n with
            (* the same style, or an equal one (a cascade made anew, after a
               sheet a script added: most elements' values are the ones they
               were, and their measures stand) *)
@@ -5456,7 +5758,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
              if not eq && prof_on then dirty_note ("style " ^ first_unequal_field a b);
              eq
            | None, None -> true
-           | _ -> if prof_on then dirty_note "style gained or lost"; false in
+           | _ -> if prof_on then dirty_note "style gained or lost"; false) && pseudos_same prev n in
           let ch = Hashtbl.mem changed n.id in
           if ch && prof_on then dirty_note "changed";
           let reshaped = not tree_same && begin
@@ -5479,12 +5781,16 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       if force && prof_on then dirty_note "shadow";
       if (not kids) && own && not force && prof_on then dirty_note "a child's";
       let ok = own && kids && not force in
-      if not ok then Hashtbl.replace dirty n.id ();
+      if not ok then begin
+        Hashtbl.replace dirty n.id ();
+        (match n.kind with
+         | Dom.Element _ -> dirty_pseudos dirty n
+         | _ -> ())
+      end;
       ok in
     ignore (clean doc);
     uses_pass dirty;
-    Hashtbl.filter_map_inplace (fun (id, _, _) v -> if Hashtbl.mem dirty id then None else Some v) c.c_measures;
-    Hashtbl.filter_map_inplace (fun id v -> if Hashtbl.mem dirty id then None else Some v) c.c_intrinsics;
+    forget dirty c;
     Hashtbl.iter (fun id k -> if Hashtbl.mem dirty id then k.s_clean <- false) c.c_svgs;
     c.c_dirty <- Some dirty
   | _ ->
@@ -5498,6 +5804,17 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       Hashtbl.replace c.c_shapes n.id (shape n);
       List.iter walk (Nodes.flat_children n) in
     walk doc);
+  (* the boxes recorded, kept from layout to layout as the measures are:
+     a dirty one's record dropped (its subtree changed, or its style, its
+     picture, its font), the others standing till their box is laid out
+     again. Only the last layout's kept, a box replayed kept its own record
+     and lost its descendants': the next change within it had them all
+     laid out anew (YouTube's ytd-app, 90 boxes a forced layout, 22 ms on
+     AArch64; mynos-x90v). The nodes gone, theirs dropped at a walk of all *)
+  (match c.c_dirty with
+   | Some d -> Hashtbl.iter (fun id () -> Hashtbl.remove c.c_boxes id) d
+   | None -> Hashtbl.reset c.c_boxes);
+  if !nodes_seen then Hashtbl.filter_map_inplace (fun id r -> if Hashtbl.mem c.c_nodes id then Some r else None) c.c_boxes;
   (* (read before the walk: a change meanwhile is seen next time) *)
   c.c_mutations <- mutations; c.c_font_gen <- font_gen; c.c_lost_gen <- lost_gen;
   if !nodes_seen then c.c_nodes_at <- mutations
@@ -5557,10 +5874,11 @@ let dump ?(deep = false) p =
           ind := saved ^ "  "; items items_; ind := saved
         end
       | Round { x; y; w; h; r; hole; color; sides; _ } ->
-        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s\n" x y w h
+        Printf.bprintf b "round %d,%d %dx%d r(%s)%s #%06x%s%s\n" x y w h
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%g") r)))
           (match hole with Some hh -> Printf.sprintf " hole %d,%d %dx%d" hh.rx hh.ry hh.rw hh.rh | None -> "")
           (Argb.rgb color)
+          (if Argb.alpha color = 0 || Argb.is_none color then "" else Printf.sprintf "/%02x" (Argb.alpha color))
           (match sides with
            | Some a -> " sides " ^ String.concat "," (Array.to_list (Array.map (fun c -> if Argb.is_none c then "-" else Printf.sprintf "#%06x" (Argb.rgb c)) a))
            | None -> "")) arr in
@@ -5596,7 +5914,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
             vw = width; vh = height; dry = 0; clamp = None; firstbl = -1; lastbl = -1; item_bl = false; clip = None; cbh = Some height; op = 255; measures;
             intrinsics; abs = [ ref [] ]; image;
             natural = (match natural with Some f -> f | None -> fun u -> Option.map natural_of_size (image u)); unsized_ = []; grids_ = []; grid_names = ([], 0, [], 0); caller = None;
-            svgs; svg_was; replay; dirty; recorded_ = Hashtbl.create (if cache = None then 1 else 256); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
+            svgs; svg_was; replay; dirty; recorded_ = (match cache with Some _ when replaying && keep_boxes -> replay | _ -> Hashtbl.create (if cache = None then 1 else 256)); sealed_i = []; sealed_h = []; sealed_f = []; scroll_of; scrollers_ = [];
             zkey = []; zctx = []; zkeys_ = Buf.create (); oprefix = []; oseq = 0; absn = 0; okeys_ = Buf.create (); item_keys = Hashtbl.create 64 } in
   ph "prepare";
   let root = Dom.find (fun n -> Dom.is_html n "html") doc in
@@ -5670,6 +5988,15 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
       | Fill f -> max m (f.y + f.h) | Text t -> max m (t.y + t.font.descent)
       | Image i -> max m (i.y + i.h) | Frame f -> max m (f.y + f.h) | Bg _ | Control _ | Gradient _ | Round _ -> m
       | Group _ as g -> let _, y, _, h = item_box g in max m (y + h)), i + 1) (total, 0) o.items_ |> fst in
+  (* (and every box, one that paints nothing too: an empty positioned
+     wrapper of a set height, CSS Overflow 3's scrollable overflow; within
+     the overflow clip it is in) *)
+  let pinned_hit = Array.make (Buf.length o.hits_) false in
+  List.iter (fun (a, b) -> Array.fill pinned_hit a.mh (max 0 (b.mh - a.mh)) true) !fixed;
+  let bottom = Buf.fold_left (fun (m, i) (hb : hit) ->
+      ((if pinned_hit.(i) || hb.htext <> None then m
+        else let y1 = hb.hy + hb.hh in max m (match hb.hclip with Some (_, _, _, c1) -> min y1 c1 | None -> y1)), i + 1))
+      (bottom, 0) o.hits_ |> fst in
   (* the painting order: the items sorted by their stacking keys (a stable
      sort: tree order within a layer); a shorter key's next level is the
      flow's, (0, 0) *)
@@ -5937,9 +6264,16 @@ type tables = { blocks : (int, rect) Hashtbl.t; inline : (int, rect) Hashtbl.t;
 (* (the tables made once they are worth it: a script that changes a style
    and reads one box, again and again, had them made of all the page's
    boxes for each; 8 ms of 22 on a list of 1500 rows, mynos-3a9g.89.8) *)
-type index = { ipage : page; mutable tables_ : tables option; mutable asked : int }
+(* how far right and down an element's boxes as laid out go ({!extents}):
+   its own box ([er], [eb]: {!element_box}'s), what it adds to the box of
+   an ancestor with none of its own ([ur], [ub]), the boxes below it in the
+   flat tree ([cr], [cb]); min_int: none *)
+type extent = { er : int; eb : int; ur : int; ub : int; cr : int; cb : int }
+type index = { ipage : page; mutable tables_ : tables option; mutable asked : int;
+               extents_ : (int, extent) Hashtbl.t;
+               sizes : (int, int list) Hashtbl.t }        (* the scrolling areas told to scripts, by element *)
 
-let index page = { ipage = page; tables_ = None; asked = 0 }
+let index page = { ipage = page; tables_ = None; asked = 0; extents_ = Hashtbl.create 1; sizes = Hashtbl.create 1 }
 
 (* [only]: of those nodes alone *)
 let make_tables ?only page =
@@ -6018,6 +6352,50 @@ let element_box ?(laid = false) idx (n : Dom.node) =
          | Some r when x != n -> acc := Some (match !acc with Some u -> union u r | None -> r); false
          | _ -> true));
     !acc
+
+(* [n]'s extent and, kept with the index, those of all below it, each node
+   looked at once a layout: Gmail reads scrollWidth and scrollHeight of
+   each ancestor of its recipients' field, up to the page's root, 470 times
+   a letter typed; a walk of the subtree at each was a third of a letter's
+   time on a Pi 400 (mynos-3a9g.157) *)
+let no_extent = { er = min_int; eb = min_int; ur = min_int; ub = min_int; cr = min_int; cb = min_int }
+let extents idx (n : Dom.node) =
+  let known (x : Dom.node) = Hashtbl.find_opt idx.extents_ x.id in
+  match known n with
+  | Some e -> e
+  | None ->
+    let t = tables idx in
+    (* (the open elements' children so far: what they add to a box, their
+       boxes and those below) *)
+    let open_ = Stack.create () and last = ref no_extent in
+    let tell (e : extent) =
+      last := e;
+      match Stack.top_opt open_ with
+      | Some a -> a := { !a with ur = max !a.ur e.ur; ub = max !a.ub e.ub;
+                                 cr = max !a.cr (max e.er e.cr); cb = max !a.cb (max e.eb e.cb) }
+      | None -> () in
+    Nodes.flat_walk n
+      ~enter:(fun x -> if known x <> None then false else (Stack.push (ref no_extent) open_; true))
+      ~leave:(fun x -> match known x with
+          | Some e -> tell e
+          | None ->
+            let a = !(Stack.pop open_) in
+            let ir, ib = match Hashtbl.find_opt t.uinline x.id with Some r -> (r.rx + r.rw, r.ry + r.rh) | None -> (min_int, min_int) in
+            let e = match (match Hashtbl.find_opt t.ublocks x.id with Some r -> Some r | None -> Hashtbl.find_opt t.blocks x.id) with
+              | Some r ->
+                let er = r.rx + r.rw and eb = r.ry + r.rh in
+                { a with er; eb; ur = max ir er; ub = max ib eb }
+              | None -> let er = max ir a.ur and eb = max ib a.ub in { a with er; eb; ur = er; ub = eb } in
+            if e <> no_extent then Hashtbl.replace idx.extents_ x.id e;
+            tell e);
+    !last
+
+(* whether [n]'s subtree is a few nodes: its boxes then found without the
+   tables, when those are not made yet *)
+let few_below (n : Dom.node) =
+  let rec go k (x : Dom.node) = if k <= 0 then 0 else List.fold_left go (k - 1) (Nodes.flat_children x) in
+  go (few + 1) n > 0
+let tables_made idx = idx.tables_ <> None
 
 (* what is under a point: the innermost element with a box there (an
    inline element's fragment, else a block) *)

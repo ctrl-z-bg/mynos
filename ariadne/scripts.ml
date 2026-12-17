@@ -269,6 +269,7 @@ let preflight_lock = Mutex.create ()
 let safelisted_response = [ "cache-control"; "content-language"; "content-length"; "content-type"; "expires"; "last-modified"; "pragma" ]
 
 let () = Dom_api.user_agent := (Loader.user_agent, Loader.machine)
+let () = Dom_api.pdf_viewer := Loader.pdf_viewer
 
 let rec fetch_for ?ah ?mine ~page ~log = function
   | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ?mine ~page ~log [ meth; url; headers; has_body; body; mode; "" ]
@@ -452,6 +453,7 @@ type session = {
   mutable fresh : unit -> int;     (* what else a layout depends on, as a count (pictures in, fonts): the window's *)
   mutable laid_fresh : int;        (* ... when [laid] was made *)
   mutable laid_ins : int;          (* the parsers' insertions into documents then (Treebuilder's) *)
+  mutable ready : bool;            (* its prelude run: its realm's private names there (asked for its timers) *)
   mutable laid : (int * Layout.page * Layout.index * Style.styles) option;   (* the last, and its version *)
   mutable run_start : float;               (* when its scripts' last run began *)
   mutable resample : Dom.node list -> unit;   (* these elements' animations computed again at the next style or layout asked *)
@@ -538,6 +540,14 @@ let geometry_of s : Dom_api.geometry =
   let len (l : Style.length) ~of_ = match l with
     | Style.Len (p, 0.) -> px p
     | Style.Len (p, q) -> px (p +. q *. float (Lazy.force of_) /. 100.) | Auto -> "auto" in
+  (* (a computed value, not a resolved one: a percentage kept, as CSSOM
+     has it for min-height and the others not in its list of resolved
+     values; Meet's min-height: 100% read 878px, the view's width) *)
+  let computed_len (l : Style.length) = match l with
+    | Style.Len (p, 0.) -> px p
+    | Style.Len (0., q) -> Printf.sprintf "%g%%" q
+    | Style.Len (p, q) -> Printf.sprintf "calc(%g%% %s %s)" q (if p < 0. then "-" else "+") (px (Float.abs p))
+    | Auto -> "auto" in
   let box n =
     freshen s ~age:0.05 n;
     let _, idx, styles = laid_out s in
@@ -553,6 +563,36 @@ let geometry_of s : Dom_api.geometry =
      the page's height, which needs one, apart (scrollHeight) *)
   let viewport () = let sx, sy = s.scroll and w, h = s.view in (sx, sy, w, h) in
   let page_height () = let page, _, _ = laid_out s in page.height in
+  (* a block box's scrolling area by a walk of its descendants: a small
+     one's, the tables of the page's boxes not made for it; and to check
+     the other way ({!Layout.extents}, ARIADNE_LAYOUT_CHECK) *)
+  let scroll_area_walked idx styles (n : Dom.node) =
+    let block id = Layout.laid_block idx id in
+    match block n.id, Style.get styles n with
+    | Some (r : Layout.rect), Some (st : Style.t) ->
+      let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+      let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
+      let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
+      let right = ref pw and bottom = ref ph in
+      let pad i = Layout.px st.padding.(i) ~of_:pw in
+      Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
+          if x != n then
+            (match Layout.element_box ~laid:true idx x with
+             | Some b ->
+               right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
+               (* (an in-flow child: the end padding after it, its
+                  negative margins counted, not its positive ones: those
+                  may collapse through) *)
+               (match x.parent, Style.get styles x with
+                | Some p, Some cs when p == n && (cs.position = Static || cs.position = Relative) ->
+                  let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
+                  right := max !right (b.rx + b.rw + m 1 + pad 1 - px0);
+                  bottom := max !bottom (b.ry + b.rh + m 2 + pad 2 - py0)
+                | _ -> ())
+             | None -> ());
+          true);
+      [ 0; 0; !right; !bottom; pw; ph ]
+    | _ -> [] in
   (* a scroll container's; another block box's, its scrolling area (its
      padding box with its descendants' boxes: CSSOM View's scrollWidth and
      scrollHeight of a box that does not scroll), its offsets 0; [] for an
@@ -562,33 +602,46 @@ let geometry_of s : Dom_api.geometry =
     match List.assoc_opt n.id page.Layout.scrollers with
     | Some sc -> [ sc.sleft; sc.stop; sc.sext_w; sc.sext_h; sc.spw; sc.sph ]
     | None ->
-      (* (as laid out: before transforms) *)
-      let block id = Layout.laid_block idx id in
-      match block n.id, Style.get styles n with
-      | Some r, Some st ->
-        let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
-        let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
-        let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
-        let right = ref pw and bottom = ref ph in
-        let pad i = Layout.px st.padding.(i) ~of_:pw in
-        Nodes.flat_walk n ~leave:ignore ~enter:(fun (x : Dom.node) ->
-            if x != n then
-              (match Layout.element_box ~laid:true idx x with
-               | Some b ->
-                 right := max !right (b.rx + b.rw - px0); bottom := max !bottom (b.ry + b.rh - py0);
-                 (* (an in-flow child: the end padding after it, its
-                    negative margins counted, not its positive ones: those
-                    may collapse through) *)
-                 (match x.parent, Style.get styles x with
-                  | Some p, Some cs when p == n && (cs.position = Static || cs.position = Relative) ->
-                    let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
-                    right := max !right (b.rx + b.rw + m 1 + pad 1 - px0);
-                    bottom := max !bottom (b.ry + b.rh + m 2 + pad 2 - py0)
-                  | _ -> ())
-               | None -> ());
-            true);
-        [ 0; 0; !right; !bottom; pw; ph ]
-      | _ -> [] in
+      (match Hashtbl.find_opt idx.Layout.sizes n.id with
+       | Some l -> l
+       | None ->
+         let l =
+           if not (Layout.tables_made idx) && Layout.few_below n then scroll_area_walked idx styles n
+           else begin
+             (* (as laid out: before transforms) *)
+             match Layout.laid_block idx n.id, Style.get styles n with
+             | Some r, Some st ->
+               let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+               let px0 = r.rx + bw 3 and py0 = r.ry + bw 0 in
+               let pw = max 0 (r.rw - bw 1 - bw 3) and ph = max 0 (r.rh - bw 0 - bw 2) in
+               let pad i = Layout.px st.padding.(i) ~of_:pw in
+               let all = Layout.extents idx n in
+               let right = ref (if all.cr = min_int then pw else max pw (all.cr - px0))
+               and bottom = ref (if all.cb = min_int then ph else max ph (all.cb - py0)) in
+               (* (an in-flow child: the end padding after it, its negative
+                  margins counted, not its positive ones: those may collapse
+                  through) *)
+               let rec child = function
+                 | None -> ()
+                 | Some (x : Dom.node) ->
+                   (match Hashtbl.find_opt idx.extents_ x.id, Style.get styles x with
+                    | Some e, Some cs when e.er > min_int && (cs.position = Static || cs.position = Relative) ->
+                      let m i = min 0 (Layout.px cs.margin.(i) ~of_:pw) in
+                      right := max !right (e.er + m 1 + pad 1 - px0);
+                      bottom := max !bottom (e.eb + m 2 + pad 2 - py0)
+                    | _ -> ());
+                   child x.next in
+               child n.first_child;
+               [ 0; 0; !right; !bottom; pw; ph ]
+             | _ -> []
+           end in
+         if Layout.checking then begin
+           let w = scroll_area_walked idx styles n in
+           if w <> l then !Layout.on_check_fail (Printf.sprintf "the scrolling area of %s: %s, by a walk %s" (Dom.name n)
+                                                   (String.concat " " (List.map string_of_int l)) (String.concat " " (List.map string_of_int w)))
+         end;
+         Hashtbl.replace idx.sizes n.id l;
+         l) in
   let offset_parent (n : Dom.node) =
     let styles = styled_now s in
     match Style.get styles n with
@@ -605,19 +658,122 @@ let geometry_of s : Dom_api.geometry =
            | Some _ when Dom.is_html p "td" || Dom.is_html p "th" || Dom.is_html p "table" -> Some p
            | _ -> up p) in
       up n in
-  let computed n prop =
+  (* Intersection Observer (3.2.8): an element's padding box, on the page
+     (a scroll container's scrollport), or its border box when it does not
+     clip its content (an element root's rectangle) *)
+  let padding_box idx styles (n : Dom.node) ~clipping =
+    match Style.get styles n with
+    | Some st ->
+      (* (clipping: in the axes whose overflow is not visible; the other
+         unbounded. CSS Overflow 3: visible beside hidden, auto or scroll
+         is auto; it stays visible beside visible or clip) *)
+      let ox = st.Style.overflow_xy land 3 and oy = st.overflow_xy lsr 2 in
+      let cx = not (ox = 0 && (oy = 0 || oy = 2)) and cy = not (oy = 0 && (ox = 0 || ox = 2)) in
+      (match Layout.element_box idx n with
+       | Some r when clipping && st.overflow_bfc && (cx || cy) ->
+         let bw i = if st.border_style.(i) then int_of_float st.border_width.(i) else 0 in
+         let x, y = r.rx + bw 3, r.ry + bw 0 and w, h = max 0 (r.rw - bw 1 - bw 3), max 0 (r.rh - bw 0 - bw 2) in
+         let far = 1 lsl 30 in
+         let x, w = if cx then x, w else (- far, 2 * far) and y, h = if cy then y, h else (- far, 2 * far) in
+         Some (x, y, w, h)
+       | Some r when not clipping -> Some (r.rx, r.ry, r.rw, r.rh)
+       | _ -> None)
+    | None -> None in
+  let io_root n =
+    let _, idx, styles = laid_out s in
+    match padding_box idx styles n ~clipping:true with
+    | Some r -> Some r
+    | None -> padding_box idx styles n ~clipping:false in
+  (* ... and what clips each target up to [root] (the viewport: None):
+     the boxes of its containing block chain (a fixed box's: the viewport;
+     an absolutely positioned one's: its nearest positioned ancestor) that
+     clip their content, their padding boxes intersected (x0, y0, x1, y1;
+     None: none clips); None: [root] not in that chain. (What a box's
+     chain above it clips kept for the call: the targets share most of
+     theirs, YouTube's some forty boxes deep) *)
+  let io_clip root margin (ns : Dom.node list) =
+    let _, idx, styles = laid_out s in
+    (* (a scroll container's scrollport grown by the observer's
+       scrollMargin: top, right, bottom, left, each px or % of its size) *)
+    let grow (x, y, w, h) =
+      let m i of_ = let v, pc = margin.(i) in int_of_float (Float.round (if pc then v *. float of_ /. 100. else v)) in
+      let t = m 0 h and r = m 1 w and b = m 2 h and l = m 3 w in
+      (x - l, y - t, w + l + r, h + t + b) in
+    let inter a b = match a, b with
+      | None, c | c, None -> c
+      | Some (a0, b0, c0, d0), Some (a1, b1, c1, d1) -> Some (max a0 a1, max b0 b1, min c0 c1, min d0 d1) in
+    let is_root (a : Dom.node) = match root with Some r -> r == a | None -> false in
+    let pos_of (a : Dom.node) = match Style.get styles a with Some st -> st.Style.position | None -> Style.Static in
+    let code = function Style.Fixed -> 0 | Absolute -> 1 | _ -> 2 in
+    let memo = Hashtbl.create 64 in
+    (* the clip of [a] and its chain above, for a box positioned [pos] under it *)
+    let rec above (a : Dom.node option) pos =
+      match a with
+      | None -> if Option.is_none root then Some None else None
+      | Some a when is_root a -> Some None
+      | Some a ->
+        let key = (a.id, code pos) in
+        match Hashtbl.find_opt memo key with
+        | Some r -> r
+        | None ->
+          let r = match Style.get styles a with
+            | None -> above a.parent pos
+            | Some st ->
+              (* (not in the chain: under a fixed box, all; under an
+                 absolute one, the boxes not positioned) *)
+              if pos = Style.Fixed || (pos = Style.Absolute && st.position = Style.Static) then above a.parent pos
+              else
+                match above a.parent st.position with
+                | None -> None
+                | Some up ->
+                  (* (the root element's and the body's overflow are the
+                     viewport's) *)
+                  let own =
+                    if Dom.is_html a "html" || Dom.is_html a "body" then None
+                    else Option.map (fun r -> let x, y, w, h = if st.scroll_x || st.scroll_y then grow r else r in (x, y, x + w, y + h))
+                        (padding_box idx styles a ~clipping:true) in
+                  Some (inter own up) in
+          Hashtbl.replace memo key r; r in
+    List.map (fun (n : Dom.node) -> above n.parent (pos_of n)) ns in
+  let computed pseudo n prop =
     (* the styles alone, but for what the layout resolves (width, height,
        percentages of the containing block's width) *)
     freshen s ~age:0.016 n;
     let styles = styled_now s in
-    let box n = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
-    match Style.get styles n with
+    (* (a ::before's or ::after's: its box's when it has one, else what it
+       would inherit, its content none; its sizes auto) *)
+    let box n = if pseudo <> None then None else let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx n in
+    let style = match pseudo with
+      | None -> Style.get styles n
+      | Some w ->
+        (match Style.pseudo styles n w with
+         | Some (st, _) -> Some st
+         | None -> Option.map (fun p -> let st = Style.inherit_from p in st.Style.content <- None; st) (Style.get styles n)) in
+    match style with
     | None -> ""
     | Some st ->
       let w_ = lazy (match box n with Some r -> r.rw | None -> 0) in
       let side i = [| "top"; "right"; "bottom"; "left" |].(i) in
       let find a name = let rec go i = if i = 4 then None else if name = side i then Some a.(i) else go (i + 1) in go 0 in
       match prop with
+      (* (CSS Transforms 1, its resolved value: none, or the functions as one
+         matrix, a translation's percentages of the border box; numbers to
+         six significant digits, as browsers write them. It was the
+         functions as written, an animation's too: translatex(50.2px),
+         which libraries reading it as a matrix (new DOMMatrix(...)) could
+         not use, mynos-3a9g.155) *)
+      | "transform" | "-webkit-transform" ->
+        (match st.tfm with
+         | [] -> "none"
+         | fs ->
+           let bw, bh = match box n with Some r -> (r.rw, r.rh) | None -> (0, 0) in
+           let len v of_ = match v with Style.Len (p, pc) -> p +. pc *. float of_ /. 100. | Style.Auto -> 0. in
+           let m = List.fold_left (fun acc f ->
+               Layout.mat_mul acc (match f with
+                   | Style.Tf_translate (x, y) -> Layout.mat_translate (len x bw) (len y bh)
+                   | f -> Layout.tf_matrix [ f ] ~bw ~bh)) [| 1.; 0.; 0.; 1.; 0.; 0. |] fs in
+           let num x = if x = 0. then "0" else Printf.sprintf "%g" x in
+           "matrix(" ^ String.concat ", " (Array.to_list (Array.map num m)) ^ ")")
       (* (CSS Display §2.7: an absolutely positioned or floated box blockified) *)
       | "display" ->
         let d = display_name st.display in
@@ -773,15 +929,20 @@ let geometry_of s : Dom_api.geometry =
         (match (if prop = "row-gap" then st.row_gap else st.column_gap) with
          | Style.Len (0., 0.) -> "normal" | l -> len l ~of_:w_)
       | "min-width" | "min-height" ->
-        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> len l ~of_:w_)
+        (match (if prop = "min-width" then st.min_width else st.min_height) with Style.Auto -> "auto" | l -> computed_len l)
       | "max-width" | "max-height" ->
-        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> len l ~of_:w_)
+        (match (if prop = "max-width" then st.max_width else st.max_height) with Style.Auto -> "none" | l -> computed_len l)
       (* a custom property: its value, var()s substituted (one that cannot
          be: the guaranteed-invalid value, ""); none: "" (CSS Variables 1) *)
       | p when String.length p > 2 && String.sub p 0 2 = "--" ->
         (match Style.Smap.find_opt p st.custom with
          | Some v -> (match Style.substitute st.custom 0 v with Some v -> String.trim (Css.to_string v) | None -> "")
          | None -> "")
+      (* (an element's: normal; a ::before's or ::after's without one: none) *)
+      | "content" ->
+        (match st.content with
+         | Some v -> String.trim (Css.to_string v)
+         | None -> if pseudo = None then "normal" else "none")
       (* the others: as cascaded (or animated), else the initial value *)
       | p ->
         (match List.assoc_opt p st.extra with
@@ -856,7 +1017,7 @@ let geometry_of s : Dom_api.geometry =
         let p0, p1, p2, p3 = paddings idx styles n st and bw i = int_of_float (Style.border st i) in
         [ max 0 (r.rw - bw 1 - bw 3 - p1 - p3); max 0 (r.rh - bw 0 - bw 2 - p0 - p2); p3; p0; r.rw; r.rh ]
     | _ -> [] in
-  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; computed; scroll_to; element_at; caret_at; caret_rect; media }
+  { box; laid_box; content_box; viewport; page_height; scroll_info; offset_parent; io_root; io_clip; computed; scroll_to; element_at; caret_at; caret_rect; media }
 
 (* Web Storage (the HTML Standard's): localStorage an origin's, every page
    of it sees it while Ariadne runs; sessionStorage an origin's in a tab
@@ -1059,10 +1220,13 @@ let timers_told s v =
     if s.next_due < s.asleep || (s.dom.outbox <> [] && s.asleep > 0.) then wake s;
     int_of_string_opt due
   | _ -> None
+(* (not a session whose prelude has not run yet: a frame's, made while
+   another of its agent's runs, mynos-3a9g.117) *)
 let pending_of s =
-  match eval s ~name:"timers" ~entry:"__pendingTimers" "[]" with
-  | Some r when r.ok -> ignore (timers_told s r.value)
-  | _ -> ()
+  if s.ready then
+    match eval s ~name:"timers" ~entry:"__pendingTimers" "[]" with
+    | Some r when r.ok -> ignore (timers_told s r.value)
+    | _ -> ()
 let refresh_agent s =
   let others = Mutex.protect lock (fun () ->
       Hashtbl.fold (fun _ o acc ->
@@ -1204,6 +1368,12 @@ let fullscreen_exit s =
   ignore (eval s ~name:"fullscreen" ~entry:"__fsUserExit" "[]");
   refresh_group s
 
+(* the user's Back (-1) or Forward (1) among the document's own session
+   history entries (pushState's): a traversal, popstate *)
+let user_traverse s n =
+  ignore (eval s ~name:"traverse" ~entry:"__userTraverse" (Printf.sprintf "[%d]" n));
+  refresh_group s
+
 (* the viewport resized (the window, full screen): the resize steps *)
 let resized s =
   ignore (eval s ~name:"resize" ~entry:"__resized" "[]");
@@ -1291,9 +1461,10 @@ let key s ~kind k ~repeat =
 
 (* a CSS animation's event (CSS Animations 3: animationstart, iteration,
    end) on its element *)
-let animation_event s (n : Dom.node) typ name elapsed =
+let animation_event ?pseudo s (n : Dom.node) typ name elapsed =
   let h = Dom_api.handle s.dom n in
-  ignore (eval s ~name:typ ~entry:"__animationEvent" (Printf.sprintf "[%S, %S, %S, %g]" h typ name elapsed));
+  let pe = match pseudo with Some w -> "::" ^ w | None -> "" in
+  ignore (eval s ~name:typ ~entry:"__animationEvent" (Printf.sprintf "[%S, %S, %S, %g, %S]" h typ name elapsed pe));
   refresh_pending s
 
 (* the timers due within [ms] *)
@@ -1454,6 +1625,29 @@ let start s =
 (* the scripts changed the tree since asked last *)
 let changed s = let c = s.dom.changed in s.dom.changed <- false; c
 
+(* contexts destroyed by a few threads, in turn, not each by a thread of
+   its own: a closed page's twenty-odd frames, all at once, filled jsd's
+   queue of connections (the kernel's ten) and kept it full, each asking
+   again a tenth of a second later (Js.destroy, busy); the next page's
+   Js.create found jsd busy for 3 s, and its load ended there, its tab
+   loading for good (npr.org left: mynos-uhtt) *)
+let destroying : Js.context Queue.t = Queue.create ()
+let destroyers = ref 0
+let max_destroyers = 4
+let destroy_later cx =
+  let more = Mutex.protect lock (fun () ->
+      Queue.push cx destroying;
+      !destroyers < max_destroyers && (incr destroyers; true)) in
+  if more then Loader.spawn "js destroy" (fun () ->
+      let rec next () =
+        match Mutex.protect lock (fun () ->
+            match Queue.take_opt destroying with
+            | None -> decr destroyers; None
+            | c -> c) with
+        | Some c -> (try Js.destroy c with _ -> ()); next ()
+        | None -> () in
+      next ())
+
 let rec close s =
   if not s.closed then begin
     s.closed <- true;
@@ -1462,16 +1656,17 @@ let rec close s =
     Hashtbl.iter (fun _ w -> Option.iter close w) s.workers;
     Hashtbl.reset s.workers;
     (* out of the tables first: a call of its running script fails at once
-       ("no such page": jsd then ends the run); its context destroyed in a
-       thread of its own (jsd serves one call at a time: it may be busy
-       with this very context's run, which the caller must not wait for) *)
+       ("no such page": jsd then ends the run); its context destroyed by
+       the destroyers' threads (destroy_later: jsd serves a runtime's calls
+       in turn, it may be busy with this very context's run, which the
+       caller must not wait for) *)
     s.dom.gone <- true;
     Dom_api.disown s.dom;
     s.dom.media_end ();
     Mutex.protect lock (fun () ->
         Hashtbl.filter_map_inplace (fun _ o -> match o with Some x when x == s -> Some None | _ -> Some o) ports);
     Mutex.protect lock (fun () -> Hashtbl.remove sessions s.sid; Hashtbl.remove live s.sid; Hashtbl.remove progresses s.sid);
-    if s.cx.Js.id >= 0 then Loader.spawn "js destroy" (fun () -> try Js.destroy s.cx with _ -> ())
+    if s.cx.Js.id >= 0 then destroy_later s.cx
   end
 
 (* a dedicated worker (the HTML Standard): its script (fetched, or given:
@@ -1487,9 +1682,9 @@ let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio
 let set_realm_cx (cx : Js.context) sid id =
   match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
         int_of_string_opt id with
-  | Some s, Some id -> s.cx <- { s.cx with Js.id }
+  | Some s, Some id -> s.cx <- { s.cx with Js.id }; s.ready <- true
   (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
-  | None, Some id -> Loader.spawn "js destroy" (fun () -> try Js.destroy { cx with Js.id } with _ -> ())
+  | None, Some id -> destroy_later { cx with Js.id }
   | _ -> ()
 
 let progress_of (s : session) = Mutex.protect lock (fun () -> Hashtbl.find_opt progresses s.sid)
@@ -1515,7 +1710,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; run_start = 0.; resample = ignore;
             scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
-            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+            workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
   t.geometry <- geometry_of s;
   t.layout_stamp <- (fun () -> let x, y = s.scroll in Printf.sprintf "%d %d %d %d" t.version (s.fresh ()) x y);
   t.claim_port <- claim_port s;
@@ -1562,7 +1757,7 @@ let rec spawn_worker owner url code =
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = owner.log; out = Buffer.create 64; layout = owner.layout;
                   laid = None; laid_scrolled = None; run_start = 0.; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
-                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                  workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = true } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
         t.claim_port <- claim_port w;
@@ -1742,7 +1937,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
                 run_start = 0.; resample = (fun _ -> resampled := true);
                 scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
-                fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1 } in
+                fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
       self := Some s;
       Mutex.protect lock (fun () -> Hashtbl.replace live sid s);
       t.start_worker <- spawn_worker s;
@@ -1778,11 +1973,12 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
       let agent_cx = match agent with Some a when realm_of < 0 -> a.cx.Js.id | _ -> -1 in
       run_one ~name:"init" ~entry:"__init" (Printf.sprintf "[%s, %d, %d, %d, %b, %d, %s, %s, %d]" (quote url) width height sid framed
                               realm_of (quote frame_h) (js_string frame_name) agent_cx);
-      (* a developer's probe (ARIADNE_DEBUG): /disk/ariadne-probe.js, run
+      s.ready <- true;
+      (* a developer's probe (ARIADNE_DEBUG): /home/user/ariadne-probe.js, run
          before the page's scripts (it may wrap the APIs they use) *)
       (if Sys.getenv_opt "ARIADNE_DEBUG" <> None then
-         match In_channel.with_open_bin "/disk/ariadne-probe.js" In_channel.input_all with
-         | probe -> log "probe: /disk/ariadne-probe.js"; run_one ~name:"probe" probe
+         match In_channel.with_open_bin "/home/user/ariadne-probe.js" In_channel.input_all with
+         | probe -> log "probe: /home/user/ariadne-probe.js"; run_one ~name:"probe" probe
          | exception Sys_error _ -> ());
       made := Some (s, run_one);
       bare := Some (s, fun ~name ?entry code -> match eval ?entry s ~name code with Some r when not r.ok -> incr failed | _ -> ());
@@ -1930,6 +2126,12 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
          parsed (); drive () in
      drive ();
      if still_active p then Hashtbl.remove Treebuilder.active doc.id;
+     (* the parse done: the page shown before the defer ones run, as
+        browsers paint while those are fetched (the HTML Standard's "the
+        end": the event loop spun until each is ready). Without a script
+        out of the head it was shown after them all: Bluesky's splash, in
+        its HTML, 10 s late behind its three deferred bundles (AArch64) *)
+     shown ();
      (* a page without scripts that has media elements: their steps (the
         prelude's) need the session all the same, as their controls do *)
      if !made = None && has_media () then ignore (setup ());

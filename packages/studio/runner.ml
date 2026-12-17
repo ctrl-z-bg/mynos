@@ -94,7 +94,7 @@ let run ?(args = []) program =
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                  [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "OCAMLLIB" ]))
         (Array.to_list (Mynos.environment ()))
-      @ [ "MYNOS_CONSOLE=" ^ name (); "OCAMLLIB=/" ]) in
+      @ [ "MYNOS_CONSOLE=" ^ name (); "OCAMLLIB=/lib/ocaml" ]) in
   child := Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: program :: args));
   !child
 

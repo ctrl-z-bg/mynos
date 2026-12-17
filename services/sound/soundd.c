@@ -47,6 +47,20 @@
  * filled only while soundd wants it. A source, the last one offered,
  * comes before the card's own input.
  *
+ * An output may be another process's too (uaudiod: a USB speaker or
+ * headset; doc/decisions/usb.md, choice 5), offered as a sink: a ring as
+ * open_shared's, the other way round, that a thread of soundd's keeps
+ * SINK_AHEAD frames ahead of what its driver took. The last one offered
+ * gets the mix; the card plays silence meanwhile, and the mix again once
+ * the sink goes (unplugged). Without a card of its own, on a machine with
+ * USB (a Pi 500 without a screen that takes sound), soundd stays: the
+ * mix then goes nowhere, at the clock's pace, until a sink comes.
+ *
+ * On a PC's HD Audio (hda.c, mynos-gx3x.13: the controller and its
+ * analog codec, the paths to its speaker and headphone pins found in its
+ * widgets) the mix goes into two buffers of HDA_FRAMES that its DMA
+ * plays in turn, as HDMI's below (buffer_thread).
+ *
  * Over HDMI the mix is the same, at 44100 Hz, in
  * buffers of HDMI_FRAMES that a DMA channel plays in turn, refilled by
  * a thread that looks every 10 ms which one it plays; after two silent
@@ -70,6 +84,8 @@
 #include <mynos_wire.h>
 #include <mynos_sound.h>
 #include "hdmi.h"
+#include "hda.h"
+#include "vcout.h"
 #include "vsnd.h"
 
 #define SERVICE  "sound"
@@ -193,13 +209,28 @@ static short * area;                 /* the DMA area, mapped */
 static unsigned long area_phys;
 static int playing = 0, started = 0, half = 0, idle = 0;
 static unsigned long blocks = 0;
-static int hdmi;                     /* the output is HDMI's (hdmi.c) */
+static int hdmi;                     /* the output is buffers its own thread fills: HDMI's
+                                        (hdmi.c, vcout.c), HD Audio's (hda.c) */
 static int vsnd;                     /* the output is a virtio card's (vsnd.c) */
 static int vsnd_free[VSND_PERIODS], vsnd_nfree;  /* its periods not offered */
 static int lag = 2;                  /* buffers mixed, the one the card plays the
                                         oldest: two halves (SB16, HDMI), or the
                                         virtio card's periods */
 static long half_began;              /* when the card began the half it plays (ms) */
+static int nocard;                   /* no card of our own: sinks only (USB) */
+
+/* an output another process offers (a USB speaker's): a ring of stereo
+   frames at RATE that its driver takes */
+#define MAXSINK 4
+#define SINK_AHEAD (RATE / 25)       /* 40 ms mixed ahead of the driver */
+struct sink {
+  int used, id, owner, cap;
+  mynos_msg_t * shm;
+  struct mynos_sound_ring_header * hdr;
+  short * q;
+};
+static struct sink sinks[MAXSINK];
+static struct sink * active_sink;    /* the one the mix goes to, or NULL: the card */
 
 static long now_ms(void)
 {
@@ -316,7 +347,7 @@ static int owner_alive(int pid)
 /* the next frames of the mix (stereo, 16-bit), into out; whether there
    was anything to play. A stream at another rate than the card's is
    resampled: between its frame at head and the next, linearly */
-static int mix_into(short * out, int frames)
+static int mix_frames(short * out, int frames)
 {
   int f, i, any = 0;
   for (i = 0; i < MAXSTREAM; i++) {
@@ -389,6 +420,13 @@ static int mix_into(short * out, int frames)
   return any;
 }
 
+/* the card's next frames: the mix, or silence while a sink takes it */
+static int mix_into(short * out, int frames)
+{
+  if (active_sink) { memset(out, 0, (size_t)frames * 4); return 0; }
+  return mix_frames(out, frames);
+}
+
 /* the next BLOCK bytes of the mix, into the card's half [h] */
 static int mix(int h)
 {
@@ -402,7 +440,12 @@ static unsigned long long played(struct stream * s)
 {
   unsigned long long began = s->before[lag - 1], in_half = s->before[lag - 2] - began, more;
   long t;
-  if (!playing) return s->taken;              /* paused: after silence, all heard */
+  if (active_sink) {                          /* what the sink's ring holds is not heard yet */
+    unsigned long long back = (unsigned long long)(active_sink->hdr->written -
+                                __atomic_load_n(&active_sink->hdr->read, __ATOMIC_ACQUIRE)) * s->rate / RATE;
+    return s->taken > back ? s->taken - back : 0;
+  }
+  if (nocard || !playing) return s->taken;    /* paused: after silence, all heard */
   t = now_ms() - half_began;
   if (t < 0) t = 0;
   more = (unsigned long long)t * (unsigned long long)s->rate / 1000;
@@ -414,7 +457,7 @@ static void play(void)
 {
   if (playing) return;
   idle = 0;
-  if (hdmi) { playing = 1; return; }            /* its watcher mixes again */
+  if (hdmi || nocard) { playing = 1; return; }  /* its watcher mixes again; or soundd's own */
   if (vsnd) {
     /* its periods not offered: mixed and offered; the stream (stopped
        after silence, or never started) starts, those it kept first */
@@ -475,27 +518,75 @@ static void * irq_thread(void * arg)
   return NULL;
 }
 
-/* HDMI: the buffer the DMA has just left, filled again (the DMA has
-   moved on when its current buffer changes) */
-static void * hdmi_thread(void * arg)
+/* an output of buffers a DMA plays in turn (HDMI's, hda.c's: as usbd's
+   controllers, each its own file behind a few calls): the buffer the
+   DMA has just left, filled again (the DMA has moved on when its
+   current buffer changes); after two silent ones, no more mixing (the
+   DMA goes on, playing the silence they hold) */
+struct buffered {
+  int frames;
+  int (*current)(void);
+  void (*put)(int h, const short * pcm);
+  void (*tick)(void);                   /* (now and then: a jack looked at), or NULL */
+};
+static const struct buffered hdmi_out = { HDMI_FRAMES, hdmi_current, hdmi_put, NULL };
+static const struct buffered hda_out = { HDA_FRAMES, hda_current, hda_put, hda_tick };
+
+static void * buffer_thread(void * arg)
 {
-  static short pcm[HDMI_FRAMES * 2];
+  const struct buffered * o = arg;
+  short * pcm = malloc((size_t)o->frames * 4);
   int cur = 0;
-  (void)arg;
+  if (!pcm) return NULL;
   for (;;) {
     int h;
     mynos_sleep(10000);
-    h = hdmi_current();
+    if (o->tick) o->tick();
+    h = o->current();
     if (h < 0 || h == cur) continue;
     pthread_mutex_lock(&lock);
     half_began = now_ms();
     if (playing) {
-      if (mix_into(pcm, HDMI_FRAMES)) idle = 0;
+      if (mix_into(pcm, o->frames)) idle = 0;
       else if (++idle >= 2) playing = 0;        /* both buffers silent */
-      hdmi_put(cur, pcm);
+      o->put(cur, pcm);
     }
     pthread_mutex_unlock(&lock);
     cur = h;
+  }
+  return NULL;
+}
+
+/* HDMI through the VideoCore's firmware (vcout.c: a Zero 2 W's, a Pi
+   3's): blocks of VC_FRAMES mixed by the clock, three ahead of what the
+   screen plays; the firmware's stream stopped after three silent ones,
+   started again with the next sound */
+static void * vc_thread(void * arg)
+{
+  static short pcm[VC_FRAMES * 2];
+  unsigned long long sent = 0;
+  long t0 = 0;
+  int on = 0, start = 0;
+  (void)arg;
+  for (;;) {
+    long due;
+    mynos_sleep(5000);
+    pthread_mutex_lock(&lock);
+    if (!playing) {
+      pthread_mutex_unlock(&lock);
+      if (on) { on = 0; vc_stop(); }
+      continue;
+    }
+    if (!on) { on = 1; start = 1; t0 = now_ms(); sent = 0; }
+    due = (now_ms() - t0) * RATE / 1000 + 3 * VC_FRAMES;
+    if ((long)sent + VC_FRAMES > due) { pthread_mutex_unlock(&lock); continue; }
+    half_began = now_ms();
+    if (mix_into(pcm, VC_FRAMES)) idle = 0;
+    else if (++idle >= 3) playing = 0;           /* three silent blocks */
+    sent += VC_FRAMES;
+    pthread_mutex_unlock(&lock);
+    vc_write(pcm, VC_FRAMES);
+    if (start) { start = 0; vc_start(); }
   }
   return NULL;
 }
@@ -676,6 +767,91 @@ static void * source_thread(void * arg)
   return NULL;
 }
 
+/* ---- outputs that other processes offer: sinks ---- */
+
+/* a sink gone: sink_choose follows at once (the lock held), which says
+   where the sound goes now */
+static void sink_end(struct sink * k)
+{
+  if (!k->used) return;
+  if (k->shm) mynos_freeMsg(&k->shm);
+  memset(k, 0, sizeof *k);
+}
+
+/* the sink the mix goes to: the last one offered whose process is there;
+   back to the card (started again if something plays) when there is none */
+static void sink_choose(void)
+{
+  struct sink * best = NULL, * was = active_sink;
+  int i;
+  for (i = 0; i < MAXSINK; i++) {
+    struct sink * k = &sinks[i];
+    if (!k->used || !k->shm) continue;
+    if (!owner_alive(k->owner)) { sink_end(k); continue; }
+    if (!best || k->id > best->id) best = k;
+  }
+  active_sink = best;
+  if (best == was) return;
+  if (best) mynos_log("soundd: the sound goes to process %d's output\n", best->owner);
+  else {
+    mynos_log("soundd: the sound goes to %s again\n", nocard ? "nowhere (no card)" : "the card");
+    for (i = 0; i < MAXSTREAM; i++)
+      if (streams[i].used) { play(); break; }  /* (the card may have paused meanwhile) */
+  }
+}
+
+/* the sink's ring kept SINK_AHEAD frames ahead of its driver, every 5 ms;
+   without a sink and a card, the mix taken at the clock's pace (nobody
+   hears it: programs go on as if it played) */
+static void * out_thread(void * arg)
+{
+  static short buf[2 * 512];
+  long t0 = now_ms();
+  unsigned long long done = 0;
+  struct sink * was = NULL;
+  unsigned int turns = 0;
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  for (;;) {
+    struct sink * k;
+    if (++turns % 200 == 0) sink_choose();       /* (every second: its process there?) */
+    k = active_sink;
+    if (k != was) { t0 = now_ms(); done = 0; was = k; }
+    if (k) {
+      unsigned int w = k->hdr->written, held = w - __atomic_load_n(&k->hdr->read, __ATOMIC_ACQUIRE);
+      int want = held > (unsigned int)k->cap ? 0 : SINK_AHEAD - (int)held;
+      while (want > 0) {
+        int at = (int)(w % (unsigned int)k->cap), n = want < 512 ? want : 512;
+        if (n > k->cap - at) n = k->cap - at;
+        mix_frames(k->q + 2 * at, n);
+        w += (unsigned int)n;
+        want -= n;
+      }
+      __atomic_store_n(&k->hdr->written, w, __ATOMIC_RELEASE);
+    } else if (nocard) {
+      unsigned long long due = (unsigned long long)(now_ms() - t0) * RATE / 1000;
+      if (due > done + RATE) done = due - RATE;  /* (a second at most, after a stall) */
+      while (done < due) {
+        int n = due - done > 512 ? 512 : (int)(due - done);
+        mix_frames(buf, n);
+        done += (unsigned long long)n;
+      }
+    }
+    pthread_mutex_unlock(&lock);
+    mynos_sleep(5000);
+    pthread_mutex_lock(&lock);
+  }
+  return NULL;
+}
+
+static int out_started;
+
+static void out_start(void)
+{
+  pthread_t t;
+  if (!out_started && pthread_create(&t, NULL, out_thread, NULL) == 0) out_started = 1;
+}
+
 /* the input's periods that the card has filled: taken, offered again; with
    nobody recording, kept for the next recording, what they hold unread */
 static void rec_interrupt(void)
@@ -765,10 +941,17 @@ static const wire_request_doc requests[] = {
   { 0, "wanted", "(source:I,known:I)", "I",
     "Waits until whether the source's frames are wanted is no longer as known: 1 or 0." },
   { 0, "withdraw", "source:I", "U",
-    "The source is no more (unplugged): a recording that hears it ends with an error." },
+    "The source (or sink) is no more (unplugged): a recording that hears it ends with an "
+    "error; the sound goes back to the card." },
   { 0, "input_volume", "level:I", "I",
     "The microphone's level, 0 to 100 (-1: unchanged): the one in use. A USB microphone's "
     "driver makes it the device's own volume; a card's microphone is scaled (75: as it hears)." },
+  { 0, "sink", "frames:I", "I",
+    "An output that the caller, one of init's services, drives (uaudiod: a USB speaker or "
+    "headset). The same connection then carries a ring as open_shared's (stereo frames at "
+    "the card's rate, a power of 2 of them, 4096 or more) that soundd fills with the mix and "
+    "the caller empties at its device's pace; the last offered plays, the card is silent "
+    "meanwhile. Its number." },
 };
 
 static void describe(int ch)
@@ -1121,6 +1304,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     for (i = 0; i < MAXSOURCE; i++)
       if (sources[i].used && sources[i].shm && sources[i].id == sid && sources[i].owner == caller) src = &sources[i];
+    if (!src && kind == 19)
+      for (i = 0; i < MAXSINK; i++)
+        if (sinks[i].used && sinks[i].id == sid && sinks[i].owner == caller) {
+          sink_end(&sinks[i]);
+          sink_choose();
+          reply_unit(ch);
+          return;
+        }
     if (!src) { reply_error(ch, "no such source of yours"); return; }
     if (kind == 19) { source_end(src); reply_unit(ch); return; }
     now = rec.used && rec.src == src;
@@ -1141,9 +1332,57 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_int(ch, in_level);
     break;
   }
+  case 21: {                                       /* sink */
+    mynos_msg_t * m = NULL;
+    int frames = wire_get_int(&r), id, got;
+    struct sink * k;
+    END();
+    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be an output"); return; }
+    if (frames < 4096 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 4096 frames or more, a power of 2"); return; }
+    sink_choose();                                 /* (those whose process ended go) */
+    for (i = 0; i < MAXSINK && sinks[i].used; i++) ;
+    if (i == MAXSINK) { reply_error(ch, "too many outputs"); return; }
+    k = &sinks[i];
+    memset(k, 0, sizeof *k);
+    k->used = 1;
+    k->owner = caller;
+    k->id = id = next_id++;
+    pthread_mutex_unlock(&lock);                   /* (as open_shared) */
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if (got < 0 || !m || m->size < MYNOS_SOUND_RING_HEADER + (unsigned int)frames * 4) {
+      if (m) mynos_freeMsg(&m);
+      k->used = 0;
+      reply_error(ch, "sink: no ring of that size");
+      return;
+    }
+    k->cap = frames;
+    k->hdr = m->start;
+    k->q = (short *)((char *)m->start + MYNOS_SOUND_RING_HEADER);
+    k->hdr->frames = (unsigned int)frames;
+    k->hdr->rate = RATE;
+    k->shm = m;
+    mynos_log("soundd: an output from process %d\n", caller);
+    sink_choose();
+    out_start();
+    reply_int(ch, id);
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
+}
+
+/* no card of our own: with USB, soundd stays for a USB one (a sink); else
+   it ends (by choice: 0) */
+static int no_card(const char * why, char * what, int size)
+{
+  int i;
+  for (i = 0; i < 10 && mynos_registryLookUp("usb") < 0; i++) mynos_sleep(300000);
+  if (i == 10) { mynos_log("soundd: %s: no sound\n", why); return 0; }
+  snprintf(what, (size_t)size, "%s: a USB one waited for", why);
+  nocard = 1;
+  return 1;
 }
 
 int main(void)
@@ -1174,18 +1413,33 @@ int main(void)
   switch (hdmi_open(what, sizeof what)) {
   case 1:
     hdmi = 1;
-    pthread_create(&t, NULL, hdmi_thread, NULL);
+    pthread_create(&t, NULL, buffer_thread, (void *)&hdmi_out);
     goto serve;
   case -1:
-    mynos_log("soundd: no screen on HDMI that takes sound: no sound\n");
-    return 0;
+    if (!no_card("no screen on HDMI that takes sound", what, sizeof what)) return 0;
+    goto serve;
   case -2:
     mynos_log("soundd: no DMA memory for HDMI's sound: no sound\n");
     return 0;
   }
+  if (vc_open(RATE, what, sizeof what) == 1) {   /* another Pi: the firmware's audio */
+    hdmi = 1;
+    lag = 4;
+    pthread_create(&t, NULL, vc_thread, NULL);
+    goto serve;
+  }
+  switch (hda_open(what, sizeof what)) {        /* a PC's HD Audio (mynos-gx3x.13) */
+  case 1:
+    hdmi = 1;
+    pthread_create(&t, NULL, buffer_thread, (void *)&hda_out);
+    goto serve;
+  case -1:
+    mynos_log("soundd: %s: trying others\n", what);
+    break;
+  }
   if (dsp_reset() < 0) {
-    mynos_log("soundd: no Sound Blaster at 0x220: no sound\n");
-    return 0;
+    if (!no_card("no sound card", what, sizeof what)) return 0;
+    goto serve;
   }
   dsp_write(0xE1);
   major = dsp_read();
@@ -1217,6 +1471,7 @@ serve:
     return 1;
   }
   mynos_log("soundd: %s, %d Hz stereo, service %s\n", what, RATE, SERVICE);
+  if (nocard) out_start();
 
   for (;;) {
     mynos_msg_t * m;

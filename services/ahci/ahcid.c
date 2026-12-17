@@ -15,7 +15,7 @@
  * read-only: writes are refused. Most PCs' disks are SATA behind AHCI, a
  * standard interface (the BMAX Y11's SSD: PCI 00:12.0, 8086:31e3); its
  * disk holds another system (Windows), which MyNOS reads and never
- * writes. fatfs does not look for ahci0: the SSD is never /disk.
+ * writes. fatfs does not look for ahci0: the SSD is never /home/user.
  *
  * Polled, one command at a time: the controller found by its class
  * (01.06.01) on any bus, asked of the firmware (BIOS/OS handoff), in

@@ -61,7 +61,7 @@ that turn while the machine waits. A character it does not have is
 drawn as `?`.
 
 The font is the text file `font.txt`, beside the program
-(`/disk/pkg/basic`): each character is its code, then eight rows of
+(`/usr/local/pkg/basic`): each character is its code, then eight rows of
 eight, `#` for ink and `.` for paper. A letter can be drawn again with
 any editor, or a character added, and the machine uses it at its next
 start:

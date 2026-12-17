@@ -4,7 +4,7 @@
    (doc/decisions/retro-emulators.md); the window, the service and the
    command line are Emu_frontend's.
 
-     zxspectrum [FILE|GAME]               a window; FILE a .tap, .sna or .z80
+     zxspectrum [FILE|GAME]               a window; FILE a .tap, .tzx, .sna or .z80
      zx128 [FILE|GAME]                    the same, a 128K (its ROMs, banks, AY)
      zxspectrum --headless [FILE|GAME]    no window: the machine and its service
      zxspectrum --bench N [--no-service] [FILE|GAME]
@@ -16,12 +16,13 @@
    and it, Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
    Spectrum has (the double quote, the colon, the comma, the signs...)
    as SYMBOL SHIFT and its key; Backspace: DELETE (CAPS SHIFT and 0); the arrows:
-   CAPS SHIFT and 5-8. Page Up pauses, Page Down turns the sound on and
+   CAPS SHIFT and 5-8. F2 the poke screen (GAME.pok beside the game: its
+   cheats on and off), Page Up pauses, Page Down turns the sound on and
    off, Escape quits (P and M are the Spectrum's). *)
 
 let rom_path name =
   let beside = Filename.concat (Filename.dirname Sys.argv.(0)) name in
-  if Sys.file_exists beside then beside else "/disk/pkg/zxspectrum/" ^ name
+  if Sys.file_exists beside then beside else "/usr/local/pkg/zxspectrum/" ^ name
 
 let read_file f =
   let ic = open_in_bin f in
@@ -67,14 +68,14 @@ module Machine (P : sig val m128 : bool end) = struct
   let width = Ula.width
   let height = Ula.height
   let x_scale = 2
-  let game_exts = [ ".tap"; ".z80"; ".sna" ]
+  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna" ]
 
   let create () =
     let names = if P.m128 then [ "128-0.rom"; "128-1.rom" ] else [ "48.rom" ] in
     let roms = List.map (fun n ->
         let f = rom_path n in
         if not (Sys.file_exists f) then
-          failwith ("no ROM: " ^ n ^ " is not in /disk/pkg/zxspectrum (pkg install zxspectrum)");
+          failwith ("no ROM: " ^ n ^ " is not in /usr/local/pkg/zxspectrum (pkg install zxspectrum)");
         read_file f) names in
     Spectrum.create ~rom:(String.concat "" roms)
 
@@ -114,6 +115,11 @@ module Machine (P : sig val m128 : bool end) = struct
   let save_state = Spectrum.save_state
   let reset = Spectrum.reset
   let reset_keeps_loaded = false              (* the tape is gone *)
+  (* emu/1's recordings: an RZX (Spectrum.rzx_record) *)
+  let rzx_record = Spectrum.rzx_record
+  let rzx_save t f = Spectrum.rzx_record_save t f; Spectrum.rzx_recorded t
+  let rzx_stop = Spectrum.rzx_record_stop
+  let tape_playing = Spectrum.tape_playing
 end
 
 module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))

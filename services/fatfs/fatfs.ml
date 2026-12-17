@@ -1,15 +1,21 @@
 (* fatfs: the FAT filesystem of the disk, written in OCaml. Programs see it
-   as /disk (libmynos sends /disk/PATH here as PATH). It reads and writes
+   as /home/user (libmynos sends /home/user/PATH here as PATH). It reads and writes
    the disk through the block service of the ATA driver (module Block), and
    speaks fs/1, the protocol of the file services (module Fs,
    mynos-lib/include/mynos_fs.h), over typed IPC.
 
    FAT16 and FAT32, as made by mkfs.fat; directories; 8.3 names (with the
    lower-case flags of Windows NT) and VFAT long names, read and written.
-   The whole FAT is kept in memory and written back (to every copy) after
-   each change; the sectors read are cached (2 MB, write-through), missing
-   ones read in runs, and an open file keeps its cluster chain while the
-   FAT does not change. File times come from the clock read at boot. *)
+   The whole FAT is kept in memory. Data goes to the disk when it is
+   written, only the sectors it is in; the FAT's changed sectors (to
+   every copy) and the files' entries go before any request but a read, a
+   write or a seek (a close, an open, a listing), during writes once a
+   second, and a second after the last write: a power cut leaves a file
+   as it was a second before, the disk consistent (sync, below). The
+   sectors read are cached (a 128th of the RAM, 2 MB to 64 MB,
+   write-through), missing ones read in runs, and an open file keeps its
+   cluster chain while the FAT does not change. File times come from the
+   clock read at boot. *)
 
 (* ---- protocol: flags and errors as in Fs ---- *)
 
@@ -43,6 +49,13 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
    started from a USB drive; sdhcid then leaves sd0 alone) *)
 let disks = [ "ata0"; "vblk0"; "sd0"; "usb0" ]
 
+(* fatfs.byte DEVICE: the FAT volume of that block service only, as the
+   service fatfs-DEVICE, mounted at /mnt/DEVICE while the drive is there
+   (mynos-ewyy.3: a USB stick put in while MyNOS runs). The system's fatfs,
+   without an argument, starts one for each other drive that comes *)
+let only = if Array.length Sys.argv > 1 then Some Sys.argv.(1) else None
+let service_name = match only with Some d -> "fatfs-" ^ d | None -> "fatfs"
+
 (* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
    laptop's own disk, NTFS, before the USB stick in the list: the Samsung
    N510's, mynos-gx3x.11) *)
@@ -56,16 +69,23 @@ let has_fat d =
              [0; 1; 2; 3])
   | exception _ -> false
 
-let connected () =
+(* the block services there, with their names *)
+let connected_named () =
   List.filter_map (fun s ->
       match Block.connect ~service:s () with
-      | d -> Some d
-      | exception Mynos.Error _ -> None) disks
+      | d -> Some (s, d)
+      | exception Mynos.Error _ -> None) (match only with Some d -> [ d ] | None -> disks)
+
+let connected () = List.map snd (connected_named ())
+
+(* the name of the disk taken (the drives the system's fatfs leaves to
+   others: mynos-ewyy.3) *)
+let taken = ref ""
 
 (* the first disk with a FAT volume *)
 let rec device tries =
-  match List.find_opt has_fat (connected ()) with
-  | Some d -> d
+  match List.find_opt (fun (_, d) -> has_fat d) (connected_named ()) with
+  | Some (s, d) -> taken := s; d
   | None ->
     if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
     else raise (Mynos.Error ("no disk", -1))
@@ -83,10 +103,11 @@ let dev =
     match (if usb_here () then found 200 else None) with
     | Some d -> d
     | None ->
-      match connected () with
-      | d :: _ -> d                     (* none with FAT: the first, as before *)
+      match connected_named () with
+      | (s, d) :: _ -> taken := s; d    (* none with FAT: the first, as before *)
       | [] ->
-        Mynos.log "fatfs: no disk (no block service): no /disk\n";
+        Mynos.log (if only = None then "fatfs: no disk (no block service): no /mnt/disk0\n"
+                   else "fatfs: no FAT volume on " ^ service_name ^ "\n");
         exit 0
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
@@ -127,43 +148,103 @@ let () =
 
 (* ---- the sectors, through a cache ----
 
-   Sectors read are kept (4096 of them, 2 MB; the oldest go first), so
-   that a file read twice, a directory looked up at every command (PATH)
-   or two readers of one file read the disk once. Writes go to the disk at
-   once (write-through) and to the cache. Missing sectors are read in runs:
+   Sectors read are kept (a 128th of the RAM, 2 MB to 64 MB; the oldest
+   go first), so that a file read twice, a directory looked up at every
+   command (PATH) or two readers of one file read the disk once: a
+   program started again is not read again (2 MB, all machines' before,
+   was less than one of them: the Pi 500 read its 2.4 MB bench from the
+   card at each start, mynos-yd80). Writes go to the disk at once
+   (write-through) and to the cache. Missing sectors are read in runs:
    one request for consecutive sectors, not one per sector. *)
 
-let cache_max = 4096
-let cache : (int, Bytes.t) Hashtbl.t = Hashtbl.create cache_max
-let cache_order : int Queue.t = Queue.create ()       (* oldest first *)
+let chunk_sectors = 2048                               (* 1 MB *)
+let cache_max =
+  let ram_sectors = try (Mynos.process_stats 0).Mynos.resident * 8 with _ -> 0 in
+  let n = max 4096 (min 131072 (ram_sectors / 128)) in
+  (n + chunk_sectors - 1) / chunk_sectors * chunk_sectors
 let cache_hits = ref 0 and cache_misses = ref 0
 
-let cache_put lba b =
-  if not (Hashtbl.mem cache lba) then begin
-    while Hashtbl.length cache >= cache_max && not (Queue.is_empty cache_order) do
-      Hashtbl.remove cache (Queue.pop cache_order)
-    done;
-    Queue.push lba cache_order
-  end;
-  Hashtbl.replace cache lba b
+(* The cache's sectors in slots of 1 MB buffers (made as they fill), not
+   one OCaml block each: 64 MB of sectors, each with its table's and its
+   queue's blocks, were 400000 blocks for the GC, and the Pi 500 read
+   1 MB from the cache at 115 MB/s, not 135 (mynos-yd80). The slots are
+   taken in turn (the oldest sector goes); slot_lba says which sector a
+   slot holds (-1: none); a sector's slot is found in a table of ints
+   (open addressing, twice the slots: never full) *)
+let chunks = Array.make (cache_max / chunk_sectors) Bytes.empty
+let slot_lba = Array.make cache_max (-1)
+let next_slot = ref 0
+let tmask =
+  let rec pow2 n = if n >= 2 * cache_max then n else pow2 (2 * n) in
+  pow2 1 - 1
+let tkey = Array.make (tmask + 1) (-1) and tslot = Array.make (tmask + 1) 0
+let home lba = (lba * 0x9E3779B) land tmask       (* (fits the i386's 31-bit ints) *)
+
+(* the sector's slot, or -1 *)
+let cache_find lba =
+  let rec go i = let k = tkey.(i) in
+    if k = lba then tslot.(i) else if k < 0 then -1 else go ((i + 1) land tmask) in
+  go (home lba)
+
+(* a sector's entry taken out of the table; those after it, in the same
+   run, moved back where a search finds them *)
+let cache_forget lba =
+  let rec at i = let k = tkey.(i) in
+    if k = lba then i else if k < 0 then -1 else at ((i + 1) land tmask) in
+  let i = at (home lba) in
+  if i >= 0 then begin
+    tkey.(i) <- -1;
+    let hole = ref i and j = ref ((i + 1) land tmask) in
+    while tkey.(!j) >= 0 do
+      let h = home tkey.(!j) in
+      (* stays if its home is in (hole, j], going round *)
+      let stays = if !hole <= !j then h > !hole && h <= !j else h > !hole || h <= !j in
+      if not stays then begin
+        tkey.(!hole) <- tkey.(!j); tslot.(!hole) <- tslot.(!j); tkey.(!j) <- -1; hole := !j
+      end;
+      j := (!j + 1) land tmask
+    done
+  end
+
+let chunk s =
+  let c = s / chunk_sectors in
+  if chunks.(c) == Bytes.empty then chunks.(c) <- Bytes.create (chunk_sectors * bps);
+  chunks.(c)
+
+(* a copy of sector lba (bps bytes of b from off) kept *)
+let cache_put lba b off =
+  let s = match cache_find lba with
+    | -1 ->
+      let s = !next_slot in
+      next_slot := (s + 1) mod cache_max;
+      if slot_lba.(s) >= 0 then cache_forget slot_lba.(s);
+      slot_lba.(s) <- lba;
+      let rec put i = if tkey.(i) < 0 then (tkey.(i) <- lba; tslot.(i) <- s)
+        else put ((i + 1) land tmask) in
+      put (home lba);
+      s
+    | s -> s in
+  Bytes.blit b off (chunk s) (s mod chunk_sectors * bps) bps
 
 (* n sectors from lba: a fresh buffer (the cache keeps its own copies) *)
 let read_sectors lba n =
   let out = Bytes.create (n * bps) in
   let i = ref 0 in
   while !i < n do
-    match Hashtbl.find_opt cache (lba + !i) with
-    | Some b -> incr cache_hits; Bytes.blit b 0 out (!i * bps) bps; incr i
-    | None ->
+    match cache_find (lba + !i) with
+    | s when s >= 0 ->
+      incr cache_hits;
+      Bytes.blit (chunk s) (s mod chunk_sectors * bps) out (!i * bps) bps;
+      incr i
+    | _ ->
       (* the run of missing sectors from here: one request *)
       let j = ref (!i + 1) in
-      while !j < n && !j - !i < 64 && not (Hashtbl.mem cache (lba + !j)) do incr j done;
-      let data = Block.read dev (base + lba + !i) (!j - !i) in
+      while !j < n && !j - !i < 64 && cache_find (lba + !j) < 0 do incr j done;
+      let data = Bytes.unsafe_of_string (Block.read dev (base + lba + !i) (!j - !i)) in
       cache_misses := !cache_misses + (!j - !i);
       for k = !i to !j - 1 do
-        let b = Bytes.of_string (String.sub data ((k - !i) * bps) bps) in
-        cache_put (lba + k) b;
-        Bytes.blit b 0 out (k * bps) bps
+        cache_put (lba + k) data ((k - !i) * bps);
+        Bytes.blit data ((k - !i) * bps) out (k * bps) bps
       done;
       i := !j
   done;
@@ -171,9 +252,7 @@ let read_sectors lba n =
 
 let write_sectors lba b =
   Block.write dev (base + lba) (Bytes.to_string b);
-  for k = 0 to Bytes.length b / bps - 1 do
-    cache_put (lba + k) (Bytes.sub b (k * bps) bps)
-  done
+  for k = 0 to Bytes.length b / bps - 1 do cache_put (lba + k) b (k * bps) done
 
 (* ---- the FAT ---- *)
 
@@ -181,6 +260,9 @@ let write_sectors lba b =
 let fat = Bytes.of_string (Block.read dev (base + reserved) fat_size)
 let fat_version = ref 0                 (* changes with every change of the FAT *)
 let dirty = Array.make fat_size false
+(* the same, as a list: the FAT of a 32 GB card is 7452 sectors, and a
+   walk of the array at every request took 0.7 ms (mynos-yd80) *)
+let dirty_list : int list ref = ref []
 
 let eoc = if fat32 then 0x0FFFFFFF else 0xFFFF
 let is_end c = if fat32 then c >= 0x0FFFFFF8 else c >= 0xFFF8
@@ -197,17 +279,17 @@ let set_fat c v =
       ((u16 fat (4 * c + 2) land 0xF000) lor ((v lsr 16) land 0x0FFF))
   end else set_u16 fat (2 * c) v;
   incr fat_version;
-  dirty.((if fat32 then 4 else 2) * c / bps) <- true
+  let i = (if fat32 then 4 else 2) * c / bps in
+  if not dirty.(i) then begin dirty.(i) <- true; dirty_list := i :: !dirty_list end
 
 (* write the changed sectors of the FAT to every copy *)
 let flush_fat () =
-  Array.iteri (fun i d ->
-      if d then begin
-        let s = Bytes.sub fat (i * bps) bps in
-        for k = 0 to nfats - 1 do write_sectors (reserved + k * fat_size + i) s done;
-        dirty.(i) <- false
-      end)
-    dirty
+  List.iter (fun i ->
+      let s = Bytes.sub fat (i * bps) bps in
+      for k = 0 to nfats - 1 do write_sectors (reserved + k * fat_size + i) s done;
+      dirty.(i) <- false)
+    (List.sort_uniq compare !dirty_list);
+  dirty_list := []
 
 let next_free = ref 2
 
@@ -585,10 +667,23 @@ let clusters_of (f : file) =
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 
-(* the file of an entry, if someone has it open *)
+(* the file of an entry, if someone has it open. A descriptor of a process
+   that ended without closing it (killed while it had the file open) is
+   forgotten here, as tmpfs's sweep does: it held the file open for good,
+   and its removal and a rename onto it were refused till a restart
+   (Ariadne's cookie jar, killed while writing it: mynos-irm9) *)
+let alive pid = match Mynos.process_info pid with
+  | Some { Mynos.alive; _ } -> alive
+  | None -> false
+  | exception Mynos.Error _ -> false
 let opened d slot =
-  Hashtbl.fold (fun _ x acc ->
-      if x.file.fdir = d && x.file.fslot = slot then Some x.file else acc) descs None
+  let dead = ref [] in
+  let f = Hashtbl.fold (fun fd x acc ->
+      if x.file.fdir = d && x.file.fslot = slot then
+        (if alive x.client then Some x.file else (dead := fd :: !dead; acc))
+      else acc) descs None in
+  List.iter (Hashtbl.remove descs) !dead;
+  f
 let is_open d slot = opened d slot <> None
 
 (* write back the first cluster, size and time of an open file's entry *)
@@ -603,6 +698,23 @@ let update_entry (f : file) =
   set_u16 l.data (off + 24) date;
   set_u16 l.data (off + 18) date;
   store_sector l off
+
+(* what writes leave to write: the FAT's changed sectors (dirty) and the
+   entries of the files written, put on the disk before any request but
+   a read, a write or a seek (a close, an open, a listing...), and during
+   writes once a second. Written after each write, they were three
+   sectors more for 16 KB of data (two FATs, the entry), each 1.9 ms of
+   the Pi 500's card programming (mynos-yd80). A power cut meanwhile
+   leaves the file as at the last time: the FAT on the disk does not yet
+   give the new clusters to it *)
+let pending : file list ref = ref []
+let last_sync = ref 0.
+
+let sync () =
+  flush_fat ();
+  List.iter update_entry (List.rev !pending);
+  pending := [];
+  last_sync := Mynos.uptime ()
 
 let do_open r name =
   let d, last = parent name in
@@ -666,8 +778,10 @@ let read_file f n =
 (* data into a file at pos. The chain is the open file's (clusters_of),
    grown at its end: not walked again, nor appended to one cluster at a
    time, at every write. Clusters that follow each other on the disk are
-   written in one request (Block.write cuts it to max_count sectors); a
-   cluster written in part keeps what was there before *)
+   written in one request (Block.write cuts it to max_count sectors), and
+   of them only the sectors the data is in (a cluster rewritten whole
+   wrote each 32 KB cluster twice, for writes of 16 KB, mynos-yd80); a
+   sector written in part keeps what was there before *)
 let write_file d data =
   let f = d.file in
   if d.append then d.pos <- f.size;
@@ -699,32 +813,34 @@ let write_file d data =
       (* the run of clusters that follow each other on the disk *)
       let j = ref !idx in
       while !j < last && cl.(!j + 1) = cl.(!j) + 1 do incr j done;
-      let count = !j - !idx + 1 in
-      let buf = Bytes.create (count * cluster_bytes) in
-      for k = 0 to count - 1 do
-        let ci = !idx + k in
-        let start = ci * cluster_bytes in
-        let o = max 0 (d.pos - start) and e = min cluster_bytes (d.pos + n - start) in
-        if o > 0 || e < cluster_bytes then begin
-          (* in part: what was there before; past the end, zeros *)
-          let c =
-            if ci < old then begin
-              let c = read_cluster cl.(ci) in
-              let z = max 0 (f.size - start) in
-              if z < cluster_bytes then Bytes.fill c z (cluster_bytes - z) '\000';
-              c
-            end else Bytes.make cluster_bytes '\000' in
-          Bytes.blit c 0 buf (k * cluster_bytes) cluster_bytes
-        end;
-        Bytes.blit_string data (start + o - d.pos) buf (k * cluster_bytes + o) (e - o)
-      done;
-      write_sectors (cluster_lba cl.(!idx)) buf;
+      (* the bytes written there: the data, and before it, in its first
+         cluster, the zeros from the end of the file *)
+      let run = !idx * cluster_bytes and run_end = (!j + 1) * cluster_bytes in
+      let lo = max run (if f.size < d.pos then max f.size (d.pos / cluster_bytes * cluster_bytes) else d.pos)
+      and hi = min run_end (d.pos + n) in
+      (* their sectors, whole: a sector written in part keeps what was
+         there before (zeros past the end of the file) *)
+      let a = lo / bps * bps and b = (hi + bps - 1) / bps * bps in
+      let buf = Bytes.make (b - a) '\000' in
+      let keep s =
+        let ci = s / cluster_bytes in
+        if s < f.size && ci < old then begin
+          let c = read_sectors (cluster_lba cl.(ci) + s mod cluster_bytes / bps) 1 in
+          let z = f.size - s in
+          if z < bps then Bytes.fill c z (bps - z) '\000';
+          Bytes.blit c 0 buf (s - a) bps
+        end in
+      if a < lo then keep a;
+      if hi < b && (b - bps > a || a = lo) then keep (b - bps);
+      let p = max a d.pos and q = min b (d.pos + n) in
+      Bytes.blit_string data (p - d.pos) buf (p - a) (q - p);
+      write_sectors (cluster_lba cl.(!idx) + (a - run) / bps) buf;
       idx := !j + 1
     done;
-    flush_fat ();
     d.pos <- d.pos + n;
     if d.pos > f.size then f.size <- d.pos;
-    update_entry f;
+    if not (List.memq f !pending) then pending := f :: !pending;
+    if Mynos.uptime () -. !last_sync >= 1.0 then sync ();
     n
   end
 
@@ -812,12 +928,41 @@ let do_rename name target =
 
 (* ---- the service: fs/1 (module Fs), typed IPC ---- *)
 
+(* the disk's etc/secrets is secretsd's alone (mynos-ewyy.7): it serves
+   it at /etc/secrets to the programs its rules name; to anyone else
+   here, ipcd's bridge too, it is not there. secretsd: the process that
+   registered "secrets" *)
+let secretsd = ref (-1)
+
+let secrets_check (caller : Ipc.caller) name =
+  let n = Mount.clean name in
+  if n = "etc/secrets" || String.starts_with ~prefix:"etc/secrets/" n then begin
+    if caller.pid <> !secretsd then
+      secretsd := (match List.find_opt (fun (s, _, _) -> s = "secrets") (Registry.call Registry.List) with
+          | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1);
+    if caller.pid <> !secretsd then Fs.fail Fs.denied
+  end
+
+let secrets_guard (type a) caller (r : a Fs.request) =
+  match r with
+  | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name ->
+    secrets_check caller name
+  | Fs.Rename (a, b) -> secrets_check caller a; secrets_check caller b
+  | _ -> ()
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
        arg1, arg2 *)
     let r ?(fd = 0) ?(a1 = 0) ?(a2 = 0) () = [| 0; me; fd; a1; a2 |] in
+    (* a confined caller (an agent's task): its namespace's folders only
+       (mynos-ewyy.4) *)
+    Fsguard.guard caller ~service:service_name q;
+    if only = None then secrets_guard caller q;
     try
+      (match q with
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ -> ()
+       | _ -> if !pending <> [] || !dirty_list <> [] then sync ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
       | Fs.Close fd -> ignore (owned (r ~fd ())); Hashtbl.remove descs fd
@@ -849,7 +994,79 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     | Status st -> Fs.fail st
     | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid }
 
+(* once a second while writes leave something to write: a request to
+   ourselves (the root listed), which writes it before it is answered. A
+   program that ends without closing its file (C's exit, OCaml's
+   at_exit: flushed, not closed) leaves it a second at most *)
+let ticker () =
+  let client = ref None in
+  while true do
+    Mynos.sleep 1.0;
+    if !pending <> [] && Mynos.uptime () -. !last_sync >= 1.0 then
+      try
+        let c = match !client with
+          | Some c -> c
+          | None -> let c = Fs.connect service_name in client := Some c; c in
+        ignore (Fs.call c (Fs.List "/"))
+      with _ -> client := None
+  done
+
+(* ---- the other drives (mynos-ewyy.3) ----
+
+   The system's fatfs looks for the drives that come after it (a USB
+   stick, a card in a second slot) every two seconds: for each with a FAT
+   volume it starts a fatfs of its own (fatfs.byte DEVICE), which mounts
+   it at /mnt/DEVICE. That one looks at its drive every two seconds too:
+   gone (umsd: "the drive was removed"), it unmounts it and ends; the
+   system's starts another when it is back. *)
+
+let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1" ]
+
+let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
+
+let watch_others () =
+  let started = Hashtbl.create 4 in
+  while true do
+    Mynos.sleep 2.;
+    List.iter (fun s ->
+        if s <> !taken && registered s && not (registered ("fatfs-" ^ s))
+           && (match Hashtbl.find_opt started s with
+               | Some t -> Mynos.uptime () -. t > 30. | None -> true)
+           && (match Block.connect ~service:s () with
+               | d -> has_fat d | exception Mynos.Error _ -> false) then begin
+          Hashtbl.replace started s (Mynos.uptime ());
+          match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; s |] with
+          | pid -> Mynos.log (Printf.sprintf "fatfs: %s, a FAT volume: fatfs-%s (pid %d) at /mnt/%s" s s pid s)
+          | exception Mynos.Error (_, c) -> Mynos.log ("fatfs: " ^ s ^ ": not started: " ^ Mynos.error_name c)
+        end) others
+  done
+
+(* this drive's fatfs: mounted once its name is registered, unmounted and
+   ended when the drive is gone *)
+let mount_and_watch dev_name =
+  let at = "/mnt/" ^ dev_name in
+  let rec wait n = if not (registered service_name) && n > 0 then (Mynos.sleep 0.05; wait (n - 1)) in
+  wait 200;
+  (match Mount.call (Mount.Mount (at, service_name, false)) with
+   | () -> Mynos.log (Printf.sprintf "fatfs: %s mounted at %s" service_name at)
+   | exception e -> Mynos.log (Printf.sprintf "fatfs: %s not mounted: %s" service_name (Printexc.to_string e)));
+  let d = Block.connect ~service:dev_name () in
+  let rec gone n =
+    if n = 0 then true
+    else match Block.read d 0 1 with
+      | _ -> false
+      | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
+  while not (gone 3) do Mynos.sleep 2. done;
+  (try Mount.call (Mount.Umount at) with _ -> ());
+  Mynos.log (Printf.sprintf "fatfs: %s gone: %s unmounted" dev_name at);
+  exit 0
+
 let () =
-  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, service fs/1 as fatfs"
-               (if fat32 then 32 else 16) clusters cluster_bytes);
-  Fs.serve "fatfs" handle
+  ignore (Thread.create ticker ());
+  Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, a cache of %d KB, service fs/1 as %s"
+               (if fat32 then 32 else 16) clusters cluster_bytes (cache_max / 2) service_name);
+  ignore (Domain.spawn (fun () ->
+      match only with
+      | None -> watch_others ()
+      | Some d -> mount_and_watch d));
+  Fs.serve service_name handle

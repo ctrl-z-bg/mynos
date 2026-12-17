@@ -1,10 +1,11 @@
 # USB devices: usbd as a service, a process for each kind of device
 
 mynos-e35k.1 (the split), mynos-7xhb (USB audio), mynos-b66o.5 (the
-controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-08:
-the devices' list works in QEMU; claims, control requests, streams, uaudiod
-and soundd's sources are written and start, but have not driven a
-microphone yet. Playing is not written.
+controllers apart, choice 8: done 2026-12-10 on QEMU). Status, 2026-12-13:
+recording works (the K38, in a VM and on the Pi 400); playing works in
+QEMU (its usb-audio, lane j), not yet tried with a real speaker; an
+asynchronous device's clock is followed (its feedback endpoint), which
+QEMU cannot show (its device follows ours).
 
 ## The question
 
@@ -72,10 +73,39 @@ packet into (or out of) a ring shared with the class driver, as soundd's
 `open_shared` does, with the same two counters. The controller never
 writes to the class driver's memory: usbd's DMA buffers are its own.
 
-usbd looks at its events every 5 ms, so it keeps 32 packets queued on an
-isochronous endpoint: it may be 30 ms late before one is lost. Packets
+usbd looks at its events every 5 ms, and keeps 96 ms of packets queued on
+an isochronous endpoint (up to 1024): it may be 90 ms late before one is
+lost (a busy machine: a call's encoding, a page's scripts, starved it of
+30 ms now and then, when 32 were queued). Packets
 lost or failed are counted in the ring's header, and a recording's are
 replaced with silence, so that time does not slip.
+
+A camera's packets cannot run together so: each begins with a header of
+its own (UVC's: which picture, its end, an error). A stream asked for
+with `packet` -1 is *framed*: each packet goes into the ring whole, after
+4 bytes of its length, and a lost one is a header alone, marked lost
+(mynos_usb.h). A high-speed camera's packets are up to three transactions
+of 1024 bytes a microframe (xHCI's burst count and last burst's packets
+set for them); 96 ms of them stay queued, 768 packets, the ring of
+1024 four pages.
+
+### 4b. Cameras are their own process, `uvcd`
+
+uvcd claims a USB Video Class camera's interfaces, reads its YUY2 and
+MJPEG sizes and rates, and answers `camera/1` (mynos_camera.h) for mediad, as
+`tests/camera/testcam` does: mediad's open chooses the size (the camera's
+own, the smallest that covers the one asked for) and the rate (the
+nearest), agreed with the camera (UVC's probe and commit); then, while
+mediad wants pictures, the setting whose packets carry what the camera
+said it sends, a framed stream, pictures put together by their headers
+(one with a packet lost or the wrong size dropped), YUY2 turned into
+I420. Not wanted: setting 0. A size in both formats is YUY2's if it has
+the rate asked for (nothing to decode), else MJPEG's if faster (many
+cameras' larger sizes: USB 2 carries 1280x720 YUY2 at 10 a second, MJPEG
+at 30): each picture a JPEG, its Huffman tables put back when left out
+(the standard's, as UVC's MJPEG payload means), decoded by stb_image
+(services/uvc/mjpeg.c). The EasyCamera's 1280x720 so: 23.9 ms a picture
+on an x86-64 VM; 640x360 YUY2 stays what mediad gets.
 
 ### 5. USB audio is its own process, `uaudiod`; soundd still mixes
 
@@ -86,6 +116,27 @@ not know where the sound comes from.
 
 - **An input** is a ring at the device's own rate and channels. soundd
   resamples it, as it does a virtio card's, and doubles a mono one.
+- **An output** (sound/1's `sink`) is a ring the other way: soundd mixes
+  into it, 40 ms ahead of what uaudiod took, at its own rate (44100 Hz,
+  stereo, 16 bits); uaudiod resamples it to the device's rate and
+  format and puts a packet a millisecond in usbd's ring (44100 Hz: 44
+  frames, every tenth 45), 32 of them ahead; usbd keeps 24 ms of them
+  queued to the controller (fewer ran dry in QEMU: usbd looks every 5
+  ms), an empty packet when the ring has none. The device's clock paces
+  it all: soundd mixes when uaudiod takes, uaudiod when usbd sends.
+- **The device's clock.** An adaptive or synchronous device follows the
+  host's (USB's frames): a packet of the nominal size each millisecond
+  is right. An asynchronous one plays by a crystal of its own, a little
+  faster or slower than USB's frames, and says by how much through a
+  feedback endpoint (the IN one beside its OUT one: USB Audio 1's
+  bSynchAddress): the frames it plays a millisecond, 10.14 fixed point
+  at full speed, 16.16 a microframe at high speed (some send it a
+  millisecond's: the one within 10% of the nominal rate is taken, as
+  Linux does). Sent a nominal size, its buffer would run dry or over
+  slowly: a click every so many seconds. usbd reads the feedback
+  endpoint with the OUT one and puts its last value in the ring's header;
+  uaudiod sizes each packet by it, the fraction carried to the next
+  (48.003: a 49-frame packet every 333 ms).
 - **The microphone is on only while someone records**: soundd tells
   uaudiod to start and stop, and stopped means alternate setting 0, where
   the device sends nothing.
@@ -93,8 +144,11 @@ not know where the sound comes from.
   own; the last plugged in first. Unplugged while recording: the reader
   gets an error, not silence. Unplugged while playing: the sound goes on
   from the machine's own output. A choice in the desktop can come later.
-- soundd has to stay when the machine has no sound card of its own (a Pi
-  without a screen that takes sound), since a USB one may come.
+  While a USB output plays, the card plays silence.
+- soundd stays when the machine has no sound card of its own (a Pi
+  without a screen that takes sound) if it has USB, since a USB one may
+  come: the mix goes nowhere then, at the clock's pace, so programs that
+  play go on as they would.
 
 Audio class 1 first (the K38 below, most headsets), class 2 after.
 
@@ -208,6 +262,49 @@ model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:
   keyboard on a Pi 3 B needs splits; on a Zero, plugged into the port
   through an OTG adapter, it does not.
 
+### 9. A driver runs while its device is there: `devd` (mynos-e35k.16)
+
+The owner, 2026-12-13: "start on plug, kill on unplug", not a resident
+daemon for every possible device. Before, init started every class
+driver at boot (umsd, uaudiod, uvcd, hidpadd, ucdcd), and each waited
+for a device of its kind that most machines never see: five processes on
+a Pi 500 with nothing but its keyboard.
+
+- **devd**, an ordinary process (no privilege), in init.rc's first phase
+  (a Pi started from USB needs umsd before its disk): it waits on usb/1's
+  `changed` (no polling), and matches each device's interfaces against
+  its rules, `/sbin/devices.rc`:
+
+      usb 8/6/0x50 umsd
+      usb 2/6 2/2/0xFF 0xE0/1/3 0xEF/4/1 ucdcd
+
+  a class, subclass, protocol (the last two may be left out). An
+  interface matches if nobody holds it, in the configuration in use, or
+  in another the device may be set to (`configuration at`: an Ethernet
+  adapter's ECM is often in its second).
+- **Started** through init (supervisor/1's `start`, as `service start`):
+  the drivers stay init.rc's, declared `manual`, so init still says what
+  runs, with what privilege, and restarts one that crashes. A `manual`
+  service of the system is not essential (init: it can be stopped), and
+  init's first phase starts only what starts at boot.
+- **Stopped** (`stop`) 30 s after the last device it matched went: a
+  drive that resets comes back within 15 s and umsd serves it under its
+  old name (choice 6). Only what devd started: one turned on at boot in
+  `/etc/services` stays.
+- **A driver may end by itself** when what it was started for is not
+  its: hidpadd, started for any HID interface usbd leaves (a keyboard's
+  media keys are one), ends when it drives no controller. devd does not
+  start it again for that device (a device plugged in again has another
+  number).
+- **One devd for every class**, a driver per kind of device, not per
+  device: umsd numbers its drives (usb0, usb1), uaudiod offers soundd
+  each microphone. A package that brings a class driver (mynos-e35k.11)
+  will bring its rule.
+
+Not here: the machine's own devices (PCI, a Pi's), whose drivers need
+the `io` privilege, which init gives at boot only; which of them to start
+is init's to know at boot (mynos-e35k.17).
+
 ## Order of work, and how each step is tested
 
 1. `usb/1` without streams, and `usb`, a command that lists the devices.
@@ -218,10 +315,13 @@ model, `hcd-dwc2.c`) leaves the driver much that an xHCI does itself:
    audio class 1, mono, 16 or 24 bits, 48000 or 96000 Hz, asynchronous,
    full speed. Then the Pi 400, where it sits behind a high-speed hub's
    transaction translator.
-3. Playing: isochronous OUT, with the device's clock followed (its
-   feedback endpoint, or the packets' pace). QEMU's `usb-audio`, recorded
-   to a file and its frequencies checked, as the suite does for the other
-   cards.
+3. Playing: isochronous OUT. QEMU's `usb-audio`, recorded to a file and
+   its frequencies checked, as the suite does for the other cards: lane
+   j's USB machine (no card of its own), a tone of 880 Hz; then unplugged.
+   Done 2026-12-13, with the feedback of an asynchronous device (not in
+   QEMU, whose device is adaptive). Still to do: a real speaker or
+   headset, and an asynchronous one's feedback seen in uaudiod's log
+   ("the device's clock").
 
 A crash of uaudiod must leave the keyboard working and let init start it
 again: checked in each step by ending it.
@@ -234,6 +334,13 @@ The DWC2 (choice 8, epic mynos-b66o), in its own steps:
    lanes with `USB=1` unchanged; then a keyboard typed on in a Zero's
    shell.
 5. The port's changes, hubs, split transactions (mynos-b66o.6): a
-   keyboard and a mouse behind a USB 2 hub, on the board only.
+   keyboard and a mouse behind a USB 2 hub, on the board only. Done
+   2026-12-11, as Linux's dwc2: each packet a start-split the hub ACKs,
+   then complete-splits until the answer (NYET: not yet). For an
+   interrupt endpoint the two follow each other at once, in a short spin
+   (the complete-split must come in the same frame: usbd's 5 ms between
+   two looks at its channels made every one a NYET); control and bulk
+   transfers wait on channel 0 as before. On a Zero 2 W: a Genesys USB 2
+   hub, a low-speed keyboard and a mouse behind it.
 6. Bulk and isochronous transfers (mynos-b66o.7): QEMU's `usb-storage`,
    then a stick and the K38 on the board.

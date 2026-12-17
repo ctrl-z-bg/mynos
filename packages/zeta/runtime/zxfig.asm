@@ -39,11 +39,35 @@
 ; backwards, their bits reversed, its first byte counted from the other
 ; end; the crop's x and its mirrored x swapped). The bits reversed by a
 ; table at the start of each figure bank (the compiler's).
+;
+; A sheet with `clip N` (shifts 1; ZFCLIP, ZF_CLIP the N): its x biased by
+; 64 (0 to 255 for -64 to 191: a frame starting left of the screen), each
+; figure clipped to the screen's columns less N each side (a border there
+; left alone), its column + 8 the 9 bits of x + its crop's x over 8.
+;
+;
+; A sheet with `runs` (nomask, shifts 1; ZFRUNS): its frames' lines in
+; runs, a run lines with the same first byte and count: a byte, first << 4
+; | count - 1 (0xFF: lines with nothing), a byte, its lines, then their
+; bytes; byte 6 of its frames' entries bit 2. What a run's lines draw (the
+; clip to the strip's columns) is worked out once a run: its lines only
+; copied, quicker than spans (Knossos's duel: a quarter of its frames'
+; bytes less).
+;
+; A frame the same as an earlier one (a pose shown again) is kept once:
+; its entry gives the earlier one's bytes. With S.turn() its byte 6 has
+; bit 1 set: those bytes are mirrored as the earlier frame is turned (a
+; sheet's same pictures turned together, as its own order turns them),
+; each frame its own crop.
 
 ;@@ zf_vars
 ;@deps zt_bank_vars
 ;@ram zf_slots 128
+;@if ZFIBUF
+;@deps zi_ovars
+;@else
 ;@ram zf_buf 2048
+;@endif
 ;@ram zf_home 1
 ;@ram zf_rc0 1
 ;@ram zf_rc1 1
@@ -68,6 +92,12 @@
 ;@ram zf_y 1
 ;@ram zf_pa 1
 ;@ram zf_nom 1
+;@if ZFRUNS
+;@ram zf_rnf 1
+;@ram zf_ru 1
+;@ram zf_rf 1
+;@ram zf_rb 1
+;@endif
 ZFS_USED  equ 0             ; drawn this frame
 ZFS_SHOWN equ 1             ; on the screen
 ZFS_F     equ 2             ; drawn: its frame, x, y
@@ -83,6 +113,11 @@ ZFS_L0    equ 11
 ZFS_L1    equ 12
 ZFS_SIZE  equ 16
 ZF_BUF    equ 2048
+;@if ZFIBUF
+; (a game with an isometric world too: the figures' buffer its, zi_buf:
+; the two never drawn at once, 2 KB of RAM saved)
+zf_buf    equ zi_buf
+;@endif
 zf_vars:
 
 ;@@ zf_map
@@ -205,9 +240,16 @@ zf_unite:
     pop bc
     ld a,c                  ; its crop's place (past 255: 255)
     add a,(hl)
+;@if ZFCLIP
+    rra                     ; (clip: x biased by 64, its 9 bits / 8: its
+    rrca                    ; column + 8, 0 to 47)
+    rrca
+    and 63
+;@else
     jr nc,.xo
     ld a,255
 .xo:
+;@endif
     ld c,a
     inc hl
     ld a,b
@@ -216,6 +258,17 @@ zf_unite:
     ld a,255
 .yo:
     ld b,a
+;@if ZFCLIP
+    ld a,c                  ; c0, c1: within [ZF_CLIP, 32 - ZF_CLIP]
+    call .cl
+    cp (ix+ZFS_C0)
+    jr nc,.c0
+    ld (ix+ZFS_C0),a
+.c0:
+    ld a,c
+    add a,e
+    call .cl
+;@else
     ld a,c
     rrca
     rrca
@@ -232,6 +285,7 @@ zf_unite:
     jr c,.c1ok
     ld a,32
 .c1ok:
+;@endif
     cp (ix+ZFS_C1)
     jr c,.c1
     ld (ix+ZFS_C1),a
@@ -253,6 +307,18 @@ zf_unite:
     ret c
     ld (ix+ZFS_L1),a
     ret
+;@if ZFCLIP
+.cl:                        ; A = a column + 8 -> within [ZF_CLIP, 32 - ZF_CLIP]
+    sub 8 + ZF_CLIP         ; (the screen's columns less ZF_CLIP each side:
+    jr nc,.cl0              ; a border there left alone)
+    xor a
+.cl0:
+    add a,ZF_CLIP
+    cp 33 - ZF_CLIP
+    ret c
+    ld a,32 - ZF_CLIP
+    ret
+;@endif
 
 ;@@ zf_flush
 ;@deps zf_vars zf_map zf_unite zf_compose
@@ -598,9 +664,16 @@ zf_blit:
     ; where its crop is drawn: x + its x, y + its y (past 255: 255)
     ld a,(ix+ZFS_OX)
     add a,(iy+8)
+;@if ZFCLIP
+    rra                     ; (clip, shifts 1: x biased by 64, its 9 bits
+    rrca                    ; / 8: its column + 8)
+    rrca
+    and 63
+;@else
     jr nc,.xo
     ld a,255
 .xo:
+;@endif
     ld (zf_x),a
     ld a,(ix+ZFS_OY)
     add a,(iy+9)
@@ -616,7 +689,15 @@ zf_blit:
     ld a,(iy+4)
     ld (zf_h),a
     ld a,(iy+6)
+;@if ZFTURN
+    and 1                   ; (bit 1: its bytes another frame's, zf_turn)
+;@endif
     ld (zf_nom),a           ; (no mask: drawn by OR)
+;@if ZFRUNS
+    ld a,(iy+6)
+    and 4
+    ld (zf_rnf),a           ; (its lines in runs)
+;@endif
     ld a,(iy+0)             ; its bank (its copies' table is there)
     call zf_map
     ; shifted copies: copy (x & 7) N / 8, its address from the frame's
@@ -692,6 +773,19 @@ zf_blit:
     ld (.lo+1),a
     ; the columns: col0 = x / 8; i0 = max(0, rc0 - col0), i1 = min(wb + 1, rc1 - col0)
     ld a,(zf_x)
+;@if ZFCLIP
+    ld c,a                  ; (clip: col0 + 8; i0 = max(0, rc0 + 8 - it),
+    ld a,(zf_rc0)           ; i1 = min(wb + 1, rc1 + 8 - it))
+    add a,8
+    sub c
+    jr nc,.i0
+    xor a
+.i0:
+    ld e,a                  ; i0
+    ld a,(zf_rc1)
+    add a,8
+    sub c
+;@else
     rrca
     rrca
     rrca
@@ -705,6 +799,7 @@ zf_blit:
     ld e,a                  ; i0
     ld a,(zf_rc1)
     sub c
+;@endif
     ret c
     ret z
     ld d,a
@@ -739,6 +834,9 @@ zf_blit:
     add a,e
     ld hl,zf_rc0
     sub (hl)
+;@if ZFCLIP
+    sub 8                   ; (col0 + 8)
+;@endif
     push af
     ld a,(zf_rl0)
     ld b,a
@@ -886,6 +984,11 @@ zf_blit:
     jp nz,.line
     ret
 .spans:
+;@if ZFRUNS
+    ld a,(zf_rnf)
+    or a
+    jp nz,.runs
+;@endif
     ; a shifted copy: each line its first byte with something in it, how
     ; many, those bytes (mask, picture); line r0 - y, from its first
     ld hl,(zf_src)
@@ -1006,6 +1109,172 @@ zf_blit:
     ld (zf_rows),a
     jp nz,.pline
     ret
+;@if ZFRUNS
+.runs:
+    ; lines in runs: the runs before line r0 - y passed, a run's what is
+    ; drawn worked out at its header (.rclip), its lines then copied
+    ld a,(zf_pitch)
+    ld (.rp+1),a
+    ld hl,(zf_src)
+    ld a,(zf_y)
+    ld b,a
+    ld a,(zf_r0)
+    sub b
+    ld (zf_ru),a            ; (for now: the lines to pass)
+.rsk:
+    call .rhd               ; C its bytes a line, A its lines
+    ld b,a
+    ld a,(zf_ru)
+    cp b
+    jr c,.rin
+    sub b
+    ld (zf_ru),a
+    ld a,c
+    or a
+    jr z,.rsk
+    ld e,c
+    ld d,0
+.rpast:
+    add hl,de
+    djnz .rpast
+    jr .rsk
+.rin:
+    ld e,a                  ; its lines passed, B - E left
+    ld a,b
+    sub e
+    ld (zf_ru),a
+    ld a,e
+    or a
+    jr z,.rset
+    ld a,c
+    or a
+    jr z,.rset
+    ld b,e
+    ld e,c
+    ld d,0
+.rpast2:
+    add hl,de
+    djnz .rpast2
+.rset:
+    ld (zf_sl),hl
+    call .rclip
+.rl:
+    ld de,(zf_sl)           ; DE: this line's bytes
+.rn:
+    ld hl,0                 ; (its bytes: .rhd's)
+    add hl,de
+    ld (zf_sl),hl           ; (the next line)
+.rk:
+    ld b,0                  ; (the bytes drawn: .rclip's; 0 none)
+    inc b
+    dec b
+    jr z,.rnx
+.ro:
+    ld hl,0                 ; (the first drawn, in the line)
+    add hl,de
+    ex de,hl
+    ld hl,(zf_dl)
+.rd:
+    ld a,0                  ; (its column in the buffer's line)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+.rcp:
+    ld a,(de)
+    inc de
+    or (hl)
+    ld (hl),a
+    inc hl
+    djnz .rcp
+.rnx:
+    ld hl,(zf_dl)
+.rp:
+    ld de,0                 ; (the pitch)
+    add hl,de
+    ld (zf_dl),hl
+    ld hl,zf_rows
+    dec (hl)
+    ret z
+    ld hl,zf_ru
+    dec (hl)
+    jr nz,.rl
+    ld hl,(zf_sl)           ; the next run
+    call .rhd
+    ld (zf_ru),a
+    ld (zf_sl),hl
+    call .rclip
+    jr .rl
+.rhd:
+    ; HL: a run's header -> C its bytes a line (0 none), zf_rf its first,
+    ; A its lines; HL its first line
+    ld a,(hl)
+    inc hl
+    ld c,0
+    cp 0xFF
+    jr z,.rh0
+    ld c,a
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    ld (zf_rf),a
+    ld a,c
+    and 15
+    inc a
+    ld c,a
+.rh0:
+    ld a,c
+    ld (.rn+1),a
+    ld a,(hl)
+    inc hl
+    ret
+.rclip:
+    ; a run's lines' bytes [f, f + c) drawn within [i0, i0 + k): pa =
+    ; max(i0, f), pb = min(i0 + k, f + c); pb - pa of them, from pa - f in
+    ; the line, at column pa - i0
+    ld a,(.rn+1)
+    or a
+    jr z,.rc0
+    ld c,a
+    ld a,(zf_rf)
+    ld b,a                  ; f
+    add a,c
+    ld e,a                  ; f + c
+    ld a,(zf_i0)
+    ld d,a                  ; i0
+    ld hl,zf_k
+    add a,(hl)              ; i0 + k
+    cp e
+    jr c,.rcb
+    ld a,e
+.rcb:
+    ld e,a                  ; pb
+    ld a,d
+    cp b
+    jr nc,.rca
+    ld a,b
+.rca:
+    ld c,a                  ; pa
+    ld a,e
+    sub c
+    jr c,.rc0
+    jr z,.rc0
+    ld (.rk+1),a
+    ld a,c
+    sub b
+    ld (.ro+1),a
+    ld a,c
+    sub d
+    ld (.rd+1),a
+    ret
+.rc0:
+    xor a
+    ld (.rk+1),a
+    ret
+;@endif
 
 ;@@ zf_turn
 ;@deps zf_vars zf_map zf_fe zf_unite
@@ -1068,6 +1337,9 @@ zf_turn:
     ld c,(iy+8)
     ld (iy+8),a
     ld (iy+7),c
+    ld a,(iy+6)             ; its bytes another frame's (the same picture,
+    and 2                   ; kept once): mirrored as that one is turned
+    jp nz,.frn
     ld a,(iy+3)
     ld ixh,a                ; IXH: its bytes a line
     ld a,(iy+4)
@@ -1086,6 +1358,11 @@ zf_turn:
     jr nz,.rp
     ld b,ZF_REVB            ; (the backdrop's bank: after its copy)
 .rp:
+;@if ZFRUNS
+    ld a,(iy+6)
+    and 4
+    jp nz,.rtn
+;@endif
     ld a,(iy+6)
     or a
     jr z,.mln
@@ -1143,7 +1420,11 @@ zf_turn:
 .lnx:
     dec ixl
     jr nz,.ln
+;@if ZFRUNS
+    jp .frn                 ; (the runs' turn in between: far)
+;@else
     jr .frn
+;@endif
 .mln:
     ; masked: each of the n a mask byte and a picture byte
     ld a,ixh
@@ -1218,6 +1499,104 @@ zf_turn:
 .mlnx:
     dec ixl
     jr nz,.mln
+;@if ZFRUNS
+    jp .frn
+.rtn:
+    ; in runs: each run's first mirrored (wb - f - n), its lines' bytes
+    ; backwards, their bits reversed
+    ld a,(hl)
+    inc hl
+    ld c,0
+    cp 0xFF
+    jr z,.rte
+    ld c,a                  ; the header
+    and 15
+    inc a
+    ld e,a                  ; n
+    ld a,c
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    add a,e
+    ld d,a                  ; f + n
+    ld a,ixh
+    sub d                   ; wb - f - n
+    rlca
+    rlca
+    rlca
+    rlca
+    ld d,a
+    ld a,c
+    and 15
+    or d
+    dec hl
+    ld (hl),a
+    inc hl
+    ld c,e
+.rte:
+    ld a,c
+    ld (zf_rb),a            ; its lines' bytes
+    ld a,(hl)               ; its lines
+    inc hl
+    ld (zf_ru),a
+    ld e,a
+    ld a,ixl
+    sub e
+    ld ixl,a
+    ld a,(zf_rb)
+    or a
+    jr z,.rtz
+.rtl:
+    ld a,(zf_rb)
+    ld c,a
+    ld d,h
+    ld e,l
+    dec a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: its last
+    push de
+    ld a,c
+    srl a
+    jr z,.rtm
+    ld iyl,a                ; the pairs, swapped
+.rtp:
+    ld c,(hl)
+    ld a,(bc)
+    ld iyh,a
+    ld a,(de)
+    ld c,a
+    ld a,(bc)
+    ld (hl),a
+    ld a,iyh
+    ld (de),a
+    inc hl
+    dec de
+    dec iyl
+    jr nz,.rtp
+.rtm:
+    ld a,l                  ; (n odd: the middle one, in place)
+    cp e
+    jr nz,.rtd
+    ld c,(hl)
+    ld a,(bc)
+    ld (hl),a
+.rtd:
+    pop hl
+    inc hl                  ; the next line
+    ld a,(zf_ru)
+    dec a
+    ld (zf_ru),a
+    jr nz,.rtl
+.rtz:
+    ld a,ixl
+    or a
+    jr nz,.rtn
+;@endif
 .frn:
     ld hl,zf_i0
     inc (hl)

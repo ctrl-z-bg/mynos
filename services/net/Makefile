@@ -33,8 +33,8 @@ mbedtls/%.o: $(MBEDTLS)/library/%.c mbedtls_mynos.h
 %.o: %.c ne2k.h vnet.h genet.h wifinet.h wg.h wg_hook.h blake2s.h lwipopts.h mbedtls_mynos.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-netd: netd.o ne2k.o vnet.o genet.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) ../../mynos-lib/lib/libmynos.a
-	$(CC) netd.o ne2k.o vnet.o genet.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) -o $@ -lpthread $(LDFLAGS)
+netd: netd.o ne2k.o vnet.o genet.o gem.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) ../../mynos-lib/lib/libmynos.a
+	$(CC) netd.o ne2k.o vnet.o genet.o gem.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -rf *~ *.o lwip mbedtls netd

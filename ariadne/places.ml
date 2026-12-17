@@ -1,6 +1,6 @@
 (* Ariadne's history and bookmarks (its "places"): the pages visited, each
    with its title, how often and when last; the pages bookmarked, in the
-   order they were. Kept here as tables (the window writes them to /disk:
+   order they were. Kept here as tables (the window writes them to /home/user:
    the history a line a visit, appended; the bookmarks a file rewritten);
    the address bar's suggestions ranked from them, by how often and how
    lately a page was visited ("frecency", as browsers rank), bookmarks
@@ -13,6 +13,9 @@ let lock = Mutex.create ()
 let visits : (string, visit) Hashtbl.t = Hashtbl.create 256
 let bookmarks : bookmark list ref = ref []          (* the last added first *)
 let gen = ref 0                                     (* one more at each change *)
+(* one more each time a page is visited the first time (or the history is
+   read): what :visited matches changed *)
+let visited_gen = Atomic.make 0
 
 (* the most pages kept: past it, those visited longest ago dropped *)
 let max_visits = 20000
@@ -34,13 +37,14 @@ let visit ?(count = true) ~now url title =
        | Some v ->
          if count then (v.visits <- v.visits + 1; v.last <- now);
          if title <> "" then v.title <- title
-       | None -> Hashtbl.replace visits url { url; title; visits = (if count then 1 else 0); last = now });
+       | None -> Hashtbl.replace visits url { url; title; visits = (if count then 1 else 0); last = now }; Atomic.incr visited_gen);
       incr gen;
       Some (Printf.sprintf "%s\t%.0f\t%s\t%s\n" (if count then "V" else "T") now (clean url) title))
 
 (* the history file read: its lines, V (a visit), T (a title), E (a page,
    after a rewrite: its visits and last visit) *)
 let load_history text =
+  Atomic.incr visited_gen;
   Mutex.protect lock (fun () ->
       List.iter (fun line ->
           match String.split_on_char '\t' line with
@@ -83,6 +87,9 @@ let load_bookmarks text =
 let bookmarks_text () =
   Mutex.protect lock (fun () ->
       String.concat "" (List.rev_map (fun b -> Printf.sprintf "B\t%.0f\t%s\t%s\n" b.added (clean b.burl) (clean b.btitle)) !bookmarks))
+(* a page in the history: a link to it matches :visited *)
+let visited url = let url = fst (Url.strip_fragment url) in
+  Mutex.protect lock (fun () -> Hashtbl.mem visits url)
 let bookmarked url = let url = fst (Url.strip_fragment url) in
   Mutex.protect lock (fun () -> List.exists (fun b -> b.burl = url) !bookmarks)
 let bookmark ~now url title =

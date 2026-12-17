@@ -3,7 +3,9 @@
    and loaded in another machine, each bank read back; the ROM and the
    AY's registers kept; bank 5 paged at 0xC000 written in both of its
    places; GLAZX's tape loaded through the menu's Tape Loader, its title
-   screen the one the 48K shows. *)
+   screen the one the 48K shows; and the same tape as a .tzx of turbo
+   blocks in the ROM's own timing (no trap: the ROM reads the tape's
+   signal on EAR, edge by edge, in real time), the same title. *)
 let () =
   let root = Sys.argv.(1) in
   let rd n = In_channel.with_open_bin (Filename.concat root ("packages/zxspectrum/" ^ n)) In_channel.input_all in
@@ -61,5 +63,30 @@ let () =
     ignore (Spectrum.load m tape);
     for _ = 1 to 700 do ignore (Spectrum.run_fast m) done;
     Spectrum.screen m in
-  check "GLAZX's tape, as on a 48K" (title rom = title (rd "48.rom"));
+  let t48 = title (rd "48.rom") in
+  check "GLAZX's tape, as on a 48K" (title rom = t48);
+  (* the .tap as a .tzx: each block a turbo block (0x11) in the ROM's timing *)
+  let tap = In_channel.with_open_bin tape In_channel.input_all in
+  let b = Buffer.create (String.length tap + 512) in
+  Buffer.add_string b "ZXTape!\x1A\x01\x14";
+  let le16 v = Buffer.add_char b (Char.chr (v land 0xFF)); Buffer.add_char b (Char.chr ((v lsr 8) land 0xFF)) in
+  let rec blocks i =
+    if i < String.length tap then begin
+      let n = Char.code tap.[i] lor (Char.code tap.[i + 1] lsl 8) in
+      Buffer.add_char b '\x11';
+      List.iter le16 [ 2168; 667; 735; 855; 1710; (if Char.code tap.[i + 2] < 128 then 8063 else 3223) ];
+      Buffer.add_char b '\x08'; le16 1000;
+      le16 n; Buffer.add_char b '\x00';
+      Buffer.add_string b (String.sub tap (i + 2) n);
+      blocks (i + 2 + n)
+    end in
+  blocks 0;
+  let tzx = Filename.temp_file "glazx" ".tzx" in
+  Out_channel.with_open_bin tzx (fun oc -> Out_channel.output_string oc (Buffer.contents b));
+  let m = Spectrum.create ~rom:(rd "48.rom") in
+  ignore (Spectrum.load m tzx);
+  let rec wait k = k < 14000 && (Spectrum.screen m = t48 || (ignore (Spectrum.run_fast m); wait (k + 1))) in
+  let seen = wait 0 in
+  Sys.remove tzx;
+  check "GLAZX's tape as a .tzx, its signal read by the ROM" seen;
   exit (if !fails = 0 then 0 else 1)

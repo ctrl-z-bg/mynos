@@ -2,7 +2,7 @@
 # A USB stick's image of MyNOS for a PC (mynos-gx3x.1): x86-64, UEFI
 # (Secure Boot off). One MBR partition, FAT32: GRUB as the removable
 # media's loader (EFI/BOOT/BOOTX64.EFI), Multiboot2, the kernel and its
-# modules in boot/mynos; the same partition is MyNOS's /disk (fatfs: the
+# modules in boot/mynos; the same partition is MyNOS's disk, /mnt/disk0 (fatfs: the
 # first FAT partition; usbd and umsd: the stick, usb0). Like the Pi's
 # card (tools/make-sd-raspi.sh): written whole with dd, nothing else.
 # Build MyNOS for x86-64 first (tools/build-x86_64.sh).
@@ -37,6 +37,11 @@ for f in $kernel $t/system/ocamlrun $t/services/registry/registry \
     [ -f "$f" ] || { echo "make-usb-pc.sh: no $f: build first (tools/build-x86_64.sh)" >&2; exit 1; }
 done
 version=$(cat $t/VERSION 2>/dev/null || tools/version.sh)
+# each module's checksum (CRC-32, zlib's) on its line: the kernel checks
+# it at boot and says it (mynos-gx3x.12: a damaged RAM disk on the Y11)
+crc() { python3 -c 'import sys, zlib; print("crc32=%08x" % (zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff))' "$1"; }
+c_run=$(crc $t/system/ocamlrun) c_reg=$(crc $t/services/registry/registry)
+c_mem=$(crc $t/services/fs/memrofs/memrofsd) c_rd=$(crc $t/system/ramdisk.dsk)
 # the i386's, if built (and wanted)
 i386=
 if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/ramdisk.dsk ] &&
@@ -44,9 +49,36 @@ if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/r
     i386=yes
     ocamlrun32=$(tools/ocamlrun-path.sh)
     ocamlrun32=${ocamlrun32#"$root"/}      # (the container sees the repository only)
+    c_run32=$(crc "$ocamlrun32") c_reg32=$(crc services/registry/registry)
+    c_mem32=$(crc services/fs/memrofs/memrofsd) c_rd32=$(crc system/ramdisk.dsk)
 fi
 w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
+# Intel's Wi-Fi firmware for iwmd (mynos-gx3x.8: the Wireless-AC 3165's),
+# linux-firmware's, from this machine (IWLWIFI_FW, or /lib/firmware, as
+# it is or compressed), with its licence (Intel's: redistributed in binary
+# form, its notice beside it); without it, no Wi-Fi on such a PC
+iwlfw=
+for f in ${IWLWIFI_FW:-} /lib/firmware/iwlwifi-7265D-29.ucode /lib/firmware/iwlwifi-7265D-29.ucode.zst \
+         /lib/firmware/iwlwifi-7265D-29.ucode.xz; do
+  [ -f "$f" ] || continue
+  case $f in
+    *.zst) zstd -q -d -c < "$f" > "$w/iwlwifi-7265D-29.ucode" || continue ;;   # (stdin: zstd skips a link given by name)
+    *.xz) xz -d -c < "$f" > "$w/iwlwifi-7265D-29.ucode" || continue ;;
+    *) cp "$f" "$w/iwlwifi-7265D-29.ucode" ;;
+  esac
+  iwlfw=yes
+  break
+done
+if [ -n "$iwlfw" ]; then
+  lic=/usr/share/doc/linux-firmware-intel-wireless/copyright
+  [ -f "$lic" ] || lic=/usr/share/doc/linux-firmware/copyright
+  awk '/^License: Redistributable-iwlwifi_firmware/{c++} c==2&&/^License:/&&!/iwlwifi/{exit} c==2' "$lic" \
+    2>/dev/null | sed 's/^ //; s/^\.$//' > "$w/LICENCE.iwlwifi.txt"
+  [ -s "$w/LICENCE.iwlwifi.txt" ] || printf 'Intel iwlwifi firmware: see LICENCE.iwlwifi_firmware in linux-firmware.\n' > "$w/LICENCE.iwlwifi.txt"
+else
+  echo "make-usb-pc.sh: no iwlwifi-7265D-29.ucode here (linux-firmware): no Wi-Fi for an Intel 3165" >&2
+fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
 # MyNOS, then its grub.cfg (which can be edited on the stick)
 cat > "$w/embedded.cfg" <<'CFG'
@@ -75,58 +107,59 @@ insmod all_video
 # (922c41ed to 12-11); nor the kernel header's 'any': GRUB picked 800x600
 # on the Y11's 1920x1080 panel (its GOP gives no EDID). A processor
 # without long mode (cpuid -l) starts the i386's (the fourth entry). The
-# third: 800x600 as the Y11 had it on 12-10 (its programs failed to load
-# at 1920x1080 on 12-11: a mode to tell)
+# third: 800x600 with the kernel's messages, a screen any panel shows
+# (the Y11 once failed to load its programs at 1920x1080, 12-11; booted
+# at 1920x1080 at the next try: mynos-gx3x.12)
 if [ "\$grub_platform" = pc ]; then
     if ! cpuid -l; then set default=3; fi
 fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=$modes64
     boot
 }
 menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun
-    module2 /boot/mynos/registry registry
-    module2 /boot/mynos/memrofsd memrofsd
-    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk
+    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/registry registry $c_reg
+    module2 /boot/mynos/memrofsd memrofsd $c_mem
+    module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
     set gfxpayload=800x600x32,auto
     boot
 }
 CFG
 if [ -n "$i386" ]; then
     # an old PC's VBE modes (the N510's, NVIDIA's: 640x480, 800x600,
-    # 1024x768, 1360x768 at 32 bits; its panel is 1366x768): 1024x768 first
-    # (booted on the N510, 12-11), then a small netbook's 1024x600, 800x600;
-    # an entry for 1360x768, the nearest to the N510's panel, to try: the
-    # i386's console maps 4 MB of framebuffer (arch/i386/fbcon.c), which
-    # 1360x768x32 fills only if a line is not padded past 5440 bytes;
-    # one for 800x600 (any panel shows it); one in VGA's text
-    for e in "i386: a PC of 32 bits, with a BIOS|1024x768x32,1024x600x32,800x600x32,auto" \
-             "i386, 1360x768: a wide panel's (the N510's)|1360x768x32,1024x768x32,800x600x32,auto" \
+    # 1024x768, 1360x768 at 32 bits; its panel is 1366x768): 1360x768 first
+    # (the N510's, 12-11: pitch 5440, within the 4 MB of framebuffer the
+    # i386's console maps, arch/i386/fbcon.c; a 1366x768 line padded past
+    # 5461 bytes would not fit), then 1024x768, a small netbook's 1024x600;
+    # an entry for 1024x768 (a BIOS whose 1360x768 is padded: a black
+    # screen), one for 800x600 (any panel shows it), one in VGA's text
+    for e in "i386: a PC of 32 bits, with a BIOS|1360x768x32,1024x768x32,1024x600x32,800x600x32,auto" \
+             "i386, 1024x768|1024x768x32,800x600x32,auto" \
              "i386, 800x600|800x600x32,auto" \
              "i386, VGA's text only: no graphical session|text"; do
         cat >> "$w/grub.cfg" <<CFG
 menuentry "MyNOS $version (${e%%|*})" {
     multiboot /boot/mynos/i386/kernel.elf
-    module /boot/mynos/i386/ocamlrun ocamlrun
-    module /boot/mynos/i386/registry registry
-    module /boot/mynos/i386/memrofsd memrofsd
-    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk
+    module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
+    module /boot/mynos/i386/registry registry $c_reg32
+    module /boot/mynos/i386/memrofsd memrofsd $c_mem32
+    module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk $c_rd32
     set gfxpayload=${e#*|}
     boot
 }
@@ -168,7 +201,11 @@ PY
   img=$out@@1M
   mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS ::
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
-  mmd -i \$img ::/hwinfo      # hwinfo writes its machine's description only into this folder
+  # MyNOS's folders (tools/disk-folders.sh's: mynos-ewyy.2); hwinfo writes
+  # its machine's description only into /var/hwinfo
+  for d in etc etc/secrets home home/user var var/log var/trace var/cache var/hwinfo local local/bin local/pkg; do
+    mmd -i \$img ::/\$d
+  done
   mcopy -i \$img $w/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i \$img $w/grub.cfg ::/boot/grub/grub.cfg
   # a BIOS's GRUB, its other modules (its core has only what booting
@@ -186,8 +223,12 @@ PY
     mcopy -i \$img services/registry/registry services/fs/memrofs/memrofsd \
       system/ramdisk.dsk ::/boot/mynos/i386/
   fi
-  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is /disk too.\r\n' '$version' > $w/README.TXT
+  printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is the MyNOS disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
+  if [ -n '$iwlfw' ]; then
+    mmd -i \$img ::/local/firmware ::/local/firmware/wifi
+    mcopy -i \$img $w/iwlwifi-7265D-29.ucode $w/LICENCE.iwlwifi.txt ::/local/firmware/wifi/
+  fi
 "
 rm -rf "$w"
 echo "make-usb-pc.sh: $out (${size} MB): dd if=$out of=/dev/sdX bs=4M conv=fsync"

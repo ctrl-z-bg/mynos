@@ -28,7 +28,8 @@
 #include "mem/mem.h"
 #include "kutils.h"
 #ifdef MYNOS_RASPI
-extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present, raspi_usb_boot;
+extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present, raspi_usb_boot,
+           raspi_bcm2712d0;
 /* RAM's regions (raspi.c): a Pi 4's are several, around the VideoCore's
    memory and the peripherals (btq.13) */
 #define RASPI_RAM_MAX 8
@@ -123,6 +124,9 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
       if (streq(pname, "compatible") && len >= 17 &&
           !kmemcmp((char *)v, "brcm,bcm4329-fmac", 17))
         raspi_wifi_present = 1;                    /* the Wi-Fi on the Arasan SDHCI */
+      if (streq(pname, "compatible") && len >= 22 &&
+          !kmemcmp((char *)v, "brcm,bcm2712d0-pinctrl", 22))
+        raspi_bcm2712d0 = 1;                       /* a BCM2712 D0 (a Pi 500's): its pins' */
       /* the device the firmware started from (a Pi 4's bootloader:
          its BOOT_ORDER's codes; 4 USB through the VL805, 5 the USB-C
          port's) */

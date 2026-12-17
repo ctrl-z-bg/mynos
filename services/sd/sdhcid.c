@@ -13,7 +13,7 @@
  * sdhcid: the SD card of a Raspberry Pi (btq.7.3, btq.8, mynos-b66o.3,
  * doc/decisions/aarch64.md, choice 11), served as the block service
  * "sd0", protocol block/1, the same as ata's and vblkd's: fatfs uses
- * any. As "sd1" when the Pi started from a USB drive (/disk is that
+ * any. As "sd1" when the Pi started from a USB drive (/home/user is that
  * drive's).
  *
  * The card (sdcard.c) on one of its controllers (sd.h):
@@ -35,8 +35,8 @@
 #include <mynos_wire.h>
 #include "sd.h"
 
-/* sd0: fatfs's /disk when there is no other disk; sd1 when the Pi
-   started from a USB drive, whose medium /disk is then (umsd's usb0; the
+/* sd0: fatfs's /home/user when there is no other disk; sd1 when the Pi
+   started from a USB drive, whose medium /home/user is then (umsd's usb0; the
    owner's choice, mynos-sf5h) */
 static const char * service = "sd0";
 #define PROTOCOL "block/1"
@@ -142,7 +142,7 @@ int main(void)
   }
   mynos_log("sdhcid: SD%s card, %u sectors, as %s, on the %s%s\n",
             sd_sdhc ? "HC" : "SC", (unsigned int)sd_capacity, service, host->name,
-            service[2] == '1' ? " (the Pi started from USB: /disk is there)" : "");
+            service[2] == '1' ? " (the Pi started from USB: /home/user is there)" : "");
 
   for (;;) {
     int channel = mynos_listenPort(port);

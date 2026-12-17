@@ -242,6 +242,9 @@ let do_seek d (f : file) offset whence =
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
+    (* a confined caller (an agent's task): what its namespace shows only
+       (mynos-ewyy.4) *)
+    Fsguard.guard caller ~service:"tmpfs" r;
     match r with
     | Fs.Open (name, flags) -> do_open me name flags
     | Fs.Close fd ->

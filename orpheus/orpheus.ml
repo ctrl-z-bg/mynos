@@ -3,7 +3,7 @@
 
      orpheus FILE          FILE, playing, its folder the list
      orpheus LIST.m3u      a playlist (M3U), played from its first
-     orpheus [FOLDER]      the folder's media (/disk by default), to choose
+     orpheus [FOLDER]      the folder's media (/home/user by default), to choose
      orpheus --check FILE  FILE played without a window: its format, a
                            picture of its video, its end (the tests)
 
@@ -84,8 +84,6 @@ let frame ui st =
    | Some (Media.Ended, _, _) when st.advance -> st.advance <- false; ignore (neighbour st 1)
    | _ -> ());
   let is_video = match p.Player.video with Some (c, _, _) -> c <> "" | None -> false in
-  (* (a video playing: a frame every 60th of a second; else four a second) *)
-  Gui.set_tick (if playing && is_video then Some (1. /. 60.) else if playing then Some (1. /. 30.) else Some 0.25);
   let controls = not (st.full && is_video) in
   let bar_h = if controls then bar else 0 in
   let main_h = h - bar_h in
@@ -93,15 +91,28 @@ let frame ui st =
   let lx = if list_on then list_w else 0 in
   (* the picture, or the file's name *)
   Gfx.fill g lx 0 (w - lx) main_h (if is_video then 0x000000 else 0x23272B);
+  (* (a video in a display layer: shown by the display controller, the
+     window drawn for its time and controls only) *)
+  let in_layer = ref false in
   if is_video then begin
     match p.Player.video with
     | Some (_, vw, vh) ->
       let x, y, fw, fh = Core.fit ~w:vw ~h:vh ~bw:(w - lx) ~bh:main_h in
+      let layered = Player.layer p ui.Gui.window ~x:(lx + x) ~y ~w:fw ~h:fh in
+      (* (the ring kept with a layer too: mediad says in it where each
+         picture went; one in the ring, the layer having failed, drawn) *)
       (match Player.picture p ~w:fw ~h:fh with
-       | Some (ring, row, rw, rh, _) -> Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
-       | None -> ())
+       | Some (ring, row, rw, rh, _) when not (layered && Player.picture_in_layer p) ->
+         Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
+       | _ -> ());
+      if layered && Player.picture_in_layer p then in_layer := true
     | None -> ()
-  end else begin
+  end else ignore (Player.layer p ui.Gui.window ~x:0 ~y:0 ~w:0 ~h:0);
+  (* (a video playing: a frame every 60th of a second, unless the display
+     controller shows it; else four a second) *)
+  Gui.set_tick (if playing && is_video && not !in_layer then Some (1. /. 60.)
+                else if playing && not !in_layer then Some (1. /. 30.) else Some 0.25);
+  if not is_video then begin
     let cx = lx + 24 in
     if p.Player.path = "" then
       ignore (Gfx.text g cx 40 "No file: choose one (O, or the list)" 0xB0BEC5)
@@ -270,16 +281,16 @@ let () =
   | [ "--check"; path ] -> check path
   | args ->
     let p = Player.create () in
-    let st = { p; folder = "/disk"; list_name = "/disk"; items = []; advance = false; show_list = true; full = false;
+    let st = { p; folder = "/home/user"; list_name = "/home/user"; items = []; advance = false; show_list = true; full = false;
                picker_asked = false; bars = Array.make 32 0. } in
     (match args with
      | [ a ] when (try Sys.is_directory a with Sys_error _ -> false) -> load_folder st a
      | [ a ] -> play_file st a; st.show_list <- Core.is_playlist a
      | [] ->
-       (* (no media in /disk: the package's sample, to play at once) *)
-       load_folder st "/disk";
-       if st.items = [] && (try Sys.is_directory "/disk/pkg/orpheus/samples" with Sys_error _ -> false) then
-         load_folder st "/disk/pkg/orpheus/samples"
+       (* (no media in /home/user: the package's sample, to play at once) *)
+       load_folder st "/home/user";
+       if st.items = [] && (try Sys.is_directory "/usr/local/pkg/orpheus/samples" with Sys_error _ -> false) then
+         load_folder st "/usr/local/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
     Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
     Player.close p

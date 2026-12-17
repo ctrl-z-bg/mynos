@@ -104,6 +104,22 @@ let ce_custom : (int, unit) Hashtbl.t = Hashtbl.create 8
 let dirty_value : (int, string) Hashtbl.t = Hashtbl.create 16
 let dirty_checked : (int, bool) Hashtbl.t = Hashtbl.create 16
 let dirty_selected : (int, bool) Hashtbl.t = Hashtbl.create 16
+(* a text control's selection (the HTML Standard's 4.10.20): its start and
+   end (bytes of its value) and direction (0 none, 1 forward, 2 backward).
+   The window's editing and painting and the scripts' selectionStart,
+   setSelectionRange... read and write this one; none kept: at the start *)
+let field_sel : (int, int * int * int) Hashtbl.t = Hashtbl.create 16
+(* an input's text as the user typed it, where its value (sanitized) is
+   other: a number's "1." on the way to "1.5", a date half typed (the
+   HTML Standard's: the user's text kept, the value the sanitized one) *)
+let field_text : (int, string) Hashtbl.t = Hashtbl.create 8
+(* a file input's selected files (the HTML Standard's): each its path on
+   the disk, its name, size and time of change (read when sent or a
+   script asks); a count of choices made, the scripts' FileList kept
+   until the next *)
+type chosen = { path : string; cname : string; csize : int; cmtime : float }
+let chosen_files : (int, chosen list) Hashtbl.t = Hashtbl.create 4
+let chosen_gen = ref 0
 
 let checkedness (n : Dom.node) =
   match Hashtbl.find_opt dirty_checked n.id with Some b -> b | None -> Dom.attr n "checked" <> None
@@ -188,6 +204,16 @@ let flat_inclusive_ancestor (n : Dom.node) (x : Dom.node) =
    it and its ancestors in the flat tree match :hover. An immutable list
    swapped whole: the cascade's worker domains read it ---- *)
 let hovered : (int * Dom.node) list Atomic.t = Atomic.make []
+
+(* ---- :visited (Selectors 4, HTML): matched only in the cascade's
+   second, colour-only pass for a link (visited_mode, in the domain doing
+   it), never by scripts' selectors or the styles they read: a page cannot
+   learn the history from them. link_visited: the window's (Places, the
+   link resolved against its document's base); visited_gen: one more when
+   what it answers changes ---- *)
+let visited_mode = Domain.DLS.new_key (fun () -> false)
+let link_visited : (Dom.node -> bool) ref = ref (fun _ -> false)
+let visited_gen : (unit -> int) ref = ref (fun () -> 0)
 
 let hovered_in (d : Dom.node) = List.assoc_opt d.id (Atomic.get hovered)
 
@@ -464,6 +490,7 @@ let rec inclusive_ancestor (a : Dom.node) (b : Dom.node) =
 let ranges_insert (parent : Dom.node) (child : Dom.node option) count =
   match child with
   | None -> ()
+  | Some _ when Hashtbl.length ranges = 0 -> ()
   | Some c ->
     let i = index c in
     each_range (fun r ->
@@ -1241,7 +1268,7 @@ let forget (doc : Dom.node) =
   (* (the element the pointer was over as the page closed) *)
   Atomic.set hovered (List.filter (fun (_, n) -> not (mine n)) (Atomic.get hovered));
   dropn inert; dropn parser_form; dropn fullscreen; dropn focused; dropl manual; dropl autofocus_candidates;
-  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop inert;
+  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop field_sel; drop field_text; drop chosen_files; drop inert;
   drop parser_form; drop face; drop shadows; drop manual;
   drop popover_open; drop dialog_modal; drop fullscreen; drop autofocus_candidates; drop Dom.scripted;
   List.iter (fun f -> f (Hashtbl.mem ids)) !forget_also;

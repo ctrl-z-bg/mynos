@@ -4,7 +4,7 @@
 
    One bridge on each machine, an ordinary service.
 
-   Exporting. /disk/ipc/exports names the services other machines may
+   Exporting. /etc/ipc/exports names the services other machines may
    call, one a line: "fatfs read-only", "llmd full" ("#" a comment).
    Nothing else is reachable. ipcd listens on TCP PORT (7419) for links
    from 127.0.0.1 only: the other machine comes through this machine's
@@ -17,13 +17,13 @@
    Finding machines (ipc_disc.ml). An ipcd that exports something
    announces itself every 10 s, to the trusted machines with an address
    too (a MyNOS network's members, whom a broadcast does not reach): a UDP broadcast with
-   its name (/disk/ipc/name, else mynos-XXXX), its SSH port and its key
+   its name (/etc/ipc/name, else mynos-XXXX), its SSH port and its key
    (sshd's host key, the machine's identity), signed. `ipc peers` lists
    the machines heard as new until `ipc trust NAME` (on both machines,
-   comparing the code both show) writes their keys in /disk/ipc/peers.
-   /disk/ipc/group ("NAME SECRET") keeps to the machines of one group.
+   comparing the code both show) writes their keys in /etc/ipc/peers.
+   /etc/ipc/group ("NAME SECRET") keeps to the machines of one group.
 
-   Importing. /disk/ipc/peers names the other machines, one a line:
+   Importing. /etc/ipc/peers names the other machines, one a line:
    "pi400 ssh-ed25519 KEY [ADDRESS [SSHPORT]]" (written by ipc trust; the
    address, if not there, the one it is heard at), or "pi400 ADDRESS
    [SSHPORT [USER]]" (phase 1's, by hand). `ipc import pi400 fatfs`
@@ -33,7 +33,7 @@
    key, ipcd logs in as the user "ipc" with this machine's key, which the
    other's sshd accepts only if its peers trust it, and only to reach
    its ipcd; the other's key is the one in peers. A line without a key
-   logs in with /disk/ssh/id_ed25519 and checks /disk/ssh/known_hosts
+   logs in with /etc/secrets/ssh/id_ed25519 and checks /etc/secrets/ssh/known_hosts
    (ssh to it once first). If the connection drops, a waiting caller gets
    an error naming the machine; the request may or may not have been done
    (never sent twice).
@@ -148,9 +148,20 @@ let trusted pub = List.exists (fun p -> p.Ipc_disc.key = Some pub) (peers ())
 let udp = ref (-1)
 let sshd_port = ref 22                 (* announced: where this machine's sshd listens *)
 
+(* the file services this machine exports: announced, so that a trusted
+   member mounts them by itself (mynos-5igf) *)
+let exported_files () =
+  List.filter_map (fun (s, _) ->
+      if List.mem s [ "fatfs"; "tmpfs"; "memrofs" ] then Some s else None) (exports ())
+
+(* set once import is there: a trusted member's file services imported,
+   and so mounted at /net/NAME *)
+let auto_import : (string -> string -> unit) ref = ref (fun _ _ -> ())
+
 let send_datagram kind addr =
   let key = my_key () in
-  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub } in
+  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub;
+            files = (if kind = Ipc_disc.Here then exported_files () else []) } in
   let data = Ipc_disc.encode ~group:(Ipc_disc.group ()) ~seed:key.Ssh_keys.seed d in
   ignore (Net_io.call (Net.Send_to (!udp, addr, default_port, data)))
 
@@ -179,7 +190,11 @@ let hear () =
                    h_time = now; h_pair = was || pair };
                pair && not was) in
          if asked && not (trusted d.pub) then
-           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name))
+           warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name);
+         (* a trusted member's exported file services, at /net/NAME by
+            themselves (mynos-5igf) *)
+         if d.kind = Ipc_disc.Here && d.files <> [] && trusted d.pub then
+           List.iter (fun s -> !auto_import d.name s) d.files)
     | exception e -> warn ("udp: " ^ message_of e); Thread.delay 1.0
   done
 
@@ -213,7 +228,7 @@ let candidate name =
     | [ h ] -> h
     | [] -> failwith (name ^ " is trusted already")
     | _ -> failwith (Printf.sprintf "invalid: %d machines call themselves %s: rename one \
-                                     (/disk/ipc/name)" (List.length l) name)
+                                     (/etc/ipc/name)" (List.length l) name)
 
 (* ipc trust, first half: the other machine asked to pair with this one
    (so that it hears this one even if this one exports nothing); the code
@@ -224,7 +239,7 @@ let trust name =
   Ipc_disc.code (my_key ()).Ssh_keys.pub h.h_pub, Ssh_keys.fingerprint h.h_pub
 
 (* ipc trust, second half, once the user saw the same code on both:
-   the other's key in /disk/ipc/peers *)
+   the other's key in /etc/ipc/peers *)
 let accept name =
   let h = candidate name in
   let lines = Ipc_disc.read_lines peers_file in
@@ -920,20 +935,71 @@ let program_of pid =
   | None -> "?"
   | exception _ -> "?"
 
+let proxy_name machine service = machine ^ "/" ^ service
+
+(* an import of a file service is a mount too (mynos-ewyy.5,
+   doc/decisions/filesystem.md, proposal B): MACHINE's fatfs at
+   /net/MACHINE/disk, its tmpfs at /net/MACHINE/tmp, its RAM disk at
+   /net/MACHINE/system, another (an sshfs) by its name; read-only or not
+   as the other machine's bridge has it (its exports) *)
+let file_services = [ "fatfs", "disk"; "tmpfs", "tmp"; "memrofs", "system" ]
+
+let mount_point machine service =
+  match List.assoc_opt service file_services with
+  | Some folder -> Some ("/net/" ^ machine ^ "/" ^ folder)
+  | None when String.starts_with ~prefix:"fatfs-" service || String.starts_with ~prefix:"sshfs-" service ->
+    Some ("/net/" ^ machine ^ "/" ^ service)
+  | None -> None
+
+let mount_import machine service =
+  match mount_point machine service with
+  | None -> ()
+  | Some at ->
+    (try Mount.call (Mount.Mount (at, proxy_name machine service, false)); log ("mounted " ^ at)
+     with e -> warn (at ^ ": not mounted: " ^ message e))
+
+let umount_import machine service =
+  match mount_point machine service with
+  | None -> ()
+  | Some at -> (try Mount.call (Mount.Umount at) with _ -> ())
+
 (* one program's channel to a proxy name *)
+(* a confined program's request to another machine's file service,
+   read here and held to its namespace's folders of it as tmpfs and
+   fatfs hold theirs (Fsguard; mynos-ma7e): the reason it is refused, or
+   None *)
+let fs_refusal pid proxy msg =
+  if not (Fsguard.confined pid ~service:proxy) then None   (* the rest: as they are *)
+  else match Fs.decode msg with
+  | Ok (Fs.Protocol.Request r) ->
+    (try Fsguard.guard { Ipc.pid; io = false; remote = lazy None } ~service:proxy r; None
+     with Failure e -> Some (e ^ ": a confined program, outside its namespace's folders"))
+  | Error _ -> None                      (* describe, or not fs/1: the other side says *)
+
 let serve_client machine service pc =
   let id = fresh () in
   let pid = try Mynos.channel_peer pc with Mynos.Error _ -> -1 in
   let cl = { pc; pid; service; creating = false; opened = false; refused = None; closed = false;
              waiting = 0 } in
+  (* a confined program (an agent's task: mynos-ewyy.4) reaches another
+     machine's file service only if its namespace shows it (a bind a
+     person allowed); then each request it sends is read, and held to
+     those folders (fs_refusal) *)
+  if mount_point machine service <> None
+     && not (Fsguard.reaches pid ~service:(proxy_name machine service)) then
+    cl.refused <- Some "denied: a confined program: not in its namespace";
   let conn = ref None in
   let fail why = try Mynos.send pc (error_reply why) with Mynos.Error _ -> () in
   let rec loop () =
     match Mynos.recv pc with
     | exception Mynos.Error _ -> ()                 (* the program freed its end *)
     | msg ->
+      let refusal =
+        if mount_point machine service <> None then fs_refusal cl.pid (proxy_name machine service) msg
+        else None in
       (match cl.refused with
        | Some why -> fail why
+       | None when refusal <> None -> fail (Option.get refusal)
        | None ->
          match match !conn with Some c -> c | None -> conn_of machine with
          | exception e -> fail (machine ^ ": " ^ message e)
@@ -969,8 +1035,6 @@ let serve_client machine service pc =
 let imports : (string * (string * string)) list ref = ref []   (* proxy, (machine, service) *)
 let import_ports : (string, int) Hashtbl.t = Hashtbl.create 8  (* proxy, its port *)
 
-let proxy_name machine service = machine ^ "/" ^ service
-
 let import machine service =
   let name = proxy_name machine service in
   if String.contains machine '/' || String.contains machine ' ' || machine = "" then
@@ -993,12 +1057,22 @@ let import machine service =
           | exception e -> if live () then (warn (name ^ ": " ^ message e); Thread.delay 1.0)
         done) ());
     log ("imported " ^ name);
+    mount_import machine service;
     name
   end
 
+(* a trusted member's file service heard announced: imported (and so
+   mounted at /net/NAME) unless it is already (mynos-5igf) *)
+let () =
+  auto_import := fun machine service ->
+    if not (List.mem_assoc (proxy_name machine service) (locked lock (fun () -> !imports))) then
+      match import machine service with
+      | name -> log ("by itself: " ^ name)
+      | exception e -> log ("by itself: " ^ machine ^ "/" ^ service ^ ": " ^ message e)
+
 (* an import taken back (mynos-txii): the name given back to the registry,
    its port freed (no new client; those connected go on until they end),
-   its line gone from /disk/ipc/imports *)
+   its line gone from /etc/ipc/imports *)
 let unimport machine service =
   let name = proxy_name machine service in
   match locked lock (fun () -> Hashtbl.find_opt import_ports name) with
@@ -1009,6 +1083,7 @@ let unimport machine service =
         Hashtbl.remove import_ports name;
         imports := List.remove_assoc name !imports);
     (try Mynos.free_port port with Mynos.Error _ -> ());
+    umount_import machine service;
     let keep = List.filter (fun l -> Ipc_disc.words l <> [ machine; service ]) (Ipc_disc.read_lines imports_file) in
     if List.length keep <> List.length (Ipc_disc.read_lines imports_file) then
       (try Out_channel.with_open_bin imports_file (fun oc ->
@@ -1083,10 +1158,10 @@ module Protocol = struct
   let imports_r = Wire.(list (triple (field "name" string) (field "machine" string)
                                 (field "service" string)))
   let requests = Ipc.[
-      request ~safe:true 0 "peers" "The machines trusted (/disk/ipc/peers) and heard on \
+      request ~safe:true 0 "peers" "The machines trusted (/etc/ipc/peers) and heard on \
                                     the network: name, address, SSH port, state (trusted, \
                                     connected, new, asks to pair)." Wire.unit peers_r;
-      request ~safe:true 1 "exports" "What this machine exports (/disk/ipc/exports): \
+      request ~safe:true 1 "exports" "What this machine exports (/etc/ipc/exports): \
                                       service and mode (full, read-only)." Wire.unit exports_r;
       request 2 "import" "Register the proxy name MACHINE/SERVICE here for a service \
                           of another machine: its name." import_a Wire.string;
@@ -1099,7 +1174,7 @@ module Protocol = struct
                          code both machines show, and its key's fingerprint."
         Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
       request 7 "accept" "Pairing, second half, once the code was the same on both: the \
-                          machine's key into /disk/ipc/peers." Wire.(field "machine" string) Wire.unit;
+                          machine's key into /etc/ipc/peers." Wire.(field "machine" string) Wire.unit;
       request 8 "unimport" "Take an import back: the proxy name MACHINE/SERVICE unregistered \
                             here (programs connected go on until they end)." import_a Wire.unit ]
   type 'a r = 'a request

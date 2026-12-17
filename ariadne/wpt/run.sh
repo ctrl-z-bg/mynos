@@ -17,7 +17,7 @@ rm -f "$OUT/results.jsonl"; touch "$OUT/results.jsonl"
 python3 -I "$HERE/serve.py" "$WPT" "$PORT" "$LIST" "$OUT/results.jsonl" &
 SERVER=$!
 cp "${BASE_DISK:-$TREE/system/disk.img}" "$OUT/disk.img"
-# WPT's hosts, for the guest (its /disk/hosts: netd answers them, 10.0.2.2
+# WPT's hosts, for the guest (its /etc/hosts: netd answers them, 10.0.2.2
 # being the host): its tests' origins, cross-origin ones too
 HOST=10.0.2.2
 if command -v mcopy >/dev/null 2>&1; then
@@ -26,13 +26,13 @@ if command -v mcopy >/dev/null 2>&1; then
     for s in "" www. www1. www2. xn--n8j6ds53lwwkrqhv28a. xn--lve-6lad.; do names="$names $s$d"; done
   done
   echo "10.0.2.2$names" > "$OUT/hosts"
-  mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/hosts && HOST=web-platform.test
+  mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/etc/hosts && HOST=web-platform.test
 fi
 # WPT's Ahem, installed as its setup asks of a test machine (a user's font,
-# /disk/fonts: Ariadne uses those): the layout tests' text
+# /home/user/fonts: Ariadne uses those): the layout tests' text
 if command -v mcopy >/dev/null 2>&1 && [ -f "$WPT/fonts/Ahem.ttf" ]; then
-  mmd -i "$OUT/disk.img" ::/fonts 2>/dev/null || true
-  mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
+  mmd -i "$OUT/disk.img" ::/home/user/fonts 2>/dev/null || true
+  mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/home/user/fonts/Ahem.ttf
 fi
 # (the server and its children, wptserve's stash manager, at once: the
 # manager's end can end this script too, so it comes last)
@@ -40,10 +40,10 @@ trap 'python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" quit 2>/dev/null || true; [ 
 trap 'exit 130' INT TERM   # (a stopped run cleans up too)
 # Ariadne, a package (packages/ariadne): this build's, where pkg install
 # ariadne would put it
-mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
-mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/bin/ariadne.byte
+mmd -i "$OUT/disk.img" ::/local/bin 2>/dev/null || true
+mcopy -o -i "$OUT/disk.img" "${ARIADNE_BYTE:-$TREE/ariadne/ariadne.byte}" ::/local/bin/ariadne.byte
 # (ARIADNE_OPT: a native build, ariadne.opt, which sh runs first)
-[ -z "${ARIADNE_OPT:-}" ] || mcopy -o -i "$OUT/disk.img" "$ARIADNE_OPT" ::/bin/ariadne.opt
+[ -z "${ARIADNE_OPT:-}" ] || mcopy -o -i "$OUT/disk.img" "$ARIADNE_OPT" ::/local/bin/ariadne.opt
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 # GUEST_ENV: more variables for Ariadne in MyNOS (ARIADNE_LAYOUT_CHECK=1...)
 [ -n "${GUEST_ENV:-}" ] && python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:export $GUEST_ENV\n"

@@ -18,6 +18,10 @@ let source = {js|
   // window by __init (and a worker's by __initWorker), once webaudio.js has
   // taken them too, before any of the page's scripts
   const newPrivate = globalThis.__private, privateKeys = globalThis.__privateKeys;
+  // (the engine's SharedArrayBuffer, kept here: a page's global has none
+  // unless cross-origin isolated, its shared buffers still come, from a
+  // shared WebAssembly.Memory)
+  const SharedAB = globalThis.SharedArrayBuffer;
   const forgetPrivate = () => { delete globalThis.__private; delete globalThis.__privateKeys; };
   const privateNames = new Map();
   const privateName = k => { let s = privateNames.get(k); if (s === undefined) privateNames.set(k, s = newPrivate(k)); return s; };
@@ -86,7 +90,7 @@ let source = {js|
     $headers = privateName("__headers"), $hi = privateName("__hi"), $hiOpen = privateName("__hiOpen"),
     $hideSource = privateName("__hideSource"), $hold = privateName("__hold"), $host = privateName("__host"),
     $href = privateName("__href"), $huge = privateName("__huge"), $hwm = privateName("__hwm"),
-    $i = privateName("__i"), $id = privateName("__id"), $idx = privateName("__idx"),
+    $i = privateName("__i"), $id = privateName("__id"), $idx = privateName("__idx"), $pw = privateName("__pw"),
     $ignoreBOM = privateName("__ignoreBOM"), $images = privateName("__images"), $img = privateName("__img"),
     $impl = privateName("__impl"), $importUrl = privateName("__importUrl"),
     $inFlightClose = privateName("__inFlightClose"), $inFlightWrite = privateName("__inFlightWrite"),
@@ -183,14 +187,14 @@ let source = {js|
 
   // (the entries Ariadne and jsd call, Js.run's and call_global's, and
   // jsd's own functions: the window's under these names, not a page's)
-  const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"),
+  const $afterScripts = privateName("__afterScripts"), $animationEvent = privateName("__animationEvent"), $cssEventAnim = privateName("__cssEventAnim"), $cssEventSettle = privateName("__cssEventSettle"), $lazyAnim = privateName("__lazyAnim"), $serial = privateName("__serial"),
     $beginScript = privateName("__beginScript"), $broadcast = privateName("__broadcast"), $storageEvent = privateName("__storageEvent"), $quota = privateName("__quota"), $docOrigin = privateName("__docOrigin"), $locationOps = privateName("__locationOps"), $requested = privateName("__requested"),
     $callerCtx = privateName("__callerCtx"), $crypto = privateName("__crypto"), $ctxId = privateName("__ctxId"),
     $dom = privateName("__dom"), $downloadHyperlink = privateName("__downloadHyperlink"),
     $elementScrolled = privateName("__elementScrolled"), $endScript = privateName("__endScript"),
     $evalScript = privateName("__evalScript"), $event = privateName("__event"), $byWindow = privateName("__byWindow"),
     $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
-    $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"),
+    $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"), $userTraverse = privateName("__userTraverse"),
     $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
     $importMapScript = privateName("__importMapScript"), $importMeta = privateName("__importMeta"),
     $initWorker = privateName("__initWorker"), $inputEvent = privateName("__inputEvent"),
@@ -238,11 +242,12 @@ let source = {js|
   const mutating = new Set(["insert", "replaceChild", "removeChild", "remove", "replaceAll", "setHtml", "insertHtml",
     "setText", "setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "adopt", "setTitle", "replaceData", "setData",
     "splitText", "rangeExtract", "rangeDelete", "rangeInsert", "rangeSurround", "slotAssign", "setValue", "setChecked",
-    "setSelected", "formReset", "docWrite", "docResume", "docOpen", "docClose", "docUnblock"]);
+    "setSelected", "formReset", "setFieldText", "docWrite", "docResume", "docOpen", "docClose", "docUnblock"]);
   let observing = false, notifyQueued = false;   // MutationObserver's (below)
   let customConstruct = null, ceAfter = null, ceAttrBefore = null, ceAttrAfter = null;   // custom elements' (below)
   let slotCheck = null;                           // shadow trees' slotchange (below)
   let mediaHook = null, mediaWrapped = null, mediaScan = null;   // media elements' (below)
+  let detailsHook = null, detailsFound = null;   // details elements' (below)
   // the tree's clock: one more at each change a script makes (a same-origin
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
@@ -257,7 +262,7 @@ let source = {js|
   // each on a list of 2000 (mynos-3a9g.89)
   let treeClock = { n: 0 };
   const flatOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS", "replaceData", "setData",
-                           "setValue", "setChecked", "setSelected", "formReset"]);
+                           "setValue", "setChecked", "setSelected", "formReset", "setFieldText"]);
   const cachedTree = (n, key, f) => {
     let c = n[$tc];
     if (!c || c.at !== treeClock.n) c = freshTree(n, c);
@@ -333,7 +338,7 @@ let source = {js|
   // 70 ms, 11 s a minute)
   const pendingSheets = new Map();
   let sheetFlushQueued = false;
-  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseSheet", "cssMediaList"]);
+  const parseOps = new Set(["cssParseRule", "cssParseDecls", "cssParseValue", "cssParseProp", "cssShorthands", "cssParseSheet", "cssMediaList"]);
   const flushSheets = () => {
     sheetFlushQueued = false;
     if (!pendingSheets.size) return;
@@ -389,6 +394,17 @@ let source = {js|
   // once a mutation observer may want style's records (one a change), nor for
   // a custom element that observes it
   const $kept = privateName("__styleKept"), $styleGen = privateName("__styleGen");
+  // a declaration block's index: each property's place, kept while its
+  // list is the same array of the same length (a write in place keeps it)
+  const $declIx = privateName("__declIx");
+  const declIndex = (b, decls) => {
+    const k = b[$declIx];
+    if (k && k.of === decls && k.n === decls.length) return k.m;
+    const m = new Map();
+    for (let i = 0; i < decls.length; i++) m.set(decls[i].name, i);
+    b[$declIx] = { of: decls, n: decls.length, m };
+    return m;
+  };
   const flushStyle = () => {
     const b = clock.style;
     if (!b) return;
@@ -432,6 +448,8 @@ let source = {js|
     if (typed && localOf(typed) === "img" && /^loading$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))
         && String(typed.getAttribute("loading")).toLowerCase() === "lazy") lazyOnce.add(a[0]);
     const selBefore = typed && localOf(typed) === "input" ? selApplies(typed) : null;
+    // (a details' open or name: its toggle event, its group's others closed)
+    const detailsAfter = typed && detailsHook && localOf(typed) === "details" ? detailsHook(op, a, typed) : null;
     let r;
     try { r = call(op, a); }
     catch (e) { throw domError(e); }
@@ -448,7 +466,8 @@ let source = {js|
     if (namesAdded) { try { namesAdded(op, a, r); } catch (e) {} }
     // custom elements' reactions, before the call returns (CEReactions)
     if (ceRec) ceAttrAfter(ceRec);
-    if (selBefore === false && selApplies(typed)) typed[$sel] = { s: 0, e: 0, d: "none" };
+    if (selBefore === false && selApplies(typed)) D("setFieldSel", typed[$h], "0", "0", "none");
+    if (detailsAfter) detailsAfter();
     // (the custom elements' observer has the child lists alone: after a
     // change of attributes, text or values it has nothing; asked anyway it
     // was a call each, 6 000-10 000 a 10 s on YouTube's loading. The
@@ -781,6 +800,14 @@ let source = {js|
     if (!i.length) return;
     const l0 = Number(i[0]), t0 = Number(i[1]);
     const l = left === null || Number.isNaN(left) ? l0 : Math.round(left), t = top === null || Number.isNaN(top) ? t0 : Math.round(top);
+    const going = smoothScrolls.get(el);
+    // (the element's scroll-behavior read only when it matters)
+    const smooth = (going || l !== l0 || t !== t0)
+      && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"));
+    // (a smooth scroll to where one under way goes: that one goes on, not
+    // begun again from here, which a page asking for it each turn kept a
+    // pixel short, a rounded step of what was left)
+    if (smooth && going && going.l === l && going.t === t) return;
     smoothScrolls.delete(el);
     const set = (x, y, ...passing) => {
       const b = D("scrollInfo", el[$h]);
@@ -788,9 +815,8 @@ let source = {js|
       const a = D("scrollInfo", el[$h]);
       return b.length > 0 && a.length > 0 && (a[0] !== b[0] || a[1] !== b[1]);
     };
-    if ((l !== l0 || t !== t0)
-        && (behavior === "smooth" || (behavior !== "instant" && D("computed", el[$h], "scroll-behavior")[0] === "smooth"))) {
-      const steps = 5, turn = {};
+    if ((l !== l0 || t !== t0) && smooth) {
+      const steps = 5, turn = { l, t };
       let k = 0;
       smoothScrolls.set(el, turn);
       const step = () => {
@@ -1215,10 +1241,11 @@ let source = {js|
   // WebIDL attributes: accessors on the interface's prototype (enumerable),
   // their values in the object's slots (set by the constructors, and by
   // the dispatch); read on the prototype itself, a TypeError
-  const slotted = (C, names) => {
+  // (ro: readonly attributes, no setter: their constructor writes the slots)
+  const slotted = (C, names, ro = false) => {
     for (const k of names) Object.defineProperty(C.prototype, k, { configurable: true, enumerable: true,
       get() { const s = this[$s]; if (s === undefined) throw new TypeError("Illegal invocation"); return s[k]; },
-      set(v) { slotsOf(this)[k] = v; } });
+      set: ro ? undefined : function (v) { slotsOf(this)[k] = v; } });
   };
   // list interfaces (DOMRectList, FileList, PluginArray...): indexed,
   // length, item(i), iterable; not constructible by scripts; [make] makes one
@@ -1249,9 +1276,46 @@ let source = {js|
   };
   const makeRectList = listInterface("DOMRectList");
   const makeFileList = listInterface("FileList");
-  const makePluginArray = listInterface("PluginArray", { namedItem() { return null; }, refresh() {} });
-  const makeMimeTypeArray = listInterface("MimeTypeArray", { namedItem() { return null; } });
-  opaqueInterface("Plugin"); opaqueInterface("MimeType");
+  const makePluginArray = listInterface("PluginArray", {
+    namedItem(n) { return this[$items].find(p => p.name === String(n)) ?? null; }, refresh() {} });
+  const makeMimeTypeArray = listInterface("MimeTypeArray", {
+    namedItem(n) { return this[$items].find(m => m.type === String(n)) ?? null; } });
+  const PluginI = opaqueInterface("Plugin"), MimeTypeI = opaqueInterface("MimeType");
+  // the PDF viewer's plugins and types (the HTML Standard's "PDF viewing
+  // support"): when Ariadne shows PDFs (the PDF reader installed), the
+  // five plugins every such browser lists, application/pdf and text/pdf;
+  // else none. Made once a window, the same objects each time
+  let pdfLists = null;
+  const pdfViewerSupported = () => { try { return D("pdfViewer")[0] === "1"; } catch (e) { return false; } };
+  const pdfObjects = () => {
+    if (pdfLists) return pdfLists;
+    if (!pdfViewerSupported()) return (pdfLists = { plugins: [], types: [] });
+    const ro = (o, k, v) => Object.defineProperty(o, k, { value: v, enumerable: false, configurable: true });
+    const plugins = ["PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "Microsoft Edge PDF Viewer", "WebKit built-in PDF"]
+      .map(name => { const p = Object.create(PluginI.prototype); ro(p, $items, name); return p; });
+    const types = ["application/pdf", "text/pdf"]
+      .map(type => { const m = Object.create(MimeTypeI.prototype); ro(m, $items, type); return m; });
+    plugins.forEach(p => {
+      types.forEach((m, i) => { Object.defineProperty(p, i, { value: m, enumerable: true, configurable: true }); ro(p, m[$items], m); });
+    });
+    return (pdfLists = { plugins, types });
+  };
+  const brand = (o, C) => { if (!(o instanceof C)) throw new TypeError("Illegal invocation"); return o; };
+  Object.defineProperties(PluginI.prototype, {
+    name: { configurable: true, enumerable: true, get() { return brand(this, PluginI)[$items]; } },
+    description: { configurable: true, enumerable: true, get() { brand(this, PluginI); return "Portable Document Format"; } },
+    filename: { configurable: true, enumerable: true, get() { brand(this, PluginI); return "internal-pdf-viewer"; } },
+    length: { configurable: true, enumerable: true, get() { brand(this, PluginI); return pdfObjects().types.length; } },
+    item: { configurable: true, enumerable: true, writable: true, value(i) { brand(this, PluginI); return pdfObjects().types[i >>> 0] ?? null; } },
+    namedItem: { configurable: true, enumerable: true, writable: true, value(n) { brand(this, PluginI); return pdfObjects().types.find(m => m[$items] === String(n)) ?? null; } },
+    [Symbol.iterator]: { configurable: true, writable: true, value() { return pdfObjects().types[Symbol.iterator](); } },
+  });
+  Object.defineProperties(MimeTypeI.prototype, {
+    type: { configurable: true, enumerable: true, get() { return brand(this, MimeTypeI)[$items]; } },
+    description: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return "Portable Document Format"; } },
+    suffixes: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return "pdf"; } },
+    enabledPlugin: { configurable: true, enumerable: true, get() { brand(this, MimeTypeI); return pdfObjects().plugins[0]; } },
+  });
   const TextMetricsI = opaqueInterface("TextMetrics");
   const UserActivationI = opaqueInterface("UserActivation");
   const DOMStringMapI = opaqueInterface("DOMStringMap");
@@ -1390,17 +1454,24 @@ let source = {js|
   // tells: DOMString, boolean, a number; or by its own converter)
   const memberOf = (d, conv) => conv || (typeof d === "string" ? String : typeof d === "boolean" ? Boolean
     : typeof d === "number" ? Number : null);
-  const simpleEvent = (name, fields) => {
+  // (ro: its attributes readonly, as WebIDL has them)
+  const simpleEvent = (name, fields, ro = false) => {
     const C = ({ [name]: class extends Event {
       constructor(type, init = undefined) {
         if (arguments.length < 1) throw new TypeError(name + ": a type is needed");
         super(type, init);
-        for (const [k, d, conv] of fields) { const v = initOf(init, k, d), c = memberOf(d, conv); this[k] = c ? c(v) : v; }
+        const s = ro ? slotsOf(this) : null;
+        for (const [k, d, conv] of fields) {
+          const v = initOf(init, k, d), c = memberOf(d, conv), x = c ? c(v) : v;
+          if (ro) s[k] = x; else this[k] = x;
+        }
       }
     } })[name];
-    slotted(C, fields.map(f => f[0]));
+    slotted(C, fields.map(f => f[0]), ro);
     return C;
   };
+  // (WebIDL's double: a finite number, else a TypeError)
+  const finiteDouble = v => { v = +v; if (!Number.isFinite(v)) throw new TypeError("not a finite number"); return v; };
   const HashChangeEvent = simpleEvent("HashChangeEvent", [["oldURL", ""], ["newURL", ""]]);
   const PopStateEvent = simpleEvent("PopStateEvent", [["state", null], ["hasUAVisualTransition", false]]);
   const PageTransitionEvent = simpleEvent("PageTransitionEvent", [["persisted", false]]);
@@ -1424,8 +1495,17 @@ let source = {js|
     if (!(isNodeObject(v) && v.nodeType === 1)) throw new TypeError("ToggleEvent: source is not an Element");
     return v; }]]);
   const MediaQueryListEvent = simpleEvent("MediaQueryListEvent", [["media", ""], ["matches", false]]);
-  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
-  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0], ["pseudoElement", ""]]);
+  // (their animation: the CSSTransition or CSSAnimation given, CSS
+  // Transitions 2's and Animations 2's drafts; null by default)
+  const TransitionEvent = simpleEvent("TransitionEvent", [["propertyName", ""], ["elapsedTime", 0, finiteDouble], ["pseudoElement", ""], ["animation", null]], true);
+  const AnimationEvent = simpleEvent("AnimationEvent", [["animationName", ""], ["elapsedTime", 0, finiteDouble], ["pseudoElement", ""], ["animation", null]], true);
+  // (the window's events: their animation found when read, once)
+  for (const C of [TransitionEvent, AnimationEvent])
+    Object.defineProperty(C.prototype, "animation", { configurable: true, enumerable: true, get() {
+      const s = this[$s]; if (s === undefined) throw new TypeError("Illegal invocation");
+      let v = s.animation;
+      if (v && typeof v[$lazyAnim] === "function") { try { v = v[$lazyAnim](); } catch (e) { v = null; } s.animation = v; }
+      return v; } });
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);
@@ -1779,14 +1859,20 @@ let source = {js|
   // the parse ended (Ariadne): interactive, while defer scripts run
   // a CSS animation's event on its element (CSS Animations 3), as the
   // window's restyle met it
-  g[$animationEvent] = function (h, type, name, elapsed) {
+  g[$animationEvent] = function (h, type, name, elapsed, pseudoElement = "") {
     const el = one(D("node", h));
     if (!el) return;
+    // (its CSSTransition or CSSAnimation, the event's animation: found
+    // when a script reads it; an existing one's finished promise settled)
+    const pw = pseudoElement.replace(/^::/, "");
+    const animation = { [$lazyAnim]: () => g[$cssEventAnim](el, pw, type, name) };
+    try { g[$cssEventSettle](el, pw, type, name); } catch (e) {}
     // (a transition's: a TransitionEvent, its propertyName the property)
     if (type.startsWith("transition"))
-      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed }));
+      el.dispatchEvent(new g.TransitionEvent(type, { bubbles: true, cancelable: false, propertyName: name, elapsedTime: elapsed, pseudoElement, animation }));
     else
-      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed }));
+      // (a ::before's or ::after's: at its element, its pseudoElement named)
+      el.dispatchEvent(new g.AnimationEvent(type, { bubbles: true, cancelable: false, animationName: name, elapsedTime: elapsed, pseudoElement, animation }));
   };
   g[$parseEnded] = function () {
     // (the parser changed the tree since its last script: the reads kept
@@ -1934,11 +2020,64 @@ let source = {js|
     for (let i = 0; i + 2 < r.length; i += 3) addDecl(out, { name: r[i], value: r[i + 1], important: r[i + 2] === "1" });
     return remember(declTexts, text, out).slice();
   };
+  // a property's value set: [longhand, value, ...] (a shorthand's
+  // longhands, CSSOM's; or itself), null if not valid
   const parseValue = (p, value) => {
     const k = p + "\0" + value, known = valueTexts.get(k);
     if (known !== undefined) return known;
-    const r = D("cssParseValue", p, value);
-    return remember(valueTexts, k, r.length ? r[0] : null);
+    const r = D("cssParseProp", p, value);
+    return remember(valueTexts, k, r.length >= 2 ? r : null);
+  };
+  // the shorthands a declaration block holds as longhands (Ariadne's
+  // Shorthand): each one's kind, longhands and their initial values; for a
+  // longhand, the shorthands it is in, the larger first (border before
+  // border-top: CSSOM's preferred shorthand)
+  let shorthandTable = null;
+  const shorthands = () => {
+    if (shorthandTable) return shorthandTable;
+    const byName = new Map(), of = new Map();
+    for (const [name, kind, ls] of JSON.parse(D("cssShorthands")[0])) {
+      const info = { name, kind, longs: ls.map(x => x[0]), initials: ls.map(x => x[1]) };
+      byName.set(name, info);
+      for (const l of info.longs) { if (!of.has(l)) of.set(l, []); of.get(l).push(info); }
+    }
+    for (const l of of.values()) l.sort((a, b) => b.longs.length - a.longs.length);
+    return shorthandTable = { byName, of };
+  };
+  const cssWide = new Set(["initial", "inherit", "unset", "revert", "revert-layer"]);
+  // a shorthand's value from its longhands in [decls] (CSSOM's serialize
+  // a CSS value of a shorthand): "" if one is missing, their priorities
+  // differ, or the values cannot be written as it
+  const boxText = ([t, r, b, l]) => l === r ? (b === t ? (r === t ? t : t + " " + r) : t + " " + r + " " + b) : t + " " + r + " " + b + " " + l;
+  const shorthandText = (info, decls) => {
+    const ds = info.longs.map(l => decls.find(d => d.name === l));
+    if (ds.some(d => !d) || ds.some(d => d.important !== ds[0].important)) return "";
+    const v = ds.map(d => d.value);
+    if (v.some(x => cssWide.has(x))) return v.every(x => x === v[0]) ? v[0] : "";
+    // (the parts not initial, in the grammar's order; all initial: the first)
+    const anyText = (vals, inits) => { const p = vals.filter((x, i) => x !== inits[i]); return p.length ? p.join(" ") : vals[0]; };
+    switch (info.kind) {
+      case "box": return boxText(v);
+      case "pair": return v[0] === v[1] ? v[0] : v[0] + " " + v[1];
+      case "any":
+        // (a line's style "none" stands for all initial: border-top: none;
+        // others their first: text-decoration: none)
+        if (v.every((x, i) => x === info.initials[i]) && info.longs[0].endsWith("-width")) return v[1];
+        return anyText(v, info.initials);
+      case "image": return v.every((x, i) => x === info.initials[i]) ? "none" : "";
+      case "radius": {
+        const hv = v.map(x => { const p = x.split(" "); return [p[0], p[1] || p[0]]; });
+        const h = boxText(hv.map(x => x[0])), w = boxText(hv.map(x => x[1]));
+        return h === w ? h : h + " / " + w;
+      }
+      case "flex": return v.join(" ");
+      case "border": {
+        const same = k => v[k] === v[k + 1] && v[k] === v[k + 2] && v[k] === v[k + 3];
+        if (!same(0) || !same(4) || !same(8) || !v.slice(12).every((x, i) => x === info.initials[12 + i])) return "";
+        return anyText([v[0], v[4], v[8]], [info.initials[0], info.initials[4], info.initials[8]]);
+      }
+    }
+    return "";
   };
   class CSSStyleDeclaration {
     constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
@@ -1974,12 +2113,21 @@ let source = {js|
     }
     getPropertyValue(p) {
       p = normProperty(p);
-      if (this[$computed]) return supportedProperty(p) ? (D("computed", this[$computed][$h], p)[0] || "") : "";
-      const d = this[$decls]().find(x => x.name === p); return d ? d.value : "";
+      if (this[$computed]) return supportedProperty(p) ? (D("computed", this[$computed][$h], p, this[$pseudo] || "")[0] || "") : "";
+      const decls = this[$decls](), i = declIndex(this, decls).get(p);
+      if (i !== undefined) return decls[i].value;
+      // (a shorthand: from its longhands)
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      return info ? shorthandText(info, decls) : "";
     }
     getPropertyPriority(p) {
       p = normProperty(p);
-      const d = this[$decls]().find(x => x.name === p); return d && d.important ? "important" : "";
+      const decls = this[$decls](), d = decls.find(x => x.name === p);
+      if (d) return d.important ? "important" : "";
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      if (!info) return "";
+      const ds = info.longs.map(l => decls.find(x => x.name === l));
+      return ds.every(x => x && x.important) ? "important" : "";
     }
     setProperty(p, value, priority = "") {
       this[$writable]();
@@ -1989,23 +2137,46 @@ let source = {js|
       if (value === "") { this.removeProperty(p); return; }
       priority = String(priority);
       if (priority !== "" && priority.toLowerCase() !== "important") return;
-      const v = parseValue(p, value);
-      if (v === null) return;
-      const decls = this[$decls](), d = { name: p, value: v, important: priority !== "" };
-      const i = decls.findIndex(x => x.name === p);
-      // (the same already: no update, CSSOM's "set a CSS declaration")
-      if (i >= 0 && decls[i].value === d.value && decls[i].important === d.important) return;
-      if (i >= 0) decls[i] = d; else decls.push(d);
-      this[$write](decls);
+      const vs = parseValue(p, value);
+      if (vs === null) return;
+      // (a shorthand's longhands each set; the same already: no update,
+      // CSSOM's "set a CSS declaration")
+      const decls = this[$decls](), important = priority !== "", ix = declIndex(this, decls);
+      let changed = false;
+      for (let k = 0; k < vs.length; k += 2) {
+        const name = vs[k], v = vs[k + 1], i = ix.get(name);
+        if (i === undefined) { ix.set(name, decls.length); decls.push({ name, value: v, important }); changed = true; }
+        else {
+          const o = decls[i];
+          if (o.value !== v || o.important !== important) { decls[i] = { name, value: v, important }; changed = true; }
+        }
+      }
+      // (the index kept: its new ones at the end)
+      this[$declIx].n = decls.length;
+      // (a shorthand kept as written, var() in it, replaced by its longhands)
+      if (vs.length > 2 || vs[0] !== p) {
+        const j = ix.get(p);
+        if (j !== undefined) { decls.splice(j, 1); this[$declIx] = null; changed = true; }
+      }
+      if (changed) this[$write](decls);
     }
     removeProperty(p) {
       this[$writable]();
       p = normProperty(p);
       const decls = this[$decls](), i = decls.findIndex(x => x.name === p);
-      if (i < 0) return "";
-      const v = decls[i].value;
-      decls.splice(i, 1);
-      this[$write](decls);
+      if (i >= 0) {
+        const v = decls[i].value;
+        decls.splice(i, 1);
+        this[$write](decls);
+        return v;
+      }
+      // (a shorthand: its longhands removed, its value as it was)
+      const info = !p.startsWith("--") && shorthands().byName.get(p);
+      if (!info) return "";
+      const v = shorthandText(info, decls);
+      let removed = false;
+      for (const l of info.longs) { const j = decls.findIndex(x => x.name === l); if (j >= 0) { decls.splice(j, 1); removed = true; } }
+      if (removed) this[$write](decls);
       return v;
     }
     get cssFloat() { return this.getPropertyValue("float"); }
@@ -2013,7 +2184,30 @@ let source = {js|
     get parentRule() { return this[$rule] || null; }
     *[Symbol.iterator]() { for (let i = 0; i < this.length; i++) yield this.item(i); }
   }
-  const serializeDecls = decls => decls.map(d => d.name + ": " + d.value + (d.important ? " !important" : "") + ";").join(" ");
+  // CSSOM's serialize a CSS declaration block: longhands written as a
+  // shorthand where all of one's are there, of one priority, and it can
+  // say them (the largest such), else each alone
+  const declText = (name, value, important) => name + ": " + value + (important ? " !important" : "") + ";";
+  const serializeDecls = decls => {
+    const { of } = shorthands();
+    if (!decls.some(d => of.has(d.name))) return decls.map(d => declText(d.name, d.value, d.important)).join(" ");
+    const done = new Set(), out = [];
+    for (const d of decls) {
+      if (done.has(d.name)) continue;
+      let used = false;
+      for (const info of of.get(d.name) || []) {
+        if (info.longs.some(l => done.has(l))) continue;
+        const v = shorthandText(info, decls);
+        if (v === "") continue;
+        out.push(declText(info.name, v, d.important));
+        for (const l of info.longs) done.add(l);
+        used = true;
+        break;
+      }
+      if (!used) { out.push(declText(d.name, d.value, d.important)); done.add(d.name); }
+    }
+    return out.join(" ");
+  };
   let computedList = null;
   const computedNames = () => computedList || (computedList = [...cssPropertyList().keys()].filter(n => !n.startsWith("-")).sort());
   // every property's attributes (marginTop, margin-top, webkitTransform...)
@@ -2328,22 +2522,40 @@ let source = {js|
   // each scrolling box the element is in, innermost first, then the
   // viewport's, unless a box fixed to the viewport holds it (the
   // viewport's scroll moves it not)
+  // (an element's scroll-margin, a scroll container's scroll-padding: top,
+  // right, bottom, left in pixels, a percentage of its scrollport's width or
+  // height, auto 0: CSS Scroll Snap 1's, which scrollIntoView heeds too)
+  function scrollSides(h, prop, w, ht) {
+    return ["top", "right", "bottom", "left"].map((side, i) => {
+      const v = String(D("computed", h, prop + "-" + side)[0] || ""), n = parseFloat(v);
+      if (!Number.isFinite(n)) return 0;
+      return v.endsWith("%") ? n * (i % 2 ? w : ht) / 100 : n;
+    });
+  }
   function scrollToShow(el, block, inline = "nearest", behavior) {
     if (!boxOf(el)) return;
+    const mg = scrollSides(el[$h], "scroll-margin", 0, 0);
     // (the element where the smooth scrolls under way will have it)
     let ox = 0, oy = 0;
     const smooth = (a) => behavior === "smooth" || (behavior !== "instant" && D("computed", a[$h], "scroll-behavior")[0] === "smooth");
     const root = g.document.documentElement, body = g.document.body;
-    let fixed = false;
+    let fixed = false, stuck = false;
     for (let a = el; a && a !== root && a !== body; a = flatParent(a)) {
+      let scrolls = false;
       if (a !== el) {
         const i = D("scrollInfo", a[$h]);
         if (i.length) {
-          const b = boxOf(el), ab = boxOf(a);
+          const pw = Number(i[4]), ph = Number(i[5]);
+          scrolls = Number(i[2]) > pw || Number(i[3]) > ph;
+          // (a box with nothing to scroll: not one to scroll, nor its
+          // scroll-padding read)
+          const b = scrolls ? boxOf(el) : null, ab = b && boxOf(a);
           if (b && ab) {
-            const pw = Number(i[4]), ph = Number(i[5]);
-            const dx = alignDelta(inline, b[0] - ox, b[2], ab[0] + ab[7], pw);
-            const dy = alignDelta(block, b[1] - oy, b[3], ab[1] + ab[4], ph);
+            // (in a sticky box stuck to it: its scroll-padding not heeded,
+            // the box where that would have it, Gecko's, bug 1795661)
+            const pd = stuck ? [0, 0, 0, 0] : scrollSides(a[$h], "scroll-padding", pw, ph);
+            const dx = alignDelta(inline, b[0] - ox - mg[3], b[2] + mg[3] + mg[1], ab[0] + ab[7] + pd[3], pw - pd[3] - pd[1]);
+            const dy = alignDelta(block, b[1] - oy - mg[0], b[3] + mg[0] + mg[2], ab[1] + ab[4] + pd[0], ph - pd[0] - pd[2]);
             if (dx || dy) {
               const x = Math.max(0, Math.min(Number(i[0]) + dx, Math.max(0, Number(i[2]) - pw)));
               const y = Math.max(0, Math.min(Number(i[1]) + dy, Math.max(0, Number(i[3]) - ph)));
@@ -2353,15 +2565,22 @@ let source = {js|
           }
         }
       }
-      if (g.getComputedStyle(a).position === "fixed") { fixed = true; break; }
+      const pos = g.getComputedStyle(a).position;
+      if (pos === "fixed") { fixed = true; break; }
+      // (a sticky box: stuck to the next scrolling box out, the viewport
+      // if none)
+      if (scrolls) stuck = false;
+      if (pos === "sticky") stuck = true;
     }
     if (fixed) return;
     const b = boxOf(el);
     if (!b) return;
     const v = view();
-    const x = v.sx + alignDelta(inline, b[0] - ox, b[2], v.sx, v.w);
-    const y = v.sy + alignDelta(block, b[1] - oy, b[3], v.sy, v.h);
-    if (x !== v.sx || y !== v.sy) g.scrollTo(Math.max(0, Math.round(x)), Math.max(0, Math.round(y)));
+    // (the viewport's scroll-padding: the root's, a fixed header's room)
+    const pd = root && !stuck ? scrollSides(root[$h], "scroll-padding", v.w, v.h) : [0, 0, 0, 0];
+    const x = v.sx + alignDelta(inline, b[0] - ox - mg[3], b[2] + mg[3] + mg[1], v.sx + pd[3], v.w - pd[3] - pd[1]);
+    const y = v.sy + alignDelta(block, b[1] - oy - mg[0], b[3] + mg[0] + mg[2], v.sy + pd[0], v.h - pd[0] - pd[2]);
+    if (x !== v.sx || y !== v.sy) g.scrollTo({ left: Math.max(0, Math.round(x)), top: Math.max(0, Math.round(y)), behavior });
   }
   // Document: the page's (g.document), or another (new Document(),
   // DOMImplementation's); its members the DOM Standard's core's below
@@ -2691,10 +2910,11 @@ let source = {js|
   const crlfOf = s => String(s).replace(/\r\n|\r|\n/g, "\r\n");
   const pairsOf = list => list.map(([n, v]) => [crlfOf(n), v instanceof File ? v.name : crlfOf(v)]);
   // interactive validation: an invalid event at each invalid control
+  // the HTML Standard's interactive validation: the controls' invalid
+  // events; one whose event nobody canceled, its problem told the user
   function validates(form) {
-    let ok = true;
-    for (const c of nodesOf(D("formSubmittable", form[$h])))
-      if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    const [ok, unhandled] = unhandledInvalid(nodesOf(D("formSubmittable", form[$h])));
+    if (!ok && unhandled.length && unhandled[0].isConnected) reportProblem(unhandled[0]);
     return ok;
   }
   // the form submission algorithm (form, submitter: a submit button or the
@@ -2792,7 +3012,7 @@ let source = {js|
     switch (el.localName) {
       case "a": case "area": return el.hasAttribute("href");
       case "button": case "label": return true;
-      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button"].includes(el.type);
+      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button", "file"].includes(el.type);
       case "summary": { const d = el.parentNode; return !!d && d.localName === "details" && d.querySelector(":scope > summary") === el; }
     }
     return false;
@@ -2842,6 +3062,8 @@ let source = {js|
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+      // (a file input: its picker, the window's, if the user's act is recent)
+      else if (el.type === "file" && !el.matches(":disabled")) D("openPicker", el[$h]);
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
@@ -3043,7 +3265,7 @@ let source = {js|
     decode(input, options) {
       let bytes = "";
       if (input !== undefined && input !== null) {
-        const b = input instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer)
+        const b = input instanceof ArrayBuffer || (SharedAB !== undefined && input instanceof SharedAB)
           ? new Uint8Array(input)
           : ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : null;
         if (!b) throw new TypeError("TextDecoder.decode: not a buffer");
@@ -3620,7 +3842,7 @@ let source = {js|
     // (a detached buffer's: none, WebIDL's "get a copy of the bytes")
     const buffer = v instanceof ArrayBuffer ? v : ArrayBuffer.isView(v) ? v.buffer : null;
     if (buffer && buffer.detached) return new Uint8Array(0);
-    if (v instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && v instanceof SharedArrayBuffer)) return new Uint8Array(v.slice(0));
+    if (v instanceof ArrayBuffer || (SharedAB !== undefined && v instanceof SharedAB)) return new Uint8Array(v.slice(0));
     if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
     throw new TypeError(what + ": not a BufferSource");
   };
@@ -5581,10 +5803,13 @@ let source = {js|
     ReadableByteStreamController, WritableStream, WritableStreamDefaultWriter, WritableStreamDefaultController, TransformStream,
     TransformStreamDefaultController, CountQueuingStrategy, ByteLengthQueuingStrategy, TextDecoderStream, TextEncoderStream });
 
-  // IntersectionObserver: an element's box against the viewport (grown by
-  // rootMargin, in px), its state reported when first observed, then when
-  // it changes as the page scrolls (Ariadne calls __scrolled). Thresholds:
-  // the crossing of 0 (in view or not)
+  // IntersectionObserver (Intersection Observer, the W3C's): each target's
+  // box against its root's rectangle (the viewport, or an element's;
+  // grown by rootMargin), clipped by the boxes between them that clip
+  // their content; an entry queued when the ratio crosses a threshold or
+  // isIntersecting changes, looked at in each rendering update (ioStep)
+  // and as the page scrolls (Ariadne calls __scrolled); the entries given
+  // to the callback in a task, or taken before by takeRecords
   const observers = new Set();
   // Intersection Observer, 3.2: IntersectionObserverEntry, what an
   // observer reports: its attributes its prototype's (as an interface's),
@@ -5618,54 +5843,159 @@ let source = {js|
   }
   Object.defineProperty(IntersectionObserverEntry.prototype, Symbol.toStringTag,
                         { value: "IntersectionObserverEntry", configurable: true });
+  // (3.1.1, "parse a margin": one to four lengths, absolute ones in px, or
+  // percentages, as CSS's margin; each [value, percent?])
+  const ioUnits = { px: 1, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, in: 96, pt: 96 / 72, pc: 16 };
+  const ioParseMargin = (v, what) => {
+    const toks = String(v).trim().split(/\s+/).filter(x => x !== "");
+    if (toks.length > 4) throw new g.DOMException(what + ": more than four values", "SyntaxError");
+    if (toks.length === 0) toks.push("0px");
+    const m = toks.map(t => {
+      const r = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(px|cm|mm|q|in|pt|pc|%)$/i.exec(t);
+      if (!r) throw new g.DOMException(what + ": " + t + " is not a length in px or a percentage", "SyntaxError");
+      const u = r[2].toLowerCase();
+      return u === "%" ? [Number(r[1]), true] : [Number(r[1]) * ioUnits[u], false];
+    });
+    if (m.length === 1) m.push(m[0], m[0], m[0]);
+    else if (m.length === 2) m.push(m[0], m[1]);
+    else if (m.length === 3) m.push(m[1]);
+    return m;
+  };
+  const ioMarginText = m => m.map(([v, pc]) => v + (pc ? "%" : "px")).join(" ");
+  // (IntersectionObserverInit's threshold: a number or a sequence of them,
+  // each in [0, 1], sorted; none: [0])
+  const ioThresholds = t => {
+    const list = t !== null && typeof t === "object" && typeof t[Symbol.iterator] === "function" ? [...t] : [t === undefined ? 0 : t];
+    const out = list.map(x => {
+      const n = Number(x);
+      if (!Number.isFinite(n)) throw new TypeError("IntersectionObserver: a threshold is not a finite number");
+      if (n < 0 || n > 1) throw new RangeError("IntersectionObserver: a threshold outside [0, 1]");
+      return n;
+    }).sort((a, b) => a - b);
+    return Object.freeze(out.length ? out : [0]);
+  };
+  // (the observers with entries queued: given to their callbacks in one
+  // task, "notify intersection observers")
+  const ioPending = new Set();
+  let ioTask = false;
+  const ioNotify = () => {
+    ioTask = false;
+    for (const o of [...ioPending]) {
+      ioPending.delete(o);
+      const q = o[$queue];
+      if (!q.length) continue;
+      o[$queue] = [];
+      try { o[$cb].call(o, q, o); }
+      catch (e) { g.reportError ? g.reportError(e) : console.error(String(e)); }
+    }
+  };
+  const ioOf = o => { if (!o || !o[$targets]) throw new TypeError("Illegal invocation"); return o; };
   class IntersectionObserver {
     constructor(cb, opts) {
-      this[$cb] = cb; this[$targets] = new Map(); this.root = null;
-      this.rootMargin = (opts && opts.rootMargin) || "0px"; this.thresholds = [0];
-      const m = this.rootMargin.split(/\s+/).map(x => parseFloat(x) || 0);
-      const [t, r = t, b = t, l = r] = m;
-      this[$margin] = { t, r, b, l };
+      if (typeof cb !== "function") throw new TypeError("IntersectionObserver: the callback is not a function");
+      opts = opts == null ? {} : opts;
+      const root = opts.root == null ? null : opts.root;
+      if (root !== null && !(typeof root === "object" && (root.nodeType === 1 || root.nodeType === 9) && root[$h] !== undefined))
+        throw new TypeError("IntersectionObserver: root is not an Element or a Document");
+      const margin = ioParseMargin(opts.rootMargin === undefined ? "0px" : opts.rootMargin, "rootMargin");
+      const scroll = ioParseMargin(opts.scrollMargin === undefined ? "0px" : opts.scrollMargin, "scrollMargin");
+      const thresholds = ioThresholds(opts.threshold);
+      Object.defineProperty(this, $cb, { value: cb });
+      // (a target's: [previousThresholdIndex, previousIsIntersecting], -1
+      // first: its first look reported)
+      Object.defineProperty(this, $targets, { value: new Map() });
+      Object.defineProperty(this, $margin, { value: { root, margin, scroll, thresholds } });
+      Object.defineProperty(this, $queue, { value: [], writable: true });
     }
+    get root() { return ioOf(this)[$margin].root; }
+    get rootMargin() { return ioMarginText(ioOf(this)[$margin].margin); }
+    get scrollMargin() { return ioMarginText(ioOf(this)[$margin].scroll); }
+    get thresholds() { return ioOf(this)[$margin].thresholds; }
+    get delay() { ioOf(this); return 0; }
+    get trackVisibility() { ioOf(this); return false; }
     observe(el) {
+      ioOf(this);
+      if (!(el !== null && typeof el === "object" && el.nodeType === 1 && el[$h] !== undefined))
+        throw new TypeError("IntersectionObserver.observe: the target is not an Element");
       if (this[$targets].has(el)) return;
-      this[$targets].set(el, undefined);
+      this[$targets].set(el, [-1, false]);
       observers.add(this);
       // (a ResizeObserver's first report due: before this one's)
       g.setTimeout(() => { if (roWanted && !roLate) roStep(); this[$check]([el]); }, 0);
     }
-    unobserve(el) { this[$targets].delete(el); }
-    disconnect() { this[$targets].clear(); observers.delete(this); }
-    takeRecords() { return []; }
+    unobserve(el) {
+      ioOf(this);
+      this[$targets].delete(el);
+      // (its entries queued stay: the specification's queue is the observer's)
+      if (!this[$targets].size) observers.delete(this);
+    }
+    disconnect() { ioOf(this); this[$targets].clear(); observers.delete(this); }
+    takeRecords() { ioOf(this); const q = this[$queue]; this[$queue] = []; return q; }
+    // 3.2.8, "run the update intersection observations steps", for this
+    // observer's targets (or [els] of them)
     [$check](els) {
-      const v = view(), m = this[$margin];
-      const top = v.sy - m.t, bottom = v.sy + v.h + m.b, left = v.sx - m.l, right = v.sx + v.w + m.r;
-      const entries = [];
       const targets = (els || [...this[$targets].keys()]).filter(el => this[$targets].has(el));
-      // (their boxes in one call: a call each was most of a page's DOM
-      // calls, YouTube's watch page's)
-      const boxes = boxesOf(targets);
-      for (let i = 0; i < targets.length; i++) {
-        const el = targets[i], b = boxes[i];
-        let ratio = 0, inter = false;
-        if (b) {
-          const iw = Math.min(b[0] + b[2], right) - Math.max(b[0], left);
-          const ih = Math.min(b[1] + b[3], bottom) - Math.max(b[1], top);
-          inter = iw >= 0 && ih >= 0 && (iw > 0 || b[2] === 0) && (ih > 0 || b[3] === 0);
-          ratio = inter && b[2] * b[3] > 0 ? (iw * ih) / (b[2] * b[3]) : (inter ? 1 : 0);
-        }
-        if (this[$targets].get(el) !== inter) {
-          this[$targets].set(el, inter);
-          const r = b ? new DOMRect(b[0] - v.sx, b[1] - v.sy, b[2], b[3]) : new DOMRect(0, 0, 0, 0);
-          entries.push(new IntersectionObserverEntry({
-            target: el, isIntersecting: inter, intersectionRatio: ratio,
-            time: g.performance ? g.performance.now() : Date.now(),
-            boundingClientRect: r, intersectionRect: inter ? r : new DOMRect(0, 0, 0, 0),
-            rootBounds: new DOMRect(0, 0, v.w, v.h) }));
-        }
+      if (!targets.length) return;
+      const { root, margin, scroll, thresholds } = this[$margin];
+      const v = view();
+      const doc = root && root.nodeType === 9 ? root : null;
+      const elRoot = root && root.nodeType === 1 ? root : null;
+      // (their boxes, what clips them, the root's rectangle: one call)
+      const r = D("ioRects", elRoot ? elRoot[$h] : "", scroll.map(([v, pc]) => v + (pc ? "%" : "")).join(" "),
+                  ...targets.map(el => el[$h]));
+      let i = 0;
+      const take = () => { const n = Number(r[i]); const out = r.slice(i + 1, i + 1 + n); i += 1 + n; return out; };
+      const rr = take().map(Number);
+      // the root intersection rectangle, on the page, grown by rootMargin
+      // (its percentages of its width and height)
+      let rootRect = null;
+      if (!elRoot) rootRect = [v.sx, v.sy, v.w, v.h];
+      else if (rr.length === 4) rootRect = rr;
+      let rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;
+      if (rootRect) {
+        const [x, y, w, h] = rootRect;
+        const side = (k, of) => margin[k][1] ? margin[k][0] * of / 100 : margin[k][0];
+        rx0 = x - side(3, w); ry0 = y - side(0, h); rx1 = x + w + side(1, w); ry1 = y + h + side(2, h);
+        // (margins that meet, as -71.00000000000001% and -28.999999999999996%:
+        // an empty rectangle, not one of a negative size by a rounding)
+        if (rx1 < rx0 && rx0 - rx1 < 1e-6) rx1 = rx0;
+        if (ry1 < ry0 && ry0 - ry1 < 1e-6) ry1 = ry0;
       }
-      if (entries.length) {
-        try { this[$cb](entries, this); }
-        catch (e) { console.error(String(e) + (e && e.stack ? "\n" + e.stack : "")); }
+      const time = g.performance ? g.performance.now() : Date.now();
+      for (const el of targets) {
+        const b = take().map(Number), clip = take();
+        let isIntersecting = false, targetRect = [0, 0, 0, 0], inter = [0, 0, 0, 0];
+        // (a root of another document, an element root the target is not
+        // under, a target without a box: nothing intersects)
+        const sameDoc = !doc || el.ownerDocument === doc;
+        if (sameDoc && rootRect && clip.length && b.length >= 4 && el.isConnected) {
+          targetRect = b.slice(0, 4);
+          let x0 = b[0], y0 = b[1], x1 = b[0] + b[2], y1 = b[1] + b[3];
+          if (clip.length === 4) {
+            const c = clip.map(Number);
+            x0 = Math.max(x0, c[0]); y0 = Math.max(y0, c[1]); x1 = Math.min(x1, c[2]); y1 = Math.min(y1, c[3]);
+          }
+          x0 = Math.max(x0, rx0); y0 = Math.max(y0, ry0); x1 = Math.min(x1, rx1); y1 = Math.min(y1, ry1);
+          // (edge-inclusive: touching counts, a box of no area too)
+          isIntersecting = x0 <= x1 && y0 <= y1;
+          if (isIntersecting) inter = [x0, y0, x1 - x0, y1 - y0];
+        }
+        const targetArea = targetRect[2] * targetRect[3];
+        const ratio = targetArea > 0 ? (inter[2] * inter[3]) / targetArea : (isIntersecting ? 1 : 0);
+        let index = thresholds.findIndex(t => t > ratio);
+        if (index < 0) index = thresholds.length;
+        const prev = this[$targets].get(el);
+        if (index !== prev[0] || isIntersecting !== prev[1]) {
+          this[$targets].set(el, [index, isIntersecting]);
+          const client = a => new DOMRectReadOnly(a[0] - v.sx, a[1] - v.sy, a[2], a[3]);
+          this[$queue].push(new IntersectionObserverEntry({
+            target: el, isIntersecting, intersectionRatio: ratio, time,
+            boundingClientRect: client(targetRect),
+            intersectionRect: isIntersecting ? client(inter) : new DOMRectReadOnly(0, 0, 0, 0),
+            rootBounds: rootRect ? new DOMRectReadOnly(rx0 - v.sx, ry0 - v.sy, rx1 - rx0, ry1 - ry0) : null }));
+          ioPending.add(this);
+          if (!ioTask) { ioTask = true; g.setTimeout(ioNotify, 0); }
+        }
       }
     }
   }
@@ -5931,9 +6261,8 @@ let source = {js|
       // a file input's value: only "" (it empties the chosen files)
       if (this.localName === "input" && (this.getAttribute("type") || "").toLowerCase() === "file" && v !== "")
         throw new g.DOMException("value: a file input's value can only be emptied", "InvalidStateError");
-      const old = this.localName === "select" ? null : String(D("value", this[$h])[0]);
+      // (a text control's value changed: its cursor to the end, there)
       D("setValue", this[$h], v);
-      if (old !== null) valueSetSelection(this, old);
     } });
   // the form owner (the HTML Standard's: Ariadne's form_of)
   const formOwner = cls => Object.defineProperty(cls.prototype, "form", { configurable: true, enumerable: true,
@@ -7798,7 +8127,7 @@ let source = {js|
       const sb = this, S = sb[$s];
       let bytes;
       // (a detached buffer: no bytes, as WebIDL has it)
-      if (data instanceof ArrayBuffer || (typeof SharedArrayBuffer === "function" && data instanceof SharedArrayBuffer)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
+      if (data instanceof ArrayBuffer || (SharedAB !== undefined && data instanceof SharedAB)) bytes = data.detached === true ? new Uint8Array(0) : new Uint8Array(data);
       else if (ArrayBuffer.isView(data)) bytes = data.buffer.detached === true ? new Uint8Array(0) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
       else throw new TypeError("appendBuffer: not a BufferSource");
       // the prepare append algorithm
@@ -8142,7 +8471,10 @@ let source = {js|
   mediaScan = (root) => {
     const r = root || g.document;
     if (!r || !r[$h]) return;
-    for (const el of nodesOf(D("queryAll", r[$h], "audio, video, track"))) {
+    // (and the details the parser or innerHTML made open: their toggle
+    // event, in the same query)
+    for (const el of nodesOf(D("queryAll", r[$h], "audio, video, track, details[open]"))) {
+      if (el.localName === "details") { if (detailsFound) detailsFound(el); continue; }
       mediaWrapped(el);
       if (el.localName === "track") continue;
       const s = mediaOf(el);
@@ -10765,6 +11097,10 @@ let source = {js|
   };
   g[$reportError] = g.reportError;   // (jsd-v8's: a FinalizationRegistry's callback that threw)
   g.crossOriginIsolated = false;
+  // (and so no SharedArrayBuffer: the HTML Standard gives its constructor
+  // only to a cross-origin isolated realm, shared memory being a precise
+  // clock; a page that tests for it takes its other way. Atomics stays)
+  try { delete g.SharedArrayBuffer; } catch (e) {}
   g.closed = false; g.opener = null;
   // the Performance Timeline and User Timing (QuickJS-ng's performance has
   // now and timeOrigin): entries of their interfaces, the buffer in time
@@ -11249,6 +11585,10 @@ let source = {js|
   }
   const offStep = (n, step, base) => { const q = (n - base) / step; return Math.abs(q - Math.round(q)) > 1e-7 * Math.max(1, Math.abs(q)); };
   const emailRe = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  // the user's text not a value of its type (a number's "1.2.", a date
+  // half typed): its value is empty, the text is not (Forms.text)
+  const badInput = (el, type, value) => value === "" && ["number", "date", "month", "week", "time", "datetime-local"].includes(type)
+    && D("fieldText", el[$h])[0] !== "";
   // a control's validity states (the HTML Standard's 4.10.21.1), barred or not
   function validityOf(el) {
     const v = {};
@@ -11265,13 +11605,14 @@ let source = {js|
             .filter(r => r.type === "radio" && r.name === name && r.form === el.form);
           if (!group.some(r => r.checked)) v.valueMissing = true;
         } else if (type === "file") { if (!el.files || !el.files.length) v.valueMissing = true; }
-        else if (!["hidden", "range", "color", "submit", "image", "reset", "button"].includes(type) && mutable(el) && value === "") v.valueMissing = true;
+        else if (!["hidden", "range", "color", "submit", "image", "reset", "button"].includes(type) && mutable(el) && value === "" && !badInput(el, type, value)) v.valueMissing = true;
       } else if (type === "radio" && el.name !== "") {
         // another of its group required
         const root = el.form || el.getRootNode();
         const group = [...(root.querySelectorAll ? root.querySelectorAll("input") : [])].filter(r => r.type === "radio" && r.name === el.name && r.form === el.form);
         if (group.some(r => r.hasAttribute("required")) && !group.some(r => r.checked)) v.valueMissing = true;
       }
+      if (badInput(el, type, value)) v.badInput = true;
       if (value !== "") {
         if (type === "email" && !(el.hasAttribute("multiple") ? value.split(",") : [value]).every(x => emailRe.test(x))) v.typeMismatch = true;
         if (type === "url") { try { new URL(value); } catch (e) { v.typeMismatch = true; } }
@@ -11329,6 +11670,7 @@ let source = {js|
       if (barred(this)) return "";
       const v = validityOf(this);
       if (v.customError) return this[$customError];
+      if (v.badInput) return this.type === "number" ? "Please enter a number." : "Please enter a valid value.";
       if (v.valueMissing) return "Please fill in this field.";
       if (v.typeMismatch) return this.type === "email" ? "Please enter an email address." : "Please enter a URL.";
       if (v.patternMismatch) return "Please match the requested format.";
@@ -11346,13 +11688,35 @@ let source = {js|
       return out;
     } },
   };
+  // a control's invalid event (the user agent's: trusted): whether nobody
+  // canceled it
+  const fireInvalid = el => { const ev = new Event("invalid", { cancelable: true }); ev[$byUser] = true; return el.dispatchEvent(ev); };
+  // the user told of a control's problem (the HTML Standard's "report the
+  // problem"): the control focused, its message shown by it (the window's)
+  const reportProblem = el => {
+    try { el.focus(); } catch (e) {}
+    D("reportInvalid", el[$h], String(el.validationMessage || ""));
+  };
+  // static validation: whether all are valid; the invalid ones whose
+  // invalid event nobody canceled
+  function unhandledInvalid(list) {
+    let ok = true;
+    const out = [];
+    for (const c of list)
+      if (typeof c.checkValidity === "function" && !barred(c) && !c.validity.valid) { ok = false; if (fireInvalid(c)) out.push(c); }
+    return [ok, out];
+  }
   const validationMethods = {
     checkValidity() {
       if (barred(this) || this.validity.valid) return true;
-      this.dispatchEvent(new Event("invalid", { cancelable: true }));
+      fireInvalid(this);
       return false;
     },
-    reportValidity() { return this.checkValidity(); },
+    reportValidity() {
+      if (barred(this) || this.validity.valid) return true;
+      if (fireInvalid(this) && this.isConnected) reportProblem(this);
+      return false;
+    },
     setCustomValidity(m) { this[$customError] = String(m) || ""; if (!this[$customError]) delete this[$customError]; },
   };
   for (const C of [ifaces.HTMLInputElement, ifaces.HTMLTextAreaElement, ifaces.HTMLSelectElement, ifaces.HTMLButtonElement,
@@ -11363,11 +11727,13 @@ let source = {js|
     Object.assign(C.prototype, validationMethods);
   }
   ifaces.HTMLFormElement.prototype.checkValidity = function () {
-    let ok = true;
-    for (const c of nodesOf(D("formElements", this[$h]))) if (typeof c.checkValidity === "function" && !c.checkValidity()) ok = false;
+    return unhandledInvalid(nodesOf(D("formElements", this[$h])))[0];
+  };
+  ifaces.HTMLFormElement.prototype.reportValidity = function () {
+    const [ok, unhandled] = unhandledInvalid(nodesOf(D("formElements", this[$h])));
+    if (!ok && unhandled.length && unhandled[0].isConnected) reportProblem(unhandled[0]);
     return ok;
   };
-  ifaces.HTMLFormElement.prototype.reportValidity = ifaces.HTMLFormElement.prototype.checkValidity;
   // inputs' numbers and dates, their text's selection
   // ---- the text controls' selection (the HTML Standard's 4.10.20): a
   // start, an end (UTF-16 offsets in the value), a direction; for text,
@@ -11378,28 +11744,23 @@ let source = {js|
   const selCheck = (el, what) => {
     if (!selApplies(el)) throw new g.DOMException(what + ": no selection for a " + el.type + " input", "InvalidStateError");
   };
-  const selValue = el => String(el.value);
+  // (the text the user edits: the value, or an input's typed text where
+  // its sanitized value is other, a number's "1." on the way to "1.5")
+  const selValue = el => D("fieldText", el[$h])[0];
+  // (kept by the window, Nodes.field_sel: the one it draws and edits too)
   function selOf(el) {
-    const c = el[$sel] || (el[$sel] = { s: 0, e: 0, d: "none" });
-    const n = selValue(el).length;
-    if (c.e > n) c.e = n;
-    if (c.s > c.e) c.s = c.e;
-    return c;
+    const r = D("fieldSel", el[$h]);
+    return { s: +r[0], e: +r[1], d: r[2] };
   }
-  function setSelection(el, start, end, dir) {
-    const c = selOf(el), n = selValue(el).length;
-    if (end > n) end = n;
-    if (start > end) start = end;
+  // ([quiet]: the user's caret moved, typing: a select event only for
+  // text selected)
+  // (one call: the window's side clamps it to the text, and says whether
+  // it changed)
+  function setSelection(el, start, end, dir, quiet) {
     dir = dir === "forward" || dir === "backward" ? dir : "none";
-    const changed = c.s !== start || c.e !== end || c.d !== dir;
-    c.s = start; c.e = end; c.d = dir;
-    if (changed) g.setTimeout(() => el.dispatchEvent(new Event("select", { bubbles: true })), 0);
-  }
-  // the value set: the cursor at its end, nothing selected
-  function valueSetSelection(el, old) {
-    if (old === String(el.value) || !selApplies(el)) return;
-    const n = String(el.value).length;
-    el[$sel] = { s: n, e: n, d: "none" };
+    const changed = D("setFieldSel", el[$h], String(Math.min(start, 0x3fffffff)), String(Math.min(end, 0x3fffffff)), dir)[0] === "1";
+    if (changed && (!quiet || start < end))
+      g.setTimeout(() => { const ev = new Event("select", { bubbles: true }); ev[$byUser] = true; el.dispatchEvent(ev); }, 0);
   }
   function stepBy(el, n, down) {
     if (!numericType(el)) throw new g.DOMException("stepUp/stepDown: not for a " + el.type + " input", "InvalidStateError");
@@ -11427,6 +11788,21 @@ let source = {js|
     if (el.type === "number" || el.type === "range") value = +value.toFixed(Math.min(20, digits + 6));
     el.value = fromNumber(el.type, value);
   }
+  // a chosen file: a File whose bytes are read when first asked (the
+  // window's read, from the disk), its size known before
+  const $chosen = privateName("__chosen");
+  const chosenFile = (el, i, name, type, size, mtime) => {
+    const f = new File([], name, { type, lastModified: mtime });
+    let bytes = null;
+    Object.defineProperty(f, $bytes, { configurable: true,
+      get() {
+        if (bytes === null) { const r = D("fileBytes", el[$h], String(i)); bytes = r.length ? bytesOfWire(r[0]) : new Uint8Array(0); }
+        return bytes;
+      },
+      set(v) { bytes = v; } });
+    Object.defineProperty(f, "size", { configurable: true, get() { return bytes === null ? size : bytes.length; } });
+    return f;
+  };
   const typedValue = {
     // valueAsNumber, valueAsDate: the value's number (a date's time), set
     // as the type's string
@@ -11454,7 +11830,19 @@ let source = {js|
         if (this.type === "month") { const x = new Date(n); n = (x.getUTCFullYear() - 1970) * 12 + x.getUTCMonth(); }
         this.value = fromNumber(this.type, n);
       } },
-    files: { get() { if (this.type !== "file") return null; return makeFileList([]); } },
+    // (a file input's: its chosen files, the window's, Nodes.chosen_files;
+    // the same FileList until they change)
+    files: { get() {
+      if (this.type !== "file") return null;
+      const r = D("chosenFiles", this[$h]);
+      const c = this[$chosen];
+      if (c && c.gen === r[0]) return c.list;
+      const fs = [];
+      for (let i = 1; i + 3 < r.length; i += 4) fs.push(chosenFile(this, (i - 1) / 4, r[i], r[i + 1], +r[i + 2], +r[i + 3]));
+      const list = makeFileList(fs);
+      this[$chosen] = { gen: r[0], list };
+      return list;
+    } },
     list: { get() { const id = this.getAttribute("list"); return id ? g.document.getElementById(id) : null; } },
     indeterminate: { get() { return !!this[$indeterminate]; }, set(v) { this[$indeterminate] = !!v; } },
     selectionStart: { get() { return selApplies(this) ? selOf(this).s : null; },
@@ -11514,7 +11902,12 @@ let source = {js|
     // the HTML Standard's stepUp and stepDown
     stepUp(n = 1) { stepBy(this, n | 0, false); },
     stepDown(n = 1) { stepBy(this, n | 0, true); },
-    showPicker() {},
+    // (a file input's picker, the window's; the other types have none here)
+    showPicker() {
+      if (this.matches(":disabled")) throw new g.DOMException("showPicker: the input is disabled", "InvalidStateError");
+      if (this.type === "file" && D("openPicker", this[$h])[0] !== "1")
+        throw new g.DOMException("showPicker: only in answer to the user's act", "NotAllowedError");
+    },
   });
   // tables (the HTML Standard's table model): rows, sections, cells
   const tableKids = (el, names) => [...el.children].filter(c => names.includes(c.nodeName));
@@ -12626,13 +13019,29 @@ let source = {js|
       this[$pendingRate] = -this[$effRate];
       try { this[$play](true); } catch (e) { this[$pendingRate] = orig; throw e; }
     }
+    // (Web Animations' "commit computed styles": each property's value
+    // from the target's effect stack up to this animation, the ones after
+    // it left out, its own phase endpoint-inclusive: a finished one without
+    // fill commits its end value, one past its end or in its delay the
+    // underlying value)
     commitStyles() {
-      const el = this[$effect] && this[$effect][$target];
+      const e = this[$effect], el = e && e[$target];
       if (!el) return;
+      const ns = el.namespaceURI;
+      if (e[$pseudo] !== null || !(ns === XHTML_NS || ns === "http://www.w3.org/2000/svg" || ns === "http://www.w3.org/1998/Math/MathML"))
+        throw new g.DOMException("commitStyles: the target cannot have a style attribute", "NoModificationAllowedError");
+      // (being rendered: connected, no display: none on it or an ancestor in
+      // the flat tree; display: contents counts as rendered)
       if (!el.isConnected) throw new g.DOMException("commitStyles: the target is not rendered", "InvalidStateError");
-      const cs = g.getComputedStyle(el), props = new Set();
-      for (const f of this[$effect][$frames]) for (const k of f.props.keys()) props.add(cssProperty(k));
-      for (const p of props) if (p) el.style.setProperty(p, cs.getPropertyValue(p));
+      for (let n = el; n && n.nodeType === 1; n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null)
+        if (g.getComputedStyle(n).display === "none") throw new g.DOMException("commitStyles: the target is not rendered", "InvalidStateError");
+      const props = new Set();
+      for (const f of e[$frames]) for (const k of f.props.keys()) { const p = cssProperty(k); if (p) props.add(p); }
+      const values = [];
+      animSyncNow(el, this);
+      try { const cs = g.getComputedStyle(el); for (const p of props) values.push([p, cs.getPropertyValue(p)]); }
+      finally { animSyncNow(el); }
+      for (const [p, v] of values) el.style.setProperty(p, v);
     }
     // Web Animations' "update an animation's finished state"
     [$updateFinished](didSeek, sync) {
@@ -12692,15 +13101,25 @@ let source = {js|
     if (!el || !el[$h]) return;
     animSyncNow(el);
   }
-  function animSyncNow(el) {
+  // ([upTo]: the stack up to that animation, its phase endpoint-inclusive:
+  // commitStyles')
+  function animSyncNow(el, upTo) {
     const out = [];
     for (const a of allAnimations) {
       const e = a[$effect];
-      if (!e || e[$target] !== el || e[$pseudo] !== null || a.playState === "idle") continue;
+      if (!e || e[$target] !== el || e[$pseudo] !== null || a.playState === "idle") { if (a === upTo) break; continue; }
       const t = e[$timing];
       const ct = a.currentTime;
       const running = a[$start] !== null && a[$hold] === null && !a.pending && timelineTime(a[$timeline]) !== null;
-      out.push(String(t.delay), String(t.endDelay), t.fill === "auto" ? "none" : t.fill, String(t.iterationStart),
+      let fill = t.fill === "auto" ? "none" : t.fill;
+      if (a === upTo && ct !== null) {
+        const tm = computedTiming(t, ct, a[$effRate]);
+        const beforeB = Math.max(0, Math.min(t.delay, tm.endTime)), afterB = Math.max(0, Math.min(t.delay + tm.activeDuration, tm.endTime));
+        const atEnd = a[$effRate] >= 0 && ct === afterB, atStart = a[$effRate] < 0 && ct === beforeB;
+        if (atEnd) fill = fill === "backwards" || fill === "both" ? "both" : "forwards";
+        if (atStart) fill = fill === "forwards" || fill === "both" ? "both" : "backwards";
+      }
+      out.push(String(t.delay), String(t.endDelay), fill, String(t.iterationStart),
                t.iterations === Infinity ? "inf" : String(t.iterations), String(t.duration === "auto" ? 0 : t.duration),
                t.direction, t.easing, running ? String(timelineEpoch(a[$timeline]) + a[$start]) : "", String(a[$rate]),
                running ? "" : String(ct === null ? 0 : ct), String(e[$frames].length));
@@ -12708,6 +13127,7 @@ let source = {js|
         out.push(String(f.computed), f.easing, String(f.props.size));
         for (const [k, v] of f.props) out.push(cssProperty(k), v);
       }
+      if (a === upTo) break;
     }
     try { D("animSet", el[$h], ...out); } catch (e) {}
   }
@@ -12721,7 +13141,8 @@ let source = {js|
   const animationsOf = (root, subtree) => allAnimations.filter(a => {
     const t = a[$effect] && a[$effect][$target];
     if (!t || !relevant(a)) return false;
-    return subtree ? root === t || root.contains(t) : root === t;
+    // (a pseudo-element's: only with subtree, as its element's descendant)
+    return subtree ? root === t || root.contains(t) : root === t && !a[$effect][$pseudo];
   });
   Element.prototype.getAnimations = function (options) { return animationsOf(this, !!(options && options.subtree)); };
   Document.prototype.getAnimations = function () { return animationsOf(this, true).filter(a => a[$effect][$target].isConnected); };
@@ -12806,16 +13227,17 @@ let source = {js|
   // keeps them; a script's play, pause, seek and cancel held there ----
   const cssObjs = new Map();
   const nowEpoch = () => perfEpoch + timelineNow();
-  function cssEntries(el) {
-    const r = D("cssAnims", el[$h]), out = [];
+  // (pw: "before" or "after", a pseudo-element's, its box's state)
+  function cssEntries(el, pw) {
+    const r = D("cssAnims", el[$h], pw || ""), out = [];
     for (let i = 0; i < r.length;) {
       if (r[i] === "T") { out.push({ kind: "T", prop: r[i + 1], start: +r[i + 2], dur: +r[i + 3] }); i += 4; }
       else {
         const e = { kind: "A", name: r[i + 1], idx: +r[i + 2], start: +r[i + 3], paused: r[i + 4] === "" ? null : +r[i + 4],
                     dur: +r[i + 5], delay: +r[i + 6], iters: r[i + 7] === "inf" ? Infinity : +r[i + 7], dir: r[i + 8],
-                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", frames: [] };
-        const nf = +r[i + 12];
-        i += 13;
+                    fill: r[i + 9], timing: r[i + 10], cancelled: r[i + 11] === "1", ended: r[i + 11] === "2", serial: r[i + 12], frames: [] };
+        const nf = +r[i + 13];
+        i += 14;
         for (let k = 0; k < nf; k++) {
           const off = +r[i], nd = +r[i + 1], props = new Map();
           let easing = "ease";
@@ -12841,8 +13263,10 @@ let source = {js|
       if (i >= 0) allAnimations.splice(i, 1);
     }
     [$entry]() {
-      const e = cssEntries(this[$el]).find(x => this[$kind] === "T" ? x.kind === "T" && x.prop === this[$prop]
-                                                : x.kind === "A" && x.name === this[$name] && x.idx === this[$idx]);
+      // (an animation by its serial: its index may have changed since)
+      const e = cssEntries(this[$el], this[$pw]).find(x => this[$kind] === "T" ? x.kind === "T" && x.prop === this[$prop]
+                                                : x.kind === "A" && x.name === this[$name] && x.serial === this[$serial]);
+      if (e && e.kind === "A") this[$idx] = e.idx;
       return e && !e.cancelled ? e : null;
     }
     [$timingOf](e) {
@@ -12854,7 +13278,7 @@ let source = {js|
     get effect() {
       const e = this[$entry]();
       if (!this[$fx]) {
-        this[$fx] = new KeyframeEffect(this[$el], null, {});
+        this[$fx] = new KeyframeEffect(this[$el], null, this[$pw] ? { pseudoElement: "::" + this[$pw] } : {});
         this[$fx][$anim] = this;
       }
       if (e) { this[$fx][$timing] = this[$timingOf](e); if (e.frames && !this[$fx][$scriptFrames]) this[$fx][$frames] = e.frames; }
@@ -12865,16 +13289,16 @@ let source = {js|
     set startTime(v) {
       const e = this[$entry]();
       if (!e || v === null) return;
-      D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "seek", String(perfEpoch + +v));
-      if (e.paused !== null) D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "play", "");
+      D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "seek", String(perfEpoch + +v), this[$pw]);
+      if (e.paused !== null) D("cssAnimCtl", this[$el][$h], this[$name] || "", String(this[$idx] || 0), "play", "", this[$pw]);
     }
     get currentTime() { const e = this[$entry](); return e ? (e.paused !== null ? e.paused : nowEpoch()) - e.start : null; }
     set currentTime(v) {
       if (v === null) throw new TypeError("currentTime: null");
       const e = this[$entry]();
       if (!e) return;
-      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "seek", String(nowEpoch() - +v));
-      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - +v));
+      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "seek", String(nowEpoch() - +v), this[$pw]);
+      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - +v), this[$pw]);
     }
     get playbackRate() { return 1; }
     set playbackRate(v) {}
@@ -12886,11 +13310,13 @@ let source = {js|
       const end = computedTiming(this[$timingOf](e), 0, 1).endTime;
       return nowEpoch() - e.start >= end ? "finished" : "running";
     }
-    play() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", ""); }
-    pause() { if (this[$kind] === "A") D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", ""); }
+    // (its index now: [$entry] sets it)
+    play() { if (this[$kind] === "A") { this[$entry](); D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "play", "", this[$pw]); } }
+    pause() { if (this[$kind] === "A") { this[$entry](); D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "pause", "", this[$pw]); } }
     cancel() {
-      if (this[$kind] !== "A" || !this[$entry]()) return;
-      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "");
+      if (!this[$entry]()) return;
+      if (this[$kind] === "T") D("cssAnimCtl", this[$el][$h], this[$prop], "-1", "cancel", "", this[$pw]);
+      else D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "cancel", "", this[$pw]);
       const tt = timelineNow();
       g.setTimeout(() => this.dispatchEvent(new AnimationPlaybackEvent("cancel", { currentTime: null, timelineTime: tt })), 0);
     }
@@ -12899,7 +13325,7 @@ let source = {js|
       if (!e || this[$kind] !== "A") return;
       const end = computedTiming(this[$timingOf](e), 0, 1).endTime;
       if (end === Infinity) throw new g.DOMException("finish: no end to go to", "InvalidStateError");
-      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - end));
+      D("cssAnimCtl", this[$el][$h], this[$name], String(this[$idx]), "seek", String((e.paused !== null ? e.paused : nowEpoch()) - end), this[$pw]);
     }
     reverse() {}
     updatePlaybackRate() {}
@@ -12907,36 +13333,80 @@ let source = {js|
   class CSSAnimation extends CSSAnimationBase { get animationName() { return this[$name]; } }
   class CSSTransition extends CSSAnimationBase { get transitionProperty() { return this[$prop]; } }
   g.CSSAnimation = CSSAnimation; g.CSSTransition = CSSTransition;
+  // an entry's object, the one kept while it lasts (e: kind, name, idx, prop)
+  function cssObj(el, pw, e) {
+    const key = el[$h] + (pw ? "::" + pw : "") + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.serial);
+    let a = cssObjs.get(key);
+    if (!a) {
+      cssMaking = true;
+      try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
+      definePropertiesAll(a, { [$el]: { value: el }, [$pw]: { value: pw }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
+        [$idx]: { value: e.idx, writable: true }, [$serial]: { value: e.serial }, [$prop]: { value: e.prop }, [$fx]: { value: null, writable: true } });
+      if (cssObjs.size > 2000) { cssObjs.clear(); cssByName.clear(); }
+      cssObjs.set(key, a);
+      if (e.kind === "A") cssByName.set(el[$h] + (pw ? "::" + pw : "") + "|A|" + e.name, a);
+    }
+    if (e.kind === "A") a[$idx] = e.idx;
+    return a;
+  }
+  // an event's animation (CSS Transitions 2, CSS Animations 2: the
+  // event's animation member), when a script reads it: the object kept
+  // for it (an animation's last made by its name), else one made
+  const cssByName = new Map();
+  g[$cssEventAnim] = function (el, pw, type, name) {
+    const T = type.startsWith("transition"), base = el[$h] + (pw ? "::" + pw : "");
+    const kept = T ? cssObjs.get(base + "|T|" + name) : cssByName.get(base + "|A|" + name);
+    if (kept) return kept;
+    let e = T ? { kind: "T", prop: name } : cssEntries(el, pw).find(x => x.kind === "A" && x.name === name);
+    if (!e) e = { kind: "A", name, idx: 0, serial: "0" };
+    return cssObj(el, pw, e);
+  };
+  // (its end resolves an existing object's finished promise, its cancel
+  // rejects it: Web Animations' finished and cancel; none made for it)
+  g[$cssEventSettle] = function (el, pw, type, name) {
+    const base = el[$h] + (pw ? "::" + pw : "");
+    const a = type.startsWith("transition") ? cssObjs.get(base + "|T|" + name) : cssByName.get(base + "|A|" + name);
+    if (!a) return;
+    const f = a[$finished];
+    if (/end$/.test(type) && !f.done) { f.done = true; f.res(a); }
+    else if (/cancel$/.test(type)) {
+      if (!f.done) { f.done = true; f.rej(new g.DOMException("The animation was cancelled", "AbortError")); }
+      a[$finished] = deferred();
+    }
+    else if ((type === "transitionrun" || type === "animationstart") && f.done) a[$finished] = deferred();
+  };
   // an element's CSS transitions, then its CSS animations (their order in
   // animation-name), as objects kept while they last
-  function cssAnimationsOf(el) {
+  function cssAnimationsOf(el, pw = "") {
     const out = [];
-    for (const e of cssEntries(el)) {
+    for (const e of cssEntries(el, pw)) {
       if (e.kind === "A" && e.cancelled) continue;
-      const key = el[$h] + (e.kind === "T" ? "|T|" + e.prop : "|A|" + e.name + "|" + e.idx);
-      let a = cssObjs.get(key);
-      if (!a) {
-        cssMaking = true;
-        try { a = e.kind === "T" ? new CSSTransition() : new CSSAnimation(); } finally { cssMaking = false; }
-        definePropertiesAll(a, { [$el]: { value: el }, [$kind]: { value: e.kind }, [$name]: { value: e.name },
-          [$idx]: { value: e.idx }, [$prop]: { value: e.prop }, [$fx]: { value: null, writable: true } });
-        if (cssObjs.size > 2000) cssObjs.clear();
-        cssObjs.set(key, a);
-      }
+      // (ended by the styles' clock, which the timeline's frame time may
+      // trail: at its animationend, gone unless it fills forwards)
+      if (e.kind === "A" && e.ended && !/forwards|both/.test(e.fill)) continue;
+      const a = cssObj(el, pw, e);
       // (in effect: a finished one without a forwards fill is not)
       const t = a[$timingOf](e), lt = (e.kind === "A" && e.paused !== null ? e.paused : nowEpoch()) - e.start;
       const ct = computedTiming(t, lt, 1);
       if (ct.progress === null && ct.phase === "after") continue;
-      out.push(a);
+      out.push([a, e]);
     }
-    return out.sort((x, y) => (x[$kind] === y[$kind] ? 0 : x[$kind] === "T" ? -1 : 1));
+    // (transitions first, by their generation, then their property's name,
+    // as CSS Transitions 2 sorts them: those a style change made together
+    // share their start; then the animations, in animation-name's order)
+    return out.sort(([x, ex], [y, ey]) => x[$kind] !== y[$kind] ? (x[$kind] === "T" ? -1 : 1)
+                    : x[$kind] === "A" ? 0 : ex.start - ey.start || (ex.prop < ey.prop ? -1 : ex.prop > ey.prop ? 1 : 0))
+      .map(([a]) => a);
   }
   const allOf = (root, subtree) => {
     // (the styles first: what a script changed starts its animations)
     try { D("computed", root[$h], "animation-name"); } catch (e) {}
-    const els = subtree ? D("cssAnimated", root[$h]).map(h => one(D("node", h))).filter(Boolean) : [root];
+    // (with subtree, the pseudo-elements' too, "handle::before", in the
+    // owning elements' order: CSS Animations 2, Web Animations' subtree)
+    const els = subtree ? D("cssAnimated", root[$h]).map(s => { const [h, pw] = s.split("::"); return [one(D("node", h)), pw || ""]; })
+                            .filter(x => x[0]) : [[root, ""]];
     const out = [];
-    for (const el of els) out.push(...cssAnimationsOf(el));
+    for (const [el, pw] of els) out.push(...cssAnimationsOf(el, pw));
     return out.concat(animationsOf(root, subtree));
   };
   Element.prototype.getAnimations = function (options) { return allOf(this, !!(options && options.subtree)); };
@@ -14073,7 +14543,12 @@ let source = {js|
       if (!["text/html", "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(type))
         throw new TypeError("DOMParser: '" + type + "' is not a type it parses");
       const r = D("parseDocument", String(text), type);
-      return one(r);
+      const doc = one(r);
+      // (its details the parser made open: their toggle events, as the
+      // document's own; looked for only when the text has one)
+      if (detailsFound && doc && /<details/i.test(text))
+        for (const el of nodesOf(D("queryAll", doc[$h], "details[open]"))) detailsFound(el);
+      return doc;
     }
   };
   // ---- CSSOM: style sheets and their rules (§6). A sheet's rules are
@@ -15331,7 +15806,8 @@ let source = {js|
   Object.defineProperty(g, "event", { configurable: true, enumerable: true, get() { return g[$currentEvent]; }, set(v) {} });
   // Navigator (the HTML Standard's): the compatibility values every browser
   // gives (appCodeName, appName, appVersion, product, productSub; vendor
-  // may be ""), the language, the platform, no plugins; sendBeacon: a POST
+  // may be ""), the language, the platform, the PDF viewer's plugins
+  // (above: none without the PDF reader); sendBeacon: a POST
   // sent after this run, its answer unread
   // (Ariadne's User-Agent, its requests': loader.ml's user_agent; the
   // processor, uname's)
@@ -15350,6 +15826,7 @@ let source = {js|
     write() { return Promise.reject(new g.DOMException("clipboard.write: only text", "NotAllowedError")); },
     read() { return Promise.reject(new g.DOMException("clipboard.read: only text", "NotAllowedError")); },
   });
+  let pluginArray = null, mimeTypeArray = null;
   class Navigator {
     get clipboard() { return asyncClipboard; }
     get userAgent() { return uaOf()[0]; }
@@ -15371,7 +15848,7 @@ let source = {js|
     get hardwareConcurrency() { return 1; }
     get maxTouchPoints() { return 0; }
     get webdriver() { return false; }
-    get pdfViewerEnabled() { return false; }
+    get pdfViewerEnabled() { return pdfViewerSupported(); }
     get doNotTrack() { return null; }
     // the user's activation (the HTML Standard's): clicked ever, and lately
     // Media Capabilities (W3C): decoding, as mediad does it (in software:
@@ -15383,8 +15860,24 @@ let source = {js|
       Object.defineProperties(u, { hasBeenActive: { value: a[0] === "1", enumerable: true }, isActive: { value: a[1] === "1", enumerable: true } });
       return u;
     }
-    get plugins() { return makePluginArray([]); }
-    get mimeTypes() { return makeMimeTypeArray([]); }
+    // (one PluginArray, one MimeTypeArray a window; their named
+    // properties not enumerable: LegacyUnenumerableNamedProperties)
+    get plugins() {
+      if (!pluginArray) {
+        const ps = pdfObjects().plugins;
+        pluginArray = makePluginArray(ps);
+        ps.forEach(p => Object.defineProperty(pluginArray, p.name, { value: p, enumerable: false, configurable: true }));
+      }
+      return pluginArray;
+    }
+    get mimeTypes() {
+      if (!mimeTypeArray) {
+        const ts = pdfObjects().types;
+        mimeTypeArray = makeMimeTypeArray(ts);
+        ts.forEach(m => Object.defineProperty(mimeTypeArray, m.type, { value: m, enumerable: false, configurable: true }));
+      }
+      return mimeTypeArray;
+    }
     javaEnabled() { return false; }
     sendBeacon(url, data) {
       const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
@@ -15696,7 +16189,14 @@ let source = {js|
   // getComputedStyle: the cascade's computed values (the browser's)
   g.getComputedStyle = function (el, pseudo) {
     if (!isElementObject(el)) throw new TypeError("getComputedStyle: not an Element");
-    return declarationBlock({ [$computed]: el, [$readonly]: true });
+    // (CSSOM: a ::before's or ::after's style, :before and :after their
+    // old names; another that begins with a colon, one Ariadne has no style
+    // for or one that does not parse: an empty block; none, or another
+    // string: the element's)
+    const pe = pseudo === undefined || pseudo === null ? "" : String(pseudo).toLowerCase();
+    const which = pe === "::before" || pe === ":before" ? "before" : pe === "::after" || pe === ":after" ? "after" : "";
+    if (!which && pe.startsWith(":")) return declarationBlock({ [$readonly]: true });
+    return declarationBlock({ [$computed]: el, [$readonly]: true, [$pseudo]: which });
   };
   g.CSSStyleDeclaration = CSSStyleDeclaration;
   // matchMedia: a MediaQueryList, its query evaluated by the cascade's own
@@ -15820,14 +16320,51 @@ let source = {js|
   // allow-modals, not even logged)
   g.alert = m => { if (!sandboxed("modals")) console.log("alert: " + m); };
   g.confirm = () => false; g.prompt = () => null;
+  // (options: what is not given stays; behavior, CSSOM View's: smooth, or
+  // auto with the root's scroll-behavior smooth, in a few steps over a
+  // fifth of a second as an element's (elementScroll); given up when the
+  // page moved meanwhile otherwise, the user's wheel or keys)
+  let windowSmooth = null;
   g.scrollTo = g.scroll = function (x, y) {
-    // (options: what is not given stays)
-    if (typeof x === "object" && x) { const v = view(); y = x.top === undefined ? v.sy : x.top; x = x.left === undefined ? v.sx : x.left; }
-    D("scrollTo", String(Math.round(+x || 0)), String(Math.round(+y || 0)));
+    let behavior;
+    if (typeof x === "object" && x) {
+      const v = view(); behavior = x.behavior;
+      y = x.top === undefined ? v.sy : x.top; x = x.left === undefined ? v.sx : x.left;
+    }
+    const l = Math.round(+x || 0), t = Math.round(+y || 0);
+    const v0 = view(), going = windowSmooth;
+    const root = g.document && g.document.documentElement;
+    const smooth = (going || l !== v0.sx || t !== v0.sy)
+      && (behavior === "smooth" || (behavior !== "instant" && !!root && D("computed", root[$h], "scroll-behavior")[0] === "smooth"));
+    if (smooth && going && going.l === l && going.t === t) return;
+    windowSmooth = null;
+    if (!smooth || (l === v0.sx && t === v0.sy)) { D("scrollTo", String(l), String(t)); return; }
+    const turn = { l, t }, steps = 5;
+    let k = 0, at = v0;
+    windowSmooth = turn;
+    const step = () => {
+      if (windowSmooth !== turn) return;
+      const v = view();
+      if (v.sx !== at.sx || v.sy !== at.sy) { windowSmooth = null; return; }
+      const p = ++k / steps, e = 1 - (1 - p) * (1 - p);
+      if (k < steps) {
+        D("scrollTo", String(Math.round(v0.sx + (l - v0.sx) * e)), String(Math.round(v0.sy + (t - v0.sy) * e)));
+        at = view();
+        g.setTimeout(step, 40);
+      } else {
+        windowSmooth = null;
+        D("scrollTo", String(l), String(t));
+      }
+    };
+    g.setTimeout(step, 0);
   };
   g.scrollBy = function (dx, dy) {
-    if (typeof dx === "object" && dx) { dy = dx.top; dx = dx.left; }
-    const v = view(); g.scrollTo(v.sx + (+dx || 0), v.sy + (+dy || 0));
+    const v = view();
+    if (typeof dx === "object" && dx) {
+      g.scrollTo({ left: v.sx + (+dx.left || 0), top: v.sy + (+dx.top || 0), behavior: dx.behavior });
+      return;
+    }
+    g.scrollTo(v.sx + (+dx || 0), v.sy + (+dy || 0));
   };
   g[$readyState] = "loading";
 
@@ -15886,10 +16423,24 @@ let source = {js|
     let here = new URL(url);
     const uuid = () => g.crypto && g.crypto.randomUUID ? g.crypto.randomUUID()
       : Math.random().toString(16).slice(2) + Date.now().toString(16);
-    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false });
+    // (scroll: the viewport's position when the entry was left, put back
+    // when it is traversed to unless its scrollRestoration is "manual")
+    const newEntry = (u, state, navState, key) => ({ url: u.href, state, navState, key: key || uuid(), id: uuid(), obj: null, gone: false,
+      scroll: null, scrollMode: "auto" });
+    const keepScroll = e => { e.scroll = [g.scrollX || 0, g.scrollY || 0]; };
     const entries = [newEntry(here, null, undefined)];
     let at = 0;
-    const sameOrigin = u => u.origin === here.origin || (here.origin === "null" && u.href.split("#")[0] === here.href.split("#")[0]);
+    // can the document's URL be rewritten to [u] (the HTML Standard's "can have its URL
+    // rewritten"): the same scheme, user, password, host and port; then
+    // any path, query and fragment for http(s), any query and fragment for
+    // file, only the fragment otherwise
+    const canRewrite = u => {
+      if (u.protocol !== here.protocol || u.username !== here.username || u.password !== here.password
+          || u.host !== here.host) return false;
+      if (u.protocol === "http:" || u.protocol === "https:") return true;
+      if (u.pathname !== here.pathname) return false;
+      return u.protocol === "file:" || u.search === here.search;
+    };
     // (StructuredSerializeForStorage: a copy kept; the caller's errors its own)
     const serialize = v => v === undefined ? undefined : g.structuredClone(v);
     const deferred = () => { let res, rej; const p = new Promise((a, b) => { res = a; rej = b; }); p.catch(() => {}); return { p, res, rej }; };
@@ -15986,10 +16537,19 @@ let source = {js|
       }
     }
     // (after an intercepted navigation: to the destination's fragment, or
-    // the top for push and replace, as a load would; a traversal or a
-    // reload: where it was, so nothing)
+    // the top for push and replace, as a load would; a traversal: its
+    // entry's scroll restored; a reload: where it was, so nothing)
     const scrollFor = n => {
       n.scrolled = true;
+      // (a traversal: the scroll its entry had, kept when it was left)
+      // (not if the document was scrolled meanwhile: the HTML Standard's
+      // "has been scrolled", by the page's handler or the user)
+      const r = n.restore;
+      if (r) {
+        const moved = n.scrollAt && (g.scrollX !== n.scrollAt[0] || g.scrollY !== n.scrollAt[1]);
+        if (!moved && r.scrollMode === "auto" && r.scroll) g.scrollTo(r.scroll[0], r.scroll[1]);
+        return;
+      }
       if (n.navigationType === "traverse" || n.navigationType === "reload") return;
       scrollToFragment(new URL(n.destination.url));
     };
@@ -16054,7 +16614,7 @@ let source = {js|
     function fireNavigate(o) {
       abortOngoing(new g.DOMException("a new navigation began", "AbortError"));
       const u = o.url, sameDoc = !!o.sameDocument;
-      const rewritable = sameOrigin(u) && !(u.protocol !== here.protocol);
+      const rewritable = canRewrite(u);
       const canIntercept = rewritable && (o.type !== "traverse" || sameDoc);
       const cancelable = o.type !== "traverse" || sameDoc;
       const hashChange = sameDoc && o.type !== "traverse" && u.href.split("#")[0] === here.href.split("#")[0] && u.hash !== here.hash && u.href.includes("#");
@@ -16145,15 +16705,19 @@ let source = {js|
       const ns = navState !== undefined ? navState : cur.navState;
       if (push) {
         dispose(entries.splice(at + 1));
-        entries.push(newEntry(u, keepState ? cur.state : state, ns));
+        keepScroll(cur);
+        const e = newEntry(u, keepState ? cur.state : state, ns);
+        e.scrollMode = cur.scrollMode;
+        entries.push(e);
         at = entries.length - 1;
       } else {
         const e = newEntry(u, keepState ? cur.state : state, ns, cur.key);
+        e.scrollMode = cur.scrollMode;
         entries[at] = e;
         dispose([cur]);
       }
       here = u;
-      D("urlChanged", here.href);
+      D("urlChanged", here.href, String(at), String(entries.length), push ? "push" : "replace");
       entryChanged(type, from);
     };
     // navigate to [u] (7.4.2): [how] push or replace; [userInitiated],
@@ -16255,24 +16819,31 @@ let source = {js|
     // them); back, forward, go traverse among the entries (popstate)
     const setEntry = (url, state, push) => {
       const u = url === undefined || url === null ? here : new URL(String(url), (g.document && g.document.baseURI) || here.href);
-      if (!sameOrigin(u)) throw new g.DOMException("history: another origin's URL", "SecurityError");
+      if (!canRewrite(u)) throw new g.DOMException("history: a URL this document's cannot be rewritten to", "SecurityError");
       const clone = state === undefined ? null : g.structuredClone(state);
       fireNavigate({ type: push ? "push" : "replace", url: u, sameDocument: true,
         commit: () => updateEntry(u, { push, state: clone, type: push ? "push" : "replace" }) });
     };
     // a traversal to entries[to] (7.4.6): navigate (cancelable, these
     // being same-document), then the entry current, popstate, hashchange
-    const traverseTo = (to, tracker) => {
+    const traverseTo = (to, tracker, userInitiated) => {
       const target = entries[to], cur = entries[at];
       const dest = { url: target.url, key: target.key, id: target.id, index: to, sameDocument: true, navState: target.navState };
       const r = fireNavigate({ type: "traverse", url: new URL(target.url), sameDocument: true, destination: dest, tracker,
-        info: tracker && tracker.info,
+        info: tracker && tracker.info, userInitiated,
         commit: () => {
           const from = entryObj(cur), old = here.href;
+          keepScroll(cur);
           at = to; here = new URL(target.url);
-          D("urlChanged", here.href);
+          D("urlChanged", here.href, String(at), String(entries.length), "traverse");
           entryChanged("traverse", from);
           fireAt(g, new PopStateEvent("popstate", { state: target.state }));
+          // (its persisted state restored: the scroll, after popstate; a
+          // traversal a navigate handler intercepted: as its scroll option
+          // has it, after its handlers, or by event.scroll(), scrollFor)
+          const n = ongoing && ongoing.ev ? ongoing.ev[$n] : null;
+          if (n && n.intercepted) { n.restore = target; n.scrollAt = [g.scrollX, g.scrollY]; }
+          else if (target.scrollMode === "auto" && target.scroll) g.scrollTo(target.scroll[0], target.scroll[1]);
           if (old.split("#")[1] !== target.url.split("#")[1]) fireAt(g, new HashChangeEvent("hashchange", { oldURL: old, newURL: target.url }));
         } });
       return r;
@@ -16283,6 +16854,7 @@ let source = {js|
     const historyOps = {
       length: () => entries.length,
       state: () => entries[at].state,
+      scrollMode: v => { if (v !== undefined) entries[at].scrollMode = v; return entries[at].scrollMode; },
       set: (url, state, push) => setEntry(url, state, push),
       go: n => {
         n = Math.trunc(Number(n) || 0);
@@ -16291,6 +16863,13 @@ let source = {js|
         if (to < 0 || to >= entries.length) return;
         g.setTimeout(() => traverseTo(to, null), 0);
       } };
+    // the user's Back or Forward (Ariadne's buttons) among this document's
+    // own entries, before the tab's documents (the joint session history,
+    // 7.4.6: a traversal the user began, navigate's userInitiated)
+    g[$userTraverse] = n => {
+      const to = at + n;
+      if (to >= 0 && to < entries.length) traverseTo(to, null, true);
+    };
     const historyOf = h => {
       const o = h !== null && (typeof h === "object" || typeof h === "function") ? h[$historyOps] : undefined;
       if (!o) throw new TypeError("Illegal invocation");
@@ -16300,7 +16879,13 @@ let source = {js|
       constructor() { if (!internal) throw new TypeError("Illegal constructor"); }
       get length() { return historyOf(this).length(); }
       get state() { return historyOf(this).state(); }
-      get scrollRestoration() { historyOf(this); return "auto"; } set scrollRestoration(v) { historyOf(this); }
+      get scrollRestoration() { return historyOf(this).scrollMode(); }
+      set scrollRestoration(v) {
+        const o = historyOf(this);
+        v = String(v);
+        // (ScrollRestoration: "auto" or "manual"; another value ignored)
+        if (v === "auto" || v === "manual") o.scrollMode(v);
+      }
       pushState(state, title, url) { historyOf(this).set(url, state, true); }
       replaceState(state, title, url) { historyOf(this).set(url, state, false); }
       go(n) { historyOf(this).go(n); }
@@ -16651,6 +17236,57 @@ let source = {js|
     }
   };
   const isShowing = el => { prunePopovers(); return openPopovers.includes(el); };
+  // ---- details (the HTML Standard's 4.11.1): a change of its open
+  // attribute queues a toggle event (ToggleEvent, its old and new state;
+  // one queued before cancelled, its old state kept: the details toggle
+  // task tracker); one opened closes the others of its name group (the
+  // details elements of its tree with the same name); one given a name, or
+  // put in a tree, open while another of its group is, is closed
+  const detailsTasks = new WeakMap(), detailsKnown = new WeakSet();
+  const queueDetailsToggle = (el, oldState, newState) => {
+    const prev = detailsTasks.get(el);
+    if (prev) { oldState = prev.oldState; prev.cancelled = true; }
+    const t = { oldState, cancelled: false };
+    detailsTasks.set(el, t);
+    g.setTimeout(() => {
+      if (t.cancelled) return;
+      detailsTasks.delete(el);
+      el.dispatchEvent(uaEvent(new ToggleEvent("toggle", { oldState, newState })));
+    }, 0);
+  };
+  const detailsGroup = el => {
+    const nm = el.getAttribute("name");
+    if (!nm) return [];
+    const root = el.getRootNode();
+    const all = nodesOf(D("queryAll", root[$h], "details[name]"));
+    if (root.nodeType === 1 && root.localName === "details" && root.namespaceURI === XHTML_NS) all.unshift(root);
+    return all.filter(d => d !== el && d.namespaceURI === XHTML_NS && d.getAttribute("name") === nm);
+  };
+  const closeIfGrouped = el => {
+    if (el.hasAttribute("open") && detailsGroup(el).some(d => d.hasAttribute("open"))) el.removeAttribute("open");
+  };
+  detailsHook = (op, a, el) => {
+    if (el.namespaceURI !== XHTML_NS) return null;
+    const ns = op.endsWith("NS");
+    if (ns && a[1] !== "" && a[1] != null) return null;
+    const local = ns ? String(op === "removeAttrNS" ? a[2] : String(a[2]).replace(/^[^:]*:/, "")) : String(a[1]).toLowerCase();
+    if (local !== "open" && local !== "name") return null;
+    const was = el.hasAttribute("open");
+    return () => {
+      const now = el.hasAttribute("open");
+      if (local === "name") { if (now) closeIfGrouped(el); return; }
+      if (was === now) return;
+      detailsKnown.add(el);
+      queueDetailsToggle(el, was ? "open" : "closed", now ? "open" : "closed");
+      if (now) for (const d of detailsGroup(el)) if (d.hasAttribute("open")) d.removeAttribute("open");
+    };
+  };
+  detailsFound = el => {
+    if (detailsKnown.has(el) || el.namespaceURI !== XHTML_NS) return;
+    detailsKnown.add(el);
+    queueDetailsToggle(el, "closed", "open");
+    closeIfGrouped(el);
+  };
   const queueToggle = (el, oldState, newState, source) => {
     if (el[$toggleQueued]) { el[$toggleQueued].newState = newState; el[$toggleQueued].source = source || null; return; }
     const t = { oldState, newState, source: source || null };
@@ -17259,6 +17895,8 @@ let source = {js|
                                        pointerType: "mouse", isPrimary: true, pointerId: 1 });
     else if (what === "input") ev = new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" });
     else if (what === "submit") ev = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+    // (a file input's files chosen: input, a plain Event)
+    else if (what === "fileInput") ev = new Event("input", { bubbles: true, composed: true });
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;
@@ -17498,78 +18136,106 @@ let source = {js|
     if (text) clipboardWrite(text);
     if (type === "cut" && text && did) did();
   }
-  // a text control's keys in a frame (the window types into the top page's
-  // fields itself, not a frame's): the text at its selection, Backspace and
-  // Delete, Enter in a textarea, the caret moved; beforeinput and input
-  // (CodeMirror's hidden textarea, in CryptPad's frame)
+  // a text control's keys (the page's and its frames'; a page without
+  // scripts: the window's own, the same): the text at its selection,
+  // Backspace and Delete (with Ctrl a word), Enter in a textarea; the
+  // caret moved by arrows, Home and End (with Ctrl by words, to the ends),
+  // with Shift the selection's focus; Ctrl+A, C, X, V, the clipboard's
+  // events; beforeinput and input. Up and Down in a textarea: the window's
+  // (it knows the rows). The selection is the one the window draws
+  // (Nodes.field_sel). CodeMirror's hidden textarea, in CryptPad's frame
   const textTypes = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
   const isTextControl = el => el && el.nodeType === 1 && el.namespaceURI === XHTML_NS
     && (el.localName === "textarea" || (el.localName === "input" && textTypes.has(el.type)))
     && !el.disabled && !el.readOnly;
+  const wordChar = ch => /[\p{L}\p{N}_]/u.test(ch);
   function controlKey(el, key, mods) {
-    const v = el.value, s = el.selectionStart ?? v.length, e = el.selectionEnd ?? s;
-    // (Ctrl+A, C, X, V: all selected, the clipboard's events and actions)
-    if (mods.includes("c") && !mods.includes("a") && !mods.includes("m")) {
-      const k = key.toLowerCase();
+    const v = selValue(el), c = selOf(el), s = c.s, e = c.e;
+    const back = c.d === "backward", anchor = back ? e : s, focus = back ? s : e;
+    const ctrl = mods.includes("c"), shift = mods.includes("s");
+    if (mods.includes("a") || mods.includes("m")) return false;
+    const textarea = el.localName === "textarea";
+    const prev = i => i <= 0 ? 0 : i - (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? 2 : 1);
+    const next = i => i >= v.length ? v.length : i + (/[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] || "") ? 2 : 1);
+    // (a word's start before i, a word's end after it)
+    const wordBack = i => { while (i > 0 && !wordChar(v[i - 1])) i--; while (i > 0 && wordChar(v[i - 1])) i--; return i; };
+    const wordOn = i => { while (i < v.length && !wordChar(v[i])) i++; while (i < v.length && wordChar(v[i])) i++; return i; };
+    const lineStart = i => textarea ? v.lastIndexOf("\n", i - 1) + 1 : 0;
+    const lineEnd = i => { const j = textarea ? v.indexOf("\n", i) : -1; return j < 0 ? v.length : j; };
+    const select = (a, f) => setSelection(el, Math.min(a, f), Math.max(a, f), f < a ? "backward" : f > a ? "forward" : "none", true);
+    const fire = (type, inputType, data) => {
+      const ev = new InputEvent(type, { bubbles: true, cancelable: type === "beforeinput", composed: true, inputType, data: data === undefined ? null : data });
+      ev[$byUser] = true;
+      return el.dispatchEvent(ev);
+    };
+    // an edit (Input Events 2): beforeinput, which may cancel it; the text
+    // at the selection replaced (none selected: [range] of the value, a
+    // deletion's, from the caret); input. (A listener that changed the
+    // value or the selection: the edit where they are then)
+    const edit = (inputType, data, text, range) => {
+      if (!fire("beforeinput", inputType, data)) return;
+      const v = selValue(el), c = selOf(el);
+      let [from, to] = c.s !== c.e || !range ? [c.s, c.e] : range(c.s);
+      from = Math.max(0, Math.min(from, v.length)); to = Math.max(from, Math.min(to, v.length));
+      D("setFieldText", el[$h], v.slice(0, from) + text + v.slice(to));
+      const at = Math.min(from + text.length, selValue(el).length);
+      setSelection(el, at, at, "none", true);
+      el[$userEdited] = true;
+      fire("input", inputType, data);
+    };
+    if (ctrl) {
+      const k = key.length === 1 ? key.toLowerCase() : key;
       const secret = el.localName === "input" && el.type === "password";
-      if (k === "a") { el.setSelectionRange(0, v.length); return true; }
+      if (k === "a") { setSelection(el, 0, v.length, "none", true); return true; }
       if (k === "c" || k === "x") {
-        copyOut(el, k === "c" ? "copy" : "cut", secret ? "" : v.slice(s, e), () => {
-          if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "deleteByCut" }))) {
-            el.setRangeText("", s, e, "end");
-            el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteByCut" }));
-          }
-        });
+        copyOut(el, k === "c" ? "copy" : "cut", secret ? "" : v.slice(s, e), () => edit("deleteByCut", null, ""));
         return true;
       }
       if (k === "v") {
         let text = clipboardRead();
         const { ok } = clipboardEvent(el, "paste", text);
-        if (!ok) return true;
-        if (el.localName === "input") text = text.replace(/[\r\n]+/g, " ");
-        if (el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertFromPaste", data: text }))) {
-          el.setRangeText(text, s, e, "end");
-          el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertFromPaste", data: text }));
-        }
+        if (!ok || !text) return true;
+        if (!textarea) text = text.replace(/[\r\n]+/g, " ");
+        edit("insertFromPaste", text, text);
         return true;
       }
-      return false;
-    }
-    if (mods.includes("c") || mods.includes("a") || mods.includes("m")) return false;
-    // (Shift with an arrow, Home, End: the selection's focus moved, its
-    // anchor kept)
-    if (mods.includes("s") && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) {
-      const back = el.selectionDirection === "backward";
-      const anchor = back ? e : s, focus = back ? s : e;
-      let f = focus;
-      if (key === "ArrowLeft") f = Math.max(0, focus - (focus >= 2 && /[\uDC00-\uDFFF]/.test(v[focus - 1]) ? 2 : 1));
-      else if (key === "ArrowRight") f = Math.min(v.length, focus + (/[\uD800-\uDBFF]/.test(v[focus]) ? 2 : 1));
-      else if (key === "Home") f = el.localName === "textarea" ? v.lastIndexOf("\n", focus - 1) + 1 : 0;
-      else { f = el.localName === "textarea" ? v.indexOf("\n", focus) : -1; if (f < 0) f = v.length; }
-      el.setSelectionRange(Math.min(anchor, f), Math.max(anchor, f), f < anchor ? "backward" : "forward");
+      if (k === "Backspace") { edit("deleteWordBackward", null, "", i => [wordBack(i), i]); return true; }
+      if (k === "Delete") { edit("deleteWordForward", null, "", i => [i, wordOn(i)]); return true; }
+      const to = k === "ArrowLeft" ? wordBack(focus) : k === "ArrowRight" ? wordOn(focus)
+        : k === "Home" ? 0 : k === "End" ? v.length : null;
+      if (to === null) return false;
+      if (shift) select(anchor, to); else select(to, to);
       return true;
     }
-    const edit = (inputType, data, text, from, to, caret) => {
-      if (!el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }))) return;
-      el.setRangeText(text, from, to, "end");
-      if (caret !== undefined) el.setSelectionRange(caret, caret);
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType, data }));
-    };
-    const prev = i => i - (i >= 2 && /[\uDC00-\uDFFF]/.test(v[i - 1]) && /[\uD800-\uDBFF]/.test(v[i - 2]) ? 2 : 1);
-    const next = i => i + (/[\uD800-\uDBFF]/.test(v[i]) && /[\uDC00-\uDFFF]/.test(v[i + 1] || "") ? 2 : 1);
-    if ([...key].length === 1) { edit("insertText", key, key, s, e); return true; }
-    if (key === "Enter") { if (el.localName !== "textarea") return false; edit("insertLineBreak", null, "\n", s, e); return true; }
-    if (key === "Backspace") { if (s !== e) edit("deleteContentBackward", null, "", s, e); else if (s > 0) edit("deleteContentBackward", null, "", prev(s), s); return true; }
-    if (key === "Delete") { if (s !== e) edit("deleteContentForward", null, "", s, e); else if (s < v.length) edit("deleteContentForward", null, "", s, next(s)); return true; }
-    if (key === "ArrowLeft") { const c = s !== e ? s : Math.max(0, prev(s)); el.setSelectionRange(c, c); return true; }
-    if (key === "ArrowRight") { const c = s !== e ? e : Math.min(v.length, next(e)); el.setSelectionRange(c, c); return true; }
-    if (key === "Home") { const c = el.localName === "textarea" ? v.lastIndexOf("\n", s - 1) + 1 : 0; el.setSelectionRange(c, c); return true; }
-    if (key === "End") { let c = el.localName === "textarea" ? v.indexOf("\n", e) : -1; if (c < 0) c = v.length; el.setSelectionRange(c, c); return true; }
-    return false;
+    if ([...key].length === 1) { edit("insertText", key, key); return true; }
+    if (key === "Enter") { if (!textarea) return false; edit("insertLineBreak", null, "\n"); return true; }
+    if (key === "Backspace") { edit("deleteContentBackward", null, "", i => [prev(i), i]); return true; }
+    if (key === "Delete") { edit("deleteContentForward", null, "", i => [i, next(i)]); return true; }
+    // (a number input's arrows: a step, input and change)
+    if (el.type === "number" && el.localName === "input" && (key === "ArrowUp" || key === "ArrowDown")) {
+      const old = el.value;
+      try { if (key === "ArrowUp") el.stepUp(); else el.stepDown(); } catch (x) { return true; }
+      if (el.value !== old) {
+        el[$userEdited] = true;
+        fire("input", "insertReplacementText");
+        const ev = new Event("change", { bubbles: true }); ev[$byUser] = true; el.dispatchEvent(ev);
+      }
+      return true;
+    }
+    let to;
+    if (key === "ArrowLeft") to = shift ? prev(focus) : s !== e ? s : prev(s);
+    else if (key === "ArrowRight") to = shift ? next(focus) : s !== e ? e : next(e);
+    else if (key === "Home") to = lineStart(focus);
+    else if (key === "End") to = lineEnd(focus);
+    else if (!textarea && key === "ArrowUp") to = 0;
+    else if (!textarea && key === "ArrowDown") to = v.length;
+    else return false;
+    if (shift) select(anchor, to); else select(to, to);
+    return true;
   }
   // the default action of a key in an editing host (keydown not canceled)
   g[$editKey] = function (target, key, mods) {
-    if (g.parent !== g && isTextControl(target)) return controlKey(target, key, mods);
+    if (isTextControl(target)) return controlKey(target, key, mods);
     const host = editingHost(target);
     if (!host) return false;
     g[$editingUsed]();
@@ -17651,15 +18317,21 @@ let source = {js|
   // ---- the user's pointer and keys as the page's events (UI Events,
   // Pointer Events 3): what Ariadne's window saw in a frame; each returns
   // "1" when the page prevented its default action ----
-  const pointer = { over: null, capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
+  const pointer = { over: null, overChain: [], capture: null, suppressMouse: false, lastX: 0, lastY: 0, editDrag: null };
   const userDispatch = (target, ev) => { ev[$byUser] = true; return target.dispatchEvent(ev); };
   const ancestorsOf = n => { const out = []; for (let x = n; x; x = x.parentNode || (x.host || null)) if (x.nodeType === 1) out.push(x); return out; };
   // the hover's change (UI Events 4.3.3): out and leave from the old,
   // over and enter on the new (enter/leave: each element entered or left,
   // not bubbling)
   function hoverTo(next, base) {
-    const prev = pointer.over;
-    if (prev === next) return;
+    let prev = pointer.over;
+    // (the element hovered taken out of the document meanwhile: the hover
+    // on its nearest ancestor still in it, as they were when it was
+    // hovered; its out and leave events theirs when the pointer goes on,
+    // as browsers do after a removal: a page re-rendering what the pointer
+    // is over heard otherwise of no leaving, mynos-3a9g.143)
+    if (prev && !prev.isConnected) prev = (pointer.overChain || []).find(a => a.isConnected) || null;
+    if (prev === next) { pointer.over = next; return; }
     const prevChain = prev && prev.isConnected ? ancestorsOf(prev) : [];
     const nextChain = next ? ancestorsOf(next) : [];
     if (prev && prev.isConnected) {
@@ -17670,7 +18342,7 @@ let source = {js|
         userDispatch(a, new MouseEvent("mouseleave", { ...base, bubbles: false, cancelable: false, relatedTarget: next }));
       }
     }
-    pointer.over = next;
+    pointer.over = next; pointer.overChain = nextChain;
     if (next) {
       userDispatch(next, new PointerEvent("pointerover", { ...base, relatedTarget: prev }));
       userDispatch(next, new MouseEvent("mouseover", { ...base, relatedTarget: prev }));
@@ -19286,7 +19958,25 @@ let url_polyfill = {js|
               query: 20, fragment: 21 };
   // the basic URL parser: a record, or null (failure); with [url] and
   // [override], the setters' (true/false: done or not)
+  // a URL that is a scheme not special, ":", then printable ASCII with no
+  // "/" first and no space, "?" nor "#": an opaque path, nothing in it to
+  // trim, remove or encode; the states below make the same record a
+  // character at a time (code points listed, the run scanned, checked for
+  // encoding): YouTube's page data as data:application/json;base64 URLs,
+  // 82 and 350 KB, 0.73 s of each load on AArch64
+  const OPAQUE_FAST = /^([A-Za-z][A-Za-z0-9+.\-]*):[\x21\x22\x24-\x2E\x30-\x3E\x40-\x7E][\x21\x22\x24-\x3E\x40-\x7E]*$/;
   function basicParse(input, base, url, override) {
+    if (!url && !override && input.length > 64) {
+      const m = OPAQUE_FAST.exec(input);
+      if (m) {
+        const scheme = m[1].toLowerCase();
+        if (!isSpecialScheme(scheme)) {
+          const u = newRecord();
+          u.scheme = scheme; u.path = input.slice(m[1].length + 1); u.opaque = true;
+          return u;
+        }
+      }
+    }
     if (!url) {
       url = newRecord();
       input = input.replace(/^[\u0000- ]+|[\u0000- ]+$/g, "");

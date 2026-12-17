@@ -29,8 +29,10 @@ type output = {
   messages : string list;              (** what [display] printed *)
 }
 
-val assemble : ?file:string -> string -> output
-(** [assemble ~file text]: [file] names the source in errors. *)
+val assemble : ?file:string -> ?lax:bool -> string -> output
+(** [assemble ~file text]: [file] names the source in errors. [~lax]: a
+    word out of range wraps, not an error (a pass that only measures:
+    its labels' places). *)
 
 val sym_file : (string * int) list -> string
 (** The symbols as sjasmplus writes them: [name: EQU 0x0000ABCD]. *)

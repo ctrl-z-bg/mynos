@@ -26,7 +26,7 @@ type simple =
   | Is of complex list                     (* :is :matches :any *)
   | Where of complex list
   | Has of (combinator * complex) list
-  | Empty | Link | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
+  | Empty | Link | Any_link | Visited | Checked | Disabled | Enabled | Defined | Focus | Focus_within | Focus_visible
   | Hover                     (* the element under the pointer or its ancestor (Nodes.hovered) *)
   | Popover_open
   | Modal                     (* a dialog shown modal (Nodes.dialog_modal) *)
@@ -148,7 +148,7 @@ and pseudo_class = function
   | "first-child" -> First_child | "last-child" -> Last_child | "only-child" -> Only_child
   | "first-of-type" -> First_of_type | "last-of-type" -> Last_of_type | "only-of-type" -> Only_of_type
   | "empty" -> Empty
-  | "link" | "any-link" -> Link
+  | "link" -> Link | "any-link" -> Any_link | "visited" -> Visited
   | "checked" -> Checked
   | "disabled" -> Disabled | "enabled" -> Enabled
   | "defined" -> Defined
@@ -156,7 +156,7 @@ and pseudo_class = function
   | "scope" -> Scope
   | "host" -> Host None
   | "hover" -> Hover
-  | "active" | "visited" | "target"
+  | "active" | "target"
   | "target-within" | "placeholder-shown" | "autofill" | "invalid" | "valid" | "user-invalid"
   | "user-valid" | "required" | "optional" | "read-only" | "read-write" | "indeterminate" -> Never
   | "popover-open" -> Popover_open
@@ -240,6 +240,38 @@ let key (c : complex) =
       | Some k -> k
       | None -> K_any
 
+(* the keys the cascade files a rule by (Style.build_index): Selector.key's,
+   and for a subject with no id, class or type, an attribute's name it
+   needs; else those of an :is() or :where() in it whose every selector's
+   subject has one (the rule may match an element that has one of them
+   alone). [] (any element): none such, a :not(), :has(), a state's
+   pseudo-class, a structural one, * alone; or an :is() of none *)
+type ikey = I_id of string | I_class of string | I_tag of string | I_attr of string
+
+let rec compound_keys (comp : simple list) =
+  match List.find_map (function Id i -> Some (I_id i) | _ -> None) comp with
+  | Some k -> [ k ]
+  | None ->
+    match List.find_map (function Class cl -> Some (I_class cl) | _ -> None) comp with
+    | Some k -> [ k ]
+    | None ->
+      match List.find_map (function Type t -> Some (I_tag t) | _ -> None) comp with
+      | Some k -> [ k ]
+      | None ->
+        match List.find_map (function Attr (a, _, _, _) -> Some (I_attr a) | _ -> None) comp with
+        | Some k -> [ k ]
+        | None ->
+          (* (each :is() or :where() tried: the first whose every branch is keyed) *)
+          let branches l =
+            let ks = List.map (fun (c : complex) -> compound_keys c.comps.(Array.length c.comps - 1)) l in
+            if l <> [] && List.for_all (fun k -> k <> []) ks then Some (List.sort_uniq compare (List.concat ks)) else None in
+          Option.value ~default:[] (List.find_map (function Is l | Where l -> branches l | _ -> None) comp)
+
+let index_keys (c : complex) = compound_keys c.comps.(Array.length c.comps - 1)
+
+(* the keys as the invalidation sets name them: "i:", "c:", "t:", "a:" *)
+let key_name = function I_id k -> "i:" ^ k | I_class k -> "c:" ^ k | I_tag t -> "t:" ^ t | I_attr a -> "a:" ^ a
+
 (* the ancestor filter's keys: the tags, classes and ids that an element's
    ancestors must have for the selector to match it ("#id", ".class",
    "tag"); taken from the compounds joined to the right by a descendant or
@@ -257,7 +289,20 @@ let rec uses_has (c : complex) =
    the keys of what it looks for, its argument's subjects (None: its match
    may change otherwise than by such an element in a change's subtree: a
    sibling combinator, a structural pseudo-class, a subject without keys,
-   a :has() within). Style's rechecks of a change's ancestors *)
+   a :has() within). Style's rechecks of a change's ancestors; and the
+   elements a flipped one restyles, beside its anchor itself: in a
+   compound before a combinator (.a:has(.on) .z), the anchor's subtree or
+   its later siblings', those the rule's subject may be *)
+type has_use = {
+  h_anchor : string list option;   (* its anchor's keys (None: any element) *)
+  h_arg : string list option;      (* its argument's subjects' keys (None: any change may flip it) *)
+  h_sib : bool;                    (* its anchor may be an earlier sibling of a change's ancestor or of the change *)
+  h_ctx : string list;             (* the keys its anchor's ancestors must have (the compounds before it, joined to it by descendant or child combinators) *)
+  h_where : int;                   (* what its match restyles: 1 the anchor, 2 its subtree, 4 its later siblings and theirs, 8 its parent's subtree *)
+  h_reads : string list option;    (* the keys its argument reads anywhere ("a:" an attribute's name; None: it may read more, a state, a place) *)
+  h_targets : (string, unit) Hashtbl.t option; (* the rule's subject's keys (index_keys, one of them needed; None: any element) *)
+}
+
 let has_uses (c : complex) =
   let keys comp = List.filter_map (function
       | Class k -> Some ("c:" ^ k) | Id k -> Some ("i:" ^ k) | Type t -> Some ("t:" ^ t) | _ -> None) comp in
@@ -274,24 +319,75 @@ let has_uses (c : complex) =
       let ks = List.map (fun (_, (x : complex)) -> keys x.comps.(Array.length x.comps - 1)) l in
       if List.exists (fun k -> k = []) ks then None else Some (List.concat ks)
     else None in
+  (* (every key an argument reads, in any of its compounds: a class, id,
+     type or attribute name changed elsewhere does not change its match;
+     nor do :hover's, the focus' (their own changes, Style's), the tree's
+     places (an insertion's walk). None: one whose match may hang on an
+     attribute otherwise (:checked, :disabled, :link...) or a :has()) *)
+  let reads l =
+    let exception Any in
+    let rec simple = function
+      | Class k -> [ "c:" ^ k ] | Id k -> [ "i:" ^ k ] | Type t -> [ "t:" ^ t ] | Attr (a, _, _, _) -> [ "a:" ^ a ]
+      | Universal | Root | First_child | Last_child | Only_child | First_of_type | Last_of_type | Only_of_type
+      | Nth_child (_, _, None, _) | Nth_of_type _ | Empty | Hover | Never
+      | Anchor | Pseudo_element _ -> []
+      (* (the focus as the attributes Dom_api's setFocus tells, features') *)
+      | Focus | Focus_visible -> [ "a::focus" ] | Focus_within -> [ "a::focus-within" ]
+      | Not l | Is l | Where l | Nth_child (_, _, Some l, _) -> List.concat_map complex l
+      | _ -> raise Any
+    and complex (x : complex) = List.concat_map (List.concat_map simple) (Array.to_list x.comps) in
+    try Some (List.sort_uniq compare (List.concat_map (fun (_, x) -> complex x) l)) with Any -> None in
   let out = ref [] in
-  let rec in_comp ~anchor comp =
+  let targets = match index_keys c with
+    | [] -> None
+    | ks -> let t = Hashtbl.create 4 in List.iter (fun k -> Hashtbl.replace t (key_name k) ()) ks; Some t in
+  let rec in_comp ~anchor ~subject ~ctx ~where comp =
     List.iter (function
-        | Has l -> out := (anchor, arg l) :: !out
-        | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
+        | Has l ->
+          (* (its anchor an ancestor of the change, or an earlier sibling
+             of one if its argument begins with + or ~) *)
+          let sib = List.exists (fun (cb, _) -> cb = Next || cb = Subsequent) l in
+          out := { h_anchor = anchor; h_arg = arg l; h_sib = sib; h_ctx = (if subject then ctx else []);
+                   h_where = where; h_targets = targets; h_reads = reads l } :: !out
+        | (Not l | Is l | Where l | Nth_child (_, _, Some l, _)) as s ->
+          let nth = match s with Nth_child _ -> true | _ -> false in
           List.iter (fun (x : complex) ->
-              (* (within a :not() of one compound: the same anchor; else
-                 any element's) *)
-              let anchor = if Array.length x.comps = 1 then anchor else None in
-              Array.iter (in_comp ~anchor) x.comps) l
+              (* (within a :not() of one compound: the same anchor and
+                 place; else any element's, restyling its subtree and later
+                 siblings' (what follows it in the selector within, and
+                 after: below or after it). Within :nth-child(of): its
+                 siblings', their parent's subtree) *)
+              let one = Array.length x.comps = 1 in
+              let anchor = if one then anchor else None in
+              let where = if nth then 8 else if one then where else where lor 7 in
+              Array.iter (in_comp ~anchor ~subject:(subject && one && not nth) ~ctx ~where) x.comps) l
         | _ -> ()) comp in
-  Array.iter (fun comp -> in_comp ~anchor:(opt (keys comp)) comp) c.comps;
+  let n = Array.length c.comps in
+  (* (the keys of the compounds before the subject joined to it, or to one
+     of its ancestors, by a descendant or child combinator: its ancestors') *)
+  let ctx = List.concat (List.filteri (fun j _ -> j < n - 1 && (c.combs.(j) = Descendant || c.combs.(j) = Child))
+                           (Array.to_list (Array.map keys c.comps))) in
+  Array.iteri (fun i comp ->
+      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
+      in_comp ~anchor:(opt (keys comp)) ~subject:(i = n - 1) ~ctx ~where comp) c.comps;
   !out
 
 (* where :hover sits in a selector (the elements a change of the hovered
    element may restyle): 1 its subject, 2 before a descendant or child
    combinator (the subtree), 4 before a sibling combinator (later
    siblings); within :is(), :not(), :has()...: anywhere (7); 0 none *)
+(* an element :any-link matches: a or area with an href *)
+let is_link (n : Dom.node) = (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
+
+(* a selector :link or :visited sit in: its matches differ for a visited
+   link (the cascade's colour pass tests only these again) *)
+let rec visited_in (c : complex) = Array.exists (List.exists visited_simple) c.comps
+and visited_simple = function
+  | Link | Visited -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) | Host (Some l) -> List.exists visited_in l
+  | Has l -> List.exists (fun (_, c) -> visited_in c) l
+  | _ -> false
+
 let rec hover_in (c : complex) = Array.exists (List.exists hover_simple) c.comps
 and hover_simple = function
   | Hover -> true
@@ -306,24 +402,82 @@ let hover_where (c : complex) =
       if List.exists (function Hover -> false | x -> hover_simple x) comp then w := !w lor 7) c.comps;
   !w
 
+(* whether a selector reads the focus (:focus, :focus-visible,
+   :focus-within), anywhere in it *)
+let rec focus_in (c : complex) = Array.exists (List.exists focus_simple) c.comps
+and focus_simple = function
+  | Focus | Focus_within | Focus_visible -> true
+  | Not l | Is l | Where l | Nth_child (_, _, Some l, _) | Host (Some l) -> List.exists focus_in l
+  | Has l -> List.exists (fun (_, c) -> focus_in c) l
+  | _ -> false
+
 (* the features a selector reads (classes "c:", ids "i:", attribute
    names "a:"), each with where it sits: 1 its subject (the element
    itself), 2 before a descendant or child combinator (its subtree), 4
    before a sibling combinator (its later siblings); in :is(), :not(),
-   :has()...: anywhere (7) *)
+   :has()...: anywhere (7). The focus as two attributes of the elements
+   whose state it changes (Dom_api's setFocus): ":focus" (:focus,
+   :focus-visible), ":focus-within"; ":focus-has", one of them in a :has();
+   ":empty", an element's children changed (Dom_api's mark_dirt); and
+   ":hover", the elements whose :hover flipped (Ariadne's set_hover), with
+   the keys its compound needs (compound_keys: one of them; an id, a
+   class, a type, an attribute's name, or those of an :is() whose every
+   branch has one): "a::hover@c:menu" for .menu:hover, read only for a
+   flipped element of class menu ("a::hover@": any element); in :is(),
+   :not(), :where() of compounds alone, the branch's own keys, else the
+   compound's (the :hover of the same element); within other selectors
+   there: any element, anywhere. A :has() with :hover in it, in a compound of the selector
+   itself: ":has-hover", its anchor's (Ariadne's set_hover tells the
+   elements whose :has() matches otherwise, hover_has below), with the
+   compound's key as for :hover ("a::has-hover@c:menu" for
+   .menu:has(.x:hover) .y); one within :is(), :not()...: ":hover-has" *)
 let features (c : complex) (add : string -> int -> unit) =
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
       let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
-      let rec simple w = function
+      (* (the compound's keys for its :hover; [""]: none) *)
+      let keys_of comp = match compound_keys comp with [] -> [ "" ] | ks -> List.map key_name ks in
+      let anchor = keys_of comp in
+      (* (hw: where and with which keys a :hover found here acts) *)
+      let rec simple ?(top = false) ((anchor, hw) as h) w = function
         | Class k -> add ("c:" ^ k) w
         | Id k -> add ("i:" ^ k) w
         | Attr (name, _, _, _) -> add ("a:" ^ name) w
+        | Focus | Focus_visible -> add "a::focus" w
+        | Focus_within -> add "a::focus-within" w
+        | Empty -> add "a::empty" w
+        | Hover -> if hw > 0 then List.iter (fun a -> add ("a::hover@" ^ a) hw) anchor
+        | Not l | Is l | Where l when List.for_all (fun (c : complex) -> Array.length c.comps = 1) l ->
+          List.iter (fun (c : complex) ->
+              let h = match compound_keys c.comps.(0) with [] -> h | ks -> (List.map key_name ks, hw) in
+              Array.iter (List.iter (simple h 7)) c.comps) l
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
-          List.iter (fun (c : complex) -> Array.iter (List.iter (simple 7)) c.comps) l
-        | Has l -> List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple 7)) c.comps) l
+          List.iter (fun (c : complex) -> Array.iter (List.iter (simple ([ "" ], 7) 7)) c.comps) l
+        | Has l ->
+          if List.exists (fun (_, c) -> focus_in c) l then add "a::focus-has" 7;
+          let hov = List.exists (fun (_, c) -> hover_in c) l in
+          if hov && top then List.iter (fun a -> add ("a::has-hover@" ^ a) where) anchor
+          else if hov then add "a::hover-has" 7;
+          (* (its :hover's: the anchors' told, ":has-hover") *)
+          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple ([ "" ], if top then 0 else 7) 7)) c.comps) l
         | _ -> () in
-      List.iter (simple where) comp) c.comps
+      List.iter (simple ~top:true (anchor, where) where) comp) c.comps
+
+(* the compounds of a selector with a :has() that has :hover in it (not
+   within :is(), :not()...: those restyle as ":hover-has"), each with its
+   keys as features has them ([]: none) and whether its anchor may be an earlier
+   sibling of the element its argument finds (+ or ~ in it). The elements
+   whose :has() may flip when the pointer moves: those of the key among
+   the flipped elements' ancestors (and their earlier siblings) *)
+let hover_has (c : complex) =
+  List.filter_map (fun comp ->
+      let hl = List.filter_map (function Has l when List.exists (fun (_, c) -> hover_in c) l -> Some l | _ -> None) comp in
+      if hl = [] then None
+      else
+        let key = List.map key_name (compound_keys comp) in
+        let sib = List.exists (List.exists (fun (cb, (x : complex)) ->
+            cb = Next || cb = Subsequent || Array.exists (fun b -> b = Next || b = Subsequent) x.combs)) hl in
+        Some (comp, key, sib)) (Array.to_list c.comps)
 
 (* what a selector's subject needs: a class, an id, a type (any of
    them: enough to rule an element out); None: it may be any element *)
@@ -456,7 +610,10 @@ let rec simple_matches (n : Dom.node) s =
   | Empty ->
     List.for_all (fun (c : Dom.node) -> match c.kind with
         | Element _ -> false | Text { data } -> data = "" | _ -> true) (Dom.children n)
-  | Link -> (Dom.is_html n "a" || Dom.is_html n "area") && Dom.attr n "href" <> None
+  | Any_link -> is_link n
+  (* (a visited link matches :link but in the colour pass of Nodes.visited_mode) *)
+  | Link -> is_link n && not (Domain.DLS.get Nodes.visited_mode && !Nodes.link_visited n)
+  | Visited -> Domain.DLS.get Nodes.visited_mode && is_link n && !Nodes.link_visited n
   | Checked ->
     (* checkedness and selectedness (the controls' state), not the attributes *)
     (Dom.is_html n "input" && Nodes.checkedness n)

@@ -48,6 +48,10 @@ module type MACHINE = sig
   val load : t -> string -> string
   val save_state : t -> string -> unit
   val reset : t -> unit
+  val rzx_record : t -> unit
+  val rzx_save : t -> string -> int
+  val rzx_stop : t -> unit
+  val tape_playing : t -> bool
   val reset_keeps_loaded : bool
 end
 
@@ -57,7 +61,7 @@ module Make (M : MACHINE) = struct
 
   let games_dir () =
     let beside = Filename.concat (Filename.dirname Sys.argv.(0)) "games" in
-    if Sys.file_exists beside then beside else "/disk/pkg/" ^ M.program ^ "/games"
+    if Sys.file_exists beside then beside else "/usr/local/pkg/" ^ M.program ^ "/games"
 
   let games () =
     match Sys.readdir (games_dir ()) with
@@ -78,6 +82,46 @@ module Make (M : MACHINE) = struct
           (String.concat ", " (games ()));
         exit 2
 
+  (* ---- the cheats: NAME.pok beside the game (Fuse's .POK; zt build
+     writes a Zeta game's), switched on and off in the window (F2) ---- *)
+
+  type cheat = {
+    cname : string;
+    pokes : (int * int * int) list;     (* bank (8: as the CPU sees it), address, value (256: asked) *)
+    mutable on : bool;                  (* held: poked again after each frame *)
+    mutable asked : int;                (* the value given for 256 *)
+  }
+
+  (* each "N" a cheat's name, its pokes "M", the last "Z" (bank address
+     value original), "Y" the end; a file not understood: none *)
+  let read_pok game =
+    let base = Filename.remove_extension game in
+    match List.find_opt Sys.file_exists [ base ^ ".pok"; base ^ ".POK" ] with
+    | None -> [||]
+    | Some f ->
+      try
+        let lines = String.split_on_char '\n' (In_channel.with_open_bin f In_channel.input_all) in
+        let cheats = ref [] and cur = ref None in
+        let close () = Option.iter (fun (n, ps) -> cheats := { cname = n; pokes = List.rev ps; on = false; asked = 0 } :: !cheats) !cur; cur := None in
+        let rec go = function
+          | [] -> close ()
+          | l :: r ->
+            let l = if String.ends_with ~suffix:"\r" l then String.sub l 0 (String.length l - 1) else l in
+            if l = "" then go r
+            else match l.[0] with
+              | 'N' -> close (); cur := Some (String.trim (String.sub l 1 (String.length l - 1)), []); go r
+              | 'M' | 'Z' ->
+                let p = Scanf.sscanf (String.sub l 1 (String.length l - 1)) " %d %d %d %d" (fun b a v _ -> (b, a, v)) in
+                (match !cur with Some (n, ps) -> cur := Some (n, p :: ps) | None -> failwith "a poke before its name");
+                if l.[0] = 'Z' then close ();
+                go r
+              | 'Y' -> close ()
+              | _ -> go r in
+        go lines;
+        Array.of_list (List.rev !cheats)
+      with e ->
+        Printf.eprintf "%s: %s: not a .pok (%s)\n%!" M.program f (Printexc.to_string e); [||]
+
   (* ---- the emulator: the machine, its service, its breakpoints ---- *)
 
   type st = {
@@ -94,7 +138,17 @@ module Make (M : MACHINE) = struct
     mutable key_waiters : Emu_service.reply_to list;
     mutable last_stop : Emu_proto.stop;
     mutable held : M.key list;          (* emu/1's hold *)
+    mutable cheats : cheat array;
   }
+
+  (* the cheats on, poked (after each frame); a bank's poke above 0xBFFF
+     (a 128K's paged one) left alone *)
+  let apply_cheats st =
+    Array.iter (fun c ->
+        if c.on then
+          List.iter (fun (bank, a, v) ->
+              if bank = 8 || a < 0xC000 then
+                try M.poke st.m Emu_proto.Cpu a (if v = 256 then c.asked else v) with _ -> ()) c.pokes) st.cheats
 
   let pc st = Z80.get (M.z80 st.m) Z80.PC
 
@@ -169,11 +223,44 @@ module Make (M : MACHINE) = struct
     let r =
       if st.breaks = [] then M.run_fast st.m
       else M.run_checked st.m ~check:(fun pc -> Bytes.unsafe_get st.exec_map pc <> '\000') in
+    if Array.length st.cheats > 0 then apply_cheats st;
     match hit st r with
     | Some stop -> stopped st stop; false
     | None -> true
 
   (* ---- emu/1's requests ---- *)
+
+  (* the names of a symbol file (symbols), for symbol: "NAME: EQU 0x1234"
+     (Zeta's, zasm's --sym), "NAME = 1234", "NAME EQU 1234" *)
+  let syms : (string, int) Hashtbl.t = Hashtbl.create 1024
+
+  let read_symbols f =
+    let ic = open_in f in
+    Hashtbl.reset syms;
+    (try
+       while true do
+         let l = String.trim (input_line ic) in
+         let words = List.filter (( <> ) "") (String.split_on_char ' ' (String.map (fun c -> if c = '\t' || c = ':' || c = '=' then ' ' else c) l)) in
+         match words with
+         | name :: rest when name <> "" && name.[0] <> ';' ->
+           let v = List.find_map (fun w -> match int_of_string_opt (String.lowercase_ascii w) with
+               | Some v -> Some v
+               | None -> if String.length w > 1 && (w.[0] = '$' || w.[0] = '#') then int_of_string_opt ("0x" ^ String.sub w 1 (String.length w - 1)) else None) rest in
+           (match v with Some v -> Hashtbl.replace syms name (v land 0xFFFF) | None -> ())
+         | _ -> ()
+       done
+     with End_of_file -> ());
+    close_in ic;
+    Hashtbl.length syms
+
+  let symbol w =
+    let name, off = match String.index_opt w '+' with
+      | Some i -> String.sub w 0 i, (match int_of_string_opt (String.sub w (i + 1) (String.length w - i - 1)) with
+          | Some n -> n | None -> failwith ("symbol: " ^ w ^ "?"))
+      | None -> w, 0 in
+    match Hashtbl.find_opt syms name with
+    | Some a -> (a + off) land 0xFFFF
+    | None -> failwith (if Hashtbl.length syms = 0 then "symbol: no symbol file read (symbols)" else "symbol: no " ^ name)
 
   let info st : Emu_proto.info =
     { machine = M.machine st.m; rom = M.rom_name st.m; loaded = st.loaded;
@@ -240,6 +327,7 @@ module Make (M : MACHINE) = struct
       | Load f ->
         let what = M.load st.m f in
         st.loaded <- what;
+        st.cheats <- read_pok f;
         Tracer.mark (Printf.sprintf "%s: loaded %s" (Emu_service.name st.svc) what);
         ok what
       | Save_state f -> M.save_state st.m f; ok ()
@@ -254,6 +342,11 @@ module Make (M : MACHINE) = struct
         List.iter (fun x -> if not (List.mem x ks) then M.press st.m x false) st.held;
         List.iter (fun x -> M.press st.m x true) ks;
         st.held <- ks; ok ()
+      | Rzx_record -> M.rzx_record st.m; ok ()
+      | Rzx_save f -> ok (M.rzx_save st.m f)
+      | Rzx_stop -> M.rzx_stop st.m; ok ()
+      | Symbols f -> ok (read_symbols f)
+      | Symbol n -> ok (symbol n)
       | Debug_text -> ok (M.debug_output st.m)
       | Cycles -> ok (M.cycles st.m)
       | Profile n ->
@@ -294,10 +387,10 @@ module Make (M : MACHINE) = struct
                paused = false; loaded = ""; fps = 0.;
                breaks = []; next_id = 1; exec_map = Bytes.make 0x10000 '\000';
                watch_map = Bytes.make 0x10000 '\000'; waiters = []; key_waiters = [];
-               last_stop = Emu_proto.Running; held = [] } in
+               last_stop = Emu_proto.Running; held = []; cheats = [||] } in
     (match file with
      | Some f ->
-       (try st.loaded <- M.load m (resolve f)
+       (try let f = resolve f in st.loaded <- M.load m f; st.cheats <- read_pok f
         with Failure e | Sys_error e -> Printf.eprintf "%s: %s\n" M.program e; exit 1);
        Tracer.mark (Printf.sprintf "%s: loaded %s" (Emu_service.name st.svc) st.loaded)
      | None -> ());
@@ -394,8 +487,55 @@ module Make (M : MACHINE) = struct
     let stream = try Some (Sound.open_stream ()) with _ -> None in
     let chunks = Queue.create () and lock = Mutex.create () and ready = Condition.create () in
     let muted = ref true and too_slow = ref false in
+    (* a tape playing: flat out (F3: real time) *)
+    let fast_load = ref true in
     let windows = ref 0 and slow_windows = ref 0 in
-    let audio () = M.set_audio st.m (stream <> None && not !muted && not !too_slow && not st.paused) in
+    (* the poke screen (F2): the cheat chosen, the value being typed for
+       an asked one; the machine still while it is open *)
+    let menu = ref None and entry = ref None in
+    let audio () = M.set_audio st.m (stream <> None && not !muted && not !too_slow && not st.paused && !menu = None) in
+    let menu_key i k =
+      let n = Array.length st.cheats in
+      match !entry with
+      | Some s ->
+        (match k with
+         | "\r" | "\n" ->
+           (match int_of_string_opt s with
+            | Some v when v >= 0 && v <= 255 ->
+              let c = st.cheats.(i) in
+              c.asked <- v; c.on <- true; apply_cheats st; entry := None
+            | _ -> ())
+         | "\027" -> entry := None
+         | "\127" | "\b" -> entry := Some (if s = "" then "" else String.sub s 0 (String.length s - 1))
+         | d when String.length d = 1 && d.[0] >= '0' && d.[0] <= '9' && String.length s < 3 -> entry := Some (s ^ d)
+         | _ -> ())
+      | None ->
+        match k with
+        | "\027[A" when n > 0 -> menu := Some ((i + n - 1) mod n)
+        | "\027[B" when n > 0 -> menu := Some ((i + 1) mod n)
+        | ("\r" | "\n" | " ") when n > 0 ->
+          let c = st.cheats.(i) in
+          if c.on then c.on <- false
+          else if List.exists (fun (_, _, v) -> v = 256) c.pokes then entry := Some ""
+          else (c.on <- true; apply_cheats st)
+        | _ -> () in
+    let draw_menu (g : Gfx.t) i =
+      let n = Array.length st.cheats and lh = 18 in
+      let w = width - 40 and h = (max 1 n + 1) * lh + 14 in
+      let x0 = 20 and y0 = max 4 ((pic_h - h) / 2) in
+      Gfx.fill g x0 y0 w h 0x1E2226;
+      ignore (Gfx.text g (x0 + 10) (y0 + 6) "Pokes: Up, Down; Enter switches one; F2 or Esc closes" 0xB0BEC5);
+      if n = 0 then ignore (Gfx.text g (x0 + 10) (y0 + 6 + lh) "none: no .pok beside the game" 0xECEFF1)
+      else
+        Array.iteri (fun k c ->
+            let y = y0 + 6 + (k + 1) * lh in
+            if k = i then Gfx.fill g (x0 + 4) (y - 2) (w - 8) lh 0x37474F;
+            let asked = List.exists (fun (_, _, v) -> v = 256) c.pokes in
+            let value = match !entry with
+              | Some s when k = i -> "  = " ^ s ^ "_"
+              | _ -> if asked && c.on then Printf.sprintf "  = %d" c.asked else if asked then "  = ?" else "" in
+            ignore (Gfx.text g (x0 + 10) y (Printf.sprintf "[%s] %s%s" (if c.on then "x" else " ") c.cname value)
+                      (if c.on then 0xA5D6A7 else 0xECEFF1))) st.cheats in
     audio ();
     (match stream with
      | Some s ->
@@ -421,17 +561,26 @@ module Make (M : MACHINE) = struct
     Gui.run ~title ~tick:(1. /. !rate) width (pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
-         List.iter (function
-             | "\027" -> raise Gui.Quit
-             | "\027[5~" ->
+         List.iter (fun k ->
+             match !menu, k with
+             | None, "\027[12~" -> menu := Some 0; audio ()
+             | Some _, ("\027[12~" | "\027") when !entry = None ->
+               menu := None; start := now; done_frames := 0; audio ()
+             | Some i, _ -> menu_key i k
+             | None, "\027" -> raise Gui.Quit
+             | None, "\027[5~" ->
                if st.paused then st.paused <- false else pause st;
                start := now; done_frames := 0; audio ()
-             | "\027[6~" ->
+             | None, "\027[13~" -> fast_load := not !fast_load
+             | None, "\027[6~" ->
                if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
                else muted := not !muted;
                audio ()
-             | _ -> ()) ui.Gui.keys;
-         let now_down = List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
+             | None, _ -> ()) ui.Gui.keys;
+         (* (the poke screen open: the machine's keys let go) *)
+         let now_down =
+           if !menu <> None then []
+           else List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
          record_keys now_down;
          List.iter (fun k ->
              if not (List.mem_assoc k !down) then begin
@@ -440,7 +589,18 @@ module Make (M : MACHINE) = struct
          release now_down;
          if ui.Gui.tick then begin
            serve st;
-           if not st.paused then begin
+           if not st.paused && !menu = None && !fast_load && M.tape_playing st.m then begin
+             (* loading flat out: frames for some 15 ms, their sound
+                dropped, the pace started again after *)
+             let t0 = Mynos.uptime () in
+             let k = ref 0 in
+             while !k < 400 && not st.paused && M.tape_playing st.m && Mynos.uptime () -. t0 < 0.015 do
+               if run_frame st then begin incr frames; ignore (M.audio_samples st.m) end;
+               incr k
+             done;
+             start := Mynos.uptime (); done_frames := 0
+           end
+           else if not st.paused && !menu = None then begin
              let hz = M.hz st.m in
              if hz <> !rate then begin rate := hz; start := now; done_frames := 0 end;
              let due = int_of_float ((now -. !start) *. hz) - !done_frames in
@@ -467,13 +627,17 @@ module Make (M : MACHINE) = struct
            draw ()
          end;
          Gfx.blit screen 0 0 ui.Gui.g 0 0 width pic_h;
+         Option.iter (draw_menu ui.Gui.g) !menu;
          Gfx.fill ui.Gui.g 0 pic_h width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (pic_h + 4)
-                   (Printf.sprintf "%s%.0f fps%s   %s   PgUp pause, PgDn sound, Esc"
-                      (if st.paused then "paused  " else "") st.fps
+                   (Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
+                      (if st.paused then "paused  " else "")
+                      (if M.tape_playing st.m then (if !fast_load then "loading fast (F3: real time)  " else "loading (F3: fast)  ") else "")
+                      st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
-                      (Emu_service.name st.svc)) 0xB0BEC5));
+                      (Emu_service.name st.svc)
+                      (if Array.length st.cheats > 0 then "F2 pokes, " else "")) 0xB0BEC5));
     Option.iter (fun f ->
         (* frames strictly after each other, 2 apart at least (a key the
            window held for less than a frame is held 2, as there) *)

@@ -42,7 +42,7 @@ fill 0,176 800x18 #dddddd
 text 0,191 serif 16 #000000 Footer
 text 46,191 serif 16 #000000 across
 text 0,249 serif 16 #000000 Clipped
-text 55,249 serif 16 #000000 after
+group 55,234 29x19 matrix(1,0,0,1,0,0) 1 items
 text 0,286 serif 16 #000000 Inline
 text 42,286 serif 16 #000000 box
 fill 41,270 42x1 #000000

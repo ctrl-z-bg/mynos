@@ -23,14 +23,16 @@
 # CATEGORY, one of packages/categories's (in the index only); ARCHS, the processors to build for (i386 x86_64 aarch64; without it, the
 # one of the first binary, from its ELF header); FILES, the package's
 # files, SOURCE:PATH ($ARCH in SOURCE stands for the processor:
-# build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox); BINARIES, its commands,
-# COMMAND:PATH, or COMMAND:PATH:ARG,ARG... (a script /disk/bin/COMMAND
+# build/dosbox-$ARCH/stage/dosbox.elf:bin/dosbox); TREES, folders copied
+# whole, SOURCE:PATH the same way (build/toolchain-$ARCH/stage/ocaml:. , a
+# toolchain of 320 files: mynos-gbwv); BINARIES, its commands,
+# COMMAND:PATH, or COMMAND:PATH:ARG,ARG... (a script /usr/local/bin/COMMAND
 # runs the package's PATH, those arguments first, then the command's);
 # SCRIPT_COMMANDS, those of them whose program is given the script's path
 # too, before the command's arguments (#!: a program that tells its
 # commands apart by their names, as a bytecode package's); RUN,
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
-# where its programs look if not there yet, PATH:PLACE (PLACE on /disk);
+# where its programs look if not there yet, PATH:PLACE (PLACE on /home/user);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
 # as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
 # system's that the package provides in its place, if init.rc lets it (js:
@@ -76,8 +78,8 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
     printf '    {"name": "%s", "title": "%s"},\n' "$(json "$n")" "$(json "$t")"; done | sed '$ s/,$//')
 entries=
 for spec in "$@"; do
-    NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= BINARIES= RUN= CONFIG=
-    SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
+    NAME= VERSION= DESCRIPTION= LICENSE= ARCHS= FILES= TREES= BINARIES= RUN= CONFIG=
+    SERVICES= MANUAL_SERVICES= PROVIDES= DEPENDS= DOC= SOURCE= SCRIPT_COMMANDS= CATEGORY= ON_INSTALL= ON_REMOVE=
     MIN_MYNOS= GENERATION= REVISION=
     . "./$spec"
     printf '%s\n' "$categories" | cut -d' ' -f1 | grep -qxF "$CATEGORY" ||
@@ -108,6 +110,13 @@ for spec in "$@"; do
             [ -f "$src" ] || { missing=$src; break; }
             mkdir -p "$d/$(dirname "${f#*:}")"
             cp "$src" "$d/${f#*:}"
+        done
+        for t in $TREES; do
+            [ -n "$missing" ] && break
+            src=$(eval echo "${t%%:*}")
+            [ -d "$src" ] || { missing=$src; break; }
+            mkdir -p "$d/${t#*:}"
+            cp -R "$src/." "$d/${t#*:}/"
         done
         if [ -n "$missing" ]; then
             echo "pkg-build-native: $NAME for $ARCH: no $missing (not built?): left out" >&2

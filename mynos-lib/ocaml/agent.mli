@@ -9,7 +9,7 @@
     pictures the picture itself: {!Llm.Models}), and
     every request of the typed services given, from their descriptions
     (module {!Tools}), and the tools of the installed packages
-    ([/disk/pkg/NAME/tool.json]: a command whose words take the tool's
+    ([/usr/local/pkg/NAME/tool.json]: a command whose words take the tool's
     arguments, "{NAME}"; run without asking if marked "safe"). What changes things (commands, writes, programs,
     requests not marked safe) is done only once [confirm] agrees. The
     event recorder runs during each task (its file: [trace calls FILE]). *)
@@ -17,7 +17,7 @@
 type event =
   | Task of string                 (** the user's request *)
   | Said of string                 (** the model's text *)
-  | Action of string               (** what a tool does: "read /disk/a",
+  | Action of string               (** what a tool does: "read /home/user/a",
                                        "run: ls" (once allowed)... *)
   | Result of { text : string; error : bool }   (** a tool's result *)
   | Note of string                 (** the recording, a stop *)
@@ -50,7 +50,8 @@ val create :
   ?profile:string -> ?services:string list -> ?max_turns:int -> ?trace_file:string ->
   ?yes_to_all:bool -> ?warn:(string -> unit) ->
   ?system:string -> ?record:bool -> ?extra:extra list -> ?machine:string ->
-  ?max_tokens:int -> ?max_cost:float -> ?on_behalf:string -> unit -> t
+  ?max_tokens:int -> ?max_cost:float -> ?on_behalf:string ->
+  ?confine:(string * (string * string) list) -> unit -> t
 (** [services]: the typed services it may use (["net"]); [max_turns]: model
     calls per task (20); [trace_file]: [/tmp/agent.trc]. [system]: the
     model's instructions, in place of the agent's; [record]: each task
@@ -62,7 +63,11 @@ val create :
     reached the task stops, the tools of the last answer not run.
     [on_behalf]: another machine's name, whose task this is (agentd):
     llmd counts its model calls as that machine's use and holds them to
-    its limit ({!Llm.Chat_for}).
+    its limit ({!Llm.Chat_for}). [confine]: a profile of mountd's and its
+    variables ([("task", [("PROJECT", "/home/user/agents/task-3")])],
+    agentd's; mynos-ewyy.4): what its tools run, runs confined ([ns -p]),
+    where the file services let it reach the profile's folders only; the
+    files its tools read, write and list, those folders only too.
     @raise Failure without the language model service, or with a budget in
     money for a profile without prices. *)
 

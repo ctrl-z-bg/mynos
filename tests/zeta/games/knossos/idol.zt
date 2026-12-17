@@ -1,0 +1,6 @@
+# idol.zt: Hermes's idol found (mynos-4zav.26): his caduceus in the HUD,
+# top left under the labrys (knossos/art/caduceus.py: 24 x 48, its wings
+# white, the rest gold; its 12 cells at 244, past the duel's vase, read
+# before this file; CADU their places, 0 none)
+tiles cadu = txt "knossos/cadu.txt" palette {'W': white, 'Y': light_yellow} at 244
+const CADU: rom u8[] = [244, 245, 246, 247, 248, 249, 250, 251, 252, 0, 253, 0, 0, 254, 0, 0, 255, 0] bank 4

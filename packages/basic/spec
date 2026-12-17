@@ -1,6 +1,6 @@
 # The package basic (tools/pkg-build.sh): MyNOS BASIC (doc/decisions/basic.md)
 NAME=basic
-VERSION=1.1
+VERSION=1.2
 DESCRIPTION='MyNOS BASIC: a home computer of 2026 in a window, Ready. and a screen editor, exact numbers, lists and dictionaries, graphics and sound'
 CATEGORY=programming
 LICENSE='MIT; the manual and the decision: CC-BY-4.0'

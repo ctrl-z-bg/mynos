@@ -28,16 +28,16 @@ if command -v mcopy >/dev/null 2>&1; then
     for s in "" www. www1. www2. xn--n8j6ds53lwwkrqhv28a. xn--lve-6lad.; do names="$names $s$d"; done
   done
   echo "10.0.2.2$names" > "$OUT/hosts"
-  mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/hosts && HOST=web-platform.test
+  mcopy -o -i "$OUT/disk.img" "$OUT/hosts" ::/etc/hosts && HOST=web-platform.test
   if [ -f "$WPT/fonts/Ahem.ttf" ]; then
-    mmd -i "$OUT/disk.img" ::/fonts 2>/dev/null || true
-    mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/fonts/Ahem.ttf
+    mmd -i "$OUT/disk.img" ::/home/user/fonts 2>/dev/null || true
+    mcopy -o -i "$OUT/disk.img" "$WPT/fonts/Ahem.ttf" ::/home/user/fonts/Ahem.ttf
   fi
 fi
 # Ariadne, a package (packages/ariadne): this build's, where pkg install
 # ariadne would put it
-mmd -i "$OUT/disk.img" ::/bin 2>/dev/null || true
-mcopy -o -i "$OUT/disk.img" "$TREE/ariadne/ariadne.byte" ::/bin/ariadne.byte
+mmd -i "$OUT/disk.img" ::/local/bin 2>/dev/null || true
+mcopy -o -i "$OUT/disk.img" "$TREE/ariadne/ariadne.byte" ::/local/bin/ariadne.byte
 (cd "$TREE" && VIRTIO=1 KVM=1 MEM=2048 DISK="$OUT/disk.img" python3 "$HERE/drive.py" boot "$TREE" "$OUT/vm")
 python3 "$HERE/drive.py" do "$TREE" "$OUT/vm" "keys:ariadne http://$HOST:$PORT/__next\n" >/dev/null
 state() { curl -s "http://127.0.0.1:$PORT/__state"; }

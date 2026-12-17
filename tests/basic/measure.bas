@@ -1,5 +1,5 @@
 REM MyNOS BASIC: the measures of doc/decisions/basic.md (the quota, Esc)
-REM basic -p /disk/pkg/basic/tests/measure.bas
+REM basic -p /usr/local/pkg/basic/tests/measure.bas
 PRINT "loop of 100000 FOR: ";
 t = TIMER : FOR i = 1 TO 100000 : NEXT : PRINT TIMER - t
 PRINT "3^20958 (10000 digits): ";

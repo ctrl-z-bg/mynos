@@ -53,13 +53,19 @@ scenario() {   # K: the scenario's lines into part$K.txt
   keys=$(sed -n "s/^# keys: //p" $h)
   pokes=$(sed -n "s/^# poke: //p" $h | tr "\n" " ")
   input=$(sed -n "s/^# input: //p" $h | tr "\n" " ")
+  kempston=$(sed -n "s/^# kempston: //p" $h | tr "\n" " ")
   # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
   sound=; grep -q "^# expect sound" $h && sound=1
   # "# expect torn: 0 cells" (on the Spectrum): the cells the beam caught
   # being drawn; "# expect beam: 0 clusters": sprites masked's clusters
   # drawn while the beam was on their lines
   torn=; grep -q "^# expect \(torn\|beam\)" $h && torn=1
-  TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
+  # "# expect peek: SYMBOL[+N][&MASK] V" (on the Spectrum): that byte V at
+  # some frame of the run ("# expect no peek: …": at none); "# expect
+  # scene: NAME": that scene shown
+  peeks=$(sed -n "s/^# expect \(no \)\{0,1\}peek: \([^ ]*\) .*/\2/p" $h | sort -u | tr "\n" " ")
+  grep -q "^# expect scene: " $h && peeks="$peeks g_zt_scene"
+  PEEKS="$peeks" TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEMPSTON="$kempston" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
     ocamlrun "$T/$run" /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
   grep "^cost:" "$o.out" | sed "s/^/     $r /"
   if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
@@ -68,6 +74,13 @@ scenario() {   # K: the scenario's lines into part$K.txt
   sed -n "s/^# expect //p" $h >"$o.want"
   [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
   while IFS= read -r w; do
+    # (a peek's value, a scene's name: whole, before " at FRAME")
+    case "$w" in
+      "no peek:"*) w="${w#no } at "
+        if grep -qF -- "$w" "$o.out"; then echo "FAIL games/$r: \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; return 0; fi
+        continue ;;
+      peek:*|scene:*) w="$w at ";;
+    esac
     grep -qF -- "$w" "$o.out" || { echo "FAIL games/$r: no \"$w\" in what it showed:"; sed "s/^/    /" "$o.out"; return 0; }
   done <"$o.want"
   echo "ok   games/$r"

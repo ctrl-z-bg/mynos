@@ -7,7 +7,7 @@
 
    A remote PATH is from the user's home directory unless it starts with
    /. -r copies directories, whole. Login as ssh's: keys, then the
-   password; the server's key from /disk/ssh/known_hosts. *)
+   password; the server's key from /etc/secrets/ssh/known_hosts. *)
 
 let die m = prerr_endline ("scp: " ^ m); exit 1
 

@@ -60,7 +60,10 @@ if cmd == "boot":
                          (["-machine", "vmport=off"] if x86 else []) +
                          (["-accel", "kvm"] if os.environ.get("KVM") and x86 else []) +
                          ["-display", "none", "-serial", "null",
-                          "-serial", "file:" + log, "-monitor", "unix:%s,server,nowait" % mon_path],
+                          "-serial", "file:" + log, "-monitor", "unix:%s,server,nowait" % mon_path]
+                         # (QEMU_EXTRA: more of QEMU's options, a host's USB camera with USB=1:
+                         # -device usb-host,bus=xhci.0,port=3,hostbus=1,hostaddr=3)
+                         + os.environ.get("QEMU_EXTRA", "").split(),
                          cwd=tree, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     for _ in range(90):

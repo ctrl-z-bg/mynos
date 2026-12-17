@@ -80,7 +80,8 @@ main:
   hardware`, LIBRARY L7): `map cave = txt "cave.txt" tiles T:` with
   its legend, `object view = Scroller cells(cave, rows 23, top 1)`,
   `view.start`, then `view.step(-1)` each frame (LIBRARY L5, "Built").
-- Assets and tables: `song S = mml "f.mml"`, `sfx fx = afb "f.afb"` (then
+- Assets and tables: `song S = mml "f.mml" [packed]` (in its file `@lyre`
+  tones, Vortex Tracker samples, `echo: 12 4`: SPEC §B3), `sfx fx = afb "f.afb"` (then
   `sound fx.shoot priority 2`), `tiles T = png "f.png" bg black [at N]
   [dedupe]` with `T.load()`, `T.base`, `T.map`; `type R: a: u8, b: u8` and
   `const W: rom R[] = csv "f.csv"` (`W[i].a`, `len(W)`); `seed(n)`,

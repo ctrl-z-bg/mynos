@@ -978,6 +978,13 @@ zi_robjs:
 ;@endif
 ;@ram zi_ccopy 1
 ;@ram zi_cbank 1
+;@if ZIFLIP
+;@ram zi_cflip 1
+;@ram zi_flines 1
+;@ram zi_fn 1
+;@ram zi_fbytes 2
+;@ram zi_fbuf 64
+;@endif
 ;@ram zi_crest 1
 ;@ram zi_cdst 2
 ; IX = an object's record, IY = its picture's entry, zi_ccopy its shifted
@@ -1027,6 +1034,10 @@ zi_comp:
     ld a,(iy+7)
     call zi_mapb
 ;@endif
+;@if ZIFLIP
+    ld a,(iy+3)             ; (the top's data facing the way wanted)
+    call .orient
+;@endif
     ; the top's copy into the buffer
     ld e,(iy+2)
     ld a,(iy+3)
@@ -1063,6 +1074,11 @@ zi_comp:
 ;@if ZIBANKS
     ld a,(iy+7)
     call zi_mapb
+;@endif
+;@if ZIFLIP
+    ld a,(iy+3)             ; (its data facing the way wanted: its own lines)
+    sub c
+    call .orient
 ;@endif
     ld a,c                  ; the buffer from line C: C x bw x 2 on
     ld e,(iy+2)
@@ -1105,6 +1121,23 @@ zi_comp:
     inc hl
     inc de
     djnz .pair
+;@if ZIFLIP
+    ; drawn from its second pair (zi_cflip 2): a pair of nothing after its
+    ; last line
+    ld a,(zi_cflip)
+    cp 2
+    jr nz,.nfl
+    ld e,(iy+2)
+    ld a,(iy+3)
+    call zi_mul
+    add hl,hl
+    ld de,zi_cbuf
+    add hl,de
+    ld (hl),255
+    inc hl
+    ld (hl),0
+.nfl:
+;@endif
 ;@if ZIBANKS
     ld a,(zi_cbank)
     call zi_mapb
@@ -1112,9 +1145,130 @@ zi_comp:
     pop bc
     pop iy
     ld hl,zi_cbuf
+;@if ZIFLIP
+    ld a,(zi_cflip)
+    cp 2
+    jr nz,.src
+    inc hl                  ; (a byte further right: from its second pair)
+    inc hl
+.src:
+;@endif
     ld (ix+ZIO_SRC),l
     ld (ix+ZIO_SRC+1),h
     ret
+;@if ZIFLIP
+.orient:
+    ; IY's picture (A its lines a copy; its bank mapped) facing the way
+    ; wanted (zi_cflip: 0 as drawn, else mirrored): its data's state, the
+    ; byte before it (Knight Lore's way: a sprite flipped in place when
+    ; the way it faces is not the one wanted, its state kept); not: its 4
+    ; copies flipped in place, the state toggled
+    push bc
+    push de
+    push hl
+    ld b,a
+    ld l,(iy+0)
+    ld h,(iy+1)
+    dec hl
+    ld a,(zi_cflip)
+    or a
+    jr z,.o0
+    ld a,1
+.o0:
+    cp (hl)
+    jr z,.odone
+    ld (hl),a
+    inc hl
+    ld a,b
+    add a,a
+    add a,a                 ; its 4 copies' lines
+    ld (zi_flines),a
+.fch:
+    ; 8 lines at a time: into zi_fbuf each line's pairs the other way (its
+    ; bank), each byte's bits reversed (the tables' bank), back
+    ld a,(zi_flines)
+    cp 8
+    jr c,.fn
+    ld a,8
+.fn:
+    ld (zi_fn),a
+    push hl
+    ld de,zi_fbuf
+    ld b,a
+.f1:
+    push bc
+    ld a,(iy+2)
+    ld c,a
+    dec a
+    add a,a
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a                  ; DE: this line's last pair, in the buffer
+.f1p:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    dec de
+    dec de
+    dec de
+    dec c
+    jr nz,.f1p
+    ld a,(iy+2)             ; (DE: the line's first - 2: the next line's)
+    add a,a
+    add a,2
+    add a,e
+    ld e,a
+    adc a,d
+    sub e
+    ld d,a
+    pop bc
+    djnz .f1
+    ld a,(zi_fn)
+    ld e,(iy+2)
+    call zi_mul
+    add hl,hl
+    ld (zi_fbytes),hl
+;@if ZIBANKS
+    ld a,ZI_SHB
+    call zi_mapb
+;@endif
+    ld a,(zi_fbytes)
+    ld b,a
+    ld hl,zi_fbuf
+    ld d,(zi_shtab >> 8) + 6
+.f2:
+    ld e,(hl)
+    ld a,(de)
+    ld (hl),a
+    inc hl
+    djnz .f2
+;@if ZIBANKS
+    ld a,(iy+7)
+    call zi_mapb
+;@endif
+    pop de                  ; back, in place
+    ld hl,zi_fbuf
+    ld bc,(zi_fbytes)
+    ldir
+    ex de,hl
+    ld a,(zi_fn)
+    ld b,a
+    ld a,(zi_flines)
+    sub b
+    ld (zi_flines),a
+    jr nz,.fch
+.odone:
+    pop hl
+    pop de
+    pop bc
+    ret
+;@endif
 
 ; HL = A x DE (A small)
 zi_mul16:
@@ -1302,6 +1456,48 @@ zi_place:
 .pre:
     ld a,17
     ld (zi_ouse),a
+;@endif
+;@if ZIFLIP
+    ; flipped (bit 7 alone: a figure in two parts' mirror, its picture's
+    ; copies, flipped when composed, zi_comp): the shift wanted t = left &
+    ; 6; its picture's copy s = (8 wb - w - t) & 7 flipped is it, (8 wb -
+    ; w - t) / 8 bytes (0 or 1) further right: then the composed lines
+    ; moved a pair left (zi_cflip 2: their first pair nothing), the same
+    ; columns as the mirror kept whole; the left's low bits s (its column
+    ; its high ones, as it was)
+    xor a
+    ld (zi_cflip),a
+    bit 7,(iy+4)
+    jr z,.nfp
+    ld a,(iy+2)
+    add a,a
+    add a,a
+    add a,a
+    ld e,a                  ; 8 wb
+    ld a,(iy+4)
+    and 63
+    neg
+    add a,e
+    ld e,a                  ; 8 wb - w
+    ld a,l
+    and 6
+    neg
+    add a,e                 ; u = 8 wb - w - t
+    ld c,a
+    ld b,1
+    cp 8
+    jr c,.fp1
+    inc b                   ; (a byte further right: moved a pair left)
+.fp1:
+    and 7
+    ld c,a
+    ld a,l
+    and 0xF8
+    or c
+    ld l,a                  ; its low bits s
+    ld a,b
+    ld (zi_cflip),a
+.nfp:
 ;@endif
     ld a,l
     and 7                   ; the shifted copy: data + shift x (bw x h x 2)
@@ -1645,6 +1841,11 @@ zi_draw_o:
 ;@ram zi_z0 1
 ;@ram zi_z1 1
 ;@ram zi_cz2 1
+;@ram zi_bx 1
+;@ram zi_by 1
+;@ram zi_bw 1
+;@ram zi_bd 1
+;@ram zi_hit 4
 
 ;@@ zi_div12
 ; A = A / 12 (A < 192)
@@ -1662,7 +1863,11 @@ zi_div12:
 ;@@ zi_solid
 ;@deps zi_vars zi_cvars
 ; whether a solid block is in the cells [zi_x0, zi_x1] x [zi_y0, zi_y1]
-; of the layer zi_cz2: NZ (A = 1) if one is, Z if none
+; of the layer zi_cz2: NZ (A = 1) if one is, Z if none. A block inset
+; (its flags' bits 1 to 3) is solid only in its square that much inside
+; its cell, met if the box (zi_bx, zi_by, zi_bw, zi_bd: zi_feet's) does;
+; the solid square found is left in zi_hit (x from, to, y from, to), as
+; Knight Lore's objects have each their own size
 zi_solid:
     ld a,(zi_y0)
     ld c,a
@@ -1709,8 +1914,30 @@ zi_solid:
     ld hl,zi_bflags
     add hl,de
     ld a,(hl)
-    and 1
-    jr nz,.empty
+    rra
+    jr c,.empty
+    and 7                   ; E: its inset (its solid square that much
+    ld e,a                  ; inside the cell each side)
+    ld hl,zi_hit            ; the square: 16 cx + E to 16 cx + 15 - E,
+    ld a,b                  ; and so along y (zi_hit: x from, to, y
+    call .square            ; from, to)
+    ld a,c
+    call .square
+    ld a,e
+    or a
+    jr z,.hit               ; a whole cell: the box is in it
+    ld hl,zi_hit            ; else the box [b, b + w - 1] along x and y
+    ld a,(zi_bx)            ; against the square: in it, or not
+    ld d,a
+    ld a,(zi_bw)
+    call .misses
+    jr c,.empty
+    ld a,(zi_by)
+    ld d,a
+    ld a,(zi_bd)
+    call .misses
+    jr c,.empty
+.hit:
     ld a,1
     or a
     ret
@@ -1725,9 +1952,37 @@ zi_solid:
     cp c
     jr z,.none
     inc c
-    jr .y
+    jp .y
 .none:
     xor a
+    ret
+; (HL) the square's from and to along an axis, D the box's start, A its
+; length: carry if they miss each other; else HL past them
+.misses:
+    add a,d
+    dec a                   ; the box's last unit
+    cp (hl)
+    ret c                   ; the box ends before the square
+    inc hl
+    ld a,(hl)
+    inc hl
+    cp d
+    ret                     ; carry: the square ends before the box
+; A the cell along an axis, E the inset: (HL) its square's from and to
+.square:
+    add a,a
+    add a,a
+    add a,a
+    add a,a
+    ld d,a
+    add a,e
+    ld (hl),a
+    inc hl
+    ld a,d
+    add a,15
+    sub e
+    ld (hl),a
+    inc hl
     ret
 
 ;@@ zi_feet
@@ -1735,7 +1990,15 @@ zi_solid:
 ; the footprint x = A, y = B, its width C, depth D: its cells, zi_x0 to
 ; zi_x1 and zi_y0 to zi_y1; carry if it leaves the room
 zi_feet:
+    ld (zi_bx),a            ; (the box, for the blocks inset in their cells)
     ld e,a
+    ld a,b
+    ld (zi_by),a
+    ld a,c
+    ld (zi_bw),a
+    ld a,d
+    ld (zi_bd),a
+    ld a,e
     srl a
     srl a
     srl a
@@ -1864,6 +2127,18 @@ zi_floor:
     xor a
     ret
 
+;@@ zi_hitat
+;@deps zi_cvars
+; A = 0 to 3: the solid square the last free() or floor() found in the
+; way: its x from, x to, y from, y to (in units, both ends in it)
+zi_hitat:
+    ld e,a
+    ld d,0
+    ld hl,zi_hit
+    add hl,de
+    ld a,(hl)
+    ret
+
 ;@@ zi_cellat
 ;@deps zi_vars
 ; A = cx, B = cy, C = cz: A = the block in that cell (0: empty, or out of
@@ -1990,6 +2265,24 @@ zi_fsel:
     dec hl
     dec hl
     ld a,(hl)               ; its base
+    ret
+
+;@@ zi_faceat
+;@deps zi_fvars
+; A = a painted block (ZI_FACE1 on): HL = its face's 24 bytes (the faces'
+; table and their bytes are in the home)
+zi_faceat:
+    sub ZI_FACE1
+    add a,a
+    add a,a
+    ld l,a
+    ld h,0
+    ld de,zi_faces+2
+    add hl,de
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ex de,hl
     ret
 
 ;@@ zi_fvars

@@ -19,6 +19,8 @@
 /* the pins, the chip powered (WL_ON), the controller and the card
    initialised, function 1 enabled: 0, or -1 (logged) */
 int sdio_init(void);
+/* 1 on a BCM2837 (a Zero 2 W): set before sdio_init */
+extern int sdio_bcm2837;
 
 /* CMD52: a byte of function fn read (value < 0: the byte, or -1) or
    written (value >= 0: 0, or -1) */
@@ -31,6 +33,14 @@ int sdio_ext(int write, int fn, unsigned int addr, void * buf, int len);
 
 /* a function enabled (its ready bit waited for, up to ms): 0, or -1 */
 int sdio_enable(int fn, int ms);
+
+/* the bus at 50 MHz (on 1) or back at 25 (on 0): 1 done, 0 not for this
+   card or controller, -1 refused */
+int sdio_high_speed(int on);
+
+/* the commands and transfers that failed (the controller reset after
+   each) */
+extern unsigned long sdio_errors;
 
 /* the backplane, through function 1's window: a word, or bytes (any
    address, a multiple of 4 bytes) */

@@ -4,9 +4,9 @@
    init.byte. *)
 
 let () =
-  (* the RAM disk is the library directory: it is flat, "/" names it *)
+  (* the library directory: the RAM disk's /lib/ocaml (mynos-ewyy.9) *)
   Clflags.no_std_include := true;
-  Clflags.include_dirs := [ "/" ];
+  Clflags.include_dirs := [ "/lib/ocaml" ];
   Clflags.open_modules := [ "Shell" ];
   Clflags.noinit := true;
   print_string "\nMyNOS shell. Type help ();; for help.\n";

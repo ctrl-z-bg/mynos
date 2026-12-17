@@ -28,7 +28,8 @@
 
 #define PAGE 4096
 #define BULK_MAX 65536                /* a bulk transfer's bytes, at most */
-#define ISO_MAX 1024                  /* an isochronous packet's, at most */
+#define ISO_MAX 3072                  /* an isochronous packet's, at most (a high-speed
+                                         endpoint's three transactions of 1024: a camera's) */
 
 #define USB_DONE    0
 #define USB_STALLED 6
@@ -60,6 +61,12 @@ struct dev {
      bytes. Offsets in bits from the report's start (its id's byte
      included) */
   int m_ok, m_id, m_btn, m_nbtn, m_x, m_xs, m_y, m_ys, m_w, m_ws;
+  int m_abs;                          /* its X absolute (a tablet's, a digitizer's) */
+  /* a keyboard's pointer on another of its interfaces (a wireless
+     keyboard's trackpad, on the same receiver): its endpoint (0 none),
+     its report's bytes, its last report, its last transfer's failure */
+  int ep2_addr, intr2_len, halted2;
+  unsigned char * report2;
   struct dev * hub;                   /* the hub it is on (NULL: a root port) */
   int hub_port;                       /* its port there */
   int gone;                           /* unplugged (or never attached): its entry free */
@@ -71,18 +78,25 @@ struct dev {
   unsigned char * cfg;                /* its configuration's descriptors */
   int cfg_len, config, configured;
   int own_iface;                      /* the interface usbd itself uses, or -1 */
+  int own_iface2;                     /* and a keyboard's pointer's, or -1 */
   int holder[32];                     /* an interface's process, by its number; 0 none */
   int alt[32];                        /* an interface's alternate setting now */
   int nconfigs;                       /* its configurations (the device descriptor's) */
 };
 
-/* an isochronous IN endpoint's packets, into a class driver's ring
-   (choice 4) */
+/* an isochronous endpoint's packets, into a class driver's ring (IN),
+   or from it (OUT: a USB speaker's) (choice 4) */
 struct stream {
   int used, addr;                     /* its endpoint */
+  int out;                            /* an OUT endpoint: the driver's packets sent */
+  struct stream * fb;                 /* an OUT one's feedback endpoint (the device's
+                                         clock), or NULL */
+  struct stream * fb_of;              /* a feedback endpoint's OUT stream: its values
+                                         into that one's ring header, no ring of its own */
   struct dev * d;
   int iface, interval;                /* interval: 2^n x 125 us */
   int max, nominal;                   /* a packet's bytes: at most, usually */
+  int framed;                         /* packets kept: each with its length (usb/1's stream, packet -1) */
   void * x;                           /* the controller's own */
   mynos_msg_t * shm;                  /* the class driver's ring, once it streams */
   struct mynos_usb_ring_header * h;
@@ -143,6 +157,11 @@ void usb_intr_done(struct dev * d, int addr, int status, const unsigned char * d
 /* an isochronous packet: its bytes; lost */
 void usb_iso_packet(struct stream * st, const unsigned char * p, int len);
 void usb_iso_lost(struct stream * st);
+/* an OUT stream's next packet, from the class driver's ring into buf (at
+   most st->max bytes): its length, or -1 if the ring has none; one sent
+   (ok) or failed */
+int usb_iso_next(struct stream * st, unsigned char * buf);
+void usb_iso_sent(struct stream * st, int ok);
 /* a wait, every controller's events served meanwhile */
 void usb_nap(long usec);
 const char * usb_speed_name(int speed);

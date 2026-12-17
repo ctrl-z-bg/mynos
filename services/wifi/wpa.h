@@ -24,6 +24,12 @@ void wpa_start(const char * ssid, const char * pass, const unsigned char own[6],
    2) */
 const unsigned char * wpa_ie(int * len);
 
+/* the RSN element the firmware associated with (its association
+   request's, "assoc_req_ies"): message 2 carries it as it is, as
+   wpa_supplicant does, not ours (the firmware may say more: MFP
+   capable). Until the next wpa_start */
+void wpa_assoc_ie(const unsigned char * rsn, int len);
+
 /* the keys, once known */
 struct wpa_keys {
   unsigned char ap[6];                 /* the access point's address */

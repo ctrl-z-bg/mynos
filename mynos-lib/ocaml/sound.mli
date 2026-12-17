@@ -10,7 +10,7 @@
 
     {[
       Sound.tone 440 200;                       (* a beep *)
-      Sound.play_file "/disk/music.wav"         (* returns when played *)
+      Sound.play_file "/home/user/music.wav"         (* returns when played *)
     ]} *)
 
 type _ request =
@@ -47,6 +47,7 @@ type _ request =
           longer [known]: 1 or 0 *)
   | Withdraw : int -> unit request      (** the source unplugged *)
   | Input_volume : int -> int request
+  | Sink : int -> int request          (** an output a driver offers (a USB speaker): frames *)
       (** the microphone's level, 0 to 100 (-1: unchanged): the one in use *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

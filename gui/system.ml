@@ -21,6 +21,8 @@ type node = {
   key : int;                  (* its box: the pid; a ghost's, -pid-1 *)
   pid : int;
   name : string;
+  prog : string;              (* the kernel's name, its program's (name: as
+                                 its main thread is named, mynos-32ji) *)
   layer : layer;
   names : string list;        (* the names it registered *)
   threads : int;
@@ -135,7 +137,11 @@ let poll st =
             if o = p.p_pid then Some n else None) st.registered) in
         let old = Hashtbl.find_opt st.nodes p.p_pid in
         Hashtbl.replace st.nodes p.p_pid
-          { key = p.p_pid; pid = p.p_pid; name = display_name p.p_pid p.name;
+          { key = p.p_pid; pid = p.p_pid;
+            (* the command a program of many runs, as its main thread is
+               named (mynos-32ji) *)
+            name = display_name p.p_pid (Thread_info.shown_name p);
+            prog = display_name p.p_pid p.name;
             layer = classify ~io:p.p_io ~parent:p.parent ~names ~name:p.name; names;
             threads = p.threads; parent = p.parent; alive = true;
             born = (match old with Some o -> o.born | None -> if first then 0. else now);
@@ -240,7 +246,7 @@ let record st command =
                    (Array.to_list (Mynos.environment ()))))
               [| "MYNOS_STDIN=" ^ out; "MYNOS_STDOUT=>>" ^ out; "MYNOS_STDERR=>>" ^ out |] in
           let pid = Mynos.spawn ~env "ocamlrun"
-              [| "ocamlrun"; "/trace.byte"; "-o"; file; command |] in
+              [| "ocamlrun"; "/bin/trace.byte"; "-o"; file; command |] in
           ignore (Mynos.wait pid);
           (try Sys.remove out with Sys_error _ -> ());
           Ok file
@@ -256,7 +262,7 @@ let record st command =
    other processes): its box's key; otherwise a ghost's *)
 let live_match st r pid =
   match Hashtbl.find_opt st.nodes pid with
-  | Some n -> n.alive && n.name = display_name pid (Tracer.program r pid)
+  | Some n -> n.alive && n.prog = display_name pid (Tracer.program r pid)
   | None -> false
 
 let key_of st pid =
@@ -283,7 +289,7 @@ let ghosts st =
           let name = display_name pid (Tracer.program r pid) in
           let layer = if List.mem name known_driver then Drivers
             else if Hashtbl.mem served pid then Services else Programs in
-          { key = - pid - 1; pid; name; layer; names = []; threads = 0; parent = -1;
+          { key = - pid - 1; pid; name; prog = name; layer; names = []; threads = 0; parent = -1;
             alive = false; born = 0.; died = neg_infinity; lang = "" } :: acc) pids []
 
 (* ---- layout ---- *)
@@ -337,21 +343,32 @@ let layout shift nodes =
         ns) [ Programs; Services; Drivers ];
   pos
 
-(* the row of [key]'s box scrolled, if need be, so that it shows *)
-let reveal shift nodes key =
-  match List.find_opt (fun n -> n.key = key) nodes with
-  | None -> ()
-  | Some node ->
-    let ns, per_line, w, _ = row node.layer nodes in
-    let rec index i = function
-      | [] -> None | n :: _ when n.key = key -> Some i | _ :: rest -> index (i + 1) rest in
-    match index 0 ns with
-    | None -> ()
-    | Some i ->
-      let x = (i mod per_line) * (w + 8) and r = row_index node.layer in
-      let avail = right - left in
-      if x < shift.(r) then shift.(r) <- x
-      else if x + w > shift.(r) + avail then shift.(r) <- x + w - avail
+(* the rows of [keys]' boxes scrolled, if need be, so that they show: all
+   of a row's at once when they fit, the last one's otherwise (a call's
+   server, its client named at the row's end) *)
+let reveal shift nodes keys =
+  let place key =
+    match List.find_opt (fun n -> n.key = key) nodes with
+    | None -> None
+    | Some node ->
+      let ns, per_line, w, _ = row node.layer nodes in
+      let rec index i = function
+        | [] -> None | n :: _ when n.key = key -> Some i | _ :: rest -> index (i + 1) rest in
+      Option.map (fun i -> (row_index node.layer, (i mod per_line) * (w + 8), w)) (index 0 ns) in
+  let places = List.filter_map place keys in
+  let avail = right - left in
+  List.iter (fun r ->
+      match List.filter (fun (r', _, _) -> r' = r) places with
+      | [] -> ()
+      | mine ->
+        let lo = List.fold_left (fun m (_, x, _) -> min m x) max_int mine
+        and hi = List.fold_left (fun m (_, x, w) -> max m (x + w)) 0 mine in
+        let lo, hi =
+          if hi - lo <= avail then (lo, hi)
+          else let _, x, w = List.nth mine (List.length mine - 1) in (x, x + w) in
+        if lo < shift.(r) then shift.(r) <- lo
+        else if hi > shift.(r) + avail then shift.(r) <- hi - avail)
+    [ 0; 1; 2 ]
 
 let device_box i =
   let n = Array.length devices in
@@ -428,22 +445,31 @@ let () =
       end;
       let live = Hashtbl.fold (fun _ n acc -> n :: acc) st.nodes [] in
       let nodes = live @ ghosts st in
-      (* the rows: the wheel over one scrolls it sideways; a step of a
-         recording scrolls them to show its processes *)
+      (* the rows: the wheel over one scrolls it sideways, and so does a
+         click on its arrow at an end (a page; the click taken, not the
+         box under the arrow's); a step of a recording scrolls them to
+         show its processes *)
       List.iter (fun layer ->
           let r = row_index layer in
           if ui.Gui.wheel <> 0 && Gui.hovered ui left (row_y layer) (right - left) (row_h layer) then
             st.shift.(r) <- st.shift.(r) + 56 * ui.Gui.wheel;
+          let tab_hit x = ui.Gui.clicked && Gui.hovered ui x (row_y layer) 14 (row_h layer) in
+          let page = max 56 (right - left - 56) in
+          if st.shift.(r) > 0 && tab_hit left then begin
+            st.shift.(r) <- st.shift.(r) - page; ui.Gui.clicked <- false
+          end else if st.shift.(r) < max_shift layer nodes && tab_hit (right - 14) then begin
+            st.shift.(r) <- st.shift.(r) + page; ui.Gui.clicked <- false
+          end;
           st.shift.(r) <- max 0 (min (max_shift layer nodes) st.shift.(r)))
         [ Programs; Services; Drivers ];
       if st.step >= 0 && st.step < Array.length st.steps then
-        List.iter (fun pid -> reveal st.shift nodes (key_of st pid))
+        reveal st.shift nodes (List.map (key_of st)
           (match st.steps.(st.step) with
            | Call c -> [ c.client; c.server ]
            | Irq e -> [ e.pid ]
            | Born e -> [ e.pid; e.peer ]
            | Ended e -> [ e.pid ]
-           | _ -> []);
+           | _ -> []));
       let pos = layout st.shift nodes in
       let node_of key = List.find_opt (fun n -> n.key = key) nodes in
       (* the header *)
@@ -602,8 +628,21 @@ let () =
           if st.shift.(r) < max_shift layer nodes then tab (right - 14) ">")
         [ Programs; Services; Drivers ];
       (* the step: its arrows *)
+      (* a box scrolled out of its row: its end of an arrow at the row's
+         arrow tab, its name above the kernel at that side *)
       let centre pid = match Hashtbl.find_opt pos (key_of st pid) with
-        | Some (x, y, w, h) -> Some (x + w / 2, y + h)
+        | Some (x, y, w, h) ->
+          let c = x + w / 2 in
+          if c >= left && c < right then Some (c, y + h)
+          else begin
+            let name = match node_of (key_of st pid) with
+              | Some n -> Printf.sprintf "%s(%d)" n.name pid | None -> string_of_int pid in
+            let tw = 8 * Gfx.cells name + 8 in
+            let tx = if c < left then left + 16 else right - 16 - tw in
+            Gfx.fill g tx (kernel_y - 24) tw 20 0xFFF4E0;
+            ignore (Gfx.text g (tx + 4) (kernel_y - 22) name 0x8A4B08);
+            Some ((if c < left then left + 7 else right - 7), y + h)
+          end
         | None -> None in
       (match current with
        | Some (Call c) ->
@@ -812,7 +851,7 @@ let () =
          line 2 ~colour:Gui.muted "A new process appears outlined; one that ends fades away. \
                                    Click a box, the kernel or a device for what it is.";
          line 4 ~colour:Gui.muted "Each box says what it is written in: OCaml (bytecode, on \
-                                   ocamlrun) or C (native). A row too long scrolls: the wheel.";
+                                   ocamlrun) or C (native). A row too long scrolls: the wheel, or its arrows.";
          line 3 ~colour:Gui.muted "A recording (the field: a file to Open, or a command to \
                                    Record; Files: choose one) is replayed here step by step.");
       (* the file picker, over the rest *)

@@ -2,8 +2,8 @@
   MyNOS: hwinfo (mynos-gx3x.1), a PC's hardware written to its disk.
 
   Started by init at boot as a driver (init.rc: the io privilege, for the
-  PCI's configuration and the firmware's tables). It waits for /disk (a
-  USB stick: mounted some seconds after boot) and, if /disk/hwinfo is a
+  PCI's configuration and the firmware's tables). It waits for /home/user (a
+  USB stick: mounted some seconds after boot) and, if /var/hwinfo is a
   folder there, writes in it what a port to a new PC needs to know, so
   that the stick brings it back:
 
@@ -13,9 +13,12 @@
     acpi/      each ACPI table as it is (SIG.aml, DSDT.aml...): the
                devices the firmware describes (an I2C touchpad's address,
                its interrupt), for iasl -d on a PC
-    log.txt    the kernel's and the services' messages, 30 s after boot
+    hda.txt    each HD Audio controller's codecs: their widgets and pins
+               (mynos-gx3x.13: the sound's driver)
+    log.txt    the kernel's and the services' messages, 30 s after boot,
+               then again every 10 s while the machine runs
 
-  Without /disk/hwinfo it does nothing: write the folder on a stick to
+  Without /var/hwinfo it does nothing: write the folder on a stick to
   have its machine described. Run again: hwinfo DIR (a driver's
   privilege only: from init).
 */
@@ -31,7 +34,7 @@
 
 unsigned int pci_read32(int bus, int dev, int fn, int reg);   /* libmynos */
 
-static const char * dir = "/disk/hwinfo";
+static const char * dir = "/var/hwinfo";
 static char machine_dir[256];
 
 static FILE * out(const char * name)
@@ -68,6 +71,126 @@ static void pci(void)
   printf("hwinfo: %d PCI functions\n", n);
 #endif
 }
+
+/* hda.txt: each Intel HD Audio controller's codecs (mynos-gx3x.13): the
+   controller reset, the codecs that answer (STATESTS), each asked through
+   the Immediate Command interface for its vendor and revision, its
+   function groups and every widget of its audio one: the widget's type
+   and capabilities, a pin's capabilities and configuration default (where
+   it is wired: speaker, headphone jack, HDMI), amplifiers, connections.
+   What soundd's HDA backend needs to drive the speaker and the jack. */
+#if defined __x86_64__ || defined __i386__
+void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);   /* libmynos */
+static volatile unsigned char * hda;
+static unsigned int hr32(int o) { return *(volatile unsigned int *)(hda + o); }
+static unsigned int hr16(int o) { return *(volatile unsigned short *)(hda + o); }
+static void hw32(int o, unsigned int v) { *(volatile unsigned int *)(hda + o) = v; }
+static void hw16(int o, unsigned int v) { *(volatile unsigned short *)(hda + o) = (unsigned short)v; }
+
+/* a verb to codec cad, node nid: its answer, or 0xFFFFFFFF (none) */
+static unsigned int verb(int cad, int nid, unsigned int v, unsigned int payload)
+{
+  unsigned int cmd = (unsigned int)cad << 28 | (unsigned int)nid << 20 | v << 8 | (payload & 0xFF);   /* (a 12-bit verb) */
+  int i;
+  for (i = 0; i < 1000 && (hr16(0x68) & 1); i++) mynos_sleep(10);   /* ICIS: busy */
+  hw16(0x68, 2);                                  /* (IRV cleared) */
+  hw32(0x60, cmd);                                /* ICOI */
+  hw16(0x68, 1);                                  /* ICB: send */
+  for (i = 0; i < 1000; i++) {
+    unsigned int st = hr16(0x68);
+    if (!(st & 1) && (st & 2)) return hr32(0x64);   /* ICII */
+    mynos_sleep(10);
+  }
+  return 0xFFFFFFFF;
+}
+#define PARAM(cad, nid, p) verb(cad, nid, 0xF00, p)
+
+static const char * wtype[16] = { "output", "input", "mixer", "selector", "pin", "power", "volume knob",
+                                  "beep", "?8", "?9", "?a", "?b", "?c", "?d", "?e", "vendor" };
+static const char * pdev[16] = { "line out", "speaker", "headphone", "CD", "S/PDIF out", "digital out",
+                                 "modem line", "modem handset", "line in", "aux", "mic in", "telephony",
+                                 "S/PDIF in", "digital in", "reserved", "other" };
+static const char * pconn[4] = { "jack", "none", "fixed (built in)", "both" };
+
+static void hda_codec(FILE * f, int cad)
+{
+  unsigned int vid = PARAM(cad, 0, 0x00), rev = PARAM(cad, 0, 0x02), sub = PARAM(cad, 0, 0x04);
+  unsigned int fg, n;
+  fprintf(f, "codec %d: vendor %04x device %04x, revision %08x, subsystem %08x\n", cad, vid >> 16, vid & 0xFFFF,
+          rev, verb(cad, 1, 0xF20, 0));
+  if (vid == 0xFFFFFFFF) return;
+  for (fg = (sub >> 16) & 0xFF, n = 0; n < (sub & 0xFF); n++, fg++) {
+    unsigned int type = PARAM(cad, fg, 0x05), wsub = PARAM(cad, fg, 0x04), w, k;
+    fprintf(f, "  function group %u: type %02x (%s), widgets %u-%u\n", fg, type & 0xFF,
+            (type & 0xFF) == 1 ? "audio" : (type & 0xFF) == 2 ? "modem" : "other",
+            (wsub >> 16) & 0xFF, ((wsub >> 16) & 0xFF) + (wsub & 0xFF) - 1);
+    if ((type & 0xFF) != 1) continue;
+    fprintf(f, "    its formats: PCM %08x, streams %08x; amps: out %08x, in %08x; GPIOs %08x\n",
+            PARAM(cad, fg, 0x0A), PARAM(cad, fg, 0x0B), PARAM(cad, fg, 0x12), PARAM(cad, fg, 0x0D), PARAM(cad, fg, 0x11));
+    for (w = (wsub >> 16) & 0xFF, k = 0; k < (wsub & 0xFF); k++, w++) {
+      unsigned int caps = PARAM(cad, w, 0x09), t = (caps >> 20) & 0xF, cl = PARAM(cad, w, 0x0E), c;
+      fprintf(f, "    node %02x: %s, caps %08x", w, wtype[t], caps);
+      if (t == 4) {
+        unsigned int pc = PARAM(cad, w, 0x0C), cfg = verb(cad, w, 0xF1C, 0);
+        fprintf(f, ", pin caps %08x, config %08x (%s, %s, location %02x, association %u.%u)", pc, cfg,
+                pdev[(cfg >> 20) & 0xF], pconn[cfg >> 30], (cfg >> 24) & 0x3F, (cfg >> 4) & 0xF, cfg & 0xF);
+      }
+      if (caps & 4) fprintf(f, ", out amp %08x", (caps & 8) ? PARAM(cad, w, 0x12) : 0);   /* (0: the group's) */
+      if (caps & 2) fprintf(f, ", in amp %08x", (caps & 8) ? PARAM(cad, w, 0x0D) : 0);
+      if ((caps & 0x100) && (cl & 0x7F)) {        /* its connections */
+        unsigned int len = cl & 0x7F, i, e;
+        fprintf(f, ", from");
+        for (i = 0; i < len; i += (cl & 0x80) ? 2 : 4) {
+          e = verb(cad, w, 0xF02, i);
+          for (c = 0; c < ((cl & 0x80) ? 2u : 4u) && i + c < len; c++)
+            fprintf(f, " %02x", (cl & 0x80) ? (e >> (16 * c)) & 0x7FFF : (e >> (8 * c)) & 0xFF);
+        }
+      }
+      fprintf(f, "\n");
+    }
+  }
+}
+
+static void hda_probe(void)
+{
+  FILE * f = NULL;
+  int bus, dev, fn, n = 0;
+  for (bus = 0; bus < 256; bus++)
+    for (dev = 0; dev < 32; dev++)
+      for (fn = 0; fn < 8; fn++) {
+        unsigned int id = pci_read32(bus, dev, fn, 0), cls, hdr, cmd, i;
+        unsigned long long bar;
+        if ((id & 0xFFFF) == 0xFFFF || id == 0) { if (fn == 0) break; continue; }
+        cls = pci_read32(bus, dev, fn, 8);
+        hdr = (pci_read32(bus, dev, fn, 12) >> 16) & 0xFF;
+        if ((cls >> 16) == 0x0403) {
+          if (!f && !(f = out("hda.txt"))) return;
+          cmd = pci_read32(bus, dev, fn, 4);
+          pci_write32(bus, dev, fn, 4, (cmd & 0xFFFF) | 0x6);      /* memory, bus master */
+          bar = pci_read32(bus, dev, fn, 0x10);
+          if ((bar & 6) == 4) bar |= (unsigned long long)pci_read32(bus, dev, fn, 0x14) << 32;
+          bar &= ~0xFULL;
+          fprintf(f, "%02x:%02x.%x %04x:%04x class %08x, BAR0 %llx, power %08x\n", bus, dev, fn, id & 0xFFFF,
+                  id >> 16, cls, bar, pci_read32(bus, dev, fn, 0x50));
+          hda = bar == (unsigned long)bar ? mynos_mapPhysical((unsigned long)bar, 4) : NULL;
+          if (!hda) { fprintf(f, "  its registers not mapped\n"); continue; }
+          fprintf(f, "  GCAP %04x, version %u.%u, GCTL %08x, STATESTS %04x\n", hr16(0), hda[3], hda[2], hr32(8), hr16(0x0E));
+          hw32(8, hr32(8) & ~1u);                         /* reset: CRST 0, */
+          for (i = 0; i < 100 && (hr32(8) & 1); i++) mynos_sleep(1000);
+          mynos_sleep(1000);
+          hw32(8, hr32(8) | 1);                           /* then 1 */
+          for (i = 0; i < 100 && !(hr32(8) & 1); i++) mynos_sleep(1000);
+          mynos_sleep(10000);                             /* (the codecs say they are there: 521 us) */
+          fprintf(f, "  after the reset: GCTL %08x, STATESTS %04x\n", hr32(8), hr16(0x0E));
+          for (i = 0; i < 15; i++)
+            if (hr16(0x0E) & (1u << i)) hda_codec(f, (int)i);
+          n++;
+        }
+        if (fn == 0 && !(hdr & 0x80)) break;
+      }
+  if (f) { fclose(f); printf("hwinfo: %d HD Audio controllers\n", n); }
+}
+#endif
 
 static void cpu(void)
 {
@@ -226,10 +349,10 @@ int main(int argc, char ** argv)
   struct stat st;
   int i;
   if (argc > 1) dir = argv[1];
-  /* /disk comes some seconds after boot (a USB stick): waited for, a
+  /* /home/user comes some seconds after boot (a USB stick): waited for, a
      minute at most; there without the folder, nothing asked */
   for (i = 0; i < 60 && argc == 1 && (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)); i++) {
-    if (stat("/disk/README.TXT", &st) == 0 || stat("/disk/bin", &st) == 0) break;
+    if (stat("/home/user/README.TXT", &st) == 0 || stat("/usr/local/bin", &st) == 0) break;
     sleep(1);
   }
   if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;     /* not asked */
@@ -238,11 +361,20 @@ int main(int argc, char ** argv)
   printf("hwinfo: writing %s\n", dir);
   cpu();
   pci();
+#if defined __x86_64__ || defined __i386__
+  hda_probe();
+#endif
   acpi();
   disks();
   klog();                                       /* now, and */
   if (argc == 1) sleep(30);                     /* the boot's messages, all */
   klog();
   printf("hwinfo: done\n");
+  /* then every 10 s while the machine runs: the last messages before a
+     freeze on the disk (the Y11 froze, 12-15: its log stopped at 30 s) */
+  while (argc == 1) {
+    sleep(10);
+    klog();
+  }
   return 0;
 }

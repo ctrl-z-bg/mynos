@@ -50,8 +50,8 @@ type _ request =
       (** [(host, port)]: a TCP socket with TLS over it (1.2 or 1.3).
           [host] is a name (resolved by DNS) or an address. The server's
           certificate must be valid for [host] and come from an authority
-          netd trusts: Mozilla's list ([/cacert.pem] on the RAM disk) and
-          the user's ([/disk/ca.pem], if any). [Send] and [Recv] then carry
+          netd trusts: Mozilla's list ([/share/cacert.pem] on the RAM disk) and
+          the user's ([/home/user/ca.pem], if any). [Send] and [Recv] then carry
           the clear bytes. *)
   | Udp_bind : int -> int request
       (** a UDP port (0: any): a UDP socket. Up to 32 datagrams wait to be

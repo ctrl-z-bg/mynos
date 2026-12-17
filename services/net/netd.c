@@ -11,8 +11,8 @@
 
 /*
  * netd: the network service. The TCP/IP stack is lwIP (third_party/lwip),
- * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c), its
- * Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
+ * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c; a Pi
+ * 5's GEM, gem.c, through the same calls), its Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
  * over IPC; a cable plugged in later is taken while the Wi-Fi is not
  * connected) or an NE2000 (ne2k.c), all in this process: a frame is a function
  * call, not an IPC exchange. Programs talk to it over typed IPC, protocol
@@ -49,6 +49,7 @@
 #include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include <mynos_virtio.h>
 
 #include "lwip/init.h"
 #include "lwip/netif.h"
@@ -255,13 +256,13 @@ static void check_address(void) {
   ready = 1;
 }
 
-/* a fixed address, /disk/address: one line "ADDRESS/BITS [GATEWAY [DNS]]"
+/* a fixed address, /etc/address: one line "ADDRESS/BITS [GATEWAY [DNS]]"
    ("10.0.9.1/24"; # a comment), in place of DHCP (a network without a
    DHCP server: two MyNOS on one QEMU segment, a cable between two
    machines). Read by a thread of its own every 2 s (the file system may
    come after netd), applied by lwIP's thread when it changes; the file
    gone, or without an address: DHCP again */
-#define ADDRESS_FILE "/disk/address"
+#define ADDRESS_FILE "/etc/address"
 static pthread_mutex_t fixed_lock = PTHREAD_MUTEX_INITIALIZER;
 static int fixed_version, fixed_applied, fixed_valid, fixed_on;
 static ip4_addr_t fixed_a, fixed_m, fixed_g, fixed_d;
@@ -349,6 +350,7 @@ static void check_wifi(void) {
 static int genet_ok, genet_irq;
 static unsigned char genet_mac[6];
 static void * irq_thread(void * arg);
+static void * poll_thread(void * arg);
 
 /* lwIP's thread: on the Wi-Fi, while it is not connected (turned off,
    left, out of range: mynos-xfq8), the cable's link asked every second;
@@ -368,8 +370,9 @@ static void check_cable(void) {
   netif_set_link_up(&netif);
   mynos_log("netd: a cable's link: the Ethernet (GENET) from now on, %02x:%02x:%02x:%02x:%02x:%02x\n",
             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL);
-  if (sem < 0)
+  if (genet_irq < 0)                        /* (a Pi 5's GEM: polled) */
+    pthread_create(&t, NULL, poll_thread, NULL);
+  else if ((sem = mynos_driverRegister("genet", genet_irq | MYNOS_IRQ_PCI, NULL, NULL)) < 0)
     mynos_log("netd: no IRQ %d (%d): polling every %d ms\n", genet_irq, sem, WAKE_MS);
   else {
     mynos_enableIrq(genet_irq);
@@ -756,12 +759,12 @@ static void ping_timeouts(void) {
 
 /* ---------------------------------------------------------------- DNS */
 
-/* the hosts file, /disk/hosts: lines of an IPv4 address and its names
+/* the hosts file, /etc/hosts: lines of an IPv4 address and its names
    ("10.0.2.2 web-platform.test www.web-platform.test"; # a comment), the
    names answered before DNS (lwIP's local host list). Read by a thread of
    its own (every 2 s: a file system may take its time, or not be there),
    its table taken by lwIP's thread when it changed */
-#define HOSTS_FILE "/disk/hosts"
+#define HOSTS_FILE "/etc/hosts"
 #define HOSTS_MAX 64
 struct host_entry { char name[DNS_LOCAL_HOSTLIST_MAX_NAMELEN + 1]; ip_addr_t addr; };
 static struct host_entry hosts_read[HOSTS_MAX];   /* the reader's, under hosts_lock */
@@ -880,11 +883,11 @@ static void do_wg_up(int ch, const char * text, unsigned int n) {
   else reply_unit(ch);
 }
 
-/* wg0 at boot (mynos-o6qh.4): once netd has an address, /disk/wg0.conf
+/* wg0 at boot (mynos-o6qh.4): once netd has an address, /etc/wg0.conf
    (net join writes it) brought up as wg up would. A thread reads it (the
    disk's service may come later than netd: a try a second, 30 s), lwIP's
    thread sets it up. The file there is the switch: net leave deletes it. */
-#define WG_CONF_FILE "/disk/wg0.conf"
+#define WG_CONF_FILE "/etc/wg0.conf"
 static char * wg_boot_text;           /* the reader's, under wg_boot_lock */
 static unsigned int wg_boot_len;
 static int wg_boot_state;             /* 0 not started, 1 reading, 2 done */
@@ -897,7 +900,7 @@ static void * wg_conf_reader(void * arg) {
     if (f == NULL) {
       /* the disk there and no file: nothing to bring up (a file that
          net join writes later is its own to bring up) */
-      DIR * d = opendir("/disk");
+      DIR * d = opendir("/etc");
       if (d) { closedir(d); return NULL; }
     }
     if (f) {
@@ -972,8 +975,8 @@ static void do_connect(int ch, const char * host, long long port) {
 
 /* The authorities netd trusts: the system's list (Mozilla's, on the RAM
    disk) and the user's own, if any. Read at the first Connect_tls. */
-#define CA_SYSTEM "/cacert.pem"
-#define CA_USER   "/disk/ca.pem"
+#define CA_SYSTEM "/share/cacert.pem"
+#define CA_USER   "/home/user/ca.pem"
 
 static struct altcp_tls_config * tls_conf;
 /* the same, its handshake offering HTTP/2 first (ALPN, RFC 7301:
@@ -998,7 +1001,7 @@ static char * append_file(const char * path, char * buf, size_t * len) {
   return buf;
 }
 
-/* /disk/ca.pem: its size and date, to notice a new one */
+/* /home/user/ca.pem: its size and date, to notice a new one */
 static long user_ca_signature(void) {
   struct stat st;
   if (stat(CA_USER, &st) != 0) return -1;
@@ -1006,7 +1009,7 @@ static long user_ca_signature(void) {
 }
 
 /* the trusted certificates, read at the first TLS connection, and again
-   when /disk/ca.pem changes (the configuration it replaces is kept: a
+   when /home/user/ca.pem changes (the configuration it replaces is kept: a
    connection may still use it) */
 static struct altcp_tls_config * tls_config(void) {
   static long signature = -2;
@@ -1089,8 +1092,15 @@ static void do_connect_tls(int ch, const char * host, long long port, int h2) {
    (mynos-sybv): its last connections (TIME_WAIT, two minutes; or still
    open) do not keep it from a server started again. They have the option
    too, from the socket that accepted them. A port that someone listens on
-   is refused by altcp_listen then, no longer by altcp_bind */
-static void do_listen(int ch, long long port) {
+   is refused by altcp_listen then, no longer by altcp_bind. Refused: the
+   ended processes' sockets closed at once, and tried again (a server
+   killed and started again at once by init, as sshd by service restart,
+   found its port still held for up to OWNER_CHECK ms and ended:
+   mynos-prqf) */
+static void owner_checks_now(int now);
+static void do_listen_try(int ch, long long port, int again);
+static void do_listen(int ch, long long port) { do_listen_try(ch, port, 1); }
+static void do_listen_try(int ch, long long port, int again) {
   struct altcp_pcb * pcb, * lpcb;
   struct tcp_pcb * tpcb;
   struct sock * s;
@@ -1107,11 +1117,13 @@ static void do_listen(int ch, long long port) {
   }
   if ((e = altcp_bind(pcb, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
     altcp_close(pcb);
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
   if ((lpcb = altcp_listen_with_backlog_and_err(pcb, TCP_DEFAULT_LISTEN_BACKLOG, &e)) == NULL) {
     altcp_close(pcb);
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
@@ -1268,11 +1280,12 @@ static void do_shutdown(int ch, long long id) {
 }
 
 /* the sockets of processes that ended: closed (their listening ports are
-   free again). Every OWNER_CHECK ms, one processInfo per owner. */
-static void owner_checks(void) {
+   free again). Every OWNER_CHECK ms, one processInfo per owner; at once
+   when [now] (a Listen whose port is taken: mynos-prqf) */
+static void owner_checks_now(int now) {
   static u32_t last = 0;
   int i, j;
-  if (sys_now() - last < OWNER_CHECK) return;
+  if (!now && sys_now() - last < OWNER_CHECK) return;
   last = sys_now();
   for (i = 0; i < MAXSOCK; i++) {
     int owner = socks[i].owner, info;
@@ -1290,6 +1303,7 @@ static void owner_checks(void) {
       }
   }
 }
+static void owner_checks(void) { owner_checks_now(0); }
 
 /* ---------------------------------------------------------------- poll */
 
@@ -1671,6 +1685,25 @@ static void * irq_thread(void * arg) {
   return NULL;
 }
 
+/* a card without an interrupt (a Pi 5's GEM, its frames polled: 1 ms
+   while they come, then 5 ms): wake the main loop when a frame waits */
+static void * poll_thread(void * arg) {
+  int idle = 0;
+  (void)arg;
+  for (;;) {
+    if (genet_pending()) {
+      idle = 0;
+      pthread_mutex_lock(&lock);
+      interrupted = 1;
+      pthread_cond_signal(&wake);
+      pthread_mutex_unlock(&lock);
+    } else if (idle < 50)
+      idle++;
+    mynos_sleep(idle < 50 ? 1000 : 5000);
+  }
+  return NULL;
+}
+
 /* the requests: received here, handled by the main loop */
 static void * listener(void * arg) {
   int port = IDX(arg);
@@ -1704,15 +1737,34 @@ static void * listener(void * arg) {
   return NULL;
 }
 
+/* a PC's Intel Wi-Fi (iwmd's, mynos-gx3x.8: the Wireless-AC 3165): its
+   frames over IPC as wifid's on a Pi */
+static int pc_intel_wifi(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  int bus, dev, fn;
+  for (bus = 0; bus < 256; bus++)
+    for (dev = 0; dev < 32; dev++)
+      for (fn = 0; fn < 8; fn++) {
+        unsigned int id = pci_read32(bus, dev, fn, 0);
+        if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
+        if ((id & 0xFFFF) == 0x8086 && ((id >> 16) == 0x3165 || (id >> 16) == 0x3166)) return 1;
+        if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;
+      }
+#endif
+  return 0;
+}
+
 int main(void) {
   pthread_t t;
   int port = -1, registered = 0;
 
   int irq = NE2K_IRQ;
-  /* a Pi with a Wi-Fi: the service first. Its card may be known only
-     after 5 s (the cable's link) and half a minute more (wifid), and
+  int pc_wifi = pc_intel_wifi();
+  /* a Pi with a Wi-Fi, or a PC with an Intel one: the service first. Its card may be known only
+     after 5 s (the cable's link) and a minute and a half more (wifid:
+     its firmware read from /home/user, late on a Zero 2 W), and
      programs give up after 5 s; requests wait for an address anyway */
-  if ((mynos_piDevices() & MYNOS_PI_WIFI) && (port = mynos_registryRegister(SERVICE)) >= 0 &&
+  if (((mynos_piDevices() & MYNOS_PI_WIFI) || pc_wifi) && (port = mynos_registryRegister(SERVICE)) >= 0 &&
       pthread_create(&t, NULL, listener, ARG(port)) == 0)
     registered = 1;
   if (vnet_init(mac, &irq) == 0) {
@@ -1724,11 +1776,11 @@ int main(void) {
     card = GENET;
     memcpy(mac, genet_mac, 6);
     irq = genet_irq;
-    mynos_log("netd: GENET, %02x:%02x:%02x:%02x:%02x:%02x\n",
+    mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  } else if (registered && wifi_init(mac, 30, card_wake) == 0) {
-    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's) */
-    mynos_log("netd: Wi-Fi (wifid), %02x:%02x:%02x:%02x:%02x:%02x\n",
+  } else if (registered && wifi_init(mac, 90, card_wake) == 0) {
+    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's) */
+    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:%02x:%02x:%02x\n", pc_wifi ? "iwmd" : "wifid",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (ne2k_init(NE2K_IOBASE, mac) < 0) {
     /* a USB Ethernet adapter (ucdcd, its frames over IPC as wifid's: a
@@ -1765,7 +1817,9 @@ int main(void) {
   dhcp_start(&netif);
   pthread_create(&t, NULL, address_reader, NULL);
 
-  if (card != WIFI) {
+  if (card == GENET && irq < 0)
+    pthread_create(&t, NULL, poll_thread, NULL);
+  else if (card != WIFI) {
     int sem = mynos_driverRegister(card == VIRTIO ? "virtio-net" : card == GENET ? "genet" : "ne2k",
                                    card != NE2K ? (irq | MYNOS_IRQ_PCI) : irq, NULL, NULL);
     if (sem < 0)

@@ -14,7 +14,19 @@
 
    An SCC song (compile_song ~scc:true, runtime/scc.asm): five channels
    (a to e), the SCC's periods (its clock over 32 (p + 1)), and `@n`:
-   0x9A n, the n-th wave (the program's `wave`s, in their order). *)
+   0x9A n, the n-th wave (the program's `wave`s, in their order).
+
+   An AY song's tones (mynos-4zav.28): `@name` plays the notes after it
+   with Vortex Tracker II's sample `name`, `@0` none: 0x9A d, a word: the
+   tone (a sample at a volume) d bytes from d's own (0 none), in the
+   song's image after its streams; 0x9B r, a release of r ticks (the
+   sample's). The samples: the song file's own ([Sample name] sections,
+   as Vortex Tracker writes them) and the library's (runtime/tones.vt2);
+   only those a song plays go in it, at the volumes it plays them.
+
+   An AY song's echo (`echo: D K` in its file): channel A again on C, D
+   frames later (1 to 32), K volume steps down, while C is free (no note
+   of its own, no effect): 0x9C D K, first in C's stream. *)
 
 exception Error of string
 
@@ -28,7 +40,7 @@ let cpu_clock = ref 3_500_000
 
 let op_vol = 0x80 and op_rest = 0x90 and op_hold = 0x91 and op_len = 0x92 and op_rep = 0x93
 and op_endrep = 0x94 and op_loop = 0x95 and op_stop = 0x96 and op_tempo = 0x97 and op_release = 0x98
-and op_wave = 0x9A
+and op_wave = 0x9A and op_tone = 0x9A and op_reln = 0x9B and op_echo = 0x9C
 let release_min = 6
 
 (* exact fractions *)
@@ -75,12 +87,30 @@ type item =
   | Tempo of int
   | Vol of int
   | Wave of int
+  | Tone of string                                          (* @sample (an AY song's) *)
   | Rep of item list * int
 
 let semi = function 'C' -> Some 0 | 'D' -> Some 2 | 'E' -> Some 4 | 'F' -> Some 5
                   | 'G' -> Some 7 | 'A' -> Some 9 | 'B' -> Some 11 | _ -> None
 
-let parse ch text =
+(* `@name` (not an SCC song's `@n`): `@=k`, the k-th of the names *)
+let tone_names text =
+  let b = Buffer.create (String.length text) and names = Dynarray.create () and n = String.length text in
+  let is_name c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+  let word i = let j = ref i in while !j < n && is_name text.[!j] do incr j done; String.sub text i (!j - i), !j in
+  let i = ref 0 in
+  while !i < n do
+    if text.[!i] = '@' && !i + 1 < n && is_name text.[!i + 1] then begin
+      let smp, j = word (!i + 1) in
+      Buffer.add_string b (Printf.sprintf "@=%d " (Dynarray.length names));
+      Dynarray.add_last names smp;
+      i := j
+    end else (Buffer.add_char b text.[!i]; incr i)
+  done;
+  Buffer.contents b, Dynarray.to_array names
+
+let parse ?(scc = false) ch text =
+  let text, names = if scc then text, [||] else tone_names text in
   let s = String.uppercase_ascii text |> String.to_seq
           |> Seq.filter (fun c -> not (List.mem c [ ' '; '\t'; '\n'; '\r'; '\011'; '\012' ])) |> String.of_seq in
   let n = String.length s in
@@ -127,6 +157,11 @@ let parse ch text =
          | 'L' -> (match num 1 64 "length" with None -> fail "L needs a number" | Some k -> out := Len (k, dots ()) :: !out)
          | 'T' -> (match num 32 255 "tempo" with None -> fail "T needs a number" | Some k -> out := Tempo k :: !out)
          | 'V' -> (match num 0 15 "volume" with None -> fail "V needs a number" | Some k -> out := Vol k :: !out)
+         | '@' when peek () = '=' ->
+           incr i;
+           (match num 0 255 "tone" with
+            | Some k when k < Array.length names -> out := Tone names.(k) :: !out
+            | _ -> fail "a tone")
          | '@' -> (match num 0 255 "wave" with None -> fail "@ needs a wave's number" | Some k -> out := Wave k :: !out)
          | '&' ->
            (match !out with
@@ -144,6 +179,211 @@ let parse ch text =
     List.rev !out in
   items 0
 
+(* ---------------------------------------------------------------- tones *)
+
+(* msxdsl's audio.volume_table: PT3's (an entry volume * 16 + amplitude),
+   of a module of version 3.[version] *)
+let pt3_volume_table version =
+  let nw = version >= 5 in
+  let vt = ref (List.init 16 (fun _ -> 0)) in
+  let step = ref (if nw then 0 else 0x10) in
+  for _v = 1 to 15 do
+    step := !step + (if nw then 0x11 else 0x10);
+    vt := !vt @ List.init 16 (fun a ->
+        let x = a * !step in
+        ((x lsr 8) + (if nw then (x lsr 7) land 1 else 0)) land 0xFF);
+    if nw && !step = 0x77 then step := 0x78
+  done;
+  !vt
+
+let pt3_vt = lazy (Array.of_list (pt3_volume_table 5))
+
+
+(* Vortex Tracker II's samples, as its text modules write them (and its
+   PT3 player plays them, a line a frame):
+
+   [Sample name]                     a line a frame, looping from the
+   Tne +000_ +00_ F_                 line marked L (else the last) to
+   Tne +000_ +00_ E- L               the last: T/t tone on/off, N/n noise
+                                     on/off, E/e the hardware envelope;
+   the tone's period offset (hex, ^ accumulated), the noise's; the
+   amplitude (hex: F the note's volume, 0 silent; + or - a slide: one
+   step up or down each frame played, kept). Zeta's own: `*N` after a
+   line, the line N frames (as N lines); a line `release R at V` (the last
+   R ticks of a note not tied: the volume V, its steps stopped; `release
+   none`, the default: the note to its end, as a tracker's).
+
+   Zeta plays the volume only (a tune's, not a tracker's: the tone on,
+   no noise, no offset, no envelope; more when a tune needs it): the
+   compiler works out each tone at each volume (V) a song plays it at,
+   PT3's volume table's, frame by frame, to the frame it repeats; the
+   player reads a byte a step. *)
+
+type tline = { t_on : bool; n_on : bool; e_on : bool; toff : int; tacc : bool; noff : int; nacc : bool; amp : int; slide : int }
+type sample = { lines : tline list; loop_at : int; rel_ticks : int; rel_cap : int; s_where : string }
+
+let samples : (string, sample) Hashtbl.t = Hashtbl.create 16
+(* the tones the song compiled plays, in their order: (sample, volume);
+   whether a song of the program plays one (the player's tones then) *)
+let tones_used : (string * int) Dynarray.t = Dynarray.create ()
+let any_tones = ref false
+(* the song file's echo (parse_file's): frames, steps down; a song of the
+   program has one (the player's echo then) *)
+let file_echo : (int * int) option ref = ref None
+let any_echo = ref false
+(* runtime/tones.vt2 (gen.ml sets it: the runtime's directory) *)
+let library_file : (unit -> string) ref = ref (fun () -> "")
+let library_read = ref false
+
+let reset_tones () =
+  Hashtbl.reset samples; Dynarray.clear tones_used; library_read := false; any_tones := false;
+  file_echo := None; any_echo := false
+
+let hex where s =
+  match int_of_string_opt ("0x" ^ s) with Some v when s <> "" -> v | _ -> err "%s: `%s`: not hexadecimal" where s
+
+let sample_line where ln =
+  let w = List.filter (( <> ) "") (String.split_on_char ' ' (String.trim ln)) in
+  let rec tail loop n = function
+    | "L" :: r -> tail true n r
+    | x :: r when String.length x > 1 && x.[0] = '*' ->
+      (match int_of_string_opt (String.sub x 1 (String.length x - 1)) with
+       | Some k when k >= 1 && k <= 1024 -> tail loop k r
+       | _ -> err "%s: `%s`: *N, N frames (1 to 1024)" where x)
+    | r -> loop, n, List.rev r in
+  let loop, n, w = tail false 1 (List.rev w) in
+  match w with
+  | [ m; t; nz; v ] when String.length m = 3 && String.length t = 5 && String.length nz = 4 && String.length v = 2 ->
+    let flag c on off = if c = on then true else if c = off then false
+      else err "%s: `%s`: T or t, N or n, E or e" where m in
+    let signed str = let k = hex where (String.sub str 1 (String.length str - 2)) in
+      (match str.[0] with '+' -> k | '-' -> - k | _ -> err "%s: `%s`: + or -" where str) in
+    let acc str = match str.[String.length str - 1] with '_' -> false | '^' -> true
+                                                         | _ -> err "%s: `%s`: _ or ^ (accumulated)" where str in
+    let slide = match v.[1] with '_' -> 0 | '+' -> 1 | '-' -> -1 | _ -> err "%s: `%s`: _, + or -" where v in
+    loop, n, { t_on = flag m.[0] 'T' 't'; n_on = flag m.[1] 'N' 'n'; e_on = flag m.[2] 'E' 'e';
+            toff = signed t; tacc = acc t; noff = signed nz; nacc = acc nz; amp = hex where (String.make 1 v.[0]); slide }
+  | _ -> err "%s: `%s`: a sample's line (Tne +000_ +00_ F_ [L] [*N])" where ln
+
+(* a file's [Sample …] sections; its other lines to [other] (1-based) *)
+let sections fname ~(other : int -> string -> unit) (lines : string list) =
+  let cur = ref None in
+  let close () =
+    (match !cur with
+     | Some (name, at, ls, loop, rel) ->
+       let ls = List.rev ls in
+       if ls = [] then err "%s: [Sample %s]: no lines" at name;
+       if List.length ls > 1024 then err "%s: [Sample %s]: 1024 frames at most" at name;
+       let loop_at = Option.value loop ~default:(List.length ls - 1) in
+       let rel_ticks, rel_cap = Option.value rel ~default:(0, 15) in
+       (match Hashtbl.find_opt samples name with
+        | Some o when (o.lines <> ls || o.loop_at <> loop_at || (o.rel_ticks, o.rel_cap) <> (rel_ticks, rel_cap))
+                      && not (String.starts_with ~prefix:"tones.vt2:" o.s_where) ->
+          err "%s: [Sample %s]: another one at %s" at name o.s_where
+        | _ -> ());
+       Hashtbl.replace samples name { lines = ls; loop_at; rel_ticks; rel_cap; s_where = at }
+     | None -> ());
+    cur := None in
+  List.iteri (fun i raw ->
+      let n = i + 1 in
+      let at = Printf.sprintf "%s:%d" fname n in
+      let line = String.trim (match String.index_opt raw ';' with Some k -> String.sub raw 0 k | None -> raw) in
+      let lw = String.lowercase_ascii line in
+      if String.starts_with ~prefix:"[sample" lw && String.ends_with ~suffix:"]" lw then begin
+        close ();
+        let name = String.trim (String.sub line 7 (String.length line - 8)) in
+        if name = "" || name = "0" then err "%s: a sample's name" at;
+        cur := Some (name, at, [], None, None)
+      end else if String.starts_with ~prefix:"[ornament" lw then err "%s: ornaments: not yet (Zeta's tones: the volume)" at
+      else match !cur with
+        | Some (nm, a, ls, loop, rel) when line <> "" ->
+          if String.starts_with ~prefix:"release" lw then begin
+            let r = match List.filter (( <> ) "") (String.split_on_char ' ' lw) with
+              | [ _; "none" ] -> (0, 15)
+              | [ _; t; "at"; v ] ->
+                (match int_of_string_opt t, int_of_string_opt v with
+                 | Some t, Some v when t >= 1 && t <= 15 && v >= 0 && v <= 15 -> (t, v)
+                 | _ -> err "%s: release R at V (R 1 to 15 ticks, V 0 to 15)" at)
+              | _ -> err "%s: release R at V, or release none" at in
+            cur := Some (nm, a, ls, loop, Some r)
+          end else begin
+            let l, k, tl = sample_line at line in
+            if l && loop <> None then err "%s: a second L" at;
+            cur := Some (nm, a, List.init k (fun _ -> tl) @ ls, (if l then Some (List.length ls) else loop), rel)
+          end
+        | _ -> close (); other n raw) lines;
+  close ()
+
+let read_library () =
+  if not !library_read then begin
+    library_read := true;
+    let f = !library_file () in
+    if f <> "" && Sys.file_exists f then begin
+      (* the song files' own over the library's *)
+      let own = Hashtbl.copy samples in
+      Hashtbl.reset samples;
+      sections "tones.vt2" ~other:(fun n l -> if String.trim l <> "" && (String.trim l).[0] <> ';' then
+                                        err "tones.vt2:%d: not in a [Sample]" n)
+        (String.split_on_char '\n' (In_channel.with_open_bin f In_channel.input_all));
+      Hashtbl.iter (Hashtbl.replace samples) own
+    end
+  end
+
+(* the tone (sample at volume V)'s number in the song, its sample *)
+let tone_index ch smp v =
+  read_library ();
+  let sm = match Hashtbl.find_opt samples smp with
+    | Some s -> s
+    | None -> err "MML channel %c: @%s: no such sample (the song file's [Sample …], or the library's: %s)" ch smp
+                (String.concat ", " (List.sort compare (Hashtbl.fold (fun k _ a -> k :: a) samples []))) in
+  List.iter (fun l ->
+      if not l.t_on || l.n_on || l.e_on || l.toff <> 0 || l.tacc then
+        err "MML channel %c: @%s (%s): its tone off, noise, the envelope or a tone offset: not yet (Zeta's tones: the volume)"
+          ch smp sm.s_where) sm.lines;
+  let key = (smp, v) in
+  let rec find i = if i = Dynarray.length tones_used then (Dynarray.add_last tones_used key; i)
+    else if Dynarray.get tones_used i = key then i else find (i + 1) in
+  let i = find 0 in
+  if i > 254 then err "MML channel %c: 255 tones at most" ch;
+  any_tones := true;
+  i, sm
+
+
+(* a sample's volumes at V, frame by frame, to the frame its state (line,
+   slide) comes back: the volumes, the frame they loop from *)
+let tone_frames sm v =
+  let lines = Array.of_list sm.lines and n = List.length sm.lines in
+  let seen = Hashtbl.create 64 and out = Dynarray.create () in
+  let rec go line acc =
+    match Hashtbl.find_opt seen (line, acc) with
+    | Some f -> f
+    | None ->
+      Hashtbl.add seen (line, acc) (Dynarray.length out);
+      let l = lines.(line) in
+      let acc = if l.slide > 0 && acc < 15 then acc + 1 else if l.slide < 0 && acc > -15 then acc - 1 else acc in
+      let amp = max 0 (min 15 (l.amp + acc)) in
+      Dynarray.add_last out (Lazy.force pt3_vt).(v * 16 + amp);
+      go (if line + 1 = n then sm.loop_at else line + 1) acc in
+  let loop = go 0 0 in
+  Dynarray.to_list out, loop
+
+(* a tone's image (runtime/music.asm's rt_mus_tones): its release's
+   volume, then its steps: the volume (bits 0-3) for 1 to 15 frames (bits
+   4-7, less one), steps alike merged (not across its loop's start), then
+   0xF0 and the bytes back to its loop *)
+let tone_image (smp, v) =
+  let sm = Hashtbl.find samples smp in
+  let vols, loop = tone_frames sm v in
+  let steps = ref [] and loop_step = ref 0 in
+  List.iteri (fun f vol ->
+      if f = loop then loop_step := List.length !steps;
+      match !steps with
+      | (v', k) :: r when v' = vol && k < 15 && f <> loop -> steps := (v', k + 1) :: r
+      | _ -> steps := (vol, 1) :: !steps) vols;
+  let steps = List.rev !steps in
+  if List.length steps - !loop_step > 255 then err "[Sample %s]: its loop over 255 steps at V%d" smp v;
+  (sm.rel_cap :: List.map (fun (vol, k) -> vol lor ((k - 1) lsl 4)) steps) @ [ 0xF0; List.length steps - !loop_step ]
+
 (* ---------------------------------------------------------------- compiler *)
 
 (* the highest `@k` an SCC song named (the program checks its waves) *)
@@ -159,6 +399,11 @@ type chan = {
   mutable tick : int;
   mutable pending : (int option * int * bool) option;
   period : int -> int;
+  mutable vol : int;                        (* V *)
+  low : int;                                (* the lowest octave: 0 with Zeta's own (tones, echo), else 1 *)
+  mutable smp : string;                     (* the sample playing ("0" none) *)
+  mutable tone : int;                       (* its tone, at V (255 none) *)
+  mutable rel : int * int;                  (* its release: ticks (0 none), volume *)
 }
 
 let dur c ln dots =
@@ -190,8 +435,9 @@ let flush c =
         while !t > 0 do let k = min !t 255 in t := !t - k; setlen c k; push c [ op_rest ] done
       | Some p ->
         let per = c.period p in
-        if not tie && release_min <= ticks && ticks <= 256 then begin
-          setlen c (ticks - 1); push c [ per lsr 8; per land 0xFF; op_release ]
+        let r = fst c.rel in
+        if not tie && r > 0 && max release_min (r + 1) <= ticks && ticks - r <= 255 then begin
+          setlen c (ticks - r); push c ([ per lsr 8; per land 0xFF ] @ (if r = 1 then [ op_release ] else [ op_reln; r ]))
         end else begin
           let t = ref ticks and first = ref true in
           while !t > 0 do
@@ -211,7 +457,7 @@ let note c pitch d tie =
 let emit c l = flush c; push c l
 
 let loopable c body =
-  let oct_ = ref c.octave and dl = ref c.deflen and ok = ref true in
+  let oct_ = ref c.octave and dl = ref c.deflen and ok = ref true and tn = ref (c.smp, c.vol) in
   let rec walk l = List.iter (function
       | (Note _ | Nabs _) as it ->
         let ln, dots = match it with Note (_, ln, d, _) -> ln, d | Nabs (_, d, _) -> None, d | _ -> assert false in
@@ -225,9 +471,12 @@ let loopable c body =
       | Up -> incr oct_
       | Len (k, d) -> dl := (k, d)
       | Rep (b, k) -> for _ = 1 to k do walk b done
-      | Tempo _ | Vol _ | Wave _ -> ()) l in
+      | Tone smp -> tn := (smp, snd !tn)
+      | Vol k -> tn := (fst !tn, k)
+      | Tempo _ | Wave _ -> ()) l in
   walk body;
-  !ok && !oct_ = c.octave && !dl = c.deflen && snd c.t = 1
+  (* (a tone: the same at the end, at the same volume) *)
+  !ok && !oct_ = c.octave && !dl = c.deflen && snd c.t = 1 && (fst !tn = "0" && c.smp = "0" || !tn = (c.smp, c.vol))
 
 let rec run c ?(top = true) items =
   List.iter (fun it ->
@@ -240,20 +489,30 @@ let rec run c ?(top = true) items =
         (match pitch with Some p when p < 11 || p > 108 -> err "MML channel %c: note out of range" c.ch | _ -> ());
         note c pitch (dur c ln dots) !tie
       | Oct k -> c.octave <- k
-      | Down -> if c.octave = 1 then err "MML channel %c: `<` below octave 1" c.ch; c.octave <- c.octave - 1
+      | Down -> if c.octave = c.low then err "MML channel %c: `<` below octave %d" c.ch c.low; c.octave <- c.octave - 1
       | Up -> if c.octave = 8 then err "MML channel %c: `>` above octave 8" c.ch; c.octave <- c.octave + 1
       | Len (k, d) -> c.deflen <- (k, d)
       | Tempo k -> emit c [ op_tempo; k ]
-      | Vol k -> emit c [ op_vol lor k ]
+      | Vol k -> emit c [ op_vol lor k ]; c.vol <- k; if c.smp <> "0" then set_tone c
       | Wave k -> wave_max := max !wave_max k; emit c [ op_wave; k ]
+      | Tone smp -> flush c; c.smp <- smp; set_tone c
       | Rep (body, k) ->
         if top && k > 1 && loopable c body then repeat c body k
         else for _ = 1 to k do run c ~top:false body done) items
 
+(* the sample at V: its tone, if another *)
+and set_tone c =
+  let k, rel = if c.smp = "0" then 255, (1, 0)
+    else let k, sm = tone_index c.ch c.smp c.vol in k, (sm.rel_ticks, sm.rel_cap) in
+  (* (the tone's offset written when the song's image is: 0x100 + k) *)
+  if k <> c.tone then push c (if k = 255 then [ op_tone; 0; 0 ] else [ op_tone; 0x100 + k; 0 ]);
+  c.tone <- k; c.rel <- rel
+
 and repeat c body k =
   flush c;
   push c [ op_rep; k ];
-  let m0 = Dynarray.length c.out and t0 = c.t and tick0 = c.tick and oct0 = c.octave and dl0 = c.deflen in
+  let m0 = Dynarray.length c.out and t0 = c.t and tick0 = c.tick and oct0 = c.octave and dl0 = c.deflen
+  and tone0 = c.tone and rel0 = c.rel and smp0 = c.smp and vol0 = c.vol in
   let len0 = c.cur_len in
   (try
      List.iter (fun force ->
@@ -262,7 +521,7 @@ and repeat c body k =
          flush c;
          if force || c.cur_len = len0 then raise Exit;
          Dynarray.truncate c.out m0;
-         c.t <- t0; c.tick <- tick0; c.octave <- oct0; c.deflen <- dl0) [ false; true ]
+         c.t <- t0; c.tick <- tick0; c.octave <- oct0; c.deflen <- dl0; c.tone <- tone0; c.rel <- rel0; c.smp <- smp0; c.vol <- vol0) [ false; true ]
    with Exit -> ());
   let cl = match c.cur_len with Some l -> l | None -> -1 in
   if Dynarray.length c.out > m0 + 1 && Dynarray.get c.out m0 = op_len && Dynarray.get c.out (m0 + 1) = cl then begin
@@ -275,21 +534,32 @@ and repeat c body k =
   c.tick <- c.tick + body_ticks * (k - 1)
 
 (* the song's image and each channel's length in ticks *)
-let compile_song ?(loop = true) ?volume ?(scc = false) (channels : string list) =
+let compile_song ?(loop = true) ?volume ?echo ?(scc = false) (channels : string list) =
   let nch = if scc then 5 else 3 in
+  Dynarray.clear tones_used;
+  if scc && echo <> None then err "an SCC song's echo: not yet (an AY song's)";
   let channels = channels @ List.init (max 0 (nch - List.length channels)) (fun _ -> "") in
   if List.length channels <> nch then
     err (if scc then "an SCC song has at most 5 channels (a to e)" else "a song has at most 3 channels (a, b, c)");
+  (* a song with Zeta's own (a tone, an echo): octave 0 too (the AY's B0
+     the lowest note; msxdsl's PLAY, from 1) *)
+  let rec has_tone l = List.exists (function Tone _ -> true | Rep (b, _) -> has_tone b | _ -> false) l in
+  let low = if not scc && (echo <> None || List.exists (fun (i, t) -> has_tone (parse "abcde".[i] t))
+                                              (List.mapi (fun i t -> i, t) channels)) then 0 else 1 in
   let res = List.mapi (fun i text ->
       let ch = "abcde".[i] in
-      let items = parse ch text in
+      let items = parse ~scc ch text in
       let rec has_wave l = List.exists (function Wave _ -> true | Rep (b, _) -> has_wave b | _ -> false) l in
       if not scc && has_wave items then err "MML channel %c: `@` (a wave) is an SCC song's (song … = scc)" ch;
       let c = { ch; octave = 4; deflen = (4, 0); out = Dynarray.create (); cur_len = None; t = (0, 1); tick = 0;
-                pending = None; period = (if scc then scc_period_of else period_of) } in
-      (match volume with Some v -> push c [ op_vol lor v ] | None -> ());
+                pending = None; period = (if scc then scc_period_of else period_of);
+                vol = 8; low; smp = "0"; tone = 255; rel = (1, 0) } in
+      (match echo with Some (d, k) when i = 2 -> any_echo := true; push c [ op_echo; d; k ] | _ -> ());
+      (match volume with Some v -> push c [ op_vol lor v ]; c.vol <- v | None -> ());
       run c items;
       flush c;
+      (* (the song starts again with none: the player's at its start) *)
+      if loop && c.tone <> 255 then push c [ op_tone; 0; 0 ];
       push c [ (if loop && c.tick > 0 then op_loop else op_stop) ];
       Dynarray.to_list c.out, c.tick) channels in
   if loop then begin
@@ -303,6 +573,12 @@ let compile_song ?(loop = true) ?volume ?(scc = false) (channels : string list) 
       let off = Dynarray.length data in
       Dynarray.set data (2 * i) (off land 0xFF); Dynarray.set data (2 * i + 1) (off lsr 8);
       List.iter (Dynarray.add_last data) s) res;
+  (* its tones after the streams; each 0x9A's word: the bytes from it *)
+  let at = Array.init (Dynarray.length tones_used) (fun k ->
+      let a = Dynarray.length data in List.iter (Dynarray.add_last data) (tone_image (Dynarray.get tones_used k)); a) in
+  Dynarray.iteri (fun i v -> if v >= 0x100 then begin
+      let d = at.(v - 0x100) - i in
+      Dynarray.set data i (d land 0xFF); Dynarray.set data (i + 1) (d lsr 8) end) data;
   Dynarray.to_list data, List.map snd res
 
 (* an effect (msxdsl's Sfx): one entry a frame, volume 0..15 and a period
@@ -320,6 +596,23 @@ let sfx ~noise (vol : int list) (per : int list) =
     err "sfx: periods are 0..%d%s" lim (if noise then " (noise)" else "");
   ((if noise then 1 else 0) :: List.concat (List.mapi (fun i v -> let p = List.nth per i in [ v; p land 0xFF; p lsr 8 ]) vol))
   @ [ 0xFF ]
+
+(* a mixed effect (sfx … noise [ … ], mynos-4zav.53): tone and noise a
+   step each, either 0 for none: the flags byte 2 (bit 1), then per step
+   the volume, the tone period's low byte, its high (bits 0-3) with the
+   noise period / 2 (bits 4-7: 2 to 30, 0 none), then 0xFF *)
+let sfx_mixed (vol : int list) (per : int list) (noi : int list) =
+  if vol = [] then err "sfx: an empty volume list";
+  if List.exists (fun v -> v < 0 || v > 15) vol then err "sfx: volumes are 0..15";
+  let pad l = let l = if l = [] then [ 0 ] else l in
+    let last = List.nth l (List.length l - 1) in l @ List.init (max 0 (List.length vol - List.length l)) (fun _ -> last) in
+  let per = pad per and noi = pad noi in
+  if List.exists (fun p -> p < 0 || p > 4095) per then err "sfx: tone periods are 0..4095 (0: none)";
+  if List.exists (fun p -> p < 0 || p > 31) noi then err "sfx: noise periods are 0..31 (0: none)";
+  (2 :: List.concat (List.mapi (fun i v ->
+       let p = List.nth per i and q = List.nth noi i in
+       let q = if q = 0 then 0 else max 1 (min 15 ((q + 1) / 2)) in
+       [ v; p land 0xFF; (p lsr 8) lor (q lsl 4) ]) vol)) @ [ 0xFF ]
 
 (* {1 The beeper (ZX 48K)}
 
@@ -353,11 +646,12 @@ let beep_of_tone ~noise (vol : int list) (per : int list) =
 (* a song kept in a text file (msxdsl's Song.from_file, mml.parse_file):
    `;` comments, `A: <mml>`, `B:`, `C:` append to that channel (over
    several lines too, any case), blank lines ignored, an optional header
-   `loop: yes|no`. The three channels' texts, and the header's loop *)
+   `loop: yes|no`, `echo: D K` (compile_song's); [Sample name] sections
+   (the song's tones, as Vortex Tracker writes them). The three channels' texts, and the header's loop *)
 let parse_file ?(scc = false) name text =
   let chans = Array.make (if scc then 5 else 3) [] and loop = ref None in
-  List.iteri (fun i raw ->
-      let n = i + 1 in
+  file_echo := None;
+  sections name ~other:(fun n raw ->
       let line = String.trim (match String.index_opt raw ';' with Some k -> String.sub raw 0 k | None -> raw) in
       if line <> "" then begin
         let key, body = match String.index_opt line ':' with
@@ -367,6 +661,10 @@ let parse_file ?(scc = false) name text =
         match key with
         | "a" | "b" | "c" -> let c = Char.code key.[0] - Char.code 'a' in chans.(c) <- body :: chans.(c)
         | "d" | "e" when scc -> let c = Char.code key.[0] - Char.code 'a' in chans.(c) <- body :: chans.(c)
+        | "echo" ->
+          (match List.filter (( <> ) "") (String.split_on_char ' ' body) |> List.map int_of_string_opt with
+           | [ Some d; Some k ] when d >= 1 && d <= 32 && k >= 0 && k <= 15 -> file_echo := Some (d, k)
+           | _ -> err "%s:%d: echo: D K (channel A again on C: D frames later, 1 to 32; K volume steps down, 0 to 15)" name n)
         | "loop" ->
           (match String.lowercase_ascii body with
            | "yes" | "true" | "1" -> loop := Some true
@@ -486,19 +784,6 @@ let pt3_note_table number version =
   List.iter (fun (n, d) -> nt.(n) <- (nt.(n) land 0xFF00) lor ((nt.(n) + d) land 0xFF)) (pt3_corr corr);
   Array.to_list nt
 
-let pt3_volume_table version =
-  let nw = version >= 5 in
-  let vt = ref (List.init 16 (fun _ -> 0)) in
-  let step = ref (if nw then 0 else 0x10) in
-  for _v = 1 to 15 do
-    step := !step + (if nw then 0x11 else 0x10);
-    vt := !vt @ List.init 16 (fun a ->
-        let x = a * !step in
-        ((x lsr 8) + (if nw then (x lsr 7) land 1 else 0)) land 0xFF);
-    if nw && !step = 0x77 then step := 0x78
-  done;
-  !vt
-
 (* ---------------------------------------------------------------- the 48K's beeper *)
 
 (* a song for the 48K's beeper (runtime/zx.asm's zbs_halt): channels a and b
@@ -539,7 +824,7 @@ let beeper_song ?(loop = true) ~loop_rate (channels : string list) =
           | Up -> incr octave
           | Len (k, d) -> deflen := (k, d)
           | Tempo k -> tempo := float_of_int k
-          | Vol _ | Wave _ -> ()
+          | Vol _ | Wave _ | Tone _ -> ()
           | Rep (body, k) -> for _ = 1 to k do walk body done) items in
     walk items;
     (* the sounding spans: a note to its end, less its cut unless tied to

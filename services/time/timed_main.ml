@@ -1,10 +1,12 @@
 (* timed: the time from the network (doc/decisions/timed.md). A Raspberry
-   Pi has no real-time clock: MyNOS's starts there at its kernel's last
-   commit. Once the network is up, timed asks NTP servers (RFC 4330, SNTP)
-   and sets the clock; then each hour, as any clock drifts. It serves
-   time/1 (module Timed): how it went, and ask again now.
+   Pi 4 has no real-time clock: MyNOS's starts there at its kernel's last
+   commit. A Pi 5's (pistatd's, mynos-lm9z.13) gives the time at boot, if
+   later than that; NTP's goes back into it. Once the network is up, timed
+   asks NTP servers (RFC 4330, SNTP) and sets the clock; then each hour, as
+   any clock drifts. It serves time/1 (module Timed): how it went, and ask
+   again now.
 
-   The servers: /disk/ntp, one a line (NAME or ADDRESS, or either:PORT; #
+   The servers: /etc/ntp, one a line (NAME or ADDRESS, or either:PORT; #
    a comment), or the word off: none asked. Without the file, three of
    pool.ntp.org's.
 
@@ -18,7 +20,7 @@ external set_time : float -> unit = "caml_mynos_set_time"
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("timed: " ^ s)) fmt
 
-let servers_file = "/disk/ntp"
+let servers_file = "/etc/ntp"
 let pool = [ "0.pool.ntp.org"; "1.pool.ntp.org"; "2.pool.ntp.org" ]
 
 (* the servers to ask; [] : off *)
@@ -109,6 +111,31 @@ let jump = 1000.
 let text_of_offset o =
   Printf.sprintf "%.3f s %s" (Float.abs o) (if o >= 0. then "behind" else "ahead")
 
+(* a Pi 5's real-time clock: there (pistatd says so), it gets NTP's time *)
+let has_rtc = ref false
+
+(* the real-time clock's time at boot, if it is later than the clock's (the
+   kernel's last commit: a real-time clock without its battery starts again
+   from 1970) and NTP has not set it yet. pistatd starts after timed: it is
+   waited for, 10 s at most, in a thread of its own (a machine without it
+   waits for nothing) *)
+let from_rtc () =
+  let rec wait n =
+    match Mynos.lookup "pistat" with
+    | p when p >= 0 -> true
+    | _ | exception _ -> n > 0 && (Mynos.sleep 0.5; wait (n - 1)) in
+  if wait 20 then
+    match Pistat.rtc () with
+    | None | Some 0 -> ()            (* none, or one that says nothing (QEMU's) *)
+    | Some t ->
+      Mutex.protect lock (fun () ->
+          has_rtc := true;
+          if !state.Timed.synchronized then ()
+          else if float t > Mynos.time () +. 1. then begin
+            set_time (float t);
+            log "the clock from the real-time clock"
+          end else log "the real-time clock is behind the clock (its battery?): not taken")
+
 (* every server asked once: of those that agree with the middle answer, the
    quickest; whether there was one *)
 let round () =
@@ -139,6 +166,7 @@ let round () =
           log "the clock is right, by %s (%s)" server (text_of_offset o);
         state := { Timed.synchronized = true; server; offset = o; age = 0.; error = "" };
         when_ := Mynos.uptime ();
+        if !has_rtc && not (Pistat.save_clock ()) then log "the real-time clock not saved";
         true
       end
 
@@ -170,6 +198,8 @@ let keep () =
 
 let () =
   Random.self_init ();
+  if Machine.name () = "aarch64" then
+    ignore (Thread.create (fun () -> try from_rtc () with e -> log "%s" (message e)) ());
   ignore (Thread.create (fun () ->
       try keep () with e -> log "%s" (message e)) ());
   Timed.serve { Timed.handle = fun (type a) _ (r : a Timed.request) : a ->

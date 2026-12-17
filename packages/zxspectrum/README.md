@@ -5,10 +5,10 @@ OCaml (MIT), with the Spectrum's ROMs (Amstrad's permission:
 ROM-LICENSE).
 
 ```
-mynos:/$ pkg install zxspectrum
-mynos:/$ zxspectrum glazx             a game that comes with it
-mynos:/$ zxspectrum /disk/roms/zx/game.tap
-mynos:/$ zx128 /disk/roms/zx/game.z80 a 128K
+mynos:/home/user$ pkg install zxspectrum
+mynos:/home/user$ zxspectrum glazx             a game that comes with it
+mynos:/home/user$ zxspectrum /home/user/roms/zx/game.tap
+mynos:/home/user$ zx128 /home/user/roms/zx/game.z80 a 128K
 ```
 
 **The 128K** (`zx128`, or `zxspectrum --128`): its two ROMs (the menu,
@@ -19,7 +19,7 @@ mixed with the beeper), frames of 70,908 T-states. Its service is
 128K (`.z80`) and of a 48K load. No contention, as on the 48K; the +2 and
 +3 are not emulated.
 
-**Games that come with it** (in `/disk/pkg/zxspectrum/games`, named
+**Games that come with it** (in `/usr/local/pkg/zxspectrum/games`, named
 without their extension): `glazx`, GLAZX (Eugeny Novikov, 2019, MIT), an
 arcade duel for two at one keyboard (W A S D and F; I J K L and O); `snake`, Snake (David Crespo, 2020, MIT), for one player (1 to 9
 the speed, Enter, then W A S D). Their licences and notes are beside
@@ -28,8 +28,8 @@ them.
 **Other games and ROMs.** Nothing proprietary is needed: the Spectrum's
 ROM comes with the package (Amstrad allows it to be given with an
 emulator: `ROM-LICENSE`). Tapes (`.tap`) and snapshots (`.z80`, `.sna`,
-of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/disk/roms/zx/` (not into
-`/disk/pkg/zxspectrum`, which `pkg` empties when it updates the
+of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/home/user/roms/zx/` (not into
+`/usr/local/pkg/zxspectrum`, which `pkg` empties when it updates the
 package) and give the path. Many free ones are on
 https://spectrumcomputing.co.uk; `.tzx` tapes are not read.
 
@@ -42,8 +42,18 @@ load as they are. Without a file, the Spectrum's BASIC: `P` in K mode is
 and it; Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
 Spectrum has, typed as on a PC (`"`, `:`, `+`...), as SYMBOL SHIFT and
 its key; Backspace: DELETE; the arrows: CAPS SHIFT and 5 to 8. Several
-keys at once, held as long as they are held. Page Up pauses, Page Down
-turns the sound on and off (off at the start), Escape quits.
+keys at once, held as long as they are held. F2 opens the poke screen
+(below), Page Up pauses, Page Down turns the sound on and off (off at
+the start), Escape quits.
+
+**Pokes.** A game's cheats, from a .POK file beside it (`GAME.pok` for
+`GAME.z80` or `GAME.tap`: the format of Fuse and other emulators; Zeta's
+`zt build` writes one for a game that declares `cheat`s). F2 lists
+them over the picture, the machine still: Up and Down choose one, Enter
+or Space switches it on or off (a value it asks for typed, then Enter),
+F2 or Escape goes back to the game. A cheat that is on is held: poked
+again after each frame, so a counter it fills stays full. A poke into a
+128K's paged bank (above 0xBFFF) is left out.
 
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
 hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7

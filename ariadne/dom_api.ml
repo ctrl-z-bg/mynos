@@ -25,7 +25,17 @@ type geometry = {
   page_height : unit -> int;                        (* the page's height (a layout) *)
   scroll_info : Dom.node -> int list;               (* a scroll container's: left, top, scrollWidth, scrollHeight, its padding box's width, height; [] *)
   offset_parent : Dom.node -> Dom.node option;
-  computed : Dom.node -> string -> string;          (* getComputedStyle's value *)
+  io_root : Dom.node -> (int * int * int * int) option;
+      (* an IntersectionObserver's root's rectangle on the page: its
+         padding box if it clips its content, else its border box *)
+  io_clip : Dom.node option -> (float * bool) array -> Dom.node list -> (int * int * int * int) option option list;
+      (* what clips a target up to a root (None: the viewport): its
+         containing block chain's boxes that clip their content, their
+         padding boxes (scroll containers' grown by a scroll margin: top,
+         right, bottom, left, each a length or a percentage) intersected
+         (x0, y0, x1, y1); Some None: none clips; None: the root not in
+         that chain *)
+  computed : string option -> Dom.node -> string -> string;   (* getComputedStyle's value (of its ::before or ::after) *)
   scroll_to : int -> int -> unit;                   (* window.scrollTo *)
   element_at : int -> int -> Dom.node option;       (* the element at a point of the viewport (elementFromPoint) *)
   caret_at : int -> int -> (Dom.node * int) option; (* the text position at a point of the viewport: a text node, a byte of its data *)
@@ -44,7 +54,8 @@ let sheet_ins = ref 0 and sheet_dup = ref 0
 let slow_call_log : (string -> unit) ref = ref prerr_endline
 let no_geometry = {
   box = (fun _ -> None); laid_box = (fun _ -> None); content_box = (fun _ -> []); viewport = (fun () -> (0, 0, 0, 0)); page_height = (fun () -> 0); scroll_info = (fun _ -> []); offset_parent = (fun _ -> None);
-  computed = (fun _ _ -> ""); scroll_to = (fun _ _ -> ());
+  io_root = (fun _ -> None); io_clip = (fun _ _ ns -> List.map (fun _ -> Some None) ns);
+  computed = (fun _ _ _ -> ""); scroll_to = (fun _ _ -> ());
   element_at = (fun _ _ -> None); caret_at = (fun _ _ -> None); caret_rect = (fun _ _ -> None); media = (fun _ -> false);
 }
 
@@ -57,6 +68,8 @@ type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable
 (* the browser's User-Agent and the processor (Loader's, set by Scripts:
    Loader comes after this module) *)
 let user_agent = ref ("Mozilla/5.0", "x86_64")
+(* whether Ariadne shows PDF documents (Loader.pdf_viewer: the PDF reader installed) *)
+let pdf_viewer = ref (fun () -> false)
 
 type t = {
   doc : Dom.node;
@@ -132,12 +145,18 @@ type t = {
   mutable sheet_text : Dom.node -> string option;      (* a <link>'s sheet as fetched *)
   mutable import_text : string -> string option;      (* an @import's sheet as fetched, by its URL *)
   mutable url_now : string option;                    (* the document's URL changed in place (pushState, a fragment): the window's to show *)
+  mutable url_here : string option;                   (* the document's URL as it is now, when changed in place *)
+  mutable history_at : int * int;                     (* the document's own session history entries (pushState's): the current one's index, their number *)
+  mutable history_pushed : bool;                      (* one pushed since the window last looked: its forward entries (the tab's) dropped *)
   mutable event_stream : string -> string -> string -> head:(int -> string -> bool) -> write:(string -> unit) -> unit;
       (* an EventSource's request: URL, credentials mode, last event ID;
          [head status content-type] (-1: refused by CORS; false: not
          read), then [write] each piece; Failure: a network error *)
   event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
+  mutable invalid_report : (Dom.node * string) option;  (* a control's problem to tell the user (a form not submitted): the window shows it *)
+  mutable picker_request : Dom.node option;             (* a file input's picker to show (its activation, showPicker()): the window opens it *)
+  mutable read_file : string -> string option;          (* a chosen file's bytes (the window's: read from the disk) *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
      subtrees need their style again (all: dirt_all) *)
@@ -151,6 +170,11 @@ type t = {
      in a list: its 1500 others were laid out again, not replayed,
      mynos-3a9g.89.8) *)
   reshaped : (int, Dom.node) Hashtbl.t;
+  (* the parents whose children recheck_children put in [check] since it
+     was last taken: one node inserted there is rechecked alone, the others
+     are already (10000 appended to one parent: each insertion walked all
+     its children, 21 s on a Pi 400, mynos-t0dw) *)
+  kids_checked : (int, unit) Hashtbl.t;
   (* the scripts' layout while the page loads took the dirt (Scripts):
      the window's styles, when it takes the page, are made again *)
   mutable loading_restyled : bool;
@@ -238,8 +262,8 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             ever_active = false; storage = (fun _ -> []); session_storage = (fun _ -> []); submit_request = None;
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
-            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; picker_request = None; read_file = (fun _ -> None); ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -666,6 +690,13 @@ let contains s sub =
 
 (* ---- CSSOM's rule tree: a sheet's rules as JSON for the script ---- *)
 
+(* a valid declaration's, as CSSOM holds it: a shorthand's longhands
+   (Shorthand), else itself *)
+let longhand_values name value =
+  match Shorthand.expand name value with
+  | Some l -> l
+  | None -> [ (name, Cssgrammar.serialize value) ]
+
 let json_string s =
   let b = Buffer.create (String.length s + 2) in
   Buffer.add_char b '"';
@@ -711,9 +742,10 @@ let rec media_query_text (q : Css.cv list) =
 let rec sheet_json ?(top = true) (rules : Css.rule list) =
   let rules = if top then Style.top_rules rules else Style.nested_rules rules in
   let decls ?(check = true) (ds : Css.decl list) =
-    "[" ^ String.concat "," (List.filter_map (fun (d : Css.decl) ->
-        if check && not (Cssgrammar.valid d.name d.value) then None
-        else Some (Printf.sprintf "[%s,%s,%b]" (json_string d.name) (json_string (Cssgrammar.serialize d.value)) d.important)) ds) ^ "]" in
+    "[" ^ String.concat "," (List.concat_map (fun (d : Css.decl) ->
+        if check && not (Cssgrammar.valid d.name d.value) then []
+        else List.map (fun (n, v) -> Printf.sprintf "[%s,%s,%b]" (json_string n) (json_string v) d.important)
+            (if check then longhand_values d.name d.value else [ (d.name, Cssgrammar.serialize d.value) ])) ds) ^ "]" in
   let obj fields = "{" ^ String.concat "," (List.map (fun (k, v) -> json_string k ^ ":" ^ v) fields) ^ "}" in
   "[" ^ String.concat "," (List.filter_map (fun (r : Css.rule) ->
       match r with
@@ -1399,7 +1431,18 @@ let rec call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
-  | "urlChanged", [ u ] -> t.url_now <- Some u; []
+  | "pdfViewer", [] -> [ if !pdf_viewer () then "1" else "0" ]
+  (* (with the document's entries: the current one, their number, how it
+     changed: push, replace, traverse) *)
+  | "urlChanged", u :: rest ->
+    t.url_now <- Some u; t.url_here <- Some u;
+    (match rest with
+     | [ at; n; how ] ->
+       (match int_of_string_opt at, int_of_string_opt n with
+        | Some at, Some n -> t.history_at <- (at, n) | _ -> ());
+       if how = "push" then t.history_pushed <- true
+     | _ -> ());
+    []
   (* window.stop(): a navigation asked for and not begun, dropped *)
   | "stopNavigation", [] -> t.navigation <- None; t.submit_request <- None; []
   (* (ARIADNE_PRESCRIPT: a file's script run in each page before its own,
@@ -1426,8 +1469,10 @@ let rec call_ t op (args : string list) : string list =
      objects: "A", name, index, start, paused at ("": running; the epoch's
      ms), duration, delay (ms), iterations, direction, fill, timing,
      cancelled; "T", property, start (its delay's end), duration (ms) *)
-  | "cssAnims", [ n ] ->
+  | "cssAnims", n :: pseudo ->
     let e = node t n in
+    (* (a ::before's or ::after's: under its box's id) *)
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     let rec doc_of (x : Dom.node) = match x.kind, x.parent, x.host with
       | Dom.Document _, _, _ -> x.id
       | _, Some p, _ -> doc_of p
@@ -1436,13 +1481,19 @@ let rec call_ t op (args : string list) : string list =
     let doc_id = doc_of e in
     let ms f = Printf.sprintf "%.3f" (f *. 1000.) in
     Mutex.protect Style.anim_lock (fun () ->
-        let starts = Option.value (Hashtbl.find_opt Style.anim_starts e.id) ~default:[] in
-        let info = Option.value (Hashtbl.find_opt Style.anim_info e.id) ~default:[] in
+        let starts = Option.value (Hashtbl.find_opt Style.anim_starts key) ~default:[] in
+        let info = Option.value (Hashtbl.find_opt Style.anim_info key) ~default:[] in
+        (* (CSS Animations 1: animation-name none, or a name no @keyframes
+           rule of the document has, makes no animation; getAnimations()
+           gave an object for each) *)
+        let has_rule name = match Hashtbl.find_opt Style.doc_keyframes doc_id with
+          | Some kt -> Hashtbl.mem kt name | None -> false in
         let anims = List.concat_map (fun (name, i, start, paused) ->
             match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+            | _ when name = "none" || not (has_rule name) -> []
             | None -> []
             | Some (_, _, dur, delay, iters, dir, fill, timing) ->
-              let cancelled = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with Some h -> h.h_cancelled | None -> false in
+              let cancelled = match Hashtbl.find_opt Style.css_holds (key, name, i) with Some h -> h.h_cancelled | None -> false in
               (* its keyframes: each offset, declarations' count, (property, value) pairs *)
               let frames = match Hashtbl.find_opt Style.doc_keyframes doc_id with
                 | Some kt -> Option.value (Hashtbl.find_opt kt name) ~default:[]
@@ -1450,14 +1501,17 @@ let rec call_ t op (args : string list) : string list =
               let frames = List.concat_map (fun (offs, ds) -> List.map (fun o -> (o, ds)) offs) frames in
               let frames = List.stable_sort (fun (a, _) (b, _) -> compare a b) frames in
               [ "A"; name; string_of_int i; ms start; (match paused with Some p -> ms p | None -> ""); ms dur; ms delay;
-                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (if cancelled then "1" else "0");
+                (if iters = infinity then "inf" else Printf.sprintf "%g" iters); dir; fill; timing; (* (ended, as the styles' last pass found it: "2") *)
+                (if cancelled then "1" else if Hashtbl.find_opt Style.anim_phases (key, name, i) = Some max_int then "2" else "0");
+                (* (its serial: the same animation's at another index) *)
+                string_of_int (Option.value (Hashtbl.find_opt Style.anim_serials (key, name, i)) ~default:0);
                 string_of_int (List.length frames) ]
               @ List.concat_map (fun (o, (ds : Css.decl list)) ->
                   Printf.sprintf "%g" o :: string_of_int (List.length ds)
                   :: List.concat_map (fun (d : Css.decl) -> [ d.name; String.trim (Css.to_string d.value) ]) ds) frames)
             starts in
         let trans = List.concat_map (fun (prop, _, _, start, dur, _) -> [ "T"; prop; ms start; ms dur ])
-            (Option.value (Hashtbl.find_opt Style.trans_running e.id) ~default:[]) in
+            (Option.value (Hashtbl.find_opt Style.trans_running key) ~default:[]) in
         trans @ anims)
   (* the elements of a subtree with CSS animations or transitions, in tree order *)
   | "cssAnimated", [ n ] ->
@@ -1469,34 +1523,57 @@ let rec call_ t op (args : string list) : string list =
         h) in
     if Hashtbl.length ids = 0 then []
     else begin
+      (* (its pseudo-elements' too, "handle::before": the owning elements'
+         order of CSS Animations 2 as WPT's getAnimations tests have it, an
+         element, its ::before, its ::after, then its descendants) *)
       let out = ref [] in
-      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out) root;
+      let add (x : Dom.node) w = if Hashtbl.mem ids (Dom.generated_id x w) then out := (handle t x ^ "::" ^ w) :: !out in
+      Dom.iter (fun (x : Dom.node) -> if Hashtbl.mem ids x.id then out := handle t x :: !out; add x "before"; add x "after") root;
       List.rev !out
     end
   (* a script's hold on a CSS animation: pause, play, cancel, or a new
      start ("seek", the epoch's ms; a paused one's paused time kept) *)
-  | "cssAnimCtl", [ n; name; i; what; arg ] ->
+  | "cssAnimCtl", n :: name :: i :: what :: arg :: pseudo ->
     let e = node t n and i = int_of_string i in
+    let key = match pseudo with [ ("before" | "after") as w ] -> Dom.generated_id e w | _ -> e.id in
     Mutex.protect Style.anim_lock (fun () ->
-        let h = match Hashtbl.find_opt Style.css_holds (e.id, name, i) with
+        let h = match Hashtbl.find_opt Style.css_holds (key, name, i) with
           | Some h -> h
           | None when i < 0 -> { Style.h_paused = None; h_cancelled = false }
-          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (e.id, name, i) h; h in
+          | None -> let h = { Style.h_paused = None; h_cancelled = false } in Hashtbl.replace Style.css_holds (key, name, i) h; h in
+        (* (its state now, as the next style pass would make it: a
+           script reads its playState at once, CSS Animations 2) *)
+        let now = !Style.clock () in
+        let turn f = match Hashtbl.find_opt Style.anim_starts key with
+          | Some l -> Hashtbl.replace Style.anim_starts key
+                        (List.map (fun ((nm, j, _, _) as x) -> if nm = name && j = i then f x else x) l)
+          | None -> () in
         (match what with
-         | "pause" -> h.h_paused <- Some true
-         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false
+         | "pause" -> h.h_paused <- Some true;
+           turn (function (nm, j, st, None) -> (nm, j, st, Some now) | x -> x)
+         | "play" -> h.h_paused <- Some false; h.h_cancelled <- false;
+           turn (function (nm, j, st, Some at) -> (nm, j, st +. (now -. at), None) | x -> x)
+         | "cancel" when i < 0 ->
+           (* (a transition's, by its property: dropped, its value the
+              element's own at once, transitioncancel told) *)
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l ->
+              let gone, keep = List.partition (fun (p, _, _, _, _, _) -> p = name) l in
+              Style.cancel_transitions e gone ~now;
+              if keep = [] then Hashtbl.remove Style.trans_running key else Hashtbl.replace Style.trans_running key keep
+            | None -> ())
          | "cancel" -> h.h_cancelled <- true
          | "seek" when i < 0 ->
            (* (a transition's: its property for the name) *)
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.trans_running e.id with
-            | Some l -> Hashtbl.replace Style.trans_running e.id
+           (match Hashtbl.find_opt Style.trans_running key with
+            | Some l -> Hashtbl.replace Style.trans_running key
                           (List.map (fun ((p, f, tv, _, d, tf) as x) -> if p = name then (p, f, tv, st, d, tf) else x) l)
             | None -> ())
          | "seek" ->
            let st = float_of_string arg /. 1000. in
-           (match Hashtbl.find_opt Style.anim_starts e.id with
-            | Some l -> Hashtbl.replace Style.anim_starts e.id
+           (match Hashtbl.find_opt Style.anim_starts key with
+            | Some l -> Hashtbl.replace Style.anim_starts key
                           (List.map (fun ((nm, j, _, p) as x) -> if nm = name && j = i then (nm, j, st, p) else x) l)
             | None -> ())
          | _ -> ()));
@@ -1619,7 +1696,56 @@ let rec call_ t op (args : string list) : string list =
                         (dt *. 1000.) (List.length obs) !nr (Hashtbl.length Nodes.watched) (!tn *. 1000.) ((dt -. !tn) *. 1000.));
     out
   | "value", [ n ] -> [ Forms.value (node t n) ]
-  | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
+  (* (a text control's value changed: its cursor at the end, nothing
+     selected, the HTML Standard's value setter) *)
+  | "setValue", [ n; v ] ->
+    let n = node t n in
+    let old = Forms.value n in
+    Forms.set_value n v;
+    if Forms.value n <> old then Forms.collapse n (String.length (Forms.text n));
+    []
+  (* a text control's text as the user edits it (Forms.text: an input's
+     typed text, its value sanitized from it), its selection
+     (Nodes.field_sel, the window's too) in UTF-16 offsets of that text,
+     the direction's word *)
+  (* the HTML Standard's "report the problem": the window shows the message *)
+  | "reportInvalid", [ n; m ] -> t.invalid_report <- Some (node t n, m); []
+  (* ---- a file input's files (Nodes.chosen_files): the count of choices
+     made (the scripts' FileList kept until it changes), then each file's
+     name, type, size, time of change (ms); a file's bytes, on the wire;
+     its picker, shown by the window if the user's act is recent (the HTML
+     Standard's transient activation: 5 s, as browsers) ---- *)
+  | "chosenFiles", [ n ] ->
+    let fs = Option.value (Hashtbl.find_opt Nodes.chosen_files (node t n).id) ~default:[] in
+    string_of_int !Nodes.chosen_gen
+    :: List.concat_map (fun (f : Nodes.chosen) ->
+        [ f.cname; Forms.mime_of_name f.cname; string_of_int f.csize; Printf.sprintf "%.0f" (f.cmtime *. 1000.) ]) fs
+  | "fileBytes", [ n; i ] ->
+    let fs = Option.value (Hashtbl.find_opt Nodes.chosen_files (node t n).id) ~default:[] in
+    (match List.nth_opt fs (Option.value (int_of_string_opt i) ~default:(-1)) with
+     | Some f -> (match t.read_file f.path with Some b -> [ wire_of_bytes b ] | None -> [])
+     | None -> [])
+  | "openPicker", [ n ] ->
+    if t.clock () -. t.activation <= 5. then (t.picker_request <- Some (node t n); [ "1" ]) else [ "0" ]
+  | "fieldText", [ n ] -> [ Forms.text (node t n) ]
+  | "setFieldText", [ n; v ] -> Forms.set_text (node t n) v; []
+  | "fieldSel", [ n ] ->
+    let n = node t n in
+    let v = Forms.text n and s, e, d = Forms.selection n in
+    [ string_of_int (utf16_of_byte v s); string_of_int (utf16_of_byte v e);
+      (match d with 1 -> "forward" | 2 -> "backward" | _ -> "none") ]
+  (* (set: an end past the text at its end, a start past the end at the
+     end; whether it changed, "1") *)
+  | "setFieldSel", [ n; s; e; d ] ->
+    let n = node t n in
+    let v = Forms.text n in
+    let b x = byte_of_utf16 v (Option.value (int_of_string_opt x) ~default:0) in
+    let e = b e in
+    let s = min (b s) e in
+    let d = match d with "forward" -> 1 | "backward" -> 2 | _ -> 0 in
+    let was = Forms.selection n in
+    Forms.set_selection n s e d;
+    [ if Forms.selection n <> was then "1" else "0" ]
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
   | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
   (* ---- document.write, open, close (the HTML Standard's 8.4): the text
@@ -1726,13 +1852,22 @@ let rec call_ t op (args : string list) : string list =
     []
   (* ---- CSSOM: declarations validated by the grammar, serialized ---- *)
   | "cssParseDecls", [ text ] ->
-    (* a declaration block's text: each valid declaration's name, value, priority ("1": important) *)
+    (* a declaration block's text: each valid declaration's name, value,
+       priority ("1": important); a shorthand's longhands (CSSOM) *)
     List.concat_map (fun (d : Css.decl) ->
-        if Cssgrammar.valid d.name d.value then [ d.name; Cssgrammar.serialize d.value; (if d.important then "1" else "") ]
+        if Cssgrammar.valid d.name d.value then
+          let imp = if d.important then "1" else "" in
+          List.concat_map (fun (n, v) -> [ n; v; imp ]) (longhand_values d.name d.value)
         else []) (Css.parse_declarations text)
   | "cssParseValue", [ prop; text ] ->
     let v = Css.parse_values text in
     if Cssgrammar.valid prop v then [ Cssgrammar.serialize v ] else []
+  (* a property's value set (setProperty): its longhands' names and values
+     (a shorthand's), or its own; none if not valid *)
+  | "cssParseProp", [ prop; text ] ->
+    let v = Css.parse_values text in
+    if Cssgrammar.valid prop v then List.concat_map (fun (n, v) -> [ n; v ]) (longhand_values prop v) else []
+  | "cssShorthands", [] -> [ Shorthand.json () ]
   | "cssParseSheet", [ text ] -> [ sheet_json (Css.parse_stylesheet text) ]
   (* a media query list (CSSOM's mediaText, Media Queries 4): its queries,
      an invalid one as "not all"; none if the text is empty *)
@@ -1951,6 +2086,32 @@ let rec call_ t op (args : string list) : string list =
      IntersectionObserver's targets: a round trip each was 2000 a second
      on YouTube's watch page) *)
   | "boxes", ns -> List.concat_map (fun n -> let b = box_of t n in string_of_int (List.length b) :: b) ns
+  (* Intersection Observer (3.2.8), [root] (a handle, "" for the
+     viewport) [scroll margin] [targets]: the root's rectangle (an
+     element's; none for the viewport), then each target's box (as "boxes"'s) and the
+     clip of its containing block chain up to the root: x0 y0 x1 y1, "a"
+     for none, nothing for a root not in its chain; each list after its
+     length *)
+  | "ioRects", root :: margin :: ns ->
+    let root = if root = "" then None else Some (node t root) in
+    (* (the scroll margin: four values, "12" px or "12%") *)
+    let margin = Array.of_list (List.map (fun v ->
+        let pc = String.ends_with ~suffix:"%" v in
+        (Option.value ~default:0. (float_of_string_opt (if pc then String.sub v 0 (String.length v - 1) else v)), pc))
+        (String.split_on_char ' ' margin)) in
+    let margin = if Array.length margin = 4 then margin else Array.make 4 (0., false) in
+    let ints l = List.map string_of_int l in
+    let counted l = string_of_int (List.length l) :: l in
+    counted (match root with
+        | Some r -> (match t.geometry.io_root r with Some (x, y, w, h) -> ints [ x; y; w; h ] | None -> [])
+        | None -> [])
+    @ List.concat (List.map2 (fun n clip ->
+        counted (box_of t n)
+        @ counted (match clip with
+            | None -> []
+            | Some None -> [ "a" ]
+            | Some (Some (x0, y0, x1, y1)) -> ints [ x0; y0; x1; y1 ])) ns
+        (t.geometry.io_clip root margin (List.map (node t) ns)))
   (* the ResizeObservers' targets, one call for all: each its content_box
      (zeros for none), then its depth (Resize Observer, 3.4.5: its
      ancestors in the flat tree), eight numbers with its writing mode (1:
@@ -1960,7 +2121,7 @@ let rec call_ t op (args : string list) : string list =
         let n = node t h in
         let rec depth d (x : Dom.node) = match Nodes.flat_parent x with Some p -> depth (d + 1) p | None -> d in
         let b = match t.geometry.content_box n with [] -> [ 0; 0; 0; 0; 0; 0 ] | b -> b in
-        let wm = t.geometry.computed n "writing-mode" in
+        let wm = t.geometry.computed None n "writing-mode" in
         let vertical = String.starts_with ~prefix:"vertical" wm || String.starts_with ~prefix:"sideways" wm in
         List.map string_of_int (b @ [ (if vertical then 1 else 0); depth 0 n ])) ns
   | "pageHeight", [] -> [ string_of_int (t.geometry.page_height ()) ]
@@ -1974,9 +2135,10 @@ let rec call_ t op (args : string list) : string list =
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
-  | "computed", [ n; prop ] ->
+  | "computed", n :: prop :: pseudo ->
     (* (a custom property's name as it is: they are case-sensitive) *)
-    [ t.geometry.computed (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
+    let pseudo = match pseudo with [ ("before" | "after") as w ] -> Some w | _ -> None in
+    [ t.geometry.computed pseudo (node t n) (if String.starts_with ~prefix:"--" prop then prop else String.lowercase_ascii prop) ]
   | "scrollTo", [ x; y ] ->
     t.geometry.scroll_to (Option.value (int_of_string_opt x) ~default:0) (Option.value (int_of_string_opt y) ~default:0); []
   | "resourceTiming", [ url ] -> !resource_timing url
@@ -2100,6 +2262,7 @@ let recheck_children t (p : Dom.node) =
   | Dom.Element _ ->
     Hashtbl.replace t.check p.id p;
     Hashtbl.replace t.reshaped p.id p;
+    Hashtbl.replace t.kids_checked p.id ();
     List.iter (fun (c : Dom.node) -> match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
       (Dom.children p)
   | Dom.Document _ | Dom.Fragment -> ()
@@ -2108,7 +2271,33 @@ let recheck_children t (p : Dom.node) =
 (* (ARIADNE_DEBUG) the operation that last made it all, for the trace *)
 let all_by = ref ""
 
-let mark_dirt ?old t op args =
+(* an element's focus state changed, as an attribute's change *)
+let note_focus t (x : Dom.node) name =
+  let prev = match Hashtbl.find_opt t.attr_changes x.id with Some (_, l) -> l | None -> [] in
+  if not (List.mem_assoc name prev) then Hashtbl.replace t.attr_changes x.id (x, (name, Some "") :: prev)
+
+(* an element whose children changed, its :empty perhaps with them: told
+   as an attribute's change (the rules' :empty, as Selector.features has
+   them, say what it restyles: the element, its subtree, its later
+   siblings). [p]'s :empty may have changed if it has one child at most
+   that is not empty now (an element, or a text with data); [many]: an
+   operation that may have put in or taken out several at once. Its own
+   style was rechecked already (recheck_children); a rule with :empty
+   before a + or ~ or a descendant combinator was not: YouTube's menu
+   button's margin, its previous siblings' :not(:empty) *)
+let note_empty t ?(many = false) (p : Dom.node) =
+  match p.kind with
+  | Dom.Element _ ->
+    let rec count n (c : Dom.node option) = match c with
+      | None -> n
+      | Some c ->
+        let full = match c.kind with Dom.Element _ -> true | Dom.Text { data } -> data <> "" | _ -> false in
+        let n = if full then n + 1 else n in
+        if n > 1 then n else count n c.next in
+    if many || count 0 p.first_child <= 1 then note_focus t p ":empty"
+  | _ -> ()
+
+let mark_dirt ?old ?old_focus ?old_parent t op args =
   let arg i = match List.nth_opt args i with Some a -> (try Some (node t a) with _ -> None) | None -> None in
   let elem (n : Dom.node) = match n.kind with Dom.Element _ -> true | _ -> false in
   (* a node in no document (connected to none): nothing rendered changed
@@ -2118,12 +2307,16 @@ let mark_dirt ?old t op args =
     | Dom.Document _, _ -> true
     | _, Some p -> connected p
     | _, None -> (match n.host with Some h -> connected h | None -> false) in
+  (* (a node's remove(): out of the document now, its parent before the
+     call is what changed; it was skipped as detached, so a parent's
+     :has(), :empty, :last-child... were not checked again) *)
   let detached = match op, arg 0 with
     | ("insert" | "replaceChild" | "replaceAll"), _ -> false
+    | "remove", _ -> (match old_parent with Some p -> not (connected p) | None -> true)
     | _, Some n -> not (connected n)
     | _, None -> false in
   (* (another session's document: its dirt, its version, not this one's) *)
-  let t = match arg 0 with
+  let t = match (if op = "remove" then old_parent else arg 0) with
     | Some n -> let u = owner_of t n in if u != t then (u.changed <- true; u.version <- u.version + 1); u
     | None -> t in
   let was_all = t.dirt_all in
@@ -2155,13 +2348,22 @@ let mark_dirt ?old t op args =
      moved in, its subtree again *)
   | ("insert" | "replaceChild"), _ ->
     (match arg 0, arg 1 with
+     (* (one node, now [p]'s child, into a parent whose children are all
+        rechecked already: itself alone; a fragment's are not its) *)
+     | Some p, Some c when Hashtbl.mem t.kids_checked p.id && (match c.parent with Some q -> q == p | None -> false) ->
+       Hashtbl.replace t.reshaped p.id p;
+       if elem c then (Hashtbl.replace t.check c.id c; Hashtbl.replace t.dirt c.id c)
      | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
      | Some p, None -> recheck_children t p
-     | _ -> t.dirt_all <- true)
+     | _ -> t.dirt_all <- true);
+    (match arg 0, arg 1 with
+     | Some p, Some c -> note_empty t ~many:(op = "replaceChild" || (match c.kind with Dom.Fragment -> true | _ -> false)) p
+     | Some p, None -> note_empty t ~many:true p
+     | _ -> ())
   (* (a text's own data: its parent rechecked, as setData's; a <style>'s
      text changing its sheet is the restyle's to see, Style.sheet_targets) *)
   | "setText", _ when (match arg 0 with Some { kind = Dom.Text _ | Dom.Comment _ | Dom.Pi _; _ } -> true | _ -> false) ->
-    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> ())
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p; note_empty t p | _ -> ())
   (* document.title: its <title> again (and its parent's children, as the
      element may be new), not all *)
   | "setTitle", _ ->
@@ -2171,17 +2373,18 @@ let mark_dirt ?old t op args =
         | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
         | _ -> ())
      | None -> t.dirt_all <- true)
+  | "remove", _ -> Option.iter (fun p -> recheck_children t p; note_empty t p) old_parent
   | ("removeChild" | "setHtml" | "setText" | "replaceAll" | "normalize"), _ ->
-    (match arg 0 with Some p -> recheck_children t p | None -> t.dirt_all <- true)
+    (match arg 0 with Some p -> recheck_children t p; note_empty t ~many:(op <> "removeChild") p | None -> t.dirt_all <- true)
   (* insertAdjacentHTML: its new nodes marked by the operation; the parent
      they went in, and its children, rechecked *)
   | "insertHtml", [ _; where; _ ] ->
     (match arg 0 with
      | Some n ->
        (match String.lowercase_ascii where, n.parent with
-        | ("beforebegin" | "afterend"), Some p -> recheck_children t p
+        | ("beforebegin" | "afterend"), Some p -> recheck_children t p; note_empty t ~many:true p
         | ("beforebegin" | "afterend"), None -> ()
-        | _ -> recheck_children t n)
+        | _ -> recheck_children t n; note_empty t ~many:true n)
      | None -> t.dirt_all <- true)
   (* a custom element defined: :defined matches it now, its subtree and its
      later siblings (descendant and sibling combinators) again, not all (a
@@ -2193,10 +2396,40 @@ let mark_dirt ?old t op args =
   | "attachShadow", _ ->
     (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
-    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p | _ -> t.dirt_all <- true)
+    (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p; note_empty t p | _ -> t.dirt_all <- true)
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
      compares the sheets (Style.sheet_targets), all restyled if it must *)
   | ("setSheetText" | "clearSheetText" | "sheetRules" | "sheetOps"), _ -> ()
+  (* the focus moved: :focus and :focus-visible changed on the element it
+     left and on the one it went to, :focus-within on their ancestors in
+     the flat tree that are not both's; told as attribute changes, the
+     rules saying what they restyle (Selector.features), none if no rule
+     reads the focus. It was all of the page at each focus() and each
+     click's focus, the same element's too (YouTube's search on a Pi 400:
+     its click's focus run 290-430 ms) *)
+  | "setFocus", [ _; _ ] when old_focus <> None ->
+    let was = Option.join old_focus and now = arg 1 in
+    let same = match was, now with Some a, Some b -> a == b | None, None -> true | _ -> false in
+    (* (the same element: :focus-visible may have changed, a pointer's
+       press after the keyboard's focus) *)
+    (match was with Some x when same && elem x -> note_focus t x ":focus" | _ -> ());
+    if not same then begin
+      let chain = function
+        | None -> []
+        | Some (x : Dom.node) ->
+          let rec up acc (x : Dom.node) =
+            let acc = if elem x then x :: acc else acc in
+            match x.parent, x.host with
+            | Some p, _ -> up acc p
+            | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+            | _ -> acc in
+          up [] x in
+      let note name x = note_focus t x name in
+      List.iter (fun x -> if elem x then note ":focus" x) (List.filter_map Fun.id [ was; now ]);
+      let ca = chain was and cb = chain now in
+      List.iter (fun x -> if not (List.memq x cb) then note ":focus-within" x) ca;
+      List.iter (fun x -> if not (List.memq x ca) then note ":focus-within" x) cb
+    end
   | _ -> t.dirt_all <- true);
   if t.dirt_all && not was_all then all_by := op
   end
@@ -2224,7 +2457,7 @@ let take_reshaped t =
 
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
-  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
+  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.kids_checked; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
   r
 
 (* the operations that changed trees since the trace last asked *)
@@ -2321,6 +2554,14 @@ let call_measured t op args =
        (match node t n with e -> Hashtbl.remove Nodes.parser_form e.id | exception _ -> ())
      | _ -> ());
     let v0 = t.version in
+    (* the focused element before (the cascade's invalidation) *)
+    let old_focus = match op, args with
+      | "setFocus", d :: _ -> (match node t d with d -> Some (Hashtbl.find_opt Nodes.focused d.id) | exception _ -> None)
+      | _ -> None in
+    (* the parent before a node's remove() (the cascade's invalidation) *)
+    let old_parent = match op, args with
+      | "remove", [ n ] -> (match node t n with e -> e.parent | exception _ -> None)
+      | _ -> None in
     (* an attribute's value before (the cascade's invalidation) *)
     let old_attr = match op, args with
       | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
@@ -2341,7 +2582,7 @@ let call_measured t op args =
     let images = image_mutations t op args in
     let r = call_ t op args in
     Option.iter (fun f -> f ()) images;
-    if t.version <> v0 then mark_dirt ?old:old_attr t op args;
+    if t.version <> v0 then mark_dirt ?old:old_attr ?old_focus ?old_parent t op args;
     (* (the operations that changed the tree, counted: the trace's) *)
     if t.version <> v0 then
       Mutex.protect changes_lock (fun () ->

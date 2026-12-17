@@ -91,6 +91,10 @@ typedef struct {
   /* the program's name, for the event recorder (trace.c) */
   char name[16];
   uint32_t privileges;        /* MYNOS_PRIV_* */
+  /* its namespace (mynos-ewyy.1, doc/decisions/filesystem.md): a number
+     mountd gives, its mount table there; the parent's, at spawn and fork.
+     0: the system's */
+  uint32_t ns;
   uint32_t bytecode;          /* started as ocamlrun: an OCaml program */
   /* CPU time: the timer ticks that found this process running (getrusage,
      times, the CPU-time clocks) */
@@ -177,6 +181,7 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
 void killProcess(int status);
 int _mynos_syscall_kill(pid_t pid);
 int _mynos_syscall_signal(pid_t pid, int sig);
+int _mynos_syscall_namespace(int op, int a, int b);
 int allocPid(void);
 /* frees the frames of an address space given its page directory's and
    its mirror's frames (an ended process's, or a fork's that failed) */

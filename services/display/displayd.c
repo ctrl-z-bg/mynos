@@ -68,9 +68,13 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
+#include "hvs6.h"
+#include "hvs5.h"
+#include "vlayer.h"
+#include "hdmi6.h"
 
-#define FONT "/terminus16.psf"
-#define FONT_BOLD "/terminus16-bold.psf"
+#define FONT "/share/fonts/terminus16.psf"
+#define FONT_BOLD "/share/fonts/terminus16-bold.psf"
 
 #define ARG(i) ((void *)(long)(i))
 #define IDX(p) ((int)(long)(p))
@@ -292,17 +296,77 @@ static int pifb = 0;                     /* the screen is a Pi's (or a PC's firm
    arch/x86_64/fbcon.c), through the same call: its mode is the
    firmware's, fixed (op 3 says it), the session at that size */
 static int pifb_fixed = 0;
+/* a Pi 5 whose firmware gave no screen at boot (the display off then: it
+   sets one up only if it finds one): displayd stays, and asks again at
+   each session's start, so that gui works once the display is on
+   (mynos-lm9z) */
+static int pifb_late = 0;
+/* and then, none from it at a session's start either: a screen of
+   displayd's own (mynos-lm9z.11): its framebuffer in DMA memory, shown by
+   the HVS, HDMI 0 started by hdmi6 at 1920 x 1080: a display turned on
+   after boot shows it */
+static unsigned int * own_map;
+static unsigned long own_phys;
+static int own_screen;
+
+/* displayd's own screen shown (the HVS's list with it, HDMI 0 started
+   once), the kernel's console drawn there (op 4): at boot, so that a
+   display turned on later shows the console, and after each session.
+   0, or -1 (said in the log) */
+static struct hdmi6_mode own_mode;
+static int own_told;                     /* the size the kernel's console was told */
+static int own_asked;                    /* the display answered its EDID */
+
+/* with ask, the display's EDID asked (at boot, and at each session's
+   start until one answered: a display turned on later), its mode taken
+   if it is another */
+static int own_up(int ask)
+{
+  struct hdmi6_mode m;
+  if (!own_map)
+    own_map = mynos_dmaAlloc(((HDMI6_MAX_W * HDMI6_MAX_H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &own_phys);
+  if (!own_map) {
+    mynos_log("displayd: no memory for a screen of displayd's own\n");
+    return -1;
+  }
+  if (!own_mode.clock) hdmi6_default(&own_mode);
+  if (hvs6_init_own(own_phys, own_mode.w, own_mode.h) < 0 || hdmi6_up(&own_mode) < 0) {
+    mynos_log("displayd: no screen of displayd's own\n");
+    return -1;
+  }
+  m = own_mode;
+  if (ask && !own_asked && hdmi6_choose(&m)) {
+    own_asked = 1;
+    if (m.w != own_mode.w || m.h != own_mode.h || m.clock != own_mode.clock || m.vic != own_mode.vic) {
+      vl_release();
+      own_mode = m;
+      if (hvs6_init_own(own_phys, m.w, m.h) < 0 || hdmi6_up(&m) < 0) {
+        mynos_log("displayd: the display's mode not set\n");
+        return -1;
+      }
+    }
+  }
+  if (own_told != (own_mode.w << 16 | own_mode.h)) {
+    if (mynos_piScreen(4, (int)(own_phys >> 12), own_mode.w << 16 | own_mode.h, NULL) != 0)
+      mynos_log("displayd: the kernel draws no console on displayd's screen\n");
+    own_told = own_mode.w << 16 | own_mode.h;
+  }
+  own_screen = 1;
+  return 0;
+}
 #if defined __aarch64__ || defined __x86_64__ || defined __i386__
 static unsigned long pifb_phys, pifb_bytes;
 static unsigned int * pifb_map;
 
 static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
 
+static int pifb16;                       /* a Pi 5's firmware's: 16 bits a pixel */
 static int pifb_mode(void)
 {
   unsigned long out[3];
   if (mynos_piScreen(0, W, H, out) != 0) return -1;
-  if (out[2] != (unsigned long)W * 4) {    /* rows padded: not this simple drawing */
+  pifb16 = out[2] == (unsigned long)W * 2; /* (a Pi 5's, RGB565: converted at the copy) */
+  if (out[2] != (unsigned long)W * 4 && !pifb16) {   /* rows padded: not this simple drawing */
     mynos_piScreen(1, 0, 0, NULL);
     return -1;
   }
@@ -330,22 +394,89 @@ static int pifb_size(int * w, int * h)
 
 #ifdef __aarch64__
 /* the firmware's "blank screen" (tag 0x40002): the HDMI output too, if
-   config.txt says hdmi_blanking=1; refused, the picture is black */
+   config.txt says hdmi_blanking=1; refused, the picture is black. Not a
+   Pi 5's: its firmware never answered it (the screensaver's screen_off
+   froze the Pi 500, the kernel waiting on its mailbox, mynos-lm9z) */
 static void pifb_blank(int on)
 {
   unsigned int b[7] = { sizeof b, 0, 0x40002, 4, 0, on ? 1 : 0, 0 };
+  if (mynos_piDevices() & MYNOS_PI_RP1) return;
   mynos_piFirmware(b, sizeof b);
 }
+
+/* ---- a Pi 5's firmware's display interface (its device tree's
+   /firmwarekms, "raspberrypi,rpi-firmware-kms-2712": Linux's
+   vc4_firmware_kms.c): its displays, their modes and its limits asked,
+   only logged; the first step towards planes and modes set by MyNOS
+   (mynos-lm9z) ---- */
+
+/* one property tag: v its nbuf words (nin of them the request), the
+   answer in place. The answer's length, or < 0: -2 no mailbox, -3 the
+   message refused, -4 the tag not answered (not known) */
+static int fw_tag(unsigned int tag, unsigned int * v, int nbuf, int nin)
+{
+  unsigned int b[48];
+  int i;
+  if (nbuf > 40) return -1;
+  b[0] = (nbuf + 6) * 4; b[1] = 0; b[2] = tag; b[3] = nbuf * 4; b[4] = nin * 4;
+  for (i = 0; i < nbuf; i++) b[5 + i] = i < nin ? v[i] : 0;
+  b[5 + nbuf] = 0;
+  if (mynos_piFirmware(b, (nbuf + 6) * 4) != 0) return -2;
+  for (i = 0; i < nbuf; i++) v[i] = b[5 + i];
+  if (b[1] != 0x80000000u) return -3;
+  if (!(b[4] & 0x80000000u)) return -4;
+  return (int)(b[4] & 0x7FFFFFFF);
+}
+
+static void fkms_probe(void)
+{
+  static const int ids[] = { 2, 7 };       /* HDMI0's and HDMI1's numbers */
+  unsigned int v[40];
+  int r, n, i;
+  if (!(mynos_piDevices() & MYNOS_PI_RP1)) return;
+  v[0] = 0;
+  r = fw_tag(0x40013, v, 1, 0);            /* GET_NUM_DISPLAYS */
+  n = r >= 0 ? (int)v[0] : 0;
+  mynos_log("displayd: firmware KMS: %d displays (answer %d)\n", n, r);
+  for (i = 0; i < n && i < 8; i++) {
+    v[0] = i;
+    r = fw_tag(0x40016, v, 1, 1);          /* GET_DISPLAY_ID */
+    mynos_log("displayd: firmware KMS: display %d is %d (answer %d)\n", i, (int)v[0], r);
+  }
+  v[0] = v[1] = 0;
+  r = fw_tag(0x40018, v, 2, 0);            /* GET_DISPLAY_CFG: max pixel clocks */
+  mynos_log("displayd: firmware KMS: pixel clocks at most %u, %u (answer %d)\n", v[0], v[1], r);
+  for (i = 0; i < 2; i++) {
+    int k;
+    for (k = 0; k < 9; k++) v[k] = 0;
+    v[0] = ids[i];
+    r = fw_tag(0x40017, v, 9, 9);          /* GET_DISPLAY_TIMING: struct set_timings */
+    mynos_log("displayd: firmware KMS: display %d: %u kHz, %ux%u, h %u %u %u, v %u %u %u, %u Hz, vic %u, flags %x (answer %d)\n",
+              ids[i], v[1], v[2] & 0xFFFF, v[4] >> 16, v[2] >> 16, v[3] & 0xFFFF, v[3] >> 16,
+              v[5] & 0xFFFF, v[5] >> 16, v[6] & 0xFFFF, v[7] & 0xFFFF, v[0] >> 16, v[8], r);
+    for (k = 0; k < 34; k++) v[k] = 0;
+    v[1] = ids[i];
+    r = fw_tag(0x30023, v, 34, 2);         /* GET_EDID_BLOCK_DISPLAY: block 0 */
+    mynos_log("displayd: firmware KMS: display %d: EDID %08x %08x %08x %08x, status %u (answer %d)\n",
+              ids[i], v[2], v[3], v[4], v[5], v[1], r);
+  }
+}
+static int pi5_screenless(void) { return (mynos_piDevices() & MYNOS_PI_RP1) != 0; }
 #else
 static void pifb_blank(int on) { (void)on; }     /* (the picture black) */
+static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 #endif
 #else
 static int pifb_present(void) { return 0; }
 static int pifb_mode(void) { return -1; }
 static void pifb_off(void) { }
 static void pifb_blank(int on) { (void)on; }
+static void fkms_probe(void) { }
+static int pi5_screenless(void) { return 0; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
+static int pifb16;
 #endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
@@ -386,7 +517,7 @@ static void load_font(int which, const char * path)
 
 /* ---- the logo: a grey PGM (0 the ink), drawn faint on the desktop ---- */
 
-#define LOGO "/mynos-logo-2x.pgm"
+#define LOGO "/share/mynos-logo-2x.pgm"
 static unsigned char * logo;           /* NULL: none */
 static int logo_w, logo_h;
 
@@ -509,6 +640,7 @@ struct window {
      the pointer, at its own size. 0 or 1: none */
   int zoom;
   int fit;                             /* fullscreen without a resize: zoomed to fit */
+  int video;                           /* its video layer (vls[]), or -1 */
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -598,27 +730,27 @@ static struct window * find(int id)
 
 struct menu_item { const char * label; const char * program; const char * arg; };
 static const struct menu_item menu[] = {
-  { "Terminal", "/terminal.byte" },
-  { "Welcome", "/welcome.byte" },
-  { "Clock", "/clock.byte" },
-  { "Services", "/services.byte" },
-  { "Agent", "/agent_window.byte" },
-  { "Recordings", "/recordings.byte" },
-  { "System", "/system.byte" },
-  { "Files", "/files.byte" },
-  { "Tour", "/tour.byte" },
-  { "Log", "/log_window.byte" },
-  { "Packages", "/packages.byte" },
-  { "Applications", "/apps.byte" },
-  { "Text", "/text.byte" },
-  { "Ask MyNOS", "/ask.byte" },
-  { "Approvals", "/approvals.byte" },
-  { "Agents", "/agents.byte" },
-  { "Clipboard", "/copied.byte" },
+  { "Terminal", "/bin/terminal.byte" },
+  { "Welcome", "/bin/welcome.byte" },
+  { "Clock", "/bin/clock.byte" },
+  { "Services", "/bin/services.byte" },
+  { "Agent", "/bin/agent_window.byte" },
+  { "Recordings", "/bin/recordings.byte" },
+  { "System", "/bin/system.byte" },
+  { "Files", "/bin/files.byte" },
+  { "Tour", "/bin/tour.byte" },
+  { "Log", "/bin/log_window.byte" },
+  { "Packages", "/bin/packages.byte" },
+  { "Applications", "/bin/apps.byte" },
+  { "Text", "/bin/text.byte" },
+  { "Ask MyNOS", "/bin/ask.byte" },
+  { "Approvals", "/bin/approvals.byte" },
+  { "Agents", "/bin/agents.byte" },
+  { "Clipboard", "/bin/copied.byte" },
   { NULL, NULL },
   { "Exit", NULL },
-  { "Reboot", "/shutdown.byte", "-r" },
-  { "Shut down", "/shutdown.byte" },
+  { "Reboot", "/bin/shutdown.byte", "-r" },
+  { "Shut down", "/bin/shutdown.byte" },
 };
 #define NMENU ((int)(sizeof menu / sizeof menu[0]))
 #define MENU_X 4
@@ -716,6 +848,7 @@ static int ipc_shown(void)
 #define IPC_X (REM_X - IPC_W)
 #define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
+static int alpha_screen(void);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 static int tabs(int * slots)
@@ -1093,6 +1226,146 @@ static void * net_thread(void * arg)
   return NULL;
 }
 
+/* ---- video layers (mynos-lm9z.11.2): a window's rectangle shown from a
+   picture the display controller reads, scaled and converted there (a Pi
+   5's HVS: hvs6.c), under the screen: the window's pixels there are holes
+   (HOLE: alpha 0 on the screen), so that whatever is drawn over them (a
+   menu, another window, the pointer) covers the video. The window's
+   program asks for it (video_layer: a token), gives the token to who makes
+   the pictures (mediad), which asks for their memory (video_frames:
+   pictures of YUV 4:2:0, shared) and says which one to show
+   (video_show). Where there is no such controller, video_layer says so,
+   and the program draws the pictures itself, as before. ---- */
+
+#define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
+#define VL_SLOTS_MAX 4
+#define VL_POOLS 4
+#define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
+static struct vlayer {
+  int used, window, token;
+  int x, y, w, h;                      /* in the window, its own pixels */
+  unsigned char * frames;              /* the pictures (mynos_dmaAlloc's): */
+  unsigned long phys, bytes;           /* kept for the next video: never freed */
+  int pw, ph, pitch, slots;            /* the pictures' size, Y's pitch */
+  unsigned long frame;                 /* one picture's bytes */
+  int slot;                            /* the one shown, or -1: none yet; VL_AT: at */
+  int colours;                         /* its colours (vl_picture's) */
+  int set[8];                          /* what hvs6 was told last */
+  /* pools the decoder writes its pictures into, shown where they are
+     (video_pool, video_show_at: mynos-lm9z.11.5): kept for the next video */
+  unsigned char * pool[VL_POOLS];
+  unsigned long pool_phys[VL_POOLS], pool_bytes[VL_POOLS];
+  int pools_given;                     /* this video's (from 0 at video_layer) */
+  struct vl_picture at;                /* the picture shown in a pool */
+  int at_seq;
+} vls[VL_LAYERS];
+static int next_token = 0x5a17;
+static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
+
+static struct window * find(int id);
+static void full_geometry(struct window * w, int * k, int * ox, int * oy);
+
+/* the layers as the windows are now (after a compose): told to the
+   controller when something changed */
+static void video_sync(void)
+{
+  int i, changed = 0;
+  if (!vl_ready()) return;
+  for (i = 0; i < VL_LAYERS; i++) {
+    struct vlayer * v = &vls[i];
+    struct window * w = v->used ? find(v->window) : NULL;
+    int now[8] = { 0 };
+    if (w && w->shown && v->slot >= 0 && (fullscreen < 0 || &win[fullscreen] == w)) {
+      int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
+      if (fullscreen >= 0) full_geometry(w, &k, &ox, &oy);
+      now[0] = 1; now[1] = v->slot == VL_AT ? VL_AT + (v->at_seq & 0xffff) : v->slot; now[6] = v->colours;
+      now[2] = ox + v->x * k; now[3] = oy + v->y * k; now[4] = v->w * k; now[5] = v->h * k;
+    }
+    if (memcmp(now, v->set, sizeof now)) {
+      memcpy(v->set, now, sizeof now);
+      if (now[0] && v->slot == VL_AT) {    /* (a pool's picture, where it is) */
+        struct vl_picture p = v->at;
+        p.colours = now[6];
+        vl_layer(i, &p, 0, 0, p.width, p.height, now[2], now[3], now[4], now[5]);
+      } else if (now[0]) {
+        struct vl_picture p;
+        unsigned long f = v->phys + (unsigned long)now[1] * v->frame;
+        p.plane[0] = f;
+        p.plane[1] = f + (unsigned long)v->pitch * v->ph;
+        if (vl_layout() == VL_NV12) {      /* (Cb and Cr interleaved, from the next 4 KB) */
+          p.plane[1] = (p.plane[1] + 4095) & ~4095UL;
+          p.plane[2] = 0;
+          p.pitch[0] = p.pitch[1] = v->pitch; p.pitch[2] = 0;
+        } else {
+          p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
+          p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
+        }
+        p.width = v->pw; p.height = v->ph;
+        p.colours = now[6];
+        vl_layer(i, &p, 0, 0, v->pw, v->ph, now[2], now[3], now[4], now[5]);
+      } else
+        vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+      changed = 1;
+    }
+  }
+  if (changed) vl_commit();
+  for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+}
+
+/* a window's video rectangle: holes in the back buffer, within the clip
+   (screen coordinates: x0, y0 the content's top left, k its zoom) */
+static void video_holes(struct window * w, int x0, int y0, int k)
+{
+  struct vlayer * v;
+  int y, x, a, b, c, d;
+  if (w->video < 0 || !vl_ready()) return;
+  v = &vls[w->video];
+  if (v->slot < 0) return;
+  a = x0 + v->x * k; b = y0 + v->y * k; c = a + v->w * k; d = b + v->h * k;
+  if (a < cx0) a = cx0;
+  if (b < cy0) b = cy0;
+  if (c > cx1) c = cx1;
+  if (d > cy1) d = cy1;
+  /* (never outside the window's content: a window made smaller before
+     its program moved the rectangle left holes on the desktop) */
+  if (fullscreen < 0) {
+    if (a < w->x) a = w->x;
+    if (b < w->y) b = w->y;
+    if (c > w->x + SW(w)) c = w->x + SW(w);
+    if (d > w->y + SH(w)) d = w->y + SH(w);
+  }
+  for (y = b; y < d; y++)
+    for (x = a; x < c; x++) back[y * W + x] = HOLE;
+}
+
+static void video_drop(int i)
+{
+  struct vlayer * v = &vls[i];
+  struct window * w = v->used ? find(v->window) : NULL;
+  if (w) w->video = -1;
+  v->used = 0;
+  v->slot = -1;
+  memset(v->set, 0, sizeof v->set);
+  vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+  vl_commit();
+}
+
+/* a new picture of a layer's: its rectangle changed, for the viewers
+   (their frames take it from the controller's writeback) */
+static void video_seen(struct vlayer * v)
+{
+  if (viewers_open() && v->set[0] && v->set[4] > 0 && v->set[5] > 0)
+    viewers_damage(v->set[2], v->set[3], v->set[2] + v->set[4], v->set[3] + v->set[5]);
+}
+
+static struct vlayer * video_by_token(int token)
+{
+  int i;
+  for (i = 0; i < VL_LAYERS; i++)
+    if (vls[i].used && vls[i].token == token) return &vls[i];
+  return NULL;
+}
+
 /* displayd's copy of a window's pixels (struct window's [copy]): the
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
@@ -1183,6 +1456,7 @@ static void draw_window(struct window * w, int focused)
         zoom_row(dst + ix0, src + ((y - w->y) / k) * w->w, ix0 - w->x, ix1 - ix0, k);
     }
   }
+  video_holes(w, w->x, w->y, k);
   if (w->resizable) {                  /* the grip: three short diagonals */
     int i, gx = w->x + sw, gy = w->y + sh;
     for (i = 0; i < GRIP - 2; i++) {
@@ -1314,6 +1588,7 @@ static void compose(int x0, int y0, int x1, int y1)
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
       }
     }
+    video_holes(w, ox, oy, k);
     /* the top bar is gone, its warning is not: the screen read, or
        driven, from elsewhere shows over the window's top right corner */
     if (viewers_open()) {
@@ -1348,12 +1623,45 @@ static void compose(int x0, int y0, int x1, int y1)
   if (net_open) draw_net();
   draw_pointer();
   }
-  if (!screen_dark) {
+  if (!screen_dark && pifb16 && fb == pifb_map) {
+    for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
+      unsigned short * d = (unsigned short *)fb + y * W + x0;
+      const unsigned int * p = back + y * W + x0;
+      int x;
+      for (x = x0; x < x1; x++, p++)
+        *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
+    }
+  } else if (!screen_dark && alpha_screen()) {
+    for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
+                                               0 a transparent pixel, a Pi 5's screen
+                                               black: mynos-lm9z.15; a PC's with video
+                                               layers, its screen on an alpha plane) */
+      unsigned int * d = fb + y * W + x0;
+      const unsigned int * p = back + y * W + x0;
+      int x;
+      if (holes_live)                    /* (a layer's hole: alpha 0, the layer shows) */
+        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE ? 0 : *p | 0xFF000000u;
+      else
+        for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
+    }
+  } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
       memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
   }
   viewers_damage(x0, y0, x1, y1);
+  video_sync();
+}
+
+/* the screen's pixels with their alpha: a Pi's firmware screen at 32
+   bits (its display controller reads the alpha: mynos-lm9z.15), and any
+   screen with video layers (a PC's then on an alpha plane: mynos-ea1p) */
+static int alpha_screen(void)
+{
+#ifdef __aarch64__
+  if (fb == pifb_map) return 1;
+#endif
+  return vl_ready();
 }
 
 static void set_dark(int on)
@@ -1361,8 +1669,11 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
-  if (on) {
-    memset(fb, 0, (size_t)W * H * 4);
+  if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
+    size_t i;
+    for (i = 0; i < (size_t)W * H; i++) fb[i] = 0xFF000000u;
+  } else if (on) {
+    memset(fb, 0, (size_t)W * H * (pifb16 && fb == pifb_map ? 2 : 4));
     if (vgpu) vgpu_flush(0, 0, W, H);
   }
   if (pifb) pifb_blank(on);
@@ -1612,6 +1923,7 @@ static int release_text(const unsigned char * s, int n, char * text);
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
 static void cycle_focus(int back);
+static void spawn_program(const char * path, const char * arg);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
@@ -1630,6 +1942,18 @@ static int deliver_key(const unsigned char * k, int len)
     return 0;
   }
   if (len == 8 && (!memcmp(k, "\033[9;3:3u", 8) || !memcmp(k, "\033[9;4:3u", 8))) return 0;
+  /* Print Screen (consoled's CSI 57361 u): the screen as a PNG in
+     /home/user, by the screenshot program (a viewer of display/1) */
+  if (len == 8 && !memcmp(k, "\033[57361u", 8)) {
+    char name[64];
+    time_t now = time(NULL);
+    struct tm t;
+    gmtime_r(&now, &t);
+    strftime(name, sizeof name, "/home/user/screenshot-%Y%m%d-%H%M%S.png", &t);
+    spawn_program("/bin/screenshot.byte", name);
+    mynos_log("displayd: Print Screen: %s\n", name);
+    return 0;
+  }
   /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
      where displayd drives it (Intel's Gen9, mynos-gx3x.10) */
   if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
@@ -1727,6 +2051,7 @@ static void remove_window(int slot)
     e.kind = EV_CLOSE;
     reply_event(w->waiting, &e);
   }
+  if (w->video >= 0) video_drop(w->video);
   w->used = 0;
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
@@ -1768,9 +2093,9 @@ static int window_at(int x, int y)
 /* arg: its argument, or NULL */
 static void spawn_program(const char * path, const char * arg)
 {
-  static char * envp[] = { "PATH=/disk/bin:/", "HOME=/disk", "OCAMLLIB=/", NULL };
+  static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", "HOME=/home/user", "OCAMLLIB=/lib/ocaml", NULL };
   char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
-  if (mynos_spawnPriv("/ocamlrun", argv, envp, 0) < 0)
+  if (mynos_spawnPriv("/bin/ocamlrun", argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
 
@@ -1790,18 +2115,34 @@ static void start_session(int w, int h)
 {
   pthread_t t;
   unsigned int * b;
+  int waits = 0;
   if (active) return;
   /* the previous session's keys' thread, still giving the console back
      (within 0.1 s: active is 0, it sees it at its next read): waited
      for, so that one thread reads the console, and its keys_running and
-     ended stay the old session's (next's review) */
+     ended stay the old session's (next's review). Not for ever: this is
+     the thread every request waits for (mynos-tp8e) */
   while (keys_running) {
+    if (++waits > 300) {
+      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
+      return;
+    }
     pthread_mutex_unlock(&lock);
     usleep(10000);
     pthread_mutex_lock(&lock);
   }
   if (active) return;
-  if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
+  if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
+    int fw, fh;
+    /* (the display asked again if it did not answer at boot: its mode
+       before the session's size is taken) */
+    if (own_up(1) < 0) {
+      mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
+      return;
+    }
+    w = fw = own_mode.w; h = fh = own_mode.h;
+    vram = (unsigned long)fw * fh * 4;
+  } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
     if (!b) return;
@@ -1814,12 +2155,29 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+  } else if (own_screen) {
+    /* displayd's own screen (own_up: shown, HDMI started): the console
+       no more drawn there (op 0); the HVS's list again (a session's end
+       gave it back) */
+    unsigned long out[3];
+    if (mynos_piScreen(0, W, H, out) != 0 || own_up(0) < 0) {
+      mynos_log("displayd: no screen of displayd's own\n");
+      return;
+    }
+    pifb16 = 0;
+    /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
+       holes 0, at the copy to the screen) */
+    pifb_map = own_map;
+    fb = own_map;
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
       return;
     }
     fb = pifb_map;
+    /* a Pi 5's display controller: video layers (32 bits a pixel only) */
+    if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
+    else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
@@ -1860,7 +2218,12 @@ static void end_session(void)
   active = 0;
   viewers_all();
   igfx_cursor_hide();
-  if (vgpu) vgpu_off(); else if (pifb) pifb_off(); else mode_text();
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i);
+  vl_release();
+  if (vgpu) vgpu_off();
+  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
+  else if (pifb) pifb_off();
+  else mode_text();
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -2023,7 +2386,7 @@ static void pointer_to(int x, int y, int buttons)
         y < NP_BTN_Y + NP_BTN_H) {                 /* Wi-Fi networks...: its window */
       net_open = 0;
       NET_CHANGED();
-      spawn_program("/wifi_window.byte", NULL);
+      spawn_program("/bin/wifi_window.byte", NULL);
       return;
     }
     if (x >= NP_X && x < NP_X + NP_W && y >= TOP && y < TOP + NP_HEIGHT) return;
@@ -2746,6 +3109,30 @@ static const wire_request_doc requests[] = {
   { 0, "screen_off", "U", "U",
     "The screen off, until a key, the pointer or the wheel (which goes where it would "
     "have gone)." },
+  { 0, "video_layer", "(window:I,(x:I,y:I),(width:I,height:I))", "I",
+    "A rectangle of the window (its own pixels) shown from pictures the display controller "
+    "scales and converts (a Pi 5's), under the screen: what the window draws there is "
+    "replaced. A token, for who makes the pictures (video_frames, video_show); again: the "
+    "rectangle moved; width 0: no layer. Refused where there is no such controller, or "
+    "none free: the window draws the pictures itself." },
+  { 0, "video_frames", "((token:I,width:I),(height:I,slots:I))", "(pitch:I,frame:I,layout:I)",
+    "Memory for slots pictures of width x height, YUV 4:2:0, frame bytes each, laid out as "
+    "the controller reads them: layout 0, three planes (Y, then Cb, then Cr, Y's rows pitch "
+    "bytes apart, the others' pitch / 2); layout 1, NV12 (Y, then from the next 4 KB Cb and "
+    "Cr interleaved, both pitch bytes a row). The same connection then carries it, a shared message. "
+    "Written, then shown with video_show; the processor's caches cleaned first (the "
+    "controller reads the memory)." },
+  { 0, "video_show", "(token:I,slot:I,colours:I)", "U",
+    "The layer shows that picture, from the next frame of the screen; its colours: 0 BT.601, "
+    "1 BT.709, 2 BT.2020, + 3 for the full range (else the studio's, 16-235)." },
+  { 0, "video_pool", "(token:I,bytes:I)", "I",
+    "Memory of the layer's that the decoder writes its pictures into, shown where they are "
+    "(video_show_at): no copy. Its number (up to 4 a video), then the same connection carries "
+    "it, a shared message, zeroed. Layout 0 only (three planes); refused elsewhere." },
+  { 0, "video_show_at", "((token:I,pool:I,y:I),((cb:I,cr:I,ypitch:I),((cpitch:I,width:I,height:I),colours:I)))", "U",
+    "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's "
+    "rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as "
+    "video_show's. The processor's caches cleaned first." },
 };
 
 static void describe(int ch)
@@ -2816,6 +3203,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     memset(w, 0, sizeof *w);
     w->used = 1;
     w->id = next_id++;
+    w->video = -1;
     w->owner = caller;
     w->w = ww; w->h = hh;
     /* a cascade from the top left */
@@ -2912,7 +3300,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
-  case 7: END(); start_session(1024, 768); reply_unit(ch); break;   /* start */
+  case 7:                                          /* start */
+    END();
+    start_session(1024, 768);
+    if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
+    else if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
+    else reply_unit(ch);
+    break;
   case 14: {                                       /* sizes */
     static const int usual[][2] = {
       { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 },
@@ -2950,7 +3344,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (active) { reply_unit(ch); break; }
     if ((why = size_refused(ww, hh))) { reply_error(ch, why); break; }
     start_session(ww, hh);
-    if (W != ww || H != hh) reply_error(ch, "no memory for the screen");
+    if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
+    else if (W != ww || H != hh) reply_error(ch, "no memory for the screen");
     else reply_unit(ch);
     break;
   }
@@ -3070,6 +3465,27 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
             if (pointer_shapes[drawn_shape][pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
               continue;
             rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
+          }
+      }
+      /* a video's holes: the controller's picture there (its writeback,
+         taken again at most every 30 ms: mynos-lm9z.11.3), not black */
+      if (holes_live) {
+        static unsigned int * cap;
+        static unsigned long cap_phys;
+        static int cap_w, cap_h, cap_ok;
+        static long cap_ms = -1000;
+        long t = now_ms();
+        if (!cap || cap_w != W || cap_h != H) {
+          cap = mynos_dmaAlloc(((W * H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &cap_phys);
+          cap_w = W; cap_h = H; cap_ms = -1000;
+        }
+        if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        if (cap && cap_ok)
+          for (row = 0; row < fh; row++) {
+            unsigned int * d = rect + row * fw;
+            const unsigned int * b = back + (y + row) * W + x, * c = cap + (y + row) * W + x;
+            int col;
+            for (col = 0; col < fw; col++) if (b[col] == HOLE) d[col] = c[col] & 0xFFFFFFu;
           }
       }
       wire_put_string(&o, rect, (unsigned)fw * fh * 4);
@@ -3264,6 +3680,180 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) idle_answer(0);
     break;
   }
+  case 31: {                                       /* video_layer */
+    int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
+    int vw = wire_get_int(&r), vh = wire_get_int(&r), i;
+    struct vlayer * v;
+    END();
+    /* (said before the window is looked at: a program may ask first,
+       with no window yet, and open none where there are no layers) */
+    if (vw > 0 && !vl_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
+    if (!(w = owned(ch, wid, caller))) return;
+    if (vw <= 0 || vh <= 0) {
+      if (w->video >= 0) { video_drop(w->video); compose_window(w); }
+      reply_int(ch, 0);
+      break;
+    }
+    if (w->video < 0) {
+      for (i = 0; i < VL_LAYERS && vls[i].used; i++) ;
+      if (i == VL_LAYERS) { reply_error(ch, "no video layer free"); return; }
+      vls[i].used = 1;
+      vls[i].window = w->id;
+      vls[i].token = next_token = next_token * 1103515245 + 12345 + (int)now_ms();
+      vls[i].token &= 0x7FFFFFFF;
+      vls[i].slot = -1;
+      vls[i].pools_given = 0;
+      memset(vls[i].set, 0, sizeof vls[i].set);
+      w->video = i;
+    }
+    v = &vls[w->video];
+    {                                  /* where it was too: its holes gone */
+      int k = ZK(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
+      v->x = x; v->y = y; v->w = vw; v->h = vh;
+      reply_int(ch, v->token);
+      if (ow > 0 && oh > 0) compose(w->x + ox * k, w->y + oy * k, w->x + (ox + ow) * k, w->y + (oy + oh) * k);
+    }
+    compose_window(w);
+    break;
+  }
+  case 32: {                                       /* video_frames */
+    int token = wire_get_int(&r), pw = wire_get_int(&r), ph = wire_get_int(&r);
+    int slots = wire_get_int(&r), pitch;
+    unsigned long frame, need;
+    struct vlayer * v;
+    wire_writer o;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_frames: no such layer"); return; }
+    if (pw < 16 || ph < 16 || pw > 1920 || ph > 1088 || slots < 2 || slots > VL_SLOTS_MAX) {
+      reply_error(ch, "video_frames: 16x16 to 1920x1088, 2 to 4 pictures");
+      return;
+    }
+    pw &= ~1; ph &= ~1;
+    pitch = (pw + 63) & ~63;
+    /* (NV12: Cb and Cr from the next 4 KB, Intel's planes' rule) */
+    frame = vl_layout() == VL_NV12 ? ((((unsigned long)pitch * ph + 4095) & ~4095UL) + (unsigned long)pitch * ph / 2 + 4095) & ~4095UL
+                                   : ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
+    need = frame * slots;
+    if (!v->frames || need > v->bytes) {
+      /* (the video's size, kept for the next: 12 MB for any video's was
+         too much at once on a Pi 400, its second layer refused; a larger
+         video's: another, the smaller one kept, the maker may still map
+         it. Uncached here: displayd's own writes, the zeros below, must
+         not reach the memory later, over the pictures written meanwhile) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (m) { v->frames = m; v->phys = phys; v->bytes = need; }
+      else mynos_log("displayd: video_frames: no %lu bytes of DMA memory\n", need);
+    }
+    if (!v->frames || need > v->bytes) { reply_error(ch, "video_frames: no memory for the pictures"); return; }
+    memset(v->frames, 0, need);
+    v->pw = pw; v->ph = ph; v->pitch = pitch; v->frame = frame; v->slots = slots;
+    v->slot = -1;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, pitch);
+    wire_put_int(&o, (long long)frame);
+    wire_put_int(&o, vl_layout());
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    mynos_send(ch, v->frames, (unsigned int)need, MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 34: {                                       /* video_pool */
+    int token = wire_get_int(&r), k;
+    long long bytes = wire_get_int(&r);
+    struct vlayer * v;
+    unsigned long need;
+    wire_writer o;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_pool: no such layer"); return; }
+    if (vl_layout() != VL_I420) { reply_error(ch, "video_pool: not in this layout"); return; }
+    if (bytes < 65536 || bytes > (16LL << 20) || v->pools_given >= VL_POOLS) {
+      reply_error(ch, "video_pool: 64 KB to 16 MB, 4 a video");
+      return;
+    }
+    need = ((unsigned long)bytes + 4095) & ~4095UL;
+    k = v->pools_given;
+    if (!v->pool[k] || v->pool_bytes[k] < need) {   /* (a smaller one kept: still mapped, maybe) */
+      unsigned long phys;
+      unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
+      if (!m) { reply_error(ch, "video_pool: no memory"); return; }
+      v->pool[k] = m; v->pool_phys[k] = phys; v->pool_bytes[k] = need;
+    }
+    memset(v->pool[k], 0, need);
+    v->pools_given++;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, k);
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    mynos_send(ch, v->pool[k], (unsigned int)need, MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 35: {                                       /* video_show_at */
+    int token = wire_get_int(&r), k = wire_get_int(&r);
+    long long y = wire_get_int(&r), cb = wire_get_int(&r), cr = wire_get_int(&r);
+    int yp = wire_get_int(&r), cp = wire_get_int(&r), pw = wire_get_int(&r), ph = wire_get_int(&r);
+    int colours = wire_get_int(&r);
+    struct vlayer * v;
+    struct window * vw;
+    unsigned long b;
+    END();
+    if (!(v = video_by_token(token))) { reply_error(ch, "video_show_at: no such layer"); return; }
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
+    if (k < 0 || k >= v->pools_given || !v->pool[k]) { reply_error(ch, "video_show_at: no such pool"); return; }
+    b = v->pool_bytes[k];
+    if (pw < 16 || ph < 16 || pw > 4096 || ph > 4096 || yp < pw || cp < pw / 2 || y < 0 || cb < 0 || cr < 0 ||
+        (unsigned long)y + (unsigned long)yp * ph > b || (unsigned long)cb + (unsigned long)cp * (ph / 2) > b ||
+        (unsigned long)cr + (unsigned long)cp * (ph / 2) > b) {
+      reply_error(ch, "video_show_at: the picture is not in the pool");
+      return;
+    }
+    reply_unit(ch);
+    v->at.plane[0] = v->pool_phys[k] + (unsigned long)y;
+    v->at.plane[1] = v->pool_phys[k] + (unsigned long)cb;
+    v->at.plane[2] = v->pool_phys[k] + (unsigned long)cr;
+    v->at.pitch[0] = yp; v->at.pitch[1] = v->at.pitch[2] = cp;
+    v->at.width = pw & ~1; v->at.height = ph & ~1;
+    v->colours = colours >= 0 && colours < 6 ? colours : 0;
+    v->at.colours = v->colours;
+    v->at_seq++;
+    if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
+      v->slot = VL_AT;
+      holes_live = 1;
+      compose_window(vw);
+    } else {
+      v->slot = VL_AT;
+      video_sync();
+    }
+    video_seen(v);
+    break;
+  }
+  case 33: {                                       /* video_show */
+    int token = wire_get_int(&r), slot = wire_get_int(&r), colours = wire_get_int(&r);
+    struct vlayer * v;
+    struct window * vw;
+    END();
+    if (!(v = video_by_token(token)) || !v->frames || !v->pw) { reply_error(ch, "video_show: no such layer, or no pictures"); return; }
+    /* (the controller's layers gone: its check failed: the pictures' maker
+       back to its ring, as for a layer gone) */
+    if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
+    if (slot < 0 || slot >= v->slots) { reply_error(ch, "video_show: no such picture"); return; }
+    reply_unit(ch);
+    v->colours = colours >= 0 && colours < 6 ? colours : 0;
+    if (v->slot < 0 && (vw = find(v->window))) {     /* the first: the holes now */
+      v->slot = slot;
+      holes_live = 1;
+      compose_window(vw);
+    } else {
+      v->slot = slot;
+      video_sync();
+    }
+    video_seen(v);
+    break;
+  }
   case 30:                                         /* screen_off */
     END();
     if (!active) { reply_error(ch, "no graphical session"); return; }
@@ -3311,6 +3901,7 @@ int main(void)
   load_font(0, FONT);
   load_font(1, FONT_BOLD);
   load_logo();
+  fkms_probe();
 
   if (bga_get(0) >= 0xB0C0 && bga_get(0) <= 0xB0CF && (lfb = find_lfb())) {
     /* the video memory, all of it (its size in 64 KB, register 10; 8 MB
@@ -3334,13 +3925,21 @@ int main(void)
     pifb = 1;
     lfb = 0;
     vram = 64UL << 20;          /* (the firmware says no if it has less) */
-    if (pifb_size(&fw, &fh) == 0) {        /* a PC's: the firmware's mode */
+    if (pifb_size(&fw, &fh) == 0) {        /* a PC's, a Pi 5's: the firmware's mode */
       pifb_fixed = 1;
       W = fw; H = fh;
       vram = (unsigned long)fw * fh * 4;
       mynos_log("displayd: %dx%d, the firmware's framebuffer\n", W, H);
       igfx_init(W, H);                     /* Intel's engine beside it, if Gen9's */
     }
+  } else if (pi5_screenless()) {
+    pifb = 1;
+    pifb_fixed = 1;
+    pifb_late = 1;
+    lfb = 0;
+    vram = 64UL << 20;
+    mynos_log("displayd: a Pi 5 with no screen from its firmware (the display off at boot?): its own\n");
+    own_up(1);
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */

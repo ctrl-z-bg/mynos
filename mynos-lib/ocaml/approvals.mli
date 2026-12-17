@@ -7,7 +7,7 @@
 
     {[
       let ap = Approvals.connect () in
-      match Approvals.call ap (Ask ("agent on pi400", "tidy /disk", "run: rm /disk/old.txt", 0.)) with
+      match Approvals.call ap (Ask ("agent on pi400", "tidy /home/user", "run: rm /home/user/old.txt", 0.)) with
       | Some ((Yes | All), note) -> (* go on, minding the note *) ...
       | Some (No, note) -> (* refused: the note may say why, or what instead *) ...
       | None -> (* no answer in time *) ...
@@ -25,7 +25,7 @@ type pending = {
   id : int;
   asker : string;     (** who asks: "agent (pid 14)", "agent on pi400"... *)
   task : string;      (** what it is doing *)
-  action : string;    (** what it asks to do: "run: rm /disk/old.txt" *)
+  action : string;    (** what it asks to do: "run: rm /home/user/old.txt" *)
   since : float;      (** when, in seconds since 1970 *)
 }
 

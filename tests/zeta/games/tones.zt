@@ -1,0 +1,24 @@
+# tones.zt: Zeta's tone library (runtime/tones.vt2, mynos-4zav.29): each of
+# its instruments plays the same phrase, one after another (tones/demo.mml:
+# the lyre, the harp, ... the pad); the player works out none of it as it
+# plays (the compiler did: a byte a step of each tone, in the song). On the
+# MSX and the 128K (their AY); the 48K's beeper plays the notes alone.
+# frames: 400
+# expect log: tones
+# scenario: lyre
+# The lyre's first notes on the 128K (V12): its volume, a step down,
+# its release (its last two ticks at 2).
+# on: zx
+# frames: 400
+# expect peek: rv_snd_ch+1 12
+# expect peek: rv_snd_ch+1 11
+# expect peek: rv_snd_ch+1 2
+game "Tones" for msx1, zx128
+
+song demo = mml "tones/demo.mml" once
+
+main:
+    log "tones"
+    music demo
+    loop:
+        wait frame

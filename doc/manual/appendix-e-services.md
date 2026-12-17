@@ -130,6 +130,7 @@ disk. `init` (`init/init.ml`) reads `system/init.rc` and starts its
 lines in order:
 
 ```
+namespaces mountd
 driver consoled          start tmpfs.byte         start clipboard.byte
 driver ata.byte          driver vblkd             start fatfs.byte
 driver pagerd.byte
@@ -142,6 +143,7 @@ respawn sh.byte
 |---|---|
 | `start PROGRAM ARGS` | start it and leave it running: a service |
 | `driver PROGRAM ARGS` | the same, with the `io` privilege (port I/O, IRQs, physical memory: A.7) |
+| `namespaces PROGRAM ARGS` | the same, with the namespace privilege: `mountd` (E.19), first; `init` waits for its name before the next line |
 | `respawn PROGRAM ARGS` | start it, and again whenever it ends: the login shell |
 
 A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
@@ -159,12 +161,12 @@ A program whose name ends in `.byte` runs as `ocamlrun PROGRAM ...`.
   again after 0.3 s, unless it was already restarted five times in the
   last sixty seconds; then `init` logs that it gives up, for good.
 
-**The packages' services.** Once `/disk` is there (fatfs comes a
+**The packages' services.** Once `/home/user` is there (fatfs comes a
 moment after `init.rc` started it; without a disk, `init` waits 15 s and
-no more), `init` reads `/disk/pkg/services/*.rc`, which `pkg` writes for
+no more), `init` reads `/usr/local/pkg/services/*.rc`, which `pkg` writes for
 the packages that have services (doc/decisions/package-services.md),
 and starts their lines as `init.rc`'s, supervised alike, from a domain
-of its own. Only `start` lines of a program in `/disk/pkg` are taken: a
+of its own. Only `start` lines of a program in `/usr/local/pkg` are taken: a
 `driver` line (the io privilege) or another program is refused and
 logged; a package cannot give itself privileges.
 
@@ -203,8 +205,8 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `agent` | `services/agentd/agentd.ml` | OCaml | — | by hand | agent/1: tasks handed to this machine's agent (card, delegate, events, status, tasks, cancel); a contract net (call, accept, reject); stop everything (stop, passed on); tell |
 | `board` | `services/board/boardd.ml` | OCaml | — | by hand | board/1: the agents' board, tasks, results and notes; whoever fits takes a task, held by a lease (post, changes, item, take, renew, finish, release, stop) |
 | `trace` | `trace/traced.ml` | OCaml | — | by hand | trace/1: this machine's recorder for another (`trace -m`): start, stop, chunk (the events, in pieces) |
-| `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/disk/telegram.env`) |
-| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/disk/ntp`) when the network is up, then each hour |
+| `telegram` | `services/telegram/telegramd.ml` | OCaml | — | `start` | telegram/1: a message to the paired phone; the approvals' questions sent there (ends at once without `/etc/secrets/telegram.env`) |
+| `time` | `services/time/timed_main.ml` | OCaml | io | `driver` | time/1: the clock set by NTP servers (`/etc/ntp`) when the network is up, then each hour |
 | `approvals` | `services/approvals/approvalsd.ml` | OCaml | — | `start` | approvals/1: an agent's questions, answered by a person (`approve`, the Approvals window, httpd's `/approvals`) |
 | — | `httpd/httpd.ml` | OCaml | — | `start` | a client of net/1 |
 | — | `pkg/pkg.ml` (`pkg boot`) | OCaml | — | `start` | runs once: upgrades packages if asked (H.9) |
@@ -218,15 +220,15 @@ The first column is the name in the registry. Who talks to whom:
   every process ──registry/1──► registry  (well-known port 0)
 
   sh ──console/1──► consoled ──► keyboard (IRQ 1), COM2 (IRQ 3)
-   │                   └──fs/1──► fatfs          (/disk/.history, /disk/.keymap)
+   │                   └──fs/1──► fatfs          (/home/user/.history, /etc/keymap)
    ├──fs/1──► memrofs ──► the RAM disk, mapped read-only
    ├──fs/1──► tmpfs   ──► its own memory
    └──fs/1──► fatfs ──block/1──► ata ("ata0") ──► the disk (ports 0x1F0-0x1F7)
 
   httpd ──net/1──► netd ──► NE2000 (port 0x300, IRQ 9) ──► the network
-    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/cacert.pem, /disk/ca.pem)
+    └──fs/1──► fatfs   └──fs/1──► memrofs, fatfs  (/share/cacert.pem, /home/user/ca.pem)
   llmd ──net/1──► netd                            (HTTPS to the model's API)
-    └──fs/1──► fatfs                              (/disk/llm.env)
+    └──fs/1──► fatfs                              (/etc/secrets/llm.env)
 
   gui programs ──display/1──► displayd ──► frame buffer, mouse (IRQ 12)
                                  ├──console/1──► consoled  (keys, raw mode)
@@ -237,8 +239,8 @@ The first column is the name in the registry. Who talks to whom:
 ```
 
 Services are clients of each other through the same library as any
-program: netd opens `/cacert.pem` with `open`, consoled appends to
-`/disk/.history` with `write`.
+program: netd opens `/share/cacert.pem` with `open`, consoled appends to
+`/home/user/.history` with `write`.
 
 ## E.5 registry: names
 
@@ -274,6 +276,14 @@ of remote IPC, `classroom-pi-12/fatfs`).
 - *It is in its own table*, as `registry`, to be described like any
   service.
 
+*Names per namespace* (mynos-ewyy.1, E.19). The registry records the
+namespace of the process that registers a name (the kernel says it:
+`mynos_namespace`). A name of namespace 0, the system's, is seen from
+every namespace; a name of another namespace only from that one, where it
+hides a system's name like it (`list` too shows a caller what it sees).
+An agent's service registered in the agent's namespace is the agent's
+alone, until `pkg` installs it for everyone.
+
 Programs use it through libmynos (`mynos_registryRegister`,
 `mynos_registryLookUp`, `mynos_registryList`; in OCaml `Mynos.register`,
 `Mynos.lookup`, `Mynos.registered`), which waits up to two seconds for
@@ -293,7 +303,10 @@ kernels at `0x4000000000`), up to 64 MB on the i386 (`RAMDISK_MAXPTS`,
 `arch/i386/space.c`); memrofs reads the table and the files there. No
 other process has it mapped (until November 2026 every process had).
 
-The namespace is flat: `list` works on the root only, and every request
+A file's name may have folders: `etc/fstab` (`createDisk
+etc/fstab=FILE`; mynos-ewyy.1). A folder is there when a file's name
+starts with it: `list` of a folder gives its files and, once each, its
+folders (size -1), and an `open` of a folder answers `is_dir`. Every request
 that would change something (`write`, `remove`, `mkdir`, `rmdir`,
 `rename`, an `open` with any flag) answers `read_only`. Descriptors run
 from 3 to 999. A `read` copies the bytes into the reply: sending them
@@ -395,11 +408,18 @@ Without a virtio disk it logs it and ends with code 0, as `ata` does.
 ## E.9 fatfs: the disk's file system
 
 The FAT file system of the disk (`services/fatfs/fatfs.ml`, OCaml, no
-privilege), mounted at `/disk`. Protocol **fs/1**; it reads and writes
+privilege), mounted at `/mnt/disk0`, its folders at `/etc`, `/home`,
+`/var` and `/usr/local` (`/etc/fstab`). Protocol **fs/1**; it reads and writes
 sectors through `ata0`, or `vblk0` when there is no ATA disk, which it
 waits for at start (100 attempts, 0.1 s apart). If none comes there is no disk: fatfs logs it and ends with
-code 0, and there is no `/disk`.
+code 0, and there is no `/home/user`.
 
+- *Other drives* (mynos-ewyy.3): `fatfs.byte DEVICE` serves that block
+  service only, as `fatfs-DEVICE`, and mounts it at `/mnt/DEVICE`. The
+  disk's `fatfs` looks every two seconds for `usb0`-`usb3` and `sd1`
+  (not its own): each with a FAT volume gets a `fatfs` of its own. That
+  one reads the drive's first sector every two seconds; three failures
+  in a row (umsd: "the drive was removed"), it unmounts and ends.
 - *FAT16 and FAT32* as `mkfs.fat` makes them, 512-byte sectors only;
   directories, 8.3 names with Windows NT's lower-case flags, VFAT long
   names; names compared without regard to case.
@@ -413,7 +433,7 @@ code 0, and there is no `/disk`.
   `..`. Descriptors start at 3 and only grow.
 
 > **THE MyNOS FACTOR — The disk stack is two OCaml programs.**
-> A `cat /disk/notes.txt` is three processes and two protocols: libmynos
+> A `cat /home/user/notes.txt` is three processes and two protocols: libmynos
 > in `cat` sends fs/1 to fatfs, which sends block/1 to ata, which talks
 > to the controller's ports. Both are ordinary bytecode programs: a bug
 > in either ends a process, which `init` starts again, not the system.
@@ -427,7 +447,7 @@ C programs and the OCaml runtime call `open`, `read`, `lseek`, `stat`,
 these functions at link time and turns them into fs/1 requests:
 
 ```
-  open("/disk/src/a.ml", O_RDONLY)
+  open("/home/user/src/a.ml", O_RDONLY)
       │  made absolute against the current directory (PWD) and cleaned
       ▼  ("." and ".." resolved, "//" removed)
   "disk/src/a.ml"
@@ -491,7 +511,7 @@ absence of `ISIG` sets bit 4, VMIN and VTIME pass through.
 - *Line editing in the service*: UTF-8, Left, Right, Home and End,
   Backspace and Delete, Ctrl-D for end of file, the last 64 lines
   recalled with Up and Down (kept in
-  `/disk/.history`), the layout kept in `/disk/.keymap`. In raw mode the
+  `/home/user/.history`), the layout kept in `/etc/keymap`. In raw mode the
   arrows are VT100 sequences.
 - *A raw mode belongs to its caller.* When another process reads while
   the console is raw, consoled returns to line mode: the program that
@@ -513,7 +533,7 @@ give is kept, with its channel, until a key comes: `decode` and `reply`
 of E.2), the other handles the display's events. `keymap` answers 0 and
 changes nothing: the keys reach displayd already translated by consoled.
 Its line mode edits as consoled does, and Up and Down bring back the
-same lines, `/disk/.history`. Closing the window kills `sh` and what it started.
+same lines, `/home/user/.history`. Closing the window kills `sh` and what it started.
 
 **keys/1.** consoled serves a second service, `keys`, on a thread of its
 own: request 0 `keys` (codes:S), a keyboard's keys pressed and released
@@ -573,15 +593,15 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
   socket`. Once a second the sockets of processes that have ended are
   closed, so a restarted server can listen on its port again.
 - *TLS for clients*: the server's certificate is checked against
-  Mozilla's authorities (`/cacert.pem`, on the RAM disk) and the user's
-  (`/disk/ca.pem`), read at the first `connect_tls` and again when it
+  Mozilla's authorities (`/share/cacert.pem`, on the RAM disk) and the user's
+  (`/home/user/ca.pem`), read at the first `connect_tls` and again when it
   changes; `send` and `recv`
   then carry the clear bytes.
 - Without a card netd logs it and ends with code 0.
 
 **httpd** (`httpd/httpd.ml`, OCaml, no privilege) registers no name: it
 is a client of net/1 and of the file services. `httpd [-w] [DIR [PORT]]`
-serves `/disk/web` on port 80 by default (made at its first start),
+serves `/var/www` on port 80 by default (made at its first start),
 HTTP/1.0: files and directory
 listings, not hidden or `.env` files (a path with `..` gets `403`);
 `PUT` and a form's `POST` write files, from the host only unless `-w`. Its main domain `accept`s; 8 worker domains serve the
@@ -611,11 +631,11 @@ A message is a role and a list of blocks: `text`, `tool_call`,
 carried back unchanged, or `image`, a picture (its type and bytes: PNG,
 JPEG, GIF or WebP; after a `tool_result`, that result's), refused for a
 profile whose model does not take pictures. The stop reason is `end`, `tool_use`,
-`max_tokens`, `refusal` or `other`. The configuration, `/disk/llm.env`, is a `.env` file of profiles
+`max_tokens`, `refusal` or `other`. The configuration, `/etc/secrets/llm.env`, is a `.env` file of profiles
 (`LLM_<NAME>_API`, `_MODEL`, `_KEY`, `_URL`, `_MAX_TOKENS`, `_EFFORT`,
 `_FALLBACKS`, `_IMAGES`, `_TOOLS`, `_CONTEXT`, `_PRICE_IN`, `_PRICE_OUT`,
 `_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE`, `_DAY_TOKENS`, `_DAY_COST`, `_REMOTE_DAY_COST`, and `LLM_DEFAULT`, `LLM_DAY_COST`); a request
-past a daily limit is refused, the day's use kept in `/disk/llm.usage`), read again at every request, so it can
+past a daily limit is refused, the day's use kept in `/home/user/llm.usage`), read again at every request, so it can
 be edited while the system runs; without it, `chat` fails with `no model
 configured`. A profile speaks one of two HTTP APIs: `anthropic` (the
 Messages API) or `openai` (Chat Completions, also spoken by vLLM, Ollama,
@@ -727,12 +747,22 @@ ask usbd for them through its service `usb` (protocol usb/1:
 `doc/decisions/usb.md`); the command `usb` lists the devices and who
 drives each.
 
+**devd** (the USB devices' drivers) starts each of those drivers when a
+device it drives is plugged in, and stops it 30 s after the last one
+went: none runs for a kind of device that is not there. Its rules are
+`/sbin/devices.rc`, a line each, `usb CLASS[/SUBCLASS[/PROTOCOL]]...
+DRIVER` (`usb 8/6/0x50 umsd`): an interface of that class nobody holds,
+in the device's configuration or another it may be set to. The drivers
+are init.rc's, declared `manual`; devd asks init for them (supervisor/1,
+as `service start` does), and its log says which it started for which
+device. Without USB it ends at once.
+
 **umsd** (USB drives: sticks, card readers, disks) serves each medium
 it finds as a block service, `usb0`, `usb1`..., protocol block/1 as
-`ata0`'s. fatfs takes `usb0` for `/disk` when there is no other disk:
+`ata0`'s. fatfs takes `usb0` for `/home/user` when there is no other disk:
 a Raspberry Pi started from a USB drive, whose SD card, if any, is then
-`sd1`. Without USB it ends at once. A drive that goes for a moment and
-comes back (the same one) is served again under its old name.
+`sd1`. devd starts it when a drive is plugged in. A drive that goes for a
+moment and comes back (the same one) is served again under its old name.
 
 **hidpadd** (game controllers: USB joysticks and pads that speak HID)
 serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
@@ -740,12 +770,13 @@ serves `gamepad` (protocol gamepad/1, module `Gamepad`): request 0 `pads`
 1 `state` (its version, buttons as bits, its D-pad 0 up to 7 clockwise or
 -1, its axes from -32767 to 32767), 2 `changed` (the same once it differs
 from a version, or after a time). `hidpadd watch` prints the state at
-each change. Without USB it ends at once.
+each change. devd starts it for a HID interface usbd leaves; it ends when
+it drives no controller (a keyboard's media keys are not one).
 
 **wifid** (the Wi-Fi, `services/wifi/`, being written: btq.9,
 `doc/decisions/wifi.md`) drives a Raspberry Pi 4's or 400's Cypress
 chip on SDIO (the Arasan SDHCI, GPIO 34-39): it powers it through the
-firmware, loads its firmware and NVRAM from `/disk/wifi` (put there by
+firmware, loads its firmware and NVRAM from `/usr/local/firmware/wifi` (put there by
 `tools/make-sd-raspi.sh`), starts it and logs its version and MAC
 address. Elsewhere, or when the device tree has no Wi-Fi, it ends at
 once. Its service `wifi` (protocol wifi/1, for netd): 0 its MAC address,
@@ -758,9 +789,9 @@ frames: 5 scan (the networks in range, the strongest first, each name
 once: name, channel, signal in dBm, security 0 open, 1 other, 2 WPA2),
 6 join (a name and a passphrase, empty for an open network: the current
 network left first; up to 15 s, an error saying why it failed; joined,
-it is written in `/disk/wifi.env`), 7 disconnect, 8 on (1: the network
+it is written in `/etc/secrets/wifi.env`), 7 disconnect, 8 on (1: the network
 remembered joined again) or off (0: left, nothing joined, scans refused;
-`ENABLED=0` in `/disk/wifi.env`), its state back; 2, 4 and 8 with -1
+`ENABLED=0` in `/etc/secrets/wifi.env`), its state back; 2, 4 and 8 with -1
 (asked) as on `wifi`. Its main thread does them, one at a time. netd
 asks `wifi`'s status every second: it follows the link, and asks DHCP
 again when the Wi-Fi connects to a network; while the Wi-Fi is not
@@ -772,7 +803,8 @@ plugged in becomes its card (its MAC address, its interrupt, DHCP).
 `soundd` (`services/sound/soundd.c`, C, 2026, a `driver`), registered as
 `sound`. It drives a Sound Blaster 16 at `0x220` (QEMU's `-device sb16`,
 which `run-demo.sh` adds; v86 has one), IRQ 5, 16-bit DMA on channel 5;
-without the card it logs it at boot and ends with code 0. The card reads
+without a card it logs it at boot and ends with code 0, unless the
+machine has USB: then it stays for a USB speaker (below). The card reads
 its samples from the kernel's **DMA area**: 64 KB of RAM below 16 MB on a
 64 KB boundary, as ISA DMA requires, chosen at boot where the bootloader
 put nothing and mapped for a driver by call 29 (appendices A and B).
@@ -812,6 +844,11 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 14 | `input` (safe) | `U` | `(rate:I,channels:I,recorder:I)`: the microphone's (0 and 0: none), and the process that records (0: none) |
 | 15 | `record` | `rate:I` (8000–96000) | `I`: a recording, one program at a time; `stop` ends it |
 | 16 | `read` | `(stream:I,frames:I)` | `(samples:S,lost:I)`: its next frames, waited for (a second's at most), and how many were lost before them |
+| 17 | `source` | `(rate:I,channels:I,frames:I)`, then a ring | `I`: a microphone another service drives (`uaudiod`), filled while its header's `wanted` is 1 |
+| 18 | `wanted` | `(source:I,known:I)` | `I`: waits until whether its frames are wanted is no longer as known |
+| 19 | `withdraw` | `source:I` | `U`: a source or sink unplugged |
+| 20 | `input_volume` | `level:I` (0–100, -1 asks) | `I`: the microphone's level |
+| 21 | `sink` | `frames:I`, then a ring | `I`: an output another service drives (`uaudiod`: a USB speaker), which soundd fills with the mix |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -826,6 +863,16 @@ A virtio card's **microphone** (QEMU's, `MIC`) is recorded by one
 program at a time, which `input` names to anyone who asks; the card's
 input runs only meanwhile. `soundd` keeps the last two seconds not read
 yet (`record`, chapter 13).
+
+A **USB speaker or headset** (`uaudiod`, started by `devd` when one is
+plugged in; `doc/decisions/usb.md`, choice 5) offers `soundd` an output,
+a `sink`: a ring that `soundd` keeps 40 ms of the mix ahead in, at
+44100 Hz, which `uaudiod` takes at the device's pace, resamples to its
+rate and sends a packet a millisecond. The last one plugged in plays;
+the card plays silence meanwhile, and the mix again once it is
+unplugged. A microphone is offered the other way, as a `source`. On a
+machine with USB but no card of its own, `soundd` stays and mixes at
+the clock's pace, for nobody, until a USB speaker comes.
 
 **mediad** (`services/media/mediad.c`, C, 2026), registered as `media`,
 plays media (`doc/decisions/media.md`). A program opens a **session** for
@@ -914,7 +961,7 @@ read. A region lasts until its owner unmaps it or ends.
   a program touches m.{i} ──fault──► kernel ──V──► pagerd (its pages thread)
                                          ◄──evict── │ the budget reached: the clock
                                                     │ reads the page:
-                                                    └──fs/1──► /disk/swap, or its file
+                                                    └──fs/1──► /var/swap, or its file
   the program goes on ◄──the page, moved── kernel ◄──supply── pagerd
 ```
 
@@ -940,10 +987,24 @@ user.
 case 2 `stop`, case 3 `restart`, the last three with a service's name;
 each answers with the services' names, command lines, packages, pids and
 states. `start` and `restart` answer when the service has registered a
-name, so that the next program finds it. `pkg` asks when a package with
-services is installed, upgraded or removed, `sh`'s `service` for the user
-and the packages' scripts. Any process may ask, but a driver is left
-alone, and a service of `init.rc` is restarted, never stopped.
+name, so that the next program finds it. Case 4 `details` adds to each
+whether it is essential or a driver, whether it starts at boot and by
+default, since when it runs, its restarts, what it needs and what needs
+it; cases 5 `on`, 6 `off` and 7 `default` choose what starts at boot
+(`/etc/services`). `pkg` asks when a package with services is installed,
+upgraded or removed, `sh`'s `service` for the user and the packages'
+scripts, the Services window's Manage tab. Any process may ask; a driver
+is only turned on or off at boot, and an essential service (`init.rc`'s
+first phase, before `await disk`, and the shell) is restarted, never
+stopped (`doc/decisions/service-management.md`).
+
+**svclog/1** (`mynos-lib/ocaml/svclog.ml`) is `logd`'s, as `svclog`: what
+each service wrote. Case 0 `lines` (a service's last lines), case 1
+`name` (`init`'s: a process is that service), case 2 `names`. `logd`
+follows the kernel's log, where most services write (a line is a
+service's by its first word, `httpd: ...`), and is the console, `svcout`
+(console/1), of the services of the second phase and the packages': it
+writes on what they write, as before, and keeps it.
 
 A line `provide NAME PROGRAM` of `init.rc` is a service that a package may
 provide in the system's place (`js`: `jsd`, or a package's;
@@ -968,7 +1029,74 @@ frames, answered at once or later (`wait`, `keys`), from a queue a
 thread fills (`packages/retro/emu_service.ml`). Chapter 25 shows them
 at work.
 
-## E.19 2002 and 2026
+## E.19 mountd: the mount tables
+
+Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
+`services/mount/mountd.c`, C, the first line of `init.rc`. Protocol
+**mount/1** (`mynos-lib/ocaml/mount.mli`, `mynos-lib/include/mynos_mount.h`):
+
+| Case | Request | Arguments | Reply | Safe |
+|---|---|---|---|---|
+| 0 | `mount` | `(path:S,service:S,ro:B)` | `U` | |
+| 1 | `umount` | `path:S` | `U` | |
+| 2 | `bind` | `(from:S,to:S,ro:B)` | `U`: `to` is what `from` is | |
+| 3 | `list` | `U` | `L<((path:S,service:S),(root:S,ro:B))>`: the caller's table | yes |
+| 4 | `resolve` | `path:S` | `(service:S,name:S,ro:B)` | yes |
+| 5 | `unshare` | `U` | `I`: a namespace of the caller's own, its number | |
+
+- *A table per namespace.* A process's namespace is a number the kernel
+  keeps, its parent's at `spawn` and `fork` (native call 47,
+  `mynos_namespace`); only a process with the namespace privilege
+  (`MYNOS_PRIV_NS`: the boot modules, and `mountd`, which `init` gives it)
+  sets another one. `mountd` keeps a table for each; 0, the system's, is
+  read from `/etc/fstab` at start, before `mountd` registers its name
+  (until then libmynos takes `/` for the RAM disk). `unshare` copies the
+  caller's table into a new namespace and puts the caller there; its
+  children from then on are there too.
+- *A generation per namespace.* After a change `mountd` tells the kernel
+  (`MYNOS_NS_CHANGED`): each namespace has a counter (64 of them, by its
+  number modulo 64). libmynos reads its namespace's counter and its
+  namespace at every path, two system calls, and asks `mountd` for its
+  table (`list`) only when one changed. A `bind` in an agent's namespace
+  makes no other process read its table again.
+- *Any service that speaks fs/1 can be mounted*, at any path; the
+  folders above a mount point that do not exist are shown (`/mnt` for
+  `/mnt/usb0`). A mount read-only is enforced by libmynos (`EROFS`).
+- *One request at a time*, as the registry's. If `mountd` ends, `init`
+  starts it again and it reads `/etc/fstab` again: the namespaces of
+  their own are lost (their processes get the system's table).
+
+| 6 | `confine` | `(profile:S,vars:L<(name:S,value:S)>)` | `I`: the caller confined | |
+| 7 | `view` | `(pid:I,service:S)` | `(confined:B,L<(root:S,ro:B,hidden:B)>)` | yes |
+| 8 | `profile` | `(profile:S,vars)` | the table `confine` would give | yes |
+
+- *Confined namespaces* (mynos-ewyy.4): made from `/etc/profiles/NAME`
+  (fstab's words, `hide PATH`, `$NAME`s from the request); a `mount` or a
+  `bind` in one is asked of a person (approvalsd: `ask`, in a thread), a
+  hide stays. tmpfs, fatfs and sshfs check each request that names a
+  file against `view` (module `Fsguard`), cached by the namespace's
+  generation (`MYNOS_NS_GENERATION ns 1`).
+
+The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
+(7.10, `mounts/mount_main.ml`). Each change of a table is a mark of the
+recorder; libmynos marks each open's resolution (mynos-ewyy.8), cut at
+the kernel's 56 bytes of an event.
+
+**secretsd** (`services/secrets/secretsd.ml`, mynos-ewyy.7) serves fs/1
+as `secrets`, at `/etc/secrets`: the disk's `etc/secrets`, which fatfs
+gives to it alone. Its rules (`/etc/secrets/rules`, else its own) name
+who reads and writes each secret: `PROGRAM`, `PROGRAM@PARENT`,
+`@init` (init's own children). A confined caller asks a person.
+
+**svcfs** (`services/svcfs/svcfs.ml`, mynos-ewyy.6) serves fs/1 as
+`svcfs`, at `/svc`, read-only: a folder for each service registered,
+with `schema.json` (its description as JSON Schemas, module `Tools`) and
+a file for each request that is safe and takes no argument, made at its
+first read (a stat does not make it; its size is 0 until then; an answer
+waited for 10 s at most). svcfs itself is not among them: describing
+itself while it answers would wait on itself.
+
+## E.20 2002 and 2026
 
 The last commit of the original project (tag `legacy-2008`) had four
 services, all in C, each with its own struct protocol: the
@@ -1000,10 +1128,10 @@ displayd and soundd are C, living with C libraries (lwIP, mbedTLS) and
 interrupt threads; ata and pagerd show that a driver can be an ordinary
 OCaml bytecode program with the `io` privilege.
 
-## E.20 Known limits
+## E.21 Known limits
 
 - fatfs and ata answer one request at a time: two programs reading
-  `/disk` wait for each other (mynos-cui). So does consoled, whose main
+  `/home/user` wait for each other (mynos-cui). So does consoled, whose main
   loop is held by a `read` until a line comes; it also waits without a
   timeout for the request of a client that has connected (mynos-f2d).
 - TLS is for clients only, without revocation checks; C programs'

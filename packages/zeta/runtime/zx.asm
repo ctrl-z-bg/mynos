@@ -363,6 +363,7 @@ rt_txt_clear:
     ld bc,767
     ld (hl),a
     ldir
+rt_txt_maps:                ; A = rv_attr
     ld hl,zx_amap
     ld de,zx_amap + 1
     ld bc,767
@@ -390,6 +391,15 @@ rt_screen:
     ld a,1
     call zt_border
     jp rt_txt_clear
+
+;@@ rt_screen_keep
+;@deps rt_txt_clear zt_border
+; the loading screen kept (game … loading): only the maps cleared
+rt_screen_keep:
+    ld a,1
+    call zt_border
+    ld a,(rv_attr)
+    jp rt_txt_maps
 
 ;@@ zx_coltab
 ; the colours of the game (the TMS9918's numbers, SPEC §A3) as the
@@ -2337,6 +2347,84 @@ zx_ula_beep:
 ; SPACE..B): A = its five keys (bits 0-4, 0 = held)
 zx_ula_keys:
     in a,(0xFE)
+    ret
+
+;@@ zx_dzx0
+; screen … picture: HL = its data, ZX0 (src/zx0.ml), DE = where it goes
+; (the screen: its lines from 0x4000, its attributes from 0x5800).
+; Einar Saukas and Urusergi's ZX0 decoder, its "standard" version (68
+; bytes), github.com/einar-saukas/ZX0: (c) 2021 Einar Saukas, BSD 3-clause
+; licence (doc/ZX0-LICENSE)
+zx_dzx0:
+    ld bc,0xFFFF            ; the default offset 1 kept
+    push bc
+    inc bc
+    ld a,0x80
+.literals:
+    call .elias             ; the length
+    ldir                    ; the literals
+    add a,a                 ; from the last offset, or a new one?
+    jr c,.new_offset
+    call .elias             ; the length
+.copy:
+    ex (sp),hl              ; the source kept, the offset back
+    push hl                 ; the offset kept
+    add hl,de               ; the destination - the offset
+    ldir                    ; copied from there
+    pop hl                  ; the offset back
+    ex (sp),hl              ; the offset kept, the source back
+    add a,a                 ; literals next, or a new offset?
+    jr nc,.literals
+.new_offset:
+    pop bc                  ; the last offset dropped
+    ld c,0xFE               ; a negative offset
+    call .elias_loop        ; its high part
+    inc c
+    ret z                   ; the end marker
+    ld b,c
+    ld c,(hl)               ; its low part
+    inc hl
+    rr b                    ; its last bit the length's first
+    rr c
+    push bc                 ; the new offset kept
+    ld bc,1                 ; the length
+    call nc,.elias_backtrack
+    inc bc
+    jr .copy
+.elias:
+    inc c                   ; interlaced Elias gamma
+.elias_loop:
+    add a,a
+    jr nz,.elias_skip
+    ld a,(hl)               ; 8 more bits
+    inc hl
+    rla
+.elias_skip:
+    ret c
+.elias_backtrack:
+    add a,a
+    rl c
+    rl b
+    jr .elias_loop
+
+;@@ zx_dzx0_far
+;@deps zx_dzx0 zt_bank_vars
+; screen … picture … data N: HL = its data in bank A (the 128K's own
+; number), DE = where it goes; that bank mapped in page 2 while it is
+; decompressed (rv_bank first, as the trampolines), the caller's back after
+zx_dzx0_far:
+    ld c,a
+    ld a,(rv_bank)
+    push af
+    ld a,c
+    call .map
+    call zx_dzx0
+    pop af
+.map:
+    ld (rv_bank),a
+    or 0x10
+    ld bc,0x7FFD
+    out (c),a
     ret
 
 ;@@ zx_ula_kempston

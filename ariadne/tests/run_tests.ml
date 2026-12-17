@@ -89,7 +89,7 @@ let urls () =
   check "url: no scheme" (r "https://a.org/x" "//b.org/y" = "https://b.org/y");
   check "url: a test page's link" (r "about:test/basic" "lists.html" = "about:test/lists.html");
   check "url: what was typed" (Url.of_typed "example.com" = "https://example.com"
-                               && Url.of_typed "/disk/a.html" = "file:/disk/a.html")
+                               && Url.of_typed "/home/user/a.html" = "file:/home/user/a.html")
 
 (* the bytes' encoding, found and decoded *)
 let encodings () =
@@ -322,6 +322,39 @@ let sources () =
          | None, None -> () | _ -> same := false) doc;
      check "style: a flex item rechecked, blockified as kept: its subtree not restyled" (!same && computed < 5)
    | None -> check "style: a flex item rechecked: not all" false);
+  (* children appended one by one to a parent whose children are rechecked
+     already (from the second on, each itself alone: 10000 appended to one
+     parent walked all its children each time, mynos-t0dw), one moved within
+     it; then, after the cascade took the dirt, more: restyled from the dirt
+     as a whole restyle makes it, sibling selectors among them *)
+  (let doc = Html.parse {|<ul id=l><li>a</li><li>b</li><li>c</li></ul>|} in
+   let css = Style.number (Style.parse_sheet_unnumbered
+       "li:last-child{margin:3px} li:nth-child(odd){padding:1px} li + li:nth-last-child(2){border-left:2px solid} li:first-child{margin-top:7px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let l = List.hd (call "byId" [ d; "l" ]) in
+   let append () = ignore (call "insert" [ l; List.hd (call "create" [ d; "li" ]); "" ]) in
+   let as_whole st =
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+       let same = ref true in
+       Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+           | Some a, Some b -> if not (Style.equal a b) then same := false
+           | None, None -> () | _ -> same := false) doc;
+       (!same, s1)
+     | None -> (false, st) in
+   let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+   ignore (Dom_api.take_dirt t);
+   for _ = 1 to 4 do append () done;
+   ignore (call "insert" [ l; List.hd (call "children" [ l ]); "" ]);
+   let same1, st = as_whole st in
+   append (); append ();
+   let same2, _ = as_whole st in
+   check "style: children appended one by one, one moved: restyled from the dirt as whole" same1;
+   check "style: more appended after the cascade took the dirt: restyled as whole" same2);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }
@@ -493,12 +526,17 @@ let sources () =
    let page = Layout.layout ~width:800 ~height:600 st doc in
    let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
    let disp = match Style.get st (el "m") with Some s -> s.Style.display = Style.Block | None -> false in
-   let texts = Array.to_list page.items |> List.filter_map (function Layout.Text { x; s; font; _ } -> Some (x, s, x + Fonts.width font s) | _ -> None) in
-   let ell = List.exists (fun (_, s, _) -> s = "\u{2026}") texts in
+   (* (a text across the clip's edge: in a group, cut to the clip) *)
+   let texts = Array.to_list page.items |> List.concat_map (function
+       | Layout.Text { x; s; font; _ } -> [ (x, s, x + Fonts.width font s, None) ]
+       | Layout.Group { items = [| Layout.Text { x; s; font; _ } |]; clip = Some (_, _, cx1, _); _ } ->
+         [ (x, s, x + Fonts.width font s, Some cx1) ]
+       | _ -> []) in
+   let ell = List.exists (fun (_, s, _, _) -> s = "\u{2026}") texts in
    let hx = match Layout.element_box (Layout.index page) (el "h") with Some r -> r.Layout.rx | None -> -1 in
-   let over = List.filter (fun (_, s, r) -> s <> "1d0d2bf" && r > 200) texts in
+   let over = List.filter (fun (_, s, r, cut) -> s <> "1d0d2bf" && min r (Option.value cut ~default:r) > 200) texts in
    if not (disp && ell && over = [] && hx >= 200) then
-     List.iter (fun (x, s, r) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
+     List.iter (fun (x, s, r, _) -> Printf.printf "ellipsis test: text %d-%d %S\n" x r s) texts;
    check "layout: a flex item blockified; text-overflow: ellipsis at its end edge" (disp && ell && over = [] && hx >= 200));
   (* line-clamp (CSS Overflow 4): a vertical -webkit-box with
      -webkit-line-clamp: 2, a paragraph of five lines: two lines drawn, the
@@ -534,6 +572,177 @@ let sources () =
             && (get st0 "t").color <> 0xff0000 && (get st1 "t").color = 0xff0000 && (get st1 "p").color = 0x00ff00
             && Selector.hover_where (List.hd (List.hd sheets).Style.rules).sel = 1 in
    check "style: :hover, the element under the pointer and its ancestors" ok);
+  (* :hover's flips restyled as attributes changed (Selector.features'
+     "a::hover@KEY", Style.hover_changes): the elements a rule's :hover may
+     reach, as a whole restyle makes them, the rest kept (a big list beside
+     the pointer's path not restyled: Gmail's 0.3 s at each move onto a
+     button); a :has() with :hover the same, only where it matches
+     otherwise *)
+  (let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it>item %d</li>" i)) in
+   let moves css =
+     let doc = Html.parse (Printf.sprintf {|<style>%s</style><main id=m><div class=card id=card><button id=b><span id=s>Next</span></button><span class=t id=t>title</span><i class=z id=z>z</i></div><p id=p>after</p><section class=x id=x data-k=1><b class=y id=y>y</b><svg id=v viewBox="0 0 1 1"></svg></section><ul id=u>%s</ul></main>|} css items) in
+     let sheets = List.concat_map (function Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+     let el id = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc) in
+     let st = ref (Style.compute ~width:800 ~height:600 sheets doc) and hovered = ref None and ok = ref true and counts = ref [] in
+     List.iter (fun target ->
+         let ch = Style.hover_changes sheets ~old:!hovered ~now:target (fun () -> Nodes.set_hovered doc target) in
+         hovered := target;
+         let changes = Hashtbl.create 8 in
+         List.iter (fun ((x : Dom.node), name) ->
+             let l = match Hashtbl.find_opt changes x.id with Some (_, l) -> l | None -> [] in
+             Hashtbl.replace changes x.id (x, (name, Some "") :: l)) ch;
+         let s1 = Style.compute ~prev:(!st, Hashtbl.create 1, Hashtbl.create 1, changes) ~width:800 ~height:600 sheets doc in
+         counts := snd !Style.last_counts :: !counts;
+         let full = Style.compute ~width:800 ~height:600 sheets doc in
+         Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+             | Some a, Some b -> if not (Style.equal a b) then ok := false
+             | None, None -> () | _ -> ok := false) doc;
+         st := s1) [ Some (el "s"); Some (el "y"); Some (el "t"); None; Some (Option.get (el "u").first_child) ];
+     Nodes.set_hovered doc None;
+     (!ok, List.rev !counts) in
+   let css = "button:hover{cursor:pointer}.card:hover .t{color:#ff0000}.card:hover+p{color:#00ff00}.x:is(:hover) .y{color:#0000ff}li:hover{color:#ff00ff}.x:not(:hover) .y{padding:1px}[data-k]:hover b{letter-spacing:1px}.card:hover :is(.t,.z){word-spacing:2px}.x:hover [viewbox]{opacity:0.5}:is(.x:hover,.q) .y{margin:2px}" in
+   (* (and :has() with :hover: Gmail's .a:has(.b:hover) .c; one with +) *)
+   let ok1, c1 = moves css
+   and ok2, c2 = moves (css ^ "div:has(> button:hover) .z{color:#123456}.x:has(+ ul li:hover) .y{color:#abcdef}div:has(.t:hover){margin:1px}") in
+   let small = List.for_all (fun c -> c < 40) (c1 @ c2) in
+   let counts l = String.concat " " (List.map string_of_int l) in
+   if not (ok1 && ok2 && small) then Printf.printf ":hover flips: same %b %b, restyled %s; with :has() %s\n" ok1 ok2 (counts c1) (counts c2);
+   check "style: :hover's flips restyled as its rules reach, as a whole restyle" (ok1 && ok2 && small));
+  (* a :has() flipped by a script's change (a class, an id, an attribute
+     set or removed, a child inserted): what its rule reaches restyled,
+     its anchor's own style and, for a :has() before a combinator
+     (.a:has(.on) .z, .a:has(.on) + .z), the anchor's subtree or later
+     siblings, as a whole restyle makes them (mynos-ogsm) *)
+  (let case (name, html, css, op) =
+     let doc = Html.parse html in
+     let css = Style.number (Style.parse_sheet_unnumbered css) in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let s = List.hd (call "byId" [ d; "s" ]) in
+     (match op with `Blur -> ignore (call "setFocus" [ d; s ]) | _ -> ());
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     (match op with
+      | `Set (a, v) -> ignore (call "setAttr" [ s; a; v ])
+      | `Remove a -> ignore (call "removeAttr" [ s; a ])
+      | `Html h -> ignore (call "insertHtml" [ s; "beforeend"; h ])
+      | `Focus -> ignore (call "setFocus" [ d; s ])
+      | `Blur -> ignore (call "setFocus" [ d; "" ]));
+     let s1 = match Dom_api.take_dirt t with
+       | Some (roots, checks, changes) -> Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc
+       | None -> Style.compute ~width:800 ~height:600 [ css ] doc in
+     let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+     let bad = ref 0 in
+     Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+         | Some a, Some b -> if not (Style.equal a b) then incr bad
+         | None, None -> () | _ -> incr bad) doc;
+     if !bad > 0 then Printf.printf ":has() after a change, %s: %d elements differ\n" name !bad;
+     !bad = 0 in
+   let cases = [
+     "subject", {|<div class=a id=a><p id=s>s</p></div>|}, ".a:has(.on){color:#ff0000}", `Set ("class", "on");
+     "earlier sibling", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Set ("class", "on");
+     "cousin", {|<div class=a><section><i class=z>z</i></section><article><p id=s>s</p></article></div>|}, ".a:has(.on) .z{color:#ff0000}", `Set ("class", "on");
+     "anchor's later sibling", {|<div class=a><p id=s>s</p></div><i class=z>z</i>|}, ".a:has(.on) + .z{color:#ff0000}", `Set ("class", "on");
+     "class removed", {|<div class=a><i class=z>z</i><p id=s class=on>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Remove "class";
+     "id", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(#k) .z{color:#ff0000}", `Set ("id", "k");
+     "attribute", {|<div class=a><p id=s>s</p></div><i class=z>z</i><i class=z>z</i>|}, ".a:has([data-x]) ~ .z{color:#ff0000}", `Set ("data-x", "1");
+     "child inserted", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:has(.on) .z{color:#ff0000}", `Html "<b class=on>b</b>";
+     "in :is()", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ":is(.a:has(.on)) .z{color:#ff0000}", `Set ("class", "on");
+     "in :not()", {|<div class=a><i class=z>z</i><p id=s>s</p></div>|}, ".a:not(:has(.on)) .z{color:#ff0000}", `Set ("class", "on");
+     "with context", {|<main><div class=a><i class=z>z</i><p id=s>s</p></div></main>|}, "main .a:has(> .on) > .z{color:#ff0000}", `Set ("class", "on");
+     "anchor before", {|<div class=a><i class=z>z</i></div><p id=s>s</p>|}, ".a:has(+ .on) .z{color:#ff0000}", `Set ("class", "on");
+     "no key", {|<div><i class=z>z</i><p id=s>s</p></div>|}, ":has(> .on) .z{color:#ff0000}", `Set ("class", "on");
+     "focus", {|<div class=a><i class=z>z</i><p id=s tabindex=0>s</p></div>|}, ".a:has(:focus) .z{color:#ff0000}", `Focus;
+     "focus left", {|<div class=a><i class=z>z</i><p id=s tabindex=0>s</p></div>|}, ".a:has(p:focus) .z{color:#ff0000}", `Blur;
+     "focus-within", {|<main><div class=a><i class=z>z</i><section><p id=s tabindex=0>s</p></section></div></main>|}, ".a:has(section:focus-within) + .z, .a:has(section:focus-within) .z{color:#ff0000}", `Focus;
+     "focus, anchor before", {|<div class=a><i class=z>z</i></div><p id=s tabindex=0>s</p>|}, ".a:has(+ :focus) .z{color:#ff0000}", `Focus;
+   ] in
+   let ok = List.for_all Fun.id (List.map case cases) in
+   (* (a class no :has() reads, :hover's ones among them: little restyled,
+      a list of 200 beside it kept) *)
+   let quiet =
+     let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it>item %d</li>" i)) in
+     let doc = Html.parse (Printf.sprintf {|<main class=a><i class=z>z</i><p id=s>s</p><ul>%s</ul></main>|} items) in
+     let css = Style.number (Style.parse_sheet_unnumbered ".a:has(.b:hover) .it{color:#ff0000}.a:has(.on) .z{color:#00ff00}.a:has(> :first-child.q) li{margin:1px}.x{color:#0000ff}") in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     ignore (call "setAttr" [ List.hd (call "byId" [ d; "s" ]); "class"; "x" ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       ignore (Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc);
+       let n = snd !Style.last_counts in
+       if n > 5 then Printf.printf ":has() after a class none reads: %d computed\n" n;
+       n <= 5
+     | None -> false in
+   (* (the focus moved into a list of 200, a :has() reading it: its
+      anchors rechecked, not the document restyled from its root, which
+      :focus-within's ancestors made it) *)
+   let quiet_focus =
+     let items = String.concat "" (List.init 200 (fun i -> Printf.sprintf "<li class=it%s>item %d</li>" (if i = 150 then " id=s tabindex=0" else "") i)) in
+     let doc = Html.parse (Printf.sprintf {|<main class=a><i class=z>z</i><ul>%s</ul></main>|} items) in
+     let css = Style.number (Style.parse_sheet_unnumbered ".a:has(:focus) .z{color:#ff0000}.x{color:#0000ff}") in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let st = Style.compute ~width:800 ~height:600 [ css ] doc in
+     ignore (Dom_api.take_dirt t);
+     ignore (call "setFocus" [ d; List.hd (call "byId" [ d; "s" ]) ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(st, roots, checks, changes) ~width:800 ~height:600 [ css ] doc in
+       let n = snd !Style.last_counts in
+       let z = Option.get (Dom.find (fun n -> Dom.is_html n "i") doc) in
+       let red = match Style.get s1 z with Some a -> Style.equal a (Option.get (Style.get (Style.compute ~width:800 ~height:600 [ css ] doc) z)) | None -> false in
+       if n > 10 || not red then Printf.printf ":has(:focus) after a focus moved: %d computed, its rule's subject right %b\n" n red;
+       n <= 10 && red
+     | None -> false in
+   check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet && quiet_focus));
+  (* the ancestor filter (a Bloom filter of the ancestors' keys): 300
+     ancestors with classes c0, c2, ... c598 and ids i0, i2, ...; of
+     600 rules a class (and an id) each, the present ones' apply, the
+     others' not (a slot taken for there: tested, not matched) *)
+  (let opens = String.concat "" (List.init 300 (fun i -> Printf.sprintf "<div class=\"c%d x\" id=i%d>" (2 * i) (2 * i))) in
+   let doc = Html.parse (opens ^ "<b>b</b>" ^ String.concat "" (List.init 300 (fun _ -> "</div>"))) in
+   let css = String.concat "" (List.init 600 (fun k ->
+       Printf.sprintf ".c%d b{--p%d:1}#i%d .x b{--q%d:1}div.c%d > b{--r%d:1}" k k k k k k)) in
+   let st = Style.compute ~width:800 ~height:600 [ Style.parse_sheet css ] doc in
+   let b = Option.get (Dom.find (fun n -> Dom.is_html n "b") doc) in
+   let s = Option.get (Style.get st b) in
+   let bad = List.filter (fun k ->
+       let want p = (k mod 2 = 0) && (match p with "r" -> k = 598 | "q" -> k <> 598 | _ -> true) in
+       List.exists (fun p -> Style.Smap.mem (Printf.sprintf "--%s%d" p k) s.Style.custom <> want p) [ "p"; "q"; "r" ]) (List.init 600 Fun.id) in
+   if bad <> [] then Printf.printf "ancestor filter: wrong for %d rules' keys (the first %d)\n" (List.length bad) (List.hd bad);
+   check "style: the ancestor filter: of 600 rules' ancestor keys, the 300 present ones' rules apply" (bad = []));
+  (* a <style>'s text: its text node's own string, the same while it is
+     unchanged (its sheet's key without a digest of it again); several
+     text nodes joined *)
+  (let doc = Html.parse "<style>a{color:red}</style><p>x<b>y</b>z</p>" in
+   let st = Option.get (Dom.find (fun n -> Dom.is_html n "style") doc) and p = Option.get (Dom.find (fun n -> Dom.is_html n "p") doc) in
+   let a = Dom.text_content st and b = Dom.text_content st in
+   check "dom: text_content, one text node's own string; several joined" (a == b && a = "a{color:red}" && Dom.text_content p = "xyz"));
+  (* the sheets' :has()s, :hover and :has() with :hover, kept by sheet:
+     lists taking turns (a page's frames), a sheet numbered again, each
+     answered as a walk of its rules answers *)
+  (let a = Style.parse_sheet "a:hover { color: red } .x:has(> .y) { color: blue }"
+   and b = Style.parse_sheet "p { color: green } .z:has(.w:hover) { color: red }"
+   and c = Style.parse_sheet "q { color: red }" in
+   let direct sheets =
+     let rules = List.concat_map (fun (s : Style.sheet) -> s.rules) sheets in
+     (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.has_uses r.sel) rules),
+      List.exists (fun (r : Style.rule) -> Selector.uses_has r.sel) rules,
+      List.fold_left (fun acc (r : Style.rule) -> acc lor Selector.hover_where r.sel) 0 rules,
+      List.length (List.sort_uniq compare (List.concat_map (fun (r : Style.rule) -> Selector.hover_has r.sel) rules))) in
+   let kept sheets = (Style.sheets_has_uses sheets, Style.sheets_use_has sheets, Style.sheets_hover sheets,
+                      List.length (Style.sheets_hover_has sheets)) in
+   let lists = [ [ a; c ]; [ b; c ]; [ a; b; c ]; [ c ]; [ a; c ]; [ b; c ]; [ Style.number a; c ]; [ c; b; a ]; [ a; c ] ] in
+   check "style: a sheet's :has() and :hover facts kept by sheet, lists taking turns"
+     (List.for_all (fun l -> kept l = direct l) lists
+      && (let (u, h, _, _) = kept [ a; c ] in u <> [] && h)
+      && (let (u, h, _, _) = kept [ c ] in u = [] && not h)));
   (* cursor (CSS UI 4): inherited; its keyword after any images; a
      descendant's own over it (YouTube's consent buttons: cursor: pointer,
      the arrow shown over them) *)
@@ -605,6 +814,45 @@ let sources () =
    let clipped = Array.exists (fun (h : Layout.hit) ->
        Dom.attr h.hnode "id" = Some "t" && (match h.hclip with Some (_, _, x1, _) -> x1 <= 100 | None -> false)) page.hits in
    check "layout: a transformed box's pointer box within its ancestors' clip" clipped);
+  (* a scroll container's bar hidden by scrollbar-width: none, and by
+     ::-webkit-scrollbar { display: none } read as it (the list's other
+     selectors kept their rule: #q display none, no box) *)
+  (let doc = Html.parse {|<style>.c{overflow:auto;width:100px;height:40px}.w::-webkit-scrollbar,#q{display:none}.n{scrollbar-width:none}</style><body style="margin:0"><div id=a class=c><p style="height:200px">x</div><div id=b class="c w"><p style="height:200px">x</div><div id=c class="c n"><p style="height:200px">x</div><div id=q class=c><p style="height:200px">x</div>|} in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+       | _ -> []) (Style.sources doc) in
+   let st = Style.compute ~width:800 ~height:600 sheets doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let bar id = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some id then Some sc.sbar else None) page.scrollers in
+   check "layout: scrollbar-width: none and ::-webkit-scrollbar's display: none hide a scroll container's bar"
+     (bar "a" = Some true && bar "b" = Some false && bar "c" = Some false && bar "q" = None));
+  (* overflow: hidden, a scroll container (CSS Overflow 3) once a script
+     scrolled it: its content moved, its axes a script's, not the user's
+     (no wheel, no bar); overflow-x: hidden with overflow-y: auto, the
+     user's in y alone *)
+  (let doc = Html.parse {|<body style="margin:0"><div id=h style="overflow:hidden;width:100px;height:50px"><p id=p style="margin:0;width:300px;height:200px">x</div><div id=m style="overflow-x:hidden;overflow-y:auto;width:100px;height:50px"><p style="margin:0;width:300px;height:200px">y</div><div id=u style="overflow:hidden;width:100px;height:50px"><p style="height:200px">z</div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let id_of k = match Dom.find (fun n -> Dom.attr n "id" = Some k) doc with Some n -> n.Dom.id | None -> -1 in
+   let scroll_of i = if i = id_of "h" || i = id_of "m" then (20, 30) else (0, 0) in
+   let page = Layout.layout ~scroll_of ~width:800 ~height:600 st doc in
+   let sc k = List.find_map (fun (_, (sc : Layout.scroller)) -> if Dom.attr sc.snode "id" = Some k then Some sc else None) page.scrollers in
+   let p_y = Array.to_list page.hits |> List.find_map (fun (h : Layout.hit) -> if Dom.attr h.hnode "id" = Some "p" then Some h.hy else None) in
+   let ok = (match sc "h" with Some s -> s.sxs && s.sys && not s.uxs && not s.uys && s.stop = 30 && s.sleft = 20 | None -> false)
+            && (match sc "m" with Some s -> s.sxs && s.sys && not s.uxs && s.uys && s.sleft = 20 | None -> false)
+            && sc "u" = None && p_y = Some (-30) in
+   check "layout: overflow: hidden, a script's scroll container" ok);
+  (* a stretched grid item within its max-height and min-height (CSS Box
+     Alignment 3 6.1): an aside of max-height 420px, overflow auto, beside
+     a taller main column, a scroll container of 420px, not its row's
+     height; min-height raises a short one *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="display:grid;grid-template-columns:1fr 260px"><main style="height:1000px">m</main><aside id=a style="max-height:420px;overflow:auto"><p style="height:800px">x</aside></div><div style="display:grid;grid-template-columns:1fr 1fr;grid-template-rows:100px"><i>x</i><b id=b style="min-height:150px;max-height:30%">y</b></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let page = Layout.layout ~width:800 ~height:600 st doc in
+   let box id = Array.to_list page.hits |> List.find_map (fun (h : Layout.hit) -> if Dom.attr h.hnode "id" = Some id then Some h.hh else None) in
+   let sc = List.exists (fun (_, (sc : Layout.scroller)) -> Dom.attr sc.snode "id" = Some "a") page.scrollers in
+   if box "a" <> Some 420 || box "b" <> Some 150 then
+     Printf.printf "grid item heights: aside %s, b %s\n" (match box "a" with Some h -> string_of_int h | None -> "-") (match box "b" with Some h -> string_of_int h | None -> "-");
+   check "layout: a stretched grid item within its max-height and min-height" (box "a" = Some 420 && box "b" = Some 150 && sc));
   (* the root's overflow, or (the root's visible) the body's, is the
      viewport's (CSS Overflow 3 §3.3): a body as high as the window does
      not cut the page there (Bluesky's lists, blank past the first
@@ -866,9 +1114,32 @@ let sources () =
    check "animation: ended, fill both: the to values kept" (near (ml s3 "d") 100.);
    check "animation: the ease curve (0.5 -> 0.802)"
      (match Style.timing_of [ Css.Tok (Css.Ident "ease") ] with Some f -> Float.abs (f 0.5 -. 0.8024) < 0.001 | None -> false);
-   let evs = List.map (fun (_, t, nm, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
    check "animation: its events (start, iteration, end)"
      (List.mem "animationstart slide" evs && List.mem "animationend slide" evs && List.mem "animationiteration slide" evs));
+  (* CSS Animations 3 on a ::before (the clock set by hand) *)
+  (let html = {|<style>@keyframes grow { from { margin-left: 0px } to { margin-left: 100px } }
+     #p::before { content: "x"; animation: grow 2s linear }</style><div id=p>y</div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   ignore (Style.take_anim_events ());
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "p") doc) in
+   let ml st = match Style.pseudo st el "before" with
+     | Some (s, _) -> (match s.Style.margin.(3) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (at 2000.);
+   let s1 = at 2001. in
+   check "animation: a ::before's, half way" (near (ml s1) 50.);
+   check "animation: its element's own style not animated"
+     (match Style.get s1 el with Some s -> (match s.Style.margin.(3) with Style.Len (p, _) -> near p 0. | Auto -> false) | None -> false);
+   check "animation: a ::before's restyles its element each frame"
+     (List.memq el (Style.running_animations doc));
+   let s3 = at 2003. in
+   check "animation: a ::before's ended" (near (ml s3) 0.);
+   check "animation: a ::before's events, its pseudoElement"
+     (List.exists (fun (n, t, _, _, p) -> n == el && t = "animationend" && p = Some "before") (Style.take_anim_events ())));
   (* CSS Transitions 1 (the clock set by hand) *)
   (let html = {|<style>#t { margin-left: 0px; transition: margin-left 1s linear }
      #t.moved { margin-left: 100px; padding-left: 40px }</style><div id=t></div>|} in
@@ -892,7 +1163,48 @@ let sources () =
    let s3 = at 1001.2 in
    check "transition: done, the new value" (near (ml s3) 100.);
    check "transition: transitionend"
-     (List.exists (fun (_, t, p, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+     (List.exists (fun (_, t, p, _, _) -> t = "transitionend" && p = "margin-left") (Style.take_anim_events ())));
+  (* CSS Transitions 1: a shorthand's longhands transition, each its own
+     (padding: its four sides; transition-property naming the shorthand) *)
+  (let html = {|<style>#t { padding: 0px; transition: padding 1s linear }
+     #t.on { padding: 10px 20px }</style><div id=t></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "t") doc) in
+   let pad st i = match Style.get st el with Some s -> (match s.Style.padding.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (Style.take_anim_events ());
+   ignore (at 3000.);
+   Nodes.set_attribute el "class" "on";
+   ignore (at 3000.);
+   let s1 = at 3000.5 in
+   check "transition: padding's sides half way (5px, 10px)" (near (pad s1 0) 5. && near (pad s1 1) 10. && near (pad s1 3) 10.);
+   let runs = List.filter_map (fun (_, t, p, _, _) -> if t = "transitionrun" then Some p else None) (Style.take_anim_events ()) in
+   check "transition: padding's four longhands, each its transitionrun"
+     (List.sort compare runs = [ "padding-bottom"; "padding-left"; "padding-right"; "padding-top" ]));
+  (* CSS Animations 1 4.2: animation-name's list changed, an animation
+     still named keeps running (matched from the list's end), a new one starts *)
+  (let html = {|<style>@keyframes slide { from { margin-left: 0px } to { margin-left: 100px } }
+     @keyframes up { from { margin-top: 0px } to { margin-top: 100px } }
+     #a { animation: slide 2s linear } #a.two { animation: up 2s linear, slide 2s linear }</style><div id=a></div>|} in
+   let doc = Html.parse html in
+   let sheets = List.concat_map (function
+       | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ] | _ -> []) (Style.sources doc) in
+   let at t = Style.clock := (fun () -> t); Style.compute ~width:800 ~height:600 sheets doc in
+   let el = Option.get (Dom.find (fun n -> Dom.attr n "id" = Some "a") doc) in
+   let side st i = match Style.get st el with Some s -> (match s.Style.margin.(i) with Style.Len (p, _) -> p | Auto -> -1.) | None -> -2. in
+   let near a b = Float.abs (a -. b) < 0.01 in
+   ignore (at 4000.);
+   ignore (Style.take_anim_events ());
+   Nodes.set_attribute el "class" "two";
+   let s1 = at 4001. in
+   check "animation: one moved in animation-name's list keeps its start (50px)" (near (side s1 3) 50.);
+   check "animation: the new one at its start (0px)" (near (side s1 0) 0.);
+   let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
+   check "animation: no cancel for the moved one, a start for the new"
+     (not (List.mem "animationcancel slide" evs) && List.mem "animationstart up" evs));
   (* z-index (CSS 2.1 Appendix E): the painting order *)
   (let d = layout_of {|<style>body{margin:0} div{width:50px;height:50px}</style>
      <div style="position:absolute;z-index:2;background:#ff0000"></div>
@@ -1362,6 +1674,95 @@ let compose_bits () =
   check "caret: on a second line break, a line down"
     (caret "<div style='line-height:20px'><br><br></div>" = [ Some (0, 0, 20); Some (0, 20, 20) ])
 
+(* an inline box's background over its padding, its borders, its corners
+   rounded, a piece in each line (CSS 2.1 10.8, Backgrounds 3 7.1,
+   box-decoration-break: slice): badges, tags, <code> with padding *)
+(* a shorthand's longhands, as CSSOM holds them (Shorthand) *)
+let shorthands () =
+  let ex name text = match Shorthand.expand name (Css.parse_values text) with
+    | Some l -> String.concat "; " (List.map (fun (n, v) -> n ^ ": " ^ v) l)
+    | None -> "(as written)" in
+  let eq name got want = if got <> want then Printf.printf "  got: %s\n" got; check ("shorthands: " ^ name) (got = want) in
+  eq "margin, two values" (ex "margin" "1px 2px") "margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px";
+  eq "border-top, any order, color initial" (ex "border-top" "solid 2px") "border-top-width: 2px; border-top-style: solid; border-top-color: currentcolor";
+  eq "text-decoration, a line of two words" (ex "text-decoration" "underline overline red")
+    "text-decoration-line: underline overline; text-decoration-thickness: auto; text-decoration-style: solid; text-decoration-color: red";
+  eq "border-radius with a slash" (ex "border-radius" "1px 2px / 3px")
+    "border-top-left-radius: 1px 3px; border-top-right-radius: 2px 3px; border-bottom-right-radius: 1px 3px; border-bottom-left-radius: 2px 3px";
+  eq "flex: 1" (ex "flex" "1") "flex-grow: 1; flex-shrink: 1; flex-basis: 0%";
+  eq "flex: none" (ex "flex" "none") "flex-grow: 0; flex-shrink: 0; flex-basis: auto";
+  eq "place-items, one value" (ex "place-items" "center") "align-items: center; justify-items: center";
+  eq "a CSS-wide keyword to all" (ex "gap" "inherit") "row-gap: inherit; column-gap: inherit";
+  eq "var() kept as written" (ex "margin" "var(--m)") "(as written)";
+  eq "background kept as written" (ex "background" "red") "(as written)"
+
+(* a table's row groups' and rows' backgrounds (CSS 2.1 17.5.1), their
+   alpha kept: sql.js's results, a stripe of rgba(255,255,255,.03) on a
+   dark page, were opaque white *)
+let table_backgrounds () =
+  let body = {|<style>body{margin:0;background:#0f1923;color:#e9ecef;font:14px sans-serif}table{width:300px;border-collapse:collapse}td{padding:2px}tr:nth-child(even){background:rgba(255,255,255,0.03)}thead{background:#ff0000}tfoot{background:rgba(0,0,255,0.5)}</style><table><thead><tr><td>h</td></tr><tr><td>h2</td></tr></thead><tr><td>a</td></tr><tr><td>b</td></tr><tr><td>c</td></tr><tfoot><tr><td>f</td></tr></tfoot></table>|} in
+  let doc = Html.parse body in
+  let sheets = List.concat_map (function
+      | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+      | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+  let d = Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name ok = if not ok then print_string d; check ("table backgrounds: " ^ name) ok in
+  check "a translucent row's, translucent" (has "fill 0,66 300x22 #ffffff/08" && not (has "#ffffff\n"));
+  let at what = let n = String.length what in
+    let rec find i = if i + n > String.length d then max_int else if String.sub d i n = what then i else find (i + 1) in find 0 in
+  check "a thead's over its rows, under the row's own" (has "fill 0,0 300x44 #ff0000" && at "fill 0,0 300x44 #ff0000" < at "fill 0,22 300x22 #ffffff/08");
+  check "a tfoot's" (has "fill 0,110 300x22 #0000ff/80")
+
+(* a translucent border: as given (rgba(0,0,0,.1): drawn opaque black,
+   every faint divider; a ring's colour the same) *)
+let translucent_borders () =
+  let lay body =
+    let doc = Html.parse ({|<style>body{margin:0}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump (Layout.layout ~width:800 ~height:600 (Style.compute ~width:800 ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let d = lay "<div style='height:10px;border-bottom:1px solid rgba(0,0,0,.1)'></div>" in
+  if not (has d "fill 0,10 800x1 #000000/1a") then print_string d;
+  check "borders: a translucent one, translucent" (has d "fill 0,10 800x1 #000000/1a");
+  let d = lay "<div style='height:10px;border:2px solid rgba(255,0,0,.5);border-radius:4px'></div>" in
+  if not (has d "#ff0000/80") then print_string d;
+  check "borders: a translucent ring, translucent" (has d "#ff0000/80");
+  let d = lay "<div style='height:10px;border-bottom:1px solid #00ff00'></div>" in
+  check "borders: an opaque one, opaque" (has d "fill 0,10 800x1 #00ff00\n")
+
+let inline_boxes () =
+  let lay ?(width = 800) body =
+    let doc = Html.parse ({|<style>body{margin:0;font:14px sans-serif;line-height:20px}</style>|} ^ body) in
+    let sheets = List.concat_map (function
+        | Style.Inline_sheet (t, media) -> [ Style.parse_sheet ?media t ]
+        | Style.Linked _ | Style.Linked_text _ -> []) (Style.sources doc) in
+    Layout.dump (Layout.layout ~width ~height:600 (Style.compute ~width ~height:600 sheets doc) doc) in
+  let has d what = let n = String.length what in
+    let rec find i = i + n <= String.length d && (String.sub d i n = what || find (i + 1)) in find 0 in
+  let check name d yes no = let ok = List.for_all (has d) yes && not (List.exists (has d) no) in
+    if not ok then print_string d; check ("inline boxes: " ^ name) ok in
+  check "a background over the padding" (lay "<p>a <span style='background:#ff0000;padding:2px 8px'>bb</span> c</p>")
+    [ "fill 12,13 32x22 #ff0000"; "text 20,29 sans 14 #000000 bb" ] [];
+  check "its border, nothing drawn in its padding's room"
+    (lay "<p>a <span style='border:1px solid #0000ff;padding:0 4px'>bb</span> c</p>")
+    [ "fill 12,14 26x1 #0000ff"; "fill 12,14 1x20 #0000ff"; "fill 37,14 1x20 #0000ff" ] [ "x0 #0000ff"; "1x1 #0000ff" ];
+  check "a badge, rounded" (lay "<p>a <span style='background:#ff0000;padding:2px 8px;border-radius:10px'>bb</span> c</p>")
+    [ "round 12,13 32x22 r(10,10,10,10,10,10,10,10) #ff0000" ] [ "fill 12,13" ];
+  check "two lines: the left edge on the first piece, the right on the last"
+    (lay ~width:120 "<p>aaaa <span style='background:#ff0000;padding:0 8px;border:2px solid #0000ff;border-radius:4px'>bb cccc dddd eeee</span> f</p>")
+    [ "round 35,13 58x22 r(4,4,0,0,0,0,4,4) #ff0000"; "hole 37,15 56x18 #0000ff";
+      "round 0,33 76x22 r(0,0,4,4,4,4,0,0) #ff0000"; "hole 0,35 74x18 #0000ff" ] [];
+  check "nested: the outer one under the inner one"
+    (lay "<p><span style='background:#ff0000'>x <b style='background:#00ff00'>y</b> z</span></p>")
+    [ "fill 0,15 30x18 #ff0000\nfill 11,15 8x18 #00ff00" ] [];
+  check "display: contents: none of its own"
+    (lay "<p><span style='display:contents;background:#ff0000;padding:0 9px'>x</span></p>") [ "text 0,29" ] [ "#ff0000" ]
+
 (* ::before and ::after of a flex or grid container: its first and last
    items (CSS Flexbox 4, CSS Grid 6: generated boxes are children as any),
    blockified; positioned ones placed as its children (Gmail's stars,
@@ -1390,7 +1791,13 @@ let generated_items () =
     [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
   check "a positioned one in a grid" (lay ~css:".b::before{position:absolute;left:5px;top:3px}" "<div class=b style='display:grid;position:relative'><i></i></div>")
     [ "fill 0,0 40x20 #00ff00"; "fill 5,3 20x20 #ff0000" ];
-  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ]
+  check "text in it" (lay ~css:".t::before{content:'>>'}" "<div class='c t'><i></i></div>") [ ">>"; "#00ff00" ];
+  (* an inline one's own background behind its text (CSS 2.1 12.1) *)
+  check "an inline ::after's background" (lay ~css:".d::after{content:' x';background:#ffff00}" "<p class=d>a</p>") [ "#ffff00" ];
+  check "an inline ::before's padding, as a span's"
+    (lay ~css:".e::before{content:'x';padding-left:30px}" "<p class=e>a</p>")
+    (let d = lay ~css:".f{padding-left:30px}" "<p><span class=f>x</span>a</p>" in
+     List.filter (fun l -> has l "text") (String.split_on_char '\n' d))
 
 (* white-space: nowrap (CSS Text 3, 3 and 5: no soft wrap opportunity, so
    none by overflow-wrap either): each box one line, 20 high, as Chrome's *)
@@ -1847,6 +2254,10 @@ let () =
     snapping ();
     nowrap ();
     generated_items ();
+    inline_boxes ();
+    shorthands ();
+    table_backgrounds ();
+    translucent_borders ();
     svg ();
     generated ();
     deep ();

@@ -44,7 +44,7 @@ sleep 2
 
 cp tests/fat/fat16.img "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
-tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/nettools.byte && mcopy -i $w/disk.img $w/wg0.conf ::/wg0.conf"
+tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/disk.img $w/wg0.conf ::/etc/wg0.conf"
 NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
@@ -65,24 +65,24 @@ check() {     # $1 what, then the command that must succeed
 console() { tr -d '\r' < "$w/log" | grep -aq -- "$1"; }
 
 upto 60 'mynos:/'
-type_ '/disk/nettools.byte wg up\n'
+type_ '/home/user/nettools.byte wg up\n'
 upto 20 'wg0: a session with'
 check "a handshake, MyNOS the initiator" console 'wg0: a session with'
 type_ 'ping 10.77.0.1 2\n'; upto 20 'reply from 10.77.0.1'; sleep 3
 check "MyNOS pings Linux" console 'reply from 10.77.0.1'
 type_ 'fetch http://10.77.0.1:8080/\n'; upto 20 'hello over WireGuard'
 check "MyNOS fetches a page from Linux (TCP)" console 'hello over WireGuard'
-type_ 'fetch -o /disk/big.bin http://10.77.0.1:8080/big.bin\n'; sleep 30
+type_ 'fetch -o /home/user/big.bin http://10.77.0.1:8080/big.bin\n'; sleep 30
 check "Linux pings MyNOS" podman exec "$ct" ping -c 2 -W 3 10.77.0.2
 check "Linux fetches MyNOS's web page (httpd)" podman exec "$ct" curl -sf -m 10 -o /dev/null http://10.77.0.2/
 ep=$(podman exec "$ct" wgt show wg0 endpoints | awk '{print $2}')
 podman exec "$ct" wgt set wg0 peer "$mynos_pub" remove
 podman exec "$ct" wgt set wg0 peer "$mynos_pub" allowed-ips 10.77.0.2/32 endpoint "$ep"
 check "a handshake, Linux the initiator" podman exec "$ct" ping -c 2 -W 3 10.77.0.2
-type_ '/disk/nettools.byte wg\n'; sleep 3
+type_ '/home/user/nettools.byte wg\n'; sleep 3
 printf 'quit\n' | socat - "UNIX-CONNECT:$w/mon" >/dev/null 2>&1 || true
 sleep 2
-tools/in-container.sh dev sh -c "mcopy -o -i $w/disk.img ::/big.bin $w/big.bin" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $w/disk.img ::/home/user/big.bin $w/big.bin" || true
 want=$(podman exec "$ct" cut -d' ' -f1 /tmp/big.sum)
 got=$(sha256sum "$w/big.bin" 2>/dev/null | cut -d' ' -f1)
 check "a 3 MB file from Linux, intact" test "$want" = "$got"

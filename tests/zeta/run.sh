@@ -13,13 +13,20 @@
 #   unless the game says "# expect vram too fast"; "# frames: N" and
 #   "# keys: FRAME:KEY …" drive the run, and each "# scenario: NAME" line
 #   starts another run of the same ROM with its own frames, keys, expects;
-#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut);
+#   "# poke: FRAME:SYMBOL:BYTE" writes the memory then (a shortcut; on
+#   the Spectrum BYTE may be a symbol too: zt_scene_NAME, a scene);
 #   "# on: MACHINES" keeps a scenario to those machines (msx, zx: all of
 #   a family);
 #   "# input: FRAME:KEY+KEY …" the keys held from that frame, exactly (a
 #   play recorded by msx --record);
+#   "# kempston: FRAME:UDLRF …" (the Spectrum) the Kempston joystick alone
+#   held so from that frame (up, down, left, right, fire; none: let go);
 #   "# expect sound: yes" (or none): on the Spectrum, whether any frame
 #   made a sound (run_zx's SOUND);
+#   "# expect peek: SYMBOL[+N][&MASK] V": on the Spectrum, that byte (its
+#   bits in MASK) was V at some frame (run_zx's PEEKS), and "# expect
+#   scene: NAME" that scene was shown: a game's events read from its
+#   memory, with no log in the build (the test build the game itself);
 #   "# expect scc: per …": a Konami SCC cartridge's SCC registers, printed
 #   by run_rom as they change (periods, volumes, channels on, samples);
 # - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by
@@ -81,7 +88,7 @@ fail=0
 # the compiler, and the games of tests/zeta/games run in packages/msx
 for f in ../../../packages/zeta/src/*.ml; do cp "$f" .; done
 cp ../../../packages/zeta/runtime -r .
-ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
+ocamlc zasm.mli zasm.ml syntax.ml mml.ml inflate.ml pic.ml zx0.ml tiled.ml lib.ml controls.ml check.ml gen.ml zt.ml zt_main.ml -o zt.byte
 # the MML compiler against msxdsl (tests/zeta/mml, made by its make.sh)
 ocamlc mml.ml ../mml/check.ml -o mml_check.byte
 if ocamlrun mml_check.byte ../mml/cases.txt | cmp -s - ../mml/cases.out; then echo "ok   mml ($(grep -vc "^#" ../mml/cases.txt) songs)"
@@ -96,10 +103,10 @@ echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml \
   rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml run_rom.ml -o run_rom.byte
 # the emulator of the Spectrum, for the zx48 builds
-for f in ula beeper keyboard tape snapshot spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
+for f in ula beeper keyboard tape snapshot rzx spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
 cp ../run_zx.ml .
 ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml keyboard.mli keyboard.ml \
-  tape.mli tape.ml snapshot.mli snapshot.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
+  tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml run_zx.ml -o run_zx.byte
 # the games: a game in a folder of its own (games/two: several files)
 # too; a file without a game line is part of another game, not one. Each
 # game on each machine of its game line runs in a directory of its own
@@ -132,15 +139,30 @@ while read -r g t; do
   if grep -q "^FAIL" "$r"; then fail=1; fi
 done <units.txt
 # tapes (zt build --tap): loaded by the ROM (LOAD "", the 128K menu), the
-# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K
+# game as from its snapshot; banks.zt fills banks 1, 3, 4 of the 128K;
+# the loading screen of knossos.zt loads first, its start keeps it, and
+# SPACE on its title starts the game (its RAM zeroed, as in a snapshot:
+# mynos-4zav.54, the title stuck on what the loader left there)
 if [ -z "$only" ]; then
-  for c in "hello zx48 screen: HELLO MSX" "banks zx128 log: done"; do
-    set -- $c; g=$1; t=$2; shift 2
-    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" >build.txt 2>&1 &&
-       MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900 >"$g.tap.out" 2>&1 && grep -qF -- "$*" "$g.tap.out"; then
+  for c in "hello zx48 - screen: HELLO MSX" "banks zx128 - log: done" "knossos zx128 400:SPACE scene: Play"; do
+    set -- $c; g=$1; t=$2; in=$3; shift 3
+    if ZETA_RUNTIME=runtime ocamlrun zt.byte build "../games/$g.zt" --debug --tap --target $t -o "$g.tap" --sym "$g.tap.sym" >build.txt 2>&1 &&
+       if [ "$in" = - ]; then MODEL=$([ $t = zx128 ] && echo 128) ocamlrun run_zx.byte /mynos "$g.tap" 900
+       else MODEL=$([ $t = zx128 ] && echo 128) SYM="$g.tap.sym" PEEKS=g_zt_scene INPUT="$in $((${in%%:*} + 6)):" ocamlrun run_zx.byte /mynos "$g.tap" 900; fi >"$g.tap.out" 2>&1 &&
+       grep -qF -- "$*" "$g.tap.out"; then
       echo "ok   tape/$g@$t"
     else echo "FAIL tape/$g@$t: no \"$*\": $(cat build.txt "$g.tap.out" | head -5 | tr "\n" " ")"; fail=1; fi
   done
+fi
+# the turbo tape (zt build --tzx): Knossos read edge by edge by its own
+# loader (the palace, the labyrinth, the thread, the title), some 18,500
+# frames; SPACE on its title starts the game
+if [ -z "$only" ]; then
+  if ZETA_RUNTIME=runtime ocamlrun zt.byte build ../games/knossos.zt --tzx --target zx128 -o knossos.tzx --sym knossos.tzx.sym >build.txt 2>&1 &&
+     MODEL=128 SYM=knossos.tzx.sym PEEKS=g_zt_scene INPUT="19500:SPACE 19506:" ocamlrun run_zx.byte /mynos knossos.tzx 20000 >knossos.tzx.out 2>&1 &&
+     grep -q "^scene: Play" knossos.tzx.out; then
+    echo "ok   tzx/knossos@zx128"
+  else echo "FAIL tzx/knossos@zx128: no scene Play: $(cat build.txt knossos.tzx.out | head -5 | tr "\n" " ")"; fail=1; fi
 fi
 check() {   # NAME SOURCE BIN SYM
   if ! ocamlrun zasm.byte --raw=out.bin --sym=out.sym "$2" >out.txt 2>err.txt; then

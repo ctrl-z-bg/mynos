@@ -6,8 +6,8 @@ ported to OCaml for MyNOS (hence its name): the same physics, the same computer 
 the "classic" pictures.
 
 ```
-mynos:/$ pkg install gavml
-mynos:/$ gavml &                 (or the menu's Applications)
+mynos:/home/user$ pkg install gavml
+mynos:/home/user$ gavml &                 (or the menu's Applications)
 ```
 
 Choose who plays each of the four places (Left 1 and Right 1 always

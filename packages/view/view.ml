@@ -89,7 +89,7 @@ let () =
       Gfx.fill g 0 bar width (height - bar) 0x2B2F33;
       let open_picker () =
         Gui.open_file_picker ~title:"An image"
-          ?dir:(match st.path with Some p -> Some p | None -> Some "/disk")
+          ?dir:(match st.path with Some p -> Some p | None -> Some "/home/user")
           ~filter:(fun n -> List.exists (Filename.check_suffix (String.lowercase_ascii n))
                       [ ".png"; ".ppm"; ".pgm"; ".pbm"; ".pnm"; ".bmp" ]) 1 in
       if st.path = None && not st.picker_asked then begin st.picker_asked <- true; open_picker () end;

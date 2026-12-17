@@ -28,7 +28,7 @@ static char const zeta_types[] = {
 static char const zeta_declarations[] = {
     "|game|main|actor|object|scene|screen|proc|inline|fn|const|var|let"
     "|type|rom|world|map|room|arena|image|palette|tiles|font|sprite|sprites"
-    "|song|sfx|music|rules|hud|controls|control|waves|wave|formation"
+    "|song|sfx|cheat|music|rules|hud|controls|control|waves|wave|formation"
     "|script|bank|asm|use|canvas|view"
     "|rooms|iso"                     /* world W = rooms/iso "FILE" (SPEC C14) */
     "|"
@@ -41,8 +41,9 @@ static char const zeta_commands[] = {
     "|vblank|tick|hit|hits|held|pressed|released|moves|hurt|harms"
     "|strikes|fire|anims|bounds|score|lives|hp"
     "|volume|tempo"                  /* music volume n, sound S volume n, music tempo d (SPEC B3) */
-    "|walker|place|hide|refresh|turns|steps|stride" /* isometric worlds (SPEC C14) */
+    "|walker|place|hide|refresh|turns|steps|stride|slide|fall|bound|blocked|face_at" /* isometric worlds (SPEC C14) */
     "|backdrop|turn"                 /* the large sprites' background, a sheet turned (SPEC B2) */
+    "|loading|title"                 /* game … loading "f.png" [title "t.png"]: the Spectrum's loading screen, the screen it ends on (SPEC A1) */
     "|"
 };
 

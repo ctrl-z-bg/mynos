@@ -2,7 +2,7 @@
    program talked to (fatfs), and whom fatfs asked meanwhile (ata). *)
 
 let () =
-  let dir = "/disk/studio/notes" in
+  let dir = "/home/user/studio/notes" in
   (try Sys.mkdir dir 0o755 with Sys_error _ -> ());
   for i = 1 to 20 do
     let f = Printf.sprintf "%s/note%02d.txt" dir i in

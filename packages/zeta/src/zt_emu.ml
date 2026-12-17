@@ -51,18 +51,29 @@ let build src m =
   o, img
 
 (* the emulator's program (its native build if pkg optimize made one), as
-   its command starts it: [program; /disk/bin/COMMAND; args] *)
+   its command starts it: [program; /usr/local/bin/COMMAND; args] *)
 let spawn ?out m args =
   (* [out]: its output there, not in ours (a headless one says "no window") *)
-  let set = "OCAMLLIB=/" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
+  let set = "OCAMLLIB=/lib/ocaml" :: (match out with Some f -> [ "MYNOS_STDOUT=" ^ f ] | None -> []) in
   let env = Array.of_list (List.filter (fun kv ->
       not (List.exists (fun s -> String.starts_with ~prefix:(String.sub s 0 (String.index s '=' + 1)) kv) set))
       (Array.to_list (Mynos.environment ())) @ set) in
-  let script = "/disk/bin/" ^ m.command in
-  let opt = "/disk/bin/" ^ m.program ^ ".opt" and byte = "/disk/bin/" ^ m.program ^ ".byte" in
+  let script = "/usr/local/bin/" ^ m.command in
+  let opt = "/usr/local/bin/" ^ m.program ^ ".opt" and byte = "/usr/local/bin/" ^ m.program ^ ".byte" in
+  (* a native package's command (2.1's msx, zxspectrum on a Pi): a
+     script whose #! names its program, /usr/local/pkg/NAME/bin/NAME *)
+  let native = match In_channel.with_open_bin script In_channel.input_line with
+    | Some l when String.length l > 2 && String.sub l 0 2 = "#!" ->
+      let p = String.trim (String.sub l 2 (String.length l - 2)) in
+      let p = match String.index_opt p ' ' with Some i -> String.sub p 0 i | None -> p in
+      if Filename.basename p <> "ocamlrun" && Sys.file_exists p then Some p else None
+    | _ -> None
+    | exception Sys_error _ -> None in
   if Sys.file_exists opt then Mynos.spawn ~env opt (Array.of_list (opt :: script :: args))
   else if Sys.file_exists byte then Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: byte :: script :: args))
-  else die "the %s package is not installed (pkg install %s)" m.program m.program
+  else match native with
+    | Some p -> Mynos.spawn ~env p (Array.of_list (p :: script :: args))
+    | None -> die "the %s package is not installed (pkg install %s)" m.program m.program
 
 (* its service, once it has registered (a few seconds at most) *)
 let connect m pid =

@@ -1,4 +1,5 @@
-(** Snapshots of a 48K: .sna and .z80 (versions 1, 2 and 3, 48K only). The
+(** Snapshots: .sna, .z80 (versions 1, 2 and 3) and .szx; a 48K's or a
+    128K's (read_z80, read_szx), or a 48K's alone (load_sna, load_z80). The
     memory is the machine's 64 KB (the RAM at 0x4000-0xFFFF); the border's
     colour comes back. *)
 
@@ -22,6 +23,11 @@ type image = {
 val read_z80 : string -> Z80.t -> image
 (** A .z80 of a 48K or a 128K (versions 1 to 3): the registers set, the
     rest returned. *)
+
+val read_szx : string -> Z80.t -> image
+(** A .szx (zx-state, as Fuse and Spectaculator write it, and as RZX
+    recordings embed it) of a 48K, a 128K or a +2: the registers set (and
+    the CPU's HALT), the rest returned. Its pages may be zlib-packed. *)
 
 val save_z80_128 : Z80.t -> (int -> string) -> port_7ffd:int -> ay:int array -> ay_sel:int ->
   border:int -> string

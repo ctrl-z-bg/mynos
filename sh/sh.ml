@@ -61,7 +61,7 @@ let () =
       | None -> ())
     (Mynos.environment ());
   List.iter (fun (k, v) -> if not (Hashtbl.mem vars k) then Hashtbl.replace vars k v)
-    [ "PATH", "/disk/bin:/"; "HOME", "/disk"; "OCAMLLIB", "/" ]
+    [ "PATH", "/usr/local/bin:/bin:/sbin"; "HOME", "/home/user"; "OCAMLLIB", "/lib/ocaml" ]
 
 let get_var = Script.get
 
@@ -93,7 +93,7 @@ let is_bytecode file =
 
 (* a script: its first line, "#!PROGRAM ARGS", names the program that
    runs it, given ARGS, the script's path and the script's arguments
-   (#!/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
+   (#!/bin/sh.byte: a script of sh's); "#!!PROGRAM ARGS", given ARGS and the
    script's arguments only (pkg's commands of a native package: the
    program runs as if its name had been typed). OCaml's bytecode starts
    with a "#!" line too, and is not one. (program, args, whether the
@@ -210,7 +210,7 @@ let watch () =
   if !interactive_sh then match !watcher with
     | None ->
       if Mynos.uptime () -. !line_began > 0.3 then begin
-        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sh.byte"; "--watch" |] with
+        match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; "--watch" |] with
         | pid -> watcher := Some pid; Mynos.console_foreground pid
         | exception Mynos.Error _ -> ()
       end
@@ -261,7 +261,7 @@ let wait_foreground ?job pid cmd =
 (* a package's program crashed: said, and pkg says why if it was built for
    another MyNOS (its window never came, and nothing else tells) *)
 let crashed file status =
-  let in_package = String.starts_with ~prefix:"/disk/pkg/" file in
+  let in_package = String.starts_with ~prefix:"/usr/local/pkg/" file in
   (* SIGSYS: the kernel ended it for a call of MyNOS 1.0's (mynos-skyl) *)
   if status = 128 + 31 && !interactive_sh then
     error "%s: built for an older MyNOS (1.0), it cannot run on this one: %s"
@@ -269,10 +269,10 @@ let crashed file status =
       (if in_package then "pkg upgrade replaces it" else "it needs building again for this one")
   else
   match String.split_on_char '/' file with
-  | "" :: "disk" :: "pkg" :: package :: _ :: _
+  | "" :: "usr" :: "local" :: "pkg" :: package :: _ :: _
     when !interactive_sh && List.mem (status - 128) [ 4; 6; 7; 8; 11 ] ->
     error "%s: it crashed (signal %d)" (Filename.basename file) (status - 128);
-    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/pkg.byte"; "check"; package |]))
+    (try ignore (Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/pkg.byte"; "check"; package |]))
      with Mynos.Error _ -> ())
   | _ -> ()
 
@@ -314,7 +314,7 @@ let rec run_program ?(background = false) ?(env = []) ~cmd ~io file args =
 (* ---- built-in commands ---- *)
 
 let builtins = [ "cd"; "pwd"; "cat"; "head"; "tail"; "ls"; "cp"; "mv"; "rm"; "mkdir";
-                 "rmdir"; "touch"; "env"; "which"; "sleep";
+                 "rmdir"; "touch"; "md5sum"; "env"; "which"; "sleep";
                  "free"; "ps"; "kill"; "jobs"; "fg"; "bg"; "clear"; "help";
                  "ifconfig"; "ping"; "host"; "wifi"; "ask"; "keymap"; "version"; "nproc"; "service"; "date" ]
 let is_builtin name = List.mem name builtins
@@ -397,7 +397,7 @@ let copy src dst =
 let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
-     mkdir rmdir touch \
+     mkdir rmdir touch md5sum \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -415,7 +415,8 @@ let help out =
      shutdown turns the machine off, reboot restarts it; gui: the windows.\n\
      Scripts: POSIX sh's language (if for while case, functions, $(...), $((...)),\n\
      test, printf, read, set -e...); sleep SECONDS.\n\
-     Files: / is the RAM disk, /tmp is in memory, /disk is the FAT disk.\n"
+     Files: / is the RAM disk, /tmp is in memory; on the FAT disk /home/user\n\
+     (yours), /etc, /var, /usr/local (mount: the table).\n"
 
 (* a job by its number (1, %1) or its pid; without one, the most recent: a
    stopped one first ([stopped]: only those) *)
@@ -457,15 +458,36 @@ let resolve n host = if is_address host then host else Net.call n (Net.Resolve h
 
      wifi                              connected or not, to which network
      wifi scan                         the networks in range
-     wifi connect NAME [PASSPHRASE]    join one (WPA2; open without a
-                                       passphrase), remembered in
-                                       /disk/wifi.env for the next start
+     wifi connect NAME [PASSPHRASE]    join one (WPA2), remembered in
+                                       /etc/secrets/wifi.env for the next start;
+                                       without PASSPHRASE it is asked, not
+                                       shown (out of the shell's reach and
+                                       of its history; Enter: an open one)
      wifi disconnect                   leave it
      wifi off, wifi on                 the Wi-Fi turned off (nothing joined:
                                        a cable plugged in is taken), or on
                                        (the network remembered joined) *)
 
 let wifi_usage = "usage: wifi [scan | connect NAME [PASSPHRASE] | disconnect | on | off]"
+
+(* the passphrase asked, not shown: what is typed goes to wifid as it is
+   (no $, quotes, spaces read by the shell) and stays out of
+   .sh_history; "" for an open network *)
+let read_passphrase ssid =
+  Printf.printf "passphrase for %s (Enter: an open network): %!" ssid;
+  let line =
+    if Sys.getenv_opt "MYNOS_STDIN" <> None then In_channel.input_line stdin
+    else begin
+      Mynos.console_mode ~canon:true ~echo:false ();
+      Fun.protect ~finally:(fun () -> Mynos.console_mode ~canon:true ~echo:true ())
+        (fun () -> In_channel.input_line stdin)
+    end in
+  print_newline ();
+  match line with
+  | None -> ""
+  | Some l ->
+    let n = String.length l in
+    if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l
 
 let wifi out args =
   let run w = match args with
@@ -506,13 +528,13 @@ let wifi out args =
            l);
       0
     | "connect" :: ssid :: ([] | [ _ ] as rest) ->
-      let pass = match rest with [ p ] -> p | _ -> "" in
+      let pass = match rest with [ p ] -> p | _ -> read_passphrase ssid in
       if pass <> "" && (String.length pass < 8 || String.length pass > 63) then begin
         error "wifi: a WPA2 passphrase is 8 to 63 characters"; 2
       end else begin
         Printf.fprintf out "connecting to %s...\n%!" ssid;
         Wifi.call w (Wifi.Join (ssid, pass));
-        Printf.fprintf out "connected to %s (remembered in /disk/wifi.env); \
+        Printf.fprintf out "connected to %s (remembered in /etc/secrets/wifi.env); \
                            the address comes by DHCP (ifconfig)\n" ssid;
         0
       end
@@ -571,17 +593,18 @@ let ask_context () =
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
     "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
-     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch \
-     export unset env which source free nproc clear help exit true false; \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir rmdir touch md5sum (FILE...: \
+     each one's MD5, as Linux's md5sum) export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
      FILE] [-H 'Name: value'] [-d DATA] URL (HTTP and HTTPS); llm QUESTION \
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
      pkg list|info|install|remove|update (packages: demos and programs from \
-     the web, installed in /disk/bin); ocamlc; ocaml (the OCaml toplevel).";
-    "Files: / is the RAM disk (read-only), /tmp is in memory, /disk is the \
-     FAT disk (kept across reboots). Paths in a directory are up to 63 \
-     characters.";
+     the web, installed in /usr/local/bin); ocamlc; ocaml (the OCaml toplevel).";
+    "Files: / is the RAM disk (read-only), /tmp is in memory, /home/user holds \
+     the user's files, /etc the configuration, /var the programs' state, \
+     /usr/local what pkg installs: all four on the FAT disk, kept across \
+     reboots. Paths in a directory are up to 63 characters.";
     "All the commands: " ^ String.concat " " (commands ());
     "The current directory: " ^ here;
     "Its files: " ^ files ]
@@ -595,9 +618,15 @@ let console_keymap mode =
 
 let llm_service = ref None
 
+(* how long a service has run: 42 s, 5 min, 3 h 12 *)
+let service_age t =
+  if t < 120. then Printf.sprintf "%.0f s" t
+  else if t < 7200. then Printf.sprintf "%.0f min" (t /. 60.)
+  else Printf.sprintf "%d h %02d" (int_of_float t / 3600) (int_of_float t mod 3600 / 60)
+
 (* the answer to "run it? [y/N]": a key on the console, a line otherwise *)
-let confirm () =
-  print_string "Run it? [y/N] "; flush stdout;
+let confirm ?(prompt = "Run it? [y/N] ") () =
+  print_string prompt; flush stdout;
   let answer =
     if Sys.getenv_opt "MYNOS_STDIN" <> None then
       (match In_channel.input_line stdin with Some l -> String.trim l | None -> "")
@@ -720,6 +749,11 @@ let rec builtin name args (io : Script.io) out =
    | "rmdir", _ -> each Sys.rmdir
    | "touch", _ ->
      each (fun f -> close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
+   | "md5sum", _ :: _ ->
+     (* each file's MD5, as Linux's md5sum prints it ("HASH  FILE"):
+        a copy checked against its original, on another machine too
+        (Digest: OCaml's, in C) *)
+     each (fun f -> Printf.fprintf out "%s  %s\n" (Digest.to_hex (Digest.file f)) f)
    | "env", _ ->
      let l = Hashtbl.fold (fun k v acc -> (k ^ "=" ^ v) :: acc) vars [] in
      List.iter (fun s -> output_string out (s ^ "\n")) (List.sort compare l)
@@ -822,31 +856,106 @@ let rec builtin name args (io : Script.io) out =
       | exception (Mynos.Error (_, code)) ->
         error "date: timed does not answer (%s)" (Mynos.error_name code); ok := 1)
    | "date", _ -> fail "usage: date [status|sync]"
-   | "service", [] ->
-     (* what init supervises (Supervisor) *)
-     (match Supervisor.list () with
-      | infos ->
-        Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" "name" "pid" "state" "package" "command";
-        List.iter (fun (i : Supervisor.info) ->
-            Printf.fprintf out "%-12s %5s %-8s %-10s %s\n" i.name
-              (if i.pid = 0 then "-" else string_of_int i.pid) i.state
-              (if i.package = "" then "-" else i.package) i.command) infos
+   | "service", ([] | [ "list" ]) ->
+     (* what init supervises, and what starts at boot (Supervisor;
+        doc/decisions/service-management.md) *)
+     (match Supervisor.details () with
+      | ds ->
+        let now = Mynos.uptime () in
+        Printf.fprintf out "%-12s %-8s %-8s %5s %9s %4s  %s\n"
+          "name" "state" "at boot" "pid" "running" "rest" "package";
+        List.iter (fun (d : Supervisor.detail) ->
+            let i = d.info in
+            Printf.fprintf out "%-12s %-8s %-8s %5s %9s %4d  %s\n" i.name i.state
+              (if d.essential then "always" else if d.at_boot then "on" else "off")
+              (if i.pid = 0 then "-" else string_of_int i.pid)
+              (if d.since <= 0. then "-" else service_age (now -. d.since))
+              d.restarts (if i.package = "" then "-" else i.package)) ds
       | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
       | exception (Mynos.Error (_, code)) ->
         error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1)
-   | "service", (("start" | "stop" | "restart") as what) :: (_ :: _ as names) ->
-     let ask = match what with
-       | "start" -> Supervisor.start | "stop" -> Supervisor.stop | _ -> Supervisor.restart in
+   | "service", [ "status"; n ] ->
+     (match List.filter (fun (d : Supervisor.detail) -> d.info.name = n) (Supervisor.details ()) with
+      | [] -> fail "service: %s: no such service" n
+      | ds ->
+        let now = Mynos.uptime () in
+        List.iter (fun (d : Supervisor.detail) ->
+            let i = d.info in
+            let field k v = Printf.fprintf out "%-10s %s\n" k v in
+            field "name" i.name;
+            field "state" (if i.pid = 0 then i.state else Printf.sprintf "%s (pid %d)" i.state i.pid);
+            field "command" i.command;
+            field "package" (if i.package = "" then "the system's" else i.package);
+            field "kind" ((if d.driver then "a driver" else "a service")
+                          ^ if d.essential then ", essential" else "");
+            field "at boot" ((if d.essential then "always" else if d.at_boot then "on" else "off")
+                             ^ if d.essential || d.at_boot = d.default_boot then "" else
+                               Printf.sprintf " (by default %s)" (if d.default_boot then "on" else "off"));
+            if d.since > 0. then field "running" (service_age (now -. d.since));
+            field "restarts" (string_of_int d.restarts);
+            (if i.pid <> 0 then
+               match Mynos.process_stats i.pid with
+               | st -> field "memory" (Printf.sprintf "%d KB" (st.resident * 4))
+               | exception Mynos.Error _ -> ());
+            if d.needs <> [] then field "needs" (String.concat " " d.needs);
+            if d.needed_by <> [] then field "needed by" (String.concat " " d.needed_by)) ds
+      | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", (("start" | "stop" | "restart" | "on" | "off" | "default") as what) :: args
+     when List.filter (( <> ) "-f") args <> [] ->
+     let force = List.mem "-f" args and names = List.filter (( <> ) "-f") args in
+     let details = try Supervisor.details () with _ -> [] in
+     (* stopping or turning off what others need: said, and asked *)
+     let fine n =
+       force || (what <> "stop" && what <> "off") ||
+       match List.find_opt (fun (d : Supervisor.detail) -> d.info.name = n) details with
+       | Some d when d.needed_by <> [] && not d.driver && not d.essential ->
+         (* (a driver or an essential one: init refuses, nothing to ask) *)
+         Printf.fprintf out "%s is needed by %s.\n%!" n (String.concat ", " d.needed_by);
+         confirm ~prompt:(if what = "stop" then "Stop it all the same? [y/N] "
+                          else "Turn it off all the same? [y/N] ") ()
+       | _ -> true in
+     let print_infos = List.iter (fun (i : Supervisor.info) ->
+         Printf.fprintf out "%s: %s%s\n%!" i.name i.state
+           (if i.pid = 0 then "" else Printf.sprintf " (pid %d)" i.pid)) in
+     let print_details = List.iter (fun (d : Supervisor.detail) ->
+         Printf.fprintf out "%s: at boot %s%s\n%!" d.info.name (if d.at_boot then "on" else "off")
+           (if d.at_boot = d.default_boot then " (its default)" else "")) in
      List.iter (fun n ->
-         match ask n with
-         | infos ->
-           List.iter (fun (i : Supervisor.info) ->
-               Printf.fprintf out "%s: %s%s\n%!" i.name i.state
-                 (if i.pid = 0 then "" else Printf.sprintf " (pid %d)" i.pid)) infos
-         | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
-         | exception (Mynos.Error (_, code)) ->
-           error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1) names
-   | "service", _ -> fail "usage: service [start|stop|restart NAME...]"
+         if fine n then
+           try
+             match what with
+             | "start" -> print_infos (Supervisor.start n)
+             | "stop" -> print_infos (Supervisor.stop n)
+             | "restart" -> print_infos (Supervisor.restart n)
+             | "on" -> print_details (Supervisor.on n)
+             | "off" -> print_details (Supervisor.off n)
+             | _ -> print_details (Supervisor.default n)
+           with
+           | Ipc.Remote_error (_, m) -> error "service: %s" m; ok := 1
+           | Mynos.Error (_, code) ->
+             error "service: init does not answer (%s)" (Mynos.error_name code); ok := 1
+         else ok := 1) names
+   | "service", [ "log" ] ->
+     (match Svclog.names () with
+      | [] -> output_string out "no service wrote anything this boot\n"
+      | l -> List.iter (fun n -> output_string out (n ^ "\n")) l
+      | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+      | exception (Mynos.Error (_, code)) ->
+        error "service: logd does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", ("log" :: n :: rest) when List.length rest <= 1 ->
+     (match int_of_string_opt (match rest with [ k ] -> k | _ -> "0") with
+      | None -> fail "usage: service log NAME [LINES]"
+      | Some k ->
+        match Svclog.lines ~n:k n with
+        | [] -> Printf.fprintf out "%s wrote nothing this boot (/var/log/services/%s.log: before)\n" n n
+        | l -> List.iter (fun x -> output_string out x; output_char out '\n') l
+        | exception (Ipc.Remote_error (_, m)) -> error "service: %s" m; ok := 1
+        | exception (Mynos.Error (_, code)) ->
+          error "service: logd does not answer (%s)" (Mynos.error_name code); ok := 1)
+   | "service", _ ->
+     fail "usage: service [list] | status NAME | start|stop|restart NAME... | on|off|default [-f] NAME... | log [NAME [LINES]]"
    | "ps", [] ->
      (* the processes, with the names they registered (their services) *)
      let names = try Mynos.registered () with Mynos.Error _ -> [] in
@@ -855,7 +964,7 @@ let rec builtin name args (io : Script.io) out =
          let own = List.filter_map (fun (n, _, o) -> if o = p.Mynos.p_pid then Some n else None)
              names in
          Printf.fprintf out "%5d %5d %3d %-3s %-15s %s\n" p.Mynos.p_pid p.parent p.threads
-           (if p.p_io then "io" else "") p.name
+           (if p.p_io then "io" else "") (Thread_info.shown_name p)
            (String.concat " " ((if Jobs.is_stopped p.p_pid then [ "(stopped)" ] else [])
                                @ List.sort compare own)))
        (Mynos.processes ())
@@ -947,7 +1056,7 @@ let run_text ?(background = false) ~io text =
   let fs = String.concat "" (Hashtbl.fold (fun _ (_, t) l -> (t ^ "\n") :: l) Script.functions []) in
   let status = if !last_status = 0 then "" else Printf.sprintf "(exit %d)\n" !last_status in
   let cmd = String.trim text and text = fs ^ status ^ text and args = Array.to_list !positional in
-  let run = run_program ~background ~cmd ~io "/sh.byte" in
+  let run = run_program ~background ~cmd ~io "/bin/sh.byte" in
   let all = Hashtbl.fold (fun k v l -> (k, v) :: l) vars [] in
   if bytes (text :: args) + bytes (List.map (fun (k, v) -> k ^ v) all) < program_room - 600 then
     run ("-c" :: text :: args)
@@ -1069,8 +1178,8 @@ let () =
       io_now := io;
       Fun.protect ~finally:(fun () -> io_now := before) (fun () ->
           match args with
-          | name :: _ when is_builtin name -> run "/sh.byte" ("--builtin" :: args)
-          | "ocaml" :: args -> run "/shell.byte" args
+          | name :: _ when is_builtin name -> run "/bin/sh.byte" ("--builtin" :: args)
+          | "ocaml" :: args -> run "/bin/shell.byte" args
           | name :: args ->
             (match which name with
              | Some file -> run file args
@@ -1118,11 +1227,11 @@ let run_file f args =
 (* ---- line editing ----
    The interactive shell reads the console key by key (raw mode) and edits
    the line itself, as bash does with readline: Tab completes commands and
-   file names, Up and Down recall the history (kept in /disk/.sh_history),
+   file names, Up and Down recall the history (kept in /home/user/.sh_history),
    Ctrl-R searches it, Ctrl-Left and Ctrl-Right move by a word, and the
    usual keys move and edit. *)
 
-let history_file = "/disk/.sh_history"
+let history_file = "/home/user/.sh_history"
 let history_max = 200
 let history : string list ref = ref []        (* the most recent first *)
 
@@ -1158,7 +1267,7 @@ type key =
 
 let pending = Buffer.create 16
 
-(* /disk/autostart: a command line the first sh of a boot runs as if it
+(* /etc/autostart: a command line the first sh of a boot runs as if it
    were typed (MyNOS BASIC's basic --boot on writes "basic --full"). The
    disk comes some seconds after sh, so for 30 s from its first prompt,
    while no key waits, sh looks for it every 0.2 s: the prompt is never
@@ -1166,7 +1275,7 @@ let pending = Buffer.create 16
    command typed has (a service started by init would share them with
    sh). The first sh of a boot: init's child (process 1), started in the boot's first
    minute (no file to say so: a marker in /tmp showed in its listings). *)
-let autostart_file = "/disk/autostart"
+let autostart_file = "/etc/autostart"
 let autostart_pending = ref false
 let autostart_until = ref 0.
 
@@ -1526,7 +1635,7 @@ let interactive () =
   (* with standard input from a file, no line editing *)
   let redirected = Sys.getenv_opt "MYNOS_STDIN" <> None in
   if not redirected then history_load ();
-  (* the first sh of this boot, at the text console: /disk/autostart *)
+  (* the first sh of this boot, at the text console: /etc/autostart *)
   if not redirected && (try first_of_boot () with _ -> false) then begin
     autostart_pending := true;
     autostart_until := Mynos.uptime () +. 30.
@@ -1572,6 +1681,9 @@ let () =
     try
       (match Array.to_list Sys.argv with
        | [ _ ] -> positional := [| "sh" |]; interactive ()
+       | [ _; "-l" ] ->                       (* a login shell: from $HOME *)
+         (try Sys.chdir (get_var "HOME") with Sys_error _ -> ());
+         positional := [| "sh" |]; interactive ()
        | _ :: "-c" :: cmds :: args ->
          take_input ();
          positional := if args = [] then [| "sh" |] else Array.of_list args;

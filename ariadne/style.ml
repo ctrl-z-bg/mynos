@@ -3,7 +3,8 @@
 
    Style sheets are flattened to rules with the media conditions they sit
    in, so a new window width only re-evaluates the conditions. Rules are
-   indexed by their rightmost compound's id, class or tag (Selector.key):
+   indexed by their rightmost compound's id, class, tag or attribute's name
+   (Selector.index_keys, an :is()'s keys):
    an element is matched only against the rules that could apply to it.
    Lengths are resolved to pixels here, except percentages, which layout
    resolves against the containing block. *)
@@ -22,6 +23,14 @@ type display =
 type position = Static | Relative | Absolute | Fixed | Sticky
 type align = Left | Right | Center | Justify
 type white_space = Normal | Pre | Nowrap | Pre_wrap | Pre_line
+(* CSS Text 3 5.2, 5.5: where a word may be broken *)
+type overflow_wrap = Ow_normal | Ow_break_word | Ow_anywhere
+type word_break = Wb_normal | Wb_break_all | Wb_keep_all | Wb_break_word
+(* a visited link's colours (Selectors 4 :visited, as browsers restrict
+   it: its color, background and border colours only, their alpha the
+   unvisited ones'), 0xRRGGBB (v_border: -1 currentcolor); painted, never
+   read by scripts *)
+type vis = { v_color : int; v_bg : int; v_border : int array }
 type transform = No_transform | Upper | Lower | Capitalize
 
 (* CSS Transforms' functions, in 2D (a 3D one: its plane's part, seen
@@ -92,6 +101,9 @@ type t = {
   mutable legacy_align : align option;
   mutable text_indent : length;
   mutable white_space : white_space;
+  mutable overflow_wrap : overflow_wrap;
+  mutable word_break : word_break;
+  mutable vis : vis option;
   mutable underline : bool;
   mutable line_through : bool;
   mutable overline : bool;
@@ -116,6 +128,7 @@ type t = {
   mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
   mutable text_overflow : string option;  (* text-overflow (CSS Overflow 3): the end edge's marker ("…" for ellipsis); None: clip *)
   mutable list_style : string;
+  mutable list_inside : bool;         (* list-style-position: inside (its marker the first thing in its first line) *)
   mutable custom : cv list Smap.t;
   (* (how it was made: the parent's map, then the element's own custom
      declarations added, the last first; for [equal]) *)
@@ -127,6 +140,7 @@ type t = {
   mutable inset : length array;       (* top right bottom left; Auto when not given *)
   mutable overflow_clip : bool;       (* hidden or clip: the content is clipped *)
   mutable hides_y : bool;             (* overflow-y hidden or clip *)
+  mutable overflow_xy : int;          (* overflow-x's keyword + 4 * overflow-y's: 0 visible, 1 hidden, 2 clip, 3 auto or scroll *)
   mutable overflow_bfc : bool;        (* anything but visible: a new formatting context *)
   mutable scroll_x : bool;            (* overflow-x auto or scroll: a scroll container across *)
   mutable scroll_y : bool;            (* ... down *)
@@ -219,13 +233,14 @@ let initial () = {
   bg_clip_text = false; legacy_box = false; box_vertical = false; line_clamp = 0; clamp_std = false; background = Argb.transparent;
   font_size = 16.; font_weight = 400; italic = false; font_family = "serif";
   line_height = Lh_normal; text_align = Left; legacy_align = None; text_indent = Len (0., 0.); white_space = Normal;
+  overflow_wrap = Ow_normal; word_break = Wb_normal; vis = None;
   underline = false; line_through = false; overline = false; transform = No_transform;
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
   min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
-  list_style = "disc"; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
-  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
+  list_style = "disc"; list_inside = false; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
+  clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_xy = 0; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
   flex_direction = "row"; flex_wrap = false; justify = "normal"; align_items = "normal";
   align_self = "auto"; flex_grow = 0.; flex_shrink = 1.; flex_basis = Auto; order = 0;
@@ -262,7 +277,8 @@ let inherit_from p =
   s.color <- p.color; s.color_a <- p.color_a; s.text_fill <- p.text_fill; s.font_size <- p.font_size; s.font_weight <- p.font_weight;
   s.italic <- p.italic; s.font_family <- p.font_family; s.line_height <- p.line_height;
   s.text_align <- p.text_align; s.legacy_align <- p.legacy_align; s.text_indent <- p.text_indent; s.white_space <- p.white_space;
-  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style;
+  s.overflow_wrap <- p.overflow_wrap; s.word_break <- p.word_break;
+  s.transform <- p.transform; s.visible <- p.visible; s.pointer_events <- p.pointer_events; s.cursor <- p.cursor; s.list_style <- p.list_style; s.list_inside <- p.list_inside;
   s.custom <- p.custom; s.custom_from <- p.custom; s.scope <- p.scope;
   s.border_spacing <- p.border_spacing;
   s.border_collapse <- p.border_collapse;
@@ -302,6 +318,19 @@ let equal (a : t) (b : t) =
 let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.padding;
                       border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
                       border_color = Array.copy s.border_color }
+
+(* a copy that shares nothing mutable with [s] (the matched-properties
+   cache's: its entry and each element given it changed apart, by an
+   animation's values say) *)
+let copy_all s = { (copy s) with inset = Array.copy s.inset; border_outset = Array.copy s.border_outset;
+                                 clip_inset = Option.map Array.copy s.clip_inset; radii = Option.map Array.copy s.radii;
+                                 bg = copy_layer s.bg; mask = copy_layer s.mask }
+
+
+(* ARIADNE_STYLE_CHECK's: each style the matched-properties cache gave,
+   computed again and compared (Ariadne sets it; the counts taken) *)
+let mpc_check = ref false
+let mpc_checked = Atomic.make 0 and mpc_differ = Atomic.make 0
 
 (* the border's used width: 0 without a visible style *)
 let border s i = if s.border_style.(i) then s.border_width.(i) else 0.
@@ -1000,6 +1029,77 @@ let color_cv (r, g, b, a) =
   if a >= 254.5 then Func ("rgb", [ n r; Tok Comma; n g; Tok Comma; n b ])
   else Func ("rgba", [ n r; Tok Comma; n g; Tok Comma; n b; Tok Comma; Tok (Number (a /. 255., false)) ])
 
+(* a property's value in a computed style, written as a declared one: a
+   transition's before-change value (CSS Transitions 1 3: the computed
+   style before the change, whether or not it was transitioned then), for
+   the properties pages transition most (opacity, transform, colours,
+   visibility, the box's lengths); None for the others *)
+let cv_length = function
+  | Auto -> [ Tok (Ident "auto") ]
+  | Len (px, 0.) -> [ Tok (Dimension (px, "px")) ]
+  | Len (0., pc) -> [ Tok (Percentage pc) ]
+  | Len (px, pc) -> [ Func ("calc", [ Tok (Dimension (px, "px")); Tok Whitespace; Tok (Delim "+"); Tok Whitespace; Tok (Percentage pc) ]) ]
+let cv_tf =
+  let n x = Tok (Number (x, Float.is_integer x)) and c = Tok Comma in
+  let rad x = Tok (Dimension (x, "rad")) in
+  function
+  | Tf_translate (x, y) -> Func ("translate", cv_length x @ (c :: cv_length y))
+  | Tf_scale (x, y) -> Func ("scale", [ n x; c; n y ])
+  | Tf_rotate a -> Func ("rotate", [ rad a ])
+  | Tf_skew (x, y) -> Func ("skew", [ rad x; c; rad y ])
+  | Tf_matrix (a, b, cc, d, e, f) -> Func ("matrix", [ n a; c; n b; c; n cc; c; n d; c; n e; c; n f ])
+let before_value (st : t) prop : cv list option =
+  let side = function "top" -> Some 0 | "right" -> Some 1 | "bottom" -> Some 2 | "left" -> Some 3 | _ -> None in
+  let after pre = if String.starts_with ~prefix:pre prop then side (String.sub prop (String.length pre) (String.length prop - String.length pre)) else None in
+  match prop with
+  | "opacity" -> Some [ Tok (Number (st.own_opacity, Float.is_integer st.own_opacity)) ]
+  | "color" -> Some [ color_cv (rgba_of (Argb.make st.color_a st.color)) ]
+  | "background-color" -> Some [ color_cv (rgba_of st.background) ]
+  | "visibility" -> Some [ Tok (Ident (if st.visible then "visible" else "hidden")) ]
+  | "width" -> Some (cv_length st.width)
+  | "height" -> Some (cv_length st.height)
+  | "min-width" -> Some (cv_length st.min_width)
+  | "min-height" -> Some (cv_length st.min_height)
+  | "max-width" -> Some (if st.max_width = Auto then [ Tok (Ident "none") ] else cv_length st.max_width)
+  | "max-height" -> Some (if st.max_height = Auto then [ Tok (Ident "none") ] else cv_length st.max_height)
+  | "transform" ->
+    Some (match st.tfm with
+        | [] -> [ Tok (Ident "none") ]
+        | l -> List.concat (List.mapi (fun i f -> if i = 0 then [ cv_tf f ] else [ Tok Whitespace; cv_tf f ]) l))
+  | _ ->
+    (* (a border's side: border-top-width, its computed 0 with no style;
+       border-top-color, currentcolor the element's colour) *)
+    let border what = match String.split_on_char '-' prop with
+      | [ "border"; sd; w ] when w = what -> side sd
+      | _ -> None in
+    match side prop, after "margin-", after "padding-" with
+    | Some i, _, _ -> Some (cv_length st.inset.(i))
+    | _, Some i, _ -> Some (cv_length st.margin.(i))
+    | _, _, Some i -> Some (cv_length st.padding.(i))
+    | _ ->
+      match border "width", border "color" with
+      | Some i, _ -> Some [ Tok (Dimension ((if st.border_style.(i) then st.border_width.(i) else 0.), "px")) ]
+      | _, Some i ->
+        let c = st.border_color.(i) in
+        Some [ color_cv (rgba_of (if c = Argb.none then Argb.make st.color_a st.color else c)) ]
+      | _ -> None
+
+(* a shorthand of four sides' longhands: their names, top, right,
+   bottom, left (CSS Transitions 1: the longhands transition) *)
+let short_sides = function
+  | "margin" | "padding" as p -> Some (List.map (fun sd -> p ^ "-" ^ sd) [ "top"; "right"; "bottom"; "left" ])
+  | "inset" -> Some [ "top"; "right"; "bottom"; "left" ]
+  | "border-width" -> Some (List.map (fun sd -> "border-" ^ sd ^ "-width") [ "top"; "right"; "bottom"; "left" ])
+  | "border-color" -> Some (List.map (fun sd -> "border-" ^ sd ^ "-color") [ "top"; "right"; "bottom"; "left" ])
+  | _ -> None
+(* whether transition-property's [p] names a shorthand of [prop] (border
+   and border-top too, for border-top-width) *)
+let short_of prop p =
+  (match short_sides p with Some l -> List.mem prop l | None -> false)
+  || (match String.split_on_char '-' prop with
+      | [ "border"; sd; ("width" | "color") ] -> p = "border" || p = "border-" ^ sd
+      | _ -> false)
+
 (* two values of a property, [t] of the way from [a] to [b] (CSS Values
    4's interpolation, token by token: numbers, lengths of one unit (a 0
    any), percentages, colours, functions of one name; None: not
@@ -1335,6 +1435,14 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ "pre-line" ] -> s.white_space <- Pre_line
      | [ "preserve" ] -> s.white_space <- Pre_wrap | [ "collapse" ] -> s.white_space <- Normal
      | _ -> ())
+  | "overflow-wrap" | "word-wrap" ->
+    (match ident v with
+     | Some "normal" -> s.overflow_wrap <- Ow_normal | Some "break-word" -> s.overflow_wrap <- Ow_break_word
+     | Some "anywhere" -> s.overflow_wrap <- Ow_anywhere | _ -> ())
+  | "word-break" ->
+    (match ident v with
+     | Some ("normal" | "manual" | "auto-phrase") -> s.word_break <- Wb_normal | Some "break-all" -> s.word_break <- Wb_break_all
+     | Some "keep-all" -> s.word_break <- Wb_keep_all | Some "break-word" -> s.word_break <- Wb_break_word | _ -> ())
   | "text-wrap" | "text-wrap-mode" ->
     (match ident v with
      | Some "nowrap" -> if s.white_space = Normal then s.white_space <- Nowrap
@@ -1437,6 +1545,8 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
      | [ a ] | [ _; a ] -> s.text_overflow <- marker a
      | _ -> ())
   | "list-style-type" -> Option.iter (fun t -> s.list_style <- t) (ident v)
+  | "list-style-position" ->
+    (match ident v with Some "inside" -> s.list_inside <- true | Some "outside" -> s.list_inside <- false | _ -> ())
   | "clear" -> Option.iter (fun c -> s.clear <- c) (ident v)
   | "top" | "right" | "bottom" | "left" -> len (fun l -> s.inset.(side_index name) <- l)
   (* CSS Logical Properties' insets, horizontal and left to right (as the
@@ -1483,8 +1593,10 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
       | "overflow-x", [ a ] -> (Some a, None)
       | "overflow-y", [ a ] -> (None, Some a)
       | _ -> (None, None) in
-    Option.iter (fun a -> s.scroll_x <- scrolls a) xv;
-    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden"; s.hides_y <- clips a) yv;
+    let code a = if scrolls a then 3 else if a = "clip" then 2 else if a = "hidden" then 1 else 0 in
+    Option.iter (fun a -> s.scroll_x <- scrolls a; s.overflow_xy <- (s.overflow_xy land lnot 3) lor code a) xv;
+    Option.iter (fun a -> s.scroll_y <- scrolls a; s.scrollable_y <- scrolls a || a = "hidden"; s.hides_y <- clips a;
+                  s.overflow_xy <- (s.overflow_xy land 3) lor (4 * code a)) yv;
     if List.exists (fun i -> clips i || scrolls i) ids then (s.overflow_clip <- true; s.overflow_bfc <- true)
     else if ids = [ "visible" ] && name = "overflow" then (s.overflow_clip <- false; s.overflow_bfc <- false)
   | "clip" ->
@@ -1730,8 +1842,11 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   | "border-spacing" ->
     (match List.map (length ctx) (parts v) with
      | Some (Len (p, _)) :: _ -> s.border_spacing <- p | _ -> ())
+  (* (the shorthand: what it leaves out, initial) *)
   | "list-style" ->
-    List.iter (fun i -> if not (List.mem i [ "inside"; "outside" ]) then s.list_style <- i) (idents v)
+    let ids = idents v in
+    s.list_inside <- List.mem "inside" ids;
+    s.list_style <- (match List.filter (fun i -> i <> "inside" && i <> "outside") ids with t :: _ -> t | [] -> "disc")
   (* CSS Animations 3's properties (and their -webkit- names) *)
   | "animation-name" | "-webkit-animation-name" ->
     s.a_names <- List.filter_map (fun part -> match List.filter (fun c -> c <> Tok Whitespace) part with
@@ -2142,11 +2257,21 @@ let nested_rules (rules : Css.rule list) =
 
 (* ---- style sheets ---- *)
 
+(* the ancestor filter (below) as a counting Bloom filter: a key's two
+   slots, from its hash, read as integers; a key there has both slots
+   counted, a key not there mostly has one empty (a key taken for there
+   costs a selector test, the match is still exact) *)
+let filter_size = 8192
+let filter_slots keys =
+  Array.of_list (List.concat_map (fun k ->
+      let h = Hashtbl.hash k in [ h land (filter_size - 1); (h lsr 13) land (filter_size - 1) ]) keys)
+
 type origin = User_agent | Author
 
 type rule = {
   sel : Selector.complex;
   anc : string list;            (* the ancestor filter's keys (Selector.ancestor_keys) *)
+  anc_h : int array;            (* their slots in the filter, two a key (filter_slots) *)
   spec : int;
   order : int;                  (* its place in its sheet, from 1 *)
   sheet : int;                  (* its sheet's ([number]): placed by the cascade's list *)
@@ -2154,6 +2279,8 @@ type rule = {
   media : cv list list;         (* the conditions it sits in: all must hold *)
   origin : origin;
   pseudo : string option;       (* "before", "after": a pseudo-element's rule *)
+  keys : int;                   (* the keys it is filed by (Selector.index_keys): two or more, an
+                                   element may find it twice *)
 }
 
 (* an @font-face rule (CSS Fonts): its family, its sources (an absolute
@@ -2255,11 +2382,51 @@ and font_face ?base (decls : decl list) =
   | Some f, _ :: _ -> Some { ff_family = String.lowercase_ascii f; ff_src = src; ff_wmin = wmin; ff_wmax = wmax; ff_italic = italic }
   | _ -> None
 
+(* a rule whose selector list has parts that end in ::-webkit-scrollbar,
+   and whose declarations hide that bar (display: none; width or height
+   0): those parts without it, and the list's other parts (None: not so) *)
+let hides_webkit_bar (prelude : Css.cv list) (decls : Css.decl list) =
+  let parts = List.fold_right (fun c acc -> match c, acc with
+      | Css.Tok Comma, _ -> [] :: acc
+      | c, cur :: more -> (c :: cur) :: more
+      | c, [] -> [ [ c ] ]) prelude [ [] ] in
+  let rec strip = function
+    | Css.Tok Whitespace :: r -> strip r
+    | r -> r in
+  let bar part = match strip (List.rev part) with
+    | Css.Tok (Ident pe) :: Css.Tok Colon :: Css.Tok Colon :: before
+      when String.lowercase_ascii pe = "-webkit-scrollbar" && strip before <> [] -> Some (List.rev before)
+    | _ -> None in
+  let zero v = match List.filter (fun c -> c <> Css.Tok Whitespace) v with
+    | [ Css.Tok (Number (0., _)) ] | [ Css.Tok (Dimension (0., _)) ] -> true | _ -> false in
+  let hides = List.exists (fun (d : Css.decl) -> match d.name with
+      | "display" -> (match List.filter (fun c -> c <> Css.Tok Whitespace) d.value with
+          | [ Css.Tok (Ident k) ] -> String.lowercase_ascii k = "none" | _ -> false)
+      | "width" | "height" -> zero d.value
+      | _ -> false) decls in
+  let bars = List.filter_map bar parts and others = List.filter (fun p -> bar p = None) parts in
+  if bars = [] || not hides then None
+  else
+    let join l = List.concat (List.mapi (fun i p -> if i = 0 then p else Css.Tok Comma :: p) l) in
+    Some (join bars, if List.for_all (fun p -> strip p = []) others then [] else join others)
+
 let flatten ~origin ?base ?(media = []) rules_in =
   let out = ref [] and imports = ref [] and faces = ref [] and keyframes = ref [] in
   let counter = ref 0 in
   let rec go media = function
     | [] -> ()
+    | Css.Style { prelude; decls } :: rest when hides_webkit_bar prelude decls <> None ->
+      (* (X::-webkit-scrollbar { display: none }, or its width or height 0:
+         the bar of the scroll containers X names hidden, as
+         scrollbar-width: none, which Ariadne's bars read (WebKit's and
+         Blink's way, most sites': suno.ai's chips' carousel). The rest of
+         the list, if any, as the rule says) *)
+      (match hides_webkit_bar prelude decls with
+       | Some (bars, others) ->
+         go media [ Css.Style { prelude = bars; decls = [ { Css.name = "scrollbar-width"; value = [ Tok (Ident "none") ]; important = false } ] } ];
+         if others <> [] then go media [ Css.Style { prelude = others; decls } ]
+       | None -> ());
+      go media rest
     | Css.Style { prelude; decls } :: rest ->
       (* the author's checked; the browser's own sheet may use its own values *)
       let decls = if origin = Author then valid_decls decls else decls in
@@ -2270,8 +2437,10 @@ let flatten ~origin ?base ?(media = []) rules_in =
              let pseudo = Selector.pseudo_element sel in
              if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
                incr counter;
-               out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
-                        order = !counter; sheet = 0; decls; media; origin; pseudo } :: !out
+               let anc = Selector.ancestor_keys sel in
+               out := { sel; anc; anc_h = filter_slots anc; spec = Selector.specificity sel;
+                        order = !counter; sheet = 0; decls; media; origin; pseudo;
+                        keys = List.length (Selector.index_keys sel) } :: !out
              end) sels
        | None -> ());
       go media rest
@@ -2369,7 +2538,43 @@ let rule_memo_lock = Mutex.create ()
 let scripted_text : (string -> bool) ref = ref (fun _ -> false)
 let scripted_rules : (string -> string array option) ref = ref (fun _ -> None)
 
-let parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
+(* Large sheets' parses kept from page to page, by their text (base,
+   media and origin with it): a page loaded again, or another of the same
+   site, parses them no more (YouTube's 4 MB, 2 s of each load before its
+   first screen on AArch64). The oldest dropped past [sheet_cache_max]
+   bytes of text. Not a sheet a script changes (rule_memo's). A parse
+   shared by pages: nothing changes a sheet once parsed (number makes new
+   rules). ARIADNE_SHEET_CACHE=0: none, for a comparison *)
+let sheet_cache_min = 64 * 1024
+let sheet_cache_max = if Sys.getenv_opt "ARIADNE_SHEET_CACHE" = Some "0" then 0 else 8 * 1024 * 1024
+let sheet_cache : (string, sheet) Hashtbl.t = Hashtbl.create 16
+let sheet_cache_keys : string Queue.t = Queue.create ()
+let sheet_cache_bytes = ref 0
+let sheet_cache_lock = Mutex.create ()
+
+let rec parse_sheet_unnumbered ?(origin = Author) ?base ?media ?memo text =
+  if memo <> None || String.length text < sheet_cache_min || sheet_cache_max = 0 || !scripted_text text
+  then parse_sheet_unnumbered_ ~origin ?base ?media ?memo text
+  else begin
+    let key = (match origin with Author -> "a" | _ -> "u") ^ Option.value base ~default:"" ^ "\000"
+              ^ Option.value media ~default:"" ^ "\000" ^ text in
+    match Mutex.protect sheet_cache_lock (fun () -> Hashtbl.find_opt sheet_cache key) with
+    | Some s -> s
+    | None ->
+      let s = parse_sheet_unnumbered_ ~origin ?base ?media text in
+      Mutex.protect sheet_cache_lock (fun () ->
+          if not (Hashtbl.mem sheet_cache key) then begin
+            Hashtbl.replace sheet_cache key s; Queue.push key sheet_cache_keys;
+            sheet_cache_bytes := !sheet_cache_bytes + String.length key;
+            while !sheet_cache_bytes > sheet_cache_max && not (Queue.is_empty sheet_cache_keys) do
+              let k = Queue.pop sheet_cache_keys in
+              Hashtbl.remove sheet_cache k; sheet_cache_bytes := !sheet_cache_bytes - String.length k
+            done
+          end);
+      s
+  end
+
+and parse_sheet_unnumbered_ ?(origin = Author) ?base ?media ?memo text =
   let media_s = media in
   let media = match media with
     | Some m when String.trim m <> "" -> [ Css.parse_values m ]
@@ -2488,12 +2693,12 @@ button, input[type=submit i], input[type=reset i], input[type=button i], select 
 button { border: 2px outset buttonborder; padding: 1px 6px; text-align: center; color: buttontext }
 input[disabled], button[disabled], select[disabled], textarea[disabled] { color: graytext }
 caption { text-align: center }
-a:link, a:visited { color: linktext; text-decoration: underline }
+a:link { color: linktext; text-decoration: underline }
+a:visited { color: visitedtext; text-decoration: underline }
 abbr[title], acronym[title] { text-decoration: underline }
 nobr { white-space: nowrap }
-summary { display: list-item }
-details > :not(summary) { display: none }
-details[open] > :not(summary) { display: block }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside }
+details[open] > summary:first-of-type { list-style-type: disclosure-open }
 noscript { display: block }
 q::before { content: open-quote }
 br { display: inline }
@@ -2579,11 +2784,14 @@ type index = {
   by_id : (string, rule list) Hashtbl.t;
   by_class : (string, rule list) Hashtbl.t;
   by_tag : (string, rule list) Hashtbl.t;
+  by_attr : (string, rule list) Hashtbl.t;  (* by an attribute's name, lower case *)
   mutable any : rule list;
+  mutable linkish : rule list;             (* the rules :link or :visited sit in (Selector.visited_in) *)
   mutable places : (int, int) Hashtbl.t;   (* a sheet's number: its place in the index's sheets *)
 }
 
-let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64; any = [];
+let empty_index () = { by_id = Hashtbl.create 256; by_class = Hashtbl.create 1024; by_tag = Hashtbl.create 64;
+                       by_attr = Hashtbl.create 64; any = []; linkish = [];
                        places = Hashtbl.create 16 }
 
 (* the sheets' places, in their order (a sheet given twice: its last) *)
@@ -2603,12 +2811,15 @@ let build_index ?(pseudo = false) ?into ~width ~height sheets =
   let add tbl k r = Hashtbl.replace tbl k (r :: Option.value (Hashtbl.find_opt tbl k) ~default:[]) in
   List.iter (fun sh ->
       List.iter (fun r ->
-          if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then
-            match Selector.key r.sel with
-            | Selector.K_id i -> add ix.by_id i r
-            | Selector.K_class c -> add ix.by_class c r
-            | Selector.K_tag t -> add ix.by_tag t r
-            | Selector.K_any -> ix.any <- r :: ix.any) sh.rules) sheets;
+          if (r.pseudo <> None) = pseudo && List.for_all (media_ok ~width ~height) r.media then begin
+            if Selector.visited_in r.sel then ix.linkish <- r :: ix.linkish;
+            match Selector.index_keys r.sel with
+            | [] -> ix.any <- r :: ix.any
+            | ks -> List.iter (function
+                | Selector.I_id i -> add ix.by_id i r
+                | I_class c -> add ix.by_class c r
+                | I_tag t -> add ix.by_tag t r
+                | I_attr a -> add ix.by_attr a r) ks end) sh.rules) sheets;
   ix
 
 type styles = {
@@ -2626,6 +2837,7 @@ type styles = {
      grows past them by the elements removed since, which a walk of the
      changes alone does not see) *)
   full_n : int;
+  vgen : int;                                         (* Nodes.visited_gen's when computed *)
 }
 let styles_gen = Atomic.make 0
 
@@ -2637,20 +2849,27 @@ let pseudo st (n : Dom.node) which = Hashtbl.find_opt st.pseudos (n.id, which)
 let classes = Dom.classes
 
 (* the ancestor filter: how many of the current element's ancestors have
-   each tag, class and id; a rule whose ancestor keys are not all there
-   cannot match, and is not tried *)
-type filter = (string, int) Hashtbl.t
+   each tag, class and id (by the keys' slots: filter_slots); a rule whose
+   ancestor keys are not all there cannot match, and is not tried. Its
+   keys' slots, not the strings: string lookups were most of the
+   matching's time, ~180 rules an element walked, most refused here *)
+type filter = Bytes.t
+let new_filter () = Bytes.make (2 * filter_size) '\000'
 
 let filter_keys n =
   Dom.name n :: (match Dom.attr n "id" with Some i -> [ "#" ^ i ] | None -> [])
   @ List.map (fun c -> "." ^ c) (classes n)
 
+(* (16 bits a slot: past 65535 ancestors with keys in one, it stays there) *)
 let filter_add (f : filter) n d =
-  List.iter (fun k ->
-      let v = Option.value (Hashtbl.find_opt f k) ~default:0 + d in
-      if v = 0 then Hashtbl.remove f k else Hashtbl.replace f k v) (filter_keys n)
+  Array.iter (fun i ->
+      let v = Bytes.get_uint16_le f (2 * i) in
+      if v < 0xFFFF then Bytes.set_uint16_le f (2 * i) (v + d)) (filter_slots (filter_keys n))
 
-let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
+let may_match (f : filter) r =
+  let h = r.anc_h in
+  let rec go i = i >= Array.length h || (Bytes.get_uint16_le f (2 * Array.unsafe_get h i) <> 0 && go (i + 1)) in
+  go 0
 (* selector tests in the last cascades (the profile's, mynos-ea9s) *)
 let p_tests = ref 0
 (* the per-element parts timed (matching, values), the tests counted, only when asked *)
@@ -2659,19 +2878,36 @@ let profiling = ref false
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
    attribute; then the important ones *)
-let declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+let rec declarations_for ?(filter = new_filter ()) ?pseudo ix (n : Dom.node) =
+  decls_of ?pseudo ix n (matched_rules ~filter ?pseudo ix n)
+
+(* the rules that match an element (in no order) *)
+and matched_rules ~filter ?pseudo ix (n : Dom.node) =
   let candidates = ref [] in
+  (* (a rule filed by two keys or more, found again by another: once) *)
   let take l = List.iter (fun r ->
-      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
+      if (pseudo = None || r.pseudo = pseudo) && may_match filter r && (r.keys < 2 || not (List.memq r !candidates))
+         && ((if !profiling then incr p_tests); Selector.matches r.sel n) then
         candidates := r :: !candidates) l in
   take ix.any;
   (match Dom.attr n "id" with Some i -> take (Option.value (Hashtbl.find_opt ix.by_id i) ~default:[]) | None -> ());
   List.iter (fun c -> take (Option.value (Hashtbl.find_opt ix.by_class c) ~default:[])) (List.sort_uniq compare (classes n));
-  take (Option.value (Hashtbl.find_opt ix.by_tag (Dom.name n)) ~default:[]);
+  let tag = Dom.name n in
+  take (Option.value (Hashtbl.find_opt ix.by_tag tag) ~default:[]);
+  (* (a foreign element's name in any case: a type selector matches it as
+     Selector's simple_matches does, lower case) *)
+  (let lt = String.lowercase_ascii tag in if lt <> tag then take (Option.value (Hashtbl.find_opt ix.by_tag lt) ~default:[]));
+  if Hashtbl.length ix.by_attr > 0 then
+    List.iter (fun a -> take (Option.value (Hashtbl.find_opt ix.by_attr a) ~default:[]))
+      (List.sort_uniq compare (List.map (fun (a : Dom.attr) -> String.lowercase_ascii a.name) (Dom.attrs n)));
+  !candidates
+
+(* their declarations, from the lowest priority to the highest *)
+and decls_of ?pseudo ix (n : Dom.node) candidates =
   (* one rule matched through two keys counts once *)
   let place r = Option.value (Hashtbl.find_opt ix.places r.sheet) ~default:(-1) in
   let matched = List.map snd (List.sort_uniq (fun (a, _) (b, _) -> compare a b)
-      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) !candidates)) in
+      (List.map (fun r -> ((r.origin = Author, r.spec, place r, r.order), r)) candidates)) in
   let ua = List.filter (fun r -> r.origin = User_agent) matched
   and author = List.filter (fun r -> r.origin = Author) matched in
   let inline = match Dom.attr n "style", pseudo with Some s, None -> valid_decls (Css.parse_declarations s) | _ -> [] in
@@ -2742,7 +2978,7 @@ let index_memo : (sheet list * int * int * index * index * (string, feature) Has
 let index_lock = Mutex.create ()
 (* (a copy to add to: the lists are shared, the tables and features not) *)
 let copy_index ix = { by_id = Hashtbl.copy ix.by_id; by_class = Hashtbl.copy ix.by_class;
-                      by_tag = Hashtbl.copy ix.by_tag; any = ix.any; places = ix.places }
+                      by_tag = Hashtbl.copy ix.by_tag; by_attr = Hashtbl.copy ix.by_attr; any = ix.any; linkish = ix.linkish; places = ix.places }
 let copy_features feats =
   let c = Hashtbl.create (Hashtbl.length feats) in
   Hashtbl.iter (fun k f -> Hashtbl.replace c k { where = f.where; targets = Option.map Hashtbl.copy f.targets }) feats;
@@ -2826,7 +3062,8 @@ let indexes ~width ~height sheets =
     place_sheets ix sheets; pix.places <- ix.places;
     (* the features the rules read, and where (Selector.features) *)
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
-        let subj = Selector.subject_keys r.sel in
+        (* (the subject's keys: one of them it needs, Selector.compound_keys) *)
+        let subj = match Selector.index_keys r.sel with [] -> None | ks -> Some (List.map Selector.key_name ks) in
         Selector.features r.sel (fun k w ->
             let f = match Hashtbl.find_opt feats k with
               | Some f -> f
@@ -2834,7 +3071,7 @@ let indexes ~width ~height sheets =
             f.where <- f.where lor w;
             if w land 6 <> 0 then
               match f.targets, subj with
-              | Some t, Some s -> Hashtbl.replace t s ()
+              | Some t, Some s -> List.iter (fun k -> Hashtbl.replace t k ()) s
               | Some _, None -> f.targets <- None
               | None, _ -> ()))
         sh.rules) todo;
@@ -2858,7 +3095,7 @@ let anim_phases : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
 let animating : (int, (int, Dom.node) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
 (* events to fire: the element, animationstart / iteration / end, the
    animation's name, its elapsed time *)
-let anim_events : (Dom.node * string * string * float) Queue.t = Queue.create ()
+let anim_events : (Dom.node * string * string * float * string option) Queue.t = Queue.create ()
 (* how many elements have animation or transition state: none, the
    cascade passes every element by without a lock *)
 let anim_state_n = ref 0
@@ -2886,6 +3123,11 @@ let script_anims : (int, script_anim list) Hashtbl.t = Hashtbl.create 8
    fill, timing function: seconds), for getAnimations *)
 type css_hold = { mutable h_paused : bool option; mutable h_cancelled : bool }
 let css_holds : (int * string * int, css_hold) Hashtbl.t = Hashtbl.create 8
+(* each CSS animation's serial, by element, name, index: the same one's
+   when animation-name's list changes about it (matched by name from the
+   list's end, CSS Animations 1 4.2), a script's object for it kept *)
+let anim_serials : (int * string * int, int) Hashtbl.t = Hashtbl.create 16
+let anim_serial_n = ref 0
 let anim_info : (int, (string * int * float * float * float * string * string * string) list) Hashtbl.t = Hashtbl.create 16
 (* each document's @keyframes as its last cascade had them (getKeyframes) *)
 let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
@@ -2898,14 +3140,14 @@ let snapshot_anim () =
       let copy t = Hashtbl.copy t in
       let starts = copy anim_starts and phases = copy anim_phases and seen = copy trans_seen
       and running = copy trans_running and holds = copy css_holds and info = copy anim_info
-      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n
+      and scripts = copy script_anims and kf = copy doc_keyframes and n = !anim_state_n and serials = copy anim_serials
       and events = Queue.copy anim_events
       and anim = Hashtbl.fold (fun k v acc -> (k, Hashtbl.copy v) :: acc) animating [] in
       fun () ->
         Mutex.protect anim_lock (fun () ->
             let put t c = Hashtbl.reset t; Hashtbl.iter (Hashtbl.replace t) c in
             put anim_starts starts; put anim_phases phases; put trans_seen seen; put trans_running running;
-            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf;
+            put css_holds holds; put anim_info info; put script_anims scripts; put doc_keyframes kf; put anim_serials serials;
             anim_state_n := n;
             Queue.clear anim_events; Queue.transfer (Queue.copy events) anim_events;
             Hashtbl.reset animating;
@@ -3003,6 +3245,39 @@ let running_animations (doc : Dom.node) =
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
 
+(* each transition's start told (transitionstart), by element and
+   property: the start of the one it was told for *)
+let trans_begun : (int * string, float) Hashtbl.t = Hashtbl.create 16
+
+(* a ::before's or ::after's, from its box's id (Dom.generated_id) *)
+let pseudo_of_key k = if k >= 0 then None else Some (if (- k) mod 4 = 0 then "before" else "after")
+
+(* CSS Animations 2: animations of [id] dropped before their end
+   (animation-name changed, the element gone or display: none):
+   animationcancel each, at its active time; its phase forgotten (an
+   animation of that name begins anew). anim_lock held *)
+let cancel_animations (n : Dom.node) id l ~now =
+  let info = Option.value (Hashtbl.find_opt anim_info id) ~default:[] in
+  List.iter (fun (name, i, start, paused_at) ->
+      let key = (id, name, i) in
+      (match Hashtbl.find_opt anim_phases key with
+       | Some ph when ph <> max_int ->
+         let dur, delay, iters = match List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+           | Some (_, _, d, dl, it, _, _, _) -> (d, dl, it)
+           | None -> (0., 0., 1.) in
+         let t = (match paused_at with Some a -> a | None -> now) -. start -. delay in
+         Queue.push (n, "animationcancel", name, Float.max 0. (Float.min t (dur *. iters)), pseudo_of_key id) anim_events
+       | _ -> ());
+      Hashtbl.remove anim_phases key; Hashtbl.remove anim_serials key) l
+
+(* CSS Transitions 2: running transitions of [n] dropped before their end
+   (replaced, no longer transitioned, the element gone or display: none):
+   transitioncancel each, at its active time. anim_lock held *)
+let cancel_transitions (n : Dom.node) l ~now =
+  List.iter (fun (prop, _, _, start, dur, _) ->
+      Queue.push (n, "transitioncancel", prop, Float.max 0. (Float.min (now -. start) dur), None) anim_events;
+      Hashtbl.remove trans_begun (n.id, prop)) l
+
 (* the sheets scripts changed through CSSOM: by their element, the text it
    had (a <style>'s; for a <link>, its href) and the sheet's text now; it
    holds while the element's own text is the same (the CSSOM: a new text,
@@ -3048,46 +3323,157 @@ let last_skip = ref ""
 (* the last cascade's phases and their times (ms), in reverse (prof_clock) *)
 let phases : (string * float) list ref = ref []
 
-(* where these sheets' rules have :hover (Selector.hover_where, all
-   theirs or'ed): asked as the hovered element changes; kept for the same
-   sheets *)
-let hover_memo : (sheet list * int) option ref = ref None
-let hover_lock = Mutex.create ()
-let sheets_hover sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect hover_lock (fun () -> !hover_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.fold_left (fun acc (s : sheet) ->
-        List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) acc s.rules) 0 sheets in
-    Mutex.protect hover_lock (fun () -> hover_memo := Some (sheets, v));
-    v
+(* what a sheet's rules ask of the restyles besides their matching (where
+   they have :hover, their :has()s), worked out once per sheet, kept while
+   it is in use. The lists of sheets they are asked for change a sheet at
+   a time, and a page's documents take turns: kept for the last list
+   alone, all the rules of every sheet were walked again at each such
+   turn (Gmail's frames: 42 restyles a session, 65-117 ms each on the Pi
+   400, the most of their :has() time) *)
+type facts = {
+  f_rules : rule list;          (* the sheet's (the same list: still its facts) *)
+  f_hover : int;                (* Selector.hover_where, all its rules' or'ed *)
+  f_hover_has : (Selector.simple list * string list * bool) list; (* Selector.hover_has, each once *)
+  f_has_uses : Selector.has_use list; (* Selector.has_uses *)
+  f_uses_has : bool;            (* Selector.uses_has, one rule's at least *)
+}
+let facts_lock = Mutex.create ()
+(* (by the sheet's number, its rules' [sheet]: a sheet numbered again,
+   [number], is another; a thousand at most, then begun again) *)
+let facts_tbl : (int, facts) Hashtbl.t = Hashtbl.create 64
+let no_facts = { f_rules = []; f_hover = 0; f_hover_has = []; f_has_uses = []; f_uses_has = false }
+let sheet_facts (s : sheet) =
+  match s.rules with
+  | [] -> no_facts
+  | r :: _ ->
+    match Mutex.protect facts_lock (fun () -> Hashtbl.find_opt facts_tbl r.sheet) with
+    | Some f when f.f_rules == s.rules -> f
+    | _ ->
+      let seen = Hashtbl.create 8 in
+      let f = {
+        f_rules = s.rules;
+        f_hover = List.fold_left (fun acc (r : rule) -> acc lor Selector.hover_where r.sel) 0 s.rules;
+        f_hover_has = List.concat_map (fun (r : rule) ->
+            List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
+              (Selector.hover_has r.sel)) s.rules;
+        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
+      Mutex.protect facts_lock (fun () ->
+          if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
+          Hashtbl.replace facts_tbl r.sheet f);
+      f
 
-(* whether these sheets have a rule with :has(): asked at each restyle, a
-   walk of all their rules (5500 on radio24, 1 ms); kept for the same
-   sheets *)
-let has_memo : (sheet list * bool) option ref = ref None
-let has_lock = Mutex.create ()
-(* the sheets' :has()s (Selector.has_uses), for the last list of sheets *)
-let has_uses_memo : (sheet list * (string list option * string list option) list) option ref = ref None
-let sheets_has_uses sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> match !has_uses_memo with Some (s, u) when same s sheets -> Some u | _ -> None) with
-  | Some u -> u
+(* a value of a list of sheets, from their facts: kept for the last four
+   lists (a page's documents, its frames) *)
+let same_sheets a b = List.compare_lengths a b = 0 && List.for_all2 ( == ) a b
+let by_sheets (memo : (sheet list * 'a) list ref) sheets (make : facts list -> 'a) =
+  match Mutex.protect facts_lock (fun () -> List.find_opt (fun (s, _) -> same_sheets s sheets) !memo) with
+  | Some (_, v) -> v
   | None ->
-    let u = List.concat_map (fun (s : sheet) -> List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules) sheets in
-    let u = List.sort_uniq compare u in
-    Mutex.protect has_lock (fun () -> has_uses_memo := Some (sheets, u));
-    u
-
-let sheets_use_has sheets =
-  let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
-  match Mutex.protect has_lock (fun () -> !has_memo) with
-  | Some (s, v) when same s sheets -> v
-  | _ ->
-    let v = List.exists (fun (s : sheet) -> List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules) sheets in
-    Mutex.protect has_lock (fun () -> has_memo := Some (sheets, v));
+    let v = make (List.map sheet_facts sheets) in
+    Mutex.protect facts_lock (fun () ->
+        memo := (sheets, v) :: List.filteri (fun i (s, _) -> i < 3 && not (same_sheets s sheets)) !memo);
     v
+
+(* where these sheets' rules have :hover: asked as the hovered element changes *)
+let hover_memo : (sheet list * int) list ref = ref []
+let sheets_hover sheets =
+  by_sheets hover_memo sheets (List.fold_left (fun acc f -> acc lor f.f_hover) 0)
+
+(* these sheets' compounds with a :has() that has :hover in it
+   (Selector.hover_has), the same ones once *)
+let hover_has_memo : (sheet list * (Selector.simple list * string list * bool) list) list ref = ref []
+let sheets_hover_has sheets =
+  by_sheets hover_has_memo sheets (fun fs ->
+      let seen = Hashtbl.create 16 in
+      List.concat_map (fun f ->
+          List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true)) f.f_hover_has) fs)
+
+(* the pointer moved from [old] to [now] (the elements under it; [set]
+   makes [now] the hovered one): the elements to tell as attributes
+   changed, (x, ":hover") for those whose :hover flipped (the two chains'
+   elements not in both, in the flat tree), (x, ":has-hover") for those
+   whose :has() with :hover matches otherwise (sheets_hover_has: of its
+   compound's key, among the chains' elements, and their earlier siblings
+   where + or ~ may reach; matched before and after); none where no rule
+   has :hover *)
+let hover_changes sheets ~(old : Dom.node option) ~(now : Dom.node option) set =
+  let where = sheets_hover sheets in
+  let hh = if where = 0 then [] else sheets_hover_has sheets in
+  let chain (x : Dom.node) =
+    let rec up acc (x : Dom.node) =
+      let acc = match x.kind with Dom.Element _ -> x :: acc | _ -> acc in
+      match x.parent, x.host with
+      | Some p, _ -> up acc p
+      | None, Some h when (match h.shadow with Some s -> s == x | None -> false) -> up acc h
+      | _ -> List.rev acc in
+    up [] x in
+  let ca = Option.fold ~none:[] ~some:chain old and cb = Option.fold ~none:[] ~some:chain now in
+  let before = if hh = [] then [] else begin
+      let seen = Hashtbl.create 64 and cands = ref [] in
+      let add (x : Dom.node) = if not (Hashtbl.mem seen x.id) then (Hashtbl.replace seen x.id (); cands := x :: !cands) in
+      List.iter add ca; List.iter add cb;
+      if List.exists (fun (_, _, s) -> s) hh then
+        List.iter (fun (x : Dom.node) ->
+            let rec back (s : Dom.node option) = match s with
+              | Some s -> (match s.kind with Dom.Element _ -> add s | _ -> ()); back s.prev
+              | None -> () in
+            back x.prev) !cands;
+      let has_key (x : Dom.node) ks =
+        ks = [] || List.exists (fun k ->
+            let v = String.sub k 2 (String.length k - 2) in
+            match k.[0] with
+            | 'c' -> List.mem v (Dom.classes x)
+            | 'i' -> Dom.attr x "id" = Some v
+            | 'a' -> List.exists (fun (a : Dom.attr) -> String.lowercase_ascii a.name = v) (Dom.attrs x)
+            | _ -> String.lowercase_ascii (Dom.name x) = v) ks in
+      List.concat_map (fun (x : Dom.node) ->
+          List.filter_map (fun (comp, k, _) ->
+              if has_key x k then Some (x, comp, Selector.compound_matches x comp) else None) hh) !cands
+    end in
+  set ();
+  let has_flips = List.sort_uniq (fun (a : Dom.node) (b : Dom.node) -> compare a.id b.id)
+      (List.filter_map (fun ((x : Dom.node), comp, was) ->
+           if Selector.compound_matches x comp <> was then Some x else None) before) in
+  let flips = if where = 0 then []
+    else List.filter (fun x -> not (List.memq x cb)) ca @ List.filter (fun x -> not (List.memq x ca)) cb in
+  List.map (fun x -> (x, ":hover")) flips @ List.map (fun x -> (x, ":has-hover")) has_flips
+
+(* the matched-properties caches, by document: kept from cascade to
+   cascade while the viewport's size and the sheets are the same (the
+   root's font size in each entry); a lock, the walk's parts being
+   computed in worker domains *)
+type mpc_entry = { e_parent : t; e_decls : decl list; e_style : t; e_root_fs : float }
+type mpc_state = { mutable m_size : int * int; mutable m_sheets : sheet list; m_tbl : (int, mpc_entry list) Hashtbl.t;
+                   mutable m_n : int }
+let mpc_states : (int, mpc_state) Hashtbl.t = Hashtbl.create 4
+let mpc_lock = Mutex.create ()
+let mpc_hits = Atomic.make 0 and mpc_misses = Atomic.make 0
+(* (at most so many entries, then all dropped; a bucket's at most 8, the
+   oldest dropped) *)
+let mpc_max = 4096
+(* (two parents' custom properties, maps made apart that are equal: the
+   pairs found so, the last 64, not compared whole again; Gmail's Material
+   components declare dozens each, compared at most of the cache's hits) *)
+let mpc_maps : (cv list Smap.t * cv list Smap.t) list ref = ref []
+let mpc_equal (a : t) (b : t) =
+  a == b
+  || (equal_but_custom a b
+      && (a.custom == b.custom
+          || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
+          || Mutex.protect mpc_lock (fun () -> List.exists (fun (x, y) -> x == a.custom && y == b.custom) !mpc_maps)
+          || ((try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)
+              && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
+
+(* the sheets' :has()s (Selector.has_uses) *)
+let has_uses_memo : (sheet list * Selector.has_use list) list ref = ref []
+let sheets_has_uses sheets =
+  by_sheets has_uses_memo sheets (fun fs -> List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs))
+
+(* whether these sheets have a rule with :has(): asked at each restyle *)
+let has_memo : (sheet list * bool) list ref = ref []
+let sheets_use_has sheets =
+  by_sheets has_memo sheets (List.exists (fun f -> f.f_uses_has))
 
 (* [animated]: of [prev]'s roots, the elements restyled only because their
    animations or transitions run: their values change, nothing a selector
@@ -3233,6 +3619,16 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   with Invalid_argument m -> why m; None
 
 let last_recheck_diffs : string list ref = ref []
+(* a closed details' content: all but its first summary child, in its
+   ::details-content slot, which is not rendered (the HTML Standard's
+   rendering of details; whatever display a sheet gives them) *)
+let in_closed_details (n : Dom.node) =
+  match n.parent with
+  | Some d when Dom.is_html d "details" && Dom.attr d "open" = None ->
+    not (Dom.is_html n "summary"
+         && (match List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) with Some s -> s == n | None -> false))
+  | _ -> false
+
 let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
   last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
@@ -3261,7 +3657,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let p_recheck_w = ref 0. and p_w0 = Gc.minor_words () in
   let p_recheck_n = ref 0 and p_recheck_t = ref 0. and p_pseudo_t = ref 0. in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
-                   || Hashtbl.length pix.by_tag > 0 in
+                   || Hashtbl.length pix.by_tag > 0 || Hashtbl.length pix.by_attr > 0 in
   let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
   (* a restyle of parts: not with :has() (the whole then) *)
   (* with :has(): a change's ancestors (and their earlier siblings) may
@@ -3276,6 +3672,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (match prev with
    | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n) checks
    | None -> ());
+  (* the history changed since (a page visited the first time): the links
+     rechecked, a visited one's colours *)
+  let vgen = !Nodes.visited_gen () in
+  (match prev with
+   | Some ((ps : styles), _, _, _) when ps.vgen <> vgen ->
+     let rec links (n : Dom.node) =
+       if Selector.is_link n then Hashtbl.replace recheck n.id n;
+       List.iter links (Dom.children n) in
+     links doc
+   | _ -> ());
   (* sheets' changes (sheet_targets): their rules' subjects, in the whole
      document, rechecked *)
   (match prev, targets with
@@ -3289,6 +3695,18 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (* attributes changed: as the rules read them (the invalidation sets):
      the element's own style, its subtree, its later siblings', or none *)
   let attr_changes = match prev with Some (_, _, _, ch) -> ch | None -> Hashtbl.create 1 in
+  (* [x]'s subtree, where the elements of [targets]' keys are rechecked
+     (None: all of it restyled) *)
+  let target_in (roots : (int, Dom.node) Hashtbl.t) targets (x : Dom.node) =
+    match targets with
+    | None -> Hashtbl.replace roots x.id x
+    | Some t ->
+      let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
+      if not (List.memq t cur) then Hashtbl.replace targeted x.id (t :: cur);
+      Hashtbl.replace targeted_nodes x.id x in
+  (* the elements whose attributes changed, with the keys that changed
+     (a class, an id, "a:" an attribute's name): what a :has() may read *)
+  let has_src : (int, Dom.node * string list) Hashtbl.t = Hashtbl.create 8 in
   let prev = match prev with
     | Some (ps, (roots : (int, Dom.node) Hashtbl.t), checks, (changes : (int, Dom.node * (string * string option) list) Hashtbl.t)) ->
       let roots = Hashtbl.copy roots in
@@ -3297,13 +3715,43 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               let now = Dom.attr e name in
               (* (a presentational hint's: its subtree) *)
               if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
+              (* (:hover in a :has(): the topmost flipped element of
+                 its chain restyled with its subtree, as all :hover's were:
+                 what such a :has() sets apart may be beside the chain) *)
+              if name = ":hover" && Hashtbl.mem feats "a::hover-has"
+                 && not (match (match e.parent with Some p -> Some p | None -> e.host) with
+                     | Some p -> (match Hashtbl.find_opt changes p.id with
+                         | Some (_, l) -> List.mem_assoc ":hover" l | None -> false)
+                     | None -> false)
+              then Hashtbl.replace roots e.id e;
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->
                   let a = tokens old and b = tokens now in
                   List.map (fun c -> "c:" ^ c) (List.filter (fun c -> not (List.mem c b)) a @ List.filter (fun c -> not (List.mem c a)) b)
                 | "id" -> List.filter_map (Option.map (fun i -> "i:" ^ i)) [ old; now ]
+                (* (:hover flipped: the rules whose :hover's compound
+                   needs none of the keys, or one of the element's) *)
+                (* (and its :has() with :hover matching otherwise: the
+                   rules with such a :has() in its compound) *)
+                | ":hover" | ":has-hover" ->
+                  let base = "a:" ^ name ^ "@" in
+                  let tn = match e.kind with
+                    | Dom.Element { name; _ } -> [ base ^ "t:" ^ String.lowercase_ascii name ] | _ -> [] in
+                  base :: tn
+                  @ (match Dom.attr e "id" with Some v -> [ base ^ "i:" ^ v ] | None -> [])
+                  @ List.map (fun c -> base ^ "c:" ^ c) (Dom.classes e)
+                  @ List.map (fun (a : Dom.attr) -> base ^ "a:" ^ String.lowercase_ascii a.name) (Dom.attrs e)
                 | n -> [ "a:" ^ n ] in
+              (* (and the focus, for a :has() that reads it: the anchors
+                 of those that do rechecked below, as for an attribute's
+                 change. Its element was a root: a focus moved told
+                 :focus-within to each of its ancestors, the document
+                 restyled whole, ~2,200 elements a time on Gmail) *)
+              if has && name <> "" && (name.[0] <> ':' || ((name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has")) then begin
+                let cur = match Hashtbl.find_opt has_src e.id with Some (_, l) -> l | None -> [] in
+                Hashtbl.replace has_src e.id (e, keys @ cur)
+              end;
               List.iter (fun k ->
                   match Hashtbl.find_opt feats k with
                   | None -> ()
@@ -3311,12 +3759,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                     if f.where land 1 <> 0 then Hashtbl.replace recheck e.id e;
                     (* its subtree, later siblings': those the rules' subjects
                        may be (all, if a subject may be any element) *)
-                    let target (x : Dom.node) =
-                      match f.targets with
-                      | None -> Hashtbl.replace roots x.id x
-                      | Some t ->
-                        let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
-                        Hashtbl.replace targeted x.id (t :: cur); Hashtbl.replace targeted_nodes x.id x in
+                    let target = target_in roots f.targets in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
                       let rec after (x : Dom.node option) = match x with
@@ -3335,6 +3778,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         them rechecked at each change, a quarter of its forced restyles).
         A :has() whose argument or anchor may be anything: all, as before *)
      let uses = sheets_has_uses sheets in
+     let uses_a = Array.of_list uses in
+     let n_uses = Array.length uses_a in
      (* (keys as three tables: types, ids, classes; an element looked up in
         them without a string made) *)
      let tables ks =
@@ -3352,20 +3797,20 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
          if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
-     let all_args = List.sort_uniq compare (List.concat_map (fun (_, a) -> Option.value a ~default:[]) uses) in
+     let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
      let args = tables all_args and n_args = List.length all_args in
-     let any_arg = List.exists (fun (_, a) -> a = None) uses in
-     (* the anchors' keys of the :has()s [n]'s change may flip; None: any element *)
-     let anchors_for (n : Dom.node) =
+     (* the :has()s [n]'s change may flip (all, for a subtree too big to look at) *)
+     let flipped_for (n : Dom.node) =
        let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
        let note k = Hashtbl.replace found k () in
-       (* (all of them found: no need to look further; a subtree of more
-          than 2000 nodes: not looked at, any anchor) *)
+       (* (all of them found: no need to look further, the :has()s that
+          any change may flip being flipped anyway; a subtree of more than
+          2000 nodes: not looked at, any anchor) *)
        (try Dom.walk n ~leave:ignore ~enter:(fun x ->
             named args x note;
             incr visited;
             if !visited > 2000 then (big := true; raise Exit);
-            if not any_arg && Hashtbl.length found >= n_args then raise Exit;
+            if Hashtbl.length found >= n_args then raise Exit;
             true)
         with Exit -> ());
        (match Hashtbl.find_opt attr_changes n.id with
@@ -3376,44 +3821,110 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | "id", Some v -> if Hashtbl.mem ai v then note ("i:" ^ v)
               | _ -> ()) l
         | None -> ());
-       let flipped = List.filter (fun (_, a) -> match a with
+       if !big then Array.make n_uses true
+       else Array.map (fun (u : Selector.has_use) -> match u.h_arg with
            | None -> true
-           | Some ks -> List.exists (Hashtbl.mem found) ks) uses in
-       if !big || List.exists (fun (an, _) -> an = None) flipped then None
-       else Some (List.sort_uniq compare (List.concat_map (fun (an, _) -> Option.value an ~default:[]) flipped)) in
-     (* (the elements looked at, by the anchors' keys asked for: a walk up
-        stops where one of the same keys went) *)
-     let seen_by : (string list option, (int, unit) Hashtbl.t) Hashtbl.t = Hashtbl.create 4 in
-     Hashtbl.iter (fun _ n ->
-         if not (match animated with Some a -> Hashtbl.mem a n.Dom.id | None -> false) then begin
-           let anchors = anchors_for n in
-           if anchors <> Some [] then begin
-             let seen = match Hashtbl.find_opt seen_by anchors with
-               | Some t -> t
-               | None -> let t = Hashtbl.create 64 in Hashtbl.replace seen_by anchors t; t in
-             let anchor_tables = Option.map tables anchors in
-             let add (x : Dom.node) = match anchor_tables with
-               | None -> Hashtbl.replace recheck x.id x
-               | Some tb ->
-                 let hit = ref false in
-                 named tb x (fun _ -> hit := true);
-                 if !hit then Hashtbl.replace recheck x.id x in
-             let rec before (x : Dom.node option) = match x with
-               | Some x -> add x; before x.prev
-               | None -> () in
-             let rec up (n : Dom.node) =
-               let p = match n.parent with Some p -> Some p | None -> n.host in
-               match p with
-               | Some p when not (Hashtbl.mem seen p.id) ->
-                 Hashtbl.replace seen p.id ();
-                 add p;
-                 before p.prev;
-                 up p
-               | _ -> () in
-             before n.Dom.prev;
-             up n
-           end
-         end) roots
+           | Some ks -> List.exists (Hashtbl.mem found) ks) uses_a in
+     (* an element's keys, as the uses name them *)
+     let keys_memo = Hashtbl.create 64 in
+     let keys_of (x : Dom.node) = match Hashtbl.find_opt keys_memo x.id with
+       | Some k -> k
+       | None ->
+         let k = match x.kind with
+           | Dom.Element { name; _ } ->
+             ("t:" ^ lower name) :: (match Dom.attr x "id" with Some v -> [ "i:" ^ v ] | None -> [])
+             @ List.map (fun c -> "c:" ^ c) (Dom.classes x)
+           | _ -> [] in
+         Hashtbl.replace keys_memo x.id k; k in
+     (* the uses by their anchor's keys (an element looks up its own keys:
+        only the :has()s that may be on it, not all of them; Gmail's
+        hundreds, tried at each ancestor and earlier sibling of each change,
+        were the most of its restyles' :has() time), and those on any
+        element; each use applied to an element once in a restyle *)
+     let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
+     Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
+         | None -> any_anchor := i :: !any_anchor
+         | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
+     let any_anchor = List.rev !any_anchor in
+     (* the uses by the keys their arguments read (an attribute's change
+        looks up its changed keys alone), and those that may read anything *)
+     let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
+     let read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a in
+     Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
+         | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
+         | None -> ()) uses_a;
+     let applied : (int * int, unit) Hashtbl.t = Hashtbl.create 64 in
+     (* (the anchors a flipped :has() may have: the change's ancestors, and
+        their earlier siblings (and its own) for one whose argument begins
+        with + or ~ or which is not in its rule's subject; only those with
+        its anchor's keys, and with the keys of its anchor's ancestors above
+        them. Gmail's :has()s on any element of some context had every
+        ancestor and every earlier sibling of every ancestor rechecked at
+        each change: 81% of its restyles' rechecks) *)
+     (* the anchors of [flipped], the :has()s [n]'s change may flip:
+        restyled as each :has() reaches (its rule's subject keys) *)
+     let anchors (n : Dom.node) (flipped : bool array) =
+       if Array.exists Fun.id flipped then begin
+         let sib = ref false in
+         Array.iteri (fun i f -> if f && uses_a.(i).Selector.h_sib then sib := true) flipped;
+         let sib = !sib in
+         (* the change's ancestors, the topmost first *)
+         let rec chain (x : Dom.node) acc = match (match x.parent with Some p -> Some p | None -> x.host) with
+           | Some p -> chain p (p :: acc)
+           | None -> acc in
+         let up = Array.of_list (chain n []) in
+         (* each ancestor key the uses ask for: where it is first met from
+            the top (an element below that index has it above it) *)
+         let ctx = Hashtbl.create 8 in
+         Array.iteri (fun i f -> if f then List.iter (fun k -> Hashtbl.replace ctx k max_int) uses_a.(i).Selector.h_ctx) flipped;
+         if Hashtbl.length ctx > 0 then
+           Array.iteri (fun d x -> List.iter (fun k -> match Hashtbl.find_opt ctx k with
+               | Some i when d < i -> Hashtbl.replace ctx k d
+               | _ -> ()) (keys_of x)) up;
+         (* [x], with [d] ancestors on the chain above it: rechecked for a
+            :has() in its rule's subject, its subtree or later siblings
+            (and their subtrees) targeted for one before a combinator *)
+         let try_use ~ancestor (x : Dom.node) d i =
+           let u = uses_a.(i) in
+           if flipped.(i) && (ancestor || u.h_sib) && not (Hashtbl.mem applied (x.id, i))
+              && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some j -> j < d | None -> false) u.h_ctx
+           then begin
+             Hashtbl.replace applied (x.id, i) ();
+             if u.h_where land 1 <> 0 then Hashtbl.replace recheck x.id x;
+             if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
+             if u.h_where land 4 <> 0 then begin
+               let rec after (y : Dom.node option) = match y with
+                 | Some y -> target_in roots u.h_targets y; after y.next
+                 | None -> () in
+               after x.next
+             end;
+             if u.h_where land 8 <> 0 then
+               (match x.parent with Some p -> target_in roots u.h_targets p | None -> Hashtbl.replace roots x.id x)
+           end in
+         let add ~ancestor (x : Dom.node) d =
+           match x.kind with
+           | Dom.Element _ ->
+             List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
+             List.iter (try_use ~ancestor x d) any_anchor
+           | _ -> () in
+         let rec before (x : Dom.node option) d = match x with
+           | Some x -> add ~ancestor:false x d; before x.prev d
+           | None -> () in
+         Array.iteri (fun d p -> add ~ancestor:true p d; if sib then before p.Dom.prev d) up;
+         if sib then before n.Dom.prev (Array.length up)
+       end in
+     let animated_node (n : Dom.node) = match animated with Some a -> Hashtbl.mem a n.id | None -> false in
+     let sources = Hashtbl.fold (fun _ n acc -> if animated_node n then acc else (n, flipped_for n) :: acc) roots [] in
+     (* (an element whose attributes alone changed: the :has()s that read
+        one of the keys changed, or that may read anything) *)
+     let sources = Hashtbl.fold (fun _ ((n : Dom.node), changed) acc ->
+         if Hashtbl.mem roots n.id || animated_node n then acc
+         else begin
+           let f = Array.copy read_any in
+           List.iter (fun k -> List.iter (fun i -> f.(i) <- true) (Hashtbl.find_all by_read k)) changed;
+           (n, f) :: acc
+         end) has_src sources in
+     List.iter (fun (n, flipped) -> anchors n flipped) sources
    | _ -> ());
   match prev with
   | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
@@ -3477,85 +3988,152 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let root_fs = ref 16. in
   (* the parents' styles, as the walk goes down *)
   (* a style from its parent's and the declarations that apply *)
-  let rec cascade ?node ?(item = node <> None) ~is_root parent decls =
-      let s = inherit_from parent in
-      let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
-                   parent_fs = parent.font_size } in
-      (* custom properties first, then font-size, then the rest *)
-      List.iter (fun d ->
-          if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
-            (s.custom <- Smap.add d.name d.value s.custom; s.custom_own <- (d.name, d.value) :: s.custom_own)) decls;
-      let value d =
-        if has_var d.value then substitute s.custom 0 d.value else Some d.value in
-      let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
-        | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
-            | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
-        | _ -> None in
-      let reset ?(ctx = ctx0) d k =
-        (* inherit: the parent's value; initial, unset: a fresh style's *)
-        let src = match k with "inherit" -> parent | _ -> initial () in
-        let src = match k with
-          | ("unset" | "revert" | "revert-layer") ->
-            (* an inherited property takes its parent's value *)
-            if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
-                                 "text-align"; "text-indent"; "white-space"; "visibility"; "pointer-events"; "list-style-type";
-                                 "text-transform" ] then parent else src
-          | _ -> src in
-        match d.name with
-        | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
-        | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
-        | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
-        | "color" -> s.color <- src.color; s.color_a <- src.color_a
-        | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
-        | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
-        | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
-        | "background-color" -> s.background <- src.background
-        | "background-image" | "background-repeat" | "background-position" | "background-size" ->
-          s.bg <- copy_layer src.bg
-        | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" ->
-          s.masked <- src.masked; s.mask <- copy_layer src.mask
-        | "font-size" -> s.font_size <- src.font_size
-        | "font-weight" -> s.font_weight <- src.font_weight
-        | "font-family" -> s.font_family <- src.font_family
-        | "font-style" -> s.italic <- src.italic
-        | "line-height" -> s.line_height <- src.line_height
-        | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
-        | "white-space" -> s.white_space <- src.white_space
-        | "visibility" -> s.visible <- src.visible
-        | "pointer-events" -> s.pointer_events <- src.pointer_events
-        | "text-decoration" | "text-decoration-line" ->
-          s.underline <- src.underline; s.line_through <- src.line_through
-        | "margin" -> s.margin <- Array.copy src.margin
-        | "padding" -> s.padding <- Array.copy src.padding
-        | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
-        | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
-        | "max-width" -> s.max_width <- src.max_width
-        | "position" -> s.position <- src.position
-        | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
-        | "float" -> s.float_ <- src.float_
-        | "opacity" -> s.own_opacity <- src.own_opacity
-        | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
-        | "z-index" -> s.z_index <- src.z_index
-        | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_bfc <- src.overflow_bfc;
-          s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
-        (* any other property: apply's (the keyword resolved there) *)
-        | name -> apply ctx s parent name [ Tok (Ident k) ] in
-      List.iter (fun d ->
-          if d.name = "font-size" || d.name = "font" then
-            match keyword d.value with
-            | Some k -> reset d k
-            | None -> Option.iter (fun v -> apply ctx0 s parent d.name v) (value d)) decls;
-      let ctx = { ctx0 with fs = s.font_size } in
-      if is_root then root_fs := s.font_size;
-      List.iter (fun d ->
-          if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
-            match keyword d.value with
-            | Some k -> reset ~ctx d k
-            | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+  (* The matched-properties cache (the document's, kept while its sheets and
+     the viewport are the same): an element's values from
+     its declarations (the rules it matched, its style attribute's, its
+     hints) are those of another element with the same declarations and a
+     parent of the same style (the same, or equal): they are copied, not
+     computed again (its animations, transitions and the steps after are
+     its own still). Gmail's Compose on a Pi 400: 70% of the elements a
+     restyle computed had another's declarations and an equal parent; each
+     some 14 declarations applied, 3.3 us each *)
+  let mpc = Mutex.protect mpc_lock (fun () ->
+      let same a b = List.compare_lengths a b = 0 && List.for_all2 ( == ) a b in
+      match Hashtbl.find_opt mpc_states doc.id with
+      | Some m when m.m_size = (width, height) && same m.m_sheets sheets -> m
+      | _ ->
+        let m = { m_size = (width, height); m_sheets = sheets; m_tbl = Hashtbl.create 1024; m_n = 0 } in
+        Hashtbl.replace mpc_states doc.id m; m) in
+  let same_decls a b =
+    List.compare_lengths a b = 0
+    && List.for_all2 (fun (x : decl) (y : decl) -> x == y || (x.name = y.name && x.important = y.important && (try x.value = y.value with Invalid_argument _ -> false))) a b in
+  let rec cascade ?node ?pseudo_of ?base ?(item = node <> None) ~is_root parent decls =
+    (* (an element's or a pseudo-element's, not the root's, nor one on
+       another style: those apart. A ::before's, an ::after's values are
+       the same of the same declarations under a parent of the same style,
+       as an element's are) *)
+    let cacheable = base = None && (node <> None || pseudo_of <> None) && not is_root in
+    let key = if cacheable then Hashtbl.hash (List.length decls, List.map (fun (d : decl) -> d.name) decls) else 0 in
+    let cached =
+      if not cacheable then None
+      else begin
+        let l = Mutex.protect mpc_lock (fun () -> Option.value (Hashtbl.find_opt mpc.m_tbl key) ~default:[]) in
+        let rfs = !root_fs in
+        let r = List.find_map (fun e ->
+            if e.e_root_fs = rfs && same_decls e.e_decls decls && mpc_equal e.e_parent parent then Some e.e_style else None) l in
+        Atomic.incr (if r = None then mpc_misses else mpc_hits);
+        r
+      end in
+    let values () =
+        let s = match base with Some b -> b | None -> inherit_from parent in
+        let ctx0 = { vw = float width; vh = float height; root_fs = !root_fs; fs = parent.font_size;
+                     parent_fs = parent.font_size } in
+        (* custom properties first, then font-size, then the rest *)
+        List.iter (fun d ->
+            if String.length d.name > 2 && String.sub d.name 0 2 = "--" then
+              (s.custom <- Smap.add d.name d.value s.custom; s.custom_own <- (d.name, d.value) :: s.custom_own)) decls;
+        let value d =
+          if has_var d.value then substitute s.custom 0 d.value else Some d.value in
+        let keyword v = match List.filter (fun c -> c <> Tok Whitespace) v with
+          | [ Tok (Ident k) ] -> (match String.lowercase_ascii k with
+              | ("inherit" | "initial" | "unset" | "revert" | "revert-layer") as k -> Some k | _ -> None)
+          | _ -> None in
+        let reset ?(ctx = ctx0) d k =
+          (* inherit: the parent's value; initial, unset: a fresh style's *)
+          let src = match k with "inherit" -> parent | _ -> initial () in
+          let src = match k with
+            | ("unset" | "revert" | "revert-layer") ->
+              (* an inherited property takes its parent's value *)
+              if List.mem d.name [ "color"; "-webkit-text-fill-color"; "font-size"; "font-weight"; "font-style"; "font-family"; "line-height";
+                                   "text-align"; "text-indent"; "white-space"; "overflow-wrap"; "word-wrap"; "word-break"; "visibility"; "pointer-events"; "list-style-type";
+                                   "list-style-position"; "list-style"; "text-transform" ] then parent else src
+            | _ -> src in
+          match d.name with
+          | "display" -> s.display <- src.display; s.legacy_box <- src.legacy_box
+          | "-webkit-box-orient" -> s.box_vertical <- src.box_vertical
+          | "line-clamp" | "-webkit-line-clamp" -> s.line_clamp <- src.line_clamp; s.clamp_std <- src.clamp_std
+          | "color" -> s.color <- src.color; s.color_a <- src.color_a
+          | "-webkit-text-fill-color" -> s.text_fill <- src.text_fill
+          | "background-clip" | "-webkit-background-clip" -> s.bg_clip_text <- src.bg_clip_text
+          | "background" -> s.background <- src.background; s.bg <- copy_layer src.bg; s.bg_clip_text <- src.bg_clip_text
+          | "background-color" -> s.background <- src.background
+          | "background-image" | "background-repeat" | "background-position" | "background-size" ->
+            s.bg <- copy_layer src.bg
+          | "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" ->
+            s.masked <- src.masked; s.mask <- copy_layer src.mask
+          | "font-size" -> s.font_size <- src.font_size
+          | "font-weight" -> s.font_weight <- src.font_weight
+          | "font-family" -> s.font_family <- src.font_family
+          | "font-style" -> s.italic <- src.italic
+          | "line-height" -> s.line_height <- src.line_height
+          | "text-align" -> s.text_align <- src.text_align; s.legacy_align <- src.legacy_align
+          | "white-space" -> s.white_space <- src.white_space
+          | "overflow-wrap" | "word-wrap" -> s.overflow_wrap <- src.overflow_wrap
+          | "word-break" -> s.word_break <- src.word_break
+          | "visibility" -> s.visible <- src.visible
+          | "list-style-type" -> s.list_style <- src.list_style
+          | "list-style-position" -> s.list_inside <- src.list_inside
+          | "list-style" -> s.list_style <- src.list_style; s.list_inside <- src.list_inside
+          | "pointer-events" -> s.pointer_events <- src.pointer_events
+          | "text-decoration" | "text-decoration-line" ->
+            s.underline <- src.underline; s.line_through <- src.line_through
+          | "margin" -> s.margin <- Array.copy src.margin
+          | "padding" -> s.padding <- Array.copy src.padding
+          | "width" -> s.width <- src.width; s.width_kw <- src.width_kw
+          | "height" -> s.height <- src.height; s.height_kw <- src.height_kw
+          | "max-width" -> s.max_width <- src.max_width
+          | "position" -> s.position <- src.position
+          | "vertical-align" -> s.vertical_align <- src.vertical_align; s.va_len <- src.va_len
+          | "float" -> s.float_ <- src.float_
+          | "opacity" -> s.own_opacity <- src.own_opacity
+          | "aspect-ratio" -> s.aspect <- src.aspect; s.aspect_auto <- src.aspect_auto
+          | "z-index" -> s.z_index <- src.z_index
+          | "overflow" -> s.overflow_clip <- src.overflow_clip; s.hides_y <- src.hides_y; s.overflow_xy <- src.overflow_xy; s.overflow_bfc <- src.overflow_bfc;
+            s.scroll_x <- src.scroll_x; s.scroll_y <- src.scroll_y; s.scrollable_y <- src.scrollable_y
+          (* any other property: apply's (the keyword resolved there) *)
+          | name -> apply ctx s parent name [ Tok (Ident k) ] in
+        List.iter (fun d ->
+            if d.name = "font-size" || d.name = "font" then
+              match keyword d.value with
+              | Some k -> reset d k
+              | None -> Option.iter (fun v -> apply ctx0 s parent d.name v) (value d)) decls;
+        let ctx = { ctx0 with fs = s.font_size } in
+        if is_root then root_fs := s.font_size;
+        List.iter (fun d ->
+            if d.name <> "font-size" && d.name <> "font" && not (String.length d.name > 2 && String.sub d.name 0 2 = "--") then
+              match keyword d.value with
+              | Some k -> reset ~ctx d k
+              | None -> Option.iter (fun v -> apply ctx s parent d.name v) (value d)) decls;
+        (s, ctx) in
+    let s, ctx = match cached with
+      | Some r ->
+        let s = copy_all r in
+        (* (its parent's custom properties, the same by its equal style:
+           shared, as an element declaring none has them) *)
+        if r.custom == r.custom_from then s.custom <- parent.custom;
+        s.custom_from <- parent.custom;
+        if !mpc_check then begin
+          let n, _ = values () in
+          Atomic.incr mpc_checked;
+          if not (equal n s) then Atomic.incr mpc_differ
+        end;
+        (s, { vw = float width; vh = float height; root_fs = !root_fs; fs = s.font_size; parent_fs = parent.font_size })
+      | None ->
+        let s, ctx = values () in
+        if cacheable then begin
+          (* (the parent as it was: a copy, compared later by its values) *)
+          let e = { e_parent = copy_all parent; e_decls = decls; e_style = copy_all s; e_root_fs = !root_fs } in
+          Mutex.protect mpc_lock (fun () ->
+              if mpc.m_n >= mpc_max then (Hashtbl.reset mpc.m_tbl; mpc.m_n <- 0);
+              let l = Option.value (Hashtbl.find_opt mpc.m_tbl key) ~default:[] in
+              Hashtbl.replace mpc.m_tbl key (e :: List.filteri (fun i _ -> i < 7) l);
+              mpc.m_n <- mpc.m_n + 1)
+        end;
+        (s, ctx) in
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
        | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls
-       | None -> ());
+       | None -> Option.iter (fun (n, w) -> animate ~pseudo:w n s parent ctx decls) pseudo_of);
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
       (* nothing of it painted: its opacity (the one that won: a rule's 0
@@ -3579,34 +4157,71 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
        | _ -> ());
       s
   (* CSS Animations 3: an element's animations at the clock's time *)
-  and animate (n : Dom.node) s parent ctx decls =
+  and animate ?pseudo (n : Dom.node) s parent ctx decls =
+    (* (a ::before's or ::after's: under its box's id, its element restyled
+       for it, its events the element's with its pseudoElement) *)
+    let id = match pseudo with Some w -> Dom.generated_id n w | None -> n.id in
     if s.a_names = [] then begin
       if !anim_state_n > 0 then
         Mutex.protect anim_lock (fun () ->
-            if Hashtbl.mem anim_starts n.id then Hashtbl.remove anim_starts n.id;
-            Hashtbl.remove anim_info n.id;
-            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
-            Hashtbl.remove running n.id;
+            (match Hashtbl.find_opt anim_starts id with
+             | Some l -> cancel_animations n id l ~now:(!clock ()); Hashtbl.remove anim_starts id
+             | None -> ());
+            Hashtbl.remove anim_info id;
+            if Hashtbl.length css_holds > 0 then Hashtbl.filter_map_inplace (fun (k, _, _) h -> if k = id then None else Some h) css_holds;
+            Hashtbl.remove running id;
             anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
     end
     else begin
       let now = !clock () in
       let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
-      let prev = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts n.id) ~default:[]) in
-      (* (a name kept at its index keeps its start; a paused one its time) *)
-      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (n.id, name, i)) in
-      let starts = List.mapi (fun i name ->
-          let paused = match hold i name with
-            | Some { h_paused = Some p; _ } -> p
-            | _ -> nth s.a_paused i false in
-          match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
-          | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
-          | Some (_, _, start, None) when paused -> (name, i, start, Some now)
-          | Some (_, _, start, at) -> (name, i, start, at)
-          | None -> (name, i, now, if paused then Some now else None)) s.a_names in
+      (* (a name kept at its index keeps its start; a paused one its time.
+         Read and written at once: a script's play() or pause() meanwhile,
+         in another thread (Dom_api's cssAnimCtl), is not written over with
+         what was read before it, mynos-3a9g.135) *)
+      let hold i name = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt css_holds (id, name, i)) in
+      let starts = Mutex.protect anim_lock (fun () ->
+          let prev = Option.value (Hashtbl.find_opt anim_starts id) ~default:[] in
+          (* (the list changed: each name's animations matched from its
+             end, CSS Animations 1 4.2: animation: a, then b, a keeps a
+             running at index 1; their state moved to their new index) *)
+          let names = Array.of_list s.a_names in
+          let same = List.length prev = Array.length names && List.for_all (fun (nm, j, _, _) -> j < Array.length names && names.(j) = nm) prev in
+          let prev = if same then prev else begin
+              let used = Hashtbl.create 4 and moved = ref [] in
+              for i = Array.length names - 1 downto 0 do
+                let last = List.fold_left (fun acc ((nm, j, _, _) as x) ->
+                    if nm <> names.(i) || Hashtbl.mem used j then acc
+                    else match acc with Some (_, k, _, _) when k > j -> acc | _ -> Some x) None prev in
+                Option.iter (fun ((nm, j, st, at) as x) -> Hashtbl.replace used j (); moved := (x, (nm, i, st, at)) :: !moved) last
+              done;
+              (* (those not matched: cancelled; the moved ones' tables rekeyed) *)
+              (match List.filter (fun (_, j, _, _) -> not (Hashtbl.mem used j)) prev with
+               | [] -> ()
+               | gone -> cancel_animations n id gone ~now);
+              let take t = List.map (fun ((nm, j, _, _), _) -> let v = Hashtbl.find_opt t (id, nm, j) in Hashtbl.remove t (id, nm, j); v) !moved in
+              let put t vs = List.iter2 (fun (_, (nm, i, _, _)) v -> Option.iter (Hashtbl.replace t (id, nm, i)) v) !moved vs in
+              let ph = take anim_phases and ho = take css_holds and se = take anim_serials in
+              put anim_phases ph; put css_holds ho; put anim_serials se;
+              List.map snd !moved
+            end in
+          let starts = List.mapi (fun i name ->
+              let paused = match Hashtbl.find_opt css_holds (id, name, i) with
+                | Some { h_paused = Some p; _ } -> p
+                | _ -> nth s.a_paused i false in
+              (* (a name with no @keyframes yet starts when its rule comes) *)
+              match List.find_opt (fun (nm, j, _, _) -> nm = name && j = i) prev with
+              | Some _ when not (Hashtbl.mem keyframes name) -> (name, i, now, if paused then Some now else None)
+              | Some (_, _, start, Some at) when not paused -> (name, i, start +. (now -. at), None)
+              | Some (_, _, start, None) when paused -> (name, i, start, Some now)
+              | Some (_, _, start, at) -> (name, i, start, at)
+              | None ->
+                incr anim_serial_n; Hashtbl.replace anim_serials (id, name, i) !anim_serial_n;
+                (name, i, now, if paused then Some now else None)) s.a_names in
+          Hashtbl.replace anim_starts id starts; starts) in
       Mutex.protect anim_lock (fun () ->
-          Hashtbl.replace anim_starts n.id starts; incr anim_state_n;
-          Hashtbl.replace anim_info n.id (List.mapi (fun i name ->
+          incr anim_state_n;
+          Hashtbl.replace anim_info id (List.mapi (fun i name ->
               (name, i, Float.max 0. (nth s.a_durs i 0.), nth s.a_delays i 0., Float.max 0. (nth s.a_iters i 1.),
                nth s.a_dirs i "normal", nth s.a_fills i "none", Css.to_string (nth s.a_timings i [ Tok (Ident "ease") ]))) s.a_names));
       let any_running = ref false and any_waiting = ref false in
@@ -3638,12 +4253,15 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               | _ -> false in
             let p = if reverse then 1. -. local else local in
             (* its events: the phase it was in last *)
-            let key = (n.id, name, i) in
+            let key = (id, name, i) in
             Mutex.protect anim_lock (fun () ->
-                let was = Option.value (Hashtbl.find_opt anim_phases key) ~default:(-1) in
+                let known = Hashtbl.find_opt anim_phases key in
+                let was = Option.value known ~default:(-1) in
+                (* (its phase noted from the first: one in its delay is cancelled too) *)
+                if known = None then Hashtbl.replace anim_phases key phase;
                 if was <> phase then begin
                   Hashtbl.replace anim_phases key phase;
-                  let ev typ t = Queue.push (n, typ, name, t) anim_events in
+                  let ev typ t = Queue.push (n, typ, name, t, pseudo) anim_events in
                   if was = -1 && phase >= 0 then ev "animationstart" (Float.max 0. (-. delay));
                   if phase >= 0 && phase <> max_int && was >= 0 && phase > was then
                     ev "animationiteration" (float phase *. dur);
@@ -3657,9 +4275,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       Mutex.protect anim_lock (fun () ->
           (* (one in its delay too: it begins at the delay's end, whatever
              else the page does) *)
-          if !any_running || !any_waiting then (Hashtbl.replace running n.id n; Hashtbl.replace sampled n.id now)
-          else (Hashtbl.remove running n.id; Hashtbl.remove sampled n.id);
-          if !any_waiting && not !any_running then Hashtbl.replace waiting n.id () else Hashtbl.remove waiting n.id)
+          if !any_running || !any_waiting then (Hashtbl.replace running id n; Hashtbl.replace sampled id now)
+          else (Hashtbl.remove running id; Hashtbl.remove sampled id);
+          if !any_waiting && not !any_running then Hashtbl.replace waiting id () else Hashtbl.remove waiting id)
     end
   (* Web Animations: the scripts' animations, over CSS's (their composite
      order), each at its time now; one whose time moves keeps its element
@@ -3697,6 +4315,8 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (* (none now: what it had, dropped) *)
       Mutex.protect anim_lock (fun () ->
           if Hashtbl.mem trans_seen n.id || Hashtbl.mem trans_running n.id then begin
+            (* (its running ones: cancelled) *)
+            Option.iter (fun l -> cancel_transitions n l ~now:(!clock ())) (Hashtbl.find_opt trans_running n.id);
             Hashtbl.remove trans_seen n.id; Hashtbl.remove trans_running n.id;
             if not (Hashtbl.mem anim_starts n.id) then Hashtbl.remove running n.id;
             anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running
@@ -3706,12 +4326,23 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     let seen = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_seen n.id) ~default:[]) in
     let running0 = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt trans_running n.id) ~default:[]) in
     let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+    (* (CSS Transitions 1: a shorthand's longhands transition, each its
+       own: padding, margin, inset, border-width and border-color as their
+       four sides, in the declarations' place; one with var() kept whole) *)
+    let decls = List.concat_map (fun (d : decl) ->
+        match short_sides d.name with
+        | Some names when not (has_var d.value) ->
+          (match four (parts d.value) with
+           | Some vs -> List.mapi (fun i name -> { d with name; value = vs.(i) }) names
+           | None -> [ d ])
+        | _ -> [ d ]) decls in
     let declared prop = List.fold_left (fun acc (d : decl) -> if d.name = prop then Some d.value else acc) None decls in
     (* each transitioned property: its duration, delay, timing (the last
-       in transition-property naming it, all counting for any) *)
+       in transition-property naming it, all counting for any, a
+       shorthand for its longhands) *)
     let spec_for prop =
       let found = ref None in
-      List.iteri (fun i p -> if p = prop || p = "all" then found := Some i) s.t_props;
+      List.iteri (fun i p -> if p = prop || p = "all" || short_of prop p then found := Some i) s.t_props;
       Option.bind !found (fun i ->
           let dur = nth s.t_durs i 0. and delay = nth s.t_delays i 0. in
           if dur +. Float.max 0. delay <= 0. then None
@@ -3735,15 +4366,63 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           let current = List.find_opt (fun (p, _, _, _, _, _) -> p = prop) running0 in
           (match List.assoc_opt prop seen with
            | Some old when old <> v ->
-             (* a change: from where it shows now *)
+             (* a change: from where it shows now; the one running
+                cancelled, the new one told (transitionrun) *)
              let from = match current with Some r -> value_at r | None -> old in
+             Mutex.protect anim_lock (fun () ->
+                 Option.iter (fun r -> cancel_transitions n [ r ] ~now) current;
+                 Queue.push (n, "transitionrun", prop, Float.max 0. (-. delay), None) anim_events;
+                 (* (no delay, or a negative one: it starts at once, -delay in) *)
+                 if delay <= 0. then begin
+                   Hashtbl.replace trans_begun (n.id, prop) (now +. delay);
+                   Queue.push (n, "transitionstart", prop, Float.min dur (Float.max 0. (-. delay)), None) anim_events
+                 end);
              running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+           | None when current = None ->
+             (* (not remembered: not transitioned until now, set in the
+                same change as the value, el.style.transition then
+                el.style.opacity: from its computed value before the
+                change, if it differs from the new one's, both written
+                alike; a new element has none, no transition) *)
+             let old_style = match prev with
+               | Some ((ps : styles), _, _) ->
+                 (* (one not rendered then, display: none, had no style to start from) *)
+                 (match Hashtbl.find_opt ps.table n.id with Some o when o.display <> None_ && s.display <> None_ -> Some o | _ -> None)
+               | None -> None in
+             (match Option.bind old_style (fun o -> before_value o prop) with
+              | Some from ->
+                let now_v = let t = copy s in apply ctx t parent prop v; before_value t prop in
+                if now_v <> Some from then begin
+                  Mutex.protect anim_lock (fun () ->
+                      Queue.push (n, "transitionrun", prop, Float.max 0. (-. delay), None) anim_events;
+                      if delay <= 0. then begin
+                        Hashtbl.replace trans_begun (n.id, prop) (now +. delay);
+                        Queue.push (n, "transitionstart", prop, Float.min dur (Float.max 0. (-. delay)), None) anim_events
+                      end);
+                  running' := (prop, from, v, now +. delay, dur, timing) :: !running'
+                end
+              | None -> ())
            | _ -> Option.iter (fun r -> running' := r :: !running') current)
         | Some _, None -> ()) props;
+    (* (running ones no longer transitioned, or no longer declared: cancelled) *)
+    (match List.filter (fun (p, _, _, _, _, _) -> not (List.exists (fun (q, _, _, _, _, _) -> q = p) !running')) running0 with
+     | [] -> ()
+     | gone -> Mutex.protect anim_lock (fun () -> cancel_transitions n gone ~now));
+    (* (one past its delay: its start told once, transitionstart) *)
+    let begin_ (prop, _, _, start, dur, _) =
+      if now >= start && Hashtbl.find_opt trans_begun (n.id, prop) <> Some start then begin
+        Hashtbl.replace trans_begun (n.id, prop) start;
+        (* (after a delay: none of it run yet) *)
+        ignore dur;
+        Queue.push (n, "transitionstart", prop, 0., None) anim_events
+      end in
     (* the running ones: their values now; those done, told *)
     let still = List.filter (fun ((prop, _, to_, start, dur, _) as r) ->
+        Mutex.protect anim_lock (fun () -> begin_ r);
         if now >= start +. dur then begin
-          Mutex.protect anim_lock (fun () -> Queue.push (n, "transitionend", prop, dur) anim_events);
+          Mutex.protect anim_lock (fun () ->
+              Queue.push (n, "transitionend", prop, dur, None) anim_events;
+              Hashtbl.remove trans_begun (n.id, prop));
           ignore to_; false
         end else begin
           (* (in its delay: the old value) *)
@@ -3907,6 +4586,63 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       !seen
     end in
   let limit = if total >= !par_min then max 32 (total / (4 * (Par.workers () + 1))) else 0 in
+  (* a visited link's colours: the cascade again, :visited matching
+     instead of :link (its colours only kept, apart); within it, the colour
+     its descendants inherit *)
+  (* the visited colours worked out, by the rules a link matches (both
+     ways) and its parent's colour: links styled alike share them (3000
+     links restyled took a third longer without) *)
+  let vmemo : ((int * int) list * (int * int) list * int * int, _ Smap.t * vis option) Hashtbl.t = Hashtbl.create 16
+  and vmemo_lock = Mutex.create () in
+  let visited_colours ~filter ~ix ~sd ~rules (n : Dom.node) (s : t) (parent : t) ~is_root =
+    let rgbs a = Array.map (fun c -> if Argb.is_none c then -1 else Argb.rgb c) a in
+    if Selector.is_link n && !Nodes.link_visited n then begin
+      (* (the rules matched again: only those :link or :visited sit in;
+         the declarations kept: the colours) *)
+      Domain.DLS.set Nodes.visited_mode true;
+      let again = Fun.protect ~finally:(fun () -> Domain.DLS.set Nodes.visited_mode false)
+          (fun () -> List.filter (fun r -> r.pseudo = None && may_match filter r && Selector.matches r.sel n) ix.linkish) in
+      let ids l = List.sort compare (List.map (fun r -> (r.sheet, r.order)) l) in
+      let key = if sd = [] && Dom.attr n "style" = None then Some (ids rules, ids again, parent.color, parent.color_a) else None in
+      let known = match key with
+        | Some k -> (match Mutex.protect vmemo_lock (fun () -> Hashtbl.find_opt vmemo k) with
+            | Some (c, v) when c == s.custom -> Some v
+            | _ -> None)
+        | None -> None in
+      match known with
+      | Some v -> s.vis <- v
+      | None ->
+        let colour (d : Css.decl) =
+          d.name = "color" || d.name = "background" || d.name = "background-color"
+          || (String.starts_with ~prefix:"border" d.name
+              && not (List.exists (fun x -> String.ends_with ~suffix:x d.name) [ "-radius"; "-width"; "-style"; "-collapse"; "-spacing" ])
+              && not (String.starts_with ~prefix:"border-image" d.name)) in
+        let colours rules = List.filter colour (sd @ decls_of ix n rules) in
+        (* (each property's last declaration: the one that wins) *)
+        let winners ds =
+          let rec go seen acc = function
+            | [] -> acc
+            | (d : Css.decl) :: r -> if List.mem d.name seen then go seen acc r else go (d.name :: seen) (d :: acc) r in
+          go [] [] (List.rev ds) in
+        let vds = colours (List.filter (fun r -> not (List.memq r ix.linkish)) rules @ again) in
+        let same = try List.for_all2 ( == ) (winners vds) (winners (colours rules)) with Invalid_argument _ -> false in
+        let v =
+          if same then None
+          else begin
+            (* (its own style the base, its colours as its parent's: only
+               they are cascaded again) *)
+            let base = copy s in
+            base.color <- parent.color; base.color_a <- parent.color_a; base.background <- Argb.transparent;
+            Array.fill base.border_color 0 4 Argb.none;
+            let v = cascade ~base ~is_root parent vds in
+            Some { v_color = v.color; v_bg = Argb.rgb v.background; v_border = rgbs v.border_color }
+          end in
+        Option.iter (fun k -> Mutex.protect vmemo_lock (fun () -> Hashtbl.replace vmemo k (s.custom, v))) key;
+        s.vis <- v
+    end else (match parent.vis with
+        | Some pv when s.color = parent.color ->
+          s.vis <- Some { v_color = pv.v_color; v_bg = Argb.rgb s.background; v_border = rgbs s.border_color }
+        | _ -> ()) in
   let size (n : Dom.node) = Option.value (Hashtbl.find_opt sizes n.id) ~default:max_int in
   let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
@@ -3923,7 +4659,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let sz = size n in
       (match !groups with
        | g :: _ when g.g_stack == !stack && g.g_size + sz <= limit -> g.g_nodes <- n :: g.g_nodes; g.g_size <- g.g_size + sz
-       | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Hashtbl.copy filter;
+       | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Bytes.copy filter;
                           g_marks = !marks; g_depth = !dirty_depth; g_active = !active } :: !groups);
       forked := Some n;
       false
@@ -3939,7 +4675,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let is_target = all_targets <> [] && (
           let keys = ("t:" ^ String.lowercase_ascii (match n.kind with Element { name; _ } -> name | _ -> ""))
                      :: (match Dom.attr n "id" with Some i -> [ "i:" ^ i ] | None -> [])
-                     @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:""))) in
+                     @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:"")))
+                     (* (an attribute's name: a rule's subject [viewbox]) *)
+                     @ List.map (fun (a : Dom.attr) -> "a:" ^ String.lowercase_ascii a.name) (Dom.attrs n) in
           List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t k) keys) all_targets) in
       (* an element :has() may restyle (or a change's targets): its own style again, compared *)
       let is_dirty =
@@ -3952,13 +4690,17 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      let qr = if !profiling then !prof_clock () else 0. in
                      let w0 = if !profiling then Gc.minor_words () else 0. in
                      let parent = List.hd !stack in
-                     let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+                     let sd = scoped_decls n and nix = index_for n in
+                     let rules = matched_rules ~filter nix n in
+                     let decls = sd @ decls_of nix n rules in
                      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
                      (* (blockified as the walk's own cascade is: a flex
                         item's style else differed from its kept one at each
                         recheck, its subtree all made again; YouTube's
                         page, 700 elements, at each change :has() rechecks) *)
                      let fresh = cascade ~item:true ~is_root parent decls in
+                     if in_closed_details n then fresh.display <- None_;
+                     visited_colours ~filter ~ix:nix ~sd ~rules n fresh parent ~is_root;
                      let r = not (same_style old fresh) in
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
@@ -3988,7 +4730,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         Hashtbl.replace table n.id s;
         (match prev with
          | Some (ps, _, _) ->
-           List.iter (fun w -> Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w)))
+           List.iter (fun w ->
+               Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w));
+               (* (its box's style too: an animation's sweep looks there) *)
+               let g = Dom.generated_id n w in
+               Option.iter (Hashtbl.replace table g) (Hashtbl.find_opt ps.table g))
              [ "before"; "after" ]
          | None -> ());
         (match n.parent with Some { kind = Document _; _ } -> root_fs := s.font_size | _ -> ());
@@ -4001,10 +4747,14 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
-      let decls = scoped_decls n @ declarations_for ~filter (index_for n) n in
+      let sd = scoped_decls n and nix = index_for n in
+      let rules = matched_rules ~filter nix n in
+      let decls = sd @ decls_of nix n rules in
       let q1 = if prof then !prof_clock () else 0. in
       let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
       let s = cascade ~node:n ~is_root parent decls in
+      if in_closed_details n then s.display <- None_;
+      visited_colours ~filter ~ix:nix ~sd ~rules n s parent ~is_root;
       (* (in the top layer, a fullscreen element: blockified, contents a
          block's; CSS Position 4) *)
       if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;
@@ -4031,13 +4781,15 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
             | [] -> ()
             | pdecls ->
               (* (a flex or grid container's: its items, blockified) *)
-              let ps = cascade ~item:true ~is_root:false s pdecls in
+              let ps = cascade ~pseudo_of:(n, which) ~item:true ~is_root:false s pdecls in
               match Option.bind ps.content (content_text n) with
               | Some text when ps.display <> None_ ->
                 Hashtbl.replace pseudos (n.id, which) (ps, text);
                 (* (its box's style, here: the layout's domains only read) *)
                 Hashtbl.replace table (Dom.generated_id n which) ps
               | _ -> ()) [ "before"; "after" ];
+      (* (a pseudo-element gone or not shown: its animations end with the
+         sweep below, its style not in the table) *)
       if prof then p_pseudo_t := !p_pseudo_t +. (!prof_clock () -. qp);
       stack := s :: !stack;
       filter_add filter n 1;
@@ -4057,7 +4809,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (enter, leave, kept_n, computed_n, groups, touched) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
   let enter, leave, kept_n, computed_n, groups, touched =
-    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
+    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(new_filter ()) ~marks0:[] ~depth0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
   Nodes.flat_walk ~enter ~leave doc;
@@ -4094,35 +4846,45 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     let rec connected (x : Dom.node) = match x.parent with
       | Some p -> connected p
       | None -> x == doc || (match x.host with Some h -> connected h | None -> false) in
-    let state (n : Dom.node) =
+    (* (k: its id, or its ::before's or ::after's, whose style is under it) *)
+    let state k (n : Dom.node) =
       if not (connected n) then `Gone
-      else match Hashtbl.find_opt table n.id with
+      else match Hashtbl.find_opt table k with
         | Some st when st.display <> None_ -> `Shown
         | Some _ -> `None_itself
         | None -> `Gone in
-    let ended = Hashtbl.fold (fun _ n acc -> match state n with `Shown -> acc | st -> (n, st) :: acc) running [] in
+    let ended = Hashtbl.fold (fun k n acc -> match state k n with `Shown -> acc | st -> (k, n, st) :: acc) running [] in
     if ended <> [] then
       Mutex.protect anim_lock (fun () ->
-          List.iter (fun ((n : Dom.node), st) ->
-              Hashtbl.remove anim_starts n.id; Hashtbl.remove anim_info n.id;
+          List.iter (fun (k, (n : Dom.node), st) ->
+              (* (its animations, its transitions not done: cancelled, CSS
+                 Animations 2 and Transitions 2: their events at it,
+                 out of the document as it may be) *)
+              let now = !clock () in
+              Option.iter (fun l -> cancel_animations n k l ~now) (Hashtbl.find_opt anim_starts k);
+              (match Hashtbl.find_opt trans_running k with
+               | Some l when k >= 0 ->
+                 cancel_transitions n (if st = `Gone then l else List.filter (fun (p, _, _, _, _, _) -> p <> "display") l) ~now
+               | _ -> ());
+              Hashtbl.remove anim_starts k; Hashtbl.remove anim_info k;
               if Hashtbl.length css_holds > 0 then
-                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = n.id then None else Some h) css_holds;
+                Hashtbl.filter_map_inplace (fun (id, _, _) h -> if id = k then None else Some h) css_holds;
               if Hashtbl.length anim_phases > 0 then
-                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = n.id then None else Some v) anim_phases;
-              if st = `Gone then (Hashtbl.remove trans_running n.id; Hashtbl.remove trans_seen n.id)
+                Hashtbl.filter_map_inplace (fun (id, _, _) v -> if id = k then None else Some v) anim_phases;
+              if st = `Gone then (Hashtbl.remove trans_running k; Hashtbl.remove trans_seen k)
               else begin
                 (* (display: none itself: display's own transition alone) *)
                 let keep l = List.filter (fun x -> fst x = "display") l in
                 let keep_r l = List.filter (fun (p, _, _, _, _, _) -> p = "display") l in
-                (match Hashtbl.find_opt trans_seen n.id with
-                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen n.id | l -> Hashtbl.replace trans_seen n.id l)
+                (match Hashtbl.find_opt trans_seen k with
+                 | Some l -> (match keep l with [] -> Hashtbl.remove trans_seen k | l -> Hashtbl.replace trans_seen k l)
                  | None -> ());
-                (match Hashtbl.find_opt trans_running n.id with
-                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running n.id | l -> Hashtbl.replace trans_running n.id l)
+                (match Hashtbl.find_opt trans_running k with
+                 | Some l -> (match keep_r l with [] -> Hashtbl.remove trans_running k | l -> Hashtbl.replace trans_running k l)
                  | None -> ())
               end;
-              if (st = `Gone || not (Hashtbl.mem script_anims n.id)) && not (Hashtbl.mem trans_running n.id) then
-                Hashtbl.remove running n.id) ended;
+              if (st = `Gone || not (Hashtbl.mem script_anims k)) && not (Hashtbl.mem trans_running k) then
+                Hashtbl.remove running k) ended;
           anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running)
   end;
   last_counts := (!kept_n, !computed_n);
@@ -4143,7 +4905,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let full_n = match prev with
     | Some ((ps : styles), _, _) when skip -> ps.full_n
     | _ -> Hashtbl.length table in
-  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n }
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n; vgen }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 
@@ -4204,8 +4966,8 @@ let () = Nodes.forget_also := (fun mine ->
     and drop3 t = Hashtbl.filter_map_inplace (fun (id, _, _) v -> if mine id then None else Some v) t in
     Mutex.protect anim_lock (fun () ->
         drop animating; drop sampled; drop waiting; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
-        drop doc_keyframes; drop3 anim_phases; drop3 css_holds;
-        let events = List.filter (fun ((n : Dom.node), _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
+        drop doc_keyframes; drop3 anim_phases; drop3 css_holds; drop3 anim_serials;
+        let events = List.filter (fun ((n : Dom.node), _, _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
         Queue.clear anim_events; List.iter (fun e -> Queue.push e anim_events) events;
         script_n := Hashtbl.length script_anims;
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
