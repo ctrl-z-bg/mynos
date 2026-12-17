@@ -29,7 +29,7 @@ let source = {js|
     $abortNavigation = privateName("__abortNavigation"), $ac = privateName("__ac"),
     $activation = privateName("__activation"), $adopted = privateName("__adopted"),
     $adoptedChanged = privateName("__adoptedChanged"), $again = privateName("__again"), $all = privateName("__all"),
-    $anchors = privateName("__anchors"), $anim = privateName("__anim"),
+    $anchors = privateName("__anchors"), $applets = privateName("__applets"), $anim = privateName("__anim"),
     $applyPendingRate = privateName("__applyPendingRate"), $args = privateName("__args"),
     $aria = privateName("__aria"), $ariadneActivate = privateName("__ariadneActivate"),
     $ariadneActivateOne = privateName("__ariadneActivateOne"),
@@ -6175,6 +6175,17 @@ let source = {js|
       let get, set = function (v) { this.setAttribute(a, v); };
       switch (kind) {
         case "s": get = function () { const v = this.getAttribute(a); return v === null ? (def ?? "") : v; }; break;
+        // (a [LegacyNullToEmptyString] one: null set as "")
+        case "sn": get = function () { const v = this.getAttribute(a); return v === null ? "" : v; };
+          set = function (v) { this.setAttribute(a, v === null ? "" : v); }; break;
+        // (an unsigned long: the rules for parsing non-negative integers,
+        // 0 to 2147483647, else its default; set past that range, the
+        // default set)
+        case "un": get = function () {
+          const m = /^[\t\n\f\r ]*\+?(\d+)/.exec(this.getAttribute(a) || "");
+          const v = m ? Number(m[1]) : NaN;
+          return v >= 0 && v <= 2147483647 ? v : (def ?? 0);
+        }; set = function (v) { let n = Number(v) >>> 0; if (n > 2147483647) n = def ?? 0; this.setAttribute(a, String(n)); }; break;
         case "u": get = function () {
           const v = this.getAttribute(a);
           if (v === null) return def === "document" ? g.location.href : "";
@@ -10331,6 +10342,69 @@ let source = {js|
        ["HTMLSlotElement", ["SLOT"]], ["HTMLTableCaptionElement", ["CAPTION"]], ["HTMLTableColElement", ["COL", "COLGROUP"]],
        ["HTMLUnknownElement", []]])
     iface(n, tags);
+  // ---- the HTML Standard's obsolete features (16.3), as its IDL still
+  // has them: the obsolete elements' interfaces, and the old attributes
+  // of the others, reflected (their effects, where Ariadne's rendering has
+  // them, its own; a marquee does not move) ----
+  iface("HTMLDirectoryElement", ["DIR"], [["compact", "b"]]);
+  iface("HTMLFontElement", ["FONT"], [["color", "sn"], ["face", "s"], ["size", "s"]]);
+  iface("HTMLFrameSetElement", ["FRAMESET"], [["cols", "s"], ["rows", "s"]]);
+  const frameEl = iface("HTMLFrameElement", ["FRAME"], [["name", "s"], ["scrolling", "s"], ["src", "u"], ["frameBorder", "s", "frameborder"],
+    ["longDesc", "u", "longdesc"], ["noResize", "b", "noresize"], ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]]);
+  // (a frame shows no document here)
+  Object.defineProperties(frameEl.prototype, {
+    contentDocument: { configurable: true, enumerable: true, get() { return null; } },
+    contentWindow: { configurable: true, enumerable: true, get() { return null; } } });
+  const marqueeEl = iface("HTMLMarqueeElement", ["MARQUEE"], [["behavior", "s"], ["bgColor", "s", "bgcolor"], ["direction", "s"],
+    ["height", "s"], ["hspace", "un"], ["scrollAmount", "un", "scrollamount", 6], ["scrollDelay", "un", "scrolldelay", 85],
+    ["trueSpeed", "b", "truespeed"], ["vspace", "un"], ["width", "s"]]);
+  // (loop: its attribute as an integer, -1 for none, 0, or less than -1;
+  // set: -1 or more than 0, else IndexSizeError)
+  Object.defineProperty(marqueeEl.prototype, "loop", { configurable: true, enumerable: true,
+    get() { const v = parseInt(this.getAttribute("loop"), 10); return isNaN(v) || v === 0 || v < -1 ? -1 : v; },
+    set(v) { v = Math.trunc(Number(v)) | 0; if (v !== -1 && v <= 0) throw new g.DOMException("loop: -1 or more than 0", "IndexSizeError"); this.setAttribute("loop", String(v)); } });
+  Object.assign(marqueeEl.prototype, { start() {}, stop() {} });
+  iface("HTMLParamElement", ["PARAM"], [["name", "s"], ["value", "s"], ["type", "s"], ["valueType", "s", "valuetype"]]);
+  const obsoleteAttributes = {
+    HTMLAnchorElement: [["coords", "s"], ["charset", "s"], ["name", "s"], ["rev", "s"], ["shape", "s"]],
+    HTMLAreaElement: [["noHref", "b", "nohref"]],
+    HTMLBodyElement: [["text", "sn"], ["link", "sn"], ["vLink", "sn", "vlink"], ["aLink", "sn", "alink"], ["bgColor", "sn", "bgcolor"], ["background", "s"]],
+    HTMLBRElement: [["clear", "s"]],
+    HTMLTableCaptionElement: [["align", "s"]],
+    HTMLTableColElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["width", "s"]],
+    HTMLDivElement: [["align", "s"]],
+    HTMLDListElement: [["compact", "b"]],
+    HTMLEmbedElement: [["align", "s"], ["name", "s"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLHeadingElement: [["align", "s"]],
+    HTMLHRElement: [["align", "s"], ["color", "s"], ["noShade", "b", "noshade"], ["size", "s"], ["width", "s"]],
+    HTMLHtmlElement: [["version", "s"]],
+    HTMLIFrameElement: [["align", "s"], ["scrolling", "s"], ["frameBorder", "s", "frameborder"], ["longDesc", "u", "longdesc"],
+                        ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]],
+    HTMLImageElement: [["name", "s"], ["lowsrc", "u"], ["align", "s"], ["hspace", "un"], ["vspace", "un"], ["longDesc", "u", "longdesc"], ["border", "sn"]],
+    HTMLInputElement: [["align", "s"], ["useMap", "s", "usemap"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLLegendElement: [["align", "s"]],
+    HTMLLIElement: [["type", "s"]],
+    HTMLLinkElement: [["charset", "s"], ["rev", "s"], ["target", "s"]],
+    HTMLMenuElement: [["compact", "b"]],
+    HTMLMetaElement: [["scheme", "s"]],
+    HTMLObjectElement: [["align", "s"], ["archive", "s"], ["code", "s"], ["declare", "b"], ["hspace", "un"], ["standby", "s"], ["vspace", "un"],
+                        ["codeBase", "u", "codebase"], ["codeType", "s", "codetype"], ["useMap", "s", "usemap"], ["border", "sn"]],
+    HTMLOListElement: [["compact", "b"]],
+    HTMLParagraphElement: [["align", "s"]],
+    HTMLPreElement: [["width", "n"]],
+    HTMLStyleElement: [["type", "s"]],
+    HTMLScriptElement: [["charset", "s"], ["event", "s"], ["htmlFor", "s", "for"]],
+    HTMLTableElement: [["align", "s"], ["border", "s"], ["frame", "s"], ["rules", "s"], ["summary", "s"], ["width", "s"],
+                       ["bgColor", "sn", "bgcolor"], ["cellPadding", "sn", "cellpadding"], ["cellSpacing", "sn", "cellspacing"]],
+    HTMLTableSectionElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"]],
+    HTMLTableCellElement: [["align", "s"], ["axis", "s"], ["height", "s"], ["width", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"],
+                           ["noWrap", "b", "nowrap"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLTableRowElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLUListElement: [["compact", "b"], ["type", "s"]],
+  };
+  // (those an interface has already, as its own, kept)
+  for (const [n, spec] of Object.entries(obsoleteAttributes))
+    if (ifaces[n]) reflect(ifaces[n], spec.filter(([p]) => !Object.getOwnPropertyDescriptor(ifaces[n].prototype, p)));
   // another frame's window (each frame is a context of its own): what a
   // cross-origin window offers, postMessage (the data as JSON: the
   // structured clone's plain values); Ariadne carries it
@@ -12375,7 +12449,15 @@ let source = {js|
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     anchors: { configurable: true, get() { return this[$anchors] || (this[$anchors] = liveList(HTMLCollection, () => D("queryAll", this[$h], "a[name]"))); } },
+    // (none: no applets here; the same collection each time)
+    applets: { configurable: true, get() { return this[$applets] || (this[$applets] = liveList(HTMLCollection, () => [])); } },
   });
+  // the obsolete colours (the HTML Standard's 16.3.4): the body element's
+  // attributes (a frameset's or none: "", nothing set)
+  for (const [prop, a] of [["fgColor", "text"], ["linkColor", "link"], ["vlinkColor", "vlink"], ["alinkColor", "alink"], ["bgColor", "bgcolor"]])
+    Object.defineProperty(Document.prototype, prop, { configurable: true, enumerable: true,
+      get() { const b = this.body; return b && b.localName === "body" ? (b.getAttribute(a) ?? "") : ""; },
+      set(v) { const b = this.body; if (b && b.localName === "body") b.setAttribute(a, v === null ? "" : v); } });
   Object.assign(Document.prototype, {
     elementFromPoint(x, y) { return one(D("elementAt", String(Math.round(+x || 0)), String(Math.round(+y || 0)))); },
     elementsFromPoint(x, y) {
