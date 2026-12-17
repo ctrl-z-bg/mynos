@@ -963,6 +963,37 @@ block veil_se
 ................................
 ................................
 
+; Daedalus's shell (art/stores.py)
+block shell inset 3
+................................
+................................
+................................
+................................
+................................
+................................
+................................
+............XXXXXX..............
+..........XX------XX............
+.........X--XXXXXX--X...........
+........X--X------X--X..........
+........X-X--XXXX--X-XX.........
+........X-X-X----X-X--XX........
+.........X-X-XX--X-X---XX.......
+..........X--XX-X--X-----X......
+...........XX--XX-X--XXXX.......
+...........XXXXXXXXXXXX.........
+..........XX----------XX........
+...........XXXXXXXXXXXX.........
+.............XX----XX...........
+.............XX----XX...........
+..............XXXXXX............
+............XXXXXXXXXX..........
+...........XX--------XX.........
+............XXXXXXXXXX..........
+................................
+................................
+................................
+
 block fresco_tl face ashlar left
 ----------------
 -XXXXXXXXXXXXXXX
@@ -1185,6 +1216,63 @@ block dancer_hoof face ashlar left
 -XX--XXXXXX--XX-
 -XX-XXXXXXXX-XX-
 -XXXXXXXXXXXXXX-
+-XXXXXXXXXXXXXX-
+----------------
+
+; the storeroom's seals, on the north wall above its jars (art/stores.py)
+block seal_0 face ashlar left
+----------------
+-XXXXXXXXXXXXXX-
+-XX--XXXXXX--XX-
+-XX--XXXXXX--XX-
+-XXXX--XX--XXXX-
+-XXXX--XX--XXXX-
+-XXXX--XX--XXXX-
+-XXXX--XX--XXXX-
+-XX--XXXXXX--XX-
+-XX--XXXXXX--XX-
+-XXXXXXXXXXXXXX-
+----------------
+
+block seal_1 face ashlar left
+----------------
+-XXXXXXXXXXXXXX-
+-XX----------XX-
+-XX----------XX-
+-XX--XXXXXX--XX-
+-XX--XXXXXX--XX-
+-XX--XXXXXX--XX-
+-XX--XXXXXX--XX-
+-XX----------XX-
+-XX----------XX-
+-XXXXXXXXXXXXXX-
+----------------
+
+block seal_2 face ashlar left
+----------------
+-XXXXXXXXXXXXXX-
+-XXXXXX--XXXXXX-
+-XXXXXX--XXXXXX-
+-XXXX------XXXX-
+-XXXX------XXXX-
+-XX--XX--XX--XX-
+-XX--XX--XX--XX-
+-XXXXXX--XXXXXX-
+-XXXXXX--XXXXXX-
+-XXXXXXXXXXXXXX-
+----------------
+
+block seal_3 face ashlar left
+----------------
+-XXXXXXXXXXXXXX-
+-XX--XX--XX--XX-
+-XX--XX--XX--XX-
+-XX--XX--XX--XX-
+-XX--XX--XX--XX-
+-XX----------XX-
+-XX----------XX-
+-XXXXXX--XXXXXX-
+-XXXXXX--XXXXXX-
 -XXXXXXXXXXXXXX-
 ----------------
 

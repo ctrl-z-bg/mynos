@@ -1,0 +1,122 @@
+# stores.py: the storeroom and Daedalus's shell (mynos-4zav.71, the owner's
+# choice, 2026-12-18; all mine): the storeroom's seals, one above each of
+# its four great jars (the palace's pithos), painted on the north wall as
+# the dancers are (a dark frame, the clay, the seal pressed in, twice its
+# size); a spiral shell on a stand; a scribe's clay tablet (an object);
+# the HUD's icons (a tile each): the tablet with each seal, clay red; the
+# honey, gold.
+# Writes its blocks (blocks.txt: the shell before the painted ones, after
+# the veils; the seals last, after the dancers),
+# its object (objects.txt: tablet) and knossos/seals.txt (tiles, 8 x 8):
+#   python3 art/stores.py
+import os
+here = os.path.dirname(os.path.abspath(__file__)); kn = os.path.dirname(here)
+# the seals, 5 across and 4 down (X: pressed in, dark on the jar)
+SEALS = [["X...X", ".X.X.", ".X.X.", "X...X"],      # two strokes crossed
+         ["XXXXX", "X...X", "X...X", "XXXXX"],      # a frame
+         ["..X..", ".XXX.", "X.X.X", "..X.."],      # a sprig
+         ["X.X.X", "X.X.X", "XXXXX", "..X.."]]      # a trident
+def block(name):
+    rows, on = [], False
+    for l in open(os.path.join(kn, 'blocks.txt')):
+        t = l.rstrip('\n')
+        if t.startswith('block '): on = t.split()[1] == name; continue
+        if on:
+            if not t.strip(): break
+            rows.append(t)
+    return rows
+def seal_panel(k):
+    g = [['-'] * 16 for _ in range(12)]
+    for y in range(1, 11):
+        for x in range(1, 15): g[y][x] = 'X'
+    for y, r in enumerate(SEALS[k]):
+        for x, c in enumerate(r):
+            if c == 'X':
+                for dy in (0, 1):
+                    for dx in (0, 1): g[2 + 2 * y + dy][3 + 2 * x + dx] = '-'
+    return [''.join(r) for r in g]
+SHELL = [
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "................................",
+    "............XXXXXX..............",
+    "..........XX------XX............",
+    ".........X--XXXXXX--X...........",
+    "........X--X------X--X..........",
+    "........X-X--XXXX--X-XX.........",
+    "........X-X-X----X-X--XX........",
+    ".........X-X-XX--X-X---XX.......",
+    "..........X--XX-X--X-----X......",
+    "...........XX--XX-X--XXXX.......",
+    "...........XXXXXXXXXXXX.........",
+    "..........XX----------XX........",
+    "...........XXXXXXXXXXXX.........",
+    ".............XX----XX...........",
+    ".............XX----XX...........",
+    "..............XXXXXX............",
+    "............XXXXXXXXXX..........",
+    "...........XX--------XX.........",
+    "............XXXXXXXXXX..........",
+    "................................",
+    "................................",
+    "................................",
+]
+TABLET = ["..XXXXXXXXXX..",
+          ".X----------X.",
+          "X--X-X--XX--XX",
+          "X-----------X.",
+          "X--XX-X-X---X.",
+          ".XXXXXXXXXXXX."]
+# the HUD's icons, one tile each (8 x 8): the tablet, a clay frame round
+# its seal at the jars' size; the honey, a small jar
+def icon_tablet(k, c='R'):
+    g = [['.'] * 8 for _ in range(8)]
+    for x in range(1, 7): g[0][x] = g[7][x] = c
+    for y in range(1, 7): g[y][0] = g[y][7] = c
+    for y, r in enumerate(SEALS[k]):
+        for x, ch in enumerate(r):
+            if ch == 'X': g[2 + y][1 + x] = c
+    return g
+def icon_honey(c='Y'):
+    rows = ["..YYYY..",
+            ".Y....Y.",
+            "..YYYY..",
+            ".YYYYYY.",
+            "YYYYYYYY",
+            "YYYYYYYY",
+            ".YYYYYY.",
+            "..YYYY.."]
+    return [list(r.replace('Y', c)) for r in rows]
+def main():
+    shell = '\n'.join(['block shell inset 3'] + SHELL + ['']) + '\n'
+    seals = '\n'.join(sum([['block seal_%d face ashlar left' % k] + seal_panel(k) + [''] for k in range(4)], [])) + '\n'
+    p = os.path.join(kn, 'blocks.txt'); s = open(p).read()
+    head = "; Daedalus's shell (art/stores.py)\n"
+    old = "; the storeroom's jars and Daedalus's shell (art/stores.py)\n"
+    if old in s: head_at = old
+    elif head in s: head_at = head
+    else: head_at = None
+    j = s.index('block fresco_tl face ashlar left')
+    if head_at: s = s[:s.index(head_at)] + head + shell + s[j:]
+    else: s = s[:j] + head + shell + s[j:]
+    tail = "; the storeroom's seals, on the north wall above its jars (art/stores.py)\n"
+    if tail in s: s = s[:s.index(tail)]
+    s = s.rstrip('\n') + '\n\n' + tail + seals
+    open(p, 'w').write(s)
+    p = os.path.join(kn, 'objects.txt'); s = open(p).read()
+    obj = "; a scribe's clay tablet on the floor (art/stores.py)\nobject tablet foot 8\n" + '\n'.join(TABLET) + '\n'
+    if 'object tablet foot 8' in s:
+        i = s.index("; a scribe's clay tablet on the floor"); j = s.find('\n\n', i)
+        j = len(s) if j < 0 else j + 1
+        s = s[:i] + obj + s[j:]
+    else:
+        s = s.rstrip('\n') + '\n\n' + obj
+    open(p, 'w').write(s)
+    icons = [icon_tablet(k) for k in range(4)] + [icon_honey()]
+    with open(os.path.join(kn, 'seals.txt'), 'w') as f:
+        for y in range(8): f.write(' '.join(''.join(ic[y]) for ic in icons) + '\n')
+main()

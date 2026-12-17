@@ -108,6 +108,12 @@ MSGS = [
     ('M_RING', [['THE RING OF MINOS!', 'THE KING CAST IT AWAY. THE WATER KEPT IT']]),
     ('M_DROWN', [['NO BREATH LEFT.', 'THE WATER CASTS HIM UP']]),
     ('M_SHRINE', [['AN ALTAR, WET WITH SEA SPRAY.', 'NOTHING LIES ON IT']]),
+    ('M_STORE', [['THE STOREROOMS.', 'GREAT JARS, EACH UNDER ITS SEAL']]),
+    ('M_TABLET', [["A SCRIBE'S TABLET:", 'A SEAL, AND THE SIGN FOR HONEY']]),
+    ('M_HONEY', [['HONEY!', 'STILL SWEET UNDER ITS SEAL']]),
+    ('M_STING', [['A SCORPION,', 'ASLEEP IN THE DARK OF THE JAR']]),
+    ('M_SHELL', [['A SPIRAL SHELL.', 'MINOS ONCE ASKED WHO COULD THREAD IT']]),
+    ('M_THREADED', [['AN ANT, A THREAD, HONEY:', "DAEDALUS'S ANSWER, AND HIS SPOOL"]]),
 ]
 
 def lay(parts):
@@ -188,7 +194,9 @@ def main():
          "# (a pool: its first, NAME_N how many); each its lines in the corner,",
          "# right-aligned, the last on row 23 (its letters ASCII, a line's last +",
          "# 128; packed in byte pairs, MP_T, unpacked into ml_buf as it is shown);",
-         "# its colour msg_attr's (bright white, else); all in bank 0,",
+         "# its colour msg_attr's (bright white, else); the packed text and its",
+         "# lengths in bank 1 (data 1: bank 0 full, mynos-4zav.71), a message's",
+         "# bytes copied out by msg_bytes (in the home, paging it in); the rest in bank 0,",
          "# with show_msg that writes them (dark: msg_tick reveals them a letter at",
          "# a time)", ""]
     k = 1
@@ -196,12 +204,14 @@ def main():
         o.append('const %s = %d' % (name, k))
         if n > 1: o.append('const %s_N = %d' % (name, n))
         k += n
-    def table(nm, ty, vs):
+    def table(nm, ty, vs, where='bank 0'):
         rows = [', '.join(map(str, vs[i:i + 24])) for i in range(0, len(vs), 24)]
-        o.append('const %s: rom %s[] = [%s] bank 0' % (nm, ty, (',\n    ').join(rows)))
+        o.append('const %s: rom %s[] = [%s] %s' % (nm, ty, (',\n    ').join(rows), where))
     o.append('const MP_N = %d                           # MP_TERM\'s letters' % len(terms))
-    table('MP_L', 'u8', [len(q) for q in seqs])
-    table('MP_T', 'u8', [c for q in seqs for c in q])
+    table('MP_L', 'u8', [len(q) for q in seqs], 'data 1')
+    table('MP_T', 'u8', [c for q in seqs for c in q], 'data 1')
+    o.append('var mp_buf: u8[%d]                        # the message\'s packed bytes, copied from bank 1' % max(len(q) for q in seqs))
+    o.append('var mp_n: u8 = 0                          # how many')
     table('MP_TERM', 'u8', terms)
     table('MP_PAIR', 'u8', [h for pr in pairs for h in pr])
     o.append('var ml_buf: u8[%d]                        # the message shown, unpacked' % MAXLEN)
@@ -215,13 +225,25 @@ def main():
     o.append('    return n')
     o.append('')
     o.append('# message msg unpacked into ml_buf: its letters (m_len), its first row')
-    o.append('# (m_row: a row a line, the last 23)')
+    o.append('# (m_row: a row a line, the last 23): its packed bytes copied to mp_buf')
+    o.append('# (msg_bytes), unpacked from there')
+    o.append('# message msg\'s packed bytes into mp_buf (B: how many); in the home, bank')
+    o.append('# 1 paged in meanwhile (zt_map: rv_bank kept for the interrupt), the bank')
+    o.append('# it found put back')
+    o.append('proc msg_bytes():')
+    o.append('    asm:')
+    for l in ['ld a,(rv_bank)', 'push af', 'ld a,1', 'call zt_map',
+              'ld a,{msg}', 'ld b,a', 'ld hl,{&MP_T}', 'ld de,{&MP_L}',
+              '.skip:', 'dec b', 'jr z,.found', 'ld a,(de)', 'inc de', 'add a,l', 'ld l,a', 'jr nc,.skip', 'inc h', 'jr .skip',
+              '.found:', 'ld a,(de)', 'ld ({&mp_n}),a', 'ld c,a', 'ld b,0', 'ld de,{&mp_buf}', 'ldir',
+              'pop af', 'jp zt_map']:
+        o.append('        ' + l)
+    o.append('')
     o.append('proc msg_find() bank 0:')
     o.append('    m_row = 24')
+    o.append('    msg_bytes()')
     o.append('    asm:')
-    for l in ['ld a,{msg}', 'ld b,a', 'ld hl,{&MP_T}', 'ld de,{&MP_L}',
-              '.skip:', 'dec b', 'jr z,.found', 'ld a,(de)', 'inc de', 'add a,l', 'ld l,a', 'jr nc,.skip', 'inc h', 'jr .skip',
-              '.found:', 'ld a,(de)', 'ld b,a', 'ld de,{&ml_buf}',
+    for l in ['ld a,{mp_n}', 'ld b,a', 'ld hl,{&mp_buf}', 'ld de,{&ml_buf}',
               '.next:', 'ld a,(hl)', 'inc hl', 'push hl', 'push bc', 'call .one', 'pop bc', 'pop hl', 'djnz .next',
               'ex de,hl', 'ld de,{&ml_buf}', 'or a', 'sbc hl,de', 'ld a,l', 'ld {m_len},a', 'ret',
               # A: a letter's number or a pair's: its letters at DE on

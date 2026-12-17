@@ -116,18 +116,18 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# frames: 838
+# frames: 848
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 258:g_st_x:50
-# poke: 258:g_st_y:50
-# poke: 258:g_st_z:8
-# poke: 258:g_st_on:1
-# poke: 258:rv_seed:1
-# poke: 258:rv_seed+1:1
-# input: 60:SPACE 66: 338:RIGHT 778:
+# poke: 268:g_st_x:50
+# poke: 268:g_st_y:50
+# poke: 268:g_st_z:8
+# poke: 268:g_st_on:1
+# poke: 268:rv_seed:1
+# poke: 268:rv_seed+1:1
+# input: 60:SPACE 66: 348:RIGHT 788:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -163,12 +163,12 @@
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
-# frames: 838
+# frames: 848
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 254:g_spool:1
-# input: 60:SPACE 66: 80:UP 738:
+# poke: 264:g_spool:1
+# input: 60:SPACE 66: 90:UP 748:
 # expect peek: g_spool 0
 # expect peek: g_short 1
 # expect peek: g_room 111
@@ -182,7 +182,7 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:15
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 33
+# expect peek: zi_rbuf+102 34
 # expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
@@ -321,12 +321,12 @@
 # Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
 # GIVES YOU ARIADNE'S CROWN"; back in the room, it is all lit (g_lr 0),
 # the crown's sign under the lives.
-# frames: 470
+# frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# input: 60:SPACE 66: 280:UP 330: 400:SPACE 406:
+# input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
 # expect peek: g_lr 4
 # expect peek: g_has_crown 1
@@ -335,13 +335,13 @@
 # The same maiden met with the spool spent (poked to 0): "SHE HOLDS
 # ARIADNE'S CROWN, BUT KNOWS NO WAY BACK" (M_KEEP, 72); no crown, she
 # stays, the room still dark.
-# frames: 470
+# frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 270:g_spool:0
-# input: 60:SPACE 66: 280:UP 330: 400:SPACE 406:
+# poke: 280:g_spool:0
+# input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
 # expect peek: g_cap_m 72
 # expect no peek: g_has_crown 1
@@ -396,12 +396,12 @@
 # Room 88 (seed 1782's, the Minotaur in 35): the pool (M_POOL, 75).
 # Theseus walks up into it: the drowned hall's first section, his breath
 # 40 seconds.
-# frames: 330
+# frames: 340
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
-# input: 60:SPACE 66: 280:UP 304:
+# input: 60:SPACE 66: 290:UP 314:
 # expect peek: g_msg 75
 # expect peek: g_diving 1
 # expect peek: g_air 40
@@ -410,27 +410,27 @@
 # Minos's ring put in the first section, on the cell he sinks onto (poked
 # after the labyrinth's): taken, "THE RING OF MINOS! THE KING CAST IT AWAY.
 # THE WATER KEPT IT" (M_RING, 76).
-# frames: 430
+# frames: 440
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
-# poke: 270:g_ring_sec:0
-# poke: 270:g_ring_x:3
-# poke: 270:g_ring_y:3
-# input: 60:SPACE 66: 280:UP 304:
+# poke: 280:g_ring_sec:0
+# poke: 280:g_ring_x:3
+# poke: 280:g_ring_y:3
+# input: 60:SPACE 66: 290:UP 314:
 # expect peek: g_has_ring 1
 # expect peek: g_msg 76
 # scenario: drown
 # His breath run out (poked to its last second): a life, and the water
 # casts him up in the pool's room, "NO BREATH LEFT." (M_DROWN, 77).
-# frames: 400
+# frames: 410
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
-# poke: 340:g_air:1
-# input: 60:SPACE 66: 280:UP 304:
+# poke: 350:g_air:1
+# input: 60:SPACE 66: 290:UP 314:
 # expect peek: g_lives 2
 # expect peek: g_msg 77
 # expect no peek: g_lives 1
@@ -438,25 +438,25 @@
 # SPACE held in the first section: he rises as long as it is, to its top:
 # out in the pool's room, his pace on land again (the one kept while he
 # dived, poked to 5 there: seen only once he is out).
-# frames: 450
+# frames: 460
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
-# poke: 320:g_dry:5
-# input: 60:SPACE 66: 280:UP 304: 330:SPACE 440:
+# poke: 330:g_dry:5
+# input: 60:SPACE 66: 290:UP 314: 340:SPACE 450:
 # expect peek: f_Hero_wz 45
 # expect peek: g_swift 5
 # expect no peek: g_lives 2
 # scenario: cross
 # Swum east into the veil (strokes on the way): through it, the next
 # section (1).
-# frames: 490
+# frames: 500
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
-# input: 60:SPACE 66: 280:UP 304: 310:RIGHT 320:SPACE+RIGHT 330:RIGHT 360:SPACE+RIGHT 370:RIGHT 480:
+# input: 60:SPACE 66: 290:UP 314: 320:RIGHT 330:SPACE+RIGHT 340:RIGHT 370:SPACE+RIGHT 380:RIGHT 490:
 # expect peek: g_sec 1
 # scenario: altar
 # The pool room's altar, in its far corner: Theseus beside it with the
@@ -473,6 +473,66 @@
 # input: 60:SPACE 66: 350:SPACE 356:
 # expect peek: g_ring_set 1
 # expect scene: Poseidon
+# scenario: tablet
+# Room 79 (seed 1782's, the Minotaur in 35): the scribe's clay tablet in
+# its middle (mynos-4zav.71); Theseus walks onto it: taken, "A SCRIBE'S
+# TABLET: A SEAL, AND THE SIGN FOR HONEY" (M_TABLET, 80), its seal in the
+# HUD.
+# frames: 360
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:79
+# input: 60:SPACE 66: 280:UP 340:
+# expect peek: g_has_tablet 1
+# expect peek: g_msg 80
+# scenario: honey
+# Room 84: the storeroom, "THE STOREROOMS. GREAT JARS, EACH UNDER ITS
+# SEAL" (M_STORE, 79), four jars along its north wall, the honey in the
+# westmost (the seed's). Theseus before it, SPACE: "HONEY! STILL SWEET
+# UNDER ITS SEAL" (M_HONEY, 81).
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:84
+# poke: 330:f_Hero_wx:10
+# poke: 330:f_Hero_wy:33
+# input: 60:SPACE 66: 350:SPACE 356:
+# expect peek: g_msg 79
+# expect peek: g_has_honey 1
+# expect peek: g_msg 81
+# scenario: sting
+# The jar beside it searched: "A SCORPION, ASLEEP IN THE DARK OF THE JAR"
+# (M_STING, 82); a life, once the words are out and he has stood a while.
+# frames: 560
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:84
+# poke: 330:f_Hero_wx:40
+# poke: 330:f_Hero_wy:33
+# input: 60:SPACE 66: 350:SPACE 356:
+# expect peek: g_msg 82
+# expect peek: g_lives 2
+# expect no peek: g_has_honey 1
+# scenario: shell
+# Room 73: Daedalus's shell, "A SPIRAL SHELL. MINOS ONCE ASKED WHO COULD
+# THREAD IT" (M_SHELL, 83). Theseus beside it with the honey (poked), SPACE:
+# "AN ANT, A THREAD, HONEY: DAEDALUS'S ANSWER, AND HIS SPOOL" (M_THREADED,
+# 84), the spool 6 rooms longer (50 to 56).
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:73
+# poke: 330:f_Hero_wx:33
+# poke: 330:f_Hero_wy:49
+# poke: 330:g_has_honey:1
+# input: 60:SPACE 66: 350:SPACE 356:
+# expect peek: g_msg 83
+# expect peek: g_threaded 1
+# expect peek: g_spool 56
 # scenario: idol
 # Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
@@ -870,6 +930,7 @@ const POOLC = 0x0E                          # the pool's water in its room: the 
 const TOPZ = 44                             # the hall's roof (he swims no higher; its walls 36 high); the first's surface
 var dance_on: u8 = 255                      # the tile he stands on (255: none)
 const SPOOL_GIFT = 3                        # a captive's spool left to Theseus: its rooms of thread
+const SHELL_GIFT = 6                        # Daedalus's spool, the shell threaded (the owner's: twice a captive's)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
@@ -1018,6 +1079,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
                 if scroll_room[k] == r and scrolls_got & BIT[k] == 0: scr = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
         if r == pool_room and ring_set: palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
+        if r == tab_room and not has_tablet: palace.place(3, tablet, SCX, SCX, 0)
         # its scroll, if not found: in its middle
         if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
         # its captive, if not gone home (mynos-4zav.67): standing there
@@ -1043,6 +1105,8 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         elif first and has_fresco(r): m = M_FRESCO
         elif first and r == dance_room: m = M_FLOOR
         elif first and r == pool_room: m = M_POOL
+        elif first and r == store_room: m = M_STORE
+        elif first and r == shell_room: m = M_SHELL
         elif first and lever_in(r) != 255: m = M_MECHANISM
         elif first and r == altar_room: m = M_ALTAR
         elif far() <= 2 and r != OUTSIDE and msg == 0: m = M_NEAR
@@ -1354,10 +1418,30 @@ proc hud() bank 4:
             if CADU[k] != 0: tile k % 3, 3 + k // 3, CADU[k]
     if has_crown:
         for k in 0 .. 6: tile 29 + k % 3, 3 + k // 3, CROWN[k]
+    seal_hud()
     icon(27, icons.head)
     color cyan on black
     number 30, 1, lives digits 1
     color white on black
+
+# the scribe's tablet (mynos-4zav.71) in its room: Theseus on it, taken
+proc tablet_on() bank 0:
+    if not has_tablet and hero.wz < 8 and on(SCX, SCX, 8):
+        has_tablet = true
+        palace.hide(3)
+        hud()
+        found()
+        say(M_TABLET)
+
+# the tablet, its seal, till the honey is found; the honey till the shell
+# is threaded (top right, under the crown)
+proc seal_hud() bank 0:
+    let st: u8 = 0
+    if has_honey:
+        if not threaded: st = seals.honey
+    elif has_tablet: st = seals.s0 + honey_k
+    if st != 0: tile 31, 5, st
+    else: text 31, 5, " "
 
 proc air_hud() bank 4:
     color white on black
@@ -1372,6 +1456,9 @@ proc new_game() bank 0:
     has_idol = false
     has_crown = false
     has_ring = false
+    has_tablet = false
+    has_honey = false
+    threaded = false
     ring_set = false
     cap_freed = 0
     at_cap = false
@@ -1402,9 +1489,10 @@ proc title_text() bank 0:
     text center 20, "SPACE JUMPS AND FIGHTS"
     credits()
 
-# the credits, bottom right, white (as PRESS SPACE after them) (in the
-# home: banks 0 and 4 full; the font: capitals)
-proc credits():
+# the credits, bottom right, white (as PRESS SPACE after them) (in bank
+# 0, with the title screens that call it, since the messages' text went to
+# bank 1; the font: capitals)
+proc credits() bank 0:
     music volume 12 channel 2               # (the title's mix, its other half: bank 0 full)
     color white on black
     text 15, 23, "BY THE MYNOS TEAM"
@@ -1737,6 +1825,9 @@ const AIR = 40                              # his breath: seconds under water
 var air: u8 = AIR
 var air_t: u16 = 0                          # (ticks) the last second counted
 var has_ring: bool = false                  # Minos's ring brought up from the drowned hall
+var has_tablet: bool = false                # the scribe's tablet found (mynos-4zav.71): the honey's seal shown
+var has_honey: bool = false                 # the honey taken from its jar
+var threaded: bool = false                  # Daedalus's shell threaded: his spool's thread Theseus's
 var ring_set: bool = false                  # set on the pool room's altar: Poseidon shows where the captives wait
 proc dive() bank 0:
     diving = true
@@ -1922,6 +2013,7 @@ proc pose() bank 0:
 scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
         icons.load()
+        seals.load()
         cadu.load()
         crown.load()
         scrolls.load()
@@ -1990,7 +2082,7 @@ proc step() -> bool bank 4:
     if dying != 0:
         if m_shown >= m_len:                # (counted once his message is out)
             dying -= 1
-            if msg != M_SPIKES: palace.hide(4)  # (down the pit)
+            if msg != M_SPIKES and msg != M_STING: palace.hide(4)  # (down the pit; stung, he stays)
         if dying == 0: fallen()
         return true
     if room == OUTSIDE:
@@ -2055,6 +2147,8 @@ proc step() -> bool bank 4:
             found()
             if axes == LABS: say(M_AXES)
             else: say(M_AXE)
+    # the scribe's tablet: Theseus's box on it
+    if room == tab_room: tablet_on()
     # a scroll: Theseus's box on it
     if scr != 255:
         if on(SCX, SCX, 8) and hero.wz < 8:
@@ -2137,6 +2231,7 @@ proc fallen() bank 0:
 scene Escape music escape_m bank 4:
     enter:
         icons.load()
+        seals.load()
         cadu.load()
         crown.load()
         scrolls.load()
@@ -2450,6 +2545,32 @@ proc seek() -> bool bank 0:
     if escaping: return false
     # the pool room's altar (the owner's): the ring set on it, Poseidon's
     # help: where the captives wait (again each time after)
+    # the storeroom's jars (mynos-4zav.71): the honey in one, a scorpion
+    # in the others (a life); Daedalus's shell: threaded with the honey (an
+    # ant, a thread, the honey at its far end), his spool given
+    if room == store_room:
+        for k in 0 .. 4:
+            if by(QUART[k], 1):
+                if k != honey_k:
+                    say(M_STING)
+                    sound scream priority 3
+                    dying = DYING
+                elif not has_honey:
+                    has_honey = true
+                    hud()
+                    found()
+                    say(M_HONEY)
+                else: say(M_EMPTY)
+                return true
+    if room == shell_room and by(2, 2):
+        if has_honey and not threaded:
+            threaded = true
+            spool = 99 if spool > 99 - SHELL_GIFT else spool + SHELL_GIFT
+            hud()
+            found()
+            say(M_THREADED)
+        else: say(M_SHELL)
+        return true
     if room == pool_room and by(PALT, PALT):
         if not has_ring and not ring_set:
             say(M_SHRINE)
@@ -2510,7 +2631,7 @@ var face_p: u16                             # (the sign's face, painted there)
 # (the 16 x 12 face: two rooms a byte, a line between rows): the lever's
 # room filled, the gate's an arch, the others a dot (palace.face: drawn
 # as the room is)
-proc paint_sign(k: u8):
+proc paint_sign(k: u8) bank 0:
     pa = lock_room[k]
     pl = lever_room[k]
     face_p = palace.face_at(SIGN_N if gate_of[pa] & 0x40 != 0 else SIGN_W)
@@ -2636,7 +2757,7 @@ proc paint_sign(k: u8):
 # between): black stones (one of three by the room's number), the gate's
 # room its gate, the lever's its horn; a wave across or down for each way
 # there is between them (cell[]'s doors)
-proc draw_plan():
+proc draw_plan() bank 0:
     asm:
         di
         ld d,2
@@ -2949,6 +3070,7 @@ screen Poseidon music mystery_m bank 4:
         plan_a.load()
         plan_b.load()
         icons.load()
+        seals.load()
         pmap(icons.head)
     color white on black
     text center 21, "THE SEA GOD TAKES THE RING"

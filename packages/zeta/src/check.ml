@@ -5510,6 +5510,12 @@ let check (decls : Syntax.decl list) : game =
               check_bank line ("const " ^ n) b;
               banked := (b, s.label) :: !banked
             | None -> ());
+           (match Hashtbl.find_opt Syntax.const_data n with
+            | Some (b, _) ->
+              if !build_target <> "zx128" then err line "const %s … data %d: the 128K's" n b;
+              if not (List.mem b [ 1; 3; 6 ]) then err line "const %s … data %d: the 128K's data banks are 1, 3, 6" n b;
+              banked := (b, s.label) :: !banked
+            | None -> ());
            ignore v
          | ct -> Hashtbl.replace const_types n ct; define n (GConst (v, ref None, ref false)) line)
       | Const _ -> err line "a typed const is one name and one value"
