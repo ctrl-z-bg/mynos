@@ -3697,9 +3697,6 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
               let now = Dom.attr e name in
               (* (a presentational hint's: its subtree) *)
               if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
-              (* (the focus read in a :has(): the element whose state
-                 changed a root, the :has()s' anchors rechecked below) *)
-              if (name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has" then Hashtbl.replace roots e.id e;
               (* (:hover in a :has(): the topmost flipped element of
                  its chain restyled with its subtree, as all :hover's were:
                  what such a :has() sets apart may be beside the chain) *)
@@ -3728,7 +3725,12 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                   @ List.map (fun c -> base ^ "c:" ^ c) (Dom.classes e)
                   @ List.map (fun (a : Dom.attr) -> base ^ "a:" ^ String.lowercase_ascii a.name) (Dom.attrs e)
                 | n -> [ "a:" ^ n ] in
-              if has && name <> "" && name.[0] <> ':' then begin
+              (* (and the focus, for a :has() that reads it: the anchors
+                 of those that do rechecked below, as for an attribute's
+                 change. Its element was a root: a focus moved told
+                 :focus-within to each of its ancestors, the document
+                 restyled whole, ~2,200 elements a time on Gmail) *)
+              if has && name <> "" && (name.[0] <> ':' || ((name = ":focus" || name = ":focus-within") && Hashtbl.mem feats "a::focus-has")) then begin
                 let cur = match Hashtbl.find_opt has_src e.id with Some (_, l) -> l | None -> [] in
                 Hashtbl.replace has_src e.id (e, keys @ cur)
               end;
