@@ -28,6 +28,9 @@ val set_port_in : t -> (int -> int) -> unit
 (** [f 0] or [f 1]: what the chip's port A or B reads (the MSX's
     joysticks on A). By default 0xFF. *)
 
+val selected : t -> int
+(** The register latch: for a state saved ({!select} gives it back). *)
+
 val registers : t -> int array
 (** The sixteen, as written: for a state saved. *)
 

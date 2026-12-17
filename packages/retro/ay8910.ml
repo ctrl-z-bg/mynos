@@ -79,6 +79,7 @@ let reset t =
   env_restart t; t.env_hold <- true; t.env_step <- 15; t.env_attack <- false
 
 let select t r = t.sel <- r land 0xFF
+let selected t = t.sel
 
 let write t ~tstate v =
   if t.sel < 16 then begin
