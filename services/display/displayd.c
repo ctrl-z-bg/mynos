@@ -832,8 +832,17 @@ static int net_open = 0, net_refresh = 0;
 static int net_wifi(void);
 #define NP_X (NET_X + NET_W - NP_W > 0 ? NET_X + NET_W - NP_W : 0)
 static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
-#define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the network */
-#define REM_X (NET_X - REM_W)
+/* the battery (acpid's "battery": a laptop's, mynos-gx3x.14.2), left of
+   the network, when there is one: its charge drawn in an outline, the
+   percentage, a flash while it charges; amber at 20%, red at 10% unless
+   it charges. Asked by the network's thread every 15 s */
+struct batinfo { int batteries, percent, state, ac; };
+static struct batinfo bat;               /* under lock */
+#define BAT_W (bat.batteries > 0 ? 64 : 0)
+#define BAT_X (NET_X - BAT_W)
+#define BAT_CHANGED() compose(BAT_X, 0, BAT_X + BAT_W, TOP)
+#define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the battery */
+#define REM_X (BAT_X - REM_W)
 /* the processes that say this machine's services are being called from
    another machine (ipcd: doc/decisions/remote-ipc.md): IPC in the bar */
 #define MAXIPC 4
@@ -887,6 +896,34 @@ static int net_bars(void)
 {
   int r = net.rssi;
   return !r || r >= -55 ? 4 : r >= -65 ? 3 : r >= -75 ? 2 : 1;
+}
+
+/* the battery's icon: an outline 18 x 10 with its nub, filled to the
+   charge; a flash over it while it charges; the percentage beside it */
+static void draw_bat_icon(void)
+{
+  int x = BAT_X + 6, w, charging = (bat.state & 2) != 0;
+  unsigned int c = C_BAR_TEXT;
+  char v[8];
+  if (bat.batteries <= 0) return;
+  if (!charging && bat.percent >= 0 && bat.percent <= 10) c = 0xE06C6C;
+  else if (!charging && bat.percent >= 0 && bat.percent <= 20) c = 0xE8B04A;
+  fill(x, 7, x + 18, 8, c);                      /* the outline */
+  fill(x, 16, x + 18, 17, c);
+  fill(x, 7, x + 1, 17, c);
+  fill(x + 17, 7, x + 18, 17, c);
+  fill(x + 18, 10, x + 20, 14, c);               /* its nub */
+  w = bat.percent >= 0 ? (14 * bat.percent + 50) / 100 : 0;
+  if (w > 0) fill(x + 2, 9, x + 2 + w, 15, c);
+  if (charging) {                                /* a flash, dark on the fill */
+    unsigned int f = w >= 9 ? C_BAR : C_BAR_TEXT;
+    fill(x + 9, 8, x + 11, 12, f);
+    fill(x + 7, 11, x + 12, 13, f);
+    fill(x + 8, 12, x + 10, 16, f);
+  }
+  if (bat.percent >= 0) snprintf(v, sizeof v, "%d%%", bat.percent);
+  else snprintf(v, sizeof v, "?");
+  text(x + 24, 4, v, 4, c, 0);
 }
 
 /* the icon: Wi-Fi's bars, or a cable's three nodes; light on the
@@ -1055,6 +1092,7 @@ static void draw_desktop(void)
     text(VOL_X + 26, 4, v, 4, c, 0);
   }
   draw_net_icon();
+  draw_bat_icon();
   if (viewers_open()) {                /* the screen is read, or driven, from elsewhere */
     int v = viewers_open();
     fill(REM_X + 2, 3, REM_X + REM_W - 4, TOP - 4, v == 2 ? 0xB0452E : 0x2F5F7F);
@@ -1160,13 +1198,32 @@ static int ask_case(const char * service, const char * proto, int kind, const ch
 
 static void * net_thread(void * arg)
 {
-  long last_check = -100000;
+  long last_check = -100000, last_bat = -100000;
   (void)arg;
   for (;;) {
     struct netinfo n;
     mynos_msg_t * m;
     wire_reader r;
     int i, refresh;
+    if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
+      struct batinfo b = { 0, -1, 0, -1 };
+      last_bat = now_ms();
+      if (ask_case("battery", "battery/1", 0, NULL, 1000, &m, &r) == 0) {
+        b.batteries = (int)wire_get_int(&r);
+        b.percent = (int)wire_get_int(&r);
+        b.state = (int)wire_get_int(&r);
+        b.ac = (int)wire_get_int(&r);
+        if (r.error) b.batteries = 0;
+        mynos_freeMsg(&m);
+      }
+      pthread_mutex_lock(&lock);
+      if (memcmp(&b, &bat, sizeof b)) {
+        int moved = (b.batteries > 0) != (bat.batteries > 0);
+        bat = b;
+        if (moved) BAR_CHANGED(); else BAT_CHANGED();
+      }
+      pthread_mutex_unlock(&lock);
+    }
     memset(&n, 0, sizeof n);
     n.link = 1;
     if (ask_case("net", "net/1", 0, NULL, 2000, &m, &r) == 0) {   /* config */
