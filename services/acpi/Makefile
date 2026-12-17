@@ -7,7 +7,8 @@ TP = ../../third_party/acpica/source
 # ACPICA's interpreter (README.mynos: not the debugger nor the disassembler);
 # its own caches (ACPI_USE_LOCAL_CACHE), its mutexes on our semaphores (its
 # default); quiet: third-party code, built as it comes
-ACPICA_SRC := $(wildcard $(addprefix $(TP)/components/,$(addsuffix /*.c,dispatcher events executer hardware namespace parser resources tables utilities)))
+# (rsdump.c only with the debugger: left out, as Linux does)
+ACPICA_SRC := $(filter-out %/rsdump.c,$(wildcard $(addprefix $(TP)/components/,$(addsuffix /*.c,dispatcher events executer hardware namespace parser resources tables utilities))))
 ACPICA_OBJ := $(patsubst $(TP)/components/%.c,obj/%.o,$(ACPICA_SRC))
 ACPICA_FLAGS = -O2 -w -fno-strict-aliasing -DACPI_USE_LOCAL_CACHE -I$(TP)/include
 
