@@ -154,6 +154,7 @@ type t = {
          read), then [write] each piece; Failure: a network error *)
   event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
+  mutable invalid_report : (Dom.node * string) option;  (* a control's problem to tell the user (a form not submitted): the window shows it *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
      subtrees need their style again (all: dirt_all) *)
@@ -260,7 +261,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -1693,7 +1694,39 @@ let rec call_ t op (args : string list) : string list =
                         (dt *. 1000.) (List.length obs) !nr (Hashtbl.length Nodes.watched) (!tn *. 1000.) ((dt -. !tn) *. 1000.));
     out
   | "value", [ n ] -> [ Forms.value (node t n) ]
-  | "setValue", [ n; v ] -> Forms.set_value (node t n) v; []
+  (* (a text control's value changed: its cursor at the end, nothing
+     selected, the HTML Standard's value setter) *)
+  | "setValue", [ n; v ] ->
+    let n = node t n in
+    let old = Forms.value n in
+    Forms.set_value n v;
+    if Forms.value n <> old then Forms.collapse n (String.length (Forms.text n));
+    []
+  (* a text control's text as the user edits it (Forms.text: an input's
+     typed text, its value sanitized from it), its selection
+     (Nodes.field_sel, the window's too) in UTF-16 offsets of that text,
+     the direction's word *)
+  (* the HTML Standard's "report the problem": the window shows the message *)
+  | "reportInvalid", [ n; m ] -> t.invalid_report <- Some (node t n, m); []
+  | "fieldText", [ n ] -> [ Forms.text (node t n) ]
+  | "setFieldText", [ n; v ] -> Forms.set_text (node t n) v; []
+  | "fieldSel", [ n ] ->
+    let n = node t n in
+    let v = Forms.text n and s, e, d = Forms.selection n in
+    [ string_of_int (utf16_of_byte v s); string_of_int (utf16_of_byte v e);
+      (match d with 1 -> "forward" | 2 -> "backward" | _ -> "none") ]
+  (* (set: an end past the text at its end, a start past the end at the
+     end; whether it changed, "1") *)
+  | "setFieldSel", [ n; s; e; d ] ->
+    let n = node t n in
+    let v = Forms.text n in
+    let b x = byte_of_utf16 v (Option.value (int_of_string_opt x) ~default:0) in
+    let e = b e in
+    let s = min (b s) e in
+    let d = match d with "forward" -> 1 | "backward" -> 2 | _ -> 0 in
+    let was = Forms.selection n in
+    Forms.set_selection n s e d;
+    [ if Forms.selection n <> was then "1" else "0" ]
   | "checked", [ n ] -> [ if Forms.checked (node t n) then "1" else "0" ]
   | "selected", [ o ] -> [ if Nodes.selectedness (node t o) then "1" else "0" ]
   (* ---- document.write, open, close (the HTML Standard's 8.4): the text
