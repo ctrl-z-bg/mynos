@@ -1023,7 +1023,8 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_top : int;                 (* top N: the room's top line (-1: in the middle) *)
                   i_once : bool;               (* once: each picture stored once (a mask of its own, 1 opaque), shifted and mirrored as drawn *)
                   i_mirror : int list;         (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
-                  i_flip : int list }          (* flip: a figure in two parts' mirror, its picture's copies flipped as composed (its number); -1 none *)
+                  i_flip : int list;           (* flip: a figure in two parts' mirror, its picture's copies flipped as composed (its number); -1 none *)
+                  i_dark : bool }              (* dark: a room drawn in zi_attr's colours, not ZI_ATTR's (the game's dark rooms) *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -3791,7 +3792,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "flip"; "top" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "flip"; "dark"; "top" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -4086,7 +4087,8 @@ let load_iso line (w : Syntax.world) =
           t
         | _ -> -1);
     i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics);
-    i_flip = (if !flip_out <> [] then !flip_out else List.map (fun _ -> -1) pics) }
+    i_flip = (if !flip_out <> [] then !flip_out else List.map (fun _ -> -1) pics);
+    i_dark = List.mem_assoc "dark" w.wopts }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -7436,6 +7438,7 @@ let check (decls : Syntax.decl list) : game =
       @ (match !iso_blk_bank with Some bk -> [ "ZI_BLKB", bk ] | None -> [])
       @ (if List.exists (fun (_, i) -> i.i_once) !iso_worlds then [ "ZI_ONCE", 1 ] else [])
       @ (if List.exists (fun (_, i) -> List.exists (fun k -> k >= 0) i.i_flip) !iso_worlds then [ "ZI_FLIP", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> i.i_dark) !iso_worlds then [ "ZI_DARK", 1 ] else [])
       @ (match List.find_opt (fun (_, i) -> i.i_faces <> []) !iso_worlds with
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])
