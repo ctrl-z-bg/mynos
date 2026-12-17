@@ -122,7 +122,7 @@ static void hvs5_layer(int i, const struct vl_picture * p, int sx, int sy, int s
                        int dx, int dy, int dw, int dh);
 static void hvs5_commit(void);
 static void hvs5_release(void);
-static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release };
+static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, NULL };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {

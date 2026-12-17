@@ -1801,7 +1801,17 @@ step and flipped as drawn (`mirror` pictures a flag, not a copy; zi_srow,
 through tables in the bank of those pictures); a figure in two parts
 (`top`) and its mirrors keep their shifted copies, placed at every step
 (composed as now: no slower). Knossos: its seven others in 616 bytes, not
-3.3 KB. Painted blocks (2026-12-11, mynos-4zav.21): in
+3.3 KB. With `flip` too (2026-12-17, the owner's; ZIFLIP; a branch,
+isoflip): the two-part figure's mirrors not kept either, Knight Lore's
+way: each picture they mirror keeps a state byte before its data (0 as
+drawn, 1 flipped) and, composed facing the other way, its four copies
+are flipped in place first (through the shift tables' bit-reversal
+page, 8 lines at a time) and the state toggled; a mirror at shift t its
+picture's copy 8 - t flipped (t = 0: copy 0, drawn from its second
+pair). Knossos: Theseus's 16 mirrors, 8,640 bytes; walking straight as
+fast, each way (its pixels the same, every loop); a turn between a way
+and its mirror (up and left, down and right) some 8 frames, the
+pictures of the way turned to flipped back. Painted blocks (2026-12-11, mynos-4zav.21): in
 blocks.txt, after the others, `block NAME face BASE left|right` and 12
 lines of 16 (X ink, - paper): BASE with that picture painted on its left
 or right face (its lines 1 to 12, along the face's slope), the engine
