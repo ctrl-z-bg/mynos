@@ -6784,6 +6784,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
+    if (s.lazyResume) { s.lazyResume = null; lazyStop(el); }
     s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
@@ -6814,7 +6815,8 @@ let source = {js|
   const mediaSelect = (el) => {
     const s = mediaOf(el), gen = s.gen;
     s.network = 3;
-    mediaDelay(el, true);
+    // (its step 4: the load event delayed by an eager one only)
+    if (!willLazyLoad(el)) mediaDelay(el, true);
     // (awaiting a stable state)
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
@@ -6923,7 +6925,8 @@ let source = {js|
       // a node after the pointer now: the next candidate looked for
       if (mediaAfterPointer(el, s.pointer) !== null) {
         s.waitSource = null; s.network = 2;
-        mediaDelay(el, true);
+        // (the resource selection's step 24: an eager one's load event delayed)
+        if (!willLazyLoad(el)) mediaDelay(el, true);
         mediaSources(el, s.gen);
       }
     } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
@@ -6951,8 +6954,40 @@ let source = {js|
     const v = (el.getAttribute("preload") || "").toLowerCase();
     return v === "none" ? "none" : v === "metadata" ? "metadata" : el.hasAttribute("preload") ? "auto" : "metadata";
   };
-  const mediaFetch = (el, url, hint, fail) => {
+  // ---- lazy loading (the HTML Standard's, for media elements): the will
+  // lazy load element steps (scripting is enabled here); the document's
+  // lazy load intersection observer, its scroll margin ours (200px); an
+  // element's lazy load resumption steps, run when it is about to be in
+  // view (an audio without controls, a display: none one: never), when
+  // it is played, or its loading set to eager
+  const $lazyIO = privateName("__lazyIO");
+  const willLazyLoad = el => String(el.getAttribute("loading") || "").toLowerCase() === "lazy";
+  const lazyObserve = el => {
+    const doc = el.ownerDocument;
+    let io = doc[$lazyIO];
+    if (!io) io = doc[$lazyIO] = new g.IntersectionObserver(entries => {
+      for (const e of entries) if (e.isIntersecting && mediaOf(e.target).lazyResume) lazyResume(e.target);
+    }, { scrollMargin: "200px" });
+    io.observe(el);
+  };
+  const lazyStop = el => { const io = el.ownerDocument && el.ownerDocument[$lazyIO]; if (io) io.unobserve(el); };
+  const lazyResume = el => {
+    const s = mediaOf(el), f = s.lazyResume;
+    if (!f) return;
+    s.lazyResume = null;
+    lazyStop(el);
+    f();
+  };
+  // the resource fetch algorithm ([resumed]: from its step "Let mode be
+  // remote", a lazy one's resumption)
+  const mediaFetch = (el, url, hint, fail, resumed) => {
     const s = mediaOf(el), gen = s.gen;
+    // (its step 1: lazy, the rest of it waits; the load event not delayed)
+    if (!resumed && willLazyLoad(el)) {
+      s.lazyResume = () => { if (s.gen === gen) mediaFetch(el, url, hint, fail, true); };
+      lazyObserve(el);
+      return;
+    }
     // (a MediaSource's object URL: attached, nothing fetched)
     const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
     if (ms) { mseAttach(el, ms, fail); return; }
@@ -6963,7 +6998,7 @@ let source = {js|
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
-      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail, true); };
       return;
     }
     s.waitNone = null;
@@ -7208,12 +7243,16 @@ let source = {js|
     }
   };
   Object.assign(media.prototype, {
-    load() { mediaLoad(this); },
+    // (its lazy load resumption steps: the load algorithm that follows
+    // aborts them at once; dropped)
+    load() { const s = mediaOf(this); if (s.lazyResume) { s.lazyResume = null; lazyStop(this); } mediaLoad(this); },
     canPlayType(type) { return D("mediaCanPlay", String(type))[0] || ""; },
     play() {
       const el = this, s = mediaOf(el);
       if (!mediaAllowed(el)) return Promise.reject(new g.DOMException("play() is not allowed: the user has not used the page yet.", "NotAllowedError"));
       if (s.error && s.error.code === 4) return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+      // (lazy, waiting: it loads now)
+      lazyResume(el);
       let resolve, reject;
       const p = new Promise((a, b) => { resolve = a; reject = b; });
       s.promises.push({ resolve, reject });
@@ -8438,6 +8477,8 @@ let source = {js|
         try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
         s.srcSeen = true; mediaLoad(el);
       }
+      // (loading no longer lazy: a lazy one's waiting steps run)
+      if (ns === "" && name === "loading" && !willLazyLoad(el)) lazyResume(el);
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
