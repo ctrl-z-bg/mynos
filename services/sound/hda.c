@@ -43,6 +43,7 @@
  * else the speaker's on.
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <mynos.h>
@@ -583,7 +584,7 @@ static void dump_widgets(const char * when)
 
 /* a test of the codec's settings: /etc/hda-verbs, lines of "node verb
    payload" in hex (a 4-bit verb such as 3, the amplifiers, takes 16 bits
-   of payload; '#' a comment), looked at every 2 s; when it changes, its
+   of payload; '#' a comment; "wait N": N ms), looked at every 2 s; when it changes, its
    verbs sent once and the widgets logged at the next sound. Also sent
    again after the codec is set up anew */
 static unsigned int verbs_sum;
@@ -605,6 +606,7 @@ static void verbs_file(void)
   verbs_sum = sum;
   for (p = buf; p && *p; p = strchr(p, '\n'), p = p ? p + 1 : p) {
     if (*p == '#' || *p == '\n') continue;
+    if (!strncmp(p, "wait ", 5)) { mynos_sleep(1000 * (unsigned int)atoi(p + 5)); continue; }   /* (ms) */
     if (sscanf(p, "%x %x %x", &nid, &v, &pl) == 3 && nid < 0x100 && v < 0x1000) { verb((int)nid, v, pl); sent++; }
   }
   mynos_log("soundd: /etc/hda-verbs (%08x): %d verbs sent\n", sum, sent);
@@ -643,7 +645,11 @@ void hda_tick(void)
     peak = 0;
   }
   if (hp_jack < 0) return;
-  if (widget(outs[hp_jack].p.node[0])->pincaps & 8) verb(outs[hp_jack].p.node[0], 0x709, 0);   /* (trigger required: the sense measured first) */
+  /* trigger required (pin capabilities bit 1; bit 3 is a headphone
+     amplifier): the sense measured first. Bit 3 here before sent the
+     Y11's headphone pin (21, no trigger) a measurement every half second,
+     which on a Realtek drives the jack: its speaker silent since? */
+  if (widget(outs[hp_jack].p.node[0])->pincaps & 2) verb(outs[hp_jack].p.node[0], 0x709, 0);
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
   if (now == plugged) return;
   plugged = now;
