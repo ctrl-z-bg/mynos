@@ -1450,7 +1450,7 @@ proc shadow():
         push hl
         ld b,10
         .cell:
-        ld (hl),0x42
+        ld (hl),0x02            ; (red on black, not bright: the owner's, 2026-12-17)
         inc hl
         djnz .cell
         pop hl
