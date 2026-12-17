@@ -1353,6 +1353,78 @@ static void video_drop(int i, const char * why)
   vl_commit();
 }
 
+/* a pool's picture's plane: its address in displayd's map of the pool
+   (from the controller's physical one), or NULL */
+static const unsigned char * pool_plane(const struct vlayer * v, unsigned long phys)
+{
+  int k;
+  for (k = 0; k < VL_POOLS; k++)
+    if (v->pool[k] && phys >= v->pool_phys[k] && phys < v->pool_phys[k] + v->pool_bytes[k])
+      return v->pool[k] + (phys - v->pool_phys[k]);
+  return NULL;
+}
+
+/* a viewer's rectangle (x, y, fw x fh of the screen, in rect): its holes
+   painted from the layers' pictures, converted here (a controller with no
+   writeback: Intel's planes; mynos-lm9z.11.3's software side). The
+   nearest sample, the picture's colours (BT.601 or 709, limited or full
+   range); only while a viewer asks, never for the screen itself */
+static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
+{
+  /* 1024ths: the Y gain; Cr to R, Cb to G, Cr to G, Cb to B */
+  static const int k[4][5] = {
+    { 1192, 1634, 401, 832, 2066 },              /* BT.601, limited */
+    { 1192, 1836, 218, 546, 2163 },              /* BT.709, limited */
+    { 1024, 1436, 352, 731, 1815 },              /* BT.601, full */
+    { 1024, 1613, 192, 479, 1900 },              /* BT.709, full */
+  };
+  int i;
+  for (i = 0; i < VL_LAYERS; i++) {
+    const struct vlayer * v = &vls[i];
+    const unsigned char * py, * pu, * pv;
+    int ys, cs, step, pw, ph, rx0, ry0, rw, rh, cx0, cy0, cx1, cy1, row, col, c;
+    const int * m;
+    if (!v->used || !v->set[0] || v->set[4] <= 0 || v->set[5] <= 0) continue;
+    if (v->slot == VL_AT) {                      /* (a pool's: three planes) */
+      if (!(py = pool_plane(v, v->at.plane[0])) || !(pu = pool_plane(v, v->at.plane[1])) ||
+          !(pv = pool_plane(v, v->at.plane[2]))) continue;
+      ys = v->at.pitch[0]; cs = v->at.pitch[1]; step = 1; pw = v->at.width; ph = v->at.height;
+    } else if (v->frames && v->slot >= 0 && v->slot < v->slots) {
+      const unsigned char * f = v->frames + (unsigned long)v->slot * v->frame;
+      py = f; ys = v->pitch; pw = v->pw; ph = v->ph;
+      if (vl_layout() == VL_NV12) {
+        pu = f + (((unsigned long)v->pitch * v->ph + 4095) & ~4095UL); pv = pu + 1; cs = v->pitch; step = 2;
+      } else {
+        pu = f + (unsigned long)v->pitch * v->ph; pv = pu + (unsigned long)(v->pitch / 2) * (v->ph / 2);
+        cs = v->pitch / 2; step = 1;
+      }
+    } else continue;
+    if (pw <= 0 || ph <= 0) continue;
+    c = v->colours;
+    m = k[(c == 1 || c == 2 || c == 4 || c == 5 ? 1 : 0) + (c >= 3 ? 2 : 0)];
+    rx0 = v->set[2]; ry0 = v->set[3]; rw = v->set[4]; rh = v->set[5];
+    cx0 = rx0 > x ? rx0 : x; cy0 = ry0 > y ? ry0 : y;
+    cx1 = rx0 + rw < x + fw ? rx0 + rw : x + fw; cy1 = ry0 + rh < y + fh ? ry0 + rh : y + fh;
+    for (row = cy0; row < cy1; row++) {
+      int sy = (int)((long long)(row - ry0) * ph / rh);
+      const unsigned int * b = back + (unsigned long)row * W;
+      unsigned int * d = rect + (unsigned long)(row - y) * fw - x;
+      const unsigned char * yl = py + (unsigned long)sy * ys, * ul = pu + (unsigned long)(sy / 2) * cs,
+                          * vl = pv + (unsigned long)(sy / 2) * cs;
+      for (col = cx0; col < cx1; col++) {
+        int sx, Y, U, V, r, g, bl;
+        if (b[col] != HOLE) continue;
+        sx = (int)((long long)(col - rx0) * pw / rw);
+        Y = (yl[sx] - (c >= 3 ? 0 : 16)) * m[0];
+        U = ul[(sx / 2) * step] - 128; V = vl[(sx / 2) * step] - 128;
+        r = (Y + m[1] * V) >> 10; g = (Y - m[2] * U - m[3] * V) >> 10; bl = (Y + m[4] * U) >> 10;
+        r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+        d[col] = (unsigned)r << 16 | (unsigned)g << 8 | (unsigned)bl;
+      }
+    }
+  }
+}
+
 /* a new picture of a layer's: its rectangle changed, for the viewers
    (their frames take it from the controller's writeback) */
 static void video_seen(struct vlayer * v)
@@ -3512,12 +3584,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         static int cap_w, cap_h, cap_ok;
         static long cap_ms = -1000;
         long t = now_ms();
-        if (!cap || cap_w != W || cap_h != H) {
+        if (vl_has_capture() && (!cap || cap_w != W || cap_h != H)) {
           cap = mynos_dmaAlloc(((W * H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &cap_phys);
           cap_w = W; cap_h = H; cap_ms = -1000;
         }
         if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
-        if (cap && cap_ok)
+        if (!cap || !cap_ok) video_fill(rect, x, y, fw, fh);   /* (no writeback: converted here) */
+        else
           for (row = 0; row < fh; row++) {
             unsigned int * d = rect + row * fw;
             const unsigned int * b = back + (y + row) * W + x, * c = cap + (y + row) * W + x;

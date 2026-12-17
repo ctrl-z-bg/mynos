@@ -74,4 +74,7 @@ void vl_release(void);
    memory at phys: 0, or -1 (none: no backend, or it cannot) */
 int vl_capture(unsigned long phys, int pitch);
 
+/* whether the controller in use has a writeback (vl_capture) */
+int vl_has_capture(void);
+
 #endif
