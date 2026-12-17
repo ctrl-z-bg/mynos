@@ -1927,6 +1927,7 @@ static int release_text(const unsigned char * s, int n, char * text);
 static void set_zoom(struct window * w, int k);
 static void cycle_focus(int back);
 static void spawn_program(const char * path, const char * arg);
+static void volume_key(int k);
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
@@ -1955,6 +1956,12 @@ static int deliver_key(const unsigned char * k, int len)
     strftime(name, sizeof name, "/home/user/screenshot-%Y%m%d-%H%M%S.png", &t);
     spawn_program("/bin/screenshot.byte", name);
     mynos_log("displayd: Print Screen: %s\n", name);
+    return 0;
+  }
+  /* a laptop's mute, volume down, volume up keys (consoled's CSI 57440,
+     57438, 57439 u, kitty's): the volume's */
+  if (len == 8 && (!memcmp(k, "\033[57440u", 8) || !memcmp(k, "\033[57438u", 8) || !memcmp(k, "\033[57439u", 8))) {
+    volume_key(k[6] - '0');
     return 0;
   }
   /* Ctrl-Alt-Up, Down (ESC [ 1 ; 7 A, B): the backlight brighter, darker,
@@ -2313,6 +2320,23 @@ static void volume_at(int which, int y)
   if (v > 100) v = 100;
   if (which == 2) { if ((got = mic_volume(v)) >= 0) mic_level = got; }
   else if ((got = sound_volume(v)) >= 0) volume_level = got;
+  VOLUME_CHANGED();
+}
+
+/* a mute (0), volume down (8), volume up (9) key: the volume 5 lower or
+   higher; mute to 0, again to what it was */
+static void volume_key(int k)
+{
+  static int before_mute = -1;
+  int v, got;
+  if (volume_level < 0) return;                 /* (no sound service) */
+  if (k == 0) {
+    if (volume_level > 0) { before_mute = volume_level; v = 0; }
+    else v = before_mute > 0 ? before_mute : 50;
+  } else v = volume_level + (k == 9 ? 5 : -5);
+  if (v < 0) v = 0;
+  if (v > 100) v = 100;
+  if ((got = sound_volume(v)) >= 0) volume_level = got;
   VOLUME_CHANGED();
 }
 
