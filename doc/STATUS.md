@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-11
+Last updated: 2026-12-17
 
 ---
 
@@ -4828,4 +4828,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   are pruned; `DRY_RUN=1` publishes into a copy of the clone and prints
   what would change. `tests/pkgpublish/run.sh` (host, gh stubbed): all
   checks passed.
-
+- 2026-12-17: msx states hold the Z80's HALT, EI and Q and the PSG's
+  latch (state version 3; versions 1 and 2 still read, their HALT
+  guessed from the PC): a state loaded into a halted machine no longer
+  resumes a byte late at the next interrupt (mynos-kwex). tests/msx: all
+  checks passed.
