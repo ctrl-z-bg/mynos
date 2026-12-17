@@ -3012,7 +3012,7 @@ let source = {js|
     switch (el.localName) {
       case "a": case "area": return el.hasAttribute("href");
       case "button": case "label": return true;
-      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button"].includes(el.type);
+      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button", "file"].includes(el.type);
       case "summary": { const d = el.parentNode; return !!d && d.localName === "details" && d.querySelector(":scope > summary") === el; }
     }
     return false;
@@ -3062,6 +3062,8 @@ let source = {js|
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+      // (a file input: its picker, the window's, if the user's act is recent)
+      else if (el.type === "file" && !el.matches(":disabled")) D("openPicker", el[$h]);
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
@@ -11786,6 +11788,21 @@ let source = {js|
     if (el.type === "number" || el.type === "range") value = +value.toFixed(Math.min(20, digits + 6));
     el.value = fromNumber(el.type, value);
   }
+  // a chosen file: a File whose bytes are read when first asked (the
+  // window's read, from the disk), its size known before
+  const $chosen = privateName("__chosen");
+  const chosenFile = (el, i, name, type, size, mtime) => {
+    const f = new File([], name, { type, lastModified: mtime });
+    let bytes = null;
+    Object.defineProperty(f, $bytes, { configurable: true,
+      get() {
+        if (bytes === null) { const r = D("fileBytes", el[$h], String(i)); bytes = r.length ? bytesOfWire(r[0]) : new Uint8Array(0); }
+        return bytes;
+      },
+      set(v) { bytes = v; } });
+    Object.defineProperty(f, "size", { configurable: true, get() { return bytes === null ? size : bytes.length; } });
+    return f;
+  };
   const typedValue = {
     // valueAsNumber, valueAsDate: the value's number (a date's time), set
     // as the type's string
@@ -11813,7 +11830,19 @@ let source = {js|
         if (this.type === "month") { const x = new Date(n); n = (x.getUTCFullYear() - 1970) * 12 + x.getUTCMonth(); }
         this.value = fromNumber(this.type, n);
       } },
-    files: { get() { if (this.type !== "file") return null; return makeFileList([]); } },
+    // (a file input's: its chosen files, the window's, Nodes.chosen_files;
+    // the same FileList until they change)
+    files: { get() {
+      if (this.type !== "file") return null;
+      const r = D("chosenFiles", this[$h]);
+      const c = this[$chosen];
+      if (c && c.gen === r[0]) return c.list;
+      const fs = [];
+      for (let i = 1; i + 3 < r.length; i += 4) fs.push(chosenFile(this, (i - 1) / 4, r[i], r[i + 1], +r[i + 2], +r[i + 3]));
+      const list = makeFileList(fs);
+      this[$chosen] = { gen: r[0], list };
+      return list;
+    } },
     list: { get() { const id = this.getAttribute("list"); return id ? g.document.getElementById(id) : null; } },
     indeterminate: { get() { return !!this[$indeterminate]; }, set(v) { this[$indeterminate] = !!v; } },
     selectionStart: { get() { return selApplies(this) ? selOf(this).s : null; },
@@ -11873,7 +11902,12 @@ let source = {js|
     // the HTML Standard's stepUp and stepDown
     stepUp(n = 1) { stepBy(this, n | 0, false); },
     stepDown(n = 1) { stepBy(this, n | 0, true); },
-    showPicker() {},
+    // (a file input's picker, the window's; the other types have none here)
+    showPicker() {
+      if (this.matches(":disabled")) throw new g.DOMException("showPicker: the input is disabled", "InvalidStateError");
+      if (this.type === "file" && D("openPicker", this[$h])[0] !== "1")
+        throw new g.DOMException("showPicker: only in answer to the user's act", "NotAllowedError");
+    },
   });
   // tables (the HTML Standard's table model): rows, sections, cells
   const tableKids = (el, names) => [...el.children].filter(c => names.includes(c.nodeName));
@@ -17861,6 +17895,8 @@ let source = {js|
                                        pointerType: "mouse", isPrimary: true, pointerId: 1 });
     else if (what === "input") ev = new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" });
     else if (what === "submit") ev = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+    // (a file input's files chosen: input, a plain Event)
+    else if (what === "fileInput") ev = new Event("input", { bubbles: true, composed: true });
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;
