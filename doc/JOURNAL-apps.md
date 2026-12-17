@@ -4654,3 +4654,27 @@ tests/zeta's lamplighter and moonbolt: all ok.
 **Lesson.** Every edge of a ufix world is two tests: the one the game
 meant and the wrap from the other side. A game left alone in a scenario
 tests what the creatures happen to do, not the rule it names.
+
+## 2026-12-17 — Moonbolt's hero half a tile into the ground: a PixelScroll's tiles are 16 pixels (mynos-3rsx.53.4.5)
+
+**Symptom.** The owner, playing Moonbolt: at times the hero ended up in
+the ground and had to jump to get out.
+**Diagnosis.** In the run scenario at frame 2996 the hero fell from y 111
+by 9 and stood at y 120 (the ground's top at 128, standing 112). Zeta's
+`move_` (msxdsl's Body.move) snaps a body to the tiles' edges at 8
+pixels (`e & 0xF8`, across `8k − phase_x`): the MSX's and the Spectrum's
+other worlds have tiles of 8. PixelScroll's are 16 x 16: the feet in the
+ground tile's lower half snapped to that half's top, 8 pixels in; across,
+a crate's side could be met 8 pixels late.
+**Fix.** lib.ml: `move_text ~tile16` for a body whose world is a
+PixelScroll (ctx.pixscroll): the edges at 16k down (its top an even row,
+checked) and 16k − (x & 15) across. In the run the hero now lands at 64,
+96 and 112 only. The run scenario desynced (the jumps against the crates
+too): found again with a search for the Spectrum, tests/zeta/search
+(beam.ml the search, whatever the machine; common.ml its MSX; zx.ml its
+Spectrum, a state a .z80 and .ft of Spectrum.save_state, deleted when no
+longer kept; moonbolt.ml): 4233 frames, the three levels, no life lost,
+1350 points, replayed from the start.
+**Lesson.** A library that borrows a movement from another kit borrows
+its grid: the tile size belongs to the world, and the movement has to
+ask it.

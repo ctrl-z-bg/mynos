@@ -5100,3 +5100,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-3rsx.53.3.4: they circled the floor for ever, x wrapping at its
   left end); Moonbolt's view top a ceiling (mynos-3rsx.53.4.4: a jump
   past it wrapped y and lost a life). tests/zeta: both all ok.
+- **2026-12-17** — Zeta: a body on a PixelScroll stops at the tiles'
+  edges of 16 pixels (mynos-3rsx.53.4.5: Moonbolt's hero landed 8 pixels
+  into the ground, move_'s edges were 8). Moonbolt's run found again by
+  tests/zeta/search (now for the Spectrum too: beam.ml, zx.ml,
+  moonbolt.ml).

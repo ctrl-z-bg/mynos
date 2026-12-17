@@ -641,8 +641,8 @@ screens (`ula.draw_to`).
 | `start(level, x)` | the level's tables, the colours, the view at x on both screens; the drawing on |
 | `stop()` | the drawing off (a screen between levels: the runtime's flush would draw the view on it), screen 5 shown |
 | `scroll_to(x)` | the view's left edge at map pixel x (made even), drawn at the next flush |
-| `tile_at(px, py)`, `flags_at(px, py)`, `span_v(px, top, bottom)`, `span_h(left, right, py)` | the tiles under the screen's points (py from the screen's top): a controller's `world view` |
-| fields | `x`, `phase_x` (x & 7: a tile's edge on the screen at 8k − phase_x, as `Scroller smooth`'s), `level`, `lastx` (the level's last x), `tw` (its tiles across) |
+| `tile_at(px, py)`, `flags_at(px, py)`, `span_v(px, top, bottom)`, `span_h(left, right, py)` | the tiles under the screen's points (py from the screen's top): a controller's `world view`, whose bodies stop at the tiles' edges of 16 pixels (16k down, 16k − (x & 15) across; 2026-12-17, mynos-3rsx.53.4.5: they stopped at 8, landing half a tile into the ground) |
+| fields | `x`, `phase_x` (x & 7: an 8 x 8 cell's edge on the screen at 8k − phase_x), `level`, `lastx` (the level's last x), `tw` (its tiles across) |
 | constants | `ROWS`, `TOP`, `TH`, `LEVELS`; tables a level: `WS`, `TWS`, `LASTXS`, `PAIRS`, `IMAGES`, `NUS` |
 
 Cost (s, pixscroll.zt): ~56 T a cell kept, ~310 T a cell drawn; a view

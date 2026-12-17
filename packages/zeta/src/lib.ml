@@ -187,12 +187,19 @@ let look_text ?(pools = false) ?(mirror = true) actor anims ~choose ~draw =
    y against the leading row (solid; platform when falling onto it from
    above); the row under the feet is tested at rest (on_ground); on a
    ladder the box is the 8 centre columns. msxdsl's Body.move. *)
-let move_text ?(scroll_y = false) ?(scroll_x = false) w (bx, by, bw, bh) =
+let move_text ?(scroll_y = false) ?(scroll_x = false) ?(tile16 = false) w (bx, by, bw, bh) =
   (* a vertical hardware scroller: its tiles' edges on the screen are at
      8k - phase (phase = world_y & 7, its sub), msxdsl's Body.move with
-     SCROLL_Y; a smooth horizontal one's at 8k - phase_x (SCROLL_X) *)
-  let edge e = if scroll_y then Printf.sprintf "u8(((%s + %s.sub) & 0xF8) - %s.sub)" e w w else Printf.sprintf "(%s & 0xF8)" e in
-  let xedge e = if scroll_x then Printf.sprintf "u8(((%s + %s.phase_x) & 0xF8) - %s.phase_x)" e w w else Printf.sprintf "(%s & 0xF8)" e in
+     SCROLL_Y; a smooth horizontal one's at 8k - phase_x (SCROLL_X). A
+     PixelScroll's tiles are 16 x 16 (its top an even row): their edges
+     at 16k down, at 16k - (x & 15) across (an actor landing 8 pixels
+     into the ground, mynos-3rsx.53.4.5) *)
+  let edge e =
+    if tile16 then Printf.sprintf "(%s & 0xF0)" e
+    else if scroll_y then Printf.sprintf "u8(((%s + %s.sub) & 0xF8) - %s.sub)" e w w else Printf.sprintf "(%s & 0xF8)" e in
+  let xedge e =
+    if tile16 then Printf.sprintf "u8(((%s + (u8(%s.x) & 15)) & 0xF0) - (u8(%s.x) & 15))" e w w
+    else if scroll_x then Printf.sprintf "u8(((%s + %s.phase_x) & 0xF8) - %s.phase_x)" e w w else Printf.sprintf "(%s & 0xF8)" e in
   Printf.sprintf {|    proc move_():
         if not on_ladder:
             vy += P_GRAVITY
@@ -271,6 +278,7 @@ type ctx = {
   buttons : string list;                       (* the buttons a controls: block declares *)
   vscroll : string list;                       (* the vertical hardware scrollers: their tiles off the screen's grid *)
   xsmooth : string list;                       (* the smooth horizontal scrollers: theirs too, on x *)
+  pixscroll : string list;                     (* the PixelScroll views: tiles of 16 x 16 *)
   views : string list;                         (* every scroller (no rooms: no entry to go back to) *)
   stomps : (string * string * float * int * int) list;  (* stomps A: the stomper, A, bounce, margin, its box's bottom *)
   boxes : (string * (int * int * int * int)) list;       (* every actor's hitbox (its body without one; 16 x 16) *)
@@ -748,7 +756,7 @@ let expand_actor ctx (dline : int) (a : actor) =
     let pr fmt = Printf.bprintf text fmt in
     pr "actor __lib:\n";
     List.iter (fun (f, t) -> pr "    %s: %s\n" f t) fields;
-    if w <> "" && not twin && not topdown && not ship then pr "%s" (move_text ~scroll_y:(List.mem w ctx.vscroll) ~scroll_x:(List.mem w ctx.xsmooth) w hb);
+    if w <> "" && not twin && not topdown && not ship then pr "%s" (move_text ~scroll_y:(List.mem w ctx.vscroll) ~scroll_x:(List.mem w ctx.xsmooth) ~tile16:(List.mem w ctx.pixscroll) w hb);
     (* `jump sound S [priority p]`, `hurt sound S …`: the sound statement *)
     let sound_of k indent =
       match List.find_opt (fun (k', _, _) -> k' = k) a.alines with
@@ -4376,6 +4384,8 @@ let expand ?(target = "msx1") (decls : decl list) =
       | Object (n, "Scroller hardware", _, _) -> Some n | _ -> None) decls in
   let xsmooth = List.filter_map (fun d -> match d.d with
       | Object (n, ("Scroller smooth" | "PixelScroll"), _, _) -> Some n | _ -> None) decls in
+  let pixscroll = List.filter_map (fun d -> match d.d with
+      | Object (n, "PixelScroll", _, _) -> Some n | _ -> None) decls in
   let views = List.filter_map (fun d -> match d.d with
       | Object (n, t, _, _) when String.starts_with ~prefix:"Scroller" t -> Some n | _ -> None) decls in
   let roads = List.filter_map (fun d -> match d.d with
@@ -4419,7 +4429,7 @@ let expand ?(target = "msx1") (decls : decl list) =
           | Some e, _ | None, Some e -> (match ints_of d.dline e with [ x; y; w'; h ] -> x, y, w', h | _ -> 0, 0, 16, 16)
           | None, None -> 0, 0, 16, 16)
       | _ -> None) decls in
-  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; buttons; stomps; boxes; vscroll; xsmooth; views; safe_d = !safe_d; blink_d = !blink_d; formed = members; roads } in
+  let ctx = { world; mirrored; lives = !lives; arena; fired; sticks; buttons; stomps; boxes; vscroll; xsmooth; pixscroll; views; safe_d = !safe_d; blink_d = !blink_d; formed = members; roads } in
   (* hit_x, hit_y: where the one that hits is, for hurt's knock (§L21's src) *)
   let hit_vars = if List.exists (fun d -> match d.d with
       | Actor a -> List.exists (fun (k, t, _) -> k = "strikes" || k = "harms" || k = "stomps"
