@@ -110,13 +110,20 @@ static const struct vbuf_ops * buf_ops;
 void vcodec_buffers(const struct vbuf_ops * ops) { buf_ops = ops; }
 void vdec_set_cookie(struct vdec * d, void * cookie) { if (d) d->cookie = cookie; }
 
-/* libvpx's (VP9): the caller's buffer, else calloc's (a NULL priv) */
+/* libvpx's (VP9): the caller's buffer, else calloc's, its handle the
+   address tagged (bit 0). Never a NULL priv: libvpx gives back only the
+   buffers whose priv is set (vp9_decoder.h's decrease_ref_count; a NULL
+   one it takes for its own), and calloc's were never freed: 1.6 MB a
+   720p picture, gigabytes in minutes of a VP9 without a layer
+   (mynos-s3ui) */
 static int vpx_get(void * priv, size_t min_size, vpx_codec_frame_buffer_t * fb)
 {
   struct vdec * d = priv;
   void * h = NULL, * p = buf_ops ? buf_ops->get(d->cookie, min_size, &h) : NULL;
-  if (!p) { p = calloc(1, min_size); h = NULL; }
-  if (!p) return -1;
+  if (!p) {
+    if (!(p = calloc(1, min_size))) return -1;
+    h = (void *)((uintptr_t)p | 1);
+  }
   fb->data = p;
   fb->size = min_size;
   fb->priv = h;
@@ -126,8 +133,10 @@ static int vpx_get(void * priv, size_t min_size, vpx_codec_frame_buffer_t * fb)
 static int vpx_put(void * priv, vpx_codec_frame_buffer_t * fb)
 {
   struct vdec * d = priv;
-  if (fb->priv) buf_ops->put(d->cookie, fb->priv);
-  else free(fb->data);
+  if (!fb->priv) return 0;
+  if ((uintptr_t)fb->priv & 1) free((void *)((uintptr_t)fb->priv & ~(uintptr_t)1));
+  else buf_ops->put(d->cookie, fb->priv);
+  fb->priv = NULL;
   return 0;
 }
 
