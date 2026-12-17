@@ -14,7 +14,7 @@ import heapq
 N = 8
 ENTRANCE, OUTSIDE = 127, 128                 # (16 x 8 rooms: mynos-4zav.58; 63, 64 in 8 x 8)
 N, NR, NLOCKS = 16, 128, 3
-FLOOR = {2, 8, 9, 10, 13, 16, 17, 12}       # slab, thread, turns, grass
+FLOOR = {2, 8, 9, 10, 13, 16, 17, 12, 23, 24, 25, 26}   # slab, thread, turns, grass, the dancing floor's tiles
 BONES = {18, 19}
 HAZARD = {0, 3, 7}                          # a pit, spikes, a fallen stone's rubble (jumped over)
 KEY = {(-1, 0): '5', (1, 0): '8', (0, -1): '7', (0, 1): '6'}
@@ -175,8 +175,11 @@ class Player:
             else:
                 k, d = ('6' if dy > 0 else '7'), abs(dy)
             n = max(1, min(18, (3 * d) // 2 - 1))     # (3 units every 4 or 5 frames)
-            if stuck and self.e.peek('g_lr'): n = max(n, 14)  # (a dark room's loop some 6 frames: a turn there two of them, a shorter press undone)
-            self.e.run(n, k)
+            if d <= 6 and self.e.peek('g_lr'):
+                # a dark room's loop some 6 frames: a short press missed, a
+                # long one overshoots; held till he moves, one step
+                self.press(k, 1, (x, y))
+            else: self.e.run(n, k)
             if (x, y) == last:
                 stuck += 1
                 if stuck > 4:
@@ -223,6 +226,14 @@ class Player:
                 # to the cell's edge, then over
                 if not self.jump(jump, room):
                     return False
+            elif c == goal:
+                # the doorway's own cell: lined up across it only, then
+                # through at once (below); aimed at along the way, an
+                # overshoot mended back out of the room just entered
+                r2, x2, y2, *_ = self.hero()
+                if door in (3, 4): self.go_to(50, y2, room, tol=1)
+                else: self.go_to(x2, 50, room, tol=1)
+                break
             else:
                 if not self.go_to(16 * c[0] + 2, 16 * c[1] + 2, room, tol=1):
                     r2, *_ = self.hero()
@@ -277,6 +288,8 @@ class Player:
         return True
 
     def pull_lever(self, room):
+        if room == self.e.peek('g_dance_room'):
+            return self.dance(room)
         if not self.walk_to_cell(room, (1, 4)) or not self.go_to(17, 64, room, tol=2):
             log(f'  the lever of room {room} not reached: he is at {self.hero()}')
             return False
@@ -288,6 +301,29 @@ class Player:
         self.maze()
         log(f'  lever pulled in room {room}: pulled {self.pulled}')
         return True
+
+    def dance(self, room):
+        """Ariadne's dancing floor (mynos-4zav.68), the middle gate's lever
+        room: its tiles in the dancers' order (g_dance_order), each walked
+        to round the others (one stepped on out of turn begins it again)"""
+        order = self.e.peek('g_dance_order', 4)
+        tiles = [(2 + 2 * (t & 1), 2 + (t & 2)) for t in range(4)]
+        for t in order:
+            kind = self.floor()
+            for u in range(4):
+                if u != t: kind[tiles[u]] = 'solid'
+            r, x, y, *_ = self.hero()
+            path = self.cell_path(kind, ((x + 7) >> 4, (y + 7) >> 4), tiles[t])
+            if path is None:
+                log(f'  no way on the dancing floor of room {room} to {tiles[t]}')
+                return False
+            for c, jump in path:
+                if not self.go_to(16 * c[0] + 2, 16 * c[1] + 2, room, tol=1):
+                    return False
+        self.e.run(10, '-')
+        self.maze()
+        log(f'  danced in room {room}: pulled {self.pulled}')
+        return self.pulled & 2 != 0
 
     # ---- the screens ----
     def press_on(self):
