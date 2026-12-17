@@ -6,10 +6,17 @@
 
   The firmware's tables loaded and its AML run by ACPICA (third_party/
   acpica, its OS layer in osmynos.c). The namespace built and its objects
-  initialized (_INI, _STA), the machine left in the mode the firmware
-  gave it (no SCI nor events yet: mynos-gx3x.14.3); what was found in the
-  log: the tables, the devices, \_S5's values (power-off,
-  mynos-gx3x.14.4).
+  initialized (_INI, _STA); what was found in the log: the tables, the
+  devices, \_S5's values (power-off, mynos-gx3x.14.4).
+
+  Events (mynos-gx3x.14.3): the machine in ACPI's mode, ACPICA's SCI
+  handler run every 100 ms (osmynos.c), the EC's queries (_Qxx) run when
+  its status says one waits (SCI_EVT, through its GPE). The power button
+  (the fixed event, or a PNP0C0C's Notify 0x80): init asked to shut down
+  (power/1). The lid (PNP0C0D's Notify 0x80, its _LID): closed, the
+  screen off (display/1's screen_off); open, on again (screen_on). A
+  battery's or the adapter's Notify: measured again at once. The first
+  20 events in the log.
 
   The batteries (mynos-gx3x.14.2): their methods read the embedded
   controller (a laptop's: the Y11's _BST its fields B1RC, B1ST...), so
@@ -191,6 +198,63 @@ static void ec_start(void)
             ec_data, ec_cmd, ec_status(), s == AE_OK ? "served" : AcpiFormatException(s));
 }
 
+/* the EC's events: while its status says one waits (SCI_EVT), query
+   it (0x84) for its number, run its _Qxx. On a thread of ACPICA's
+   (AcpiOsExecute), never in the GPE's handler */
+#define EC_SCI_EVT 0x20
+static int ec_querying;
+static int events_logged;
+
+static void ec_queries(void * ctx)
+{
+  int k;
+  (void)ctx;
+  for (k = 0; k < 16; k++) {
+    UINT32 q = 0;
+    char name[8];
+    int got;
+    pthread_mutex_lock(&ec_mx);
+    got = (ec_status() & EC_SCI_EVT) && !ec_wait(EC_IBF, 0);
+    if (got) {
+      AcpiOsWritePort(ec_cmd, 0x84, 8);
+      got = !ec_wait(EC_OBF, 1);
+      if (got) AcpiOsReadPort(ec_data, &q, 8);
+    }
+    pthread_mutex_unlock(&ec_mx);
+    if (!got || !(q & 0xFF)) break;
+    snprintf(name, sizeof name, "_Q%02X", q & 0xFF);
+    if (events_logged < 20) { events_logged++; mynos_log("acpid: the EC's query %s\n", name); }
+    AcpiEvaluateObject(ec_dev, name, NULL, NULL);
+  }
+  __sync_lock_release(&ec_querying);
+}
+
+static UINT32 ec_gpe_handler(ACPI_HANDLE dev, UINT32 gpe, void * ctx)
+{
+  (void)dev; (void)gpe; (void)ctx;
+  if ((ec_status() & EC_SCI_EVT) && !__sync_lock_test_and_set(&ec_querying, 1))
+    if (AcpiOsExecute(OSL_NOTIFY_HANDLER, ec_queries, NULL) != AE_OK) __sync_lock_release(&ec_querying);
+  return ACPI_REENABLE_GPE;
+}
+
+/* the EC's GPE (its _GPE): its handler ours */
+static void ec_events(void)
+{
+  ACPI_OBJECT o;
+  ACPI_BUFFER b = { sizeof o, &o };
+  ACPI_STATUS s;
+  if (!ec_dev || !ec_cmd) return;
+  if (AcpiEvaluateObjectTyped(ec_dev, "_GPE", NULL, &b, ACPI_TYPE_INTEGER) != AE_OK) {
+    mynos_log("acpid: the EC has no _GPE: its events not served\n");
+    return;
+  }
+  s = AcpiInstallGpeHandler(NULL, (UINT32)o.Integer.Value, ACPI_GPE_EDGE_TRIGGERED, ec_gpe_handler, NULL);
+  if (s == AE_OK) s = AcpiEnableGpe(NULL, (UINT32)o.Integer.Value);
+  mynos_log("acpid: the EC's events on GPE %llu: %s\n", (unsigned long long)o.Integer.Value,
+            s == AE_OK ? "served" : AcpiFormatException(s));
+  ec_gpe_handler(NULL, 0, NULL);                 /* (one waiting already) */
+}
+
 /* ---- the batteries and the AC adapter ---- */
 
 #define MAXBAT 4
@@ -300,6 +364,134 @@ static void * poll_thread(void * arg)
   return NULL;
 }
 
+/* ---- the power button, the lid ---- */
+
+/* a request of a service: protocol, case, no argument; 0 if answered */
+static int ask(const char * service, const char * protocol, int kind)
+{
+  wire_writer w;
+  mynos_msg_t * m;
+  int port = mynos_registryLookUp((char *)service), ch, res = -1;
+  if (port < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, protocol);
+  wire_put_int(&w, kind);
+  if (w.error || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(&w); return -1; }
+  mynos_send(ch, w.buf, w.len, 0);
+  wire_writer_free(&w);
+  if (mynos_recv(ch, &m, 0, 2000) == 0) {
+    wire_reader r;
+    wire_reader_init(&r, m->start, m->size);
+    res = wire_get_int(&r) == 0 && !r.error ? 0 : -1;
+    mynos_freeMsg(&m);
+  }
+  mynos_freeChannel(ch);
+  return res;
+}
+
+static int shutting_down;
+static void power_off(void * ctx)
+{
+  (void)ctx;
+  mynos_log("acpid: the power button: shutting down\n");
+  if (ask("power", "power/1", 0) < 0) {
+    mynos_log("acpid: init did not answer power/1\n");
+    shutting_down = 0;
+  }
+}
+
+static void power_button(void)
+{
+  if (__sync_lock_test_and_set(&shutting_down, 1)) return;     /* (once) */
+  AcpiOsExecute(OSL_NOTIFY_HANDLER, power_off, NULL);
+}
+
+static UINT32 power_event(void * ctx)
+{
+  (void)ctx;
+  power_button();
+  return ACPI_INTERRUPT_HANDLED;
+}
+
+static ACPI_HANDLE lid, pbuttons[2];
+static int npbuttons;
+static ACPI_STATUS found_lid(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
+{
+  (void)level; (void)ctx; (void)ret;
+  if (!lid) lid = h;
+  return AE_OK;
+}
+static ACPI_STATUS found_button(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
+{
+  (void)level; (void)ctx; (void)ret;
+  if (npbuttons < 2) pbuttons[npbuttons++] = h;
+  return AE_OK;
+}
+
+static int lid_open(void)
+{
+  ACPI_OBJECT o;
+  ACPI_BUFFER b = { sizeof o, &o };
+  if (!lid || AcpiEvaluateObjectTyped(lid, "_LID", NULL, &b, ACPI_TYPE_INTEGER) != AE_OK) return -1;
+  return o.Integer.Value != 0;
+}
+
+static void measure(void);
+
+/* every device's Notify (ACPICA's thread): the lid, a button, a battery */
+static void notified(ACPI_HANDLE h, UINT32 value, void * ctx)
+{
+  int i;
+  (void)ctx;
+  if (events_logged < 20) {
+    char path[128];
+    ACPI_BUFFER b = { sizeof path, path };
+    if (AcpiGetName(h, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
+    events_logged++;
+    mynos_log("acpid: Notify(%s, 0x%x)\n", path, value);
+  }
+  if (h == lid && value == 0x80) {
+    int open = lid_open();
+    if (open >= 0) {
+      mynos_log("acpid: the lid %s: the screen %s\n", open ? "opened" : "closed", open ? "on" : "off");
+      ask("display", "display/1", open ? 36 : 30);
+    }
+    return;
+  }
+  for (i = 0; i < npbuttons; i++)
+    if (h == pbuttons[i] && value == 0x80) { power_button(); return; }
+  for (i = 0; i < nbats; i++)
+    if (h == bats[i]) { measure(); return; }
+  for (i = 0; i < nacs; i++)
+    if (h == acs[i]) { measure(); return; }
+}
+
+/* every GPE and fixed event, the first 20 in the log */
+static void any_event(UINT32 type, ACPI_HANDLE dev, UINT32 number, void * ctx)
+{
+  (void)dev; (void)ctx;
+  if (events_logged < 20) {
+    events_logged++;
+    mynos_log("acpid: %s %u\n", type == ACPI_EVENT_TYPE_GPE ? "GPE" : "fixed event", number);
+  }
+}
+
+static void events(void)
+{
+  ACPI_STATUS s;
+  AcpiInstallGlobalEventHandler(any_event, NULL);
+  s = AcpiInstallFixedEventHandler(ACPI_EVENT_POWER_BUTTON, power_event, NULL);
+  mynos_log("acpid: the power button (fixed): %s\n", s == AE_OK ? "served" : AcpiFormatException(s));
+  AcpiGetDevices("PNP0C0C", found_button, NULL, NULL);
+  AcpiGetDevices("PNP0C0D", found_lid, NULL, NULL);
+  if (npbuttons) mynos_log("acpid: %d power button device(s)\n", npbuttons);
+  if (lid) mynos_log("acpid: a lid, %s\n", lid_open() == 1 ? "open" : lid_open() == 0 ? "closed" : "its state unknown");
+  s = AcpiInstallNotifyHandler(ACPI_ROOT_OBJECT, ACPI_ALL_NOTIFY, notified, NULL);
+  if (s != AE_OK) mynos_log("acpid: notifies not served (%s)\n", AcpiFormatException(s));
+  ec_events();
+  AcpiUpdateAllGpes();                           /* (the GPEs with methods: _Lxx, _Exx) */
+}
+
 /* ---- the service ---- */
 
 static const wire_request_doc docs[] = {
@@ -382,7 +574,7 @@ int main(void)
   }
   /* the machine in the mode the firmware left it: no SCI, no events yet
      (mynos-gx3x.14.3) */
-  if ((s = AcpiEnableSubsystem(ACPI_NO_ACPI_ENABLE | ACPI_NO_EVENT_INIT | ACPI_NO_HANDLER_INIT)) != AE_OK)
+  if ((s = AcpiEnableSubsystem(ACPI_FULL_INITIALIZATION)) != AE_OK)
     mynos_log("acpid: AcpiEnableSubsystem: %s\n", AcpiFormatException(s));
   AcpiReadBitRegister(ACPI_BITREG_SCI_ENABLE, &sci);
   mynos_log("acpid: the firmware's mode: %s\n", sci ? "ACPI (SCI_EN set)" : "legacy (SCI_EN clear: the firmware's SMM may use the EC too)");
@@ -403,8 +595,10 @@ int main(void)
     mynos_log("acpid: \\_S5: %s\n", AcpiFormatException(s));
   AcpiGetDevices("PNP0C0A", found, NULL, NULL);
   AcpiGetDevices("ACPI0003", found, "ac", NULL);
-  if (!nbats) return 0;                          /* (nothing to serve yet) */
-  measure();
+  if (nbats) measure();
+  events();
+  if (!nbats)                                    /* (the events only) */
+    for (;;) mynos_sleep(3600000000UL);
   port = mynos_registryRegister(SERVICE);
   if (port < 0) { mynos_log("acpid: cannot register (%d)\n", port); return 1; }
   pthread_create(&t, NULL, poll_thread, NULL);

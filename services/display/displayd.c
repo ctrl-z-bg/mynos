@@ -3199,6 +3199,8 @@ static const wire_request_doc requests[] = {
   { 0, "screen_off", "U", "U",
     "The screen off, until a key, the pointer or the wheel (which goes where it would "
     "have gone)." },
+  { 0, "screen_on", "U", "U",
+    "The screen on again (a laptop's lid opened: acpid)." },
   { 0, "video_layer", "(window:I,(x:I,y:I),(width:I,height:I))", "I",
     "A rectangle of the window (its own pixels) shown from pictures the display controller "
     "scales and converts (a Pi 5's), under the screen: what the window draws there is "
@@ -3961,6 +3963,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) { reply_error(ch, "no graphical session"); return; }
     reply_unit(ch);
     set_dark(1);
+    break;
+  case 36:                                         /* screen_on */
+    END();
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    set_dark(0);
     break;
   case 10: {                                       /* move */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);

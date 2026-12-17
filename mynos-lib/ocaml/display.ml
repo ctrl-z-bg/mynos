@@ -56,6 +56,7 @@ type _ request =
   | Video_show : int * int * int -> unit request
   | Video_pool : int * int -> int request
   | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
+  | Screen_on : unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -255,7 +256,10 @@ module Protocol = struct
         "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's \
          rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as \
          video_show's. The processor's caches cleaned first."
-        video_show_at_args Wire.unit ]
+        video_show_at_args Wire.unit;
+      request 36 "screen_on"
+        "The screen on again (a laptop's lid opened: acpid)."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -299,6 +303,7 @@ module Protocol = struct
     | Video_show (t, k, c) -> case 33; Wire.write w video_show_args (t, k, c)
     | Video_pool (a, b) -> case 34; Wire.write w video_pool_args (a, b)
     | Video_show_at (a, b) -> case 35; Wire.write w video_show_at_args (a, b)
+    | Screen_on -> case 36
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -340,6 +345,7 @@ module Protocol = struct
     | 33 -> let t, k, c = Wire.read r video_show_args in Request (Video_show (t, k, c))
     | 34 -> let a, b = Wire.read r video_pool_args in Request (Video_pool (a, b))
     | 35 -> let a, b = Wire.read r video_show_at_args in Request (Video_show_at (a, b))
+    | 36 -> Request Screen_on
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -379,6 +385,7 @@ module Protocol = struct
     | Video_show _ -> Wire.unit
     | Video_pool _ -> Wire.int
     | Video_show_at _ -> Wire.unit
+    | Screen_on -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
