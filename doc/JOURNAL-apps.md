@@ -4592,3 +4592,38 @@ machine's (fails without the fix).
 on, flags the debugger shows apart from the registers too. Test the
 round trip from a machine in a different state (halted, other keys),
 and at save points where the program is mid-work, not only idle.
+
+## 2026-12-17 — The recorded runs found again, the searches kept (mynos-qe3k)
+
+**Symptom.** adventure.zt's run2 (MSX2) and archipelago.zt's run no
+longer won once msx 2.7's V9938 commands took their time: both had been
+found by searches on the emulator whose commands were instant, and the
+searches' scripts lived in apps/tmp, deleted on 2026-12-10. Both
+scenarios were kept off (# on: none).
+**Diagnosis.** A recorded input belongs to the machine's timing: a room
+drawn by the VDP's commands now takes its frames, the actors and the
+enemies move on another schedule, and the input desyncs within seconds.
+Writing the searches again turned up two things. The adventure's ranking
+by score first, then the waypoints, let the MSX2's runs walk past the
+chest (the guide opens it at its waypoint 21) with 20 points of slimes,
+one key short of the second door: stuck for good at the first door's
+room. And Archipelago logs "clear score" after every boss: the first try
+stopped after the first stage.
+**Fix.** tests/zeta/search (README there): common.ml, a beam search whose
+runs are states in memory (Msx.state and Msx.set_state, new in msx 2.8;
+a state loaded into the machine resumes exactly since mynos-kwex), one a
+place, backing up and searching wider at a dead end; adventure.ml (the
+kit's moves: segments of 12 frames, eight ways or standing, a sword
+stroke; guided by the MSX1's run, which still wins: a waypoint passed
+only near it, in its room, with the guide's score there at least;
+distances in the whole world's pixels, so that a waypoint in the next
+room leads to the door); archipelago.ml (a move every 16 frames, fire
+held, done at "next 0 lap 1"); run.sh builds the ROMs as game.sh does
+and runs the search native (the dev-x86_64 container's ocamlopt), then
+replays the run from the start as run_rom does. Found: the adventure in
+1250 frames, 940 points (two slimes on the way), Archipelago's three
+stages in 9292 frames, no life lost, 6912 points. Both scenarios on
+again; tests/zeta's adventure and archipelago: all ok.
+**Lesson.** Keep the tools that made a test's data with the test: a
+recorded run is output, the search is the source. A guide's waypoints
+are a place and a state of the quest, not a place alone.

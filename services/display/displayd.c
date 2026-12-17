@@ -3004,7 +3004,13 @@ static void * timer_thread(void * arg)
 	int info;
 	if (!win[i].used) continue;
 	info = mynos_processInfo(win[i].owner);
-	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) remove_window(i);
+	if (info < 0 || !(info & MYNOS_PROC_ALIVE)) {
+	  if (win[i].video >= 0 && video_said < 12) {
+	    video_said++;
+	    mynos_log("displayd: window %d (a video's) removed: its owner, process %d, gone (%d)\n", win[i].id, win[i].owner, info);
+	  }
+	  remove_window(i);
+	}
       }
       for (i = 0; i < MAXVIEW; i++) {             /* viewers of programs that ended */
 	int info;
@@ -3313,6 +3319,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     reply_unit(ch);
+    if (w->video >= 0 && video_said < 12) {
+      video_said++;
+      mynos_log("displayd: window %d (a video's) destroyed by its owner, process %d (caller %d)\n", w->id, w->owner, caller);
+    }
     remove_window(w - win);
     break;
   }

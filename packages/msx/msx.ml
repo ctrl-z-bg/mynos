@@ -481,8 +481,7 @@ let version = 3
 let magic t = magic_v t version
 let regs = Z80.[ AF; BC; DE; HL; AF'; BC'; DE'; HL'; IX; IY; SP; PC; I; R; IM; IFF1; IFF2; MEMPTR ]
 
-let save_state t file =
-  if ext file <> ".state" then failwith "a state is a .state";
+let state t =
   let b = Buffer.create (Bytes.length t.ram + Vdp.state_size t.vdp + 256) in
   Buffer.add_string b (magic t);
   Buffer.add_string b (if t.cart_digest = "" then String.make 16 '\000' else t.cart_digest);
@@ -501,8 +500,13 @@ let save_state t file =
   end;
   Buffer.add_bytes b t.ram;
   Buffer.add_string b (Vdp.save t.vdp);
+  Buffer.contents b
+
+let save_state t file =
+  if ext file <> ".state" then failwith "a state is a .state";
+  let s = state t in
   let oc = open_out_bin file in
-  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> Buffer.output_buffer oc b)
+  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc s)
 
 let load_state t s =
   let v = List.find_opt (fun v -> let m = magic_v t v in
@@ -554,6 +558,8 @@ let load_state t s =
   Z80.set_hidden t.z
     (if v >= 3 then w hidden_at
      else Bool.to_int (t.direct.Z80.read (Z80.get t.z Z80.PC) = 0x76))
+
+let set_state = load_state
 
 let load t file =
   let data = read_file file in
