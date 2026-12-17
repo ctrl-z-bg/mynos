@@ -2257,11 +2257,21 @@ let nested_rules (rules : Css.rule list) =
 
 (* ---- style sheets ---- *)
 
+(* the ancestor filter (below) as a counting Bloom filter: a key's two
+   slots, from its hash, read as integers; a key there has both slots
+   counted, a key not there mostly has one empty (a key taken for there
+   costs a selector test, the match is still exact) *)
+let filter_size = 8192
+let filter_slots keys =
+  Array.of_list (List.concat_map (fun k ->
+      let h = Hashtbl.hash k in [ h land (filter_size - 1); (h lsr 13) land (filter_size - 1) ]) keys)
+
 type origin = User_agent | Author
 
 type rule = {
   sel : Selector.complex;
   anc : string list;            (* the ancestor filter's keys (Selector.ancestor_keys) *)
+  anc_h : int array;            (* their slots in the filter, two a key (filter_slots) *)
   spec : int;
   order : int;                  (* its place in its sheet, from 1 *)
   sheet : int;                  (* its sheet's ([number]): placed by the cascade's list *)
@@ -2427,7 +2437,8 @@ let flatten ~origin ?base ?(media = []) rules_in =
              let pseudo = Selector.pseudo_element sel in
              if pseudo = None || pseudo = Some "before" || pseudo = Some "after" then begin
                incr counter;
-               out := { sel; anc = Selector.ancestor_keys sel; spec = Selector.specificity sel;
+               let anc = Selector.ancestor_keys sel in
+               out := { sel; anc; anc_h = filter_slots anc; spec = Selector.specificity sel;
                         order = !counter; sheet = 0; decls; media; origin; pseudo;
                         keys = List.length (Selector.index_keys sel) } :: !out
              end) sels
@@ -2838,20 +2849,27 @@ let pseudo st (n : Dom.node) which = Hashtbl.find_opt st.pseudos (n.id, which)
 let classes = Dom.classes
 
 (* the ancestor filter: how many of the current element's ancestors have
-   each tag, class and id; a rule whose ancestor keys are not all there
-   cannot match, and is not tried *)
-type filter = (string, int) Hashtbl.t
+   each tag, class and id (by the keys' slots: filter_slots); a rule whose
+   ancestor keys are not all there cannot match, and is not tried. Its
+   keys' slots, not the strings: string lookups were most of the
+   matching's time, ~180 rules an element walked, most refused here *)
+type filter = Bytes.t
+let new_filter () = Bytes.make (2 * filter_size) '\000'
 
 let filter_keys n =
   Dom.name n :: (match Dom.attr n "id" with Some i -> [ "#" ^ i ] | None -> [])
   @ List.map (fun c -> "." ^ c) (classes n)
 
+(* (16 bits a slot: past 65535 ancestors with keys in one, it stays there) *)
 let filter_add (f : filter) n d =
-  List.iter (fun k ->
-      let v = Option.value (Hashtbl.find_opt f k) ~default:0 + d in
-      if v = 0 then Hashtbl.remove f k else Hashtbl.replace f k v) (filter_keys n)
+  Array.iter (fun i ->
+      let v = Bytes.get_uint16_le f (2 * i) in
+      if v < 0xFFFF then Bytes.set_uint16_le f (2 * i) (v + d)) (filter_slots (filter_keys n))
 
-let may_match (f : filter) r = List.for_all (fun k -> Hashtbl.mem f k) r.anc
+let may_match (f : filter) r =
+  let h = r.anc_h in
+  let rec go i = i >= Array.length h || (Bytes.get_uint16_le f (2 * Array.unsafe_get h i) <> 0 && go (i + 1)) in
+  go 0
 (* selector tests in the last cascades (the profile's, mynos-ea9s) *)
 let p_tests = ref 0
 (* the per-element parts timed (matching, values), the tests counted, only when asked *)
@@ -2860,7 +2878,7 @@ let profiling = ref false
 (* the declarations that apply to an element, from the lowest priority to
    the highest: the browser's, the hints, the author's, the style
    attribute; then the important ones *)
-let rec declarations_for ?(filter = Hashtbl.create 1) ?pseudo ix (n : Dom.node) =
+let rec declarations_for ?(filter = new_filter ()) ?pseudo ix (n : Dom.node) =
   decls_of ?pseudo ix n (matched_rules ~filter ?pseudo ix n)
 
 (* the rules that match an element (in no order) *)
@@ -3990,9 +4008,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     List.compare_lengths a b = 0
     && List.for_all2 (fun (x : decl) (y : decl) -> x == y || (x.name = y.name && x.important = y.important && (try x.value = y.value with Invalid_argument _ -> false))) a b in
   let rec cascade ?node ?pseudo_of ?base ?(item = node <> None) ~is_root parent decls =
-    (* (an element's, not the root's, nor a pseudo-element's, nor one on
-       another style: those apart) *)
-    let cacheable = base = None && pseudo_of = None && node <> None && not is_root in
+    (* (an element's or a pseudo-element's, not the root's, nor one on
+       another style: those apart. A ::before's, an ::after's values are
+       the same of the same declarations under a parent of the same style,
+       as an element's are) *)
+    let cacheable = base = None && (node <> None || pseudo_of <> None) && not is_root in
     let key = if cacheable then Hashtbl.hash (List.length decls, List.map (fun (d : decl) -> d.name) decls) else 0 in
     let cached =
       if not cacheable then None
@@ -4639,7 +4659,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       let sz = size n in
       (match !groups with
        | g :: _ when g.g_stack == !stack && g.g_size + sz <= limit -> g.g_nodes <- n :: g.g_nodes; g.g_size <- g.g_size + sz
-       | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Hashtbl.copy filter;
+       | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Bytes.copy filter;
                           g_marks = !marks; g_depth = !dirty_depth; g_active = !active } :: !groups);
       forked := Some n;
       false
@@ -4789,7 +4809,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   (enter, leave, kept_n, computed_n, groups, touched) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
   let enter, leave, kept_n, computed_n, groups, touched =
-    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(Hashtbl.create 256) ~marks0:[] ~depth0:0 ~active0:[]
+    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(new_filter ()) ~marks0:[] ~depth0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
   Nodes.flat_walk ~enter ~leave doc;

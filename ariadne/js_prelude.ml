@@ -16803,9 +16803,12 @@ let source = {js|
           const o = locOf(this), u = new URL(o.here().href), was = u.href;
           u[k] = v;
           // (an empty fragment, not none, as the HTML Standard has Location's
-          // hash: the same document, not loaded again; the same one: nothing)
+          // hash: the same document, not loaded again; the same fragment as
+          // now, none counting as empty: nothing, its step 7)
+          const frag = s => { const i = s.indexOf("#"); return i < 0 ? "" : s.slice(i + 1); };
+          if (k === "hash" && frag(u.href) === frag(was)) return;
           const to = k === "hash" && !u.href.includes("#") ? u.href + "#" : u.href;
-          if (k !== "hash" || to !== was) o.navigate(to, false);
+          o.navigate(to, false);
         } });
     internal = true;
     const loc = new Location();
