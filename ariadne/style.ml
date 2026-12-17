@@ -3466,9 +3466,47 @@ let mpc_equal (a : t) (b : t) =
               && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
 
 (* the sheets' :has()s (Selector.has_uses) *)
-let has_uses_memo : (sheet list * Selector.has_use list) list ref = ref []
-let sheets_has_uses sheets =
-  by_sheets has_uses_memo sheets (fun fs -> List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs))
+(* and the tables a restyle looks them up in, made once for these sheets
+   (made at each restyle, Gmail's 434 :has()s cost 0.6-0.9 ms on the Pi
+   400 of each restyle, most restyling a few elements) *)
+type has_index = {
+  hu : Selector.has_use array;
+  (* their arguments' keys as three tables: types, ids, classes (an
+     element looked up in them without a string made) *)
+  hu_args : (string, unit) Hashtbl.t * (string, unit) Hashtbl.t * (string, unit) Hashtbl.t;
+  hu_n_args : int;
+  (* the uses by their anchor's keys, and those on any element *)
+  hu_by_anchor : (string, int) Hashtbl.t;
+  hu_any_anchor : int list;
+  (* the uses by the keys their arguments read, and those that may read
+     anything *)
+  hu_by_read : (string, int) Hashtbl.t;
+  hu_read_any : bool array;
+}
+let has_index_memo : (sheet list * has_index) list ref = ref []
+let sheets_has_index sheets =
+  by_sheets has_index_memo sheets (fun fs ->
+      let uses = List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs) in
+      let uses_a = Array.of_list uses in
+      let tables ks =
+        let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
+        List.iter (fun k ->
+            let v = String.sub k 2 (String.length k - 2) in
+            match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
+        (t, i, c) in
+      let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
+      let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
+      Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
+          | None -> any_anchor := i :: !any_anchor
+          | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
+      let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
+      Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
+          | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
+          | None -> ()) uses_a;
+      { hu = uses_a; hu_args = tables all_args; hu_n_args = List.length all_args;
+        hu_by_anchor = by_anchor; hu_any_anchor = List.rev !any_anchor;
+        hu_by_read = by_read; hu_read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a })
+let sheets_has_uses sheets = Array.to_list (sheets_has_index sheets).hu
 
 (* whether these sheets have a rule with :has(): asked at each restyle *)
 let has_memo : (sheet list * bool) list ref = ref []
@@ -3777,17 +3815,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         such a :has()'s anchor may be (YouTube's 50 :has() rules had 20 of
         them rechecked at each change, a quarter of its forced restyles).
         A :has() whose argument or anchor may be anything: all, as before *)
-     let uses = sheets_has_uses sheets in
-     let uses_a = Array.of_list uses in
+     let hx = sheets_has_index sheets in
+     let uses_a = hx.hu in
      let n_uses = Array.length uses_a in
-     (* (keys as three tables: types, ids, classes; an element looked up in
-        them without a string made) *)
-     let tables ks =
-       let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
-       List.iter (fun k ->
-           let v = String.sub k 2 (String.length k - 2) in
-           match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
-       (t, i, c) in
      let lower n = if String.exists (fun ch -> ch >= 'A' && ch <= 'Z') n then String.lowercase_ascii n else n in
      (* the keys of [x] in these tables, each given to [f] *)
      let named (t, i, c) (x : Dom.node) f = match x.kind with
@@ -3797,8 +3827,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
          if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
-     let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
-     let args = tables all_args and n_args = List.length all_args in
+     let args = hx.hu_args and n_args = hx.hu_n_args in
      (* the :has()s [n]'s change may flip (all, for a subtree too big to look at) *)
      let flipped_for (n : Dom.node) =
        let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
@@ -3841,18 +3870,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         hundreds, tried at each ancestor and earlier sibling of each change,
         were the most of its restyles' :has() time), and those on any
         element; each use applied to an element once in a restyle *)
-     let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
-     Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
-         | None -> any_anchor := i :: !any_anchor
-         | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
-     let any_anchor = List.rev !any_anchor in
+     let by_anchor = hx.hu_by_anchor and any_anchor = hx.hu_any_anchor in
      (* the uses by the keys their arguments read (an attribute's change
         looks up its changed keys alone), and those that may read anything *)
-     let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
-     let read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a in
-     Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
-         | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
-         | None -> ()) uses_a;
+     let by_read = hx.hu_by_read and read_any = hx.hu_read_any in
      let applied : (int * int, unit) Hashtbl.t = Hashtbl.create 64 in
      (* (the anchors a flipped :has() may have: the change's ancestors, and
         their earlier siblings (and its own) for one whose argument begins
