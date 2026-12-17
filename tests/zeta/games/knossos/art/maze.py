@@ -380,4 +380,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k])
