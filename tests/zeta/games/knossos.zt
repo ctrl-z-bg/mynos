@@ -574,7 +574,7 @@ controls:
     stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
     button fire = key SPACE, key 0, joy 1 a
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once top 12:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once flip top 12:
     '#': ashlar
     'f': slab
     '^': spikes

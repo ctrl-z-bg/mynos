@@ -155,6 +155,8 @@ type t = {
   event_sources : (int, event_source) Hashtbl.t;
   mutable focus_request : Dom.node option option;      (* a script focused an element (None: blurred): the window's keys follow *)
   mutable invalid_report : (Dom.node * string) option;  (* a control's problem to tell the user (a form not submitted): the window shows it *)
+  mutable picker_request : Dom.node option;             (* a file input's picker to show (its activation, showPicker()): the window opens it *)
+  mutable read_file : string -> string option;          (* a chosen file's bytes (the window's: read from the disk) *)
   mutable ignore_writes : int;                         (* the ignore-destructive-writes counter: an external script runs *)
   (* what the scripts changed since the last cascade: elements whose
      subtrees need their style again (all: dirt_all) *)
@@ -261,7 +263,7 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; picker_request = None; read_file = (fun _ -> None); ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
@@ -1708,6 +1710,23 @@ let rec call_ t op (args : string list) : string list =
      the direction's word *)
   (* the HTML Standard's "report the problem": the window shows the message *)
   | "reportInvalid", [ n; m ] -> t.invalid_report <- Some (node t n, m); []
+  (* ---- a file input's files (Nodes.chosen_files): the count of choices
+     made (the scripts' FileList kept until it changes), then each file's
+     name, type, size, time of change (ms); a file's bytes, on the wire;
+     its picker, shown by the window if the user's act is recent (the HTML
+     Standard's transient activation: 5 s, as browsers) ---- *)
+  | "chosenFiles", [ n ] ->
+    let fs = Option.value (Hashtbl.find_opt Nodes.chosen_files (node t n).id) ~default:[] in
+    string_of_int !Nodes.chosen_gen
+    :: List.concat_map (fun (f : Nodes.chosen) ->
+        [ f.cname; Forms.mime_of_name f.cname; string_of_int f.csize; Printf.sprintf "%.0f" (f.cmtime *. 1000.) ]) fs
+  | "fileBytes", [ n; i ] ->
+    let fs = Option.value (Hashtbl.find_opt Nodes.chosen_files (node t n).id) ~default:[] in
+    (match List.nth_opt fs (Option.value (int_of_string_opt i) ~default:(-1)) with
+     | Some f -> (match t.read_file f.path with Some b -> [ wire_of_bytes b ] | None -> [])
+     | None -> [])
+  | "openPicker", [ n ] ->
+    if t.clock () -. t.activation <= 5. then (t.picker_request <- Some (node t n); [ "1" ]) else [ "0" ]
   | "fieldText", [ n ] -> [ Forms.text (node t n) ]
   | "setFieldText", [ n; v ] -> Forms.set_text (node t n) v; []
   | "fieldSel", [ n ] ->

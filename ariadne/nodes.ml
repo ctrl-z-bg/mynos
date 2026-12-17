@@ -113,6 +113,13 @@ let field_sel : (int, int * int * int) Hashtbl.t = Hashtbl.create 16
    other: a number's "1." on the way to "1.5", a date half typed (the
    HTML Standard's: the user's text kept, the value the sanitized one) *)
 let field_text : (int, string) Hashtbl.t = Hashtbl.create 8
+(* a file input's selected files (the HTML Standard's): each its path on
+   the disk, its name, size and time of change (read when sent or a
+   script asks); a count of choices made, the scripts' FileList kept
+   until the next *)
+type chosen = { path : string; cname : string; csize : int; cmtime : float }
+let chosen_files : (int, chosen list) Hashtbl.t = Hashtbl.create 4
+let chosen_gen = ref 0
 
 let checkedness (n : Dom.node) =
   match Hashtbl.find_opt dirty_checked n.id with Some b -> b | None -> Dom.attr n "checked" <> None
@@ -1261,7 +1268,7 @@ let forget (doc : Dom.node) =
   (* (the element the pointer was over as the page closed) *)
   Atomic.set hovered (List.filter (fun (_, n) -> not (mine n)) (Atomic.get hovered));
   dropn inert; dropn parser_form; dropn fullscreen; dropn focused; dropl manual; dropl autofocus_candidates;
-  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop field_sel; drop field_text; drop inert;
+  drop is_values; drop ce_custom; drop dirty_value; drop dirty_checked; drop dirty_selected; drop field_sel; drop field_text; drop chosen_files; drop inert;
   drop parser_form; drop face; drop shadows; drop manual;
   drop popover_open; drop dialog_modal; drop fullscreen; drop autofocus_candidates; drop Dom.scripted;
   List.iter (fun f -> f (Hashtbl.mem ids)) !forget_also;
