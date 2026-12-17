@@ -721,6 +721,9 @@ let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let scc = ref false
+(* game … strings 0 (the Spectrum 128's): the strings only banked code
+   prints (through tr_0_, bank 0 mapped) kept in bank 0, not the home *)
+let strings_bank0 = ref false
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
 (* the audio bank: the songs and effects with bank auto (their tables, a
    declaration's line), the others (name, line), the bank chosen *)
@@ -5309,7 +5312,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5460,13 +5463,16 @@ let check (decls : Syntax.decl list) : game =
                 let s = zx_loading_screen line f in
                 if List.mem_assoc "title" opts then loading_tape := s else loading := s
               end
+            | "strings", Some e ->
+              if int_of line (eval [] e) <> 0 then err line "strings 0: the strings only banked code prints, in bank 0";
+              if String.starts_with ~prefix:"zx" !build_target then strings_bank0 := true
             | "title", Some { e = Str f; _ } ->
               (* loading … title "t.png": the screen the game starts on
                  (the snapshot's; the tape's last block, over the loading
                  picture) *)
               if not (List.mem_assoc "loading" opts) then err line "title \"t.png\": with loading \"f.png\" (the picture the tape ends on)";
               if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"])" o) opts
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0)" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->

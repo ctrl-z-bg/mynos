@@ -551,7 +551,7 @@
 # expect peek: g_room 128
 # expect peek: g_ey 2
 # expect scene: Escaped
-game "Knossos" for zx128 loading "knossos/palace.png" title "knossos/welcome.png"
+game "Knossos" for zx128 strings 0 loading "knossos/palace.png" title "knossos/welcome.png"
 
 use "duel"
 use "knossos"
