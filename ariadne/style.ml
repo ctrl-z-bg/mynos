@@ -4008,9 +4008,11 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     List.compare_lengths a b = 0
     && List.for_all2 (fun (x : decl) (y : decl) -> x == y || (x.name = y.name && x.important = y.important && (try x.value = y.value with Invalid_argument _ -> false))) a b in
   let rec cascade ?node ?pseudo_of ?base ?(item = node <> None) ~is_root parent decls =
-    (* (an element's, not the root's, nor a pseudo-element's, nor one on
-       another style: those apart) *)
-    let cacheable = base = None && pseudo_of = None && node <> None && not is_root in
+    (* (an element's or a pseudo-element's, not the root's, nor one on
+       another style: those apart. A ::before's, an ::after's values are
+       the same of the same declarations under a parent of the same style,
+       as an element's are) *)
+    let cacheable = base = None && (node <> None || pseudo_of <> None) && not is_root in
     let key = if cacheable then Hashtbl.hash (List.length decls, List.map (fun (d : decl) -> d.name) decls) else 0 in
     let cached =
       if not cacheable then None
