@@ -1338,10 +1338,13 @@ static void video_holes(struct window * w, int x0, int y0, int k)
     for (x = a; x < c; x++) back[y * W + x] = HOLE;
 }
 
-static void video_drop(int i)
+static int video_said;                 /* (the first layers' coming and going, logged) */
+
+static void video_drop(int i, const char * why)
 {
   struct vlayer * v = &vls[i];
   struct window * w = v->used ? find(v->window) : NULL;
+  if (video_said < 12) { video_said++; mynos_log("displayd: video layer %d (window %d) dropped: %s\n", i, v->window, why); }
   if (w) w->video = -1;
   v->used = 0;
   v->slot = -1;
@@ -2051,7 +2054,7 @@ static void remove_window(int slot)
     e.kind = EV_CLOSE;
     reply_event(w->waiting, &e);
   }
-  if (w->video >= 0) video_drop(w->video);
+  if (w->video >= 0) video_drop(w->video, "its window removed");
   w->used = 0;
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
@@ -2218,7 +2221,7 @@ static void end_session(void)
   active = 0;
   viewers_all();
   igfx_cursor_hide();
-  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i);
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
   vl_release();
   if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
@@ -3690,7 +3693,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (vw > 0 && !vl_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (!(w = owned(ch, wid, caller))) return;
     if (vw <= 0 || vh <= 0) {
-      if (w->video >= 0) { video_drop(w->video); compose_window(w); }
+      if (w->video >= 0) { video_drop(w->video, "its window asked (a 0 size)"); compose_window(w); }
       reply_int(ch, 0);
       break;
     }
@@ -3705,6 +3708,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       vls[i].pools_given = 0;
       memset(vls[i].set, 0, sizeof vls[i].set);
       w->video = i;
+      if (video_said < 12) { video_said++; mynos_log("displayd: video layer %d for window %d\n", i, w->id); }
     }
     v = &vls[w->video];
     {                                  /* where it was too: its holes gone */
@@ -3836,7 +3840,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct vlayer * v;
     struct window * vw;
     END();
-    if (!(v = video_by_token(token)) || !v->frames || !v->pw) { reply_error(ch, "video_show: no such layer, or no pictures"); return; }
+    if (!(v = video_by_token(token)) || !v->frames || !v->pw) {
+      if (video_said < 12) {
+        video_said++;
+        mynos_log("displayd: video_show refused: %s\n", !v ? "no layer with its token" : !v->frames ? "no pictures' memory" : "no pictures' size");
+      }
+      reply_error(ch, "video_show: no such layer, or no pictures");
+      return;
+    }
     /* (the controller's layers gone: its check failed: the pictures' maker
        back to its ring, as for a layer gone) */
     if (!vl_ready()) { reply_error(ch, "video_show: no video layers now"); return; }
