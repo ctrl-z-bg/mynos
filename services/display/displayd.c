@@ -904,7 +904,7 @@ static void draw_bat_icon(void)
 {
   int x = BAT_X + 6, w, charging = (bat.state & 2) != 0;
   unsigned int c = C_BAR_TEXT;
-  char v[8];
+  char v[16];
   if (bat.batteries <= 0) return;
   if (!charging && bat.percent >= 0 && bat.percent <= 10) c = 0xE06C6C;
   else if (!charging && bat.percent >= 0 && bat.percent <= 20) c = 0xE8B04A;
