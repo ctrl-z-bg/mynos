@@ -68,6 +68,10 @@ figcaption { font-style: italic; font-size: 8pt; color: var(--rust); margin-top:
 .dark { background: var(--ink); color: var(--clay-pale); }
 .dark::before, .dark::after { opacity: .9; background-image: url("key.svg"); }
 .dark .folio { color: var(--clay); }
+/* the credits, the owner's (discreet): small, at the foot of the last page */
+.credits { position: absolute; bottom: 19mm; left: 0; right: 0; text-align: center;
+           font-size: 7pt; line-height: 1.5; color: var(--clay); opacity: .85; }
+.credits .team { font-family: "Bask", serif; letter-spacing: .2em; }
 .dark h2 { color: var(--clay); }
 .center { text-align: center; }
 .small { font-size: 8pt; }
@@ -253,7 +257,8 @@ figcaption { font-style: italic; font-size: 8pt; color: var(--rust); margin-top:
   <p>The labyrinth is never the same twice. Neither, if you live, will you be.</p>
   <div class="rule" style="color:#c4622d">· · ·</div>
   <p class="center small" style="margin-top:10mm; letter-spacing:.2em; font-family:'Bask',serif;">KNOSSOS<br>THE HOUSE OF THE DOUBLE AXE</p>
-  <p class="center small" style="letter-spacing:.2em; font-family:'Bask',serif;">FOR THE ZX SPECTRUM <span style="font-family:Pal">128K</span><br>BY THE MYNOS TEAM</p>
+  <p class="center small" style="letter-spacing:.2em; font-family:'Bask',serif;">FOR THE ZX SPECTRUM <span style="font-family:Pal">128K</span></p>
+  <div class="credits"><span class="team">THE MYNOS TEAM, 2027</span><br>Alessandro Tommasi &nbsp;·&nbsp; ale@ctrl-z-bg.org<br>Cesare Zavattari &nbsp;·&nbsp; cesare@ctrl-z-bg.org</div>
   <div class="folio">XII</div>
 </section>
 
