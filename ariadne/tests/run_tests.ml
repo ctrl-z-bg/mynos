@@ -701,6 +701,22 @@ let sources () =
        n <= 10 && red
      | None -> false in
    check "style: a :has() flipped by a script's change, what its rule reaches as a whole restyle" (ok && quiet && quiet_focus));
+  (* the ancestor filter (a Bloom filter of the ancestors' keys): 300
+     ancestors with classes c0, c2, ... c598 and ids i0, i2, ...; of
+     600 rules a class (and an id) each, the present ones' apply, the
+     others' not (a slot taken for there: tested, not matched) *)
+  (let opens = String.concat "" (List.init 300 (fun i -> Printf.sprintf "<div class=\"c%d x\" id=i%d>" (2 * i) (2 * i))) in
+   let doc = Html.parse (opens ^ "<b>b</b>" ^ String.concat "" (List.init 300 (fun _ -> "</div>"))) in
+   let css = String.concat "" (List.init 600 (fun k ->
+       Printf.sprintf ".c%d b{--p%d:1}#i%d .x b{--q%d:1}div.c%d > b{--r%d:1}" k k k k k k)) in
+   let st = Style.compute ~width:800 ~height:600 [ Style.parse_sheet css ] doc in
+   let b = Option.get (Dom.find (fun n -> Dom.is_html n "b") doc) in
+   let s = Option.get (Style.get st b) in
+   let bad = List.filter (fun k ->
+       let want p = (k mod 2 = 0) && (match p with "r" -> k = 598 | "q" -> k <> 598 | _ -> true) in
+       List.exists (fun p -> Style.Smap.mem (Printf.sprintf "--%s%d" p k) s.Style.custom <> want p) [ "p"; "q"; "r" ]) (List.init 600 Fun.id) in
+   if bad <> [] then Printf.printf "ancestor filter: wrong for %d rules' keys (the first %d)\n" (List.length bad) (List.hd bad);
+   check "style: the ancestor filter: of 600 rules' ancestor keys, the 300 present ones' rules apply" (bad = []));
   (* a <style>'s text: its text node's own string, the same while it is
      unchanged (its sheet's key without a digest of it again); several
      text nodes joined *)
