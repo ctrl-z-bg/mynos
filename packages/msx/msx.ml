@@ -469,16 +469,19 @@ let ext f = String.lowercase_ascii (Filename.extension f)
 (* a state: a line naming it (the MSX1's or the MSX2's), then the
    cartridge's digest (16 bytes, or zeros), the CPU's registers (2 bytes
    each, [regs]' order), T-states into the frame (4), port A, port C,
-   the PSG's latch and registers (17), the banks (4), the SCC's state
-   ([Scc.state_size]; not in a state of version 1, read too), on the MSX2
-   slot 3's secondary slots (1), the mapper's segments (4) and the clock
-   ([Rtc.state_size]), the RAM, the VDP's state *)
+   the PSG's latch and registers (17), the banks (4), the CPU's hidden
+   state ([Z80.hidden], 2; not in a state of version 1 or 2, whose latch
+   is 0 too), the SCC's state ([Scc.state_size]; not in a state of
+   version 1), on the MSX2 slot 3's secondary slots (1), the mapper's
+   segments (4) and the clock ([Rtc.state_size]), the RAM, the VDP's
+   state. Versions 1 and 2 are read too: their HALT is guessed from the
+   PC (on a HALT instruction), the rest of the hidden state cleared *)
 let magic_v t v = Printf.sprintf "MyNOS MSX%d state %d\n" (if t.msx2 then 2 else 1) v
-let magic t = magic_v t 2
+let version = 3
+let magic t = magic_v t version
 let regs = Z80.[ AF; BC; DE; HL; AF'; BC'; DE'; HL'; IX; IY; SP; PC; I; R; IM; IFF1; IFF2; MEMPTR ]
 
-let save_state t file =
-  if ext file <> ".state" then failwith "a state is a .state";
+let state t =
   let b = Buffer.create (Bytes.length t.ram + Vdp.state_size t.vdp + 256) in
   Buffer.add_string b (magic t);
   Buffer.add_string b (if t.cart_digest = "" then String.make 16 '\000' else t.cart_digest);
@@ -486,9 +489,10 @@ let save_state t file =
   let add16 v = byte v; byte (v lsr 8) in
   List.iter (fun r -> add16 (Z80.get t.z r)) regs;
   add16 t.ft; add16 (t.ft lsr 16);
-  byte t.pslot; byte t.port_c; byte 0;
+  byte t.pslot; byte t.port_c; byte (Ay8910.selected t.psg);
   Array.iter byte (Ay8910.registers t.psg);
   Array.iter byte (match t.cart with Some c -> Cartridge.banks c | None -> [| 0; 0; 0; 0 |]);
+  add16 (Z80.hidden t.z);
   Buffer.add_string b (Scc.save t.scc);
   if t.msx2 then begin
     byte t.sslot; Array.iter byte t.mapper;
@@ -496,16 +500,26 @@ let save_state t file =
   end;
   Buffer.add_bytes b t.ram;
   Buffer.add_string b (Vdp.save t.vdp);
+  Buffer.contents b
+
+let save_state t file =
+  if ext file <> ".state" then failwith "a state is a .state";
+  let s = state t in
   let oc = open_out_bin file in
-  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> Buffer.output_buffer oc b)
+  Fun.protect ~finally:(fun () -> close_out oc) (fun () -> output_string oc s)
 
 let load_state t s =
-  let v1 = String.length s >= 19 && String.sub s 0 19 = magic_v t 1 in
-  let magic = if v1 then magic_v t 1 else magic t in
+  let v = List.find_opt (fun v -> let m = magic_v t v in
+                           String.length s >= String.length m && String.sub s 0 (String.length m) = m)
+      (List.init version (fun i -> i + 1)) in
+  let v = Option.value v ~default:version in
+  let v1 = v = 1 in
+  let magic = magic_v t v in
   let m = String.length magic in
   let regs_at = m + 16 in
   let after_regs = regs_at + 2 * List.length regs in
-  let scc_at = after_regs + 4 + 2 + 1 + 16 + 4 in
+  let hidden_at = after_regs + 4 + 2 + 1 + 16 + 4 in
+  let scc_at = hidden_at + (if v >= 3 then 2 else 0) in
   let extra_at = scc_at + (if v1 then 0 else Scc.state_size) in
   let ram_at = extra_at + (if t.msx2 then 1 + 4 + Rtc.state_size else 0) in
   let ram_size = Bytes.length t.ram in
@@ -522,6 +536,7 @@ let load_state t s =
   t.line <- t.ft / line_t + 1; t.line_at <- t.line * line_t;
   t.pslot <- Char.code s.[after_regs + 4];
   t.port_c <- Char.code s.[after_regs + 5];
+  if v >= 3 then Ay8910.select t.psg (Char.code s.[after_regs + 6]);
   Ay8910.set_registers t.psg (Array.init 16 (fun i -> Char.code s.[after_regs + 7 + i]));
   (match t.cart with
    | Some c -> Cartridge.set_banks c (Array.init 4 (fun i -> Char.code s.[after_regs + 23 + i]))
@@ -536,7 +551,15 @@ let load_state t s =
   Vdp.restore t.vdp (String.sub s (ram_at + ram_size) vdp_size);
   t.flen <- Vdp.frame_lines t.vdp * line_t;
   t.line <- min (t.flen / line_t) t.line; t.line_at <- t.line * line_t;
-  remap t
+  remap t;
+  (* the HALT, EI and Q of before the load are not the state's (mynos-kwex);
+     an older state's HALT: its PC on a HALT instruction (the memory
+     mapped by now) *)
+  Z80.set_hidden t.z
+    (if v >= 3 then w hidden_at
+     else Bool.to_int (t.direct.Z80.read (Z80.get t.z Z80.PC) = 0x76))
+
+let set_state = load_state
 
 let load t file =
   let data = read_file file in

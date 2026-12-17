@@ -205,6 +205,20 @@ static void give_mode(int pid)
    screenshot): kitty's CSI 57361 u; for the others it stays the keypad's
    asterisk it always was */
 #define KEY_PRTSC  0x3700
+/* a laptop's mute and volume keys (Fn + F1, F2, F3 on the BMAX Y11: E0
+   20, E0 2E, E0 30), to a reader of releases only (displayd: the
+   volume): kitty's CSI 57440, 57438, 57439 u; for the others nothing (not
+   the letters their second bytes are) */
+#define KEY_MUTE   0xE020
+#define KEY_VOLDN  0xE02E
+#define KEY_VOLUP  0xE030
+/* the other multimedia keys (play, stop, next, previous, the browser's,
+   the mail's, the calculator's, power, sleep, wake): nothing */
+static int media_key(unsigned int k)
+{
+  return k == 0x10 || k == 0x19 || k == 0x21 || k == 0x22 || k == 0x24 || k == 0x32 ||
+         k == 0x5E || k == 0x5F || k == 0x63 || (k >= 0x65 && k <= 0x6D);
+}
 #define CTRL_P   0x10
 #define CTRL_N   0x0E
 
@@ -639,6 +653,9 @@ static void raw_key(unsigned int c)
   case 0x0F00: seq = "\033[Z"; break;    /* Shift-Tab, as xterm's */
   case KEY_DELETE: seq = "\033[3~"; break;
   case KEY_PRTSC:  seq = "\033[57361u"; break;
+  case KEY_MUTE:   seq = "\033[57440u"; break;
+  case KEY_VOLDN:  seq = "\033[57438u"; break;
+  case KEY_VOLUP:  seq = "\033[57439u"; break;
   }
   if (seq) {
     queue_input(seq, strlen(seq), 0);
@@ -923,6 +940,10 @@ static void scancode(unsigned int key)
     altgr_key = key == 0x38;           /* right Alt: AltGr */
   else if (extended && (key & 0x7F) == 0x37 && releases)
     c = KEY_PRTSC;
+  else if (extended && ((key & 0x7F) == 0x20 || (key & 0x7F) == 0x2E || (key & 0x7F) == 0x30))
+    c = releases ? 0xE000 | (key & 0x7F) : 0;
+  else if (extended && media_key(key & 0x7F))
+    c = 0;
   /* the grey keys are themselves even with Num Lock on (the keypad
      shares their scan codes) */
   else if (extended && (key == 0x48 || key == 0x50 || key == 0x4B ||

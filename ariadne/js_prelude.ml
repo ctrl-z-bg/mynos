@@ -3012,7 +3012,7 @@ let source = {js|
     switch (el.localName) {
       case "a": case "area": return el.hasAttribute("href");
       case "button": case "label": return true;
-      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button"].includes(el.type);
+      case "input": return ["checkbox", "radio", "submit", "image", "reset", "button", "file"].includes(el.type);
       case "summary": { const d = el.parentNode; return !!d && d.localName === "details" && d.querySelector(":scope > summary") === el; }
     }
     return false;
@@ -3062,6 +3062,8 @@ let source = {js|
         el.dispatchEvent(new Event("change", { bubbles: true }));
       } else if ((el.type === "submit" || el.type === "image") && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected && !win) submitForm(f, el, false); }
       else if (el.type === "reset" && !el.matches(":disabled")) { const f = el.form; if (f && el.isConnected) f.reset(); }
+      // (a file input: its picker, the window's, if the user's act is recent)
+      else if (el.type === "file" && !el.matches(":disabled")) D("openPicker", el[$h]);
       if (el.type === "button") popoverTargetActivation(el);
     } else if (ln === "button") {
       if (el.matches(":disabled")) return;
@@ -6782,6 +6784,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
+    if (s.lazyResume) { s.lazyResume = null; lazyStop(el); }
     s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
@@ -6812,7 +6815,8 @@ let source = {js|
   const mediaSelect = (el) => {
     const s = mediaOf(el), gen = s.gen;
     s.network = 3;
-    mediaDelay(el, true);
+    // (its step 4: the load event delayed by an eager one only)
+    if (!willLazyLoad(el)) mediaDelay(el, true);
     // (awaiting a stable state)
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
@@ -6921,7 +6925,8 @@ let source = {js|
       // a node after the pointer now: the next candidate looked for
       if (mediaAfterPointer(el, s.pointer) !== null) {
         s.waitSource = null; s.network = 2;
-        mediaDelay(el, true);
+        // (the resource selection's step 24: an eager one's load event delayed)
+        if (!willLazyLoad(el)) mediaDelay(el, true);
         mediaSources(el, s.gen);
       }
     } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
@@ -6949,8 +6954,40 @@ let source = {js|
     const v = (el.getAttribute("preload") || "").toLowerCase();
     return v === "none" ? "none" : v === "metadata" ? "metadata" : el.hasAttribute("preload") ? "auto" : "metadata";
   };
-  const mediaFetch = (el, url, hint, fail) => {
+  // ---- lazy loading (the HTML Standard's, for media elements): the will
+  // lazy load element steps (scripting is enabled here); the document's
+  // lazy load intersection observer, its scroll margin ours (200px); an
+  // element's lazy load resumption steps, run when it is about to be in
+  // view (an audio without controls, a display: none one: never), when
+  // it is played, or its loading set to eager
+  const $lazyIO = privateName("__lazyIO");
+  const willLazyLoad = el => String(el.getAttribute("loading") || "").toLowerCase() === "lazy";
+  const lazyObserve = el => {
+    const doc = el.ownerDocument;
+    let io = doc[$lazyIO];
+    if (!io) io = doc[$lazyIO] = new g.IntersectionObserver(entries => {
+      for (const e of entries) if (e.isIntersecting && mediaOf(e.target).lazyResume) lazyResume(e.target);
+    }, { scrollMargin: "200px" });
+    io.observe(el);
+  };
+  const lazyStop = el => { const io = el.ownerDocument && el.ownerDocument[$lazyIO]; if (io) io.unobserve(el); };
+  const lazyResume = el => {
+    const s = mediaOf(el), f = s.lazyResume;
+    if (!f) return;
+    s.lazyResume = null;
+    lazyStop(el);
+    f();
+  };
+  // the resource fetch algorithm ([resumed]: from its step "Let mode be
+  // remote", a lazy one's resumption)
+  const mediaFetch = (el, url, hint, fail, resumed) => {
     const s = mediaOf(el), gen = s.gen;
+    // (its step 1: lazy, the rest of it waits; the load event not delayed)
+    if (!resumed && willLazyLoad(el)) {
+      s.lazyResume = () => { if (s.gen === gen) mediaFetch(el, url, hint, fail, true); };
+      lazyObserve(el);
+      return;
+    }
     // (a MediaSource's object URL: attached, nothing fetched)
     const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
     if (ms) { mseAttach(el, ms, fail); return; }
@@ -6961,7 +6998,7 @@ let source = {js|
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
-      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail, true); };
       return;
     }
     s.waitNone = null;
@@ -7206,12 +7243,16 @@ let source = {js|
     }
   };
   Object.assign(media.prototype, {
-    load() { mediaLoad(this); },
+    // (its lazy load resumption steps: the load algorithm that follows
+    // aborts them at once; dropped)
+    load() { const s = mediaOf(this); if (s.lazyResume) { s.lazyResume = null; lazyStop(this); } mediaLoad(this); },
     canPlayType(type) { return D("mediaCanPlay", String(type))[0] || ""; },
     play() {
       const el = this, s = mediaOf(el);
       if (!mediaAllowed(el)) return Promise.reject(new g.DOMException("play() is not allowed: the user has not used the page yet.", "NotAllowedError"));
       if (s.error && s.error.code === 4) return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+      // (lazy, waiting: it loads now)
+      lazyResume(el);
       let resolve, reject;
       const p = new Promise((a, b) => { resolve = a; reject = b; });
       s.promises.push({ resolve, reject });
@@ -8436,6 +8477,8 @@ let source = {js|
         try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
         s.srcSeen = true; mediaLoad(el);
       }
+      // (loading no longer lazy: a lazy one's waiting steps run)
+      if (ns === "" && name === "loading" && !willLazyLoad(el)) lazyResume(el);
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
@@ -11786,6 +11829,21 @@ let source = {js|
     if (el.type === "number" || el.type === "range") value = +value.toFixed(Math.min(20, digits + 6));
     el.value = fromNumber(el.type, value);
   }
+  // a chosen file: a File whose bytes are read when first asked (the
+  // window's read, from the disk), its size known before
+  const $chosen = privateName("__chosen");
+  const chosenFile = (el, i, name, type, size, mtime) => {
+    const f = new File([], name, { type, lastModified: mtime });
+    let bytes = null;
+    Object.defineProperty(f, $bytes, { configurable: true,
+      get() {
+        if (bytes === null) { const r = D("fileBytes", el[$h], String(i)); bytes = r.length ? bytesOfWire(r[0]) : new Uint8Array(0); }
+        return bytes;
+      },
+      set(v) { bytes = v; } });
+    Object.defineProperty(f, "size", { configurable: true, get() { return bytes === null ? size : bytes.length; } });
+    return f;
+  };
   const typedValue = {
     // valueAsNumber, valueAsDate: the value's number (a date's time), set
     // as the type's string
@@ -11813,7 +11871,19 @@ let source = {js|
         if (this.type === "month") { const x = new Date(n); n = (x.getUTCFullYear() - 1970) * 12 + x.getUTCMonth(); }
         this.value = fromNumber(this.type, n);
       } },
-    files: { get() { if (this.type !== "file") return null; return makeFileList([]); } },
+    // (a file input's: its chosen files, the window's, Nodes.chosen_files;
+    // the same FileList until they change)
+    files: { get() {
+      if (this.type !== "file") return null;
+      const r = D("chosenFiles", this[$h]);
+      const c = this[$chosen];
+      if (c && c.gen === r[0]) return c.list;
+      const fs = [];
+      for (let i = 1; i + 3 < r.length; i += 4) fs.push(chosenFile(this, (i - 1) / 4, r[i], r[i + 1], +r[i + 2], +r[i + 3]));
+      const list = makeFileList(fs);
+      this[$chosen] = { gen: r[0], list };
+      return list;
+    } },
     list: { get() { const id = this.getAttribute("list"); return id ? g.document.getElementById(id) : null; } },
     indeterminate: { get() { return !!this[$indeterminate]; }, set(v) { this[$indeterminate] = !!v; } },
     selectionStart: { get() { return selApplies(this) ? selOf(this).s : null; },
@@ -11873,7 +11943,12 @@ let source = {js|
     // the HTML Standard's stepUp and stepDown
     stepUp(n = 1) { stepBy(this, n | 0, false); },
     stepDown(n = 1) { stepBy(this, n | 0, true); },
-    showPicker() {},
+    // (a file input's picker, the window's; the other types have none here)
+    showPicker() {
+      if (this.matches(":disabled")) throw new g.DOMException("showPicker: the input is disabled", "InvalidStateError");
+      if (this.type === "file" && D("openPicker", this[$h])[0] !== "1")
+        throw new g.DOMException("showPicker: only in answer to the user's act", "NotAllowedError");
+    },
   });
   // tables (the HTML Standard's table model): rows, sections, cells
   const tableKids = (el, names) => [...el.children].filter(c => names.includes(c.nodeName));
@@ -16769,9 +16844,12 @@ let source = {js|
           const o = locOf(this), u = new URL(o.here().href), was = u.href;
           u[k] = v;
           // (an empty fragment, not none, as the HTML Standard has Location's
-          // hash: the same document, not loaded again; the same one: nothing)
+          // hash: the same document, not loaded again; the same fragment as
+          // now, none counting as empty: nothing, its step 7)
+          const frag = s => { const i = s.indexOf("#"); return i < 0 ? "" : s.slice(i + 1); };
+          if (k === "hash" && frag(u.href) === frag(was)) return;
           const to = k === "hash" && !u.href.includes("#") ? u.href + "#" : u.href;
-          if (k !== "hash" || to !== was) o.navigate(to, false);
+          o.navigate(to, false);
         } });
     internal = true;
     const loc = new Location();
@@ -17861,6 +17939,8 @@ let source = {js|
                                        pointerType: "mouse", isPrimary: true, pointerId: 1 });
     else if (what === "input") ev = new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" });
     else if (what === "submit") ev = new SubmitEvent("submit", { bubbles: true, cancelable: true });
+    // (a file input's files chosen: input, a plain Event)
+    else if (what === "fileInput") ev = new Event("input", { bubbles: true, composed: true });
     else if (what === "focus" || what === "blur") ev = new FocusEvent(what, { composed: true, view: g });
     else ev = new Event(what, { bubbles: what !== "load", cancelable: false });
     ev[$byUser] = true;

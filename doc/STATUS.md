@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-13
+Last updated: 2026-12-17
 
 ---
 
@@ -5085,3 +5085,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-13** — Print Screen in the graphical session: a screenshot
   in /home/user (consoled sends it to displayd as CSI 57361 u; elsewhere
   the key is what it was). Manual's SCREENSHOT; JOURNAL.
+- **2026-12-17** — msx states hold the Z80's HALT, EI and Q and the PSG's
+  latch (state version 3; versions 1 and 2 still read, their HALT
+  guessed from the PC): a state loaded into a halted machine no longer
+  resumes a byte late at the next interrupt (mynos-kwex). tests/msx: all
+  checks passed.
+- **2026-12-17** — adventure.zt's run2 (MSX2) and archipelago.zt's run
+  found again for the V9938's timed commands and back on
+  (mynos-qe3k): the searches kept in tests/zeta/search (a beam search
+  in native code over Msx.state, new in msx 2.8; README there).
+  tests/zeta: adventure and archipelago all ok.

@@ -471,6 +471,8 @@ let hook_session l (ss : Scripts.session) =
   ss.Scripts.dom.import_text <- (fun u -> Mutex.protect sheets_lock (fun () -> Hashtbl.find_opt css_texts u));
   ss.Scripts.dom.clipboard_read <- (fun () -> try Clipboard.get () with _ -> "");
   ss.Scripts.dom.clipboard_write <- (fun s -> try Clipboard.set s with _ -> ());
+  (* (a chosen file's bytes, the user's own: read when the page asks) *)
+  ss.Scripts.dom.read_file <- (fun p -> try Some (In_channel.with_open_bin p In_channel.input_all) with _ -> None);
   ss.Scripts.dom.mic_has <- mic_has;
   ss.Scripts.dom.cam_has <- cam_has
 
@@ -2034,6 +2036,9 @@ let area_byte (font : Fonts.font) t x =
 let text_painted : (int, Fonts.font * bool * int * int) Hashtbl.t = Hashtbl.create 8
 (* the selection's colour, under its text *)
 let selection_bg = 0xB4D5FE
+(* a frame's file input asked for its picker (its scripts' activation):
+   the window opens it *)
+let frame_picker_asked : (Dom.node * Scripts.session) option ref = ref None
 (* a select's open list: the option marked (the pointer's, the keys') *)
 let popup_mark = ref (-1) and popup_pointer = ref (-1, -1)
 let option_index sel (o : Dom.node option) =
@@ -3123,6 +3128,9 @@ let rec frames_tick ?top l =
             | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs;
               if debug then trace "focus in a frame (%s): %s, the keys go there" c.response.url (Dom.name n)
             | Some None -> cs.dom.focus_request <- None
+            | None -> ());
+           (match cs.Scripts.dom.picker_request with
+            | Some n -> cs.dom.picker_request <- None; frame_picker_asked := Some (n, cs)
             | None -> ())
          | None -> ());
         if c.scripts_done && not c.attached then attach c ~width:(fun () -> f.fw) ~height:(fun () -> f.fh);
@@ -3992,10 +4000,12 @@ let focus_key (focus : Dom.node option) =
    a script leaves its control's item as it was). [controls_drawn]: in this
    frame; [controls_kept]: in the frame kept, the text control with the keys
    then beside *)
-let controls_drawn : (int, Forms.shown * (int * int * int) option) Hashtbl.t ref = ref (Hashtbl.create 16)
+let controls_drawn : (int, Forms.shown * (int * int * int) option * string) Hashtbl.t ref = ref (Hashtbl.create 16)
 let controls_kept = ref (Hashtbl.create 16) and focus_kept : Dom.node option ref = ref None
 let control_state focus (n : Dom.node) =
-  (Forms.shown n, match focus with Some f when f == n -> Some (Forms.selection n) | _ -> None)
+  (Forms.shown n, (match focus with Some f when f == n -> Some (Forms.selection n) | _ -> None),
+   (* (a file input's files' names, after its button) *)
+   if Forms.kind n = Forms.Chooser then Forms.chosen_label n else "")
 (* where a page's controls show other than in the frame kept, in the page;
    None: not told so (one in a transformed group; [refocused]: the text
    control with the keys, or its caret, another, in a frame's page) *)
@@ -4290,6 +4300,39 @@ let window first =
   (* an event for the page's scripts: whether its default action stays *)
   let event ?at node typ =
     match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
+  (* ---- a file input's picker (Gui's file picker, a modal panel over the
+     window): the input it is for and that page's scripts; its answer,
+     given to the page in a frame that has its tree. The page has no
+     pointer nor keys meanwhile ---- *)
+  let chooser_id = 9101 in
+  let chooser : (Dom.node * Scripts.session option) option ref = ref None in
+  let chooser_answer : (Dom.node * Scripts.session option * Gui.picked) option ref = ref None in
+  let open_chooser ?session (node : Dom.node) =
+    if debug then trace "file picker: for %s (%s)" (Dom.name node) (if session = None then "no scripts" else "its scripts");
+    if !chooser = None then begin
+      chooser := Some (node, session);
+      let dir = match Hashtbl.find_opt Nodes.chosen_files node.id with
+        | Some (f :: _) -> f.Nodes.path | _ -> "/home/user" in
+      Gui.open_file_picker ~title:"A file for the page" ~dir ~filter:(Forms.accepts node) chooser_id
+    end in
+  (* (chosen: the input's files, then input and change; cancelled:
+     cancel. The HTML Standard's "update the file selection") *)
+  let apply_choice (node : Dom.node) session answer =
+    let files () = match answer with
+      | Gui.Picked path ->
+        let size, mtime = try let s = Unix.stat path in (s.Unix.st_size, s.Unix.st_mtime) with Unix.Unix_error _ -> (0, 0.) in
+        Hashtbl.replace Nodes.chosen_files node.id [ { Nodes.path; cname = Filename.basename path; csize = size; cmtime = mtime } ];
+        incr Nodes.chosen_gen
+      | Gui.Cancelled -> () in
+    match session with
+    | Some s ->
+      Scripts.post s (fun () ->
+          files ();
+          match answer with
+          | Gui.Picked _ -> ignore (Scripts.event s node "fileInput"); ignore (Scripts.event s node "change")
+          | Gui.Cancelled -> ignore (Scripts.event s node "cancel"))
+    | None -> files () in
+  let read_chosen path = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
   let submit ?submitter node =
     let st = !cur in
     match st.shown.session, Forms.form_of node with
@@ -4315,7 +4358,9 @@ let window first =
           | _ -> st.focus <- None);
          st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
        | None ->
-         navigate_to ~tab:st (form_target ?submitter form st.shown.doc) (nav_of (Forms.submit ~base:st.shown.base ?submitter form)))
+         let boundary = "----AriadneFormBoundary" ^ String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
+         navigate_to ~tab:st (form_target ?submitter form st.shown.doc)
+           (nav_of (Forms.submit ~base:st.shown.base ?submitter ~read:read_chosen ~boundary form)))
     | _, None -> () in
   let view_h = ref 600 in
   let held_keys = ref [] and held_released = ref [] in
@@ -4352,6 +4397,28 @@ let window first =
       Atomic.set Scripts.window_wants (not locked);
       Fun.protect ~finally:(fun () -> if locked then Scripts.unlock_page locked_tab) (fun () ->
       let t_frame = now () in
+      (* (a file picker open: the page gets no pointer, keys nor wheel; the
+         picker has them, at the frame's end) *)
+      let picker_input =
+        if !chooser = None then None
+        else begin
+          let saved = (ui.Gui.keys, ui.Gui.clicked, ui.Gui.wheel, ui.Gui.buttons, ui.Gui.released, ui.Gui.held) in
+          ui.Gui.keys <- []; ui.Gui.clicked <- false; ui.Gui.wheel <- 0; ui.Gui.buttons <- 0;
+          ui.Gui.released <- []; ui.Gui.held <- [];
+          Some saved
+        end in
+      (match !frame_picker_asked with
+       | Some (n, cs) -> frame_picker_asked := None; open_chooser ~session:cs n
+       | None -> ());
+      (* (the picker's answer, from the last frame: to the page, before
+         this one paints it) *)
+      (match !chooser_answer with
+       | Some (node, session, answer) when session <> None || locked ->
+         chooser_answer := None; apply_choice node session answer;
+         (* (a page without scripts: nothing else tells its painting the
+            control changed) *)
+         if session = None then (page_painted := None; last_clean := false)
+       | _ -> ());
       if debug then frame_marks := [ ("start", Unix.gettimeofday ()) ];
       (* ARIADNE_DUMP=path:seconds: the shown page's layout as last made,
          written to path that long after the start (a page as its timers
@@ -5735,6 +5802,15 @@ let window first =
                  let on = mark = `Dot in
                  Gfx.draw_mask g sx sy (Lazy.force radio_ring) (if on then accent else 0x767676);
                  if on then Gfx.draw_mask g sx sy (Lazy.force radio_dot) accent
+               (* a file input: its button, then its files' names *)
+               | Forms.Chooser, _ ->
+                 let bw = Fonts.width font sh.text + 16 in
+                 let base = sy + (h + font.ascent - font.descent) / 2 in
+                 Gfx.fill g sx sy bw h 0xEFEFEF;
+                 Gfx.rect g sx sy bw h 0x767676;
+                 draw_string g (sx + 8) base sh.text color font;
+                 Gfx.with_clip (sx + bw + 8) sy (max 0 (w - bw - 8)) h (fun () ->
+                     draw_string g (sx + bw + 8) base (Forms.chosen_label node) color font)
                | Forms.Select, _ ->
                  let rx = sx + w - 13 and cy = sy + h / 2 - 2 in
                  for i = 0 to 3 do Gfx.fill g (rx + i) (cy + i) (7 - 2 * i) 1 color done
@@ -5743,7 +5819,7 @@ let window first =
               let caret, sel_lo, sel_hi =
                 if focused then let lo, hi, d = Forms.selection node in (Some (if d = 2 then lo else hi), lo, hi)
                 else (None, 0, 0) in
-              if sh.text <> "" || caret <> None then
+              if Forms.kind node <> Forms.Chooser && (sh.text <> "" || caret <> None) then
                 (* (its text centred in its content box, seen in its
                    padding box: a field shorter than its font, its padding
                    around, shows it whole) *)
@@ -6321,7 +6397,7 @@ let window first =
       (* what is drawn over the page in its box after it (the same tests as
          where they are drawn below): then the box is not the page alone *)
       let over_page () =
-        st.popup <> None || st.find <> None || st.bubble <> None || max_h > 0 || !menu <> None || !suggest_rect <> None
+        st.popup <> None || st.find <> None || st.bubble <> None || !chooser <> None || max_h > 0 || !menu <> None || !suggest_rect <> None
         || (match !key_focus with Some el -> Nodes.is_focused el && not full | None -> false)
         || (match (match !key_session with Some ks when not ks.Scripts.closed -> Some ks | _ -> st.shown.session) with
             | Some ks -> ks.Scripts.dom.caret <> None || ks.Scripts.dom.caret_range <> None || ks.Scripts.dom.sel_segments <> []
@@ -7058,6 +7134,9 @@ incr frames_painted;
               | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
               (* a reset button, a page without scripts (with: the
                  prelude's activation): its form's controls reset *)
+              (* a file input, a page without scripts (with: its activation,
+                 the prelude's): its picker *)
+              | Forms.Chooser when st.shown.session = None -> st.focus <- None; open_chooser node
               | Forms.Button { reset = true; _ } when st.shown.session = None ->
                 st.focus <- None;
                 Option.iter (fun f -> List.iter Forms.reset_control (Forms.controls f)) (Forms.form_of node)
@@ -7180,6 +7259,10 @@ incr frames_painted;
                | None -> ());
               (* a control's problem to tell (the HTML Standard's
                  interactive validation, reportValidity()) *)
+              (* a file input's picker asked (its activation, showPicker()) *)
+              (match s.dom.picker_request with
+               | Some n -> s.dom.picker_request <- None; if t == st then open_chooser ~session:s n
+               | None -> ());
               (match s.dom.invalid_report with
                | Some (n, m) ->
                  s.dom.invalid_report <- None;
@@ -7435,7 +7518,7 @@ incr frames_painted;
          and Gui spaces its idle ticks (ten frames a second of a page read,
          6 ms each on a Pi, 6-9% of a processor) *)
       (* the box as promised to Gui: left alone, nothing drawn over it *)
-      (let over = over_start || over_page () in
+      (let over = over_start || over_page () || picker_input <> None in
        Gui.unchanged := (if !box_skipped && not over then Some (inner, !box_parts) else None);
        last_clean := not over;
        last_g := Some g);
@@ -7502,6 +7585,15 @@ incr frames_painted;
         paint_time := 0.;
         frames_painted := 0; frames_damaged := 0; frames_kept := 0; frames_time := 0.; frames_told := now (); painted_before := 0
       end;
+      (* the file picker, over all (open since the frame began); its answer
+         to the page *)
+      (match picker_input, !chooser with
+       | Some (k, c, w, b, r, h), Some (node, session) ->
+         ui.Gui.keys <- k; ui.Gui.clicked <- c; ui.Gui.wheel <- w; ui.Gui.buttons <- b; ui.Gui.released <- r; ui.Gui.held <- h;
+         (match Gui.file_picker ui chooser_id with
+          | Some answer -> chooser := None; chooser_answer := Some (node, session, answer)
+          | None -> ())
+       | _ -> ());
       if now () -. t_frame > 0.05 then
         trace "frame %.0f ms: before the page %.0f, the page %.0f (%d items drawn of %d)"
           ((now () -. t_frame) *. 1000.) ((t_paint -. t_frame) *. 1000.) ((t_painted -. t_paint) *. 1000.)
