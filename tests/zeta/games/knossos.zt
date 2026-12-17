@@ -163,7 +163,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 226:g_spool:1
+# poke: 232:g_spool:1
 # input: 60:SPACE 66: 80:UP 716:
 # expect peek: g_spool 0
 # expect peek: g_short 1
@@ -1167,7 +1167,7 @@ screen Welcome keep music labyrinth_m bank 0:
         else: go Play
 
 # after a game: the same, its picture kept in bank 0 (drawn as it begins)
-screen Title picture "knossos/welcome.png" music labyrinth_m bank 0:
+screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
     title_text()
     blink 10, 22, "PRESS SPACE" every 8
     on fire:
@@ -1450,7 +1450,7 @@ proc shadow():
         push hl
         ld b,10
         .cell:
-        ld (hl),0x42
+        ld (hl),0x02            ; (red on black, not bright: the owner's, 2026-12-17)
         inc hl
         djnz .cell
         pop hl
@@ -1486,13 +1486,41 @@ proc shadow():
         srl a
         ld c,a
         ld b,(iy+4)
+        xor a
+        ld (zf_ru),a            ; (its lines in runs, fight.zt's runs: none read yet)
         .ln:
         push bc
         push de
+        ld a,(zf_ru)
+        or a
+        jr nz,.same
+        ld a,(hl)               ; a run: first << 4 | count - 1 (0xFF none), its lines
+        inc hl
+        ld b,0
+        cp 0xFF
+        jr z,.none
+        ld b,a
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld (zf_rf),a
+        ld a,b
+        and 15
+        inc a
+        ld b,a
+        .none:
+        ld a,b
+        ld (zf_rb),a
         ld a,(hl)
         inc hl
-        ld b,(hl)
-        inc hl
+        .same:
+        dec a
+        ld (zf_ru),a
+        ld a,(zf_rb)
+        ld b,a
+        ld a,(zf_rf)
         add a,c
         push hl
         call zx_ula_addr
@@ -1522,7 +1550,7 @@ proc shadow():
         djnz .ln
         ret
 
-screen Shaking picture "knossos/collapse.png" data 4:
+screen Shaking picture "knossos/collapse.png" data 1:
     # (the owner's, 2026-12-12: the Collapse's picture, kept once, its
     # right half shown, the palace falling; its left, Ariadne weeping,
     # hidden: its cells black on black)
@@ -1984,7 +2012,7 @@ screen Lost picture "knossos/lost.png" data 1 music death_m bank 4:
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
-screen Escaped picture "knossos/victory.png" music victory_m bank 0:
+screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
     border black                            # (the escape's shaking stopped)
     color light_yellow on black
     text center 14, "THE MINOTAUR IS SLAIN"
@@ -1996,7 +2024,7 @@ screen Escaped picture "knossos/victory.png" music victory_m bank 0:
 # dead in the escape (the time run out, or the last life lost): the
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
 # screen, kept in bank 4 (bank 1 has the songs)
-screen Collapse picture "knossos/collapse.png" music death_m bank 4:
+screen Collapse picture "knossos/collapse.png" data 1 music death_m bank 4:
     color light_red on black
     text center 14, "THE BEAST IS SLAIN,"
     text center 16, "BUT NO ONE WINS"

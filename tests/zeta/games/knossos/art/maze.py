@@ -10,7 +10,6 @@ N, NY, ENTRANCE, LABS = 16, 8, 127, 12      # (16 x 8: mynos-4zav.58; 8 x 8, 63,
 NR = N * NY
 NLOCKS = 2 + 1
 FRESCOES = 5
-LEVER_WALK = 7
 EAST, SOUTH, UNSEEN = 64, 128, 255           # (the distance apart: self.dist)
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
 SKELETON, PITHOS, LAMP, ALTAR = 18, 20, 21, 22
@@ -140,7 +139,7 @@ class Maze:
     # each north or west (in the back wall of the room before it), a quarter
     # and half of the way along (or the next such door on); each its
     # lever's room reachable with it shut, within 2 rooms across and down,
-    # off the way in, the farthest walk, LEVER_WALK at most; the other ways
+    # off the way in, the farthest walk that never turns back; the other ways
     # round a gate walled (mynos-4zav.49)
     def next(self, f): return {1: f - 1, 2: f + 1, 3: f - N, 4: f + N}[self.way(f)]
     def beyond(self, k): return self.lock[k] - (1 if self.lockw[k] == 1 else N)
@@ -171,8 +170,9 @@ class Maze:
                 r = m
         best, walk = 255, 0
         for r in range(NR):
-            if md[r] <= LEVER_WALK and r not in (a, ENTRANCE, self.lair) and r not in self.path \
-               and abs((r & 15) - (a & 15)) <= 2 and abs((r >> 4) - (a >> 4)) <= 2 and r not in self.lever[:k] and md[r] > walk:
+            if r not in (a, ENTRANCE, self.lair) and md[r] != 255 and r not in self.path \
+               and abs((r & 15) - (a & 15)) <= 2 and abs((r >> 4) - (a >> 4)) <= 2 and r not in self.lever[:k] and md[r] > walk \
+               and md[r] == self.apart(r, a):       # (a walk that never turns back: within the sign's map, mynos-4zav.65)
                 walk, best = md[r], r
         self.lever[k] = best
         return best != 255
