@@ -195,25 +195,28 @@ static void read_widgets(void)
 #define MAXPATH 5
 struct path { int n, node[MAXPATH], sel[MAXPATH]; };
 
-static int find_dac(int nid, struct path * p, int depth)
+static unsigned char dac_used[256];            /* DACs an output already has */
+
+/* fresh: only a DAC no output has yet */
+static int find_dac(int nid, struct path * p, int depth, int fresh)
 {
   struct w * x = widget(nid);
   int i;
   if (!x || depth >= MAXPATH) return 0;
   p->node[depth] = nid;
   p->n = depth + 1;
-  if (x->type == 0) return 1;                   /* an output converter */
+  if (x->type == 0) return !fresh || !dac_used[nid & 0xFF];   /* an output converter */
   if (depth > 0 && x->type != 2 && x->type != 3) return 0;   /* (mixers, selectors on the way) */
   for (i = 0; i < x->nconn; i++) {
     p->sel[depth] = i;
-    if (find_dac(x->conn[i], p, depth + 1)) return 1;
+    if (find_dac(x->conn[i], p, depth + 1, fresh)) return 1;
   }
   return 0;
 }
 
 #define MAXOUT 4
 static struct out { struct path p; int dev; } outs[MAXOUT];   /* dev: 0 line out, 1 speaker, 2 headphones */
-static int nouts, dac = -1, hp_jack = -1;
+static int nouts, hp_jack = -1;
 
 /* the amplifier of a widget set: out (1) or input i, unmuted at 0 dB (its
    offset), or muted */
@@ -271,45 +274,31 @@ static int setup_codec(char * what, int len)
     if (x->type != 4 || !(x->pincaps & 0x10)) continue;      /* an output pin */
     if ((x->config >> 30) == 1 || dev > 2) continue;         /* not connected; not analog out */
     memset(&p, 0, sizeof p);
-    if (!find_dac(wfirst + k, &p, 0)) continue;
+    if (!find_dac(wfirst + k, &p, 0, 0)) continue;
     outs[nouts].p = p;
     outs[nouts].dev = dev;
     nouts++;
   }
-  /* a machine whose firmware says the speaker is elsewhere than it is:
-     the BMAX Y11 (ALC282, subsystem 1e63:3d0a) says pin 1b, which is
-     silent (its headphones on 21 play); the codec's own class D speaker
-     amplifier is on pin 14, its other line out on 17, both "not
-     connected" by the firmware: both driven as speakers too */
-  if (vid == 0x10EC0282 && verb(afg, 0xF20, 0) == 0x1E633D0A) {
-    static const int extra[] = { 0x14, 0x17 };
-    for (i = 0; i < 2 && nouts < MAXOUT; i++) {
-      struct w * x = widget(extra[i]);
-      struct path p;
-      memset(&p, 0, sizeof p);
-      if (!x || x->type != 4 || !(x->pincaps & 0x10) || !find_dac(extra[i], &p, 0)) continue;
-      outs[nouts].p = p;
-      outs[nouts].dev = 1;
-      nouts++;
-    }
-  }
   if (!nouts) return 0;
-  /* one DAC for all of them, if one reaches each: the speaker's first */
-  for (i = 0; i < nouts; i++) if (outs[i].dev == 1) { struct out t = outs[0]; outs[0] = outs[i]; outs[i] = t; break; }
-  dac = outs[0].p.node[outs[0].p.n - 1];
-  for (i = 1; i < nouts; i++) {
-    struct path p = outs[i].p;
-    if (p.node[p.n - 1] == dac) continue;
-    /* another path to this pin that ends at our DAC: its other inputs tried */
-    {
-      struct w * pin = widget(p.node[0]);
-      int c;
-      for (c = 0; c < pin->nconn; c++) {
-        struct path q;
-        memset(&q, 0, sizeof q);
-        q.node[0] = p.node[0]; q.sel[0] = c; q.n = 1;
-        if (find_dac(pin->conn[c], &q, 1) && q.node[q.n - 1] == dac) { outs[i].p = q; break; }
-      }
+  /* a DAC of its own for each output where one is left, as Linux does: the
+     headphones choose first, then the speaker, then a line out; an output
+     with none left shares the DAC its first path reaches. The BMAX Y11
+     (ALC282) is silent with the speaker (1b) and the headphones (21) on
+     one mixer (0c) and DAC (02); under Linux, headphones 21 from 0c and
+     DAC 02, speaker 1b from 0d and DAC 03, it plays */
+  {
+    static const int order[3] = { 2, 1, 0 };
+    struct out sorted[MAXOUT];
+    int m = 0, o;
+    for (o = 0; o < 3; o++)
+      for (i = 0; i < nouts; i++) if (outs[i].dev == order[o]) sorted[m++] = outs[i];
+    memcpy(outs, sorted, (size_t)m * sizeof sorted[0]);
+    memset(dac_used, 0, sizeof dac_used);
+    for (i = 0; i < nouts; i++) {
+      struct path q;
+      memset(&q, 0, sizeof q);
+      if (find_dac(outs[i].p.node[0], &q, 0, 1)) outs[i].p = q;
+      dac_used[outs[i].p.node[outs[i].p.n - 1] & 0xFF] = 1;
     }
   }
   /* Realtek: the EAPD coefficient (coefficient 0x10's bit 9 cleared, as
@@ -339,16 +328,13 @@ static int setup_codec(char * what, int len)
     pin_out(&outs[i], 1);
     if (outs[i].dev == 2 && (widget(outs[i].p.node[0])->pincaps & 4)) hp_jack = i;   /* presence detect */
   }
-  verb(dac, 0x706, STREAM_TAG << 4);            /* the stream, channel 0 */
-  verb(dac, 0x2, FORMAT);
-  for (i = 1; i < nouts; i++) {                 /* (a pin that only another DAC reaches: that one on the stream too) */
-    int d = outs[i].p.node[outs[i].p.n - 1];
-    if (d != dac) { verb(d, 0x706, STREAM_TAG << 4); verb(d, 0x2, FORMAT); }
-  }
+  for (k = 0; k < 256; k++)                     /* every DAC an output has: on the stream, channel 0 */
+    if (dac_used[k]) { verb(k, 0x706, STREAM_TAG << 4); verb(k, 0x2, FORMAT); }
   {
-    int at = snprintf(what, (size_t)len, "HD Audio, codec %04x:%04x, DAC %02x to", vid >> 16, vid & 0xFFFF, dac);
+    int at = snprintf(what, (size_t)len, "HD Audio, codec %04x:%04x:", vid >> 16, vid & 0xFFFF);
     for (i = 0; i < nouts && at < len; i++)
-      at += snprintf(what + at, (size_t)(len - at), "%s %s %02x", i ? "," : "", devname[outs[i].dev], outs[i].p.node[0]);
+      at += snprintf(what + at, (size_t)(len - at), "%s %s %02x (DAC %02x)", i ? "," : "", devname[outs[i].dev],
+                     outs[i].p.node[0], outs[i].p.node[outs[i].p.n - 1]);
   }
   return 1;
 }
@@ -540,6 +526,12 @@ static void report(const char * when)
   mynos_log("soundd:   function group power %02x, stream format %04x; GPIO data %02x mask %02x direction %02x; coefficients 03 %04x 0e %04x 1d %04x 6c %04x\n",
             verb(afg, 0xF05, 0) & 0xFF, r16(sd + 0x12), verb(afg, 0xF15, 0) & 0xFF, verb(afg, 0xF16, 0) & 0xFF, verb(afg, 0xF17, 0) & 0xFF,
             realtek ? coef_get(0x03) : 0, realtek ? coef_get(0x0e) : 0, realtek ? coef_get(0x1d) : 0, realtek ? coef_get(0x6c) : 0);
+  if (realtek)                                  /* all of a Realtek's coefficients, 8 a line */
+    for (i = 0; i < 0x80; i += 8) {
+      at = snprintf(line, sizeof line, "soundd:   coefficients");
+      for (j = i; j < i + 8; j++) at += snprintf(line + at, sizeof line - at, " %02x:%04x", j, coef_get(j));
+      mynos_log("%s\n", line);
+    }
   for (i = 0; i < wcount; i++)
     if (wd[i].type == 4 && (wd[i].pincaps & 0x10000))
       mynos_log("soundd:   pin %02x: EAPD %02x, control %02x, power D%u\n", wfirst + i, verb(wfirst + i, 0xF0C, 0) & 0xFF,
@@ -559,25 +551,6 @@ static void report(const char * when)
     }
     mynos_log("%s\n", line);
   }
-}
-
-/* a test of the GPIOs (an external amplifier's enable on some
-   machines): /etc/hda-gpio holding a number, looked at every 2 s; when
-   it changes, the GPIOs it sets driven high, the others low (all
-   outputs); no file: left alone */
-static void gpio_file(void)
-{
-  static int last = -1;
-  int v = -1;
-  FILE * f = fopen("/etc/hda-gpio", "r");
-  if (f) { if (fscanf(f, "%i", &v) != 1) v = -1; fclose(f); }
-  if (v < 0 || v == last) return;
-  last = v;
-  v &= 0xFF;
-  verb(afg, 0x716, 0xFF);                       /* mask: all */
-  verb(afg, 0x717, 0xFF);                       /* direction: all out */
-  verb(afg, 0x715, (unsigned int)v);            /* data */
-  mynos_log("soundd: GPIOs set to %02x (/etc/hda-gpio): data now %02x\n", v, verb(afg, 0xF15, 0) & 0xFF);
 }
 
 void hda_tick(void)
@@ -608,7 +581,6 @@ void hda_tick(void)
     mynos_log("soundd: HD Audio: sound out in the last 5 s, peak %d\n", peak);
     peak = 0;
   }
-  if (ticks % 200 == 1) gpio_file();
   if (hp_jack < 0) return;
   if (widget(outs[hp_jack].p.node[0])->pincaps & 8) verb(outs[hp_jack].p.node[0], 0x709, 0);   /* (trigger required: the sense measured first) */
   now = (verb(outs[hp_jack].p.node[0], 0xF09, 0) >> 31) & 1;
