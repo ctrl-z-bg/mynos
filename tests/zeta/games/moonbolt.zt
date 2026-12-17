@@ -106,6 +106,12 @@ actor Hero platformer speed 3.0 jump -13.0 cut -4.0 gravity 1.2 fall 10.0 coyote
         if int(x) >= 236:
             x = ufix(0) if int(x) >= 248 else ufix(235)
             vx = 0
+        # the view's top a ceiling: past it y wraps under 0 too, which the
+        # pit's test below would take for a fall (a jump from a high
+        # platform lost a life)
+        if int(y) >= 200:
+            y = ufix(0)
+            vy = 0
         if reload > 0: reload -= 1
         if pressed fire2 and reload == 0 and Bolt.count < 3:
             reload = 3

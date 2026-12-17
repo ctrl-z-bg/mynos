@@ -1,6 +1,7 @@
 # lamplighter.zt: Lamplighter, the ZX Spectrum 48K's new game
 # (mynos-3rsx.53.3): a platform arena at night. Glooms drop from the two
-# chimneys and walk the ledges, snuffing the lanterns they pass; moths
+# chimneys and walk the ledges, snuffing the lanterns they pass, and at
+# the floor's ends go up the chimneys again, faster each time; moths
 # flutter about. The lamplighter stomps them and lights the lanterns
 # again by touching them; when the last lantern goes out the night takes
 # a life. A wave is over when its creatures are gone: a bonus for each
@@ -25,9 +26,12 @@
 # expect log: play wave 3 lit 8
 # expect beam: 0 clusters
 # scenario: over
-# Left alone: the glooms snuff the lanterns, the night takes the lives.
+# The lamplighter walks left and waits at the floor's end, where the
+# glooms pass on their way up the chimneys: they take the lives (left
+# alone in the middle, he is safe: the glooms come down at the left and
+# leave by the left end).
 # frames: 9000
-# keys: 100:SPACE
+# input: 100:SPACE 104: 200:LEFT
 # expect log: lives 0
 # scenario: title
 # The title's song on the beeper.
@@ -78,6 +82,7 @@ const LAMP_OFF = 136
 const STAR = 137
 const LAMPS = 8
 const TOP = 16                      # the room's first line on the screen
+const FLOOR_Y = 160                 # a creature this low is on the floor
 # the sky's ink, a band a tier (the room's rows): magenta, cyan, green,
 # yellow, red; bright, on black
 const BAND: rom u8[] = [attr(3, 0, 1)] * 6 + [attr(5, 0, 1)] * 4 + [attr(4, 0, 1)] * 4 + [attr(6, 0, 1)] * 4 + [attr(2, 0, 1)] * 4
@@ -144,6 +149,7 @@ actor Hero platformer speed 2.0 jump -7.0 cut -2.5 gravity 0.6 fall 6.0 coyote 2
 
 actor Gloom max 4 body sprite gloom_s hitbox (2, 5, 12, 10):
     flip: bool = true
+    laps: u8 = 0                    # times it went up the chimneys again
     anims stand [0, 1] every 4, dead [2, 3] every 4
     moves patrol speed 1.0 turn walls
     harms Hero
@@ -151,8 +157,28 @@ actor Gloom max 4 body sprite gloom_s hitbox (2, 5, 12, 10):
     score 10
     update:
         act_()
+        if dying_t == 0:
+            again_()
+            rush_()
         snuff_()
         look_()
+    # past the floor's end (x wraps under 0 at the left, a u8) back up the
+    # chimney on that side, a little faster each time: the glooms never
+    # settle on the floor
+    proc again_():
+        if int(y) < FLOOR_Y or int(x) < 240: return
+        x = ufix(24) if flip else ufix(216)
+        y = ufix(TOP)
+        vy = 0
+        if laps < 3: laps += 1
+    # a quarter of a pixel a step more for each time round
+    proc rush_():
+        if laps == 0 or not on_ground: return
+        let d: fix = 0.25
+        if laps == 2: d = 0.5
+        if laps == 3: d = 0.75
+        if flip: x = ufix(fix(x) - d)
+        else: x = ufix(fix(x) + d)
     # a lantern alight under it put out
     proc snuff_():
         if level.tile_at(int(x) + 8, int(y) + 12) == LAMP_ON:

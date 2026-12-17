@@ -4627,3 +4627,30 @@ again; tests/zeta's adventure and archipelago: all ok.
 **Lesson.** Keep the tools that made a test's data with the test: a
 recorded run is output, the search is the source. A guide's waypoints
 are a place and a state of the quest, not a place alone.
+
+## 2026-12-17 — Two games played by the owner: glooms on the floor for ever, a jump through the top (mynos-3rsx.53.3.4, mynos-3rsx.53.4.4)
+
+**Symptom.** Lamplighter: once the glooms had come down to the floor they
+walked it back and forth for ever; the wave ended only if the
+lamplighter stomped them. Moonbolt: a jump from a high platform that
+went past the top of the screen lost a life.
+**Diagnosis.** Both are a u8 wrapping under 0. A gloom's `moves patrol
+turn walls` turns at the screen's right edge but not at the left one:
+past it x (a ufix) wraps to 255 and the gloom walks on from the right,
+round and round the floor. Moonbolt's hero, from the platform at y 48 of
+level 3 (the run scenario's frame 2944, then SPACE: tests/zeta's
+run_zx with PEEKS f_Hero_y+256), rose to y 0 and then 251, which the
+pit's test, `int(y) > 160`, took for a fall: "hit at 209 lives 2".
+**Fix.** Lamplighter: a gloom past the floor's end (y at least 160, x at
+least 240, the left end's wrap included) goes up the chimney on that
+side again (24 or 216, the spawn's places), and each time round, up to
+three, walks a quarter of a pixel a step faster (laps, rush_, on the
+ground only, not while dying). The over scenario ("left alone, the night
+takes the lives") had relied on the glooms circling the floor into the
+lamplighter in its middle: they now come down at the left and leave by
+the left end, so it walks left and waits there. Moonbolt: the view's top
+a ceiling, as its left edge already was (y at least 200: y 0, vy 0).
+tests/zeta's lamplighter and moonbolt: all ok.
+**Lesson.** Every edge of a ufix world is two tests: the one the game
+meant and the wrap from the other side. A game left alone in a scenario
+tests what the creatures happen to do, not the rule it names.

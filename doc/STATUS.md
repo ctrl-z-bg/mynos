@@ -5095,3 +5095,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-qe3k): the searches kept in tests/zeta/search (a beam search
   in native code over Msx.state, new in msx 2.8; README there).
   tests/zeta: adventure and archipelago all ok.
+- **2026-12-17** — The owner's play of Zeta's new games: Lamplighter's
+  glooms at the floor's ends go up the chimneys again, faster each time
+  (mynos-3rsx.53.3.4: they circled the floor for ever, x wrapping at its
+  left end); Moonbolt's view top a ceiling (mynos-3rsx.53.4.4: a jump
+  past it wrapped y and lost a life). tests/zeta: both all ok.
