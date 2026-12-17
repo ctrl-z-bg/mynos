@@ -1486,13 +1486,41 @@ proc shadow():
         srl a
         ld c,a
         ld b,(iy+4)
+        xor a
+        ld (zf_ru),a            ; (its lines in runs, fight.zt's runs: none read yet)
         .ln:
         push bc
         push de
+        ld a,(zf_ru)
+        or a
+        jr nz,.same
+        ld a,(hl)               ; a run: first << 4 | count - 1 (0xFF none), its lines
+        inc hl
+        ld b,0
+        cp 0xFF
+        jr z,.none
+        ld b,a
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld (zf_rf),a
+        ld a,b
+        and 15
+        inc a
+        ld b,a
+        .none:
+        ld a,b
+        ld (zf_rb),a
         ld a,(hl)
         inc hl
-        ld b,(hl)
-        inc hl
+        .same:
+        dec a
+        ld (zf_ru),a
+        ld a,(zf_rb)
+        ld b,a
+        ld a,(zf_rf)
         add a,c
         push hl
         call zx_ula_addr
