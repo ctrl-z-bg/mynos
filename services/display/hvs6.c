@@ -320,7 +320,10 @@ static void tpz(unsigned int * w, int * n, int src, int dst)
   w[(*n)++] = recip & 0xffff;                      /* SCALER_TPZ1_RECIP, bits 15-0 */
 }
 
-/* layer [i]'s element at word [at] of the list; its length */
+/* a layer's element at word [at] of the list, in share [i] of the UPM,
+   its handles and the LBM (the layer's index; the capture's copy: + the
+   layers, the screen's channel composing the same layers meanwhile); its
+   length */
 static int element(unsigned int at, int i, struct layer * l)
 {
   unsigned int w[40];
@@ -367,13 +370,18 @@ static int element(unsigned int at, int i, struct layer * l)
 
 /* the layers, then the screen over them (its pixels' own alpha), into
    the list at word at (under mx): its length */
-static unsigned int build_list(unsigned int at)
+static unsigned int build_list(unsigned int at, int capture)
 {
   unsigned int first = at;
   int i;
   for (i = 0; i < HVS6_LAYERS; i++)
-    if (layers[i].on) at += element(at, i, &layers[i]);
+    if (layers[i].on) at += element(at, capture ? HVS6_LAYERS + i : i, &layers[i]);
   for (i = 1; i < 8; i++) dl_wr(at + i, screen_el[i]);
+  /* (the capture's screen: its own UPM share and handle, after the
+     layers' both lists': 0x40 + 2 * layers * 128 units, handle 1 + 6 *
+     layers; its 64 units within the UPM's 1024) */
+  if (capture)
+    dl_wr(at + 5, (0x40u + 2 * HVS6_LAYERS * 128) << 16 | (1u + 6 * HVS6_LAYERS) << 10 | (screen_el[5] & 0x3ff));
   dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
   dl_wr(at + 8, CTL0_END);
   __asm__ volatile ("dsb sy" : : : "memory");
@@ -386,7 +394,7 @@ static void put_list(void)
 {
   unsigned int at, next;
   next = lists[shown ^ 1];
-  at = next + build_list(next) - 9;
+  at = next + build_list(next, 0) - 9;
   wr(R_LPTRS, next);
   shown ^= 1;
   if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + 9 - next);
@@ -436,7 +444,7 @@ static int hvs6_capture(unsigned long phys, int pitch)
     mynos_log("displayd: the HVS's writeback: channel 2 (COB %08x), the MOP (control %08x)\n",
               rd(R2_COB), mop[MOP_CTRL / 4]);
   }
-  build_list(lists[2]);
+  build_list(lists[2], 1);
   wr(R2_CTRL0, 1u << 30);                          /* reset */
   wr(R2_CTRL1, rd(R2_CTRL1) & ~1u);                /* progressive */
   wr(R2_LPTRS, lists[2]);
