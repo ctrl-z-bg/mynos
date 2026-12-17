@@ -2826,11 +2826,23 @@ screen Hermes picture "knossos/hermes.png" data 6 music mystery_m bank 4:
 # a captive met (mynos-4zav.67): their close-up (the owner's pictures,
 # 2026-12-17: a youth, a maiden; a quarter of the screen, kept in bank 3),
 # what became of them under it, and back where he stood
-screen Youth picture "knossos/youth.png" data 3 music mystery_m bank 4:
-    enter: closeup(cap_m)
+# (the owner's: the mystery when they go home, the lament when they know
+# no way back)
+screen Youth picture "knossos/youth.png" data 3 bank 4:
+    enter:
+        if cap_m == M_LOST_Y:
+            music lament_m
+        else:
+            music mystery_m
+        closeup(cap_m)
     after 500 or fire after 25: go Play
-screen Maiden picture "knossos/maiden.png" data 3 music mystery_m bank 4:
-    enter: closeup(cap_m)
+screen Maiden picture "knossos/maiden.png" data 3 bank 4:
+    enter:
+        if cap_m == M_FREE_M or cap_m == M_CROWN:
+            music mystery_m
+        else:
+            music lament_m
+        closeup(cap_m)
     after 500 or fire after 25: go Play
 
 # a hero's bones stepped on: their close-up (the owner's picture,
