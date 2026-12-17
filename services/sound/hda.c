@@ -420,6 +420,16 @@ int hda_open(char * what, int len)
     pci_write32(bus, dev, fn, 0x44, pci_read32(bus, dev, fn, 0x44) & ~7u);        /* TCSEL: TC0 */
     pci_write32(bus, dev, fn, 0x78, pci_read32(bus, dev, fn, 0x78) & ~0x800u);    /* (snooped: no NOSNOOP) */
   }
+  /* NVIDIA's (the Samsung N510's MCP79, ION): its DMA sees the processor's
+     caches only when told, as Linux's azx_init_pci (AZX_SNOOP_TYPE_NVIDIA):
+     0x4E's transaction coherence bits (0-3), 0x4D's input streams', 0x4C's
+     output streams' (bit 0). Without them it read the buffers from memory
+     while the samples were still in the cache: the N510 played, crackling */
+  if ((pci_read32(bus, dev, fn, 0) & 0xFFFF) == 0x10DE) {
+    unsigned int was = pci_read32(bus, dev, fn, 0x4C), now = (was & ~0x0F0101u) | 0x0F0101u;
+    pci_write32(bus, dev, fn, 0x4C, now);
+    mynos_log("soundd: NVIDIA HD Audio: snooped (4C-4F %08x, now %08x)\n", was, pci_read32(bus, dev, fn, 0x4C));
+  }
   bar = pci_read32(bus, dev, fn, 0x10);
   if ((bar & 6) == 4) bar |= (unsigned long long)pci_read32(bus, dev, fn, 0x14) << 32;
   bar &= ~0xFULL;
