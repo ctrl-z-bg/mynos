@@ -1335,115 +1335,24 @@ proc dark_room(r: u8) bank 4:
         .lit:
         ld (zi_attr),a
 
-# the light (k = 0: the room's tables; 1: before the frame's redraws, the
-# rectangles they will draw; 2: after them, the ring's lines they drew
-# saved and chequered again, and his middle in another cell, the light
-# moved: the old ring's bits given back, the colours about both middles
-# set, the new ring saved and chequered). The ring a list of cells (dx,
-# dy from the middle), each with its bits the chequer took
+# the light (k = 0: the room's tables; 1: after the frame's redraws, his
+# middle in another cell, the light moved): attribute work only (the
+# owner's, 2026-12-17): the room's cells within the disc yellow, those in
+# a ring one cell wide about it red (LRING: the light falling off), the
+# others black; nothing drawn, nothing saved (the pixel chequer it was:
+# 1.4 KB, its bits saved, given back, chequered again as the frame drew)
+const LRING = 2                             # the ring's colour: red ink on black
 proc light(k: u8) bank 0:
     asm:
         ld a,({&lr})
         or a
         jp z,.out
         ld a,{k}
-        push ix
         or a
-        jp z,.setup
-        dec a
-        jp z,.pre
-        ; the rectangles drawn: their lines in the ring
-        ld a,(.rn)
-        or a
-        jr z,.mid
-        ld b,a
-        ld hl,.rc
-        .rc1:
-        push bc
-        ld a,(hl)
-        ld (.x0+1),a
-        inc hl
-        ld a,(hl)
-        ld (.x1+1),a
-        inc hl
-        ld a,(hl)
-        ld (.k0+1),a
-        inc hl
-        ld a,(hl)
-        ld (.k1+1),a
-        inc hl
-        push hl
-        call .lines
-        pop hl
-        pop bc
-        djnz .rc1
-        ; his middle: its cell (slot 4's drawn rectangle)
-        .mid:
-        ld ix,zi_objs + 4 * ZIO_SIZE
-        ld a,(ix+ZIO_C1)
-        sub (ix+ZIO_C0)
-        jp c,.end
-        jp z,.end
-        ld a,(ix+ZIO_C0)
-        add a,(ix+ZIO_C1)
-        rra
-        ld ({&lnx}),a
-        ld a,(ix+ZIO_L0)
-        add a,(ix+ZIO_L1)
-        rra
-        rrca
-        rrca
-        rrca
-        and 31
-        ld ({&lny}),a
-        ld hl,({&lcx})          ; (lcx, lcy)
-        ld de,({&lnx})          ; (lnx, lny)
-        or a
-        sbc hl,de
-        jp z,.end
-        call .give
-        call .colours
-        ld hl,({&lnx})
-        ld ({&lcx}),hl
-        call .cheq
-        jp .end
-        ; before the redraws: the objects' marked rectangles
-        .pre:
-        xor a
-        ld (.rn),a
-        ld a,({&lcx})
-        cp 255
-        jp z,.end
-        ld ix,zi_objs
-        ld hl,.rc
-        ld b,ZI_OBJS
-        .o:
-        ld a,(ix+ZIO_DIRTY)
-        or a
-        jr z,.on
-        ld a,(ix+ZIO_DC0)
-        ld (hl),a
-        inc hl
-        ld a,(ix+ZIO_DC1)
-        ld (hl),a
-        inc hl
-        ld a,(ix+ZIO_DL0)
-        ld (hl),a
-        inc hl
-        ld a,(ix+ZIO_DL1)
-        ld (hl),a
-        inc hl
-        ld a,(.rn)
-        inc a
-        ld (.rn),a
-        .on:
-        ld de,ZIO_SIZE
-        add ix,de
-        djnz .o
-        jp .end
-        ; the room's: each row's half widths (.lh: the disc's, then the
-        ; reach's, the disc's and the ring's), the ring's cells
-        .setup:
+        jr nz,.post
+        ; the room's: each row's half widths, the disc's (.lh) and the
+        ; reach's (.lh + 10): a row dy from the middle, its cells within
+        ; w - 1 of the middle's column (0: none)
         ld a,({&lr})
         inc a
         ld (.rr),a
@@ -1465,62 +1374,182 @@ proc light(k: u8) bank 0:
         ld a,c
         cp 10
         jr c,.s1
-        ld ix,.ring
-        ld b,0
+        jp .out
+        ; his middle: its cell (slot 4's drawn rectangle)
+        .post:
+        push ix
+        ld ix,zi_objs + 4 * ZIO_SIZE
+        ld a,(ix+ZIO_C1)
+        sub (ix+ZIO_C0)
+        jp c,.end
+        jp z,.end
+        ld a,(ix+ZIO_C0)
+        add a,(ix+ZIO_C1)
+        rra
+        ld ({&lnx}),a
+        ld (.nx+1),a
+        ld a,(ix+ZIO_L0)
+        add a,(ix+ZIO_L1)
+        rra
+        rrca
+        rrca
+        rrca
+        and 31
+        ld ({&lny}),a
+        ld hl,({&lcx})          ; (lcx, lcy)
+        ld de,({&lnx})          ; (lnx, lny)
+        or a
+        sbc hl,de
+        jp z,.end
+        ; the box: within R of either middle (none before: the new alone)
+        ld a,({&lny})
+        ld b,a
+        ld c,a
+        ld a,({&lnx})
+        ld d,a
+        ld e,a
+        ld a,({&lcx})
+        cp 255
+        jr z,.b1
+        cp d
+        jr nc,.b2
+        ld d,a                  ; D the left, E the right
+        .b2:
+        cp e
+        jr c,.b3
+        ld e,a
+        .b3:
+        ld a,({&lcy})
+        cp b
+        jr nc,.b4
+        ld b,a                  ; B the top, C the bottom
+        .b4:
+        cp c
+        jr c,.b1
+        ld c,a
+        .b1:
         ld a,(.rr)
-        neg
-        ld e,a                  ; dy from -R
-        .s2:
+        ld h,a
+        ld a,d
+        sub h
+        jr nc,.b5
+        xor a
+        .b5:
+        ld (.xx),a
         ld a,e
-        bit 7,a
-        jr z,.s3
+        add a,h
+        inc a
+        ld (.xe),a
+        ld a,b
+        sub h
+        jr nc,.b6
+        xor a
+        .b6:
+        ld (.yy),a
+        ld a,c
+        add a,h
+        inc a
+        cp 24
+        jr c,.b7
+        ld a,24
+        .b7:
+        ld (.ye),a
+        ; row by row: its cells in the box and the room, each the room's
+        ; (black, yellow or red; not the HUD's, a message's, a scroll's)
+        ; lit, red or black by its distance from the new middle
+        .row:
+        ld a,(.yy)
+        ld e,a
+        ld a,({&lny})
+        sub e
+        jr nc,.r1
         neg
-        .s3:
+        .r1:
+        cp 10
+        jr c,.r0
+        xor a                   ; (10 rows off or more: none)
+        ld d,a
+        jr .r2
+        .r0:
         ld hl,.lh
         call .ix
-        ld c,(hl)               ; the disc's w
-        push de
-        ld de,10
-        add hl,de
-        pop de
-        ld d,(hl)               ; the reach's
-        ld a,d
-        or a
-        jr z,.s6
-        dec a
-        neg
-        ld h,a                  ; dx from -(w - 1)
-        .s4:
-        ld a,h
-        bit 7,a
-        jr z,.s5
-        neg
-        .s5:
-        cp c
-        jr c,.s7                ; (the disc's)
-        ld (ix+0),h
-        ld (ix+1),e
-        ld (ix+2),0
-        push de
-        ld de,7
-        add ix,de
-        pop de
-        inc b
-        .s7:
-        ld a,h
-        inc a
+        ld d,(hl)               ; D the disc's w
+        ld a,10
+        call .ix
+        ld a,(hl)
+        .r2:
+        ld (.wo+1),a            ; the reach's (0 if D is)
+        ld a,e
+        add a,a
+        ld hl,.room
+        call .ix
+        ld a,(.xx)
+        cp (hl)
+        jr nc,.r3
+        ld a,(hl)
+        .r3:
+        ld b,a                  ; B its first column
+        inc hl
+        ld a,(.xe)
+        cp (hl)
+        jr c,.r4
+        ld a,(hl)
+        .r4:
+        sub b
+        jr c,.rn
+        jr z,.rn
+        ld c,a                  ; C its cells
+        ld a,e
+        rrca
+        rrca
+        rrca
+        ld l,a
+        and 3
+        or 0x58
         ld h,a
-        cp d
-        jr nz,.s4
-        .s6:
-        inc e
-        ld a,(.rr)
-        inc a
-        cp e
-        jr nz,.s2
+        ld a,l
+        and 0xE0
+        or b
+        ld l,a                  ; HL its colours
+        .cell:
+        ld a,(hl)
+        or a
+        jr z,.c1
+        cp ZI_ATTR
+        jr z,.c1
+        cp {LRING}
+        jr nz,.c4               ; (not the room's)
+        .c1:
         ld a,b
-        ld (.nr),a
-        jp .end
+        .nx:
+        sub 99                  ; (the new middle's column)
+        jr nc,.c2
+        neg
+        .c2:
+        cp d
+        ld e,ZI_ATTR
+        jr c,.c3
+        .wo:
+        cp 99                   ; (the reach's w)
+        ld e,{LRING}
+        jr c,.c3
+        ld e,0
+        .c3:
+        ld (hl),e
+        .c4:
+        inc l
+        inc b
+        dec c
+        jr nz,.cell
+        .rn:
+        ld a,(.yy)
+        inc a
+        ld (.yy),a
+        ld hl,.ye
+        cp (hl)
+        jp c,.row
+        ld hl,({&lnx})
+        ld ({&lcx}),hl
         .end:
         pop ix
         jp .out
@@ -1535,9 +1564,8 @@ proc light(k: u8) bank 0:
         ld a,c
         ld hl,.sq
         call .ix
-        ld c,(hl)
         ld a,b
-        sub c
+        sub (hl)
         ld c,0
         jr c,.cz
         ld b,a
@@ -1563,433 +1591,6 @@ proc light(k: u8) bank 0:
         sub l
         ld h,a
         ret
-        ; C a column, E a row: HL its cell's screen bytes
-        .scr:
-        ld a,e
-        and 0x18
-        or 0x40
-        ld h,a
-        ld a,e
-        rrca
-        rrca
-        rrca
-        and 0xE0
-        or c
-        ld l,a
-        ret
-        ; the ring's saved cells in the rectangle: its lines in [.k0's,
-        ; .k1's) drawn again, saved and chequered again
-        .lines:
-        ld ix,.ring
-        ld a,(.nr)
-        ld b,a
-        .n1:
-        ld a,(ix+2)
-        or a
-        jr z,.nn
-        ld a,({&lcx})
-        add a,(ix+0)
-        ld c,a
-        .x0:
-        cp 99
-        jr c,.nn
-        .x1:
-        cp 99
-        jr nc,.nn
-        ld a,({&lcy})
-        add a,(ix+1)
-        ld e,a
-        add a,a
-        add a,a
-        add a,a
-        ld d,a                  ; its first line
-        ld a,(.k1+1)
-        dec a
-        cp d
-        jr c,.nn
-        ld a,(.k0+1)
-        sub 8
-        jr c,.n2
-        cp d
-        jr nc,.nn
-        .n2:
-        push bc
-        call .cline
-        pop bc
-        .nn:
-        ld de,7
-        add ix,de
-        djnz .n1
-        ret
-        .cline:
-        ld b,d
-        call .scr
-        push ix
-        pop de
-        inc de
-        inc de
-        inc de
-        ld c,8
-        .ck:
-        ld a,b
-        .k0:
-        cp 99
-        jr c,.cn
-        .k1:
-        cp 99
-        jr nc,.cn
-        bit 0,b
-        jr nz,.co
-        ld a,(de)
-        and 0xAA
-        ld (de),a
-        ld a,(hl)
-        and 0x55
-        ex de,hl
-        or (hl)
-        ld (hl),a
-        ex de,hl
-        ld a,(hl)
-        and 0xAA
-        ld (hl),a
-        jr .cn
-        .co:
-        ld a,(de)
-        and 0x55
-        ld (de),a
-        ld a,(hl)
-        and 0xAA
-        ex de,hl
-        or (hl)
-        ld (hl),a
-        ex de,hl
-        ld a,(hl)
-        and 0x55
-        ld (hl),a
-        .cn:
-        bit 0,b
-        jr z,.c2
-        inc de
-        .c2:
-        inc h
-        inc b
-        dec c
-        jr nz,.ck
-        ret
-        ; the old ring's saved cells given back their bits
-        .give:
-        ld ix,.ring
-        ld a,(.nr)
-        ld b,a
-        .g1:
-        ld a,(ix+2)
-        or a
-        jr z,.gn
-        ld (ix+2),0
-        ld a,({&lcx})
-        add a,(ix+0)
-        ld c,a
-        ld a,({&lcy})
-        add a,(ix+1)
-        ld e,a
-        call .scr
-        push ix
-        pop de
-        inc de
-        inc de
-        inc de
-        push bc
-        ld b,4
-        .g2:
-        ld a,(de)
-        and 0x55
-        or (hl)
-        ld (hl),a
-        inc h
-        ld a,(de)
-        and 0xAA
-        or (hl)
-        ld (hl),a
-        inc h
-        inc de
-        djnz .g2
-        pop bc
-        .gn:
-        ld de,7
-        add ix,de
-        djnz .g1
-        ret
-        ; the new ring's lit cells (the room's): saved, chequered
-        .cheq:
-        ld ix,.ring
-        ld a,(.nr)
-        ld b,a
-        .q1:
-        ld (ix+2),0
-        ld a,({&lcx})
-        add a,(ix+0)
-        cp 32
-        jr nc,.qn
-        ld c,a
-        ld a,({&lcy})
-        add a,(ix+1)
-        cp 24
-        jr nc,.qn
-        ld e,a
-        add a,a
-        ld hl,.room
-        call .ix
-        ld a,c
-        cp (hl)
-        jr c,.qn
-        inc hl
-        cp (hl)
-        jr nc,.qn
-        call .scr
-        push hl
-        ld a,h
-        rrca
-        rrca
-        rrca
-        and 3
-        or 0x58
-        ld h,a
-        ld a,(hl)
-        pop hl
-        cp ZI_ATTR
-        jr nz,.qn
-        ld (ix+2),1
-        push ix
-        pop de
-        inc de
-        inc de
-        inc de
-        push bc
-        ld b,4
-        .q2:
-        ld a,(hl)
-        ld c,a
-        and 0xAA
-        ld (hl),a
-        ld a,c
-        and 0x55
-        ld (de),a
-        inc h
-        ld a,(hl)
-        ld c,a
-        and 0x55
-        ld (hl),a
-        ld a,c
-        and 0xAA
-        ex de,hl
-        or (hl)
-        ld (hl),a
-        ex de,hl
-        inc h
-        inc de
-        djnz .q2
-        pop bc
-        .qn:
-        ld de,7
-        add ix,de
-        djnz .q1
-        ret
-        ; the colours, row by row (within R of either middle): the
-        ; room's cells the old reach had and the new has not dark, those
-        ; the new has and the old had not lit
-        .colours:
-        ld a,(.rr)
-        ld d,a
-        ld a,({&lny})
-        ld b,a
-        ld c,a
-        ld a,({&lcx})
-        cp 255
-        jr z,.o1
-        ld a,({&lcy})
-        cp b
-        jr nc,.o0
-        ld b,a
-        .o0:
-        cp c
-        jr c,.o1
-        ld c,a
-        .o1:
-        ld a,b
-        sub d
-        jr nc,.o2
-        xor a
-        .o2:
-        ld (.yy),a
-        ld a,c
-        add a,d
-        inc a
-        cp 24
-        jr c,.o3
-        ld a,24
-        .o3:
-        ld (.ye),a
-        .orow:
-        ld a,(.yy)
-        ld e,a
-        add a,a                 ; its room
-        ld hl,.room
-        call .ix
-        ld a,(hl)
-        ld (.rlo),a
-        inc hl
-        ld a,(hl)
-        ld (.rhi),a
-        ld a,e                  ; its colours
-        rrca
-        rrca
-        rrca
-        ld l,a
-        and 3
-        or 0x58
-        ld h,a
-        ld a,l
-        and 0xE0
-        ld l,a
-        ld (.ab),hl
-        ld hl,0                 ; the old reach's cells [ol, oh)
-        ld a,({&lcx})
-        cp 255
-        jr z,.o4
-        ld c,a
-        ld a,({&lcy})
-        call .reach
-        .o4:
-        ld (.ol),hl
-        ld a,({&lnx})           ; the new's [nl, nh)
-        ld c,a
-        ld a,({&lny})
-        call .reach
-        ld (.nl),hl
-        ld a,(.ol)              ; dark [ol, min(oh, nl))
-        ld b,a
-        ld a,(.oh)
-        ld hl,.nl
-        cp (hl)
-        jr c,.d1
-        ld a,(hl)
-        .d1:
-        call .dk
-        ld a,(.ol)              ; dark [max(ol, nh), oh)
-        ld b,a
-        ld a,(.nh)
-        cp b
-        jr c,.d2
-        ld b,a
-        .d2:
-        ld a,(.oh)
-        call .dk
-        ld a,(.nl)              ; lit [nl, min(nh, ol))
-        ld b,a
-        ld a,(.nh)
-        ld hl,.ol
-        cp (hl)
-        jr c,.d3
-        ld a,(hl)
-        .d3:
-        call .lt
-        ld a,(.nl)              ; lit [max(nl, oh), nh)
-        ld b,a
-        ld a,(.oh)
-        cp b
-        jr c,.d4
-        ld b,a
-        .d4:
-        ld a,(.nh)
-        call .lt
-        ld a,(.yy)
-        inc a
-        ld (.yy),a
-        ld hl,.ye
-        cp (hl)
-        jp c,.orow
-        ret
-        ; A a middle's row, C its column, E the row: HL its reach's cells,
-        ; L from, H to (within the row's room; none: 0, 0)
-        .reach:
-        sub e
-        jr nc,.re1
-        neg
-        .re1:
-        cp 10
-        jr nc,.re0
-        ld hl,.lh + 10
-        call .ix
-        ld a,(hl)
-        or a
-        jr z,.re0
-        ld b,a
-        ld a,c
-        inc a
-        sub b
-        jr nc,.re2
-        xor a
-        .re2:
-        ld d,a
-        ld a,(.rlo)
-        cp d
-        jr c,.re3
-        ld d,a
-        .re3:
-        ld a,c
-        add a,b
-        ld b,a
-        ld a,(.rhi)
-        cp b
-        jr nc,.re4
-        ld b,a
-        .re4:
-        ld l,d
-        ld h,b
-        ret
-        .re0:
-        ld hl,0
-        ret
-        ; B a column, A an end: the row's cells (.ab's) between, the
-        ; room's: dark (.dk) or lit (.lt)
-        .dk:
-        sub b
-        ret c
-        ret z
-        ld c,a
-        ld hl,(.ab)
-        ld a,l
-        or b
-        ld l,a
-        .dk1:
-        ld a,(hl)
-        cp ZI_ATTR
-        jr nz,.dk2
-        ld (hl),0
-        .dk2:
-        inc l
-        dec c
-        jr nz,.dk1
-        ret
-        .lt:
-        sub b
-        ret c
-        ret z
-        ld c,a
-        ld hl,(.ab)
-        ld a,l
-        or b
-        ld l,a
-        .lt1:
-        ld a,(hl)
-        or a
-        jr nz,.lt2
-        ld (hl),ZI_ATTR
-        .lt2:
-        inc l
-        dec c
-        jr nz,.lt1
-        ret
         ; each row's room: its columns [first, end) (the HUD's above, the
         ; caduceus's and the crown's below it, the scrolls' and the
         ; message's at the bottom: none of the room's)
@@ -2001,34 +1602,16 @@ proc light(k: u8) bank 0:
         db 0, 1, 4, 9, 16, 25, 36, 49, 64, 81
         .rr:
         db 0                    ; R, the reach's radius: lr + 1
-        .nr:
-        db 0                    ; the ring's cells
-        .rn:
-        db 0                    ; the rectangles
         .yy:
         db 0
         .ye:
         db 0
-        .rlo:
-        db 0                    ; (a row's room: from .rlo to .rhi)
-        .rhi:
+        .xx:
         db 0
-        .ol:
-        db 0                    ; (its cells in the old reach: from .ol to .oh)
-        .oh:
+        .xe:
         db 0
-        .nl:
-        db 0                    ; (in the new: .nl to .nh)
-        .nh:
-        db 0
-        .ab:
-        dw 0                    ; (its colours)
         .lh:
         ds 20
-        .rc:
-        ds 32                   ; (8 rectangles: columns, lines)
-        .ring:
-        ds 252                  ; (36 cells: dx, dy, saved, 4 bytes of bits)
         .out:
 
 scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
@@ -2052,9 +1635,8 @@ scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
     update:
-        light(1)
         palace.update()
-        light(2)
+        light(1)
         msg_tick()
         if step(): return
         # his call, when due (ticks past next_call, within a while)

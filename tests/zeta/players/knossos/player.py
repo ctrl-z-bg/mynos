@@ -120,6 +120,7 @@ class Player:
                 if b != 0: kind[(x, y)] = 'solid'
                 elif a in FLOOR: kind[(x, y)] = 'floor'
                 elif a in BONES: kind[(x, y)] = 'bones'
+                elif a == 7: kind[(x, y)] = 'rubble'       # (a fallen stone's: a block a layer high, jumped onto)
                 elif a in HAZARD: kind[(x, y)] = 'hazard'
                 else: kind[(x, y)] = 'solid'
         return kind
@@ -137,6 +138,9 @@ class Player:
                 steps = []
                 if kind.get(n) in ('floor', 'bones'):
                     steps.append((n, 1 if kind[n] == 'floor' else 6, None))
+                elif kind.get(n) == 'rubble':
+                    # (a fallen stone: walked along from another, else jumped onto)
+                    steps.append((n, 1, None) if kind.get(c) == 'rubble' else (n, 6, ('onto', (dx, dy))))
                 elif kind.get(n) == 'hazard':
                     n2 = (c[0] + 2 * dx, c[1] + 2 * dy)
                     if kind.get(n2) in ('floor', 'bones'):
@@ -201,14 +205,22 @@ class Player:
         if n > 1: self.e.run(n - 1, k)
 
     def jump(self, d, room):
+        """over a hazard to the floor beyond, or (('onto', d)) onto a fallen
+        stone's rubble, a layer high (12): landed, he stops there"""
+        onto = d[0] == 'onto'
+        if onto: d = d[1]
         k = KEY[d]
         self.e.run(2, 'SPACE+' + k)
+        last = None
         for _ in range(60):
             self.e.run(2, k)
             r, x, y, z, sc, dying = self.hero()
             if r != room or dying: return False
             if z == 0:
                 return True
+            if onto and z == 12 and last == 12:
+                return True
+            last = z
         return True
 
     def cross_room(self, room, door):
@@ -220,6 +232,8 @@ class Player:
         path = self.cell_path(kind, here, goal)
         if path is None:
             log(f'  no way on the floor of room {room} from {here} to door {door}')
+            rb = self.e.peek('zi_rbuf', 98)
+            for yy in range(7): log('    ' + ' '.join('%2d/%-2d' % (rb[yy * 7 + xx], rb[49 + yy * 7 + xx]) for xx in range(7)))
             return False
         for c, jump in path:
             if jump:
