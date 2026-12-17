@@ -98,6 +98,22 @@ class Maze:
             while o in (ENTRANCE, lair) or o in self.frescoes: o = (o + 1) & 127
             self.frescoes[k] = o
         self.gates()
+        # Ariadne's dancing floor (labyrinth.zt's, mynos-4zav.68): the middle
+        # gate's lever room; its order the seed's permutation (base / 4 % 24);
+        # a bull fresco there moved on
+        self.dance, self.dance_order = 255, []
+        if self.lock[1] != 255:
+            self.dance = self.lever[1]
+            p, free = (base >> 2) % 24, [0, 1, 2, 3]
+            for i in range(4):
+                q = p % (4 - i); p //= 4 - i
+                self.dance_order.append(free.pop(q))
+            for k in range(FRESCOES):
+                if self.frescoes[k] == self.dance:
+                    self.frescoes[k] = 255
+                    o = (self.dance + 1) & 127
+                    while o in (ENTRANCE, lair, self.dance) or o in self.frescoes: o = (o + 1) & 127
+                    self.frescoes[k] = o
         # Hermes's altar (labyrinth.zt's): anywhere but the entrance, his
         # chamber, a gate's rooms, a fresco's; his idol in the jar farthest
         # (first the false lever: the next such room after the first gate's)
@@ -117,6 +133,7 @@ class Maze:
                 if self.jar and r != a and self.apart(r, a) > fj: fj, self.idol = self.apart(r, a), r
         labs = []
         md = [self.apart(r, ENTRANCE) for r in range(NR)]
+        if self.dance != 255: md[self.dance] = 0
         for k in range(LABS):
             best = score = 0
             for r in range(NR):
@@ -257,6 +274,8 @@ class Maze:
     def furnish(self, r):
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
+        if r == self.dance:                 # (its tiles and dancers alone)
+            return [(2 + 2 * (t & 1), 2 + (t & 2), 0, 23 + t) for t in range(4)], None
         g = Rng(); g.seed(self.base + r * 251)
         used = [(0xCC if r in self.frescoes else 0) | self.reserved(r)]
         # (labyrinth.zt's furnish: nothing hidden behind a column, nothing
@@ -380,4 +399,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k])
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k], 'dance', m.dance, m.dance_order)

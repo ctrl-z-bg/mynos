@@ -192,6 +192,7 @@ make -C services/hidpad
 make -C services/pistat
 make -C services/hwinfo
 make -C services/i2chid
+make -C services/acpi
 make -C services/ahci
 make -C services/ucdc
 make -C services/iwm

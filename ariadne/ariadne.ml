@@ -2039,6 +2039,14 @@ let selection_bg = 0xB4D5FE
 (* a frame's file input asked for its picker (its scripts' activation):
    the window opens it *)
 let frame_picker_asked : (Dom.node * Scripts.session) option ref = ref None
+(* a page's drag and drop (the prelude's): under way ("D" told back by a
+   pointer's event), just ended by a release ("d"): the window's text
+   selection and click left alone *)
+let dnd_active = ref false and dnd_done = ref false
+let dnd_told (_ : bool) =
+  let d = !Scripts.pointer_defaults in
+  if String.contains d 'D' then dnd_active := true;
+  if String.contains d 'd' then (dnd_active := false; dnd_done := true)
 (* a select's open list: the option marked (the pointer's, the keys') *)
 let popup_mark = ref (-1) and popup_pointer = ref (-1, -1)
 let option_index sel (o : Dom.node option) =
@@ -5127,7 +5135,7 @@ let window first =
                 | Some (fs, lx, ly), _ ->
                   pointer_frame := None;
                   if not fs.Scripts.closed then
-                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
+                    dnd_told (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None, _ -> ());
                (match r with
                 | Some (rs, t, cx, cy) ->
@@ -5137,16 +5145,16 @@ let window first =
                     if Option.is_none !pointer_frame then
                       (match frame_at x y with
                        | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
-                         ignore (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
+                         dnd_told (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
                                    ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                        | _ -> ());
                     pointer_frame := Some (rs, cx, cy)
                   end;
-                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
+                  dnd_told (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
                if !pointer_inside && not ins then
-                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
+                 dnd_told (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
                (match route x y with
@@ -5168,12 +5176,12 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
+                  dnd_told (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
                   (* (auxclick not canceled: a middle click's link, in a tab) *)
                   if button = 1 && String.contains !Scripts.pointer_defaults 'a' then middle_request := Some (x, y)
                 | None ->
                   if !pointer_inside then
-                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
+                    dnd_told (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
@@ -6945,8 +6953,12 @@ incr frames_painted;
          | None -> ());
       (* a click in a frame: its scripts' event, its link (the frame goes
          there; the window, for _top, _parent, _blank) *)
+      (* (a release that ended a drag: no click) *)
+      let drag_released = !dnd_done in
+      dnd_done := false;
+      if drag_released then st.sel <- None;
       let frame_clicked =
-        ui.Gui.clicked && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
+        ui.Gui.clicked && not drag_released && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
       (if frame_clicked && locked then
          let px, py = ui.Gui.press in
          match frame_at px py with
@@ -7005,10 +7017,10 @@ incr frames_painted;
       let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
       let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
       if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None && !bar_grab = None
-         && control_at px0 py0 = None && not !press_prevented then
+         && control_at px0 py0 = None && not !press_prevented && not !dnd_active && not drag_released then
         st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
       if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
-      let page_clicked = ui.Gui.clicked && not frame_clicked && not (dragged && st.sel <> None) in
+      let page_clicked = ui.Gui.clicked && not drag_released && not frame_clicked && not (dragged && st.sel <> None) in
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
         else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
@@ -7045,7 +7057,7 @@ incr frames_painted;
         else true in
       (* a press in a text control, the button held: the caret there, the
          text from there to the pointer selected as it moves *)
-      (if ui.Gui.buttons land 1 <> 0 && locked && st.popup = None && not !press_prevented then
+      (if ui.Gui.buttons land 1 <> 0 && locked && st.popup = None && not !press_prevented && not !dnd_active then
          let px, py = ui.Gui.press in
          match control_at px py with
          | Some ((n, _, _, _, _, _) as geo) when is_text n && Hashtbl.mem text_painted n.id ->
