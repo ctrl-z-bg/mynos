@@ -44,20 +44,27 @@ const UNSEEN = 255                          # a distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 27                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 33                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 5
-const GATE_HIL = 33                         # blocks.txt's gates: the upper course, the lower, on the
-const GATE_LOL = 34                         # left faces (the north wall, a south doorway), the right
-const GATE_HIR = 35                         # (the west wall, an east doorway)
-const GATE_LOR = 36
-const SIGN_N = 37                           # the signs (painted by the game): the north wall's, the west's
+const GATE_HIL = 39                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 40                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 41                         # (the west wall, an east doorway)
+const GATE_LOR = 42
+const SIGN_N = 43                           # the signs (painted by the game): the north wall's, the west's
+const VEIL_X = 27                           # blocks.txt's veils of water (art/water.py): the drowned hall's sides, thin planes through the middle of their cells, along x (north, south)
+const VEIL_Y = 28                           # along y (west, east)
+const VEIL_NW = 29                          # the corners: two half planes meeting in the middle
+const VEIL_NE = 30
+const VEIL_SW = 31
+const VEIL_SE = 32
 const DANCE_T = 23                          # blocks.txt's dancing floor (art/dance.py): its tiles, labrys, horns, dagger, hoof
-const DANCE_F = 39                          # its dancers, the same marks painted on the north wall
-const SIGN_W = 38
+const DANCE_F = 45                          # its dancers, the same marks painted on the north wall
+const SIGN_W = 44
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
 const ALTAR = 22                            # Hermes's, with its wings (mynos-4zav.26)
+const PALT = 1                              # the pool room's altar: its cell (x and y), the back corner
 # the cells seen right behind a cell off the cross (QUART x QUART: x - 1,
 # y - 1, both, on its side of the cross), right in front of it; those by a
 # cell of the cross (behind and in front); the front row (x or y 5: the
@@ -105,6 +112,14 @@ var crown_k: u8 = 0                         # the one of the first three with Ar
 # dancers, in the order to dance: DANCE_F + dance_order[k]); danced, the
 # gate rises
 const DANCE_K = 1
+# the pool (the owner's, 2026-12-17: Minos's ring thrown into the sea, and
+# Theseus diving for it): a room's middle 3 x 3 water; under it, six
+# sections of a drowned hall (3 across, 2 down), the ring in one of them
+# (not the first), on a column in one of the cells off the middle cross
+var pool_room: u8 = 255
+var ring_sec: u8 = 1
+var ring_x: u8 = 1
+var ring_y: u8 = 1
 var dance_room: u8 = 255                    # 255: none (no middle gate)
 var dance_order: u8[4]
 var md: u8[128]                             # (labyrinth's scratch: each room's distance to the nearest chosen)
@@ -128,6 +143,7 @@ var path_n: u8 = 0                          # (labyrinth's: the way in's length)
 # queue). The labyrinth's procedures all in bank 0, the home's second
 # half (bank 4 is full; calls within a bank: no trampoline)
 proc labyrinth() bank 0:
+    pool_room = 255                         # (none while the rooms are furnished for the labryses)
     base = maze_seed
     if base == 0: base = ticks
     seed(base)
@@ -311,6 +327,20 @@ proc labyrinth() bank 0:
         cap_room[k] = best
         nearest(best)
     crown_k = u8(base % 3)                  # (the seed's: furnish seeds rand by room)
+    # the pool: the room farthest from all chosen so far, a plain one (no
+    # gate, lever, fresco, altar, jar with the idol); the ring's section
+    # and cell the seed's
+    pool_room = 255
+    let pb: u8 = 0
+    for r in 0 .. NR:
+        if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= pb and gate_of[r] == 0 and not has_fresco(r) and r != altar_room and r != idol_room:
+            pb = md[r]
+            pool_room = r
+    # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
+    # the owner's: the ring in any but the first, on any cell of its floor)
+    ring_sec = 1 + u8((base >> 5) % 3)
+    ring_x = 1 + u8((base >> 7) % 5)
+    ring_y = 1 + u8((base >> 10) % 5)
     foe = (base >> 4) & 3
     for r in 0 .. NR + 1: came[r] = 0
     seed(ticks)
@@ -638,6 +668,17 @@ proc furnish(r: u8, put: bool) bank 0:
             palace.set(0, 5, 1, MAZE)
         return
     if r == ENTRANCE: return
+    # the pool: water (no floor: the pits' look) in the middle 3 x 3 but
+    # its back and front corners (the owner's: smaller than the 3 x 3, larger
+    # than a 2 x 2 puddle; seen, an oval), the altar in the far corner;
+    # nothing else
+    if r == pool_room:
+        if put:
+            for y in 2 .. 5:
+                for x in 2 .. 5:
+                    if x != y or x == 3: palace.set(x, y, 0, 0)
+            palace.set(PALT, PALT, 0, ALTAR)        # (the owner's: an altar, the ring to be set on it)
+        return
     # the dancing floor: its four tiles, its four dancers on the north wall
     # beside its doorway, nothing else (no larnax, jar or hazard)
     if r == dance_room:

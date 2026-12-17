@@ -1,0 +1,22 @@
+; KNOSSOS, the drowned hall: "Beneath the Labyrinth" (the owner's,
+; 2026-12-17, mynos-4zav.70). 6/8, 60 dotted quarters a minute, 8 bars,
+; a 16-second loop.
+; A: a plucked voice (the labyrinth's lyre, the owner's choice);
+; B: legato strings (the library's: a swell in, held), V7 (the owner's 5, a little louder: the owner's ear);
+; C: A's echo, as in the labyrinth tune (the owner's trick): channel A
+;    again on C, 12 frames later, 4 volume steps down (C otherwise silent).
+loop: yes
+echo: 12 4
+
+A: T90 V10 O4 L8 @lyre
+A: D A >E C< A E
+A: F >C F E C< A
+A: G >D A E D< A
+A: E B >E D< B G
+A: D A >E A E C<
+A: F >C G F C< A
+A: G >D E C< A E
+A: E G B A E D
+
+B: T90 V7 O3 L2. @strings
+B: D F G E D F G E

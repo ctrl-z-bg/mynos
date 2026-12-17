@@ -182,7 +182,7 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:15
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 27
+# expect peek: zi_rbuf+102 33
 # expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
@@ -392,6 +392,87 @@
 # expect peek: g_dance_n 2
 # expect no peek: g_pulled 2
 # expect no peek: g_dance_n 3
+# scenario: dive
+# Room 88 (seed 1782's, the Minotaur in 35): the pool (M_POOL, 75).
+# Theseus walks up into it: the drowned hall's first section, his breath
+# 40 seconds.
+# frames: 330
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# input: 60:SPACE 66: 280:UP 304:
+# expect peek: g_msg 75
+# expect peek: g_diving 1
+# expect peek: g_air 40
+# expect no peek: g_sec 1
+# scenario: ring
+# Minos's ring put in the first section, on the cell he sinks onto (poked
+# after the labyrinth's): taken, "THE RING OF MINOS! THE KING CAST IT AWAY.
+# THE WATER KEPT IT" (M_RING, 76).
+# frames: 430
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 270:g_ring_sec:0
+# poke: 270:g_ring_x:3
+# poke: 270:g_ring_y:3
+# input: 60:SPACE 66: 280:UP 304:
+# expect peek: g_has_ring 1
+# expect peek: g_msg 76
+# scenario: drown
+# His breath run out (poked to its last second): a life, and the water
+# casts him up in the pool's room, "NO BREATH LEFT." (M_DROWN, 77).
+# frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 340:g_air:1
+# input: 60:SPACE 66: 280:UP 304:
+# expect peek: g_lives 2
+# expect peek: g_msg 77
+# expect no peek: g_lives 1
+# scenario: surface
+# SPACE held in the first section: he rises as long as it is, to its top:
+# out in the pool's room, his pace on land again (the one kept while he
+# dived, poked to 5 there: seen only once he is out).
+# frames: 450
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 320:g_dry:5
+# input: 60:SPACE 66: 280:UP 304: 330:SPACE 440:
+# expect peek: f_Hero_wz 45
+# expect peek: g_swift 5
+# expect no peek: g_lives 2
+# scenario: cross
+# Swum east into the veil (strokes on the way): through it, the next
+# section (1).
+# frames: 490
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# input: 60:SPACE 66: 280:UP 304: 310:RIGHT 320:SPACE+RIGHT 330:RIGHT 360:SPACE+RIGHT 370:RIGHT 480:
+# expect peek: g_sec 1
+# scenario: altar
+# The pool room's altar, in its far corner: Theseus beside it with the
+# ring (poked), SPACE: the ring set on it, Poseidon's map (the captives'
+# rooms).
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 330:f_Hero_wx:33
+# poke: 330:f_Hero_wy:18
+# poke: 330:g_has_ring:1
+# input: 60:SPACE 66: 350:SPACE 356:
+# expect peek: g_ring_set 1
+# expect scene: Poseidon
 # scenario: idol
 # Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
@@ -641,7 +722,8 @@ song escape_m = mml "knossos/sound/escape.mml" packed bank auto
 song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
 song victory_m = mml "knossos/sound/victory.mml" packed bank auto
 song lament_m = mml "knossos/sound/lament.mml" packed bank auto     # the bones' close-up
-song mystery_m = mml "knossos/sound/mystery.mml" packed bank auto   # the fresco's, the map's, Hermes's
+song mystery_m = mml "knossos/sound/mystery.mml" packed bank auto
+song beneath_m = mml "knossos/sound/beneath.mml" packed bank auto   # the drowned hall's (the owner's)   # the fresco's, the map's, Hermes's
 # a gate rising, somewhere (mynos-4zav.25): a rusty iron ratchet (the
 # owner's, 2026-12-15, mynos-4zav.53): uneven clicks of dark noise, each
 # with a dull iron ring at a pitch picked from a clashing set (about 300
@@ -774,6 +856,18 @@ var at_cap: bool = false                    # by them (their close-up shown once
 var cap_freed: u16 = 0                      # the captives gone home, a bit each
 var cap_m: u8 = 0                           # the words of a captive's close-up
 var dance_n: u8 = 0                         # the dancing floor's steps danced right so far (mynos-4zav.68)
+# the pool and the drowned hall under it (the owner's, 2026-12-17: Minos's
+# ring): in it, Theseus swims (SPACE held, he rises; let go, he sinks
+# slowly; on the floor he walks, slowly); its four sections (2 x 2, as
+# the pool), the first under the pool, its light on the floor, its top
+# the way out
+var diving: bool = false
+var sec: u8 = 0                             # the section he is in
+var hjump: u8 = 8                           # his jump (on land 8: 16 units up), a stroke (3)
+var hfall: u8 = 3                           # his fall a loop (on land 3), his sinking (1)
+const WATER = 0x01                          # the hall's colours: blue on black (the labyrinth's yellow, blue)
+const POOLC = 0x0E                          # the pool's water in its room: the room's yellow on blue
+const TOPZ = 44                             # the hall's roof (he swims no higher; its walls 36 high); the first's surface
 var dance_on: u8 = 255                      # the tile he stands on (255: none)
 const SPOOL_GIFT = 3                        # a captive's spool left to Theseus: its rooms of thread
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
@@ -812,7 +906,7 @@ const DYING = 140                           # steps he stands, fallen, his messa
 # the air, 42 units walked at 3 a frame (the owner's quicker Theseus,
 # 2026-12-16: it was 20 high and 2 a frame down, 40 units at 2), a pit or
 # the spikes 16; a larnax's top (12) still reached. The front walls keep him off their tops (bound)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump 8 fall 3 speed swift slot 4 slide 3 bound wall bank 4:
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump hjump fall hfall swim diving speed swift slot 4 slide 3 bound wall bank 4:
     ko: u8
     update:
         if dying != 0: return               # (fallen: still, till he is back)
@@ -845,7 +939,7 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
 # on it too: a slab's test kept him from going out by an east or a south
 # door along the thread, found by a player of the game, mynos-4zav.55)
 proc wall(x: u8, y: u8) -> bool:
-    if room == OUTSIDE: return false
+    if room == OUTSIDE or diving: return false      # (in the water: its veils solid, the rest open)
     if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) == ASHLAR): return true
     return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) == ASHLAR)
 
@@ -899,6 +993,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if escaping: thread_laid(r, side)
     dark_room(r)
     palace.draw(255)
+    if r == pool_room: pool_water(POOLC)
     hero.wx = x
     hero.wy = y
     ox = x
@@ -922,6 +1017,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
             for k in 0 .. 4:
                 if scroll_room[k] == r and scrolls_got & BIT[k] == 0: scr = k
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
+        if r == pool_room and ring_set: palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
         # its scroll, if not found: in its middle
         if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
         # its captive, if not gone home (mynos-4zav.67): standing there
@@ -946,6 +1042,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if first and r == ENTRANCE: m = M_PALACE
         elif first and has_fresco(r): m = M_FRESCO
         elif first and r == dance_room: m = M_FLOOR
+        elif first and r == pool_room: m = M_POOL
         elif first and lever_in(r) != 255: m = M_MECHANISM
         elif first and r == altar_room: m = M_ALTAR
         elif far() <= 2 and r != OUTSIDE and msg == 0: m = M_NEAR
@@ -1243,9 +1340,15 @@ proc hud() bank 4:
         color light_yellow on black
         number 3, 1, axes digits 2
         text 6, 1, "OF 12"
-        icon(21, icons.spool)
-        color light_red on black
-        number 24, 1, spool digits 2
+        if diving:
+            # his breath in the spool's place
+            text 21, 0, "   "
+            text 21, 1, "AIR"
+            air_hud()
+        else:
+            icon(21, icons.spool)
+            color light_red on black
+            number 24, 1, spool digits 2
     if has_idol:
         for k in 0 .. 18:
             if CADU[k] != 0: tile k % 3, 3 + k // 3, CADU[k]
@@ -1256,6 +1359,10 @@ proc hud() bank 4:
     number 30, 1, lives digits 1
     color white on black
 
+proc air_hud() bank 4:
+    color white on black
+    number 24, 1, air digits 2
+
 # a new game: its values, its labyrinth, the thread for it
 proc new_game() bank 0:
     axes = 0
@@ -1264,6 +1371,8 @@ proc new_game() bank 0:
     short = false
     has_idol = false
     has_crown = false
+    has_ring = false
+    ring_set = false
     cap_freed = 0
     at_cap = false
     idol_set = false
@@ -1614,6 +1723,198 @@ proc light(k: u8) bank 0:
         ds 20
         .out:
 
+# the pool's water in its room: the screen's cells over its middle 3 x 3
+# (rows 12 to 16, their columns: the diamonds' cells) yellow on blue
+const BEAM = 0x45                           # the light under the pool: bright cyan
+const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
+proc pool_water(a: u8) bank 0:
+    for k in 0 .. 3:
+        for x in POOLS[3 * k + 1] .. POOLS[3 * k + 2]: ula.attr(x, POOLS[3 * k], a)
+
+# into the water: the drowned hall's first section, high in it, sinking
+var dry: u8 = 3                             # his pace out of the water (swift's, kept while he dives)
+const AIR = 40                              # his breath: seconds under water
+var air: u8 = AIR
+var air_t: u16 = 0                          # (ticks) the last second counted
+var has_ring: bool = false                  # Minos's ring brought up from the drowned hall
+var ring_set: bool = false                  # set on the pool room's altar: Poseidon shows where the captives wait
+proc dive() bank 0:
+    diving = true
+    # the owner's tune for the water, at its own mix (the labyrinth's
+    # again on surfacing: enter_room's nearness)
+    music beneath_m
+    music volume 15 channel 0
+    music volume 15 channel 1
+    music volume 15 channel 2
+    air = AIR
+    air_t = ticks
+    dry = swift
+    hjump = 3
+    hfall = 1
+    enter_sec(0, 50, 50, 20)                # (the light's middle: under the pool's)
+
+# out of it: the pool's room again, on its floor south of the water (a
+# cell of the middle cross: never water nor a hazard)
+proc surface() bank 0:
+    diving = false
+    swift = dry
+    music labyrinth_m
+    hjump = 8
+    hfall = 3
+    hero.wz = 0
+    enter_room(pool_room, 50, 82, 0)
+
+# section s of the drowned hall (s & 1 across, s >> 1 down): its veils,
+# its columns (the seed's), the ring if there; blue on black (no light:
+# lit by the sea), the first the pool's light on its floor; Theseus at
+# (x, y, z)
+proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
+    sec = s
+    if msg != 0:
+        msg = 0
+        msg_clear()
+    palace.clear(0)
+    for yy in 0 .. 7:
+        for xx in 0 .. 7: palace.set(xx, yy, 0, SLAB)
+    # its four sides veils of water, three blocks high, always (the
+    # owner's: no walls in the pool, no doors: he swims; flat, seen
+    # through: the north and south sides their left face, the west and
+    # east their right, the corners both); swum into, one with a section
+    # behind it takes him there (swim)
+    # (each a thin plane through the middle of its cells, the owner's: one
+    # outline, the corners two half planes)
+    for zz in 0 .. 3:
+        for i in 1 .. 6:
+            palace.set(i, 0, zz, VEIL_X)
+            palace.set(i, 6, zz, VEIL_X)
+            palace.set(0, i, zz, VEIL_Y)
+            palace.set(6, i, zz, VEIL_Y)
+        palace.set(0, 0, zz, VEIL_NW)
+        palace.set(6, 0, zz, VEIL_NE)
+        palace.set(0, 6, zz, VEIL_SW)
+        palace.set(6, 6, zz, VEIL_SE)
+    seed(base + u16(s) * 97)
+    for k in 0 .. 2 + rand(2):
+        let c: u8 = rand(16)
+        let h: u8 = 2 + rand(2)             # (one block: its capital alone, lying on the floor)
+        for zz in 0 .. h: palace.set(QUART[c & 3], QUART[c >> 2], zz, SHAFT if zz > 0 else COLUMN)
+        palace.set(QUART[c & 3], QUART[c >> 2], h - 1, CAPITAL)
+    seed(ticks)
+    lr = 0
+    asm:
+        ld a,{WATER}
+        ld (zi_attr),a
+    let rx: u8 = ring_x
+    let ry: u8 = ring_y
+    let rg: bool = s == ring_sec and not has_ring
+    if rg:
+        for zz in 0 .. 4: palace.set(rx, ry, zz, SLAB if zz == 0 else 0)
+    for k in 0 .. 8:
+        if k != 4: palace.hide(k)
+    if rg: palace.place(0, ring, 16 * rx + 4, 16 * ry + 4, 0)
+    bub_z[0] = 0
+    bub_z[1] = 0
+    palace.draw(255)
+    # under the pool, the light through it on the floor (the owner's): the
+    # pool's shape, cyan as it is blue above
+    if s == 0: pool_water(BEAM)
+    hero.wx = x
+    hero.wy = y
+    hero.wz = z
+    hero.shown = false
+    hud()
+
+# a loop in the water: a veil swum into, a section behind it: through to
+# it (at any depth, by the veil across it); no higher than the roof; the
+# first's roof the surface
+proc swim() -> bool bank 0:
+    # his breath, a second at a time; spent, a life, and the water casts
+    # him up in the pool's room
+    if ticks - air_t >= 50:
+        air_t += 50
+        air -= 1
+        air_hud()
+        if air == 0:
+            sound scream priority 3
+            lives -= 1
+            if lives == 0:
+                diving = false
+                swift = dry
+                go Lost
+                return true
+            surface()
+            say(M_DROWN)
+            return true
+    # the ring, in its section's cell, on the floor
+    if sec == ring_sec and not has_ring and hero.wz < 8:
+        if on(16 * ring_x + 4, 16 * ring_y + 4, 8):
+            has_ring = true
+            palace.hide(0)
+            found()
+            say(M_RING)
+    if hero.wz >= TOPZ:
+        if sec == 0:
+            surface()
+            return true
+        hero.wz = TOPZ
+    if hero.wx <= 16 and move.x < 0 and sec & 1 != 0:
+        enter_sec(sec - 1, 81, hero.wy, hero.wz)
+        return true
+    if hero.wx >= 82 and move.x > 0 and sec & 1 == 0:
+        enter_sec(sec + 1, 17, hero.wy, hero.wz)
+        return true
+    if hero.wy <= 16 and move.y < 0 and sec >= 2:
+        enter_sec(sec - 2, hero.wx, 81, hero.wz)
+        return true
+    if hero.wy >= 82 and move.y > 0 and sec < 2:
+        enter_sec(sec + 2, hero.wx, 17, hero.wz)
+        return true
+    return false
+
+# off the floor in the water: his swimming picture, the way he faces (left
+# or right on the screen), in his walking one's place; on the floor he
+# walks. And bubbles (objects 5 and 6, the stars' and the stones', unused
+# there): one from his head every 10 loops and at each stroke, rising 2
+# units a loop, a unit aside every other, gone past the roof
+var swum: u8 = 255                          # the picture last put (255: none, or walking)
+var bub_x: u8[2]                               # the bubbles: where (bub_z 0: none)
+var bub_y: u8[2]
+var bub_z: u8[2]
+var bt: u8 = 0                              # loops since the last
+proc pose() bank 0:
+    # SPACE held, he rises as long as it is (the owner's; the walker's
+    # stroke starts on a press: kept going here)
+    if held fire and hero.up == 0: hero.up = 1
+    bt += 1
+    if bt >= 10 or hero.up == hjump - 1:      # (a stroke begun: its first unit up taken)
+        bt = 0
+        let k: u8 = 0 if bub_z[0] == 0 else 1
+        bub_x[k] = hero.wx + 6
+        bub_y[k] = hero.wy + 6
+        bub_z[k] = hero.wz + (16 if hero.wz > 0 else 30)
+    for k in 0 .. 2:
+        if bub_z[k] != 0:
+            bub_z[k] += 2
+            if bub_z[k] > TOPZ + 24:
+                bub_z[k] = 0
+                palace.hide(5 + k)
+            else:
+                if bub_z[k] & 4 != 0: bub_x[k] += 1
+                else: bub_x[k] -= 1
+                palace.place(5 + k, bubble, bub_x[k], bub_y[k], bub_z[k])
+    # (the owner's: he walks very slowly under water, 1 unit a frame;
+    # swims faster, 2)
+    if hero.wz == 0:
+        swift = 1
+        swum = 255
+        return
+    swift = 2
+    let p: u8 = 0 if hero.look == 0 or hero.look == 2 else 1
+    if p != swum or hero.moved:
+        swum = p
+        if p == 0: palace.place(4, swim_l, hero.wx, hero.wy, hero.wz)
+        else: palace.place(4, swim_r, hero.wx, hero.wy, hero.wz)
+
 scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
         icons.load()
@@ -1635,12 +1936,15 @@ scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
     update:
+        if diving: pose()
         palace.update()
         light(1)
         msg_tick()
         if step(): return
-        # his call, when due (ticks past next_call, within a while)
-        if ticks - next_call < 1000: call()
+        # his call, when due (ticks past next_call, within a while); not
+        # under water, nor its message (the owner's: the water's tune alone;
+        # out again, the room's nearness sets the next)
+        if ticks - next_call < 1000 and not diving: call()
 
 # something found: its chime (in the main page: a call from banks 4 and 0)
 proc found():
@@ -1678,6 +1982,7 @@ proc on(x: u8, y: u8, w: u8) -> bool bank 4:
 # the way out (escaping, the entrance's south door), the labrys, the spikes
 # and the pits. True when he left the room (the step's end)
 proc step() -> bool bank 4:
+    if diving: return swim()
     if dying != 0:
         if m_shown >= m_len:                # (counted once his message is out)
             dying -= 1
@@ -1789,7 +2094,11 @@ proc step() -> bool bank 4:
     else: at_cap = false
     # spikes underfoot, or a pit
     let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
-    if hero.wz == 0 and (under == SPIKES or under == 0):
+    if room == pool_room and under == 0:
+        if hero.wz == 0 and not escaping:
+            dive()
+            return true
+    elif hero.wz == 0 and (under == SPIKES or under == 0):
         # (the owner's: not at once) his cry, frozen there while the
         # message says what befell him, a while more; then back (step)
         if under == SPIKES: say(M_SPIKES)
@@ -2135,6 +2444,20 @@ proc pull() -> bool bank 4:
 # so (no jump then). Not in the escape
 proc seek() -> bool bank 0:
     if escaping: return false
+    # the pool room's altar (the owner's): the ring set on it, Poseidon's
+    # help: where the captives wait (again each time after)
+    if room == pool_room and by(PALT, PALT):
+        if not has_ring and not ring_set:
+            say(M_SHRINE)
+            return true
+        if not ring_set:
+            ring_set = true
+            found()
+            palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
+        back_x = hero.wx
+        back_y = hero.wy
+        go Poseidon
+        return true
     if by(jar_x, jar_y):
         if room == idol_room and not has_idol:
             has_idol = true
@@ -2487,6 +2810,145 @@ screen Fresco picture "knossos/fresco.png" data 1 music mystery_m bank 4:
 # TRAVELLERS, SPEED MY WAY HOME", and back where he stood
 screen Hermes picture "knossos/hermes.png" data 6 music mystery_m bank 4:
     enter: closeup(M_HERMES)
+    after 500 or fire after 25: go Play
+
+# Minos's ring set on the pool room's altar (the owner's): Poseidon shows
+# where the captives wait. A close-up computed, not stored (the owner's:
+# Minoan, not a chart): the gate signs' painted panel (art/plan.py), its
+# wave bands above and below, the labyrinth's rooms its painted stones,
+# 16 x 8 (no ways between them, the owner's: where, not how); those with
+# a captive yet painted red, Theseus's helmet in his own
+const P_RED = 0x55                          # a captive's stone: red (the stones are the glyphs' paper, the plaster their ink)
+const P_HELM = 0x69                         # Theseus's helmet: blue on it
+proc pmap(h: u8) bank 0:
+    asm:
+        di
+        ld b,0
+        .bd:
+        push bc
+        ld e,b
+        ld d,0
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        push bc
+        ld e,b
+        ld d,18
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        inc b
+        inc b
+        ld a,b
+        cp 32
+        jr nz,.bd
+        xor a
+        .rm:
+        push af
+        ld c,a
+        call .at
+        ld a,c
+        .m3:
+        sub 3
+        jr nc,.m3
+        add a,3
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        call .g4
+        pop af
+        inc a
+        jp p,.rm
+        ld hl,({&cap_freed})
+        ld de,{&cap_room}
+        ld b,{CAPTIVES}
+        .cp:
+        srl h
+        rr l
+        ld a,(de)
+        inc de
+        push hl
+        push de
+        push bc
+        jr c,.fr
+        ld c,{P_RED}
+        call .st
+        .fr:
+        pop bc
+        pop de
+        pop hl
+        djnz .cp
+        ld a,({&room})
+        ld c,a
+        call .at
+        ld a,{h}
+        call .g4
+        ld a,({&room})
+        ld c,{P_HELM}
+        call .st
+        ei
+        jr .end
+        .at:
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        rrca
+        rrca
+        rrca
+        and 0x1E
+        add a,2
+        ld d,a
+        ret
+        .st:
+        push bc
+        ld c,a
+        call .at
+        call zx_cell
+        pop bc
+        ex de,hl
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        ld de,31
+        add hl,de
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        ret
+        .g4:
+        call .g2
+        inc d
+        dec e
+        dec e
+        .g2:
+        call .g1
+        .g1:
+        push af
+        push de
+        call zx_cell
+        pop bc
+        pop af
+        push af
+        push bc
+        call zx_glyph
+        pop de
+        pop af
+        inc e
+        inc a
+        ret
+        .end:
+
+# (the close-up, the owner's: Minoan, not a chart)
+screen Poseidon music mystery_m bank 4:
+    enter:
+        plan_a.load()
+        plan_b.load()
+        icons.load()
+        pmap(icons.head)
+    color white on black
+    text center 21, "THE SEA GOD TAKES THE RING"
+    text center 22, "AND SHOWS HIM WHERE THEY WAIT"
     after 500 or fire after 25: go Play
 
 # a captive met (mynos-4zav.67): their close-up (the owner's pictures,

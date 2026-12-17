@@ -600,3 +600,46 @@ object youth foot 14 base 6
 --XX--.-XXX-XXX-
 .-----.---------
 
+; Theseus swimming (a placeholder till the owner's: his upper figure turned on its side, head first)
+object swim_l foot 14 base 6 width 24
+...................XXX..
+................XXX---XX
+....X.X........X---XXX--
+...X-X-X......X--XX---XX
+..X-XXXX--....X-X-------
+.XXX.-XXXX--..X-X---XX--
+.X-.-XXXX-XX-.X-X--XXXX-
+XXX-XXXX-XXXX-X-X--XXXX-
+X---XXX-XXXXXXX-X---XX--
+XXXXXXX-XXXXXXXX-X------
+X--XXXX-XX--XXXX--XX---X
+XXXXXXX-XX-X----XX--XXX-
+X--XXXX-XXX-XX-X--XX---X
+XXXXXXX-XX-XXX-X----XXX-
+X--XXXXX--XXXX-------X--
+.XX-XXX--XXXXXX-----XX--
+.X-XXXX-XX---XX-XX--XXXX
+..XX-XX---XXXX----XXXX..
+.....-XX-XXX--XXX--XXX.X
+......--XX--.....XXX--XX
+........--.........XX--X
+.....................XXX
+
+object swim_r mirror swim_l foot 14 base 6 width 24
+
+; a bubble rising in the drowned hall (the owner's: it should look under water)
+object bubble foot 2 base 0
+.XX.....
+X..X....
+X..X....
+.XX.....
+
+; Minos's gold ring on the drowned hall's floor (a placeholder: mine, till the owner's)
+object ring foot 6 base 0
+....XX....
+...X--X...
+..XXXXXX..
+.X-....-X.
+X-......-X
+.X-....-X.
+..XXXXXX..

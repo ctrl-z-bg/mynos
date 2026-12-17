@@ -103,6 +103,11 @@ MSGS = [
     # Ariadne's dancing floor (mynos-4zav.68)
     ('M_FLOOR', [['A DANCING FLOOR.', 'DANCERS PAINTED ON THE WALL']]),
     ('M_DANCED', [['THE CRANE DANCE!', 'SOMEWHERE, A GATE RISES']]),
+    # the pool (Minos's ring)
+    ('M_POOL', [['A DEEP POOL.', 'SOMETHING GLINTS FAR BELOW']]),
+    ('M_RING', [['THE RING OF MINOS!', 'THE KING CAST IT AWAY. THE WATER KEPT IT']]),
+    ('M_DROWN', [['NO BREATH LEFT.', 'THE WATER CASTS HIM UP']]),
+    ('M_SHRINE', [['AN ALTAR, WET WITH SEA SPRAY.', 'NOTHING LIES ON IT']]),
 ]
 
 def lay(parts):
