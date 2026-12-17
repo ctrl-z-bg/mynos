@@ -121,6 +121,11 @@ val save_state : t -> string -> unit
     banks); the cartridge is not in it, only its digest, checked when
     the state is loaded. *)
 
+val state : t -> string
+val set_state : t -> string -> unit
+(** A .state's bytes, in memory (a search over a game's moves keeps
+    hundreds: tests/zeta/search). *)
+
 val cartridge : t -> string
 (** What is in slot 1: "" for nothing. *)
 

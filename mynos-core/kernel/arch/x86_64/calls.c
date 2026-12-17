@@ -114,6 +114,12 @@ static long native_acpi(long i, long buf, long max)
   uint32_t len;
   if (!(processTable[currProcess]->privileges & MYNOS_PRIV_IO)) return MYNOS_ERR_DENY;
   if (max < 0 || (max && !__mem_userArea((void *)buf, (uint32_t)max))) return MYNOS_ERR_INVALID;
+  if (i == -2) {                                /* the root pointer (acpid's ACPICA) */
+    if (!(t = acpi_rsdp())) return MYNOS_ERR_INVALID;
+    len = t[15] >= 2 ? 36 : 20;
+    kmemcpy((void *)buf, t, len < (uint32_t)max ? len : (uint32_t)max);
+    return len;
+  }
   if (!(t = acpi_table_at(i))) return MYNOS_ERR_INVALID;
   len = *(const uint32_t *)(t + 4);
   kmemcpy((void *)buf, t, len < (uint32_t)max ? len : (uint32_t)max);

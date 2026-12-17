@@ -101,11 +101,15 @@ system/wifid
 services/ahci/ahcid
 services/hwinfo/hwinfo
 services/i2chid/i2chid
+services/acpi/acpid
+services/acpi/libacpica.a
+services/acpi/obj/
 services/ucdc/ucdcd
 services/iwm/iwmd
 system/ahcid
 system/hwinfo
 system/i2chid
+system/acpid
 system/ucdcd
 system/iwmd
 services/net/netd
@@ -168,6 +172,7 @@ tests/emu/emutest_msx.byte
 tests/msx/_*/
 tests/nettools/_*/
 tests/zeta/_*/
+tests/zeta/search/_b/
 tests/smp/heap
 tests/smp/clock
 tests/smp/argrace

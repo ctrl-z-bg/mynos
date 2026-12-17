@@ -91,6 +91,18 @@ MSGS = [
     ('M_IDOL', [['INSIDE: A GOLDEN HERMES.', 'HE BELONGS SOMEWHERE.']]),
     ('M_EMPTY', [['EMPTY.'], ['ONLY DUST.'], ['NOTHING. GNAWED CLEAN.']]),
     ('M_HERMES', [['GUIDE OF TRAVELLERS,', 'SPEED MY WAY HOME']]),
+    # the thirteen (mynos-4zav.67, the owner's): met while the thread
+    # lasts, home by it, their spool left; met without, they stay; one
+    # maiden with Ariadne's crown (mynos-4zav.69)
+    ('M_FREE_Y', [['A YOUTH OF ATHENS!', 'HOME BY YOUR THREAD, HE LEAVES YOU HIS SPOOL']]),
+    ('M_FREE_M', [['A MAIDEN OF ATHENS!', 'HOME BY YOUR THREAD, SHE LEAVES YOU HER SPOOL']]),
+    ('M_CROWN', [['A MAIDEN OF ATHENS!', "SHE GIVES YOU ARIADNE'S CROWN. IT SHINES"]]),
+    ('M_LOST_Y', [['A YOUTH OF ATHENS.', 'WITHOUT A THREAD HE KNOWS NO WAY BACK']]),
+    ('M_LOST_M', [['A MAIDEN OF ATHENS.', 'WITHOUT A THREAD SHE KNOWS NO WAY BACK']]),
+    ('M_KEEP', [["SHE HOLDS ARIADNE'S CROWN,", 'BUT KNOWS NO WAY BACK']]),
+    # Ariadne's dancing floor (mynos-4zav.68)
+    ('M_FLOOR', [['A DANCING FLOOR.', 'DANCERS PAINTED ON THE WALL']]),
+    ('M_DANCED', [['THE CRANE DANCE!', 'SOMEWHERE, A GATE RISES']]),
 ]
 
 def lay(parts):

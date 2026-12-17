@@ -721,6 +721,9 @@ let auto_aligned : int list ref = ref []
 (* megarom N: its size in KB (0: a plain ROM); the tables in its banks *)
 let megarom = ref 0
 let scc = ref false
+(* game … strings 0 (the Spectrum 128's): the strings only banked code
+   prints (through tr_0_, bank 0 mapped) kept in bank 0, not the home *)
+let strings_bank0 = ref false
 let banked : (int * string) list ref = ref []         (* bank, a table's label *)
 (* the audio bank: the songs and effects with bank auto (their tables, a
    declaration's line), the others (name, line), the bank chosen *)
@@ -1023,7 +1026,8 @@ type iso_info = { i_x : int; i_y : int; i_z : int; i_attr : int; i_blocks : stri
                   i_top : int;                 (* top N: the room's top line (-1: in the middle) *)
                   i_once : bool;               (* once: each picture stored once (a mask of its own, 1 opaque), shifted and mirrored as drawn *)
                   i_mirror : int list;         (* once: each picture stored once (-1), the mirror of one (its number), or in shifted copies (-2) *)
-                  i_flip : int list }          (* flip: a figure in two parts' mirror, its picture's copies flipped as composed (its number); -1 none *)
+                  i_flip : int list;           (* flip: a figure in two parts' mirror, its picture's copies flipped as composed (its number); -1 none *)
+                  i_dark : bool }              (* dark: a room drawn in zi_attr's colours, not ZI_ATTR's (the game's dark rooms) *)
                   (* the objects' pictures: name, (bytes a line, lines, pixels, footprint, 8 shifted copies) *)
 let iso_worlds : (string * iso_info) list ref = ref []
 let iso_built = ref false                     (* W.set, W.clear: a room the game builds (draw(255)) *)
@@ -3791,7 +3795,7 @@ let tile_line ?tile_no line (flags : int array) gflags n toks =
 (* world W = iso "ROOMS" blocks "BLOCKS" cols X rows Y layers Z ink I
    paper P bright B, its legend 'c': BLOCK (SPEC C14) *)
 let load_iso line (w : Syntax.world) =
-  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "flip"; "top" ] in
+  let known = [ "blocks"; "objects"; "cols"; "rows"; "layers"; "ink"; "paper"; "bright"; "shifts"; "once"; "flip"; "dark"; "top" ] in
   List.iter (fun (k, _) -> if not (List.mem k known) then
                 err line "world %s = iso: %s is not one of its options (%s)" w.wname k (String.concat ", " known)) w.wopts;
   let opt k d = match List.assoc_opt k w.wopts with Some (Some e) -> int_of line (eval [] e) | _ -> d in
@@ -4086,7 +4090,8 @@ let load_iso line (w : Syntax.world) =
           t
         | _ -> -1);
     i_once = once; i_mirror = (if !mirror_out <> [] then !mirror_out else List.map (fun _ -> -2) pics);
-    i_flip = (if !flip_out <> [] then !flip_out else List.map (fun _ -> -1) pics) }
+    i_flip = (if !flip_out <> [] then !flip_out else List.map (fun _ -> -1) pics);
+    i_dark = List.mem_assoc "dark" w.wopts }
 
 let load_world line (w : Syntax.world) =
   let opt k = match List.assoc_opt k w.wopts with Some (Some e) -> Some e | _ -> None in
@@ -5307,7 +5312,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5458,13 +5463,16 @@ let check (decls : Syntax.decl list) : game =
                 let s = zx_loading_screen line f in
                 if List.mem_assoc "title" opts then loading_tape := s else loading := s
               end
+            | "strings", Some e ->
+              if int_of line (eval [] e) <> 0 then err line "strings 0: the strings only banked code prints, in bank 0";
+              if String.starts_with ~prefix:"zx" !build_target then strings_bank0 := true
             | "title", Some { e = Str f; _ } ->
               (* loading … title "t.png": the screen the game starts on
                  (the snapshot's; the tape's last block, over the loading
                  picture) *)
               if not (List.mem_assoc "loading" opts) then err line "title \"t.png\": with loading \"f.png\" (the picture the tape ends on)";
               if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"])" o) opts
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0)" o) opts
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
@@ -7436,6 +7444,7 @@ let check (decls : Syntax.decl list) : game =
       @ (match !iso_blk_bank with Some bk -> [ "ZI_BLKB", bk ] | None -> [])
       @ (if List.exists (fun (_, i) -> i.i_once) !iso_worlds then [ "ZI_ONCE", 1 ] else [])
       @ (if List.exists (fun (_, i) -> List.exists (fun k -> k >= 0) i.i_flip) !iso_worlds then [ "ZI_FLIP", 1 ] else [])
+      @ (if List.exists (fun (_, i) -> i.i_dark) !iso_worlds then [ "ZI_DARK", 1 ] else [])
       @ (match List.find_opt (fun (_, i) -> i.i_faces <> []) !iso_worlds with
          | Some (_, i) -> [ "ZI_FACE", 1; "ZI_FACE1", List.length i.i_blocks + 1 ]
          | None -> [])

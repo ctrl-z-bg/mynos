@@ -29,7 +29,7 @@ let source = {js|
     $abortNavigation = privateName("__abortNavigation"), $ac = privateName("__ac"),
     $activation = privateName("__activation"), $adopted = privateName("__adopted"),
     $adoptedChanged = privateName("__adoptedChanged"), $again = privateName("__again"), $all = privateName("__all"),
-    $anchors = privateName("__anchors"), $anim = privateName("__anim"),
+    $anchors = privateName("__anchors"), $applets = privateName("__applets"), $anim = privateName("__anim"),
     $applyPendingRate = privateName("__applyPendingRate"), $args = privateName("__args"),
     $aria = privateName("__aria"), $ariadneActivate = privateName("__ariadneActivate"),
     $ariadneActivateOne = privateName("__ariadneActivateOne"),
@@ -195,7 +195,7 @@ let source = {js|
     $evalScript = privateName("__evalScript"), $event = privateName("__event"), $byWindow = privateName("__byWindow"),
     $fetchModule = privateName("__fetchModule"), $focusTo = privateName("__focusTo"),
     $followHyperlink = privateName("__followHyperlink"), $fsUserExit = privateName("__fsUserExit"), $userTraverse = privateName("__userTraverse"),
-    $htmlDDA = privateName("__htmlDDA"), $implicitSubmit = privateName("__implicitSubmit"),
+    $htmlDDA = privateName("__htmlDDA"), $dragCancel = privateName("__dragCancel"), $implicitSubmit = privateName("__implicitSubmit"),
     $importMapScript = privateName("__importMapScript"), $importMeta = privateName("__importMeta"),
     $initWorker = privateName("__initWorker"), $inputEvent = privateName("__inputEvent"),
     $loadsDone = privateName("__loadsDone"), $mediaControl = privateName("__mediaControl"),
@@ -1509,27 +1509,149 @@ let source = {js|
   const BeforeUnloadEvent = simpleEvent("BeforeUnloadEvent", [["returnValue", ""]]);
   const DragEvent = ({ DragEvent: class extends MouseEvent { constructor(t, i) { super(t, i); this.dataTransfer = initOf(i, "dataTransfer", null); } } }).DragEvent;
   const ClipboardEvent = simpleEvent("ClipboardEvent", [["clipboardData", null]]);
-  // DataTransfer (the HTML Standard's drag and drop data store, which the
-  // clipboard's events carry): its items by format (lower case; "text" as
-  // text/plain, "url" as text/uri-list), in the order set
+  // DataTransfer (the HTML Standard's 6.11.3): a drag data store's view,
+  // the store shared by the DataTransfer objects of one drag's events (and
+  // a clipboard event's own): its items (a string's kind, its type, lower
+  // case, "text" as text/plain, "url" as text/uri-list; a File), its mode
+  // (rw: in dragstart, and a DataTransfer made by a script; ro: in drop;
+  // protected: the others, types alone seen), its allowed effects. Each
+  // DataTransfer its own dropEffect
+  const $dtst = privateName("__dtStore"), $dropE = privateName("__dropEffect"), $dtTypes = privateName("__dtTypes"),
+    $dtItems = privateName("__dtItems"), $dtOf = privateName("__dtOf"), $dtEntry = privateName("__dtEntry");
   const dtFormat = f => { f = String(f).toLowerCase(); return f === "text" ? "text/plain" : f === "url" ? "text/uri-list" : f; };
+  const dtEffects = ["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"];
+  const dtStore = mode => ({ items: [], mode, allowed: "uninitialized", gen: 0 });
+  const dtView = (store, dropEffect) => {
+    const dt = Object.create(DataTransfer.prototype);
+    dt[$dtst] = store; dt[$dropE] = dropEffect || "none"; dt[$dtTypes] = null; dt[$dtItems] = null;
+    return dt;
+  };
+  const dtStoreOf = dt => { const st = dt && dt[$dtst]; if (!st) throw new TypeError("Illegal invocation"); return st; };
   class DataTransfer {
-    constructor() { Object.defineProperty(this, $data, { value: new Map() }); this.dropEffect = "none"; this.effectAllowed = "uninitialized"; }
-    get types() { return Object.freeze([...this[$data].keys()]); }
-    getData(f) { return this[$data].get(dtFormat(f)) ?? ""; }
-    setData(f, d) { const k = dtFormat(f); this[$data].delete(k); this[$data].set(k, String(d)); }
-    clearData(f) { if (f === undefined) this[$data].clear(); else this[$data].delete(dtFormat(f)); }
-    get files() { return Object.freeze([]); }
-    get items() {
-      const dt = this, list = [...this[$data]].map(([type, v]) => ({ kind: "string", type, getAsString(cb) { if (typeof cb === "function") g.setTimeout(() => cb(v), 0); }, getAsFile() { return null; } }));
-      return Object.assign(list, { add(data, type) { dt.setData(type, data); }, remove(i) { const k = [...dt[$data].keys()][i]; if (k !== undefined) dt[$data].delete(k); }, clear() { dt[$data].clear(); } });
+    constructor() { this[$dtst] = dtStore("rw"); this[$dropE] = "none"; this[$dtTypes] = null; this[$dtItems] = null; }
+    get dropEffect() { dtStoreOf(this); return this[$dropE]; }
+    set dropEffect(v) { dtStoreOf(this); v = String(v); if (["none", "copy", "link", "move"].includes(v)) this[$dropE] = v; }
+    get effectAllowed() { return dtStoreOf(this).allowed; }
+    // (set in dragstart alone: the store's read/write mode)
+    set effectAllowed(v) { const st = dtStoreOf(this); v = String(v); if (st.mode === "rw" && dtEffects.includes(v)) st.allowed = v; }
+    get items() { dtStoreOf(this); return this[$dtItems] || (this[$dtItems] = dtItemList(this)); }
+    setDragImage(image, x, y) {
+      dtStoreOf(this);
+      if (!(isNodeObject(image) && image.nodeType === 1)) throw new TypeError("setDragImage: an Element");
     }
-    setDragImage() {}
+    // (the same frozen array until the items change; "Files" if a file is in)
+    get types() {
+      const st = dtStoreOf(this);
+      if (!this[$dtTypes] || this[$dtTypes].gen !== st.gen) {
+        const t = st.items.filter(i => i.kind === "string").map(i => i.type);
+        if (st.items.some(i => i.kind === "file")) t.push("Files");
+        this[$dtTypes] = { gen: st.gen, v: Object.freeze(t) };
+      }
+      return this[$dtTypes].v;
+    }
+    getData(f) {
+      const st = dtStoreOf(this);
+      if (st.mode === "protected") return "";
+      const asUrl = String(f).toLowerCase() === "url";
+      const it = st.items.find(i => i.kind === "string" && i.type === dtFormat(f));
+      if (!it) return "";
+      // (url: the list's first URL, its comments passed)
+      return asUrl ? (it.data.split(/\r?\n/).find(l => l !== "" && l[0] !== "#") || "") : it.data;
+    }
+    setData(f, d) {
+      const st = dtStoreOf(this);
+      if (st.mode !== "rw") return;
+      const k = dtFormat(f);
+      st.items = st.items.filter(i => !(i.kind === "string" && i.type === k));
+      st.items.push({ kind: "string", type: k, data: String(d) }); st.gen++;
+    }
+    clearData(f) {
+      const st = dtStoreOf(this);
+      if (st.mode !== "rw") return;
+      const k = f === undefined ? null : dtFormat(f);
+      st.items = st.items.filter(i => !(i.kind === "string" && (k === null || i.type === k))); st.gen++;
+    }
+    get files() {
+      const st = dtStoreOf(this);
+      return makeFileList(st.mode === "protected" ? [] : st.items.filter(i => i.kind === "file").map(i => i.data));
+    }
   }
+  // DataTransferItemList and DataTransferItem: the store's items, live
+  // (an item seen through a list: the same object for the same item)
+  class DataTransferItemList {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    get length() { const st = dtStoreOf(this[$dtOf]); return st.mode === "protected" ? 0 : st.items.length; }
+    add(data, type) {
+      const dt = this[$dtOf], st = dtStoreOf(dt);
+      if (st.mode !== "rw") return null;
+      let e;
+      if (data instanceof File) e = { kind: "file", type: String(data.type).toLowerCase(), data };
+      else {
+        if (arguments.length < 2) throw new TypeError("DataTransferItemList.add: a type is needed with a string");
+        const t = String(type).toLowerCase();
+        if (st.items.some(i => i.kind === "string" && i.type === t))
+          throw new g.DOMException("add: an item of that type is there already", "NotSupportedError");
+        e = { kind: "string", type: t, data: String(data) };
+      }
+      st.items.push(e); st.gen++;
+      return dtItem(dt, e);
+    }
+    remove(i) {
+      const st = dtStoreOf(this[$dtOf]);
+      if (st.mode !== "rw") throw new g.DOMException("remove: the data is not writable now", "InvalidStateError");
+      i = Number(i) >>> 0;
+      if (i < st.items.length) { st.items.splice(i, 1); st.gen++; }
+    }
+    clear() { const st = dtStoreOf(this[$dtOf]); if (st.mode === "rw") { st.items = []; st.gen++; } }
+  }
+  const dtItemObjects = new WeakMap();
+  const dtItem = (dt, e) => {
+    let it = dtItemObjects.get(e);
+    if (!it) { it = Object.create(DataTransferItem.prototype); it[$dtOf] = dt; it[$dtEntry] = e; dtItemObjects.set(e, it); }
+    return it;
+  };
+  const dtItemList = dt => {
+    const target = Object.create(DataTransferItemList.prototype);
+    target[$dtOf] = dt;
+    const index = k => typeof k === "string" && /^(0|[1-9]\d*)$/.test(k) ? +k : -1;
+    const items = () => { const st = dt[$dtst]; return st.mode === "protected" ? [] : st.items; };
+    return new Proxy(target, {
+      get(t, k, r) { const i = index(k); if (i >= 0) { const e = items()[i]; return e ? dtItem(dt, e) : undefined; } return Reflect.get(t, k, r); },
+      has(t, k) { const i = index(k); return i >= 0 ? i < items().length : Reflect.has(t, k); },
+      getOwnPropertyDescriptor(t, k) {
+        const i = index(k);
+        if (i >= 0) { const e = items()[i]; return e ? { value: dtItem(dt, e), writable: false, enumerable: true, configurable: true } : undefined; }
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys(t) { return [...items().keys()].map(String).concat(Reflect.ownKeys(t)); },
+      set(t, k, v, r) { return index(k) >= 0 ? true : Reflect.set(t, k, v, r); },
+      defineProperty(t, k, d) { return index(k) >= 0 ? false : Reflect.defineProperty(t, k, d); },
+    });
+  };
+  class DataTransferItem {
+    constructor() { throw new TypeError("Illegal constructor"); }
+    // (no longer in its store's list, or the store protected: disabled,
+    // its kind and type "")
+    get kind() { const e = this[$dtEntry], st = this[$dtOf][$dtst]; return st.mode === "protected" || !st.items.includes(e) ? "" : e.kind; }
+    get type() { const e = this[$dtEntry], st = this[$dtOf][$dtst]; return st.mode === "protected" || !st.items.includes(e) ? "" : e.type; }
+    getAsString(cb) {
+      const e = this[$dtEntry], st = this[$dtOf][$dtst];
+      if (typeof cb !== "function" || st.mode === "protected" || e.kind !== "string" || !st.items.includes(e)) return;
+      const d = e.data;
+      g.setTimeout(() => cb(d), 0);
+    }
+    getAsFile() {
+      const e = this[$dtEntry], st = this[$dtOf][$dtst];
+      return st.mode === "protected" || e.kind !== "file" || !st.items.includes(e) ? null : e.data;
+    }
+  }
+  for (const C of [DataTransfer, DataTransferItemList, DataTransferItem])
+    Object.defineProperty(C.prototype, Symbol.toStringTag, { configurable: true, value: C.name });
   const CloseEvent = simpleEvent("CloseEvent", [["wasClean", false], ["code", 0], ["reason", ""]]);
   const eventFamily = { UIEvent, MouseEvent, PointerEvent, WheelEvent, KeyboardEvent, FocusEvent, InputEvent, CompositionEvent,
     HashChangeEvent, PopStateEvent, PageTransitionEvent, SubmitEvent, FormDataEvent, ProgressEvent, ErrorEvent, StorageEvent,
-    ToggleEvent, MediaQueryListEvent, TransitionEvent, AnimationEvent, BeforeUnloadEvent, DragEvent, ClipboardEvent, CloseEvent, DataTransfer };
+    ToggleEvent, MediaQueryListEvent, TransitionEvent, AnimationEvent, BeforeUnloadEvent, DragEvent, ClipboardEvent, CloseEvent, DataTransfer,
+    DataTransferItemList, DataTransferItem };
   class CustomEvent extends Event {
     constructor(type, init) { super(type, init); this.detail = init ? init.detail : null; }
     // (the DOM Standard's legacy initializer: createEvent("CustomEvent")'s)
@@ -6175,6 +6297,17 @@ let source = {js|
       let get, set = function (v) { this.setAttribute(a, v); };
       switch (kind) {
         case "s": get = function () { const v = this.getAttribute(a); return v === null ? (def ?? "") : v; }; break;
+        // (a [LegacyNullToEmptyString] one: null set as "")
+        case "sn": get = function () { const v = this.getAttribute(a); return v === null ? "" : v; };
+          set = function (v) { this.setAttribute(a, v === null ? "" : v); }; break;
+        // (an unsigned long: the rules for parsing non-negative integers,
+        // 0 to 2147483647, else its default; set past that range, the
+        // default set)
+        case "un": get = function () {
+          const m = /^[\t\n\f\r ]*\+?(\d+)/.exec(this.getAttribute(a) || "");
+          const v = m ? Number(m[1]) : NaN;
+          return v >= 0 && v <= 2147483647 ? v : (def ?? 0);
+        }; set = function (v) { let n = Number(v) >>> 0; if (n > 2147483647) n = def ?? 0; this.setAttribute(a, String(n)); }; break;
         case "u": get = function () {
           const v = this.getAttribute(a);
           if (v === null) return def === "document" ? g.location.href : "";
@@ -6202,7 +6335,7 @@ let source = {js|
   }
   class HTMLElement extends Element {}
   reflect(HTMLElement, [["lang", "s"], ["dir", "s"], ["accessKey", "s", "accesskey"], ["translate", "b"],
-                        ["draggable", "b"], ["inert", "b"], ["nonce", "s"], ["autofocus", "b"]]);
+                        ["inert", "b"], ["nonce", "s"], ["autofocus", "b"]]);
   Object.defineProperty(HTMLElement.prototype, "tabIndex", { configurable: true, enumerable: true,
     get() {
       const v = parseInt(this.getAttribute("tabindex"), 10);
@@ -6210,6 +6343,16 @@ let source = {js|
       return /^(A|AREA|BUTTON|INPUT|SELECT|TEXTAREA|IFRAME|SUMMARY)$/.test(this.nodeName) ? 0 : -1;
     },
     set(v) { this.setAttribute("tabindex", String(Math.trunc(Number(v)) || 0)); } });
+  // (draggable: its attribute's true or false; auto: an img's and a link's
+  // true, the others' false)
+  Object.defineProperty(HTMLElement.prototype, "draggable", { configurable: true, enumerable: true,
+    get() {
+      const v = String(this.getAttribute("draggable") || "").toLowerCase();
+      if (v === "true") return true;
+      if (v === "false") return false;
+      return this.localName === "img" || (this.localName === "a" && this.hasAttribute("href"));
+    },
+    set(v) { this.setAttribute("draggable", v ? "true" : "false"); } });
   class SVGElement extends Element {}
   const ifaces = { HTMLElement, SVGElement };
   const byTag = {};
@@ -6784,6 +6927,7 @@ let source = {js|
   // ---- the load algorithm
   const mediaLoad = (el) => {
     const s = mediaOf(el);
+    if (s.lazyResume) { s.lazyResume = null; lazyStop(el); }
     s.gen++; s.waitNone = null; s.waitSource = null; s.camSink = null;
     s.showPoster = true; s.ttLast = undefined;
     // (its cues active no more: nothing shown while it loads)
@@ -6814,7 +6958,8 @@ let source = {js|
   const mediaSelect = (el) => {
     const s = mediaOf(el), gen = s.gen;
     s.network = 3;
-    mediaDelay(el, true);
+    // (its step 4: the load event delayed by an eager one only)
+    if (!willLazyLoad(el)) mediaDelay(el, true);
     // (awaiting a stable state)
     Promise.resolve().then(() => {
       if (s.gen !== gen) return;
@@ -6923,7 +7068,8 @@ let source = {js|
       // a node after the pointer now: the next candidate looked for
       if (mediaAfterPointer(el, s.pointer) !== null) {
         s.waitSource = null; s.network = 2;
-        mediaDelay(el, true);
+        // (the resource selection's step 24: an eager one's load event delayed)
+        if (!willLazyLoad(el)) mediaDelay(el, true);
         mediaSources(el, s.gen);
       }
     } else if (s.network === 0 && !el.hasAttributeNS(null, "src")) {
@@ -6951,8 +7097,40 @@ let source = {js|
     const v = (el.getAttribute("preload") || "").toLowerCase();
     return v === "none" ? "none" : v === "metadata" ? "metadata" : el.hasAttribute("preload") ? "auto" : "metadata";
   };
-  const mediaFetch = (el, url, hint, fail) => {
+  // ---- lazy loading (the HTML Standard's, for media elements): the will
+  // lazy load element steps (scripting is enabled here); the document's
+  // lazy load intersection observer, its scroll margin ours (200px); an
+  // element's lazy load resumption steps, run when it is about to be in
+  // view (an audio without controls, a display: none one: never), when
+  // it is played, or its loading set to eager
+  const $lazyIO = privateName("__lazyIO");
+  const willLazyLoad = el => String(el.getAttribute("loading") || "").toLowerCase() === "lazy";
+  const lazyObserve = el => {
+    const doc = el.ownerDocument;
+    let io = doc[$lazyIO];
+    if (!io) io = doc[$lazyIO] = new g.IntersectionObserver(entries => {
+      for (const e of entries) if (e.isIntersecting && mediaOf(e.target).lazyResume) lazyResume(e.target);
+    }, { scrollMargin: "200px" });
+    io.observe(el);
+  };
+  const lazyStop = el => { const io = el.ownerDocument && el.ownerDocument[$lazyIO]; if (io) io.unobserve(el); };
+  const lazyResume = el => {
+    const s = mediaOf(el), f = s.lazyResume;
+    if (!f) return;
+    s.lazyResume = null;
+    lazyStop(el);
+    f();
+  };
+  // the resource fetch algorithm ([resumed]: from its step "Let mode be
+  // remote", a lazy one's resumption)
+  const mediaFetch = (el, url, hint, fail, resumed) => {
     const s = mediaOf(el), gen = s.gen;
+    // (its step 1: lazy, the rest of it waits; the load event not delayed)
+    if (!resumed && willLazyLoad(el)) {
+      s.lazyResume = () => { if (s.gen === gen) mediaFetch(el, url, hint, fail, true); };
+      lazyObserve(el);
+      return;
+    }
     // (a MediaSource's object URL: attached, nothing fetched)
     const ms = mseUrls.get(String(url)) || (s.mseCapture && s.mseCapture[0] === String(url) ? s.mseCapture[1] : undefined);
     if (ms) { mseAttach(el, ms, fail); return; }
@@ -6963,7 +7141,7 @@ let source = {js|
       s.network = 1;
       mediaTask(el, () => mfire(el, "suspend"));
       mediaDelay(el, false);
-      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail); };
+      s.waitNone = () => { s.waitNone = null; if (s.gen !== gen) return; mediaDelay(el, true); s.network = 2; mediaFetch(el, url, hint, fail, true); };
       return;
     }
     s.waitNone = null;
@@ -7208,12 +7386,16 @@ let source = {js|
     }
   };
   Object.assign(media.prototype, {
-    load() { mediaLoad(this); },
+    // (its lazy load resumption steps: the load algorithm that follows
+    // aborts them at once; dropped)
+    load() { const s = mediaOf(this); if (s.lazyResume) { s.lazyResume = null; lazyStop(this); } mediaLoad(this); },
     canPlayType(type) { return D("mediaCanPlay", String(type))[0] || ""; },
     play() {
       const el = this, s = mediaOf(el);
       if (!mediaAllowed(el)) return Promise.reject(new g.DOMException("play() is not allowed: the user has not used the page yet.", "NotAllowedError"));
       if (s.error && s.error.code === 4) return Promise.reject(new g.DOMException("The element has no supported sources.", "NotSupportedError"));
+      // (lazy, waiting: it loads now)
+      lazyResume(el);
       let resolve, reject;
       const p = new Promise((a, b) => { resolve = a; reject = b; });
       s.promises.push({ resolve, reject });
@@ -8438,6 +8620,8 @@ let source = {js|
         try { const u = new URL(el.getAttribute("src"), baseUrl()).href; s.mseCapture = [u, mseUrls.get(u)]; } catch (e) { s.mseCapture = null; }
         s.srcSeen = true; mediaLoad(el);
       }
+      // (loading no longer lazy: a lazy one's waiting steps run)
+      if (ns === "" && name === "loading" && !willLazyLoad(el)) lazyResume(el);
       return;
     }
     // removed from a document: at the stable state, still out of it, paused
@@ -10290,6 +10474,69 @@ let source = {js|
        ["HTMLSlotElement", ["SLOT"]], ["HTMLTableCaptionElement", ["CAPTION"]], ["HTMLTableColElement", ["COL", "COLGROUP"]],
        ["HTMLUnknownElement", []]])
     iface(n, tags);
+  // ---- the HTML Standard's obsolete features (16.3), as its IDL still
+  // has them: the obsolete elements' interfaces, and the old attributes
+  // of the others, reflected (their effects, where Ariadne's rendering has
+  // them, its own; a marquee does not move) ----
+  iface("HTMLDirectoryElement", ["DIR"], [["compact", "b"]]);
+  iface("HTMLFontElement", ["FONT"], [["color", "sn"], ["face", "s"], ["size", "s"]]);
+  iface("HTMLFrameSetElement", ["FRAMESET"], [["cols", "s"], ["rows", "s"]]);
+  const frameEl = iface("HTMLFrameElement", ["FRAME"], [["name", "s"], ["scrolling", "s"], ["src", "u"], ["frameBorder", "s", "frameborder"],
+    ["longDesc", "u", "longdesc"], ["noResize", "b", "noresize"], ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]]);
+  // (a frame shows no document here)
+  Object.defineProperties(frameEl.prototype, {
+    contentDocument: { configurable: true, enumerable: true, get() { return null; } },
+    contentWindow: { configurable: true, enumerable: true, get() { return null; } } });
+  const marqueeEl = iface("HTMLMarqueeElement", ["MARQUEE"], [["behavior", "s"], ["bgColor", "s", "bgcolor"], ["direction", "s"],
+    ["height", "s"], ["hspace", "un"], ["scrollAmount", "un", "scrollamount", 6], ["scrollDelay", "un", "scrolldelay", 85],
+    ["trueSpeed", "b", "truespeed"], ["vspace", "un"], ["width", "s"]]);
+  // (loop: its attribute as an integer, -1 for none, 0, or less than -1;
+  // set: -1 or more than 0, else IndexSizeError)
+  Object.defineProperty(marqueeEl.prototype, "loop", { configurable: true, enumerable: true,
+    get() { const v = parseInt(this.getAttribute("loop"), 10); return isNaN(v) || v === 0 || v < -1 ? -1 : v; },
+    set(v) { v = Math.trunc(Number(v)) | 0; if (v !== -1 && v <= 0) throw new g.DOMException("loop: -1 or more than 0", "IndexSizeError"); this.setAttribute("loop", String(v)); } });
+  Object.assign(marqueeEl.prototype, { start() {}, stop() {} });
+  iface("HTMLParamElement", ["PARAM"], [["name", "s"], ["value", "s"], ["type", "s"], ["valueType", "s", "valuetype"]]);
+  const obsoleteAttributes = {
+    HTMLAnchorElement: [["coords", "s"], ["charset", "s"], ["name", "s"], ["rev", "s"], ["shape", "s"]],
+    HTMLAreaElement: [["noHref", "b", "nohref"]],
+    HTMLBodyElement: [["text", "sn"], ["link", "sn"], ["vLink", "sn", "vlink"], ["aLink", "sn", "alink"], ["bgColor", "sn", "bgcolor"], ["background", "s"]],
+    HTMLBRElement: [["clear", "s"]],
+    HTMLTableCaptionElement: [["align", "s"]],
+    HTMLTableColElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["width", "s"]],
+    HTMLDivElement: [["align", "s"]],
+    HTMLDListElement: [["compact", "b"]],
+    HTMLEmbedElement: [["align", "s"], ["name", "s"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLHeadingElement: [["align", "s"]],
+    HTMLHRElement: [["align", "s"], ["color", "s"], ["noShade", "b", "noshade"], ["size", "s"], ["width", "s"]],
+    HTMLHtmlElement: [["version", "s"]],
+    HTMLIFrameElement: [["align", "s"], ["scrolling", "s"], ["frameBorder", "s", "frameborder"], ["longDesc", "u", "longdesc"],
+                        ["marginHeight", "sn", "marginheight"], ["marginWidth", "sn", "marginwidth"]],
+    HTMLImageElement: [["name", "s"], ["lowsrc", "u"], ["align", "s"], ["hspace", "un"], ["vspace", "un"], ["longDesc", "u", "longdesc"], ["border", "sn"]],
+    HTMLInputElement: [["align", "s"], ["useMap", "s", "usemap"], ["hspace", "un"], ["vspace", "un"]],
+    HTMLLegendElement: [["align", "s"]],
+    HTMLLIElement: [["type", "s"]],
+    HTMLLinkElement: [["charset", "s"], ["rev", "s"], ["target", "s"]],
+    HTMLMenuElement: [["compact", "b"]],
+    HTMLMetaElement: [["scheme", "s"]],
+    HTMLObjectElement: [["align", "s"], ["archive", "s"], ["code", "s"], ["declare", "b"], ["hspace", "un"], ["standby", "s"], ["vspace", "un"],
+                        ["codeBase", "u", "codebase"], ["codeType", "s", "codetype"], ["useMap", "s", "usemap"], ["border", "sn"]],
+    HTMLOListElement: [["compact", "b"]],
+    HTMLParagraphElement: [["align", "s"]],
+    HTMLPreElement: [["width", "n"]],
+    HTMLStyleElement: [["type", "s"]],
+    HTMLScriptElement: [["charset", "s"], ["event", "s"], ["htmlFor", "s", "for"]],
+    HTMLTableElement: [["align", "s"], ["border", "s"], ["frame", "s"], ["rules", "s"], ["summary", "s"], ["width", "s"],
+                       ["bgColor", "sn", "bgcolor"], ["cellPadding", "sn", "cellpadding"], ["cellSpacing", "sn", "cellspacing"]],
+    HTMLTableSectionElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"]],
+    HTMLTableCellElement: [["align", "s"], ["axis", "s"], ["height", "s"], ["width", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"],
+                           ["noWrap", "b", "nowrap"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLTableRowElement: [["align", "s"], ["ch", "s", "char"], ["chOff", "s", "charoff"], ["vAlign", "s", "valign"], ["bgColor", "sn", "bgcolor"]],
+    HTMLUListElement: [["compact", "b"], ["type", "s"]],
+  };
+  // (those an interface has already, as its own, kept)
+  for (const [n, spec] of Object.entries(obsoleteAttributes))
+    if (ifaces[n]) reflect(ifaces[n], spec.filter(([p]) => !Object.getOwnPropertyDescriptor(ifaces[n].prototype, p)));
   // another frame's window (each frame is a context of its own): what a
   // cross-origin window offers, postMessage (the data as JSON: the
   // structured clone's plain values); Ariadne carries it
@@ -12334,7 +12581,15 @@ let source = {js|
     embeds: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     plugins: { configurable: true, get() { return this.getElementsByTagName("embed"); } },
     anchors: { configurable: true, get() { return this[$anchors] || (this[$anchors] = liveList(HTMLCollection, () => D("queryAll", this[$h], "a[name]"))); } },
+    // (none: no applets here; the same collection each time)
+    applets: { configurable: true, get() { return this[$applets] || (this[$applets] = liveList(HTMLCollection, () => [])); } },
   });
+  // the obsolete colours (the HTML Standard's 16.3.4): the body element's
+  // attributes (a frameset's or none: "", nothing set)
+  for (const [prop, a] of [["fgColor", "text"], ["linkColor", "link"], ["vlinkColor", "vlink"], ["alinkColor", "alink"], ["bgColor", "bgcolor"]])
+    Object.defineProperty(Document.prototype, prop, { configurable: true, enumerable: true,
+      get() { const b = this.body; return b && b.localName === "body" ? (b.getAttribute(a) ?? "") : ""; },
+      set(v) { const b = this.body; if (b && b.localName === "body") b.setAttribute(a, v === null ? "" : v); } });
   Object.assign(Document.prototype, {
     elementFromPoint(x, y) { return one(D("elementAt", String(Math.round(+x || 0)), String(Math.round(+y || 0)))); },
     elementsFromPoint(x, y) {
@@ -16803,9 +17058,12 @@ let source = {js|
           const o = locOf(this), u = new URL(o.here().href), was = u.href;
           u[k] = v;
           // (an empty fragment, not none, as the HTML Standard has Location's
-          // hash: the same document, not loaded again; the same one: nothing)
+          // hash: the same document, not loaded again; the same fragment as
+          // now, none counting as empty: nothing, its step 7)
+          const frag = s => { const i = s.indexOf("#"); return i < 0 ? "" : s.slice(i + 1); };
+          if (k === "hash" && frag(u.href) === frag(was)) return;
           const to = k === "hash" && !u.href.includes("#") ? u.href + "#" : u.href;
-          if (k !== "hash" || to !== was) o.navigate(to, false);
+          o.navigate(to, false);
         } });
     internal = true;
     const loc = new Location();
@@ -18355,9 +18613,170 @@ let source = {js|
   // kind: down, up, move; h: what is under the pointer ("" none); x, y:
   // in the viewport; button (0 main, 1 middle, 2 secondary), buttons (the
   // ones held, a bit each), detail (the click count), mods (s c a m)
+  // ---- drag and drop (the HTML Standard's 6.11.5): a press on a
+  // draggable element (an img, a link, draggable="true", its nearest such
+  // ancestor), the pointer moved more than 4 px with the button held:
+  // dragstart at it (canceled: no drag), its data store read/write then;
+  // from then on no pointer nor mouse events (pointercancel at the
+  // source), but at each move drag at the source, dragenter and dragleave
+  // as the element under the pointer changes, dragover at the current
+  // target, whose cancelation (or a text control's, an editing host's
+  // own, for text) takes the drop; released: drop there (the store read
+  // only; not canceled, a text control or editing host inserts its text),
+  // else dragleave; then dragend at the source. Escape cancels it. Within
+  // the page (or the frame): no drags in from elsewhere yet ----
+  const dnd = { press: null, active: false, source: null, store: null, under: null, current: null, op: "none", swallow: false };
+  const dropEditable = n => !!n && (isTextControl(n) || (n.nodeType === 1 && !!editingHost(n)));
+  const dragSource = n => {
+    for (let e = n && n.nodeType === 1 ? n : n && n.parentNode; e && e.nodeType === 1; e = e.parentNode) {
+      // (not from a field, an editing host: their own presses)
+      if (e.localName === "input" || e.localName === "textarea" || e.localName === "select" || editingHost(e)) return null;
+      if (e.namespaceURI === XHTML_NS && e.draggable) return e;
+    }
+    return null;
+  };
+  // (dragenter's and dragover's dropEffect, from effectAllowed)
+  const dragEffect = () => {
+    const a = dnd.store.allowed;
+    if (a === "none") return "none";
+    if (a === "link" || a === "linkMove") return "link";
+    if (a === "move") return "move";
+    if (a === "uninitialized" && dnd.source.localName === "a") return "link";
+    return "copy";
+  };
+  // (the operation a canceled dragover or drop chose, as effectAllowed
+  // allows it)
+  const allowedOp = eff => {
+    const a = dnd.store.allowed;
+    if (eff === "none") return "none";
+    if (a === "uninitialized" || a === "all" || a === eff) return eff;
+    if ((a === "copyLink" && (eff === "copy" || eff === "link")) || (a === "copyMove" && (eff === "copy" || eff === "move"))
+        || (a === "linkMove" && (eff === "link" || eff === "move"))) return eff;
+    return "none";
+  };
+  const fireDrag = (target, type, base, related, effect, mode) => {
+    const dt = dtView(dnd.store, effect);
+    dnd.store.mode = mode || "protected";
+    const cancelable = type !== "dragleave" && type !== "dragend";
+    const ev = new DragEvent(type, { ...base, bubbles: true, cancelable, composed: true, relatedTarget: related || null, dataTransfer: dt });
+    let ok;
+    try { ok = userDispatch(target, ev); } finally { dnd.store.mode = "protected"; }
+    return { ok, dt };
+  };
+  const dragEnd = (base, dropped) => {
+    const src = dnd.source;
+    const op = dropped ? dnd.op : "none";
+    Object.assign(dnd, { press: null, active: false, under: null, current: null, op: "none" });
+    if (src) fireDrag(src, "dragend", base, null, op);
+    dnd.source = null; dnd.store = null;
+  };
+  const dragOver = (hit, base) => {
+    const d = fireDrag(dnd.source, "drag", base, null, "none");
+    if (!d.ok) { if (dnd.current) fireDrag(dnd.current, "dragleave", base, null, "none"); dragEnd(base, false); return; }
+    const imm = hit || g.document.body || g.document.documentElement;
+    if (imm !== dnd.under) {
+      dnd.under = imm;
+      let next = dnd.current;
+      if (imm !== dnd.current) {
+        const e = fireDrag(imm, "dragenter", base, dnd.current, dragEffect());
+        if (!e.ok || dropEditable(imm)) next = imm;
+        else if (imm !== g.document.body) {
+          const b = g.document.body;
+          if (b && b !== dnd.current) fireDrag(b, "dragenter", base, dnd.current, dragEffect());
+          next = b;
+        }
+      }
+      if (next !== dnd.current) {
+        if (dnd.current) fireDrag(dnd.current, "dragleave", base, next, "none");
+        dnd.current = next;
+      }
+    }
+    if (!dnd.current) { dnd.op = "none"; return; }
+    const o = fireDrag(dnd.current, "dragover", base, null, dragEffect());
+    if (!o.ok) dnd.op = allowedOp(o.dt.dropEffect);
+    else dnd.op = dropEditable(dnd.current) && dnd.store.items.some(i => i.kind === "string" && i.type === "text/plain")
+      ? allowedOp(dragEffect() === "link" ? "copy" : dragEffect()) : "none";
+  };
+  const dragStart = (src, hit, base) => {
+    dnd.store = dtStore("rw"); dnd.source = src;
+    // (a link's URL, a picture's: its data, as browsers put them in)
+    const url = src.localName === "a" ? src.href : src.localName === "img" ? (src.currentSrc || src.src) : "";
+    if (url) {
+      dnd.store.items.push({ kind: "string", type: "text/uri-list", data: url }, { kind: "string", type: "text/plain", data: url });
+      dnd.store.gen++;
+    }
+    const st = fireDrag(src, "dragstart", base, null, "none", "rw");
+    if (!st.ok) { dnd.source = null; dnd.store = null; return false; }
+    dnd.active = true; dnd.swallow = true;
+    userDispatch(src, new PointerEvent("pointercancel", { ...base, bubbles: true, cancelable: false, buttons: 0, pressure: 0 }));
+    dragOver(hit, base);
+    return true;
+  };
+  const dragDrop = (hit, x, y, base) => {
+    if (dnd.op === "none" || !dnd.current) {
+      if (dnd.current) fireDrag(dnd.current, "dragleave", base, null, "none");
+      dragEnd(base, false);
+      return;
+    }
+    const target = dnd.current;
+    const r = fireDrag(target, "drop", base, null, dnd.op, "ro");
+    if (!r.ok) dnd.op = allowedOp(r.dt.dropEffect);
+    else {
+      // (its default: text into a field, an editing host)
+      const it = dnd.store.items.find(i => i.kind === "string" && i.type === "text/plain");
+      const text = it ? it.data : "";
+      if (text && isTextControl(target)) {
+        const v = selValue(target), c = selOf(target), t = target.localName === "textarea" ? text : text.replace(/[\r\n]+/g, " ");
+        const ev = new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType: "insertFromDrop", data: t });
+        ev[$byUser] = true;
+        if (target.dispatchEvent(ev)) {
+          D("setFieldText", target[$h], v.slice(0, c.s) + t + v.slice(c.e));
+          setSelection(target, c.s + t.length, c.s + t.length, "none", true);
+          target[$userEdited] = true;
+          const iv = new InputEvent("input", { bubbles: true, composed: true, inputType: "insertFromDrop", data: t }); iv[$byUser] = true;
+          target.dispatchEvent(iv);
+        }
+      } else if (text && editingHost(target)) {
+        const host = editingHost(target), at = D("caretAt", String(x), String(y));
+        if (at.length >= 4) { const n = one(at.slice(0, 3)); if (n && host.contains(n)) g.getSelection().collapse(n, +at[3]); }
+        if (fireInput(host, "beforeinput", "insertFromDrop", text, true)) { insertText(host, text); fireInput(host, "input", "insertFromDrop", text, false); }
+      }
+    }
+    dragEnd(base, true);
+  };
+  // (Escape during a drag: canceled)
+  g[$dragCancel] = () => {
+    if (!dnd.active) return false;
+    const base = { view: g, clientX: pointer.lastX, clientY: pointer.lastY, screenX: pointer.lastX, screenY: pointer.lastY, button: 0, buttons: 0 };
+    if (dnd.current) fireDrag(dnd.current, "dragleave", base, null, "none");
+    dragEnd(base, false);
+    return true;
+  };
   g[$pointer] = function (kind, h, type, name, x, y, button, buttons, detail, mods) {
     g[$refreshNames]();
     const hit = h ? wrap(h, type, name) : null;
+    // (a drag under way: its events alone; "D" told back while it goes on,
+    // "d" at its end: the window's selection and click left alone)
+    // (a press whose drag ended before its release, by Escape: the rest of
+    // it swallowed, the pointer having been canceled; no click)
+    if (!dnd.active && dnd.swallow) {
+      pointer.lastX = x; pointer.lastY = y;
+      if (kind === "up" && (buttons & 1) === 0) { dnd.swallow = false; return "0d"; }
+      return "0D";
+    }
+    if (dnd.active) {
+      const m0 = String(mods || "");
+      const db = { view: g, clientX: x, clientY: y, screenX: x, screenY: y, button: kind === "move" ? 0 : button, buttons,
+                   shiftKey: m0.includes("s"), ctrlKey: m0.includes("c"), altKey: m0.includes("a"), metaKey: m0.includes("m") };
+      pointer.lastX = x; pointer.lastY = y;
+      if (kind === "move") { dragOver(hit, db); return dnd.active ? "0D" : "0d"; }
+      if (kind === "up" && (buttons & 1) === 0) {
+        dnd.swallow = false;
+        dragOver(hit, db); if (dnd.active) dragDrop(hit, x, y, db);
+        pointer.suppressMouse = false; return "0d";
+      }
+      return "0D";
+    }
     // (a press: open auto popovers it is not inside close, the light dismiss)
     if (kind === "down" && g[$popoverLightDismiss]) g[$popoverLightDismiss](hit);
     if ((kind === "down" || kind === "up") && g[$dialogLightDismiss]) g[$dialogLightDismiss](kind, hit, x, y);
@@ -18382,6 +18801,16 @@ let source = {js|
     // till the pointer is up; Pointer Events 11)
     if (kind === "down") pointer.suppressMouse = prevented;
     if (!pointer.suppressMouse) prevented = !userDispatch(target, new MouseEvent(mt, base)) || prevented;
+    // (a drag's beginning: a main button's press not canceled, on what can
+    // be dragged; the pointer 4 px away with it held)
+    if (kind === "down") dnd.press = button === 0 && !prevented ? { x, y, hit } : null;
+    else if (kind === "up") dnd.press = null;
+    else if (dnd.press && (buttons & 1) && Math.abs(x - dnd.press.x) + Math.abs(y - dnd.press.y) > 4) {
+      const p = dnd.press;
+      dnd.press = null;
+      const src = dragSource(p.hit);
+      if (src && dragStart(src, hit, base)) return "0D";
+    }
     // (the secondary button pressed: contextmenu, its default the
     // browser's menu: "m" told back unless canceled; a button other than
     // the main one let go over the element it was pressed on, or within
@@ -18468,6 +18897,8 @@ let source = {js|
                    shiftKey: m.includes("s"), ctrlKey: m.includes("c"), altKey: m.includes("a"), metaKey: m.includes("m") };
     if (kind === "up") return userDispatch(target, new KeyboardEvent("keyup", init)) ? "0" : "1";
     let ok = userDispatch(target, new KeyboardEvent("keydown", init));
+    // (Escape during a drag: the drag canceled, the page's keys untold)
+    if (kind === "down" && key === "Escape" && g[$dragCancel]()) return "1";
     // (Escape, its keydown not canceled: a close request, to the newest
     // open dialog or popover)
     if (ok && key === "Escape" && g[$closeRequest] && g[$closeRequest]()) return "1";

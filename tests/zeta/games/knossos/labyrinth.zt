@@ -44,14 +44,16 @@ const UNSEEN = 255                          # a distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 23                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 27                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 5
-const GATE_HIL = 29                         # blocks.txt's gates: the upper course, the lower, on the
-const GATE_LOL = 30                         # left faces (the north wall, a south doorway), the right
-const GATE_HIR = 31                         # (the west wall, an east doorway)
-const GATE_LOR = 32
-const SIGN_N = 33                           # the signs (painted by the game): the north wall's, the west's
-const SIGN_W = 34
+const GATE_HIL = 33                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 34                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 35                         # (the west wall, an east doorway)
+const GATE_LOR = 36
+const SIGN_N = 37                           # the signs (painted by the game): the north wall's, the west's
+const DANCE_T = 23                          # blocks.txt's dancing floor (art/dance.py): its tiles, labrys, horns, dagger, hoof
+const DANCE_F = 39                          # its dancers, the same marks painted on the north wall
+const SIGN_W = 38
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
@@ -93,6 +95,18 @@ var alt_y: u8 = 0
 var bones: bool = false                     # the room furnished last: a hero's bones in it
 var fresco_room: u8[5]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
+const CAPTIVES = 13                         # the thirteen (mynos-4zav.67): 6 youths, 7 maidens
+const MAIDENS: u16 = 0x0557                 # the maidens among them, a bit each (the first three, then every other)
+var cap_room: u8[13]                        # each captive's room
+var crown_k: u8 = 0                         # the one of the first three with Ariadne's crown
+# Ariadne's dancing floor (mynos-4zav.68, the owner's): the middle gate's
+# lever room has no lever, but four marked tiles (cells 2 and 4 across and
+# down: DANCE_T + 0 to 3) and four painted panels on its north wall (the
+# dancers, in the order to dance: DANCE_F + dance_order[k]); danced, the
+# gate rises
+const DANCE_K = 1
+var dance_room: u8 = 255                    # 255: none (no middle gate)
+var dance_order: u8[4]
 var md: u8[128]                             # (labyrinth's scratch: each room's distance to the nearest chosen)
 var foe: u8 = 0                             # the Minotaur's kind: 0 as he always was
 # the gates (mynos-4zav.25): each shut in a door on the way in, its lever
@@ -193,6 +207,29 @@ proc labyrinth() bank 0:
         while o == ENTRANCE or o == lair or has_fresco(o): o = (o + 1) & 127
         fresco_room[k] = o
     gates()
+    # the dancing floor: the middle gate's lever room; its order the seed's
+    # (a permutation, base / 4 % 24); no bull fresco there (moved on)
+    dance_room = 255
+    if lock_room[DANCE_K] != 255:
+        dance_room = lever_room[DANCE_K]
+        let p: u8 = u8((base >> 2) % 24)
+        let free4: u8 = 15                  # (the tiles not taken yet, a bit each)
+        for i in 0 .. 4:
+            let q: u8 = p % (4 - i)
+            p = p // (4 - i)
+            for t in 0 .. 4:
+                if free4 & BIT[t] != 0:
+                    if q == 0:
+                        dance_order[i] = t
+                        free4 -= BIT[t]
+                        q = 255
+                    elif q != 255: q -= 1
+        for k in 0 .. FRESCOES:
+            if fresco_room[k] == dance_room:
+                fresco_room[k] = 255
+                let o: u8 = (dance_room + 1) & 127
+                while o == ENTRANCE or o == lair or o == dance_room or has_fresco(o): o = (o + 1) & 127
+                fresco_room[k] = o
     # Hermes's altar (mynos-4zav.26): anywhere but the entrance, his
     # chamber, a gate's rooms and a fresco's; his idol (below) in the jar
     # farthest from it
@@ -217,6 +254,7 @@ proc labyrinth() bank 0:
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
     for r in 0 .. NR: md[r] = apart(r, ENTRANCE)
+    if dance_room != 255: md[dance_room] = 0
     for k in 0 .. LABS:
         let best: u8 = 0
         let score: u8 = 0
@@ -240,6 +278,39 @@ proc labyrinth() bank 0:
                 best = r
         scroll_room[k] = best
         nearest(best)
+    # the captives (mynos-4zav.67, the owner's: the thirteen; three of
+    # them may have Ariadne's crown, one has): those three in dark rooms
+    # (a disc of light: light), about midway in (a radius of 4 or 5),
+    # the better off the way in, each farthest from the others and those
+    # chosen so far; the ten others as the scrolls (came[r] 2: the way in)
+    let f2: u8 = ENTRANCE
+    while f2 != lair:
+        came[f2] = 2
+        f2 = beside(f2, way(f2))
+    let de: u8 = dist[ENTRANCE]
+    for k in 0 .. CAPTIVES:
+        let best: u8 = 0
+        let score: u8 = 0
+        let hit: bool = false
+        if k < 3:
+            for r in 0 .. NR:
+                if r != ENTRANCE and r != lair and md[r] > 0 and dist[r] + 4 < de:
+                    let q: u8 = u8((u16(dist[r]) * 4) // u16(de))
+                    let s: u8 = 4 * md[r]
+                    if q == 1 or q == 2: s += 32
+                    if came[r] != 2: s += 16
+                    if s >= score:
+                        score = s
+                        best = r
+                        hit = true
+        if not hit:
+            for r in 0 .. NR:
+                if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= score:
+                    score = md[r]
+                    best = r
+        cap_room[k] = best
+        nearest(best)
+    crown_k = u8(base % 3)                  # (the seed's: furnish seeds rand by room)
     foe = (base >> 4) & 3
     for r in 0 .. NR + 1: came[r] = 0
     seed(ticks)
@@ -567,6 +638,14 @@ proc furnish(r: u8, put: bool) bank 0:
             palace.set(0, 5, 1, MAZE)
         return
     if r == ENTRANCE: return
+    # the dancing floor: its four tiles, its four dancers on the north wall
+    # beside its doorway, nothing else (no larnax, jar or hazard)
+    if r == dance_room:
+        if put:
+            for t in 0 .. 4:
+                palace.set(2 + 2 * (t & 1), 2 + (t & 2), 0, DANCE_T + t)
+                palace.set(QUART[t], 0, 1, DANCE_F + dance_order[t])
+        return
     seed(base + u16(r) * 251)
     # (the floor kept clear before a lever (1, 4), a gate's sign (2, 1) or
     # (1, 2): mynos-4zav.25)

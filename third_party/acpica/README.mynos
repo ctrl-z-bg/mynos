@@ -1,0 +1,10 @@
+ACPICA R2025_04_04 (release 20250404; https://github.com/acpica/acpica,
+tag R2025_04_04, commit 8a54b2a8c4bc2a60d1ddaba4a1ffebe38c2a0062):
+source/include and source/components' dispatcher, events, executer,
+hardware, namespace, parser, resources, tables and utilities, unchanged
+(not the debugger, the disassembler, the compiler and tools, the tests
+and the documentation). Intel's, offered under Intel's licence, the
+BSD-3-Clause licence or the GPL version 2 (each file's header, LICENSE):
+MyNOS takes it under the BSD-3-Clause licence. MyNOS's ACPI service,
+acpid (services/acpi), runs the firmware's AML with it: its OS layer is
+services/acpi/osmynos.c (mynos-gx3x.14).

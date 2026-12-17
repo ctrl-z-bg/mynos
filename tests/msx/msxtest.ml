@@ -192,6 +192,32 @@ let () =
   ignore (Msx.load m st);
   ok "state saved, 60 frames, loaded: RAM, VRAM, PC back"
     (ram () = r0 && vram () = v0 && Z80.get (Msx.z80 m) Z80.PC = pc0);
+  (* the run after a load is the one a fresh machine makes from the state,
+     whatever the machine did before it (mynos-kwex): a state taken
+     outside a HALT, loaded into a machine that played on with other keys
+     and stopped in one *)
+  let rom = Filename.concat dir "third_party/westen/westen.rom" in
+  let steps m p = let n = ref 0 in while not (p ()) && !n < 100000 do ignore (Msx.step m); incr n done in
+  steps m (fun () -> Z80.halted (Msx.z80 m));
+  steps m (fun () -> not (Z80.halted (Msx.z80 m)));
+  let st2 = Filename.concat (Sys.getcwd ()) "westen2.state" in
+  Msx.save_state m st2;
+  let run300 m = for _ = 1 to 300 do ignore (Msx.run_fast m) done; List.init 0x10000 (Msx.peek m Emu_proto.Ram) in
+  let fresh = Msx.create ~bios ~logo () in
+  ignore (Msx.load fresh rom); ignore (Msx.load fresh st2);
+  let straight = run300 fresh in
+  let space = Msx_keys.of_name "SPACE" and right = Msx_keys.of_name "RIGHT" in
+  Msx.press m space true; Msx.press m right true;
+  for _ = 1 to 16 do ignore (Msx.run_fast m) done;
+  steps m (fun () -> Z80.halted (Msx.z80 m));
+  Msx.press m space false; Msx.press m right false;
+  let halted_then = Z80.halted (Msx.z80 m) in
+  ignore (Msx.load m st2);
+  (* still halted after the load, an interrupt would resume after the HALT
+     it thinks it is in, a byte past the state's PC *)
+  let halted_after = Z80.halted (Msx.z80 m) in
+  ok "a state loaded: the run a fresh machine makes from it"
+    (halted_then && not halted_after && run300 m = straight);
   (* the V9938 *)
   let v = Vdp.create ~v9938:true () in
   let reg r x = Vdp.write_ctrl v x; Vdp.write_ctrl v (0x80 lor r) in

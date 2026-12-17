@@ -57,6 +57,16 @@
 #define R_CTRL(c)     (0x40 + 0x10 * (c))
 #define R_BKGND(c)    (0x44 + 0x10 * (c))
 #define R_STAT(c)     (0x48 + 0x10 * (c))
+#define R_DISPECTRL   0x0c             /* bit 31: output 2 (the TXP) from channel 1, else 2 */
+#define R_DISPBASE(c) (0x4c + 0x10 * (c)) /* a channel's share of the COB: top << 16 | base */
+/* the writeback (Linux's vc4_txp.c, bcm2835_txp_data: the transposer, fed
+   by channel 2 through output 2) */
+#define TXP_PHYS      0xFE004000UL
+#define TXP_DST_PTR   0x00
+#define TXP_PITCH     0x04
+#define TXP_DIM       0x08             /* h << 16 | w */
+#define TXP_CTRL      0x0c
+#define LBM_CAPTURE   8192             /* a layer's copy's, in its slot's upper half: 2048 pixels wide */
 #define DLIST         0x4000           /* the list memory, in bytes */
 #define DLIST_WORDS   4096
 
@@ -82,6 +92,10 @@ static unsigned int fw[FW_MAX];        /* the firmware's list, its screen's CTL2
 static int nfw, screen_at;
 static unsigned int firmware_list, bkgnd;
 static unsigned int lists[2], kernel_at, shown = 1;
+static volatile unsigned int * txp;
+static int captures, capture_off;             /* capture_off: refused for good (logged once) */
+#define CAPTURE_AT    0xf00                   /* the capture's list: below the firmware's filter */
+#define CAPTURE_WORDS 0xf4
 static int SW, SH;                     /* the display's size (the channel's) */
 static int FW, FH;                     /* the framebuffer's, and where the screen's element shows it */
 static int el_x, el_y, el_w, el_h;
@@ -122,7 +136,8 @@ static void hvs5_layer(int i, const struct vl_picture * p, int sx, int sy, int s
                        int dx, int dy, int dw, int dh);
 static void hvs5_commit(void);
 static void hvs5_release(void);
-static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, NULL };
+static int hvs5_capture(unsigned long phys, int pitch);
+static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {
@@ -214,12 +229,33 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
   return 0;
 }
 
+/* the layers as the capture composes them: in the framebuffer's
+   coordinates (channel 2 at its size, the screen not scaled) */
+static struct layer cap[VL_LAYERS];
+
+static void set_capture(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                        int dx, int dy, int dw, int dh)
+{
+  struct layer * l = &cap[i];
+  l->on = 0;
+  if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
+  if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
+  if (dx + dw > FW) { int c = (int)((long long)(dx + dw - FW) * sw / dw); sw -= c; dw = FW - dx; }
+  if (dy + dh > FH) { int c = (int)((long long)(dy + dh - FH) * sh / dh); sh -= c; dh = FH - dy; }
+  if (sw < 2 || sh < 2 || dw < 1 || dh < 1 || sw > 4096) return;
+  l->p = *p;
+  l->sx = sx & ~1; l->sy = sy & ~1; l->sw = sw & ~1; l->sh = sh & ~1;
+  l->dx = dx; l->dy = dy; l->dw = dw; l->dh = dh;
+  l->on = 1;
+}
+
 static void set_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
                       int dx, int dy, int dw, int dh)
 {
   struct layer * l = &layers[i];
   int k;
   l->on = 0;
+  cap[i].on = 0;
   if (!p || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
   /* (its memory below 1 GB, which the HVS reaches) */
   for (k = 0; k < 3; k++)
@@ -227,6 +263,7 @@ static void set_layer(int i, const struct vl_picture * p, int sx, int sy, int sw
       mynos_log("displayd: a video's pictures above 1 GB: not shown by the HVS\n");
       return;
     }
+  set_capture(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
   /* the framebuffer's rectangle in the display's coordinates (as the
      screen's element scales it) */
   {
@@ -287,7 +324,7 @@ static void tpz(unsigned int * w, int * n, int src, int dst)
 
 /* layer [i]'s element at word [at] (vc4_plane_mode_set, gen 5): its
    length in words */
-static int element(unsigned int at, int i, struct layer * l)
+static int element(unsigned int at, int i, unsigned int lbm, struct layer * l)
 {
   unsigned int w[40];
   int n = 0, k, xl = scaling(l->sw, l->dw), yl = scaling(l->sh, l->dh),
@@ -310,7 +347,8 @@ static int element(unsigned int at, int i, struct layer * l)
     int c = l->p.colours >= 0 && l->p.colours < 6 ? l->p.colours : 0;
     for (k = 0; k < 3; k++) w[n++] = csc[c][k];
   }
-  w[n++] = (unsigned)i * LBM_SLOT;                 /* LBM: the layer's slot (the firmware's above) */
+  (void)i;
+  w[n++] = lbm;                                    /* LBM: the layer's slot (the firmware's above) */
   if (xc == 1) w[n++] = ppf(l->sw / 2, l->dw, 1);   /* channel 0, the chroma */
   if (yc == 1) { w[n++] = ppf(l->sh / 2, l->dh, 1); w[n++] = 0xc0c0c0c0; }
   if (xc == 2) tpz(w, &n, l->sw / 2, l->dw);
@@ -337,7 +375,7 @@ static void put_list(void)
   next = lists[shown ^ 1];
   at = next;
   for (i = 0; i < VL_LAYERS; i++)
-    if (layers[i].on) at += element(at, i, &layers[i]);
+    if (layers[i].on) at += element(at, i, (unsigned)i * LBM_SLOT, &layers[i]);
   for (i = 0; i < nfw; i++) dl_wr(at + i, fw[i]);
   dl_wr(at + nfw, CTL0_END);
   __asm__ volatile ("dsb sy" : : : "memory");
@@ -368,6 +406,91 @@ static void * lister(void * arg)
   return NULL;
 }
 
+/* the LBM a layer needs (Linux's __vc4_lbm_size, YUV: 16 bytes a pixel
+   of a line, 4 pixels a word, 128 bytes aligned) */
+static unsigned int lbm_need(const struct layer * l)
+{
+  unsigned int px = (unsigned)(scaling(l->sw, l->dw) == 2 ? l->dw : l->sw);
+  return (px * 16 + 127) / 128 * 32;
+}
+
+/* the screen as composed, layers included, into memory at phys (32-bit
+   ARGB, the alpha 0xff, rows pitch bytes apart): channel 2 in one-shot
+   mode on a copy of the list, with LBM of its own (channel 1 composes the
+   same elements meanwhile), into the TXP. 0, or -1 */
+static int hvs5_capture(unsigned long phys, int pitch)
+{
+  unsigned int at, ctrl = 0, base2;
+  int i, t;
+  if (!ready || capture_off) return -1;
+  if (phys + (unsigned long)pitch * FH > 0x40000000UL) return -1;   /* (its bus alias: under 1 GB) */
+  pthread_mutex_lock(&mx);
+  if (!captures) {
+    const char * no = NULL;
+    base2 = rd(R_DISPBASE(2));
+    if (chan == 2 || (rd(R_DISPCTRL) >> 18 & 3) == 2 || (rd(R_DISPEOLN) >> 30) == 2 ||
+        (rd(R_DISPDITHER) >> 30) == 2 || (rd(R_CTRL(2)) & (1u << 31)))
+      no = "channel 2 in use";
+    else if ((base2 >> 16) <= (base2 & 0xffff)) no = "channel 2 has no COB";
+    else if (!(txp = mynos_mapPhysical(TXP_PHYS, 1))) no = "the TXP not mapped";
+    mynos_log("displayd: the HVS's writeback: %s (COB %08x %08x %08x, DSP mux %08x %08x %08x %08x)\n",
+              no ? no : "channel 2 into the TXP", rd(R_DISPBASE(0)), rd(R_DISPBASE(1)), base2,
+              rd(R_DISPCTRL), rd(R_DISPECTRL), rd(R_DISPEOLN), rd(R_DISPDITHER));
+    if (no) { capture_off = 1; pthread_mutex_unlock(&mx); return -1; }
+  }
+  /* the copy, at the framebuffer's size: the layers in its coordinates
+     (each with LBM of its own, in its slot's upper half), then the
+     screen's element unscaled at 0,0 (vc4_plane_mode_set's order: CTL0,
+     POS0, CTL2, POS2, POS3, the pointer, its context, the pitch) */
+  at = CAPTURE_AT;
+  for (i = 0; i < VL_LAYERS; i++) {
+    if (!cap[i].on) continue;
+    if (lbm_need(&cap[i]) > LBM_CAPTURE) { pthread_mutex_unlock(&mx); return -1; }
+    at += element(at, i, (unsigned)i * LBM_SLOT + LBM_CAPTURE, &cap[i]);
+  }
+  if (at + 9 > CAPTURE_AT + CAPTURE_WORDS) { pthread_mutex_unlock(&mx); return -1; }
+  {
+    const unsigned int * e = &fw[screen_at];
+    int u = (e[0] & CTL0_UNITY) ? 0 : 1;           /* (a scaled one: POS1 after CTL2) */
+    dl_wr(at + 1, e[1] & ~0x0fff3fffu);
+    dl_wr(at + 2, e[2]);
+    dl_wr(at + 3, (unsigned)FH << 16 | (unsigned)FW);
+    dl_wr(at + 4, 0xc0c0c0c0);
+    dl_wr(at + 5, e[5 + u]);
+    dl_wr(at + 6, e[6 + u]);
+    dl_wr(at + 7, e[7 + u]);
+    dl_wr(at, (e[0] & ~(0x3fu << 24) & ~0x7e0u) | CTL0_UNITY | CTL0_NEXT(8));
+    dl_wr(at + 8, CTL0_END);
+  }
+  __asm__ volatile ("dsb sy" : : : "memory");
+  /* channel 2 (vc4_hvs_init_channel, one-shot): to output 2, reset, its
+     list, the background black, on at the screen's size */
+  wr(R_DISPECTRL, rd(R_DISPECTRL) & ~(1u << 31));
+  wr(R_CTRL(2), 0);
+  wr(R_CTRL(2), 1u << 30);
+  wr(R_CTRL(2), 0);
+  wr(R_LIST(2), CAPTURE_AT);
+  wr(R_BKGND(2), (rd(R_BKGND(2)) & ~(0xe0ffffffu)) | 1u << 24);
+  wr(R_CTRL(2), 1u << 31 | (unsigned)FW << 16 | 1u << 15 | (unsigned)FH);
+  txp[TXP_DST_PTR / 4] = BUS(phys);
+  txp[TXP_PITCH / 4] = (unsigned)pitch;
+  txp[TXP_DIM / 4] = (unsigned)FH << 16 | (unsigned)FW;
+  __asm__ volatile ("dsb sy" : : : "memory");
+  /* go; every byte; ARGB8888; the alpha forced 0xff */
+  txp[TXP_CTRL / 4] = 1u | 0xfu << 16 | 13u << 8 | 1u << 12;
+  pthread_mutex_unlock(&mx);
+  for (t = 0; t < 100; t++) {
+    ctrl = txp[TXP_CTRL / 4];
+    if (!(ctrl & 3u)) break;
+    mynos_sleep(1000);
+  }
+  if (captures++ < 3)
+    mynos_log("displayd: a capture: %s after %d ms (TXP control %08x; channel 2 %08x, status %08x)\n",
+              ctrl & 3u ? "NOT DONE" : "done", t, ctrl, rd(R_CTRL(2)), rd(R_STAT(2)));
+  if (ctrl & 3u) { txp[TXP_CTRL / 4] = 1u << 14; return -1; }   /* (abort) */
+  return 0;
+}
+
 static void hvs5_commit(void)
 {
   if (!ready) return;
@@ -390,6 +513,7 @@ static void hvs5_release(void)
   ready = 0;
   wr(R_LIST(chan), firmware_list);
   wr(R_BKGND(chan), bkgnd);
+  if (captures) wr(R_CTRL(2), 0);                  /* (the capture's channel off) */
   pthread_mutex_unlock(&mx);
   for (t = 0; t < 40 && (rd(R_LACT(chan)) & 0xfff) != firmware_list; t++) mynos_sleep(1000);
   memset(layers, 0, sizeof layers);
