@@ -565,7 +565,12 @@ static void dump_widgets(const char * when)
     struct w * x = &wd[k];
     int nid = wfirst + k;
     at = snprintf(line, sizeof line, "soundd:   %02x t%d D%u", nid, x->type, verb(nid, 0xF05, 0) & 0xF);
-    if (x->type == 4) at += snprintf(line + at, sizeof line - at, " ctl %02x eapd %x", verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF);
+    if (x->type == 4) at += snprintf(line + at, sizeof line - at, " cfg %08x caps %08x ctl %02x eapd %x", x->config, x->pincaps,
+                                     verb(nid, 0xF07, 0) & 0xFF, verb(nid, 0xF0C, 0) & 0xFF);
+    if (x->nconn) {
+      at += snprintf(line + at, sizeof line - at, " from");
+      for (i = 0; i < x->nconn && at < (int)sizeof line - 40; i++) at += snprintf(line + at, sizeof line - at, " %02x", x->conn[i]);
+    }
     if (x->nconn > 1) at += snprintf(line + at, sizeof line - at, " sel %x", verb(nid, 0xF01, 0) & 0xFF);
     if (x->type == 0) at += snprintf(line + at, sizeof line - at, " stream %02x", verb(nid, 0xF06, 0) & 0xFF);
     if (x->caps & 4) at += snprintf(line + at, sizeof line - at, " out %02x/%02x", verb(nid, 0xB, 0xA000) & 0xFF, verb(nid, 0xB, 0x8000) & 0xFF);

@@ -185,6 +185,15 @@ static void hda_probe(void)
             mynos_sleep(10000);                           /* (the codecs say they are there: 521 us) */
             fprintf(f, "  out of reset: GCTL %08x, STATESTS %04x\n", hr32(8), hr16(0x0E));
           }
+          /* soundd driving it (a stream running): its codecs not asked
+             here, their verbs and soundd's on the one immediate command
+             interface garbled each other (the Y11, 12-17: a DAC's stream
+             and format wrong); soundd's log has its codec's widgets */
+          {
+            int s, nss = ((hr16(0) >> 8) & 0xF) + ((hr16(0) >> 12) & 0xF), running = 0;
+            for (s = 0; s < nss; s++) if (hda[0x80 + 0x20 * s] & 2) running = 1;
+            if (running) { fprintf(f, "  a stream running (soundd's): its codecs in soundd's log\n"); n++; continue; }
+          }
           for (i = 0; i < 15; i++)
             if (hr16(0x0E) & (1u << i)) hda_codec(f, (int)i);
           n++;
@@ -193,6 +202,106 @@ static void hda_probe(void)
       }
   if (f) { fclose(f); printf("hwinfo: %d HD Audio controllers\n", n); }
 }
+
+/* ---- Intel's GPIO pads (gpio.txt): each community's pads as they are,
+   DW0 and DW1 (a pin's mode, direction, level; its pull, its
+   interrupt), to set beside another system's (the Y11's speaker,
+   silent here and not under Linux: an amplifier's enable on a pad?) ---- */
+
+static FILE * gf;
+#define say(...) (gf ? (fprintf(gf, __VA_ARGS__), fputc('\n', gf)) : 0)
+
+static unsigned char dsdt[1 << 18];
+
+/* AML's PkgLength at p: its value, its bytes in *n */
+static unsigned int pkglen(const unsigned char * p, int * n)
+{
+  int extra = p[0] >> 6, i;
+  unsigned int v;
+  if (!extra) { *n = 1; return p[0] & 0x3F; }
+  v = p[0] & 0x0F;
+  for (i = 0; i < extra; i++) v |= (unsigned int)p[1 + i] << (4 + 8 * i);
+  *n = 1 + extra;
+  return v;
+}
+
+/* the 32-bit value of GNVS's field name (as i2chid's: Intel's reference
+   code keeps the GPIO communities' bases there): 0 if not found */
+static unsigned int gnvs_field(const char * name)
+{
+  long len = mynos_acpiTable(-1, dsdt, sizeof dsdt), i;
+  unsigned long base = 0;
+  if (len <= 36) { say("no DSDT"); return 0; }
+  if (len > (long)sizeof dsdt) len = sizeof dsdt;
+  /* OperationRegion (GNVS, SystemMemory, DWordConst, ...) */
+  for (i = 36; i + 12 < len && !base; i++)
+    if (dsdt[i] == 0x5B && dsdt[i + 1] == 0x80 && !memcmp(dsdt + i + 2, "GNVS", 4) && dsdt[i + 6] == 0) {
+      if (dsdt[i + 7] == 0x0C) base = dsdt[i + 8] | dsdt[i + 9] << 8 | dsdt[i + 10] << 16 | (unsigned long)dsdt[i + 11] << 24;
+    }
+  if (!base) { say("no GNVS region in the DSDT"); return 0; }
+  /* Field (GNVS, ...) { NAME, bits, ... }: the field's bit offset */
+  for (i = 36; i + 8 < len; i++)
+    if (dsdt[i] == 0x5B && dsdt[i + 1] == 0x81) {
+      int n, k;
+      unsigned int plen = pkglen(dsdt + i + 2, &n), bit = 0;
+      long p = i + 2 + n, end = i + 2 + plen;
+      if (memcmp(dsdt + p, "GNVS", 4)) continue;
+      p += 5;                                   /* the name, the flags */
+      while (p < end && p < len) {
+        if (dsdt[p] == 0x00) { p++; bit += pkglen(dsdt + p, &k); p += k; }          /* reserved */
+        else if (dsdt[p] == 0x01) p += 3;                                             /* access */
+        else if (dsdt[p] == 0x03) p += 4;                                             /* extended access */
+        else if (dsdt[p] == 0x02) { say("GNVS: a connection field: not read"); return 0; }
+        else {
+          unsigned int size;
+          char nm[5];
+          memcpy(nm, dsdt + p, 4); nm[4] = 0;
+          size = pkglen(dsdt + p + 4, &k);
+          if (!strcmp(nm, name)) {
+            unsigned long a = base + bit / 8;
+            unsigned char * m = mynos_mapPhysical(a & ~0xFFFUL, 2);
+            unsigned int v;
+            if (!m || (bit & 7) || size != 32) { say("GNVS %s: not readable", name); return 0; }
+            memcpy(&v, m + (a & 0xFFF), 4);
+            say("GNVS at %lx, %s = %08x", base, name, v);
+            return v;
+          }
+          bit += size;
+          p += 4 + k;
+        }
+      }
+    }
+  say("no field %s in GNVS", name);
+  return 0;
+}
+
+
+static void gpio(void)
+{
+  static const char * names[] = { "GP0A", "GP1A", "GP2A", "GP3A", "GP4A" };
+  int c, k;
+  if (!(gf = out("gpio.txt"))) return;
+  for (c = 0; c < 5; c++) {
+    unsigned int base = gnvs_field(names[c]), padbar, npads;
+    volatile unsigned char * m;
+    if (!base) continue;
+    m = mynos_mapPhysical(base & ~0xFFFu, 4);
+    if (!m) { say("%s %08x: not mapped", names[c], base); continue; }
+    m += base & 0xFFF;
+    padbar = *(volatile unsigned int *)(m + 0x0C);
+    if (padbar < 0x10 || padbar >= 0x4000) { say("%s %08x: PADBAR %x, not usable", names[c], base, padbar); continue; }
+    npads = (0x4000 - padbar) / 16 < 128 ? (0x4000 - padbar) / 16 : 128;
+    say("%s %08x: PADBAR %x; from PADBAR, 4 words a line (a pad's DW0 DW1 [DW2 DW3])", names[c], base, padbar);
+    for (k = 0; k < (int)npads; k++) {
+      volatile unsigned int * p = (volatile unsigned int *)(m + padbar + 16 * k);
+      say("  +%03x %08x %08x %08x %08x", 16 * k, p[0], p[1], p[2], p[3]);
+    }
+  }
+  fclose(gf);
+  gf = NULL;
+  printf("hwinfo: GPIO pads written\n");
+}
+#undef say
 #endif
 
 static void cpu(void)
@@ -366,6 +475,7 @@ int main(int argc, char ** argv)
   pci();
 #if defined __x86_64__ || defined __i386__
   hda_probe();
+  gpio();
 #endif
   acpi();
   disks();
