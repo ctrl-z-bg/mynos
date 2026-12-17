@@ -8,7 +8,8 @@ library underneath.
     pdf report.pdf               a document, from its first page
     pdf report.pdf 12            from page 12
 
-Files opens `.pdf` files with it.
+Files opens `.pdf` files with it, and Ariadne shows PDF documents in its
+own pages with it (below).
 
 ## Using it
 
@@ -40,6 +41,20 @@ Files opens `.pdf` files with it.
   AES-256).
 - Damaged files: the cross-reference rebuilt by scanning, streams cut
   short read as far as they go.
+
+## In Ariadne
+
+With pdf installed (0.2 on), Ariadne shows a PDF document it is sent, or
+a `.pdf` file, in a page of its own, as browsers do: the pages one under
+the other, each drawn when it comes near the view, their links working,
+a Download link. Its scripts see `navigator.pdfViewerEnabled` true and
+the PDF viewer's plugins (the HTML Standard's). Without pdf, a PDF is a
+download, as before.
+
+Ariadne asks the reader, without a window:
+
+    pdf --info FILE                     title, the pages' sizes, the links
+    pdf --render FILE PAGE SCALE OUT    a page drawn, as a BMP file
 
 ## Not yet
 

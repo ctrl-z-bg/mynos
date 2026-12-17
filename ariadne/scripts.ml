@@ -269,6 +269,7 @@ let preflight_lock = Mutex.create ()
 let safelisted_response = [ "cache-control"; "content-language"; "content-length"; "content-type"; "expires"; "last-modified"; "pragma" ]
 
 let () = Dom_api.user_agent := (Loader.user_agent, Loader.machine)
+let () = Dom_api.pdf_viewer := Loader.pdf_viewer
 
 let rec fetch_for ?ah ?mine ~page ~log = function
   | [ meth; url; headers; has_body; body; mode ] -> fetch_for ?ah ?mine ~page ~log [ meth; url; headers; has_body; body; mode; "" ]

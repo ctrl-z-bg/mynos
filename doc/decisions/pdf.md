@@ -62,6 +62,35 @@ true.
   with pdftoppm's. The corpus stays out of the repository (made by tools
   the repository does not carry).
 
+## Ariadne's viewer (pdf 0.2)
+
+- **The reader's process, not its modules linked in.** Ariadne runs the
+  installed package (`pdf --info`, `pdf --render`) rather than carrying
+  the core: Ariadne stays its size (the core is about 1 MB), the reader
+  is upgraded on its own, and a document that crashes or hangs the
+  drawing takes a process down, not the browser. Without pdf (0.2 on:
+  0.1 has no such commands) a PDF is a download, as before; Ariadne reads
+  the version from /usr/local/pkg/pdf/installed.
+- **The viewer is a page**, made by Loader as it makes a picture's: a bar
+  (title, pages, Download), then each page a picture `ariadne-pdf:TOKEN/N`
+  of the page's size at 96 dpi (browsers' 100%), `loading=lazy` past the
+  first two, and the links as `<a>`s over it (`#pageN` within the
+  document). So scrolling, finding the page's place, Back and the
+  pictures' cache are Ariadne's own, and the drawing happens in its
+  picture threads, never in the window's.
+- **One process a page**: each picture asked for runs `pdf --render`,
+  which reads the document again. Measured first (x86-64 under KVM,
+  native: the viewer in about 1 s, Knossos's page 1 in 3 to 4 s); a
+  reader that stays and keeps its fonts comes if real documents need it.
+- **Kept private**: the document in /tmp/ariadne-pdf (removed when Ariadne
+  ends), its pictures given only to the viewer's own page (the request's
+  referrer) and under a random token.
+- **The HTML Standard's PDF viewing support**: with the viewer,
+  `navigator.pdfViewerEnabled` is true, `navigator.plugins` the five PDF
+  viewer plugins and `navigator.mimeTypes` application/pdf and text/pdf,
+  one set of objects a window, as the standard lists them (and Chrome,
+  Firefox and Safari give).
+
 ## Not now
 
 Text selection, search and copy (the text is there: `Font.text`,

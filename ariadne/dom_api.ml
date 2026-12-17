@@ -68,6 +68,8 @@ type event_source = { es_lock : Mutex.t; mutable es_items : string list; mutable
 (* the browser's User-Agent and the processor (Loader's, set by Scripts:
    Loader comes after this module) *)
 let user_agent = ref ("Mozilla/5.0", "x86_64")
+(* whether Ariadne shows PDF documents (Loader.pdf_viewer: the PDF reader installed) *)
+let pdf_viewer = ref (fun () -> false)
 
 type t = {
   doc : Dom.node;
@@ -1426,6 +1428,7 @@ let rec call_ t op (args : string list) : string list =
   (* the User-Agent (navigator.userAgent: the requests' own) and the
      processor (navigator.platform, oscpu) *)
   | "userAgent", [] -> let u, m = !user_agent in [ u; m ]
+  | "pdfViewer", [] -> [ if !pdf_viewer () then "1" else "0" ]
   (* (with the document's entries: the current one, their number, how it
      changed: push, replace, traverse) *)
   | "urlChanged", u :: rest ->
