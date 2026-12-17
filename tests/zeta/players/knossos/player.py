@@ -20,8 +20,14 @@ HAZARD = {0, 3, 7}                          # a pit, spikes, a fallen stone's ru
 KEY = {(-1, 0): '5', (1, 0): '8', (0, -1): '7', (0, 1): '6'}
 DOOR_DIR = {1: (-1, 0), 2: (1, 0), 3: (0, -1), 4: (0, 1)}
 DOOR_CELL = {1: (0, 3), 2: (6, 3), 3: (3, 0), 4: (3, 6)}
-SCENE = {1: 'Welcome', 2: 'Title', 3: 'Play', 4: 'Escape', 5: 'Chamber', 6: 'Shaking', 7: 'Over', 8: 'Plan',
-         9: 'Fresco', 10: 'Hermes', 11: 'Bones', 12: 'Lost', 13: 'Escaped', 14: 'Collapse', 15: 'Fight'}
+SCENE = {}                                  # a scene's number: its name (the build's zt_scene_NAME: load_scenes)
+
+def load_scenes(sym):
+    """the scenes' numbers from the build's symbols (a close-up added
+    numbers those after it anew)"""
+    for l in open(sym):
+        n, _, v = l.partition(':')
+        if n.startswith('zt_scene_'): SCENE[int(v.split()[-1], 16)] = n[9:]
 
 def log(*a):
     print(*a, flush=True)
@@ -155,6 +161,9 @@ class Player:
         last = None
         for _ in range(400):
             r, x, y, z, sc, dying = self.hero()
+            if sc in ('Youth', 'Maiden'):
+                self.met()                  # (a captive on the way: their close-up, then on)
+                continue
             if r != room or sc not in ('Play', 'Escape') or dying:
                 return False
             dx, dy = tx - x, ty - y
@@ -165,7 +174,9 @@ class Player:
                 k, d = ('8' if dx > 0 else '5'), abs(dx)
             else:
                 k, d = ('6' if dy > 0 else '7'), abs(dy)
-            self.e.run(max(1, min(18, (3 * d) // 2 - 1)), k)   # (3 units every 4 or 5 frames)
+            n = max(1, min(18, (3 * d) // 2 - 1))     # (3 units every 4 or 5 frames)
+            if stuck and self.e.peek('g_lr'): n = max(n, 14)  # (a dark room's loop some 6 frames: a turn there two of them, a shorter press undone)
+            self.e.run(n, k)
             if (x, y) == last:
                 stuck += 1
                 if stuck > 4:
@@ -175,6 +186,16 @@ class Player:
                 stuck = 0
             last = (x, y)
         return False
+
+    def press(self, k, n, at):
+        """k held till he moves from at (a turn, or a loop that read the
+        keys before it was pressed: a dark room's some 6 frames, a lit one's
+        4 or 5), then n frames in all at most"""
+        for i in range(12):
+            self.e.run(1, k)
+            if self.hero()[1:3] != at:
+                break
+        if n > 1: self.e.run(n - 1, k)
 
     def jump(self, d, room):
         k = KEY[d]
@@ -220,13 +241,25 @@ class Player:
                 return True
         return False
 
+    def met(self):
+        """a captive walked into (mynos-4zav.67), or any close-up: a moment,
+        then SPACE back where he stood"""
+        bx, by = self.e.peek('g_back_x'), self.e.peek('g_back_y')
+        for _ in range(30):
+            if self.scene() not in CLOSEUPS: break
+            self.e.run(40, '-'); self.e.run(6, 'SPACE'); self.e.run(4, '-')
+        self.settle()
+        f = self.e.peek('g_cap_freed', 2)
+        log(f'  a captive met, room {self.e.peek("g_room")} at ({bx},{by}), back at {self.hero()[1:3]}: spool {self.e.peek("g_spool")}, '
+            f'gone home {bin(f[0] | f[1] << 8).count("1")}, crown {self.e.peek("g_has_crown")}')
+
     def settle(self):
         """a room entered: the game draws it (some 20 frames), then puts him at
         its door (ex, ey): till then his place reads the last room's"""
         for _ in range(40):
             self.e.run(2, '-')
             s = self.e.peeks(['f_Hero_wx', 'f_Hero_wy', 'g_ex', 'g_ey', 'g_zt_scene'])
-            if s['g_zt_scene'] not in (3, 4) or (s['f_Hero_wx'], s['f_Hero_wy']) == (s['g_ex'], s['g_ey']):
+            if SCENE.get(s['g_zt_scene']) not in ('Play', 'Escape') or (s['f_Hero_wx'], s['f_Hero_wy']) == (s['g_ex'], s['g_ey']):
                 return
 
     def walk_to_cell(self, room, cell):
@@ -245,11 +278,13 @@ class Player:
 
     def pull_lever(self, room):
         if not self.walk_to_cell(room, (1, 4)) or not self.go_to(17, 64, room, tol=2):
+            log(f'  the lever of room {room} not reached: he is at {self.hero()}')
             return False
         for _ in range(8):                  # (flat against the wall: x 16, as pull() wants)
             if self.hero()[1] <= 16: break
-            self.e.run(4, '5')
-        self.e.run(4, 'SPACE'); self.e.run(4, '-')
+            r0, x0, y0, *_ = self.hero()
+            self.press('5', 4, (x0, y0))
+        self.e.run(8, 'SPACE'); self.e.run(4, '-')     # (8: a dark room's loop some 6 frames, a shorter press missed)
         self.maze()
         log(f'  lever pulled in room {room}: pulled {self.pulled}')
         return True
@@ -289,6 +324,12 @@ class Player:
             log(f'room {r} ({x},{y}) spool {self.spool}: to {target} by doors {doors} ({new if target == self.lair else "?"} new)')
             if not self.cross_room(r, doors[0]):
                 r2, *_ = self.hero()
+                if self.scene() in CLOSEUPS:
+                    # (walked into a gate's sign, a fresco, bones on the way:
+                    # its close-up a moment, then on)
+                    log(f'  a close-up on the way in room {r}: {self.scene()}')
+                    self.met()
+                    continue
                 if r2 == r:
                     log(f'  could not leave room {r} by door {doors[0]}')
                     self.e.cmd(f'png /mynos/rzxt/stuck{r}.png')
@@ -297,7 +338,7 @@ class Player:
 
 # ---- the tour: what the labyrinth has to show (the owner's: the maps,
 # the close-ups, the levers), within the thread ----
-CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes')
+CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes', 'Youth', 'Maiden')
 
 class Tour:
     def __init__(self, p, trap=True, stumble=False):
@@ -548,7 +589,7 @@ def duel(p, verbose=False):
     last_log = None
     for _ in range(6000):
         s = e.peeks(DUEL)
-        if s['g_zt_scene'] != 15:
+        if SCENE.get(s['g_zt_scene']) != 'Fight':
             return SCENE.get(s['g_zt_scene'], '?')
         st, blow, fi, wind, t = s['f_Beast_st'], s['f_Beast_blow'], s['f_Beast_fi'], s['f_Beast_wind'], s['f_Beast_t']
         gap = s['f_Beast_u'] - s['f_Fighter_u']
@@ -610,7 +651,7 @@ def duel_show(p, safe=20):
     leapt = False            # once over the bull
     for _ in range(9000):
         s = e.peeks(DUEL)
-        if s['g_zt_scene'] != 15:
+        if SCENE.get(s['g_zt_scene']) != 'Fight':
             return SCENE.get(s['g_zt_scene'], '?')
         st, blow, fi, wind, t = s['f_Beast_st'], s['f_Beast_blow'], s['f_Beast_fi'], s['f_Beast_wind'], s['f_Beast_t']
         fst, hp = s['f_Fighter_st'], s['f_Fighter_hp']

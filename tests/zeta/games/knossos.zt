@@ -64,12 +64,12 @@
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
-# frames: 416
+# frames: 438
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66: 276:SPACE 280:
+# input: 60:SPACE 66: 298:SPACE 302:
 # expect scene: Fight
 # expect scene: Chamber
 # scenario: escape
@@ -113,17 +113,21 @@
 # expect peek: g_dist+36 1
 # scenario: stone
 # A stone falls on Theseus in the escape (poked over him: the Minotaur's
-# room's middle): knocked out, not killed; he comes to and walks on.
-# frames: 816
+# room's middle): knocked out, not killed; he comes to and walks on (the
+# random numbers pinned, rv_seed: the stones then falling by chance kept
+# off his way, whatever frame the labyrinth was done at).
+# frames: 838
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 236:g_st_x:50
-# poke: 236:g_st_y:50
-# poke: 236:g_st_z:8
-# poke: 236:g_st_on:1
-# input: 60:SPACE 66: 316:RIGHT 756:
+# poke: 258:g_st_x:50
+# poke: 258:g_st_y:50
+# poke: 258:g_st_z:8
+# poke: 258:g_st_on:1
+# poke: 258:rv_seed:1
+# poke: 258:rv_seed+1:1
+# input: 60:SPACE 66: 338:RIGHT 778:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -145,26 +149,26 @@
 # scenario: rubble
 # A stone falls beside Theseus (poked over cell 1, 1 of the Minotaur's
 # room): rubble there, that cell alone drawn again, Theseus untouched.
-# frames: 416
+# frames: 438
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 236:g_st_x:18
-# poke: 236:g_st_y:18
-# poke: 236:g_st_z:8
-# poke: 236:g_st_on:1
+# poke: 258:g_st_x:18
+# poke: 258:g_st_y:18
+# poke: 258:g_st_z:8
+# poke: 258:g_st_on:1
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+8 7
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
-# frames: 816
+# frames: 838
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 232:g_spool:1
-# input: 60:SPACE 66: 80:UP 716:
+# poke: 254:g_spool:1
+# input: 60:SPACE 66: 80:UP 738:
 # expect peek: g_spool 0
 # expect peek: g_short 1
 # expect peek: g_room 111
@@ -297,6 +301,51 @@
 # expect scene: Bones
 # expect peek: g_at_bones 1
 # expect peek: g_room 5
+# scenario: captive
+# Room 33 (seed 1782's): a youth of Athens in its middle (mynos-4zav.67).
+# Theseus walks up to him with thread on the spool: the youth's close-up,
+# "A YOUTH OF ATHENS! HOME BY YOUR THREAD, HE LEAVES YOU HIS SPOOL"; he
+# is gone (captive 3's bit), the spool 3 rooms longer (50 to 53).
+# frames: 470
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:33
+# input: 60:SPACE 66: 280:UP 330: 400:SPACE 406:
+# expect scene: Youth
+# expect peek: g_cap_freed 8
+# expect peek: g_spool 53
+# expect peek: g_cap 255
+# scenario: crown
+# Room 21 (seed 1782's), dark (a disc of light of 4): the maiden with
+# Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
+# GIVES YOU ARIADNE'S CROWN"; back in the room, it is all lit (g_lr 0),
+# the crown's sign under the lives.
+# frames: 470
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# input: 60:SPACE 66: 280:UP 330: 400:SPACE 406:
+# expect scene: Maiden
+# expect peek: g_lr 4
+# expect peek: g_has_crown 1
+# expect peek: g_lr 0
+# scenario: kept
+# The same maiden met with the spool spent (poked to 0): "SHE HOLDS
+# ARIADNE'S CROWN, BUT KNOWS NO WAY BACK" (M_KEEP, 72); no crown, she
+# stays, the room still dark.
+# frames: 470
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# poke: 270:g_spool:0
+# input: 60:SPACE 66: 280:UP 330: 400:SPACE 406:
+# expect scene: Maiden
+# expect peek: g_cap_m 72
+# expect no peek: g_has_crown 1
+# expect no peek: g_cap_freed 1
 # scenario: idol
 # Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
@@ -396,14 +445,14 @@
 # The last life lost: Theseus (one life left) put on room 4's spikes
 # (cell 2, 3, art/maze.py's), the room entered: lost in the labyrinth,
 # its picture.
-# frames: 516
+# frames: 538
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 276:g_lives:1
-# poke: 276:f_Hero_wx:33
-# poke: 276:f_Hero_wy:49
+# poke: 298:g_lives:1
+# poke: 298:f_Hero_wx:33
+# poke: 298:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect peek: g_lives 0
 # expect scene: Lost
@@ -411,25 +460,25 @@
 # On room 4's spikes with lives to spare (as lost, three lives): his
 # cry, Theseus frozen where he fell while the message comes out, his life
 # not yet taken (the owner's: not at once, mynos-4zav.32)
-# frames: 316
+# frames: 338
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 276:f_Hero_wx:33
-# poke: 276:f_Hero_wy:49
+# poke: 298:f_Hero_wx:33
+# poke: 298:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect peek: g_dying 140
 # expect no peek: g_lives 2
 # scenario: back
 # Then, the message out and a while more: back at the door, a life less.
-# frames: 446
+# frames: 468
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:4
-# poke: 276:f_Hero_wx:33
-# poke: 276:f_Hero_wy:49
+# poke: 298:f_Hero_wx:33
+# poke: 298:f_Hero_wy:49
 # input: 60:SPACE 66:
 # expect peek: g_lives 2
 # expect peek: g_room 4
@@ -439,14 +488,14 @@
 # now, a long walk east takes him on to 37) and back in: the thread from his room's middle
 # to that door (its last frame shows it; the first room built has none,
 # as in thread).
-# frames: 536
+# frames: 558
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
 # poke: 30:g_start_came:2
-# input: 60:SPACE 66: 226:RIGHT 345: 360:LEFT 460:
+# input: 60:SPACE 66: 248:RIGHT 367: 382:LEFT 482:
 # expect scene: Escape
 # expect peek: g_room 36
 # expect peek: zi_rbuf+24 8
@@ -480,13 +529,13 @@
 # scenario: back
 # Out of the palace on the way back: the thread on the grass, from the
 # door turning to Ariadne's hand (the last frame shows it).
-# frames: 446
+# frames: 468
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:127
-# input: 60:SPACE 66: 216:DOWN 396:
+# input: 60:SPACE 66: 238:DOWN 418:
 # expect peek: g_room 128
 # expect peek: g_ey 2
 # scenario: home
@@ -502,7 +551,7 @@
 # expect peek: g_room 128
 # expect peek: g_ey 2
 # expect scene: Escaped
-game "Knossos" for zx128 loading "knossos/palace.png" title "knossos/welcome.png"
+game "Knossos" for zx128 strings 0 loading "knossos/palace.png" title "knossos/welcome.png"
 
 use "duel"
 use "knossos"
@@ -574,7 +623,7 @@ controls:
     stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
     button fire = key SPACE, key 0, joy 1 a
 
-world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once flip top 12:
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once flip dark top 12:
     '#': ashlar
     'f': slab
     '^': spikes
@@ -648,9 +697,29 @@ var in_side: u8 = 0                         # the door Theseus came into this ro
 var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
 var has_idol: bool = false                  # Hermes's idol found (in its jar)
+var has_crown: bool = false                 # Ariadne's crown found: every room lit
+# the dark (the owner's, 2026-12-17): a room deep in the labyrinth lit only
+# about Theseus's middle, a disc of lr cells (the room drawn as ever; its
+# cells outside the disc black on black; a ring one cell wide about it a
+# chequer drawn over: zi_rect's redraws chequered again after), the
+# deeper the smaller (3 at the Minotaur's door); none in the first rooms,
+# nor with Ariadne's crown, nor in the escape (the roof coming apart lets
+# the light in); the screen's corners (the HUD's, the scrolls', the
+# message's) never: the room's only
+var lr: u8 = 0                              # the disc's radius, cells (0: all lit)
+var lcx: u8 = 255                           # the light's middle, its cell (255: none yet)
+var lcy: u8 = 0
+var lnx: u8 = 0                             # (its new middle: after lcx, lcy)
+var lny: u8 = 0
+
 var idol_set: bool = false                  # set on his altar: the escape quicker
 var swift: u8 = 3                           # Theseus's units a frame (4 in the escape, the idol set; 2 and 3 before the owner's quicker Theseus, 2026-12-16)
 var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
+var cap: u8 = 255                           # the captive of the room Theseus is in (255 none)
+var at_cap: bool = false                    # by them (their close-up shown once till he steps away)
+var cap_freed: u16 = 0                      # the captives gone home, a bit each
+var cap_m: u8 = 0                           # the words of a captive's close-up
+const SPOOL_GIFT = 3                        # a captive's spool left to Theseus: its rooms of thread
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
@@ -772,6 +841,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     else:
         build(r)
         if escaping: thread_laid(r, side)
+    dark_room(r)
     palace.draw(255)
     hero.wx = x
     hero.wy = y
@@ -781,6 +851,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     hero.up = 0
     hero.shown = false
     lab = 255
+    cap = 255
     if r == OUTSIDE:
         bones = false
         palace.place(3, ariadne, AX, AY, 0)
@@ -795,6 +866,13 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
         # its scroll, if not found: in its middle
         if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
+        # its captive, if not gone home (mynos-4zav.67): standing there
+        # (no scroll in their rooms), in the escape too
+        for k in 0 .. CAPTIVES:
+            if cap_room[k] == r and cap_freed & BIT16[k] == 0: cap = k
+        if cap != 255:
+            if MAIDENS & BIT16[cap] != 0: palace.place(3, maiden, SCX, SCX, 0)
+            else: palace.place(3, youth, SCX, SCX, 0)
         # its lever (not in the escape: slot 6 the stones')
         palace.hide(6)
         let lk: u8 = lever_in(r)
@@ -1112,6 +1190,8 @@ proc hud() bank 4:
     if has_idol:
         for k in 0 .. 18:
             if CADU[k] != 0: tile k % 3, 3 + k // 3, CADU[k]
+    if has_crown:
+        for k in 0 .. 6: tile 29 + k % 3, 3 + k // 3, CROWN[k]
     icon(27, icons.head)
     color cyan on black
     number 30, 1, lives digits 1
@@ -1124,6 +1204,9 @@ proc new_game() bank 0:
     escaping = false
     short = false
     has_idol = false
+    has_crown = false
+    cap_freed = 0
+    at_cap = false
     idol_set = false
     swift = 3
     msg = 0
@@ -1175,10 +1258,725 @@ screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
+# room r's light: its disc's radius; the room drawn in its colours
+# (zi_attr: black for a dark one); the light's tables (light)
+proc dark_room(r: u8) bank 4:
+    lr = 0
+    if not has_crown and not escaping and r != OUTSIDE:
+        let de: u8 = dist[ENTRANCE]
+        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 4) // u16(de))
+    lcx = 255
+    light(0)
+    asm:
+        ld a,({&lr})
+        or a
+        ld a,ZI_ATTR
+        jr z,.lit
+        xor a
+        .lit:
+        ld (zi_attr),a
+
+# the light (k = 0: the room's tables; 1: before the frame's redraws, the
+# rectangles they will draw; 2: after them, the ring's lines they drew
+# saved and chequered again, and his middle in another cell, the light
+# moved: the old ring's bits given back, the colours about both middles
+# set, the new ring saved and chequered). The ring a list of cells (dx,
+# dy from the middle), each with its bits the chequer took
+proc light(k: u8) bank 0:
+    asm:
+        ld a,({&lr})
+        or a
+        jp z,.out
+        ld a,{k}
+        push ix
+        or a
+        jp z,.setup
+        dec a
+        jp z,.pre
+        ; the rectangles drawn: their lines in the ring
+        ld a,(.rn)
+        or a
+        jr z,.mid
+        ld b,a
+        ld hl,.rc
+        .rc1:
+        push bc
+        ld a,(hl)
+        ld (.x0+1),a
+        inc hl
+        ld a,(hl)
+        ld (.x1+1),a
+        inc hl
+        ld a,(hl)
+        ld (.k0+1),a
+        inc hl
+        ld a,(hl)
+        ld (.k1+1),a
+        inc hl
+        push hl
+        call .lines
+        pop hl
+        pop bc
+        djnz .rc1
+        ; his middle: its cell (slot 4's drawn rectangle)
+        .mid:
+        ld ix,zi_objs + 4 * ZIO_SIZE
+        ld a,(ix+ZIO_C1)
+        sub (ix+ZIO_C0)
+        jp c,.end
+        jp z,.end
+        ld a,(ix+ZIO_C0)
+        add a,(ix+ZIO_C1)
+        rra
+        ld ({&lnx}),a
+        ld a,(ix+ZIO_L0)
+        add a,(ix+ZIO_L1)
+        rra
+        rrca
+        rrca
+        rrca
+        and 31
+        ld ({&lny}),a
+        ld hl,({&lcx})          ; (lcx, lcy)
+        ld de,({&lnx})          ; (lnx, lny)
+        or a
+        sbc hl,de
+        jp z,.end
+        call .give
+        call .colours
+        ld hl,({&lnx})
+        ld ({&lcx}),hl
+        call .cheq
+        jp .end
+        ; before the redraws: the objects' marked rectangles
+        .pre:
+        xor a
+        ld (.rn),a
+        ld a,({&lcx})
+        cp 255
+        jp z,.end
+        ld ix,zi_objs
+        ld hl,.rc
+        ld b,ZI_OBJS
+        .o:
+        ld a,(ix+ZIO_DIRTY)
+        or a
+        jr z,.on
+        ld a,(ix+ZIO_DC0)
+        ld (hl),a
+        inc hl
+        ld a,(ix+ZIO_DC1)
+        ld (hl),a
+        inc hl
+        ld a,(ix+ZIO_DL0)
+        ld (hl),a
+        inc hl
+        ld a,(ix+ZIO_DL1)
+        ld (hl),a
+        inc hl
+        ld a,(.rn)
+        inc a
+        ld (.rn),a
+        .on:
+        ld de,ZIO_SIZE
+        add ix,de
+        djnz .o
+        jp .end
+        ; the room's: each row's half widths (.lh: the disc's, then the
+        ; reach's, the disc's and the ring's), the ring's cells
+        .setup:
+        ld a,({&lr})
+        inc a
+        ld (.rr),a
+        ld hl,.lh
+        ld c,0
+        .s1:
+        ld a,({&lr})
+        call .cnt
+        ld (hl),a
+        push hl
+        ld de,10
+        add hl,de
+        ld a,(.rr)
+        call .cnt
+        ld (hl),a
+        pop hl
+        inc hl
+        inc c
+        ld a,c
+        cp 10
+        jr c,.s1
+        ld ix,.ring
+        ld b,0
+        ld a,(.rr)
+        neg
+        ld e,a                  ; dy from -R
+        .s2:
+        ld a,e
+        bit 7,a
+        jr z,.s3
+        neg
+        .s3:
+        ld hl,.lh
+        call .ix
+        ld c,(hl)               ; the disc's w
+        push de
+        ld de,10
+        add hl,de
+        pop de
+        ld d,(hl)               ; the reach's
+        ld a,d
+        or a
+        jr z,.s6
+        dec a
+        neg
+        ld h,a                  ; dx from -(w - 1)
+        .s4:
+        ld a,h
+        bit 7,a
+        jr z,.s5
+        neg
+        .s5:
+        cp c
+        jr c,.s7                ; (the disc's)
+        ld (ix+0),h
+        ld (ix+1),e
+        ld (ix+2),0
+        push de
+        ld de,7
+        add ix,de
+        pop de
+        inc b
+        .s7:
+        ld a,h
+        inc a
+        ld h,a
+        cp d
+        jr nz,.s4
+        .s6:
+        inc e
+        ld a,(.rr)
+        inc a
+        cp e
+        jr nz,.s2
+        ld a,b
+        ld (.nr),a
+        jp .end
+        .end:
+        pop ix
+        jp .out
+        ; A = a radius, C = a row's dy: A, its cells k with k² + dy² ≤ r²
+        ; (BC, HL kept)
+        .cnt:
+        push hl
+        push bc
+        ld hl,.sq
+        call .ix
+        ld b,(hl)
+        ld a,c
+        ld hl,.sq
+        call .ix
+        ld c,(hl)
+        ld a,b
+        sub c
+        ld c,0
+        jr c,.cz
+        ld b,a
+        ld hl,.sq
+        .cl:
+        ld a,b
+        cp (hl)
+        jr c,.cz
+        inc c
+        inc hl
+        ld a,c
+        cp 10
+        jr c,.cl
+        .cz:
+        ld a,c
+        pop bc
+        pop hl
+        ret
+        .ix:
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ret
+        ; C a column, E a row: HL its cell's screen bytes
+        .scr:
+        ld a,e
+        and 0x18
+        or 0x40
+        ld h,a
+        ld a,e
+        rrca
+        rrca
+        rrca
+        and 0xE0
+        or c
+        ld l,a
+        ret
+        ; the ring's saved cells in the rectangle: its lines in [.k0's,
+        ; .k1's) drawn again, saved and chequered again
+        .lines:
+        ld ix,.ring
+        ld a,(.nr)
+        ld b,a
+        .n1:
+        ld a,(ix+2)
+        or a
+        jr z,.nn
+        ld a,({&lcx})
+        add a,(ix+0)
+        ld c,a
+        .x0:
+        cp 99
+        jr c,.nn
+        .x1:
+        cp 99
+        jr nc,.nn
+        ld a,({&lcy})
+        add a,(ix+1)
+        ld e,a
+        add a,a
+        add a,a
+        add a,a
+        ld d,a                  ; its first line
+        ld a,(.k1+1)
+        dec a
+        cp d
+        jr c,.nn
+        ld a,(.k0+1)
+        sub 8
+        jr c,.n2
+        cp d
+        jr nc,.nn
+        .n2:
+        push bc
+        call .cline
+        pop bc
+        .nn:
+        ld de,7
+        add ix,de
+        djnz .n1
+        ret
+        .cline:
+        ld b,d
+        call .scr
+        push ix
+        pop de
+        inc de
+        inc de
+        inc de
+        ld c,8
+        .ck:
+        ld a,b
+        .k0:
+        cp 99
+        jr c,.cn
+        .k1:
+        cp 99
+        jr nc,.cn
+        bit 0,b
+        jr nz,.co
+        ld a,(de)
+        and 0xAA
+        ld (de),a
+        ld a,(hl)
+        and 0x55
+        ex de,hl
+        or (hl)
+        ld (hl),a
+        ex de,hl
+        ld a,(hl)
+        and 0xAA
+        ld (hl),a
+        jr .cn
+        .co:
+        ld a,(de)
+        and 0x55
+        ld (de),a
+        ld a,(hl)
+        and 0xAA
+        ex de,hl
+        or (hl)
+        ld (hl),a
+        ex de,hl
+        ld a,(hl)
+        and 0x55
+        ld (hl),a
+        .cn:
+        bit 0,b
+        jr z,.c2
+        inc de
+        .c2:
+        inc h
+        inc b
+        dec c
+        jr nz,.ck
+        ret
+        ; the old ring's saved cells given back their bits
+        .give:
+        ld ix,.ring
+        ld a,(.nr)
+        ld b,a
+        .g1:
+        ld a,(ix+2)
+        or a
+        jr z,.gn
+        ld (ix+2),0
+        ld a,({&lcx})
+        add a,(ix+0)
+        ld c,a
+        ld a,({&lcy})
+        add a,(ix+1)
+        ld e,a
+        call .scr
+        push ix
+        pop de
+        inc de
+        inc de
+        inc de
+        push bc
+        ld b,4
+        .g2:
+        ld a,(de)
+        and 0x55
+        or (hl)
+        ld (hl),a
+        inc h
+        ld a,(de)
+        and 0xAA
+        or (hl)
+        ld (hl),a
+        inc h
+        inc de
+        djnz .g2
+        pop bc
+        .gn:
+        ld de,7
+        add ix,de
+        djnz .g1
+        ret
+        ; the new ring's lit cells (the room's): saved, chequered
+        .cheq:
+        ld ix,.ring
+        ld a,(.nr)
+        ld b,a
+        .q1:
+        ld (ix+2),0
+        ld a,({&lcx})
+        add a,(ix+0)
+        cp 32
+        jr nc,.qn
+        ld c,a
+        ld a,({&lcy})
+        add a,(ix+1)
+        cp 24
+        jr nc,.qn
+        ld e,a
+        add a,a
+        ld hl,.room
+        call .ix
+        ld a,c
+        cp (hl)
+        jr c,.qn
+        inc hl
+        cp (hl)
+        jr nc,.qn
+        call .scr
+        push hl
+        ld a,h
+        rrca
+        rrca
+        rrca
+        and 3
+        or 0x58
+        ld h,a
+        ld a,(hl)
+        pop hl
+        cp ZI_ATTR
+        jr nz,.qn
+        ld (ix+2),1
+        push ix
+        pop de
+        inc de
+        inc de
+        inc de
+        push bc
+        ld b,4
+        .q2:
+        ld a,(hl)
+        ld c,a
+        and 0xAA
+        ld (hl),a
+        ld a,c
+        and 0x55
+        ld (de),a
+        inc h
+        ld a,(hl)
+        ld c,a
+        and 0x55
+        ld (hl),a
+        ld a,c
+        and 0xAA
+        ex de,hl
+        or (hl)
+        ld (hl),a
+        ex de,hl
+        inc h
+        inc de
+        djnz .q2
+        pop bc
+        .qn:
+        ld de,7
+        add ix,de
+        djnz .q1
+        ret
+        ; the colours, row by row (within R of either middle): the
+        ; room's cells the old reach had and the new has not dark, those
+        ; the new has and the old had not lit
+        .colours:
+        ld a,(.rr)
+        ld d,a
+        ld a,({&lny})
+        ld b,a
+        ld c,a
+        ld a,({&lcx})
+        cp 255
+        jr z,.o1
+        ld a,({&lcy})
+        cp b
+        jr nc,.o0
+        ld b,a
+        .o0:
+        cp c
+        jr c,.o1
+        ld c,a
+        .o1:
+        ld a,b
+        sub d
+        jr nc,.o2
+        xor a
+        .o2:
+        ld (.yy),a
+        ld a,c
+        add a,d
+        inc a
+        cp 24
+        jr c,.o3
+        ld a,24
+        .o3:
+        ld (.ye),a
+        .orow:
+        ld a,(.yy)
+        ld e,a
+        add a,a                 ; its room
+        ld hl,.room
+        call .ix
+        ld a,(hl)
+        ld (.rlo),a
+        inc hl
+        ld a,(hl)
+        ld (.rhi),a
+        ld a,e                  ; its colours
+        rrca
+        rrca
+        rrca
+        ld l,a
+        and 3
+        or 0x58
+        ld h,a
+        ld a,l
+        and 0xE0
+        ld l,a
+        ld (.ab),hl
+        ld hl,0                 ; the old reach's cells [ol, oh)
+        ld a,({&lcx})
+        cp 255
+        jr z,.o4
+        ld c,a
+        ld a,({&lcy})
+        call .reach
+        .o4:
+        ld (.ol),hl
+        ld a,({&lnx})           ; the new's [nl, nh)
+        ld c,a
+        ld a,({&lny})
+        call .reach
+        ld (.nl),hl
+        ld a,(.ol)              ; dark [ol, min(oh, nl))
+        ld b,a
+        ld a,(.oh)
+        ld hl,.nl
+        cp (hl)
+        jr c,.d1
+        ld a,(hl)
+        .d1:
+        call .dk
+        ld a,(.ol)              ; dark [max(ol, nh), oh)
+        ld b,a
+        ld a,(.nh)
+        cp b
+        jr c,.d2
+        ld b,a
+        .d2:
+        ld a,(.oh)
+        call .dk
+        ld a,(.nl)              ; lit [nl, min(nh, ol))
+        ld b,a
+        ld a,(.nh)
+        ld hl,.ol
+        cp (hl)
+        jr c,.d3
+        ld a,(hl)
+        .d3:
+        call .lt
+        ld a,(.nl)              ; lit [max(nl, oh), nh)
+        ld b,a
+        ld a,(.oh)
+        cp b
+        jr c,.d4
+        ld b,a
+        .d4:
+        ld a,(.nh)
+        call .lt
+        ld a,(.yy)
+        inc a
+        ld (.yy),a
+        ld hl,.ye
+        cp (hl)
+        jp c,.orow
+        ret
+        ; A a middle's row, C its column, E the row: HL its reach's cells,
+        ; L from, H to (within the row's room; none: 0, 0)
+        .reach:
+        sub e
+        jr nc,.re1
+        neg
+        .re1:
+        cp 10
+        jr nc,.re0
+        ld hl,.lh + 10
+        call .ix
+        ld a,(hl)
+        or a
+        jr z,.re0
+        ld b,a
+        ld a,c
+        inc a
+        sub b
+        jr nc,.re2
+        xor a
+        .re2:
+        ld d,a
+        ld a,(.rlo)
+        cp d
+        jr c,.re3
+        ld d,a
+        .re3:
+        ld a,c
+        add a,b
+        ld b,a
+        ld a,(.rhi)
+        cp b
+        jr nc,.re4
+        ld b,a
+        .re4:
+        ld l,d
+        ld h,b
+        ret
+        .re0:
+        ld hl,0
+        ret
+        ; B a column, A an end: the row's cells (.ab's) between, the
+        ; room's: dark (.dk) or lit (.lt)
+        .dk:
+        sub b
+        ret c
+        ret z
+        ld c,a
+        ld hl,(.ab)
+        ld a,l
+        or b
+        ld l,a
+        .dk1:
+        ld a,(hl)
+        cp ZI_ATTR
+        jr nz,.dk2
+        ld (hl),0
+        .dk2:
+        inc l
+        dec c
+        jr nz,.dk1
+        ret
+        .lt:
+        sub b
+        ret c
+        ret z
+        ld c,a
+        ld hl,(.ab)
+        ld a,l
+        or b
+        ld l,a
+        .lt1:
+        ld a,(hl)
+        or a
+        jr nz,.lt2
+        ld (hl),ZI_ATTR
+        .lt2:
+        inc l
+        dec c
+        jr nz,.lt1
+        ret
+        ; each row's room: its columns [first, end) (the HUD's above, the
+        ; caduceus's and the crown's below it, the scrolls' and the
+        ; message's at the bottom: none of the room's)
+        .room:
+        db 11,21, 11,21, 0,32, 3,29, 3,29, 3,32, 3,32, 3,32, 3,32
+        db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
+        db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
+        .sq:
+        db 0, 1, 4, 9, 16, 25, 36, 49, 64, 81
+        .rr:
+        db 0                    ; R, the reach's radius: lr + 1
+        .nr:
+        db 0                    ; the ring's cells
+        .rn:
+        db 0                    ; the rectangles
+        .yy:
+        db 0
+        .ye:
+        db 0
+        .rlo:
+        db 0                    ; (a row's room: from .rlo to .rhi)
+        .rhi:
+        db 0
+        .ol:
+        db 0                    ; (its cells in the old reach: from .ol to .oh)
+        .oh:
+        db 0
+        .nl:
+        db 0                    ; (in the new: .nl to .nh)
+        .nh:
+        db 0
+        .ab:
+        dw 0                    ; (its colours)
+        .lh:
+        ds 20
+        .rc:
+        ds 32                   ; (8 rectangles: columns, lines)
+        .ring:
+        ds 252                  ; (36 cells: dx, dy, saved, 4 bytes of bits)
+        .out:
+
 scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
     enter:
         icons.load()
         cadu.load()
+        crown.load()
         scrolls.load()
         if not hero.alive: spawn Hero()
         if back_x != 0:
@@ -1195,7 +1993,9 @@ scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
         else: enter_room(start_room, 50, 82, 4)
     update:
+        light(1)
         palace.update()
+        light(2)
         msg_tick()
         if step(): return
         # his call, when due (ticks past next_call, within a while)
@@ -1206,6 +2006,29 @@ proc found():
     sound chime priority 2
 
 # Theseus's box on the w x w one at (x, y)
+# a captive met (mynos-4zav.67, the owner's): while the spool has thread,
+# home by it (gone from the room), their spool left to him, or the one
+# with Ariadne's crown giving it (every room lit: dark_room); without, they
+# know no way back and stay, the crown with her. Their close-up, the words
+# under it, and back where he stood
+proc meet() bank 4:
+    let maid: bool = MAIDENS & BIT16[cap] != 0
+    if spool > 0:
+        cap_freed |= BIT16[cap]
+        if cap == crown_k:
+            has_crown = true
+            cap_m = M_CROWN
+        else:
+            spool = 99 if spool > 99 - SPOOL_GIFT else spool + SPOOL_GIFT
+            cap_m = M_FREE_M if maid else M_FREE_Y
+        cap = 255
+    elif cap == crown_k: cap_m = M_KEEP
+    else: cap_m = M_LOST_M if maid else M_LOST_Y
+    back_x = hero.wx
+    back_y = hero.wy
+    if maid: go Maiden
+    else: go Youth
+
 proc on(x: u8, y: u8, w: u8) -> bool bank 4:
     return hero.wx + W > x and hero.wx < x + w and hero.wy + W > y and hero.wy < y + w
 
@@ -1292,6 +2115,13 @@ proc step() -> bool bank 4:
             draw_scrolls()
             found()
             say(M_SCROLL)
+    # a captive met: their close-up, once till he steps away
+    if cap != 255 and hero.wz < 8 and on(SCX - 4, SCX - 4, 16):
+        if not at_cap:
+            at_cap = true
+            meet()
+            return true
+    else: at_cap = false
     # spikes underfoot, or a pit
     let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
     if hero.wz == 0 and (under == SPIKES or under == 0):
@@ -1330,6 +2160,7 @@ scene Escape music escape_m bank 4:
     enter:
         icons.load()
         cadu.load()
+        crown.load()
         scrolls.load()
         escaping = true
         if idol_set: swift = 4              # Hermes's gift: quicker feet
@@ -1992,6 +2823,28 @@ screen Hermes picture "knossos/hermes.png" data 6 music mystery_m bank 4:
     enter: closeup(M_HERMES)
     after 500 or fire after 25: go Play
 
+# a captive met (mynos-4zav.67): their close-up (the owner's pictures,
+# 2026-12-17: a youth, a maiden; a quarter of the screen, kept in bank 3),
+# what became of them under it, and back where he stood
+# (the owner's: the mystery when they go home, the lament when they know
+# no way back)
+screen Youth picture "knossos/youth.png" data 3 bank 4:
+    enter:
+        if cap_m == M_LOST_Y:
+            music lament_m
+        else:
+            music mystery_m
+        closeup(cap_m)
+    after 500 or fire after 25: go Play
+screen Maiden picture "knossos/maiden.png" data 3 bank 4:
+    enter:
+        if cap_m == M_FREE_M or cap_m == M_CROWN:
+            music mystery_m
+        else:
+            music lament_m
+        closeup(cap_m)
+    after 500 or fire after 25: go Play
+
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
 # YOU.", and back where he stood (Play: back_x, back_y)
@@ -2019,6 +2872,14 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
     color white on black
     text center 17, "THESEUS COMES OUT OF THE"
     text center 19, "LABYRINTH BY ARIADNE'S THREAD"
+    # the thirteen gone home before him (mynos-4zav.67)
+    cap_m = 0
+    for k in 0 .. CAPTIVES:
+        if cap_freed & BIT16[k] != 0: cap_m += 1
+    color light_yellow on black
+    number 3, 22, cap_m digits 2
+    text 6, 22, "OF THE THIRTEEN SAIL HOME"
+    color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
 # dead in the escape (the time run out, or the last life lost): the

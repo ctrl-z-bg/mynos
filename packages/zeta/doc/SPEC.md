@@ -626,6 +626,11 @@ game "Castle" for msx1 megarom 128
   - ZX: `.tap` and `.z80`. A ZX game larger than the memory is split into
     `part`s, loaded from the tape one at a time (§B9). `.tap` and `part`s:
     **Not yet** (zt writes a `.z80`).
+- **Strings in bank 0** (the Spectrum 128's; 2026-12-17): `game … for
+  zx128 strings 0` keeps the strings the home's code never names in bank
+  0, not in page 1 (banked code prints them through its `tr_0_`
+  trampolines, bank 0 mapped as the text routines run): Knossos's home
+  521 bytes larger. A game without it keeps its bytes.
 - **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
   "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
   in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two
@@ -1811,7 +1816,13 @@ picture's copy 8 - t flipped (t = 0: copy 0, drawn from its second
 pair). Knossos: Theseus's 16 mirrors, 8,640 bytes; walking straight as
 fast, each way (its pixels the same, every loop); a turn between a way
 and its mirror (up and left, down and right) some 8 frames, the
-pictures of the way turned to flipped back. Painted blocks (2026-12-11, mynos-4zav.21): in
+pictures of the way turned to flipped back. `dark` (2026-12-17, the
+owner's; ZI_DARK, ZIDARK; Knossos's dark rooms): `zi_draw` fills the
+room's colours with `zi_attr`'s, a byte the game sets, not ZI_ATTR (0:
+the room drawn as ever, black on black; the game lights it, a disc of
+cells about the hero, its ring chequered, saving the bits the chequer
+takes: knossos.zt's `light`); other worlds keep ZI_ATTR, their bytes
+the same. Painted blocks (2026-12-11, mynos-4zav.21): in
 blocks.txt, after the others, `block NAME face BASE left|right` and 12
 lines of 16 (X ink, - paper): BASE with that picture painted on its left
 or right face (its lines 1 to 12, along the face's slope), the engine

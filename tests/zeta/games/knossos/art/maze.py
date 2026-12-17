@@ -134,6 +134,26 @@ class Maze:
             scrolls.append(best)
             md = [min(md[r], self.apart(r, best)) for r in range(NR)]
         self.scrolls = scrolls
+        # the captives (labyrinth.zt's, mynos-4zav.67): the three who may
+        # have the crown in dark rooms about midway in, the better off the
+        # way in; the ten others as the scrolls
+        de, way = self.dist[ENTRANCE], set(self.path)
+        caps = []
+        for k in range(13):
+            best = score = 0; found = False
+            if k < 3:
+                for r in range(NR):
+                    if r not in (ENTRANCE, lair) and md[r] > 0 and self.dist[r] + 4 < de:
+                        q = 4 * self.dist[r] // de
+                        sc = (4 * md[r] + (32 if q in (1, 2) else 0) + (16 if r not in way else 0)) & 255
+                        if sc >= score: score, best, found = sc, r, True
+            if not found:
+                for r in range(NR):
+                    if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= score: score, best = md[r], r
+            caps.append(best)
+            md = [min(md[r], self.apart(r, best)) for r in range(NR)]
+        self.captives = caps
+        self.crown_k = base % 3
         self.foe = (base >> 4) & 3
     # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
     # each north or west (in the back wall of the room before it), a quarter
@@ -360,4 +380,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k])

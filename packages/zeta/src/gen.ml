@@ -1714,7 +1714,7 @@ let build (g : game) =
   if g.bank7 && code_banks then fail "code banks with ula.draw_to or a Canvas of 2 pages: both want the 16 KB at 0xC000";
   if shadow && code_banks then fail "code banks and a world on the 128K: the world keeps bank 7 at 0xC000 (put the banked procedures in a game without a world)";
   let lib = if zx () then library (String.uppercase_ascii !target)
-        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if List.mem_assoc "ZI_FLIP" g.equates then [ "ZIFLIP" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZT_SFXREP" g.equates then [ "SFXREP" ] else []) @ (if List.mem_assoc "ZT_SFXMIX" g.equates then [ "SFXMIX" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_CLIP equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFCLIP" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_RUNS equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFRUNS" ] else [])
+        ([ "ZX" ] @ (if List.mem_assoc "ZW_AFTER" g.equates then [ "WAFTER" ] else []) @ (if g.extra_rom <> "" || Hashtbl.mem used "zt_tiles_load" then [ "TILES" ] else []) @ (if g.clash then [ "CLASH" ] else []) @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "ZIBANKS" ] else []) @ (if List.mem_assoc "ZI_SH4" g.equates then [ "ZISH4" ] else []) @ (if List.mem_assoc "ZI_COMP" g.equates then [ "ZICOMP" ] else []) @ (if List.mem_assoc "ZI_FACE" g.equates then [ "ZIFACE" ] else []) @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "ZIBLK" ] else []) @ (if List.mem_assoc "ZI_ONCE" g.equates then [ "ZIONCE" ] else []) @ (if List.mem_assoc "ZI_FLIP" g.equates then [ "ZIFLIP" ] else []) @ (if List.mem_assoc "ZI_DARK" g.equates then [ "ZIDARK" ] else []) @ (if g.fig_rom <> "" && List.mem_assoc "ZI_X" g.equates then [ "ZFIBUF" ] else []) @ (if List.mem_assoc "ZT_SNDATT" g.equates then [ "SNDATT" ] else []) @ (if List.mem_assoc "ZT_SFXREP" g.equates then [ "SFXREP" ] else []) @ (if List.mem_assoc "ZT_SFXMIX" g.equates then [ "SFXMIX" ] else []) @ tone_flags g @ (if List.mem_assoc "ZI_RBUF" g.equates then [ "ZIRBUF" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TILES equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTILES" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_TURN equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFTURN" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_CLIP equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFCLIP" ] else []) @ (if g.fig_rom <> "" && (let k = "ZF_RUNS equ" in let n = String.length k in let rec has i = i + n <= String.length g.fig_rom && (String.sub g.fig_rom i n = k || has (i + 1)) in has 0) then [ "ZFRUNS" ] else [])
          @ (if shadow then [ "SHADOW" ] else []) @ (if scroll then [ "SCROLL" ] else [])
          @ (if scroll2 then [ "SCROLL2" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
@@ -2072,6 +2072,24 @@ let build (g : game) =
           end) |> String.concat "\n" in
   let code = rewrite 0 code in
   let bank_texts = Hashtbl.fold (fun b buf acc -> (b, rewrite b (Buffer.contents buf)) :: acc) bank_code [] in
+  (* game … strings 0: the strings the home's code never names (banked
+     code prints them through tr_0_: bank 0 mapped) in bank 0, the others
+     in page 1 as ever *)
+  let strings_home, strings_b0 =
+    if !Check.strings_bank0 && zx () && List.mem_assoc Check.zx_bank0 bank_texts then begin
+      let named = Hashtbl.create 64 in
+      let n = String.length code in
+      let i = ref 0 in
+      while !i + 4 < n do
+        if String.sub code !i 4 = "str_" && (!i = 0 || not (let c = code.[!i - 1] in c = '_' || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) then begin
+          let j = ref (!i + 4) in
+          while !j < n && code.[!j] >= '0' && code.[!j] <= '9' do incr j done;
+          Hashtbl.replace named (String.sub code !i (!j - !i)) ();
+          i := !j
+        end else incr i
+      done;
+      List.partition (fun (l, _) -> Hashtbl.mem named l) g.strings
+    end else g.strings, [] in
   (* the tables a bank's whole text names (its procs, the runtime's
      routines and data placed there, their equ): bank auto's measuring
      build keeps them with it; the final build checks they are its own *)
@@ -2146,7 +2164,7 @@ let build (g : game) =
     if !fars > 0 then
       pr "zt_far:\n    ex af,af'\n    pop hl\n    ld a,(rv_bank)\n    push af\n    ld a,(hl)\n    inc hl\n    ld e,(hl)\n    inc hl\n    ld d,(hl)\n%s    ex de,hl\n    ex af,af'\n    call .go\n    ex af,af'\n    pop af\n%s    ex af,af'\n    ret\n.go:\n    jp (hl)\n" map map;
     pr "; ---- strings (page 1)\npage1_data:\n";
-    List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) g.strings;
+    List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) strings_home;
     print_tables ();
     if zx () then pr "page1_data_end:\n    ASSERT page1_data_end <= 0xC000, \"the tables do not fit under 0xC000 (the banked code reads them there)\"\n"
     else pr "page1_data_end:\n    ASSERT page1_data_end <= 0x8000, \"the tables do not fit in page 1 (the banked code reads them there)\"\n"
@@ -2421,6 +2439,10 @@ let build (g : game) =
                     rows rest in
                 rows (List.map (Check.raw_of 0 et) s.rom)
               end) g.tables;
+        if b = Check.zx_bank0 && strings_b0 <> [] then begin
+          pr "; ---- strings (bank 0: strings 0)\n";
+          List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) strings_b0
+        end;
         (* IM2's table and jump (0xFDFD, 0xFE00) in every bank: an
            interrupt while a bank is at 0xC000 finds them there too *)
         pr "bank%d_end:\n    ASSERT bank%d_end <= 0xFDFD, \"bank %d is full\"\n    ds 0xFDFD - $, 0\n    jp rt_isr\n    ds 257, 0xFD\n    ds 0x10000 - $, 0\n" b b b)
