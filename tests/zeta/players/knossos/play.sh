@@ -4,7 +4,7 @@
 # won (the labyrinth's levers, the duel, the escape to Ariadne) and the
 # replay keep to it frame by frame, to the victory. On aleforce2 (the
 # Zeta tests' machine: python3 outside the container, the emulator in it).
-#   tests/zeta/players/knossos/play.sh [SEED] [tour|review]   (1782 by default: the
+#   tests/zeta/players/knossos/play.sh [SEED] [tour|review|review2]   (1782 by default: the
 #   scenarios'; tour: the close-ups on the way, the maps, frescoes, bones,
 #   levers, the false lever: about 8 minutes of play, not 6)
 set -eu

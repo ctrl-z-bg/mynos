@@ -120,10 +120,12 @@ const DANCE_K = 1
 # sections of a drowned hall (3 across, 2 down), the ring in one of them
 # (not the first), on a column in one of the cells off the middle cross
 var pool_room: u8 = 255
-# the HUD's tablet and honey (art/stores.py: a tile each) at 238-242: in
+# the HUD's tablet, honey and sword (art/stores.py: a tile each) at 238-243: in
 # the labyrinth, between the crown's (232-237) and the caduceus's (244-255),
 # all over the duel's vase (unused there; the duel loads its own)
-tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey" palette {'Y': light_yellow, 'R': light_red} at 238
+tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey sword" palette {'Y': light_yellow, 'R': light_red} at 238
+var sword_room: u8 = 255                    # a hero's bones with a sword under them (mynos-4zav.72)
+var hecate_room: u8 = 255                   # a crossroads (three doors): Hecate's lamp
 var store_room: u8 = 255                    # the storeroom (mynos-4zav.71): its four sealed jars
 var tab_room: u8 = 255                      # the scribe's tablet's room: its seal the honey's jar's
 var shell_room: u8 = 255                    # Daedalus's shell's
@@ -158,6 +160,8 @@ proc labyrinth() bank 0:
     store_room = 255
     tab_room = 255
     shell_room = 255
+    sword_room = 255
+    hecate_room = 255
     base = maze_seed
     if base == 0: base = ticks
     seed(base)
@@ -344,10 +348,12 @@ proc labyrinth() bank 0:
     # the pool, then the storeroom, the tablet's room, the shell's: each
     # the room farthest from all chosen so far, a plain one (far_room);
     # the ring's section and cell, the honey's jar, the seed's
-    pool_room = far_room()
-    store_room = far_room()
-    tab_room = far_room()
-    shell_room = far_room()
+    pool_room = far_room(false)
+    store_room = far_room(false)
+    tab_room = far_room(false)
+    shell_room = far_room(false)
+    sword_room = far_room(false)
+    hecate_room = far_room(true)
     honey_k = u8((base >> 12) & 3)
     # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
     # the owner's: the ring in any but the first, on any cell of its floor)
@@ -576,12 +582,14 @@ proc plain(a: u8) -> u8 bank 0:
 
 # md[] kept: room m chosen
 # the room farthest from all chosen so far, a plain one (no gate, lever,
-# fresco, altar, jar with the idol): chosen (nearest)
-proc far_room() -> u8 bank 0:
+# fresco, altar, jar with the idol; cross: a crossroads, three doors):
+# chosen (nearest)
+const CNT4: rom u8[] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] bank 0
+proc far_room(cross: bool) -> u8 bank 0:
     let best: u8 = 255
     let pb: u8 = 0
     for r in 0 .. NR:
-        if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= pb and gate_of[r] == 0 and not has_fresco(r) and r != altar_room and r != idol_room:
+        if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= pb and gate_of[r] == 0 and not has_fresco(r) and r != altar_room and r != idol_room and (not cross or CNT4[doors(r)] == 3):
             pb = md[r]
             best = r
     if best != 255: nearest(best)
@@ -708,6 +716,14 @@ proc furnish(r: u8, put: bool) bank 0:
         return
     if r == shell_room:
         if put: palace.set(2, 2, 0, SHELL)
+        return
+    # a hero's bones, the sword under them (mynos-4zav.72); Hecate's lamp
+    # where three ways meet: each alone in its room
+    if r == sword_room:
+        if put: palace.set(2, 2, 0, SKELETON)
+        return
+    if r == hecate_room:
+        if put: palace.set(2, 2, 0, LAMP)
         return
     if r == pool_room:
         if put:

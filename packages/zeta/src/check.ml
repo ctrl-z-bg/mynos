@@ -6815,7 +6815,7 @@ let check (decls : Syntax.decl list) : game =
         (* the header's options zt reads: music, bank (keep is the
            parser's); the others LIBRARY describes are not built (a
            screen's picture, palette, fade; a scene's world W) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture"; "data" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture"; "data"; "cells" ]) then
                       err 0 "%s %s … %s: not yet (music M, bank N, picture \"f.png\" [data N] are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
@@ -6834,22 +6834,50 @@ let check (decls : Syntax.decl list) : game =
                 if !bank7 then err 0 "screen %s … data %d: not with the second screen (bank 7)" sd.scname b;
                 check_bank 0 ("screen " ^ sd.scname ^ " … data") b; bank_in 0 b
               | _ -> sbank in
+            (* … picture "f.png" cells (a picture of the top half, its
+               lines and attributes 2048 bytes at most): its bytes cell by
+               cell, then its attributes, compressed (some 12% less than
+               the screen's order, its rows far apart), decompressed into
+               the bottom third and copied into place (zx_pic_cells) *)
+            let cells = List.mem_assoc "cells" sd.sopts in
+            let key = ((if cells then f ^ "#cells" else f), dbank) in
+            let dims = ref (0, 0) in
             (* a picture two screens show (the same file, its data in the
                same bank) kept once: the second reads the first's *)
-            let fresh = not (List.mem_assoc (f, dbank) !shared_pics) in
-            let label = match List.assoc_opt (f, dbank) !shared_pics with
-              | Some l -> l
+            let fresh = not (List.mem_assoc key !shared_pics) in
+            let label = match List.assoc_opt key !shared_pics with
+              | Some l -> let _, _, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in dims := (rows, cols); l
               | None ->
                 let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+                dims := (rows, cols);
                 let label = "t_pic_" ^ sd.scname in
                 (* ZX0 (src/zx0.ml): the screen from 0x4000 to the picture's
                    last attribute, decompressed into place by zx_dzx0 (the
                    screen cleared just before, the zeros cost a few bytes) *)
-                let data = Zx0.compress (zx_screen_of lines attrs rows cols) in
+                let data =
+                  if cells then begin
+                    if rows > 12 || rows * cols * 9 > 2048 then
+                      err 0 "screen %s … picture … cells: a picture of the top half, 2048 bytes at most (%d x %d cells)" sd.scname cols rows;
+                    let b = Buffer.create (rows * cols * 9) in
+                    for cy = 0 to rows - 1 do
+                      for cx = 0 to cols - 1 do
+                        for y = 0 to 7 do Buffer.add_char b lines.[(cy * 8 + y) * cols + cx] done
+                      done
+                    done;
+                    Buffer.add_string b attrs;
+                    Zx0.compress (Buffer.contents b)
+                  end else Zx0.compress (zx_screen_of lines attrs rows cols) in
                 define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
                                                     rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
-                shared_pics := ((f, dbank), label) :: !shared_pics;
+                shared_pics := (key, label) :: !shared_pics;
                 label in
+            if cells then begin
+              let rows, cols = !dims in
+              if dbank <> sbank && fresh then banked := (dbank, label) :: !banked;
+              if dbank = sbank && sbank > 0 && fresh then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
+              [ SExpr (mk (Rt ("zx_pic_cells", [ "hl", mk (KStr label) U16; "a", mk (K (if dbank <> sbank then phys_bank dbank else 0)) U8;
+                                                  "bc", mk (K (rows * 256 + cols)) U16 ])) Void) ]
+            end else
             if dbank <> sbank then begin
               if fresh then banked := (dbank, label) :: !banked;
               [ SExpr (mk (Rt ("zx_dzx0_far", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16; "a", mk (K (phys_bank dbank)) U8 ])) Void) ]

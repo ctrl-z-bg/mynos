@@ -2427,6 +2427,93 @@ zx_dzx0_far:
     out (c),a
     ret
 
+;@@ zx_pic_cells
+;@deps zx_dzx0_far zx_dzx0 zx_cell
+;@ram zpc_rc 2
+; screen … picture … cells: HL = its data (its bytes cell by cell, then its
+; attributes), A = its bank (0: in reach as it is), B = its rows, C = its
+; columns (the top half, 2048 bytes at most): decompressed into the bottom
+; third (its colours black meanwhile), its cells copied into place (centred,
+; from the top), its attributes, the third cleared
+zx_pic_cells:
+    ld (zpc_rc),bc
+    push af
+    push hl
+    ld hl,0x5A00            ;@scr 2 the bottom third's attributes black
+    ld de,0x5A01            ;@scr 2
+    ld bc,255
+    ld (hl),b
+    ldir
+    pop hl
+    pop af
+    ld de,0x5000            ;@scr 2
+    or a
+    jr z,.near
+    call zx_dzx0_far
+    jr .copy
+.near:
+    call zx_dzx0
+.copy:
+    ld hl,0x5000            ;@scr 2
+    ld bc,(zpc_rc)
+    ld a,32
+    sub c
+    srl a
+    ld e,a                  ; E: its first column
+    ld d,0                  ; D: the row
+.row:
+    push bc
+    push de
+    ld b,c
+.cell:
+    push bc
+    push de
+    push hl
+    call zx_cell            ; HL: the cell's first line
+    ex de,hl
+    pop hl
+    ld b,8
+.ln:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .ln
+    pop de
+    pop bc
+    inc e
+    djnz .cell
+    pop de
+    pop bc
+    inc d
+    ld a,d
+    cp b
+    jr c,.row
+    ; its attributes: C a row, B rows, from 0x5800 + its first column
+    ld a,32
+    sub c
+    srl a
+    ld e,a
+    ld d,0x58               ;@scr 1
+.arow:
+    push bc
+    push de
+    ld b,0
+    ldir
+    pop de
+    ex de,hl
+    ld bc,32
+    add hl,bc
+    ex de,hl
+    pop bc
+    djnz .arow
+    ld hl,0x5000            ;@scr 2
+    ld de,0x5001            ;@scr 2
+    ld bc,2047
+    ld (hl),0
+    ldir
+    ret
+
 ;@@ zx_ula_kempston
 ; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
 zx_ula_kempston:

@@ -124,6 +124,18 @@ def icon_honey(c='Y'):
             ".YYYYYY.",
             "..YYYY.."]
     return [list(r.replace('Y', c)) for r in rows]
+# the sword found under a hero's bones (mynos-4zav.72): a bronze blade,
+# point up, its hilt and pommel, one tile
+def icon_sword(c='Y'):
+    rows = ["...Y....",
+            "...Y....",
+            "...Y....",
+            "...Y....",
+            "...Y....",
+            ".YYYYY..",
+            "...Y....",
+            "..YYY..."]
+    return [list(r.replace('Y', c)) for r in rows]
 def main():
     shell = '\n'.join(['block shell inset 3'] + SHELL + ['', 'block altar_sea inset 1'] + sea_altar() + ['']) + '\n'
     seals = '\n'.join(sum([['block seal_%d face ashlar left' % k] + seal_panel(k) + [''] for k in range(4)], [])) + '\n'
@@ -151,7 +163,7 @@ def main():
     else:
         s = s.rstrip('\n') + '\n\n' + obj
     open(p, 'w').write(s)
-    icons = [icon_tablet(k) for k in range(4)] + [icon_honey()]
+    icons = [icon_tablet(k) for k in range(4)] + [icon_honey(), icon_sword()]
     with open(os.path.join(kn, 'seals.txt'), 'w') as f:
         for y in range(8): f.write(' '.join(''.join(ic[y]) for ic in icons) + '\n')
 main()
