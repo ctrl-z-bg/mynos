@@ -502,11 +502,58 @@ proc labyrinth() bank 0:
     let steps: u8 = path_n // 3
     if steps == 0: steps = 1
     fresco_room[0] = md[steps]
-    for k in 1 .. FRESCOES: fresco_room[k] = 255
-    for k in 1 .. FRESCOES:
-        let o: u8 = rand(NR)
-        while o == ENTRANCE or o == lair or has_fresco(o): o = (o + 1) & 127
-        fresco_room[k] = o
+    # (the others: each a room at random, rand(NR), or the next one on that
+    # is not the entrance, his chamber or a fresco's already. In assembly:
+    # bank 0 full)
+    asm:
+        ld hl,{&fresco_room} + 1
+        ld b,{FRESCOES} - 1
+        .f0:
+        ld (hl),255
+        inc hl
+        djnz .f0
+        ld b,1                  ; (B: k)
+        .fk:
+        push bc
+        call rt_rand
+        and {NR} - 1
+        ld c,a                  ; (C: o)
+        .fw:
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.fn
+        ld hl,{&lair}
+        cp (hl)
+        jr z,.fn
+        ld hl,{&fresco_room}
+        ld b,{FRESCOES}
+        .fs:
+        cp (hl)
+        jr z,.fn
+        inc hl
+        djnz .fs
+        ld e,c                  ; (o, kept through k's pop)
+        pop bc
+        ld hl,{&fresco_room}
+        ld a,l
+        add a,b
+        ld l,a
+        jr nc,.fo
+        inc h
+        .fo:
+        ld (hl),e
+        inc b
+        ld a,b
+        cp {FRESCOES}
+        jr c,.fk
+        jr .fd
+        .fn:
+        ld a,c
+        inc a
+        and {NR} - 1
+        ld c,a
+        jr .fw
+        .fd:
     gates()
     # the dancing floor: the middle gate's lever room; its order the seed's
     # (a permutation, base / 4 % 24); no bull fresco there (moved on)

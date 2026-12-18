@@ -1788,7 +1788,10 @@ proc new_game() bank 0:
         ld (hl),0
         inc hl
         djnz .sz
-    text center 22, "DAEDALUS IS AT WORK..."  # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making)
+    # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making;
+    # after a win, a harder one: mynos-1f64)
+    if harder != 0: text center 22, "DAEDALUS DIGS DEEPER..."
+    else: text center 22, "DAEDALUS IS AT WORK..."
     labyrinth()
     spool = dist[ENTRANCE] + 1 + ROAM
 
