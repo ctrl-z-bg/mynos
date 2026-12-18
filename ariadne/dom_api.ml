@@ -2133,6 +2133,13 @@ let rec call_ t op (args : string list) : string list =
   | "layoutStamp", [] -> [ t.layout_stamp () ]
   | "viewport", [] ->
     let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
+  (* (the scroll position read: scrolled, the tree laid out first, scroll
+     anchoring's adjustment made: CSS Scroll Anchoring 1's suppression
+     window ends before a read of it) *)
+  | "viewport", [ "scroll" ] ->
+    let _, sy, _, _ = t.geometry.viewport () in
+    if sy > 0 then ignore (t.geometry.page_height ());
+    let sx, sy, w, h = t.geometry.viewport () in List.map string_of_int [ sx; sy; w; h ]
   | "screenInfo", [] -> let sw, sh, ow, oh = Atomic.get window_info in List.map string_of_int [ sw; sh; ow; oh ]
   | "offsetParent", [ n ] -> opt (t.geometry.offset_parent (node t n))
   | "computed", n :: prop :: pseudo ->

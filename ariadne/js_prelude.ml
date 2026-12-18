@@ -875,8 +875,10 @@ let source = {js|
   function laidBoxOf(el) { const b = boxOf(el); return b && b.length > 8 ? b.slice(8, 12).concat(b.slice(4, 8)) : b; }
   // the scroll and the window's size (no layout); the page's height only
   // when asked (it needs one)
-  function view() {
-    const v = D("viewport").map(Number);
+  // ([scroll]: the scroll position read: laid out first if the tree
+  // changed, scroll anchoring's adjustment in it)
+  function view(scroll) {
+    const v = (scroll ? D("viewport", "scroll") : D("viewport")).map(Number);
     return { sx: v[0], sy: v[1], w: v[2], h: v[3], get ph() { return Number(D("pageHeight")[0]); } };
   }
   // ---- Geometry Interfaces (points, rectangles, quads, 4x4 matrices) ----
@@ -2596,7 +2598,7 @@ let source = {js|
       const i = D("scrollInfo", this[$h]); return i.length ? Number(i[3]) : this.clientHeight;
     }
     get scrollTop() {
-      if (this === g.document.documentElement || this === g.document.body) return view().sy;
+      if (this === g.document.documentElement || this === g.document.body) return view(true).sy;
       const i = D("scrollInfo", this[$h]); return i.length ? Number(i[1]) : 0;
     }
     set scrollTop(v) {
@@ -2604,7 +2606,7 @@ let source = {js|
       elementScroll(this, null, +v);
     }
     get scrollLeft() {
-      if (this === g.document.documentElement || this === g.document.body) return view().sx;
+      if (this === g.document.documentElement || this === g.document.body) return view(true).sx;
       const i = D("scrollInfo", this[$h]); return i.length ? Number(i[0]) : 0;
     }
     set scrollLeft(v) {
@@ -16440,7 +16442,7 @@ let source = {js|
   for (const [k, f] of [["innerWidth", v => v.w], ["innerHeight", v => v.h], ["outerWidth", v => screenInfo()[2] || v.w],
                         ["outerHeight", v => screenInfo()[3] || v.h], ["scrollX", v => v.sx], ["scrollY", v => v.sy],
                         ["pageXOffset", v => v.sx], ["pageYOffset", v => v.sy]])
-    Object.defineProperty(g, k, { get: () => f(view()), configurable: true });
+    Object.defineProperty(g, k, { get: () => f(view(k.startsWith("scroll") || k.startsWith("page"))), configurable: true });
   // getComputedStyle: the cascade's computed values (the browser's)
   g.getComputedStyle = function (el, pseudo) {
     if (!isElementObject(el)) throw new TypeError("getComputedStyle: not an Element");

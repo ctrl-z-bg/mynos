@@ -6559,3 +6559,265 @@ let text_spans (page : page) (node : Dom.node) s e =
         let x0 = h.hx + at (max s t.tstart) and x1 = h.hx + at (min e t.tend) in
         if x1 > x0 then (x0, h.hy, x1 - x0, h.hh) :: acc else acc
       | _ -> acc) [] page.frags
+
+(* ---- scroll anchoring (CSS Scroll Anchoring 1): a scrolling box keeps
+   what is seen in place when content above it changes size (pictures,
+   ads, content loaded late): after a layout, its scroll position moved
+   by as much as its anchor node moved. The viewport's for now; its
+   state by document, the window's layouts and the scripts' alike (the
+   same layouts: a second of the same tree finds the anchor where the
+   first left it, no adjustment twice) ---- *)
+(* a scrolling box's anchor: its node, its box's top in the box's content
+   (the viewport's: the page's), where its box was in the layout's boxes;
+   the scroll position it is for *)
+type anchor_box = { mutable anode : Dom.node option; mutable atop : int; mutable aidx : int; mutable aat : int }
+type anchoring = {
+  mutable apage : page option;           (* the last layout *)
+  mutable astyles : Style.styles option; (* ... its styles *)
+  aboxes : (int, anchor_box) Hashtbl.t;  (* by scrolling box: its element's id, 0 the viewport *)
+}
+let anchorings : (int, anchoring) Hashtbl.t = Hashtbl.create 8
+let anchor_lock = Mutex.create ()
+let anchor_forget (doc : Dom.node) = Mutex.protect anchor_lock (fun () -> Hashtbl.remove anchorings doc.id)
+
+exception Anchor_found of Dom.node * int * int
+
+let overflow_anchor_none (st : Style.t) =
+  match List.assoc_opt "overflow-anchor" st.extra with Some v -> Style.idents v = [ "none" ] | None -> false
+
+(* the anchor node selection algorithm (§2.1): the first node, in tree
+   order, fully visible in the viewport, inside those partly visible; a
+   partly visible one with none such inside it, itself. Not a non-atomic
+   inline (its text instead), nor in an excluded subtree (display: none,
+   position: fixed or sticky, overflow-anchor: none); a scroll container
+   not entered (its own scrolling box's). [top], [bottom], [left], [right]:
+   the optimal viewing region, the viewport as scrolled. The node, its
+   box's top, and where its box is in the layout (hits, else frags: a
+   place to look for it first in the next) *)
+let anchor_select page styles (root : Dom.node) ~top ~bottom ~left ~right =
+  let blk = Hashtbl.create (max 16 (Array.length page.hits)) in
+  Array.iteri (fun i h -> Hashtbl.replace blk h.hnode.Dom.id ({ rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh }, i)) page.hits;
+  (* (the inline boxes in view alone, once asked for: a page's words may
+     be tens of thousands, the anchor most often a block) *)
+  let inl = lazy (
+    let txt = Hashtbl.create 64 and atom = Hashtbl.create 16 in
+    let add t id r i = Hashtbl.replace t id (match Hashtbl.find_opt t id with Some (u, j) -> (union u r, j) | None -> (r, i)) in
+    Array.iteri (fun i h ->
+        if h.hy + h.hh > top && h.hy < bottom then begin
+          let r = { rx = h.hx; ry = h.hy; rw = h.hw; rh = h.hh } in
+          match h.htext with
+          | Some t -> add txt t.tnode.Dom.id r i
+          | None -> if not (Hashtbl.mem blk h.hnode.Dom.id) then add atom h.hnode.Dom.id r i
+        end) page.frags;
+    (txt, atom)) in
+  let scrollers = Hashtbl.create 8 in
+  List.iter (fun (id, _) -> Hashtbl.replace scrollers id ()) page.scrollers;
+  let partly = Hashtbl.create 16 in
+  let full r = r.ry >= top && r.ry + r.rh <= bottom && r.rx >= left && r.rx + r.rw <= right in
+  let clipped r = r.ry + r.rh <= top || r.ry >= bottom || r.rx + r.rw <= left || r.rx >= right in
+  (* (an absolutely positioned box whose containing block is outside the
+     scrolling box: excluded, §2.1) *)
+  let contained (x : Dom.node) =
+    (match root.kind with Dom.Document _ -> true | _ -> false)
+    || (let rec up (p : Dom.node option) = match p with
+        | None -> false
+        | Some p -> (match Style.get styles p with Some st when st.position <> Style.Static -> true | _ -> p != root && up (Nodes.flat_parent p)) in
+        up (Nodes.flat_parent x)) in
+  let enter (n : Dom.node) =
+    if n == root then true else
+    match n.kind with
+    | Dom.Text _ ->
+      (match Hashtbl.find_opt (fst (Lazy.force inl)) n.id with
+       | Some (r, i) when not (clipped r) && r.rw > 0 && r.rh > 0 -> raise (Anchor_found (n, r.ry, i))
+       | _ -> false)
+    | Dom.Element _ ->
+      (match Style.get styles n with
+       | Some st when st.display = Style.None_ || st.position = Style.Fixed || st.position = Style.Sticky
+                      || overflow_anchor_none st || (st.position = Style.Absolute && not (contained n)) -> false
+       | _ ->
+         match (match Hashtbl.find_opt blk n.id with Some b -> Some b | None -> Hashtbl.find_opt (snd (Lazy.force inl)) n.id) with
+         (* (no box of its own: an inline's, display: contents: its
+            children's; or an atomic inline out of view. One of no area
+            is not seen (as browsers): what overflows it, its children) *)
+         | None -> true
+         | Some (r, _) when r.rw <= 0 || r.rh <= 0 -> true
+         | Some (r, _) when clipped r -> false
+         | Some (r, i) when full r || Hashtbl.mem scrollers n.id -> raise (Anchor_found (n, r.ry, i))
+         | Some (r, i) -> Hashtbl.replace partly n.id (r.ry, i); true)
+    | _ -> true in
+  let leave (n : Dom.node) =
+    match Hashtbl.find_opt partly n.id with Some (y, i) -> raise (Anchor_found (n, y, i)) | None -> () in
+  try Nodes.flat_walk ~enter ~leave root; None with Anchor_found (n, y, i) -> Some (n, y, i)
+
+(* the index of an entry of [a] for which [f] holds, the nearest to
+   [hint] first (a layout's boxes are in nearly the same order as the
+   last's) *)
+let find_near a hint f =
+  let n = Array.length a in
+  let hint = max 0 (min (n - 1) hint) in
+  let rec go d =
+    let i = hint + d and j = hint - d in
+    if i >= n && j < 0 then None
+    else if i < n && f a.(i) then Some i
+    else if d > 0 && j >= 0 && f a.(j) then Some j
+    else go (d + 1) in
+  if n = 0 then None else go 0
+
+(* where a node's box is in a layout: its top (an element's block box,
+   else its atomic inline box's; a text node's first line), and its index
+   there; [hint]: where to look first *)
+let anchor_top page (n : Dom.node) ~hint =
+  let run a i same y_of =
+    (* (a node's boxes side by side: the topmost, from the first) *)
+    let i0 = ref i in
+    while !i0 > 0 && same a.(!i0 - 1) do decr i0 done;
+    let y = ref max_int and k = ref !i0 in
+    while !k < Array.length a && same a.(!k) do y := min !y (y_of a.(!k)); incr k done;
+    Some (!y, !i0) in
+  match n.kind with
+  | Dom.Text _ ->
+    let same h = match h.htext with Some t -> t.tnode == n | None -> false in
+    (match find_near page.frags hint same with Some i -> run page.frags i same (fun h -> h.hy) | None -> None)
+  | _ ->
+    match find_near page.hits hint (fun h -> h.hnode == n) with
+    | Some i -> Some (page.hits.(i).hy, i)
+    | None ->
+      let same h = h.hnode == n && h.htext = None in
+      match find_near page.frags hint same with Some i -> run page.frags i same (fun h -> h.hy) | None -> None
+
+(* the suppression triggers (§2.2.2): a change of the box properties of an
+   element from the anchor up, or anywhere an element made or no longer
+   absolutely positioned (the elements restyled alone, if the styles say
+   which: Style.styles' touched) *)
+let anchor_suppressed (was : Style.styles) (now : Style.styles) (n : Dom.node) =
+  was != now && begin
+    let box (st : Style.t) = (st.position, st.inset, st.margin, st.padding, st.width, st.height,
+                              st.min_width, st.max_width, st.min_height, st.max_height, st.tfm,
+                              List.filter (fun (k, _) -> k = "translate" || k = "rotate" || k = "scale") st.extra) in
+    let differ a b = a != b && (try box a <> box b with Invalid_argument _ -> false) in
+    let rec path (x : Dom.node) =
+      (match Style.get was x, Style.get now x with
+       | Some a, Some b -> differ a b
+       | _ -> false)
+      || (match Nodes.flat_parent x with Some p -> path p | None -> false) in
+    let out (st : Style.t) = st.position = Style.Absolute || st.position = Style.Fixed in
+    let moved id (b : Style.t) = match Hashtbl.find_opt was.table id with
+      | Some a -> a != b && out a <> out b
+      | None -> false in
+    path (match n.kind with Dom.Text _ -> Option.value (Nodes.flat_parent n) ~default:n | _ -> n)
+    || (match now.touched with
+        | Some (g, nodes) when g = was.gen ->
+          List.exists (fun (x : Dom.node) -> match Style.get now x with Some b -> moved x.id b | None -> false) nodes
+        | _ ->
+          try Hashtbl.iter (fun id b -> if moved id b then raise Exit) now.table; false with Exit -> true)
+  end
+
+let rec anchor_connected (doc : Dom.node) (n : Dom.node) =
+  n == doc || (match Nodes.flat_parent n with Some p -> anchor_connected doc p
+                                            | None -> (match n.parent with Some p -> anchor_connected doc p | None -> false))
+
+(* the priority candidate (§2.1): the focused element, if text editable (a
+   text field, a textarea, mutable; an editing host), in the scrolling box,
+   seen there and in no excluded subtree; its top and index *)
+let anchor_priority page styles (root : Dom.node) ~top ~bottom ~left ~right =
+  let doc = match Dom.node_document root with Some d -> d | None -> root in
+  match Hashtbl.find_opt Nodes.focused doc.Dom.id with
+  | None -> None
+  | Some f ->
+    let editable = match Forms.kind f with
+      | Forms.Field _ | Forms.Area -> not (Forms.disabled f) && Dom.attr f "readonly" = None
+      | _ -> (match Dom.attr f "contenteditable" with Some v -> String.lowercase_ascii v <> "false" | None -> false) in
+    let excluded (x : Dom.node) = match Style.get styles x with
+      | Some st -> st.display = Style.None_ || st.position = Style.Fixed || st.position = Style.Sticky || overflow_anchor_none st
+      | None -> false in
+    let rec viable (x : Dom.node) = x == root || (not (excluded x) && match Nodes.flat_parent x, x.parent with
+        | Some p, _ | None, Some p -> viable p
+        | None, None -> false) in
+    if f == root || not editable || not (viable f) then None
+    else
+      let a = page.hits in
+      let rec last i = if i < 0 then None else if a.(i).hnode == f then Some i else last (i - 1) in
+      match last (Array.length a - 1) with
+      | Some i ->
+        let h = a.(i) in
+        if h.hy + h.hh <= top || h.hy >= bottom || h.hx + h.hw <= left || h.hx >= right then None
+        else Some (f, h.hy, i)
+      | None -> None
+
+(* one scrolling box's adjustment (§2.2): its anchor (kept, if chosen at
+   this scroll position, else chosen in the layout before, §2.1.1), found
+   in the new layout; [sy]: its scroll position; [prev_c], [now_c]: what
+   turns a box's top in each layout into its place in the scrolling box's
+   content (the viewport's: 0, the page's coordinates); [region]: the box
+   as it is scrolled now, in the layout before; [most]: its scroll
+   position's highest. Its scroll position after *)
+let anchor_box b ~root ~prev ~was ~page ~styles ~sy ~prev_c ~now_c ~region:(top, bottom, left, right) ~most =
+  let none () = b.anode <- None; sy in
+  let chosen = match b.anode with
+    | Some n when b.aat = sy && anchor_connected root n -> Some (n, b.atop, b.aidx)
+    | _ ->
+      let c = match anchor_priority prev was root ~top ~bottom ~left ~right with
+        | Some c -> Some c
+        | None -> anchor_select prev was root ~top ~bottom ~left ~right in
+      Option.map (fun (n, y, i) -> (n, y + prev_c, i)) c in
+  (* (one excluded since, its overflow-anchor: none, display: none...: no
+     anchor; the next, chosen anew) *)
+  let excluded_now (n : Dom.node) =
+    let rec up (x : Dom.node) =
+      x != root && ((match Style.get styles x with
+          | Some st -> st.display = Style.None_ || st.position = Style.Fixed || st.position = Style.Sticky || overflow_anchor_none st
+          | None -> false)
+        || (match Nodes.flat_parent x with Some p -> up p | None -> false)) in
+    up n in
+  match chosen with
+  | None -> none ()
+  | Some (n, _, _) when excluded_now n -> none ()
+  | Some (n, y0, hint) ->
+    match anchor_top page n ~hint with
+    | None -> none ()
+    | Some (y, _) when y + now_c <> y0 && anchor_suppressed was styles n -> none ()
+    | Some (y, i) ->
+      let y1 = y + now_c in
+      let sy' = if y1 = y0 then sy else max 0 (min most (sy + y1 - y0)) in
+      b.anode <- Some n; b.atop <- y1; b.aat <- sy'; b.aidx <- i; sy'
+
+(* a new layout of [doc] ([page], [styles]) and the viewport's scroll
+   position ([sx], [sy], [vw] x [vh]): the viewport's position after its
+   anchor's adjustment (§2.2), [sy] if none (not scrolled, no anchor, none
+   moved, suppressed, §2.2.2); and the scroll containers scrolled down
+   whose anchors moved: each with its new scroll position (left, top) *)
+let anchor_adjust ~(doc : Dom.node) page styles ~sx ~sy ~vw ~vh =
+  Mutex.protect anchor_lock (fun () ->
+      let a = match Hashtbl.find_opt anchorings doc.id with
+        | Some a -> a
+        | None -> let a = { apage = None; astyles = None; aboxes = Hashtbl.create 4 } in
+          Hashtbl.replace anchorings doc.id a; a in
+      match a.apage, a.astyles with
+      | Some p, _ when p == page -> (sy, [])
+      | Some prev, Some was ->
+        a.apage <- Some page; a.astyles <- Some styles;
+        let box id = match Hashtbl.find_opt a.aboxes id with
+          | Some b -> b
+          | None -> let b = { anode = None; atop = 0; aidx = 0; aat = 0 } in Hashtbl.replace a.aboxes id b; b in
+        let opted_out (n : Dom.node) = match Style.get styles n with Some st -> overflow_anchor_none st | None -> false in
+        (* the viewport's (§2.1: not scrolled, none; the root's
+           overflow-anchor: none, none) *)
+        let vy =
+          if sy <= 0 || (match Nodes.document_element doc with Some r -> opted_out r | None -> false)
+          then ((box 0).anode <- None; sy)
+          else anchor_box (box 0) ~root:doc ~prev ~was ~page ~styles ~sy ~prev_c:0 ~now_c:0
+              ~region:(sy, sy + vh, sx, sx + vw) ~most:(max 0 (page.height - vh)) in
+        (* each scroll container's, scrolled down in the layout before and
+           now (its content laid out moved up by its offset) *)
+        let moved = List.filter_map (fun (id, (sc : scroller)) ->
+            match List.assoc_opt id prev.scrollers with
+            | Some (pc : scroller) when sc.sys && sc.stop > 0 && not (opted_out sc.snode) ->
+              let region_top = sc.stop + pc.spy - pc.stop in
+              let y' = anchor_box (box id) ~root:sc.snode ~prev ~was ~page ~styles ~sy:sc.stop
+                  ~prev_c:(pc.stop - pc.spy) ~now_c:(sc.stop - sc.spy)
+                  ~region:(region_top, region_top + pc.sph, pc.spx, pc.spx + pc.spw)
+                  ~most:(max 0 (sc.sext_h - sc.sph)) in
+              if y' <> sc.stop then Some (sc.snode, sc.sleft, y') else None
+            | _ -> (match Hashtbl.find_opt a.aboxes id with Some b -> b.anode <- None | None -> ()); None) page.scrollers in
+        (vy, moved)
+      | _ -> a.apage <- Some page; a.astyles <- Some styles; (sy, []))
