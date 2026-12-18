@@ -110,6 +110,8 @@ const NEAR = 40                          # the closest they come (the Minotaur's
 const FULL = 96                          # the health: 5 horns
 const OPEN = 45                          # steps he staggers after a parry, open where it left him
 const TIMELY = 16                        # a parry stops a blow only this many steps after it was raised
+const PARRY_B = 2                        # what a parried fist or kick costs Theseus (his blows wound 8 to 12)
+const PARRY_C = 3                        # a parried charge
 const FAR = 96                          # the distance he charges from (backing off to it)
 const MFAR = 208                         # the farthest he goes (his frame on the screen)
 const MIRROR = 240                       # a leap's landing: the places u mirrored, MIRROR - u (poses.zt's M_BACKN)
@@ -707,6 +709,12 @@ actor Beast bank 4:
             # reach (58 at least): a charge, met from further, carries on in
             if fighter.u >= 24: fighter.u -= 8
             u = min(u, fighter.u + NEAR + 16)
+            # a parry still tires him (the owner's, 2026-12-18): a little,
+            # a parried charge a little more; never his last (his own
+            # parries, Asterion's, free)
+            let c: u8 = PARRY_C if blow == MID else PARRY_B
+            fighter.hp = fighter.hp - c if fighter.hp > c else 1
+            bars()
             st = S_STUN
             t = OPENS[wise]
             play(M_STAG_A, M_STAG_N, 4, true)

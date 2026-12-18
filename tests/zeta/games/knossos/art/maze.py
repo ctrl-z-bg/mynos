@@ -47,6 +47,7 @@ class Maze:
     def __init__(self, base, lair_at=255):
         self.base = base
         self.pool = 255                     # (none while the rooms are furnished for the labryses)
+        self.store = self.tablet = self.shell = 255
         g = Rng(); g.seed(base)
         cell = [0] * NR
         dist = [UNSEEN] * NR
@@ -174,10 +175,21 @@ class Maze:
         self.crown_k = base % 3
         # the pool (labyrinth.zt's): the room farthest from all chosen, a
         # plain one; the ring's section and cell the seed's
-        self.pool, pb = 255, 0
-        for r in range(NR):
-            if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= pb and not self.gated(r) and r not in self.frescoes and r != a and r != self.idol:
-                pb, self.pool = md[r], r
+        # then the storeroom, the tablet's room, the shell's (mynos-4zav.71):
+        # each the same way, chosen in turn (plain)
+        def plain():
+            nonlocal md
+            best, pb = 255, 0
+            for r in range(NR):
+                if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= pb and not self.gated(r) and r not in self.frescoes and r != a and r != self.idol:
+                    pb, best = md[r], r
+            if best != 255: md = [min(md[r], self.apart(r, best)) for r in range(NR)]
+            return best
+        self.pool = plain()
+        self.store = plain()
+        self.tablet = plain()
+        self.shell = plain()
+        self.honey_k = (base >> 12) & 3
         self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 10) % 5
         self.foe = (base >> 4) & 3
     # the gates (mynos-4zav.25, labyrinth.zt's): NLOCKS doors on the way in,
@@ -282,6 +294,10 @@ class Maze:
     def furnish(self, r):
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
         if r in (self.lair, ENTRANCE): return [], None
+        if r == self.store:                 # (its four jars along the north wall alone, their seals painted above them)
+            return [(x, 1, 0, 20) for x in (1, 2, 4, 5)], None
+        if r == self.shell:                 # (Daedalus's shell alone)
+            return [(2, 2, 0, 33)], None
         if r == self.pool:                  # (its water, the middle 3 x 3 but its back and front corners; the altar in the far corner)
             return [(x, y, 0, 0) for y in range(2, 5) for x in range(2, 5) if x != y or x == 3] + [(1, 1, 0, 22)], None
         if r == self.dance:                 # (its tiles and dancers alone)
@@ -409,4 +425,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y))
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y), 'store', m.store, 'honey jar', m.honey_k, 'tablet', m.tablet, 'shell', m.shell)

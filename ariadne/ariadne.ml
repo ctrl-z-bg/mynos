@@ -2039,6 +2039,11 @@ let selection_bg = 0xB4D5FE
 (* a frame's file input asked for its picker (its scripts' activation):
    the window opens it *)
 let frame_picker_asked : (Dom.node * Scripts.session) option ref = ref None
+(* a frame's script focused an element (None: blurred), told a control's
+   problem (reportValidity()): the window's text control with the keys,
+   its bubble *)
+let frame_focus_asked : (Scripts.session * Dom.node option) option ref = ref None
+let frame_invalid_asked : (Dom.node * string) option ref = ref None
 (* a page's drag and drop (the prelude's): under way ("D" told back by a
    pointer's event), just ended by a release ("d"): the window's text
    selection and click left alone *)
@@ -3133,9 +3138,12 @@ let rec frames_tick ?top l =
         (match c.session with
          | Some cs ->
            (match cs.Scripts.dom.focus_request with
-            | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs;
+            | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs; frame_focus_asked := Some (cs, Some n);
               if debug then trace "focus in a frame (%s): %s, the keys go there" c.response.url (Dom.name n)
-            | Some None -> cs.dom.focus_request <- None
+            | Some None -> cs.dom.focus_request <- None; frame_focus_asked := Some (cs, None)
+            | None -> ());
+           (match cs.Scripts.dom.invalid_report with
+            | Some (n, m) -> cs.dom.invalid_report <- None; if m <> "" then frame_invalid_asked := Some (n, m)
             | None -> ());
            (match cs.Scripts.dom.picker_request with
             | Some n -> cs.dom.picker_request <- None; frame_picker_asked := Some (n, cs)
@@ -4017,7 +4025,7 @@ let control_state focus (n : Dom.node) =
 (* where a page's controls show other than in the frame kept, in the page;
    None: not told so (one in a transformed group; [refocused]: the text
    control with the keys, or its caret, another, in a frame's page) *)
-let controls_damage ~refocused ~focus (items : Layout.item array) =
+let controls_damage ~refocused ~focus ~(doc : Dom.node) (items : Layout.item array) =
   let rects = ref [] and whole = ref false and seen = Hashtbl.create 8 in
   let rec go grouped items = Array.iter (fun (it : Layout.item) -> match it with
       | Control { x; y; w; h; node; pt; pb; _ } ->
@@ -4029,7 +4037,10 @@ let controls_damage ~refocused ~focus (items : Layout.item array) =
       | Group g -> go true g.items
       | _ -> ()) items in
   go false items;
-  let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id | None -> true in
+  (* (one of another document's, the page's or a frame's: not this one's to
+     paint) *)
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id || root n != doc | None -> true in
   if !whole || (refocused && not (here !focus_kept && here focus)) then None else Some !rects
 (* (Gui.run ~clear:false, Gui.scroll ~fill:false: the window's frames
    draw all of it, the page's box but when kept. A frame that shows the
@@ -4306,8 +4317,9 @@ let window first =
   (* a form sent: by a button, or by Enter in a field (with the form's
      first submit button) *)
   (* an event for the page's scripts: whether its default action stays *)
+  (* (the page whose document holds it: the shown page's, or a frame's) *)
   let event ?at node typ =
-    match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
+    match (page_of_node !cur.shown node).session with Some s -> Scripts.event ?at s node typ | None -> true in
   (* ---- a file input's picker (Gui's file picker, a modal panel over the
      window): the input it is for and that page's scripts; its answer,
      given to the page in a frame that has its tree. The page has no
@@ -4341,9 +4353,12 @@ let window first =
           | Gui.Cancelled -> ignore (Scripts.event s node "cancel"))
     | None -> files () in
   let read_chosen path = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
+  (* (its form's page: the shown page, or a frame's, whose frame it then
+     navigates, as the form's target says) *)
   let submit ?submitter node =
     let st = !cur in
-    match st.shown.session, Forms.form_of node with
+    let l = page_of_node st.shown node in
+    match l.session, Forms.form_of node with
     | Some s, Some _ ->
       (* the page's scripts: the HTML Standard's submission (its events, its
          entry list, its encodings); Enter in a field: implicit submission *)
@@ -4365,10 +4380,13 @@ let window first =
           | Forms.Field _ | Forms.Area -> st.focus <- Some n
           | _ -> st.focus <- None);
          st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
+       | None when List.mem "forms" l.sandbox -> trace "a form in a sandboxed document not sent (no allow-forms)"
        | None ->
          let boundary = "----AriadneFormBoundary" ^ String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
-         navigate_to ~tab:st (form_target ?submitter form st.shown.doc)
-           (nav_of (Forms.submit ~base:st.shown.base ?submitter ~read:read_chosen ~boundary form)))
+         let nav = nav_of (Forms.submit ~base:l.base ?submitter ~read:read_chosen ~boundary form) in
+         (match l.up with
+          | Some f -> navigate_to ~frame:f (form_target ?submitter form l.doc) nav
+          | None -> navigate_to ~tab:st (form_target ?submitter form l.doc) nav))
     | _, None -> () in
   let view_h = ref 600 in
   let held_keys = ref [] and held_released = ref [] in
@@ -5242,7 +5260,7 @@ let window first =
          (* each edit as the user's (Input Events 2): beforeinput, which
             may cancel it; the value changed; input *)
          let edit input_type data f =
-           let session = !cur.shown.session in
+           let session = (page_of_node !cur.shown node).session in
            let ask before = match session with
              | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
            if not read_only then begin
@@ -6512,7 +6530,7 @@ let window first =
              (* what changed: the page's items; the frames whose page,
                 place or scroll did, the frames gone *)
              let rects = match Layout.damage old page,
-                               controls_damage ~refocused:(List.nth k 14 != List.nth key 14) ~focus:st.focus page.items with
+                               controls_damage ~refocused:(List.nth k 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
                | None, _ | _, None -> None
                | Some r, Some controls ->
                  let r = r @ controls in
@@ -6520,10 +6538,14 @@ let window first =
                  (* (the scroll containers' bars that moved, came or went) *)
                  let r = r @ List.filter_map clip_box
                            (bar_changes (bars_of page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h)) !inner_bars) in
+                 (* (and those whose controls show other: a field typed in,
+                    its caret moved, the tree as it was) *)
+                 let refocused = List.nth k 14 != List.nth key 14 in
                  let fr = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
                      match Hashtbl.find_opt before id with
-                     | Some (a0, b0, a1, b1, _, _, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
-                                                                          && ox' = cox && oy' = coy && p0 == cp0 && sc' = sc -> acc
+                     | Some (a0, b0, a1, b1, _, c, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
+                                                                          && ox' = cox && oy' = coy && p0 == cp0 && sc' = sc
+                                                                          && controls_damage ~refocused ~focus:st.focus ~doc:c.doc cp0.items = Some [] -> acc
                      | _ -> (match clip_box (x0, y0, x1 - x0, y1 - y0) with Some b -> b :: acc | None -> acc)) frames_prepared [] in
                  let gone = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, _, _, _, _) acc ->
                      if Hashtbl.mem frames_prepared id then acc
@@ -6812,11 +6834,10 @@ incr frames_painted;
       (* the form control under the pointer: the element there or its
          nearest ancestor drawn as a control there (an overlay over a
          control: not it) *)
-      let control_at mx my =
-        match hit_at mx my with
+      let control_in (page : Layout.page) hit px py =
+        match hit with
         | None -> None
         | Some n ->
-          let px = mx - page_x and py = my - !top_ref in
           (* (within a group, a transformed or rounded box's: the point
              where its matrix's inverse puts it) *)
           let rec controls items fx fy acc = Array.fold_left (fun acc (it : Layout.item) ->
@@ -6834,6 +6855,16 @@ incr frames_painted;
           let here = controls page.items (float px) (float py) [] in
           if here = [] then None
           else Option.map (fun c -> List.assq c here) (flat_ancestor (fun a -> List.mem_assq a here) n) in
+      (* (over a frame: its page's control, placed as the page's are, from
+         page_x and the top: a field's caret, a select's list, where they
+         are on the screen) *)
+      let control_at mx my =
+        match frame_at mx my with
+        | Some (_, _, _, _, _, _, cp, cox, coy) ->
+          let x = mx - cox and y = my - coy in
+          Option.map (fun (node, cx, cy, w, h, font) -> (node, cx + cox - page_x, cy + coy - !top_ref, w, h, font))
+            (control_in cp (Layout.element_at () cp ~x ~y) x y)
+        | None -> control_in page (hit_at mx my) (mx - page_x) (my - !top_ref) in
       (* the byte of a text control's value at a point of the window (out
          of it: the nearest), by its text as last painted *)
       let text_pos (node : Dom.node) (_, x, y, _, _, (font : Fonts.font)) mx my =
@@ -6959,6 +6990,12 @@ incr frames_painted;
       if drag_released then st.sel <- None;
       let frame_clicked =
         ui.Gui.clicked && not drag_released && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
+      (* (a submit button's activation, the element clicked's or its
+         ancestor's; whether the frame's click event left its default) *)
+      let rec submit_button (n : Dom.node) = match Forms.kind n with
+        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
+        | _ -> (match n.parent with Some p -> submit_button p | None -> None) in
+      let frame_allowed = ref true in
       (if frame_clicked && locked then
          let px, py = ui.Gui.press in
          match frame_at px py with
@@ -6975,31 +7012,15 @@ incr frames_painted;
                       HTML Standard's), its form submitted by the frame's
                       scripts (the submit event first: a consent dialog's
                       Decline and Accept, w3schools') *)
-                   (if ok then
-                      let rec button (n : Dom.node) = match Forms.kind n with
-                        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
-                        | _ -> (match n.parent with Some p -> button p | None -> None) in
-                      match button n with
-                      | Some b when Forms.form_of b <> None -> Scripts.submit_form s b
-                      | _ -> ());
+                   (if ok then Option.iter (fun b -> submit ~submitter:b b) (submit_button n));
                    ok
                  | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
              | None ->
                (* (no scripts: a submit button's activation, the frame's form
-                  sent, unless sandboxed without allow-forms) *)
-               (match Option.bind (Layout.element_at () cp ~x ~y) (fun n ->
-                    let rec button (n : Dom.node) = match Forms.kind n with
-                      | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
-                      | _ -> (match n.parent with Some p -> button p | None -> None) in
-                    button n) with
-                | Some b ->
-                  (match Forms.form_of b with
-                   | Some form when not (List.mem "forms" c.sandbox) ->
-                     navigate_to ~frame:f (form_target ~submitter:b form c.doc) (nav_of (Forms.submit ~base:c.base ~submitter:b form))
-                   | Some _ -> trace "a form in a sandboxed frame not sent (no allow-forms)"
-                   | None -> ())
-                | None -> if debug then trace "click in a frame: no scripts");
+                  validated and sent, unless sandboxed without allow-forms) *)
+               Option.iter (fun b -> submit ~submitter:b b) (Option.bind (Layout.element_at () cp ~x ~y) submit_button);
                true in
+           frame_allowed := allowed;
            let anchor x y = Option.bind (Layout.element_at () cp ~x ~y) anchor_of in
            (match anchor x y, anchor (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some a, Some a2 when allowed && a == a2 ->
@@ -7064,11 +7085,15 @@ incr frames_painted;
            st.focus <- Some n;
            Forms.select_range n ~anchor:(text_pos n geo px py) ~caret:(text_pos n geo ui.Gui.mx ui.Gui.my)
          | _ -> ());
+      (* (a control in a frame's page: as the page's, its events to the
+         frame's scripts; a submit button's activation, the frame's above) *)
       let control_clicked =
-        page_clicked && locked && (st.popup <> None
+        (page_clicked || frame_clicked) && locked && (st.popup <> None
                            || (let px, py = ui.Gui.press in control_at px py <> None)) in
-      (if control_clicked && allowed then begin
+      (if control_clicked && (if frame_clicked then !frame_allowed else allowed) then begin
          let px, py = ui.Gui.press in
+         (* (the page the control is in: its scripts, its document) *)
+         let owner n = page_of_node st.shown n in
          match st.popup with
          | Some (sel, _, _, _, _) ->
            (match popup_at px py with
@@ -7091,7 +7116,7 @@ incr frames_painted;
                else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
                  ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                else ("", 0.) in
-             (match st.shown.session with
+             (match (owner node).session with
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
@@ -7111,7 +7136,7 @@ incr frames_painted;
                    ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                  else ("", 0.)
                end in
-             (match st.shown.session with
+             (match (owner node).session with
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
@@ -7124,7 +7149,7 @@ incr frames_painted;
              st.focus <- Some node;
              (* (a page without scripts: the document's focus here too, where
                 Tab goes on from) *)
-             if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+             (let l = owner node in if l.session = None then Hashtbl.replace Nodes.focused l.doc.Dom.id node);
              (if ui.Gui.clicks >= 2 && a0 = c0 then begin
                 let v = Forms.text node in
                 let word i = i >= 0 && i < String.length v && (let ch = v.[i] in ch = '_' || Char.code ch >= 0x80
@@ -7141,19 +7166,19 @@ incr frames_painted;
                  activation behavior, before its listeners, the DOM Standard's
                  order; without, here) *)
               | Forms.Check | Forms.Radio ->
-                if st.shown.session = None then (Forms.toggle node; ignore (event node "change"));
+                if (owner node).session = None then (Forms.toggle node; ignore (event node "change"));
                 st.focus <- None
-              | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
+              | Forms.Button { submit = true; _ } -> st.focus <- None; if not frame_clicked then submit ~submitter:node node
               (* a reset button, a page without scripts (with: the
                  prelude's activation): its form's controls reset *)
               (* a file input, a page without scripts (with: its activation,
                  the prelude's): its picker *)
-              | Forms.Chooser when st.shown.session = None -> st.focus <- None; open_chooser node
-              | Forms.Button { reset = true; _ } when st.shown.session = None ->
+              | Forms.Chooser when (owner node).session = None -> st.focus <- None; open_chooser node
+              | Forms.Button { reset = true; _ } when (owner node).session = None ->
                 st.focus <- None;
                 Option.iter (fun f -> List.iter Forms.reset_control (Forms.controls f)) (Forms.form_of node)
               | Forms.Select ->
-                if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+                (let l = owner node in if l.session = None then Hashtbl.replace Nodes.focused l.doc.Dom.id node);
                 st.focus <- None; st.popup <- Some (node, x, y + h, w, font);
                 popup_mark := option_index node (Forms.selected node); popup_pointer := (ui.Gui.mx, ui.Gui.my)
               | _ -> ())
@@ -7280,6 +7305,24 @@ incr frames_painted;
                  s.dom.invalid_report <- None;
                  if m <> "" then t.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
                | None -> ());
+              (* (the shown page's frames': a text control focused there is
+                 the window's, its problem told under it) *)
+              if t == st then begin
+                (match !frame_focus_asked with
+                 | Some (fs, req) ->
+                   frame_focus_asked := None;
+                   let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+                   (match req, st.focus with
+                    | Some n, _ when owner_page st.shown (root n) <> None ->
+                      st.focus <- (match Forms.kind n with Forms.Field _ | Forms.Area -> Some n | _ -> None)
+                    | None, Some f when (match (page_of_node st.shown f).session with Some x -> x == fs | None -> false) ->
+                      st.focus <- None
+                    | _ -> ())
+                 | None -> ());
+                (match !frame_invalid_asked with
+                 | Some (n, m) -> frame_invalid_asked := None; st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
+                 | None -> ())
+              end;
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)
               (match s.dom.submit_request with
@@ -7381,10 +7424,16 @@ incr frames_painted;
        | Some (n, msg, until) when not full ->
          if Unix.gettimeofday () > until then st.bubble <- None
          else begin
-           let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
-           match node_box sp n with
+           (* (a frame's control: where its frame shows it) *)
+           let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+           let r = root n in
+           let at = match List.find_opt (fun (_, _, _, _, _, c, _, _, _) -> c.doc == r) !frames_drawn with
+             | Some (_, _, _, _, _, _, cp, cox, coy) -> Option.map (fun (x, y, w, h) -> (cox + x, coy + y, w, h)) (node_box cp n)
+             | None -> Option.map (fun (x, y, w, h) -> (page_x + x, !top_ref + y, w, h))
+                         (node_box (Layout.scrolled page ~sx:st.hscroll ~sy:!offset) n) in
+           match at with
            | Some (x, y, _, h) ->
-             let bx = max box_x (page_x + x) and by = !top_ref + y + h + 6 in
+             let bx = max box_x x and by = y + h + 6 in
              let bw = String.length msg * Gfx.char_w + 40 and bh = Gfx.char_h + 14 in
              let bx = min bx (box_x + box_w - 14 - bw) in
              Gfx.fill g (bx + 2) (by + 2) bw bh 0x8090A0;
