@@ -93,6 +93,13 @@ static int nfw, screen_at;
 static unsigned int firmware_list, bkgnd;
 static unsigned int lists[2], kernel_at, shown = 1;
 static volatile unsigned int * txp;
+/* the windows and the desktop as elements (mynos-6acg), bottom to top,
+   each like the firmware's screen element: unscaled, or scaled as it is
+   (its scaling words copied: the screen's ratio), with LBM of its own */
+#define HVS5_WINDOWS 16
+static struct vl_window wins[HVS5_WINDOWS];
+static unsigned int win_lbm[HVS5_WINDOWS];
+static int nwins;
 static int captures, capture_off;             /* capture_off: refused for good (logged once) */
 #define CAPTURE_AT    0xf00                   /* the capture's list: below the firmware's filter */
 #define CAPTURE_WORDS 0xf4
@@ -137,7 +144,9 @@ static void hvs5_layer(int i, const struct vl_picture * p, int sx, int sy, int s
 static void hvs5_commit(void);
 static void hvs5_release(void);
 static int hvs5_capture(unsigned long phys, int pitch);
-static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture };
+static int hvs5_windows(const struct vl_window * ws, int n);
+static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture,
+                                   0, hvs5_windows };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {
@@ -366,16 +375,102 @@ static int element(unsigned int at, int i, unsigned int lbm, struct layer * l)
   return n;
 }
 
-/* the layers, then the firmware's list (its screen with per-pixel alpha),
-   into the list not shown, which the HVS takes at the next frame (under mx) */
+/* the screen element's words (unscaled: 8; scaled: the firmware's) */
+static int screen_words(void) { return (fw[screen_at] & CTL0_UNITY) ? 8 : (int)CTL0_SIZE(fw[screen_at]); }
+
+/* the LBM a scaled window of w pixels needs (RGB, PPF: 16 bytes a pixel of
+   a line, 4 pixels a word, 128 bytes aligned) */
+static unsigned int win_lbm_need(int w) { return ((unsigned)w * 16 + 127) / 128 * 32; }
+
+/* window k's element at word at, as the screen's (its position and size
+   in the framebuffer's coordinates, scaled as the screen is); its length
+   (0: off the screen) */
+static int window_element(unsigned int at, int k)
+{
+  const struct vl_window * v = &wins[k];
+  const unsigned int * e = &fw[screen_at];
+  int x = v->x, y = v->y, w = v->w, h = v->h, n, i, dx, dy, dw, dh;
+  unsigned long a = v->phys;
+  if (x < 0) { a += (unsigned long)(-x) * 4; w += x; x = 0; }
+  if (y < 0) { a += (unsigned long)(-y) * (unsigned long)v->pitch; h += y; y = 0; }
+  if (x + w > FW) w = FW - x;
+  if (y + h > FH) h = FH - y;
+  if (w <= 0 || h <= 0) return 0;
+  dx = el_x + (int)((long long)x * el_w / FW); dy = el_y + (int)((long long)y * el_h / FH);
+  dw = el_x + (int)((long long)(x + w) * el_w / FW) - dx; dh = el_y + (int)((long long)(y + h) * el_h / FH) - dy;
+  if (e[0] & CTL0_UNITY) {
+    dl_wr(at + 1, (e[1] & ~0x0fff3fffu) | (unsigned)dy << 16 | (unsigned)dx);
+    dl_wr(at + 2, e[2]);
+    dl_wr(at + 3, (unsigned)h << 16 | (unsigned)w);
+    dl_wr(at + 4, 0xc0c0c0c0);
+    dl_wr(at + 5, BUS(a));
+    dl_wr(at + 6, e[6]);
+    dl_wr(at + 7, (unsigned)v->pitch & 0xffff);
+    dl_wr(at, (e[0] & ~(0x3fu << 24)) | CTL0_NEXT(8));
+    return 8;
+  }
+  n = (int)CTL0_SIZE(e[0]);
+  for (i = 1; i < n; i++) dl_wr(at + (unsigned)i, e[i]);
+  dl_wr(at + 1, (e[1] & ~0x0fff3fffu) | (unsigned)dy << 16 | (unsigned)dx);
+  dl_wr(at + 3, (e[3] & ~0x1fff1fffu) | (unsigned)dh << 16 | (unsigned)dw);
+  dl_wr(at + 4, (e[4] & ~0x1fff1fffu) | (unsigned)h << 16 | (unsigned)w);
+  dl_wr(at + 5, 0xc0c0c0c0);
+  dl_wr(at + 6, BUS(a));
+  dl_wr(at + 7, 0xc0c0c0c0);
+  dl_wr(at + 8, (e[8] & ~0xffffu) | ((unsigned)v->pitch & 0xffff));
+  dl_wr(at + 9, win_lbm[k]);
+  dl_wr(at, e[0]);
+  return n;
+}
+
+/* the windows (bottom to top) as elements from the next commit: within
+   the list's words and the LBM (a scaled screen's: above the layers'
+   slots, beside the firmware's); else -1, none taken */
+static int hvs5_windows(const struct vl_window * ws, int n)
+{
+  unsigned int words = 0, k, lbm[HVS5_WINDOWS], lo = VL_LAYERS * LBM_SLOT, fl = 0, fend = 0;
+  int scaled;
+  if (n < 0 || n > HVS5_WINDOWS || !ready) return -1;
+  scaled = !(fw[screen_at] & CTL0_UNITY);
+  if (scaled) { fl = fw[screen_at + 9]; fend = fl + win_lbm_need(FW); }
+  for (k = 0; k < (unsigned)n; k++) {
+    lbm[k] = 0;
+    if (!ws[k].phys) continue;
+    words += (unsigned)screen_words();
+    if (scaled) {
+      unsigned int need = win_lbm_need(ws[k].w);
+      if (lo < fl && lo + need > fl) lo = fend;      /* (past the firmware's) */
+      if (lo + need > LBM_WORDS) return -1;
+      lbm[k] = lo;
+      lo += need;
+    }
+  }
+  /* (the layers' elements, at most about 40 words each; the firmware's list) */
+  if (words + 40 * VL_LAYERS + (unsigned)nfw + 1 > LIST_WORDS) return -1;
+  pthread_mutex_lock(&mx);
+  for (k = 0; k < (unsigned)n; k++) { wins[k] = ws[k]; win_lbm[k] = lbm[k]; }
+  nwins = n;
+  pthread_mutex_unlock(&mx);
+  return 0;
+}
+
+/* the desktop and the windows (each its video layer above it), the
+   other layers, then the firmware's list (its screen with per-pixel
+   alpha), into the list not shown, which the HVS takes at the next frame
+   (under mx) */
 static void put_list(void)
 {
   unsigned int at, next;
-  int i;
+  int i, k, done[VL_LAYERS] = { 0 };
   next = lists[shown ^ 1];
   at = next;
+  for (k = 0; k < nwins; k++) {
+    if (wins[k].phys) at += (unsigned)window_element(at, k);
+    i = wins[k].video;
+    if (i >= 0 && i < VL_LAYERS && layers[i].on && !done[i]) { at += element(at, i, (unsigned)i * LBM_SLOT, &layers[i]); done[i] = 1; }
+  }
   for (i = 0; i < VL_LAYERS; i++)
-    if (layers[i].on) at += element(at, i, (unsigned)i * LBM_SLOT, &layers[i]);
+    if (layers[i].on && !done[i]) at += element(at, i, (unsigned)i * LBM_SLOT, &layers[i]);
   for (i = 0; i < nfw; i++) dl_wr(at + i, fw[i]);
   dl_wr(at + nfw, CTL0_END);
   __asm__ volatile ("dsb sy" : : : "memory");
@@ -507,6 +602,7 @@ static void hvs5_commit(void)
 static void hvs5_release(void)
 {
   int t;
+  nwins = 0;
   if (!ready) return;
   pthread_mutex_lock(&mx);
   pending = 0;
