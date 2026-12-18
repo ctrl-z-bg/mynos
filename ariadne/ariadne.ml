@@ -3562,6 +3562,8 @@ let bar_changes nw old =
   @ List.filter_map (fun b -> if List.exists (same b) nw then None else Some (r b)) old
 (* the frame whose scripts the pointer's last move went to, where in it *)
 let pointer_frame : (Scripts.session * int * int) option ref = ref None
+(* the page's iframe the pointer is over, as its scripts were told *)
+let pointer_iframe : Dom.node option ref = ref None
 let press_prevented = ref false
 let held_click : ((int * int) * (int * int) * int) option ref = ref None
 
@@ -5301,7 +5303,12 @@ let window first =
                Option.iter (fun (rs, t, cx, cy) -> ignore (Scripts.wheel ~late:true rs t ~x:cx ~y:cy ~dx:(wheel_dx d) ~dy:(wheel_dy d) ~mods:pmods))
                  (route x y)
              | `Move (x, y, bs) ->
-               let ins = inside x y in
+               (* (in the page's box, its frames included: over a frame
+                  the pointer has not left the page; it had, and the page
+                  heard its iframe left at once: Gmail's contact card, a
+                  frame, closed as the pointer went onto it,
+                  mynos-3a9g.143) *)
+               let ins = in_box x y in
                let r = route x y in
                (* (out of a frame it was in: that frame's last move, at no
                   element, its hover gone with mouseout and mouseleave, as
@@ -5314,19 +5321,24 @@ let window first =
                   if not fs.Scripts.closed then
                     dnd_told (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None, _ -> ());
+               (* (into one of the page's frames, with scripts or none: the
+                  page's hover on its iframe, the element it was over
+                  left; told once as it enters) *)
+               let iframe = if ins && not (inside x y) then
+                   (match frame_at x y with
+                    | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown -> Some f.felement
+                    | _ -> None)
+                 else None in
+               (match iframe, !pointer_iframe with
+                | Some e, Some e' when e == e' -> ()
+                | Some e, _ ->
+                  dnd_told (Scripts.pointer s ~kind:"move" (Some e) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
+                              ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
+                | None, _ -> ());
+               pointer_iframe := iframe;
                (match r with
                 | Some (rs, t, cx, cy) ->
-                  if rs != s then begin
-                    (* (into a frame: the page's hover on its iframe, the
-                       element it was over left) *)
-                    if Option.is_none !pointer_frame then
-                      (match frame_at x y with
-                       | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
-                         dnd_told (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
-                                   ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
-                       | _ -> ());
-                    pointer_frame := Some (rs, cx, cy)
-                  end;
+                  if rs != s then pointer_frame := Some (rs, cx, cy);
                   dnd_told (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
