@@ -2119,9 +2119,15 @@ static void compose_top(int x0, int y0, int x1, int y1)
 
 static void compose(int x0, int y0, int x1, int y1)
 {
+  static int emode_was;
   long long t = stats_us();
-  if (active && emode()) compose_top(x0, y0, x1, y1);
-  else compose_inner(x0, y0, x1, y1);
+  if (active && emode()) {
+    /* (element mode begun: the session's start, a window's whole screen
+       left: the top element made transparent everywhere once) */
+    if (!emode_was) { top_full_was = 1; compose_top(0, 0, W, H); }
+    compose_top(x0, y0, x1, y1);
+  } else compose_inner(x0, y0, x1, y1);
+  emode_was = active && emode();
   stats.composes++;
   stats.compose_us += stats_us() - t;
   if (x1 > x0 && y1 > y0) stats.compose_px += (long long)(x1 - x0) * (y1 - y0);
