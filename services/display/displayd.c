@@ -656,6 +656,8 @@ struct window {
      malloc's memory: composed by displayd) */
   unsigned long copy_phys;
   int copy_blk;
+  int cs;                              /* the copy's rows' length in pixels: w, or (DMA's) w
+                                          rounded up to 16 (the HVS's pitch: 64 bytes) */
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -1432,7 +1434,7 @@ static int windows_sync(void)
     memset(&ws[n], 0, sizeof ws[n]);
     ws[n].video = w->video;
     if (window_plane(w)) {
-      ws[n].phys = w->copy_phys; ws[n].pitch = w->w * 4;
+      ws[n].phys = w->copy_phys; ws[n].pitch = w->cs * 4;
       ws[n].w = w->w; ws[n].h = w->h; ws[n].x = w->x; ws[n].y = w->y;
       planes++;
     }
@@ -1638,7 +1640,7 @@ static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
     x1 = w->x + w->w < x + fw ? w->x + w->w : x + fw;
     y1 = w->y + w->h < y + fh ? w->y + w->h : y + fh;
     for (row = y0; row < y1; row++) {
-      const unsigned int * b = back + (unsigned long)row * W, * c = w->copy + (unsigned long)(row - w->y) * w->w - w->x;
+      const unsigned int * b = back + (unsigned long)row * W, * c = w->copy + (unsigned long)(row - w->y) * w->cs - w->x;
       unsigned int * d = rect + (unsigned long)(row - y) * fw - x;
       for (col = x0; col < x1; col++) if (b[col] == WHOLE || d[col] == WHOLE) d[col] = c[col] & 0xFFFFFFu;
     }
@@ -1701,10 +1703,10 @@ static struct { unsigned int * p; unsigned long phys; int pages, used; } copy_po
 /* a copy of ww x hh pixels: a DMA block (the smallest free one that
    fits, else a new one) where the controller shows windows, else malloc's;
    its block in *blk (-1: malloc's), its physical address in *phys */
-static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys)
+static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
 {
-  int pages = (ww * hh * 4 + 4095) / 4096, i, best = -1;
-  *blk = -1; *phys = 0;
+  int pages = (((ww + 15) & ~15) * hh * 4 + 4095) / 4096, i, best = -1;
+  *blk = -1; *phys = 0; *cs = ww;
   if (wplanes) {
     for (i = 0; i < COPY_BLOCKS; i++)
       if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages &&
@@ -1717,7 +1719,7 @@ static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys)
         }
     if (best >= 0) {
       copy_pool[best].used = 1;
-      *blk = best; *phys = copy_pool[best].phys;
+      *blk = best; *phys = copy_pool[best].phys; *cs = (ww + 15) & ~15;
       return copy_pool[best].p;
     }
   }
@@ -1749,9 +1751,11 @@ static int window_plane(const struct window * w)
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
 {
+  int r;
   copy_free(w);
-  w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys);
-  if (w->copy) memcpy(w->copy, w->pix, (size_t)w->w * w->h * 4);
+  w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs);
+  if (w->copy)
+    for (r = 0; r < w->h; r++) memcpy(w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->w, (size_t)w->w * 4);
 }
 
 static void copy_rect(struct window * w, int x, int y, int cw, int ch)
@@ -1764,7 +1768,7 @@ static void copy_rect(struct window * w, int x, int y, int cw, int ch)
   if (x + cw > w->w) cw = w->w - x;
   if (y + ch > w->h) ch = w->h - y;
   for (r = y; r < y + ch && cw > 0; r++)
-    memcpy(w->copy + r * w->w + x, w->pix + r * w->w + x, (size_t)cw * 4);
+    memcpy(w->copy + r * w->cs + x, w->pix + r * w->w + x, (size_t)cw * 4);
   stats.copies++;
   stats.copy_us += stats_us() - st0;
   if (cw > 0 && ch > 0) stats.copy_px += (long long)cw * ch;
@@ -1832,6 +1836,7 @@ static void draw_window(struct window * w, int focused)
     }
   } else {
     unsigned int * src = w->copy ? w->copy : w->pix;
+    int ss = w->copy ? w->cs : w->w;     /* (its rows' length) */
     int y0 = w->y > cy0 ? w->y : cy0;
     for (y = y0; y < w->y + sh && y < cy1; y++) {
       unsigned int * dst = back + y * W;
@@ -1839,11 +1844,11 @@ static void draw_window(struct window * w, int focused)
       if (!src)
         for (x = ix0; x < ix1; x++) dst[x] = 0xFFFFFF;
       else if (k == 1)
-        memcpy(dst + ix0, src + (y - w->y) * w->w + (ix0 - w->x), (ix1 - ix0) * 4);
+        memcpy(dst + ix0, src + (y - w->y) * ss + (ix0 - w->x), (ix1 - ix0) * 4);
       else if (y > y0 && (y - w->y) % k != 0)  /* the row above, again */
         memcpy(dst + ix0, dst - W + ix0, (ix1 - ix0) * 4);
       else
-        zoom_row(dst + ix0, src + ((y - w->y) / k) * w->w, ix0 - w->x, ix1 - ix0, k);
+        zoom_row(dst + ix0, src + ((y - w->y) / k) * ss, ix0 - w->x, ix1 - ix0, k);
     }
   }
   video_holes(w, w->x, w->y, k);
@@ -1976,7 +1981,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
       if (k == 1) {                      /* (a row's piece at once) */
         int xs = x0 > ox ? x0 : ox, xe = x1 < ox + w->w ? x1 : ox + w->w;
         for (x = x0; x < xs && x < x1; x++) dst[x] = 0;
-        if (xe > xs) memcpy(dst + xs, src + (y - oy) * w->w + (xs - ox), (xe - xs) * 4);
+        if (xe > xs) memcpy(dst + xs, src + (y - oy) * (w->copy ? w->cs : w->w) + (xs - ox), (xe - xs) * 4);
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
         continue;
       }
@@ -1987,7 +1992,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
           if (y > y0 && y > oy && (y - oy) % k != 0)   /* the row above, again */
             memcpy(dst + xs, dst - W + xs, (xe - xs) * 4);
           else
-            zoom_row(dst + xs, src + ((y - oy) / k) * w->w, xs - ox, xe - xs, k);
+            zoom_row(dst + xs, src + ((y - oy) / k) * (w->copy ? w->cs : w->w), xs - ox, xe - xs, k);
         }
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
       }
@@ -4081,8 +4086,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     copy_free(w);
-    if (!(w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys))) { reply_error(ch, "out of memory"); return; }
-    memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
+    if (!(w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs))) { reply_error(ch, "out of memory"); return; }
+    memset(w->copy, 0xFF, (size_t)w->cs * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
     w->shown = 1;
@@ -4110,7 +4115,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         return;
       }
       for (row = 0; row < th; row++)
-        memcpy(w->copy + (ty + row) * w->w + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+        memcpy(w->copy + (ty + row) * w->cs + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
       if (tx < x0) x0 = tx;
       if (ty < y0) y0 = ty;
       if (tx + tw > x1) x1 = tx + tw;
@@ -4133,12 +4138,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       reply_error(ch, "bad size"); return;
     }
     {
-      int blk;
+      int blk, cs;
       unsigned long phys;
-      if (!(c = copy_get(ww, hh, &blk, &phys))) { reply_error(ch, "out of memory"); return; }
-      memset(c, 0xFF, (size_t)ww * hh * 4);
+      if (!(c = copy_get(ww, hh, &blk, &phys, &cs))) { reply_error(ch, "out of memory"); return; }
+      memset(c, 0xFF, (size_t)cs * hh * 4);
       copy_free(w);
-      w->copy = c; w->copy_blk = blk; w->copy_phys = phys;
+      w->copy = c; w->copy_blk = blk; w->copy_phys = phys; w->cs = cs;
     }
     ox = w->x; oy = w->y; ow = SW(w); oh = SH(w);
     w->w = ww; w->h = hh;
