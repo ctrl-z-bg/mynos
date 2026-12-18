@@ -123,7 +123,7 @@ var pool_room: u8 = 255
 # the HUD's tablet, honey and sword (art/stores.py: a tile each) at 238-243: in
 # the labyrinth, between the crown's (232-237) and the caduceus's (244-255),
 # all over the duel's vase (unused there; the duel loads its own)
-tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey sword" palette {'Y': light_yellow, 'R': light_red} at 238
+tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey sword" palette {'Y': light_yellow, 'D': red, 'C': cyan} at 238   # (the tablets dark red clay, their seals cyan: the owner's)
 var sword_room: u8 = 255                    # a hero's bones with a sword under them (mynos-4zav.72)
 var hecate_room: u8 = 255                   # a crossroads (three doors): Hecate's lamp
 var store_room: u8 = 255                    # the storeroom (mynos-4zav.71): its four sealed jars

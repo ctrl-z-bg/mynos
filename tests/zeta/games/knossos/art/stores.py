@@ -106,13 +106,18 @@ TABLET = ["..XXXXXXXXXX..",
           ".XXXXXXXXXXXX."]
 # the HUD's icons, one tile each (8 x 8): the tablet, a clay frame round
 # its seal at the jars' size; the honey, a small jar
-def icon_tablet(k, c='R'):
-    g = [['.'] * 8 for _ in range(8)]
-    for x in range(1, 7): g[0][x] = g[7][x] = c
-    for y in range(1, 7): g[y][0] = g[y][7] = c
-    for y, r in enumerate(SEALS[k]):
+# the tablet, the HUD's (the owner's): a slab of dark red clay, its seal
+# cut in cyan, a pixel of clay round it (the tile's paper its most
+# frequent colour: D the clay, C the seal)
+TABLET_SEALS = [["......", "C....C", ".C..C.", "..CC..", ".C..C.", "C....C"],
+                ["CCCCCC", "C....C", "C.CC.C", "C.CC.C", "C....C", "CCCCCC"],
+                ["..CC..", ".CCCC.", "C.CC.C", "..CC..", "..CC..", "..CC.."],
+                ["C.CC.C", "C.CC.C", "CCCCCC", ".CCCC.", "..CC..", "..CC.."]]
+def icon_tablet(k):
+    g = [['D'] * 8 for _ in range(8)]
+    for y, r in enumerate(TABLET_SEALS[k]):
         for x, ch in enumerate(r):
-            if ch == 'X': g[2 + y][1 + x] = c
+            if ch == 'C': g[1 + y][1 + x] = 'C'
     return g
 def icon_honey(c='Y'):
     rows = ["..YYYY..",
