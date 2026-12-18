@@ -15,7 +15,9 @@
   (the fixed event, or a PNP0C0C's Notify 0x80): init asked to shut down
   (power/1). The lid (PNP0C0D's Notify 0x80, its _LID): closed, the
   screen off (display/1's screen_off); open, on again (screen_on). A
-  battery's or the adapter's Notify: measured again at once. The lid's
+  battery's or the adapter's Notify: measured again at once. The
+  brightness keys (a display output's Notify 0x86, 0x87): displayd's
+  backlight a step (display/1's brightness). The lid's
   _LID read every half second too, in case its event is lost. In the log:
   the first 3 of each GPE (a minute's counts, the first 10 minutes), the
   EC's queries, the Notifies.
@@ -402,7 +404,8 @@ static void * poll_thread(void * arg)
 /* ---- the power button, the lid ---- */
 
 /* a request of a service: protocol, case, no argument; 0 if answered */
-static int ask(const char * service, const char * protocol, int kind)
+/* the same with one int argument (nargs 1), an int reply kept (out) */
+static int ask_int(const char * service, const char * protocol, int kind, int nargs, long arg, long * out)
 {
   wire_writer w;
   mynos_msg_t * m;
@@ -411,6 +414,7 @@ static int ask(const char * service, const char * protocol, int kind)
   wire_writer_init(&w);
   wire_put_cstring(&w, protocol);
   wire_put_int(&w, kind);
+  if (nargs) wire_put_int(&w, arg);
   if (w.error || (ch = mynos_connectToPort(port)) < 0) { wire_writer_free(&w); return -1; }
   mynos_send(ch, w.buf, w.len, 0);
   wire_writer_free(&w);
@@ -418,10 +422,19 @@ static int ask(const char * service, const char * protocol, int kind)
     wire_reader r;
     wire_reader_init(&r, m->start, m->size);
     res = wire_get_int(&r) == 0 && !r.error ? 0 : -1;
+    if (res == 0 && out) {
+      *out = (long)wire_get_int(&r);
+      if (r.error) res = -1;
+    }
     mynos_freeMsg(&m);
   }
   mynos_freeChannel(ch);
   return res;
+}
+
+static int ask(const char * service, const char * protocol, int kind)
+{
+  return ask_int(service, protocol, kind, 0, 0, NULL);
 }
 
 static int shutting_down;
@@ -512,6 +525,32 @@ static void lid_changed(int open, const char * how)
 
 static void measure(void);
 
+/* a display output (ACPI's video extension, its appendix B): its own
+   brightness methods, or its parent the display adapter (_DOS, _DOD) */
+static int display_output(ACPI_HANDLE h)
+{
+  ACPI_HANDLE t, parent;
+  if (AcpiGetHandle(h, "_BCM", &t) == AE_OK || AcpiGetHandle(h, "_BCL", &t) == AE_OK) return 1;
+  if (AcpiGetParent(h, &parent) != AE_OK) return 0;
+  return AcpiGetHandle(parent, "_DOS", &t) == AE_OK || AcpiGetHandle(parent, "_DOD", &t) == AE_OK;
+}
+
+/* the brightness keys (a display output's Notify 0x86 brighter, 0x87
+   dimmer: the TravelMate P253-M's Fn+Right/Left, its EC's _Q12/_Q11):
+   displayd's backlight a step (display/1's brightness, 37) */
+static int brightness_logged;
+static void brightness(int step)
+{
+  long level = -1;
+  int r = ask_int("display", "display/1", 37, 1, step, &level);
+  if (brightness_logged < 40) {
+    brightness_logged++;
+    if (r == 0) mynos_log("acpid: the brightness key (%s): %ld%%\n", step > 0 ? "brighter" : "dimmer", level);
+    else mynos_log("acpid: the brightness key (%s): displayd drives no backlight, or did not answer\n",
+                   step > 0 ? "brighter" : "dimmer");
+  }
+}
+
 /* every device's Notify (ACPICA's thread): the lid, a button, a battery */
 static void notified(ACPI_HANDLE h, UINT32 value, void * ctx)
 {
@@ -523,6 +562,10 @@ static void notified(ACPI_HANDLE h, UINT32 value, void * ctx)
     if (AcpiGetName(h, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
     notifies_logged++;
     mynos_log("acpid: Notify(%s, 0x%x)\n", path, value);
+  }
+  if ((value == 0x86 || value == 0x87) && display_output(h)) {
+    brightness(value == 0x86 ? 1 : -1);
+    return;
   }
   if (h == lid && value == 0x80) {
     int open = lid_open();
