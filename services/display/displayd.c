@@ -1453,6 +1453,9 @@ static unsigned long dbuf_phys;
 static int dbuf_blk = -1, dbuf_s;
 
 static void draw_window(struct window * w, int focused);
+static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
+static void dma_put(int blk);
+static void eb_free(struct window * w);
 
 /* the windows as elements: displayd's, this session, unless one has the
    whole screen (then composed by displayd, as before) */
