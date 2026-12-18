@@ -88,8 +88,17 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);
 #define LINK_T     1u
 #define LINK_QH    2u
 
-struct qtd { volatile unsigned int next, alt, token, buf[5]; };
-struct qh { volatile unsigned int link, chars, caps, cur; struct qtd o; unsigned int pad[4]; };
+/* the 64-bit layouts (EHCI's appendix B), always: a controller that can
+   address 64 bits (HCCPARAMS bit 0: Intel's, the Acer TravelMate P253-M's)
+   reads the buffers' high halves after each qTD's and queue head's own
+   words, and writes them into the overlay. With the 32-bit ones (32 and
+   64 bytes apart) it read the next qTD's words as high halves, and wrote
+   the next queue head's link: not one SET_ADDRESS answered. A 32-bit
+   controller (NVIDIA's MCP79) never looks at them. The high halves 0
+   (CTRLDSSEG too): all of it under 4 GB */
+struct qtd { volatile unsigned int next, alt, token, buf[5], buf_hi[5]; unsigned int pad[3]; };   /* 64 */
+struct qh { volatile unsigned int link, chars, caps, cur; struct qtd o; unsigned int pad[12]; };  /* 128 */
+_Static_assert(sizeof(struct qtd) == 64 && sizeof(struct qh) == 128, "EHCI's 64-bit layouts, 32-byte aligned");
 
 /* an endpoint's queue head (endpoint 0: its device's control) */
 struct eqh {
@@ -141,17 +150,17 @@ static long now_us(void)
   return t.tv_sec * 1000000L + t.tv_nsec / 1000;
 }
 
-/* the memory: queue heads (NQH + 2 x 64 bytes: 2 pages), the waited-for
+/* the memory: queue heads (NQH + 2 x 128 bytes: 3 pages), the waited-for
    qTDs (1 page), the interrupt endpoints' qTDs (1 page), control's page,
    the frame list (1 page), the interrupt buffers (NINTR x 1 KB: 4 pages),
    bulk's 64 KB */
 #define P_QH    0
-#define P_QTD   2
-#define P_IQTD  3
-#define P_CTL   4
-#define P_FRAME 5
-#define P_IBUF  6
-#define P_BULK  10
+#define P_QTD   3
+#define P_IQTD  4
+#define P_CTL   5
+#define P_FRAME 6
+#define P_IBUF  7
+#define P_BULK  11
 #define NPAGES  (P_BULK + BULK_MAX / PAGE)
 
 /* ---- the schedules ---- */
@@ -266,7 +275,10 @@ static void qtd_fill(struct qtd * t, unsigned int next, int pid, int len, int dt
   int i;
   t->next = next;
   t->alt = LINK_T;
-  for (i = 0; i < 5; i++) t->buf[i] = (unsigned int)((b & ~0xFFFul) + (unsigned long)i * PAGE);
+  for (i = 0; i < 5; i++) {
+    t->buf[i] = (unsigned int)((b & ~0xFFFul) + (unsigned long)i * PAGE);
+    t->buf_hi[i] = 0;
+  }
   t->buf[0] = (unsigned int)b;
   barrier();
   t->token = TOK(pid, len, dt);
@@ -332,8 +344,8 @@ static int control_at(struct ehc * e, int addr, int mps, int type, int req, int 
   setup[4] = (unsigned char)index; setup[5] = (unsigned char)(index >> 8);
   setup[6] = (unsigned char)length; setup[7] = (unsigned char)(length >> 8);
   if (length && !in) memcpy(e->ctl, buf, length);
-  qtd_fill(&e->qtds[n], (unsigned int)(e->qtds_bus + 32), PID_SETUP, 8, 0, e->ctl_bus + PAGE - 8); n++;
-  if (length) { qtd_fill(&e->qtds[n], (unsigned int)(e->qtds_bus + 64), in ? PID_IN : PID_OUT, length, 1, e->ctl_bus); n++; }
+  qtd_fill(&e->qtds[n], (unsigned int)(e->qtds_bus + sizeof(struct qtd)), PID_SETUP, 8, 0, e->ctl_bus + PAGE - 8); n++;
+  if (length) { qtd_fill(&e->qtds[n], (unsigned int)(e->qtds_bus + 2 * sizeof(struct qtd)), in ? PID_IN : PID_OUT, length, 1, e->ctl_bus); n++; }
   qtd_fill(&e->qtds[n], LINK_T, (in && length) ? PID_OUT : PID_IN, 0, 1, e->ctl_bus); n++;
   st = run(e, h, n, 2000, 0);
   if (st != USB_DONE) {
@@ -495,9 +507,9 @@ static int bulk(struct dev * d, int addr, const unsigned char * ep, int burst,
   e->qtds[STOP].next = LINK_T; e->qtds[STOP].alt = LINK_T; e->qtds[STOP].token = 0;
   for (k = 0; k < nq; k++) {
     int l = len - k * CHUNK > CHUNK ? CHUNK : len - k * CHUNK;
-    qtd_fill(&e->qtds[k], k == nq - 1 ? LINK_T : (unsigned int)(e->qtds_bus + 32 * (k + 1)),
+    qtd_fill(&e->qtds[k], k == nq - 1 ? LINK_T : (unsigned int)(e->qtds_bus + sizeof(struct qtd) * (k + 1)),
              in ? PID_IN : PID_OUT, l, 0, e->bulk_bus + (unsigned long)k * CHUNK);
-    if (in) e->qtds[k].alt = (unsigned int)(e->qtds_bus + 32 * STOP);
+    if (in) e->qtds[k].alt = (unsigned int)(e->qtds_bus + sizeof(struct qtd) * STOP);
   }
   st = run(e, h, nq, limit, in);
   if (st == USB_DONE) {
@@ -694,8 +706,9 @@ static int start(struct ehc * e, struct ehc * before, int nbefore)
   e->hc.iso_open = iso_open;
   e->hc.iso_start = iso_start;
   e->hc.iso_close = iso_close;
-  mynos_log("usbd: EHCI %02x:%02x.%d: %x.%02x, %d ports\n", e->bus, e->dev, e->fn,
-            e->cap[3], e->cap[2], e->nports);
+  mynos_log("usbd: EHCI %02x:%02x.%d: %x.%02x, %d ports%s\n", e->bus, e->dev, e->fn,
+            e->cap[3], e->cap[2], e->nports,
+            (*(volatile unsigned int *)(e->cap + 8) & 1) ? ", 64-bit addressing" : "");
   return 0;
 }
 
