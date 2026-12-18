@@ -490,6 +490,20 @@ let sources () =
    let v = box "v" and w = box "w" in
    if not (v.rw = 480 && v.rh = 270 && w.rw = 400) then Printf.printf "ratio items v %dx%d w %dx%d\n" v.rw v.rh w.rw w.rh;
    check "layout: a row flex item's base size from its definite height and aspect ratio" (v.rw = 480 && v.rh = 270 && w.rw = 400));
+  (* table-layout: fixed with a width: the columns from the table's width
+     and its first row, whatever the cells hold (CSS 2.1 17.5.2.1; Gmail's
+     Compose: its formatting bar widened the window's table, its bin past
+     the window's edge); with an auto width, the automatic layout *)
+  (let doc = Html.parse {|<body style="margin:0"><div style="width:418px"><table style="table-layout:fixed;width:100%;border-spacing:0"><tr><td id=a style="padding:0"><div style="width:600px;height:10px"></div></td></tr></table>
+<table style="table-layout:fixed;width:300px;border-spacing:0"><tr><td id=b style="width:100px;padding:0"></td><td id=c style="padding:0"></td></tr><tr><td style="padding:0"><div style="width:250px;height:10px"></div></td><td style="padding:0"></td></tr></table>
+<table style="table-layout:fixed;border-spacing:0"><tr><td id=d style="padding:0"><div style="width:600px;height:10px"></div></td></tr></table></div>|} in
+   let st = Style.compute ~width:800 ~height:600 [] doc in
+   let idx = Layout.index (Layout.layout ~width:800 ~height:600 st doc) in
+   let box id = Option.get (Layout.element_box idx (Option.get (Dom.find (fun n -> Dom.attr n "id" = Some id) doc))) in
+   let a = box "a" and b = box "b" and c = box "c" and d = box "d" in
+   let ok = a.rw = 418 && b.rw = 100 && c.rw = 200 && c.rx = 100 && d.rw = 600 in
+   if not ok then Printf.printf "fixed tables a %d b %d c %d,%d d %d\n" a.rw b.rw c.rx c.rw d.rw;
+   check "layout: table-layout: fixed, columns from the table's width and its first row; auto width: automatic" ok);
   (* a column flex container's item, width 100%, max-width 600px, auto
      margins: 600 wide, centred (bsky.app's feed column, 878 wide) *)
   (let doc = Html.parse {|<body style="margin:0"><div style="display:flex;flex-direction:column;width:878px"><div id=c style="display:flex;flex-direction:column;width:100%;max-width:600px;margin-left:auto;margin-right:auto;height:20px"></div><div id=d style="display:flex;width:100%;max-width:600px;height:20px"></div></div>|} in

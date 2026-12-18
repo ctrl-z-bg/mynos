@@ -144,7 +144,7 @@ struct session {
   int vl_token;
   mynos_msg_t * vl_mem;
   int vl_pw, vl_ph, vl_pitch, vl_slots, vl_next;
-  int vl_layout;                   /* 0 three planes, 1 NV12 (displayd's video_frames) */
+  int vl_layout;                   /* 0 three planes, 1 NV12, 2 YUYV (displayd's video_frames) */
   /* the decoder's pictures in the layer's pools, shown where decoded
      (display/1 video_pool, video_show_at: mynos-lm9z.11.5): the blocks
      a pool is cut in, each one's references (the decoder's, and the
@@ -884,6 +884,20 @@ static void vl_clean(const void * p, unsigned long len)
 static long long vl_copy(unsigned char * f, int pitch, int pw, int ph, int layout, const struct vpicture * pic)
 {
   long long t;
+  if (layout == 2) {                                /* YUYV: Y0 U Y1 V, the 4:2:0's chroma row on two rows */
+    int y, x;
+    for (y = 0; y < ph; y++) {
+      unsigned char * d = f + (size_t)y * pitch;
+      const unsigned char * yl = pic->plane[0] + (size_t)y * pic->stride[0];
+      const unsigned char * u = pic->plane[1] + (size_t)(y / 2) * pic->stride[1], * v = pic->plane[2] + (size_t)(y / 2) * pic->stride[2];
+      for (x = 0; x < pw / 2; x++) {
+        d[4 * x] = yl[2 * x]; d[4 * x + 1] = u[x]; d[4 * x + 2] = yl[2 * x + 1]; d[4 * x + 3] = v[x];
+      }
+    }
+    t = now_us();
+    vl_clean(f, (unsigned long)pitch * ph);
+    return now_us() - t;
+  }
   if (layout == 1) {
     int y, x;
     for (y = 0; y < ph; y++) memcpy(f + (size_t)y * pitch, pic->plane[0] + (size_t)y * pic->stride[0], (size_t)pw);

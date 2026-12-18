@@ -32,6 +32,8 @@ void vl_commit(void) { if (in_use) in_use->commit(); }
 
 int vl_has_capture(void) { return in_use && in_use->capture; }
 
+unsigned int vl_hole(void) { return in_use ? in_use->hole : 0; }
+
 int vl_capture(unsigned long phys, int pitch)
 {
   return in_use && in_use->capture ? in_use->capture(phys, pitch) : -1;
