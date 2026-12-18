@@ -1511,13 +1511,13 @@ int main(void)
   else if (type != 0x11 && type != 0x13 && type != 0x14 && type != 0x17 && type != 0x18 &&
            type != 0x19) {
     mynos_log("wifid: not a Raspberry Pi 4, 400, CM4, 5, 500, CM5 or Zero 2 W: no Wi-Fi driven\n");
-    return 0;                          /* by choice: init does not start it again */
+    return MYNOS_EXIT_NO_DEVICE;       /* by choice: init does not start it again */
   }
   /* (the device tree's word: QEMU's raspi4b, whose firmware gives none,
      has the SD card on the Wi-Fi's controller) */
   if (!(mynos_piDevices() & MYNOS_PI_WIFI)) {
     mynos_log("wifid: no Wi-Fi in the device tree\n");
-    return 0;
+    return MYNOS_EXIT_NO_DEVICE;
   }
   if (sdio_init() < 0) return 0;
   /* the backplane's clock (ALP), the pull-ups off */

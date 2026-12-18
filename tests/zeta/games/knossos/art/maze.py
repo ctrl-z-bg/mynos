@@ -172,7 +172,7 @@ class Maze:
             caps.append(best)
             md = [min(md[r], self.apart(r, best)) for r in range(NR)]
         self.captives = caps
-        self.crown_k = 255                  # (the game's: the first of the three maidens met)
+        self.crown_k = 255                  # (the game's: the first of the two crown maidens met: CROWNS)
         # the pool (labyrinth.zt's): the room farthest from all chosen, a
         # plain one; the ring's section and cell the seed's
         # then the storeroom, the tablet's room, the shell's (mynos-4zav.71):
@@ -190,7 +190,24 @@ class Maze:
         self.store = plain()
         self.tablet = plain()
         self.shell = plain()
-        self.sword = plain()                # (mynos-4zav.72: a hero's bones, the sword under them)
+        # the sword (labyrinth.zt's sword_pick, the owner's): at random among
+        # the plain rooms 2 to 5 off the way in (each followed toward him
+        # till it meets the way), rand(n) of them in their order; none: as
+        # the others
+        on = set(); r = ENTRANCE
+        while self.dist[r] != 0: on.add(r); r = self.next(r)
+        on.add(r)
+        def off(c):
+            k = 0
+            while k < 6 and c not in on: c = self.next(c); k += 1
+            return k
+        cands = [c for c in range(NR) if c not in (ENTRANCE, lair) and c != a and c != self.idol and md[c] > 0
+                 and not self.gated(c) and c not in self.frescoes and 2 <= off(c) <= 5]
+        if cands:
+            gs = Rng(); gs.seed(base ^ 0x5D0D)      # (the game's seed(base ^ 0x5D0D) first)
+            self.sword = cands[gs.randn(len(cands), const=False)]
+            md = [min(md[r], self.apart(r, self.sword)) for r in range(NR)]
+        else: self.sword = plain()
         self.hecate = plain(True)           # (a crossroads: Hecate's lamp)
         self.honey_k = (base >> 12) & 3
         self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 10) % 5
@@ -296,6 +313,7 @@ class Maze:
                     if c[m] == UNSEEN: c[m] = d; q.append(m)
     def furnish(self, r):
         """its items [(x, y, z, block)], its first larnax free on top (x, y, z) or None"""
+        self.jar = self.alt = None          # (the game's furnish: jar_x, alt_x 255 first, before any room's own)
         if r in (self.lair, ENTRANCE): return [], None
         if r == self.store:                 # (its four jars along the north wall alone, their seals painted above them)
             return [(x, 1, 0, 20) for x in (1, 2, 4, 5)], None
@@ -432,4 +450,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with the first met of', m.captives[:3], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y), 'store', m.store, 'honey jar', m.honey_k, 'tablet', m.tablet, 'shell', m.shell, 'sword', m.sword, 'hecate', m.hecate)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with the first met of', m.captives[:2], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y), 'store', m.store, 'honey jar', m.honey_k, 'tablet', m.tablet, 'shell', m.shell, 'sword', m.sword, 'hecate', m.hecate)

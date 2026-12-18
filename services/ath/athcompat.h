@@ -1,0 +1,63 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* What Linux's headers give ath9k's (reg.h, ar9003_eeprom.h, ...), for
+   athd (mynos-u03m): the kernel's types, __packed, the byte orders. The
+   PC and the Pi are little-endian, as the chip and its EEPROM are: their
+   conversions are none. */
+
+#ifndef ATHCOMPAT_H
+#define ATHCOMPAT_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int8_t s8;
+typedef int16_t s16;
+typedef int32_t s32;
+typedef uint16_t u_int16_t;
+typedef uint16_t __le16;
+typedef uint32_t __le32;
+
+#define __packed        __attribute__((__packed__))
+#define unlikely(x)     (x)
+#define BIT(n)          (1UL << (n))
+#define ARRAY_SIZE(a)   (sizeof (a) / sizeof (a)[0])
+
+#define cpu_to_le16(x)  ((uint16_t)(x))
+#define cpu_to_le32(x)  ((uint32_t)(x))
+#define le16_to_cpu(x)  ((uint16_t)(x))
+#define le32_to_cpu(x)  ((uint32_t)(x))
+
+static inline u16 get_unaligned_be16(const void * p)
+{
+  const u8 * b = p;
+  return (u16)(b[0] << 8 | b[1]);
+}
+
+static inline u16 get_unaligned_le16(const void * p)
+{
+  const u8 * b = p;
+  return (u16)(b[0] | b[1] << 8);
+}
+
+/* ath9k's build options that the PC's cards need: PCOEM (the AR9462,
+   AR9485 and AR9565 tests, AR_SREV_9485 and the like, are 0 without
+   it), RFKILL (the EEPROM's rfSilent read) */
+#define CONFIG_ATH9K_PCOEM 1
+#define CONFIG_ATH9K_RFKILL 1
+
+#endif

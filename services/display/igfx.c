@@ -86,6 +86,15 @@ static volatile unsigned long * gtt_end;      /* the GTT's last page: its last 5
 static unsigned long gtt_base;                /* the GTT's physical address (BAR0 + 8 MB) */
 static unsigned int gtt_entries;
 static int pipe = -1, lp;                     /* lp: Apollo or Gemini Lake */
+/* an Ivy Bridge (Gen7: HD Graphics 2500/4000, 015x/016x): its GTT's
+   entries 32 bits, no display buffer to share (the firmware's WM0 gives
+   the cursor its FIFO), underruns latched in ERR_INT, the backlight's
+   duty in the CPU's PWM register (i915's cpt_* functions) */
+static int g7;
+#define ERR_INT             0x44040
+#define ERR_UNDERRUN(p)     (1u << ((p) * 3))       /* ERR_INT_FIFO_UNDERRUN_A, B, C */
+#define BLC_PWM_CPU_CTL     0x48254                 /* Gen7: the duty, its low 16 bits */
+#define WM0_PIPE_ILK(p)     ((p) == 2 ? 0x45200 : 0x45100 + (p) * 4)
 static int edp_pipe = -1;                     /* the pipe the eDP transcoder takes, if on */
 static unsigned short device;
 static FILE * trace;
@@ -204,14 +213,33 @@ static int cursor_init(void)
   unsigned long phys;
   int i;
   if (!(cur_img = mynos_dmaAlloc(4, &phys))) { say("cursor: no memory\n"); return -1; }
-  /* the GTT's last four entries: its image */
-  for (i = 0; i < 4; i++) say("gtt[%u] was %016lx\n", gtt_entries - 4 + i, gtt_end[508 + i]);
-  for (i = 0; i < 4; i++) gtt_end[508 + i] = (phys + (unsigned long)i * 4096) | 1;
-  (void)gtt_end[511];
+  /* the GTT's last four entries: its image (Gen7's 32 bits: the
+     address's 31:12, its 39:32 in 11:4, valid) */
+  if (g7) {
+    volatile unsigned int * g = (volatile unsigned int *)gtt_end;
+    for (i = 0; i < 4; i++) say("gtt[%u] was %08x\n", gtt_entries - 4 + i, g[1020 + i]);
+    for (i = 0; i < 4; i++) {
+      unsigned long a = phys + (unsigned long)i * 4096;
+      g[1020 + i] = (unsigned int)(a & 0xFFFFF000u) | (unsigned int)((a >> 28) & 0xFF0) | 1;
+    }
+    (void)g[1023];
+  } else {
+    for (i = 0; i < 4; i++) say("gtt[%u] was %016lx\n", gtt_entries - 4 + i, gtt_end[508 + i]);
+    for (i = 0; i < 4; i++) gtt_end[508 + i] = (phys + (unsigned long)i * 4096) | 1;
+    (void)gtt_end[511];
+  }
   wr(GFX_FLSH_CNTL, 1);
   (void)rd(GFX_FLSH_CNTL);
   cur_gtt = (gtt_entries - 4) * 4096u;
   say("cursor: image at %lx, in the GTT at %x\n", phys, cur_gtt);
+  if (g7) {                                   /* (ERR_INT latches by itself) */
+    wr(ERR_INT, ERR_UNDERRUN(pipe));
+    say("cursor: ERR_INT %08x, its watermark (WM0) %u (underruns latched from now)\n",
+        rd(ERR_INT), rd(WM0_PIPE_ILK(pipe)) & 0x3F);
+    if (!(rd(WM0_PIPE_ILK(pipe)) & 0x3F)) { say("cursor: no watermark from the firmware\n"); return -1; }
+    cur_ok = 1;
+    return 0;
+  }
   /* the pipe's underruns latched from now on (its IMR's bit open, its
      interrupt not: IER untouched), for the check at the first showing */
   imr_was = rd(DE_PIPE_IMR(pipe));
@@ -257,8 +285,13 @@ void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int 
     next_frame();
     next_frame();
     live = rd(CURSURFLIVE(pipe));
-    iir = rd(DE_PIPE_IIR(pipe));
-    wr(DE_PIPE_IMR(pipe), imr_was);
+    if (g7) iir = rd(ERR_INT) & ERR_UNDERRUN(pipe) ? UNDERRUN : 0;
+    else {
+      iir = rd(DE_PIPE_IIR(pipe));
+      wr(DE_PIPE_IMR(pipe), imr_was);
+    }
+    /* (Gen7: its live register may read 0; then the base it holds) */
+    if (g7 && !live) { live = rd(CURBASE(pipe)); say("cursor: no live surface register: its base %08x\n", live); }
     if ((live & ~0xFFFu) == cur_gtt && !(iir & UNDERRUN)) {
       cur_live = 1;
       say("cursor: live (its surface %08x shown, no underrun): the pointer from now on\n", live);
@@ -694,6 +727,9 @@ static void backlight_init(void)
       if (rd(BXT_BLC_PWM_CTL(c)) & PWM_ENABLE) { bl_ctl = c; break; }
     if (bl_ctl >= 0)
       say("backlight: controller %d, frequency %u, duty %u\n", bl_ctl, rd(BXT_BLC_PWM_FREQ(bl_ctl)), rd(BXT_BLC_PWM_DUTY(bl_ctl)));
+  } else if (g7 && (rd(BLC_PWM_PCH_CTL1) & PWM_ENABLE) && (rd(BLC_PWM_PCH_CTL2) >> 16)) {
+    bl_pch = 2;                                 /* (Gen7: the duty in the CPU's register) */
+    say("backlight: Gen7's, maximum %u, duty %u\n", rd(BLC_PWM_PCH_CTL2) >> 16, rd(BLC_PWM_CPU_CTL) & 0xFFFF);
   } else if (rd(BLC_PWM_PCH_CTL1) & PWM_ENABLE) {
     bl_pch = 1;
     say("backlight: PCH's, maximum %u, duty %u\n", rd(BLC_PWM_PCH_CTL2) >> 16, rd(BLC_PWM_PCH_CTL2) & 0xFFFF);
@@ -706,6 +742,7 @@ int igfx_backlight(int step)
   unsigned int max, duty;
   int pc;
   if (bl_ctl >= 0) { max = rd(BXT_BLC_PWM_FREQ(bl_ctl)); duty = rd(BXT_BLC_PWM_DUTY(bl_ctl)); }
+  else if (bl_pch == 2) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_CPU_CTL) & 0xFFFF; }
   else if (bl_pch) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_PCH_CTL2) & 0xFFFF; }
   else return -1;
   if (!max) return -1;
@@ -714,12 +751,276 @@ int igfx_backlight(int step)
   if (pc > 100) pc = 100;
   duty = (unsigned int)((unsigned long)max * (unsigned int)pc / 100);
   if (bl_ctl >= 0) wr(BXT_BLC_PWM_DUTY(bl_ctl), duty);
+  else if (bl_pch == 2) wr(BLC_PWM_CPU_CTL, (rd(BLC_PWM_CPU_CTL) & 0xFFFF0000u) | duty);
   else wr(BLC_PWM_PCH_CTL2, (rd(BLC_PWM_PCH_CTL2) & 0xFFFF0000u) | duty);
   say("backlight: %d%% (duty %u of %u)\n", pc, duty, max);
   return pc;
 }
 
 /* ---- found ---- */
+
+/* ---- Gen6 and Gen7 (Sandy Bridge 01x2..01x6, Ivy Bridge 015x/016x,
+   Haswell 04xx/0Axx/0Dxx): what the firmware left, traced, nothing
+   changed (the first step to their planes: an Acer TravelMate P253-M's
+   HD Graphics 4000). Their registers: Intel's PRMs for Ivy Bridge (Vol.
+   3, display), i915's ILK/IVB names. The GTT: 32-bit entries, after the
+   2 MB of registers in BAR0 ---- */
+static int gen67(unsigned short id)
+{
+  unsigned short f = id & 0xFF00;
+  return (f == 0x0100 && (id & 0xF0) <= 0x60) || f == 0x0400 || f == 0x0A00 || f == 0x0C00 || f == 0x0D00;
+}
+
+/* ---- Ivy Bridge's video layer (mynos-g7d7): the sprite over the primary ----
+
+   Gen7's sprite plane (one a pipe) is above the primary: the video shows
+   where the primary's pixel is the key colour (a destination key: holes
+   painted G7_KEY by displayd, vl_ops.hole), YUV 4:2:2 packed (YUYV,
+   mediad's layout 2), scaled by the sprite itself: any larger, at most
+   half (i915's g4x_sprite_check for Ivy Bridge). Its FIFO share and WM0
+   the firmware's (the TravelMate's WM0: sprite 56), the LP watermarks
+   off (a scaled sprite wants them off: they are). From i915's
+   intel_sprite.c (ivb_sprite_ctl, ivb_sprite_update_*) and
+   intel_sprite_regs.h; the key's mask as xf86-video-intel's (channels
+   26:24, all 24 bits). Checked at its first showing: its surface live,
+   no underrun in ERR_INT; else undone, no layers */
+#define SPRCTL(p)           PIPE(p, 0x70280)
+#define SPRLINOFF(p)        PIPE(p, 0x70284)
+#define SPRSTRIDE(p)        PIPE(p, 0x70288)
+#define SPRPOS(p)           PIPE(p, 0x7028C)
+#define SPRSIZE(p)          PIPE(p, 0x70290)
+#define SPRKEYVAL(p)        PIPE(p, 0x70294)
+#define SPRKEYMSK(p)        PIPE(p, 0x70298)
+#define SPRSURF(p)          PIPE(p, 0x7029C)       /* writing it arms the sprite's */
+#define SPRKEYMAX(p)        PIPE(p, 0x702A0)
+#define SPRTILEOFF(p)       PIPE(p, 0x702A4)
+#define SPRSURFLIVE(p)      PIPE(p, 0x702AC)
+#define SPRSCALE(p)         PIPE(p, 0x70304)
+#define G7_KEY              0xFF010307u             /* the holes' colour: rare */
+
+static int g7v_ok, g7v_on;
+static volatile unsigned int * g7v_gtt;            /* the slots' GTT entries */
+static unsigned int g7v_first;
+static unsigned int g7v_saved[VID_SLOTS * VID_SLOT_PAGES];
+static struct { unsigned long key; unsigned int gtt, use; } g7s[VID_SLOTS];
+static unsigned int g7v_cur, g7v_use;
+static int g7_w, g7_h;
+static struct { int on; struct vl_picture p; int sx, sy, sw, sh, dx, dy, dw, dh; } g7l;
+
+/* the picture's pages into a slot's GTT entries (the one shown kept): its
+   GTT address, or 0 */
+static unsigned int g7v_map(const struct vl_picture * p)
+{
+  unsigned long bytes = (unsigned long)p->pitch[0] * (unsigned long)p->height;
+  unsigned int pages = (unsigned int)((bytes + 4095) / 4096), i, k, best = 0;
+  for (k = 0; k < VID_SLOTS; k++)
+    if (g7s[k].key == p->plane[0]) { g7s[k].use = ++g7v_use; return g7s[k].gtt; }
+  if (pages > VID_SLOT_PAGES || (p->plane[0] & 4095)) return 0;
+  for (k = 1; k < VID_SLOTS; k++)
+    if (g7s[k].gtt != g7v_cur && (g7s[best].gtt == g7v_cur || g7s[k].use < g7s[best].use)) best = k;
+  for (i = 0; i < pages; i++) {
+    unsigned long a = p->plane[0] + (unsigned long)i * 4096;
+    g7v_gtt[best * VID_SLOT_PAGES + i] = (unsigned int)(a & 0xFFFFF000u) | (unsigned int)((a >> 28) & 0xFF0) | 1;
+  }
+  (void)g7v_gtt[best * VID_SLOT_PAGES + pages - 1];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  g7s[best].key = p->plane[0]; g7s[best].use = ++g7v_use;
+  return g7s[best].gtt;
+}
+
+static void g7v_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh)
+{
+  if (i != 0) return;                              /* (one: the sprite) */
+  g7l.on = 0;
+  if (!p || sw < 16 || sh < 16 || dw <= 0 || dh <= 0) return;
+  if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
+  if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
+  if (dx + dw > g7_w) { int c = (int)((long long)(dx + dw - g7_w) * sw / dw); sw -= c; dw = g7_w - dx; }
+  if (dy + dh > g7_h) { int c = (int)((long long)(dy + dh - g7_h) * sh / dh); sh -= c; dh = g7_h - dy; }
+  sx &= ~1; sw &= ~1;
+  if (sw < 16 || sh < 16 || dw < 8 || dh < 8 || sw > 2048 || sh > 2048) return;
+  if (sw > 2 * dw || sh > 2 * dh) return;          /* (smaller than half: no) */
+  g7l.p = *p;
+  g7l.sx = sx; g7l.sy = sy; g7l.sw = sw; g7l.sh = sh; g7l.dx = dx; g7l.dy = dy; g7l.dw = dw; g7l.dh = dh;
+  g7l.on = 1;
+}
+
+static void g7v_off(const char * why)
+{
+  unsigned int k;
+  if (!g7v_on) return;
+  wr(SPRCTL(pipe), 0);
+  wr(SPRSCALE(pipe), 0);
+  wr(SPRSURF(pipe), 0);                            /* (armed: off at the next frame) */
+  next_frame();
+  next_frame();
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) g7v_gtt[k] = g7v_saved[k];
+  (void)g7v_gtt[0];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  memset(g7s, 0, sizeof g7s);
+  for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
+  g7v_on = 0;
+  g7v_cur = 0;
+  say("video: off (%s): the sprite off\n", why);
+}
+
+static void g7v_commit(void)
+{
+  unsigned int surf, ctl;
+  int c = g7l.p.colours;
+  if (!g7v_ok) return;
+  if (!g7l.on) { g7v_off("no video"); return; }
+  if (!(surf = g7v_map(&g7l.p))) { say("video: its picture does not fit a slot\n"); g7v_off("a picture too big"); return; }
+  ctl = 0x80000000u                                 /* SPRITE_ENABLE */
+      | 1u << 14                                    /* SPRITE_TRICKLE_FEED_DISABLE (Ivy Bridge's) */
+      | 0u << 25 | 0u << 16                         /* SPRITE_FORMAT_YUV422, SPRITE_YUV_ORDER_YUYV */
+      | 1u << 13                                    /* SPRITE_PLANE_GAMMA_DISABLE */
+      | (c == 1 || c == 2 || c == 4 || c == 5 ? 1u << 18 : 0)   /* BT.709 */
+      | (c >= 3 ? 1u << 28 : 0)                     /* full range: no correction */
+      | 1u << 2;                                    /* SPRITE_DEST_KEY */
+  if (!g7v_on) wr(ERR_INT, ERR_UNDERRUN(pipe));
+  wr(SPRSTRIDE(pipe), (unsigned int)g7l.p.pitch[0]);
+  wr(SPRPOS(pipe), (unsigned int)g7l.dy << 16 | (unsigned int)g7l.dx);
+  wr(SPRSIZE(pipe), (unsigned int)(g7l.dh - 1) << 16 | (unsigned int)(g7l.dw - 1));
+  wr(SPRSCALE(pipe), g7l.sw != g7l.dw || g7l.sh != g7l.dh
+                     ? 0x80000000u | (unsigned int)(g7l.sw - 1) << 16 | (unsigned int)(g7l.sh - 1) : 0);
+  wr(SPRKEYVAL(pipe), G7_KEY & 0xFFFFFF);
+  wr(SPRKEYMSK(pipe), 0x07FFFFFFu);
+  wr(SPRKEYMAX(pipe), G7_KEY & 0xFFFFFF);
+  wr(SPRLINOFF(pipe), (unsigned int)g7l.sy * (unsigned int)g7l.p.pitch[0] + (unsigned int)g7l.sx * 2);
+  wr(SPRTILEOFF(pipe), 0);
+  wr(SPRCTL(pipe), ctl);
+  wr(SPRSURF(pipe), surf);
+  g7v_cur = surf;
+  if (!g7v_on) {
+    unsigned int live, err;
+    g7v_on = 1;
+    say("video: %dx%d at %d,%d from %dx%d (pitch %d), the sprite %08x, at %08x\n",
+        g7l.dw, g7l.dh, g7l.dx, g7l.dy, g7l.sw, g7l.sh, g7l.p.pitch[0], ctl, surf);
+    next_frame();
+    next_frame();
+    live = rd(SPRSURFLIVE(pipe));
+    err = rd(ERR_INT);
+    if ((live & ~0xFFFu) == surf && !(err & ERR_UNDERRUN(pipe))) {
+      say("video: the sprite live (%08x), no underrun\n", live);
+      mynos_log("displayd: Intel's sprite shows a video where the desktop has its key colour\n");
+    } else {
+      say("video: the sprite not live (%08x, ours %08x; ERR_INT %08x): undone, no video layers\n", live, surf, err);
+      mynos_log("displayd: Intel's sprite did not show the video right: undone, no video layers\n");
+      g7v_off("its check failed");
+      g7v_ok = 0;
+      vl_use(NULL);
+    }
+  }
+}
+
+static void g7v_release(void) { g7v_off("the session's end"); }
+
+static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer, g7v_commit, g7v_release, NULL, G7_KEY };
+
+/* whether this engine's sprite can show video layers: then vl_use */
+static void g7v_init(int w, int h)
+{
+  unsigned int wm0 = rd(WM0_PIPE_ILK(pipe)), k;
+  struct stat st;
+  if (stat("/home/user/igfxvideo", &st) == 0) {
+    FILE * f = fopen("/home/user/igfxvideo", "r");
+    char word[16] = "";
+    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
+  }
+  if (rd(SPRCTL(pipe)) & 0x80000000u) { say("video: the sprite in use: no video layers\n"); return; }
+  if (!((wm0 >> 8) & 0x3F)) { say("video: no sprite watermark (WM0 %08x): no video layers\n", wm0); return; }
+  if ((rd(0x45108) | rd(0x4510C) | rd(0x45110)) & 0x80000000u) { say("video: LP watermarks on: no video layers\n"); return; }
+  if (((rd(PLANE_CTL(pipe)) >> 26) & 0xF) != 6) { say("video: the primary not 32-bit XRGB (%08x): no video layers\n", rd(PLANE_CTL(pipe))); return; }
+  g7v_first = (gtt_entries - 1024 - VID_SLOTS * VID_SLOT_PAGES) & ~1023u;
+  g7v_gtt = mynos_mapPhysical(gtt_base + (unsigned long)g7v_first * 4, VID_SLOTS * VID_SLOT_PAGES * 4 / 4096);
+  if (!g7v_gtt) { say("video: the GTT's entries not mapped: no video layers\n"); return; }
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) g7v_saved[k] = g7v_gtt[k];
+  for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
+  g7_w = w; g7_h = h;
+  g7v_ok = 1;
+  vl_use(&g7v_ops);
+  say("video: Ivy Bridge's sprite, WM0 %08x (sprite %u), the GTT's entries %u-%u (were %08x...): video layers ready\n",
+      wm0, (wm0 >> 8) & 0x3F, g7v_first, g7v_first + VID_SLOTS * VID_SLOT_PAGES - 1, g7v_saved[0]);
+}
+
+static void gen67_probe(void);
+
+/* an Ivy Bridge's cursor and backlight, after the probe (its registers
+   mapped): the pipe that shows w x h found, the GTT's last page mapped */
+static void gen7_init(int w, int h)
+{
+  unsigned long bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
+  unsigned int ggms = (pci_read32(0, 2, 0, 0x50) >> 8) & 3;
+  int p;
+  g7 = 1;
+  if (!mmio) return;
+  gtt_entries = ggms ? (ggms << 20) / 4 : 0;        /* (1 or 2 MB of 32-bit entries) */
+  if (!gtt_entries || !(gtt_end = mynos_mapPhysical((gtt_base = bar0 + (2ul << 20)) + (unsigned long)gtt_entries * 4 - 4096, 1))) {
+    say("igfx: the GTT not mapped (GGMS %u)\n", ggms);
+    return;
+  }
+  for (p = 0; p < 3 && pipe < 0; p++) {
+    unsigned int src = rd(PIPESRC(p));
+    if ((rd(PIPECONF(p)) & 0x80000000u) && (rd(PLANE_CTL(p)) & 0x80000000u) &&
+        (int)(src >> 16) + 1 == w && (int)(src & 0xFFFF) + 1 == h) pipe = p;
+  }
+  backlight_init();
+  if (pipe < 0) { say("igfx: no pipe shows %dx%d\n", w, h); return; }
+  cursor_init();
+  g7v_init(w, h);
+  mynos_log("displayd: Intel Gen7 graphics %04x, pipe %c: hardware cursor %s, backlight %s, video layers %s\n",
+            device, 'A' + pipe, cur_ok ? "ready (checked at its first showing)" : "not",
+            bl_pch ? "Ctrl-Alt-Up/Down" : "not", g7v_ok ? "ready (the sprite)" : "not");
+}
+
+static void gen67_probe(void)
+{
+  unsigned long bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
+  unsigned int ggc = pci_read32(0, 2, 0, 0x50) & 0xFFFF;
+  int p;
+  trace_off = 0;
+  say("igfx: 8086:%04x (Gen6/7), BAR0 %lx, aperture %08x, GMCH_CTRL %04x (GTT size field %u, stolen field %u)\n",
+      device, bar0, pci_read32(0, 2, 0, 0x18), ggc, (ggc >> 8) & 3, (ggc >> 3) & 0x1F);
+  if (!bar0 || !(mmio = mynos_mapPhysical(bar0, 512))) {
+    say("igfx: cannot map its registers\n");
+    if (trace) fclose(trace);
+    trace = NULL;
+    return;
+  }
+  for (p = 0; p < 3; p++) {
+    unsigned int b = (unsigned)p * 0x1000, src = rd(0x6001C + b);
+    say("pipe %c: PIPECONF %08x, %ux%u, HTOTAL %08x VTOTAL %08x; primary: DSPCNTR %08x LINOFF %08x STRIDE %08x SURF %08x TILEOFF %08x; "
+        "cursor: CNTR %08x BASE %08x POS %08x\n",
+        'A' + p, rd(0x70008 + b), (src >> 16) + 1, (src & 0xFFFF) + 1, rd(0x60000 + b), rd(0x6000C + b),
+        rd(0x70180 + b), rd(0x70184 + b), rd(0x70188 + b), rd(0x7019C + b), rd(0x701A4 + b),
+        rd(0x70080 + b), rd(0x70084 + b), rd(0x70088 + b));
+    say("pipe %c: sprite: CTL %08x LINOFF %08x STRIDE %08x POS %08x SIZE %08x KEYVAL %08x KEYMSK %08x SURF %08x KEYMAX %08x TILEOFF %08x SCALE %08x\n",
+        'A' + p, rd(0x70280 + b), rd(0x70284 + b), rd(0x70288 + b), rd(0x7028C + b), rd(0x70290 + b),
+        rd(0x70294 + b), rd(0x70298 + b), rd(0x7029C + b), rd(0x702A0 + b), rd(0x702A4 + b), rd(0x70304 + b));
+  }
+  say("watermarks: WM0 A %08x B %08x C %08x; LP1 %08x LP2 %08x LP3 %08x; sprite LP1 %08x LP2 %08x LP3 %08x; MISC %08x; DISP_ARB_CTL %08x %08x\n",
+      rd(0x45100), rd(0x45104), rd(0x45200), rd(0x45108), rd(0x4510C), rd(0x45110),
+      rd(0x45120), rd(0x45124), rd(0x45128), rd(0x45260), rd(0x45000), rd(0x45004));
+  say("interrupts: DEIIR %08x DEIMR %08x DEIER %08x; ERR_INT %08x; GEN7_ERR_INT? %08x\n",
+      rd(0x44008), rd(0x44004), rd(0x4400C), rd(0x44040), rd(0x44044));
+  say("eDP (port A) %08x; panel power %08x/%08x; PWM: CPU %08x %08x, PCH %08x %08x; HSW power well %08x\n",
+      rd(0x64000), rd(0xC7200), rd(0xC7204), rd(0x48250), rd(0x48254), rd(0xC8250), rd(0xC8254), rd(0x45404));
+  /* the screen's surface in the GTT: its first page's entry (32 bits:
+     the address's 31:12 and 39:32 in 11:4, valid bit 0) */
+  for (p = 0; p < 3; p++) {
+    unsigned int surf = rd(0x7019C + (unsigned)p * 0x1000), ent = surf >> 12;
+    volatile unsigned int * g;
+    if (!(rd(0x70180 + (unsigned)p * 0x1000) & 0x80000000u)) continue;
+    g = mynos_mapPhysical(bar0 + (2ul << 20) + (unsigned long)(ent * 4 & ~4095u), 1);
+    if (g) say("pipe %c: its surface %08x: GTT entry %u = %08x (next %08x)\n", 'A' + p, surf, ent,
+               g[(ent * 4 & 4095) / 4], g[((ent * 4 & 4095) / 4 + 1) & 1023]);
+  }
+}
 
 int igfx_init(int w, int h)
 {
@@ -735,6 +1036,15 @@ int igfx_init(int w, int h)
     return -1;
   }
   device = id >> 16;
+  if (gen67(device)) {
+    gen67_probe();
+    if ((device & 0xFFF0) == 0x0150 || (device & 0xFFF0) == 0x0160) {   /* Ivy Bridge's (015x, 016x) */
+      gen7_init(w, h);
+      return 0;
+    }
+    mynos_log("displayd: Intel graphics %04x (Sandy Bridge or Haswell): traced, the firmware's framebuffer only\n", device);
+    return -1;
+  }
   if (!gen9(device, &lp)) {
     mynos_log("displayd: Intel graphics %04x: not Gen9's display engine, the firmware's framebuffer only\n", device);
     return -1;
