@@ -1814,6 +1814,68 @@ proc light(k: u8) bank 0:
 # the pool's water in its room: the screen's cells over its middle 3 x 3
 # (rows 12 to 16, their columns: the diamonds' cells) yellow on blue
 const BEAM = 0x45                           # the light under the pool: bright cyan
+const GOLD = 0x46                           # the ring's cells while it lies there: bright yellow, the one gold thing in the blue
+
+# the cells the ring (object 0) is drawn over (its columns and lines as
+# the engine placed it) coloured a (the owner's: colour); straight to the
+# screen's attributes, as light's
+proc glint(a: u8) bank 0:
+    asm:
+        ld a,(zi_objs+11)
+        ld c,a
+        ld a,(zi_objs+10)
+        cp c
+        ret nc
+        ld a,(zi_objs+13)
+        ld c,a
+        ld a,(zi_objs+12)
+        cp c
+        ret nc
+        ld a,(zi_objs+12)
+        and 0xF8
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        ld a,(zi_objs+10)
+        add a,l
+        ld l,a
+        ld a,h
+        adc a,0x58
+        ld h,a
+        ld a,(zi_objs+13)
+        dec a
+        and 0xF8
+        ld b,a
+        ld a,(zi_objs+12)
+        and 0xF8
+        ld c,a
+        ld a,b
+        sub c
+        rrca
+        rrca
+        rrca
+        inc a
+        ld b,a
+        .row:
+        push bc
+        push hl
+        ld a,(zi_objs+11)
+        ld c,a
+        ld a,(zi_objs+10)
+        sub c
+        neg
+        ld b,a
+        ld a,{a}
+        .col:
+        ld (hl),a
+        inc hl
+        djnz .col
+        pop hl
+        ld de,32
+        add hl,de
+        pop bc
+        djnz .row
 const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
 proc pool_water(a: u8) bank 0:
     for k in 0 .. 3:
@@ -1902,13 +1964,16 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         for zz in 0 .. 4: palace.set(rx, ry, zz, SLAB if zz == 0 else 0)
     for k in 0 .. 8:
         if k != 4: palace.hide(k)
-    if rg: palace.place(0, ring, 16 * rx + 4, 16 * ry + 4, 0)
     bub_z[0] = 0
     bub_z[1] = 0
     palace.draw(255)
     # under the pool, the light through it on the floor (the owner's): the
     # pool's shape, cyan as it is blue above
     if s == 0: pool_water(BEAM)
+    # the ring (after the drawing, which clears the objects), its cells gold
+    if rg:
+        palace.place(0, ring, 16 * rx + 4, 16 * ry + 4, 0)
+        glint(GOLD)
     hero.wx = x
     hero.wy = y
     hero.wz = z
@@ -1940,6 +2005,7 @@ proc swim() -> bool bank 0:
     if sec == ring_sec and not has_ring and hero.wz < 8:
         if on(16 * ring_x + 4, 16 * ring_y + 4, 8):
             has_ring = true
+            glint(WATER)
             palace.hide(0)
             found()
             say(M_RING)
