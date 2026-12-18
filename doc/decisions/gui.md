@@ -474,6 +474,54 @@ The owner: "make it vt100 compliant, ANSI escapes and all".
 - Not done: double-width characters (CJK, emoji), left and right margins
   (DECLRMM), the palette set by OSC 4, a printer.
 
+## Windows as the display controller's elements (2026-12-18, mynos-6acg)
+
+The owner's direction: the OS provides the fast path, for every program
+to use; programs do not each rebuild compositing (duplication,
+obsolescence).
+
+**As built (in next, 34a4e71a).** On a Raspberry Pi 4 or 5, `displayd`
+hands the display controller (the HVS) a list of elements, bottom to top:
+
+- the desktop's background, an element of its own, drawn once a session;
+- each window, an element: its frame, shadow and content in a DMA buffer
+  of displayd's, drawn whole when its frame changes (focus, title, the
+  close box, zoom, size) and in a rectangle when the program says one
+  changed (one copy: the program's buffer to the element);
+- each window's video layer just above it;
+- the screen (the top element): only the bar, menus, panels, the resize
+  outline and the pointer, transparent elsewhere, composed only there.
+
+Moving or raising a window changes the list, not pixels (a drag: 111-155
+ms of composition every 5 s before, 0-1 ms now, a Pi 500). Elements copy
+the firmware's screen element (on a Pi 4 scaled as it is). Choice 1
+holds: programs own their buffers, `display/1` is unchanged. Elsewhere
+(QEMU, a PC), with a window on the whole screen, or when the controller
+runs out of elements, handles or line buffer, `displayd` composes as
+before. Viewers (VNC, screenshots) compose the elements in software;
+`/home/user/nowinplanes` turns the elements off.
+
+**Proposed: `display/1` additions (the owner to decide).** Additions only:
+programs that do not use them keep working.
+
+1. **Buffers from displayd.** A program asks for its window's buffers
+   (two) in memory the controller reads, draws in one while the other is
+   shown, and says "show this one": no copy at all, and no tearing. As
+   `video_frames` does for a video. Games, the Terminal, Ariadne.
+2. **Sub-layers.** A window gives a rectangle of itself as a layer of its
+   own (its buffer, its place in the window, an offset into its buffer):
+   scrolling becomes the offset changed; a fixed element, a menu, an
+   animated element do not make the rest drawn again. A browser's
+   layers (its scrolling page, `position: fixed`, animated `transform`
+   and `opacity`) map onto it; the video layer is already a case of it.
+3. **Opacity and position set by displayd.** A window's or a layer's
+   alpha and place changed without its program drawing: fades, slides,
+   the desktop's own animations (the "Not now" below).
+
+Each is a few requests in `display/1` and `display.ml`, the controller's
+elements under them (the Pi's HVS; elsewhere composed in software, the
+same requests).
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards
