@@ -68,6 +68,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
+#include "nvdisp.h"
 #include "hvs6.h"
 #include "hvs5.h"
 #include "vlayer.h"
@@ -4254,6 +4255,7 @@ int main(void)
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return 0;                 /* by choice: init does not start it again */
   }
+  nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
   back = malloc(W * H * 4);
   if (!back) {
     mynos_log("displayd: no memory\n");
