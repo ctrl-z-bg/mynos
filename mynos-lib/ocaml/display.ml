@@ -57,6 +57,7 @@ type _ request =
   | Video_pool : int * int -> int request
   | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
   | Screen_on : unit request
+  | Brightness : int -> int request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -259,7 +260,10 @@ module Protocol = struct
         video_show_at_args Wire.unit;
       request 36 "screen_on"
         "The screen on again (a laptop's lid opened: acpid)."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request 37 "brightness"
+        "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)."
+        Wire.(field "step" int) Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -304,6 +308,7 @@ module Protocol = struct
     | Video_pool (a, b) -> case 34; Wire.write w video_pool_args (a, b)
     | Video_show_at (a, b) -> case 35; Wire.write w video_show_at_args (a, b)
     | Screen_on -> case 36
+    | Brightness n -> case 37; Wire.write w Wire.(field "step" int) n
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -346,6 +351,7 @@ module Protocol = struct
     | 34 -> let a, b = Wire.read r video_pool_args in Request (Video_pool (a, b))
     | 35 -> let a, b = Wire.read r video_show_at_args in Request (Video_show_at (a, b))
     | 36 -> Request Screen_on
+    | 37 -> Request (Brightness (Wire.read r Wire.(field "step" int)))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -386,6 +392,7 @@ module Protocol = struct
     | Video_pool _ -> Wire.int
     | Video_show_at _ -> Wire.unit
     | Screen_on -> Wire.unit
+    | Brightness _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

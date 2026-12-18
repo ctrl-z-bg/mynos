@@ -784,8 +784,16 @@ static const char * pointer_shapes[][18] = {
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "  XX.XX         " },
+  /* (displayd's own, not asked for by a window: over a resizable
+     window's grip, and while one is resized; its tip the hot spot) */
+  { "    XXXXXXX     ", "    X....X      ", "    X...X       ", "    X...X       ",
+    "    X.XX.X      ", "    XX  X.X    X", "    X    X.X  XX", "          X.XX.X",
+    "           X...X", "           X...X", "          X....X", "         XXXXXXX",
+    "                ", "                ", "                ", "                ",
+    "                ", "                " },
 };
-#define NPOINTERS 3
+#define NPOINTERS 3                      /* those a window may ask for */
+#define POINTER_RESIZE 3
 #define PW 16
 #define PH 18
 #define PHX 4
@@ -1642,8 +1650,11 @@ static int window_at(int x, int y);
 static int pointer_kind(void)
 {
   int i = window_at(px, py);
-  if (i >= 0 && !menu_open && resizing < 0) {
+  if (resizing >= 0) return POINTER_RESIZE;
+  if (i >= 0 && !menu_open) {
     struct window * w = &win[i];
+    if (w->resizable && px >= w->x + SW(w) - GRIP && py >= w->y + SH(w) - GRIP &&
+        px < w->x + SW(w) && py < w->y + SH(w)) return POINTER_RESIZE;   /* (its grip) */
     if (px >= w->x && px < w->x + SW(w) && py >= w->y && py < w->y + SH(w)) return w->pointer;
   }
   return 0;
@@ -3310,6 +3321,8 @@ static const wire_request_doc requests[] = {
     "video_show's. The processor's caches cleaned first." },
   { 0, "screen_on", "U", "U",
     "The screen on again (a laptop's lid opened: acpid)." },
+  { 0, "brightness", "step:I", "I",
+    "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)." },
 };
 
 static void describe(int ch)
@@ -4050,6 +4063,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     set_dark(1);
     break;
+  case 37: {                                       /* brightness */
+    int step = wire_get_int(&r), pc;
+    END();
+    if ((pc = igfx_backlight(step > 0 ? 1 : step < 0 ? -1 : 0)) < 0) { reply_error(ch, "no backlight driven by displayd"); return; }
+    reply_int(ch, pc);
+    break;
+  }
   case 36:                                         /* screen_on */
     END();
     if (!active) { reply_error(ch, "no graphical session"); return; }
