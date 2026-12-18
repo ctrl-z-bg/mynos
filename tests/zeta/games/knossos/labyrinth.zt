@@ -107,6 +107,16 @@ var fresco_room: u8[5]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
 const CAPTIVES = 13                         # the thirteen (mynos-4zav.67): 6 youths, 7 maidens
 const DEEPER = 6                            # his chamber that many rooms deeper than the middle four's farthest (the owner's)
+# harder after each win (the owner's, mynos-1f64): 4 a win, three wins at
+# most (12); 2 harder more crossroads, each a wall opened between rooms
+# one apart from the entrance (a new door joining rooms d and d + 1 makes
+# no way shorter: every distance kept, so his chamber's depth too; a wall
+# anywhere would bring him nearer), and his chamber harder rooms deeper.
+# Never reset (a game over keeps it). His chamber at most DEEPEST rooms in
+# (and 2): the shortest way back 44 rooms, 220 s at 5 s a room, under the
+# escape's 250 (esc_clock's cap)
+var harder: u8 = 0
+const DEEPEST = 42
 const CROWNS = 2                            # the maidens in the dark the crown may be with: the first met of them (the owner's: 3 too many)
 const MAIDENS: u16 = 0x0557                 # the maidens among them, a bit each (the first three, then every other)
 var cap_room: u8[13]                        # each captive's room
@@ -310,6 +320,84 @@ proc labyrinth() bank 0:
     # take 2) as the farthest of the four in the middle, one of them by
     # chance; the escape's time as before
     search(ENTRANCE)
+    # harder: 2 harder walls more opened, each between rooms one apart (a
+    # room at random, then 37 on each time: each of the 128 once, east wall
+    # then south; it always ends). No win: no draw (the labyrinths as ever)
+    asm:
+        ld a,({&harder})
+        or a
+        jr z,.nd
+        call rt_rand
+        and {NR} - 1
+        ld c,a                  ; (C: the room)
+        ld a,({&harder})
+        add a,a
+        ld e,a                  ; (E: the walls still to open)
+        ld b,{NR}
+        .n1:
+        push bc
+        ld a,c
+        and 15
+        cp 15
+        jr z,.n2
+        ld d,1
+        ld a,{EAST}
+        call .try
+        .n2:
+        ld a,c
+        cp {NR - N}
+        jr nc,.n3
+        ld d,{N}
+        ld a,{SOUTH}
+        call .try
+        .n3:
+        pop bc
+        ld a,c
+        add a,37
+        and {NR} - 1
+        ld c,a
+        djnz .n1
+        jr .nd
+        ; room C's wall A to room C + D: opened if shut and the two one
+        ; apart (E counted down; none left: nothing)
+        .try:
+        inc e
+        dec e
+        ret z
+        ld b,a
+        ld hl,{&dist}
+        call .ix
+        ld a,(hl)
+        push de
+        ld e,d
+        ld d,0
+        add hl,de
+        pop de
+        sub (hl)                ; (dist[C] - dist[C + D]: 1 or -1, 0 or 2 once 1 on)
+        inc a
+        jr z,.t1
+        cp 2
+        ret nz
+        .t1:
+        ld hl,{&cell}
+        call .ix
+        ld a,(hl)
+        and b
+        ret nz
+        ld a,(hl)
+        or b
+        ld (hl),a
+        dec e
+        ret
+        ; HL + C
+        .ix:
+        ld a,l
+        add a,c
+        ld l,a
+        ret nc
+        inc h
+        ret
+        .nd:
     # (d4: the farthest of the middle four, 55, 56, 71, 72; the rooms
     # within 2 of it counted, one drawn: rand(n); lair_at, the tests',
     # theirs, no chance drawn. In assembly: bank 0 full)
@@ -333,7 +421,13 @@ proc labyrinth() bank 0:
         ld a,(hl)
         .m3:
         add a,{DEEPER}          ; (the owner's: deeper; the deepest room's distance less 2 at most)
-        ld d,a                  ; (D: d4 + DEEPER)
+        ld hl,{&harder}         ; (and 4 a win; DEEPEST at most)
+        add a,(hl)
+        cp {DEEPEST}
+        jr c,.dk
+        ld a,{DEEPEST}
+        .dk:
+        ld d,a                  ; (D: d4 + DEEPER + harder)
         ld hl,{&dist}
         ld bc,128 * 256
         .x1:
@@ -419,18 +513,61 @@ proc labyrinth() bank 0:
     dance_room = 255
     if lock_room[DANCE_K] != 255:
         dance_room = lever_room[DANCE_K]
-        let p: u8 = u8((base >> 2) % 24)
-        let free4: u8 = 15                  # (the tiles not taken yet, a bit each)
-        for i in 0 .. 4:
-            let q: u8 = p % (4 - i)
-            p = p // (4 - i)
-            for t in 0 .. 4:
-                if free4 & BIT[t] != 0:
-                    if q == 0:
-                        dance_order[i] = t
-                        free4 -= BIT[t]
-                        q = 255
-                    elif q != 255: q -= 1
+        # (p, (base >> 2) % 24: its digits in bases 4, 3, 2, 1, each the
+        # q-th of the tiles not taken yet. In assembly: bank 0 full)
+        asm:
+            ld hl,({&base})
+            srl h
+            rr l
+            srl h
+            rr l
+            ld de,24
+            .pm:
+            or a
+            sbc hl,de
+            jr nc,.pm
+            add hl,de
+            ld a,l                  ; (A: p)
+            ld c,15                 ; (C: the tiles not taken yet, a bit each)
+            ld de,{&dance_order}
+            ld b,4                  ; (B: 4 - i, the base)
+            .pi:
+            ld h,0
+            .pd:
+            cp b
+            jr c,.pq
+            sub b
+            inc h
+            jr .pd
+            .pq:
+            push hl                 ; (H: p // (4 - i))
+            ld l,a                  ; (L: q)
+            ld h,1                  ; (H: the tile's bit)
+            push bc
+            ld b,0                  ; (B: the tile)
+            .pt:
+            ld a,c
+            and h
+            jr z,.pn
+            ld a,l
+            or a
+            jr z,.pf
+            dec l
+            .pn:
+            sla h
+            inc b
+            jr .pt
+            .pf:
+            ld a,b
+            ld (de),a
+            inc de
+            pop bc
+            ld a,c
+            xor h
+            ld c,a
+            pop hl
+            ld a,h
+            djnz .pi
         for k in 0 .. FRESCOES:
             if fresco_room[k] == dance_room:
                 fresco_room[k] = 255
