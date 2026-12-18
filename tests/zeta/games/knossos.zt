@@ -316,6 +316,21 @@
 # expect peek: g_cap_freed 8
 # expect peek: g_spool 53
 # expect peek: g_cap 255
+# scenario: gift
+# The captive scenario's youth, as the fourth sent home (three before,
+# poked): a life more (3 to 4), and back from his close-up (SPACE) in the
+# room Athena's words, "ATHENA IS PLEASED. FOR LIVES SPARED, SHE GRANTS
+# YOU ONE" (M_LIFE, 89; the owner's).
+# frames: 640
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:33
+# poke: 200:g_cap_home:3
+# input: 60:SPACE 66: 290:UP 340: 470:SPACE 476:
+# expect scene: Youth
+# expect peek: g_lives 4
+# expect peek: g_msg 89
 # scenario: crown
 # Room 21 (seed 1782's), dark (a disc of light of 4): the maiden with
 # Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
@@ -1013,6 +1028,8 @@ var cap: u8 = 255                           # the captive of the room Theseus is
 var at_cap: bool = false                    # by them (their close-up shown once till he steps away)
 var cap_freed: u16 = 0                      # the captives gone home, a bit each
 var cap_m: u8 = 0                           # the words of a captive's close-up
+var cap_home: u8 = 0                        # the captives gone home: each fourth, a life (the owner's)
+var life_due: bool = false                  # a life given: Athena's words, back from the close-up
 var dance_n: u8 = 0                         # the dancing floor's steps danced right so far (mynos-4zav.68)
 # the pool and the drowned hall under it (the owner's, 2026-12-17: Minos's
 # ring): in it, Theseus swims (SPACE held, he rises; let go, he sinks
@@ -1593,6 +1610,8 @@ proc new_game() bank 0:
     duel_sword = false
     ring_set = false
     cap_freed = 0
+    cap_home = 0
+    life_due = false
     at_cap = false
     idol_set = false
     swift = 3
@@ -2237,7 +2256,7 @@ scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its
             enter_room(room, back_x, back_y, 0)
             ex = sx
             ey = sy
-            back_x = 0
+            back_done()
         elif start_room == OUTSIDE:
             enter_room(OUTSIDE, 50, 50, 4)
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
@@ -2265,17 +2284,48 @@ proc found():
 # the three maidens in the dark met (the owner's: any of them may have it,
 # the first met has; the other two the thread's). Their close-up, the
 # words under it, and back where he stood
+# a captive home: every fourth, a life (the owner's; nine at most, the
+# HUD's one digit), Athena's words back in the room from their close-up
+proc gift():
+    asm:
+        ld hl,{&cap_home}
+        inc (hl)
+        ld a,(hl)
+        and 3
+        ret nz                  ; (not a fourth)
+        ld hl,{&lives}
+        ld a,(hl)
+        cp 9
+        ret nc                  ; (nine already, or the cheat's 255)
+        inc (hl)
+        ld a,1
+        ld ({&life_due}),a      ; (Athena's words when back in the room)
+
+# back from a close-up (Play's, bank 4 mapped): no longer, and a life
+# given by a captive's going home, Athena's words (the owner's)
+proc back_done():
+    asm:
+        xor a
+        ld ({&back_x}),a
+        ld hl,{&life_due}
+        cp (hl)
+        ret z
+        ld (hl),a
+        ld a,{M_LIFE}
+        ld (a_say_k),a
+        jp p_say
+
 proc meet() bank 4:
     let maid: bool = MAIDENS & BIT16[cap] != 0
     if cap < 3 and crown_k == 255: crown_k = cap
     if spool > 0:
         cap_freed |= BIT16[cap]
+        cap_m = M_FREE_M if maid else M_FREE_Y
+        if cap != crown_k: spool = 99 if spool > 99 - SPOOL_GIFT else spool + SPOOL_GIFT
+        gift()                                  # (every fourth home, a life)
         if cap == crown_k:
             has_crown = true
             cap_m = M_CROWN
-        else:
-            spool = 99 if spool > 99 - SPOOL_GIFT else spool + SPOOL_GIFT
-            cap_m = M_FREE_M if maid else M_FREE_Y
         cap = 255
     elif cap == crown_k: cap_m = M_KEEP
     else: cap_m = M_LOST_M if maid else M_LOST_Y
@@ -2522,6 +2572,53 @@ proc land(k: u8) bank 4:
     # (the room shown changed in that cell only: it alone drawn again)
     palace.refresh(cx, cy, 0, 6 + k)
 
+# Theseus down in the duel (duel/fight.zt): his fall, and under it the
+# lives left him (the owner's), the vase's letters, as centred
+proc theseus_falls():
+    asm:
+        ld a,({&lives})
+        add a,47                ; ('0', the lives less this one)
+        ld (falls_d),a
+        ld hl,falls_t
+        jp txt_lines
+        falls_t:
+        db 9,6,"THESEUS FALLS",0
+        db 9,8,"LIVES LEFT: "
+        falls_d:
+        db "0",0
+        db 255
+
+# lines of text from a table (hl): each its column, its row, its words
+# and a 0; a 255 after the last (the compiler's text: 19 bytes a line,
+# here 2). The chamber's card, its words the owner's, each line centred
+proc chamber_lines():
+    asm:
+        ld hl,chamber_t
+        txt_lines:
+        di
+        txt_lines_l:
+        ld a,(hl)
+        inc hl
+        ld (rv_txtx),a
+        ld a,(hl)
+        inc hl
+        ld (rv_txty),a
+        call rt_txt_puts
+        inc hl
+        ld a,(hl)
+        inc a
+        jr nz,txt_lines_l
+        ei
+        ret
+        chamber_t:
+        db 7,13,"AS THESEUS CROSSES",0
+        db 1,14,"THE THRESHOLD OF THE CHAMBER,",0
+        db 1,15,"THE NOISE, THE SMELL, THE FEAR",0
+        db 6,16,"BECOME OVERWHELMING.",0
+        db 0,18,"THIS IS THE DOMAIN OF ASTERION,",0
+        db 4,19,"THE MINOTAUR OF KNOSSOS!",0
+        db 255
+
 # the duel's end (duel/fight.zt): won, the escape; lost, a life, and the
 # duel again
 proc duel_over(won: bool) bank 0:
@@ -2540,15 +2637,9 @@ proc duel_over(won: bool) bank 0:
 screen Chamber:
     shadow()
     color light_yellow on black
-    text center 13, "AS THESEUS CROSSES"
-    text center 14, "THE THRESHOLD OF THE CHAMBER,"
-    text center 15, "THE NOISE, THE SMELL, THE FEAR"
-    text center 16, "BECOME OVERWHELMING."
-    text center 18, "THIS IS THE DOMAIN OF ASTERION,"
-    text center 19, "THE MINOTAUR OF KNOSSOS!"
+    chamber_lines()
     color white on black
     text center 21, "PREPARE FOR THE FIGHT"
-    color white on black
     after 300 or fire after 25: go Fight
 
 # the chamber's card: the Minotaur's shade (the owner's, 2026-12-12; his
@@ -3327,10 +3418,10 @@ screen Youth picture "knossos/youth.png" cells data 3 bank 4:
     after 500 or fire after 25: go Play
 screen Maiden picture "knossos/maiden.png" cells data 3 bank 4:
     enter:
-        if cap_m == M_FREE_M or cap_m == M_CROWN:
-            music mystery_m
-        else:
+        if cap_m == M_LOST_M or cap_m == M_KEEP:
             music lament_m
+        else:
+            music mystery_m
         closeup(cap_m)
     after 500 or fire after 25: go Play
 

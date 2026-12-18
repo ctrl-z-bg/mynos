@@ -1379,7 +1379,7 @@ scene Fight music duel_m bank 4:
         if over > 0:
             over += 1
             if over == 2:
-                if fighter.st == S_DOWN: text 9, 6, "THESEUS FALLS"
+                if fighter.st == S_DOWN: theseus_falls()   # (the game's words: Knossos's the lives left too)
                 else: text 9, 6, "ASTERION FALLS"
                 if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
