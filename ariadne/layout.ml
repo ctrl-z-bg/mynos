@@ -2717,11 +2717,52 @@ and in_fixed_table o (n : Dom.node) =
   let rec up (x : Dom.node) = match Nodes.flat_parent x with
     | None -> false
     | Some p -> (match Style.get o.styles p with
-        | Some pst when pst.display = Table ->
-          (match List.assoc_opt "table-layout" pst.extra with
-           | Some v -> String.trim (Css.to_string v) = "fixed" | None -> false)
+        | Some pst when pst.display = Table -> fixed_table pst
         | _ -> up p) in
   up n
+
+(* a table whose columns are fixed (CSS 2.1 17.5.2.1): table-layout
+   fixed and a width given (an auto one: the automatic layout, as in
+   Chrome and Firefox) *)
+and fixed_table (st : Style.t) =
+  st.width <> Auto
+  && (match List.assoc_opt "table-layout" st.extra with
+      | Some v -> String.trim (Css.to_string v) = "fixed" | None -> false)
+
+(* a fixed table's columns' widths (CSS 2.1 17.5.2.1): those its first
+   row's cells give (a spanning cell's shared evenly), the others an even
+   share of what is left of [avail] (none: 0); what the cells hold counts
+   for nothing (Gmail's Compose: its formatting bar's 600 px widened the
+   418 px window's table, its bin pushed past the window's edge) *)
+and fixed_columns (cells, _, ncols, _) ~avail =
+  let n = max 1 ncols in
+  let ws = Array.make n (-1) in
+  let first = List.fold_left (fun m (_, _, r, _, _, _) -> min m r) max_int cells in
+  List.iter (fun (_, (cst : Style.t), r, col, cs, _) ->
+      if r = first then begin
+        let given = match cst.width, avail with
+          | Len (p, 0.), _ -> Some (int_of_float p + (if cst.border_box then 0 else hframe cst ~cw:0 ~margins:false))
+          | Len (0., pct), Some a -> Some (int_of_float (pct *. float a /. 100.))
+          | _ -> None in
+        match given with
+        | Some g ->
+          let span = List.filter (fun k -> k < n) (List.init cs (fun k -> col + k)) in
+          let k = max 1 (List.length span) in
+          List.iter (fun j -> if ws.(j) < 0 then ws.(j) <- max 0 g / k) span
+        | None -> ()
+      end) cells;
+  let set = Array.fold_left (fun s w -> if w >= 0 then s + w else s) 0 ws in
+  let unset = Array.fold_left (fun c w -> if w < 0 then c + 1 else c) 0 ws in
+  let a = Option.value avail ~default:0 in
+  if unset > 0 then begin
+    let each = max 0 (a - set) / unset in
+    Array.iteri (fun i w -> if w < 0 then ws.(i) <- each) ws
+  end else if a > set && set > 0 then begin
+    (* (wider than its columns: the rest to them, as wide as they are) *)
+    let extra = a - set in
+    Array.iteri (fun i w -> ws.(i) <- w + extra * w / set) ws
+  end;
+  ws
 
 (* min-content and max-content widths of the border box *)
 and intrinsic o n st = timed "intrinsic" (fun () -> intrinsic_ o n st)
@@ -2753,7 +2794,9 @@ and intrinsic_ o (n : Dom.node) (st : Style.t) =
           | Grid | Inline_grid -> grid_intrinsic o n st
           | Table ->
             let t = table_grid o n in
-            let mins, maxs, _ = table_columns o t ~avail:None in
+            let mins, maxs, _ =
+              if fixed_table st then (let ws = fixed_columns t ~avail:None in (ws, ws, [||]))
+              else table_columns o t ~avail:None in
             let sp = table_spacing st * (Array.length mins + 1) in
             (Array.fold_left ( + ) 0 mins + sp, Array.fold_left ( + ) 0 maxs + sp)
           | _ ->
@@ -5373,7 +5416,9 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
   lay_captions above;
   if ncols = 0 then (lay_captions below; !cur_y - y)
   else begin
-    let mins, maxs, kinds = table_columns o t ~avail:(Some cw) in
+    let fixed = fixed_table st in
+    let mins, maxs, kinds =
+      if fixed then ([||], [||], [||]) else table_columns o t ~avail:(Some cw) in
     let avail = cw - sp * (ncols + 1) in
     let sum a = Array.fold_left ( + ) 0 a in
     (* CSS Tables 3, 10.5.2 (distributing the width to the columns): the
@@ -5390,7 +5435,8 @@ and table_ o (n : Dom.node) (st : Style.t) ~x ~y ~cw ~depth =
     let g1 = upto [ `Percent ] in
     let g2 = upto [ `Percent; `Length ] in
     let widths =
-      if sum mins >= avail then mins
+      if fixed then fixed_columns t ~avail:(Some avail)
+      else if sum mins >= avail then mins
       else if sum g1 >= avail then between mins g1
       else if sum g2 >= avail then between g1 g2
       else if sum maxs > avail then between g2 maxs
