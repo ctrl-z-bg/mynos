@@ -978,6 +978,11 @@ let restyle_at l ~width ~height =
           | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, _ -> (None, Hashtbl.create 1) in
+        (* (of its roots, those for their own declarations alone) *)
+        let own = match l.session, l.js with
+          | Some s, _ -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, Some s when l.sharing -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, _ -> None in
         (* (the children of an element whose children changed, rechecked
            with it: only those a rule placed by their siblings may name, and
            those new since;
@@ -1081,7 +1086,7 @@ let restyle_at l ~width ~height =
             let saved = !Style.clock and t = !Style.clock () in
             Style.clock := (fun () -> t); Some saved
           end else None in
-        let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let s = Style.compute ?prev ~animated ?own ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
