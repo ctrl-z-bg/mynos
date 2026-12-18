@@ -207,7 +207,7 @@ int main(int argc, char ** argv)
 {
   int port;
   if (argc > 1 && !strcmp(argv[1], "show")) return show();
-  if (tag(0x00030002, 3) <= 0) return 0;     /* not a Pi (or no answer): by choice */
+  if (tag(0x00030002, 3) <= 0) return MYNOS_EXIT_NO_DEVICE;   /* not a Pi (or no answer): by choice */
   port = mynos_registryRegister(SERVICE);
   if (port < 0) { mynos_log("pistatd: cannot register (%d)\n", port); return 1; }
   serve(port);

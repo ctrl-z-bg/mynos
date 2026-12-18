@@ -162,7 +162,7 @@ int main(void)
   int port;
   if (virtio_find(VIRTIO_BLOCK, 0, &dev) < 0) {
     mynos_log("vblkd: no virtio disk\n");
-    return 0;
+    return MYNOS_EXIT_NO_DEVICE;
   }
   if (virtio_start(&dev, F_FLUSH) < 0 || virtq_setup(&dev, 0, 16, &q) < 0) {
     mynos_log("vblkd: the virtio disk refused to start\n");

@@ -1289,7 +1289,7 @@ int main(void)
   /* (elsewhere than on a Pi: the firmware's mailbox answers nothing) */
   memset(b, 0, sizeof b);
   b[0] = sizeof b; b[2] = 0x00000001; b[3] = 4; b[4] = 0;   /* GET_FIRMWARE_REVISION */
-  if (mynos_piFirmware(b, sizeof b) != 0 || !(b[4] & 0x80000000u)) return 0;
+  if (mynos_piFirmware(b, sizeof b) != 0 || !(b[4] & 0x80000000u)) return MYNOS_EXIT_NO_DEVICE;
   if (map_bells() < 0) { vlog("vchiqd: no VideoCore doorbell\n"); return 0; }
   if (!(base = mynos_dmaAlloc(npages | MYNOS_DMA_UNCACHED, &phys))) { vlog("vchiqd: no memory for the slots\n"); return 0; }
   if (phys + (unsigned long)npages * 4096 > 0x40000000UL) {
@@ -1390,6 +1390,6 @@ int main(void)
 
 #else
 
-int main(void) { return 0; }         /* (a Raspberry Pi's only) */
+int main(void) { return MYNOS_EXIT_NO_DEVICE; }   /* (a Raspberry Pi's only) */
 
 #endif

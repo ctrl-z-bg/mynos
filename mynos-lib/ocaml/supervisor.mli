@@ -31,7 +31,8 @@ type info = {
   package : string;    (** the package it is of; [""]: the system's *)
   pid : int;           (** 0: not running *)
   state : string;
-  (** ["running"]; ["ended"] (by itself, with 0); ["stopped"] (asked);
+  (** ["running"]; ["ended"] (by itself, with 0); ["no device"] (a driver
+      whose hardware is not there: {!exit_no_device}); ["stopped"] (asked);
       ["failed"] (it crashed, and is not started again; a provider: passed
       over); a provider not running: ["standby"], or ["next"] (its turn, at
       the next boot or {!restart}: the one that runs is in use) *)
@@ -61,6 +62,11 @@ type _ request =
   | Default : string -> detail list request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
+
+val exit_no_device : int
+(** 69: a driver's exit code when the hardware it drives is not there (C's
+    MYNOS_EXIT_NO_DEVICE, mynos.h). init logs "no device", shows it so, and
+    does not start it again: as an exit with 0, not a failure. *)
 
 val list : unit -> info list
 

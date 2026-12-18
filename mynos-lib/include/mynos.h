@@ -115,6 +115,11 @@ int mynos_threadSelf();
 
 /* TIMER */
 /* block the calling thread for at least usec microseconds (1 ms ticks) */
+/* a driver's exit code when the hardware it drives is not there (init:
+   "no device", not restarted, not a failure; sysexits' EX_UNAVAILABLE).
+   Supervisor.exit_no_device in OCaml */
+#define MYNOS_EXIT_NO_DEVICE 69
+
 int mynos_sleep(unsigned long usec);
 int mynos_setTimer(unsigned long usec);  /* old name of mynos_sleep */
 
