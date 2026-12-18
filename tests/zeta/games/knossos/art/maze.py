@@ -10,6 +10,8 @@ N, NY, ENTRANCE, LABS = 16, 8, 127, 12      # (16 x 8: mynos-4zav.58; 8 x 8, 63,
 NR = N * NY
 NLOCKS = 2 + 1
 DEEPER = 6                                   # (labyrinth.zt's: his chamber deeper)
+HARDER = 3                                   # (labyrinth.zt's harder: wins counted, at most; each 8 walls more opened, the chamber 4 deeper)
+DEEPEST = 42                                 # (labyrinth.zt's: his chamber's depth at most)
 FRESCOES = 5
 EAST, SOUTH, UNSEEN = 64, 128, 255           # (the distance apart: self.dist)
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
@@ -45,8 +47,9 @@ class Rng:
         return (self.rand() * n) >> 8
 
 class Maze:
-    def __init__(self, base, lair_at=255):
+    def __init__(self, base, lair_at=255, wins=0):
         self.base = base
+        wins = min(wins, HARDER)
         self.pool = 255                     # (none while the rooms are furnished for the labryses)
         self.store = self.tablet = self.shell = self.sword = self.hecate = 255
         g = Rng(); g.seed(base)
@@ -84,9 +87,21 @@ class Maze:
         self.dist = dist
         self.search(ENTRANCE)
         dist = self.dist
+        # harder (labyrinth.zt's, mynos-1f64): 8 a win more crossroads, each
+        # a wall between rooms one apart from the entrance (no way made
+        # shorter: every distance kept); the rooms taken 37 apart from one
+        # at random, each once (at most 128 looked at: it always ends)
+        r0, more = (g.randn(NR) if wins else 0), 8 * wins   # (no win: no draw, the labyrinths as ever)
+        for i in range(NR):
+            if more == 0: break
+            r = (r0 + 37 * i) & 127
+            for bit, nb, ok in ((EAST, r + 1, r & 15 != 15), (SOUTH, r + N, r < NR - N)):
+                if more and ok and cell[r] & bit == 0 and abs(dist[r] - dist[nb]) == 1:
+                    cell[r] |= bit; more -= 1
+        self.extra = 8 * wins - more
         d4 = max(dist[r] for r in MID)
         self.mid_far = max(MID, key=lambda r: dist[r])   # (the chamber before the chance)
-        t = min(d4 + DEEPER, max(x for x in dist if x != UNSEEN) - 2)   # (labyrinth.zt's: DEEPER, the owner's)
+        t = min(d4 + DEEPER + 4 * wins, DEEPEST, max(x for x in dist if x != UNSEEN) - 2)   # (labyrinth.zt's: DEEPER, the owner's)
         near = [r for r in range(NR) if dist[r] + 2 >= t and dist[r] <= t + 2]
         lair = lair_at if lair_at != 255 else near[g.randn(len(near), const=False)]
         self.lair = lair

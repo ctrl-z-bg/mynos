@@ -949,7 +949,8 @@
 # expect peek: g_ey 2
 # scenario: home
 # The escape's end: from the entrance out by its south door into the
-# courtyard (the clock stopped), and up to Ariadne.
+# courtyard (the clock stopped), and up to Ariadne; the next labyrinth
+# harder (harder 4: mynos-1f64).
 # frames: 736
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -960,6 +961,17 @@
 # expect peek: g_room 128
 # expect peek: g_ey 2
 # expect scene: Escaped
+# expect peek: g_harder 4
+# scenario: harder
+# Three wins (harder 12, poked): seed 1782's labyrinth with 24 crossroads
+# more, each between rooms one apart (no way shorter), his chamber deeper:
+# room 50 (no win: 81), as maze.py's Maze(1782, wins=3).
+# frames: 260
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_harder:12
+# input: 60:SPACE 66:
+# expect peek: g_lair 50
 game "Knossos" for zx128 strings 0 loading "knossos/palace.png"
 
 use "duel"
@@ -2459,7 +2471,7 @@ proc found():
 # words under it, and back where he stood
 # a captive home: every fourth, a life (the owner's; nine at most, the
 # HUD's one digit), Athena's words back in the room from their close-up
-proc gift() bank 0:                           # (bank 0: the home full)
+proc gift():
     asm:
         ld hl,{&cap_home}
         inc (hl)
@@ -4115,8 +4127,16 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         db 1,19,"LABYRINTH BY ARIADNE'S THREAD",0
         db 255
         tt2e:
-    # the thirteen gone home before him (mynos-4zav.67)
+    # the thirteen gone home before him (mynos-4zav.67); and the next
+    # labyrinth harder (mynos-1f64: 4 a win, 12 at most)
     asm:
+        ld hl,{&harder}
+        ld a,(hl)
+        cp 12
+        jr nc,.h
+        add a,4
+        ld (hl),a
+        .h:
         ld hl,({&cap_freed})    ; (its bits counted: the thirteen's, gone home)
         xor a
         ld b,16
