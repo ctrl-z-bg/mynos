@@ -1805,7 +1805,7 @@ and close_later w ~first =
 
 (* the page's scripts run; [fetch] gives a script's text by its URL *)
 let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) ?(sandbox = []) ?(around = fun f -> f ()) ?(shown = fun () -> ()) ?(on_session = fun _ -> ())
-    ?(scroll_of = fun _ -> (0, 0))
+    ?(scroll_of = fun _ -> (0, 0)) ?(anchor_scrolled = fun _ _ _ -> ())
     ?parser ?(parsed = fun () -> ()) ~(log : string -> unit) ~url ~base ~width ~height ~(fetch : string -> string option)
     ?async_source
     ?(cookies_get = fun _ -> "") ?(cookies_set = fun _ _ -> ()) ~(sheets : unit -> Style.sheet list) (doc : Dom.node) =
@@ -1928,6 +1928,24 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
         changed_since := Some (Hashtbl.create 16);
         let l0 = Unix.gettimeofday () in
         let page = Layout.layout ~cache:lcache ?changed ~scroll_of ~width ~height styles doc in
+        (* (scroll anchoring while loading: the scripts' scroll, the window
+           not drawing it yet; scroll containers' moved, laid out again
+           there; Layout.anchor_adjust) *)
+        let page = match !self with
+          | Some s ->
+            let sx, sy = s.scroll in
+            let sy', moved = Layout.anchor_adjust ~doc page styles ~sx ~sy ~vw:width ~vh:height in
+            if sy' <> sy then (s.scroll <- (sx, sy'); s.want_scroll <- Some (sx, sy'); s.scroll_moved <- true);
+            if moved = [] then page
+            else begin
+              List.iter (fun ((n : Dom.node), x, y) ->
+                  anchor_scrolled n x y;
+                  post s (fun () -> element_scrolled ~user:false s n)) moved;
+              let page = Layout.layout ~cache:lcache ~scroll_of ~width ~height styles doc in
+              ignore (Layout.anchor_adjust ~doc page styles ~sx ~sy:sy' ~vw:width ~vh:height);
+              page
+            end
+          | None -> page in
         if Dom_api.slow_calls_ms >= 0. then
           !Dom_api.slow_call_log (Printf.sprintf "loading layout (%s): %.0f ms"
                                     (match changed with Some c -> Printf.sprintf "%d nodes changed" (Hashtbl.length c) | None -> "all")

@@ -152,6 +152,11 @@ type loaded = {
   mutable t_changed : float;           (* ... for its scripts' changes *)
   mutable font_gen : int;              (* the web fonts it was laid out with *)
   mutable lh : int;                    (* the view height [laid] and [styled] are for (vh) *)
+  (* scroll anchoring (Layout.anchor_adjust): its viewport's scroll
+     position as the window last drew it (unzoomed), and the adjustments
+     made since that the window is to add to its own *)
+  mutable view_y : int;
+  mutable anchor_delta : int;
   mutable restyle : bool;              (* its scripts changed it: the changed parts' styles again *)
   (* restyles since the last layout (restyle_at, a script's style read
      among them): whether any, the nodes they changed (None: all), whether
@@ -655,7 +660,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; svg_pics = Hashtbl.create 4; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0; view_y = 0; anchor_delta = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
@@ -768,7 +773,10 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
   let view = match frame with
     | Some f -> (match frame_view f with Some v -> v | None -> (f.fw, f.fh))
     | None -> (!fetch_width, !fetch_height) in
-  let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:(fst view) ~height:(snd view)
+  let scripts = Scripts.run ~progress ?framed ~tab ?parent ?agent ~sandbox ?parser ~parsed ~around ~shown:show ~on_session ~scroll_of
+      ~anchor_scrolled:(fun (n : Dom.node) x y ->
+          Hashtbl.replace l.el_scroll n.id (x, y); Hashtbl.replace l.scrolled n.id (); l.scroll_gen <- l.scroll_gen + 1)
+      ~log:(fun m -> trace "%s" m) ~url:doc_url ~base ~width:(fst view) ~height:(snd view)
       ~fetch:fetch_script ~async_source ~cookies_get:Loader.script_cookies ~cookies_set:Loader.script_set_cookie
       (* (the parser's own sheets, the preload scanner's, waited for: the
          HTML Standard's script-blocking style sheets, a script seeing the
@@ -1399,6 +1407,40 @@ let note_cost l d =
   | _ -> cost_page := Some l; cost_est := d
 let layout_cheap l = match !cost_page with Some p when p == l -> !cost_est < 0.004 | _ -> false
 
+(* scroll anchoring after a new layout (CSS Scroll Anchoring 1): the
+   viewport's scroll position, a script's if it set one the window has not
+   drawn yet, else the window's; the anchor's shift to the scripts at once
+   (their scrollY, a scroll event), to the window as a change to add to its
+   own (a turn of the wheel meanwhile not lost) *)
+let anchor_after l p styles ~width ~height =
+  (* (its scripts': while it loads, those sharing its layout) *)
+  let session = match l.session, l.js with Some s, _ -> Some s | None, Some s when l.sharing -> Some s | _ -> None in
+  let script = match session with Some s when s.Scripts.want_scroll <> None -> Some s | _ -> None in
+  let sx, sy = match script, session with
+    | Some s, _ -> s.Scripts.scroll
+    | None, Some s -> (fst s.Scripts.scroll, l.view_y)
+    | None, None -> (0, l.view_y) in
+  let t0 = if debug then now () else 0. in
+  let sy', moved = Layout.anchor_adjust ~doc:l.doc p styles ~sx ~sy ~vw:width ~vh:height in
+  if debug && (sy > 0 || moved <> []) then trace "scroll anchoring: %.2f ms (%d hits, %d frags)" ((now () -. t0) *. 1000.)
+      (Array.length p.Layout.hits) (Array.length p.Layout.frags);
+  if sy' <> sy then begin
+    if debug then trace "scroll anchoring: %d -> %d" sy sy';
+    match script, session with
+    | Some s, _ -> s.scroll <- (sx, sy'); s.want_scroll <- Some (sx, sy'); s.scroll_moved <- true
+    | None, Some s -> s.scroll <- (sx, sy'); s.scroll_moved <- true; l.anchor_delta <- l.anchor_delta + sy' - sy; l.view_y <- sy'
+    | None, None -> l.anchor_delta <- l.anchor_delta + sy' - sy; l.view_y <- sy'
+  end;
+  (* (scroll containers: their offsets, laid out again there; their
+     scroll events) *)
+  List.iter (fun ((n : Dom.node), x, y) ->
+      if debug then trace "scroll anchoring: %s scrolled to %d" (Dom.name n) y;
+      Hashtbl.replace l.el_scroll n.id (x, y);
+      Hashtbl.replace l.scrolled n.id ();
+      l.scroll_gen <- l.scroll_gen + 1;
+      Option.iter (fun s -> Scripts.post s (fun () -> Scripts.element_scrolled ~user:false s n)) session) moved;
+  moved <> []
+
 let rec layout_at ?(snapping = true) l ~width ~height =
   view_height l height;
   match l.laid with
@@ -1473,6 +1515,7 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     (let z = page_zoom l in if z <> 1. then ignore (Layout.zoom z p));
     keep p;
     l.last <- Some p;
+    let anchored = anchor_after l p styles ~width ~height in
     svgs_kept l;
     l.last_version <- tree_version l;
     l.relaid <- true;
@@ -1483,10 +1526,15 @@ let rec layout_at ?(snapping = true) l ~width ~height =
        not by a layout the window dropped meanwhile, a container scrolled:
        it has the place before, and would take it back there, the turn of
        the wheel lost; the next one's) *)
-    if snapping && l.inval = inval0 && p.scrollers <> [] && resnap l p then begin
+    if snapping && l.inval = inval0 && (let snapped = p.scrollers <> [] && resnap l p in anchored || snapped) then begin
       l.laid <- None;
       layout_at ~snapping:false l ~width ~height
-    end else p
+    end else begin
+      (* (a container anchoring moved in a layout not made again here: at
+         the next) *)
+      if anchored then l.laid <- None;
+      p
+    end
 
 (* a new layout made in a thread of its own (the tree held), the window
    drawing and scrolling the last one meanwhile (as browsers do: scrolling
@@ -2115,6 +2163,7 @@ let rec close_page l =
      scripts' threads may be in them), in a thread of its own (the window
      may hold the lock as it closes the page) *)
   let doc = l.doc in
+  Layout.anchor_forget doc;
   Loader.spawn "forget page" (fun () -> Scripts.with_dom (fun () -> Nodes.forget doc));
   let kids = Mutex.protect frames_lock (fun () ->
       Hashtbl.fold (fun _ f acc -> f.gen <- f.gen + 1; let c = f.child in f.child <- None; c :: acc) l.frames []) in
@@ -5034,12 +5083,20 @@ let window first =
                       (Dom.document ()) in
       (* (zoomed: as the window draws it, its coordinates the screen's) *)
       let page = Layout.zoom z page in
+      (* (scroll anchoring's adjustments since the last frame: added to
+         its scroll, before a scroll asked for, which is where it says) *)
+      (let l = st.shown in
+       if locked && l.anchor_delta <> 0 then begin
+         Gui.scroll_to ~content:page.height ui 2 (max 0 (!offset + zoomv z l.anchor_delta));
+         l.anchor_delta <- 0
+       end);
       (match st.want_scroll with
        | Some s ->
          let s = match snd (Url.strip_fragment st.address) with
            | Some f when s = 0 -> Option.value (fragment_y ~z st.shown page f ~view_h:!view_h) ~default:s
            | _ -> s in
-         Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None
+         Gui.scroll_to ~content:page.height ui 2 s; st.want_scroll <- None;
+         st.shown.view_y <- unzoom z s
        | None -> ());
       (* a script's scroll (its window knows it already: Scripts' scroll):
          drawn there from this frame on (one past the page as last laid
@@ -5048,7 +5105,10 @@ let window first =
        | Some ({ Scripts.want_scroll = Some (_, y); _ } as s) when locked ->
          let y = zoomv z y in
          let most = max 0 (page.height - box_h) in
-         if y <= most || (st.shown.laid <> None && st.shown.last_version = tree_version st.shown) then (s.want_scroll <- None; Gui.scroll_to ~content:page.height ui 2 (min y most))
+         if y <= most || (st.shown.laid <> None && st.shown.last_version = tree_version st.shown) then begin
+           s.want_scroll <- None; Gui.scroll_to ~content:page.height ui 2 (min y most);
+           st.shown.view_y <- unzoom z (min y most)
+         end
        | _ -> ());
       (* (its fixed boxes where the viewport, as scrolled, shows them) *)
       let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
@@ -6566,6 +6626,7 @@ let window first =
              pixel in, inside the box's frame: box_y - top was one less,
              scrollY -1 at the top, a script's scrollTo(y) read back y - 1) *)
           offset := box_y + 1 - top;
+          st.shown.view_y <- unzoom z !offset;
           let page = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
           let l = st.shown in
           let version (p : loaded) = match p.session with Some s -> s.Scripts.dom.version | None -> 0 in
