@@ -122,6 +122,9 @@ static void bga(int index, int value) { outw(0x1CE, index); outw(0x1CF, value); 
 static int bga_get(int index) { outw(0x1CE, index); return inw(0x1CF); }
 
 static unsigned int * fb;              /* the visible picture */
+static int FBW = 1024;                   /* its rows' length, in pixels: W, but a firmware's
+                                            framebuffer with padded rows (an Acer TravelMate
+                                            P253-M's: 1366 wide, rows of 1376) */
 static unsigned int * back;            /* composed here, then copied */
 
 /* VGA's registers in text mode: saved before the graphical mode, put back
@@ -361,15 +364,20 @@ static unsigned int * pifb_map;
 static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
 
 static int pifb16;                       /* a Pi 5's firmware's: 16 bits a pixel */
+static int pifb_stride;                  /* its rows' length, in pixels */
 static int pifb_mode(void)
 {
   unsigned long out[3];
   if (mynos_piScreen(0, W, H, out) != 0) return -1;
   pifb16 = out[2] == (unsigned long)W * 2; /* (a Pi 5's, RGB565: converted at the copy) */
-  if (out[2] != (unsigned long)W * 4 && !pifb16) {   /* rows padded: not this simple drawing */
+  /* 32 bits a pixel, its rows maybe padded (a PC's firmware's: the
+     TravelMate's GOP, 5504 bytes a row for 1366 pixels) */
+  if (!pifb16 && (out[2] < (unsigned long)W * 4 || out[2] % 4 || out[2] > (unsigned long)W * 4 + 65536)) {
+    mynos_log("displayd: the firmware's framebuffer has rows of %lu bytes for %d pixels: not drawn\n", out[2], W);
     mynos_piScreen(1, 0, 0, NULL);
     return -1;
   }
+  pifb_stride = pifb16 ? W : (int)(out[2] / 4);
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
     void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
     if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
@@ -476,7 +484,7 @@ static void fkms_probe(void) { }
 static int pi5_screenless(void) { return 0; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
-static int pifb16;
+static int pifb16, pifb_stride;
 #endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
@@ -776,8 +784,16 @@ static const char * pointer_shapes[][18] = {
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "  XX.XX         " },
+  /* (displayd's own, not asked for by a window: over a resizable
+     window's grip, and while one is resized; its tip the hot spot) */
+  { "    XXXXXXX     ", "    X....X      ", "    X...X       ", "    X...X       ",
+    "    X.XX.X      ", "    XX  X.X    X", "    X    X.X  XX", "          X.XX.X",
+    "           X...X", "           X...X", "          X....X", "         XXXXXXX",
+    "                ", "                ", "                ", "                ",
+    "                ", "                " },
 };
-#define NPOINTERS 3
+#define NPOINTERS 3                      /* those a window may ask for */
+#define POINTER_RESIZE 3
 #define PW 16
 #define PH 18
 #define PHX 4
@@ -835,12 +851,19 @@ static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 /* the battery (acpid's "battery": a laptop's, mynos-gx3x.14.2), left of
    the network, when there is one: its charge drawn in an outline, the
    percentage, a flash while it charges; amber at 20%, red at 10% unless
-   it charges. Asked by the network's thread every 15 s */
-struct batinfo { int batteries, percent, state, ac; };
+   it charges. Asked by the network's thread every 15 s. Its panel: a
+   click on it, or by itself when the charge falls to 10% (a warning:
+   acpid turns the machine off when it is nearly empty), mynos-gx3x.14.2 */
+struct batinfo { int batteries, percent, state, ac, remaining, full, rate, unit; };
 static struct batinfo bat;               /* under lock */
+static int bat_open = 0, bat_warned = 0; /* bat_open: 1 asked, 2 the warning */
 #define BAT_W (bat.batteries > 0 ? 64 : 0)
 #define BAT_X (NET_X - BAT_W)
 #define BAT_CHANGED() compose(BAT_X, 0, BAT_X + BAT_W, TOP)
+#define BP_W 312
+#define BP_H 122
+#define BP_X (BAT_X + BAT_W - BP_W > 0 ? BAT_X + BAT_W - BP_W : 0)
+#define BAT_PANEL_CHANGED() compose(BP_X < BAT_X ? BP_X : BAT_X, 0, BP_X + BP_W + 1, TOP + BP_H + 2)
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the battery */
 #define REM_X (BAT_X - REM_W)
 /* the processes that say this machine's services are being called from
@@ -904,7 +927,7 @@ static void draw_bat_icon(void)
 {
   int x = BAT_X + 6, w, charging = (bat.state & 2) != 0;
   unsigned int c = C_BAR_TEXT;
-  char v[8];
+  char v[16];
   if (bat.batteries <= 0) return;
   if (!charging && bat.percent >= 0 && bat.percent <= 10) c = 0xE06C6C;
   else if (!charging && bat.percent >= 0 && bat.percent <= 20) c = 0xE8B04A;
@@ -924,6 +947,47 @@ static void draw_bat_icon(void)
   if (bat.percent >= 0) snprintf(v, sizeof v, "%d%%", bat.percent);
   else snprintf(v, sizeof v, "?");
   text(x + 24, 4, v, 4, c, 0);
+}
+
+/* the battery's panel: its state, the charge, the time left (or to
+   full) at the present rate; as a warning, a red title and what to do */
+static void draw_bat_panel(void)
+{
+  int x = BP_X + 12, y = TOP + 34, k, warn = bat_open == 2;
+  int charging = (bat.state & 2) != 0, discharging = !charging && (bat.state & 1);
+  const char * u = bat.unit == 1 ? "mAh" : "mWh";
+  char rows[4][2][64], v[96];
+  fill(BP_X, TOP, BP_X + BP_W, TOP + BP_H, C_MENU);
+  fill(BP_X, TOP + BP_H, BP_X + BP_W, TOP + BP_H + 1, C_BORDER);
+  if (warn) fill(BP_X, TOP, BP_X + BP_W, TOP + 28, 0xB03A3A);
+  text(x, TOP + 8, warn ? "Battery low" : "Battery", 12, warn ? 0xFFFFFF : C_MENU_TEXT, 1);
+  if (warn) {
+    text(x, y - 2, "Connect the charger: when nearly", (BP_W - 24) / 8, C_MENU_TEXT, 0);
+    text(x, y + 14, "empty, MyNOS turns the machine off.", (BP_W - 24) / 8, C_MENU_TEXT, 0);
+  } else {
+    snprintf(v, sizeof v, "%s", charging ? "Charging" : discharging ? "On the battery" :
+             bat.ac == 1 ? "On the mains, not charging" : "Neither charging nor discharging");
+    text(x, y - 2, v, (BP_W - 24) / 8, C_MENU_TEXT, 0);
+  }
+  y += warn ? 34 : 24;
+  k = 0;
+  snprintf(rows[k][0], 64, "Charge");
+  if (bat.percent >= 0 && bat.remaining >= 0 && bat.full > 0)
+    snprintf(rows[k++][1], 64, "%d%% (%d of %d %s)", bat.percent, bat.remaining, bat.full, u);
+  else snprintf(rows[k++][1], 64, bat.percent >= 0 ? "%d%%" : "unknown", bat.percent);
+  if (bat.rate > 0 && bat.remaining >= 0 && (discharging || (charging && bat.full > bat.remaining))) {
+    long mins = 60L * (discharging ? bat.remaining : bat.full - bat.remaining) / bat.rate;
+    snprintf(rows[k][0], 64, discharging ? "Left" : "To full");
+    snprintf(rows[k++][1], 64, "about %ld h %02ld min", mins / 60, mins % 60);
+  }
+  if (!warn) {
+    snprintf(rows[k][0], 64, "Mains");
+    snprintf(rows[k++][1], 64, bat.ac == 1 ? "connected" : bat.ac == 0 ? "not connected" : "unknown");
+  }
+  for (int i = 0; i < k && y < TOP + BP_H - 14; i++, y += 18) {
+    text(x, y, rows[i][0], 10, 0x5A6670, 0);
+    text(x + 88, y, rows[i][1], (BP_W - 112) / 8, C_MENU_TEXT, 0);
+  }
 }
 
 /* the icon: Wi-Fi's bars, or a cable's three nodes; light on the
@@ -1206,21 +1270,37 @@ static void * net_thread(void * arg)
     wire_reader r;
     int i, refresh;
     if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
-      struct batinfo b = { 0, -1, 0, -1 };
+      struct batinfo b = { 0, -1, 0, -1, -1, -1, -1, -1 };
       last_bat = now_ms();
       if (ask_case("battery", "battery/1", 0, NULL, 1000, &m, &r) == 0) {
         b.batteries = (int)wire_get_int(&r);
         b.percent = (int)wire_get_int(&r);
         b.state = (int)wire_get_int(&r);
         b.ac = (int)wire_get_int(&r);
+        b.remaining = (int)wire_get_int(&r);
+        b.full = (int)wire_get_int(&r);
+        b.rate = (int)wire_get_int(&r);
+        b.unit = (int)wire_get_int(&r);
         if (r.error) b.batteries = 0;
         mynos_freeMsg(&m);
       }
       pthread_mutex_lock(&lock);
       if (memcmp(&b, &bat, sizeof b)) {
         int moved = (b.batteries > 0) != (bat.batteries > 0);
+        int low = b.batteries > 0 && !(b.state & 2) && (b.state & 1) && b.ac != 1 &&
+                  b.percent >= 0 && b.percent <= 10;
+        if (bat_open) BAT_PANEL_CHANGED();       /* (the old panel's place) */
         bat = b;
+        if (low && !bat_warned) {                /* the warning, once a discharge */
+          bat_warned = 1;
+          bat_open = 2;
+        } else if (!low && (b.state & 2 || b.ac == 1 || b.percent > 12)) {
+          bat_warned = 0;
+          if (bat_open == 2) bat_open = 0;       /* (charging: no more warning) */
+        }
+        if (b.batteries <= 0) bat_open = 0;
         if (moved) BAR_CHANGED(); else BAT_CHANGED();
+        if (bat_open) BAT_PANEL_CHANGED();
       }
       pthread_mutex_unlock(&lock);
     }
@@ -1634,8 +1714,11 @@ static int window_at(int x, int y);
 static int pointer_kind(void)
 {
   int i = window_at(px, py);
-  if (i >= 0 && !menu_open && resizing < 0) {
+  if (resizing >= 0) return POINTER_RESIZE;
+  if (i >= 0 && !menu_open) {
     struct window * w = &win[i];
+    if (w->resizable && px >= w->x + SW(w) - GRIP && py >= w->y + SH(w) - GRIP &&
+        px < w->x + SW(w) && py < w->y + SH(w)) return POINTER_RESIZE;   /* (its grip) */
     if (px >= w->x && px < w->x + SW(w) && py >= w->y && py < w->y + SH(w)) return w->pointer;
   }
   return 0;
@@ -1753,11 +1836,12 @@ static void compose(int x0, int y0, int x1, int y1)
   if (menu_open) draw_menu();
   if (volume_open) draw_volume();
   if (net_open) draw_net();
+  if (bat_open) draw_bat_panel();
   draw_pointer();
   }
   if (!screen_dark && pifb16 && fb == pifb_map) {
     for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
-      unsigned short * d = (unsigned short *)fb + y * W + x0;
+      unsigned short * d = (unsigned short *)fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
       for (x = x0; x < x1; x++, p++)
@@ -1768,7 +1852,7 @@ static void compose(int x0, int y0, int x1, int y1)
                                                0 a transparent pixel, a Pi 5's screen
                                                black: mynos-lm9z.15; a PC's with video
                                                layers, its screen on an alpha plane) */
-      unsigned int * d = fb + y * W + x0;
+      unsigned int * d = fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
       if (holes_live)                    /* (a layer's hole: alpha 0, the layer shows) */
@@ -1778,7 +1862,7 @@ static void compose(int x0, int y0, int x1, int y1)
     }
   } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
-      memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
+      memcpy(fb + y * FBW + x0, back + y * W + x0, (x1 - x0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
   }
   viewers_damage(x0, y0, x1, y1);
@@ -1803,9 +1887,9 @@ static void set_dark(int on)
   if (on) igfx_cursor_hide();
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
-    for (i = 0; i < (size_t)W * H; i++) fb[i] = 0xFF000000u;
+    for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
   } else if (on) {
-    memset(fb, 0, (size_t)W * H * (pifb16 && fb == pifb_map ? 2 : 4));
+    memset(fb, 0, (size_t)FBW * H * (pifb16 && fb == pifb_map ? 2 : 4));
     if (vgpu) vgpu_flush(0, 0, W, H);
   }
   if (pifb) pifb_blank(on);
@@ -2294,6 +2378,7 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+    FBW = W;
   } else if (own_screen) {
     /* displayd's own screen (own_up: shown, HDMI started): the console
        no more drawn there (op 0); the HVS's list again (a session's end
@@ -2308,18 +2393,22 @@ static void start_session(int w, int h)
        holes 0, at the copy to the screen) */
     pifb_map = own_map;
     fb = own_map;
+    FBW = W;
   } else if (pifb) {
     if (pifb_mode() < 0) {
-      mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
+      mynos_log("displayd: the firmware's framebuffer refused %dx%d\n", W, H);
       return;
     }
     fb = pifb_map;
+    FBW = pifb_stride;
+    if (FBW != W) mynos_log("displayd: the firmware's framebuffer: rows of %d pixels for %d\n", FBW, W);
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
     else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
+    FBW = W;
   }
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
@@ -2533,6 +2622,20 @@ static void pointer_to(int x, int y, int buttons)
       compose(w->x - 1, w->y - TITLE - 1, w->x + (rs_w > SW(w) ? rs_w : SW(w)) + 5,
               w->y + (rs_h > SH(w) ? rs_h : SH(w)) + 5);
     }
+  }
+
+  /* the battery's panel: a click on the icon opens it, a click
+     elsewhere closes it (the warning too) */
+  if ((changed & 1) && (buttons & 1) && bat_open) {
+    bat_open = 0;
+    BAT_PANEL_CHANGED();
+    if (x >= BP_X && x < BP_X + BP_W && y >= TOP && y < TOP + BP_H) return;
+    if (y < TOP && x >= BAT_X && x < BAT_X + BAT_W) return;
+  } else if ((changed & 1) && (buttons & 1) && bat.batteries > 0 && !menu_open && !volume_open &&
+             !net_open && y < TOP && x >= BAT_X && x < BAT_X + BAT_W) {
+    bat_open = 1;
+    BAT_PANEL_CHANGED();
+    return;
   }
 
   /* the network's panel: a click on the icon opens it (and asks the
@@ -3295,6 +3398,10 @@ static const wire_request_doc requests[] = {
     "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's "
     "rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as "
     "video_show's. The processor's caches cleaned first." },
+  { 0, "screen_on", "U", "U",
+    "The screen on again (a laptop's lid opened: acpid)." },
+  { 0, "brightness", "step:I", "I",
+    "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)." },
 };
 
 static void describe(int ch)
@@ -3731,6 +3838,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->x = 0; w->y = 0;
       set_focus(slot);
       menu_open = volume_open = net_open = 0;
+      if (bat_open == 1) bat_open = 0;           /* (the warning stays) */
       /* zoomed: its size kept, as large as fits (no resize); else the
          screen's size */
       w->fit = w->zoom > 1;
@@ -4034,6 +4142,19 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) { reply_error(ch, "no graphical session"); return; }
     reply_unit(ch);
     set_dark(1);
+    break;
+  case 37: {                                       /* brightness */
+    int step = wire_get_int(&r), pc;
+    END();
+    if ((pc = igfx_backlight(step > 0 ? 1 : step < 0 ? -1 : 0)) < 0) { reply_error(ch, "no backlight driven by displayd"); return; }
+    reply_int(ch, pc);
+    break;
+  }
+  case 36:                                         /* screen_on */
+    END();
+    if (!active) { reply_error(ch, "no graphical session"); return; }
+    reply_unit(ch);
+    set_dark(0);
     break;
   case 10: {                                       /* move */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);

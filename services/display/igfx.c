@@ -86,6 +86,15 @@ static volatile unsigned long * gtt_end;      /* the GTT's last page: its last 5
 static unsigned long gtt_base;                /* the GTT's physical address (BAR0 + 8 MB) */
 static unsigned int gtt_entries;
 static int pipe = -1, lp;                     /* lp: Apollo or Gemini Lake */
+/* an Ivy Bridge (Gen7: HD Graphics 2500/4000, 015x/016x): its GTT's
+   entries 32 bits, no display buffer to share (the firmware's WM0 gives
+   the cursor its FIFO), underruns latched in ERR_INT, the backlight's
+   duty in the CPU's PWM register (i915's cpt_* functions) */
+static int g7;
+#define ERR_INT             0x44040
+#define ERR_UNDERRUN(p)     (1u << ((p) * 3))       /* ERR_INT_FIFO_UNDERRUN_A, B, C */
+#define BLC_PWM_CPU_CTL     0x48254                 /* Gen7: the duty, its low 16 bits */
+#define WM0_PIPE_ILK(p)     ((p) == 2 ? 0x45200 : 0x45100 + (p) * 4)
 static int edp_pipe = -1;                     /* the pipe the eDP transcoder takes, if on */
 static unsigned short device;
 static FILE * trace;
@@ -204,14 +213,33 @@ static int cursor_init(void)
   unsigned long phys;
   int i;
   if (!(cur_img = mynos_dmaAlloc(4, &phys))) { say("cursor: no memory\n"); return -1; }
-  /* the GTT's last four entries: its image */
-  for (i = 0; i < 4; i++) say("gtt[%u] was %016lx\n", gtt_entries - 4 + i, gtt_end[508 + i]);
-  for (i = 0; i < 4; i++) gtt_end[508 + i] = (phys + (unsigned long)i * 4096) | 1;
-  (void)gtt_end[511];
+  /* the GTT's last four entries: its image (Gen7's 32 bits: the
+     address's 31:12, its 39:32 in 11:4, valid) */
+  if (g7) {
+    volatile unsigned int * g = (volatile unsigned int *)gtt_end;
+    for (i = 0; i < 4; i++) say("gtt[%u] was %08x\n", gtt_entries - 4 + i, g[1020 + i]);
+    for (i = 0; i < 4; i++) {
+      unsigned long a = phys + (unsigned long)i * 4096;
+      g[1020 + i] = (unsigned int)(a & 0xFFFFF000u) | (unsigned int)((a >> 28) & 0xFF0) | 1;
+    }
+    (void)g[1023];
+  } else {
+    for (i = 0; i < 4; i++) say("gtt[%u] was %016lx\n", gtt_entries - 4 + i, gtt_end[508 + i]);
+    for (i = 0; i < 4; i++) gtt_end[508 + i] = (phys + (unsigned long)i * 4096) | 1;
+    (void)gtt_end[511];
+  }
   wr(GFX_FLSH_CNTL, 1);
   (void)rd(GFX_FLSH_CNTL);
   cur_gtt = (gtt_entries - 4) * 4096u;
   say("cursor: image at %lx, in the GTT at %x\n", phys, cur_gtt);
+  if (g7) {                                   /* (ERR_INT latches by itself) */
+    wr(ERR_INT, ERR_UNDERRUN(pipe));
+    say("cursor: ERR_INT %08x, its watermark (WM0) %u (underruns latched from now)\n",
+        rd(ERR_INT), rd(WM0_PIPE_ILK(pipe)) & 0x3F);
+    if (!(rd(WM0_PIPE_ILK(pipe)) & 0x3F)) { say("cursor: no watermark from the firmware\n"); return -1; }
+    cur_ok = 1;
+    return 0;
+  }
   /* the pipe's underruns latched from now on (its IMR's bit open, its
      interrupt not: IER untouched), for the check at the first showing */
   imr_was = rd(DE_PIPE_IMR(pipe));
@@ -257,8 +285,13 @@ void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int 
     next_frame();
     next_frame();
     live = rd(CURSURFLIVE(pipe));
-    iir = rd(DE_PIPE_IIR(pipe));
-    wr(DE_PIPE_IMR(pipe), imr_was);
+    if (g7) iir = rd(ERR_INT) & ERR_UNDERRUN(pipe) ? UNDERRUN : 0;
+    else {
+      iir = rd(DE_PIPE_IIR(pipe));
+      wr(DE_PIPE_IMR(pipe), imr_was);
+    }
+    /* (Gen7: its live register may read 0; then the base it holds) */
+    if (g7 && !live) { live = rd(CURBASE(pipe)); say("cursor: no live surface register: its base %08x\n", live); }
     if ((live & ~0xFFFu) == cur_gtt && !(iir & UNDERRUN)) {
       cur_live = 1;
       say("cursor: live (its surface %08x shown, no underrun): the pointer from now on\n", live);
@@ -694,6 +727,9 @@ static void backlight_init(void)
       if (rd(BXT_BLC_PWM_CTL(c)) & PWM_ENABLE) { bl_ctl = c; break; }
     if (bl_ctl >= 0)
       say("backlight: controller %d, frequency %u, duty %u\n", bl_ctl, rd(BXT_BLC_PWM_FREQ(bl_ctl)), rd(BXT_BLC_PWM_DUTY(bl_ctl)));
+  } else if (g7 && (rd(BLC_PWM_PCH_CTL1) & PWM_ENABLE) && (rd(BLC_PWM_PCH_CTL2) >> 16)) {
+    bl_pch = 2;                                 /* (Gen7: the duty in the CPU's register) */
+    say("backlight: Gen7's, maximum %u, duty %u\n", rd(BLC_PWM_PCH_CTL2) >> 16, rd(BLC_PWM_CPU_CTL) & 0xFFFF);
   } else if (rd(BLC_PWM_PCH_CTL1) & PWM_ENABLE) {
     bl_pch = 1;
     say("backlight: PCH's, maximum %u, duty %u\n", rd(BLC_PWM_PCH_CTL2) >> 16, rd(BLC_PWM_PCH_CTL2) & 0xFFFF);
@@ -706,6 +742,7 @@ int igfx_backlight(int step)
   unsigned int max, duty;
   int pc;
   if (bl_ctl >= 0) { max = rd(BXT_BLC_PWM_FREQ(bl_ctl)); duty = rd(BXT_BLC_PWM_DUTY(bl_ctl)); }
+  else if (bl_pch == 2) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_CPU_CTL) & 0xFFFF; }
   else if (bl_pch) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_PCH_CTL2) & 0xFFFF; }
   else return -1;
   if (!max) return -1;
@@ -714,12 +751,98 @@ int igfx_backlight(int step)
   if (pc > 100) pc = 100;
   duty = (unsigned int)((unsigned long)max * (unsigned int)pc / 100);
   if (bl_ctl >= 0) wr(BXT_BLC_PWM_DUTY(bl_ctl), duty);
+  else if (bl_pch == 2) wr(BLC_PWM_CPU_CTL, (rd(BLC_PWM_CPU_CTL) & 0xFFFF0000u) | duty);
   else wr(BLC_PWM_PCH_CTL2, (rd(BLC_PWM_PCH_CTL2) & 0xFFFF0000u) | duty);
   say("backlight: %d%% (duty %u of %u)\n", pc, duty, max);
   return pc;
 }
 
 /* ---- found ---- */
+
+/* ---- Gen6 and Gen7 (Sandy Bridge 01x2..01x6, Ivy Bridge 015x/016x,
+   Haswell 04xx/0Axx/0Dxx): what the firmware left, traced, nothing
+   changed (the first step to their planes: an Acer TravelMate P253-M's
+   HD Graphics 4000). Their registers: Intel's PRMs for Ivy Bridge (Vol.
+   3, display), i915's ILK/IVB names. The GTT: 32-bit entries, after the
+   2 MB of registers in BAR0 ---- */
+static int gen67(unsigned short id)
+{
+  unsigned short f = id & 0xFF00;
+  return (f == 0x0100 && (id & 0xF0) <= 0x60) || f == 0x0400 || f == 0x0A00 || f == 0x0C00 || f == 0x0D00;
+}
+
+static void gen67_probe(void);
+
+/* an Ivy Bridge's cursor and backlight, after the probe (its registers
+   mapped): the pipe that shows w x h found, the GTT's last page mapped */
+static void gen7_init(int w, int h)
+{
+  unsigned long bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
+  unsigned int ggms = (pci_read32(0, 2, 0, 0x50) >> 8) & 3;
+  int p;
+  g7 = 1;
+  if (!mmio) return;
+  gtt_entries = ggms ? (ggms << 20) / 4 : 0;        /* (1 or 2 MB of 32-bit entries) */
+  if (!gtt_entries || !(gtt_end = mynos_mapPhysical((gtt_base = bar0 + (2ul << 20)) + (unsigned long)gtt_entries * 4 - 4096, 1))) {
+    say("igfx: the GTT not mapped (GGMS %u)\n", ggms);
+    return;
+  }
+  for (p = 0; p < 3 && pipe < 0; p++) {
+    unsigned int src = rd(PIPESRC(p));
+    if ((rd(PIPECONF(p)) & 0x80000000u) && (rd(PLANE_CTL(p)) & 0x80000000u) &&
+        (int)(src >> 16) + 1 == w && (int)(src & 0xFFFF) + 1 == h) pipe = p;
+  }
+  backlight_init();
+  if (pipe < 0) { say("igfx: no pipe shows %dx%d\n", w, h); return; }
+  cursor_init();
+  mynos_log("displayd: Intel Gen7 graphics %04x, pipe %c: hardware cursor %s, backlight %s\n",
+            device, 'A' + pipe, cur_ok ? "ready (checked at its first showing)" : "not",
+            bl_pch ? "Ctrl-Alt-Up/Down" : "not");
+}
+
+static void gen67_probe(void)
+{
+  unsigned long bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
+  unsigned int ggc = pci_read32(0, 2, 0, 0x50) & 0xFFFF;
+  int p;
+  trace_off = 0;
+  say("igfx: 8086:%04x (Gen6/7), BAR0 %lx, aperture %08x, GMCH_CTRL %04x (GTT size field %u, stolen field %u)\n",
+      device, bar0, pci_read32(0, 2, 0, 0x18), ggc, (ggc >> 8) & 3, (ggc >> 3) & 0x1F);
+  if (!bar0 || !(mmio = mynos_mapPhysical(bar0, 512))) {
+    say("igfx: cannot map its registers\n");
+    if (trace) fclose(trace);
+    trace = NULL;
+    return;
+  }
+  for (p = 0; p < 3; p++) {
+    unsigned int b = (unsigned)p * 0x1000, src = rd(0x6001C + b);
+    say("pipe %c: PIPECONF %08x, %ux%u, HTOTAL %08x VTOTAL %08x; primary: DSPCNTR %08x LINOFF %08x STRIDE %08x SURF %08x TILEOFF %08x; "
+        "cursor: CNTR %08x BASE %08x POS %08x\n",
+        'A' + p, rd(0x70008 + b), (src >> 16) + 1, (src & 0xFFFF) + 1, rd(0x60000 + b), rd(0x6000C + b),
+        rd(0x70180 + b), rd(0x70184 + b), rd(0x70188 + b), rd(0x7019C + b), rd(0x701A4 + b),
+        rd(0x70080 + b), rd(0x70084 + b), rd(0x70088 + b));
+    say("pipe %c: sprite: CTL %08x LINOFF %08x STRIDE %08x POS %08x SIZE %08x KEYVAL %08x KEYMSK %08x SURF %08x KEYMAX %08x TILEOFF %08x SCALE %08x\n",
+        'A' + p, rd(0x70280 + b), rd(0x70284 + b), rd(0x70288 + b), rd(0x7028C + b), rd(0x70290 + b),
+        rd(0x70294 + b), rd(0x70298 + b), rd(0x7029C + b), rd(0x702A0 + b), rd(0x702A4 + b), rd(0x70304 + b));
+  }
+  say("watermarks: WM0 A %08x B %08x C %08x; LP1 %08x LP2 %08x LP3 %08x; sprite LP1 %08x LP2 %08x LP3 %08x; MISC %08x; DISP_ARB_CTL %08x %08x\n",
+      rd(0x45100), rd(0x45104), rd(0x45200), rd(0x45108), rd(0x4510C), rd(0x45110),
+      rd(0x45120), rd(0x45124), rd(0x45128), rd(0x45260), rd(0x45000), rd(0x45004));
+  say("interrupts: DEIIR %08x DEIMR %08x DEIER %08x; ERR_INT %08x; GEN7_ERR_INT? %08x\n",
+      rd(0x44008), rd(0x44004), rd(0x4400C), rd(0x44040), rd(0x44044));
+  say("eDP (port A) %08x; panel power %08x/%08x; PWM: CPU %08x %08x, PCH %08x %08x; HSW power well %08x\n",
+      rd(0x64000), rd(0xC7200), rd(0xC7204), rd(0x48250), rd(0x48254), rd(0xC8250), rd(0xC8254), rd(0x45404));
+  /* the screen's surface in the GTT: its first page's entry (32 bits:
+     the address's 31:12 and 39:32 in 11:4, valid bit 0) */
+  for (p = 0; p < 3; p++) {
+    unsigned int surf = rd(0x7019C + (unsigned)p * 0x1000), ent = surf >> 12;
+    volatile unsigned int * g;
+    if (!(rd(0x70180 + (unsigned)p * 0x1000) & 0x80000000u)) continue;
+    g = mynos_mapPhysical(bar0 + (2ul << 20) + (unsigned long)(ent * 4 & ~4095u), 1);
+    if (g) say("pipe %c: its surface %08x: GTT entry %u = %08x (next %08x)\n", 'A' + p, surf, ent,
+               g[(ent * 4 & 4095) / 4], g[((ent * 4 & 4095) / 4 + 1) & 1023]);
+  }
+}
 
 int igfx_init(int w, int h)
 {
@@ -735,6 +858,15 @@ int igfx_init(int w, int h)
     return -1;
   }
   device = id >> 16;
+  if (gen67(device)) {
+    gen67_probe();
+    if ((device & 0xFFF0) == 0x0150 || (device & 0xFFF0) == 0x0160) {   /* Ivy Bridge's (015x, 016x) */
+      gen7_init(w, h);
+      return 0;
+    }
+    mynos_log("displayd: Intel graphics %04x (Sandy Bridge or Haswell): traced, the firmware's framebuffer only\n", device);
+    return -1;
+  }
   if (!gen9(device, &lp)) {
     mynos_log("displayd: Intel graphics %04x: not Gen9's display engine, the firmware's framebuffer only\n", device);
     return -1;
