@@ -106,6 +106,7 @@ var bones: bool = false                     # the room furnished last: a hero's 
 var fresco_room: u8[5]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
 const CAPTIVES = 13                         # the thirteen (mynos-4zav.67): 6 youths, 7 maidens
+const DEEPER = 6                            # his chamber that many rooms deeper than the middle four's farthest (the owner's)
 const CROWNS = 2                            # the maidens in the dark the crown may be with: the first met of them (the owner's: 3 too many)
 const MAIDENS: u16 = 0x0557                 # the maidens among them, a bit each (the first three, then every other)
 var cap_room: u8[13]                        # each captive's room
@@ -229,7 +230,26 @@ proc labyrinth() bank 0:
         jr nc,.m3
         ld a,(hl)
         .m3:
-        ld d,a                  ; (D: d4)
+        add a,{DEEPER}          ; (the owner's: deeper; the deepest room's distance less 2 at most)
+        ld d,a                  ; (D: d4 + DEEPER)
+        ld hl,{&dist}
+        ld bc,128 * 256
+        .x1:
+        ld a,(hl)
+        cp {UNSEEN}
+        jr z,.x2
+        cp c
+        jr c,.x2
+        ld c,a
+        .x2:
+        inc hl
+        djnz .x1
+        ld a,c
+        sub 2
+        cp d
+        jr nc,.x3
+        ld d,a
+        .x3:
         ld hl,{&dist}
         ld bc,128 * 256
         .c1:
@@ -338,31 +358,128 @@ proc labyrinth() bank 0:
                 idol_room = r
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
-    for r in 0 .. NR: md[r] = apart(r, ENTRANCE)
-    if dance_room != 255: md[dance_room] = 0
-    for k in 0 .. LABS:
-        let best: u8 = 0
-        let score: u8 = 0
-        for r in 0 .. NR:
-            if came[r] == 1:
-                let s: u8 = 8 * md[r] + (dist[r] >> 3)
-                if s >= score:
-                    score = s
-                    best = r
-        lab_room[k] = best
-        came[best] = 0
-        nearest(best)
-    # the scrolls: each in the room farthest from the entrance, the
-    # labryses and the others (not his, not the entrance)
-    for k in 0 .. 4:
-        let best: u8 = 0
-        let score: u8 = 0
-        for r in 0 .. NR:
-            if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= score:
-                score = md[r]
-                best = r
-        scroll_room[k] = best
-        nearest(best)
+    # (the labryses: each the room marked (came[r] 1) best by 8 md + its
+    # distance in / 8, the last of the best; the scrolls: each the
+    # farthest, not his, not the entrance; md[] kept as each is chosen.
+    # In assembly: bank 0 full)
+    asm:
+        ld hl,{&md}
+        ld b,{NR}
+        .m0:
+        ld (hl),255
+        inc hl
+        djnz .m0
+        ld a,{ENTRANCE}
+        ld (a_nearest_m),a
+        call p_nearest
+        ld a,({&dance_room})
+        cp 255
+        jr z,.d0
+        ld b,a
+        ld hl,{&md}
+        call .ix
+        ld (hl),0
+        .d0:
+        xor a
+        ld (.kk),a
+        .lk:
+        ld bc,0
+        ld e,c
+        .l1:
+        ld hl,{&came}
+        call .ix
+        dec a
+        jr nz,.ln
+        ld hl,{&md}
+        call .ix
+        add a,a
+        add a,a
+        add a,a
+        ld d,a
+        ld hl,{&dist}
+        call .ix
+        rrca
+        rrca
+        rrca
+        and 31
+        add a,d
+        cp c
+        jr c,.ln
+        ld c,a
+        ld e,b
+        .ln:
+        inc b
+        bit 7,b
+        jr z,.l1
+        ld hl,{&lab_room}
+        call .put
+        ld b,e
+        ld hl,{&came}
+        call .ix
+        ld (hl),0
+        call .near
+        cp {LABS}
+        jr c,.lk
+        xor a
+        ld (.kk),a
+        .sk:
+        ld bc,0
+        ld e,c
+        .s1:
+        ld a,b
+        cp {ENTRANCE}
+        jr z,.sn
+        ld a,({&lair})
+        cp b
+        jr z,.sn
+        ld hl,{&md}
+        call .ix
+        or a
+        jr z,.sn
+        cp c
+        jr c,.sn
+        ld c,a
+        ld e,b
+        .sn:
+        inc b
+        bit 7,b
+        jr z,.s1
+        ld hl,{&scroll_room}
+        call .put
+        call .near
+        cp 4
+        jr c,.sk
+        jr .end
+        ; table HL's entry .kk: E
+        .put:
+        ld a,(.kk)
+        add a,l
+        ld l,a
+        jr nc,.p0
+        inc h
+        .p0:
+        ld (hl),e
+        ret
+        ; nearest(E), the count on: A the next
+        .near:
+        ld a,e
+        ld (a_nearest_m),a
+        call p_nearest
+        ld a,(.kk)
+        inc a
+        ld (.kk),a
+        ret
+        .ix:
+        push de
+        ld e,b
+        ld d,0
+        add hl,de
+        pop de
+        ld a,(hl)
+        ret
+        .kk:
+        db 0
+        .end:
     # the captives (mynos-4zav.67, the owner's: the thirteen; three of
     # them may have Ariadne's crown, one has): those three in dark rooms
     # (a disc of light: light), about midway in (a radius of 4 or 5),
@@ -372,44 +489,172 @@ proc labyrinth() bank 0:
     while f2 != lair:
         came[f2] = 2
         f2 = beside(f2, way(f2))
-    let de: u8 = dist[ENTRANCE]
-    for k in 0 .. CAPTIVES:
-        let best: u8 = 0
-        let score: u8 = 0
-        let hit: bool = false
-        if k < 3:
-            for r in 0 .. NR:
-                if r != ENTRANCE and r != lair and md[r] > 0 and dist[r] + 4 < de:
-                    let q: u8 = u8((u16(dist[r]) * 4) // u16(de))
-                    let s: u8 = 4 * md[r]
-                    if q == 1 or q == 2: s += 32
-                    if came[r] != 2: s += 16
-                    if s >= score:
-                        score = s
-                        best = r
-                        hit = true
-        if not hit:
-            for r in 0 .. NR:
-                if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= score:
-                    score = md[r]
-                    best = r
-        cap_room[k] = best
-        nearest(best)
+    # (each: the first three, of the dark rooms (dist + 4 < de), the best
+    # by 4 md, +32 a quarter to three quarters in, +16 off the way in;
+    # none, or the others: the farthest (md); the last of the best. In
+    # assembly: compiled, some 400 bytes; bank 0 full)
+    asm:
+        ld a,({&dist} + {ENTRANCE})
+        ld (.de),a
+        xor a
+        ld (.kk),a
+        .kl:
+        xor a
+        ld (.best),a
+        ld (.score),a
+        ld (.hit),a
+        ld a,(.kk)
+        cp 3
+        jr nc,.p2
+        ld b,0
+        .f1:
+        call .ok
+        jr nz,.fn
+        ld c,a
+        ld hl,{&dist}
+        call .ix
+        ld e,a
+        add a,4
+        ld hl,.de
+        cp (hl)
+        jr nc,.fn
+        ld a,c
+        add a,a
+        add a,a
+        ld c,a                  ; (s: 4 md)
+        ld l,e
+        ld h,0
+        add hl,hl
+        add hl,hl               ; (4 dist, against de and 3 de)
+        ld a,(.de)
+        ld e,a
+        ld d,0
+        or a
+        sbc hl,de
+        jr c,.nq
+        or a
+        sbc hl,de
+        jr c,.q
+        or a
+        sbc hl,de
+        jr nc,.nq
+        .q:
+        ld a,c
+        add a,32
+        ld c,a
+        .nq:
+        ld hl,{&came}
+        call .ix
+        cp 2
+        jr z,.nc
+        ld a,c
+        add a,16
+        ld c,a
+        .nc:
+        ld a,(.score)
+        ld e,a
+        ld a,c
+        cp e
+        jr c,.fn
+        ld (.score),a
+        ld a,b
+        ld (.best),a
+        ld a,1
+        ld (.hit),a
+        .fn:
+        inc b
+        bit 7,b
+        jr z,.f1
+        ld a,(.hit)
+        or a
+        jr nz,.done
+        .p2:
+        ld b,0
+        .f2:
+        call .ok
+        jr nz,.gn
+        ld hl,.score
+        cp (hl)
+        jr c,.gn
+        ld (hl),a
+        ld a,b
+        ld (.best),a
+        .gn:
+        inc b
+        bit 7,b
+        jr z,.f2
+        .done:
+        ld a,(.kk)
+        ld hl,{&cap_room}
+        add a,l
+        ld l,a
+        jr nc,.c0
+        inc h
+        .c0:
+        ld a,(.best)
+        ld (hl),a
+        ld (a_nearest_m),a
+        call p_nearest
+        ld a,(.kk)
+        inc a
+        ld (.kk),a
+        cp {CAPTIVES}
+        jp c,.kl
+        jp .end
+        ; room B a candidate (not the entrance, his; md > 0): Z, A its md
+        .ok:
+        ld a,b
+        cp {ENTRANCE}
+        jr z,.no
+        ld a,({&lair})
+        cp b
+        jr z,.no
+        ld hl,{&md}
+        call .ix
+        or a
+        jr z,.no
+        cp a
+        ret
+        .no:
+        or 1
+        ret
+        .ix:
+        push de
+        ld e,b
+        ld d,0
+        add hl,de
+        pop de
+        ld a,(hl)
+        ret
+        .de:
+        db 0
+        .kk:
+        db 0
+        .best:
+        db 0
+        .score:
+        db 0
+        .hit:
+        db 0
+        .end:
     crown_k = 255                           # (none till one of the two is met: CROWNS)
     # the pool, then the storeroom, the tablet's room, the shell's: each
     # the room farthest from all chosen so far, a plain one (far_room);
     # the ring's section and cell, the honey's jar, the seed's
-    pool_room = far_room(false)
-    store_room = far_room(false)
-    tab_room = far_room(false)
-    shell_room = far_room(false)
+    # (the owner's: each of them, at a toss, 2 to 5 rooms off the way in,
+    # as the sword; else far as before: art/maze.py the same draws)
+    seed(base ^ 0x1357)
+    pool_room = nearfar(false)
+    store_room = nearfar(false)
+    tab_room = nearfar(false)
+    shell_room = nearfar(false)
     # the sword: at random among the rooms 2 to 5 off the way in (the
     # owner's: a side trip, never on the way; far, it was never found)
     seed(base ^ 0x5D0D)                     # (its draw the labyrinth's seed's alone: art/maze.py the same)
-    sword_room = sword_pick()
+    sword_room = band_pick(false)
     if sword_room == 255: sword_room = far_room(false)
     else: nearest(sword_room)
-    hecate_room = far_room(true)
+    hecate_room = nearfar(true)
     honey_k = u8((base >> 12) & 3)
     # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
     # the owner's: the ring in any but the first, on any cell of its floor)
@@ -728,11 +973,21 @@ proc far_room(cross: bool) -> u8 bank 0:
         ret
     return 255
 
+# a far sight's room (the owner's): at a toss, one 2 to 5 rooms off the way
+# in (band_pick), else the farthest (far_room)
+proc nearfar(cross: bool) -> u8 bank 0:
+    if rand(2) == 1:
+        let r: u8 = band_pick(cross)
+        if r != 255:
+            nearest(r)
+            return r
+    return far_room(cross)
+
 # the sword's room (mynos-4zav.72, the owner's): one at random of the plain
 # rooms 2 to 5 off the way from the entrance to him (each followed
 # toward him till it meets the way); 255: none
 var on_way: u8[16]                          # the way in, a bit a room
-proc sword_pick() -> u8 bank 0:
+proc band_pick(cross: bool) -> u8 bank 0:
     # (in assembly: compiled, it was some 500 bytes; bank 0 full)
     asm:
         ld hl,{&on_way}
@@ -822,6 +1077,26 @@ proc sword_pick() -> u8 bank 0:
         pop bc
         or a
         jr nz,.nc
+        ld a,{cross}            ; (Hecate's: three ways)
+        or a
+        jr z,.cx
+        push bc
+        push de
+        ld a,c
+        ld (a_doors_r),a
+        call p_doors
+        pop de
+        pop bc
+        ld hl,{&CNT4}
+        add a,l
+        ld l,a
+        jr nc,.cy
+        inc h
+        .cy:
+        ld a,(hl)
+        cp 3
+        jr nz,.nc
+        .cx:
         push bc
         ld b,0
         .dt:
@@ -962,7 +1237,7 @@ proc nearest(m: u8) bank 0:
         jr z,.l
 
 # room r has the fresco
-proc has_fresco(r: u8) -> bool:                # (in the home: bank 0 full; its table in RAM)
+proc has_fresco(r: u8) -> bool bank 0:
     for k in 0 .. FRESCOES:
         if fresco_room[k] == r: return true
     return false

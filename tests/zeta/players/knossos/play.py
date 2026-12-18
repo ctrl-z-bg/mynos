@@ -64,8 +64,16 @@ if mode == 'die-collapse':
         if p.scene() == 'Shaking': p.press_on()
         e.run(20, '-')
         if p.scene() in ENDS: ending(p.scene())
+# (the thread's length from his chamber to the entrance, came[] followed
+# back: the escape's clock to be measured against it)
+came = e.peek('g_came', 129); r = e.peek('g_lair'); n = 0
+while r != 127 and n < 200:
+    d = came[r]
+    if d == 0: break
+    r = {1: r - 1, 2: r + 1, 3: r - 16, 4: r + 16}[d]; n += 1
+log('escape: thread', n, 'rooms, from frame', e.frame)
 res = escape(p)
-log('escape:', res, 'frame', e.frame)
+log('escape:', res, 'frame', e.frame, 'seconds left', e.peek('g_left'))
 e.run(60, '-')
 log(e.cmd(f'rec save {out}'), 'scene', p.scene())
 won = p.scene() == 'Escaped'

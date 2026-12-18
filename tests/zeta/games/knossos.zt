@@ -129,19 +129,19 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# (the labyrinth made faster: the escape at 190, 73 frames sooner)
-# frames: 775
+# (the labyrinth made faster: the escape at 196)
+# frames: 781
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 195:g_st_x:50
-# poke: 195:g_st_y:50
-# poke: 195:g_st_z:8
-# poke: 195:g_st_on:1
-# poke: 195:rv_seed:1
-# poke: 195:rv_seed+1:1
-# input: 60:SPACE 66: 275:RIGHT 715:
+# poke: 201:g_st_x:50
+# poke: 201:g_st_y:50
+# poke: 201:g_st_z:8
+# poke: 201:g_st_on:1
+# poke: 201:rv_seed:1
+# poke: 201:rv_seed+1:1
+# input: 60:SPACE 66: 281:RIGHT 721:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -530,7 +530,7 @@
 # expect peek: g_ring_set 1
 # expect scene: Poseidon
 # scenario: tablet
-# Room 79 (seed 1782's, the Minotaur in 35): the scribe's clay tablet in
+# Room 110 (seed 1782's, the Minotaur in 35): the scribe's clay tablet in
 # its middle (mynos-4zav.71); Theseus walks onto it: taken, "A SCRIBE'S
 # TABLET: A SEAL, AND THE SIGN FOR HONEY" (M_TABLET, 80), its seal in the
 # HUD.
@@ -538,12 +538,12 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:79
+# poke: 30:g_start_room:110
 # input: 60:SPACE 66: 280:UP 340:
 # expect peek: g_has_tablet 1
 # expect peek: g_msg 80
 # scenario: honey
-# Room 84: the storeroom, "THE STOREROOMS. GREAT JARS, EACH UNDER ITS
+# Room 61: the storeroom, "THE STOREROOMS. GREAT JARS, EACH UNDER ITS
 # SEAL" (M_STORE, 79), four jars along its north wall, the honey in the
 # westmost (the seed's). Theseus before it, SPACE: "HONEY! STILL SWEET
 # UNDER ITS SEAL" (M_HONEY, 81).
@@ -551,7 +551,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:84
+# poke: 30:g_start_room:61
 # poke: 330:f_Hero_wx:10
 # poke: 330:f_Hero_wy:33
 # poke: 330:f_Hero_look:3
@@ -566,7 +566,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:84
+# poke: 30:g_start_room:61
 # poke: 330:f_Hero_wx:40
 # poke: 330:f_Hero_wy:33
 # poke: 330:f_Hero_look:3
@@ -575,7 +575,7 @@
 # expect peek: g_lives 2
 # expect no peek: g_has_honey 1
 # scenario: shell
-# Room 73: Daedalus's shell, "A SPIRAL SHELL. MINOS ONCE ASKED WHO COULD
+# Room 84: Daedalus's shell, "A SPIRAL SHELL. MINOS ONCE ASKED WHO COULD
 # THREAD IT" (M_SHELL, 83). Theseus beside it with the honey (poked), SPACE:
 # "AN ANT, A THREAD, HONEY: DAEDALUS'S ANSWER, AND HIS SPOOL" (M_THREADED,
 # 84), the spool 6 rooms longer (50 to 56).
@@ -583,7 +583,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:73
+# poke: 30:g_start_room:84
 # poke: 330:f_Hero_wx:33
 # poke: 330:f_Hero_wy:49
 # poke: 330:f_Hero_look:3
@@ -627,7 +627,7 @@
 # expect peek: g_msg 87
 # expect peek: g_sword_room 92
 # scenario: torch
-# Room 44: a crossroads (three doors), Hecate's lamp, "THREE WAYS MEET. A
+# Room 125: a crossroads (three doors), Hecate's lamp, "THREE WAYS MEET. A
 # LAMP BURNS HERE FOR HECATE" (M_CROSS, 85). Theseus by it with the honey
 # (poked), SPACE: the honey hers, her close-up (the owner's picture),
 # "HECATE TAKES THE HONEY. HER FLAME GOES WITH HIM" (M_TORCH, 86), her
@@ -636,7 +636,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:44
+# poke: 30:g_start_room:125
 # poke: 340:f_Hero_wx:33
 # poke: 340:f_Hero_wy:49
 # poke: 340:f_Hero_look:3
@@ -2645,6 +2645,71 @@ proc fallen() bank 0:
 # and out of its south door before the palace falls (SECONDS); stones
 # falling into the rooms, landing as rubble (a full layer: jumped over),
 # crushing Theseus if he is under one; the border shaking, a rumble
+# the escape's clock (the owner's: some made it easily, some not, its 150 s
+# the same for every thread): 30 s and 6 a room of the thread from his
+# chamber to the entrance (came[] followed back; where it is broken, the
+# way in's rooms besides), 250 at most. The bot's runs: some 5 s a room
+proc esc_clock() bank 0:
+    asm:
+        ld a,({&lair})
+        ld c,a
+        ld b,0
+        .t:
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.td
+        ld hl,{&came}
+        add a,l
+        ld l,a
+        jr nc,.t0
+        inc h
+        .t0:
+        ld a,(hl)
+        or a
+        jr z,.tb
+        inc b
+        dec a
+        jr nz,.t1
+        dec c
+        jr .tn
+        .t1:
+        dec a
+        jr nz,.t2
+        inc c
+        jr .tn
+        .t2:
+        dec a
+        ld a,c
+        jr nz,.t3
+        sub 16
+        jr .t4
+        .t3:
+        add a,16
+        .t4:
+        ld c,a
+        .tn:
+        ld a,b
+        cp 60
+        jr c,.t
+        jr .td
+        .tb:
+        ld a,({&dist} + {ENTRANCE})   ; (no thread from here: the way in's length besides)
+        add a,b
+        ld b,a
+        .td:
+        ld a,b
+        cp 37
+        jr c,.tm
+        ld a,250
+        jr .ts
+        .tm:
+        add a,a
+        add a,b
+        add a,a                 ; (6 a room)
+        add a,30
+        .ts:
+        ld ({&left}),a
+
 scene Escape music escape_m bank 4:
     enter:
         icons.load()
@@ -2654,7 +2719,7 @@ scene Escape music escape_m bank 4:
         scrolls.load()
         escaping = true
         if idol_set: swift = 4              # Hermes's gift: quicker feet
-        left = SECONDS
+        esc_clock()
         last_t = ticks
         if not hero.alive: spawn Hero()
         if start_escape != 0 and start_room != OUTSIDE:

@@ -9,6 +9,7 @@ import sys
 N, NY, ENTRANCE, LABS = 16, 8, 127, 12      # (16 x 8: mynos-4zav.58; 8 x 8, 63, 8 before)
 NR = N * NY
 NLOCKS = 2 + 1
+DEEPER = 6                                   # (labyrinth.zt's: his chamber deeper)
 FRESCOES = 5
 EAST, SOUTH, UNSEEN = 64, 128, 255           # (the distance apart: self.dist)
 LARNAX, SPIKES, PIT, COLUMN = 4, 3, 0, 5
@@ -85,7 +86,8 @@ class Maze:
         dist = self.dist
         d4 = max(dist[r] for r in MID)
         self.mid_far = max(MID, key=lambda r: dist[r])   # (the chamber before the chance)
-        near = [r for r in range(NR) if dist[r] + 2 >= d4 and dist[r] <= d4 + 2]
+        t = min(d4 + DEEPER, max(x for x in dist if x != UNSEEN) - 2)   # (labyrinth.zt's: DEEPER, the owner's)
+        near = [r for r in range(NR) if dist[r] + 2 >= t and dist[r] <= t + 2]
         lair = lair_at if lair_at != 255 else near[g.randn(len(near), const=False)]
         self.lair = lair
         self.search(lair)
@@ -186,14 +188,8 @@ class Maze:
                     pb, best = md[r], r
             if best != 255: md = [min(md[r], self.apart(r, best)) for r in range(NR)]
             return best
-        self.pool = plain()
-        self.store = plain()
-        self.tablet = plain()
-        self.shell = plain()
-        # the sword (labyrinth.zt's sword_pick, the owner's): at random among
-        # the plain rooms 2 to 5 off the way in (each followed toward him
-        # till it meets the way), rand(n) of them in their order; none: as
-        # the others
+        # (labyrinth.zt's nearfar: at a toss, 2 to 5 rooms off the way in, as
+        # the sword; else far, plain(); seed(base ^ 0x1357) first)
         on = set(); r = ENTRANCE
         while self.dist[r] != 0: on.add(r); r = self.next(r)
         on.add(r)
@@ -201,14 +197,33 @@ class Maze:
             k = 0
             while k < 6 and c not in on: c = self.next(c); k += 1
             return k
-        cands = [c for c in range(NR) if c not in (ENTRANCE, lair) and c != a and c != self.idol and md[c] > 0
-                 and not self.gated(c) and c not in self.frescoes and 2 <= off(c) <= 5]
-        if cands:
-            gs = Rng(); gs.seed(base ^ 0x5D0D)      # (the game's seed(base ^ 0x5D0D) first)
-            self.sword = cands[gs.randn(len(cands), const=False)]
+        def band(rng, cross=False):
+            cands = [c for c in range(NR) if c not in (ENTRANCE, lair) and c != a and c != self.idol and md[c] > 0
+                     and not self.gated(c) and c not in self.frescoes and 2 <= off(c) <= 5
+                     and (not cross or bin(self.doors(c)).count('1') == 3)]
+            return cands[rng.randn(len(cands), const=False)] if cands else 255
+        def nearfar(rng, cross=False):
+            nonlocal md
+            if rng.randn(2) == 1:
+                r = band(rng, cross)
+                if r != 255:
+                    md = [min(md[x], self.apart(x, r)) for x in range(NR)]
+                    return r
+            return plain(cross)
+        gh = Rng(); gh.seed(base ^ 0x1357)
+        self.pool = nearfar(gh)
+        self.store = nearfar(gh)
+        self.tablet = nearfar(gh)
+        self.shell = nearfar(gh)
+        # the sword (labyrinth.zt's band_pick, the owner's): at random among
+        # the plain rooms 2 to 5 off the way in; none: as the others. Then
+        # Hecate's lamp, its toss on the same draws (seed(base ^ 0x5D0D))
+        gs = Rng(); gs.seed(base ^ 0x5D0D)
+        self.sword = band(gs)
+        if self.sword != 255:
             md = [min(md[r], self.apart(r, self.sword)) for r in range(NR)]
         else: self.sword = plain()
-        self.hecate = plain(True)           # (a crossroads: Hecate's lamp)
+        self.hecate = nearfar(gs, True)           # (a crossroads: Hecate's lamp)
         self.honey_k = (base >> 12) & 3
         self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 10) % 5
         self.foe = (base >> 4) & 3
