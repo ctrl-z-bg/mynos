@@ -57,11 +57,18 @@ rt_music_tempo:
 ;@if SNDATT
 ;@deps rt_snd_att
 ;@endif
+;@if RESUME
+;@deps rt_mus_keep
+;@endif
 ; HL = song image (dw off_a, off_b, off_c, then the streams); SONGZ: the
 ; program's songs packed (song … packed, ZX0: the 128K's), unpacked into
 ; zt_song_buf first (the music off meanwhile: the frame's update leaves it);
 ; SNDATT: a song begins at full volume, its channels' music volume 15
 rt_music_play:
+;@if RESUME
+    call rt_mus_keep        ; (the resumable song's place kept, if it was playing)
+    ld (rv_mus_cur),hl
+;@endif
     xor a
     ld (rv_mus_on),a
     ld (rv_mus_nstop),a
@@ -169,12 +176,40 @@ rt_music_play:
     jr nz,.mx
     ld a,1
     ld (rv_mus_on),a
+;@if RESUME
+    ; (music resume S's request: S's place back, if kept; a plain play of
+    ; the resumable song: its place forgotten, begun again)
+    ld a,(rv_mus_rq)
+    or a
+    jr z,.plain
+    xor a
+    ld (rv_mus_rq),a
+    ld a,(rv_mus_svs)
+    or a
+    ret z
+    xor a
+    ld (rv_mus_svs),a
+    inc a
+    jp rt_mus_move
+.plain:
+    ld hl,(rv_mus_cur)
+    ld de,(rv_mus_res)
+    sbc hl,de
+    ret nz
+    ld (rv_mus_svs),a
+;@endif
     ret
 
 ;@@ rt_music_stop
 ;@deps rt_music_vars
+;@if RESUME
+;@deps rt_mus_keep
+;@endif
 ; silence the channels the music has (not those an effect owns)
 rt_music_stop:
+;@if RESUME
+    call rt_mus_keeps
+;@endif
     xor a
     ld (rv_mus_on),a
     ld hl,rv_snd_ch
@@ -194,6 +229,81 @@ rt_music_stop:
     ld a,c
     cp 11
     jr nz,.l
+    ret
+
+;@@ rt_mus_keep
+;@deps rt_music_vars rt_snd_vars
+;@ram rv_mus_cur 2
+;@ram rv_mus_res 2
+;@ram rv_mus_svs 1
+;@ram rv_mus_rq 1
+;@ram rv_mus_sv 70
+; music resume (RESUME): the resumable song (the last music resume's,
+; rv_mus_res) left while playing (another begun, or the music stopped):
+; its place kept (rv_mus_sv: the channels' +1..+13, the player's state,
+; the tones, the echo's), rv_mus_svs 1; the same song begun again keeps
+; nothing. HL (the song beginning) kept
+rt_mus_keep:
+    push hl
+    ld de,(rv_mus_cur)
+    or a
+    sbc hl,de
+    pop hl
+    ret z
+rt_mus_keeps:
+    ld a,(rv_mus_on)
+    or a
+    ret z
+    push hl
+    ld hl,(rv_mus_cur)
+    ld de,(rv_mus_res)
+    sbc hl,de
+    pop hl
+    ret nz
+    ld a,1
+    ld (rv_mus_svs),a
+    push hl
+    xor a
+    call rt_mus_move
+    pop hl
+    ret
+
+; A 0: the state into rv_mus_sv; else back from it
+rt_mus_move:
+    ld hl,rv_snd_ch+1
+    ld de,rv_mus_sv
+    ld c,3
+.ch:
+    push bc
+    ld bc,13
+    call .mv
+    inc hl
+    pop bc
+    dec c
+    jr nz,.ch
+    ASSERT rv_mus_nstop == rv_mus_on + 9, "music resume: the player's state not one block"
+    ld hl,rv_mus_on
+    ld bc,10
+    call .mv
+;@if TONES
+    ld hl,rv_tone
+    ld bc,15
+    call .mv
+;@endif
+;@if ECHO
+    ld hl,rv_echo
+    ld bc,6
+    call .mv
+;@endif
+    ret
+.mv:
+    or a
+    jr z,.k
+    ex de,hl
+    ldir
+    ex de,hl
+    ret
+.k: ldir
     ret
 
 ;@@ rt_music_update

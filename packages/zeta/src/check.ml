@@ -611,6 +611,7 @@ let songs : string list ref = ref []
    song of the program, or none; the buffer's size, the largest's
    (mynos-4zav.28) *)
 let packed_songs : string list ref = ref []
+let music_resume = ref false                (* music resume S used: the player keeps the song's place (RESUME) *)
 let song_buf = ref 0
 let scc_songs : string list ref = ref []    (* the songs on the SCC (song … = scc) *)
 (* the SCC's waves (wave W = …), in their order (@k the k-th): name, the
@@ -3384,6 +3385,16 @@ and stmt sc (st : Syntax.stmt) : st list =
     let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
     music_play n s
   | Cmd ("music", _, _) -> err line "music SONG, or music stop"
+  | Cmd ("music resume", _, _) when !no_music -> []
+  | Cmd ("music resume", [ { e = Name n; _ } ], []) ->
+    if not (List.mem n !songs) || List.mem n !beeper_songs || List.mem n !scc_songs || List.mem_assoc n !pt3s then
+      err line "music resume %s: an AY song of the game's (mml)" n;
+    let s = match lookup sc line n with `Rom s -> s | _ -> err line "%s is not a song" n in
+    music_resume := true;
+    (* S the resumable song, the request raised, then played as music S:
+       the player puts its place back (music.asm, RESUME) *)
+    SAsm ([ "hl", mk (KStr s.label) U16 ], None, "    ld (rv_mus_res),hl\n    ld a,1\n    ld (rv_mus_rq),a", sc.proc)
+    :: music_play n s
   | Cmd ("say", [ { e = Str txt; _ } ], opts) ->
     (* say "TEXT" [for N] (LIBRARY L18): centred in the hud's say entry,
        spaces after N frames (360; a vocabulary time, rescaled at 50 Hz) *)
@@ -5295,7 +5306,7 @@ let check (decls : Syntax.decl list) : game =
   uses_ticks := false;
   sheets := []; sprite_bytes := []; next_pattern := 0; sprite_groups := [];
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
-  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
+  scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; music_resume := false; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
   Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; uses_repeat := false; uses_mixed := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
@@ -7507,5 +7518,6 @@ let check (decls : Syntax.decl list) : game =
       @ (if !Mml.any_tones then [ "ZT_TONES", 1 ] else [])
       @ (if !Mml.any_echo then [ "ZT_ECHO", 1 ] else [])
       @ (if !packed_songs <> [] then [ "ZT_SONGZ", 1 ] else [])
+      @ (if !music_resume then [ "ZT_MUSRES", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
     clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
