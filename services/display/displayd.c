@@ -851,12 +851,19 @@ static int viewers_open(void);           /* 0 none, 1 viewed, 2 with input */
 /* the battery (acpid's "battery": a laptop's, mynos-gx3x.14.2), left of
    the network, when there is one: its charge drawn in an outline, the
    percentage, a flash while it charges; amber at 20%, red at 10% unless
-   it charges. Asked by the network's thread every 15 s */
-struct batinfo { int batteries, percent, state, ac; };
+   it charges. Asked by the network's thread every 15 s. Its panel: a
+   click on it, or by itself when the charge falls to 10% (a warning:
+   acpid turns the machine off when it is nearly empty), mynos-gx3x.14.2 */
+struct batinfo { int batteries, percent, state, ac, remaining, full, rate, unit; };
 static struct batinfo bat;               /* under lock */
+static int bat_open = 0, bat_warned = 0; /* bat_open: 1 asked, 2 the warning */
 #define BAT_W (bat.batteries > 0 ? 64 : 0)
 #define BAT_X (NET_X - BAT_W)
 #define BAT_CHANGED() compose(BAT_X, 0, BAT_X + BAT_W, TOP)
+#define BP_W 312
+#define BP_H 122
+#define BP_X (BAT_X + BAT_W - BP_W > 0 ? BAT_X + BAT_W - BP_W : 0)
+#define BAT_PANEL_CHANGED() compose(BP_X < BAT_X ? BP_X : BAT_X, 0, BP_X + BP_W + 1, TOP + BP_H + 2)
 #define REM_W (viewers_open() ? 72 : 0)    /* SHARED / REMOTE, left of the battery */
 #define REM_X (BAT_X - REM_W)
 /* the processes that say this machine's services are being called from
@@ -940,6 +947,47 @@ static void draw_bat_icon(void)
   if (bat.percent >= 0) snprintf(v, sizeof v, "%d%%", bat.percent);
   else snprintf(v, sizeof v, "?");
   text(x + 24, 4, v, 4, c, 0);
+}
+
+/* the battery's panel: its state, the charge, the time left (or to
+   full) at the present rate; as a warning, a red title and what to do */
+static void draw_bat_panel(void)
+{
+  int x = BP_X + 12, y = TOP + 34, k, warn = bat_open == 2;
+  int charging = (bat.state & 2) != 0, discharging = !charging && (bat.state & 1);
+  const char * u = bat.unit == 1 ? "mAh" : "mWh";
+  char rows[4][2][64], v[96];
+  fill(BP_X, TOP, BP_X + BP_W, TOP + BP_H, C_MENU);
+  fill(BP_X, TOP + BP_H, BP_X + BP_W, TOP + BP_H + 1, C_BORDER);
+  if (warn) fill(BP_X, TOP, BP_X + BP_W, TOP + 28, 0xB03A3A);
+  text(x, TOP + 8, warn ? "Battery low" : "Battery", 12, warn ? 0xFFFFFF : C_MENU_TEXT, 1);
+  if (warn) {
+    text(x, y - 2, "Connect the charger: when nearly", (BP_W - 24) / 8, C_MENU_TEXT, 0);
+    text(x, y + 14, "empty, MyNOS turns the machine off.", (BP_W - 24) / 8, C_MENU_TEXT, 0);
+  } else {
+    snprintf(v, sizeof v, "%s", charging ? "Charging" : discharging ? "On the battery" :
+             bat.ac == 1 ? "On the mains, not charging" : "Neither charging nor discharging");
+    text(x, y - 2, v, (BP_W - 24) / 8, C_MENU_TEXT, 0);
+  }
+  y += warn ? 34 : 24;
+  k = 0;
+  snprintf(rows[k][0], 64, "Charge");
+  if (bat.percent >= 0 && bat.remaining >= 0 && bat.full > 0)
+    snprintf(rows[k++][1], 64, "%d%% (%d of %d %s)", bat.percent, bat.remaining, bat.full, u);
+  else snprintf(rows[k++][1], 64, bat.percent >= 0 ? "%d%%" : "unknown", bat.percent);
+  if (bat.rate > 0 && bat.remaining >= 0 && (discharging || (charging && bat.full > bat.remaining))) {
+    long mins = 60L * (discharging ? bat.remaining : bat.full - bat.remaining) / bat.rate;
+    snprintf(rows[k][0], 64, discharging ? "Left" : "To full");
+    snprintf(rows[k++][1], 64, "about %ld h %02ld min", mins / 60, mins % 60);
+  }
+  if (!warn) {
+    snprintf(rows[k][0], 64, "Mains");
+    snprintf(rows[k++][1], 64, bat.ac == 1 ? "connected" : bat.ac == 0 ? "not connected" : "unknown");
+  }
+  for (int i = 0; i < k && y < TOP + BP_H - 14; i++, y += 18) {
+    text(x, y, rows[i][0], 10, 0x5A6670, 0);
+    text(x + 88, y, rows[i][1], (BP_W - 112) / 8, C_MENU_TEXT, 0);
+  }
 }
 
 /* the icon: Wi-Fi's bars, or a cable's three nodes; light on the
@@ -1222,21 +1270,37 @@ static void * net_thread(void * arg)
     wire_reader r;
     int i, refresh;
     if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
-      struct batinfo b = { 0, -1, 0, -1 };
+      struct batinfo b = { 0, -1, 0, -1, -1, -1, -1, -1 };
       last_bat = now_ms();
       if (ask_case("battery", "battery/1", 0, NULL, 1000, &m, &r) == 0) {
         b.batteries = (int)wire_get_int(&r);
         b.percent = (int)wire_get_int(&r);
         b.state = (int)wire_get_int(&r);
         b.ac = (int)wire_get_int(&r);
+        b.remaining = (int)wire_get_int(&r);
+        b.full = (int)wire_get_int(&r);
+        b.rate = (int)wire_get_int(&r);
+        b.unit = (int)wire_get_int(&r);
         if (r.error) b.batteries = 0;
         mynos_freeMsg(&m);
       }
       pthread_mutex_lock(&lock);
       if (memcmp(&b, &bat, sizeof b)) {
         int moved = (b.batteries > 0) != (bat.batteries > 0);
+        int low = b.batteries > 0 && !(b.state & 2) && (b.state & 1) && b.ac != 1 &&
+                  b.percent >= 0 && b.percent <= 10;
+        if (bat_open) BAT_PANEL_CHANGED();       /* (the old panel's place) */
         bat = b;
+        if (low && !bat_warned) {                /* the warning, once a discharge */
+          bat_warned = 1;
+          bat_open = 2;
+        } else if (!low && (b.state & 2 || b.ac == 1 || b.percent > 12)) {
+          bat_warned = 0;
+          if (bat_open == 2) bat_open = 0;       /* (charging: no more warning) */
+        }
+        if (b.batteries <= 0) bat_open = 0;
         if (moved) BAR_CHANGED(); else BAT_CHANGED();
+        if (bat_open) BAT_PANEL_CHANGED();
       }
       pthread_mutex_unlock(&lock);
     }
@@ -1772,6 +1836,7 @@ static void compose(int x0, int y0, int x1, int y1)
   if (menu_open) draw_menu();
   if (volume_open) draw_volume();
   if (net_open) draw_net();
+  if (bat_open) draw_bat_panel();
   draw_pointer();
   }
   if (!screen_dark && pifb16 && fb == pifb_map) {
@@ -2557,6 +2622,20 @@ static void pointer_to(int x, int y, int buttons)
       compose(w->x - 1, w->y - TITLE - 1, w->x + (rs_w > SW(w) ? rs_w : SW(w)) + 5,
               w->y + (rs_h > SH(w) ? rs_h : SH(w)) + 5);
     }
+  }
+
+  /* the battery's panel: a click on the icon opens it, a click
+     elsewhere closes it (the warning too) */
+  if ((changed & 1) && (buttons & 1) && bat_open) {
+    bat_open = 0;
+    BAT_PANEL_CHANGED();
+    if (x >= BP_X && x < BP_X + BP_W && y >= TOP && y < TOP + BP_H) return;
+    if (y < TOP && x >= BAT_X && x < BAT_X + BAT_W) return;
+  } else if ((changed & 1) && (buttons & 1) && bat.batteries > 0 && !menu_open && !volume_open &&
+             !net_open && y < TOP && x >= BAT_X && x < BAT_X + BAT_W) {
+    bat_open = 1;
+    BAT_PANEL_CHANGED();
+    return;
   }
 
   /* the network's panel: a click on the icon opens it (and asks the
@@ -3759,6 +3838,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->x = 0; w->y = 0;
       set_focus(slot);
       menu_open = volume_open = net_open = 0;
+      if (bat_open == 1) bat_open = 0;           /* (the warning stays) */
       /* zoomed: its size kept, as large as fits (no resize); else the
          screen's size */
       w->fit = w->zoom > 1;
