@@ -577,8 +577,8 @@
 # scenario: shell
 # Room 84: Daedalus's shell, "A SPIRAL SHELL. MINOS ONCE ASKED WHO COULD
 # THREAD IT" (M_SHELL, 83). Theseus beside it with the honey (poked), SPACE:
-# "AN ANT, A THREAD, HONEY: DAEDALUS'S ANSWER, AND HIS SPOOL" (M_THREADED,
-# 84), the spool 6 rooms longer (50 to 56).
+# "AN ANT, A THREAD, HONEY: DAEDALUS'S ANSWER, AND HIS PLAN" (M_THREADED,
+# 84): threaded, the spool as it was (50).
 # frames: 380
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -591,7 +591,43 @@
 # input: 60:SPACE 66: 350:SPACE 356:
 # expect peek: g_msg 83
 # expect peek: g_threaded 1
-# expect peek: g_spool 56
+# expect no peek: g_spool 56
+# scenario: standjump
+# Room 21, Theseus standing still: SPACE tapped (280 to 286), the jump as
+# it is let go (the owner's: walking, as it is pressed).
+# frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# input: 60:SPACE 66: 280:SPACE 286:
+# expect peek: f_Hero_up 7
+# scenario: standhold
+# Room 21, standing, SPACE held from 280 without Daedalus's plan: no jump
+# while it is held, no plan.
+# frames: 340
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# input: 60:SPACE 66: 280:SPACE
+# expect peek: g_sp_t 30
+# expect no peek: f_Hero_up 7
+# expect no peek: g_dplan 1
+# scenario: plan
+# Room 21, the shell threaded (poked): SPACE held standing, Daedalus's
+# plan (300), the rooms joined by their doors; let go (340), back where he
+# stood, and no jump.
+# frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# poke: 150:g_threaded:1
+# input: 60:SPACE 66: 280:SPACE 340:
+# expect peek: g_dplan 1
+# expect peek: g_room 21
+# expect no peek: f_Hero_up 7
 # scenario: crownfirst
 # The first of the two crown maidens in the dark met has Ariadne's crown (the
 # owner's: any of them may, the first met does): room 25's maiden met
@@ -789,15 +825,16 @@
 # begun there; out by that door and back in: the thread from it on
 # through the middle (the room built before any was drawn has none: the
 # game always draws one first, the courtyard), Theseus walking on it (the
-# last frame shows them).
-# frames: 476
+# last frame shows them). The way back slowed by the stones falling in
+# room 16 (their draw, by the frame the escape began: 474 back in room 0)
+# frames: 520
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:0
 # poke: 30:g_start_came:4
-# input: 60:SPACE 66: 216:DOWN 376: 386:UP 446:
+# input: 60:SPACE 66: 216:DOWN 376: 386:UP 480:
 # expect peek: g_room 16
 # expect peek: zi_rbuf+38 9
 # scenario: again
@@ -1121,7 +1158,6 @@ const POOLC = 0x0E                          # the pool's water in its room: the 
 const TOPZ = 44                             # the hall's roof (he swims no higher; its walls 36 high); the first's surface
 var dance_on: u8 = 255                      # the tile he stands on (255: none)
 const SPOOL_GIFT = 3                        # a captive's spool left to Theseus: its rooms of thread
-const SHELL_GIFT = 6                        # Daedalus's spool, the shell threaded (the owner's: twice a captive's)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
@@ -1166,6 +1202,7 @@ actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50
             if pressed fire:
                 if pull(): return
                 if seek(): return
+            if plan_key() != 0: return
             act_()
             return
         if ko - left >= KO:
@@ -2477,10 +2514,92 @@ proc on(x: u8, y: u8, w: u8) -> bool bank 4:
 # the floor, through a door; the walls keep him from the edges elsewhere),
 # the way out (escaping, the entrance's south door), the labrys, the spikes
 # and the pits. True when he left the room (the step's end)
+# SPACE standing still (the owner's): the jump as it is let go (walking:
+# as it is pressed, act_); held some 20 frames with Daedalus's plan (the
+# shell threaded), the plan; under water, a stroke as ever. The press,
+# standing: 1, act_ not this frame (no jump yet); held: 0, act_ as ever
+# (no press: no jump; his fall goes on); let go, or the stick pushed: a
+# press made of it, act_ jumps (from a floor, as ever); 2: the plan
+var sp_t: u8 = 0
+proc plan_key() -> u8 bank 0:
+    asm:
+        ld a,({&diving})
+        or a
+        jr nz,.zero
+        ld a,(zt_in_cur)
+        ld c,a
+        ld hl,{&sp_t}
+        ld a,(hl)
+        or a
+        jr nz,.hold
+        ld a,(zt_in_prev)       ; (a press, the stick still, no jump under way)
+        cpl
+        and c
+        and 16
+        ret z
+        ld a,c
+        and 15
+        jr nz,.zero
+        ld a,(f_Hero_up)
+        or a
+        jr nz,.zero
+        inc (hl)
+        ld a,1
+        ret
+        .hold:
+        ld a,c
+        and 15
+        jr nz,.jump             ; (the stick pushed: the jump now)
+        ld a,c
+        and 16
+        jr z,.jump              ; (let go: the jump)
+        inc (hl)
+        ld a,({&threaded})
+        or a
+        ret z
+        ld a,(hl)
+        cp 20
+        ld a,0
+        ret c
+        ld (hl),a
+        ld a,(f_Hero_wx)
+        ld ({&back_x}),a
+        ld a,(f_Hero_wy)
+        ld ({&back_y}),a
+        jr .plan
+        .jump:
+        ld a,c                  ; (a press, this frame: act_'s jump)
+        or 16
+        ld (zt_in_cur),a
+        ld hl,zt_in_prev
+        res 4,(hl)
+        .zero:
+        xor a
+        ld ({&sp_t}),a
+        ret
+        .plan:
+    go Daedalus
+    return 2
+
+# Daedalus's plan of his house (the owner's: the shell's gift): Poseidon's
+# map, the rooms joined by their doors (lines), Theseus where he stands;
+# no chamber marked (a plan of a house, not of the beast). While SPACE is
+# held; let go, back where he stood
+var dplan: bool = false
+screen Daedalus bank 0:
+    enter:
+        dplan = true
+        pmap(icons.head)
+        dplan = false
+    color white on black
+    text center 21, "DAEDALUS'S PLAN OF HIS HOUSE"
+    every 1:
+        if not held fire: go Play
+
 # the dance's gate heard rising (the owner's): its ratchet when the
 # phrase is over, a frame at a time (step); in assembly
 var gate_due: u8 = 0
-proc gate_tick() bank 4:
+proc gate_tick():                              # (in the home: bank 4 full)
     asm:
         ld hl,{&gate_due}
         ld a,(hl)
@@ -2924,7 +3043,7 @@ proc ch_tick() bank 0:
 # mapped, its lines drawn twice, the second a line lower, each byte ORed
 # with itself a pixel either way: the vase's incised lines closed, his
 # shade alone
-proc shadow():
+proc shadow() bank 0:                          # (bank 0: the home full)
     asm:
         ld hl,0x5800 + 11
         ld b,13                 ; (row 12: his feet's line drawn a line lower)
@@ -3177,8 +3296,7 @@ proc seek() -> bool bank 0:
         return true
     if room == shell_room and by(2, 2):
         if has_honey and not threaded:
-            threaded = true
-            spool = 99 if spool > 99 - SHELL_GIFT else spool + SHELL_GIFT
+            threaded = true                 # (his answer: his plan of the house, SPACE held: plan_key; the owner's, no thread)
             hud()
             found()
             say(M_THREADED)
@@ -3689,6 +3807,9 @@ proc pmap(h: u8) bank 0:
         pop af
         inc a
         jp p,.rm
+        ld a,({&dplan})         ; (Daedalus's plan: the doors, not the captives)
+        or a
+        jp nz,.ln
         ld hl,({&cap_freed})
         ld de,{&cap_room}
         ld b,{CAPTIVES}
@@ -3710,12 +3831,104 @@ proc pmap(h: u8) bank 0:
         djnz .cp
         ld a,({&duel_sword})    ; the sword's bones, not found yet: a sword (the owner's)
         or a
-        jr nz,.sw
+        jp nz,.sw
         ld a,({&sword_room})
         ld c,a
         call .at
         ld a,220
         call .g4
+        jp .sw
+        ; the doors: a line from a room's stone to the next's (east: two
+        ; rows across the gap; south: two columns down it)
+        .ln:
+        ld c,0
+        .l1:
+        ld hl,{&cell}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.l2
+        inc h
+        .l2:
+        ld b,(hl)
+        ld a,c
+        and 15
+        add a,a
+        ld e,a                  ; (E: its first column's byte)
+        ld a,c
+        and 0xF0
+        add a,16
+        ld d,a                  ; (D: its first line, y)
+        bit 6,b
+        jr z,.l4
+        ld a,c
+        and 15
+        cp 15
+        jr z,.l4
+        push de
+        inc e
+        ld a,d
+        add a,7
+        ld d,a
+        call .pe
+        inc d
+        call .pe
+        pop de                  ; (centre to centre: bytes e+1, e+2 at its lines 7, 8)
+        .l4:
+        bit 7,b
+        jr z,.l6
+        ld a,c
+        cp {NR - N}
+        jr nc,.l6
+        ld a,d
+        add a,8
+        ld d,a
+        ld b,16
+        .l5:
+        call .pa
+        ld a,(hl)
+        or 0x01
+        ld (hl),a
+        inc l
+        ld a,(hl)
+        or 0x80
+        ld (hl),a
+        inc d
+        djnz .l5
+        .l6:
+        inc c
+        bit 7,c
+        jr z,.l1
+        jr .sw
+        ; line D, byte E (and the next): the east door's (ink, the
+        ; gaps' colour, through the stones: paper)
+        .pe:
+        call .pa
+        ld (hl),0xFF
+        inc l
+        ld (hl),0xFF
+        ret
+        ; HL the screen's byte at line D, column byte E (the screen at
+        ; 0x4000: bank 0's code at 0xC000, here)
+        .pa:
+        ld a,d
+        and 0xC0
+        rrca
+        rrca
+        rrca
+        or 0x40
+        ld h,a
+        ld a,d
+        and 7
+        or h
+        ld h,a
+        ld a,d
+        and 0x38
+        rlca
+        rlca
+        or e
+        ld l,a
+        ret
         .sw:
         ld a,({&room})
         ld c,a

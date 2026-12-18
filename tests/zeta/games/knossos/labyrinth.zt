@@ -174,35 +174,137 @@ proc labyrinth() bank 0:
     # the walk
     dist[ENTRANCE] = 0
     came[0] = ENTRANCE
-    let sp: u8 = 1
-    while sp > 0:
-        let w: u8 = came[sp - 1]
-        let n: u8 = 0
-        for d in 1 .. 5:
-            if unseen(w, d): n += 1
-        if n == 0: sp -= 1
-        else:
-            let k: u8 = rand(n)
-            for d in 1 .. 5:
-                if k != 255 and unseen(w, d):
-                    if k == 0:
-                        let m: u8 = carve(w, d)
-                        dist[m] = 0
-                        came[sp] = m
-                        sp += 1
-                        k = 255
-                    else: k -= 1
+    # (came[] its stack: the top room's ways not walked yet counted, one
+    # drawn, rand(n), carved to; none, back. In assembly: bank 0 full)
+    asm:
+        ld a,1
+        ld (.sp),a
+        .wl:
+        ld a,(.sp)
+        or a
+        jr z,.wd
+        dec a
+        ld e,a
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld a,(hl)
+        ld (.w),a
+        ld bc,0x0100            ; (B: the side, C: how many)
+        .c1:
+        call .un
+        jr z,.c2
+        inc c
+        .c2:
+        inc b
+        ld a,b
+        cp 5
+        jr nz,.c1
+        ld a,c
+        or a
+        jr nz,.pk
+        ld hl,.sp
+        dec (hl)
+        jr .wl
+        .pk:
+        push bc
+        call rt_rand
+        pop bc
+        ld e,c
+        call rt_mul8
+        ld c,h                  ; (C: the one, from 0)
+        ld b,1
+        .p1:
+        call .un
+        jr z,.p2
+        ld a,c
+        or a
+        jr z,.cv
+        dec c
+        .p2:
+        inc b
+        jr .p1
+        .cv:
+        ld a,(.w)
+        ld (a_carve_r),a
+        ld a,b
+        ld (a_carve_d),a
+        call p_carve
+        ld c,a
+        ld e,a
+        ld d,0
+        ld hl,{&dist}
+        add hl,de
+        ld (hl),d
+        ld a,(.sp)
+        ld e,a
+        ld hl,{&came}
+        add hl,de
+        ld (hl),c
+        ld hl,.sp
+        inc (hl)
+        jr .wl
+        ; the room's side B not walked yet: NZ (BC kept)
+        .un:
+        push bc
+        ld a,(.w)
+        ld (a_unseen_r),a
+        ld a,b
+        ld (a_unseen_d),a
+        call p_unseen
+        pop bc
+        or a
+        ret
+        .sp:
+        db 0
+        .w:
+        db 0
+        .wd:
     # loops: N walls more opened (east or south ones, inside)
-    let opened: u8 = 0
-    while opened < N:
-        let o: u8 = rand(NR)
-        if rand(2) == 0:
-            if o & 15 != 15 and cell[o] & EAST == 0:
-                cell[o] = cell[o] | EAST
-                opened += 1
-        elif o < NR - N and cell[o] & SOUTH == 0:
-            cell[o] = cell[o] | SOUTH
-            opened += 1
+    # (a room at random, rand(NR); at a toss, its east wall or its south;
+    # one there already, or the edge, another. In assembly: bank 0 full)
+    asm:
+        ld b,{N}
+        .o:
+        push bc
+        call rt_rand
+        and {NR} - 1
+        ld c,a
+        call rt_rand
+        and 1
+        jr nz,.so
+        ld a,c
+        and 15
+        cp 15
+        jr z,.on
+        ld e,{EAST}
+        jr .op
+        .so:
+        ld a,c
+        cp {NR - N}
+        jr nc,.on
+        ld e,{SOUTH}
+        .op:
+        ld hl,{&cell}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.o0
+        inc h
+        .o0:
+        ld a,(hl)
+        and e
+        jr nz,.on
+        ld a,(hl)
+        or e
+        ld (hl),a
+        pop bc
+        djnz .o
+        jr .od
+        .on:
+        pop bc
+        jr .o
+        .od:
     # his chamber (the owner's: not always in the middle, a way in found
     # there): any room as far from the entrance (in rooms walked, give or
     # take 2) as the farthest of the four in the middle, one of them by
@@ -678,30 +780,170 @@ proc labyrinth() bank 0:
 # the walks (md[]: the way in, scratch till the labryses); no random
 # number taken
 proc gates() bank 0:
-    for r in 0 .. NR + 1: gate_of[r] = 0
-    let n: u8 = path_n
-    let i: u8 = 0
-    for k in 0 .. NLOCKS:
-        lock_room[k] = 255
-        let s: u8 = (k + 1) * n // (NLOCKS + 2)
-        if i < s: i = s
-        while i < n and lock_room[k] == 255:
-            let a: u8 = md[i]
-            let b: u8 = md[i + 1]
-            if b + 1 == a or b + N == a:
-                lock_room[k] = a
-                lock_way[k] = 1
-                let v: u8 = k + 1
-                if b + N == a:
-                    lock_way[k] = 3
-                    v = v | 0x40
-                if place_lever(k, i):
-                    let l: u8 = lever_room[k]
-                    gate_of[a] = gate_of[a] | v
-                    gate_of[b] = gate_of[b] | ((v & 3) << 2) | ((v & 0x40) << 1)
-                    gate_of[l] = gate_of[l] | (v << 4)
-                else: lock_room[k] = 255
-            i += 1
+    # (as it was, in assembly: 428 bytes compiled, bank 0 full)
+    asm:
+        ld hl,{&gate_of}
+        ld b,{NR} + 1
+        .z:
+        ld (hl),0
+        inc hl
+        djnz .z
+        xor a
+        ld (.i),a
+        ld (.k),a
+        .kl:
+        ld hl,{&lock_room}
+        call .ent
+        ld (hl),255
+        ld a,(.k)               ; (the first tried: (k + 1) n / (NLOCKS + 2) along the way in)
+        inc a
+        ld b,a
+        ld a,({&path_n})
+        ld c,a
+        xor a
+        .mu:
+        add a,c
+        djnz .mu
+        ld b,0
+        .dv:
+        sub {NLOCKS} + 2
+        jr c,.dd
+        inc b
+        jr .dv
+        .dd:
+        ld a,(.i)
+        cp b
+        jr nc,.w
+        ld a,b
+        ld (.i),a
+        .w:
+        ld a,(.i)
+        ld hl,{&path_n}
+        cp (hl)
+        jp nc,.kn
+        ld hl,{&lock_room}
+        call .ent
+        ld a,(hl)
+        inc a
+        jp nz,.kn
+        ld a,(.i)               ; (a, b: rooms i and i + 1 of the way in)
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld a,(hl)
+        ld (.a),a
+        ld e,a
+        inc hl
+        ld a,(hl)
+        ld (.b),a
+        ld c,a
+        ld b,1
+        inc a
+        cp e
+        jr z,.g1
+        ld a,c
+        add a,{N}
+        cp e
+        jp nz,.wn
+        ld b,3
+        .g1:
+        ld hl,{&lock_room}
+        call .ent
+        ld (hl),e
+        ld hl,{&lock_way}
+        call .ent
+        ld (hl),b
+        ld a,(.k)
+        inc a
+        ld c,a
+        ld a,b
+        cp 3
+        jr nz,.g2
+        set 6,c
+        .g2:
+        ld a,c
+        ld (.v),a
+        ld a,(.k)
+        ld (a_place_lever_k),a
+        ld a,(.i)
+        ld (a_place_lever_i),a
+        call p_place_lever
+        or a
+        jr z,.fail
+        ld a,(.a)               ; (gate_of: its room the gate, the room before its back, the lever's room)
+        ld e,a
+        ld a,(.v)
+        call .gor
+        ld a,(.v)
+        ld c,a
+        and 3
+        add a,a
+        add a,a
+        ld d,a
+        ld a,c
+        and 0x40
+        add a,a
+        or d
+        ld c,a
+        ld a,(.b)
+        ld e,a
+        ld a,c
+        call .gor
+        ld hl,{&lever_room}
+        call .ent
+        ld e,(hl)
+        ld a,(.v)
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        call .gor
+        jr .wn
+        .fail:
+        ld hl,{&lock_room}
+        call .ent
+        ld (hl),255
+        .wn:
+        ld hl,.i
+        inc (hl)
+        jp .w
+        .kn:
+        ld hl,.k
+        inc (hl)
+        ld a,(hl)
+        cp {NLOCKS}
+        jp c,.kl
+        jr .end
+        ; HL a table: its entry k
+        .ent:
+        ld a,(.k)
+        add a,l
+        ld l,a
+        ret nc
+        inc h
+        ret
+        ; gate_of[E] |= A
+        .gor:
+        push de
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        or (hl)
+        ld (hl),a
+        pop de
+        ret
+        .i:
+        db 0
+        .k:
+        db 0
+        .a:
+        db 0
+        .b:
+        db 0
+        .v:
+        db 0
+        .end:
     search(lair)
 
 # door w of room r walled (its bit cleared), or open: the bit, EAST of
@@ -1282,24 +1524,103 @@ proc apart(r: u8, m: u8) -> u8 bank 0:
 # the neighbour of r by door d (1 west, 2 east, 3 north, 4 south) there,
 # inside the palace and not reached yet
 proc unseen(r: u8, d: u8) -> bool bank 0:
-    if d == 1: return r & 15 != 0 and dist[r - 1] == UNSEEN
-    if d == 2: return r & 15 != 15 and dist[r + 1] == UNSEEN
-    if d == 3: return r >= N and dist[r - N] == UNSEEN
-    return r < NR - N and dist[r + N] == UNSEEN
+    # the room beyond r's side d (1 west, 2 east, 3 north, 4 south) in the
+    # labyrinth and not walked yet. In assembly (135 bytes compiled)
+    asm:
+        ld a,{r}
+        ld c,a
+        ld a,{d}
+        dec a
+        jr nz,.e
+        ld a,c
+        and 15
+        jr z,.no
+        dec c
+        jr .chk
+        .e:
+        dec a
+        jr nz,.n
+        ld a,c
+        and 15
+        cp 15
+        jr z,.no
+        inc c
+        jr .chk
+        .n:
+        dec a
+        jr nz,.s
+        ld a,c
+        sub {N}
+        jr c,.no
+        ld c,a
+        jr .chk
+        .s:
+        ld a,c
+        cp {NR - N}
+        jr nc,.no
+        add a,{N}
+        ld c,a
+        .chk:
+        ld hl,{&dist}
+        ld b,0
+        add hl,bc
+        ld a,(hl)
+        inc a
+        ld a,1
+        ret z
+        .no:
+        xor a
+        ret
+    return false
 
 # the door d of r opened: the room beyond
 proc carve(r: u8, d: u8) -> u8 bank 0:
-    if d == 1:
-        cell[r - 1] = cell[r - 1] | EAST
-        return r - 1
-    if d == 2:
-        cell[r] = cell[r] | EAST
-        return r + 1
-    if d == 3:
-        cell[r - N] = cell[r - N] | SOUTH
-        return r - N
-    cell[r] = cell[r] | SOUTH
-    return r + N
+    # the wall on r's side d opened (the cell west or north of it holding
+    # the door: EAST, SOUTH); the room beyond. In assembly (153 bytes
+    # compiled)
+    asm:
+        ld a,{r}
+        ld c,a
+        ld a,{d}
+        ld b,{EAST}
+        dec a
+        jr nz,.c2
+        dec c
+        ld e,c
+        jr .set
+        .c2:
+        dec a
+        jr nz,.c3
+        ld e,c
+        inc e
+        jr .set
+        .c3:
+        ld b,{SOUTH}
+        dec a
+        jr nz,.c4
+        ld a,c
+        sub {N}
+        ld c,a
+        ld e,a
+        jr .set
+        .c4:
+        ld a,c
+        add a,{N}
+        ld e,a
+        .set:
+        ld hl,{&cell}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.k
+        inc h
+        .k:
+        ld a,(hl)
+        or b
+        ld (hl),a
+        ld a,e
+        ret
+    return 0
 
 # room r's doors: 1 west, 2 east, 4 north, 8 south (the entrance's the way out)
 proc doors(r: u8) -> u8 bank 0:
@@ -1348,10 +1669,29 @@ proc doors(r: u8) -> u8 bank 0:
 
 # the room beyond door d of room r
 proc beside(r: u8, d: u8) -> u8 bank 0:
-    if d == 1: return r - 1
-    if d == 2: return r + 1
-    if d == 3: return r - N
-    return r + N
+    # the room beyond r's side d. In assembly (43 bytes compiled)
+    asm:
+        ld a,{d}
+        ld b,a
+        ld a,{r}
+        dec b
+        jr nz,.b2
+        dec a
+        ret
+        .b2:
+        dec b
+        jr nz,.b3
+        inc a
+        ret
+        .b3:
+        dec b
+        jr nz,.b4
+        sub {N}
+        ret
+        .b4:
+        add a,{N}
+        ret
+    return 0
 
 # each room's distance in rooms from room f (a breadth-first search, came[]
 # its queue)
