@@ -119,6 +119,8 @@ MSGS = [
     ('M_SWORD', [['UNDER THE BONES, A GLINT:', 'A BRONZE SWORD, STILL KEEN']]),
     ('M_DIVER', [['ANOTHER DIVER.', 'HE DID NOT COME BACK UP']]),
     # every fourth captive home, a life (the owner's)
+    # the pool's first section under water: the way out (the owner's words)
+    ('M_UNDER', [['EXPLORE, OR SWIM UPWARDS', 'HERE TO GET OUT']]),
     ('M_LIFE', [['ATHENA IS PLEASED.', 'FOR LIVES SPARED, SHE GRANTS YOU ONE']]),
 ]
 

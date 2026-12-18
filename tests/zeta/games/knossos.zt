@@ -320,7 +320,7 @@
 # The captive scenario's youth, as the fourth sent home (three before,
 # poked): a life more (3 to 4), and back from his close-up (SPACE) in the
 # room Athena's words, "ATHENA IS PLEASED. FOR LIVES SPARED, SHE GRANTS
-# YOU ONE" (M_LIFE, 89; the owner's).
+# YOU ONE" (M_LIFE, 90; the owner's).
 # frames: 640
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -330,7 +330,7 @@
 # input: 60:SPACE 66: 290:UP 340: 470:SPACE 476:
 # expect scene: Youth
 # expect peek: g_lives 4
-# expect peek: g_msg 89
+# expect peek: g_msg 90
 # scenario: crown
 # Room 21 (seed 1782's), dark (a disc of light of 4): the maiden with
 # Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
@@ -633,15 +633,15 @@
 # A diver's bones in the drowned hall, in the section after the ring's (the
 # ring poked into section 3: the bones in section 1): swum east into it,
 # Theseus put on them, "ANOTHER DIVER. HE DID NOT COME BACK UP" (M_DIVER, 88).
-# frames: 560
+# frames: 580
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
 # poke: 270:g_ring_sec:3
-# poke: 500:f_Hero_wx:44
-# poke: 500:f_Hero_wy:58
-# input: 60:SPACE 66: 290:UP 314: 320:RIGHT 330:SPACE+RIGHT 340:RIGHT 370:SPACE+RIGHT 380:RIGHT 490: 505:DOWN 510:
+# poke: 520:f_Hero_wx:44
+# poke: 520:f_Hero_wy:58
+# input: 60:SPACE 66: 290:UP 314: 320:RIGHT 330:SPACE+RIGHT 340:RIGHT 370:SPACE+RIGHT 380:RIGHT 490: 525:DOWN 530:
 # expect peek: g_sec 1
 # expect peek: g_msg 88
 # scenario: idol
@@ -2128,7 +2128,10 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
     palace.draw(255)
     # under the pool, the light through it on the floor (the owner's): the
     # pool's shape, cyan as it is blue above
-    if s == 0: pool_water(BEAM)
+    # and the way out told (the owner's words: M_UNDER)
+    if s == 0:
+        pool_water(BEAM)
+        say(M_UNDER)
     # the ring (after the drawing, which clears the objects), its cells gold
     if rg:
         palace.place(0, ring, 16 * rx + 4, 16 * ry + 4, 0)
