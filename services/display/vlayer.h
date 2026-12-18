@@ -40,6 +40,17 @@ struct vl_picture {
 #define VL_NV12 1
 #define VL_YUYV 2
 
+/* a window shown by the controller (mynos-6acg): its pixels (displayd's
+   copy, 32-bit 0x..RRGGBB, the alpha byte ignored: opaque) at phys,
+   rows pitch bytes apart, w x h at (x, y) on the screen; phys 0: a window
+   displayd composes itself, listed only for its video's place; video:
+   its video layer's index, or -1 */
+struct vl_window {
+  unsigned long phys;
+  int pitch, w, h, x, y;
+  int video;
+};
+
 /* a backend's operations (see hvs6.h for their meaning) */
 struct vl_ops {
   const char * name;
@@ -56,6 +67,11 @@ struct vl_ops {
      0xFFRRGGBB, where a layer over the screen shows (Ivy Bridge's sprite,
      a destination key): no other pixel of the screen may have it */
   unsigned int hole;
+  /* the windows, bottom to top, as elements under the screen (each its
+     window's video layer just above it): 0, or -1 (refused: too many,
+     no room in the controller; displayd composes them itself); NULL: the
+     controller has no window elements (mynos-6acg) */
+  int (*windows)(const struct vl_window * ws, int n);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -84,6 +100,11 @@ int vl_capture(unsigned long phys, int pitch);
 
 /* the screen's pixel for a hole (vl_ops.hole): 0 without a backend */
 unsigned int vl_hole(void);
+
+/* the windows as elements (vl_ops.windows), shown at vl_commit: 0, or -1
+   (none: no backend, it has none, or it refused) */
+int vl_windows(const struct vl_window * ws, int n);
+int vl_has_windows(void);
 
 /* whether the controller in use has a writeback (vl_capture) */
 int vl_has_capture(void);

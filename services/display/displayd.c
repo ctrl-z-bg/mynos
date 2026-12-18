@@ -651,6 +651,11 @@ struct window {
   int zoom;
   int fit;                             /* fullscreen without a resize: zoomed to fit */
   int video;                           /* its video layer (vls[]), or -1 */
+  /* its copy in DMA memory (a block of copy_pool's), for the controller
+     to show as an element (mynos-6acg): its physical address, or 0 (in
+     malloc's memory: composed by displayd) */
+  unsigned long copy_phys;
+  int copy_blk;
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -1377,6 +1382,9 @@ static void * net_thread(void * arg)
    and the program draws the pictures itself, as before. ---- */
 
 #define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
+#define WHOLE 0xFD000000u              /* a back buffer's pixel: a window element's (mynos-6acg) */
+static int wplanes;                    /* this session's windows may be the controller's elements */
+static int nplanes;                    /* windows shown as elements now */
 #define VL_SLOTS_MAX 4
 #define VL_POOLS 4
 #define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
@@ -1403,6 +1411,47 @@ static int holes_live;                 /* a layer shows: the copy to the screen 
 
 static struct window * find(int id);
 static void full_geometry(struct window * w, int * k, int * ox, int * oy);
+
+/* the windows (bottom to top) for the controller (mynos-6acg): told
+   when they changed. 1 if told; 2 if refused (then no windows as
+   elements this session: the screen to compose again whole); 0 */
+static int window_plane(const struct window * w);
+#define VL_WINDOWS 16
+static struct vl_window wins_told[VL_WINDOWS];
+static int nwins_told = -1;
+static int windows_sync(void)
+{
+  struct vl_window ws[VL_WINDOWS];
+  int n = 0, i, planes = 0;
+  if (!wplanes) return 0;
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    if (!w->used || !w->shown) continue;
+    if (fullscreen >= 0 && win[fullscreen].used && w != &win[fullscreen]) continue;
+    if (n == VL_WINDOWS) { n = -1; break; }
+    memset(&ws[n], 0, sizeof ws[n]);
+    ws[n].video = w->video;
+    if (window_plane(w)) {
+      ws[n].phys = w->copy_phys; ws[n].pitch = w->w * 4;
+      ws[n].w = w->w; ws[n].h = w->h; ws[n].x = w->x; ws[n].y = w->y;
+      planes++;
+    }
+    n++;
+  }
+  if (n >= 0 && n == nwins_told && !memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) return 0;
+  if (n < 0 || vl_windows(ws, n) < 0) {
+    mynos_log("displayd: windows as the controller's elements: %s; composed by displayd from now on\n",
+              n < 0 ? "more than 16 windows" : "the controller refused them");
+    wplanes = 0; nplanes = 0; nwins_told = -1;
+    vl_windows(NULL, 0);
+    return 2;
+  }
+  if (nwins_told < 0 && planes) mynos_log("displayd: windows shown as the display controller's elements\n");
+  memcpy(wins_told, ws, (size_t)n * sizeof ws[0]);
+  nwins_told = n;
+  nplanes = planes;
+  return 1;
+}
 
 /* the layers as the windows are now (after a compose): told to the
    controller when something changed */
@@ -1450,8 +1499,14 @@ static void video_sync(void)
       changed = 1;
     }
   }
-  if (changed) vl_commit();
-  for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+  {
+    int told = windows_sync();
+    if (told) changed = 1;
+    if (changed) vl_commit();
+    for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+    holes_live |= nplanes > 0;
+    if (told == 2) compose(0, 0, W, H);  /* (the windows' pixels composed again) */
+  }
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -1569,6 +1624,27 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
   }
 }
 
+/* a viewer's rectangle (x, y, fw x fh of the screen, in rect): the pixels
+   of windows shown as elements (WHOLE) from their copies, the topmost
+   window's (mynos-6acg) */
+static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
+{
+  int i;
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    int x0, y0, x1, y1, row, col;
+    if (!w->used || !window_plane(w)) continue;
+    x0 = w->x > x ? w->x : x; y0 = w->y > y ? w->y : y;
+    x1 = w->x + w->w < x + fw ? w->x + w->w : x + fw;
+    y1 = w->y + w->h < y + fh ? w->y + w->h : y + fh;
+    for (row = y0; row < y1; row++) {
+      const unsigned int * b = back + (unsigned long)row * W, * c = w->copy + (unsigned long)(row - w->y) * w->w - w->x;
+      unsigned int * d = rect + (unsigned long)(row - y) * fw - x;
+      for (col = x0; col < x1; col++) if (b[col] == WHOLE || d[col] == WHOLE) d[col] = c[col] & 0xFFFFFFu;
+    }
+  }
+}
+
 /* a new picture of a layer's: its rectangle changed, for the viewers
    (their frames take it from the controller's writeback) */
 static void video_seen(struct vlayer * v)
@@ -1613,12 +1689,68 @@ static void stats_say(void)
   }
 }
 
+/* ---- windows as the controller's elements (mynos-6acg): a window's copy
+   in DMA memory, shown by the display controller under the screen, whose
+   pixels there are holes (WHOLE: alpha 0); moves and overlaps without its
+   pixels composed. mynos_dmaAlloc's memory is never freed: its blocks
+   kept and reused ---- */
+
+#define COPY_BLOCKS 32
+static struct { unsigned int * p; unsigned long phys; int pages, used; } copy_pool[COPY_BLOCKS];
+
+/* a copy of ww x hh pixels: a DMA block (the smallest free one that
+   fits, else a new one) where the controller shows windows, else malloc's;
+   its block in *blk (-1: malloc's), its physical address in *phys */
+static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys)
+{
+  int pages = (ww * hh * 4 + 4095) / 4096, i, best = -1;
+  *blk = -1; *phys = 0;
+  if (wplanes) {
+    for (i = 0; i < COPY_BLOCKS; i++)
+      if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages &&
+          (best < 0 || copy_pool[i].pages < copy_pool[best].pages)) best = i;
+    if (best < 0)
+      for (i = 0; i < COPY_BLOCKS && best < 0; i++)
+        if (!copy_pool[i].p && (copy_pool[i].p = mynos_dmaAlloc(pages | MYNOS_DMA_UNCACHED, &copy_pool[i].phys))) {
+          copy_pool[i].pages = pages;
+          best = i;
+        }
+    if (best >= 0) {
+      copy_pool[best].used = 1;
+      *blk = best; *phys = copy_pool[best].phys;
+      return copy_pool[best].p;
+    }
+  }
+  return malloc((size_t)ww * hh * 4);
+}
+
+static void copy_put(unsigned int * c, int blk)
+{
+  if (blk >= 0) copy_pool[blk].used = 0;
+  else free(c);
+}
+
+/* the window's copy let go */
+static void copy_free(struct window * w)
+{
+  copy_put(w->copy, w->copy_blk);
+  w->copy = NULL; w->copy_blk = -1; w->copy_phys = 0;
+}
+
+/* the window shown as an element: displayd's windows as elements this
+   session, its copy in DMA memory, not zoomed, not with the whole screen */
+static int window_plane(const struct window * w)
+{
+  return wplanes && w->shown && w->copy && w->copy_phys && w->zoom <= 1 &&
+         !(fullscreen >= 0 && w == &win[fullscreen]);
+}
+
 /* displayd's copy of a window's pixels (struct window's [copy]): the
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
 {
-  free(w->copy);
-  w->copy = malloc((size_t)w->w * w->h * 4);
+  copy_free(w);
+  w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys);
   if (w->copy) memcpy(w->copy, w->pix, (size_t)w->w * w->h * 4);
 }
 
@@ -1691,7 +1823,14 @@ static void draw_window(struct window * w, int focused)
   ix0 = w->x > cx0 ? w->x : cx0;
   ix1 = w->x + sw < cx1 ? w->x + sw : cx1;
   if (ix1 <= ix0) return;
-  {
+  if (window_plane(w)) {              /* (an element: holes, the controller shows it) */
+    int y0 = w->y > cy0 ? w->y : cy0;
+    for (y = y0; y < w->y + sh && y < cy1; y++) {
+      unsigned int * dst = back + y * W;
+      int x;
+      for (x = ix0; x < ix1; x++) dst[x] = WHOLE;
+    }
+  } else {
     unsigned int * src = w->copy ? w->copy : w->pix;
     int y0 = w->y > cy0 ? w->y : cy0;
     for (y = y0; y < w->y + sh && y < cy1; y++) {
@@ -1910,10 +2049,10 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         unsigned int key = vl_hole();
         for (x = x0; x < x1; x++, p++) {
           unsigned int v = *p | 0xFF000000u;
-          *d++ = *p == HOLE ? key : v == key ? v ^ 1u : v;
+          *d++ = *p == HOLE || *p == WHOLE ? key : v == key ? v ^ 1u : v;
         }
       } else if (holes_live)             /* (a layer's hole: alpha 0, the layer shows) */
-        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE ? 0 : *p | 0xFF000000u;
+        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
     }
@@ -2336,8 +2475,7 @@ static void remove_window(int slot)
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
   w->pix = NULL;
-  free(w->copy);
-  w->copy = NULL;
+  copy_free(w);
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
   if (focus == slot) {
@@ -2469,6 +2607,14 @@ static void start_session(int w, int h)
   }
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
+  /* windows as the controller's elements where it has them (mynos-6acg;
+     /home/user/nowinplanes: composed by displayd, as before) */
+  {
+    struct stat st;
+    wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
+    nplanes = 0;
+    nwins_told = -1;
+  }
   active = 1;
   screen_dark = 0;
   last_input = now_s();
@@ -2504,6 +2650,7 @@ static void end_session(void)
   viewers_all();
   igfx_cursor_hide();
   for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
+  wplanes = 0; nplanes = 0; nwins_told = -1;
   vl_release();
   if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
@@ -3530,6 +3677,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->used = 1;
     w->id = next_id++;
     w->video = -1;
+    w->copy_blk = -1;
     w->owner = caller;
     w->w = ww; w->h = hh;
     /* a cascade from the top left */
@@ -3582,7 +3730,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        draw its next one at once (another processor) */
     copy_rect(w, x, y, dw, dh);
     reply_unit(ch);
-    compose_content(w, x, y, dw, dh);
+    if (window_plane(w) && nplanes)      /* (an element: the controller shows the copy) */
+      viewers_damage(w->x + (x > 0 ? x : 0), w->y + (y > 0 ? y : 0), w->x + x + dw, w->y + y + dh);
+    else compose_content(w, x, y, dw, dh);
     break;
   }
   case 4: {                                        /* next_event */
@@ -3810,6 +3960,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           cap_w = W; cap_h = H; cap_ms = -1000;
         }
         if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        if (nplanes) windows_fill(rect, x, y, fw, fh);
         if (!cap || !cap_ok) video_fill(rect, x, y, fw, fh);   /* (no writeback: converted here) */
         else
           for (row = 0; row < fh; row++) {
@@ -3929,8 +4080,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int wid = wire_get_int(&r);
     END();
     if (!(w = owned(ch, wid, caller))) return;
-    free(w->copy);
-    if (!(w->copy = malloc((size_t)w->w * w->h * 4))) { reply_error(ch, "out of memory"); return; }
+    copy_free(w);
+    if (!(w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys))) { reply_error(ch, "out of memory"); return; }
     memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
@@ -3981,10 +4132,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
-    if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
-    memset(c, 0xFF, (size_t)ww * hh * 4);
-    free(w->copy);
-    w->copy = c;
+    {
+      int blk;
+      unsigned long phys;
+      if (!(c = copy_get(ww, hh, &blk, &phys))) { reply_error(ch, "out of memory"); return; }
+      memset(c, 0xFF, (size_t)ww * hh * 4);
+      copy_free(w);
+      w->copy = c; w->copy_blk = blk; w->copy_phys = phys;
+    }
     ox = w->x; oy = w->y; ow = SW(w); oh = SH(w);
     w->w = ww; w->h = hh;
     if (full) { w->x = 0; w->y = 0; }

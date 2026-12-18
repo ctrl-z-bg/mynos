@@ -98,6 +98,16 @@ static struct layer {
   int sx, sy, sw, sh, dx, dy, dw, dh;
 } layers[HVS6_LAYERS];
 
+/* the windows as elements (mynos-6acg), bottom to top, each with its UPM
+   share (from unit 640: after the screen's, the layers' and the capture's)
+   and handle (from 14), set when the list is given */
+#define HVS6_WINDOWS 16
+#define WIN_UPM_FIRST (0x40u + 2 * HVS6_LAYERS * 128 + 64)
+#define WIN_HANDLE_FIRST (2u + 6 * HVS6_LAYERS)
+static struct vl_window wins[HVS6_WINDOWS];
+static unsigned int win_upm[HVS6_WINDOWS];
+static int nwins;
+
 static unsigned int rd(unsigned int off) { return hvs[off / 4]; }
 static void wr(unsigned int off, unsigned int v) { hvs[off / 4] = v; }
 static unsigned int dl_rd(unsigned int word) { return hvs[(DLIST / 4) + word]; }
@@ -247,7 +257,9 @@ static void load_csc(void)
 }
 
 static int hvs6_capture(unsigned long phys, int pitch);
-static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release, hvs6_capture };
+static int hvs6_windows(const struct vl_window * ws, int n);
+static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release, hvs6_capture,
+                                   0, hvs6_windows };
 
 static void finish(int w, int h)
 {
@@ -370,12 +382,42 @@ static int element(unsigned int at, int i, struct layer * l)
 
 /* the layers, then the screen over them (its pixels' own alpha), into
    the list at word at (under mx): its length */
+/* window k's element at word at: opaque (the alpha fixed, its pixels'
+   byte ignored), not scaled, clipped to the screen; its length (0: off
+   the screen) */
+static int window_element(unsigned int at, int k)
+{
+  const struct vl_window * v = &wins[k];
+  int x = v->x, y = v->y, w = v->w, h = v->h;
+  unsigned long a = v->phys;
+  if (x < 0) { a += (unsigned long)(-x) * 4; w += x; x = 0; }
+  if (y < 0) { a += (unsigned long)(-y) * (unsigned long)v->pitch; h += y; y = 0; }
+  if (x + w > SW) w = SW - x;
+  if (y + h > SH) h = SH - y;
+  if (w <= 0 || h <= 0) return 0;
+  dl_wr(at + 1, (unsigned)y << 16 | (unsigned)x);                 /* POS0 */
+  dl_wr(at + 2, 1u << 30 | 0xfffu << 4);                          /* CTL2: the alpha fixed, opaque */
+  dl_wr(at + 3, (unsigned)(h - 1) << 16 | (unsigned)(w - 1));     /* its size */
+  dl_wr(at + 4, 0);
+  dl_wr(at + 5, win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff));
+  dl_wr(at + 6, (unsigned int)a);
+  dl_wr(at + 7, (unsigned)v->pitch & 0x1ffff);
+  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
+  return 8;
+}
+
 static unsigned int build_list(unsigned int at, int capture)
 {
   unsigned int first = at;
-  int i;
+  int i, k, done[HVS6_LAYERS] = { 0 };
+  /* (not in the capture's: viewers take windows from displayd's copies) */
+  for (k = 0; !capture && k < nwins; k++) {
+    if (wins[k].phys) at += (unsigned)window_element(at, k);
+    i = wins[k].video;
+    if (i >= 0 && i < HVS6_LAYERS && layers[i].on && !done[i]) { at += element(at, i, &layers[i]); done[i] = 1; }
+  }
   for (i = 0; i < HVS6_LAYERS; i++)
-    if (layers[i].on) at += element(at, capture ? HVS6_LAYERS + i : i, &layers[i]);
+    if (layers[i].on && !done[i]) at += element(at, capture ? HVS6_LAYERS + i : i, &layers[i]);
   for (i = 1; i < 8; i++) dl_wr(at + i, screen_el[i]);
   /* (the capture's screen: its own UPM share and handle, after the
      layers' both lists': 0x40 + 2 * layers * 128 units, handle 1 + 6 *
@@ -469,6 +511,26 @@ static int hvs6_capture(unsigned long phys, int pitch)
   return 0;
 }
 
+/* the windows (bottom to top) as elements from the next commit: their UPM
+   shares (two lines of each one's pitch, Linux's vc6_upm_size) within the
+   UPM's 1024 units, a handle each; else -1, none taken */
+static int hvs6_windows(const struct vl_window * ws, int n)
+{
+  unsigned int at = WIN_UPM_FIRST, k, sizes[HVS6_WINDOWS];
+  if (n < 0 || n > HVS6_WINDOWS || !ready) return -1;
+  for (k = 0; k < (unsigned)n; k++) {
+    unsigned int line = ((unsigned)ws[k].pitch + 62) / 32 * 32;
+    sizes[k] = ws[k].phys ? (line * 2 + 255) / 256 : 0;
+    if (at + sizes[k] > 1024) return -1;
+    at += sizes[k];
+  }
+  pthread_mutex_lock(&mx);
+  for (at = WIN_UPM_FIRST, k = 0; k < (unsigned)n; k++) { wins[k] = ws[k]; win_upm[k] = at; at += sizes[k]; }
+  nwins = n;
+  pthread_mutex_unlock(&mx);
+  return 0;
+}
+
 void hvs6_commit(void)
 {
   if (!ready) return;
@@ -485,6 +547,7 @@ void hvs6_commit(void)
 void hvs6_release(void)
 {
   int t;
+  nwins = 0;
   if (!ready) return;
   pthread_mutex_lock(&mx);
   pending = 0;
