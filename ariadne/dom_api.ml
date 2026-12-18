@@ -162,6 +162,12 @@ type t = {
      subtrees need their style again (all: dirt_all) *)
   dirt : (int, Dom.node) Hashtbl.t;
   check : (int, Dom.node) Hashtbl.t;
+  (* of [dirt], the elements there only for their own declarations (their
+     style attribute, a script's animations): no selector reads those, so
+     below them an element whose style comes out the same keeps its
+     subtree's (Style.compute's ~own); the last taken in [own_taken] *)
+  own : (int, Dom.node) Hashtbl.t;
+  own_taken : (int, Dom.node) Hashtbl.t;
   attr_changes : (int, Dom.node * (string * string option) list) Hashtbl.t;   (* attributes changed: their old values *)                   (* elements whose own style to compute again (their subtrees kept if it is the same) *)
   mutable dirt_all : bool;
   (* the elements whose children changed (an insertion's, a removal's
@@ -263,10 +269,17 @@ let create ?(cookies = ((fun () -> ""), ignore)) ?(fetch = fun _ -> failwith "Ne
             websocket = (fun _ _ -> failwith "NetworkError: no WebSockets here");
             media = (fun op _ -> match op with "mediaCanPlay" -> [ "" ] | "mediaAutoplay" -> [ "0" ] | _ -> [ ""; "no media here" ]); media_playing = (fun () -> false); media_end = ignore;
             frame_realm = (fun _ -> []); frame_window = (fun _ -> []); frame_views = (fun () -> []); window_step = (fun _ _ -> []); sheet_text = (fun _ -> None); import_text = (fun _ -> None); url_now = None; url_here = None; history_at = (0, 1); history_pushed = false;
-            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; picker_request = None; read_file = (fun _ -> None); ignore_writes = 0; dirt = Hashtbl.create 16; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
+            event_stream = (fun _ _ _ ~head:_ ~write:_ -> failwith "no event streams"); event_sources = Hashtbl.create 1; focus_request = None; invalid_report = None; picker_request = None; read_file = (fun _ -> None); ignore_writes = 0; dirt = Hashtbl.create 16; own = Hashtbl.create 16; own_taken = Hashtbl.create 1; check = Hashtbl.create 16; attr_changes = Hashtbl.create 16; dirt_all = false; reshaped = Hashtbl.create 16; kids_checked = Hashtbl.create 16; set_realm_cx = (fun _ _ -> ()); prelude = (fun () -> []) } in
   Hashtbl.replace t.nodes doc.Dom.id doc;
   Mutex.protect owners_lock (fun () -> Hashtbl.replace owners doc.Dom.id t);
   t
+
+(* an element's subtree to style again; [own_add]: for its own
+   declarations alone, unless it is there for more *)
+let dirt_add t (n : Dom.node) = Hashtbl.remove t.own n.id; Hashtbl.replace t.dirt n.id n
+let own_add t (n : Dom.node) =
+  if not (Hashtbl.mem t.dirt n.id) || Hashtbl.mem t.own n.id then Hashtbl.replace t.own n.id n;
+  Hashtbl.replace t.dirt n.id n
 
 (* every handle given out in a runtime's sessions: a same-origin frame's
    realm and its parent's share their objects, so a node one hands out may
@@ -1639,7 +1652,7 @@ let rec call_ t op (args : string list) : string list =
     let frag = Html.parse_fragment ~context s in
     (* (the nodes it brings: their subtrees styled, as an insertion's) *)
     List.iter (fun (c : Dom.node) -> match c.kind with
-        | Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ()) (Dom.children frag);
+        | Dom.Element _ -> dirt_add t c | _ -> ()) (Dom.children frag);
     let put p c = ignore (Nodes.insert frag p c) in
     (match String.lowercase_ascii where with
      | "beforebegin" -> Option.iter (fun p -> put p (Some n)) n.parent
@@ -2248,9 +2261,9 @@ let rec call_ t op (args : string list) : string list =
 let dirty t (n : Dom.node) =
   match n.kind with
   | Dom.Element _ ->
-    Hashtbl.replace t.dirt n.id n;
+    dirt_add t n;
     let rec after (x : Dom.node option) = match x with
-      | Some x -> Hashtbl.replace t.dirt x.id x; after x.next
+      | Some x -> dirt_add t x; after x.next
       | None -> () in
     after n.next
   | _ -> t.dirt_all <- true
@@ -2322,16 +2335,27 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
   let was_all = t.dirt_all in
   if not detached then begin
   (match op, args with
-  (* the style attribute: its element's subtree (no selector reads it) *)
+  (* the style attribute: its element's subtree (below it, the elements
+     whose style comes out the same keep theirs) *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: "style" :: _ ->
-    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+    (match arg 0 with
+     | Some n when elem n ->
+       own_add t n;
+       (* (and an attribute's change: the rules that read it, [style*=...],
+          say what else it restyles) *)
+       (match old with
+        | Some o ->
+          let prev = match Hashtbl.find_opt t.attr_changes n.id with Some (_, l) -> l | None -> [] in
+          if not (List.mem_assoc "style" prev) then Hashtbl.replace t.attr_changes n.id (n, ("style", o) :: prev)
+        | None -> ())
+     | _ -> t.dirt_all <- true)
   (* a script's animations: its element's subtree, as its style attribute *)
   | ("animSet" | "cssAnimCtl"), _ ->
-    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+    (match arg 0 with Some n when elem n -> own_add t n | _ -> t.dirt_all <- true)
   (* a video's own size, known or forgotten: no selector's, its box's
      alone (the page was restyled and laid out whole twice a video) *)
   | "mediaVideo", _ ->
-    (match arg 0 with Some n when elem n -> Hashtbl.replace t.dirt n.id n | _ -> t.dirt_all <- true)
+    (match arg 0 with Some n when elem n -> dirt_add t n | _ -> t.dirt_all <- true)
   (* an attribute: the cascade asks the rules what it changes *)
   | ("setAttr" | "removeAttr" | "toggleAttr"), _ :: name :: _ when old <> None ->
     (match arg 0 with
@@ -2352,8 +2376,8 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
         rechecked already: itself alone; a fragment's are not its) *)
      | Some p, Some c when Hashtbl.mem t.kids_checked p.id && (match c.parent with Some q -> q == p | None -> false) ->
        Hashtbl.replace t.reshaped p.id p;
-       if elem c then (Hashtbl.replace t.check c.id c; Hashtbl.replace t.dirt c.id c)
-     | Some p, Some c -> recheck_children t p; if elem c then Hashtbl.replace t.dirt c.id c
+       if elem c then (Hashtbl.replace t.check c.id c; dirt_add t c)
+     | Some p, Some c -> recheck_children t p; if elem c then dirt_add t c
      | Some p, None -> recheck_children t p
      | _ -> t.dirt_all <- true);
     (match arg 0, arg 1 with
@@ -2370,7 +2394,7 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
     (match arg 0 with
      | Some d ->
        (match Dom.find (fun n -> Dom.is_html n "title") d with
-        | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; Hashtbl.replace t.dirt ti.id ti
+        | Some ({ parent = Some p; _ } as ti) -> recheck_children t p; dirt_add t ti
         | _ -> ())
      | None -> t.dirt_all <- true)
   | "remove", _ -> Option.iter (fun p -> recheck_children t p; note_empty t p) old_parent
@@ -2394,7 +2418,7 @@ let mark_dirt ?old ?old_focus ?old_parent t op args =
     (match arg 0 with Some n -> dirty t n | None -> t.dirt_all <- true)
   (* a shadow root attached: the host's subtree again *)
   | "attachShadow", _ ->
-    (match arg 0 with Some n -> Hashtbl.replace t.dirt n.id n | None -> t.dirt_all <- true)
+    (match arg 0 with Some n -> dirt_add t n | None -> t.dirt_all <- true)
   | ("setData" | "replaceData" | "splitText" | "appendData"), _ ->
     (match arg 0 with Some { parent = Some p; _ } -> recheck_children t p; note_empty t p | _ -> t.dirt_all <- true)
   (* a sheet's text a script changed (CSSOM): no element's; the restyle
@@ -2441,7 +2465,7 @@ let parsed_insert t (p : Dom.node) (c : Dom.node) =
   t.parsed <- t.parsed + 1;
   if Dom.is_html c "iframe" then t.parsed_iframes <- c :: t.parsed_iframes;
   (match p.kind with Dom.Element _ -> Hashtbl.replace t.reshaped p.id p | _ -> ());
-  (match c.kind with Dom.Element _ -> Hashtbl.replace t.dirt c.id c | _ -> ());
+  (match c.kind with Dom.Element _ -> dirt_add t c | _ -> ());
   if Hashtbl.mem t.check p.id then
     (match c.kind with Dom.Element _ -> Hashtbl.replace t.check c.id c | _ -> ())
   else recheck_children t p
@@ -2457,8 +2481,12 @@ let take_reshaped t =
 
 let take_dirt t =
   let r = if t.dirt_all then None else Some (Hashtbl.copy t.dirt, Hashtbl.copy t.check, Hashtbl.copy t.attr_changes) in
-  Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.kids_checked; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
+  Hashtbl.reset t.own_taken; if not t.dirt_all then Hashtbl.iter (Hashtbl.replace t.own_taken) t.own;
+  Hashtbl.reset t.own; Hashtbl.reset t.dirt; Hashtbl.reset t.check; Hashtbl.reset t.kids_checked; Hashtbl.reset t.attr_changes; t.dirt_all <- false;
   r
+
+(* of the last [take_dirt]'s roots, those there for their own declarations alone *)
+let taken_own t = t.own_taken
 
 (* the operations that changed trees since the trace last asked *)
 let changes_by_op : (string, int) Hashtbl.t = Hashtbl.create 16
@@ -2564,7 +2592,7 @@ let call_measured t op args =
       | _ -> None in
     (* an attribute's value before (the cascade's invalidation) *)
     let old_attr = match op, args with
-      | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ when name <> "style" ->
+      | ("setAttr" | "removeAttr" | "toggleAttr"), n :: name :: _ ->
         (match node t n with e -> Some (Dom.attr e (String.lowercase_ascii name)) | exception _ -> None)
       | _ -> None in
     (* (the trace's key, made only for a change; an attribute's: whether

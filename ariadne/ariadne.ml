@@ -978,6 +978,11 @@ let restyle_at l ~width ~height =
           | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, _ -> (None, Hashtbl.create 1) in
+        (* (of its roots, those for their own declarations alone) *)
+        let own = match l.session, l.js with
+          | Some s, _ -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, Some s when l.sharing -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, _ -> None in
         (* (the children of an element whose children changed, rechecked
            with it: only those a rule placed by their siblings may name, and
            those new since;
@@ -1081,7 +1086,7 @@ let restyle_at l ~width ~height =
             let saved = !Style.clock and t = !Style.clock () in
             Style.clock := (fun () -> t); Some saved
           end else None in
-        let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let s = Style.compute ?prev ~animated ?own ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
@@ -1918,6 +1923,41 @@ let focus_order (doc : Dom.node) shown =
       | _ -> ()) doc;
   List.map (fun (_, _, n) -> n) (List.sort (fun (a, i, _) (b, j, _) -> compare (a, i) (b, j)) !pos) @ List.rev !rest
 
+(* the elements laid out with a box on a page (a frame's: as last laid out) *)
+let shown_on (pg : Layout.page) =
+  let ids = Hashtbl.create 256 in
+  let mark (h : Layout.hit) = if h.hw > 0 && h.hh > 0 then Hashtbl.replace ids h.hnode.Dom.id () in
+  Array.iter mark pg.Layout.hits; Array.iter mark pg.Layout.frags;
+  fun (n : Dom.node) -> Hashtbl.mem ids n.Dom.id
+(* the focus order of a page and its frames, flattened (the HTML
+   Standard's sequential navigation search: an iframe's place in its
+   document's order taken by its content document's order, at any depth;
+   one with nothing to focus, or none laid out yet, left out): each
+   element with the page whose document holds it *)
+let rec focus_flat (l : loaded) shown =
+  List.concat_map (fun (el : Dom.node) ->
+      if Dom.is_html el "iframe" then
+        match Hashtbl.find_opt l.frames el.Dom.id with
+        | Some f ->
+          (match Mutex.protect frames_lock (fun () -> f.child) with
+           | Some c -> (match c.last with Some pg -> focus_flat c (shown_on pg) | None -> [])
+           | None -> [])
+        | None -> []
+      else [ (l, el) ]) (focus_order l.doc shown)
+(* the page among a page and its frames whose scripts are [s] *)
+let rec page_of_session (l : loaded) (s : Scripts.session) =
+  if (match l.session with Some x -> x == s | None -> false) then Some l
+  else Hashtbl.fold (fun _ f acc -> match acc with
+      | Some _ -> acc
+      | None -> Option.bind (Mutex.protect frames_lock (fun () -> f.child)) (fun c -> page_of_session c s)) l.frames None
+(* an element focused in a page's document: its scripts' focus steps, or
+   (none) the document's focused element; None: the document's blurred *)
+let focus_in (l : loaded) (el : Dom.node option) =
+  match l.session, el with
+  | Some s, _ -> Scripts.focus_to s el
+  | None, Some e -> Hashtbl.replace Nodes.focused l.doc.Dom.id e
+  | None, None -> Hashtbl.remove Nodes.focused l.doc.Dom.id
+
 (* an element's box on a page: its boxes' and inline boxes' union *)
 let node_box (pg : Layout.page) (el : Dom.node) =
   let acc = ref None in
@@ -1932,6 +1972,10 @@ let node_box (pg : Layout.page) (el : Dom.node) =
 (* the element the keyboard focused last (its ring drawn while it has the
    focus; a pointer's press puts it away) *)
 let key_focus : Dom.node option ref = ref None
+(* the frame without scripts the focus is in (a click, Tab): whose
+   document's focused element the keys are for (a frame with scripts:
+   key_session's) *)
+let focus_page : loaded option ref = ref None
 
 (* Chrome's accent for chosen check boxes and radio buttons *)
 let accent = 0x1A73E8
@@ -2039,6 +2083,19 @@ let selection_bg = 0xB4D5FE
 (* a frame's file input asked for its picker (its scripts' activation):
    the window opens it *)
 let frame_picker_asked : (Dom.node * Scripts.session) option ref = ref None
+(* a frame's script focused an element (None: blurred), told a control's
+   problem (reportValidity()): the window's text control with the keys,
+   its bubble *)
+let frame_focus_asked : (Scripts.session * Dom.node option) option ref = ref None
+let frame_invalid_asked : (Dom.node * string) option ref = ref None
+(* a page's drag and drop (the prelude's): under way ("D" told back by a
+   pointer's event), just ended by a release ("d"): the window's text
+   selection and click left alone *)
+let dnd_active = ref false and dnd_done = ref false
+let dnd_told (_ : bool) =
+  let d = !Scripts.pointer_defaults in
+  if String.contains d 'D' then dnd_active := true;
+  if String.contains d 'd' then (dnd_active := false; dnd_done := true)
 (* a select's open list: the option marked (the pointer's, the keys') *)
 let popup_mark = ref (-1) and popup_pointer = ref (-1, -1)
 let option_index sel (o : Dom.node option) =
@@ -3125,9 +3182,12 @@ let rec frames_tick ?top l =
         (match c.session with
          | Some cs ->
            (match cs.Scripts.dom.focus_request with
-            | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs;
+            | Some (Some n) -> cs.dom.focus_request <- None; key_session := Some cs; focus_page := None; frame_focus_asked := Some (cs, Some n);
               if debug then trace "focus in a frame (%s): %s, the keys go there" c.response.url (Dom.name n)
-            | Some None -> cs.dom.focus_request <- None
+            | Some None -> cs.dom.focus_request <- None; frame_focus_asked := Some (cs, None)
+            | None -> ());
+           (match cs.Scripts.dom.invalid_report with
+            | Some (n, m) -> cs.dom.invalid_report <- None; if m <> "" then frame_invalid_asked := Some (n, m)
             | None -> ());
            (match cs.Scripts.dom.picker_request with
             | Some n -> cs.dom.picker_request <- None; frame_picker_asked := Some (n, cs)
@@ -4009,7 +4069,7 @@ let control_state focus (n : Dom.node) =
 (* where a page's controls show other than in the frame kept, in the page;
    None: not told so (one in a transformed group; [refocused]: the text
    control with the keys, or its caret, another, in a frame's page) *)
-let controls_damage ~refocused ~focus (items : Layout.item array) =
+let controls_damage ~refocused ~focus ~(doc : Dom.node) (items : Layout.item array) =
   let rects = ref [] and whole = ref false and seen = Hashtbl.create 8 in
   let rec go grouped items = Array.iter (fun (it : Layout.item) -> match it with
       | Control { x; y; w; h; node; pt; pb; _ } ->
@@ -4021,7 +4081,10 @@ let controls_damage ~refocused ~focus (items : Layout.item array) =
       | Group g -> go true g.items
       | _ -> ()) items in
   go false items;
-  let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id | None -> true in
+  (* (one of another document's, the page's or a frame's: not this one's to
+     paint) *)
+  let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+  let here (n : Dom.node option) = match n with Some n -> Hashtbl.mem seen n.id || root n != doc | None -> true in
   if !whole || (refocused && not (here !focus_kept && here focus)) then None else Some !rects
 (* (Gui.run ~clear:false, Gui.scroll ~fill:false: the window's frames
    draw all of it, the page's box but when kept. A frame that shows the
@@ -4298,8 +4361,18 @@ let window first =
   (* a form sent: by a button, or by Enter in a field (with the form's
      first submit button) *)
   (* an event for the page's scripts: whether its default action stays *)
+  (* (the page whose document holds it: the shown page's, or a frame's) *)
   let event ?at node typ =
-    match !cur.shown.session with Some s -> Scripts.event ?at s node typ | None -> true in
+    match (page_of_node !cur.shown node).session with Some s -> Scripts.event ?at s node typ | None -> true in
+  (* the user changed a text control's selection (a drag, a double click,
+     Shift with a move, Ctrl+A): the HTML Standard's "queue an element task
+     to fire select" at it; a caret's move (collapsed), none, as browsers *)
+  let user_selected (node : Dom.node) =
+    let s, e, _ = Forms.selection node in
+    if s < e then
+      match (page_of_node !cur.shown node).session with
+      | Some sn -> Scripts.post sn (fun () -> ignore (Scripts.event sn node "select"))
+      | None -> () in
   (* ---- a file input's picker (Gui's file picker, a modal panel over the
      window): the input it is for and that page's scripts; its answer,
      given to the page in a frame that has its tree. The page has no
@@ -4333,9 +4406,12 @@ let window first =
           | Gui.Cancelled -> ignore (Scripts.event s node "cancel"))
     | None -> files () in
   let read_chosen path = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
+  (* (its form's page: the shown page, or a frame's, whose frame it then
+     navigates, as the form's target says) *)
   let submit ?submitter node =
     let st = !cur in
-    match st.shown.session, Forms.form_of node with
+    let l = page_of_node st.shown node in
+    match l.session, Forms.form_of node with
     | Some s, Some _ ->
       (* the page's scripts: the HTML Standard's submission (its events, its
          entry list, its encodings); Enter in a field: implicit submission *)
@@ -4357,10 +4433,13 @@ let window first =
           | Forms.Field _ | Forms.Area -> st.focus <- Some n
           | _ -> st.focus <- None);
          st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
+       | None when List.mem "forms" l.sandbox -> trace "a form in a sandboxed document not sent (no allow-forms)"
        | None ->
          let boundary = "----AriadneFormBoundary" ^ String.init 16 (fun _ -> "0123456789abcdef".[Random.int 16]) in
-         navigate_to ~tab:st (form_target ?submitter form st.shown.doc)
-           (nav_of (Forms.submit ~base:st.shown.base ?submitter ~read:read_chosen ~boundary form)))
+         let nav = nav_of (Forms.submit ~base:l.base ?submitter ~read:read_chosen ~boundary form) in
+         (match l.up with
+          | Some f -> navigate_to ~frame:f (form_target ?submitter form l.doc) nav
+          | None -> navigate_to ~tab:st (form_target ?submitter form l.doc) nav))
     | _, None -> () in
   let view_h = ref 600 in
   let held_keys = ref [] and held_released = ref [] in
@@ -4978,6 +5057,52 @@ let window first =
          innermost); the link there in its page *)
       let frame_at mx my =
         List.find_opt (fun (x0, y0, x1, y1, _, _, _, _, _) -> mx >= x0 && mx < x1 && my >= y0 && my < y1) !frames_drawn in
+      (* an element's box on the screen, the page's or a frame's (where its
+         frame, as drawn last, shows it), and the box it is seen in *)
+      let screen_box (n : Dom.node) =
+        let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+        let r = root n in
+        match List.find_opt (fun (_, _, _, _, _, c, _, _, _) -> c.doc == r) !frames_drawn with
+        | Some (x0, y0, x1, y1, _, _, cp, cox, coy) ->
+          Option.map (fun (x, y, w, h) -> (cox + x, coy + y, w, h, (x0, y0, x1, y1))) (node_box cp n)
+        | None ->
+          Option.map (fun (x, y, w, h) -> (page_x + x, box_y + 1 - !offset + y, w, h, (box_x, box_y, box_x + box_w - 14, box_y + box_h)))
+            (node_box (Layout.scrolled page ~sx:st.hscroll ~sy:!offset) n) in
+      (* a form control as drawn, the page's or a frame's: placed as
+         control_at's are (from page_x and the top) *)
+      let control_geo (el : Dom.node) =
+        let rec find (items : Layout.item array) i = if i >= Array.length items then None
+          else match items.(i) with
+            | Control { node; x; y; w; h; font; _ } when node == el -> Some (x, y, w, h, font)
+            | Group { items = inner; _ } -> (match find inner 0 with Some r -> Some r | None -> find items (i + 1))
+            | _ -> find items (i + 1) in
+        match find page.items 0 with
+        | Some r -> Some r
+        | None ->
+          match Option.bind page.Layout.base (fun b -> find b.items 0) with
+          | Some r -> Some r
+          | None ->
+            List.find_map (fun (_, _, _, _, _, _, (cp : Layout.page), cox, coy) ->
+                Option.map (fun (x, y, w, h, font) -> (x + cox - page_x, y + coy - (box_y + 1 - !offset), w, h, font)) (find cp.items 0))
+              !frames_drawn in
+      (* the element with the focus, for the keys: the text control's, the
+         keyboard's, else the focused element of the document the keys are
+         for (a frame without scripts clicked or tabbed into; the scripts'
+         the keys go to; the page's) *)
+      let focused_now () =
+        match st.focus with
+        | Some n -> Some n
+        | None ->
+          match !key_focus with
+          | Some n when Nodes.is_focused n -> Some n
+          | _ ->
+            let p = match !focus_page with
+              | Some p when owner_page st.shown p.doc <> None -> p
+              | _ ->
+                match !key_session with
+                | Some ks when not ks.Scripts.closed -> Option.value (page_of_session st.shown ks) ~default:st.shown
+                | _ -> st.shown in
+            Hashtbl.find_opt Nodes.focused p.doc.Dom.id in
       (* the pointer as the page's events (Pointer Events, UI Events): what
          it did, queued each frame in order (a move, a button pressed or let
          go: the toolkit's bits 1 main, 2 secondary, 4 middle, as the
@@ -5127,7 +5252,7 @@ let window first =
                 | Some (fs, lx, ly), _ ->
                   pointer_frame := None;
                   if not fs.Scripts.closed then
-                    ignore (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
+                    dnd_told (Scripts.pointer fs ~kind:"move" None ~x:lx ~y:ly ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None, _ -> ());
                (match r with
                 | Some (rs, t, cx, cy) ->
@@ -5137,16 +5262,16 @@ let window first =
                     if Option.is_none !pointer_frame then
                       (match frame_at x y with
                        | Some (_, _, _, _, f, _, _, _, _) when f.fpage == st.shown ->
-                         ignore (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
+                         dnd_told (Scripts.pointer s ~kind:"move" (Some f.felement) ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y))
                                    ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                        | _ -> ());
                     pointer_frame := Some (rs, cx, cy)
                   end;
-                  ignore (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
+                  dnd_told (Scripts.pointer rs ~kind:"move" t ~x:cx ~y:cy ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods)
                 | None -> ());
                (* (out of the page now: its last move there, at no element) *)
                if !pointer_inside && not ins then
-                 ignore (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
+                 dnd_told (Scripts.pointer s ~kind:"move" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button:(-1) ~buttons:bs ~detail:0 ~mods:pmods);
                pointer_inside := ins
              | `Down (x, y, button, bs, detail) ->
                (match route x y with
@@ -5155,7 +5280,7 @@ let window first =
                       | Some n -> Dom.name n ^ (match Dom.attr n "id" with Some i -> "#" ^ i | None -> "")
                                   ^ (match Dom.attr n "class" with Some c -> "." ^ c | None -> "")
                       | None -> "nothing");
-                  Nodes.focus_by_key := false; key_focus := None;
+                  Nodes.focus_by_key := false; key_focus := None; focus_page := None;
                   let p = Scripts.pointer rs ~kind:"down" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods in
                   (* (contextmenu not canceled: the window's menu) *)
                   if button = 2 && String.contains !Scripts.pointer_defaults 'm' then menu_request := Some (x, y);
@@ -5168,12 +5293,12 @@ let window first =
              | `Up (x, y, button, bs, detail) ->
                (match route x y with
                 | Some (rs, t, cx, cy) ->
-                  ignore (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
+                  dnd_told (Scripts.pointer rs ~kind:"up" t ~x:cx ~y:cy ~button ~buttons:bs ~detail ~mods:pmods);
                   (* (auxclick not canceled: a middle click's link, in a tab) *)
                   if button = 1 && String.contains !Scripts.pointer_defaults 'a' then middle_request := Some (x, y)
                 | None ->
                   if !pointer_inside then
-                    ignore (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
+                    dnd_told (Scripts.pointer s ~kind:"up" None ~x:(unzoom z (x - box_x)) ~y:(unzoom z (y - box_y)) ~button ~buttons:bs ~detail ~mods:pmods)))
            now_q;
          let mx = ui.Gui.mx and my = ui.Gui.my in
          (* (the wheel's event: to the page's or the frame's scripts under
@@ -5234,7 +5359,7 @@ let window first =
          (* each edit as the user's (Input Events 2): beforeinput, which
             may cancel it; the value changed; input *)
          let edit input_type data f =
-           let session = !cur.shown.session in
+           let session = (page_of_node !cur.shown node).session in
            let ask before = match session with
              | Some s -> Scripts.input_event s node ~before ~input_type ~data | None -> true in
            if not read_only then begin
@@ -5288,7 +5413,12 @@ let window first =
              if r + d < 0 then 0 else if r + d >= Array.length rows then String.length !v
              else let o', t' = rows.(r + d) in o' + area_byte font t' x
            | None -> if d < 0 then 0 else String.length !v in
-         let move ~shift t = c := t; if not shift then a := t in
+         (* (a selection the user changed: select, at the control) *)
+         let reselected before = if (lo (), hi ()) <> before then (keep (); user_selected node) in
+         let move ~shift t =
+           let before = (lo (), hi ()) in
+           c := t; if not shift then a := t;
+           if shift then reselected before in
          List.iter (fun k ->
              let shift = String.length k > 4 && String.sub k 0 4 = "\027[1;" && (k.[4] = '2' || k.[4] = '6') in
              match k with
@@ -5316,7 +5446,7 @@ let window first =
              | "\027[B" | "\027[1;2B" -> move ~shift (vertical !c 1)
              (* Ctrl+A, C, X, V: all selected, the clipboard (a password's
                 text not copied) *)
-             | "\001" -> a := 0; c := String.length !v
+             | "\001" -> let before = (lo (), hi ()) in a := 0; c := String.length !v; reselected before
              | "\003" -> if lo () < hi () && not secret then Clipboard.set (String.sub !v (lo ()) (hi () - lo ()))
              | "\024" -> if lo () < hi () && not secret && not read_only then begin
                  Clipboard.set (String.sub !v (lo ()) (hi () - lo ()));
@@ -5361,7 +5491,7 @@ let window first =
                    | `Left -> false) in
             let by d = if not (inner_by d) && not still then Gui.scroll_to ui 2 (max 0 (min (page.height - box_h) (!offset + d))) in
             (* (a select with the focus: its keys, below) *)
-            let on_select = match Hashtbl.find_opt Nodes.focused st.shown.doc.Dom.id with
+            let on_select = match focused_now () with
               | Some n -> Dom.is_html n "select" | None -> false in
             match k with
             | "\027[6~" -> by (box_h - 40)
@@ -5465,34 +5595,53 @@ let window first =
          let base = Option.value page.Layout.base ~default:page in
          let moves = List.filter (fun k -> k = "\t" || k = "\027[Z") ui.Gui.keys in
          if moves <> [] then begin
-           let shown_ids = Hashtbl.create 256 in
-           let mark (h : Layout.hit) = if h.hw > 0 && h.hh > 0 then Hashtbl.replace shown_ids h.hnode.Dom.id () in
-           Array.iter mark base.hits; Array.iter mark base.frags;
-           let order = Array.of_list (focus_order l.doc (fun n -> Hashtbl.mem shown_ids n.Dom.id)) in
+           (* (the page's order and its frames', flattened) *)
+           let order = Array.of_list (focus_flat l (shown_on base)) in
            let n = Array.length order in
            if n > 0 then begin
-             let cur = ref (Hashtbl.find_opt Nodes.focused l.doc.Dom.id) in
-             if ui.Gui.field = 1 then (cur := None; ui.Gui.field <- 0);
+             let was = focused_now () in
+             let rec find i = if i >= n then None else if (match was with Some c -> c == snd order.(i) | None -> false) then Some i else find (i + 1) in
+             let idx = ref (find 0) in
+             if ui.Gui.field = 1 then (idx := None; ui.Gui.field <- 0);
              List.iter (fun k ->
                  let back = k = "\027[Z" in
-                 let rec find i = if i >= n then None else if (match !cur with Some c -> c == order.(i) | None -> false) then Some i else find (i + 1) in
-                 let next = match find 0 with
-                   | Some i -> if back then (i - 1 + n) mod n else (i + 1) mod n
-                   | None -> if back then n - 1 else 0 in
-                 cur := Some order.(next)) moves;
-             match !cur with
-             | Some el ->
+                 idx := Some (match !idx with
+                     | Some i -> if back then (i - 1 + n) mod n else (i + 1) mod n
+                     | None -> if back then n - 1 else 0)) moves;
+             match !idx with
+             | Some i ->
+               let p, el = order.(i) in
                Nodes.focus_by_key := true;
                key_focus := Some el;
-               (match l.session with
-                | Some s -> Scripts.focus_to s (Some el)
-                | None -> Hashtbl.replace Nodes.focused l.doc.Dom.id el);
+               (* (the document it leaves blurred; in each document up to
+                  the page's, the iframe it is in focused (the HTML
+                  Standard's focus chain); then it, in its own) *)
+               let p0 = match was with Some c -> page_of_node l c | None -> l in
+               if p0 != p then focus_in p0 None;
+               let rec up (c : loaded) = match c.up with
+                 | Some f when c != l -> focus_in f.fpage (Some f.felement); up f.fpage
+                 | _ -> () in
+               up p;
+               focus_in p (Some el);
+               (* (the keys: to its scripts, a frame's; a frame without: its document's) *)
+               key_session := (if p == l then None else p.session);
+               focus_page := (if p != l && p.session = None then Some p else None);
                (* (a text control: its text all selected, as browsers do) *)
                st.focus <- (match Forms.kind el with
                    | Forms.Field _ | Forms.Area ->
                      Forms.select_range el ~anchor:0 ~caret:(String.length (Forms.text el)); Some el
                    | _ -> None);
-               (match node_box base el with
+               (* (in sight: each frame it is in scrolled to it, then the
+                  page to its outermost iframe) *)
+               let rec outer (c : loaded) (el : Dom.node) =
+                 match c.up with
+                 | Some f when c != l ->
+                   (match Option.bind c.last (fun pg -> node_box pg el) with
+                    | Some (_, y, _, h) -> if y < f.fscroll || y + h > f.fscroll + f.fh then f.fscroll <- max 0 (y - f.fh / 3)
+                    | None -> ());
+                   outer f.fpage f.felement
+                 | _ -> el in
+               (match node_box base (outer p el) with
                 | Some (x, y, w, h) ->
                   let view = box_h - 2 in
                   if not still && (y < !offset || y + h > !offset + view) then
@@ -5506,7 +5655,8 @@ let window first =
             list box): Up, Down, Home, End choose the option before, after,
             first, last (input, change); a letter, the next whose label
             starts with it; Space or Alt+Down open its list *)
-         (match Hashtbl.find_opt Nodes.focused l.doc.Dom.id with
+         (* (the page's or a frame's) *)
+         (match (if ui.Gui.keys = [] then None else focused_now ()) with
           | Some el when Dom.is_html el "select" && st.focus = None && ui.Gui.field <> 1 && not (Forms.disabled el)
                          && Dom.attr el "multiple" = None ->
             let opts = Array.of_list (Forms.options el) in
@@ -5524,12 +5674,7 @@ let window first =
                 | "\027[H" | "\027[1~" -> choose (step 0 1)
                 | "\027[F" | "\027[4~" -> choose (step (n - 1) (-1))
                 | " " | "\027[1;3B" ->
-                  let rec find (items : Layout.item array) i = if i >= Array.length items then None
-                    else match items.(i) with
-                      | Control { node; x; y; w; h; font; _ } when node == el -> Some (x, y, w, h, font)
-                      | Group { items = inner; _ } -> (match find inner 0 with Some r -> Some r | None -> find items (i + 1))
-                      | _ -> find items (i + 1) in
-                  (match (match find page.items 0 with Some r -> Some r | None -> find base.items 0) with
+                  (match control_geo el with
                    | Some (x, y, w, h, font) ->
                      st.popup <- Some (el, x, y + h, w, font);
                      popup_mark := cur (); popup_pointer := (ui.Gui.mx, ui.Gui.my)
@@ -5554,9 +5699,10 @@ let window first =
             let by_space = Dom.is_html el "button" || Dom.is_html el "summary"
                            || (Dom.is_html el "input" && List.mem typ [ "submit"; "reset"; "button"; "image"; "checkbox"; "radio" ]) in
             if (enter && by_enter) || (space && by_space) then
-              (match node_box page el with
-               | Some (x, y, w, h) ->
-                 let cx = page_x + x + w / 2 and cy = box_y + 1 - !offset + y + h / 2 in
+              (* (where it is on the screen: a frame's, in its frame) *)
+              (match screen_box el with
+               | Some (x, y, w, h, _) ->
+                 let cx = x + w / 2 and cy = y + h / 2 in
                  held_click := Some ((cx, cy), (cx, cy), 1)
                | None -> ())
           | _ -> ())
@@ -6504,7 +6650,7 @@ let window first =
              (* what changed: the page's items; the frames whose page,
                 place or scroll did, the frames gone *)
              let rects = match Layout.damage old page,
-                               controls_damage ~refocused:(List.nth k 14 != List.nth key 14) ~focus:st.focus page.items with
+                               controls_damage ~refocused:(List.nth k 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
                | None, _ | _, None -> None
                | Some r, Some controls ->
                  let r = r @ controls in
@@ -6512,10 +6658,14 @@ let window first =
                  (* (the scroll containers' bars that moved, came or went) *)
                  let r = r @ List.filter_map clip_box
                            (bar_changes (bars_of page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h)) !inner_bars) in
+                 (* (and those whose controls show other: a field typed in,
+                    its caret moved, the tree as it was) *)
+                 let refocused = List.nth k 14 != List.nth key 14 in
                  let fr = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
                      match Hashtbl.find_opt before id with
-                     | Some (a0, b0, a1, b1, _, _, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
-                                                                          && ox' = cox && oy' = coy && p0 == cp0 && sc' = sc -> acc
+                     | Some (a0, b0, a1, b1, _, c, _, ox', oy', p0, sc') when a0 = x0 && b0 = y0 && a1 = x1 && b1 = y1
+                                                                          && ox' = cox && oy' = coy && p0 == cp0 && sc' = sc
+                                                                          && controls_damage ~refocused ~focus:st.focus ~doc:c.doc cp0.items = Some [] -> acc
                      | _ -> (match clip_box (x0, y0, x1 - x0, y1 - y0) with Some b -> b :: acc | None -> acc)) frames_prepared [] in
                  let gone = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, _, _, _, _) acc ->
                      if Hashtbl.mem frames_prepared id then acc
@@ -6804,11 +6954,10 @@ incr frames_painted;
       (* the form control under the pointer: the element there or its
          nearest ancestor drawn as a control there (an overlay over a
          control: not it) *)
-      let control_at mx my =
-        match hit_at mx my with
+      let control_in (page : Layout.page) hit px py =
+        match hit with
         | None -> None
         | Some n ->
-          let px = mx - page_x and py = my - !top_ref in
           (* (within a group, a transformed or rounded box's: the point
              where its matrix's inverse puts it) *)
           let rec controls items fx fy acc = Array.fold_left (fun acc (it : Layout.item) ->
@@ -6826,6 +6975,16 @@ incr frames_painted;
           let here = controls page.items (float px) (float py) [] in
           if here = [] then None
           else Option.map (fun c -> List.assq c here) (flat_ancestor (fun a -> List.mem_assq a here) n) in
+      (* (over a frame: its page's control, placed as the page's are, from
+         page_x and the top: a field's caret, a select's list, where they
+         are on the screen) *)
+      let control_at mx my =
+        match frame_at mx my with
+        | Some (_, _, _, _, _, _, cp, cox, coy) ->
+          let x = mx - cox and y = my - coy in
+          Option.map (fun (node, cx, cy, w, h, font) -> (node, cx + cox - page_x, cy + coy - !top_ref, w, h, font))
+            (control_in cp (Layout.element_at () cp ~x ~y) x y)
+        | None -> control_in page (hit_at mx my) (mx - page_x) (my - !top_ref) in
       (* the byte of a text control's value at a point of the window (out
          of it: the nearest), by its text as last painted *)
       let text_pos (node : Dom.node) (_, x, y, _, _, (font : Fonts.font)) mx my =
@@ -6945,13 +7104,29 @@ incr frames_painted;
          | None -> ());
       (* a click in a frame: its scripts' event, its link (the frame goes
          there; the window, for _top, _parent, _blank) *)
+      (* (a release that ended a drag: no click) *)
+      let drag_released = !dnd_done in
+      dnd_done := false;
+      if drag_released then st.sel <- None;
       let frame_clicked =
-        ui.Gui.clicked && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
+        ui.Gui.clicked && not drag_released && st.popup = None && (let px, py = ui.Gui.press in frame_at px py <> None) in
+      (* (a submit button's activation, the element clicked's or its
+         ancestor's; whether the frame's click event left its default) *)
+      let rec submit_button (n : Dom.node) = match Forms.kind n with
+        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
+        | _ -> (match n.parent with Some p -> submit_button p | None -> None) in
+      let frame_allowed = ref true in
       (if frame_clicked && locked then
          let px, py = ui.Gui.press in
          match frame_at px py with
          | Some (_, _, _, _, f, c, cp, cox, coy) ->
            st.focus <- None;
+           (* (a frame without scripts: its document the keys' (its
+              select's), the page's focus on its iframe) *)
+           if c.session = None then begin
+             Nodes.focus_by_key := false; key_focus := None; key_session := None; focus_page := Some c;
+             focus_in f.fpage (Some f.felement)
+           end;
            let x = px - cox and y = py - coy in
            let allowed = match c.session with
              | Some s -> (match Layout.element_at () cp ~x ~y with
@@ -6963,31 +7138,15 @@ incr frames_painted;
                       HTML Standard's), its form submitted by the frame's
                       scripts (the submit event first: a consent dialog's
                       Decline and Accept, w3schools') *)
-                   (if ok then
-                      let rec button (n : Dom.node) = match Forms.kind n with
-                        | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
-                        | _ -> (match n.parent with Some p -> button p | None -> None) in
-                      match button n with
-                      | Some b when Forms.form_of b <> None -> Scripts.submit_form s b
-                      | _ -> ());
+                   (if ok then Option.iter (fun b -> submit ~submitter:b b) (submit_button n));
                    ok
                  | None -> if debug then trace "click in a frame at %d,%d: nothing" x y; true)
              | None ->
                (* (no scripts: a submit button's activation, the frame's form
-                  sent, unless sandboxed without allow-forms) *)
-               (match Option.bind (Layout.element_at () cp ~x ~y) (fun n ->
-                    let rec button (n : Dom.node) = match Forms.kind n with
-                      | Forms.Button { submit = true; _ } when not (Forms.disabled n) -> Some n
-                      | _ -> (match n.parent with Some p -> button p | None -> None) in
-                    button n) with
-                | Some b ->
-                  (match Forms.form_of b with
-                   | Some form when not (List.mem "forms" c.sandbox) ->
-                     navigate_to ~frame:f (form_target ~submitter:b form c.doc) (nav_of (Forms.submit ~base:c.base ~submitter:b form))
-                   | Some _ -> trace "a form in a sandboxed frame not sent (no allow-forms)"
-                   | None -> ())
-                | None -> if debug then trace "click in a frame: no scripts");
+                  validated and sent, unless sandboxed without allow-forms) *)
+               Option.iter (fun b -> submit ~submitter:b b) (Option.bind (Layout.element_at () cp ~x ~y) submit_button);
                true in
+           frame_allowed := allowed;
            let anchor x y = Option.bind (Layout.element_at () cp ~x ~y) anchor_of in
            (match anchor x y, anchor (ui.Gui.mx - cox) (ui.Gui.my - coy) with
             | Some a, Some a2 when allowed && a == a2 ->
@@ -7005,10 +7164,10 @@ incr frames_painted;
       let in_page x y = x >= box_x && x < box_x + box_w - 14 && y >= box_y && y < box_y + box_h - 10 in
       let dragged = abs (ui.Gui.mx - px0) + abs (ui.Gui.my - py0) > 4 in
       if ui.Gui.buttons land 1 <> 0 && in_page px0 py0 && dragged && st.popup = None && frame_at px0 py0 = None && !bar_grab = None
-         && control_at px0 py0 = None && not !press_prevented then
+         && control_at px0 py0 = None && not !press_prevented && not !dnd_active && not drag_released then
         st.sel <- Some ((px0 - page_x, py0 - !top_ref), (ui.Gui.mx - page_x, ui.Gui.my - !top_ref));
       if ui.Gui.clicked && not dragged && in_page px0 py0 then st.sel <- None;
-      let page_clicked = ui.Gui.clicked && not frame_clicked && not (dragged && st.sel <> None) in
+      let page_clicked = ui.Gui.clicked && not drag_released && not frame_clicked && not (dragged && st.sel <> None) in
       let click_target mx my =
         if my < box_y || my >= box_y + box_h then None
         else Layout.element_at () page ~x:(mx - page_x) ~y:(my - !top_ref) in
@@ -7045,18 +7204,22 @@ incr frames_painted;
         else true in
       (* a press in a text control, the button held: the caret there, the
          text from there to the pointer selected as it moves *)
-      (if ui.Gui.buttons land 1 <> 0 && locked && st.popup = None && not !press_prevented then
+      (if ui.Gui.buttons land 1 <> 0 && locked && st.popup = None && not !press_prevented && not !dnd_active then
          let px, py = ui.Gui.press in
          match control_at px py with
          | Some ((n, _, _, _, _, _) as geo) when is_text n && Hashtbl.mem text_painted n.id ->
            st.focus <- Some n;
            Forms.select_range n ~anchor:(text_pos n geo px py) ~caret:(text_pos n geo ui.Gui.mx ui.Gui.my)
          | _ -> ());
+      (* (a control in a frame's page: as the page's, its events to the
+         frame's scripts; a submit button's activation, the frame's above) *)
       let control_clicked =
-        page_clicked && locked && (st.popup <> None
+        (page_clicked || frame_clicked) && locked && (st.popup <> None
                            || (let px, py = ui.Gui.press in control_at px py <> None)) in
-      (if control_clicked && allowed then begin
+      (if control_clicked && (if frame_clicked then !frame_allowed else allowed) then begin
          let px, py = ui.Gui.press in
+         (* (the page the control is in: its scripts, its document) *)
+         let owner n = page_of_node st.shown n in
          match st.popup with
          | Some (sel, _, _, _, _) ->
            (match popup_at px py with
@@ -7079,7 +7242,7 @@ incr frames_painted;
                else if bar_w > 0 && rx >= bar_x - 4 && rx < bar_x + bar_w + 4 then
                  ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                else ("", 0.) in
-             (match st.shown.session with
+             (match (owner node).session with
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
@@ -7099,7 +7262,7 @@ incr frames_painted;
                    ("seek", Float.min 1. (Float.max 0. (float (rx - bar_x) /. float bar_w)))
                  else ("", 0.)
                end in
-             (match st.shown.session with
+             (match (owner node).session with
               | Some s when action <> "" -> Scripts.media_control s node action frac
               | _ -> ());
              st.focus <- None
@@ -7112,7 +7275,7 @@ incr frames_painted;
              st.focus <- Some node;
              (* (a page without scripts: the document's focus here too, where
                 Tab goes on from) *)
-             if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+             (let l = owner node in if l.session = None then Hashtbl.replace Nodes.focused l.doc.Dom.id node);
              (if ui.Gui.clicks >= 2 && a0 = c0 then begin
                 let v = Forms.text node in
                 let word i = i >= 0 && i < String.length v && (let ch = v.[i] in ch = '_' || Char.code ch >= 0x80
@@ -7122,6 +7285,7 @@ incr frames_painted;
                 while word !e do incr e done;
                 Forms.select_range node ~anchor:(Forms.char_start v !b) ~caret:!e
               end else Forms.select_range node ~anchor:a0 ~caret:c0);
+             user_selected node;
              ui.Gui.field <- -1
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
@@ -7129,19 +7293,19 @@ incr frames_painted;
                  activation behavior, before its listeners, the DOM Standard's
                  order; without, here) *)
               | Forms.Check | Forms.Radio ->
-                if st.shown.session = None then (Forms.toggle node; ignore (event node "change"));
+                if (owner node).session = None then (Forms.toggle node; ignore (event node "change"));
                 st.focus <- None
-              | Forms.Button { submit = true; _ } -> st.focus <- None; submit ~submitter:node node
+              | Forms.Button { submit = true; _ } -> st.focus <- None; if not frame_clicked then submit ~submitter:node node
               (* a reset button, a page without scripts (with: the
                  prelude's activation): its form's controls reset *)
               (* a file input, a page without scripts (with: its activation,
                  the prelude's): its picker *)
-              | Forms.Chooser when st.shown.session = None -> st.focus <- None; open_chooser node
-              | Forms.Button { reset = true; _ } when st.shown.session = None ->
+              | Forms.Chooser when (owner node).session = None -> st.focus <- None; open_chooser node
+              | Forms.Button { reset = true; _ } when (owner node).session = None ->
                 st.focus <- None;
                 Option.iter (fun f -> List.iter Forms.reset_control (Forms.controls f)) (Forms.form_of node)
               | Forms.Select ->
-                if st.shown.session = None then Hashtbl.replace Nodes.focused st.shown.doc.Dom.id node;
+                (let l = owner node in if l.session = None then Hashtbl.replace Nodes.focused l.doc.Dom.id node);
                 st.focus <- None; st.popup <- Some (node, x, y + h, w, font);
                 popup_mark := option_index node (Forms.selected node); popup_pointer := (ui.Gui.mx, ui.Gui.my)
               | _ -> ())
@@ -7248,14 +7412,19 @@ incr frames_painted;
               (match s.dom.focus_request with
                | Some req ->
                  s.dom.focus_request <- None;
-                 if t == st && req <> None then key_session := Some s;
+                 (* (an iframe focused: the focus gone into its document,
+                    the window's Tab or a click there; its keys as they are) *)
+                 let into_frame = match req with Some n -> Dom.is_html n "iframe" | None -> false in
+                 let req = if into_frame then None else Some req in
+                 Option.iter (fun req ->
+                 if t == st && req <> None then (key_session := Some s; focus_page := None);
                  if t == st then
                    (match req with
                     | Some n when (match Forms.kind n with Forms.Field _ | Forms.Area -> true | _ -> false) ->
                       (* (its selection as it was: the HTML Standard's focusing
                          steps leave it) *)
                       t.focus <- Some n
-                    | Some _ | None -> t.focus <- None)
+                    | Some _ | None -> t.focus <- None)) req
                | None -> ());
               (* a control's problem to tell (the HTML Standard's
                  interactive validation, reportValidity()) *)
@@ -7268,6 +7437,25 @@ incr frames_painted;
                  s.dom.invalid_report <- None;
                  if m <> "" then t.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
                | None -> ());
+              (* (the shown page's frames': a text control focused there is
+                 the window's, its problem told under it) *)
+              if t == st then begin
+                (match !frame_focus_asked with
+                 | Some (fs, req) ->
+                   frame_focus_asked := None;
+                   let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
+                   (match req, st.focus with
+                    | Some n, _ when Dom.is_html n "iframe" -> ()
+                    | Some n, _ when owner_page st.shown (root n) <> None ->
+                      st.focus <- (match Forms.kind n with Forms.Field _ | Forms.Area -> Some n | _ -> None)
+                    | None, Some f when (match (page_of_node st.shown f).session with Some x -> x == fs | None -> false) ->
+                      st.focus <- None
+                    | _ -> ())
+                 | None -> ());
+                (match !frame_invalid_asked with
+                 | Some (n, m) -> frame_invalid_asked := None; st.bubble <- Some (n, m, Unix.gettimeofday () +. 6.)
+                 | None -> ())
+              end;
               (* form.submit() (no submit event), requestSubmit() (one, which
                  may cancel it): the form sent, as a click on its button *)
               (match s.dom.submit_request with
@@ -7369,10 +7557,10 @@ incr frames_painted;
        | Some (n, msg, until) when not full ->
          if Unix.gettimeofday () > until then st.bubble <- None
          else begin
-           let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
-           match node_box sp n with
-           | Some (x, y, _, h) ->
-             let bx = max box_x (page_x + x) and by = !top_ref + y + h + 6 in
+           (* (a frame's control: where its frame shows it) *)
+           match screen_box n with
+           | Some (x, y, _, h, _) ->
+             let bx = max box_x x and by = y + h + 6 in
              let bw = String.length msg * Gfx.char_w + 40 and bh = Gfx.char_h + 14 in
              let bx = min bx (box_x + box_w - 14 - bw) in
              Gfx.fill g (bx + 2) (by + 2) bw bh 0x8090A0;
@@ -7403,11 +7591,10 @@ incr frames_painted;
          its box), within the page's view *)
       (match !key_focus with
        | Some el when Nodes.is_focused el && not full ->
-         let sp = Layout.scrolled page ~sx:st.hscroll ~sy:!offset in
-         (match node_box sp el with
-          | Some (x, y, w, h) ->
-            let x = page_x + x - 3 and y = !top_ref + y - 3 and w = w + 6 and h = h + 6 in
-            let x0 = box_x and y0 = box_y and x1 = box_x + box_w - 14 and y1 = box_y + box_h in
+         (* (within the view it is seen in: the page's, its frame's) *)
+         (match screen_box el with
+          | Some (x, y, w, h, (x0, y0, x1, y1)) ->
+            let x = x - 3 and y = y - 3 and w = w + 6 and h = h + 6 in
             let band bx by bw bh =
               let ax = max x0 bx and ay = max y0 by and bx' = min x1 (bx + bw) and by' = min y1 (by + bh) in
               if bx' > ax && by' > ay then Gfx.fill g ax ay (bx' - ax) (by' - ay) 0x1A73E8 in

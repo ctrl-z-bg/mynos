@@ -340,7 +340,8 @@ static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
    only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
    desktop's own picture through the scaler at the video's rectangle;
    "nv12", the video's switch; "all", the three in turn at one video; each
-   checked, told and undone, then no layers. Else, or empty: the video) */
+   checked, told and undone, then no layers. "off": no layers. Else, empty
+   or no file: the video) */
 static int vid_diag;
 static int vid_w, vid_h;                           /* the screen */
 static volatile unsigned long * vid_gtt;           /* the GTT's pages of the slots */
@@ -642,14 +643,15 @@ static void vid_init(int w, int h)
   struct stat st;
   vid_glk = device == 0x3184 || device == 0x3185;
   if (!vid_glk) { say("video: not a Gemini Lake: no video layers (yet)\n"); return; }
-  /* (until it passes on the Y11: on only with /home/user/igfxvideo; the
-     12-16 rounds underran, a downscaled plane above the firmware's CDCLK
-     likely) */
-  if (stat("/home/user/igfxvideo", &st) != 0) { say("video: off (no /home/user/igfxvideo)\n"); return; }
-  {
+  /* on by default (the owner's word, 2026-12-17: three clean rounds on
+     the Y11); /home/user/igfxvideo, if there: "off" turns the layers off,
+     "desktop", "rgb", "nv12" or "all" tries the switch in part, then
+     undoes it (the probes, for another chip) */
+  if (stat("/home/user/igfxvideo", &st) == 0) {
     FILE * f = fopen("/home/user/igfxvideo", "r");
     char word[16] = "";
     if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
     vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : !strcmp(word, "nv12") ? 3 : !strcmp(word, "all") ? 4 : 0;
     if (vid_diag) say("video: PROBE mode \"%s\": the switch tried in part, then undone\n", word);
   }

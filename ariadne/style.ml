@@ -3308,8 +3308,9 @@ type part = {
   mutable g_size : int;              (* their elements *)
   g_stack : t list;                  (* the parents' styles *)
   g_filter : filter;                 (* the ancestors', a copy *)
-  g_marks : bool list;
+  g_marks : (int * bool) list;
   g_depth : int;
+  g_hard : int;
   g_active : (bool * (string, unit) Hashtbl.t list) list;
 }
 
@@ -3466,9 +3467,47 @@ let mpc_equal (a : t) (b : t) =
               && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
 
 (* the sheets' :has()s (Selector.has_uses) *)
-let has_uses_memo : (sheet list * Selector.has_use list) list ref = ref []
-let sheets_has_uses sheets =
-  by_sheets has_uses_memo sheets (fun fs -> List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs))
+(* and the tables a restyle looks them up in, made once for these sheets
+   (made at each restyle, Gmail's 434 :has()s cost 0.6-0.9 ms on the Pi
+   400 of each restyle, most restyling a few elements) *)
+type has_index = {
+  hu : Selector.has_use array;
+  (* their arguments' keys as three tables: types, ids, classes (an
+     element looked up in them without a string made) *)
+  hu_args : (string, unit) Hashtbl.t * (string, unit) Hashtbl.t * (string, unit) Hashtbl.t;
+  hu_n_args : int;
+  (* the uses by their anchor's keys, and those on any element *)
+  hu_by_anchor : (string, int) Hashtbl.t;
+  hu_any_anchor : int list;
+  (* the uses by the keys their arguments read, and those that may read
+     anything *)
+  hu_by_read : (string, int) Hashtbl.t;
+  hu_read_any : bool array;
+}
+let has_index_memo : (sheet list * has_index) list ref = ref []
+let sheets_has_index sheets =
+  by_sheets has_index_memo sheets (fun fs ->
+      let uses = List.sort_uniq compare (List.concat_map (fun f -> f.f_has_uses) fs) in
+      let uses_a = Array.of_list uses in
+      let tables ks =
+        let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
+        List.iter (fun k ->
+            let v = String.sub k 2 (String.length k - 2) in
+            match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
+        (t, i, c) in
+      let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
+      let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
+      Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
+          | None -> any_anchor := i :: !any_anchor
+          | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
+      let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
+      Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
+          | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
+          | None -> ()) uses_a;
+      { hu = uses_a; hu_args = tables all_args; hu_n_args = List.length all_args;
+        hu_by_anchor = by_anchor; hu_any_anchor = List.rev !any_anchor;
+        hu_by_read = by_read; hu_read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a })
+let sheets_has_uses sheets = Array.to_list (sheets_has_index sheets).hu
 
 (* whether these sheets have a rule with :has(): asked at each restyle *)
 let has_memo : (sheet list * bool) list ref = ref []
@@ -3629,7 +3668,7 @@ let in_closed_details (n : Dom.node) =
          && (match List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) with Some s -> s == n | None -> false))
   | _ -> false
 
-let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
+let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
   last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
   phases := [];
@@ -3697,9 +3736,22 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let attr_changes = match prev with Some (_, _, _, ch) -> ch | None -> Hashtbl.create 1 in
   (* [x]'s subtree, where the elements of [targets]' keys are rechecked
      (None: all of it restyled) *)
+  (* of [prev]'s roots, those there for their own declarations alone (a
+     style attribute's, an animation's): below them, an element whose style
+     comes out the same keeps its subtree's; not for the document's element
+     (rem). A root this restyle adds for more (a rule that reads the style
+     attribute in a subtree, say) is no longer one of them (own_out) *)
+  let own_t : (int, Dom.node) Hashtbl.t = Hashtbl.create 16 in
+  (match prev with
+   | Some _ ->
+     let add = Hashtbl.iter (fun id (n : Dom.node) ->
+         match n.parent with Some { kind = Document _; _ } -> () | _ -> Hashtbl.replace own_t id n) in
+     Option.iter add own; Option.iter add animated
+   | _ -> ());
+  let own_out (x : Dom.node) = if Hashtbl.length own_t > 0 then Hashtbl.remove own_t x.id in
   let target_in (roots : (int, Dom.node) Hashtbl.t) targets (x : Dom.node) =
     match targets with
-    | None -> Hashtbl.replace roots x.id x
+    | None -> own_out x; Hashtbl.replace roots x.id x
     | Some t ->
       let cur = Option.value (Hashtbl.find_opt targeted x.id) ~default:[] in
       if not (List.memq t cur) then Hashtbl.replace targeted x.id (t :: cur);
@@ -3714,7 +3766,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           List.iter (fun (name, old) ->
               let now = Dom.attr e name in
               (* (a presentational hint's: its subtree) *)
-              if List.mem name hint_attributes && now <> old then Hashtbl.replace roots e.id e;
+              if List.mem name hint_attributes && now <> old then (own_out e; Hashtbl.replace roots e.id e);
               (* (:hover in a :has(): the topmost flipped element of
                  its chain restyled with its subtree, as all :hover's were:
                  what such a :has() sets apart may be beside the chain) *)
@@ -3723,7 +3775,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      | Some p -> (match Hashtbl.find_opt changes p.id with
                          | Some (_, l) -> List.mem_assoc ":hover" l | None -> false)
                      | None -> false)
-              then Hashtbl.replace roots e.id e;
+              then (own_out e; Hashtbl.replace roots e.id e);
               let tokens v = List.filter (fun x -> x <> "") (String.split_on_char ' ' (Option.value v ~default:"")) in
               let keys = match name with
                 | "class" ->
@@ -3777,17 +3829,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         such a :has()'s anchor may be (YouTube's 50 :has() rules had 20 of
         them rechecked at each change, a quarter of its forced restyles).
         A :has() whose argument or anchor may be anything: all, as before *)
-     let uses = sheets_has_uses sheets in
-     let uses_a = Array.of_list uses in
+     let hx = sheets_has_index sheets in
+     let uses_a = hx.hu in
      let n_uses = Array.length uses_a in
-     (* (keys as three tables: types, ids, classes; an element looked up in
-        them without a string made) *)
-     let tables ks =
-       let t = Hashtbl.create 8 and i = Hashtbl.create 8 and c = Hashtbl.create 8 in
-       List.iter (fun k ->
-           let v = String.sub k 2 (String.length k - 2) in
-           match k.[0] with 't' -> Hashtbl.replace t v () | 'i' -> Hashtbl.replace i v () | _ -> Hashtbl.replace c v ()) ks;
-       (t, i, c) in
      let lower n = if String.exists (fun ch -> ch >= 'A' && ch <= 'Z') n then String.lowercase_ascii n else n in
      (* the keys of [x] in these tables, each given to [f] *)
      let named (t, i, c) (x : Dom.node) f = match x.kind with
@@ -3797,8 +3841,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
          if Hashtbl.length i > 0 then (match Dom.attr x "id" with Some v when Hashtbl.mem i v -> f ("i:" ^ v) | _ -> ());
          if Hashtbl.length c > 0 then List.iter (fun v -> if Hashtbl.mem c v then f ("c:" ^ v)) (Dom.classes x)
        | _ -> () in
-     let all_args = List.sort_uniq compare (List.concat_map (fun (u : Selector.has_use) -> Option.value u.h_arg ~default:[]) uses) in
-     let args = tables all_args and n_args = List.length all_args in
+     let args = hx.hu_args and n_args = hx.hu_n_args in
      (* the :has()s [n]'s change may flip (all, for a subtree too big to look at) *)
      let flipped_for (n : Dom.node) =
        let found = Hashtbl.create 8 and visited = ref 0 and big = ref false in
@@ -3841,18 +3884,10 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
         hundreds, tried at each ancestor and earlier sibling of each change,
         were the most of its restyles' :has() time), and those on any
         element; each use applied to an element once in a restyle *)
-     let by_anchor : (string, int) Hashtbl.t = Hashtbl.create 64 and any_anchor = ref [] in
-     Array.iteri (fun i (u : Selector.has_use) -> match u.h_anchor with
-         | None -> any_anchor := i :: !any_anchor
-         | Some a -> List.iter (fun k -> Hashtbl.add by_anchor k i) (List.sort_uniq compare a)) uses_a;
-     let any_anchor = List.rev !any_anchor in
+     let by_anchor = hx.hu_by_anchor and any_anchor = hx.hu_any_anchor in
      (* the uses by the keys their arguments read (an attribute's change
         looks up its changed keys alone), and those that may read anything *)
-     let by_read : (string, int) Hashtbl.t = Hashtbl.create 64 in
-     let read_any = Array.map (fun (u : Selector.has_use) -> u.h_reads = None) uses_a in
-     Array.iteri (fun i (u : Selector.has_use) -> match u.h_reads with
-         | Some r -> List.iter (fun k -> Hashtbl.add by_read k i) r
-         | None -> ()) uses_a;
+     let by_read = hx.hu_by_read and read_any = hx.hu_read_any in
      let applied : (int * int, unit) Hashtbl.t = Hashtbl.create 64 in
      (* (the anchors a flipped :has() may have: the change's ancestors, and
         their earlier siblings (and its own) for one whose argument begins
@@ -3899,7 +3934,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                after x.next
              end;
              if u.h_where land 8 <> 0 then
-               (match x.parent with Some p -> target_in roots u.h_targets p | None -> Hashtbl.replace roots x.id x)
+               (match x.parent with Some p -> target_in roots u.h_targets p | None -> own_out x; Hashtbl.replace roots x.id x)
            end in
          let add ~ancestor (x : Dom.node) d =
            match x.kind with
@@ -4644,8 +4679,12 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
           s.vis <- Some { v_color = pv.v_color; v_bg = Argb.rgb s.background; v_border = rgbs s.border_color }
         | _ -> ()) in
   let size (n : Dom.node) = Option.value (Hashtbl.find_opt sizes n.id) ~default:max_int in
-  let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~active0 ~table ~pseudos =
-  let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and active = ref active0 in
+  (* [marks]: what each element entered added to [dirty_depth] (taken
+     away as it is left; a kept subtree below an own root's: its depth
+     until then, set to 0 inside), whether it is a root of more than own
+     declarations ([hard_depth], those above: below them no element kept) *)
+  let walker ~forking ~stack0 ~filter ~marks0 ~depth0 ~hard0 ~active0 ~table ~pseudos =
+  let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and hard_depth = ref hard0 and active = ref active0 in
   let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None and skipped = ref None in
   let touched = ref [] in
   let enter (n : Dom.node) =
@@ -4660,14 +4699,23 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (match !groups with
        | g :: _ when g.g_stack == !stack && g.g_size + sz <= limit -> g.g_nodes <- n :: g.g_nodes; g.g_size <- g.g_size + sz
        | _ -> groups := { g_nodes = [ n ]; g_size = sz; g_stack = !stack; g_filter = Bytes.copy filter;
-                          g_marks = !marks; g_depth = !dirty_depth; g_active = !active } :: !groups);
+                          g_marks = !marks; g_depth = !dirty_depth; g_hard = !hard_depth; g_active = !active } :: !groups);
       forked := Some n;
       false
     | Element _ ->
       (* (an element new since: its subtree's styles all made) *)
-      let is_dirty = match prev with
-        | Some ((ps : styles), roots, _) -> Hashtbl.mem roots n.id || not (Hashtbl.mem ps.table n.id)
-        | None -> false in
+      (* (0: none; 1: an own root; 2: a root of more, or new) *)
+      let root_kind = match prev with
+        | Some ((ps : styles), roots, _) ->
+          if not (Hashtbl.mem ps.table n.id) then 2
+          else if Hashtbl.mem roots n.id then (if Hashtbl.mem own_t n.id then 1 else 2)
+          else 0
+        | None -> 0 in
+      (* (below own roots alone, or one: its style compared, its subtree
+         kept if the same; not one animated, its kept style that of a time) *)
+      let soft = !hard_depth = 0 && (root_kind = 1 || (root_kind = 0 && !dirty_depth > 0)) in
+      let shown = ref false in
+      let is_dirty = root_kind = 2 || (root_kind = 1 && not soft) in
       (* a targeted subtree: its elements of the rules' subjects' keys *)
       let tg = Option.value (Hashtbl.find_opt targeted n.id) ~default:[] in
       active := (tg <> [], tg) :: !active;
@@ -4682,10 +4730,12 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
       (* an element :has() may restyle (or a change's targets): its own style again, compared *)
       let is_dirty =
         is_dirty
-        || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)
+        || ((soft || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)))
             && (match prev with
                 | Some ((ps : styles), _, _) ->
                   (match Hashtbl.find_opt ps.table n.id with
+                   | Some old when soft && (old.a_names <> [] || Mutex.protect anim_lock (fun () ->
+                       Hashtbl.mem trans_running n.id || (!script_n > 0 && Hashtbl.mem script_anims n.id))) -> true
                    | Some old ->
                      let qr = if !profiling then !prof_clock () else 0. in
                      let w0 = if !profiling then Gc.minor_words () else 0. in
@@ -4702,6 +4752,9 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      if in_closed_details n then fresh.display <- None_;
                      visited_colours ~filter ~ix:nix ~sd ~rules n fresh parent ~is_root;
                      let r = not (same_style old fresh) in
+                     (* (shown or hidden now: its subtree's animations to
+                        start or end, all of it made again) *)
+                     if soft && (old.display = None_) <> (fresh.display = None_) then shown := true;
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
                        let ra = Obj.repr old and rb = Obj.repr fresh in
@@ -4718,8 +4771,16 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
                      r
                    | None -> true)
                 | None -> false)) in
-      marks := is_dirty :: !marks;
-      if is_dirty then incr dirty_depth;
+      let mark =
+        if soft && not is_dirty && !dirty_depth > 0 then begin
+          let d = !dirty_depth in dirty_depth := 0; (-d, false)
+        end
+        else if is_dirty then begin
+          incr dirty_depth;
+          let hard = not soft || !shown in if hard then incr hard_depth; (1, hard)
+        end
+        else (0, false) in
+      marks := mark :: !marks;
       let kept = match prev with
         | Some ((ps : styles), _, _) when !dirty_depth = 0 -> Hashtbl.find_opt ps.table n.id
         | _ -> None in
@@ -4804,12 +4865,14 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
     | Element _ ->
       stack := List.tl !stack; filter_add filter n (-1);
       (match !active with _ :: rest -> active := rest | [] -> ());
-      (match !marks with m :: rest -> marks := rest; if m then decr dirty_depth | [] -> ())
+      (match !marks with
+       | (d, hard) :: rest -> marks := rest; dirty_depth := !dirty_depth - d; if hard then decr hard_depth
+       | [] -> ())
     | _ -> () in
   (enter, leave, kept_n, computed_n, groups, touched) in
   (* the flat tree: a shadow host's shadow tree, a slot's assigned nodes *)
   let enter, leave, kept_n, computed_n, groups, touched =
-    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(new_filter ()) ~marks0:[] ~depth0:0 ~active0:[]
+    walker ~forking:(limit > 0) ~stack0:[ root_style ] ~filter:(new_filter ()) ~marks0:[] ~depth0:0 ~hard0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
   Nodes.flat_walk ~enter ~leave doc;
@@ -4818,7 +4881,7 @@ let compute ?prev ?animated ?targets ?(tracked = false) ~width ~height sheets (d
   let parts = Par.map (fun g ->
       let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
       let enter, leave, kept, computed, _, tl =
-        walker ~forking:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth
+        walker ~forking:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth ~hard0:g.g_hard
           ~active0:g.g_active ~table:t ~pseudos:p in
       List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes);
       (t, p, !kept, !computed, !tl)) (List.rev !groups) in

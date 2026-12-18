@@ -11,6 +11,10 @@ exception Error of string * int * string     (* file, line, message *)
 
 (* const … bank N: the tables in MegaROM banks (name -> bank, line) *)
 let const_banks : (string, int * int) Hashtbl.t = Hashtbl.create 8
+(* const T: rom … = … data N: a table in the 128K's data bank N, the bank
+   left to the pictures and the songs (its bytes counted there, as a
+   picture's data N), read by the program's own code paging it in *)
+let const_data : (string, int * int) Hashtbl.t = Hashtbl.create 8
 
 let file = ref ""
 
@@ -1104,6 +1108,12 @@ let rec decl ?(at = 0) src =
         | TName "auto", [ n ] -> Hashtbl.replace const_banks n (-1, no)
         | t, _ -> err no "const NAME: rom … = … bank N (or bank auto), not %s" (show t)
       end;
+      if is_name st "data" then begin
+        advance st;
+        match next st, ns with
+        | TInt v, [ n ] -> Hashtbl.replace const_data n (v, no)
+        | t, _ -> err no "const NAME: rom … = … data N, not %s" (show t)
+      end;
       finish st;
       if List.length ns <> List.length vs then err no "%d names, %d values" (List.length ns) (List.length vs);
       mk (Const (ns, t, vs))
@@ -1234,6 +1244,7 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None -> keep, List.rev acc
         | Some (TName "keep") -> advance st; options true acc
+        | Some (TName "cells") -> advance st; options keep (("cells", None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options keep ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let keep, sopts = options false [] in

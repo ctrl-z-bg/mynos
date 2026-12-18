@@ -2427,6 +2427,203 @@ zx_dzx0_far:
     out (c),a
     ret
 
+;@@ zx_pic_cells
+;@deps zx_dzx0_far zx_dzx0 zx_cell
+;@ram zpc_rc 2
+;@ram zpc_dark 1
+;@ram zpc_tint 2
+; screen … picture … cells: HL = its data (its bytes cell by cell, then its
+; attributes), A = its bank (0: in reach as it is), B = its rows, C = its
+; columns (the top half, 2048 bytes at most); zx_pic_cells_d: D = its
+; first columns not drawn (dark N: a part hidden, never shown a frame, its
+; colours black): decompressed into the bottom third (its colours black
+; meanwhile), its cells copied into place (centred, from the top), its
+; attributes, the third cleared
+zx_pic_cells:
+    ld d,0
+zx_pic_cells_e:
+    ld (zpc_rc),bc
+    ld e,a
+    ld a,d
+    ld (zpc_dark),a
+    ld a,e
+    push af
+    push hl
+    ld hl,0x5A00            ;@scr 2 the bottom third's attributes black
+    ld de,0x5A01            ;@scr 2
+    ld bc,255
+    ld (hl),b
+    ldir
+    pop hl
+    pop af
+    ld de,0x5000            ;@scr 2
+    or a
+    jr z,.near
+    call zx_dzx0_far
+    jr .copy
+.near:
+    call zx_dzx0
+.copy:
+    ; (tint T: its attributes mapped through T's 8 colours while hidden,
+    ; ink and paper each; T forgotten after)
+    ld hl,(zpc_tint)
+    ld a,h
+    or l
+    jr z,.notint
+    ex de,hl
+    ld hl,0
+    ld (zpc_tint),hl
+    ld bc,(zpc_rc)
+    xor a
+.mu:
+    add a,c
+    djnz .mu
+    ld b,a
+    ld l,a
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,h
+    add a,0x50              ;@scr 1
+    ld h,a                  ; HL: its attributes, B: how many
+.ti:
+    push bc
+    ld c,(hl)
+    ld a,c
+    and 7
+    call .map
+    ld b,a                  ; its ink
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 7
+    call .map
+    rlca
+    rlca
+    rlca
+    or b
+    ld b,a
+    ld a,c
+    and 0xC0
+    or b
+    ld (hl),a
+    inc hl
+    pop bc
+    djnz .ti
+    jr .notint
+.map:
+    push hl
+    ld l,a
+    ld h,0
+    add hl,de
+    ld a,(hl)
+    pop hl
+    ret
+.notint:
+    ld hl,0x5000            ;@scr 2
+    ld bc,(zpc_rc)
+    ld a,32
+    sub c
+    srl a
+    ld e,a                  ; E: its first column
+    ld d,0                  ; D: the row
+.row:
+    push bc
+    push de
+    ld b,c
+    ld a,(zpc_dark)         ; (its first columns skipped: past their bytes)
+    or a
+    jr z,.cell
+    ld b,a
+    add a,e
+    ld e,a
+    ld a,b
+    add a,a
+    add a,a
+    add a,a
+    add a,l
+    ld l,a
+    jr nc,.nc
+    inc h
+.nc:
+    ld a,c
+    sub b
+    ld b,a
+.cell:
+    push bc
+    push de
+    push hl
+    call zx_cell            ; HL: the cell's first line
+    ex de,hl
+    pop hl
+    ld b,8
+.ln:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .ln
+    pop de
+    pop bc
+    inc e
+    djnz .cell
+    pop de
+    pop bc
+    inc d
+    ld a,d
+    cp b
+    jr c,.row
+    ; its attributes: C a row, B rows, from 0x5800 + its first column
+    ld a,32
+    sub c
+    srl a
+    ld e,a
+    ld d,0x58               ;@scr 1
+.arow:
+    push bc
+    push de
+    ld a,(zpc_dark)
+    or a
+    jr z,.acp
+    ld b,a
+.az:
+    xor a
+    ld (de),a
+    inc de
+    inc hl
+    dec c
+    djnz .az
+.acp:
+    ld b,0
+    ldir
+    pop de
+    ex de,hl
+    ld bc,32
+    add hl,bc
+    ex de,hl
+    pop bc
+    djnz .arow
+    ld hl,0x5000            ;@scr 2
+    ld de,0x5001            ;@scr 2
+    ld bc,2047
+    ld (hl),0
+    ldir
+    ret
+
+;@@ zx_pic_tint
+;@deps zx_pic_cells
+; … picture … cells tint T: HL = T (8 colours), for the picture drawn next
+zx_pic_tint:
+    ld (zpc_tint),hl
+    ret
+
+;@@ zx_pic_cells_d
+;@deps zx_pic_cells
+; zx_pic_cells with D (dark N): its first D columns not drawn
+zx_pic_cells_d:
+    jp zx_pic_cells_e
+
 ;@@ zx_ula_kempston
 ; A = the Kempston joystick (port 0x1F: right, left, down, up, fire)
 zx_ula_kempston:

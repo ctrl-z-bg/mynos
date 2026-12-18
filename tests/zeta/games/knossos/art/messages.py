@@ -103,6 +103,21 @@ MSGS = [
     # Ariadne's dancing floor (mynos-4zav.68)
     ('M_FLOOR', [['A DANCING FLOOR.', 'DANCERS PAINTED ON THE WALL']]),
     ('M_DANCED', [['THE CRANE DANCE!', 'SOMEWHERE, A GATE RISES']]),
+    # the pool (Minos's ring)
+    ('M_POOL', [['A DEEP POOL.', 'SOMETHING GLINTS FAR BELOW']]),
+    ('M_RING', [['THE RING OF MINOS!', 'THE KING CAST IT AWAY. THE WATER KEPT IT']]),
+    ('M_DROWN', [['NO BREATH LEFT.', 'THE WATER CASTS HIM UP']]),
+    ('M_SHRINE', [['AN ALTAR, WET WITH SEA SPRAY.', 'NOTHING LIES ON IT']]),
+    ('M_STORE', [['THE STOREROOMS.', 'GREAT JARS, EACH UNDER ITS SEAL']]),
+    ('M_TABLET', [["A SCRIBE'S TABLET:", 'A SEAL, AND THE SIGN FOR HONEY']]),
+    ('M_HONEY', [['HONEY!', 'STILL SWEET UNDER ITS SEAL']]),
+    ('M_STING', [['A SCORPION,', 'ASLEEP IN THE DARK OF THE JAR']]),
+    ('M_SHELL', [['A SPIRAL SHELL.', 'MINOS ONCE ASKED WHO COULD THREAD IT']]),
+    ('M_THREADED', [['AN ANT, A THREAD, HONEY:', "DAEDALUS'S ANSWER, AND HIS SPOOL"]]),
+    ('M_CROSS', [['THREE WAYS MEET.', 'A LAMP BURNS HERE FOR HECATE']]),
+    ('M_TORCH', [['HECATE TAKES THE HONEY.', 'HER FLAME GOES WITH HIM']]),
+    ('M_SWORD', [['UNDER THE BONES, A GLINT:', 'A BRONZE SWORD, STILL KEEN']]),
+    ('M_DIVER', [['ANOTHER DIVER.', 'HE DID NOT COME BACK UP']]),
 ]
 
 def lay(parts):
@@ -183,7 +198,9 @@ def main():
          "# (a pool: its first, NAME_N how many); each its lines in the corner,",
          "# right-aligned, the last on row 23 (its letters ASCII, a line's last +",
          "# 128; packed in byte pairs, MP_T, unpacked into ml_buf as it is shown);",
-         "# its colour msg_attr's (bright white, else); all in bank 0,",
+         "# its colour msg_attr's (bright white, else); the tables in bank 1 (data 1:",
+         "# bank 0 full, mynos-4zav.71, .72), a message unpacked by msg_bytes (in the",
+         "# home, paging it in); the rest in bank 0,",
          "# with show_msg that writes them (dark: msg_tick reveals them a letter at",
          "# a time)", ""]
     k = 1
@@ -191,14 +208,14 @@ def main():
         o.append('const %s = %d' % (name, k))
         if n > 1: o.append('const %s_N = %d' % (name, n))
         k += n
-    def table(nm, ty, vs):
+    def table(nm, ty, vs, where='bank 0'):
         rows = [', '.join(map(str, vs[i:i + 24])) for i in range(0, len(vs), 24)]
-        o.append('const %s: rom %s[] = [%s] bank 0' % (nm, ty, (',\n    ').join(rows)))
+        o.append('const %s: rom %s[] = [%s] %s' % (nm, ty, (',\n    ').join(rows), where))
     o.append('const MP_N = %d                           # MP_TERM\'s letters' % len(terms))
-    table('MP_L', 'u8', [len(q) for q in seqs])
-    table('MP_T', 'u8', [c for q in seqs for c in q])
-    table('MP_TERM', 'u8', terms)
-    table('MP_PAIR', 'u8', [h for pr in pairs for h in pr])
+    table('MP_L', 'u8', [len(q) for q in seqs], 'data 1')
+    table('MP_T', 'u8', [c for q in seqs for c in q], 'data 1')
+    table('MP_TERM', 'u8', terms, 'data 1')
+    table('MP_PAIR', 'u8', [h for pr in pairs for h in pr], 'data 1')
     o.append('var ml_buf: u8[%d]                        # the message shown, unpacked' % MAXLEN)
     o.append('')
     o.append('# a line of ml_buf from o: its length (to its last letter, + 128)')
@@ -210,21 +227,27 @@ def main():
     o.append('    return n')
     o.append('')
     o.append('# message msg unpacked into ml_buf: its letters (m_len), its first row')
-    o.append('# (m_row: a row a line, the last 23)')
-    o.append('proc msg_find() bank 0:')
-    o.append('    m_row = 24')
+    o.append('# (m_row: a row a line, the last 23); all in the home, the tables\' bank 1')
+    o.append('# paged in meanwhile (zt_map: rv_bank kept for the interrupt), the bank')
+    o.append('# it found put back (bank 0 full, mynos-4zav.72)')
+    o.append('proc msg_bytes():')
     o.append('    asm:')
-    for l in ['ld a,{msg}', 'ld b,a', 'ld hl,{&MP_T}', 'ld de,{&MP_L}',
+    for l in ['ld a,24', 'ld ({&m_row}),a', 'ld a,(rv_bank)', 'push af', 'ld a,1', 'call zt_map',
+              'ld a,{msg}', 'ld b,a', 'ld hl,{&MP_T}', 'ld de,{&MP_L}',
               '.skip:', 'dec b', 'jr z,.found', 'ld a,(de)', 'inc de', 'add a,l', 'ld l,a', 'jr nc,.skip', 'inc h', 'jr .skip',
               '.found:', 'ld a,(de)', 'ld b,a', 'ld de,{&ml_buf}',
               '.next:', 'ld a,(hl)', 'inc hl', 'push hl', 'push bc', 'call .one', 'pop bc', 'pop hl', 'djnz .next',
-              'ex de,hl', 'ld de,{&ml_buf}', 'or a', 'sbc hl,de', 'ld a,l', 'ld {m_len},a', 'ret',
+              'ex de,hl', 'ld de,{&ml_buf}', 'or a', 'sbc hl,de', 'ld a,l', 'ld ({&m_len}),a',
+              'pop af', 'jp zt_map',
               # A: a letter's number or a pair's: its letters at DE on
               '.one:', 'cp {MP_N}', 'jr nc,.pair', 'ld hl,{&MP_TERM}', 'add a,l', 'ld l,a', 'jr nc,.t', 'inc h',
               '.t:', 'ld a,(hl)', 'ld (de),a', 'inc de', 'or a', 'ret p', 'ld hl,{&m_row}', 'dec (hl)', 'ret',
               '.pair:', 'sub {MP_N}', 'ld l,a', 'ld h,0', 'add hl,hl', 'ld bc,{&MP_PAIR}', 'add hl,bc',
               'ld a,(hl)', 'inc hl', 'push hl', 'call .one', 'pop hl', 'ld a,(hl)', 'jr .one']:
         o.append('        ' + l)
+    o.append('')
+    o.append('proc msg_find() bank 0:')
+    o.append('    msg_bytes()')
     o.append('')
     # (the colour: the messages not bright white, by number)
     o.append('# its colour')
