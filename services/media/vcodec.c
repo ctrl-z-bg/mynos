@@ -1084,6 +1084,51 @@ SSSE3_FN static void row_ssse3p(const struct conv * c, unsigned int * o)
   for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
 }
 
+/* (PROTOTYPE, mynos-048l: VCODEC_SIMD=fast) the matrix in 16 bits, for a
+   processor without AVX2 (the Atom N270's, whose 32-bit split sums took
+   ~50 cycles a pixel): Y scaled by pmulhw in Q14 (its value << 6), Cb and
+   Cr in Q13 (their values << 7), R G B in 16ths, rounded; within a level
+   of the exact path, not bit-exact. The samples as row_sse2's
+   (gather4) or row_ssse3p's (pairs4) */
+#define FAST_BODY(PAIRS_L, PAIRS_C)                                                                     \
+  const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0); \
+  const __m128i z = _mm_setzero_si128(), eight = _mm_set1_epi16(8);                                    \
+  const __m128i ky = _mm_set1_epi16((short)((c->ky + 2) >> 2)), kr = _mm_set1_epi16((short)((c->kr + 4) >> 3)); \
+  const __m128i kb = _mm_set1_epi16((short)((c->kb + 4) >> 3)), kgu = _mm_set1_epi16((short)((c->kgu - 4) / 8)); \
+  const __m128i kgv = _mm_set1_epi16((short)((c->kgv - 4) / 8));                                       \
+  int i = 0;                                                                                            \
+  for (; i + 8 <= c->w; i += 8) {                                                                       \
+    __m128i ys[2], us[2], vs[2], Y16, U16, V16, Yt, R, G, B, bg, rz;                                     \
+    int h;                                                                                              \
+    for (h = 0; h < 2; h++) {                                                                           \
+      __m128i wl = _mm_loadu_si128((const __m128i *)(c->wl + i + 4 * h));                               \
+      __m128i wc = _mm_loadu_si128((const __m128i *)(c->wc + i + 4 * h));                               \
+      ys[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(PAIRS_L, wl), off), 16), y0);    \
+      us[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(PAIRS_C(c->vu), wc), off), 16), c128); \
+      vs[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(PAIRS_C(c->vv), wc), off), 16), c128); \
+    }                                                                                                   \
+    Y16 = _mm_packs_epi32(ys[0], ys[1]);                                                                \
+    U16 = _mm_slli_epi16(_mm_packs_epi32(us[0], us[1]), 7);                                             \
+    V16 = _mm_slli_epi16(_mm_packs_epi32(vs[0], vs[1]), 7);                                             \
+    Yt = _mm_add_epi16(_mm_mulhi_epi16(_mm_slli_epi16(Y16, 6), ky), eight);                             \
+    R = _mm_srai_epi16(_mm_add_epi16(Yt, _mm_mulhi_epi16(V16, kr)), 4);                                 \
+    G = _mm_srai_epi16(_mm_add_epi16(Yt, _mm_add_epi16(_mm_mulhi_epi16(U16, kgu), _mm_mulhi_epi16(V16, kgv))), 4); \
+    B = _mm_srai_epi16(_mm_add_epi16(Yt, _mm_mulhi_epi16(U16, kb)), 4);                                 \
+    R = _mm_packus_epi16(R, z); G = _mm_packus_epi16(G, z); B = _mm_packus_epi16(B, z);                 \
+    bg = _mm_unpacklo_epi8(B, G);                                                                       \
+    rz = _mm_unpacklo_epi8(R, z);                                                                       \
+    _mm_storeu_si128((__m128i *)(o + i), _mm_unpacklo_epi16(bg, rz));                                   \
+    _mm_storeu_si128((__m128i *)(o + i + 4), _mm_unpackhi_epi16(bg, rz));                               \
+  }                                                                                                     \
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
+
+#define G4_L gather4(c->vl, c->x0 + i + 4 * h)
+#define G4_C(p) gather4(p, c->cx0 + i + 4 * h)
+SSE2_FN static void row_sse2f(const struct conv * c, unsigned int * o) { FAST_BODY(G4_L, G4_C) }
+#define P4_L pairs4(c->vl, c->sbase[i / 4 + h], c->smask + 16 * (i / 4 + h))
+#define P4_C(p) pairs4(p, c->scbase[i / 4 + h], c->scmask + 16 * (i / 4 + h))
+SSSE3_FN static void row_ssse3f(const struct conv * c, unsigned int * o) { FAST_BODY(P4_L, P4_C) }
+
 static int has_ssse3(void)
 {
   static int known = -1;
@@ -1102,7 +1147,7 @@ static int simd_cap(void)
   static int cap = -1;
   if (cap < 0) {
     const char * e = getenv("VCODEC_SIMD");
-    cap = !e ? 9 : !strcmp(e, "c") ? 0 : !strcmp(e, "sse2") ? 1 : !strcmp(e, "ssse3") ? 2 : 9;
+    cap = !e ? 9 : !strcmp(e, "c") ? 0 : !strcmp(e, "sse2") ? 1 : !strcmp(e, "ssse3") ? 2 : !strcmp(e, "fast") ? 3 : 9;
   }
   return cap;
 }
@@ -1352,8 +1397,9 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
   uint32_t * wl, * wc;
   char * mem, * tab = NULL;
 #if CONV_SSE2
-  int avx2 = simd_cap() > 2 && has_avx2(), ssse3 = !avx2 && simd_cap() > 1 && has_ssse3();
-  void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : row_sse2;
+  int fast = simd_cap() == 3;
+  int avx2 = !fast && simd_cap() > 2 && has_avx2(), ssse3 = !avx2 && simd_cap() > 1 && has_ssse3();
+  void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : fast ? row_sse2f : row_sse2;
   flip = 0x8000;
 #else
   void (*row)(const struct conv *, unsigned int *) = row_neon;
@@ -1432,7 +1478,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
     }
     if (ok) {
       c.sbase = sb; c.scbase = scb; c.smask = sm; c.scmask = scm;
-      row = row_ssse3p;
+      row = fast ? row_ssse3f : row_ssse3p;
     }
   }
 #endif
