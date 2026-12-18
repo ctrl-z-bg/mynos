@@ -351,6 +351,10 @@ static void measure(void)
     if (evaluate(bats[i], "_BST", &b) == 0) {
       long long state = integer(b.Pointer, 0), rate = integer(b.Pointer, 1), left = integer(b.Pointer, 2);
       ACPI_FREE(b.Pointer);
+      /* a rate as a signed 16-bit number (the TravelMate P253-M's: 64092,
+         i.e. -1444 mA charging; 65535, -1): its size, as Linux's
+         acpi_battery_get_state ("(dis)charge rate invalid") */
+      if (rate > 0x7FFF && rate <= 0xFFFF) rate = 0x10000 - rate;
       if (state >= 0) n.state |= (int)state;
       if (left >= 0 && full[i] > 0) {
         n.remaining += (int)left;
