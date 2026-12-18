@@ -111,6 +111,9 @@ controls:
     stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
     button fire = key SPACE, key 0, joy 1 a
 
+proc theseus_falls():
+    text 9, 6, "THESEUS FALLS"
+
 proc duel_over(won: bool):
     if won: log "won"
     else: log "lost"

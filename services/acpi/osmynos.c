@@ -378,18 +378,72 @@ UINT64 AcpiOsGetTimer(void)                     /* (100 ns units) */
   return (UINT64)t.tv_sec * 10000000ULL + (UINT64)t.tv_nsec / 100;
 }
 
-/* ---- interrupts: the SCI, later (mynos-gx3x.14.3): not taken yet ---- */
+/* ---- the SCI (mynos-gx3x.14.3): ACPICA's handler run every 100 ms by a
+   thread of ours, not on the interrupt. It reads the fixed events' and
+   the GPEs' status registers and dispatches what is set: a lid, a button,
+   the EC's queries wait 100 ms at most. (The SCI's line, level-triggered
+   and shared, through the 8259 MyNOS still drives on a PC: later, with
+   the IOAPIC, mynos-gx3x.5) ---- */
+
+static ACPI_OSD_HANDLER sci_handler;
+static void * sci_ctx;
+static int sci_started;
+
+static void * sci_thread(void * arg)
+{
+  (void)arg;
+  for (;;) {
+    ACPI_OSD_HANDLER h = sci_handler;
+    if (h) h(sci_ctx);
+    mynos_sleep(100000);
+  }
+  return NULL;
+}
 
 ACPI_STATUS AcpiOsInstallInterruptHandler(UINT32 irq, ACPI_OSD_HANDLER h, void * ctx)
 {
-  (void)irq; (void)h; (void)ctx;
+  pthread_t t;
+  if (!h) return AE_BAD_PARAMETER;
+  if (sci_handler) return AE_ALREADY_EXISTS;
+  sci_ctx = ctx;
+  sci_handler = h;
+  if (!sci_started) {
+    sci_started = 1;
+    if (pthread_create(&t, NULL, sci_thread, NULL)) return AE_ERROR;
+    pthread_detach(t);
+  }
+  mynos_log("acpid: the SCI (IRQ %u) served every 100 ms\n", irq);
   return AE_OK;
 }
 
 ACPI_STATUS AcpiOsRemoveInterruptHandler(UINT32 irq, ACPI_OSD_HANDLER h)
 {
-  (void)irq; (void)h;
+  (void)irq;
+  if (h != sci_handler) return AE_NOT_EXIST;
+  sci_handler = NULL;
   return AE_OK;
+}
+
+/* ---- the global lock (acmynos.h): bit 0 pending, bit 1 owned ---- */
+
+int acpi_mynos_acquire_global_lock(volatile unsigned int * lock)
+{
+  unsigned int old, new;
+  do {
+    old = *lock;
+    new = ((old & ~3u) + 2) + ((old >> 1) & 1);   /* owned; pending if it was owned */
+  } while (!__sync_bool_compare_and_swap(lock, old, new));
+  return (new & 3) < 3;                         /* ours, unless now only pending */
+}
+
+int acpi_mynos_release_global_lock(volatile unsigned int * lock)
+{
+  unsigned int old, new;
+  do {
+    old = *lock;
+    new = old & ~3u;
+  } while (!__sync_bool_compare_and_swap(lock, old, new));
+  return old & 1;                               /* somebody waits: tell them */
 }
 
 /* ---- the firmware's signals, sleep ---- */

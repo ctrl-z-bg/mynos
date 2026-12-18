@@ -78,12 +78,14 @@ type _ request =
           then; a full-screen window counts as somebody there. [false]: the
           session ended, or another program waits instead (one at a time) *)
   | Screen_off : unit request
+      (** the screen off, until a key, the pointer or the wheel *)
   | Video_layer : int * (int * int) * (int * int) -> int request
   | Video_frames : (int * int) * (int * int) -> (int * int * int) request
   | Video_show : int * int * int -> unit request
   | Video_pool : int * int -> int request
   | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
-      (** the screen off, until a key, the pointer or the wheel *)
+  | Screen_on : unit request
+      (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
