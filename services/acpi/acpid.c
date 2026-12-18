@@ -20,6 +20,10 @@
   the first 3 of each GPE (a minute's counts, the first 10 minutes), the
   EC's queries, the Notifies.
 
+  The machine off (mynos-gx3x.14.4): "acpi", protocol acpi/1, its
+  power_off (case 0) asked by init: _PTS, every GPE disabled and its
+  status cleared, then S5, ACPICA's (AcpiEnterSleepState).
+
   The batteries (mynos-gx3x.14.2): their methods read the embedded
   controller (a laptop's: the Y11's _BST its fields B1RC, B1ST...), so
   the EC's address space is ours to serve (its two ports, from its _CRS
@@ -619,6 +623,67 @@ static void serve(int port)
   }
 }
 
+/* ---- the machine off (mynos-gx3x.14.4): "acpi", protocol acpi/1 ---- */
+
+static const wire_request_doc acpi_docs[] = {
+  { 0, "power_off", "U", "U",
+    "Turn the machine off: the firmware's _PTS, every GPE disabled and cleared, then sleep "
+    "state 5. Answered first, then done." },
+};
+
+/* sleep state 5 as ACPICA's (Linux's acpi_power_off): _PTS(5), then
+   every GPE off and every status cleared (an event pending woke the Y11
+   at once), SLP_TYP and SLP_EN */
+static void * soft_off(void * arg)
+{
+  ACPI_STATUS s;
+  (void)arg;
+  mynos_sleep(100000);                           /* (the reply on its way) */
+  mynos_log("acpid: the machine off (S5)\n");
+  if ((s = AcpiEnterSleepStatePrep(ACPI_STATE_S5)) != AE_OK)
+    mynos_log("acpid: S5's preparation: %s\n", AcpiFormatException(s));
+  s = AcpiEnterSleepState(ACPI_STATE_S5);
+  mynos_log("acpid: still on after S5 (%s)\n", AcpiFormatException(s));
+  return NULL;
+}
+
+static void * serve_acpi(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    int ch = mynos_listenPort(port);
+    mynos_msg_t * msg;
+    wire_reader r;
+    wire_writer w;
+    const char * id;
+    unsigned int idlen;
+    int off = 0;
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &msg, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    wire_writer_init(&w);
+    wire_reader_init(&r, msg->start, msg->size);
+    id = wire_get_string(&r, &idlen);
+    if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen) && wire_at_end(&r))
+      wire_reply_description(&w, "acpi/1", "A PC's ACPI (acpid, ACPICA): the machine turned off as its firmware says.",
+                             acpi_docs, sizeof acpi_docs / sizeof acpi_docs[0]);
+    else if (!r.error && idlen == strlen("acpi/1") && !memcmp(id, "acpi/1", idlen) &&
+             wire_get_int(&r) == 0 && wire_at_end(&r) && !r.error) {
+      wire_reply_ok(&w);
+      off = 1;
+    } else
+      wire_reply_error(&w, "invalid: acpi speaks acpi/1");
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&msg);
+    mynos_freeChannel(ch);
+    if (off) {
+      pthread_t t;
+      pthread_create(&t, NULL, soft_off, NULL);
+    }
+  }
+  return NULL;
+}
+
 int main(void)
 {
   ACPI_STATUS s;
@@ -672,7 +737,10 @@ int main(void)
   AcpiGetDevices("ACPI0003", found, "ac", NULL);
   if (nbats) measure();
   events();
-  if (!nbats)                                    /* (the events only) */
+  port = mynos_registryRegister("acpi");
+  if (port < 0) mynos_log("acpid: cannot register acpi (%d)\n", port);
+  else pthread_create(&t, NULL, serve_acpi, (void *)(long)port);
+  if (!nbats)                                    /* (the events, the power) */
     for (;;) mynos_sleep(3600000000UL);
   port = mynos_registryRegister(SERVICE);
   if (port < 0) { mynos_log("acpid: cannot register (%d)\n", port); return 1; }

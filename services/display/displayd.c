@@ -3271,8 +3271,6 @@ static const wire_request_doc requests[] = {
   { 0, "screen_off", "U", "U",
     "The screen off, until a key, the pointer or the wheel (which goes where it would "
     "have gone)." },
-  { 0, "screen_on", "U", "U",
-    "The screen on again (a laptop's lid opened: acpid)." },
   { 0, "video_layer", "(window:I,(x:I,y:I),(width:I,height:I))", "I",
     "A rectangle of the window (its own pixels) shown from pictures the display controller "
     "scales and converts (a Pi 5's), under the screen: what the window draws there is "
@@ -3297,6 +3295,8 @@ static const wire_request_doc requests[] = {
     "The layer shows the picture in that pool: its Y, Cb and Cr planes at those offsets, Y's "
     "rows ypitch bytes apart, Cb's and Cr's cpitch, width x height; its colours as "
     "video_show's. The processor's caches cleaned first." },
+  { 0, "screen_on", "U", "U",
+    "The screen on again (a laptop's lid opened: acpid)." },
 };
 
 static void describe(int ch)

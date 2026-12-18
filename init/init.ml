@@ -211,6 +211,21 @@ let shutdown () =
   log "shutting down";
   power_off ();
   print_endline "\nMyNOS: turning the machine off.";
+  (* acpid first, where there is one (a PC's ACPI through ACPICA,
+     mynos-gx3x.14.4): the firmware's _PTS, every GPE disabled and its
+     status cleared, then S5. Written here, with acpid's events on, S5 woke
+     the BMAX Y11 at once (its EC's GPE pending): a restart, not off *)
+  (match Mynos.lookup "acpi" with
+   | _ ->
+     let asked = Atomic.make false in
+     ignore (Domain.spawn (fun () -> try Acpi.power_off (); Atomic.set asked true with _ -> ()));
+     let rec wait n = Atomic.get asked || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
+     if wait 40 then begin
+       log "acpid turns the machine off";
+       Mynos.sleep 3.0;
+       log "acpid did not turn the machine off: writing S5 here"
+     end else log "acpid did not answer: writing S5 here"
+   | exception Mynos.Error _ -> ());
   (match acpi_s5 () with
    | Some (pm1a, pm1b, smi, enable, typa, typb) when pm1a > 0 && pm1a < 0x10000 ->
      log "ACPI: PM1a %x, PM1b %x, S5 %d %d" pm1a pm1b typa typb;
