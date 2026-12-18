@@ -172,7 +172,7 @@ class Maze:
             caps.append(best)
             md = [min(md[r], self.apart(r, best)) for r in range(NR)]
         self.captives = caps
-        self.crown_k = base % 3
+        self.crown_k = 255                  # (the game's: the first of the three maidens met)
         # the pool (labyrinth.zt's): the room farthest from all chosen, a
         # plain one; the ring's section and cell the seed's
         # then the storeroom, the tablet's room, the shell's (mynos-4zav.71):
@@ -299,7 +299,7 @@ class Maze:
         if r == self.shell:                 # (Daedalus's shell alone)
             return [(2, 2, 0, 33)], None
         if r == self.pool:                  # (its water, the middle 3 x 3 but its back and front corners; the altar in the far corner)
-            return [(x, y, 0, 0) for y in range(2, 5) for x in range(2, 5) if x != y or x == 3] + [(1, 1, 0, 22)], None
+            return [(x, y, 0, 0) for y in range(2, 5) for x in range(2, 5) if x != y or x == 3] + [(1, 1, 0, 34)], None
         if r == self.dance:                 # (its tiles and dancers alone)
             return [(2 + 2 * (t & 1), 2 + (t & 2), 0, 23 + t) for t in range(4)], None
         g = Rng(); g.seed(self.base + r * 251)
@@ -425,4 +425,4 @@ if __name__ == '__main__':
         print('chance: within 2 rooms of the middle\'s distance, always; one of the middle four in %d%% of labyrinths' % (100 * mid * 7 // 65536))
     else:
         m = Maze(int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 255)
-        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with', m.captives[m.crown_k], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y), 'store', m.store, 'honey jar', m.honey_k, 'tablet', m.tablet, 'shell', m.shell)
+        print(m.draw()); print('lair', m.lair, 'labs', m.labs, 'frescoes', m.frescoes, 'scrolls', m.scrolls, 'foe', m.foe, 'altar', m.altar, 'idol', m.idol, 'gates', m.lock, 'levers', m.lever, 'the false', m.traps, 'captives', m.captives, 'the crown with the first met of', m.captives[:3], 'dance', m.dance, m.dance_order, 'pool', m.pool, 'ring', m.ring_sec, (m.ring_x, m.ring_y), 'store', m.store, 'honey jar', m.honey_k, 'tablet', m.tablet, 'shell', m.shell)

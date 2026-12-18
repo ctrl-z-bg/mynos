@@ -25,6 +25,39 @@ def block(name):
             if not t.strip(): break
             rows.append(t)
     return rows
+# Poseidon's altar in the pool room (the owner's: Hermes's altar of
+# art/blocks.py, its wings taken off, a trident engraved on its lit side):
+# the trident cut dark into its lit face, upright
+TRIDENT = ["X..X..X",
+           "X..X..X",
+           ".XXXXX.",
+           "...X...",
+           "...X...",
+           "...X..."]
+def sea_altar():
+    # (art/blocks.py's altar(), without its wings, and wider, the owner's:
+    # 20 across, its trident readable; its lit face plain, its moulding
+    # left off: the trident's)
+    g = [['.'] * 32 for _ in range(28)]
+    cx, hw, ty, body = 15.5, 10, 14, 8
+    hh = hw / 2
+    for x in range(6, 26):
+        d = abs(x + .5 - cx) / hw
+        yt = int(round(ty - hh * (1 - d))); yn = int(round(ty + hh * (1 - d)))
+        for y in range(yt, yn + 1):
+            g[y][x] = 'X' if y in (yt, yn) or x in (6, 25) else '-'
+        for y in range(yn + 1, yn + body + 1):
+            k = y - yn
+            edge = (y == yn + body) or x in (6, 25)
+            if x < 16: g[y][x] = 'X'
+            else: g[y][x] = 'X' if edge or k == 2 or y % 2 else '-'
+    # the trident cut upright in the face's middle (rows 19 to 24 are on
+    # the face in all seven columns; down its slant it was unreadable)
+    for k, row in enumerate(TRIDENT):
+        for i, c in enumerate(row):
+            if c == 'X': g[19 + k][8 + i] = '-'
+    return [''.join(r) for r in g]
+
 def seal_panel(k):
     g = [['-'] * 16 for _ in range(12)]
     for y in range(1, 11):
@@ -92,12 +125,14 @@ def icon_honey(c='Y'):
             "..YYYY.."]
     return [list(r.replace('Y', c)) for r in rows]
 def main():
-    shell = '\n'.join(['block shell inset 3'] + SHELL + ['']) + '\n'
+    shell = '\n'.join(['block shell inset 3'] + SHELL + ['', 'block altar_sea inset 1'] + sea_altar() + ['']) + '\n'
     seals = '\n'.join(sum([['block seal_%d face ashlar left' % k] + seal_panel(k) + [''] for k in range(4)], [])) + '\n'
     p = os.path.join(kn, 'blocks.txt'); s = open(p).read()
-    head = "; Daedalus's shell (art/stores.py)\n"
+    head = "; Daedalus's shell, Poseidon's altar (art/stores.py)\n"
     old = "; the storeroom's jars and Daedalus's shell (art/stores.py)\n"
+    old2 = "; Daedalus's shell (art/stores.py)\n"
     if old in s: head_at = old
+    elif old2 in s: head_at = old2
     elif head in s: head_at = head
     else: head_at = None
     j = s.index('block fresco_tl face ashlar left')

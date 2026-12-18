@@ -182,7 +182,7 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:15
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 34
+# expect peek: zi_rbuf+102 35
 # expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
@@ -533,6 +533,21 @@
 # expect peek: g_msg 83
 # expect peek: g_threaded 1
 # expect peek: g_spool 56
+# scenario: crownfirst
+# The first of the three maidens in the dark met has Ariadne's crown (the
+# owner's: any of them may, the first met does): room 25's maiden met
+# first (captive 1; room 21's in the crown scenario, captive 0): she gives
+# it (M_CROWN, 69).
+# frames: 480
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:25
+# input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
+# expect scene: Maiden
+# expect peek: g_crown_k 1
+# expect peek: g_has_crown 1
+# expect peek: g_cap_m 69
 # scenario: idol
 # Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
@@ -2116,10 +2131,13 @@ proc found():
 # a captive met (mynos-4zav.67, the owner's): while the spool has thread,
 # home by it (gone from the room), their spool left to him, or the one
 # with Ariadne's crown giving it (every room lit: dark_room); without, they
-# know no way back and stay, the crown with her. Their close-up, the words
-# under it, and back where he stood
+# know no way back and stay, the crown with her. The crown's: the first of
+# the three maidens in the dark met (the owner's: any of them may have it,
+# the first met has; the other two the thread's). Their close-up, the
+# words under it, and back where he stood
 proc meet() bank 4:
     let maid: bool = MAIDENS & BIT16[cap] != 0
+    if cap < 3 and crown_k == 255: crown_k = cap
     if spool > 0:
         cap_freed |= BIT16[cap]
         if cap == crown_k:
