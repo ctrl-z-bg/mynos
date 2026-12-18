@@ -33,9 +33,12 @@ struct vl_picture {
 };
 
 /* how a backend's controller reads a picture: three planes (the Pi's
-   HVS), or NV12, Y then Cb and Cr interleaved (Intel's planes) */
+   HVS), NV12, Y then Cb and Cr interleaved (Gemini Lake's planes), or
+   YUYV, 4:2:2 packed in one plane, two bytes a pixel (Ivy Bridge's
+   sprite: pitch[0] its rows' bytes) */
 #define VL_I420 0
 #define VL_NV12 1
+#define VL_YUYV 2
 
 /* a backend's operations (see hvs6.h for their meaning) */
 struct vl_ops {
@@ -48,6 +51,11 @@ struct vl_ops {
   /* the screen as composed, layers included, into memory (32-bit, rows
      pitch bytes apart): 0, or -1; NULL: the controller cannot */
   int (*capture)(unsigned long phys, int pitch);
+  /* a hole's pixel in the screen: 0, transparent (the layer under the
+     screen shows: the screen's alpha is read); else the key colour,
+     0xFFRRGGBB, where a layer over the screen shows (Ivy Bridge's sprite,
+     a destination key): no other pixel of the screen may have it */
+  unsigned int hole;
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -73,6 +81,9 @@ void vl_release(void);
 /* the screen as the controller composes it, layers included, into
    memory at phys: 0, or -1 (none: no backend, or it cannot) */
 int vl_capture(unsigned long phys, int pitch);
+
+/* the screen's pixel for a hole (vl_ops.hole): 0 without a backend */
+unsigned int vl_hole(void);
 
 /* whether the controller in use has a writeback (vl_capture) */
 int vl_has_capture(void);
