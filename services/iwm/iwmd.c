@@ -2630,7 +2630,7 @@ int main(void)
   uint64_t bar;
   unsigned int cmd, r40;
   char dir[200], path[240];
-  if (find_chip() < 0) return 0;                /* (no Intel 3165: nothing to do) */
+  if (find_chip() < 0) return MYNOS_EXIT_NO_DEVICE;                /* (no Intel 3165: nothing to do) */
   if (mynos_hwinfoDir(dir, sizeof dir) == 0) {
     snprintf(path, sizeof path, "%s/iwm.txt", dir);
     trace = fopen(path, "w");

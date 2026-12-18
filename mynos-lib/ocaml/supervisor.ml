@@ -135,6 +135,8 @@ end
 module I = Ipc.Make (Protocol)
 
 let call r = I.call (I.connect "supervisor") r
+let exit_no_device = 69
+
 let list () = call List
 let start s = call (Start s)
 let stop s = call (Stop s)

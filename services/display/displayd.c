@@ -68,6 +68,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
+#include "nvdisp.h"
 #include "hvs6.h"
 #include "hvs5.h"
 #include "vlayer.h"
@@ -1433,6 +1434,9 @@ static void video_sync(void)
           p.plane[1] = (p.plane[1] + 4095) & ~4095UL;
           p.plane[2] = 0;
           p.pitch[0] = p.pitch[1] = v->pitch; p.pitch[2] = 0;
+        } else if (vl_layout() == VL_YUYV) {   /* (one plane) */
+          p.plane[1] = p.plane[2] = 0;
+          p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = 0;
         } else {
           p.plane[2] = p.plane[1] + (unsigned long)(v->pitch / 2) * (v->ph / 2);
           p.pitch[0] = v->pitch; p.pitch[1] = p.pitch[2] = v->pitch / 2;
@@ -1519,7 +1523,7 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
   for (i = 0; i < VL_LAYERS; i++) {
     const struct vlayer * v = &vls[i];
     const unsigned char * py, * pu, * pv;
-    int ys, cs, step, pw, ph, rx0, ry0, rw, rh, cx0, cy0, cx1, cy1, row, col, c;
+    int ys, cs, step, pw, ph, rx0, ry0, rw, rh, cx0, cy0, cx1, cy1, row, col, c, yuyv = 0;
     const int * m;
     if (!v->used || !v->set[0] || v->set[4] <= 0 || v->set[5] <= 0) continue;
     if (v->slot == VL_AT) {                      /* (a pool's: three planes) */
@@ -1529,7 +1533,9 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
     } else if (v->frames && v->slot >= 0 && v->slot < v->slots) {
       const unsigned char * f = v->frames + (unsigned long)v->slot * v->frame;
       py = f; ys = v->pitch; pw = v->pw; ph = v->ph;
-      if (vl_layout() == VL_NV12) {
+      if (vl_layout() == VL_YUYV) {      /* (Y0 U Y1 V: Y every 2 bytes, U and V every 4) */
+        yuyv = 1; pu = f + 1; pv = f + 3; cs = v->pitch; step = 4;
+      } else if (vl_layout() == VL_NV12) {
         pu = f + (((unsigned long)v->pitch * v->ph + 4095) & ~4095UL); pv = pu + 1; cs = v->pitch; step = 2;
       } else {
         pu = f + (unsigned long)v->pitch * v->ph; pv = pu + (unsigned long)(v->pitch / 2) * (v->ph / 2);
@@ -1546,13 +1552,13 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
       int sy = (int)((long long)(row - ry0) * ph / rh);
       const unsigned int * b = back + (unsigned long)row * W;
       unsigned int * d = rect + (unsigned long)(row - y) * fw - x;
-      const unsigned char * yl = py + (unsigned long)sy * ys, * ul = pu + (unsigned long)(sy / 2) * cs,
-                          * vl = pv + (unsigned long)(sy / 2) * cs;
+      const unsigned char * yl = py + (unsigned long)sy * ys, * ul = pu + (unsigned long)(yuyv ? sy : sy / 2) * cs,
+                          * vl = pv + (unsigned long)(yuyv ? sy : sy / 2) * cs;
       for (col = cx0; col < cx1; col++) {
         int sx, Y, U, V, r, g, bl;
         if (b[col] != HOLE) continue;
         sx = (int)((long long)(col - rx0) * pw / rw);
-        Y = (yl[sx] - (c >= 3 ? 0 : 16)) * m[0];
+        Y = (yl[yuyv ? sx * 2 : sx] - (c >= 3 ? 0 : 16)) * m[0];
         U = ul[(sx / 2) * step] - 128; V = vl[(sx / 2) * step] - 128;
         r = (Y + m[1] * V) >> 10; g = (Y - m[2] * U - m[3] * V) >> 10; bl = (Y + m[4] * U) >> 10;
         r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
@@ -1855,7 +1861,14 @@ static void compose(int x0, int y0, int x1, int y1)
       unsigned int * d = fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
-      if (holes_live)                    /* (a layer's hole: alpha 0, the layer shows) */
+      if (holes_live && vl_hole()) {     /* (a key colour: the layer over the screen shows
+                                            there; a pixel of that colour otherwise nudged) */
+        unsigned int key = vl_hole();
+        for (x = x0; x < x1; x++, p++) {
+          unsigned int v = *p | 0xFF000000u;
+          *d++ = *p == HOLE ? key : v == key ? v ^ 1u : v;
+        }
+      } else if (holes_live)             /* (a layer's hole: alpha 0, the layer shows) */
         for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE ? 0 : *p | 0xFF000000u;
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
@@ -4005,9 +4018,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       return;
     }
     pw &= ~1; ph &= ~1;
-    pitch = (pw + 63) & ~63;
-    /* (NV12: Cb and Cr from the next 4 KB, Intel's planes' rule) */
+    pitch = vl_layout() == VL_YUYV ? (pw * 2 + 63) & ~63 : (pw + 63) & ~63;
+    /* (NV12: Cb and Cr from the next 4 KB, Intel's planes' rule; YUYV:
+       one plane, two bytes a pixel) */
     frame = vl_layout() == VL_NV12 ? ((((unsigned long)pitch * ph + 4095) & ~4095UL) + (unsigned long)pitch * ph / 2 + 4095) & ~4095UL
+          : vl_layout() == VL_YUYV ? ((unsigned long)pitch * ph + 4095) & ~4095UL
                                    : ((unsigned long)pitch * ph * 3 / 2 + 4095) & ~4095UL;
     need = frame * slots;
     if (!v->frames || need > v->bytes) {
@@ -4238,8 +4253,9 @@ int main(void)
     own_up(1);
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
-    return 0;                 /* by choice: init does not start it again */
+    return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
+  nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
   back = malloc(W * H * 4);
   if (!back) {
     mynos_log("displayd: no memory\n");

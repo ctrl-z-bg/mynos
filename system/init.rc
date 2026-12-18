@@ -142,6 +142,11 @@ manual ucdcd
 # a PC's Intel Wi-Fi, the Wireless-AC 3165 (iwmd: OpenBSD's iwm, its firmware
 # from /usr/local/firmware/wifi; mynos-gx3x.8); without one it ends at once
 driver iwmd
+# a PC's Atheros Wi-Fi, the AR9003 family, the AR9485 first (athd: Linux's
+# ath9k; mynos-u03m): wifi/1 (wifi scan, wifi connect: WPA2-PSK), netd's
+# card; the network in /etc/secrets/wifi.env joined; without one it ends
+# at once
+driver athd
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd
@@ -155,3 +160,4 @@ needs timed netd
 needs telegramd netd approvalsd
 needs wifid netd
 needs iwmd netd
+needs athd netd

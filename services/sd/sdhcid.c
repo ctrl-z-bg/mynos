@@ -132,7 +132,7 @@ int main(void)
   if (!(host = find_card())) {
     mynos_log(controller ? "sdhcid: no SD card\n"
                          : "sdhcid: no SD card controller (a Raspberry Pi's)\n");
-    return 0;
+    return MYNOS_EXIT_NO_DEVICE;
   }
   if (mynos_piDevices() & MYNOS_PI_USB_BOOT) service = "sd1";
   port = mynos_registryRegister((char *)service);

@@ -771,6 +771,183 @@ static int gen67(unsigned short id)
   return (f == 0x0100 && (id & 0xF0) <= 0x60) || f == 0x0400 || f == 0x0A00 || f == 0x0C00 || f == 0x0D00;
 }
 
+/* ---- Ivy Bridge's video layer (mynos-g7d7): the sprite over the primary ----
+
+   Gen7's sprite plane (one a pipe) is above the primary: the video shows
+   where the primary's pixel is the key colour (a destination key: holes
+   painted G7_KEY by displayd, vl_ops.hole), YUV 4:2:2 packed (YUYV,
+   mediad's layout 2), scaled by the sprite itself: any larger, at most
+   half (i915's g4x_sprite_check for Ivy Bridge). Its FIFO share and WM0
+   the firmware's (the TravelMate's WM0: sprite 56), the LP watermarks
+   off (a scaled sprite wants them off: they are). From i915's
+   intel_sprite.c (ivb_sprite_ctl, ivb_sprite_update_*) and
+   intel_sprite_regs.h; the key's mask as xf86-video-intel's (channels
+   26:24, all 24 bits). Checked at its first showing: its surface live,
+   no underrun in ERR_INT; else undone, no layers */
+#define SPRCTL(p)           PIPE(p, 0x70280)
+#define SPRLINOFF(p)        PIPE(p, 0x70284)
+#define SPRSTRIDE(p)        PIPE(p, 0x70288)
+#define SPRPOS(p)           PIPE(p, 0x7028C)
+#define SPRSIZE(p)          PIPE(p, 0x70290)
+#define SPRKEYVAL(p)        PIPE(p, 0x70294)
+#define SPRKEYMSK(p)        PIPE(p, 0x70298)
+#define SPRSURF(p)          PIPE(p, 0x7029C)       /* writing it arms the sprite's */
+#define SPRKEYMAX(p)        PIPE(p, 0x702A0)
+#define SPRTILEOFF(p)       PIPE(p, 0x702A4)
+#define SPRSURFLIVE(p)      PIPE(p, 0x702AC)
+#define SPRSCALE(p)         PIPE(p, 0x70304)
+#define G7_KEY              0xFF010307u             /* the holes' colour: rare */
+
+static int g7v_ok, g7v_on;
+static volatile unsigned int * g7v_gtt;            /* the slots' GTT entries */
+static unsigned int g7v_first;
+static unsigned int g7v_saved[VID_SLOTS * VID_SLOT_PAGES];
+static struct { unsigned long key; unsigned int gtt, use; } g7s[VID_SLOTS];
+static unsigned int g7v_cur, g7v_use;
+static int g7_w, g7_h;
+static struct { int on; struct vl_picture p; int sx, sy, sw, sh, dx, dy, dw, dh; } g7l;
+
+/* the picture's pages into a slot's GTT entries (the one shown kept): its
+   GTT address, or 0 */
+static unsigned int g7v_map(const struct vl_picture * p)
+{
+  unsigned long bytes = (unsigned long)p->pitch[0] * (unsigned long)p->height;
+  unsigned int pages = (unsigned int)((bytes + 4095) / 4096), i, k, best = 0;
+  for (k = 0; k < VID_SLOTS; k++)
+    if (g7s[k].key == p->plane[0]) { g7s[k].use = ++g7v_use; return g7s[k].gtt; }
+  if (pages > VID_SLOT_PAGES || (p->plane[0] & 4095)) return 0;
+  for (k = 1; k < VID_SLOTS; k++)
+    if (g7s[k].gtt != g7v_cur && (g7s[best].gtt == g7v_cur || g7s[k].use < g7s[best].use)) best = k;
+  for (i = 0; i < pages; i++) {
+    unsigned long a = p->plane[0] + (unsigned long)i * 4096;
+    g7v_gtt[best * VID_SLOT_PAGES + i] = (unsigned int)(a & 0xFFFFF000u) | (unsigned int)((a >> 28) & 0xFF0) | 1;
+  }
+  (void)g7v_gtt[best * VID_SLOT_PAGES + pages - 1];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  g7s[best].key = p->plane[0]; g7s[best].use = ++g7v_use;
+  return g7s[best].gtt;
+}
+
+static void g7v_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                      int dx, int dy, int dw, int dh)
+{
+  if (i != 0) return;                              /* (one: the sprite) */
+  g7l.on = 0;
+  if (!p || sw < 16 || sh < 16 || dw <= 0 || dh <= 0) return;
+  if (dx < 0) { int c = (int)((long long)-dx * sw / dw); sx += c; sw -= c; dw += dx; dx = 0; }
+  if (dy < 0) { int c = (int)((long long)-dy * sh / dh); sy += c; sh -= c; dh += dy; dy = 0; }
+  if (dx + dw > g7_w) { int c = (int)((long long)(dx + dw - g7_w) * sw / dw); sw -= c; dw = g7_w - dx; }
+  if (dy + dh > g7_h) { int c = (int)((long long)(dy + dh - g7_h) * sh / dh); sh -= c; dh = g7_h - dy; }
+  sx &= ~1; sw &= ~1;
+  if (sw < 16 || sh < 16 || dw < 8 || dh < 8 || sw > 2048 || sh > 2048) return;
+  if (sw > 2 * dw || sh > 2 * dh) return;          /* (smaller than half: no) */
+  g7l.p = *p;
+  g7l.sx = sx; g7l.sy = sy; g7l.sw = sw; g7l.sh = sh; g7l.dx = dx; g7l.dy = dy; g7l.dw = dw; g7l.dh = dh;
+  g7l.on = 1;
+}
+
+static void g7v_off(const char * why)
+{
+  unsigned int k;
+  if (!g7v_on) return;
+  wr(SPRCTL(pipe), 0);
+  wr(SPRSCALE(pipe), 0);
+  wr(SPRSURF(pipe), 0);                            /* (armed: off at the next frame) */
+  next_frame();
+  next_frame();
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) g7v_gtt[k] = g7v_saved[k];
+  (void)g7v_gtt[0];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  memset(g7s, 0, sizeof g7s);
+  for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
+  g7v_on = 0;
+  g7v_cur = 0;
+  say("video: off (%s): the sprite off\n", why);
+}
+
+static void g7v_commit(void)
+{
+  unsigned int surf, ctl;
+  int c = g7l.p.colours;
+  if (!g7v_ok) return;
+  if (!g7l.on) { g7v_off("no video"); return; }
+  if (!(surf = g7v_map(&g7l.p))) { say("video: its picture does not fit a slot\n"); g7v_off("a picture too big"); return; }
+  ctl = 0x80000000u                                 /* SPRITE_ENABLE */
+      | 1u << 14                                    /* SPRITE_TRICKLE_FEED_DISABLE (Ivy Bridge's) */
+      | 0u << 25 | 0u << 16                         /* SPRITE_FORMAT_YUV422, SPRITE_YUV_ORDER_YUYV */
+      | 1u << 13                                    /* SPRITE_PLANE_GAMMA_DISABLE */
+      | (c == 1 || c == 2 || c == 4 || c == 5 ? 1u << 18 : 0)   /* BT.709 */
+      | (c >= 3 ? 1u << 28 : 0)                     /* full range: no correction */
+      | 1u << 2;                                    /* SPRITE_DEST_KEY */
+  if (!g7v_on) wr(ERR_INT, ERR_UNDERRUN(pipe));
+  wr(SPRSTRIDE(pipe), (unsigned int)g7l.p.pitch[0]);
+  wr(SPRPOS(pipe), (unsigned int)g7l.dy << 16 | (unsigned int)g7l.dx);
+  wr(SPRSIZE(pipe), (unsigned int)(g7l.dh - 1) << 16 | (unsigned int)(g7l.dw - 1));
+  wr(SPRSCALE(pipe), g7l.sw != g7l.dw || g7l.sh != g7l.dh
+                     ? 0x80000000u | (unsigned int)(g7l.sw - 1) << 16 | (unsigned int)(g7l.sh - 1) : 0);
+  wr(SPRKEYVAL(pipe), G7_KEY & 0xFFFFFF);
+  wr(SPRKEYMSK(pipe), 0x07FFFFFFu);
+  wr(SPRKEYMAX(pipe), G7_KEY & 0xFFFFFF);
+  wr(SPRLINOFF(pipe), (unsigned int)g7l.sy * (unsigned int)g7l.p.pitch[0] + (unsigned int)g7l.sx * 2);
+  wr(SPRTILEOFF(pipe), 0);
+  wr(SPRCTL(pipe), ctl);
+  wr(SPRSURF(pipe), surf);
+  g7v_cur = surf;
+  if (!g7v_on) {
+    unsigned int live, err;
+    g7v_on = 1;
+    say("video: %dx%d at %d,%d from %dx%d (pitch %d), the sprite %08x, at %08x\n",
+        g7l.dw, g7l.dh, g7l.dx, g7l.dy, g7l.sw, g7l.sh, g7l.p.pitch[0], ctl, surf);
+    next_frame();
+    next_frame();
+    live = rd(SPRSURFLIVE(pipe));
+    err = rd(ERR_INT);
+    if ((live & ~0xFFFu) == surf && !(err & ERR_UNDERRUN(pipe))) {
+      say("video: the sprite live (%08x), no underrun\n", live);
+      mynos_log("displayd: Intel's sprite shows a video where the desktop has its key colour\n");
+    } else {
+      say("video: the sprite not live (%08x, ours %08x; ERR_INT %08x): undone, no video layers\n", live, surf, err);
+      mynos_log("displayd: Intel's sprite did not show the video right: undone, no video layers\n");
+      g7v_off("its check failed");
+      g7v_ok = 0;
+      vl_use(NULL);
+    }
+  }
+}
+
+static void g7v_release(void) { g7v_off("the session's end"); }
+
+static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer, g7v_commit, g7v_release, NULL, G7_KEY };
+
+/* whether this engine's sprite can show video layers: then vl_use */
+static void g7v_init(int w, int h)
+{
+  unsigned int wm0 = rd(WM0_PIPE_ILK(pipe)), k;
+  struct stat st;
+  if (stat("/home/user/igfxvideo", &st) == 0) {
+    FILE * f = fopen("/home/user/igfxvideo", "r");
+    char word[16] = "";
+    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
+  }
+  if (rd(SPRCTL(pipe)) & 0x80000000u) { say("video: the sprite in use: no video layers\n"); return; }
+  if (!((wm0 >> 8) & 0x3F)) { say("video: no sprite watermark (WM0 %08x): no video layers\n", wm0); return; }
+  if ((rd(0x45108) | rd(0x4510C) | rd(0x45110)) & 0x80000000u) { say("video: LP watermarks on: no video layers\n"); return; }
+  if (((rd(PLANE_CTL(pipe)) >> 26) & 0xF) != 6) { say("video: the primary not 32-bit XRGB (%08x): no video layers\n", rd(PLANE_CTL(pipe))); return; }
+  g7v_first = (gtt_entries - 1024 - VID_SLOTS * VID_SLOT_PAGES) & ~1023u;
+  g7v_gtt = mynos_mapPhysical(gtt_base + (unsigned long)g7v_first * 4, VID_SLOTS * VID_SLOT_PAGES * 4 / 4096);
+  if (!g7v_gtt) { say("video: the GTT's entries not mapped: no video layers\n"); return; }
+  for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) g7v_saved[k] = g7v_gtt[k];
+  for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
+  g7_w = w; g7_h = h;
+  g7v_ok = 1;
+  vl_use(&g7v_ops);
+  say("video: Ivy Bridge's sprite, WM0 %08x (sprite %u), the GTT's entries %u-%u (were %08x...): video layers ready\n",
+      wm0, (wm0 >> 8) & 0x3F, g7v_first, g7v_first + VID_SLOTS * VID_SLOT_PAGES - 1, g7v_saved[0]);
+}
+
 static void gen67_probe(void);
 
 /* an Ivy Bridge's cursor and backlight, after the probe (its registers
@@ -795,9 +972,10 @@ static void gen7_init(int w, int h)
   backlight_init();
   if (pipe < 0) { say("igfx: no pipe shows %dx%d\n", w, h); return; }
   cursor_init();
-  mynos_log("displayd: Intel Gen7 graphics %04x, pipe %c: hardware cursor %s, backlight %s\n",
+  g7v_init(w, h);
+  mynos_log("displayd: Intel Gen7 graphics %04x, pipe %c: hardware cursor %s, backlight %s, video layers %s\n",
             device, 'A' + pipe, cur_ok ? "ready (checked at its first showing)" : "not",
-            bl_pch ? "Ctrl-Alt-Up/Down" : "not");
+            bl_pch ? "Ctrl-Alt-Up/Down" : "not", g7v_ok ? "ready (the sprite)" : "not");
 }
 
 static void gen67_probe(void)

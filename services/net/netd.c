@@ -1737,9 +1737,10 @@ static void * listener(void * arg) {
   return NULL;
 }
 
-/* a PC's Intel Wi-Fi (iwmd's, mynos-gx3x.8: the Wireless-AC 3165): its
-   frames over IPC as wifid's on a Pi */
-static int pc_intel_wifi(void) {
+/* a PC's Wi-Fi: an Intel one (iwmd's, mynos-gx3x.8: the Wireless-AC
+   3165), 1; an Atheros AR9003 (athd's, mynos-u03m: the AR9485 and the
+   others ath9k's pci.c lists), 2; its frames over IPC as wifid's on a Pi */
+static int pc_wifi_card(void) {
 #if defined(__x86_64__) || defined(__i386__)
   int bus, dev, fn;
   for (bus = 0; bus < 256; bus++)
@@ -1748,6 +1749,8 @@ static int pc_intel_wifi(void) {
         unsigned int id = pci_read32(bus, dev, fn, 0);
         if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
         if ((id & 0xFFFF) == 0x8086 && ((id >> 16) == 0x3165 || (id >> 16) == 0x3166)) return 1;
+        if ((id & 0xFFFF) == 0x168C && ((id >> 16) == 0x0030 || (id >> 16) == 0x0032 || (id >> 16) == 0x0033 ||
+                                        (id >> 16) == 0x0034 || (id >> 16) == 0x0036 || (id >> 16) == 0x0037)) return 2;
         if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;
       }
 #endif
@@ -1759,7 +1762,7 @@ int main(void) {
   int port = -1, registered = 0;
 
   int irq = NE2K_IRQ;
-  int pc_wifi = pc_intel_wifi();
+  int pc_wifi = pc_wifi_card();
   /* a Pi with a Wi-Fi, or a PC with an Intel one: the service first. Its card may be known only
      after 5 s (the cable's link) and a minute and a half more (wifid:
      its firmware read from /home/user, late on a Zero 2 W), and
@@ -1779,8 +1782,8 @@ int main(void) {
     mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (registered && wifi_init(mac, 90, card_wake) == 0) {
-    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's) */
-    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:%02x:%02x:%02x\n", pc_wifi ? "iwmd" : "wifid",
+    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's or athd's) */
+    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:%02x:%02x:%02x\n", pc_wifi == 2 ? "athd" : pc_wifi ? "iwmd" : "wifid",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (ne2k_init(NE2K_IOBASE, mac) < 0) {
     /* a USB Ethernet adapter (ucdcd, its frames over IPC as wifid's: a

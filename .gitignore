@@ -91,6 +91,7 @@ services/pistat/pistatd
 services/wifi/wifid
 services/wifi/mbedtls/
 services/iwm/mbedtls/
+services/ath/mbedtls/
 system/usbd
 system/uaudiod
 system/uvcd
@@ -106,12 +107,14 @@ services/acpi/libacpica.a
 services/acpi/obj/
 services/ucdc/ucdcd
 services/iwm/iwmd
+services/ath/athd
 system/ahcid
 system/hwinfo
 system/i2chid
 system/acpid
 system/ucdcd
 system/iwmd
+system/athd
 services/net/netd
 tests/net/sockets
 tests/net/netd

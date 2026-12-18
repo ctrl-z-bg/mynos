@@ -12,14 +12,15 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: displayd
 
-displayd: displayd.c igfx.c igfx.h hvs6.c hvs6.h hvs5.c hvs5.h hdmi6.c hdmi6.h vlayer.c vlayer.h Makefile ../../mynos-lib/lib/libmynos.a
+displayd: displayd.c igfx.c igfx.h nvdisp.c nvdisp.h hvs6.c hvs6.h hvs5.c hvs5.h hdmi6.c hdmi6.h vlayer.c vlayer.h Makefile ../../mynos-lib/lib/libmynos.a
 	$(CC) $(CFLAGS) -c displayd.c -o displayd.o
 	$(CC) $(CFLAGS) -c igfx.c -o igfx.o
+	$(CC) $(CFLAGS) -c nvdisp.c -o nvdisp.o
 	$(CC) $(CFLAGS) -c hvs6.c -o hvs6.o
 	$(CC) $(CFLAGS) -c hdmi6.c -o hdmi6.o
 	$(CC) $(CFLAGS) -c vlayer.c -o vlayer.o
 	$(CC) $(CFLAGS) -c hvs5.c -o hvs5.o
-	$(CC) displayd.o igfx.o hvs6.o hvs5.o hdmi6.o vlayer.o -o $@ -lpthread $(LDFLAGS)
+	$(CC) displayd.o igfx.o nvdisp.o hvs6.o hvs5.o hdmi6.o vlayer.o -o $@ -lpthread $(LDFLAGS)
 
 clean:
 	rm -f *.o displayd
