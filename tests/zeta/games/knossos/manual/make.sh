@@ -1,5 +1,5 @@
 #!/bin/sh
-# The manual of Knossos (A5, 13 pages): manual.html printed by headless
+# The manual of Knossos (A5, 14 pages): manual.html printed by headless
 # Chrome into knossos-manual.pdf. Its fonts the system's: URW's P052 (a
 # Palatino) and GFS Baskerville (fonts-urw-base35, fonts-gfs-baskerville);
 # its pictures the game's screens from the emulator (img/, 4x, the border

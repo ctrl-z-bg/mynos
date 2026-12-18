@@ -25,6 +25,39 @@ def block(name):
             if not t.strip(): break
             rows.append(t)
     return rows
+# Poseidon's altar in the pool room (the owner's: Hermes's altar of
+# art/blocks.py, its wings taken off, a trident engraved on its lit side):
+# the trident cut dark into its lit face, upright
+TRIDENT = ["X..X..X",
+           "X..X..X",
+           ".XXXXX.",
+           "...X...",
+           "...X...",
+           "...X..."]
+def sea_altar():
+    # (art/blocks.py's altar(), without its wings, and wider, the owner's:
+    # 20 across, its trident readable; its lit face plain, its moulding
+    # left off: the trident's)
+    g = [['.'] * 32 for _ in range(28)]
+    cx, hw, ty, body = 15.5, 10, 14, 8
+    hh = hw / 2
+    for x in range(6, 26):
+        d = abs(x + .5 - cx) / hw
+        yt = int(round(ty - hh * (1 - d))); yn = int(round(ty + hh * (1 - d)))
+        for y in range(yt, yn + 1):
+            g[y][x] = 'X' if y in (yt, yn) or x in (6, 25) else '-'
+        for y in range(yn + 1, yn + body + 1):
+            k = y - yn
+            edge = (y == yn + body) or x in (6, 25)
+            if x < 16: g[y][x] = 'X'
+            else: g[y][x] = 'X' if edge or k == 2 or y % 2 else '-'
+    # the trident cut upright in the face's middle (rows 19 to 24 are on
+    # the face in all seven columns; down its slant it was unreadable)
+    for k, row in enumerate(TRIDENT):
+        for i, c in enumerate(row):
+            if c == 'X': g[19 + k][8 + i] = '-'
+    return [''.join(r) for r in g]
+
 def seal_panel(k):
     g = [['-'] * 16 for _ in range(12)]
     for y in range(1, 11):
@@ -73,13 +106,18 @@ TABLET = ["..XXXXXXXXXX..",
           ".XXXXXXXXXXXX."]
 # the HUD's icons, one tile each (8 x 8): the tablet, a clay frame round
 # its seal at the jars' size; the honey, a small jar
-def icon_tablet(k, c='R'):
-    g = [['.'] * 8 for _ in range(8)]
-    for x in range(1, 7): g[0][x] = g[7][x] = c
-    for y in range(1, 7): g[y][0] = g[y][7] = c
-    for y, r in enumerate(SEALS[k]):
+# the tablet, the HUD's (the owner's): a slab of dark red clay, its seal
+# cut in cyan, a pixel of clay round it (the tile's paper its most
+# frequent colour: D the clay, C the seal)
+TABLET_SEALS = [["......", "C....C", ".C..C.", "..CC..", ".C..C.", "C....C"],
+                ["CCCCCC", "C....C", "C.CC.C", "C.CC.C", "C....C", "CCCCCC"],
+                ["..CC..", ".CCCC.", "C.CC.C", "..CC..", "..CC..", "..CC.."],
+                ["C.CC.C", "C.CC.C", "CCCCCC", ".CCCC.", "..CC..", "..CC.."]]
+def icon_tablet(k):
+    g = [['D'] * 8 for _ in range(8)]
+    for y, r in enumerate(TABLET_SEALS[k]):
         for x, ch in enumerate(r):
-            if ch == 'X': g[2 + y][1 + x] = c
+            if ch == 'C': g[1 + y][1 + x] = 'C'
     return g
 def icon_honey(c='Y'):
     rows = ["..YYYY..",
@@ -91,13 +129,27 @@ def icon_honey(c='Y'):
             ".YYYYYY.",
             "..YYYY.."]
     return [list(r.replace('Y', c)) for r in rows]
+# the sword found under a hero's bones (mynos-4zav.72): a bronze blade,
+# point up, its hilt and pommel, one tile
+def icon_sword(c='Y'):
+    rows = ["...Y....",
+            "...Y....",
+            "...Y....",
+            "...Y....",
+            "...Y....",
+            ".YYYYY..",
+            "...Y....",
+            "..YYY..."]
+    return [list(r.replace('Y', c)) for r in rows]
 def main():
-    shell = '\n'.join(['block shell inset 3'] + SHELL + ['']) + '\n'
+    shell = '\n'.join(['block shell inset 3'] + SHELL + ['', 'block altar_sea inset 1'] + sea_altar() + ['']) + '\n'
     seals = '\n'.join(sum([['block seal_%d face ashlar left' % k] + seal_panel(k) + [''] for k in range(4)], [])) + '\n'
     p = os.path.join(kn, 'blocks.txt'); s = open(p).read()
-    head = "; Daedalus's shell (art/stores.py)\n"
+    head = "; Daedalus's shell, Poseidon's altar (art/stores.py)\n"
     old = "; the storeroom's jars and Daedalus's shell (art/stores.py)\n"
+    old2 = "; Daedalus's shell (art/stores.py)\n"
     if old in s: head_at = old
+    elif old2 in s: head_at = old2
     elif head in s: head_at = head
     else: head_at = None
     j = s.index('block fresco_tl face ashlar left')
@@ -116,7 +168,7 @@ def main():
     else:
         s = s.rstrip('\n') + '\n\n' + obj
     open(p, 'w').write(s)
-    icons = [icon_tablet(k) for k in range(4)] + [icon_honey()]
+    icons = [icon_tablet(k) for k in range(4)] + [icon_honey(), icon_sword()]
     with open(os.path.join(kn, 'seals.txt'), 'w') as f:
         for y in range(8): f.write(' '.join(''.join(ic[y]) for ic in icons) + '\n')
 main()

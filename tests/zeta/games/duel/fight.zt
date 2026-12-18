@@ -140,6 +140,7 @@ const BACKX = 128 + 2 * ML - MIRROR     # the Minotaur's frames not yet turned: 
 const LEAPY: rom u8[] = [13, 22, 28, 33, 38, 41, 43, 44, 44, 43, 41, 38, 33, 28, 22, 13]
 
 var duel_hp: u8 = FULL                   # Theseus's health as the fight begins
+var duel_sword: bool = false             # the game's: Theseus armed with a sword it gave him, his blows a quarter harder (Knossos: the sword under a hero's bones)
 var flash: u8 = 0                        # steps of the border's flash (a blow's red, a parry's cyan)
 # each column's sag: the vase's bands and floor lower toward the middle
 # (art/vase.py's), VASE_SAG_MAX in the middle
@@ -727,6 +728,7 @@ actor Beast bank 4:
 
     proc wound(n: u8):
         if st == S_DOWN: return
+        if duel_sword: n += n >> 2           # (the game's: Theseus armed with a sword found, a quarter more)
         if DUEL_LOG: log "m hit {}", n
         sound cry priority 3
         jolt()

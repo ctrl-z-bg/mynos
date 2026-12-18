@@ -159,8 +159,11 @@ class Player:
         return out[::-1]
 
     # ---- moving ----
-    def go_to(self, tx, ty, room, tol=1):
-        """walk straight to (tx, ty): x first then y (the path's steps are straight)"""
+    def go_to(self, tx, ty, room, tol=1, exact=False):
+        """walk straight to (tx, ty): x first then y (the path's steps are straight);
+        within half his pace (Hermes's gift: 4 units a step, a 2-unit mend not
+        made), but exact (a doorway's line-up)"""
+        if not exact: tol = max(tol, self.e.peek('g_swift') // 2)
         stuck = 0
         last = None
         for _ in range(400):
@@ -174,7 +177,11 @@ class Player:
             if abs(dx) <= tol and abs(dy) <= tol:
                 self.e.run(1, '-')
                 return True
-            if abs(dx) > tol and (abs(dy) <= tol or abs(dx) >= abs(dy)):
+            xfirst = abs(dx) > tol and (abs(dy) <= tol or abs(dx) >= abs(dy))
+            # (blocked along one: the other a step, if it has a way to go:
+            # a few units off the row, his box caught a block beside it)
+            if stuck and (abs(dx) > tol and abs(dy) > tol): xfirst = not xfirst
+            if xfirst:
                 k, d = ('8' if dx > 0 else '5'), abs(dx)
             else:
                 k, d = ('6' if dy > 0 else '7'), abs(dy)
@@ -244,9 +251,12 @@ class Player:
                 # the doorway's own cell: lined up across it only, then
                 # through at once (below); aimed at along the way, an
                 # overshoot mended back out of the room just entered
+                # (at 49, within 1: his box, 14 across, through the
+                # doorway's 16 at 48 to 50; at 51 its far edge in the wall
+                # beside it, lit rooms' timing found it, the crown worn)
                 r2, x2, y2, *_ = self.hero()
-                if door in (3, 4): self.go_to(50, y2, room, tol=1)
-                else: self.go_to(x2, 50, room, tol=1)
+                if door in (3, 4): self.go_to(49, y2, room, tol=1, exact=True)
+                else: self.go_to(x2, 49, room, tol=1, exact=True)
                 break
             else:
                 if not self.go_to(16 * c[0] + 2, 16 * c[1] + 2, room, tol=1):
@@ -388,13 +398,18 @@ class Player:
 
 # ---- the tour: what the labyrinth has to show (the owner's: the maps,
 # the close-ups, the levers), within the thread ----
-CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes', 'Youth', 'Maiden')
+CLOSEUPS = ('Plan', 'Fresco', 'Bones', 'Hermes', 'Youth', 'Maiden', 'Hecate', 'Poseidon')
+REVIEW = ('maiden', 'sword', 'tablet', 'store', 'hecate', 'shell', 'pool')   # (the review modes' sights, sought first)
 
 class Tour:
-    def __init__(self, p, trap=True, stumble=False):
+    def __init__(self, p, trap=True, stumble=False, honey=None, pool=False, drown=False):
         self.p, self.e = p, p.e
+        self.honey = honey          # the honey's use (mynos-4zav.71, .72): 'hecate' or 'shell'; None, the storeroom not visited
+        self.pool = pool            # the pool (mynos-4zav.70): the dive, the ring, Poseidon's altar
+        self.drown = drown          # (a death's recording: under water till the air is gone, again, the last life too)
         self.seen = set()           # (kind, room) done
         self.tried = {}             # (kind, room): times set out for (two at most)
+        self.going = None           # (kind, room) set out for last
         self.stumble = stumble      # a life lost on spikes once, as a first visit would
         self.trap = trap
 
@@ -424,6 +439,19 @@ class Tour:
         idol, iset = e.peek('g_has_idol'), e.peek('g_idol_set')
         if not idol and e.peek('g_idol_room') != 255: t.append(('jar', e.peek('g_idol_room')))
         if idol and not iset: t.append(('altar', e.peek('g_altar_room')))
+        # the reviewer's sights (the owner's, 2026-12-18): the three maidens in
+        # the dark (the first met, the crown), the sword's bones, the tablet,
+        # the storeroom, the honey's use, the pool
+        if not e.peek('g_has_crown'):
+            freed = e.peek('g_cap_freed')
+            for k, r in enumerate(e.peek('g_cap_room', 3)):
+                if not freed & (1 << k): t.append(('maiden', r))
+        if not e.peek('g_duel_sword') and e.peek('g_sword_room') != 255: t.append(('sword', e.peek('g_sword_room')))
+        if self.honey:
+            if not e.peek('g_has_tablet'): t.append(('tablet', e.peek('g_tab_room')))
+            elif not (e.peek('g_has_honey') or e.peek('g_threaded') or e.peek('g_has_torch')): t.append(('store', e.peek('g_store_room')))
+            elif e.peek('g_has_honey'): t.append((self.honey, e.peek('g_hecate_room' if self.honey == 'hecate' else 'g_shell_room')))
+        if self.pool and not e.peek('g_ring_set'): t.append(('pool', e.peek('g_pool_room')))
         if self.trap:
             for r in range(NR):                 # (the false levers: 0x40 and 0x80 alone, bits NLOCKS and NLOCKS + 1)
                 if p.gate[r] in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS): t.append(('trap', r))   # (one shown: a life each)
@@ -487,6 +515,41 @@ class Tour:
                         if p.scene() == 'Bones': break
                     if p.scene() == 'Bones':
                         log(f'  the bones, room {r}'); closeup('bones')
+        # a maiden in the dark (the first met gives the crown): walked up to
+        if r in e.peek('g_cap_room', 3) and ('maiden', r) not in self.seen:
+            self.seen.add(('maiden', r))
+            p.walk_to_cell(r, (3, 4)); p.go_to(52, 60, r, tol=2)
+            for _ in range(10):
+                e.run(3, '7')
+                if p.scene() in ('Maiden', 'Youth'): break
+            if p.scene() in ('Maiden', 'Youth'):
+                log(f'  a maiden in the dark, room {r}: crown {e.peek("g_has_crown")}'); closeup('maiden')
+        # the scribe's tablet, in the room's middle
+        if self.honey and r == e.peek('g_tab_room') and not e.peek('g_has_tablet'):
+            self.seen.add(('tablet', r))
+            if p.walk_to_cell(r, (3, 3)) and e.peek('g_has_tablet'):
+                log(f'  the tablet, room {r}: the seal of jar {e.peek("g_honey_k")}'); did.append('tablet')
+        # the storeroom: the jar under the tablet's seal, SPACE
+        if self.honey and r == e.peek('g_store_room') and e.peek('g_has_tablet') and not (e.peek('g_has_honey') or e.peek('g_threaded') or e.peek('g_has_torch')):
+            self.seen.add(('store', r))
+            if self.beside_xy(r, (1, 2, 4, 5)[e.peek('g_honey_k')], 1) and e.peek('g_has_honey'):
+                log(f'  the honey, room {r}'); did.append('store')
+        # the honey's use: Hecate's lamp (her close-up), or Daedalus's shell
+        if self.honey == 'hecate' and r == e.peek('g_hecate_room') and e.peek('g_has_honey'):
+            self.seen.add(('hecate', r))
+            if self.beside_xy(r, 2, 2) and p.scene() == 'Hecate':
+                log(f'  the honey to Hecate, room {r}: her torch'); closeup('hecate')
+        if self.honey == 'shell' and r == e.peek('g_shell_room') and e.peek('g_has_honey'):
+            self.seen.add(('shell', r))
+            if self.beside_xy(r, 2, 2) and e.peek('g_threaded'):
+                log(f'  the shell threaded, room {r}: spool {e.peek("g_spool")}'); did.append('shell')
+        # the pool: the dive, the ring, back up; the ring on Poseidon's altar
+        if self.pool and r == e.peek('g_pool_room') and not e.peek('g_ring_set'):
+            self.seen.add(('pool', r))
+            if not e.peek('g_has_ring'): self.dive(r)
+            if e.peek('g_has_ring') and not e.peek('g_diving') and p.scene() == 'Play':
+                if self.beside_xy(r, 1, 1) and p.scene() == 'Poseidon':
+                    log(f'  the ring on the altar, room {r}: Poseidon\'s map'); closeup('poseidon')
         # a stumble onto spikes (once): a life lost, back where he came in
         if self.stumble and r != ENTRANCE:
             rb = e.peek('zi_rbuf', 98)
@@ -502,8 +565,9 @@ class Tour:
                         if not e.peek('g_dying'): break
                     p.settle(); p.maze()
                     log(f'    lives {e.peek("g_lives")}')
-                    self.stumble = False
+                    self.stumble -= 1       # (True: once; a death's recording: its count)
                     did.append('spikes')
+                    if self.p.scene() != 'Play': return did
                     break
         # the false lever: Daedalus's trap, a life
         if self.trap and g in (0x40, 0x80) and not e.peek('g_pulled') & (3 << NLOCKS):
@@ -521,14 +585,88 @@ class Tour:
         e, p = self.e, self.p
         cx, cy = e.peek(xs), e.peek(ys)
         if cx == 255: return False
+        # (facing it: SPACE acts on what he faces, the owner's)
+        return self.beside_xy(r, cx, cy)
+
+    def beside_xy(self, r, cx, cy):
+        """beside the block at (cx, cy) (a jar, a lamp, an altar, the shell):
+        walked to a free cell next to it, against it, SPACE"""
+        e, p = self.e, self.p
         kind = p.floor()
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        for dx, dy in ((0, 1), (1, 0), (-1, 0), (0, -1)):
             c = (cx + dx, cy + dy)
             if kind.get(c) == 'floor' and p.walk_to_cell(r, c):
-                e.run(4, 'SPACE'); e.run(4, '-')
-                if p.scene() != 'Play' or e.peek(xs) == 255 or True:
-                    return True
+                e.run(10, KEY[(-dx, -dy)]); e.run(2, '-')
+                e.run(4, 'SPACE'); e.run(6, '-')
+                return True
         return False
+
+    def dive(self, r):
+        """into the pool from its south side; on the drowned hall's floor to
+        the ring's section and cell; back to the first section, SPACE held
+        up to the surface"""
+        e, p = self.e, self.p
+        if not p.walk_to_cell(r, (3, 5)): return False
+        for _ in range(40):
+            e.run(2, '7')
+            if e.peek('g_diving'): break
+        if not e.peek('g_diving'): return False
+        if self.drown:
+            # (a death's recording: still under water till the air is gone,
+            # cast up, in again, till the last life is the water's)
+            while True:
+                log(f'  under water, room {r}: lives {e.peek("g_lives")}, air {e.peek("g_air")}')
+                for _ in range(400):
+                    e.run(10, '-')
+                    if not e.peek('g_diving') or p.scene() != 'Play': break
+                if p.scene() != 'Play': return True
+                p.settle()
+                if not p.walk_to_cell(r, (3, 5)): return False
+                for _ in range(40):
+                    e.run(2, '7')
+                    if e.peek('g_diving'): break
+                if not e.peek('g_diving'): return False
+        rs, rx, ry = e.peek('g_ring_sec'), e.peek('g_ring_x'), e.peek('g_ring_y')
+        log(f'  into the pool, room {r}: the ring in section {rs} at ({rx},{ry}), air {e.peek("g_air")}')
+        for _ in range(40):                     # (down to the floor)
+            e.run(4, '-')
+            if p.hero()[3] == 0: break
+        if self.swim_to(rs):
+            p.walk_to_cell(r, (rx, ry))
+            for _ in range(6):
+                if e.peek('g_has_ring'): break
+                e.run(4, '-')
+        log(f'    the ring {"taken" if e.peek("g_has_ring") else "not reached"}, air {e.peek("g_air")}')
+        self.swim_to(0)
+        for _ in range(120):                    # (up: SPACE held)
+            e.run(4, 'SPACE')
+            if not e.peek('g_diving'): break
+        e.run(4, '-')
+        p.settle()
+        log(f'    out of the water: lives {e.peek("g_lives")}')
+        return True
+
+    def swim_to(self, s):
+        """the drowned hall's sections (2 x 2): along its floor to the veil
+        with section s behind it, through"""
+        e, p = self.e, self.p
+        r = e.peek('g_room')
+        for _ in range(4):
+            sec = e.peek('g_sec')
+            if sec == s or not e.peek('g_diving'): return sec == s
+            dx = (s & 1) - (sec & 1)
+            if dx: cells, key = ([(5, 3), (5, 2), (5, 4), (5, 1), (5, 5)] if dx > 0 else [(1, 3), (1, 2), (1, 4), (1, 1), (1, 5)]), ('8' if dx > 0 else '5')
+            else:
+                dy = (s >> 1) - (sec >> 1)
+                cells, key = ([(3, 5), (2, 5), (4, 5), (1, 5), (5, 5)] if dy > 0 else [(3, 1), (2, 1), (4, 1), (1, 1), (5, 1)]), ('6' if dy > 0 else '7')
+            kind = p.floor()
+            for c in cells:
+                if kind.get(c) == 'floor' and p.walk_to_cell(r, c): break
+            for _ in range(60):
+                e.run(3, key)
+                if e.peek('g_sec') != sec: break
+            e.run(10, '-')
+        return e.peek('g_sec') == s
 
     def labrys(self, r):
         """beside the larnax, a jump onto it: taken in the air over it"""
@@ -600,17 +738,35 @@ class Tour:
             if target is None:
                 # the nearest sight whose thread still lets him reach the lair
                 best = None
-                for kind, tr in self.targets():
-                    if tr == r or self.tried.get((kind, tr), 0) >= 2: continue
-                    d, n = p.route(r, tr)
-                    if d is None: continue
-                    _, back = p.route(tr, p.lair)
-                    if back is None: continue
-                    if n + back + 1 <= p.spool and (best is None or (n, len(d)) < (best[1], len(best[2]))):
-                        best = (tr, n, d, kind)
+                # (the reviewer's sights first, while the thread allows: the
+                # new ones would otherwise come last, past what it can pay)
+                # (a review's: its sights in its order, each the nearest of
+                # its kind; then only the axes and Hermes's (strength for the
+                # duel, speed for the escape): a shorter thread back)
+                review = self.honey or self.pool
+                tiers = [(k,) for k in (('maiden', 'tablet', 'store', 'shell', 'sword', 'pool') if self.pool else ('maiden', 'sword', 'tablet', 'store', 'hecate'))] + [('labrys', 'jar', 'altar')] if review else [None]
+                if self.drown: tiers = [('pool',)]
+                for tier in tiers:
+                    for kind, tr in self.targets():
+                        if tier and kind not in tier: continue
+                        if tr == r or self.tried.get((kind, tr), 0) >= 2: continue
+                        d, n = p.route(r, tr)
+                        if d is None: continue
+                        _, back = p.route(tr, p.lair)
+                        if back is None: continue
+                        # (a review's own sights: thread enough to get there; the
+                        # lair reached past its end if need be, as the game lets)
+                        cost = n + 1 if review and kind in REVIEW else n + back + 1
+                        if cost <= p.spool and (best is None or (n, len(d)) < (best[1], len(best[2]))):
+                            best = (tr, n, d, kind)
+                    if best: break
                 if best:
                     target = best[:3]
-                    self.tried[(best[3], best[0])] = self.tried.get((best[3], best[0]), 0) + 1
+                    # (a try counted when set out for, not at each room on
+                    # the way: two rooms on, a far sight was given up)
+                    if self.going != (best[3], best[0]):
+                        self.going = (best[3], best[0])
+                        self.tried[self.going] = self.tried.get(self.going, 0) + 1
                     log(f'room {r}: to see {best[3]} in room {best[0]} ({best[1]} new, spool {p.spool})')
                 else:
                     d, n = p.route(r, p.lair)

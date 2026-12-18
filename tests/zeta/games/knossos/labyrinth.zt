@@ -44,13 +44,13 @@ const UNSEEN = 255                          # a distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 34                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 35                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 5
-const GATE_HIL = 40                         # blocks.txt's gates: the upper course, the lower, on the
-const GATE_LOL = 41                         # left faces (the north wall, a south doorway), the right
-const GATE_HIR = 42                         # (the west wall, an east doorway)
-const GATE_LOR = 43
-const SIGN_N = 44                           # the signs (painted by the game): the north wall's, the west's
+const GATE_HIL = 41                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 42                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 43                         # (the west wall, an east doorway)
+const GATE_LOR = 44
+const SIGN_N = 45                           # the signs (painted by the game): the north wall's, the west's
 const VEIL_X = 27                           # blocks.txt's veils of water (art/water.py): the drowned hall's sides, thin planes through the middle of their cells, along x (north, south)
 const VEIL_Y = 28                           # along y (west, east)
 const VEIL_NW = 29                          # the corners: two half planes meeting in the middle
@@ -58,10 +58,11 @@ const VEIL_NE = 30
 const VEIL_SW = 31
 const VEIL_SE = 32
 const SHELL = 33                            # Daedalus's shell on its stand (art/stores.py)
-const SEAL_F = 50                           # the storeroom's seals, painted on its north wall above its jars (50 to 53)
+const ALTAR_SEA = 34                        # Poseidon's altar in the pool room (art/stores.py: Hermes's, no wings, a trident cut in it)
+const SEAL_F = 51                           # the storeroom's seals, painted on its north wall above its jars (51 to 54)
 const DANCE_T = 23                          # blocks.txt's dancing floor (art/dance.py): its tiles, labrys, horns, dagger, hoof
-const DANCE_F = 46                          # its dancers, the same marks painted on the north wall
-const SIGN_W = 45
+const DANCE_F = 47                          # its dancers, the same marks painted on the north wall
+const SIGN_W = 46
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
@@ -107,7 +108,7 @@ var scroll_room: u8[4]                      # each scroll's room
 const CAPTIVES = 13                         # the thirteen (mynos-4zav.67): 6 youths, 7 maidens
 const MAIDENS: u16 = 0x0557                 # the maidens among them, a bit each (the first three, then every other)
 var cap_room: u8[13]                        # each captive's room
-var crown_k: u8 = 0                         # the one of the first three with Ariadne's crown
+var crown_k: u8 = 255                       # the one of the first three with Ariadne's crown: the first of them met (the owner's; 255 none yet)
 # Ariadne's dancing floor (mynos-4zav.68, the owner's): the middle gate's
 # lever room has no lever, but four marked tiles (cells 2 and 4 across and
 # down: DANCE_T + 0 to 3) and four painted panels on its north wall (the
@@ -119,10 +120,12 @@ const DANCE_K = 1
 # sections of a drowned hall (3 across, 2 down), the ring in one of them
 # (not the first), on a column in one of the cells off the middle cross
 var pool_room: u8 = 255
-# the HUD's tablet and honey (art/stores.py: a tile each) at 238-242: in
+# the HUD's tablet, honey and sword (art/stores.py: a tile each) at 238-243: in
 # the labyrinth, between the crown's (232-237) and the caduceus's (244-255),
 # all over the duel's vase (unused there; the duel loads its own)
-tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey" palette {'Y': light_yellow, 'R': light_red} at 238
+tiles seals = txt "knossos/seals.txt" names "s0 s1 s2 s3 honey sword" palette {'Y': light_yellow, 'D': red, 'C': cyan} at 238   # (the tablets dark red clay, their seals cyan: the owner's)
+var sword_room: u8 = 255                    # a hero's bones with a sword under them (mynos-4zav.72)
+var hecate_room: u8 = 255                   # a crossroads (three doors): Hecate's lamp
 var store_room: u8 = 255                    # the storeroom (mynos-4zav.71): its four sealed jars
 var tab_room: u8 = 255                      # the scribe's tablet's room: its seal the honey's jar's
 var shell_room: u8 = 255                    # Daedalus's shell's
@@ -157,6 +160,8 @@ proc labyrinth() bank 0:
     store_room = 255
     tab_room = 255
     shell_room = 255
+    sword_room = 255
+    hecate_room = 255
     base = maze_seed
     if base == 0: base = ticks
     seed(base)
@@ -339,14 +344,16 @@ proc labyrinth() bank 0:
                     best = r
         cap_room[k] = best
         nearest(best)
-    crown_k = u8(base % 3)                  # (the seed's: furnish seeds rand by room)
+    crown_k = 255                           # (none till one of the three is met)
     # the pool, then the storeroom, the tablet's room, the shell's: each
     # the room farthest from all chosen so far, a plain one (far_room);
     # the ring's section and cell, the honey's jar, the seed's
-    pool_room = far_room()
-    store_room = far_room()
-    tab_room = far_room()
-    shell_room = far_room()
+    pool_room = far_room(false)
+    store_room = far_room(false)
+    tab_room = far_room(false)
+    shell_room = far_room(false)
+    sword_room = far_room(false)
+    hecate_room = far_room(true)
     honey_k = u8((base >> 12) & 3)
     # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
     # the owner's: the ring in any but the first, on any cell of its floor)
@@ -575,12 +582,14 @@ proc plain(a: u8) -> u8 bank 0:
 
 # md[] kept: room m chosen
 # the room farthest from all chosen so far, a plain one (no gate, lever,
-# fresco, altar, jar with the idol): chosen (nearest)
-proc far_room() -> u8 bank 0:
+# fresco, altar, jar with the idol; cross: a crossroads, three doors):
+# chosen (nearest)
+const CNT4: rom u8[] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] bank 0
+proc far_room(cross: bool) -> u8 bank 0:
     let best: u8 = 255
     let pb: u8 = 0
     for r in 0 .. NR:
-        if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= pb and gate_of[r] == 0 and not has_fresco(r) and r != altar_room and r != idol_room:
+        if r != ENTRANCE and r != lair and md[r] > 0 and md[r] >= pb and gate_of[r] == 0 and not has_fresco(r) and r != altar_room and r != idol_room and (not cross or CNT4[doors(r)] == 3):
             pb = md[r]
             best = r
     if best != 255: nearest(best)
@@ -708,12 +717,20 @@ proc furnish(r: u8, put: bool) bank 0:
     if r == shell_room:
         if put: palace.set(2, 2, 0, SHELL)
         return
+    # a hero's bones, the sword under them (mynos-4zav.72); Hecate's lamp
+    # where three ways meet: each alone in its room
+    if r == sword_room:
+        if put: palace.set(2, 2, 0, SKELETON)
+        return
+    if r == hecate_room:
+        if put: palace.set(2, 2, 0, LAMP)
+        return
     if r == pool_room:
         if put:
             for y in 2 .. 5:
                 for x in 2 .. 5:
                     if x != y or x == 3: palace.set(x, y, 0, 0)
-            palace.set(PALT, PALT, 0, ALTAR)        # (the owner's: an altar, the ring to be set on it)
+            palace.set(PALT, PALT, 0, ALTAR_SEA)    # (the owner's: an altar, the ring to be set on it; Poseidon's, a trident on it)
         return
     # the dancing floor: its four tiles, its four dancers on the north wall
     # beside its doorway, nothing else (no larnax, jar or hazard)

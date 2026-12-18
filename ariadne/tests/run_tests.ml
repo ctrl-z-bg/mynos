@@ -322,6 +322,48 @@ let sources () =
          | None, None -> () | _ -> same := false) doc;
      check "style: a flex item rechecked, blockified as kept: its subtree not restyled" (!same && computed < 5)
    | None -> check "style: a flex item rechecked: not all" false);
+  (* a style attribute changed: below its element, an element whose style
+     comes out the same keeps its subtree's (mynos-ilyv: Gmail's ~90 a
+     Compose, their 3,000-4,700 descendants made again, 98% the same);
+     each as a whole restyle makes it: an inherited value changed, one an
+     element inherits by "inherit", a class changed with it, a rule that
+     reads the style attribute *)
+  (let html = {|<div id=r><p class=k><i class=k>c</i></p><section><p>a<b>b</b></p><p class=k><i class=k>c</i></p></section><ul><li>d</li><li>e</li></ul></div>|} in
+   let run name sheet steps =
+     let doc = Html.parse html in
+     let css = Style.number (Style.parse_sheet_unnumbered sheet) in
+     let t = Dom_api.create doc in
+     let call op args = Dom_api.call t op args in
+     let d = List.hd (call "document" []) in
+     let r = List.hd (call "byId" [ d; "r" ]) in
+     let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+     ignore (Dom_api.take_dirt t);
+     List.iter (fun (what, most) ->
+         List.iter (fun (k, v) -> ignore (call "setAttr" [ r; k; v ])) what;
+         match Dom_api.take_dirt t with
+         | Some (roots, checks, changes) ->
+           let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~own:(Dom_api.taken_own t) ~width:800 ~height:600 [ css ] doc in
+           let computed = snd !Style.last_counts in
+           let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+           let same = ref true in
+           Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
+               | Some a, Some b -> if not (Style.equal a b) then same := false
+               | None, None -> () | _ -> same := false) doc;
+           check (Printf.sprintf "style: a style attribute changed, %s: as a whole restyle (%d made, at most %d)"
+                    name computed most) (!same && computed <= most);
+           st := s1
+         | None -> check ("style: a style attribute changed, " ^ name ^ ": not all") false) steps in
+   let sheet = "p{padding:1px} .k{margin-left:inherit} li{color:green} .on p{padding:2px}" in
+   run "its own values" sheet
+     [ ([ ("style", "margin-top:5px") ], 2); ([ ("style", "margin-top:6px;width:50%") ], 2); ([ ("style", "opacity:0.5") ], 20) ];
+   run "an inherited value" sheet [ ([ ("style", "color:red") ], 20) ];
+   run "one inherited by inherit" sheet [ ([ ("style", "margin-left:9px") ], 20) ];
+   run "a class with it" sheet [ ([ ("style", "margin-top:5px"); ("class", "on") ], 20) ];
+   run "a rule reads it below" ("div[style*=top] p{padding:3px} " ^ sheet)
+     [ ([ ("style", "margin-top:5px") ], 20); ([ ("style", "margin-bottom:5px") ], 20) ];
+   run "a rule reads it, any element below" ("[style*=top] > *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ];
+   run "a rule reads it, its own" ("[style*=top]{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 2) ];
+   run "a rule reads it, a sibling" ("[style*=top] + *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ]);
   (* children appended one by one to a parent whose children are rechecked
      already (from the second on, each itself alone: 10000 appended to one
      parent walked all its children each time, mynos-t0dw), one moved within

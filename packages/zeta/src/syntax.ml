@@ -1244,6 +1244,7 @@ let rec decl ?(at = 0) src =
         match peek st with
         | None -> keep, List.rev acc
         | Some (TName "keep") -> advance st; options true acc
+        | Some (TName "cells") -> advance st; options keep (("cells", None) :: acc)
         | Some (TName w) -> advance st; let e = expr st in options keep ((w, Some e) :: acc)
         | Some t -> err no "%s is not expected here" (show t) in
       let keep, sopts = options false [] in
