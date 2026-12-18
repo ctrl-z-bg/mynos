@@ -33,10 +33,27 @@ typedef uint16_t u_int16_t;
 typedef uint32_t u_int32_t;
 typedef uint16_t __le16;
 typedef uint32_t __le32;
+typedef uint16_t __be16;
+typedef uint32_t __be32;
+typedef uint64_t __be64;
+typedef uint32_t dma_addr_t;   /* (the AR9003's DMA: 32-bit) */
+
+/* (mac80211's) */
+enum rate_info_bw {
+  RATE_INFO_BW_20 = 0,
+  RATE_INFO_BW_5,
+  RATE_INFO_BW_10,
+  RATE_INFO_BW_40,
+  RATE_INFO_BW_80,
+  RATE_INFO_BW_160,
+};
 
 #define __packed        __attribute__((__packed__))
 #define __aligned(n)    __attribute__((__aligned__(n)))
 #define unlikely(x)     (x)
+#define WRITE_ONCE(x, v) (*(volatile __typeof__(x) *)&(x) = (v))
+#define READ_ONCE(x)     (*(const volatile __typeof__(x) *)&(x))
+#define fallthrough      __attribute__((__fallthrough__))
 #define BIT(n)          (1UL << (n))
 #define ARRAY_SIZE(a)   (sizeof (a) / sizeof (a)[0])
 #define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))

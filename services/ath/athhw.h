@@ -74,6 +74,9 @@ struct ath_hw;
 #define SUB_NUM_CTL_MODES_AT_2G_40 3
 
 #define FREQ2FBIN(x, y)		(u8)((y) ? ((x) - 2300) : (((x) - 4800) / 5))
+#define CTL_EDGE_TPOWER(_ctl) ((_ctl) & 0x3f)
+#define CTL_EDGE_FLAGS(_ctl) (((_ctl) >> 6) & 0x03)
+
 #define FBIN2FREQ(x, y)		((y) ? (2300 + x) : (4800 + 5 * x))
 
 #define AR5416_BCHAN_UNUSED          0xFF
@@ -174,10 +177,12 @@ enum ctl_group {
 #define	AR_SUBVENDOR_ID_NOG	0x0e11
 #define AR_SUBVENDOR_ID_NEW_A	0x7065
 #define AR5416_MAGIC		0x19641014
+#define ATHEROS_VENDOR_ID	0x168c	/* (../ath.h's) */
 
 #define ATH9K_HW_RX_HP_QDEPTH	16
 #define ATH9K_HW_RX_LP_QDEPTH	128
 
+#define MAX_RATE_POWER              63
 #define MAX_COMBINED_POWER          254 /* 128 dBm, chosen to fit in u8 */
 #define AH_WAIT_TIMEOUT             100000 /* (us) */
 #define AH_TIME_QUANTUM             10
@@ -441,129 +446,13 @@ enum nl80211_iftype {
 	NL80211_IFTYPE_OCB,
 };
 
-/* ---- mac.h's: the receive status, the receive filter ---- */
-
-#define	ATH9K_NUM_TX_QUEUES 10
-
-struct ath_rx_status {
-	u32 rs_tstamp;
-	u16 rs_datalen;
-	u8 rs_status;
-	u8 rs_phyerr;
-	int8_t rs_rssi;
-	u8 rs_keyix;
-	u8 rs_rate;
-	u8 rs_antenna;
-	u8 rs_more;
-	int8_t rs_rssi_ctl[3];
-	int8_t rs_rssi_ext[3];
-	u8 rs_isaggr;
-	u8 rs_firstaggr;
-	u8 rs_moreaggr;
-	u8 rs_num_delims;
-	u8 rs_flags;
-	bool is_mybeacon;
-	u32 evm0;
-	u32 evm1;
-	u32 evm2;
-	u32 evm3;
-	u32 evm4;
-	u16 enc_flags;
-	int bw;
-};
-
-#define ATH9K_RXERR_CRC           0x01
-#define ATH9K_RXERR_PHY           0x02
-#define ATH9K_RXERR_FIFO          0x04
-#define ATH9K_RXERR_DECRYPT       0x08
-#define ATH9K_RXERR_MIC           0x10
-#define ATH9K_RXERR_KEYMISS       0x20
-#define ATH9K_RXERR_CORRUPT_DESC  0x40
-
-#define ATH9K_RX_MORE             0x01
-#define ATH9K_RX_MORE_AGGR        0x02
-#define ATH9K_RX_GI               0x04
-#define ATH9K_RX_2040             0x08
-#define ATH9K_RX_DELIM_CRC_PRE    0x10
-#define ATH9K_RX_DELIM_CRC_POST   0x20
-#define ATH9K_RX_DECRYPT_BUSY     0x40
-
-#define ATH9K_RXKEYIX_INVALID	((u8)-1)
-
-#define ATH9K_PHYERR_OFDM_RESTART 23
+/* ---- mac.h's: the descriptors, the queues, the receive status ---- */
 
 /* (mac80211's) */
-#define RATE_INFO_BW_20 0
-#define RATE_INFO_BW_40 1
 #define RX_ENC_FLAG_SHORT_GI 4
 #define RX_ENC_FLAG_STBC_SHIFT 4
 
-#define AR_RxRSSIAnt00      0x000000ff
-#define AR_RxRSSIAnt00_S    0
-#define AR_RxRSSIAnt01      0x0000ff00
-#define AR_RxRSSIAnt01_S    8
-#define AR_RxRSSIAnt02      0x00ff0000
-#define AR_RxRSSIAnt02_S    16
-#define AR_RxRate           0xff000000
-#define AR_RxRate_S         24
-
-#define AR_DataLen          0x00000fff
-#define AR_RxMore           0x00001000
-
-#define AR_GI               0x00000001
-#define AR_2040             0x00000002
-#define AR_STBC             0x00000008 /* on ar9280 and later */
-#define AR_RxAntenna	    0xffffff00
-#define AR_RxAntenna_S	    8
-
-#define AR_RxRSSIAnt10            0x000000ff
-#define AR_RxRSSIAnt10_S          0
-#define AR_RxRSSIAnt11            0x0000ff00
-#define AR_RxRSSIAnt11_S          8
-#define AR_RxRSSIAnt12            0x00ff0000
-#define AR_RxRSSIAnt12_S          16
-#define AR_RxRSSICombined         0xff000000
-#define AR_RxRSSICombined_S       24
-
-#define AR_RxDone           0x00000001
-#define AR_RxFrameOK        0x00000002
-#define AR_CRCErr           0x00000004
-#define AR_DecryptCRCErr    0x00000008
-#define AR_PHYErr           0x00000010
-#define AR_MichaelErr       0x00000020
-#define AR_PreDelimCRCErr   0x00000040
-#define AR_RxKeyIdxValid    0x00000100
-#define AR_KeyIdx           0x0000fe00
-#define AR_KeyIdx_S         9
-#define AR_PHYErrCode       0x0000ff00
-#define AR_PHYErrCode_S     8
-#define AR_RxMoreAggr       0x00010000
-#define AR_RxAggr           0x00020000
-#define AR_PostDelimCRCErr  0x00040000
-#define AR_RxFirstAggr      0x20000000
-#define AR_DecryptBusyErr   0x40000000
-#define AR_KeyMiss          0x80000000
-
-enum ath9k_rx_filter {
-	ATH9K_RX_FILTER_UCAST = 0x00000001,
-	ATH9K_RX_FILTER_MCAST = 0x00000002,
-	ATH9K_RX_FILTER_BCAST = 0x00000004,
-	ATH9K_RX_FILTER_CONTROL = 0x00000008,
-	ATH9K_RX_FILTER_BEACON = 0x00000010,
-	ATH9K_RX_FILTER_PROM = 0x00000020,
-	ATH9K_RX_FILTER_PROBEREQ = 0x00000080,
-	ATH9K_RX_FILTER_PHYERR = 0x00000100,
-	ATH9K_RX_FILTER_MYBEACON = 0x00000200,
-	ATH9K_RX_FILTER_COMP_BAR = 0x00000400,
-	ATH9K_RX_FILTER_COMP_BA = 0x00000800,
-	ATH9K_RX_FILTER_UNCOMP_BA_BAR = 0x00001000,
-	ATH9K_RX_FILTER_PSPOLL = 0x00004000,
-	ATH9K_RX_FILTER_PHYRADAR = 0x00002000,
-	ATH9K_RX_FILTER_MCAST_BCAST_ALL = 0x00008000,
-	ATH9K_RX_FILTER_CONTROL_WRAPPER = 0x00080000,
-	ATH9K_RX_FILTER_4ADDRESS = 0x00100000,
-};
-
+#include "mac.h"
 #include "ar9003_mac.h"
 
 /* ---- ath.h's struct ath_common and ath_regulatory: what athd keeps ---- */
@@ -636,6 +525,9 @@ struct ath_hw {
 	bool is_clk_25mhz;
 	bool tpc_enabled;
 	bool paprd_table_write_done;
+	u32 paprd_target_power;
+	u32 paprd_ratemask;
+	u32 paprd_ratemask_ht40;
 	enum ath9k_power_mode power_mode;
 	enum nl80211_iftype opmode;
 
@@ -664,6 +556,21 @@ struct ath_hw {
 		bool enabled;
 		int ackto;
 	} dynack;
+
+	struct ath9k_tx_queue_info txq[ATH9K_NUM_TX_QUEUES];
+	u32 txok_interrupt_mask;
+	u32 txerr_interrupt_mask;
+	u32 txdesc_interrupt_mask;
+	u32 txeol_interrupt_mask;
+	u32 txurn_interrupt_mask;
+	u32 intr_txqs;
+	u8 tx_trig_level;
+
+	struct ar9003_txs *ts_ring;
+	u32 ts_paddr_start;
+	u32 ts_paddr_end;
+	u16 ts_tail;
+	u16 ts_size;
 
 	u32 nf_regs[6];
 	u8 enabled_cals;
@@ -756,6 +663,17 @@ void ath9k_hw_write_array(struct ath_hw *ah, const struct ar5416IniArray *array,
 			  int column, unsigned int *writecnt);
 void ath9k_hw_synth_delay(struct ath_hw *ah, struct ath9k_channel *chan,
 			  int hw_delay);
+#define IS_HT_RATE(rate)   (rate & 0x80)
+#define IS_CCK_RATE(rate)  ((rate >= 0x18) && (rate <= 0x1e))
+#define IS_OFDM_RATE(rate) ((rate >= 0x8) && (rate <= 0xf))
+enum {
+       WLAN_RC_PHY_OFDM,
+       WLAN_RC_PHY_CCK,
+};
+u16 ath9k_hw_computetxtime(struct ath_hw *ah,
+			   u8 phy, int kbps,
+			   u32 frameLen, u16 rateix,
+			   bool shortPreamble);
 void ath9k_hw_get_channel_centers(struct ath_hw *ah,
 				  struct ath9k_channel *chan,
 				  struct chan_centers *centers);
@@ -883,6 +801,11 @@ void ath9k_hw_abortpcurecv(struct ath_hw *ah);
 bool ath9k_hw_stopdmarecv(struct ath_hw *ah, bool *reset);
 bool ath9k_hw_setrxabort(struct ath_hw *ah, bool set);
 void ath9k_hw_kill_interrupts(struct ath_hw *ah);
+void ar9003_set_txdesc(struct ath_hw *ah, void *ds, struct ath_tx_info *i);
+void ar9003_hw_set_desc_link(void *ds, u32 ds_link);
+int ar9003_hw_proc_txdesc(struct ath_hw *ah, void *ds, struct ath_tx_status *ts);
+#define ath9k_hw_set_txdesc(ah, ds, i)		ar9003_set_txdesc(ah, ds, i)
+#define ath9k_hw_txprocdesc(ah, ds, ts)		ar9003_hw_proc_txdesc(ah, ds, ts)
 u32 ath9k_hw_numtxpending(struct ath_hw *ah, u32 q);
 
 #endif

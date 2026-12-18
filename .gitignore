@@ -91,6 +91,7 @@ services/pistat/pistatd
 services/wifi/wifid
 services/wifi/mbedtls/
 services/iwm/mbedtls/
+services/ath/mbedtls/
 system/usbd
 system/uaudiod
 system/uvcd

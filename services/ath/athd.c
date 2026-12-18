@@ -38,7 +38,7 @@
  * MAC without firmware: the host programs the MAC, the baseband and the
  * radio through the registers of BAR0. Polled: no interrupt (INTx off).
  *
- * So far (stages 1 and 2 of mynos-u03m):
+ * So far (stages 1 to 3 of mynos-u03m):
  *   1. the card on PCI: brought to D0, its memory and bus mastering on,
  *      BAR0 mapped;
  *   2. the chip's revision (AR_SREV: macVersion, macRev), its power-on
@@ -54,13 +54,24 @@
  *      side (EDMA's two FIFOs of DMA buffers, their status polled, the
  *      filter for beacons); a passive scan of channels 1 to 13, 200 ms
  *      each, by the fast channel change: each network's BSSID, SSID,
- *      channel, signal and security; wifi/1 served as iwmd and wifid
- *      serve it (wifi scan, the Wi-Fi window), joining refused. Asleep
- *      between scans. Nothing is ever sent: no TX queue is set up.
+ *      channel, signal and security. Asleep between scans;
+ *   5. (stage 3) transmitting: one EDMA queue (best effort), its
+ *      descriptors and TX status ring polled, legacy rates (management
+ *      at the network's lowest basic one, data from 24 Mb/s, stepped down
+ *      after failures and up after successes), the EEPROM's target
+ *      powers within the world SKU's 20 dBm and its CTL limits; joining
+ *      as iwmd does on the host: a probe request, open authentication,
+ *      association (with the RSN element), WPA2-PSK's 4-way handshake
+ *      (../wifi/wpa.c), CCMP on the host (../iwm/ccmp.c; the chip's key
+ *      cache stays empty); netd's frames over wifi/1 (wifi, wifirx,
+ *      wifictl, as iwmd and wifid serve them: wifi scan, wifi connect,
+ *      the Wi-Fi window), /etc/secrets/wifi.env's network joined at
+ *      boot; the link watched (its beacons, deauthentication, the RF
+ *      kill switch), left with the chip asleep.
  * Each step logged ("athd: "), and into /var/hwinfo/<processor>/ath.txt
  * with the EEPROM's base header, Linux's debugging lines and the
  * registers after the reset. Without such a card it ends at once.
- * Next: transmitting, joining with WPA2 (stage 3).
+ * Next: the chip's key cache, HT rates, power save.
  */
 
 #include <stdio.h>
@@ -74,6 +85,8 @@
 #include <mynos_virtio.h>
 #include <mynos_wire.h>
 #include "athhw.h"
+#include "wpa.h"
+#include "ccmp.h"
 
 /* ---- the log ---- */
 
@@ -488,6 +501,9 @@ static void ath9k_hw_init_defaults(struct ath_hw *ah)
 
   ah->slottime = 9;
   ah->globaltxtimeout = (u32) -1;
+  /* (ath9k_hw_init_config's: the TX FIFO's trigger levels) */
+  ah->config.max_txtrig_level = MAX_TX_FIFO_THRESHOLD;
+  ah->tx_trig_level = (AR_FTRIG_512B >> AR_FTRIG_S);
   ah->power_mode = ATH9K_PM_UNDEFINED;
 }
 
@@ -1179,11 +1195,12 @@ static int ath_init(struct ath_hw *ah)
 
 /* ---- stage 2: the channels ---- */
 
-/* 2.4 GHz's channels 1 to 13, HT20: the world SKU's (0x65), passive
-   only. Their power (mac80211's max_power, dBm) held modest: nothing is
-   sent in stage 2, the table is written for the reset alone */
+/* 2.4 GHz's channels 1 to 13, HT20: the world SKU's (0x65); scanned
+   passively, a probe request sent only to the network being joined.
+   Their power (mac80211's max_power for the world's domain, dBm) 20, as
+   ath9k has it; the EEPROM's target powers and its CTL limits below it */
 #define NCHAN 13
-#define CHAN_MAX_POWER 10
+#define CHAN_MAX_POWER 20
 
 static struct ieee80211_channel chans[NCHAN];
 static struct ath9k_channel ath_chans[NCHAN];
@@ -1377,14 +1394,17 @@ static bool ath_stoprecv(struct ath_hw *ah)
   return stopped && !reset;
 }
 
-/* ---- stage 2: the networks heard ---- */
+/* ---- the networks heard ---- */
 
 struct bss {
   uint8_t bssid[6];
   char ssid[33];
-  int channel, rssi, secured;                   /* secured: 0 open, 1 WEP or WPA1, 2 WPA2 (wifi/1's) */
+  int channel, rssi, secured, group;            /* secured: 0 open, 1 WEP or WPA1, 2 WPA2 (wifi/1's); group: RSN's cipher */
   char sec[24];                                 /* the security as said: WPA2-PSK, open, ... */
-  uint16_t bintval;
+  uint16_t bintval, cap;                        /* the beacon interval (TU), the capabilities */
+  uint8_t rates[16];                            /* (in 500 kb/s, 0x80 basic) */
+  int nrates, ht, wmm, psk;
+  uint8_t dtim_period;
   int beacons;
 };
 #define MAX_BSS 64
@@ -1393,6 +1413,23 @@ static int nbss;
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static int ch_frames[NCHAN + 1], ch_beacons[NCHAN + 1], ch_bad[NCHAN + 1], scan_ch;
 static int16_t ch_nf[NCHAN + 1];
+
+/* the link, joined or joining (as iwmd's) */
+enum { L_IDLE, L_AUTH, L_ASSOC, L_KEYS, L_RUN };
+static struct {
+  int state;
+  struct bss b;                                 /* the network, as its beacons told */
+  char ssid[33];
+  volatile int got_auth, got_assoc, got_probe, auth_status, assoc_status;
+  uint16_t aid;
+  int rsn, have_ptk, have_gtk, gtk_idx;
+  uint8_t tk[16], gtk[16];
+  uint64_t tx_pn;
+  int rssi, count;                              /* the AP's signal; connections so far */
+  int lost;                                     /* deauthenticated, disassociated, its beacons lost: why */
+  long long last_beacon;                        /* (now_us) */
+  int chan;                                     /* its channel's index in ath_chans */
+} lk;
 
 /* the AKM suites of an RSN or WPA element: PSK, 802.1X, SAE */
 static void akms(const uint8_t * v, int l, int at, const uint8_t * oui, int * psk, int * eap, int * sae)
@@ -1417,8 +1454,9 @@ static void akms(const uint8_t * v, int l, int at, const uint8_t * oui, int * ps
 static void rx_beacon(const uint8_t * f, int len, int rssi)
 {
   static const uint8_t rsn_oui[3] = { 0x00, 0x0f, 0xac }, wpa_oui[3] = { 0x00, 0x50, 0xf2 };
-  int at, i, ch = 0, privacy, rsn = 0, wpa = 0, psk = 0, eap = 0, sae = 0, secured;
+  int at, i, ch = 0, privacy, rsn = 0, wpa = 0, psk = 0, eap = 0, sae = 0, secured, group = 0, nr = 0, ht = 0, wmm = 0, dp = 0;
   char ssid[33] = "", sec[24];
+  uint8_t rates[16];
   if (len < 36) return;
   privacy = (f[34] & 0x10) != 0;               /* (the capability's privacy bit) */
   for (at = 36; at + 2 <= len && at + 2 + f[at + 1] <= len; at += 2 + f[at + 1]) {
@@ -1429,7 +1467,14 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
       for (k = 0; k < l; k++) named |= v[k] != 0;
       if (named) { memcpy(ssid, v, (size_t)l); ssid[l] = 0; }
     } else if (t == 3 && l == 1) ch = v[0];
-    else if (t == 48 && l >= 2) { rsn = 1; akms(v, l, 2, rsn_oui, &psk, &eap, &sae); }
+    else if ((t == 1 || t == 50) && l) { for (k = 0; k < l && nr < 16; k++) rates[nr++] = v[k]; }
+    else if (t == 5 && l >= 2) dp = v[1];
+    else if (t == 45 && l >= 26) ht = 1;
+    else if (t == 48 && l >= 2) {
+      rsn = 1;
+      if (l >= 6 && v[2] == 0x00 && v[3] == 0x0f && v[4] == 0xac) group = v[5];
+      akms(v, l, 2, rsn_oui, &psk, &eap, &sae);
+    } else if (t == 221 && l >= 7 && !memcmp(v, wpa_oui, 3) && v[3] == 2 && v[4] == 0) wmm = 1;
     else if (t == 221 && l >= 8 && !memcmp(v, wpa_oui, 3) && v[3] == 1) { wpa = 1; akms(v + 4, l - 4, 2, wpa_oui, &psk, &eap, &sae); }
   }
   if (rsn) {
@@ -1442,6 +1487,10 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
   for (i = 0; i < (int)strlen(ssid); i++) if ((unsigned char)ssid[i] < 32) ssid[i] = '?';
   if (!ch) ch = scan_ch;
   pthread_mutex_lock(&qlock);
+  if (lk.state != L_IDLE && !memcmp(f + 16, lk.b.bssid, 6)) {    /* (our access point's: alive) */
+    lk.last_beacon = now_us();
+    if (rssi > -256) lk.rssi = rssi;
+  }
   for (i = 0; i < nbss; i++) if (!memcmp(bsses[i].bssid, f + 16, 6)) break;
   if (i == nbss) {
     if (nbss == MAX_BSS) { pthread_mutex_unlock(&qlock); return; }
@@ -1456,28 +1505,47 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
     x->channel = ch;
     if (rssi > x->rssi) x->rssi = rssi;
     x->secured = secured;
+    x->group = group;
+    x->psk = psk;
     memcpy(x->sec, sec, sizeof sec);
     x->bintval = (uint16_t)(f[32] | f[33] << 8);
+    x->cap = (uint16_t)(f[34] | f[35] << 8);
+    if (nr) { memcpy(x->rates, rates, (size_t)nr); x->nrates = nr; }
+    x->ht = ht;
+    x->wmm = wmm;
+    if (dp) x->dtim_period = (uint8_t)dp;
     x->beacons++;
   }
   pthread_mutex_unlock(&qlock);
 }
 
+static void rx_join_mgmt(const uint8_t * f, int len);
+static void rx_data(const uint8_t * f, int len, int rssi);
+
 /* a received frame: its status checked (ath9k_rx_skb_preprocess's
-   errors), a beacon or a probe response taken; its signal in dBm as
-   ath9k_cmn_process_rssi has it, the noise floor plus the combined
-   RSSI */
+   errors; a key miss is no error: no key is in the chip's cache, CCMP
+   is the host's), its signal in dBm as ath9k_cmn_process_rssi has it
+   (the noise floor plus the combined RSSI); beacons and probe responses
+   kept, the link's management and data frames to it */
 static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const uint8_t * f)
 {
-  int len = rs->rs_datalen, sub;
+  int len = rs->rs_datalen, type, sub, rssi;
   ch_frames[scan_ch]++;
-  if (rs->rs_status || rs->rs_more || len < 24 || len > RX_BUFSIZE - ah->caps.rx_status_len) { ch_bad[scan_ch]++; return; }
-  len -= 4;                                     /* (the FCS) */
-  sub = f[0] & 0xfc;
-  if (sub == 0x80 || sub == 0x50) {
-    ch_beacons[scan_ch]++;
-    rx_beacon(f, len, rs->rs_rssi == ATH9K_RSSI_BAD ? -256 : ah->noise + rs->rs_rssi);
+  if ((rs->rs_status & ~ATH9K_RXERR_KEYMISS) || rs->rs_more || len < 24 || len > RX_BUFSIZE - ah->caps.rx_status_len) {
+    ch_bad[scan_ch]++;
+    return;
   }
+  len -= 4;                                     /* (the FCS) */
+  type = f[0] & 0x0c;
+  sub = f[0] & 0xf0;
+  rssi = rs->rs_rssi == ATH9K_RSSI_BAD ? -256 : ah->noise + rs->rs_rssi;
+  if (type == 0x08) rx_data(f, len, rssi);
+  else if (type != 0) return;
+  else if (sub == 0x80 || sub == 0x50) {
+    ch_beacons[scan_ch]++;
+    rx_beacon(f, len, rssi);
+    if (sub == 0x50 && lk.state != L_IDLE && !memcmp(f + 16, lk.b.bssid, 6)) lk.got_probe = 1;
+  } else rx_join_mgmt(f, len);
 }
 
 /* ath_edma_get_buffers, for both FIFOs (the high priority one first, as
@@ -1513,7 +1581,244 @@ static void rx_poll(struct ath_hw *ah)
     }
 }
 
-/* ---- stage 2: the scan ---- */
+/* ---- stage 3: transmitting (xmit.c's, for one queue, polled) ---- */
+
+/* The legacy rates (common-init.c's ath9k_legacy_rates): their hardware
+   codes, kb/s, PHY; in 500 kb/s units as 802.11 elements give them */
+static const struct { u8 hw; int kbps; u8 phy; u8 unit; } rates[] = {
+  { 0x1b, 1000, WLAN_RC_PHY_CCK, 2 },   { 0x1a, 2000, WLAN_RC_PHY_CCK, 4 },
+  { 0x19, 5500, WLAN_RC_PHY_CCK, 11 },  { 0x0b, 6000, WLAN_RC_PHY_OFDM, 12 },
+  { 0x0f, 9000, WLAN_RC_PHY_OFDM, 18 }, { 0x18, 11000, WLAN_RC_PHY_CCK, 22 },
+  { 0x0a, 12000, WLAN_RC_PHY_OFDM, 24 }, { 0x0e, 18000, WLAN_RC_PHY_OFDM, 36 },
+  { 0x09, 24000, WLAN_RC_PHY_OFDM, 48 }, { 0x0d, 36000, WLAN_RC_PHY_OFDM, 72 },
+  { 0x08, 48000, WLAN_RC_PHY_OFDM, 96 }, { 0x0c, 54000, WLAN_RC_PHY_OFDM, 108 },
+};
+#define NRATES ((int)ARRAY_SIZE(rates))
+#define RATE_1M 0
+#define RATE_24M 8
+
+#define ATH_TXFIFO_DEPTH_ 8                     /* (ath9k.h's ATH_TXFIFO_DEPTH: the EDMA queue's FIFO) */
+#define ATH_TXSTATUS_RING_SIZE 512
+#define ATH_TXQ_AC_BE 1                         /* (hw.h's) */
+#define TXSLOTS 16                              /* each a page: the descriptor (ar9003_txc), the frame at +256 */
+#define TX_DATA 256
+#define TX_MAX (4096 - TX_DATA)
+
+static int has_rate(int r);
+static int lower_rate(int r);
+static unsigned char * ts_va, * tx_va;
+static unsigned long ts_pa, tx_pa;
+static int txq = -1;                            /* the queue (ath_txq_setup's best effort one) */
+static struct {
+  int slot, kind, rate;                         /* kind: 0 data, 1 management or EAPOL (logged), 2 probe */
+  long long t;
+  u8 sub;
+} inflight[ATH_TXFIFO_DEPTH_];
+static int nin, inhead, txslot;
+static u16 seqno;
+static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
+
+/* ath_tx_init and ath_tx_edma_init: the TX status ring, the frames'
+   slots; ath_txq_setup's data queue (best effort, its interrupts
+   ath9k's: athd polls) */
+static int ath_tx_init(struct ath_hw *ah)
+{
+  struct ath9k_tx_queue_info qi;
+  ts_va = mynos_dmaAlloc((ATH_TXSTATUS_RING_SIZE * (int)sizeof (struct ar9003_txs) + 4095) / 4096, &ts_pa);
+  tx_va = mynos_dmaAlloc(TXSLOTS, &tx_pa);
+  if (!ts_va || !tx_va) { say("no DMA memory for transmitting"); return -1; }
+  if ((uint64_t)ts_pa + ATH_TXSTATUS_RING_SIZE * sizeof (struct ar9003_txs) > 0x100000000ULL ||
+      (uint64_t)tx_pa + (uint64_t)TXSLOTS * 4096 > 0x100000000ULL) {
+    say("the TX buffers past 4 GB, out of the chip's reach");
+    return -1;
+  }
+  ath9k_hw_setup_statusring(ah, ts_va, (u32)ts_pa, ATH_TXSTATUS_RING_SIZE);
+  memset(&qi, 0, sizeof(qi));
+  qi.tqi_subtype = ATH_TXQ_AC_BE;
+  qi.tqi_aifs = ATH9K_TXQ_USEDEFAULT;
+  qi.tqi_cwmin = ATH9K_TXQ_USEDEFAULT;
+  qi.tqi_cwmax = ATH9K_TXQ_USEDEFAULT;
+  qi.tqi_physCompBuf = 0;
+  qi.tqi_qflags = TXQ_FLAG_TXINT_ENABLE;
+  txq = ath9k_hw_setuptxqueue(ah, ATH9K_TX_QUEUE_DATA, &qi);
+  if (txq < 0) { say("the TX queue was refused"); return -1; }
+  ath9k_hw_resettxqueue(ah, txq);
+  note("TX: queue %d, status ring of %d at %lx, %d slots at %lx", txq, ATH_TXSTATUS_RING_SIZE, ts_pa, TXSLOTS, tx_pa);
+  return 0;
+}
+
+/* a frame's status (ar9003_hw_proc_txdesc): acknowledged or not; the
+   data rate stepped down after two failures, up after twenty successes
+   (MyNOS's: minstrel later) */
+static void tx_done(struct ath_hw *ah, const struct ath_tx_status * ts)
+{
+  int k, ok;
+  static const char * subs[16] = { "association request", 0, 0, 0, "probe request", 0, 0, 0, 0, 0,
+                                   "disassociation", "authentication", "deauthentication" };
+  if (!nin) { note("TX: a status without a frame (queue %d)", ts->qid); return; }
+  k = inhead;
+  inhead = (inhead + 1) % ATH_TXFIFO_DEPTH_;
+  nin--;
+  ok = !(ts->ts_status & (ATH9K_TXERR_XRETRY | ATH9K_TXERR_FIFO | ATH9K_TXERR_FILT | ATH9K_TXERR_TIMER_EXPIRED));
+  if (ok) tx_ok++;
+  else tx_fail++;
+  if (inflight[k].kind == 1 || (!ok && tx_said < 10)) {
+    if (!ok && inflight[k].kind != 1) tx_said++;
+    (inflight[k].kind == 1 ? athd_say : athd_note)("TX: %s at %d.%d Mb/s %s (status %02x, %d retries)",
+         (inflight[k].sub & 0x0c) == 0x08 ? (inflight[k].kind ? "an EAPOL frame" : "a data frame") :
+         subs[inflight[k].sub >> 4] ? subs[inflight[k].sub >> 4] : "a management frame",
+         rates[inflight[k].rate].kbps / 1000, rates[inflight[k].rate].kbps % 1000 / 100,
+         ok ? "acknowledged" : "not acknowledged", ts->ts_status, ts->ts_longretry);
+  }
+  if (inflight[k].kind != 0) return;
+  if (ok) {
+    fail_run = 0;
+    if (++ok_run >= 20) {
+      int r;
+      ok_run = 0;
+      for (r = data_rate + 1; r < NRATES; r++) if (has_rate(r)) { data_rate = r; break; }
+    }
+  } else {
+    ok_run = 0;
+    if (++fail_run >= 2 && data_rate > RATE_1M) {
+      fail_run = 0;
+      data_rate = lower_rate(data_rate);
+    }
+  }
+}
+
+/* the TX status ring read; a frame without its status for half a second:
+   the queue stopped (ath9k_hw_stop_dma_queue), its frames dropped */
+static void tx_poll(struct ath_hw *ah)
+{
+  struct ath_tx_status ts;
+  int r, guard = 0;
+  if (txq < 0) return;
+  while (guard++ < ATH_TXSTATUS_RING_SIZE && (r = ath9k_hw_txprocdesc(ah, NULL, &ts)) != -EINPROGRESS) {
+    if (r == 0) tx_done(ah, &ts);
+    else note("TX: a status descriptor in error");
+  }
+  if (nin && now_us() - inflight[inhead].t > 500000) {
+    say("TX: no status for half a second (%d frames): the queue stopped (AR_Q_TXE %08x)", nin, REG_READ(ah, AR_Q_TXE));
+    ath9k_hw_stop_dma_queue(ah, txq);
+    nin = 0;
+  }
+}
+
+/* the frames in flight finished, for a reset or a channel change: up to
+   100 ms, then the queue stopped */
+static void tx_drain(struct ath_hw *ah)
+{
+  long long end = now_us() + 100000;
+  if (txq < 0 || ah->power_mode != ATH9K_PM_AWAKE) { nin = 0; return; }
+  while (nin && now_us() < end) { tx_poll(ah); mynos_sleep(1000); }
+  if (nin || ath9k_hw_numtxpending(ah, txq)) ath9k_hw_stop_dma_queue(ah, txq);
+  nin = 0;
+}
+
+/* a frame (its 802.11 header, its body; the FCS the chip's) to the air
+   at the rate given, as ath_tx_fill_desc and ath_buf_set_rate fill its
+   descriptor: up to three rates, the given one and two lower; no key
+   (CCMP is the host's); 0, or -1 */
+static int tx_frame(struct ath_hw *ah, uint8_t * wh, int hdrlen, const uint8_t * body, int blen, int kind, int rate)
+{
+  struct ath_tx_info info;
+  unsigned char * base;
+  unsigned long pa;
+  int len = hdrlen + blen, i, mcast = wh[4] & 1, at, r, ack;
+  long long end = now_us() + 50000;
+  if (txq < 0 || ah->power_mode != ATH9K_PM_AWAKE || len > TX_MAX) return -1;
+  while (nin >= ATH_TXFIFO_DEPTH_ && now_us() < end) { tx_poll(ah); mynos_sleep(500); }
+  if (nin >= ATH_TXFIFO_DEPTH_) return -1;
+  /* the sequence number (AR_STA_ID1_PRESERVE_SEQNUM: mac80211's to
+     give), the duration: the ACK's time at the lowest rate of the same
+     kind (the chip updates it, AR_DurUpdateEna) */
+  if ((wh[0] & 0x0c) != 0x04) {
+    wh[22] = (uint8_t)(seqno << 4);
+    wh[23] = (uint8_t)(seqno >> 4);
+    seqno = (u16)((seqno + 1) & 0xfff);
+  }
+  ack = mcast ? 0 : ath9k_hw_computetxtime(ah, rates[rate].phy, rates[rate].phy == WLAN_RC_PHY_CCK ? 1000 : 6000, 14, 0, false);
+  wh[2] = (uint8_t)ack;
+  wh[3] = (uint8_t)(ack >> 8);
+  at = txslot;
+  txslot = (txslot + 1) % TXSLOTS;
+  base = tx_va + (size_t)at * 4096;
+  pa = tx_pa + (unsigned long)at * 4096;
+  memcpy(base + TX_DATA, wh, (size_t)hdrlen);
+  memcpy(base + TX_DATA + hdrlen, body, (size_t)blen);
+
+  memset(&info, 0, sizeof(info));
+  info.is_first = true;
+  info.is_last = true;
+  info.qcu = (u8)txq;
+  info.type = ATH9K_PKT_TYPE_NORMAL;
+  info.link = 0;
+  info.flags = ATH9K_TXDESC_INTREQ | ATH9K_TXDESC_CLRDMASK;
+  if (mcast) info.flags |= ATH9K_TXDESC_NOACK;
+  info.dur_update = true;
+  for (i = 0, r = rate; i < 3; i++) {           /* (the rate, then two lower: ath9k's multi-rate retries) */
+    info.rates[i].Tries = mcast ? (i == 0) : (i == 0 ? 4 : 2);
+    if (!info.rates[i].Tries) break;
+    info.rates[i].Rate = rates[r].hw;
+    info.rates[i].ChSel = ah->txchainmask;
+    info.rates[i].PktDuration = ath9k_hw_computetxtime(ah, rates[r].phy, rates[r].kbps, (u32)(len + 4), (u16)r, false);
+    info.txpower[i] = MAX_RATE_POWER;           /* (ath_get_rate_txpower without TPC) */
+    r = lower_rate(lower_rate(r));          /* (two steps down each time) */
+  }
+  info.buf_addr[0] = (dma_addr_t)(pa + TX_DATA);
+  info.buf_len[0] = len;
+  info.pkt_len = len + 4;                       /* (FCS_LEN) */
+  info.keyix = ATH9K_TXKEYIX_INVALID;
+  info.keytype = ATH9K_KEY_TYPE_CLEAR;
+  ath9k_hw_set_txdesc(ah, base, &info);
+  __sync_synchronize();
+  ath9k_hw_puttxbuf(ah, (u32)txq, (u32)pa);
+  i = (inhead + nin) % ATH_TXFIFO_DEPTH_;
+  inflight[i].slot = at;
+  inflight[i].kind = kind;
+  inflight[i].rate = rate;
+  inflight[i].sub = wh[0];
+  inflight[i].t = now_us();
+  nin++;
+  return 0;
+}
+
+/* the network's rates: whether it has rate r */
+static int has_rate(int r)
+{
+  int j;
+  if (!lk.b.nrates) return r == RATE_1M;
+  for (j = 0; j < lk.b.nrates; j++) if ((lk.b.rates[j] & 0x7f) == rates[r].unit) return 1;
+  return 0;
+}
+
+/* the next rate below r the network has (1 Mb/s at least) */
+static int lower_rate(int r)
+{
+  while (--r > RATE_1M) if (has_rate(r)) return r;
+  return RATE_1M;
+}
+
+/* the highest rate up to r the network has */
+static int rate_upto(int r)
+{
+  for (; r > RATE_1M; r--) if (has_rate(r)) return r;
+  return RATE_1M;
+}
+
+/* the lowest rate the network says basic (its management frames'), 1
+   Mb/s without one */
+static int mgmt_rate(void)
+{
+  int r, j;
+  for (r = 0; r < NRATES; r++)
+    for (j = 0; j < lk.b.nrates; j++)
+      if ((lk.b.rates[j] & 0x80) && (lk.b.rates[j] & 0x7f) == rates[r].unit) return r;
+  return RATE_1M;
+}
+
+/* ---- the scan ---- */
 
 #define DWELL_MS 200
 
@@ -1526,6 +1831,7 @@ static int set_channel(struct ath_hw *ah, int i, bool first)
 {
   int r;
   long long t0 = now_us();
+  tx_drain(ah);
   ath_stoprecv(ah);
   r = ath9k_hw_reset(ah, &ath_chans[i], first ? &caldata : NULL, !first);
   if (r) {
@@ -1538,6 +1844,7 @@ static int set_channel(struct ath_hw *ah, int i, bool first)
   ath9k_hw_kill_interrupts(ah);
   ath_startrecv(ah);
   if (first && scans == 0) ath9k_cmn_init_crypto(ah);   /* (ath9k_start's, after its first reset) */
+  if (txq < 0 && ath_tx_init(ah) < 0) return -1;
   if (ah->fastcc_done) nfast++;
   else nfull++;
   if (first || scans == 0)
@@ -1546,7 +1853,27 @@ static int set_channel(struct ath_hw *ah, int i, bool first)
   return 0;
 }
 
-/* a passive scan of channels 1 to 13, DWELL_MS each: nothing sent */
+static void say_txpower(struct ath_hw *ah)
+{
+  say("TX power: the EEPROM's targets within %d dBm (the world SKU's, as ath9k), half dB: CCK %d, OFDM 6-24 %d, 54 %d, HT20 MCS0 %d, MCS7 %d",
+      CHAN_MAX_POWER, ah->txpower[ALL_TARGET_LEGACY_1L_5L], ah->txpower[ALL_TARGET_LEGACY_6_24],
+      ah->txpower[ALL_TARGET_LEGACY_54], ah->txpower[ALL_TARGET_HT20_0_8_16], ah->txpower[ALL_TARGET_HT20_7]);
+}
+
+/* the RF kill switch read three times, 10 ms apart: blocked if each
+   says so */
+static int radio_blocked(struct ath_hw *ah)
+{
+  int i;
+  for (i = 0; i < 3; i++) {
+    if (rfkill_blocked(ah) != 1) return 0;
+    if (i < 2) mynos_sleep(10000);
+  }
+  return 1;
+}
+
+/* a passive scan of channels 1 to 13, DWELL_MS each: nothing sent. -2
+   if the RF kill switch blocks the radio */
 static int scan(struct ath_hw *ah)
 {
   int i, j, n = 0;
@@ -1571,11 +1898,18 @@ static int scan(struct ath_hw *ah)
           REG_READ(ah, AR_PHY_AGC_CONTROL(ah)), test_bit(TXIQCAL_DONE, &caldata.cal_flags) ? "done" : "not done",
           test_bit(TXCLCAL_DONE, &caldata.cal_flags) ? "done" : "not done", ah->noise);
       note_registers(ah, "on channel 1 after the full reset and its calibrations");
-      say("TX power table written, half dB (nothing is sent): CCK 1L-5L %d, OFDM 6-24 %d, 54 %d, HT20 MCS0 %d, MCS7 %d",
-          ah->txpower[ALL_TARGET_LEGACY_1L_5L], ah->txpower[ALL_TARGET_LEGACY_6_24], ah->txpower[ALL_TARGET_LEGACY_54],
-          ah->txpower[ALL_TARGET_HT20_0_8_16], ah->txpower[ALL_TARGET_HT20_7]);
+      say_txpower(ah);
     }
-    if (i == 0) say_rfkill(ah);
+    if (i == 0) {
+      say_rfkill(ah);
+      if (radio_blocked(ah)) {
+        ath_stoprecv(ah);
+        ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP);
+        scans++;
+        say("scan %d: not done, the radio is off (the Wi-Fi key, its RF kill switch)", scans);
+        return -2;
+      }
+    }
     end = now_us() + DWELL_MS * 1000LL;
     while (now_us() < end) {
       rx_poll(ah);
@@ -1610,12 +1944,415 @@ static int scan(struct ath_hw *ah)
   return 0;
 }
 
-/* ---- stage 2: wifi/1, as iwmd and wifid serve it ---- */
+/* ---- stage 3: joining (iwmd's host side, its frames ours) ---- */
 
-enum { OP_NONE, OP_SCAN, OP_ON, OP_OFF };
+static void hdr80211(uint8_t * h, uint8_t fc0, uint8_t fc1, const uint8_t * a1, const uint8_t * a3)
+{
+  memset(h, 0, 24);
+  h[0] = fc0;
+  h[1] = fc1;
+  memcpy(h + 4, a1, 6);
+  memcpy(h + 10, hw.common.macaddr, 6);
+  memcpy(h + 16, a3, 6);
+}
+
+/* our rates as the network's, its basic ones marked: the supported
+   rates' element and the extended one's (up to 8 each) */
+static int rate_elements(uint8_t * b)
+{
+  uint8_t r[12];
+  int i, n = 0, nr = 0;
+  static const u8 order[12] = { 2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108 };
+  for (i = 0; i < 12; i++) {
+    int j, basic = 0;
+    for (j = 0; j < lk.b.nrates; j++) if ((lk.b.rates[j] & 0x7f) == order[i]) basic = lk.b.rates[j] & 0x80;
+    r[nr++] = (uint8_t)(order[i] | basic);
+  }
+  b[n++] = 1; b[n++] = 8;
+  memcpy(b + n, r, 8); n += 8;
+  b[n++] = 50; b[n++] = (uint8_t)(nr - 8);
+  memcpy(b + n, r + 8, (size_t)(nr - 8)); n += nr - 8;
+  return n;
+}
+
+/* a probe request for the network's name, to its access point */
+static int send_probe(struct ath_hw *ah)
+{
+  uint8_t h[24], b[64];
+  int n = 0, l = (int)strlen(lk.ssid);
+  hdr80211(h, 0x40, 0, lk.b.bssid, lk.b.bssid);
+  b[n++] = 0; b[n++] = (uint8_t)l;
+  memcpy(b + n, lk.ssid, (size_t)l); n += l;
+  n += rate_elements(b + n);
+  return tx_frame(ah, h, 24, b, n, 2, mgmt_rate());
+}
+
+static int send_auth(struct ath_hw *ah)
+{
+  uint8_t h[24], b[6] = { 0, 0, 1, 0, 0, 0 };   /* open system, sequence 1, status 0 */
+  hdr80211(h, 0xb0, 0, lk.b.bssid, lk.b.bssid);
+  return tx_frame(ah, h, 24, b, 6, 1, mgmt_rate());
+}
+
+static int send_assoc(struct ath_hw *ah)
+{
+  uint8_t h[24], b[256];
+  int n = 0, rl = 0;
+  uint16_t cap = 0x0001;                       /* ESS */
+  const unsigned char * rsn = lk.rsn ? wpa_ie(&rl) : NULL;
+  if (lk.b.cap & 0x10) cap |= 0x0010;          /* privacy */
+  if (lk.b.cap & 0x400) cap |= 0x0400;         /* short slot */
+  hdr80211(h, 0x00, 0, lk.b.bssid, lk.b.bssid);
+  b[n++] = (uint8_t)cap; b[n++] = (uint8_t)(cap >> 8);
+  b[n++] = 10; b[n++] = 0;                     /* listen interval */
+  b[n++] = 0; b[n++] = (uint8_t)strlen(lk.ssid);
+  memcpy(b + n, lk.ssid, strlen(lk.ssid)); n += (int)strlen(lk.ssid);
+  n += rate_elements(b + n);
+  if (rsn && rl > 0 && n + rl < (int)sizeof b - 16) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
+  if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
+    static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
+    memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
+  }
+  return tx_frame(ah, h, 24, b, n, 1, mgmt_rate());
+}
+
+static void send_deauth(struct ath_hw *ah, int reason)
+{
+  uint8_t h[24], b[2] = { (uint8_t)reason, 0 };
+  hdr80211(h, 0xc0, 0, lk.b.bssid, lk.b.bssid);
+  tx_frame(ah, h, 24, b, 2, 1, mgmt_rate());
+}
+
+/* the AP's answers while joining; its deauthentication or disassociation */
+static void rx_join_mgmt(const uint8_t * f, int len)
+{
+  int sub = f[0] & 0xf0;
+  if (lk.state == L_IDLE || memcmp(f + 10, lk.b.bssid, 6) || memcmp(f + 4, hw.common.macaddr, 6)) return;
+  if (sub == 0xb0 && len >= 30) {               /* authentication: algorithm, sequence, status */
+    if ((f[26] | f[27] << 8) == 2) { lk.auth_status = f[28] | f[29] << 8; lk.got_auth = 1; }
+  } else if ((sub == 0x10 || sub == 0x30) && len >= 30) {   /* (re)association response */
+    lk.assoc_status = f[26] | f[27] << 8;
+    lk.aid = (uint16_t)((f[28] | f[29] << 8) & 0x3fff);
+    lk.got_assoc = 1;
+  } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
+    lk.lost = f[24] | f[25] << 8;
+    say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", lk.lost);
+    if (!lk.lost) lk.lost = -1;
+  }
+}
+
+/* ---- stage 3: data frames, Ethernet's to 802.11's and back ---- */
+
+#define QLEN   64
+#define QFRAME 1600
+struct fq { unsigned char d[QLEN][QFRAME]; int len[QLEN], head, n; };
+static struct fq rxq, txq_eth;
+static pthread_cond_t rx_ready = PTHREAD_COND_INITIALIZER;
+static int rx_attached;
+
+static int fq_put(struct fq * q, const unsigned char * d, int n)
+{
+  int i;
+  if (q->n == QLEN || n > QFRAME) return -1;
+  i = (q->head + q->n) % QLEN;
+  memcpy(q->d[i], d, (size_t)n);
+  q->len[i] = n;
+  q->n++;
+  return 0;
+}
+
+static int fq_get(struct fq * q, unsigned char * d)
+{
+  int n;
+  if (!q->n) return -1;
+  n = q->len[q->head];
+  memcpy(d, q->d[q->head], (size_t)n);
+  q->head = (q->head + 1) % QLEN;
+  q->n--;
+  return n;
+}
+
+/* an Ethernet frame (ours) to the AP: LLC/SNAP, CCMP (the host's) once
+   the PTK is known (EAPOL's first replies before it); kind 1: logged */
+static int send_eth(struct ath_hw *ah, const uint8_t * eth, int n, int kind)
+{
+  uint8_t h[24], body[QFRAME + 16], out[QFRAME + 32];
+  int bl;
+  if (n < 14 || n > QFRAME) return -1;
+  hdr80211(h, 0x08, 0x01, lk.b.bssid, eth);     /* ToDS: A1 the AP, A2 us, A3 the destination */
+  memcpy(body, "\xaa\xaa\x03\x00\x00\x00", 6);
+  memcpy(body + 6, eth + 12, (size_t)(n - 12));
+  bl = 6 + n - 12;
+  if (!lk.have_ptk) return tx_frame(ah, h, 24, body, bl, kind, mgmt_rate());
+  h[1] |= 0x40;                                /* protected */
+  bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
+  if (bl < 0) return -1;
+  return tx_frame(ah, h, 24, out, bl, kind, kind ? mgmt_rate() : data_rate);
+}
+
+static void eapol(const uint8_t * eth, int n)
+{
+  unsigned char reply[300];
+  int rl = 0, r;
+  struct wpa_keys k;
+  if (!lk.rsn) return;
+  memset(&k, 0, sizeof k);
+  r = wpa_eapol(eth, n, reply, &rl, &k);
+  if (r) say("WPA2: an EAPOL-Key message from the access point%s", r & WPA_REPLY ? ", answered" : "");
+  if (r & WPA_REPLY) send_eth(&hw, reply, rl, 1);
+  if (r & WPA_PTK) { memcpy(lk.tk, k.tk, 16); lk.have_ptk = 1; lk.tx_pn = 0; say("WPA2: the pairwise key (CCMP, on the host)"); }
+  if (r & WPA_GTK) {
+    if (k.gtk_len != 16) say("WPA2: a group key of %d bytes (not CCMP): broadcasts lost", k.gtk_len);
+    else { memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1; say("WPA2: the group key (index %d)", k.gtk_idx); }
+  }
+}
+
+static int data_said;
+
+/* a data frame from the AP: decrypted, to Ethernet, to netd (EAPOL to wpa.c) */
+static void rx_data(const uint8_t * f, int len, int rssi)
+{
+  static uint8_t plain[4096], eth[QFRAME + 32];
+  int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, type;
+  const uint8_t * body;
+  static int last_seq = -1;
+  int seq = f[22] | f[23] << 8;
+  if (lk.state < L_ASSOC || !lk.got_assoc || (f[1] & 3) != 2 || memcmp(f + 10, lk.b.bssid, 6)) return;
+  if (f[0] & 0x40) return;                     /* (no data: a null frame) */
+  if ((f[4] & 1) && !memcmp(f + 16, hw.common.macaddr, 6)) return;   /* (our own broadcast, sent back) */
+  if (!(f[4] & 1)) {                           /* a retry of the last one: dropped */
+    if (memcmp(f + 4, hw.common.macaddr, 6)) return;
+    if ((f[1] & 0x08) && seq == last_seq) return;
+    last_seq = seq;
+  }
+  if (qos && (f[1] & 0x80)) hl += 4;           /* (an HT control field) */
+  if (len < hl + 8) return;
+  if (rssi > -256) lk.rssi = rssi;
+  body = f + hl;
+  bl = len - hl;
+  if (f[1] & 0x40) {                           /* protected: the pairwise key, or the group's */
+    int group = f[4] & 1;
+    const uint8_t * key = group ? lk.gtk : lk.tk;
+    if (group ? !lk.have_gtk : !lk.have_ptk) return;
+    bl = ccmp_decrypt(key, f, hl, body, bl, plain, NULL, NULL);
+    if (bl < 0) { if (data_said++ < 5) say("a %s frame not decrypted", group ? "group" : "unicast"); return; }
+    body = plain;
+  } else if (lk.rsn && !(bl >= 8 && body[6] == 0x88 && body[7] == 0x8e))
+    return;                                    /* (unprotected on a WPA2 network: only EAPOL) */
+  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) return;
+  type = body[6] << 8 | body[7];
+  if (bl - 8 + 14 > (int)sizeof eth) return;
+  memcpy(eth, f + 4, 6);                       /* DA: A1 */
+  memcpy(eth + 6, f + 16, 6);                  /* SA: A3 */
+  eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
+  memcpy(eth + 14, body + 8, (size_t)(bl - 8));
+  if (type == 0x888e) { eapol(eth, bl - 8 + 14); return; }
+  if (lk.state != L_RUN) return;
+  pthread_mutex_lock(&qlock);
+  if (rx_attached && fq_put(&rxq, eth, bl - 8 + 14) == 0) pthread_cond_signal(&rx_ready);
+  pthread_mutex_unlock(&qlock);
+}
+
+/* ---- joining and leaving ---- */
+
+/* the link left: a deauthentication first if asked (and associated);
+   the BSSID cleared, the queue drained, the receiver stopped, the chip
+   asleep: nothing left sending */
+static void leave(struct ath_hw *ah, int deauth)
+{
+  if (lk.state == L_IDLE) return;
+  if (deauth && lk.state >= L_ASSOC && ah->power_mode == ATH9K_PM_AWAKE) {
+    send_deauth(ah, 3);
+    say("left the network (a deauthentication sent)");
+  }
+  if (ah->power_mode == ATH9K_PM_AWAKE) {
+    tx_drain(ah);
+    memset(ah->common.curbssid, 0, 6);
+    ah->common.curaid = 0;
+    ath9k_hw_write_associd(ah);
+    ath_stoprecv(ah);
+    ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP);
+  }
+  pthread_mutex_lock(&qlock);
+  lk.state = L_IDLE;
+  lk.have_ptk = lk.have_gtk = 0;
+  memset(lk.tk, 0, sizeof lk.tk);
+  memset(lk.gtk, 0, sizeof lk.gtk);
+  rxq.n = txq_eth.n = 0;
+  pthread_mutex_unlock(&qlock);
+}
+
+/* wait (polling) for a flag, up to ms */
+static int wait_flag(struct ath_hw *ah, volatile int * flag, int ms)
+{
+  long long end = now_us() + ms * 1000LL;
+  while (!*flag && !lk.lost && now_us() < end) {
+    rx_poll(ah);
+    tx_poll(ah);
+    mynos_sleep(1000);
+  }
+  return *flag ? 0 : -1;
+}
+
+static void want(const char * why, char * err, int errlen) { snprintf(err, (size_t)errlen, "%s", why); say("join: %s", why); }
+
+/* the network named, its strongest access point: 0 joined, or -1 and why */
+static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * err, int errlen)
+{
+  int i, k, found = -1, r;
+  long long t0 = now_us();
+  leave(ah, 1);
+  for (k = 0; k < 2 && found < 0; k++) {
+    if (k == 1 || !nbss) {
+      r = scan(ah);
+      if (r == -2) { want("the radio is off (the Wi-Fi key, its RF kill switch)", err, errlen); return -1; }
+      if (r < 0) { want("the scan failed", err, errlen); return -1; }
+    }
+    pthread_mutex_lock(&qlock);
+    for (i = 0; i < nbss; i++)
+      if (!strcmp(bsses[i].ssid, ssid) && bsses[i].channel >= 1 && bsses[i].channel <= NCHAN &&
+          (found < 0 || bsses[i].rssi > bsses[found].rssi)) found = i;
+    if (found >= 0) lk.b = bsses[found];
+    pthread_mutex_unlock(&qlock);
+  }
+  if (found < 0) { want("the network is not in range", err, errlen); return -1; }
+  snprintf(lk.ssid, sizeof lk.ssid, "%s", ssid);
+  lk.rsn = lk.b.secured == 2;
+  if (lk.b.secured == 1) { want("the network is not WPA2 (WEP or WPA1): not supported", err, errlen); return -1; }
+  if (lk.rsn && !lk.b.psk) { want("the network's WPA2 is not PSK (802.1X or SAE): not supported", err, errlen); return -1; }
+  if (lk.rsn && !pass[0]) { want("the network needs a passphrase", err, errlen); return -1; }
+  if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
+  say("join: \"%s\", %02x:%02x:%02x:%02x:%02x:%02x, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
+      ssid, lk.b.bssid[0], lk.b.bssid[1], lk.b.bssid[2], lk.b.bssid[3], lk.b.bssid[4], lk.b.bssid[5],
+      lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT (legacy rates here)" : "",
+      lk.b.bintval, lk.b.dtim_period);
+  if (lk.rsn) wpa_start(ssid, pass, hw.common.macaddr, lk.b.group);
+  lk.rssi = lk.b.rssi;
+  lk.aid = 0;
+  lk.lost = 0;
+  lk.chan = lk.b.channel - 1;
+  data_rate = rate_upto(RATE_24M);
+  ok_run = fail_run = 0;
+  /* the channel, with its calibration (ath9k's operating channel); the
+     BSSID for the MAC's filter (ath9k_bss_info_changed's
+     ath9k_hw_write_associd), beacons kept for the link's watch */
+  if (!ath9k_hw_setpower(ah, ATH9K_PM_AWAKE) || set_channel(ah, lk.chan, true) < 0) {
+    ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP);
+    want("the chip did not take the channel", err, errlen);
+    return -1;
+  }
+  scan_ch = lk.b.channel;
+  if (radio_blocked(ah)) { lk.state = L_AUTH; leave(ah, 0); want("the radio is off (the Wi-Fi key, its RF kill switch)", err, errlen); return -1; }
+  memcpy(ah->common.curbssid, lk.b.bssid, 6);
+  ah->common.curaid = 0;
+  ath9k_hw_write_associd(ah);
+  pthread_mutex_lock(&qlock);
+  lk.state = L_AUTH;
+  lk.last_beacon = now_us();
+  pthread_mutex_unlock(&qlock);
+  say("join: on channel %d (%s), TX power %d dBm at most", lk.b.channel, ah->fastcc_done ? "fast change" : "full reset",
+      ah->regulatory.max_power_level / 2);
+  for (i = 0, lk.got_probe = 0; i < 2 && !lk.got_probe; i++) {      /* (an active probe: the AP there) */
+    send_probe(ah);
+    wait_flag(ah, &lk.got_probe, 60);
+  }
+  say("join: probe %s", lk.got_probe ? "answered" : "not answered (going on: its beacons were heard)");
+  for (i = 0, lk.got_auth = 0; i < 4 && !lk.got_auth && !lk.lost; i++) {
+    send_auth(ah);
+    wait_flag(ah, &lk.got_auth, 300);
+  }
+  if (!lk.got_auth || lk.auth_status) {
+    leave(ah, 0);
+    snprintf(err, (size_t)errlen, lk.got_auth ? "the access point refused the authentication (status %d)" :
+             "no answer from the access point", lk.auth_status);
+    say("join: %s (TX: %d acknowledged, %d not)", err, tx_ok, tx_fail);
+    return -1;
+  }
+  say("join: authenticated (open system)");
+  lk.state = L_ASSOC;
+  for (i = 0, lk.got_assoc = 0; i < 4 && !lk.got_assoc && !lk.lost; i++) {
+    send_assoc(ah);
+    wait_flag(ah, &lk.got_assoc, 500);
+  }
+  if (!lk.got_assoc || lk.assoc_status) {
+    leave(ah, 1);
+    snprintf(err, (size_t)errlen, lk.got_assoc ? "the access point refused the association (status %d)" :
+             "no answer to the association", lk.assoc_status);
+    say("join: %s", err);
+    return -1;
+  }
+  ah->common.curaid = lk.aid;
+  ath9k_hw_write_associd(ah);
+  say("join: associated (AID %u) in %lld ms", lk.aid, (now_us() - t0) / 1000);
+  lk.state = L_KEYS;
+  if (lk.rsn) {
+    long long end = now_us() + 8000000LL;
+    while (!(lk.have_ptk && lk.have_gtk) && !lk.lost && now_us() < end) {
+      rx_poll(ah);
+      tx_poll(ah);
+      mynos_sleep(1000);
+    }
+    if (!(lk.have_ptk && lk.have_gtk)) {
+      leave(ah, 1);
+      want(lk.have_ptk ? "no group key from the access point" : "the WPA2 handshake failed (a wrong passphrase?)", err, errlen);
+      return -1;
+    }
+    say("join: the keys installed (CCMP on the host, ccmp.c: the chip's key cache later)");
+  }
+  pthread_mutex_lock(&qlock);
+  lk.state = L_RUN;
+  lk.count++;
+  lk.last_beacon = now_us();
+  pthread_mutex_unlock(&qlock);
+  say("join: connected to \"%s\" in %lld ms: the link is up (netd's DHCP next)", ssid, (now_us() - t0) / 1000);
+  return 0;
+}
+
+/* ---- wifi/1, as iwmd and wifid serve it: "wifi" (0 the MAC address,
+   1 send a frame, 2 the status, 4 the signal, 8 on, asked), "wifirx" (3
+   the frames), "wifictl" (5 scan: the networks, each name once, its
+   strongest; 6 join, remembered in /etc/secrets/wifi.env; 7 disconnect;
+   8 on or off). The main thread alone speaks to the chip: what is asked
+   is handed to it under qlock. ---- */
+
+enum { OP_NONE, OP_SCAN, OP_JOIN, OP_LEAVE, OP_ON, OP_OFF };
 static pthread_cond_t op_cond = PTHREAD_COND_INITIALIZER, op_done = PTHREAD_COND_INITIALIZER;
 static int op, op_result, ctl_port = -1, enabled = 1, dead;
-static char op_error[128];
+static char op_ssid[33], op_pass[65], op_error[128];
+static char env_ssid[33], env_pass[65];
+static int want_join;
+static long long next_join;
+
+#define ENV_FILE "/etc/secrets/wifi.env"
+
+static void read_env(void)
+{
+  FILE * f = fopen(ENV_FILE, "r");
+  char line[160];
+  if (!f) return;
+  while (fgets(line, sizeof line, f)) {
+    char * v = strchr(line, '=');
+    size_t n;
+    if (!v) continue;
+    *v++ = 0;
+    n = strlen(v);
+    while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) v[--n] = 0;
+    if (!strcmp(line, "SSID")) snprintf(env_ssid, sizeof env_ssid, "%s", v);
+    else if (!strcmp(line, "PASSPHRASE")) snprintf(env_pass, sizeof env_pass, "%s", v);
+    else if (!strcmp(line, "ENABLED")) enabled = strcmp(v, "0") != 0;
+  }
+  memset(line, 0, sizeof line);
+  fclose(f);
+}
+
+static void write_env(void)
+{
+  FILE * f = fopen(ENV_FILE, "w");
+  if (!f) { say(ENV_FILE " not written"); return; }
+  fprintf(f, "SSID=%s\nPASSPHRASE=%s\n", env_ssid, env_pass);
+  if (!enabled) fprintf(f, "ENABLED=0\n");
+  fclose(f);
+}
 
 static void deadline(struct timespec * t, int ms)
 {
@@ -1626,13 +2363,15 @@ static void deadline(struct timespec * t, int ms)
 }
 
 /* an operation for the main thread, waited for (a minute at most) */
-static int operate(int what, char * err, int errlen)
+static int operate(int what, const char * ssid, const char * pass, char * err, int errlen)
 {
   struct timespec t;
   int r;
   pthread_mutex_lock(&qlock);
   while (op != OP_NONE) pthread_cond_wait(&op_done, &qlock);
   op = what;
+  snprintf(op_ssid, sizeof op_ssid, "%s", ssid ? ssid : "");
+  snprintf(op_pass, sizeof op_pass, "%s", pass ? pass : "");
   op_error[0] = 0;
   pthread_cond_broadcast(&op_cond);
   deadline(&t, 60000);
@@ -1641,6 +2380,17 @@ static int operate(int what, char * err, int errlen)
   else { r = op_result; snprintf(err, (size_t)errlen, "%s", op_error); }
   pthread_mutex_unlock(&qlock);
   return r;
+}
+
+static int valid_text(const char * s, unsigned int n, unsigned int lo, unsigned int hi, int ascii)
+{
+  unsigned int i;
+  if (n < lo || n > hi) return 0;
+  for (i = 0; i < n; i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 32 || c == 127 || (ascii && c > 126)) return 0;
+  }
+  return 1;
 }
 
 static void serve(wire_reader * r, wire_writer * w, int ctl)
@@ -1652,30 +2402,54 @@ static void serve(wire_reader * r, wire_writer * w, int ctl)
     wire_reply_ok(w);
     wire_put_string(w, (const char *)hw.common.macaddr, 6);
   } else if (k == 1) {
-    wire_reply_error(w, "not joined: athd scans only, so far (mynos-u03m's stage 2)");
+    unsigned int n;
+    const char * f = wire_get_string(r, &n);
+    int e;
+    if (r->error || n < 14 || n > QFRAME) { wire_reply_error(w, "invalid: a frame"); return; }
+    pthread_mutex_lock(&qlock);
+    e = lk.state == L_RUN ? fq_put(&txq_eth, (const unsigned char *)f, (int)n) : 0;
+    pthread_cond_broadcast(&op_cond);
+    pthread_mutex_unlock(&qlock);
+    if (e) wire_reply_error(w, "busy: the queue is full");
+    else wire_reply_ok(w);
   } else if (k == 2) {
+    pthread_mutex_lock(&qlock);
     wire_reply_ok(w);
-    wire_put_int(w, 0);
-    wire_put_cstring(w, "");
+    wire_put_int(w, lk.state == L_RUN);
+    wire_put_cstring(w, lk.state == L_RUN ? lk.ssid : "");
+    pthread_mutex_unlock(&qlock);
   } else if (k == 4) {
     wire_reply_ok(w);
-    wire_put_int(w, 0);
+    wire_put_int(w, lk.state == L_RUN && lk.rssi > -256 ? lk.rssi : 0);
   } else if (k == 3) {
+    static unsigned char out[16384], fr[QFRAME];
+    struct timespec t;
     long long ms = wire_get_int(r);
+    int used = 0, n;
     if (ms < 0 || ms > 10000) ms = 1000;
-    mynos_sleep((unsigned long)ms * 1000);       /* (no frames: not joined) */
+    deadline(&t, (int)ms);
+    pthread_mutex_lock(&qlock);
+    rx_attached = 1;
+    while (!rxq.n && pthread_cond_timedwait(&rx_ready, &qlock, &t) == 0) ;
+    while (rxq.n && used + 2 + rxq.len[rxq.head] <= (int)sizeof out) {
+      n = fq_get(&rxq, fr);
+      out[used] = (unsigned char)n; out[used + 1] = (unsigned char)(n >> 8);
+      memcpy(out + used + 2, fr, (size_t)n);
+      used += 2 + n;
+    }
+    pthread_mutex_unlock(&qlock);
     wire_reply_ok(w);
-    wire_put_string(w, "", 0);
+    wire_put_string(w, (const char *)out, (unsigned int)used);
   } else if (k == 8) {
     long long v = wire_get_int(r);
     if (r->error || (v != -1 && !ctl) || (v != -1 && v != 0 && v != 1)) { wire_reply_error(w, "invalid: 1 on, 0 off, -1 asked (on wifictl)"); return; }
-    if (v != -1) operate(v ? OP_ON : OP_OFF, err, sizeof err);
+    if (v != -1) operate(v ? OP_ON : OP_OFF, NULL, NULL, err, sizeof err);
     wire_reply_ok(w);
     wire_put_int(w, enabled);
   } else if (ctl && k == 5) {
     int i, j, n = 0;
     static int keep[MAX_BSS];
-    if (operate(OP_SCAN, err, sizeof err) < 0) { wire_reply_error(w, err[0] ? err : "the scan failed"); return; }
+    if (operate(OP_SCAN, NULL, NULL, err, sizeof err) < 0) { wire_reply_error(w, err[0] ? err : "the scan failed"); return; }
     pthread_mutex_lock(&qlock);
     for (i = 0; i < nbss; i++) {               /* named ones, each name once: its strongest */
       if (!bsses[i].ssid[0]) continue;
@@ -1693,9 +2467,19 @@ static void serve(wire_reader * r, wire_writer * w, int ctl)
     }
     pthread_mutex_unlock(&qlock);
   } else if (ctl && k == 6) {
-    wire_reply_error(w, "joining is not there yet: athd (an Atheros AR9485) only scans, so far (mynos-u03m's stage 3)");
+    unsigned int sn, pn;
+    char ssid[33], pass[65];
+    const char * sp = wire_get_string(r, &sn), * pp = wire_get_string(r, &pn);
+    if (r->error || !valid_text(sp, sn, 1, 32, 0)) { wire_reply_error(w, "invalid: a network's name is 1 to 32 bytes"); return; }
+    if (pn && !valid_text(pp, pn, 8, 63, 1)) { wire_reply_error(w, "invalid: a WPA2 passphrase is 8 to 63 characters"); return; }
+    memcpy(ssid, sp, sn); ssid[sn] = 0;
+    memcpy(pass, pp, pn); pass[pn] = 0;
+    if (operate(OP_JOIN, ssid, pass, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
+    memset(pass, 0, sizeof pass);
   } else if (ctl && k == 7) {
-    wire_reply_ok(w);
+    if (operate(OP_LEAVE, NULL, NULL, err, sizeof err) < 0) wire_reply_error(w, err);
+    else wire_reply_ok(w);
   } else
     wire_reply_error(w, "invalid: wifi speaks wifi/1");
 }
@@ -1731,34 +2515,84 @@ static void start_services(void)
   pthread_create(&t, NULL, listener, (void *)(long)p1);
   pthread_create(&t, NULL, listener, (void *)(long)p2);
   pthread_create(&t, NULL, listener, (void *)(long)ctl_port);
-  say("wifi/1 served: wifi, wifirx, wifictl (scans; joining not yet)");
+  say("wifi/1 served: wifi, wifirx, wifictl");
 }
 
 /* the main thread's: what was asked, done */
 static void do_asked(struct ath_hw *ah)
 {
   int what, r = 0;
-  char err[128] = "";
+  char ssid[33], pass[65], err[128] = "";
   pthread_mutex_lock(&qlock);
   what = op;
+  memcpy(ssid, op_ssid, sizeof ssid);
+  memcpy(pass, op_pass, sizeof pass);
   pthread_mutex_unlock(&qlock);
   if (what == OP_NONE) return;
-  if (what == OP_SCAN && dead) { r = -1; snprintf(err, sizeof err, "the Wi-Fi card failed (/var/hwinfo's ath.txt)"); }
-  else if (what == OP_SCAN && !enabled) { r = -1; snprintf(err, sizeof err, "the Wi-Fi is off (wifi on)"); }
-  else if (what == OP_SCAN) {
+  if ((what == OP_SCAN || what == OP_JOIN) && dead) { r = -1; snprintf(err, sizeof err, "the Wi-Fi card failed (/var/hwinfo's ath.txt)"); }
+  else if ((what == OP_SCAN || what == OP_JOIN) && !enabled) { r = -1; snprintf(err, sizeof err, "the Wi-Fi is off (wifi on)"); }
+  else if (what == OP_SCAN && lk.state != L_IDLE) {
+    say("scan: connected, the networks as last heard (a scan would leave the network's channel)");
+  } else if (what == OP_SCAN) {
     r = scan(ah);
-    if (r < 0) { dead = 1; ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP); snprintf(err, sizeof err, "the scan failed (/var/hwinfo's ath.txt)"); }
+    if (r == -2) snprintf(err, sizeof err, "the radio is off: the Wi-Fi key (its RF kill switch) turned it off");
+    else if (r < 0) { dead = 1; ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP); snprintf(err, sizeof err, "the scan failed (/var/hwinfo's ath.txt)"); }
   } else if (what == OP_ON) {
-    if (!enabled) { enabled = 1; say("the Wi-Fi turned on"); }
+    if (!enabled) { enabled = 1; write_env(); want_join = env_ssid[0] != 0; next_join = 0; say("the Wi-Fi turned on"); }
   } else if (what == OP_OFF) {
-    if (enabled) { enabled = 0; say("the Wi-Fi turned off"); }
+    want_join = 0;
+    leave(ah, 1);
+    if (enabled) { enabled = 0; write_env(); say("the Wi-Fi turned off"); }
+  } else if (what == OP_LEAVE) { want_join = 0; leave(ah, 1); }
+  else {                                       /* join: remembered if it worked */
+    want_join = 0;
+    r = join(ah, ssid, pass, err, sizeof err);
+    if (r == 0) {
+      want_join = 1;
+      if (strcmp(env_ssid, ssid) || strcmp(env_pass, pass)) {
+        snprintf(env_ssid, sizeof env_ssid, "%s", ssid);
+        snprintf(env_pass, sizeof env_pass, "%s", pass);
+        write_env();
+      }
+    }
   }
+  memset(pass, 0, sizeof pass);
   pthread_mutex_lock(&qlock);
+  memset(op_pass, 0, sizeof op_pass);
   op_result = r;
   snprintf(op_error, sizeof op_error, "%s", err);
   op = OP_NONE;
   pthread_cond_broadcast(&op_done);
   pthread_mutex_unlock(&qlock);
+}
+
+/* netd's frames, queued, to the AP */
+static void send_queued(struct ath_hw *ah)
+{
+  static unsigned char fr[QFRAME];
+  int n;
+  for (;;) {
+    pthread_mutex_lock(&qlock);
+    n = fq_get(&txq_eth, fr);
+    pthread_mutex_unlock(&qlock);
+    if (n < 0) break;
+    if (lk.state == L_RUN) send_eth(ah, fr, n, 0);
+  }
+}
+
+/* the link watched: its beacons (3 s without one: lost), the RF kill
+   switch (each second), the AP's deauthentication */
+static void watch_link(struct ath_hw *ah)
+{
+  static long long next_rfkill;
+  if (lk.state != L_RUN) return;
+  if (now_us() - lk.last_beacon > 3000000LL) {
+    say("the access point's beacons lost for 3 s: disconnected");
+    lk.lost = -2;
+  } else if (now_us() >= next_rfkill) {
+    next_rfkill = now_us() + 1000000LL;
+    if (radio_blocked(ah)) { say("the radio was switched off (the Wi-Fi key): disconnected"); lk.lost = -3; }
+  }
 }
 
 int main(void)
@@ -1799,15 +2633,19 @@ int main(void)
   }
   say("stage 1 done: the chip woken, its EEPROM read");
 
-  /* stage 2: a station that only listens (ath9k_init_softc's, ath_rx_init's,
-     ath9k_start's), then the scan */
+  /* stages 2 and 3: a station (ath9k_init_softc's, ath_rx_init's,
+     ath_tx_init's, ath9k_start's), a first scan; then what is asked, and
+     the network in /etc/secrets/wifi.env joined, as iwmd does */
   init_channels();
   memset(hw.common.bssidmask, 0xff, sizeof hw.common.bssidmask);
   hw.opmode = NL80211_IFTYPE_STATION;
+  hw.regulatory.power_limit = 2 * CHAN_MAX_POWER;   /* (ath9k_hw_set_txpowerlimit: mac80211's 20 dBm) */
   rx_filter = ATH9K_RX_FILTER_UCAST | ATH9K_RX_FILTER_BCAST | ATH9K_RX_FILTER_MCAST | ATH9K_RX_FILTER_BEACON;
-  say("stage 2: TX gain table %d, RX gain table %d (the EEPROM's txrxgain %02x); a passive scan of channels 1 to 13, %d ms each, nothing sent",
+  say("stage 2: TX gain table %d, RX gain table %d (the EEPROM's txrxgain %02x); a passive scan of channels 1 to 13, %d ms each",
       ar9003_hw_get_tx_gain_idx(&hw), ar9003_hw_get_rx_gain_idx(&hw), hw.eeprom.ar9300_eep.baseEepHeader.txrxgain, DWELL_MS);
-  if (ath_rx_edma_init(&hw) < 0 || scan(&hw) < 0) {
+  r = ath_rx_edma_init(&hw);
+  if (r == 0) r = scan(&hw);
+  if (r == -1) {
     ath9k_hw_kill_interrupts(&hw);
     ath9k_hw_setpower(&hw, ATH9K_PM_FULL_SLEEP);
     say("stopped: stage 2 failed (the chip put to sleep; /var/hwinfo's ath.txt has its registers)");
@@ -1815,16 +2653,34 @@ int main(void)
     return 1;
   }
   start_services();
-  say("stage 2 done: the networks heard; asleep till a scan is asked (wifi scan, the Wi-Fi window)");
-  for (;;) {                                    /* (what is asked, one at a time) */
+  read_env();
+  if (!enabled) say("the Wi-Fi is off (" ENV_FILE "'s ENABLED=0; wifi on)");
+  else if (env_ssid[0]) { say("%s: \"%s\", a passphrase of %d characters", ENV_FILE, env_ssid, (int)strlen(env_pass)); want_join = 1; }
+  else say("no network to join (wifi connect NAME PASSPHRASE)");
+  for (;;) {                                    /* (the link's frames, what is asked, the joins) */
     struct timespec t;
-    pthread_mutex_lock(&qlock);
-    if (op == OP_NONE) {
-      deadline(&t, 1000);
+    if (lk.state != L_IDLE && hw.power_mode == ATH9K_PM_AWAKE) {
+      rx_poll(&hw);
+      tx_poll(&hw);
+      send_queued(&hw);
+      watch_link(&hw);
+    }
+    do_asked(&hw);
+    if (lk.lost && lk.state != L_IDLE) {        /* (dropped by the AP, its beacons lost: joined again soon) */
+      leave(&hw, 0);
+      lk.lost = 0;
+      next_join = now_us() + 3000000LL;
+    }
+    if (want_join && enabled && lk.state == L_IDLE && now_us() >= next_join) {
+      char err[128];
+      if (join(&hw, env_ssid, env_pass, err, sizeof err) < 0) next_join = now_us() + 20000000LL;
+    }
+    pthread_mutex_lock(&qlock);                 /* (asleep till asked, or a frame to send: 2 ms at most joined) */
+    if (op == OP_NONE && !txq_eth.n) {
+      deadline(&t, lk.state != L_IDLE ? 2 : 20);
       pthread_cond_timedwait(&op_cond, &qlock, &t);
     }
     pthread_mutex_unlock(&qlock);
-    do_asked(&hw);
   }
   return 0;
 }

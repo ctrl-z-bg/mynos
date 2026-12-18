@@ -1,13 +1,13 @@
 /* MyNOS: Linux's drivers/net/wireless/ath/ath9k/hw.c (Linux 7.4-rc7,
    93204efc, 2026-12-17), its reset onto a channel (athd, mynos-u03m):
    ath9k_hw_reset and the fast channel change, the PLL, the MAC's
-   timings, the DMA's settings, the queues' masks, the interrupts' masks
+   timings, the DMA's settings, the TX queues' reset, the interrupts' masks
    (written as ath9k writes them; athd polls, AR_IER stays off), the
    GPIOs, the receive filter, the TSF; with ../hw.c's
    ath_hw_setbssidmask, ../key.c's ath_hw_keyreset and common.c's
    ath9k_cmn_init_crypto. athd.c has hw.c's attach, its power and its first
    reset (stage 1). As they are; what changed is marked "MyNOS". ANI,
-   Bluetooth coexistence and MCI, the generic timers, the TX queues and
+   Bluetooth coexistence and MCI, the generic timers and
    DFS come later. */
 /*
  * Copyright (c) 2008-2011 Atheros Communications Inc.
@@ -107,6 +107,64 @@ void ath9k_hw_write_array(struct ath_hw *ah, const struct ar5416IniArray *array,
 	}
 	REGWRITE_BUFFER_FLUSH(ah);
 }
+
+/* ath9k.h's and mac.h's: the PHYs, the frames' timings */
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+
+u16 ath9k_hw_computetxtime(struct ath_hw *ah,
+			   u8 phy, int kbps,
+			   u32 frameLen, u16 rateix,
+			   bool shortPreamble)
+{
+	u32 bitsPerSymbol, numBits, numSymbols, phyTime, txTime;
+
+	if (kbps == 0)
+		return 0;
+
+	switch (phy) {
+	case WLAN_RC_PHY_CCK:
+		phyTime = CCK_PREAMBLE_BITS + CCK_PLCP_BITS;
+		if (shortPreamble)
+			phyTime >>= 1;
+		numBits = frameLen << 3;
+		txTime = CCK_SIFS_TIME + phyTime + ((numBits * 1000) / kbps);
+		break;
+	case WLAN_RC_PHY_OFDM:
+		if (ah->curchan && IS_CHAN_QUARTER_RATE(ah->curchan)) {
+			bitsPerSymbol =
+				((kbps >> 2) * OFDM_SYMBOL_TIME_QUARTER) / 1000;
+			numBits = OFDM_PLCP_BITS + (frameLen << 3);
+			numSymbols = DIV_ROUND_UP(numBits, bitsPerSymbol);
+			txTime = OFDM_SIFS_TIME_QUARTER
+				+ OFDM_PREAMBLE_TIME_QUARTER
+				+ (numSymbols * OFDM_SYMBOL_TIME_QUARTER);
+		} else if (ah->curchan &&
+			   IS_CHAN_HALF_RATE(ah->curchan)) {
+			bitsPerSymbol =
+				((kbps >> 1) * OFDM_SYMBOL_TIME_HALF) / 1000;
+			numBits = OFDM_PLCP_BITS + (frameLen << 3);
+			numSymbols = DIV_ROUND_UP(numBits, bitsPerSymbol);
+			txTime = OFDM_SIFS_TIME_HALF +
+				OFDM_PREAMBLE_TIME_HALF
+				+ (numSymbols * OFDM_SYMBOL_TIME_HALF);
+		} else {
+			bitsPerSymbol = (kbps * OFDM_SYMBOL_TIME) / 1000;
+			numBits = OFDM_PLCP_BITS + (frameLen << 3);
+			numSymbols = DIV_ROUND_UP(numBits, bitsPerSymbol);
+			txTime = OFDM_SIFS_TIME + OFDM_PREAMBLE_TIME
+				+ (numSymbols * OFDM_SYMBOL_TIME);
+		}
+		break;
+	default:
+		ath_err(ath9k_hw_common(ah),
+			"Unknown phy %u (rate ix %u)\n", phy, rateix);
+		txTime = 0;
+		break;
+	}
+
+	return txTime;
+}
+
 
 void ath9k_hw_get_channel_centers(struct ath_hw *ah,
 				  struct ath9k_channel *chan,
@@ -932,8 +990,9 @@ static void ath9k_hw_init_queues(struct ath_hw *ah)
 
 	REGWRITE_BUFFER_FLUSH(ah);
 
-	/* (MyNOS: ath9k_hw_resettxqueue for each TX queue: none is set up
-	   in stage 2, and Linux's leaves an inactive one as it is) */
+	ah->intr_txqs = 0;
+	for (i = 0; i < ATH9K_NUM_TX_QUEUES; i++)
+		ath9k_hw_resettxqueue(ah, i);
 }
 
 /*
@@ -1370,6 +1429,36 @@ static int get_antenna_gain(struct ath_hw *ah, struct ath9k_channel *chan)
 	return ath9k_hw_ar9300_get_eeprom(ah, gain_param);
 }
 
+/* ath9k_regd_get_ctl, with ../regd.c's ath_regd_get_band_ctl for a
+   world SKU (is_wwr_sku: 0x6x or 0x199, the country code left at its
+   default): SD_NO_CTL, the EEPROM's own limits. (MyNOS: the other
+   domains' pairs, regd_common.h's table, later; taken as a world's) */
+#define COUNTRY_ERD_FLAG        0x8000
+#define WORLD_SKU_MASK          0x00F0
+#define WORLD_SKU_PREFIX        0x0060
+#define WORLD                   0x0199
+
+static inline bool is_wwr_sku(u16 regd)
+{
+	return ((regd & COUNTRY_ERD_FLAG) != COUNTRY_ERD_FLAG) &&
+		(((regd & WORLD_SKU_MASK) == WORLD_SKU_PREFIX) ||
+		(regd == WORLD));
+}
+
+static u32 ath9k_regd_get_ctl(struct ath_regulatory *reg, struct ath9k_channel *chan)
+{
+	u32 ctl = SD_NO_CTL;
+
+	(void)is_wwr_sku(reg->current_rd);
+
+	if (IS_CHAN_2GHZ(chan))
+		ctl |= CTL_11G;
+	else
+		ctl |= CTL_11A;
+
+	return ctl;
+}
+
 void ath9k_hw_apply_txpower(struct ath_hw *ah, struct ath9k_channel *chan,
 			    bool test)
 {
@@ -1381,10 +1470,8 @@ void ath9k_hw_apply_txpower(struct ath_hw *ah, struct ath9k_channel *chan,
 	if (!chan)
 		return;
 
-	/* (MyNOS: the regulatory domain's CTL, ath9k_regd_get_ctl, comes
-	   with transmitting: athd's set_txpower holds the EEPROM's targets
-	   to the channel's power alone) */
-	(void)test;
+	if (!test)
+		ctl = ath9k_regd_get_ctl(reg, chan);
 
 	channel = chan->chan;
 	chan_pwr = min_t(int, channel->max_power * 2, MAX_COMBINED_POWER);

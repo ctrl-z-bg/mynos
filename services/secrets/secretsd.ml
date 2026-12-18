@@ -12,7 +12,8 @@
 
      llm.env        llmd@init
      llm.usage      llmd@init      (its use, counted beside it)
-     wifi.env       wifid@init iwmd@init  (a Pi's Wi-Fi, a PC's Intel one)
+     wifi.env       wifid@init iwmd@init athd@init  (a Pi's Wi-Fi, a PC's
+                    Intel one, a PC's Atheros one)
      telegram.env   telegramd@init
      approvals.key  httpd@init
      wg.key         netd@init nettools
@@ -35,7 +36,7 @@ let log m = Mynos.log ("secretsd: " ^ m)
 let default_rules = [
   "llm.env", [ "llmd@init" ];
   "llm.usage", [ "llmd@init" ];
-  "wifi.env", [ "wifid@init"; "iwmd@init" ];
+  "wifi.env", [ "wifid@init"; "iwmd@init"; "athd@init" ];
   "telegram.env", [ "telegramd@init" ];
   "approvals.key", [ "httpd@init" ];
   "wg.key", [ "netd@init"; "nettools" ];
