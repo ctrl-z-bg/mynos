@@ -721,6 +721,62 @@ int igfx_backlight(int step)
 
 /* ---- found ---- */
 
+/* ---- Gen6 and Gen7 (Sandy Bridge 01x2..01x6, Ivy Bridge 015x/016x,
+   Haswell 04xx/0Axx/0Dxx): what the firmware left, traced, nothing
+   changed (the first step to their planes: an Acer TravelMate P253-M's
+   HD Graphics 4000). Their registers: Intel's PRMs for Ivy Bridge (Vol.
+   3, display), i915's ILK/IVB names. The GTT: 32-bit entries, after the
+   2 MB of registers in BAR0 ---- */
+static int gen67(unsigned short id)
+{
+  unsigned short f = id & 0xFF00;
+  return (f == 0x0100 && (id & 0xF0) <= 0x60) || f == 0x0400 || f == 0x0A00 || f == 0x0C00 || f == 0x0D00;
+}
+
+static void gen67_probe(void)
+{
+  unsigned long bar0 = (pci_read32(0, 2, 0, 0x10) & ~0xFul) | (unsigned long)pci_read32(0, 2, 0, 0x14) << 32;
+  unsigned int ggc = pci_read32(0, 2, 0, 0x50) & 0xFFFF;
+  int p;
+  trace_off = 0;
+  say("igfx: 8086:%04x (Gen6/7), BAR0 %lx, aperture %08x, GMCH_CTRL %04x (GTT size field %u, stolen field %u)\n",
+      device, bar0, pci_read32(0, 2, 0, 0x18), ggc, (ggc >> 8) & 3, (ggc >> 3) & 0x1F);
+  if (!bar0 || !(mmio = mynos_mapPhysical(bar0, 512))) {
+    say("igfx: cannot map its registers\n");
+    if (trace) fclose(trace);
+    trace = NULL;
+    return;
+  }
+  for (p = 0; p < 3; p++) {
+    unsigned int b = (unsigned)p * 0x1000, src = rd(0x6001C + b);
+    say("pipe %c: PIPECONF %08x, %ux%u, HTOTAL %08x VTOTAL %08x; primary: DSPCNTR %08x LINOFF %08x STRIDE %08x SURF %08x TILEOFF %08x; "
+        "cursor: CNTR %08x BASE %08x POS %08x\n",
+        'A' + p, rd(0x70008 + b), (src >> 16) + 1, (src & 0xFFFF) + 1, rd(0x60000 + b), rd(0x6000C + b),
+        rd(0x70180 + b), rd(0x70184 + b), rd(0x70188 + b), rd(0x7019C + b), rd(0x701A4 + b),
+        rd(0x70080 + b), rd(0x70084 + b), rd(0x70088 + b));
+    say("pipe %c: sprite: CTL %08x LINOFF %08x STRIDE %08x POS %08x SIZE %08x KEYVAL %08x KEYMSK %08x SURF %08x KEYMAX %08x TILEOFF %08x SCALE %08x\n",
+        'A' + p, rd(0x70280 + b), rd(0x70284 + b), rd(0x70288 + b), rd(0x7028C + b), rd(0x70290 + b),
+        rd(0x70294 + b), rd(0x70298 + b), rd(0x7029C + b), rd(0x702A0 + b), rd(0x702A4 + b), rd(0x70304 + b));
+  }
+  say("watermarks: WM0 A %08x B %08x C %08x; LP1 %08x LP2 %08x LP3 %08x; sprite LP1 %08x LP2 %08x LP3 %08x; MISC %08x; DISP_ARB_CTL %08x %08x\n",
+      rd(0x45100), rd(0x45104), rd(0x45200), rd(0x45108), rd(0x4510C), rd(0x45110),
+      rd(0x45120), rd(0x45124), rd(0x45128), rd(0x45260), rd(0x45000), rd(0x45004));
+  say("interrupts: DEIIR %08x DEIMR %08x DEIER %08x; ERR_INT %08x; GEN7_ERR_INT? %08x\n",
+      rd(0x44008), rd(0x44004), rd(0x4400C), rd(0x44040), rd(0x44044));
+  say("eDP (port A) %08x; panel power %08x/%08x; PWM: CPU %08x %08x, PCH %08x %08x; HSW power well %08x\n",
+      rd(0x64000), rd(0xC7200), rd(0xC7204), rd(0x48250), rd(0x48254), rd(0xC8250), rd(0xC8254), rd(0x45404));
+  /* the screen's surface in the GTT: its first page's entry (32 bits:
+     the address's 31:12 and 39:32 in 11:4, valid bit 0) */
+  for (p = 0; p < 3; p++) {
+    unsigned int surf = rd(0x7019C + (unsigned)p * 0x1000), ent = surf >> 12;
+    volatile unsigned int * g;
+    if (!(rd(0x70180 + (unsigned)p * 0x1000) & 0x80000000u)) continue;
+    g = mynos_mapPhysical(bar0 + (2ul << 20) + (unsigned long)(ent * 4 & ~4095u), 1);
+    if (g) say("pipe %c: its surface %08x: GTT entry %u = %08x (next %08x)\n", 'A' + p, surf, ent,
+               g[(ent * 4 & 4095) / 4], g[((ent * 4 & 4095) / 4 + 1) & 1023]);
+  }
+}
+
 int igfx_init(int w, int h)
 {
   unsigned int id = pci_read32(0, 2, 0, 0), class = pci_read32(0, 2, 0, 8) >> 16;
@@ -735,6 +791,11 @@ int igfx_init(int w, int h)
     return -1;
   }
   device = id >> 16;
+  if (gen67(device)) {
+    gen67_probe();
+    mynos_log("displayd: Intel graphics %04x (Sandy Bridge to Haswell): traced, the firmware's framebuffer only\n", device);
+    return -1;
+  }
   if (!gen9(device, &lp)) {
     mynos_log("displayd: Intel graphics %04x: not Gen9's display engine, the firmware's framebuffer only\n", device);
     return -1;
