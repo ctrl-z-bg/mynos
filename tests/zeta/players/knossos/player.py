@@ -439,12 +439,12 @@ class Tour:
         idol, iset = e.peek('g_has_idol'), e.peek('g_idol_set')
         if not idol and e.peek('g_idol_room') != 255: t.append(('jar', e.peek('g_idol_room')))
         if idol and not iset: t.append(('altar', e.peek('g_altar_room')))
-        # the reviewer's sights (the owner's, 2026-12-18): the three maidens in
-        # the dark (the first met, the crown), the sword's bones, the tablet,
+        # the reviewer's sights (the owner's, 2026-12-18): the two crown maidens
+        # in the dark (the first met, the crown), the sword's bones, the tablet,
         # the storeroom, the honey's use, the pool
         if not e.peek('g_has_crown'):
             freed = e.peek('g_cap_freed')
-            for k, r in enumerate(e.peek('g_cap_room', 3)):
+            for k, r in enumerate(e.peek('g_cap_room', 2)):
                 if not freed & (1 << k): t.append(('maiden', r))
         if not e.peek('g_duel_sword') and e.peek('g_sword_room') != 255: t.append(('sword', e.peek('g_sword_room')))
         if self.honey:

@@ -14,7 +14,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# expect scene: Welcome
+# expect scene: Title
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
 # out in the field, no thread laid yet; the spool sized to the labyrinth
@@ -69,9 +69,22 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:35
-# input: 60:SPACE 66: 298:SPACE 302:
+# input: 60:SPACE 66: 310:SPACE 314:
 # expect scene: Fight
 # expect scene: Chamber
+# scenario: notyet
+# Into his chamber from room 36 (its west door, the chamber's only one):
+# the chamber's card, "READY FOR THE FIGHT, OR NOT?"; the stick let go,
+# then pushed: not yet (the owner's), back in room 36 a step from the door.
+# frames: 520
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:36
+# input: 60:SPACE 66: 290:UP 344: 348:LEFT 448: 480:RIGHT 486:
+# expect scene: Chamber
+# expect peek: g_room 36
+# expect peek: f_Hero_wx 32
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
 # frames: 416
@@ -116,18 +129,19 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# frames: 848
+# (the labyrinth made faster: the escape at 190, 73 frames sooner)
+# frames: 775
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 268:g_st_x:50
-# poke: 268:g_st_y:50
-# poke: 268:g_st_z:8
-# poke: 268:g_st_on:1
-# poke: 268:rv_seed:1
-# poke: 268:rv_seed+1:1
-# input: 60:SPACE 66: 348:RIGHT 788:
+# poke: 195:g_st_x:50
+# poke: 195:g_st_y:50
+# poke: 195:g_st_z:8
+# poke: 195:g_st_on:1
+# poke: 195:rv_seed:1
+# poke: 195:rv_seed+1:1
+# input: 60:SPACE 66: 275:RIGHT 715:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -200,6 +214,32 @@
 # input: 60:SPACE 66: 376:LEFT 416: 446:SPACE 452:
 # expect peek: g_lock_room 63
 # expect peek: g_lever_room 93
+# expect peek: g_pulled 1
+# scenario: leverjar
+# Room 93's lever within reach, Theseus facing south (a jar's way, the
+# owner's: he faced a jar, the lever pulled, the trap): SPACE, no lever.
+# frames: 450
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:93
+# poke: 366:f_Hero_wx:20
+# poke: 366:f_Hero_wy:62
+# input: 60:SPACE 66: 376:LEFT 400: 404:DOWN 406: 410:SPACE 416:
+# expect peek: f_Hero_look 0
+# expect no peek: g_pulled 1
+# scenario: leverlow
+# Room 93's lever (the lever scenario's) reached low along the wall (y 72:
+# held at x 20 there, not flush): SPACE, the lever pulled (the owner's:
+# levers hard to work).
+# frames: 450
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:93
+# poke: 366:f_Hero_wx:20
+# poke: 366:f_Hero_wy:72
+# input: 60:SPACE 66: 376:LEFT 400: 410:SPACE 416:
 # expect peek: g_pulled 1
 # scenario: trap
 # Seed 1782's first false lever, in room 94 (art/maze.py's): pulled, as above:
@@ -553,7 +593,7 @@
 # expect peek: g_threaded 1
 # expect peek: g_spool 56
 # scenario: crownfirst
-# The first of the three maidens in the dark met has Ariadne's crown (the
+# The first of the two crown maidens in the dark met has Ariadne's crown (the
 # owner's: any of them may, the first met does): room 25's maiden met
 # first (captive 1; room 21's in the crown scenario, captive 0): she gives
 # it (M_CROWN, 69).
@@ -568,7 +608,8 @@
 # expect peek: g_has_crown 1
 # expect peek: g_cap_m 69
 # scenario: sword
-# Room 61 (seed 1782's, the Minotaur in 35): a hero's bones alone in it,
+# Room 92 (seed 1782's, the Minotaur in 35: one of the rooms 2 to 5 off
+# the way in, at random, the owner's): a hero's bones alone in it,
 # a sword under them (mynos-4zav.72): Theseus on them, their close-up, a
 # gold glint by the hand over the owner's picture, "UNDER THE BONES, A
 # GLINT: A BRONZE SWORD, STILL KEEN" (M_SWORD, 87); the duel's blows a
@@ -577,13 +618,14 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:61
+# poke: 30:g_start_room:92
 # poke: 340:f_Hero_wx:30
 # poke: 340:f_Hero_wy:30
 # input: 60:SPACE 66: 350:UP 354:
 # expect scene: Bones
 # expect peek: g_duel_sword 1
 # expect peek: g_msg 87
+# expect peek: g_sword_room 92
 # scenario: torch
 # Room 44: a crossroads (three doors), Hecate's lamp, "THREE WAYS MEET. A
 # LAMP BURNS HERE FOR HECATE" (M_CROSS, 85). Theseus by it with the honey
@@ -606,15 +648,28 @@
 # expect peek: g_msg 86
 # scenario: torchlight
 # Room 21, dark (its light 5 across: the crown scenario's), with Hecate's
-# torch (poked): its light a step wider, 6.
+# torch (poked): magical, the dark blown away (the owner's): the room lit
+# whole, no disc (lr 0).
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 200:g_has_torch:1
+# poke: 150:g_has_torch:1
 # input: 60:SPACE 66:
-# expect peek: g_lr 6
+# expect scene: Play
+# expect no peek: g_lr 5
+# scenario: crownlight
+# Room 21, dark, with Ariadne's crown (poked): its stars, the light two
+# steps wider (the owner's): 7, not 5.
+# frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# poke: 150:g_has_crown:1
+# input: 60:SPACE 66:
+# expect peek: g_lr 7
 # expect no peek: g_lr 5
 # scenario: drowned
 # His last life lost in the water (lives and air poked to their last): the
@@ -660,6 +715,22 @@
 # input: 60:SPACE 66: 386:SPACE 392:
 # expect peek: g_idol_room 14
 # expect peek: g_altar_room 80
+# expect peek: g_has_idol 1
+# scenario: offrow
+# The idol's jar (room 14, at 2, 5) searched with Theseus a little off its
+# row (wy 92: his middle 11 below the jar's, 15 east of it; against it,
+# facing west): SPACE, the jar searched, the idol found (the owner's: a
+# jar faced, not only one squarely in front).
+# frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:14
+# poke: 366:f_Hero_wx:48
+# poke: 366:f_Hero_wy:92
+# poke: 366:f_Hero_look:2
+# poke: 366:f_Hero_shown:0
+# input: 60:SPACE 66: 386:SPACE 392:
 # expect peek: g_has_idol 1
 # scenario: altar
 # Seed 1782's altar: room 80, at (5, 5). Theseus with the idol (a poke)
@@ -787,15 +858,16 @@
 # (start_came 2); out east (a few steps into room 36: Theseus quicker
 # now, a long walk east takes him on to 37) and back in: the thread from his room's middle
 # to that door (its last frame shows it; the first room built has none,
-# as in thread).
-# frames: 558
+# as in thread). (Begun from the title, as every game now: its first
+# step 6 frames later than from the old Welcome screen.)
+# frames: 564
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:35
 # poke: 30:g_start_came:2
-# input: 60:SPACE 66: 248:RIGHT 367: 382:LEFT 482:
+# input: 60:SPACE 66: 248:RIGHT 373: 388:LEFT 488:
 # expect scene: Escape
 # expect peek: g_room 36
 # expect peek: zi_rbuf+24 8
@@ -851,7 +923,7 @@
 # expect peek: g_room 128
 # expect peek: g_ey 2
 # expect scene: Escaped
-game "Knossos" for zx128 strings 0 loading "knossos/palace.png" title "knossos/welcome.png"
+game "Knossos" for zx128 strings 0 loading "knossos/palace.png"
 
 use "duel"
 use "knossos"
@@ -877,6 +949,7 @@ const SC_TILE = 184                         # (their first: at 184)
 # their cells' colours only, PL_CYAN and PL_REDS)
 tiles plan_a = txt "knossos/plan_a.txt" palette {'.': light_red, 'C': cyan} block 16 at 184
 tiles plan_b = txt "knossos/plan_b.txt" palette {'.': cyan, 'K': black, 'R': light_red} block 16 at 188
+tiles swordmap = txt "knossos/swordmap.txt" palette {'.': cyan, 'R': light_red} block 16 at 220   # (Poseidon's map: the sword's bones, the owner's)
 const PL_BAND = 184
 const PL_STONE = 188
 const PL_H = 200
@@ -1007,7 +1080,7 @@ var in_side: u8 = 0                         # the door Theseus came into this ro
 var escaping: bool
 var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
 var has_idol: bool = false                  # Hermes's idol found (in its jar)
-var has_crown: bool = false                 # Ariadne's crown found: every room lit
+var has_crown: bool = false                 # Ariadne's crown found: it shines, the dark rooms' light two steps wider (the owner's)
 # the dark (the owner's, 2026-12-17): a room deep in the labyrinth lit only
 # about Theseus's middle, a disc of lr cells (the room drawn as ever; its
 # cells outside the disc black on black; a ring one cell wide about it a
@@ -1029,6 +1102,8 @@ var cap: u8 = 255                           # the captive of the room Theseus is
 var at_cap: bool = false                    # by them (their close-up shown once till he steps away)
 var cap_freed: u16 = 0                      # the captives gone home, a bit each
 var cap_m: u8 = 0                           # the words of a captive's close-up
+var seen_r: u8[16]                          # the rooms walked into, a bit each (the victory's count)
+var rooms_n: u8 = 0                         # (their count, the victory's: its own, the screen's numbers live)
 var cap_home: u8 = 0                        # the captives gone home: each fourth, a life (the owner's)
 var life_due: bool = false                  # a life given: Athena's words, back from the close-up
 var dance_n: u8 = 0                         # the dancing floor's steps danced right so far (mynos-4zav.68)
@@ -1130,6 +1205,36 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
     if side != 0 and msg != 0:
         msg = 0
         msg_clear()
+    # (every room walked into, a bit each: the victory's count, the owner's)
+    asm:
+        ld a,{r}
+        cp {NR}
+        jr nc,.sx
+        ld c,a
+        rrca
+        rrca
+        rrca
+        and 15
+        ld hl,{&seen_r}
+        add a,l
+        ld l,a
+        jr nc,.s0
+        inc h
+        .s0:
+        ld a,c
+        and 7
+        ld b,a
+        ld a,1
+        inc b
+        .s1:
+        dec b
+        jr z,.s2
+        add a,a
+        jr .s1
+        .s2:
+        or (hl)
+        ld (hl),a
+        .sx:
     let first: bool = not escaping and came[r] == 0
     if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
         came[r] = side
@@ -1416,11 +1521,11 @@ proc bare(x: u8, y: u8) -> bool bank 4:
 # messages (mynos-4zav.21): what Theseus finds, bottom right, only in the
 # corner the rooms never draw on (knossos/messages.zt, made by
 # art/messages.py from their texts: their numbers, where their lines go,
-# show_msg, msg_clear): written dark, revealed a letter a step (msg_tick),
+# show_msg, msg_clear): written dark, revealed two letters a step (msg_tick),
 # then a while (MSG_T ticks); a new one in its place; shown again when a
 # room is drawn
 const FAINT = 10                            # rooms away: his call faint (7 in the 64 rooms)
-const MSG_T = 150
+const MSG_T = 250                           # (5 s whole: the owner's, 3 s before)
 var msg: u8 = 0
 var m_row: u8 = 24                          # its first row, its letters (msg_find: in ml_buf)
 var m_len: u8 = 0                           # its letters
@@ -1464,8 +1569,11 @@ proc msg_tick() bank 0:
     if msg == 0: return
     if m_shown == 0: msg_find()             # (set_msg's: its place found here, bank 0)
     if m_shown < m_len:
-        reveal_at(m_shown)
-        m_shown += 1
+        # two letters a frame (the owner's: quicker to appear)
+        for i in 0 .. 2:
+            if m_shown < m_len:
+                reveal_at(m_shown)
+                m_shown += 1
         msg_end = ticks + MSG_T
     elif ticks - msg_end < 1000:
         msg = 0
@@ -1583,13 +1691,17 @@ proc bones_m() -> u8 bank 0:
 # is threaded (top right, a row under the crown); the sword, under them
 proc seal_hud() bank 0:
     let st: u8 = 0
-    if has_honey:
+    if has_torch:                           # (Hecate's torch: its glyph over the honey's, the honey hers now)
+        torch_t.load()
+        st = seals.honey
+    elif has_honey:
         if not threaded: st = seals.honey
     elif has_tablet: st = seals.s0 + honey_k
-    # (a row clear under the crown, the owner's: rows 6 and 7, not 5 and 6)
+    # (a row clear under the crown, the owner's: rows 6 and 8, a row
+    # clear between them too)
     if st != 0: tile 31, 6, st
     else: text 31, 6, " "
-    if duel_sword: tile 31, 7, seals.sword
+    if duel_sword: tile 31, 8, seals.sword       # (a row clear under the tablet: the owner's)
 
 proc air_hud() bank 0:
     color white on black
@@ -1620,6 +1732,13 @@ proc new_game() bank 0:
     scrolls_got = 0
     wisdom = 0
     pulled = 0
+    asm:
+        ld hl,{&seen_r}         ; (no room walked into yet)
+        ld b,16
+        .sz:
+        ld (hl),0
+        inc hl
+        djnz .sz
     text center 22, "DAEDALUS IS AT WORK..."  # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making)
     labyrinth()
     spool = dist[ENTRANCE] + 1 + ROAM
@@ -1627,16 +1746,23 @@ proc new_game() bank 0:
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
 # kept, the instructions under it; after a game, the Title draws it again
-# the instructions, under the picture (the Welcome's and the Title's)
+# the instructions, under the picture (the Title's)
 proc title_text() bank 0:
     music volume 12 channel 1               # the tune as at the entrance (nearness; channel 2 in credits())
     color light_yellow on black
     text center 13, "KNOSSOS"
     color white on black
-    text 1, 15, "FIND THE MINOTAUR AT ITS HEART"
-    text 0, 16, "THE DOUBLE AXES MAKE YOU STRONG"
-    text 0, 17, "THE SPIKES AND PITS TAKE A LIFE"
-    text 3, 18, "SCROLLS TELL HOW TO FIGHT"
+    asm:
+        ld hl,tt1
+        call txt_lines
+        jp tt1e
+        tt1:
+        db 1,15,"FIND THE MINOTAUR AT ITS HEART",0
+        db 0,16,"THE DOUBLE AXES MAKE YOU STRONG",0
+        db 0,17,"THE SPIKES AND PITS TAKE A LIFE",0
+        db 3,18,"SCROLLS TELL HOW TO FIGHT",0
+        db 255
+        tt1e:
     color cyan on black
     text center 20, "SPACE JUMPS AND FIGHTS"
     credits()
@@ -1649,15 +1775,9 @@ proc credits() bank 0:
     color white on black
     text 15, 23, "BY THE MYNOS TEAM"
 
-screen Welcome keep music labyrinth_m bank 0:
-    title_text()
-    blink 10, 22, "PRESS SPACE" every 8
-    on fire:
-        new_game()
-        if start_escape != 0: go Escape
-        else: go Play
-
-# after a game: the same, its picture kept in bank 0 (drawn as it begins)
+# the title: the first screen after the tape (the owner's: the tape no
+# longer loads its picture again over the loading one; the game has it,
+# drawn as it begins) and after each game
 screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
     title_text()
     blink 10, 22, "PRESS SPACE" every 8
@@ -1670,11 +1790,12 @@ screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
 # (zi_attr: black for a dark one); the light's tables (light)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_crown and not escaping and r != OUTSIDE:
+    if not has_torch and not escaping and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
         let de: u8 = dist[ENTRANCE]
         # (the owner's: the dark coming in gradually: the first dark rooms
-        # 9 across, near the lair 3; it was 6 at once after the lit ones)
-        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 7) // u16(de - 4))
+        # 8 across, near the lair 3; it was 6 at once after the lit ones;
+        # 9 drew no red ring, its ring past the tables)
+        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 6) // u16(de - 4))
     lcx = 255
     light(0)
     asm:
@@ -1694,7 +1815,9 @@ proc dark_room(r: u8) bank 4:
 # 1.4 KB, its bits saved, given back, chequered again as the frame drew)
 const LRING = 2                             # the ring's colour: red ink on black
 proc light(k: u8) bank 0:
-    if k == 0 and has_torch and lr != 0 and lr < 9: lr += 1   # (Hecate's torch: a step wider; 9 the widest the light draws)
+    if k == 0 and has_crown and lr != 0:     # (Ariadne's crown, shining: two steps wider, the owner's; 8 the widest with its red ring)
+        lr += 2
+        if lr > 8: lr = 8
     asm:
         ld a,({&lr})
         or a
@@ -2045,7 +2168,7 @@ var has_ring: bool = false                  # Minos's ring brought up from the d
 var has_tablet: bool = false                # the scribe's tablet found (mynos-4zav.71): the honey's seal shown
 var has_honey: bool = false                 # the honey taken from its jar
 var threaded: bool = false                  # Daedalus's shell threaded: his spool's thread Theseus's
-var has_torch: bool = false                 # Hecate's torch (mynos-4zav.72): the honey given her, the dark rooms' light a step wider
+var has_torch: bool = false                 # Hecate's torch (mynos-4zav.72): the honey given her, every room lit (magical: the owner's)
 var ring_set: bool = false                  # set on the pool room's altar: Poseidon shows where the captives wait
 proc dive() bank 0:
     diving = true
@@ -2244,8 +2367,16 @@ proc pose() bank 0:
         swum = p
         palace.place(4, swim_l0 + p, hero.wx, hero.wy, hero.wz)
 
-scene Play music labyrinth_m bank 4:       # (again after a close-up's tune: its mix set again by the room, nearness)
+# the labyrinth's tune: back from a close-up, on from where it was left
+# (the owner's: not begun again, its pause before the melody); a new
+# game's from its start (the title's plain music forgets its place). In
+# bank 4, its caller's (the home full)
+proc tune() bank 4:
+    music resume labyrinth_m
+
+scene Play music keep bank 4:              # (its mix set again by the room, nearness)
     enter:
+        tune()
         icons.load()
         seals.load()
         cadu.load()
@@ -2283,14 +2414,15 @@ proc found():
 # Theseus's box on the w x w one at (x, y)
 # a captive met (mynos-4zav.67, the owner's): while the spool has thread,
 # home by it (gone from the room), their spool left to him, or the one
-# with Ariadne's crown giving it (every room lit: dark_room); without, they
+# with Ariadne's crown giving it (its light two steps wider: light); without, they
 # know no way back and stay, the crown with her. The crown's: the first of
-# the three maidens in the dark met (the owner's: any of them may have it,
-# the first met has; the other two the thread's). Their close-up, the
+# the two crown maidens in the dark met (the owner's: either may have it,
+# the first met has; the other, and the third in the dark, the
+# thread's). Their close-up, the
 # words under it, and back where he stood
 # a captive home: every fourth, a life (the owner's; nine at most, the
 # HUD's one digit), Athena's words back in the room from their close-up
-proc gift():
+proc gift() bank 0:                           # (bank 0: the home full)
     asm:
         ld hl,{&cap_home}
         inc (hl)
@@ -2321,7 +2453,7 @@ proc back_done():
 
 proc meet() bank 4:
     let maid: bool = MAIDENS & BIT16[cap] != 0
-    if cap < 3 and crown_k == 255: crown_k = cap
+    if cap < CROWNS and crown_k == 255: crown_k = cap
     if spool > 0:
         cap_freed |= BIT16[cap]
         cap_m = M_FREE_M if maid else M_FREE_Y
@@ -2345,7 +2477,23 @@ proc on(x: u8, y: u8, w: u8) -> bool bank 4:
 # the floor, through a door; the walls keep him from the edges elsewhere),
 # the way out (escaping, the entrance's south door), the labrys, the spikes
 # and the pits. True when he left the room (the step's end)
+# the dance's gate heard rising (the owner's): its ratchet when the
+# phrase is over, a frame at a time (step); in assembly
+var gate_due: u8 = 0
+proc gate_tick() bank 4:
+    asm:
+        ld hl,{&gate_due}
+        ld a,(hl)
+        or a
+        ret z
+        dec (hl)
+        ret nz
+        ld hl,t_ratchet
+        ld bc,0x0202
+        jp tr_0_za_rt_sfx_play
+
 proc step() -> bool bank 4:
+    gate_tick()
     if diving: return swim()
     if dying != 0:
         if m_shown >= m_len:                # (counted once his message is out)
@@ -2447,6 +2595,7 @@ proc step() -> bool bank 4:
                     else:
                         pulled = pulled | BIT[DANCE_K]
                         sound danced priority 2
+                        gate_due = 24               # (the phrase over, the gate heard rising: gate_tick, the owner's)
                         say(M_DANCED)
                 else:
                     dance_n = 1 if t == dance_order[0] else 0
@@ -2578,7 +2727,7 @@ proc land(k: u8) bank 4:
 
 # Theseus down in the duel (duel/fight.zt): his fall, and under it the
 # lives left him (the owner's), the vase's letters, as centred
-proc theseus_falls():
+proc theseus_falls() bank 0:                  # (bank 0: the home full)
     asm:
         ld a,({&lives})
         add a,47                ; ('0', the lives less this one)
@@ -2624,7 +2773,7 @@ proc chamber_lines():
         db 255
 
 # the palace trembling's card, its words the owner's, each line centred
-proc shaking_lines():
+proc shaking_lines() bank 0:                  # (bank 0: the home full)
     asm:
         ld hl,shaking_t
         jp txt_lines
@@ -2650,13 +2799,57 @@ proc duel_over(won: bool) bank 0:
 # before the duel; the palace trembling, before the escape (her thread's
 # line only if it reaches his chamber), in the home. SPACE, or a while,
 # goes on
+# (the owner's: a choice, his: ready for the fight or not; the stick let
+# go, then pushed: not yet, back where he stood, a step from the door)
+var ch_free: bool = false
 screen Chamber:
     shadow()
     color light_yellow on black
     chamber_lines()
     color white on black
-    text center 21, "PREPARE FOR THE FIGHT"
-    after 300 or fire after 25: go Fight
+    text center 21, "READY FOR THE FIGHT, OR NOT?"
+    color cyan on black
+    text center 23, "SPACE: FIGHT   STICK: NOT YET"
+    color white on black
+    ch_free = false
+    on fire: go Fight
+    every 1: ch_tick()
+
+# the chamber's card, a frame: the stick let go, then pushed: not yet,
+# back in the room he left, a step from the door to his chamber (toward
+# the room's middle, the axis he crossed by), the labyrinth again
+proc ch_tick() bank 0:
+    # (in assembly: compiled, some 270 bytes)
+    asm:
+        ld a,(zt_in_cur)
+        and 15                  ; (the stick's four ways)
+        jr nz,.p
+        ld a,1
+        ld ({&ch_free}),a
+        ret
+        .p:
+        ld a,({&ch_free})
+        or a
+        ret z
+        ld a,(f_Hero_wx)
+        call .s
+        ld ({&back_x}),a
+        ld a,(f_Hero_wy)
+        call .s
+        ld ({&back_y}),a
+        jr .go
+        .s:
+        cp 32                   ; (near a side: a step toward the middle)
+        jr nc,.s1
+        add a,16
+        ret
+        .s1:
+        cp 67
+        ret c
+        sub 16
+        ret
+        .go:
+    go Play
 
 # the chamber's card: the Minotaur's shade (the owner's, 2026-12-12; his
 # duel frame M_IDLE_A + 1, the owner's choice of 2026-12-14; no picture
@@ -2805,10 +2998,12 @@ screen Over picture "knossos/death.png" music death_m bank 0:
 # the gates (mynos-4zav.25): room r's, as it is built (not in the
 # escape: the beast dead, the palace's gates open; gate_of: its part in
 # them). GT: what a gate puts, by its way (north, west), 4 bytes each (x,
-# y, z, block): before it its sign, then its gate (two courses) in the
-# back wall's doorway; beyond it, its gate in the low front wall's
-const GT: rom u8[] = [2, 0, 1, SIGN_N, 3, 0, 1, GATE_LOL, 3, 0, 2, GATE_HIL, 3, 6, 0, GATE_LOL,
-                      0, 2, 1, SIGN_W, 0, 3, 1, GATE_LOR, 0, 3, 2, GATE_HIR, 6, 3, 0, GATE_LOR] bank 4
+# y, z, block): before it its sign, then its gate in the back wall's
+# doorway, its three courses (the owner's: the doorway three blocks high,
+# its floor's too: two left it open below); beyond it, its gate in the
+# low front wall's
+const GT: rom u8[] = [2, 0, 1, SIGN_N, 3, 0, 1, GATE_LOL, 3, 0, 2, GATE_HIL, 3, 0, 0, GATE_LOL, 3, 6, 0, GATE_LOL,
+                      0, 2, 1, SIGN_W, 0, 3, 1, GATE_LOR, 0, 3, 2, GATE_HIR, 0, 3, 0, GATE_LOR, 6, 3, 0, GATE_LOR] bank 4
 proc gates_in(r: u8) bank 4:
     if escaping: return
     let t: u8 = lever_in(r)
@@ -2817,9 +3012,9 @@ proc gates_in(r: u8) bank 4:
     let k: u8 = (g & 3) - 1
     if k != 255:
         paint_sign(k)
-        gt(0 if g & 0x40 != 0 else 16, 1 if pulled & BIT[k] != 0 else 3)
+        gt(0 if g & 0x40 != 0 else 20, 1 if pulled & BIT[k] != 0 else 4)
     k = ((g >> 2) & 3) - 1
-    if k != 255 and pulled & BIT[k] == 0: gt(12 if g & 0x80 != 0 else 28, 1)
+    if k != 255 and pulled & BIT[k] == 0: gt(16 if g & 0x80 != 0 else 36, 1)
 proc gt(e: u8, n: u8) bank 4:
     while n > 0:
         palace.set(GT[e], GT[e + 1], GT[e + 2], GT[e + 3])
@@ -2829,11 +3024,35 @@ proc gt(e: u8, n: u8) bank 4:
 # room r's lever (255 none, nor in the escape): a gate's (0 to NLOCKS -
 # 1: bits 4-5), or NLOCKS and NLOCKS + 1, the false ones (0x40, 0x80 alone)
 proc lever_in(r: u8) -> u8 bank 4:
-    if escaping: return 255
-    let g: u8 = gate_of[r]
-    if g == 0x40: return NLOCKS
-    if g == 0x80: return NLOCKS + 1
-    return ((g >> 4) & 3) - 1
+    # (in the escape none; the false ones NLOCKS and NLOCKS + 1; a gate's,
+    # its number. In assembly: 55 bytes compiled, bank 4 full)
+    asm:
+        ld a,({&escaping})
+        or a
+        ld a,255
+        ret nz
+        ld a,{r}
+        ld e,a
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        ld a,(hl)
+        ld b,{NLOCKS}
+        cp 0x40
+        jr z,.b
+        inc b
+        cp 0x80
+        jr z,.b
+        rrca
+        rrca
+        rrca
+        rrca
+        and 3
+        dec a
+        ret
+        .b:
+        ld a,b
+        ret
 
 # SPACE against a lever not pulled: pulled (its gate rises, somewhere);
 # true if so (no jump then). The false one (Daedalus's trap, on no gate's
@@ -2842,7 +3061,10 @@ proc lever_in(r: u8) -> u8 bank 4:
 proc pull() -> bool bank 4:
     if room == dance_room: return false     # (its gate's: the dance, no lever)
     let k: u8 = lever_in(room)
-    if k == 255 or pulled & BIT[k] != 0 or hero.wx != 16 or hero.wz != 0 or hero.wy < 57 or hero.wy > 72: return false
+    # (within reach of it: by the wall, x 20 at most, his body across the
+    # lever's, y 52 to 76; the owner's: flush at x 16, y 57 to 72, too hard;
+    # and facing its wall, west: a jar faced there his, not the lever)
+    if k == 255 or pulled & BIT[k] != 0 or hero.look != 2 or hero.wx > 20 or hero.wz != 0 or hero.wy < 52 or hero.wy > 76: return false
     pulled = pulled | BIT[k]
     palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
     sound ratchet priority 2
@@ -2931,14 +3153,85 @@ proc seek() -> bool bank 0:
 # Theseus on the floor, against cell (x, y) (or nearly: 2 units), and
 # facing it: SPACE acts on what he faces, else he jumps (the owner's: beside
 # a jar, facing a larnax to jump onto it, it was the jar searched)
-const FACE_DX: rom u8[] = [0, 1, 255, 0] bank 0     # (look: 0 south, 1 east, 2 west, 3 north)
-const FACE_DY: rom u8[] = [1, 0, 0, 255] bank 0
 proc by(x: u8, y: u8) -> bool bank 0:
-    if x == 255 or hero.wz != 0: return false
-    if ((hero.wx + 7) >> 4) + FACE_DX[hero.look] != x or ((hero.wy + 7) >> 4) + FACE_DY[hero.look] != y: return false
-    let cx: u8 = 16 * x
-    let cy: u8 = 16 * y
-    return hero.wx + W + 2 > cx and hero.wx < cx + 18 and hero.wy + W + 2 > cy and hero.wy < cy + 18
+    # against it (his middle and its within 16 across and down), and it in
+    # front of him (the owner's): its middle ahead of his along his look,
+    # more along than across (a quarter turn's cone: a jar beside him not
+    # what he faces; a little off its row no matter). In assembly: 319
+    # bytes compiled, bank 0 full
+    asm:
+        ld a,(f_Hero_wz)
+        or a
+        jr nz,.no
+        ld a,(f_Hero_wx)
+        ld b,a
+        ld a,{x}
+        cp 255
+        jr z,.no
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        inc a
+        sub b                   ; (its middle less his, across: 16 x + 8 - (wx + 7))
+        ld d,a
+        call .abs
+        cp 17
+        jr nc,.no
+        ld e,a
+        ld a,(f_Hero_wy)
+        ld b,a
+        ld a,{y}
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        inc a
+        sub b                   ; (down)
+        ld c,a
+        call .abs
+        cp 17
+        jr nc,.no
+        ld l,a
+        ld a,(f_Hero_look)      ; (0 south, 1 east, 2 west, 3 north)
+        cp 3
+        jr z,.n
+        or a
+        jr z,.s
+        cp 2
+        ld a,d
+        jr nz,.e
+        neg
+        .e:
+        ld h,e                  ; (along: across's; across: down's)
+        ld e,l
+        jr .cmp
+        .n:
+        ld a,c
+        neg
+        jr .ns
+        .s:
+        ld a,c
+        .ns:
+        ld h,l                  ; (along: down's; across: across's)
+        .cmp:
+        or a                    ; (ahead of him: more than 0)
+        jr z,.no
+        jp m,.no
+        ld a,h
+        cp e
+        jr c,.no
+        ld a,1
+        ret
+        .no:
+        xor a
+        ret
+        .abs:
+        or a
+        ret p
+        neg
+        ret
+    return false
 
 # against the sign of this room's gate (along its wall, before it): the
 # gate's number, + 16 if he pushes on it (255: not)
@@ -3261,7 +3554,7 @@ proc closeup(m: u8) bank 4:
 # a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
 # bank 1), the room's message about it revealed under it, and back to the
 # room (Play: back_x, back_y)
-screen Fresco picture "knossos/fresco.png" cells data 3 music mystery_m bank 4:
+screen Fresco picture "knossos/fresco.png" cells data 1 music mystery_m bank 4:
     enter: closeup(M_FRESCO)                # (the room's words, the owner's)
     after 500 or fire after 25: go Play
 
@@ -3288,6 +3581,11 @@ screen Hermes picture "knossos/hermes.png" cells data 6 music mystery_m bank 4:
 const P_RED = 0x55                          # a captive's stone: red (the stones are the glyphs' paper, the plaster their ink)
 const P_HELM = 0x69                         # Theseus's helmet: blue on it
 proc pmap(h: u8) bank 0:
+    plan_a.load()                           # (its tiles here: bank 4 full)
+    plan_b.load()
+    icons.load()
+    seals.load()
+    swordmap.load()
     asm:
         di
         ld b,0
@@ -3345,6 +3643,15 @@ proc pmap(h: u8) bank 0:
         pop de
         pop hl
         djnz .cp
+        ld a,({&duel_sword})    ; the sword's bones, not found yet: a sword (the owner's)
+        or a
+        jr nz,.sw
+        ld a,({&sword_room})
+        ld c,a
+        call .at
+        ld a,220
+        call .g4
+        .sw:
         ld a,({&room})
         ld c,a
         call .at
@@ -3408,12 +3715,7 @@ proc pmap(h: u8) bank 0:
 
 # (the close-up, the owner's: Minoan, not a chart)
 screen Poseidon music mystery_m bank 4:
-    enter:
-        plan_a.load()
-        plan_b.load()
-        icons.load()
-        seals.load()
-        pmap(icons.head)
+    enter: pmap(icons.head)
     color white on black
     text center 21, "THE SEA GOD TAKES THE RING"
     text center 22, "AND SHOWS HIM WHERE THEY WAIT"
@@ -3444,7 +3746,7 @@ screen Maiden picture "knossos/maiden.png" cells data 3 bank 4:
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
 # YOU.", and back where he stood (Play: back_x, back_y)
-screen Bones picture "knossos/skeleton.png" cells data 1 music lament_m bank 4:
+screen Bones picture "knossos/skeleton.png" cells data 3 music lament_m bank 4:
     enter: closeup(bones_m())
     after 500 or fire after 25: go Play
 
@@ -3509,8 +3811,15 @@ proc bubbles() bank 0:
 screen Drowned picture "knossos/lost.png" cells tint SEA data 1 music death_m bank 0:
     enter: bubbles()
     color cyan on black
-    text center 14, "THE SEA KEEPS"
-    text center 16, "WHAT IS GIVEN TO IT"
+    asm:
+        ld hl,tt3
+        call txt_lines
+        jr tt3e
+        tt3:
+        db 9,14,"THE SEA KEEPS",0
+        db 6,16,"WHAT IS GIVEN TO IT",0
+        db 255
+        tt3e:
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
@@ -3519,15 +3828,49 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
     color light_yellow on black
     text center 14, "THE MINOTAUR IS SLAIN"
     color white on black
-    text center 17, "THESEUS COMES OUT OF THE"
-    text center 19, "LABYRINTH BY ARIADNE'S THREAD"
+    asm:
+        ld hl,tt2
+        call txt_lines
+        jr tt2e
+        tt2:
+        db 4,17,"THESEUS COMES OUT OF THE",0
+        db 1,19,"LABYRINTH BY ARIADNE'S THREAD",0
+        db 255
+        tt2e:
     # the thirteen gone home before him (mynos-4zav.67)
-    cap_m = 0
-    for k in 0 .. CAPTIVES:
-        if cap_freed & BIT16[k] != 0: cap_m += 1
+    asm:
+        ld hl,({&cap_freed})    ; (its bits counted: the thirteen's, gone home)
+        xor a
+        ld b,16
+        .k:
+        add hl,hl
+        adc a,0
+        djnz .k
+        ld ({&cap_m}),a
     color light_yellow on black
     number 3, 22, cap_m digits 2
     text 6, 22, "OF THE THIRTEEN SAIL HOME"
+    # the rooms he walked into (the owner's: how much of the labyrinth he
+    # saw): seen_r's bits, set as each was entered (enter_room)
+    asm:
+        ld hl,{&seen_r}
+        ld bc,16 * 256
+        .r:
+        ld a,(hl)
+        ld e,8
+        .r1:
+        add a,a
+        jr nc,.r2
+        inc c
+        .r2:
+        dec e
+        jr nz,.r1
+        inc hl
+        djnz .r
+        ld a,c
+        ld ({&rooms_n}),a
+    number 2, 23, rooms_n digits 3
+    text 6, 23, "OF THE 128 ROOMS EXPLORED"
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
@@ -3541,4 +3884,4 @@ screen Collapse picture "knossos/collapse.png" cells data 1 music death_m bank 4
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
-flow Welcome -> Play
+flow Title -> Play
