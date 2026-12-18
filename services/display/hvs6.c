@@ -398,11 +398,20 @@ static int window_element(unsigned int at, int k)
   dl_wr(at + 1, (unsigned)y << 16 | (unsigned)x);                 /* POS0 */
   dl_wr(at + 2, 1u << 30 | 0xfffu << 4);                          /* CTL2: the alpha fixed, opaque */
   dl_wr(at + 3, (unsigned)(h - 1) << 16 | (unsigned)(w - 1));     /* its size */
-  dl_wr(at + 4, 0);
+  dl_wr(at + 4, 0xc0c0c0c0);                                      /* context, as Linux seeds it */
   dl_wr(at + 5, win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff));
   dl_wr(at + 6, (unsigned int)a);
   dl_wr(at + 7, (unsigned)v->pitch & 0x1ffff);
   dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
+  {
+    static int said;
+    if (said < 4) {
+      said++;
+      mynos_log("displayd: HVS window %d element at %u: %08x %08x %08x %08x %08x %08x %08x %08x (its copy at %lx, screen's %08x %08x; status %08x)\n",
+                k, at, dl_rd(at), dl_rd(at + 1), dl_rd(at + 2), dl_rd(at + 3), dl_rd(at + 4), dl_rd(at + 5),
+                dl_rd(at + 6), dl_rd(at + 7), a, screen_el[0], screen_el[5], rd(R_STATUS));
+    }
+  }
   return 8;
 }
 
