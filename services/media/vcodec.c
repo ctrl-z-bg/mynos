@@ -911,6 +911,10 @@ struct conv {
      of the two loads (the window, or one sample on) has it */
   const int * lbase, * cbase;
   const int32_t * lperm, * cperm, * lodd, * codd;
+  /* (SSSE3) per block of 4 columns: where its window of 8 samples starts,
+     the bytes of each column's pair in it (pshufb's masks) */
+  const int * sbase, * scbase;
+  const unsigned char * smask, * scmask;
 };
 
 static inline uint32_t pair(const uint16_t * p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -1021,6 +1025,87 @@ SSE2_FN static void row_sse2_from(const struct conv * c, unsigned int * o, int i
 }
 
 SSE2_FN static void row_sse2(const struct conv * c, unsigned int * o) { row_sse2_from(c, o, 0); }
+
+/* (SSSE3: an Atom's, whose in-order core spent most of its time in
+   gather4's scalar loads, mynos-048l) a block's 4 pairs from one load of
+   its 8-sample window and one byte shuffle; the rest as row_sse2's */
+#define SSSE3_FN __attribute__((target("ssse3")))
+SSSE3_FN static inline __m128i pairs4(const uint16_t * p, int base, const unsigned char * mask)
+{
+  return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(p + base)), _mm_loadu_si128((const __m128i *)mask));
+}
+
+SSSE3_FN static void row_ssse3p(const struct conv * c, unsigned int * o)
+{
+  const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0);
+  const __m128i z = _mm_setzero_si128();
+  const __m128i kr_l = _mm_set_epi16(KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky), KL(c->kr), KL(c->ky));
+  const __m128i kr_h = _mm_set_epi16(KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky), KH(c->kr), KH(c->ky));
+  const __m128i kb_l = _mm_set_epi16(KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky), KL(c->kb), KL(c->ky));
+  const __m128i kb_h = _mm_set_epi16(KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky), KH(c->kb), KH(c->ky));
+  const __m128i kg_l = _mm_set_epi16(KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky), KL(c->kgu), KL(c->ky));
+  const __m128i kg_h = _mm_set_epi16(KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky), KH(c->kgu), KH(c->ky));
+  const __m128i kv_l = _mm_set_epi16(0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv), 0, KL(c->kgv));
+  const __m128i kv_h = _mm_set_epi16(0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv), 0, KH(c->kgv));
+  int i = 0;
+  for (; i + 8 <= c->w; i += 8) {
+    __m128i ys[2], us[2], vs[2], Y16, U16, V16, r[2], g[2], b[2], R, G, B, bg, rz;
+    int h;
+    for (h = 0; h < 2; h++) {
+      int bk = i / 4 + h;
+      __m128i wl = _mm_loadu_si128((const __m128i *)(c->wl + i + 4 * h));
+      __m128i wc = _mm_loadu_si128((const __m128i *)(c->wc + i + 4 * h));
+      ys[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(pairs4(c->vl, c->sbase[bk], c->smask + 16 * bk), wl), off), 16), y0);
+      us[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(pairs4(c->vu, c->scbase[bk], c->scmask + 16 * bk), wc), off), 16), c128);
+      vs[h] = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_madd_epi16(pairs4(c->vv, c->scbase[bk], c->scmask + 16 * bk), wc), off), 16), c128);
+    }
+    Y16 = _mm_packs_epi32(ys[0], ys[1]);
+    U16 = _mm_packs_epi32(us[0], us[1]);
+    V16 = _mm_packs_epi32(vs[0], vs[1]);
+    {
+      __m128i yv[2] = { _mm_unpacklo_epi16(Y16, V16), _mm_unpackhi_epi16(Y16, V16) };
+      __m128i yu[2] = { _mm_unpacklo_epi16(Y16, U16), _mm_unpackhi_epi16(Y16, U16) };
+      __m128i v0[2] = { _mm_unpacklo_epi16(V16, z), _mm_unpackhi_epi16(V16, z) };
+      for (h = 0; h < 2; h++) {
+        r[h] = fix(_mm_madd_epi16(yv[h], kr_l), _mm_madd_epi16(yv[h], kr_h));
+        b[h] = fix(_mm_madd_epi16(yu[h], kb_l), _mm_madd_epi16(yu[h], kb_h));
+        g[h] = fix(_mm_add_epi32(_mm_madd_epi16(yu[h], kg_l), _mm_madd_epi16(v0[h], kv_l)),
+                   _mm_add_epi32(_mm_madd_epi16(yu[h], kg_h), _mm_madd_epi16(v0[h], kv_h)));
+      }
+    }
+    R = _mm_packus_epi16(_mm_packs_epi32(r[0], r[1]), z);
+    G = _mm_packus_epi16(_mm_packs_epi32(g[0], g[1]), z);
+    B = _mm_packus_epi16(_mm_packs_epi32(b[0], b[1]), z);
+    bg = _mm_unpacklo_epi8(B, G);
+    rz = _mm_unpacklo_epi8(R, z);
+    _mm_storeu_si128((__m128i *)(o + i), _mm_unpacklo_epi16(bg, rz));
+    _mm_storeu_si128((__m128i *)(o + i + 4), _mm_unpackhi_epi16(bg, rz));
+  }
+  for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
+}
+
+static int has_ssse3(void)
+{
+  static int known = -1;
+  if (known < 0) {
+    unsigned int a, b, cc, d;
+    __cpuid(1, a, b, cc, d);
+    known = (cc >> 9) & 1;
+  }
+  return known;
+}
+
+/* VCODEC_SIMD=c, sse2, ssse3 (the converter forced, for comparing them:
+   mediatool's checksum, MEDIATOOL_TIME); else the best there */
+static int simd_cap(void)
+{
+  static int cap = -1;
+  if (cap < 0) {
+    const char * e = getenv("VCODEC_SIMD");
+    cap = !e ? 9 : !strcmp(e, "c") ? 0 : !strcmp(e, "sse2") ? 1 : !strcmp(e, "ssse3") ? 2 : 9;
+  }
+  return cap;
+}
 
 #if defined(__i386__)
 static int has_sse2(void)
@@ -1267,7 +1352,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
   uint32_t * wl, * wc;
   char * mem, * tab = NULL;
 #if CONV_SSE2
-  int avx2 = has_avx2();
+  int avx2 = simd_cap() > 2 && has_avx2(), ssse3 = !avx2 && simd_cap() > 1 && has_ssse3();
   void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : row_sse2;
   flip = 0x8000;
 #else
@@ -1329,6 +1414,27 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
       row = row_avx2p;
     }
   }
+  /* (SSSE3) the blocks of 4: each column's pair within 8 samples of the
+     block's first (a picture shrunk to about a half at most); else the
+     loads */
+  if (ssse3 && (tab = malloc((size_t)(w / 4 + 1) * 2 * (sizeof(int) + 16)))) {
+    int nb = w / 4, bk, ok = 1;
+    int * sb = (int *)tab, * scb = sb + nb + 1;
+    unsigned char * sm = (unsigned char *)(scb + nb + 1), * scm = sm + 16 * nb;
+    for (bk = 0; bk < nb && ok; bk++) {
+      int q, t;
+      sb[bk] = x0[4 * bk]; scb[bk] = cx0[4 * bk];
+      for (q = 0; q < 4; q++) {
+        int ol = x0[4 * bk + q] - sb[bk], oc = cx0[4 * bk + q] - scb[bk];
+        if (ol > 6 || oc > 6 || ol < 0 || oc < 0) { ok = 0; break; }
+        for (t = 0; t < 4; t++) { sm[16 * bk + 4 * q + t] = (unsigned char)(2 * ol + t); scm[16 * bk + 4 * q + t] = (unsigned char)(2 * oc + t); }
+      }
+    }
+    if (ok) {
+      c.sbase = sb; c.scbase = scb; c.smask = sm; c.scmask = scm;
+      row = row_ssse3p;
+    }
+  }
 #endif
   for (j = j0; j < j1; j++) {
     int fy = (j * sy) + sy / 2 - 32768, cfy, ly, lay, cy, cay;
@@ -1371,7 +1477,7 @@ static void rgb_rows(const struct vpicture * pic, unsigned int * out, int w, int
 {
   if (w < 1 || h < 1 || pic->width < 1 || pic->height < 1 || j0 >= j1) return;
 #if CONV_SSE2
-  if (has_sse2()) { rgb_simd(pic, out, w, h, pitch, j0, j1); return; }
+  if (has_sse2() && simd_cap() > 0) { rgb_simd(pic, out, w, h, pitch, j0, j1); return; }
 #elif CONV_NEON
   rgb_simd(pic, out, w, h, pitch, j0, j1); return;
 #endif
