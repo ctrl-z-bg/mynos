@@ -122,6 +122,9 @@ static void bga(int index, int value) { outw(0x1CE, index); outw(0x1CF, value); 
 static int bga_get(int index) { outw(0x1CE, index); return inw(0x1CF); }
 
 static unsigned int * fb;              /* the visible picture */
+static int FBW = 1024;                   /* its rows' length, in pixels: W, but a firmware's
+                                            framebuffer with padded rows (an Acer TravelMate
+                                            P253-M's: 1366 wide, rows of 1376) */
 static unsigned int * back;            /* composed here, then copied */
 
 /* VGA's registers in text mode: saved before the graphical mode, put back
@@ -361,15 +364,20 @@ static unsigned int * pifb_map;
 static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
 
 static int pifb16;                       /* a Pi 5's firmware's: 16 bits a pixel */
+static int pifb_stride;                  /* its rows' length, in pixels */
 static int pifb_mode(void)
 {
   unsigned long out[3];
   if (mynos_piScreen(0, W, H, out) != 0) return -1;
   pifb16 = out[2] == (unsigned long)W * 2; /* (a Pi 5's, RGB565: converted at the copy) */
-  if (out[2] != (unsigned long)W * 4 && !pifb16) {   /* rows padded: not this simple drawing */
+  /* 32 bits a pixel, its rows maybe padded (a PC's firmware's: the
+     TravelMate's GOP, 5504 bytes a row for 1366 pixels) */
+  if (!pifb16 && (out[2] < (unsigned long)W * 4 || out[2] % 4 || out[2] > (unsigned long)W * 4 + 65536)) {
+    mynos_log("displayd: the firmware's framebuffer has rows of %lu bytes for %d pixels: not drawn\n", out[2], W);
     mynos_piScreen(1, 0, 0, NULL);
     return -1;
   }
+  pifb_stride = pifb16 ? W : (int)(out[2] / 4);
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
     void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
     if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
@@ -476,7 +484,7 @@ static void fkms_probe(void) { }
 static int pi5_screenless(void) { return 0; }
 static int pifb_size(int * w, int * h) { (void)w; (void)h; return -1; }
 static unsigned int * pifb_map;
-static int pifb16;
+static int pifb16, pifb_stride;
 #endif
 
 /* ---- the font (PSF 1, with a Unicode table) ---- */
@@ -776,8 +784,16 @@ static const char * pointer_shapes[][18] = {
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "  XX.XX         " },
+  /* (displayd's own, not asked for by a window: over a resizable
+     window's grip, and while one is resized; its tip the hot spot) */
+  { "    XXXXXXX     ", "    X....X      ", "    X...X       ", "    X...X       ",
+    "    X.XX.X      ", "    XX  X.X    X", "    X    X.X  XX", "          X.XX.X",
+    "           X...X", "           X...X", "          X....X", "         XXXXXXX",
+    "                ", "                ", "                ", "                ",
+    "                ", "                " },
 };
-#define NPOINTERS 3
+#define NPOINTERS 3                      /* those a window may ask for */
+#define POINTER_RESIZE 3
 #define PW 16
 #define PH 18
 #define PHX 4
@@ -1698,8 +1714,11 @@ static int window_at(int x, int y);
 static int pointer_kind(void)
 {
   int i = window_at(px, py);
-  if (i >= 0 && !menu_open && resizing < 0) {
+  if (resizing >= 0) return POINTER_RESIZE;
+  if (i >= 0 && !menu_open) {
     struct window * w = &win[i];
+    if (w->resizable && px >= w->x + SW(w) - GRIP && py >= w->y + SH(w) - GRIP &&
+        px < w->x + SW(w) && py < w->y + SH(w)) return POINTER_RESIZE;   /* (its grip) */
     if (px >= w->x && px < w->x + SW(w) && py >= w->y && py < w->y + SH(w)) return w->pointer;
   }
   return 0;
@@ -1822,7 +1841,7 @@ static void compose(int x0, int y0, int x1, int y1)
   }
   if (!screen_dark && pifb16 && fb == pifb_map) {
     for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
-      unsigned short * d = (unsigned short *)fb + y * W + x0;
+      unsigned short * d = (unsigned short *)fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
       for (x = x0; x < x1; x++, p++)
@@ -1833,7 +1852,7 @@ static void compose(int x0, int y0, int x1, int y1)
                                                0 a transparent pixel, a Pi 5's screen
                                                black: mynos-lm9z.15; a PC's with video
                                                layers, its screen on an alpha plane) */
-      unsigned int * d = fb + y * W + x0;
+      unsigned int * d = fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
       int x;
       if (holes_live)                    /* (a layer's hole: alpha 0, the layer shows) */
@@ -1843,7 +1862,7 @@ static void compose(int x0, int y0, int x1, int y1)
     }
   } else if (!screen_dark) {
     for (y = y0; y < y1; y++)
-      memcpy(fb + y * W + x0, back + y * W + x0, (x1 - x0) * 4);
+      memcpy(fb + y * FBW + x0, back + y * W + x0, (x1 - x0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
   }
   viewers_damage(x0, y0, x1, y1);
@@ -1868,9 +1887,9 @@ static void set_dark(int on)
   if (on) igfx_cursor_hide();
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
-    for (i = 0; i < (size_t)W * H; i++) fb[i] = 0xFF000000u;
+    for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
   } else if (on) {
-    memset(fb, 0, (size_t)W * H * (pifb16 && fb == pifb_map ? 2 : 4));
+    memset(fb, 0, (size_t)FBW * H * (pifb16 && fb == pifb_map ? 2 : 4));
     if (vgpu) vgpu_flush(0, 0, W, H);
   }
   if (pifb) pifb_blank(on);
@@ -2359,6 +2378,7 @@ static void start_session(int w, int h)
       return;
     }
     fb = gpu_fb;
+    FBW = W;
   } else if (own_screen) {
     /* displayd's own screen (own_up: shown, HDMI started): the console
        no more drawn there (op 0); the HVS's list again (a session's end
@@ -2373,18 +2393,22 @@ static void start_session(int w, int h)
        holes 0, at the copy to the screen) */
     pifb_map = own_map;
     fb = own_map;
+    FBW = W;
   } else if (pifb) {
     if (pifb_mode() < 0) {
-      mynos_log("displayd: the Pi's firmware refused %dx%d\n", W, H);
+      mynos_log("displayd: the firmware's framebuffer refused %dx%d\n", W, H);
       return;
     }
     fb = pifb_map;
+    FBW = pifb_stride;
+    if (FBW != W) mynos_log("displayd: the firmware's framebuffer: rows of %d pixels for %d\n", FBW, W);
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
     else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
   } else {
     mode_graphics();
     fb = vram_base + fb_rows_skipped * W;
+    FBW = W;
   }
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
@@ -3376,6 +3400,8 @@ static const wire_request_doc requests[] = {
     "video_show's. The processor's caches cleaned first." },
   { 0, "screen_on", "U", "U",
     "The screen on again (a laptop's lid opened: acpid)." },
+  { 0, "brightness", "step:I", "I",
+    "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)." },
 };
 
 static void describe(int ch)
@@ -4117,6 +4143,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     set_dark(1);
     break;
+  case 37: {                                       /* brightness */
+    int step = wire_get_int(&r), pc;
+    END();
+    if ((pc = igfx_backlight(step > 0 ? 1 : step < 0 ? -1 : 0)) < 0) { reply_error(ch, "no backlight driven by displayd"); return; }
+    reply_int(ch, pc);
+    break;
+  }
   case 36:                                         /* screen_on */
     END();
     if (!active) { reply_error(ch, "no graphical session"); return; }
