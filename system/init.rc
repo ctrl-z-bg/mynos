@@ -143,8 +143,8 @@ manual ucdcd
 # from /usr/local/firmware/wifi; mynos-gx3x.8); without one it ends at once
 driver iwmd
 # a PC's Atheros Wi-Fi, the AR9003 family, the AR9485 first (athd: Linux's
-# ath9k; mynos-u03m): for now the chip woken and its EEPROM read, into its
-# log; without one it ends at once
+# ath9k; mynos-u03m): for now its EEPROM read and a passive scan, served
+# as wifi/1 (wifi scan); without one it ends at once
 driver athd
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd

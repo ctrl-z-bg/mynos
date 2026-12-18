@@ -9,10 +9,11 @@
   (at your option) any later version.
 
   Ported from Linux's drivers/net/wireless/ath/ath9k (Linux 7.4-rc7,
-  commit 93204efc, 2026-12-17: tmp/linux-ath's `git log -1`): hw.c, pci.c
-  and eeprom.c here, ar9003_eeprom.c in its own file; whose notice
-  follows; their names (ath9k_hw_*, ath_pci_*) kept where the code is
-  theirs.
+  commit 93204efc, 2026-12-17: tmp/linux-ath's `git log -1`): hw.c's
+  attach and power, pci.c, eeprom.c and recv.c's EDMA here; hw.c's reset,
+  ar9003_eeprom.c, ar9003_hw.c, ar9003_phy.c, ar9003_calib.c, calib.c and
+  mac.c in files of their own; whose notice follows; their names
+  (ath9k_hw_*, ath_pci_*, ath_rx_*) kept where the code is theirs.
 
   Copyright (c) 2008-2011 Atheros Communications Inc.
 
@@ -37,7 +38,7 @@
  * MAC without firmware: the host programs the MAC, the baseband and the
  * radio through the registers of BAR0. Polled: no interrupt (INTx off).
  *
- * So far (stage 1 of mynos-u03m):
+ * So far (stages 1 and 2 of mynos-u03m):
  *   1. the card on PCI: brought to D0, its memory and bus mastering on,
  *      BAR0 mapped;
  *   2. the chip's revision (AR_SREV: macVersion, macRev), its power-on
@@ -46,11 +47,20 @@
  *   3. its EEPROM restored as ar9003_eeprom.c does (the EEPROM, else the
  *      OTP; the compressed blocks over a reference template): the MAC
  *      address, the bands, the chains, the regulatory domain;
- *   4. the chip put back to sleep (ath9k_set_power_sleep).
+ *   4. (stage 2, the AR9485 alone) the RF kill switch read; a full reset
+ *      onto channel 1 as ath9k_hw_reset does it (the AR9485's initial
+ *      values, the synthesizer, the EEPROM's board values, the AGC, TX
+ *      IQ and carrier leak calibrations, the noise floor); the receive
+ *      side (EDMA's two FIFOs of DMA buffers, their status polled, the
+ *      filter for beacons); a passive scan of channels 1 to 13, 200 ms
+ *      each, by the fast channel change: each network's BSSID, SSID,
+ *      channel, signal and security; wifi/1 served as iwmd and wifid
+ *      serve it (wifi scan, the Wi-Fi window), joining refused. Asleep
+ *      between scans. Nothing is ever sent: no TX queue is set up.
  * Each step logged ("athd: "), and into /var/hwinfo/<processor>/ath.txt
- * with the EEPROM's base header. Without such a card it ends at once.
- * Next: the radio, its channels and a scan (stage 2); DMA, joining
- * (stage 3).
+ * with the EEPROM's base header, Linux's debugging lines and the
+ * registers after the reset. Without such a card it ends at once.
+ * Next: transmitting, joining with WPA2 (stage 3).
  */
 
 #include <stdio.h>
@@ -58,8 +68,11 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include <errno.h>
+#include <pthread.h>
 #include <mynos.h>
 #include <mynos_virtio.h>
+#include <mynos_wire.h>
 #include "athhw.h"
 
 /* ---- the log ---- */
@@ -85,9 +98,9 @@ void athd_say(const char * fmt, ...)
   va_end(ap);
 }
 
-/* a line for the /var/hwinfo file only (the EEPROM's details) */
-static void note(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
-static void note(const char * fmt, ...)
+/* a line for the /var/hwinfo file only (the EEPROM's details, Linux's
+   debugging lines) */
+void athd_note(const char * fmt, ...)
 {
   va_list ap;
   va_start(ap, fmt);
@@ -96,15 +109,18 @@ static void note(const char * fmt, ...)
 }
 
 #define say athd_say
+#define note athd_note
 
 /* ---- time ---- */
 
-static long long now_us(void)
+long long athd_now_us(void)
 {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
+
+#define now_us athd_now_us
 
 void udelay(long us)
 {
@@ -112,7 +128,6 @@ void udelay(long us)
   while (now_us() < end) ;
 }
 
-#define mdelay(ms) udelay((ms) * 1000L)
 
 /* ---- the registers ---- */
 
@@ -461,8 +476,18 @@ static bool ath9k_hw_chip_test(struct ath_hw *ah)
 /* what athd keeps of ath9k_hw_init_defaults */
 static void ath9k_hw_init_defaults(struct ath_hw *ah)
 {
+  struct ath_regulatory *regulatory = &ah->regulatory;
+
+  regulatory->power_limit = MAX_COMBINED_POWER;
+
   ah->hw_version.magic = AR5416_MAGIC;
   ah->hw_version.subvendorid = 0;
+
+  ah->sta_id1_defaults = AR_STA_ID1_CRPT_MIC_ENABLE |
+                         AR_STA_ID1_MCAST_KSRCH;
+
+  ah->slottime = 9;
+  ah->globaltxtimeout = (u32) -1;
   ah->power_mode = ATH9K_PM_UNDEFINED;
 }
 
@@ -573,7 +598,7 @@ static bool ath9k_hw_set_reset_power_on(struct ath_hw *ah)
   return ath9k_hw_set_reset(ah, ATH9K_RESET_WARM);
 }
 
-static bool ath9k_hw_set_reset_reg(struct ath_hw *ah, u32 type)
+bool ath9k_hw_set_reset_reg(struct ath_hw *ah, u32 type)
 {
   bool ret = false;
 
@@ -686,7 +711,7 @@ static void ath9k_set_power_sleep(struct ath_hw *ah)
     REG_WRITE(ah, AR_WA(ah), ah->WARegVal & ~AR_WA_D3_L1_DISABLE);
 }
 
-static bool ath9k_hw_setpower(struct ath_hw *ah, enum ath9k_power_mode mode)
+bool ath9k_hw_setpower(struct ath_hw *ah, enum ath9k_power_mode mode)
 {
   bool status = true;
 
@@ -699,6 +724,7 @@ static bool ath9k_hw_setpower(struct ath_hw *ah, enum ath9k_power_mode mode)
     break;
   case ATH9K_PM_FULL_SLEEP:
     ath9k_set_power_sleep(ah);
+    ah->chip_fullsleep = true;
     break;
   default:
     ath_err(ath9k_hw_common(ah), "Unknown power mode %u\n", mode);
@@ -806,6 +832,8 @@ static int ath9k_hw_fill_cap_info(struct ath_hw *ah)
     return -1;
   }
 
+  ath9k_gpio_cap_init(ah);
+
   if (AR_SREV_9485(ah) ||
       AR_SREV_9285(ah) ||
       AR_SREV_9330(ah) ||
@@ -829,6 +857,11 @@ static int ath9k_hw_fill_cap_info(struct ath_hw *ah)
   pCap->rx_chainmask = fixup_chainmask(pCap->chip_chainmask, pCap->rx_chainmask);
   ah->txchainmask = pCap->tx_chainmask;
   ah->rxchainmask = pCap->rx_chainmask;
+
+  ah->misc_mode |= AR_PCU_MIC_NEW_LOC_ENA;
+
+  /* enable key search for every frame in an aggregate */
+  ah->misc_mode |= AR_PCU_ALWAYS_PERFORM_KEYSEARCH;
 
   if (ah->hw_version.devid != AR2427_DEVID_PCIE)
     pCap->hw_caps |= ATH9K_HW_CAP_HT;
@@ -854,6 +887,9 @@ static int ath9k_hw_fill_cap_info(struct ath_hw *ah)
 
   pCap->rx_hp_qdepth = ATH9K_HW_RX_HP_QDEPTH;
   pCap->rx_lp_qdepth = ATH9K_HW_RX_LP_QDEPTH;
+  pCap->rx_status_len = sizeof(struct ar9003_rxs);
+  pCap->tx_desc_len = sizeof(struct ar9003_txc);
+  pCap->txs_len = sizeof(struct ar9003_txs);
 
   pCap->hw_caps |= ATH9K_HW_CAP_RAC_SUPPORTED;
 
@@ -1100,6 +1136,12 @@ static int ath_init(struct ath_hw *ah)
 
   ath9k_hw_init_defaults(ah);
 
+  /* ath9k_hw_attach_ops: the AR9485's initial values (stage 2's), the
+     noise floor's limits and registers */
+  if (AR_SREV_9485(ah))
+    ar9003_hw_init_mode_regs(ah);
+  ar9003_hw_attach_phy_ops(ah);
+
   if (!ath9k_hw_setpower(ah, ATH9K_PM_AWAKE)) {
     say("Couldn't wakeup chip");
     return -1;
@@ -1110,9 +1152,13 @@ static int ath_init(struct ath_hw *ah)
       REG_READ(ah, AR_RTC_STATUS(ah)), REG_READ(ah, AR_RTC_FORCE_WAKE(ah)), REG_READ(ah, AR_WA(ah)),
       ah->hw_version.phyRev);
   say("Atheros AR%s Rev:%x", ath9k_hw_mac_bb_name(ah->hw_version.macVersion), ah->hw_version.macRev);
+  ath9k_hw_init_cal_settings(ah);
 
   if (ath9k_hw_post_init(ah) != 0)
     return -1;
+
+  if (AR_SREV_9485(ah))
+    ath9k_hw_init_mode_gain_regs(ah);
 
   if (ath9k_hw_fill_cap_info(ah) != 0) {
     say_eeprom(ah);
@@ -1120,7 +1166,599 @@ static int ath_init(struct ath_hw *ah)
   }
 
   ath9k_hw_init_macaddr(ah);
+
+  /* ar9003_hw_init_hang_checks: the watchdog's checks; its time-out 0
+     (MyNOS: the watchdog's interrupt, polled here, later) */
+  ah->config.hw_hang_checks |= HW_BB_WATCHDOG;
+  ah->config.hw_hang_checks |= HW_MAC_HANG;
+  if (AR_SREV_9300_22(ah))
+    ah->config.hw_hang_checks |= HW_PHYRESTART_CLC_WAR;
+  ah->bb_watchdog_timeout_ms = 0;
   return 0;
+}
+
+/* ---- stage 2: the channels ---- */
+
+/* 2.4 GHz's channels 1 to 13, HT20: the world SKU's (0x65), passive
+   only. Their power (mac80211's max_power, dBm) held modest: nothing is
+   sent in stage 2, the table is written for the reset alone */
+#define NCHAN 13
+#define CHAN_MAX_POWER 10
+
+static struct ieee80211_channel chans[NCHAN];
+static struct ath9k_channel ath_chans[NCHAN];
+static struct ath9k_hw_cal_data caldata;
+
+static void init_channels(void)
+{
+  int i;
+  for (i = 0; i < NCHAN; i++) {
+    chans[i].band = NL80211_BAND_2GHZ;
+    chans[i].center_freq = (u16)(2412 + 5 * i);
+    chans[i].hw_value = (u16)(i + 1);
+    chans[i].max_power = CHAN_MAX_POWER;
+    ath_chans[i].chan = &chans[i];
+    ath_chans[i].channel = chans[i].center_freq;
+    ath_chans[i].channelFlags = CHANNEL_HT;
+  }
+}
+
+/* the RF kill switch as ath9k reads it (gpio.c's ath_is_rfkill_set): the
+   EEPROM's GPIO, blocked when it reads its polarity; -1 without one */
+static int rfkill_blocked(struct ath_hw *ah)
+{
+  if (!(ah->caps.hw_caps & ATH9K_HW_CAP_RFSILENT)) return -1;
+  return ath9k_hw_gpio_get(ah, ah->rfkill_gpio) == ah->rfkill_polarity;
+}
+
+static int rfkill_said = -2;
+
+static void say_rfkill(struct ath_hw *ah)
+{
+  int b = rfkill_blocked(ah);
+  if (b == rfkill_said) return;
+  rfkill_said = b;
+  if (b < 0) say("no RF kill switch (the EEPROM's rfSilent %02x)", ah->rfsilent);
+  else say("RF kill switch (GPIO %u, polarity %u, AR_GPIO_IN %08x): %s", ah->rfkill_gpio, ah->rfkill_polarity,
+           REG_READ(ah, AR_GPIO_IN(ah)), b ? "BLOCKED by the switch: the radio is off, nothing will be heard"
+                                            : "radio enabled");
+}
+
+/* the registers a reset and its calibrations leave, into the file */
+static void note_registers(struct ath_hw *ah, const char * when)
+{
+  int i;
+  note("-- the registers %s --", when);
+  note("AR_PHY_ACTIVE %08x AR_PHY_MODE %08x AR_PHY_GEN_CTRL %08x AR_PHY_AGC_CONTROL %08x", REG_READ(ah, AR_PHY_ACTIVE),
+       REG_READ(ah, AR_PHY_MODE), REG_READ(ah, AR_PHY_GEN_CTRL), REG_READ(ah, AR_PHY_AGC_CONTROL(ah)));
+  note("AR_PHY_65NM_CH0_SYNTH7 %08x AR_PHY_SYNTH_CONTROL %08x AR_PHY_RX_DELAY %08x AR_RTC_PLL_CONTROL %08x",
+       REG_READ(ah, AR_PHY_65NM_CH0_SYNTH7), REG_READ(ah, AR_PHY_SYNTH_CONTROL), REG_READ(ah, AR_PHY_RX_DELAY),
+       REG_READ(ah, AR_RTC_PLL_CONTROL(ah)));
+  note("AR_PHY_CL_CAL_CTL %08x AR_PHY_TX_IQCAL_CONTROL_0 %08x AR_PHY_TX_IQCAL_STATUS_B0 %08x AR_PHY_RX_IQCAL_CORR_B0 %08x",
+       REG_READ(ah, AR_PHY_CL_CAL_CTL), REG_READ(ah, AR_PHY_TX_IQCAL_CONTROL_0(ah)),
+       REG_READ(ah, AR_PHY_TX_IQCAL_STATUS_B0(ah)), REG_READ(ah, AR_PHY_RX_IQCAL_CORR_B0));
+  note("AR_PHY_RX_CHAINMASK %08x AR_PHY_CAL_CHAINMASK %08x AR_SELFGEN_MASK %08x AR_PHY_SWITCH_COM %08x AR_PHY_SWITCH_COM_2 %08x",
+       REG_READ(ah, AR_PHY_RX_CHAINMASK), REG_READ(ah, AR_PHY_CAL_CHAINMASK), REG_READ(ah, AR_SELFGEN_MASK),
+       REG_READ(ah, AR_PHY_SWITCH_COM), REG_READ(ah, AR_PHY_SWITCH_COM_2));
+  note("AR_PHY_SWITCH_CHAIN_0 %08x AR_PHY_MC_GAIN_CTRL %08x AR_PHY_CCK_DETECT %08x AR_CH0_XTAL %08x AR_PHY_PMU1 %08x AR_PHY_PMU2 %08x",
+       REG_READ(ah, AR_PHY_SWITCH_CHAIN_0), REG_READ(ah, AR_PHY_MC_GAIN_CTRL), REG_READ(ah, AR_PHY_CCK_DETECT),
+       REG_READ(ah, AR_CH0_XTAL(ah)), REG_READ(ah, AR_PHY_PMU1(ah)), REG_READ(ah, AR_PHY_PMU2(ah)));
+  note("AR_PHY_CCA_0 %08x AR_PHY_EXT_CCA %08x AR_PHY_TIMING3 %08x AR_PHY_SGI_DELTA %08x AR_PHY_CCK_SPUR_MIT %08x",
+       REG_READ(ah, AR_PHY_CCA_0), REG_READ(ah, AR_PHY_EXT_CCA), REG_READ(ah, AR_PHY_TIMING3),
+       REG_READ(ah, AR_PHY_SGI_DELTA), REG_READ(ah, AR_PHY_CCK_SPUR_MIT));
+  note("AR_CR %08x AR_DIAG_SW %08x AR_RX_FILTER %08x AR_RXCFG %08x AR_DATABUF_SIZE %08x AR_RXBP_THRESH %08x",
+       REG_READ(ah, AR_CR), REG_READ(ah, AR_DIAG_SW), REG_READ(ah, AR_RX_FILTER), REG_READ(ah, AR_RXCFG),
+       REG_READ(ah, AR_DATABUF_SIZE), REG_READ(ah, AR_RXBP_THRESH));
+  note("AR_STA_ID0 %08x AR_STA_ID1 %08x AR_BSSMSKL %08x AR_BSSMSKU %08x AR_USEC %08x AR_D_GBL_IFS_SLOT %08x AR_TIME_OUT %08x",
+       REG_READ(ah, AR_STA_ID0), REG_READ(ah, AR_STA_ID1), REG_READ(ah, AR_BSSMSKL), REG_READ(ah, AR_BSSMSKU),
+       REG_READ(ah, AR_USEC), REG_READ(ah, AR_D_GBL_IFS_SLOT), REG_READ(ah, AR_TIME_OUT));
+  note("AR_Q_TXE %08x AR_IMR %08x AR_IER %08x AR_INTR_SYNC_ENABLE %08x AR_PHY_WATCHDOG_CTL_1 %08x AR_PHY_WATCHDOG_CTL_2 %08x",
+       REG_READ(ah, AR_Q_TXE), REG_READ(ah, AR_IMR), REG_READ(ah, AR_IER), REG_READ(ah, AR_INTR_SYNC_ENABLE(ah)),
+       REG_READ(ah, AR_PHY_WATCHDOG_CTL_1), REG_READ(ah, AR_PHY_WATCHDOG_CTL_2));
+  note("AR_PHY_POWER_TX_RATE(0..9) %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x AR_PHY_PWRTX_MAX %08x",
+       REG_READ(ah, AR_PHY_POWER_TX_RATE(0)), REG_READ(ah, AR_PHY_POWER_TX_RATE(1)), REG_READ(ah, AR_PHY_POWER_TX_RATE(2)),
+       REG_READ(ah, AR_PHY_POWER_TX_RATE(3)), REG_READ(ah, AR_PHY_POWER_TX_RATE(4)), REG_READ(ah, AR_PHY_POWER_TX_RATE(5)),
+       REG_READ(ah, AR_PHY_POWER_TX_RATE(6)), REG_READ(ah, AR_PHY_POWER_TX_RATE(7)), REG_READ(ah, AR_PHY_POWER_TX_RATE(8)),
+       REG_READ(ah, AR_PHY_POWER_TX_RATE(9)), REG_READ(ah, AR_PHY_PWRTX_MAX));
+  if (ah->caldata) {
+    note("caldata: cal_flags %lx (TX IQ %s, TX carrier leak %s, peak detect %s)", ah->caldata->cal_flags,
+         test_bit(TXIQCAL_DONE, &ah->caldata->cal_flags) ? "done" : "not done",
+         test_bit(TXCLCAL_DONE, &ah->caldata->cal_flags) ? "done" : "not done",
+         test_bit(SW_PKDET_DONE, &ah->caldata->cal_flags) ? "done" : "not done");
+    for (i = 0; i < MAX_IQCAL_MEASUREMENT; i++)
+      if (ah->caldata->tx_corr_coeff[i][0]) note("  tx_corr_coeff[%d] %08x", i, ah->caldata->tx_corr_coeff[i][0]);
+  }
+}
+
+/* ---- stage 2: receiving (recv.c's EDMA, polled) ---- */
+
+/* Each buffer one page: its receive status (struct ar9003_rxs, 48
+   bytes) then the frame. The two FIFOs, high and low priority, fed as
+   ath_rx_edma_buf_link feeds them; a buffer's status polled, oldest
+   first, in each FIFO's order */
+#define RX_BUFSIZE 4096
+#define NRXBUF (ATH9K_HW_RX_HP_QDEPTH + ATH9K_HW_RX_LP_QDEPTH)
+
+static unsigned char * rx_va;
+static unsigned long rx_pa;
+static struct {
+  int buf[ATH9K_HW_RX_LP_QDEPTH];               /* the buffers given to the chip, oldest first */
+  int head, n, size;
+} fifo[ATH9K_RX_QUEUE_MAX];
+static int freebuf[NRXBUF], nfree;
+
+static int ath_rx_edma_init(struct ath_hw *ah)
+{
+  int i;
+  ah->common.rx_bufsize = RX_BUFSIZE;
+  rx_va = mynos_dmaAlloc(NRXBUF * RX_BUFSIZE / 4096, &rx_pa);
+  if (!rx_va) { say("no DMA memory for the %d receive buffers", NRXBUF); return -1; }
+  if ((uint64_t)rx_pa + (uint64_t)NRXBUF * RX_BUFSIZE > 0x100000000ULL) {
+    say("the receive buffers at %lx: past 4 GB, out of the chip's reach", rx_pa);
+    return -1;
+  }
+  ath9k_hw_set_rx_bufsize(ah, ah->common.rx_bufsize - ah->caps.rx_status_len);
+  fifo[ATH9K_RX_QUEUE_LP].size = ah->caps.rx_lp_qdepth;
+  fifo[ATH9K_RX_QUEUE_HP].size = ah->caps.rx_hp_qdepth;
+  for (i = 0; i < NRXBUF; i++) freebuf[i] = i;
+  nfree = NRXBUF;
+  note("receive buffers: %d of %d bytes at %lx", NRXBUF, RX_BUFSIZE, rx_pa);
+  return 0;
+}
+
+/* ath_rx_edma_buf_link: a free buffer's status cleared, given to a FIFO */
+static bool ath_rx_edma_buf_link(struct ath_hw *ah, enum ath9k_rx_qtype qtype)
+{
+  int b, at;
+  if (fifo[qtype].n >= fifo[qtype].size || !nfree) return false;
+  b = freebuf[--nfree];
+  memset(rx_va + (size_t)b * RX_BUFSIZE, 0, ah->caps.rx_status_len);
+  __sync_synchronize();
+  ath9k_hw_addrxbuf_edma(ah, (u32)(rx_pa + (unsigned long)b * RX_BUFSIZE), qtype);
+  at = (fifo[qtype].head + fifo[qtype].n) % ATH9K_HW_RX_LP_QDEPTH;
+  fifo[qtype].buf[at] = b;
+  fifo[qtype].n++;
+  return true;
+}
+
+static void ath_rx_addbuffer_edma(struct ath_hw *ah, enum ath9k_rx_qtype qtype)
+{
+  while (ath_rx_edma_buf_link(ah, qtype)) ;
+}
+
+/* ath_rx_remove_buffer: a FIFO's buffers back to the free ones */
+static void ath_rx_remove_buffer(enum ath9k_rx_qtype qtype)
+{
+  while (fifo[qtype].n) {
+    freebuf[nfree++] = fifo[qtype].buf[fifo[qtype].head];
+    fifo[qtype].head = (fifo[qtype].head + 1) % ATH9K_HW_RX_LP_QDEPTH;
+    fifo[qtype].n--;
+  }
+  fifo[qtype].head = 0;
+}
+
+static u32 rx_filter;
+
+/* ath_opmode_init: the receive filter (beacons, as when scanning), the
+   BSSID mask, the station mode, every multicast */
+static void ath_opmode_init(struct ath_hw *ah)
+{
+  ath9k_hw_setrxfilter(ah, rx_filter);
+  ath_hw_setbssidmask(&ah->common);
+  ath9k_hw_setopmode(ah);
+  ath9k_hw_setmcastfilter(ah, ~0u, ~0u);
+}
+
+/* ath_edma_start_recv, ath_startrecv's on the AR9003 */
+static void ath_startrecv(struct ath_hw *ah)
+{
+  ath9k_hw_rxena(ah);
+  ath_rx_addbuffer_edma(ah, ATH9K_RX_QUEUE_HP);
+  ath_rx_addbuffer_edma(ah, ATH9K_RX_QUEUE_LP);
+  ath_opmode_init(ah);
+  ath9k_hw_startpcureceive(ah, true);
+}
+
+static void rx_poll(struct ath_hw *ah);
+
+/* ath_stoprecv: the PCU's reception aborted, the filter emptied, the
+   DMA stopped, what came in read, the buffers taken back */
+static bool ath_stoprecv(struct ath_hw *ah)
+{
+  bool stopped, reset = false;
+
+  ath9k_hw_abortpcurecv(ah);
+  ath9k_hw_setrxfilter(ah, 0);
+  stopped = ath9k_hw_stopdmarecv(ah, &reset);
+  rx_poll(ah);
+  ath_rx_remove_buffer(ATH9K_RX_QUEUE_HP);
+  ath_rx_remove_buffer(ATH9K_RX_QUEUE_LP);
+  if (!stopped) note("Failed to stop Rx DMA");
+  return stopped && !reset;
+}
+
+/* ---- stage 2: the networks heard ---- */
+
+struct bss {
+  uint8_t bssid[6];
+  char ssid[33];
+  int channel, rssi, secured;                   /* secured: 0 open, 1 WEP or WPA1, 2 WPA2 (wifi/1's) */
+  char sec[24];                                 /* the security as said: WPA2-PSK, open, ... */
+  uint16_t bintval;
+  int beacons;
+};
+#define MAX_BSS 64
+static struct bss bsses[MAX_BSS];
+static int nbss;
+static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
+static int ch_frames[NCHAN + 1], ch_beacons[NCHAN + 1], ch_bad[NCHAN + 1], scan_ch;
+static int16_t ch_nf[NCHAN + 1];
+
+/* the AKM suites of an RSN or WPA element: PSK, 802.1X, SAE */
+static void akms(const uint8_t * v, int l, int at, const uint8_t * oui, int * psk, int * eap, int * sae)
+{
+  int pc, ac, k;
+  at += 4;                                      /* (past the group cipher) */
+  if (at + 2 > l) return;
+  pc = v[at] | v[at + 1] << 8;
+  at += 2 + 4 * pc;
+  if (at + 2 > l) return;
+  ac = v[at] | v[at + 1] << 8;
+  at += 2;
+  for (k = 0; k < ac && at + 4 <= l; k++, at += 4)
+    if (!memcmp(v + at, oui, 3)) {
+      if (v[at + 3] == 2 || v[at + 3] == 6) *psk = 1;
+      else if (v[at + 3] == 1 || v[at + 3] == 5) *eap = 1;
+      else if (v[at + 3] == 8) *sae = 1;
+    }
+}
+
+/* a beacon or a probe response: its network kept (its strongest) */
+static void rx_beacon(const uint8_t * f, int len, int rssi)
+{
+  static const uint8_t rsn_oui[3] = { 0x00, 0x0f, 0xac }, wpa_oui[3] = { 0x00, 0x50, 0xf2 };
+  int at, i, ch = 0, privacy, rsn = 0, wpa = 0, psk = 0, eap = 0, sae = 0, secured;
+  char ssid[33] = "", sec[24];
+  if (len < 36) return;
+  privacy = (f[34] & 0x10) != 0;               /* (the capability's privacy bit) */
+  for (at = 36; at + 2 <= len && at + 2 + f[at + 1] <= len; at += 2 + f[at + 1]) {
+    int t = f[at], l = f[at + 1], k;
+    const uint8_t * v = f + at + 2;
+    if (t == 0 && l <= 32) {
+      int named = 0;
+      for (k = 0; k < l; k++) named |= v[k] != 0;
+      if (named) { memcpy(ssid, v, (size_t)l); ssid[l] = 0; }
+    } else if (t == 3 && l == 1) ch = v[0];
+    else if (t == 48 && l >= 2) { rsn = 1; akms(v, l, 2, rsn_oui, &psk, &eap, &sae); }
+    else if (t == 221 && l >= 8 && !memcmp(v, wpa_oui, 3) && v[3] == 1) { wpa = 1; akms(v + 4, l - 4, 2, wpa_oui, &psk, &eap, &sae); }
+  }
+  if (rsn) {
+    secured = 2;
+    snprintf(sec, sizeof sec, "%s%s", sae && psk ? "WPA2/WPA3-PSK" : sae ? "WPA3-SAE" : eap && !psk ? "WPA2-EAP" : "WPA2-PSK",
+             wpa ? " (+WPA)" : "");
+  } else if (wpa) { secured = 1; snprintf(sec, sizeof sec, "%s", eap && !psk ? "WPA-EAP" : "WPA-PSK"); }
+  else if (privacy) { secured = 1; snprintf(sec, sizeof sec, "WEP"); }
+  else { secured = 0; snprintf(sec, sizeof sec, "open"); }
+  for (i = 0; i < (int)strlen(ssid); i++) if ((unsigned char)ssid[i] < 32) ssid[i] = '?';
+  if (!ch) ch = scan_ch;
+  pthread_mutex_lock(&qlock);
+  for (i = 0; i < nbss; i++) if (!memcmp(bsses[i].bssid, f + 16, 6)) break;
+  if (i == nbss) {
+    if (nbss == MAX_BSS) { pthread_mutex_unlock(&qlock); return; }
+    memset(&bsses[i], 0, sizeof bsses[i]);
+    memcpy(bsses[i].bssid, f + 16, 6);
+    bsses[i].rssi = -256;
+    nbss++;
+  }
+  {
+    struct bss * x = &bsses[i];
+    if (ssid[0]) memcpy(x->ssid, ssid, sizeof ssid);
+    x->channel = ch;
+    if (rssi > x->rssi) x->rssi = rssi;
+    x->secured = secured;
+    memcpy(x->sec, sec, sizeof sec);
+    x->bintval = (uint16_t)(f[32] | f[33] << 8);
+    x->beacons++;
+  }
+  pthread_mutex_unlock(&qlock);
+}
+
+/* a received frame: its status checked (ath9k_rx_skb_preprocess's
+   errors), a beacon or a probe response taken; its signal in dBm as
+   ath9k_cmn_process_rssi has it, the noise floor plus the combined
+   RSSI */
+static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const uint8_t * f)
+{
+  int len = rs->rs_datalen, sub;
+  ch_frames[scan_ch]++;
+  if (rs->rs_status || rs->rs_more || len < 24 || len > RX_BUFSIZE - ah->caps.rx_status_len) { ch_bad[scan_ch]++; return; }
+  len -= 4;                                     /* (the FCS) */
+  sub = f[0] & 0xfc;
+  if (sub == 0x80 || sub == 0x50) {
+    ch_beacons[scan_ch]++;
+    rx_beacon(f, len, rs->rs_rssi == ATH9K_RSSI_BAD ? -256 : ah->noise + rs->rs_rssi);
+  }
+}
+
+/* ath_edma_get_buffers, for both FIFOs (the high priority one first, as
+   ath_rx_tasklet takes them): each done buffer read, given back */
+static void rx_poll(struct ath_hw *ah)
+{
+  int q, guard;
+  for (q = ATH9K_RX_QUEUE_HP; q < ATH9K_RX_QUEUE_MAX; q++)
+    for (guard = 0; fifo[q].n && guard < NRXBUF; guard++) {
+      struct ath_rx_status rs;
+      int b = fifo[q].buf[fifo[q].head], ret;
+      unsigned char * buf = rx_va + (size_t)b * RX_BUFSIZE;
+      __sync_synchronize();
+      ret = ath9k_hw_process_rxdesc_edma(ah, &rs, buf);
+      if (ret == -EINPROGRESS) break;
+      fifo[q].head = (fifo[q].head + 1) % ATH9K_HW_RX_LP_QDEPTH;
+      fifo[q].n--;
+      if (ret == -EINVAL) {                     /* corrupt descriptor, skip this one and the following one */
+        freebuf[nfree++] = b;
+        ath_rx_edma_buf_link(ah, (enum ath9k_rx_qtype)q);
+        if (fifo[q].n) {
+          freebuf[nfree++] = fifo[q].buf[fifo[q].head];
+          fifo[q].head = (fifo[q].head + 1) % ATH9K_HW_RX_LP_QDEPTH;
+          fifo[q].n--;
+          ath_rx_edma_buf_link(ah, (enum ath9k_rx_qtype)q);
+        }
+        ch_bad[scan_ch]++;
+        continue;
+      }
+      rx_frame(ah, &rs, buf + ah->caps.rx_status_len);
+      freebuf[nfree++] = b;
+      ath_rx_edma_buf_link(ah, (enum ath9k_rx_qtype)q);
+    }
+}
+
+/* ---- stage 2: the scan ---- */
+
+#define DWELL_MS 200
+
+static int scans, nfull, nfast;
+
+/* a channel set: a full reset onto the first (with its calibration
+   data, as ath9k's operating channel), the fast channel change for the
+   others (ath9k's scan: off-channel, without calibration data) */
+static int set_channel(struct ath_hw *ah, int i, bool first)
+{
+  int r;
+  long long t0 = now_us();
+  ath_stoprecv(ah);
+  r = ath9k_hw_reset(ah, &ath_chans[i], first ? &caldata : NULL, !first);
+  if (r) {
+    say("channel %d (%d MHz): the reset failed (%d): AR_RTC_STATUS %08x AR_PHY_AGC_CONTROL %08x AR_PHY_ACTIVE %08x AR_CR %08x AR_DIAG_SW %08x",
+        i + 1, ath_chans[i].channel, r, REG_READ(ah, AR_RTC_STATUS(ah)), REG_READ(ah, AR_PHY_AGC_CONTROL(ah)),
+        REG_READ(ah, AR_PHY_ACTIVE), REG_READ(ah, AR_CR), REG_READ(ah, AR_DIAG_SW));
+    note_registers(ah, "after the failed reset");
+    return -1;
+  }
+  ath9k_hw_kill_interrupts(ah);
+  ath_startrecv(ah);
+  if (first && scans == 0) ath9k_cmn_init_crypto(ah);   /* (ath9k_start's, after its first reset) */
+  if (ah->fastcc_done) nfast++;
+  else nfull++;
+  if (first || scans == 0)
+    note("channel %d (%d MHz): %s in %lld us, noise %d dBm", i + 1, ath_chans[i].channel,
+         ah->fastcc_done ? "fast channel change" : "full reset", now_us() - t0, ah->noise);
+  return 0;
+}
+
+/* a passive scan of channels 1 to 13, DWELL_MS each: nothing sent */
+static int scan(struct ath_hw *ah)
+{
+  int i, j, n = 0;
+  long long t0 = now_us();
+  pthread_mutex_lock(&qlock);
+  nbss = 0;
+  pthread_mutex_unlock(&qlock);
+  memset(ch_frames, 0, sizeof ch_frames);
+  memset(ch_beacons, 0, sizeof ch_beacons);
+  memset(ch_bad, 0, sizeof ch_bad);
+  nfull = nfast = 0;
+  if (!ath9k_hw_setpower(ah, ATH9K_PM_AWAKE)) {  /* (asleep between scans: no register read before) */
+    say("the chip does not wake up (AR_RTC_STATUS %08x)", REG_READ(ah, AR_RTC_STATUS(ah)));
+    return -1;
+  }
+  for (i = 0; i < NCHAN; i++) {
+    long long end;
+    if (set_channel(ah, i, i == 0) < 0) return -1;
+    scan_ch = i + 1;                            /* (the frames read while stopping: the channel before's) */
+    if (i == 0 && scans == 0) {
+      say("on channel 1: AR_PHY_AGC_CONTROL %08x, TX IQ calibration %s, carrier leak %s; noise %d dBm",
+          REG_READ(ah, AR_PHY_AGC_CONTROL(ah)), test_bit(TXIQCAL_DONE, &caldata.cal_flags) ? "done" : "not done",
+          test_bit(TXCLCAL_DONE, &caldata.cal_flags) ? "done" : "not done", ah->noise);
+      note_registers(ah, "on channel 1 after the full reset and its calibrations");
+      say("TX power table written, half dB (nothing is sent): CCK 1L-5L %d, OFDM 6-24 %d, 54 %d, HT20 MCS0 %d, MCS7 %d",
+          ah->txpower[ALL_TARGET_LEGACY_1L_5L], ah->txpower[ALL_TARGET_LEGACY_6_24], ah->txpower[ALL_TARGET_LEGACY_54],
+          ah->txpower[ALL_TARGET_HT20_0_8_16], ah->txpower[ALL_TARGET_HT20_7]);
+    }
+    if (i == 0) say_rfkill(ah);
+    end = now_us() + DWELL_MS * 1000LL;
+    while (now_us() < end) {
+      rx_poll(ah);
+      mynos_sleep(2000);
+    }
+    rx_poll(ah);
+    ath9k_hw_getnf(ah, &ath_chans[i]);
+    ch_nf[i + 1] = ath_chans[i].noisefloor;
+  }
+  ath_stoprecv(ah);
+  ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP);   /* (asleep between scans) */
+  scans++;
+  for (i = 1; i <= NCHAN; i++) {
+    int nets = 0;
+    pthread_mutex_lock(&qlock);
+    for (j = 0; j < nbss; j++) nets += bsses[j].channel == i;
+    pthread_mutex_unlock(&qlock);
+    say("scan %d: channel %2d (%d MHz): %d frames, %d beacons, %d bad, %d networks, noise floor %d",
+        scans, i, 2407 + 5 * i, ch_frames[i], ch_beacons[i], ch_bad[i], nets, ch_nf[i]);
+  }
+  pthread_mutex_lock(&qlock);
+  for (i = 0; i < nbss; i++) {
+    struct bss * x = &bsses[i];
+    say("  %-32s channel %2d, %4d dBm, %-14s %02x:%02x:%02x:%02x:%02x:%02x, %d beacons", x->ssid[0] ? x->ssid : "(hidden)",
+        x->channel, x->rssi, x->sec, x->bssid[0], x->bssid[1], x->bssid[2], x->bssid[3], x->bssid[4], x->bssid[5],
+        x->beacons);
+    n++;
+  }
+  pthread_mutex_unlock(&qlock);
+  say("scan %d: %d networks in %lld ms (%d full resets, %d fast channel changes)", scans, n, (now_us() - t0) / 1000,
+      nfull, nfast);
+  return 0;
+}
+
+/* ---- stage 2: wifi/1, as iwmd and wifid serve it ---- */
+
+enum { OP_NONE, OP_SCAN, OP_ON, OP_OFF };
+static pthread_cond_t op_cond = PTHREAD_COND_INITIALIZER, op_done = PTHREAD_COND_INITIALIZER;
+static int op, op_result, ctl_port = -1, enabled = 1, dead;
+static char op_error[128];
+
+static void deadline(struct timespec * t, int ms)
+{
+  clock_gettime(CLOCK_REALTIME, t);
+  t->tv_nsec += (long)ms % 1000 * 1000000L;
+  t->tv_sec += ms / 1000 + t->tv_nsec / 1000000000L;
+  t->tv_nsec %= 1000000000L;
+}
+
+/* an operation for the main thread, waited for (a minute at most) */
+static int operate(int what, char * err, int errlen)
+{
+  struct timespec t;
+  int r;
+  pthread_mutex_lock(&qlock);
+  while (op != OP_NONE) pthread_cond_wait(&op_done, &qlock);
+  op = what;
+  op_error[0] = 0;
+  pthread_cond_broadcast(&op_cond);
+  deadline(&t, 60000);
+  while (op == what && pthread_cond_timedwait(&op_done, &qlock, &t) == 0) ;
+  if (op == what) { r = -1; snprintf(err, (size_t)errlen, "the Wi-Fi did not answer"); }
+  else { r = op_result; snprintf(err, (size_t)errlen, "%s", op_error); }
+  pthread_mutex_unlock(&qlock);
+  return r;
+}
+
+static void serve(wire_reader * r, wire_writer * w, int ctl)
+{
+  long long k = wire_get_int(r);
+  char err[128];
+  if (r->error) { wire_reply_error(w, "invalid: wifi speaks wifi/1"); return; }
+  if (k == 0) {
+    wire_reply_ok(w);
+    wire_put_string(w, (const char *)hw.common.macaddr, 6);
+  } else if (k == 1) {
+    wire_reply_error(w, "not joined: athd scans only, so far (mynos-u03m's stage 2)");
+  } else if (k == 2) {
+    wire_reply_ok(w);
+    wire_put_int(w, 0);
+    wire_put_cstring(w, "");
+  } else if (k == 4) {
+    wire_reply_ok(w);
+    wire_put_int(w, 0);
+  } else if (k == 3) {
+    long long ms = wire_get_int(r);
+    if (ms < 0 || ms > 10000) ms = 1000;
+    mynos_sleep((unsigned long)ms * 1000);       /* (no frames: not joined) */
+    wire_reply_ok(w);
+    wire_put_string(w, "", 0);
+  } else if (k == 8) {
+    long long v = wire_get_int(r);
+    if (r->error || (v != -1 && !ctl) || (v != -1 && v != 0 && v != 1)) { wire_reply_error(w, "invalid: 1 on, 0 off, -1 asked (on wifictl)"); return; }
+    if (v != -1) operate(v ? OP_ON : OP_OFF, err, sizeof err);
+    wire_reply_ok(w);
+    wire_put_int(w, enabled);
+  } else if (ctl && k == 5) {
+    int i, j, n = 0;
+    static int keep[MAX_BSS];
+    if (operate(OP_SCAN, err, sizeof err) < 0) { wire_reply_error(w, err[0] ? err : "the scan failed"); return; }
+    pthread_mutex_lock(&qlock);
+    for (i = 0; i < nbss; i++) {               /* named ones, each name once: its strongest */
+      if (!bsses[i].ssid[0]) continue;
+      for (j = 0; j < n; j++) if (!strcmp(bsses[keep[j]].ssid, bsses[i].ssid)) break;
+      if (j == n) keep[n++] = i;
+      else if (bsses[i].rssi > bsses[keep[j]].rssi) keep[j] = i;
+    }
+    wire_reply_ok(w);
+    wire_put_int(w, n);
+    for (j = 0; j < n; j++) {
+      wire_put_cstring(w, bsses[keep[j]].ssid);
+      wire_put_int(w, bsses[keep[j]].channel);
+      wire_put_int(w, bsses[keep[j]].rssi > -256 ? bsses[keep[j]].rssi : 0);
+      wire_put_int(w, bsses[keep[j]].secured);
+    }
+    pthread_mutex_unlock(&qlock);
+  } else if (ctl && k == 6) {
+    wire_reply_error(w, "joining is not there yet: athd (an Atheros AR9485) only scans, so far (mynos-u03m's stage 3)");
+  } else if (ctl && k == 7) {
+    wire_reply_ok(w);
+  } else
+    wire_reply_error(w, "invalid: wifi speaks wifi/1");
+}
+
+static void * listener(void * arg)
+{
+  int port = (int)(long)arg;
+  for (;;) {
+    mynos_msg_t * m;
+    wire_reader r;
+    wire_writer w;
+    int ch = mynos_listenPort(port);
+    if (ch < 0) continue;
+    if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
+    wire_reader_init(&r, m->start, m->size);
+    wire_writer_init(&w);
+    if (wire_check_protocol(&r, "wifi/1") != 0) wire_reply_error(&w, "invalid: wifi speaks wifi/1");
+    else serve(&r, &w, port == ctl_port);
+    if (!w.error) mynos_send(ch, w.buf, w.len, 0);
+    wire_writer_free(&w);
+    mynos_freeMsg(&m);
+    mynos_freeChannel(ch);
+  }
+  return NULL;
+}
+
+static void start_services(void)
+{
+  pthread_t t;
+  int p1 = mynos_registryRegister("wifi"), p2 = mynos_registryRegister("wifirx");
+  ctl_port = mynos_registryRegister("wifictl");
+  if (p1 < 0 || p2 < 0 || ctl_port < 0) { say("cannot register wifi, wifirx, wifictl (%d, %d, %d)", p1, p2, ctl_port); return; }
+  pthread_create(&t, NULL, listener, (void *)(long)p1);
+  pthread_create(&t, NULL, listener, (void *)(long)p2);
+  pthread_create(&t, NULL, listener, (void *)(long)ctl_port);
+  say("wifi/1 served: wifi, wifirx, wifictl (scans; joining not yet)");
+}
+
+/* the main thread's: what was asked, done */
+static void do_asked(struct ath_hw *ah)
+{
+  int what, r = 0;
+  char err[128] = "";
+  pthread_mutex_lock(&qlock);
+  what = op;
+  pthread_mutex_unlock(&qlock);
+  if (what == OP_NONE) return;
+  if (what == OP_SCAN && dead) { r = -1; snprintf(err, sizeof err, "the Wi-Fi card failed (/var/hwinfo's ath.txt)"); }
+  else if (what == OP_SCAN && !enabled) { r = -1; snprintf(err, sizeof err, "the Wi-Fi is off (wifi on)"); }
+  else if (what == OP_SCAN) {
+    r = scan(ah);
+    if (r < 0) { dead = 1; ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP); snprintf(err, sizeof err, "the scan failed (/var/hwinfo's ath.txt)"); }
+  } else if (what == OP_ON) {
+    if (!enabled) { enabled = 1; say("the Wi-Fi turned on"); }
+  } else if (what == OP_OFF) {
+    if (enabled) { enabled = 0; say("the Wi-Fi turned off"); }
+  }
+  pthread_mutex_lock(&qlock);
+  op_result = r;
+  snprintf(op_error, sizeof op_error, "%s", err);
+  op = OP_NONE;
+  pthread_cond_broadcast(&op_done);
+  pthread_mutex_unlock(&qlock);
 }
 
 int main(void)
@@ -1150,11 +1788,43 @@ int main(void)
     say_eeprom(&hw);
     say_caps(&hw);
   }
-  if (hw.power_mode == ATH9K_PM_AWAKE) {        /* (back to sleep till the radio's stage) */
-    ath9k_hw_setpower(&hw, ATH9K_PM_FULL_SLEEP);
-    say("asleep again: AR_RTC_STATUS %08x", REG_READ(&hw, AR_RTC_STATUS(&hw)));
+  if (r != 0 || !AR_SREV_9485(&hw)) {           /* (stage 2 is the AR9485's alone, so far) */
+    if (hw.power_mode == ATH9K_PM_AWAKE) {
+      ath9k_hw_setpower(&hw, ATH9K_PM_FULL_SLEEP);
+      say("asleep again: AR_RTC_STATUS %08x", REG_READ(&hw, AR_RTC_STATUS(&hw)));
+    }
+    say(r ? "stopped: stage 1 failed" : "stage 1 done; the radio (stage 2) is the AR9485's alone so far: the chip left asleep");
+    if (trace) fclose(trace);
+    return r ? 1 : 0;
   }
-  say(r == 0 ? "stage 1 done: the chip woken, its EEPROM read" : "stopped: stage 1 failed");
-  if (trace) fclose(trace);
-  return r == 0 ? 0 : 1;
+  say("stage 1 done: the chip woken, its EEPROM read");
+
+  /* stage 2: a station that only listens (ath9k_init_softc's, ath_rx_init's,
+     ath9k_start's), then the scan */
+  init_channels();
+  memset(hw.common.bssidmask, 0xff, sizeof hw.common.bssidmask);
+  hw.opmode = NL80211_IFTYPE_STATION;
+  rx_filter = ATH9K_RX_FILTER_UCAST | ATH9K_RX_FILTER_BCAST | ATH9K_RX_FILTER_MCAST | ATH9K_RX_FILTER_BEACON;
+  say("stage 2: TX gain table %d, RX gain table %d (the EEPROM's txrxgain %02x); a passive scan of channels 1 to 13, %d ms each, nothing sent",
+      ar9003_hw_get_tx_gain_idx(&hw), ar9003_hw_get_rx_gain_idx(&hw), hw.eeprom.ar9300_eep.baseEepHeader.txrxgain, DWELL_MS);
+  if (ath_rx_edma_init(&hw) < 0 || scan(&hw) < 0) {
+    ath9k_hw_kill_interrupts(&hw);
+    ath9k_hw_setpower(&hw, ATH9K_PM_FULL_SLEEP);
+    say("stopped: stage 2 failed (the chip put to sleep; /var/hwinfo's ath.txt has its registers)");
+    if (trace) fclose(trace);
+    return 1;
+  }
+  start_services();
+  say("stage 2 done: the networks heard; asleep till a scan is asked (wifi scan, the Wi-Fi window)");
+  for (;;) {                                    /* (what is asked, one at a time) */
+    struct timespec t;
+    pthread_mutex_lock(&qlock);
+    if (op == OP_NONE) {
+      deadline(&t, 1000);
+      pthread_cond_timedwait(&op_cond, &qlock, &t);
+    }
+    pthread_mutex_unlock(&qlock);
+    do_asked(&hw);
+  }
+  return 0;
 }
