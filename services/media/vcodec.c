@@ -1084,12 +1084,14 @@ SSSE3_FN static void row_ssse3p(const struct conv * c, unsigned int * o)
   for (; i < c->w; i++) o[i] = px_c(c, i, 0x8000);
 }
 
-/* (PROTOTYPE, mynos-048l: VCODEC_SIMD=fast) the matrix in 16 bits, for a
-   processor without AVX2 (the Atom N270's, whose 32-bit split sums took
-   ~50 cycles a pixel): Y scaled by pmulhw in Q14 (its value << 6), Cb and
-   Cr in Q13 (their values << 7), R G B in 16ths, rounded; within a level
-   of the exact path, not bit-exact. The samples as row_sse2's
-   (gather4) or row_ssse3p's (pairs4) */
+/* (mynos-048l) the matrix in 16 bits, the default where there is no AVX2
+   (the owner's word, 2026-12-18): Y scaled by pmulhw in Q14 (its value
+   << 6), Cb and Cr in Q13 (their values << 7), R G B in 16ths, rounded;
+   within a level of the exact paths (4% of the values 1 off on a
+   gradient clip), not bit-exact. On the Samsung N510's Atom N270, 1800
+   VP9 pictures to 718x404: 13.3 s, against SSSE3's exact 17.5 and
+   SSE2's 19.3. The samples as row_sse2's (gather4) or row_ssse3p's
+   (pairs4) */
 #define FAST_BODY(PAIRS_L, PAIRS_C)                                                                     \
   const __m128i off = _mm_set1_epi32(8388608 + 32768), c128 = _mm_set1_epi32(128), y0 = _mm_set1_epi32(c->y0); \
   const __m128i z = _mm_setzero_si128(), eight = _mm_set1_epi16(8);                                    \
@@ -1140,14 +1142,17 @@ static int has_ssse3(void)
   return known;
 }
 
-/* VCODEC_SIMD=c, sse2, ssse3 (the converter forced, for comparing them:
-   mediatool's checksum, MEDIATOOL_TIME); else the best there */
+/* VCODEC_SIMD=c, sse2, ssse3 (an exact converter forced), fast (the
+   16-bit one), exact (the best exact one), for comparing them:
+   mediatool's checksum, MEDIATOOL_TIME; else the best there (AVX2's
+   exact, or the 16-bit one without it) */
 static int simd_cap(void)
 {
   static int cap = -1;
   if (cap < 0) {
     const char * e = getenv("VCODEC_SIMD");
-    cap = !e ? 9 : !strcmp(e, "c") ? 0 : !strcmp(e, "sse2") ? 1 : !strcmp(e, "ssse3") ? 2 : !strcmp(e, "fast") ? 3 : 9;
+    cap = !e ? 9 : !strcmp(e, "c") ? 0 : !strcmp(e, "sse2") ? 1 : !strcmp(e, "ssse3") ? 2 : !strcmp(e, "fast") ? 3
+        : !strcmp(e, "exact") ? 8 : 9;
   }
   return cap;
 }
@@ -1397,7 +1402,7 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
   uint32_t * wl, * wc;
   char * mem, * tab = NULL;
 #if CONV_SSE2
-  int fast = simd_cap() == 3;
+  int fast = simd_cap() == 3 || (simd_cap() == 9 && !has_avx2());
   int avx2 = !fast && simd_cap() > 2 && has_avx2(), ssse3 = !avx2 && simd_cap() > 1 && has_ssse3();
   void (*row)(const struct conv *, unsigned int *) = avx2 ? row_avx2 : fast ? row_sse2f : row_sse2;
   flip = 0x8000;
