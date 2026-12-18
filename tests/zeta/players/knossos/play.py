@@ -19,7 +19,15 @@ from player import Player, Tour, duel, duel_show, escape, log, load_scenes
 root, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 load_scenes(os.path.join(root, 'tests/zeta/_t_player/knossos.sym'))
 mode = sys.argv[4] if len(sys.argv) > 4 else ''
-tour = mode in ('tour', 'review', 'review2')
+tour = mode in ('tour', 'review', 'review2', 'die-spikes', 'die-drown')
+ENDS = ('Lost', 'Drowned', 'Over', 'Collapse')    # (the death endings' screens)
+def ending(res):
+    """a death's ending reached: its screen and its cue a while, the recording saved"""
+    e.run(500, '-')
+    sc = p.scene()
+    log(e.cmd(f'rec save {out}'), 'scene', sc)
+    e.close()
+    sys.exit(0 if sc in ENDS or res in ENDS else 1)
 env = dict(os.environ, CONTAINER_STDIN='1')
 e = Emu([os.path.join(root, 'tools/in-container.sh'), 'dev', 'sh', '-c',
          'cd tests/zeta/_t_player && SERVE=1 MODEL=128 SYM=knossos.sym exec ocamlrun run_zx.byte /mynos knossos.z80 0'],
@@ -34,14 +42,28 @@ p = Player(e)
 while p.scene() != 'Play':
     p.press_on()
 log('the labyrinth from frame', e.frame)
-res = Tour(p, stumble=mode == 'review', honey={'review': 'hecate', 'review2': 'shell'}.get(mode), pool=mode == 'review2').run() if tour else p.labyrinth()
+res = Tour(p, stumble={'review': 1, 'die-spikes': 3}.get(mode, 0), honey={'review': 'hecate', 'review2': 'shell'}.get(mode),
+           pool=mode in ('review2', 'die-drown'), drown=mode == 'die-drown').run() if tour else p.labyrinth()
 log('labyrinth:', res, 'frame', e.frame)
+if p.scene() in ENDS: ending(p.scene())
 for _ in range(10):
     if p.scene() == 'Fight':
         break
     p.press_on()
-res = duel_show(p) if mode in ('review', 'review2') else duel(p)
+if mode == 'die-duel':
+    # (a death's recording: Theseus does nothing; each duel lost a life, the
+    # last the game)
+    for _ in range(3000):
+        e.run(20, '-')
+        if p.scene() in ENDS: ending(p.scene())
+res = duel_show(p, safe=40) if mode in ('review', 'review2') else duel(p)   # (40: a parry costs him now)
 log('duel:', res, 'frame', e.frame, 'his health', e.peek('f_Fighter_hp'))
+if mode == 'die-collapse':
+    # (a death's recording: in the escape he waits; the palace falls)
+    for _ in range(3000):
+        if p.scene() == 'Shaking': p.press_on()
+        e.run(20, '-')
+        if p.scene() in ENDS: ending(p.scene())
 res = escape(p)
 log('escape:', res, 'frame', e.frame)
 e.run(60, '-')
