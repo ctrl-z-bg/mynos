@@ -1,24 +1,25 @@
 ; tzxload.asm: Zeta's turbo loader of a .tzx (zt build --tzx: zt.ml, which
 ; puts its constants before it and its table after it; mynos-4zav.57).
 ; Loaded at 0x6000 by the ROM (the BASIC's LOAD "" CODE), it reads the
-; tape itself, at about twice the ROM's speed, in chunks (TL_CH bytes,
-; each a turbo block: its pilot, its sync, the flag 0xFF, the bytes, their
-; XOR): first the loading screen's top (its picture), then, in the black
-; under it, a labyrinth drawn (a new one at each load: the R register
-; and BASIC's FRAMES its seed) and, as the program and the banks load,
-; Ariadne's thread winding through it from its door to the Minotaur at
-; its heart, a step at each chunk as the load goes (all of it at the
-; last); a moment on him (the title's picture loaded then, over the
-; loading one, if the game has one), the labyrinth cleared, the memory as
-; a snapshot's, the game's boot. Its own
+; tape itself, at about twice the ROM's speed, a turbo block for each part
+; of memory (its pilot, its sync, the flag 0xFF, the bytes, their XOR),
+; heard as the ROM's: first the loading screen's top (its picture), then,
+; in the black under it, a labyrinth drawn (a new one at each load: the R
+; register and BASIC's FRAMES its seed) and Ariadne's thread with it,
+; unseen (ink black on black), and, as the program and the banks load,
+; its squares lit one by one between the bytes, from its door to the
+; Minotaur at its heart (the owner's: the tape never stopped for them;
+; all of it at the last); a moment on him (the title's picture loaded
+; then, over the loading one, if the game has one; Knossos's draws its
+; own), the memory as a snapshot's, the game's boot. Its own
 ; RAM (0x6000-0x7FFF) is cleared before the game starts: it costs the game
 ; nothing. The edges read as the ROM's own method (a count while the level
 ; holds, the border striped at each edge: red and black), its own code.
 ;
 ; From zt: TL_M128; TL_R, TL_BLOCK, TL_CORE_LEN (tzxcore.asm, the tape's
 ; reading: where it runs, its entry, its bytes); TL_BUF, TL_BUFN (the
-; program's bytes at TL_R, loaded aside, put there last); TL_CH (a chunk's bytes); TL_K (the chunks after the
-; labyrinth); TL_PAST, TL_PASTA, TL_PASTN (the RAM past the program
+; program's bytes at TL_R, loaded aside, put there last); TL_NQ (the bytes after the labyrinth, a quarter: the
+; thread's pace); TL_PAST, TL_PASTA, TL_PASTN (the RAM past the program
 ; cleared: from TL_PASTA, TL_PASTN + 1 bytes); TL_CLS (no loading
 ; screen: cleared at the end); TL_ATTR (the attribute under the picture);
 ; the timings: TL_D, TL_DB0 and TL_DTHR (a bit), TL_PB0, TL_PTHR and TL_PN
@@ -86,6 +87,12 @@ tl_start:
     inc l
 tl_seeded:
     ld (tl_seed),hl
+    ; the thread's registers (tzxcore.asm): none lit till it is drawn
+    exx
+    ld bc,0
+    ld hl,TL_PATH
+    exx
+    ld iy,0
     ld hl,tl_table
 tl_next:
     ld a,(hl)
@@ -138,27 +145,14 @@ tl_place:
     inc hl
     ld (tl_tbl),hl
     ld (tl_rest),de
-tl_chunk:
-    ld hl,(tl_rest)
-    ld a,h
-    or l
-    jr z,tl_chunks_end
-    ld de,TL_CH
-    and a
-    sbc hl,de
-    jr nc,tl_more
-    add hl,de
-    ex de,hl
-    ld hl,0
-tl_more:
-    ld (tl_rest),hl
+    ld a,d
+    or e
+    jr z,tl_blk_end                     ; (an empty bank: no block)
     call TL_BLOCK
     jp nc,tl_fail
-    call tl_step
-    jr tl_chunk
-tl_chunks_end:
+tl_blk_end:
     ld hl,(tl_tbl)
-    jr tl_next
+    jp tl_next
 
 ; a 48K: "THIS GAME NEEDS A 128K SPECTRUM" in the ROM's letters, the
 ; border red, the machine stopped
@@ -274,29 +268,6 @@ tl_fail1:
     jr tl_fail1
 
 ; ---- the labyrinth ----
-
-; a chunk in: the thread on, as far as the load has gone (TL_K chunks for
-; the whole of it: its squares * k / TL_K drawn after the k-th)
-tl_step:
-    ld a,(tl_on)
-    or a
-    ret z
-    ld hl,(tl_acc)
-    ld de,(tl_plen)
-    add hl,de
-tl_st1:
-    ld de,TL_K
-    and a
-    sbc hl,de
-    jr c,tl_st2
-    push hl
-    call tl_thread
-    pop hl
-    jr tl_st1
-tl_st2:
-    add hl,de
-    ld (tl_acc),hl
-    ret
 
 ; a random byte in A (a 16-bit Galois LFSR)
 tl_rand:
@@ -578,8 +549,83 @@ tl_d_next:
     ld iy,tl_bull
     ld a,0x47
     call tl_glyph
+    ; the thread, all of it, unseen (its squares' ink black on black)
+    ld hl,0
+    ld (tl_pi),hl
+tl_pd:
+    call tl_thread
+    ld hl,(tl_pi)
+    ld de,(tl_plen)
+    and a
+    sbc hl,de
+    jr c,tl_pd
+    ; its squares their attributes' addresses (a square's row of 32 the
+    ; screen's: 0x5800, the labyrinth's first row's, plus it)
+    ld hl,TL_PATH
+    ld bc,(tl_plen)
+tl_pa:
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    push hl
+    ld hl,0x5800 + TL_ROW0 * 32
+    add hl,de
+    ex de,hl
+    pop hl
+    ld (hl),d
+    dec hl
+    ld (hl),e
+    inc hl
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,tl_pa
+    ; its pace: a square each carry of IY + BC', BC' = squares * 65536 /
+    ; the bytes (squares * 16384 / TL_NQ, down: never one too many)
+    ld hl,(tl_plen)
+    ld a,l
+    and 3
+    rrca
+    rrca
+    ld d,a
+    ld e,0
+    srl h
+    rr l
+    srl h
+    rr l
+    ld bc,TL_NQ
+    call tl_div
+    push de
+    exx
+    pop bc
+    ld hl,TL_PATH
+    exx
+    ld iy,0
     ld a,1
     ld (tl_on),a
+    ret
+
+; HL:DE over BC (HL under BC): the quotient in DE
+tl_div:
+    ld a,16
+tl_dv1:
+    sla e
+    rl d
+    adc hl,hl
+    jr c,tl_dv2
+    sbc hl,bc
+    jr nc,tl_dv3
+    add hl,bc
+    jr tl_dv4
+tl_dv2:
+    and a
+    sbc hl,bc
+tl_dv3:
+    inc e
+tl_dv4:
+    dec a
+    jr nz,tl_dv1
     ret
 
 ; HL an offset (2 away), DE the square: the one there, if not carved yet,
@@ -773,7 +819,7 @@ tl_td9:
     djnz tl_td1
     ld de,(tl_g)
     ld iy,tl_line
-    ld a,0x42                           ; the thread's red, bright
+    xor a                               ; (unseen: lit as the load goes, tzxcore.asm)
     jp tl_glyph
 
 ; HL the square before or after, tl_g this one: its arm toward it
@@ -807,6 +853,23 @@ tl_heart:
     ld a,(tl_on)
     or a
     ret z
+    ; the thread whole (what the pace left), none lit after
+    exx
+    ld bc,0
+    exx
+    ld hl,TL_PATH
+    ld bc,(tl_plen)
+tl_hl:
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,0x42
+    ld (de),a
+    dec bc
+    ld a,b
+    or c
+    jr nz,tl_hl
     ld hl,0x5800 + (TL_ROW0 + 5) * 32 + 15
     ld (hl),0xC7
     ld d,3
@@ -822,36 +885,8 @@ tl_dl2:
     ret
 
 tl_done:
-    ld a,(tl_on)
-    or a
-    jr z,tl_go
-    ; the labyrinth cleared: rows 12-15 of the middle third, the bottom
-    ; third, their attributes as the loading screen had them
-    ld hl,0x4880
-    ld b,8
-tl_c1:
-    push bc
-    push hl
-    ld d,h
-    ld e,l
-    inc de
-    ld (hl),0
-    ld bc,127
-    ldir
-    pop hl
-    inc h
-    pop bc
-    djnz tl_c1
-    ld hl,0x5000
-    ld de,0x5001
-    ld bc,0x7FF
-    ld (hl),0
-    ldir
-    ld hl,0x5980
-    ld de,0x5981
-    ld bc,383
-    ld (hl),TL_ATTR
-    ldir
+    ; (the labyrinth left as it is: the game's first screen clears it, the
+    ; owner's: no screen drawn over before it)
 tl_go:
     di
     if TL_M128
@@ -915,7 +950,6 @@ tl_seed: dw 0
 tl_tbl:  dw 0
 tl_rest: dw 0
 tl_on:   db 0
-tl_acc:  dw 0
 tl_plen: dw 0
 tl_pi:   dw 0
 tl_g:    dw 0

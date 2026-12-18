@@ -132,14 +132,15 @@ def icon_honey(c='Y'):
 # the sword found under a hero's bones (mynos-4zav.72): a bronze blade,
 # point up, its hilt and pommel, one tile
 def icon_sword(c='Y'):
-    rows = ["...Y....",
-            "...Y....",
-            "...Y....",
-            "...Y....",
-            "...Y....",
-            ".YYYYY..",
-            "...Y....",
-            "..YYY..."]
+    # (the owner's: bolder; diagonal, as an 8 x 8 sword reads: upright, a cross)
+    rows = ["......YY",
+            ".....YYY",
+            "....YYY.",
+            "Y..YYY..",
+            ".YYYY...",
+            "..YY....",
+            ".YY.Y...",
+            "YY......"]
     return [list(r.replace('Y', c)) for r in rows]
 def main():
     shell = '\n'.join(['block shell inset 3'] + SHELL + ['', 'block altar_sea inset 1'] + sea_altar() + ['']) + '\n'

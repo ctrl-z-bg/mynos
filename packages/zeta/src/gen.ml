@@ -84,6 +84,7 @@ let tone_flags (g : Check.game) =
   let t = List.mem_assoc "ZT_TONES" g.equates and e = List.mem_assoc "ZT_ECHO" g.equates in
   (if t then [ "TONES" ] else []) @ (if e then [ "ECHO" ] else []) @ (if t || e then [ "MUSX" ] else [])
   @ (if List.mem_assoc "ZT_SONGZ" g.equates then [ "SONGZ" ] else [])
+  @ (if List.mem_assoc "ZT_MUSRES" g.equates then [ "RESUME" ] else [])
 
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function

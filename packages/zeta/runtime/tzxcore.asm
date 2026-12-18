@@ -7,8 +7,13 @@
 ; the pilot never recognised there; mynos-4zav.57). Its constants zt's
 ; (TL_D, TL_DB0, TL_DTHR, TL_PB0, TL_PTHR, TL_PN, TL_SB0, TL_STHR).
 
-; a chunk: its pilot, its sync, the flag, DE bytes to IX, the XOR; carry
-; set if all went well
+; a block: its pilot, its sync, the flag, DE bytes to IX, the XOR; carry
+; set if all went well. Between the bytes, Ariadne's thread (drawn
+; beforehand, ink black on black: tzxload.asm's tl_maze): BC' added to
+; IY, each carry a square lit (the attribute at HL', the next word): its
+; squares spread over the bytes (the owner's: no stop for them; 35 or
+; 70 T-states, inside the next bit's first half: its count a count or
+; two less, a 0's 10 still a 0, a 1's 26 still a 1)
 tl_block:
     if TL_DEBUG
     push hl                             ; (the tallies cleared: this chunk's only)
@@ -72,6 +77,17 @@ tl_bytes:
     xor l
     ld h,a
     inc ix
+    exx
+    add iy,bc
+    jr nc,tl_lit
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld a,0x42                           ; (the thread's red, bright)
+    ld (de),a
+tl_lit:
+    exx
     dec de
     ld a,d
     or e

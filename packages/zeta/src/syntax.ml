@@ -727,6 +727,10 @@ and simple_stmt st src _indent =
     let ch = if is_name st "channel" then (advance st; [ "channel", Some (expr st) ]) else [] in
     finish st;
     mk (Cmd ("music volume", [ e ], ch))
+  | [ TName "music"; TName "resume"; TName n ] ->
+    (* music resume S: S from where it was left playing (another song
+       begun, or the music stopped, while it played), else from its start *)
+    mk (Cmd ("music resume", [ { e = Name n; at = no } ], []))
   | TName "music" :: TName "tempo" :: rest ->
     (* music tempo d (SPEC B3): d added to the song's tempo *)
     let st = { toks = rest; no } in
