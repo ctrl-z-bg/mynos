@@ -596,6 +596,34 @@
 # input: 60:SPACE 66:
 # expect peek: g_lr 5
 # expect no peek: g_lr 4
+# scenario: drowned
+# His last life lost in the water (lives and air poked to their last): the
+# drowning close-up, the lost picture in the water's colours (tint SEA),
+# bubbles over it, "THE SEA KEEPS WHAT IS GIVEN TO IT".
+# frames: 460
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 340:g_air:1
+# poke: 340:g_lives:1
+# input: 60:SPACE 66: 290:UP 314:
+# expect scene: Drowned
+# scenario: diver
+# A diver's bones in the drowned hall, in the section after the ring's (the
+# ring poked into section 3: the bones in section 1): swum east into it,
+# Theseus put on them, "ANOTHER DIVER. HE DID NOT COME BACK UP" (M_DIVER, 88).
+# frames: 560
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:88
+# poke: 270:g_ring_sec:3
+# poke: 500:f_Hero_wx:44
+# poke: 500:f_Hero_wy:58
+# input: 60:SPACE 66: 290:UP 314: 320:RIGHT 330:SPACE+RIGHT 340:RIGHT 370:SPACE+RIGHT 380:RIGHT 490: 505:DOWN 510:
+# expect peek: g_sec 1
+# expect peek: g_msg 88
 # scenario: idol
 # Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
@@ -2051,6 +2079,9 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         for zz in 0 .. h: palace.set(QUART[c & 3], QUART[c >> 2], zz, SHAFT if zz > 0 else COLUMN)
         palace.set(QUART[c & 3], QUART[c >> 2], h - 1, CAPITAL)
     seed(ticks)
+    # a diver who did not come back up (the owner's): his bones in the
+    # section after the ring's, on a cell no column takes (x 3)
+    if s == ring_sec % 3 + 1: palace.set(3, 4, 0, SKELETON + 1)
     lr = 0
     asm:
         ld a,{WATER}
@@ -2094,11 +2125,17 @@ proc swim() -> bool bank 0:
             if lives == 0:
                 diving = false
                 swift = dry
-                go Lost
+                go Drowned
                 return true
             surface()
             say(M_DROWN)
             return true
+    # the diver's bones (the owner's): his words, once while on them
+    if sec == ring_sec % 3 + 1 and hero.wz < 8 and (hero.wx + 7) >> 4 == 3 and (hero.wy + 7) >> 4 == 4:
+        if not at_bones:
+            at_bones = true
+            say(M_DIVER)
+    else: at_bones = false
     # the ring, in its section's cell, on the floor
     if sec == ring_sec and not has_ring and hero.wz < 8:
         if on(16 * ring_x + 4, 16 * ring_y + 4, 8):
@@ -2621,13 +2658,11 @@ proc shadow():
         djnz .ln
         ret
 
-screen Shaking picture "knossos/collapse.png" cells data 1:
+screen Shaking picture "knossos/collapse.png" cells dark 8 data 1:
     # (the owner's, 2026-12-12: the Collapse's picture, kept once, its
     # right half shown, the palace falling; its left, Ariadne weeping,
-    # hidden: its cells black on black)
-    for r in 0 .. 12:
-        for c in 8 .. 16:
-            ula.attr(c, r, 0)
+    # hidden: its 8 columns' colours left black as it is drawn, dark 8, never
+    # shown a frame: blacked out after, she was, for one)
     enter:
         if not short:
             color light_yellow on black
@@ -3084,7 +3119,7 @@ proc draw_plan() bank 0:
 # a gate's sign walked into: its close-up, the map painted on it (drawn
 # from the labyrinth, of glyphs), what Theseus makes of it (the owner's
 # words), and back where he stood (Play: back_x, back_y)
-screen Plan music mystery_m:
+screen Plan music mystery_m bank 0:
     enter:
         plan_a.load()
         plan_b.load()
@@ -3104,7 +3139,7 @@ proc closeup(m: u8) bank 4:
 # a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
 # bank 1), the room's message about it revealed under it, and back to the
 # room (Play: back_x, back_y)
-screen Fresco picture "knossos/fresco.png" cells data 1 music mystery_m bank 4:
+screen Fresco picture "knossos/fresco.png" cells data 3 music mystery_m bank 4:
     enter: closeup(M_FRESCO)                # (the room's words, the owner's)
     after 500 or fire after 25: go Play
 
@@ -3301,6 +3336,59 @@ screen Lost picture "knossos/lost.png" cells data 1 music death_m bank 4:
     color light_red on black
     text center 14, "MANY ENTERED..."
     text center 16, "STILL NO ONE MADE IT OUT"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# the last life lost in the water (the owner's): the same picture, in the
+# water's colours (SEA: its cells' colours mapped as they are drawn, the
+# picture's own not shown a frame): black and white kept, the dark blues,
+# reds, magentas blue, the light greens, cyans, yellows cyan
+const SEA: rom u8[] = [0, 1, 1, 1, 5, 5, 5, 7] bank 0   # (bank 0: mapped as the Drowned screen draws its picture)
+# and a few bubbles rising over it, from the bones up through the dark
+# water (the owner's: a recolouring and a couple of bubbles; drawn over the
+# picture, as the sword's glint is): each its cell, its ring, cyan on black
+const RINGS: rom u8[] = [0x00, 0x18, 0x24, 0x42, 0x42, 0x24, 0x18, 0x00,
+                         0x00, 0x00, 0x18, 0x24, 0x24, 0x18, 0x00, 0x00,
+                         0x00, 0x00, 0x00, 0x10, 0x28, 0x10, 0x00, 0x00] bank 0
+const BUBS: rom u8[] = [4, 16, 0, 3, 15, 8, 2, 16, 8, 1, 15, 16, 0, 16, 16] bank 0   # row, column, ring (scattered over columns 15 and 16, the owner's)
+proc bubbles() bank 0:
+    asm:
+        push ix
+        ld ix,{&BUBS}
+        ld b,5
+        .b:
+        push bc
+        ld d,(ix+0)
+        ld e,(ix+1)
+        call zx_cell
+        ld a,0x45
+        ld (de),a
+        ld de,{&RINGS}
+        ld a,(ix+2)
+        add a,e
+        ld e,a
+        jr nc,.n
+        inc d
+        .n:
+        ld b,8
+        .l:
+        ld a,(de)
+        or (hl)
+        ld (hl),a
+        inc de
+        inc h
+        djnz .l
+        inc ix
+        inc ix
+        inc ix
+        pop bc
+        djnz .b
+        pop ix
+screen Drowned picture "knossos/lost.png" cells tint SEA data 1 music death_m bank 0:
+    enter: bubbles()
+    color cyan on black
+    text center 14, "THE SEA KEEPS"
+    text center 16, "WHAT IS GIVEN TO IT"
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 

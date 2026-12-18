@@ -6815,7 +6815,7 @@ let check (decls : Syntax.decl list) : game =
         (* the header's options zt reads: music, bank (keep is the
            parser's); the others LIBRARY describes are not built (a
            screen's picture, palette, fade; a scene's world W) *)
-        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture"; "data"; "cells" ]) then
+        List.iter (fun (k, _) -> if not (List.mem k [ "music"; "bank"; "picture"; "data"; "cells"; "dark"; "tint" ]) then
                       err 0 "%s %s … %s: not yet (music M, bank N, picture \"f.png\" [data N] are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
@@ -6875,8 +6875,27 @@ let check (decls : Syntax.decl list) : game =
               let rows, cols = !dims in
               if dbank <> sbank && fresh then banked := (dbank, label) :: !banked;
               if dbank = sbank && sbank > 0 && fresh then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
-              [ SExpr (mk (Rt ("zx_pic_cells", [ "hl", mk (KStr label) U16; "a", mk (K (if dbank <> sbank then phys_bank dbank else 0)) U8;
-                                                  "bc", mk (K (rows * 256 + cols)) U16 ])) Void) ]
+              (* … cells dark N: its first N columns' attributes left black
+                 (a part of the picture hidden, never shown a frame) *)
+              let dark = match List.assoc_opt "dark" sd.sopts with
+                | Some (Some e) -> let n = int_of 0 (eval [] e) in
+                  if n < 0 || n >= cols then err 0 "screen %s … dark %d: fewer than its %d columns" sd.scname n cols; n
+                | _ -> 0 in
+              let args = [ "hl", mk (KStr label) U16; "a", mk (K (if dbank <> sbank then phys_bank dbank else 0)) U8;
+                           "bc", mk (K (rows * 256 + cols)) U16 ] in
+              (* … cells tint T: T (a rom table of 8, in the home) the
+                 colours its attributes are mapped through, ink and paper
+                 each, before they are shown (another screen's picture, in
+                 other colours: no flash of its own) *)
+              let tint = match List.assoc_opt "tint" sd.sopts with
+                | Some (Some { e = Name t; _ }) ->
+                  (match Hashtbl.find_opt globals t with
+                   | Some (GRom s, _) when s.sty = Rom (U8, 8) -> [ SExpr (mk (Rt ("zx_pic_tint", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+                   | _ -> err 0 "screen %s … tint %s: a const %s: rom u8[] of 8 colours" sd.scname t t)
+                | Some _ -> err 0 "screen %s … tint: a table's name" sd.scname
+                | None -> [] in
+              tint @ [ SExpr (mk (if dark = 0 then Rt ("zx_pic_cells", args)
+                           else Rt ("zx_pic_cells_d", args @ [ "de", mk (K (dark * 256)) U16 ])) Void) ]
             end else
             if dbank <> sbank then begin
               if fresh then banked := (dbank, label) :: !banked;
