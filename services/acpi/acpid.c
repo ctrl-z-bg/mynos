@@ -317,11 +317,15 @@ static int evaluate(ACPI_HANDLE h, const char * name, ACPI_BUFFER * b)
   return 0;
 }
 
-/* each battery's figures now (the full charge once: _BIX/_BIF) */
+static void critical(const struct status * n, long long low);
+
+/* each battery's figures now (the full charge once: _BIX/_BIF, and the
+   firmware's low capacity, its "design capacity of low") */
 static void measure(void)
 {
-  static long long full[MAXBAT], unit[MAXBAT] = { -1, -1, -1, -1 };
+  static long long full[MAXBAT], unit[MAXBAT] = { -1, -1, -1, -1 }, lowcap[MAXBAT];
   struct status n = { 0, -1, 0, -1, 0, 0, 0, -1 };
+  long long low = 0;
   int i, known = 0;
   for (i = 0; i < nbats; i++) {
     ACPI_OBJECT o;
@@ -334,11 +338,13 @@ static void measure(void)
         unit[i] = integer(b.Pointer, 1);
         full[i] = integer(b.Pointer, 3);
         if (full[i] <= 0) full[i] = integer(b.Pointer, 2);
+        lowcap[i] = integer(b.Pointer, 7);
         ACPI_FREE(b.Pointer);
       } else if (evaluate(bats[i], "_BIF", &b) == 0) {
         unit[i] = integer(b.Pointer, 0);
         full[i] = integer(b.Pointer, 2);
         if (full[i] <= 0) full[i] = integer(b.Pointer, 1);
+        lowcap[i] = integer(b.Pointer, 6);
         ACPI_FREE(b.Pointer);
       }
     }
@@ -349,6 +355,7 @@ static void measure(void)
       if (left >= 0 && full[i] > 0) {
         n.remaining += (int)left;
         n.full += (int)full[i];
+        if (lowcap[i] > 0 && lowcap[i] * 10 <= full[i]) low += lowcap[i];   /* (at most 10%) */
         known = 1;
       }
       if (rate > 0) n.rate += (int)rate;
@@ -375,6 +382,7 @@ static void measure(void)
               n.remaining, n.full, n.unit == 1 ? "mAh" : n.unit == 0 ? "mWh" : "units", n.rate);
   st = n;
   pthread_mutex_unlock(&st_mx);
+  critical(&n, low);
 }
 
 static void * poll_thread(void * arg)
@@ -415,8 +423,7 @@ static int ask(const char * service, const char * protocol, int kind)
 static int shutting_down;
 static void power_off(void * ctx)
 {
-  (void)ctx;
-  mynos_log("acpid: the power button: shutting down\n");
+  mynos_log("acpid: %s: shutting down\n", ctx ? (const char *)ctx : "the power button");
   if (ask("power", "power/1", 0) < 0) {
     mynos_log("acpid: init did not answer power/1\n");
     shutting_down = 0;
@@ -427,6 +434,29 @@ static void power_button(void)
 {
   if (__sync_lock_test_and_set(&shutting_down, 1)) return;     /* (once) */
   AcpiOsExecute(OSL_NOTIFY_HANDLER, power_off, NULL);
+}
+
+/* the batteries nearly empty, not on the mains: the machine off, as the
+   power button would (init's shutdown: the disks written first). Critical
+   when _BST says so, at 3% or under, or at the firmware's low capacity
+   (when it is at most a tenth of the full one); still so 10 s later (one
+   reading is not trusted) */
+#define CRITICAL_PERCENT 3
+static void critical(const struct status * n, long long low)
+{
+  static time_t since;
+  int crit = n->batteries > 0 && n->ac != 1 && !(n->state & 2) && (n->state & 1) &&
+             ((n->state & 4) || (n->percent >= 0 && n->percent <= CRITICAL_PERCENT) ||
+              (low > 0 && n->remaining >= 0 && n->remaining <= low));
+  if (!crit) { since = 0; return; }
+  if (!since) {
+    since = time(NULL);
+    mynos_log("acpid: the battery critical (%d%%, %d left, the firmware's low %lld): off if still so in 10 s\n",
+              n->percent, n->remaining, low);
+    return;
+  }
+  if (time(NULL) - since < 10 || __sync_lock_test_and_set(&shutting_down, 1)) return;
+  AcpiOsExecute(OSL_NOTIFY_HANDLER, power_off, (void *)"the battery nearly empty");
 }
 
 static UINT32 power_event(void * ctx)
