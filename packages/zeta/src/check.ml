@@ -3263,6 +3263,30 @@ and stmt sc (st : Syntax.stmt) : st list =
          | "hl" -> ()
          | _ -> err line "asm inputs: a or hl");
         (r, x)) inputs in
+    (* the procedures its text calls or jumps to (call p_X, jp p_X, their
+       conditions): the proc's calls, as a Zeta call's, so that their
+       frames are not laid over its own and its callers' (the overlay:
+       Knossos's gates lost their count to doors's argument, called from
+       way's assembly) *)
+    let words = String.split_on_char '\n' text |> List.concat_map (fun l ->
+        let l = match String.index_opt l ';' with Some i -> String.sub l 0 i | None -> l in
+        String.split_on_char ' ' (String.map (fun c -> if c = ',' || c = '\t' then ' ' else c) l) |> List.filter (( <> ) "")) in
+    let rec scan = function
+      | ("call" | "jp") :: rest ->
+        let rest = match rest with c :: t when List.mem c [ "z"; "nz"; "c"; "nc"; "p"; "m"; "pe"; "po" ] -> t | _ -> rest in
+        (match rest with
+         | t :: more ->
+           (if String.length t > 2 && String.sub t 0 2 = "p_" then
+              let n = String.sub t 2 (String.length t - 2) in
+              match Hashtbl.find_opt globals n with
+              | Some (GProc p, _) when not (List.mem p.pname sc.proc.calls) && p.pname <> sc.proc.pname ->
+                sc.proc.calls <- p.pname :: sc.proc.calls
+              | _ -> ());
+           scan more
+         | [] -> ())
+      | _ :: rest -> scan rest
+      | [] -> () in
+    scan words;
     [ SAsm (ins, out, text, sc.proc) ]
   | Cmd ("lose life", [], []) ->
     (match Hashtbl.find_opt globals "__lose_life" with
