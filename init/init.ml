@@ -142,8 +142,16 @@ let rec start e =
     log "cannot start %s: %s" (describe e) (Mynos.error_name code); None
 
 let status_text = function
+  | Mynos.Exited n when n = Supervisor.exit_no_device -> "no device"
   | Mynos.Exited n -> Printf.sprintf "exit code %d" n
   | Mynos.Signaled s -> Printf.sprintf "signal %d" s
+
+(* an end that is no failure: its work done (0), or a driver whose
+   hardware is not there (Supervisor.exit_no_device): not restarted *)
+let clean_end = function
+  | Mynos.Exited 0 -> true
+  | Mynos.Exited n -> n = Supervisor.exit_no_device
+  | _ -> false
 
 (* ---- the power (Power, "power/1"): any process may ask ---- *)
 
@@ -615,6 +623,7 @@ let info s = {
                | _ -> "standby"
            else match s.last with
              | Some (Mynos.Exited 0) -> "ended"
+             | Some (Mynos.Exited n) when n = Supervisor.exit_no_device -> "no device"
              | None -> "stopped"                      (* never started *)
              | Some _ -> "failed") }
 
@@ -641,7 +650,7 @@ let start_ready s =
         || (try List.exists (fun (_, _, owner) -> owner = pid) (Mynos.registered ())
             with Mynos.Error _ -> false)));
     let pid, last = locked (fun () -> s.starting <- false; (s.pid, s.last)) in
-    if pid = 0 && last <> Some (Mynos.Exited 0) then begin
+    if pid = 0 && not (match last with Some st -> clean_end st | None -> false) then begin
       locked (fun () -> s.wanted <- false);
       match last with
       | Some st -> failf "%s ended at once: %s (log says why)" s.name (status_text st)
@@ -754,7 +763,7 @@ let ended s pid status =
       if Mynos.uptime () -. since < 1.0 then Mynos.sleep 1.0;
       s.restarted <- s.restarted + 1;
       launch s
-    end else if status <> Mynos.Exited 0 then begin
+    end else if not (clean_end status) then begin
       (* a service that crashed or was killed comes back (one that
          ended by itself, exit 0, decided to: httpd without a network),
          five times a minute at most; its clients find it again by name *)

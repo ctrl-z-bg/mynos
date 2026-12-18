@@ -1130,9 +1130,9 @@ int main(void)
   int r;
 #if !defined __x86_64__ && !defined __i386__
   /* (PCI Express cards on the PC only, so far: a Pi's PCIe slot later) */
-  return 0;
+  return MYNOS_EXIT_NO_DEVICE;
 #endif
-  if (find_card() < 0) return 0;                /* (no AR9003 card: nothing to do) */
+  if (find_card() < 0) return MYNOS_EXIT_NO_DEVICE;     /* (no AR9003 card: nothing to do) */
   if (mynos_hwinfoDir(dir, sizeof dir) == 0) {
     snprintf(path, sizeof path, "%s/ath.txt", dir);
     trace = fopen(path, "w");

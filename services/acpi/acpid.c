@@ -769,7 +769,7 @@ int main(void)
   int port;
   pthread_t t;
 #if !defined __x86_64__ && !defined __i386__
-  return 0;                                     /* (no ACPI here) */
+  return MYNOS_EXIT_NO_DEVICE;                  /* (no ACPI here) */
 #endif
   if ((s = AcpiInitializeSubsystem()) != AE_OK) {
     mynos_log("acpid: ACPICA not started (%s)\n", AcpiFormatException(s));
@@ -777,7 +777,7 @@ int main(void)
   }
   if ((s = AcpiInitializeTables(NULL, 32, FALSE)) != AE_OK) {
     mynos_log("acpid: no ACPI tables (%s)\n", AcpiFormatException(s));
-    return 0;
+    return MYNOS_EXIT_NO_DEVICE;
   }
   for (i = 0;; i++) {
     ACPI_TABLE_HEADER * h;

@@ -187,7 +187,7 @@ let () =
      exit 1
    | _ -> ());
   match (try identify () with Device _ -> None) with
-  | None -> Mynos.log "ata: no ATA disk on the primary channel"
+  | None -> Mynos.log "ata: no ATA disk on the primary channel"; exit Supervisor.exit_no_device
   | Some sectors ->
     Mynos.log (Printf.sprintf "ata: disk of %d sectors (%d MB), service ata0"
                  sectors (sectors / 2048));

@@ -136,7 +136,7 @@ static int start(void)
   int bus, dev, fn, n;
   unsigned int pi, i;
   unsigned long bar;
-  if (find(&bus, &dev, &fn) < 0) { mynos_log("ahcid: no AHCI controller\n"); return -1; }
+  if (find(&bus, &dev, &fn) < 0) { mynos_log("ahcid: no AHCI controller\n"); return -2; }
   pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);   /* memory, bus master */
   bar = pci_read32(bus, dev, fn, 0x24) & ~0xFu;                        /* ABAR, BAR5 */
   abar = mynos_mapPhysical(bar, 2);
@@ -224,9 +224,13 @@ int main(void)
 {
   int sport;
 #if !defined __x86_64__ && !defined __i386__
-  return 0;                                      /* (a PC's: PCI by port I/O) */
+  return MYNOS_EXIT_NO_DEVICE;                   /* (a PC's: PCI by port I/O) */
 #endif
-  if (start() < 0) return 0;
+  {
+    int r = start();
+    if (r == -2) return MYNOS_EXIT_NO_DEVICE;         /* (no AHCI controller) */
+    if (r < 0) return 0;
+  }
   sport = mynos_registryRegister(SERVICE);
   if (sport < 0) { mynos_log("ahcid: cannot register (%d)\n", sport); return 1; }
   for (;;) {

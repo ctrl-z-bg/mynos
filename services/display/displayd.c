@@ -4238,7 +4238,7 @@ int main(void)
     own_up(1);
   } else {
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
-    return 0;                 /* by choice: init does not start it again */
+    return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
   back = malloc(W * H * 4);
   if (!back) {

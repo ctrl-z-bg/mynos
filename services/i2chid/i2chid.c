@@ -714,7 +714,7 @@ int main(void)
     if (stat("/home/user/README.TXT", &st) == 0 || stat("/usr/local/bin", &st) == 0) break;
     sleep(1);
   }
-  if (read_conf() < 0) return 0;                    /* not this machine's */
+  if (read_conf() < 0) return MYNOS_EXIT_NO_DEVICE;         /* not this machine's */
   {                                              /* (this machine's folder: the N510 wrote over the Y11's) */
     char d[200], f[240];
     if (mynos_hwinfoDir(d, sizeof d) == 0) { snprintf(f, sizeof f, "%s/i2chid.txt", d); trace = fopen(f, "w"); }
