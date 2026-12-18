@@ -883,6 +883,7 @@ const PL_H = 200
 const PL_V = 204
 const PL_GATE = 208
 const PL_HORN = 212
+const PL_CRANE = 216                        # (the dancing floor's, the dance its gate's lever: the owner's)
 const PL_CYAN = 0x6F                        # (bright: cyan paper; red paper)
 const PL_REDS = 0x57
 font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
@@ -2619,6 +2620,18 @@ proc chamber_lines():
         db 4,19,"THE MINOTAUR OF KNOSSOS!",0
         db 255
 
+# the palace trembling's card, its words the owner's, each line centred
+proc shaking_lines():
+    asm:
+        ld hl,shaking_t
+        jp txt_lines
+        shaking_t:
+        db 2,13,"WITH THE DEATH OF ASTERION,",0
+        db 4,14,"THE VERY FOUNDATIONS OF",0
+        db 2,15,"THE PALACE BEGIN TO TREMBLE.",0
+        db 2,17,"THE LABYRINTH IS COLLAPSING!",0
+        db 255
+
 # the duel's end (duel/fight.zt): won, the escape; lost, a life, and the
 # duel again
 proc duel_over(won: bool) bank 0:
@@ -2773,13 +2786,9 @@ screen Shaking picture "knossos/collapse.png" cells dark 8 data 1:
         # escape quicker, Theseus's answer
         if idol_set: text center 23, "GOOD THING HERMES IS WITH ME"
     color light_yellow on black
-    text center 13, "WITH THE DEATH OF ASTERION,"
-    text center 14, "THE VERY FOUNDATIONS OF"
-    text center 15, "THE PALACE BEGIN TO TREMBLE."
-    text center 17, "THE LABYRINTH IS COLLAPSING!"
+    shaking_lines()
     color white on black
     text center 21, "RUN, THESEUS, RUN!"
-    color white on black
     after 300 or fire after 25: go Escape
 
 # the last life lost: the owner's picture (Theseus fallen, the Minotaur
@@ -3135,6 +3144,10 @@ proc draw_plan() bank 0:
         cp l
         jr nz,.nh
         ld d,{PL_HORN}
+        ld a,({&dance_room})
+        cp l
+        jr nz,.nh
+        ld d,{PL_CRANE}         ; (the dance its lever: a crane)
         .nh:
         ld a,d
         call .put4

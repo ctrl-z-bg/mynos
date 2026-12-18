@@ -4,7 +4,7 @@
 # design (2026-12-12): a painted panel, regular Greek waves, the rooms
 # black painted stones. Writes knossos/plan_a.txt (on red: the bands'
 # wave) and knossos/plan_b.txt (on cyan: three stones, the waves between rooms across and down, the gate, the lever's
-# horn in its slot):  python3 art/plan.py
+# horn in its slot, the crane):  python3 art/plan.py
 import math, os, random
 here = os.path.dirname(os.path.abspath(__file__)); kn = os.path.dirname(here)
 
@@ -68,6 +68,25 @@ HORN = ["................",
         "...XXXX.........",
         "................"]
 
+# the crane (the owner's: the dancing floor's room, the crane dance's,
+# a crane, not a lever): on one long thin leg, the other drawn up
+CRANE = ["................",
+         "...XXX..........",
+         ".XXXXX..........",
+         "...XXX..........",
+         "....XX..........",
+         "....XX..........",
+         ".....XX.........",
+         ".....XXXXXX.....",
+         "......XXXXXXXX..",
+         ".......XXXXXXXX.",
+         "........XXX..XX.",
+         ".........X.X....",
+         ".........X..X...",
+         ".........X.X....",
+         ".........X......",
+         "........XX......"]
+
 def write(name, blocks, ink):
     rows = []
     for y in range(16):
@@ -81,5 +100,5 @@ write('plan_b.txt', [stone(0), stone(1), stone(2)], 'K')
 b = open(os.path.join(kn, 'plan_b.txt')).read().split('\n')[:16]
 r = []
 for y in range(16):
-    r.append(' '.join(''.join('R' if c == 'X' else '.' for c in (blk[y] if isinstance(blk[y], str) else ''.join(blk[y]))) for blk in (wave(3.0, 1.2), wave(3.0, 1.2, False), GATE, HORN)))
+    r.append(' '.join(''.join('R' if c == 'X' else '.' for c in (blk[y] if isinstance(blk[y], str) else ''.join(blk[y]))) for blk in (wave(3.0, 1.2), wave(3.0, 1.2, False), GATE, HORN, CRANE)))
 open(os.path.join(kn, 'plan_b.txt'), 'w').write('\n'.join(b[y] + ' ' + r[y] for y in range(16)) + '\n')
