@@ -43,6 +43,7 @@
  */
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -1584,6 +1585,34 @@ static struct vlayer * video_by_token(int token)
   return NULL;
 }
 
+/* (measures, for window planes' worth: mynos-6acg) the time composing
+   and copying windows' damage, logged every 5 s while /tmp/displaystats
+   exists */
+static struct { long long compose_us, copy_us, compose_px, copy_px; int composes, copies; long since; } stats;
+static long long stats_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static void stats_say(void)
+{
+  static int on = -1;
+  static long checked;
+  long now = now_ms();
+  if (now - checked >= 5000) {
+    struct stat st;
+    checked = now;
+    on = stat("/tmp/displaystats", &st) == 0;
+    if (on && stats.since && (stats.composes || stats.copies))
+      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms\n",
+                now - stats.since, stats.composes, stats.compose_px / 1000, stats.compose_us / 1000,
+                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000);
+    memset(&stats, 0, sizeof stats);
+    stats.since = now;
+  }
+}
+
 /* displayd's copy of a window's pixels (struct window's [copy]): the
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
@@ -1595,6 +1624,7 @@ static void take_copy(struct window * w)
 
 static void copy_rect(struct window * w, int x, int y, int cw, int ch)
 {
+  long long st0 = stats_us();
   int r;
   if (!w->copy || !w->pix) return;
   if (x < 0) { cw += x; x = 0; }
@@ -1603,6 +1633,9 @@ static void copy_rect(struct window * w, int x, int y, int cw, int ch)
   if (y + ch > w->h) ch = w->h - y;
   for (r = y; r < y + ch && cw > 0; r++)
     memcpy(w->copy + r * w->w + x, w->pix + r * w->w + x, (size_t)cw * 4);
+  stats.copies++;
+  stats.copy_us += stats_us() - st0;
+  if (cw > 0 && ch > 0) stats.copy_px += (long long)cw * ch;
 }
 
 /* n pixels of a row zoomed k times, from the screen's column x (from
@@ -1764,7 +1797,18 @@ static void full_geometry(struct window * w, int * k, int * ox, int * oy)
 }
 
 /* compose a rectangle of the screen, and show it (under the lock) */
+static void compose_inner(int x0, int y0, int x1, int y1);
 static void compose(int x0, int y0, int x1, int y1)
+{
+  long long t = stats_us();
+  compose_inner(x0, y0, x1, y1);
+  stats.composes++;
+  stats.compose_us += stats_us() - t;
+  if (x1 > x0 && y1 > y0) stats.compose_px += (long long)(x1 - x0) * (y1 - y0);
+  stats_say();
+}
+
+static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
   if (!active) return;
