@@ -978,6 +978,11 @@ let restyle_at l ~width ~height =
           | Some s, _ -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, Some s when l.sharing -> let d = Dom_api.take_dirt s.Scripts.dom in (d, Dom_api.take_reshaped s.Scripts.dom)
           | None, _ -> (None, Hashtbl.create 1) in
+        (* (of its roots, those for their own declarations alone) *)
+        let own = match l.session, l.js with
+          | Some s, _ -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, Some s when l.sharing -> Some (Dom_api.taken_own s.Scripts.dom)
+          | None, _ -> None in
         (* (the children of an element whose children changed, rechecked
            with it: only those a rule placed by their siblings may name, and
            those new since;
@@ -1081,7 +1086,7 @@ let restyle_at l ~width ~height =
             let saved = !Style.clock and t = !Style.clock () in
             Style.clock := (fun () -> t); Some saved
           end else None in
-        let s = Style.compute ?prev ~animated ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
+        let s = Style.compute ?prev ~animated ?own ?targets ~tracked ~width ~height l.sheets l.doc in l.styled <- Some (width, s);
         let tc1 = now () in
         (* ARIADNE_STYLE_CHECK: a restyle of the changes alone checked
            against one of all (the elements whose styles differ, named) *)
@@ -4359,6 +4364,15 @@ let window first =
   (* (the page whose document holds it: the shown page's, or a frame's) *)
   let event ?at node typ =
     match (page_of_node !cur.shown node).session with Some s -> Scripts.event ?at s node typ | None -> true in
+  (* the user changed a text control's selection (a drag, a double click,
+     Shift with a move, Ctrl+A): the HTML Standard's "queue an element task
+     to fire select" at it; a caret's move (collapsed), none, as browsers *)
+  let user_selected (node : Dom.node) =
+    let s, e, _ = Forms.selection node in
+    if s < e then
+      match (page_of_node !cur.shown node).session with
+      | Some sn -> Scripts.post sn (fun () -> ignore (Scripts.event sn node "select"))
+      | None -> () in
   (* ---- a file input's picker (Gui's file picker, a modal panel over the
      window): the input it is for and that page's scripts; its answer,
      given to the page in a frame that has its tree. The page has no
@@ -5399,7 +5413,12 @@ let window first =
              if r + d < 0 then 0 else if r + d >= Array.length rows then String.length !v
              else let o', t' = rows.(r + d) in o' + area_byte font t' x
            | None -> if d < 0 then 0 else String.length !v in
-         let move ~shift t = c := t; if not shift then a := t in
+         (* (a selection the user changed: select, at the control) *)
+         let reselected before = if (lo (), hi ()) <> before then (keep (); user_selected node) in
+         let move ~shift t =
+           let before = (lo (), hi ()) in
+           c := t; if not shift then a := t;
+           if shift then reselected before in
          List.iter (fun k ->
              let shift = String.length k > 4 && String.sub k 0 4 = "\027[1;" && (k.[4] = '2' || k.[4] = '6') in
              match k with
@@ -5427,7 +5446,7 @@ let window first =
              | "\027[B" | "\027[1;2B" -> move ~shift (vertical !c 1)
              (* Ctrl+A, C, X, V: all selected, the clipboard (a password's
                 text not copied) *)
-             | "\001" -> a := 0; c := String.length !v
+             | "\001" -> let before = (lo (), hi ()) in a := 0; c := String.length !v; reselected before
              | "\003" -> if lo () < hi () && not secret then Clipboard.set (String.sub !v (lo ()) (hi () - lo ()))
              | "\024" -> if lo () < hi () && not secret && not read_only then begin
                  Clipboard.set (String.sub !v (lo ()) (hi () - lo ()));
@@ -7266,6 +7285,7 @@ incr frames_painted;
                 while word !e do incr e done;
                 Forms.select_range node ~anchor:(Forms.char_start v !b) ~caret:!e
               end else Forms.select_range node ~anchor:a0 ~caret:c0);
+             user_selected node;
              ui.Gui.field <- -1
            | Some (node, x, y, w, h, font), Some (n2, _, _, _, _, _) when node == n2 && not (Forms.disabled node) ->
              (match Forms.kind node with
