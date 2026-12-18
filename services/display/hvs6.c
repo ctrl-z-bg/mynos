@@ -396,7 +396,7 @@ static int window_element(unsigned int at, int k)
   if (y + h > SH) h = SH - y;
   if (w <= 0 || h <= 0) return 0;
   dl_wr(at + 1, (unsigned)y << 16 | (unsigned)x);                 /* POS0 */
-  dl_wr(at + 2, 1u << 30 | 0xfffu << 4);                          /* CTL2: the alpha fixed, opaque */
+  dl_wr(at + 2, 0xfffu << 4);                                     /* CTL2: as the screen's (its pixels' alpha: displayd's copies opaque) */
   dl_wr(at + 3, (unsigned)(h - 1) << 16 | (unsigned)(w - 1));     /* its size */
   dl_wr(at + 4, 0xc0c0c0c0);                                      /* context, as Linux seeds it */
   dl_wr(at + 5, win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff));

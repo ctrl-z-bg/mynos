@@ -1747,6 +1747,14 @@ static int window_plane(const struct window * w)
          !(fullscreen >= 0 && w == &win[fullscreen]);
 }
 
+/* a row of a window's pixels into its copy: as they are, or (a copy the
+   controller shows: its pixels' alpha read, as the screen's) opaque */
+static void copy_row(const struct window * w, unsigned int * d, const unsigned int * s, int n)
+{
+  if (!w->copy_phys) { memcpy(d, s, (size_t)n * 4); return; }
+  while (n-- > 0) *d++ = *s++ | 0xFF000000u;
+}
+
 /* displayd's copy of a window's pixels (struct window's [copy]): the
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
@@ -1755,7 +1763,7 @@ static void take_copy(struct window * w)
   copy_free(w);
   w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs);
   if (w->copy)
-    for (r = 0; r < w->h; r++) memcpy(w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->w, (size_t)w->w * 4);
+    for (r = 0; r < w->h; r++) copy_row(w, w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->w, w->w);
 }
 
 static void copy_rect(struct window * w, int x, int y, int cw, int ch)
@@ -1768,7 +1776,7 @@ static void copy_rect(struct window * w, int x, int y, int cw, int ch)
   if (x + cw > w->w) cw = w->w - x;
   if (y + ch > w->h) ch = w->h - y;
   for (r = y; r < y + ch && cw > 0; r++)
-    memcpy(w->copy + r * w->cs + x, w->pix + r * w->w + x, (size_t)cw * 4);
+    copy_row(w, w->copy + r * w->cs + x, w->pix + r * w->w + x, cw);
   stats.copies++;
   stats.copy_us += stats_us() - st0;
   if (cw > 0 && ch > 0) stats.copy_px += (long long)cw * ch;
@@ -4115,7 +4123,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         return;
       }
       for (row = 0; row < th; row++)
-        memcpy(w->copy + (ty + row) * w->cs + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+        copy_row(w, w->copy + (ty + row) * w->cs + tx, (const unsigned int *)(px + (size_t)row * tw * 4), tw);
       if (tx < x0) x0 = tx;
       if (ty < y0) y0 = ty;
       if (tx + tw > x1) x1 = tx + tw;
