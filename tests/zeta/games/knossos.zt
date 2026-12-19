@@ -604,16 +604,16 @@
 # expect peek: f_Hero_up 7
 # scenario: standhold
 # Room 21, standing, SPACE held from 280 without Daedalus's plan: no jump
-# while it is held, no plan.
+# while it is held; his map (mynos-4zav.73: his from the start), all he
+# knows of the house.
 # frames: 340
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
 # input: 60:SPACE 66: 280:SPACE
-# expect peek: g_sp_t 30
+# expect scene: Daedalus
 # expect no peek: f_Hero_up 7
-# expect no peek: g_dplan 1
 # scenario: plan
 # Room 21, the shell threaded (poked): SPACE held standing, Daedalus's
 # plan (300), the rooms joined by their doors; let go (340), back where he
@@ -625,7 +625,7 @@
 # poke: 30:g_start_room:21
 # poke: 150:g_threaded:1
 # input: 60:SPACE 66: 280:SPACE 340:
-# expect peek: g_dplan 1
+# expect scene: Daedalus
 # expect peek: g_room 21
 # expect no peek: f_Hero_up 7
 # scenario: crownfirst
@@ -2382,6 +2382,11 @@ var bub_x: u8[2]                               # the bubbles: where (bub_z 0: no
 var bub_y: u8[2]
 var bub_z: u8[2]
 var bt: u8 = 0                              # loops since the last
+# bubble k where it is (pose's assembly's: a picture's name is the
+# compiler's, in palace.place)
+proc bub_put(k: u8) bank 0:
+    palace.place(5 + k, bubble, bub_x[k], bub_y[k], bub_z[k])
+
 proc pose() bank 0:
     # SPACE held, he rises as long as it is (the owner's; the walker's
     # stroke starts on a press: kept going here)
@@ -2393,16 +2398,49 @@ proc pose() bank 0:
         bub_x[k] = hero.wx + 6
         bub_y[k] = hero.wy + 6
         bub_z[k] = hero.wz + (16 if hero.wz > 0 else 30)
-    for k in 0 .. 2:
-        if bub_z[k] != 0:
-            bub_z[k] += 2
-            if bub_z[k] > TOPZ + 24:
-                bub_z[k] = 0
-                palace.hide(5 + k)
-            else:
-                if bub_z[k] & 4 != 0: bub_x[k] += 1
-                else: bub_x[k] -= 1
-                palace.place(5 + k, bubble, bub_x[k], bub_y[k], bub_z[k])
+    # (each bubble up 2 a loop, aside 1 by its height's bit 2; past the
+    # roof, gone. In assembly: bank 0 full)
+    asm:
+        xor a
+        .bk:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,{&bub_z}
+        add hl,de
+        ld a,(hl)
+        or a
+        jr z,.bn
+        add a,2
+        ld (hl),a
+        cp {TOPZ} + 25
+        jr c,.bm
+        ld (hl),0
+        pop af
+        push af
+        add a,5
+        call zi_hide
+        jr .bn
+        .bm:
+        ld b,a
+        ld hl,{&bub_x}
+        add hl,de
+        bit 2,a
+        jr z,.bl
+        inc (hl)
+        jr .bp
+        .bl:
+        dec (hl)
+        .bp:
+        pop af
+        push af
+        ld (a_bub_put_k),a
+        call p_bub_put
+        .bn:
+        pop af
+        inc a
+        cp 2
+        jr c,.bk
     # (the owner's: he walks very slowly under water, 1 unit a frame;
     # swims faster, 2)
     if hero.wz == 0:
@@ -2569,9 +2607,6 @@ proc plan_key() -> u8 bank 0:
         and 16
         jr z,.jump              ; (let go: the jump)
         inc (hl)
-        ld a,({&threaded})
-        or a
-        ret z
         ld a,(hl)
         cp 20
         ld a,0
@@ -2600,14 +2635,25 @@ proc plan_key() -> u8 bank 0:
 # map, the rooms joined by their doors (lines), Theseus where he stands;
 # no chamber marked (a plan of a house, not of the beast). While SPACE is
 # held; let go, back where he stood
-var dplan: bool = false
 screen Daedalus bank 0:
-    enter:
-        dplan = true
-        pmap(icons.head)
-        dplan = false
+    enter: pmap(icons.head)
     color white on black
-    text center 21, "DAEDALUS'S PLAN OF HIS HOUSE"
+    asm:
+        ld hl,.dp
+        ld a,({&threaded})
+        or a
+        jr nz,.dt
+        ld hl,.dk
+        .dt:
+        call txt_lines
+        jr .de
+        .dp:
+        db 2,21,"DAEDALUS'S PLAN OF HIS HOUSE",0
+        db 255
+        .dk:
+        db 3,21,"ALL HE KNOWS OF THE HOUSE",0
+        db 255
+        .de:
     every 1:
         if not held fire: go Play
 
@@ -3776,7 +3822,8 @@ screen Hermes picture "knossos/hermes.png" cells data 6 music mystery_m bank 4:
 # wave bands above and below, the labyrinth's rooms its painted stones,
 # 16 x 8 (no ways between them, the owner's: where, not how); those with
 # a captive yet painted red, Theseus's helmet in his own
-const P_RED = 0x55                          # a captive's stone: red (the stones are the glyphs' paper, the plaster their ink)
+const P_RED = 0x55                          # a room walked with thread: red, the thread's (the stones are the glyphs' paper, the plaster their ink)
+const P_CAPT = 0x5D                         # a captive waiting (Poseidon's): magenta (the owner's; red is the thread's)
 const P_HELM = 0x69                         # Theseus's helmet: blue on it
 proc pmap(h: u8) bank 0:
     plan_a.load()                           # (its tiles here: bank 4 full)
@@ -3805,26 +3852,37 @@ proc pmap(h: u8) bank 0:
         ld a,b
         cp 32
         jr nz,.bd
+        ; the stones: a room walked with thread (came[]) red, the thread's
+        ; colour; one on Daedalus's plan only, as ever; else none (the
+        ; owner's: the map his, from the start, mynos-4zav.73)
         xor a
         .rm:
         push af
-        ld c,a
-        call .at
-        ld a,c
-        .m3:
-        sub 3
-        jr nc,.m3
-        add a,3
-        add a,a
-        add a,a
-        add a,{PL_STONE}
-        call .g4
+        call .kc
+        jr nz,.dr
+        ld a,({&threaded})
+        or a
+        jr z,.nx
+        pop af
+        push af
+        call .sn
+        jr .nx
+        .dr:
+        pop af
+        push af
+        call .sn
+        pop af
+        push af
+        ld c,{P_RED}
+        call .st
+        .nx:
         pop af
         inc a
         jp p,.rm
-        ld a,({&dplan})         ; (Daedalus's plan: the doors, not the captives)
+        ; Poseidon's (the ring set): the captives waiting, the sword's bones
+        ld a,({&ring_set})
         or a
-        jp nz,.ln
+        jp z,.ln
         ld hl,({&cap_freed})
         ld de,{&cap_room}
         ld b,{CAPTIVES}
@@ -3837,7 +3895,10 @@ proc pmap(h: u8) bank 0:
         push de
         push bc
         jr c,.fr
-        ld c,{P_RED}
+        push af
+        call .sn
+        pop af
+        ld c,{P_CAPT}
         call .st
         .fr:
         pop bc
@@ -3852,7 +3913,6 @@ proc pmap(h: u8) bank 0:
         call .at
         ld a,220
         call .g4
-        jp .sw
         ; the doors: a line from a room's stone to the next's (east: two
         ; rows across the gap; south: two columns down it)
         .ln:
@@ -3880,26 +3940,59 @@ proc pmap(h: u8) bank 0:
         and 15
         cp 15
         jr z,.l4
-        push de
+        push de                 ; (centre to centre, bytes e+1, e+2 at its lines 7, 8: each half its room's, shown)
         inc e
         ld a,d
         add a,7
         ld d,a
-        call .pe
-        inc d
-        call .pe
-        pop de                  ; (centre to centre: bytes e+1, e+2 at its lines 7, 8)
+        ld a,c
+        call .kn
+        call nz,.pe
+        inc e
+        ld a,c
+        inc a
+        call .kn
+        call nz,.pe
+        pop de
         .l4:
         bit 7,b
         jr z,.l6
         ld a,c
         cp {NR - N}
         jr nc,.l6
+        ld a,d                  ; (its lines 8 to 15 its own half, 16 to 23 the next's)
+        add a,8
+        ld d,a
+        ld a,c
+        call .kn
+        call nz,.p8
         ld a,d
         add a,8
         ld d,a
-        ld b,16
-        .l5:
+        ld a,c
+        add a,{N}
+        call .kn
+        call nz,.p8
+        .l6:
+        inc c
+        bit 7,c
+        jr z,.l1
+        jr .sw
+        ; byte E at lines D, D + 1: an east door's half (ink, the gaps'
+        ; colour, through the stones: paper)
+        .pe:
+        call .pa
+        ld (hl),0xFF
+        inc d
+        call .pa
+        ld (hl),0xFF
+        dec d
+        ret
+        ; a south door's half: columns 7, 8 at lines D to D + 7
+        .p8:
+        push de
+        ld b,8
+        .p9:
         call .pa
         ld a,(hl)
         or 0x01
@@ -3909,20 +4002,40 @@ proc pmap(h: u8) bank 0:
         or 0x80
         ld (hl),a
         inc d
-        djnz .l5
-        .l6:
-        inc c
-        bit 7,c
-        jr z,.l1
-        jr .sw
-        ; line D, byte E (and the next): the east door's (ink, the
-        ; gaps' colour, through the stones: paper)
-        .pe:
-        call .pa
-        ld (hl),0xFF
-        inc l
-        ld (hl),0xFF
+        djnz .p9
+        pop de
         ret
+        ; room A shown (NZ): on Daedalus's plan, or walked with thread
+        .kn:
+        ld l,a
+        ld a,({&threaded})
+        or a
+        ret nz
+        ld a,l
+        ; room A walked with thread (NZ): came[] set
+        .kc:
+        ld hl,{&came}
+        add a,l
+        ld l,a
+        jr nc,.k0
+        inc h
+        .k0:
+        ld a,(hl)
+        or a
+        ret
+        ; room A's stone
+        .sn:
+        ld c,a
+        call .at
+        ld a,c
+        .m3:
+        sub 3
+        jr nc,.m3
+        add a,3
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        jp .g4
         ; HL the screen's byte at line D, column byte E (the screen at
         ; 0x4000: bank 0's code at 0xC000, here)
         .pa:

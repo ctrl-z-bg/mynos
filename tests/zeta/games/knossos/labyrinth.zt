@@ -2129,9 +2129,9 @@ proc furnish(r: u8, put: bool) bank 0:
         if c != 255:
             marks(c, 41)
             if put:
-                palace.set(QUART[c & 3], QUART[c >> 2], 0, COLUMN)
-                palace.set(QUART[c & 3], QUART[c >> 2], 1, SHAFT)
-                palace.set(QUART[c & 3], QUART[c >> 2], 2, CAPITAL)
+                qset(c, 0, COLUMN)
+                qset(c, 1, SHAFT)
+                qset(c, 2, CAPITAL)
     # Hermes's altar: in sight, before the rest (seek: its place)
     if r == altar_room:
         let c: u8 = free(shade | near)
@@ -2152,8 +2152,8 @@ proc furnish(r: u8, put: bool) bank 0:
         if c != 255:
             marks(c, 42)
             if put:
-                palace.set(QUART[c & 3], QUART[c >> 2], 0, LARNAX)
-                if z == 1: palace.set(QUART[c & 3], QUART[c >> 2], 1, LARNAX)
+                qset(c, 0, LARNAX)
+                if z == 1: qset(c, 1, LARNAX)
             if top_x == 255:
                 top_x = QUART[c & 3]
                 top_y = QUART[c >> 2]
@@ -2166,7 +2166,7 @@ proc furnish(r: u8, put: bool) bank 0:
         let b: u8 = SPIKES if rand(2) == 0 else 0
         if c != 255:
             marks(c, 20)
-            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+            if put: qset(c, 0, b)
     # now and then one across the ways, to be jumped (by nothing solid)
     if rand(4) == 0:
         let c: u8 = rand(4)
@@ -2184,7 +2184,7 @@ proc furnish(r: u8, put: bool) bank 0:
         if c != 255:
             bones = true
             marks(c, 16)
-            if put: palace.set(QUART[c & 3], QUART[c >> 2], 0, b)
+            if put: qset(c, 0, b)
     if rand(4) == 0:
         let c: u8 = free(clear | shade)
         if c != 255:
@@ -2194,7 +2194,7 @@ proc furnish(r: u8, put: bool) bank 0:
             if put: palace.set(jar_x, jar_y, 0, PITHOS)
     if rand(4) == 0:
         let c: u8 = free(clear | shade)
-        if c != 255 and put: palace.set(QUART[c & 3], QUART[c >> 2], 0, LAMP)
+        if c != 255 and put: qset(c, 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
         if r % 5 == 2: palace.set(5, 0, 1, MAZE)
@@ -2205,6 +2205,11 @@ proc furnish(r: u8, put: bool) bank 0:
 # the masks a thing put at cell c changes, by k's bits: from the cells
 # behind it, used (1), shade (2), clear (4); from those before it, near
 # (8), clear (16); solid, its own (32)
+# a thing on quarter c of the room (furnish's: QUART[c & 3] across,
+# QUART[c >> 2] down), at height z (its calls 10: bank 0 full)
+proc qset(c: u8, z: u8, t: u8) bank 0:
+    palace.set(QUART[c & 3], QUART[c >> 2], z, t)
+
 proc marks(c: u8, k: u8) bank 0:
     asm:
         ld a,{c}
