@@ -43,6 +43,7 @@
  */
 
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -557,6 +558,18 @@ static void load_logo(void)
 
 static int cx0, cy0, cx1, cy1;          /* the clip: the damaged rectangle */
 
+/* the drawing's target (mynos-6acg): the back buffer, or an element's
+   buffer (a window's, the desktop's) whose first pixel is at (tgt_ox,
+   tgt_oy) on the screen, rows tgt_stride pixels apart; its pixels' alpha
+   (tgt_a: 0xFF000000 in an element's, read by the controller) */
+static unsigned int * tgt;
+static int tgt_stride, tgt_ox, tgt_oy;
+static unsigned int tgt_a;
+static inline unsigned int * tpx(int x, int y)
+{
+  return tgt ? tgt + (long)(y - tgt_oy) * tgt_stride + (x - tgt_ox) : back + (long)y * W + x;
+}
+
 static void fill(int x0, int y0, int x1, int y1, unsigned int c)
 {
   int x, y;
@@ -564,9 +577,11 @@ static void fill(int x0, int y0, int x1, int y1, unsigned int c)
   if (y0 < cy0) y0 = cy0;
   if (x1 > cx1) x1 = cx1;
   if (y1 > cy1) y1 = cy1;
+  if (x0 >= x1) return;
+  c |= tgt_a;
   for (y = y0; y < y1; y++) {
-    unsigned int * p = back + y * W;
-    for (x = x0; x < x1; x++) p[x] = c;
+    unsigned int * p = tpx(x0, y);
+    for (x = x0; x < x1; x++) *p++ = c;
   }
 }
 
@@ -588,7 +603,7 @@ static void draw_glyph(int x, int y, int g, unsigned int c, int bold)
     for (b = 0; b < 8; b++)
       if (bits & (0x80 >> b)) {
 	int xx = x + b;
-	if (xx >= cx0 && xx < cx1) back[yy * W + xx] = c;
+	if (xx >= cx0 && xx < cx1) *tpx(xx, yy) = c | tgt_a;
       }
   }
 }
@@ -650,6 +665,20 @@ struct window {
   int zoom;
   int fit;                             /* fullscreen without a resize: zoomed to fit */
   int video;                           /* its video layer (vls[]), or -1 */
+  /* its copy in DMA memory (a block of copy_pool's), for the controller
+     to show as an element (mynos-6acg): its physical address, or 0 (in
+     malloc's memory: composed by displayd) */
+  unsigned long copy_phys;
+  int copy_blk;
+  int cs;                              /* the copy's rows' length in pixels */
+  /* its element (mynos-6acg): its frame and content in a DMA buffer
+     (copy_pool's block eb_blk) the controller shows, from (x - 1, y -
+     TITLE - 1) on the screen, eb_w x eb_h, rows eb_s pixels apart; what
+     its frame was drawn for (eb_sig) */
+  unsigned int * eb;
+  unsigned long eb_phys;
+  int eb_blk, eb_s, eb_w, eb_h;
+  unsigned int eb_sig;
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -1093,34 +1122,38 @@ static void draw_net(void)
   }
 }
 
+static int desk_part;                   /* 0 all, 1 the background only (the desktop element's), 2 the bar only */
 static void draw_desktop(void)
 {
   int y;
+  if (desk_part == 2) goto bar;
   for (y = cy0; y < cy1; y++) {
     /* a vertical gradient */
     int t = y * 256 / H;
     int r = (((C_DESK_TOP >> 16) & 255) * (256 - t) + ((C_DESK_BOT >> 16) & 255) * t) >> 8;
     int g = (((C_DESK_TOP >> 8) & 255) * (256 - t) + ((C_DESK_BOT >> 8) & 255) * t) >> 8;
     int b = ((C_DESK_TOP & 255) * (256 - t) + (C_DESK_BOT & 255) * t) >> 8;
-    unsigned int c = (r << 16) | (g << 8) | b;
-    unsigned int * p = back + y * W;
+    unsigned int c = (r << 16) | (g << 8) | b | tgt_a;
+    unsigned int * p = tpx(cx0, y);
     int x;
-    for (x = cx0; x < cx1; x++) p[x] = c;
+    for (x = cx0; x < cx1; x++) *p++ = c;
   }
   if (logo) {                          /* the logo, faint, above the line */
     int lx = W - logo_w - 24, ly = H - logo_h - 36, x;
     for (y = (ly > cy0 ? ly : cy0); y < ly + logo_h && y < cy1; y++)
       for (x = (lx > cx0 ? lx : cx0); x < lx + logo_w && x < cx1; x++) {
 	int a = (255 - logo[(y - ly) * logo_w + (x - lx)]) * 40 / 255;
-	unsigned int d = back[y * W + x];
+	unsigned int d = *tpx(x, y);
 	if (!a) continue;
-	back[y * W + x] =
+	*tpx(x, y) = tgt_a |
 	  ((((d >> 16) & 255) * (255 - a) + 0xD8 * a) / 255) << 16 |
 	  ((((d >> 8) & 255) * (255 - a) + 0xE6 * a) / 255) << 8 |
 	  (((d & 255) * (255 - a) + 0xF0 * a) / 255);
       }
   }
   text(W - 8 * 30 - 16, H - 28, "MyNOS \xc2\xb7 OCaml on a microkernel", 40, 0x5F7A90, 0);
+  if (desk_part == 1) return;
+ bar:
   /* the top bar */
   fill(0, 0, W, TOP, C_BAR);
   fill(0, TOP - 1, W, TOP, 0x000000);
@@ -1376,6 +1409,9 @@ static void * net_thread(void * arg)
    and the program draws the pictures itself, as before. ---- */
 
 #define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
+#define WHOLE 0xFD000000u              /* a back buffer's pixel: a window element's (mynos-6acg) */
+static int wplanes;                    /* this session's windows may be the controller's elements */
+static int nplanes;                    /* windows shown as elements now */
 #define VL_SLOTS_MAX 4
 #define VL_POOLS 4
 #define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
@@ -1402,6 +1438,147 @@ static int holes_live;                 /* a layer shows: the copy to the screen 
 
 static struct window * find(int id);
 static void full_geometry(struct window * w, int * k, int * ox, int * oy);
+
+/* the windows (bottom to top) for the controller (mynos-6acg): told
+   when they changed. 1 if told; 2 if refused (then no windows as
+   elements this session: the screen to compose again whole); 0 */
+static int emode(void);
+#define VL_WINDOWS 16
+static struct vl_window wins_told[VL_WINDOWS];
+static int nwins_told = -1;
+/* the desktop's element (mynos-6acg): the background (desk_part 1),
+   drawn once a session */
+static unsigned int * dbuf;
+static unsigned long dbuf_phys;
+static int dbuf_blk = -1, dbuf_s;
+
+static void draw_window(struct window * w, int focused);
+static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
+static void dma_put(int blk);
+static void eb_free(struct window * w);
+
+/* the windows as elements: displayd's, this session, unless one has the
+   whole screen (then composed by displayd, as before) */
+static int emode(void)
+{
+  return wplanes && dbuf && !(fullscreen >= 0 && win[fullscreen].used);
+}
+
+/* a window's element buffer drawn within (x0, y0)-(x1, y1) of the screen
+   (its frame, its content, its video's holes), all of it transparent
+   first if whole */
+static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
+{
+  int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
+  if (!w->eb) return;
+  cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
+  cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
+  if (cx0 < cx1 && cy0 < cy1) {
+    tgt = w->eb; tgt_stride = w->eb_s; tgt_ox = ex; tgt_oy = ey;
+    if (whole) { tgt_a = 0; fill(cx0, cy0, cx1, cy1, 0); }
+    tgt_a = 0xFF000000u;
+    draw_window(w, w == &win[focus]);
+    tgt = NULL; tgt_a = 0;
+  }
+  cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+}
+
+/* what a window's frame shows: drawn again when it changes */
+static unsigned int eb_signature(const struct window * w)
+{
+  unsigned int h = 2166136261u;
+  const char * t;
+  h = (h ^ (unsigned)(w == &win[focus])) * 16777619u;
+  h = (h ^ (unsigned)(closing >= 0 && w == &win[closing])) * 16777619u;
+  h = (h ^ (unsigned)ZK(w)) * 16777619u;
+  h = (h ^ (unsigned)SW(w)) * 16777619u;
+  h = (h ^ (unsigned)SH(w)) * 16777619u;
+  h = (h ^ (unsigned)w->resizable) * 16777619u;
+  for (t = w->title; *t; t++) h = (h ^ (unsigned char)*t) * 16777619u;
+  return h | 1;
+}
+
+/* the window's element buffer at its size, drawn whole if its frame
+   changed: 0, or -1 (no DMA memory) */
+static int eb_ready(struct window * w)
+{
+  int ew = SW(w) + 6, eh = SH(w) + TITLE + 6, es = (ew + 15) & ~15;
+  unsigned int sig = eb_signature(w);
+  if (!w->eb || w->eb_w != ew || w->eb_h != eh) {
+    int pages = (es * eh * 4 + 4095) / 4096;
+    eb_free(w);
+    if (!(w->eb = dma_get(pages, &w->eb_blk, &w->eb_phys))) return -1;
+    w->eb_s = es; w->eb_w = ew; w->eb_h = eh;
+    w->eb_sig = 0;
+  }
+  if (sig != w->eb_sig) {
+    eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + ew, w->y - TITLE - 1 + eh, 1);
+    w->eb_sig = sig;
+  }
+  return 0;
+}
+
+/* the desktop's element drawn (the session's start): 0, or -1 */
+static int desk_ready(void)
+{
+  int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1;
+  if (!dbuf) {
+    dbuf_s = (W + 15) & ~15;
+    if (!(dbuf = dma_get((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
+  }
+  cx0 = 0; cy0 = 0; cx1 = W; cy1 = H;
+  tgt = dbuf; tgt_stride = dbuf_s; tgt_ox = 0; tgt_oy = 0; tgt_a = 0xFF000000u;
+  desk_part = 1;
+  draw_desktop();
+  desk_part = 0;
+  tgt = NULL; tgt_a = 0;
+  cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+  return 0;
+}
+
+/* the elements (bottom to top) for the controller (mynos-6acg): the
+   desktop, each window; with a window on the whole screen, only its
+   video's place. Told when they changed. 1 if told; 2 if refused (then
+   displayd composes everything again this session); 0 */
+static int windows_sync(void)
+{
+  struct vl_window ws[VL_WINDOWS];
+  int n = 0, i, planes = 0, full = !emode();
+  if (!wplanes) return 0;
+  if (!full) {
+    memset(&ws[0], 0, sizeof ws[0]);
+    ws[0].phys = dbuf_phys; ws[0].pitch = dbuf_s * 4; ws[0].w = W; ws[0].h = H; ws[0].video = -1;
+    n = 1;
+  }
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    if (!w->used || !w->shown) continue;
+    if (full && w != &win[fullscreen]) continue;
+    if (n == VL_WINDOWS) { n = -1; break; }
+    memset(&ws[n], 0, sizeof ws[n]);
+    ws[n].video = w->video;
+    if (!full) {
+      if (eb_ready(w) < 0) { n = -2; break; }
+      ws[n].phys = w->eb_phys; ws[n].pitch = w->eb_s * 4;
+      ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TITLE - 1;
+      planes++;
+    }
+    n++;
+  }
+  if (n >= 0 && n == nwins_told && !memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) return 0;
+  if (n < 0 || vl_windows(ws, n) < 0) {
+    mynos_log("displayd: windows as the controller's elements: %s; composed by displayd from now on\n",
+              n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them");
+    wplanes = 0; nplanes = 0; nwins_told = -1;
+    vl_windows(NULL, 0);
+    return 2;
+  }
+  if (nwins_told < 0 && planes) mynos_log("displayd: the desktop and windows shown as the display controller's elements\n");
+  memcpy(wins_told, ws, (size_t)n * sizeof ws[0]);
+  nwins_told = n;
+  nplanes = planes + !full;
+  return 1;
+}
 
 /* the layers as the windows are now (after a compose): told to the
    controller when something changed */
@@ -1449,8 +1626,14 @@ static void video_sync(void)
       changed = 1;
     }
   }
-  if (changed) vl_commit();
-  for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+  {
+    int told = windows_sync();
+    if (told) changed = 1;
+    if (changed) vl_commit();
+    for (holes_live = 0, i = 0; i < VL_LAYERS; i++) holes_live |= vls[i].used && vls[i].slot >= 0;
+    holes_live |= nplanes > 0;
+    if (told == 2) compose(0, 0, W, H);  /* (the windows' pixels composed again) */
+  }
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -1476,7 +1659,7 @@ static void video_holes(struct window * w, int x0, int y0, int k)
     if (d > w->y + SH(w)) d = w->y + SH(w);
   }
   for (y = b; y < d; y++)
-    for (x = a; x < c; x++) back[y * W + x] = HOLE;
+    for (x = a; x < c; x++) *tpx(x, y) = HOLE;
 }
 
 static int video_said;                 /* (the first layers' coming and going, logged) */
@@ -1556,7 +1739,7 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
                           * vl = pv + (unsigned long)(yuyv ? sy : sy / 2) * cs;
       for (col = cx0; col < cx1; col++) {
         int sx, Y, U, V, r, g, bl;
-        if (b[col] != HOLE) continue;
+        if (b[col] != HOLE && d[col] != HOLE) continue;
         sx = (int)((long long)(col - rx0) * pw / rw);
         Y = (yl[yuyv ? sx * 2 : sx] - (c >= 3 ? 0 : 16)) * m[0];
         U = ul[(sx / 2) * step] - 128; V = vl[(sx / 2) * step] - 128;
@@ -1566,6 +1749,37 @@ static void video_fill(unsigned int * rect, int x, int y, int fw, int fh)
       }
     }
   }
+}
+
+/* a viewer's rectangle (x, y, fw x fh of the screen, in rect): where the
+   top element is transparent (WHOLE), the desktop's and the windows'
+   elements under it, as the controller composes them (mynos-6acg); a
+   video's holes left (HOLE) for the video's own fill */
+static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
+{
+  unsigned int * t;
+  int i, row, col;
+  if (!dbuf || !(t = malloc((size_t)fw * fh * 4))) return;
+  for (row = 0; row < fh; row++) memcpy(t + (size_t)row * fw, dbuf + (size_t)(y + row) * dbuf_s + x, (size_t)fw * 4);
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    int ex = w->x - 1, ey = w->y - TITLE - 1, x0, y0, x1, y1;
+    if (!w->used || !w->shown || !w->eb) continue;
+    x0 = ex > x ? ex : x; y0 = ey > y ? ey : y;
+    x1 = ex + w->eb_w < x + fw ? ex + w->eb_w : x + fw;
+    y1 = ey + w->eb_h < y + fh ? ey + w->eb_h : y + fh;
+    for (row = y0; row < y1; row++) {
+      const unsigned int * e = w->eb + (size_t)(row - ey) * w->eb_s - ex;
+      unsigned int * d = t + (size_t)(row - y) * fw - x;
+      for (col = x0; col < x1; col++) if (e[col] >> 24) d[col] = e[col];
+    }
+  }
+  for (row = 0; row < fh; row++)
+    for (col = 0; col < fw; col++) {
+      unsigned int * d = rect + (size_t)row * fw + col, v = t[(size_t)row * fw + col];
+      if (*d == WHOLE) *d = v == HOLE ? HOLE : v & 0xFFFFFFu;
+    }
+  free(t);
 }
 
 /* a new picture of a layer's: its rectangle changed, for the viewers
@@ -1584,17 +1798,120 @@ static struct vlayer * video_by_token(int token)
   return NULL;
 }
 
+/* (measures, for window planes' worth: mynos-6acg) the time composing
+   and copying windows' damage, logged every 5 s while /tmp/displaystats
+   exists */
+static struct { long long compose_us, copy_us, compose_px, copy_px; int composes, copies; long since; } stats;
+static long long stats_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+static void stats_say(void)
+{
+  static int on = -1;
+  static long checked;
+  long now = now_ms();
+  if (now - checked >= 5000) {
+    struct stat st;
+    checked = now;
+    on = stat("/tmp/displaystats", &st) == 0;
+    if (on && stats.since && (stats.composes || stats.copies))
+      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms\n",
+                now - stats.since, stats.composes, stats.compose_px / 1000, stats.compose_us / 1000,
+                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000);
+    memset(&stats, 0, sizeof stats);
+    stats.since = now;
+  }
+}
+
+/* ---- windows as the controller's elements (mynos-6acg): a window's copy
+   in DMA memory, shown by the display controller under the screen, whose
+   pixels there are holes (WHOLE: alpha 0); moves and overlaps without its
+   pixels composed. mynos_dmaAlloc's memory is never freed: its blocks
+   kept and reused ---- */
+
+#define COPY_BLOCKS 32
+static struct { unsigned int * p; unsigned long phys; int pages, used; } copy_pool[COPY_BLOCKS];
+
+/* a copy of ww x hh pixels: a DMA block (the smallest free one that
+   fits, else a new one) where the controller shows windows, else malloc's;
+   its block in *blk (-1: malloc's), its physical address in *phys */
+/* a DMA block of the pool (the smallest free one that fits, else a new
+   one): its address, its block in *blk, its physical address; NULL */
+static unsigned int * dma_get(int pages, int * blk, unsigned long * phys)
+{
+  int i, best = -1;
+  *blk = -1; *phys = 0;
+  {
+    for (i = 0; i < COPY_BLOCKS; i++)
+      if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages &&
+          (best < 0 || copy_pool[i].pages < copy_pool[best].pages)) best = i;
+    if (best < 0)
+      for (i = 0; i < COPY_BLOCKS && best < 0; i++)
+        if (!copy_pool[i].p && (copy_pool[i].p = mynos_dmaAlloc(pages | MYNOS_DMA_UNCACHED, &copy_pool[i].phys))) {
+          copy_pool[i].pages = pages;
+          best = i;
+        }
+    if (best >= 0) {
+      copy_pool[best].used = 1;
+      *blk = best; *phys = copy_pool[best].phys;
+      return copy_pool[best].p;
+    }
+  }
+  return NULL;
+}
+
+static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
+{
+  *blk = -1; *phys = 0; *cs = ww;
+  return malloc((size_t)ww * hh * 4);
+}
+
+static void copy_put(unsigned int * c, int blk)
+{
+  if (blk >= 0) copy_pool[blk].used = 0;
+  else free(c);
+}
+
+static void dma_put(int blk) { if (blk >= 0) copy_pool[blk].used = 0; }
+
+/* the window's copy let go, and its element's buffer */
+static void copy_free(struct window * w)
+{
+  copy_put(w->copy, w->copy_blk);
+  w->copy = NULL; w->copy_blk = -1; w->copy_phys = 0;
+}
+
+static void eb_free(struct window * w)
+{
+  dma_put(w->eb_blk);
+  w->eb = NULL; w->eb_blk = -1; w->eb_phys = 0; w->eb_sig = 0;
+}
+
+/* a row of a window's pixels into its copy: as they are, or (a copy the
+   controller shows: its pixels' alpha read, as the screen's) opaque */
+static void copy_row(const struct window * w, unsigned int * d, const unsigned int * s, int n)
+{
+  if (!w->copy_phys) { memcpy(d, s, (size_t)n * 4); return; }
+  while (n-- > 0) *d++ = *s++ | 0xFF000000u;
+}
+
 /* displayd's copy of a window's pixels (struct window's [copy]): the
    whole, at attach and resize; a rectangle, at damage */
 static void take_copy(struct window * w)
 {
-  free(w->copy);
-  w->copy = malloc((size_t)w->w * w->h * 4);
-  if (w->copy) memcpy(w->copy, w->pix, (size_t)w->w * w->h * 4);
+  int r;
+  copy_free(w);
+  w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs);
+  if (w->copy)
+    for (r = 0; r < w->h; r++) copy_row(w, w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->w, w->w);
 }
 
 static void copy_rect(struct window * w, int x, int y, int cw, int ch)
 {
+  long long st0 = stats_us();
   int r;
   if (!w->copy || !w->pix) return;
   if (x < 0) { cw += x; x = 0; }
@@ -1602,7 +1919,10 @@ static void copy_rect(struct window * w, int x, int y, int cw, int ch)
   if (x + cw > w->w) cw = w->w - x;
   if (y + ch > w->h) ch = w->h - y;
   for (r = y; r < y + ch && cw > 0; r++)
-    memcpy(w->copy + r * w->w + x, w->pix + r * w->w + x, (size_t)cw * 4);
+    copy_row(w, w->copy + r * w->cs + x, w->pix + r * w->w + x, cw);
+  stats.copies++;
+  stats.copy_us += stats_us() - st0;
+  if (cw > 0 && ch > 0) stats.copy_px += (long long)cw * ch;
 }
 
 /* n pixels of a row zoomed k times, from the screen's column x (from
@@ -1660,18 +1980,20 @@ static void draw_window(struct window * w, int focused)
   if (ix1 <= ix0) return;
   {
     unsigned int * src = w->copy ? w->copy : w->pix;
-    int y0 = w->y > cy0 ? w->y : cy0;
+    int ss = w->copy ? w->cs : w->w;     /* (its rows' length) */
+    int y0 = w->y > cy0 ? w->y : cy0, n = ix1 - ix0;
     for (y = y0; y < w->y + sh && y < cy1; y++) {
-      unsigned int * dst = back + y * W;
+      unsigned int * dst = tpx(ix0, y);  /* (the row, from ix0) */
       int x;
       if (!src)
-        for (x = ix0; x < ix1; x++) dst[x] = 0xFFFFFF;
+        for (x = 0; x < n; x++) dst[x] = 0xFFFFFF | tgt_a;
       else if (k == 1)
-        memcpy(dst + ix0, src + (y - w->y) * w->w + (ix0 - w->x), (ix1 - ix0) * 4);
+        memcpy(dst, src + (y - w->y) * ss + (ix0 - w->x), (size_t)n * 4);
       else if (y > y0 && (y - w->y) % k != 0)  /* the row above, again */
-        memcpy(dst + ix0, dst - W + ix0, (ix1 - ix0) * 4);
+        memcpy(dst, tpx(ix0, y - 1), (size_t)n * 4);
       else
-        zoom_row(dst + ix0, src + ((y - w->y) / k) * w->w, ix0 - w->x, ix1 - ix0, k);
+        zoom_row(dst, src + ((y - w->y) / k) * ss, ix0 - w->x, n, k);
+      if (tgt_a) for (x = 0; x < n; x++) dst[x] |= tgt_a;
     }
   }
   video_holes(w, w->x, w->y, k);
@@ -1764,7 +2086,55 @@ static void full_geometry(struct window * w, int * k, int * ox, int * oy)
 }
 
 /* compose a rectangle of the screen, and show it (under the lock) */
+static void compose_inner(int x0, int y0, int x1, int y1);
+/* (element mode) the top element's content: the bar, the pointer; the
+   whole screen while a menu, a panel or a resize outline is there (or
+   was, at the last compose) */
+static int top_full_was, ptr_was[4];
+static void compose_top(int x0, int y0, int x1, int y1)
+{
+  int full = menu_open || volume_open || net_open || bat_open || resizing >= 0;
+  int p0 = px - PHX, p1 = py, p2 = px - PHX + PW, p3 = py + PH;
+  int bx1 = x1 < W ? x1 : W, by1 = y1 < TOP ? y1 : TOP;
+  if (x0 < bx1 && y0 < by1) compose_inner(x0, y0, bx1, by1);
+  if (full || top_full_was) compose_inner(x0, y0, x1, y1);
+  else {
+    int a0 = p0 < ptr_was[0] ? p0 : ptr_was[0], a1 = p1 < ptr_was[1] ? p1 : ptr_was[1];
+    int a2 = p2 > ptr_was[2] ? p2 : ptr_was[2], a3 = p3 > ptr_was[3] ? p3 : ptr_was[3];
+    if (a0 < x0) a0 = x0;
+    if (a1 < y0) a1 = y0;
+    if (a2 > x1) a2 = x1;
+    if (a3 > y1) a3 = y1;
+    if (a0 < a2 && a1 < a3) compose_inner(a0, a1, a2, a3);
+  }
+  top_full_was = full;
+  ptr_was[0] = p0; ptr_was[1] = p1; ptr_was[2] = p2; ptr_was[3] = p3;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > W) x1 = W;
+  if (y1 > H) y1 = H;
+  if (x0 < x1 && y0 < y1) viewers_damage(x0, y0, x1, y1);
+  video_sync();
+}
+
 static void compose(int x0, int y0, int x1, int y1)
+{
+  static int emode_was;
+  long long t = stats_us();
+  if (active && emode()) {
+    /* (element mode begun: the session's start, a window's whole screen
+       left: the top element made transparent everywhere once) */
+    if (!emode_was) { top_full_was = 1; compose_top(0, 0, W, H); }
+    compose_top(x0, y0, x1, y1);
+  } else compose_inner(x0, y0, x1, y1);
+  emode_was = active && emode();
+  stats.composes++;
+  stats.compose_us += stats_us() - t;
+  if (x1 > x0 && y1 > y0) stats.compose_px += (long long)(x1 - x0) * (y1 - y0);
+  stats_say();
+}
+
+static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
   if (!active) return;
@@ -1793,7 +2163,7 @@ static void compose(int x0, int y0, int x1, int y1)
       if (k == 1) {                      /* (a row's piece at once) */
         int xs = x0 > ox ? x0 : ox, xe = x1 < ox + w->w ? x1 : ox + w->w;
         for (x = x0; x < xs && x < x1; x++) dst[x] = 0;
-        if (xe > xs) memcpy(dst + xs, src + (y - oy) * w->w + (xs - ox), (xe - xs) * 4);
+        if (xe > xs) memcpy(dst + xs, src + (y - oy) * (w->copy ? w->cs : w->w) + (xs - ox), (xe - xs) * 4);
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
         continue;
       }
@@ -1804,7 +2174,7 @@ static void compose(int x0, int y0, int x1, int y1)
           if (y > y0 && y > oy && (y - oy) % k != 0)   /* the row above, again */
             memcpy(dst + xs, dst - W + xs, (xe - xs) * 4);
           else
-            zoom_row(dst + xs, src + ((y - oy) / k) * w->w, xs - ox, xe - xs, k);
+            zoom_row(dst + xs, src + ((y - oy) / k) * (w->copy ? w->cs : w->w), xs - ox, xe - xs, k);
         }
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
       }
@@ -1822,6 +2192,19 @@ static void compose(int x0, int y0, int x1, int y1)
       fill(right - 36, 3, right, TOP - 4, 0x2F7F4F);
       text(right - 30, 4, "IPC", 3, 0xFFFFFF, 1);
     }
+  } else if (emode()) {
+    /* (element mode: the desktop and the windows are the controller's
+       elements; here only what is over them, the rest transparent) */
+    fill(x0, y0, x1, y1, WHOLE);
+    desk_part = 2;
+    draw_desktop();
+    desk_part = 0;
+    if (resizing >= 0) draw_outline();
+    if (menu_open) draw_menu();
+    if (volume_open) draw_volume();
+    if (net_open) draw_net();
+    if (bat_open) draw_bat_panel();
+    draw_pointer();
   } else {
   /* a rectangle all inside the content of a window (a game's frame, a
      video's): its pixels cover the desktop and the windows below it,
@@ -1866,10 +2249,10 @@ static void compose(int x0, int y0, int x1, int y1)
         unsigned int key = vl_hole();
         for (x = x0; x < x1; x++, p++) {
           unsigned int v = *p | 0xFF000000u;
-          *d++ = *p == HOLE ? key : v == key ? v ^ 1u : v;
+          *d++ = *p == HOLE || *p == WHOLE ? key : v == key ? v ^ 1u : v;
         }
       } else if (holes_live)             /* (a layer's hole: alpha 0, the layer shows) */
-        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE ? 0 : *p | 0xFF000000u;
+        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
       else
         for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
     }
@@ -2292,8 +2675,8 @@ static void remove_window(int slot)
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
   w->pix = NULL;
-  free(w->copy);
-  w->copy = NULL;
+  copy_free(w);
+  eb_free(w);
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
   if (focus == slot) {
@@ -2425,6 +2808,18 @@ static void start_session(int w, int h)
   }
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
+  /* windows as the controller's elements where it has them (mynos-6acg;
+     /home/user/nowinplanes: composed by displayd, as before) */
+  {
+    struct stat st;
+    wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
+    nplanes = 0;
+    nwins_told = -1;
+    if (wplanes && desk_ready() < 0) {
+      mynos_log("displayd: no DMA memory for the desktop's element: composed by displayd\n");
+      wplanes = 0;
+    }
+  }
   active = 1;
   screen_dark = 0;
   last_input = now_s();
@@ -2460,6 +2855,8 @@ static void end_session(void)
   viewers_all();
   igfx_cursor_hide();
   for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
+  wplanes = 0; nplanes = 0; nwins_told = -1;
+  dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
   vl_release();
   if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
@@ -3486,6 +3883,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->used = 1;
     w->id = next_id++;
     w->video = -1;
+    w->copy_blk = -1;
+    w->eb_blk = -1;
     w->owner = caller;
     w->w = ww; w->h = hh;
     /* a cascade from the top left */
@@ -3538,7 +3937,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        draw its next one at once (another processor) */
     copy_rect(w, x, y, dw, dh);
     reply_unit(ch);
-    compose_content(w, x, y, dw, dh);
+    if (emode() && w->eb && w->eb_sig) { /* (an element: its buffer only, the controller shows it) */
+      int k = ZK(w), ax = w->x + (x > 0 ? x : 0) * k, ay = w->y + (y > 0 ? y : 0) * k;
+      eb_draw(w, ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k, 0);
+      viewers_damage(ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k);
+    } else compose_content(w, x, y, dw, dh);
     break;
   }
   case 4: {                                        /* next_event */
@@ -3766,13 +4169,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           cap_w = W; cap_h = H; cap_ms = -1000;
         }
         if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        if (nplanes) windows_fill(rect, x, y, fw, fh);
         if (!cap || !cap_ok) video_fill(rect, x, y, fw, fh);   /* (no writeback: converted here) */
         else
           for (row = 0; row < fh; row++) {
             unsigned int * d = rect + row * fw;
             const unsigned int * b = back + (y + row) * W + x, * c = cap + (y + row) * W + x;
             int col;
-            for (col = 0; col < fw; col++) if (b[col] == HOLE) d[col] = c[col] & 0xFFFFFFu;
+            for (col = 0; col < fw; col++) if (b[col] == HOLE || d[col] == HOLE) d[col] = c[col] & 0xFFFFFFu;
           }
       }
       wire_put_string(&o, rect, (unsigned)fw * fh * 4);
@@ -3885,9 +4289,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int wid = wire_get_int(&r);
     END();
     if (!(w = owned(ch, wid, caller))) return;
-    free(w->copy);
-    if (!(w->copy = malloc((size_t)w->w * w->h * 4))) { reply_error(ch, "out of memory"); return; }
-    memset(w->copy, 0xFF, (size_t)w->w * w->h * 4);
+    copy_free(w);
+    if (!(w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs))) { reply_error(ch, "out of memory"); return; }
+    memset(w->copy, 0xFF, (size_t)w->cs * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
     w->shown = 1;
@@ -3915,7 +4319,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         return;
       }
       for (row = 0; row < th; row++)
-        memcpy(w->copy + (ty + row) * w->w + tx, px + (size_t)row * tw * 4, (size_t)tw * 4);
+        copy_row(w, w->copy + (ty + row) * w->cs + tx, (const unsigned int *)(px + (size_t)row * tw * 4), tw);
       if (tx < x0) x0 = tx;
       if (ty < y0) y0 = ty;
       if (tx + tw > x1) x1 = tx + tw;
@@ -3937,10 +4341,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
-    if (!(c = malloc((size_t)ww * hh * 4))) { reply_error(ch, "out of memory"); return; }
-    memset(c, 0xFF, (size_t)ww * hh * 4);
-    free(w->copy);
-    w->copy = c;
+    {
+      int blk, cs;
+      unsigned long phys;
+      if (!(c = copy_get(ww, hh, &blk, &phys, &cs))) { reply_error(ch, "out of memory"); return; }
+      memset(c, 0xFF, (size_t)cs * hh * 4);
+      copy_free(w);
+      w->copy = c; w->copy_blk = blk; w->copy_phys = phys; w->cs = cs;
+    }
     ox = w->x; oy = w->y; ow = SW(w); oh = SH(w);
     w->w = ww; w->h = hh;
     if (full) { w->x = 0; w->y = 0; }
