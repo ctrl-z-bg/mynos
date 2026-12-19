@@ -49,6 +49,24 @@
 # poke: 30:g_ai:2
 # input: 60:UP 74: 76:UP 90: 92:UP 106: 108:UP 122: 124:UP 138: 140:UP 154: 156:UP 170: 172:UP 186: 188:UP 202: 204:UP 218: 220:UP 234: 236:UP 250: 252:UP 266: 268:UP 282: 284:UP 298: 300:UP 314: 316:UP 330: 332:UP 346: 348:UP 362: 364:UP 378: 380:UP 394: 396:UP 410: 412:UP 426: 428:UP 442: 444:UP 458: 460:UP 474: 476:UP 490: 492:UP 506: 508:UP 522: 524:UP 538: 540:UP 554: 556:UP 570: 572:UP 586: 588:UP 602: 604:UP 618: 620:UP 634: 636:UP 650: 652:UP 666: 668:UP 682: 684:UP 698: 700:UP 714: 716:UP 730: 732:UP 746: 748:UP 762: 764:UP 778: 780:UP 794: 796:UP 810: 812:UP 826: 828:UP 842: 844:UP 858: 860:UP 874: 876:UP 890:
 # expect log: t parry 3
+# scenario: parryscroll
+# Knossos's scrolls (the owner's, 2026-12-19): the fist's parry scroll
+# held alone (scroll_bits 1, poked): his fist (g_ai 2) comes with its
+# parry's window WIDE more (b_wide 12), the stagger after it unhelped
+# (b_ease 0: the strike scroll not held).
+# frames: 400
+# poke: 30:g_ai:2
+# poke: 30:g_scroll_bits:1
+# expect peek: g_b_wide 12
+# expect peek: g_b_ease 0
+# scenario: strikescroll
+# Its strike scroll alone (scroll_bits 2): the fist's window as ever (no
+# b_wide), the stagger after a parried fist the longest (b_ease 4).
+# frames: 400
+# poke: 30:g_ai:2
+# poke: 30:g_scroll_bits:2
+# expect peek: g_b_ease 4
+# expect no peek: g_b_wide 12
 # scenario: counter
 # Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
 # 200): the low blow lands; the high one would not.

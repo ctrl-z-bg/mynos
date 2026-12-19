@@ -120,6 +120,14 @@ const HOLD = 12                          # steps his tell's pose is held before 
 # own: 2, the Minotaur as he was): the more, the slower his tells (their
 # frames, their last pose held) and the longer he staggers after a block
 var wise: u8 = 2
+# the scrolls held, a bit each (Knossos's, the owner's 2026-12-19): 0 the
+# fist's parry, 1 where he is open after it, 2 the kick's parry, 3 after
+# it; each eases its own: the parry's wind-up and window (WIDE more), the
+# stagger after; 255: none set, every blow by wise (the duel's own game)
+var scroll_bits: u8 = 255
+var b_wide: u8 = 0                       # the blow coming: its parry's window's more (WIDE: its scroll held)
+var b_ease: u8 = 2                       # its stagger's (OPENS' index)
+const WIDE = 12                          # a parry scroll's: its blow stopped by a parry raised this many steps earlier too
 const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
 const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
 const OPENS: rom u8[] = [25, 35, 45, 55, 65]      # staggering, open
@@ -496,8 +504,14 @@ actor Beast bank 4:
 
     # his wind-ups slow (their tells: 8 steps a frame, as Theseus knows
     # him: wise; the player sees what comes), quicker as he weakens
-    proc tell() -> u8:
-        return TELLS[wise] - ((FULL - hp) >> 5)
+    proc tell(l: u8) -> u8:
+        return TELLS[l] - ((FULL - hp) >> 5)
+
+    # a blow's ease (TELLS, HOLDS, OPENS' index): its scroll k held, 4;
+    # not, 0; none set, wise
+    proc lvl(k: u8) -> u8:
+        if scroll_bits == 255: return wise
+        return 4 if (scroll_bits >> k) & 1 != 0 else 0
 
     proc act():
         let d: u8 = u - fighter.u
@@ -636,16 +650,20 @@ actor Beast bank 4:
         landed = false
         st = S_WIND
         blow = h
-        t = HOLDS[wise]
+        let k: u8 = 0 if h == HIGH else 2
+        let l: u8 = lvl(k)
+        b_wide = WIDE if scroll_bits != 255 and l != 0 else 0
+        b_ease = lvl(k + 1)
+        t = HOLDS[l]
         sound grunt priority 1
         if h == HIGH:
             border yellow
             wind = 3
-            play(M_FIST_A, M_FIST_N, tell(), false)
+            play(M_FIST_A, M_FIST_N, tell(l), false)
         else:
             border white
             wind = 2
-            play(M_KICK_A, M_KICK_N, tell(), false)
+            play(M_KICK_A, M_KICK_N, tell(l), false)
 
     # the charge: he paws the ground (a long tell: his snort with the
     # puff, the roar as its cloud forms: snorted), then rushes in at the
@@ -658,7 +676,9 @@ actor Beast bank 4:
         t = HOLDS[wise]
         sound snort priority 1
         border magenta
-        play(M_CHARGE_A, M_CHARGE_N, tell() + 4, false)
+        play(M_CHARGE_A, M_CHARGE_N, tell(wise) + 4, false)
+        b_wide = 0
+        b_ease = wise
         puffed = 0                       # his snort (puff)
         puff(vase.blank)
         if DUEL_LOG: log "m charge"
@@ -692,11 +712,12 @@ actor Beast bank 4:
             fighter.vault()
             return
         let up: bool = (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH)
-        if up and fighter.pa > TIMELY:
+        let tm: u8 = TIMELY + b_wide
+        if up and fighter.pa > tm:
             # raised too early: the blow breaks through, Theseus thrown back
             if DUEL_LOG: log "early"
             if fighter.u >= 24: fighter.u -= 8
-        if up and fighter.pa <= TIMELY:
+        if up and fighter.pa <= tm:
             # parried (raised in time): he staggers, open where the parry
             # leaves him (the fist's, low; the kick's, high; the charge's,
             # the chest); a clang, the border cyan (the shield's ring: its
@@ -717,7 +738,7 @@ actor Beast bank 4:
             fighter.hp = fighter.hp - c if fighter.hp > c else 1
             bars()
             st = S_STUN
-            t = OPENS[wise]
+            t = OPENS[b_ease]
             play(M_STAG_A, M_STAG_N, 4, true)
             sound clang priority 2
             if DUEL_LOG: log "t parry {}", open

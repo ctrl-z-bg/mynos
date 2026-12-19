@@ -18,13 +18,13 @@
 # scenario: start
 # The game begins outside the palace, in its courtyard, Ariadne standing
 # out in the field, no thread laid yet; the spool sized to the labyrinth
-# (seed 1782's, his chamber 35: the shortest way 23 rooms, and ROAM 27).
+# (seed 1782's, his chamber 35: the shortest way 23 rooms, and ROAM 20).
 # frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # input: 60:SPACE 66:
-# expect peek: g_spool 51
+# expect peek: g_spool 44
 # expect peek: g_room 128
 # expect sound: yes
 # scenario: north
@@ -345,7 +345,8 @@
 # Room 33 (seed 1782's): a youth of Athens in its middle (mynos-4zav.67).
 # Theseus walks up to him with thread on the spool: the youth's close-up,
 # "A YOUTH OF ATHENS! HOME BY YOUR THREAD, HE LEAVES YOU HIS SPOOL"; he
-# is gone (captive 3's bit), the spool 3 rooms longer (50 to 53).
+# is gone (captive 3's bit), the spool 2 rooms longer (a youth's: 43 to
+# 45; a maiden's 3).
 # frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -354,7 +355,7 @@
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Youth
 # expect peek: g_cap_freed 8
-# expect peek: g_spool 53
+# expect peek: g_spool 45
 # expect peek: g_cap 255
 # scenario: gift
 # The captive scenario's youth, as the fourth sent home (three before,
@@ -595,8 +596,8 @@
 # scenario: telling
 # Room 109 (seed 1782's): a youth freed (captive 7) tells what lies within
 # 2 rooms across and 2 down (mynos-4zav.73): the tablet (110), the sword's
-# bones (92), Hecate's lamp (125), marked on his map (mark_r bit 0); SPACE
-# held standing: his map.
+# bones (92), three scrolls (124, 94, 76), marked on his map (mark_r bit
+# 0); SPACE held standing: his map.
 # frames: 520
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -606,7 +607,8 @@
 # expect peek: g_cap_freed 128
 # expect peek: g_mark_r+110 1
 # expect peek: g_mark_r+92 1
-# expect peek: g_mark_r+125 1
+# expect peek: g_mark_r+124 1
+# expect peek: g_mark_r+76 1
 # expect scene: Daedalus
 # scenario: standjump
 # Room 21, Theseus standing still: SPACE tapped (280 to 286), the jump as
@@ -679,7 +681,8 @@
 # expect peek: g_msg 87
 # expect peek: g_sword_room 92
 # scenario: torch
-# Room 125: a crossroads (three doors), Hecate's lamp, "THREE WAYS MEET. A
+# Room 22 (seed 1782's: deep, in the dark, the owner's): a crossroads
+# (three doors), Hecate's lamp, "THREE WAYS MEET. A
 # LAMP BURNS HERE FOR HECATE" (M_CROSS, 85). Theseus by it with the honey
 # (poked), SPACE: the honey hers, her close-up (the owner's picture),
 # "HECATE TAKES THE HONEY. HER FLAME GOES WITH HIM" (M_TORCH, 86), her
@@ -688,7 +691,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# poke: 30:g_start_room:125
+# poke: 30:g_start_room:22
 # poke: 340:f_Hero_wx:33
 # poke: 340:f_Hero_wy:49
 # poke: 340:f_Hero_look:3
@@ -752,7 +755,8 @@
 # expect peek: g_sec 1
 # expect peek: g_msg 88
 # scenario: idol
-# Seed 1782's idol: in room 14's jar, at (2, 5) (art/maze.py). Theseus put
+# Room 14's jar, at (2, 5) (art/maze.py), the idol poked into it (seed
+# 1782's in room 4's now: any jar, mynos-4zav.73). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
 # jump); the caduceus top left (the last frame).
 # frames: 436
@@ -760,6 +764,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:14
+# poke: 250:g_idol_room:14
 # poke: 366:f_Hero_wx:48
 # poke: 366:f_Hero_wy:84
 # poke: 366:f_Hero_look:2
@@ -778,6 +783,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:14
+# poke: 250:g_idol_room:14
 # poke: 366:f_Hero_wx:48
 # poke: 366:f_Hero_wy:92
 # poke: 366:f_Hero_look:2
@@ -1123,7 +1129,7 @@ var ey: u8 = 50
 # Sized to the labyrinth: the rooms of the shortest way to the Minotaur
 # (the entrance's and his own counted), and ROAM more to explore (the
 # owner's: searching is slow, the rooms worth looking into)
-const ROAM = 27                             # (14 before the gates' levers had to be found: mynos-4zav.49; 18 in the 64 rooms)
+const ROAM = 20                             # (the owner's, 2026-12-19: 27 was slack, the thread now managed; art/coverage.py: an explorer short of thread in about 1 game in 5, a speedrunner never; 14 before the gates' levers, mynos-4zav.49)
 
 # the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
 # from knossos.pok, written beside the image; each held while it is on
@@ -1186,7 +1192,8 @@ const WATER = 0x01                          # the hall's colours: blue on black 
 const POOLC = 0x0E                          # the pool's water in its room: the room's yellow on blue
 const TOPZ = 44                             # the hall's roof (he swims no higher; its walls 36 high); the first's surface
 var dance_on: u8 = 255                      # the tile he stands on (255: none)
-const SPOOL_GIFT = 3                        # a captive's spool left to Theseus: its rooms of thread
+const SPOOL_MAID = 3                        # a maiden's spool left to Theseus: its rooms of thread (the owner's)
+const SPOOL_YOUTH = 2                       # a youth's (the crown's bearer: the crown, no thread)
 var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
 var back_y: u8 = 0
 var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
@@ -1318,6 +1325,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         open_fist = HIGH if foe & 1 != 0 else LOW
         open_kick = LOW if foe & 2 != 0 else HIGH
         wise = wisdom
+        scroll_bits = scrolls_got           # (each scroll its own blow's ease: the owner's, 2026-12-19)
         if duel_hp > FULL: duel_hp = FULL
         go Chamber
         return
@@ -1651,26 +1659,130 @@ proc msg_tick() bank 0:
 # low, and where then): the pictures as this Minotaur fights (foe); each
 # scroll its piece
 const SCX = 52                              # a scroll's place: the room's middle
-# a tile's colours, its yellow grey (white without BRIGHT): ink or paper,
-# whichever the tile made it (a tile mostly lit has the yellow as its paper)
-proc greyed(a: u8) -> u8 bank 4:
-    # (ink and paper each 6 made 7: bit 0 of each set where its bits 2 and
-    # 1 are, BRIGHT and FLASH dropped: the same for all 256, in fewer bytes)
-    return (a | ((a >> 1) & (a >> 2) & 9)) & 63
 proc draw_scrolls() bank 4:
-    for k in 0 .. 4:
-        if scrolls_got & BIT[k] != 0:
-            let pic: u8 = k                 # block high, then strike: low (1) or high (3)
-            if k == 1 and foe & 1 != 0: pic = 3
-            if k == 3:
-                pic = 3
-                if foe & 2 != 0: pic = 1
-            let c0: u8 = (k & 1) * 4
-            let r0: u8 = 18 + (k >> 1) * 3
-            for j in 0 .. 3:
-                for i in 0 .. 4:
-                    tile c0 + i, r0 + j, SC_TILE + 12 * pic + 4 * j + i
-                    if k >= 2: ula.attr(c0 + i, r0 + j, greyed(ula.attr_at(c0 + i, r0 + j)))
+    # (each scroll held, k: its picture pic (block high, then strike: low
+    # (1) or high (3), by foe), its 12 tiles from SC_TILE + 12 pic at
+    # column (k & 1) 4, row 18 + (k >> 1) 3, 4 across, 3 down; the lower
+    # two greyed: a tile's yellow grey (white without BRIGHT), ink or
+    # paper, whichever the tile made it: bit 0 of each set where its bits
+    # 2 and 1 are, BRIGHT and FLASH dropped. In assembly: bank 4 full)
+    asm:
+        ld b,0
+        .k:
+        push bc
+        ld a,b
+        ld (.kk),a
+        ld a,({&scrolls_got})
+        ld c,b
+        inc c
+        .s1:
+        rrca
+        dec c
+        jr nz,.s1
+        jp nc,.nk
+        ld c,b                  ; (C: pic)
+        ld a,b
+        cp 1
+        jr nz,.p3
+        ld a,({&foe})
+        and 1
+        jr z,.pd
+        ld c,3
+        jr .pd
+        .p3:
+        cp 3
+        jr nz,.pd
+        ld c,3
+        ld a,({&foe})
+        and 2
+        jr z,.pd
+        ld c,1
+        .pd:
+        ld a,c
+        add a,a
+        add a,c
+        add a,a
+        add a,a
+        add a,{SC_TILE}
+        ld (.gb),a
+        ld a,b
+        and 1
+        add a,a
+        add a,a
+        ld (.c0),a
+        ld a,b
+        srl a
+        ld c,a
+        add a,a
+        add a,c
+        add a,18
+        ld (.y),a
+        ld c,3
+        .j:
+        push bc
+        ld a,(.c0)
+        ld (.x),a
+        ld b,4
+        .i:
+        push bc
+        ld a,(.x)
+        ld e,a
+        ld a,(.y)
+        ld c,a
+        di
+        call rt_txt_at
+        ld a,(.gb)
+        call rt_txt_putc
+        ei
+        ld a,(.kk)
+        cp 2
+        jr c,.ng
+        ld a,(.y)
+        ld d,a
+        ld a,(.x)
+        ld e,a
+        call zx_cell
+        ex de,hl
+        ld a,(hl)
+        ld b,a
+        rrca
+        ld c,a
+        rrca
+        and c
+        and 9
+        or b
+        and 63
+        ld (hl),a
+        .ng:
+        ld hl,.gb
+        inc (hl)
+        ld hl,.x
+        inc (hl)
+        pop bc
+        djnz .i
+        ld hl,.y
+        inc (hl)
+        pop bc
+        dec c
+        jr nz,.j
+        .nk:
+        pop bc
+        inc b
+        ld a,b
+        cp 4
+        jp c,.k
+        jr .end
+        .kk:
+        db 0
+        .gb:
+        db 0
+        .c0:
+        db 0
+        .x:
+        db 0
+        .y:
+        db 0
+        .end:
 
 # the HUD, two lines, in the top corners (the room's back corner between
 # them): the axes left, the thread and the lives right; each icon its 2 x
@@ -1704,11 +1816,57 @@ proc hud() bank 4:
             icon(21, icons.spool)
             color light_red on black
             number 24, 1, spool digits 2
-    if has_idol:
-        for k in 0 .. 18:
-            if CADU[k] != 0: tile k % 3, 3 + k // 3, CADU[k]
-    if has_crown:
-        for k in 0 .. 6: tile 29 + k % 3, 3 + k // 3, CROWN[k]
+    # Hermes's caduceus (the idol held), 3 x 6 from row 3 left; Ariadne's
+    # crown, 3 x 2 at column 29; a tile 0: none (in assembly: bank 4 full)
+    asm:
+        ld a,({&has_idol})
+        or a
+        jr z,.h1
+        ld hl,{&CADU}
+        ld bc,0x0603
+        ld e,0
+        call .bk
+        .h1:
+        ld a,({&has_crown})
+        or a
+        jr z,.h3
+        ld hl,{&CROWN}
+        ld bc,0x0203
+        ld e,29
+        call .bk
+        jr .h3
+        ; table HL, B rows of 3 from column E, row C
+        .bk:
+        push bc
+        push de
+        ld d,3
+        .bc:
+        ld a,(hl)
+        inc hl
+        or a
+        jr z,.bz
+        push hl
+        push de
+        push bc
+        push af
+        di
+        call rt_txt_at
+        pop af
+        call rt_txt_putc
+        ei
+        pop bc
+        pop de
+        pop hl
+        .bz:
+        inc e
+        dec d
+        jr nz,.bc
+        pop de
+        pop bc
+        inc c
+        djnz .bk
+        ret
+        .h3:
     seal_hud()
     icon(27, icons.head)
     color cyan on black
@@ -2583,10 +2741,10 @@ proc back_done():
 # a freed captive's telling (the owner's, mynos-4zav.73): the sights within
 # 2 rooms across and 2 down of their room marked on his map, but those dealt
 # with already
-proc tell() bank 0:
+proc tell() bank 4:                             # (bank 4: its caller meet's; bank 0 full)
     asm:
         ld hl,.tb
-        ld b,9
+        ld b,13
         .t1:
         push bc
         ld e,(hl)
@@ -2635,6 +2793,7 @@ proc tell() bank 0:
         .tb:
         dw {&pool_room},{&store_room},{&tab_room},{&shell_room},{&sword_room}
         dw {&hecate_room},{&idol_room},{&altar_room},{&dance_room}
+        dw {&scroll_room},{&scroll_room}+1,{&scroll_room}+2,{&scroll_room}+3   ; (the scrolls: the owner's)
 
 proc meet() bank 4:
     let maid: bool = MAIDENS & BIT16[cap] != 0
@@ -2642,7 +2801,10 @@ proc meet() bank 4:
     if spool > 0:
         cap_freed |= BIT16[cap]
         cap_m = M_FREE_M if maid else M_FREE_Y
-        if cap != crown_k: spool = 99 if spool > 99 - SPOOL_GIFT else spool + SPOOL_GIFT
+        if cap != crown_k:
+            spool += SPOOL_YOUTH                # (a maiden's one more: SPOOL_MAID)
+            if maid: spool += SPOOL_MAID - SPOOL_YOUTH
+            if spool > 99: spool = 99
         tell()                                  # (what lies near: marked on his map)
         gift()                                  # (every fourth home, a life)
         if cap == crown_k:

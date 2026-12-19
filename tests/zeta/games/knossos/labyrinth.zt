@@ -630,7 +630,7 @@ proc labyrinth() bank 0:
     gate_of[plain(lever_room[1] + 1)] = 0x80
     altar_room = plain(rand(NR))
     idol_room = 255
-    let fj: u8 = 0
+    let nj: u8 = 0                          # (his idol in any jar, by the seed: the owner's, mynos-4zav.73; md[] the jars' rooms meanwhile)
     # the labryses: each in the room farthest from the others and the
     # entrance (rooms apart, across and down), the farther from him the
     # better; on a larnax (came[r]: 1 if the room has one free on top)
@@ -639,9 +639,10 @@ proc labyrinth() bank 0:
         if r != ENTRANCE and r != lair:
             furnish(r, false)
             if top_x != 255: came[r] = 1
-            if jar_x != 255 and r != altar_room and apart(r, altar_room) > fj:
-                fj = apart(r, altar_room)
-                idol_room = r
+            if jar_x != 255 and r != altar_room:
+                md[nj] = r
+                nj += 1
+    if nj != 0: idol_room = md[(u8(base) ^ u8(base >> 8)) % nj]
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
     # (the labryses: each the room marked (came[r] 1) best by 8 md + its
@@ -934,6 +935,7 @@ proc labyrinth() bank 0:
     store_room = nearfar(false)
     tab_room = nearfar(false)
     shell_room = nearfar(false)
+    honey_near()
     # the sword: at random among the rooms 2 to 5 off the way in (the
     # owner's: a side trip, never on the way; far, it was never found)
     seed(base ^ 0x5D0D)                     # (its draw the labyrinth's seed's alone: art/maze.py the same)
@@ -941,6 +943,13 @@ proc labyrinth() bank 0:
     if sword_room == 255: sword_room = far_room(false)
     else: nearest(sword_room)
     hecate_room = nearfar(true)
+    # (the owner's: deep, in the dark; if not, the dark crossroads farthest
+    # from the others, if any: art/maze.py the same)
+    if hecate_room == 255 or dist[hecate_room] + 4 >= dist[ENTRANCE]:
+        want_dark = true
+        let h: u8 = far_room(true)
+        want_dark = false
+        if h != 255: hecate_room = h
     honey_k = u8((base >> 12) & 3)
     # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
     # the owner's: the ring in any but the first, on any cell of its floor)
@@ -1312,6 +1321,59 @@ proc plain(a: u8) -> u8 bank 0:
 # fresco, altar, jar with the idol; cross: a crossroads, three doors):
 # chosen (nearest)
 const CNT4: rom u8[] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4] bank 0
+# the tablet, then the honey's storeroom, nearer the entrance's corner
+# than Daedalus's shell (the owner's, mynos-4zav.73): the three rooms
+# sorted by it (the order kept where equal: art/maze.py's sorted)
+proc honey_near():
+    # (three compare-exchanges, strict: the order kept where equal. Each
+    # room's nearness: (15 - its column) + |7 - its row|, apart's to the
+    # entrance (127). In assembly: the banks full)
+    asm:
+        ld hl,{&tab_room}
+        ld de,{&store_room}
+        call .cx
+        ld hl,{&store_room}
+        ld de,{&shell_room}
+        call .cx
+        ld hl,{&tab_room}
+        ld de,{&store_room}
+        ; rooms (HL), (DE): swapped if (DE)'s nearer
+        .cx:
+        ld a,(de)
+        call .ap
+        push af
+        ld a,(hl)
+        call .ap
+        pop bc
+        cp b
+        ret c
+        ret z
+        ld a,(de)
+        ld b,(hl)
+        ld (hl),a
+        ld a,b
+        ld (de),a
+        ret
+        .ap:
+        ld b,a
+        and 15
+        neg
+        add a,15
+        ld c,a
+        ld a,b
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        sub 7
+        jr nc,.a1
+        neg
+        .a1:
+        add a,c
+        ret
+
+var want_dark: bool = false                 # (far_room: dark rooms only, Hecate's)
 proc far_room(cross: bool) -> u8 bank 0:
     # the plain room (not the entrance, his, the altar's, the idol's, a
     # gate's, a fresco's, one chosen) farthest from those chosen (md[], the
@@ -1345,6 +1407,21 @@ proc far_room(cross: bool) -> u8 bank 0:
         cp b
         jr c,.n
         ld e,a
+        ld a,({&want_dark})     ; (Hecate's: dark rooms only, dist[c] + 4 < dist[ENTRANCE])
+        or a
+        jr z,.dk
+        ld hl,{&dist}
+        call .ix
+        add a,4
+        jr c,.n
+        push bc
+        ld b,a
+        ld a,({&dist} + {ENTRANCE})
+        cp b
+        pop bc
+        jr c,.n
+        jr z,.n
+        .dk:
         push bc
         push de
         ld a,c
@@ -1381,9 +1458,8 @@ proc far_room(cross: bool) -> u8 bank 0:
         bit 7,c
         jr z,.l
         ld a,d
-        inc a
-        ret z                   ; (none: 255)
-        dec a
+        cp 255
+        ret z                   ; (none: 255; it was 0, inc'd: never met till Hecate's dark)
         push af
         ld (a_nearest_m),a
         call p_nearest

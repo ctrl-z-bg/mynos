@@ -144,12 +144,15 @@ class Maze:
         self.traps.append(plain((self.lever[0] + 1) & 255 & 127))
         self.traps.append(plain((self.lever[1] + 1) & 255 & 127))
         a = self.altar = plain(g.randn(NR))
-        self.idol = 255; fj = 0
+        # (his idol in any of the jars, by the seed: the owner's, 2026-12-19,
+        # mynos-4zav.73; the farthest from the altar, it was rarely carried)
+        self.idol = 255; jars = []
         cand = [0] * NR
         for r in range(NR):
             if r not in (ENTRANCE, lair):
                 if self.furnish(r)[1] is not None: cand[r] = 1
-                if self.jar and r != a and self.apart(r, a) > fj: fj, self.idol = self.apart(r, a), r
+                if self.jar and r != a: jars.append(r)
+        if jars: self.idol = jars[((base & 255) ^ (base >> 8)) % len(jars)]
         labs = []
         md = [self.apart(r, ENTRANCE) for r in range(NR)]
         if self.dance != 255: md[self.dance] = 0
@@ -194,12 +197,13 @@ class Maze:
         # plain one; the ring's section and cell the seed's
         # then the storeroom, the tablet's room, the shell's (mynos-4zav.71):
         # each the same way, chosen in turn (plain)
-        def plain(cross=False):
+        dark = lambda r: self.dist[r] + 4 < self.dist[ENTRANCE]      # (labyrinth.zt's want_dark, dark_room's dark)
+        def plain(cross=False, dk=False):
             nonlocal md
             best, pb = 255, 0
             for r in range(NR):
                 if r not in (ENTRANCE, lair) and md[r] > 0 and md[r] >= pb and not self.gated(r) and r not in self.frescoes and r != a and r != self.idol \
-                   and (not cross or bin(self.doors(r)).count('1') == 3):
+                   and (not cross or bin(self.doors(r)).count('1') == 3) and (not dk or dark(r)):
                     pb, best = md[r], r
             if best != 255: md = [min(md[r], self.apart(r, best)) for r in range(NR)]
             return best
@@ -230,6 +234,9 @@ class Maze:
         self.store = nearfar(gh)
         self.tablet = nearfar(gh)
         self.shell = nearfar(gh)
+        # (the owner's: the tablet, then the honey, nearer the entrance's
+        # corner than the shell; labyrinth.zt's honey_near, the same order)
+        self.tablet, self.store, self.shell = sorted([self.tablet, self.store, self.shell], key=lambda x: self.apart(x, ENTRANCE))
         # the sword (labyrinth.zt's band_pick, the owner's): at random among
         # the plain rooms 2 to 5 off the way in; none: as the others. Then
         # Hecate's lamp, its toss on the same draws (seed(base ^ 0x5D0D))
@@ -239,6 +246,11 @@ class Maze:
             md = [min(md[r], self.apart(r, self.sword)) for r in range(NR)]
         else: self.sword = plain()
         self.hecate = nearfar(gs, True)           # (a crossroads: Hecate's lamp)
+        # (the owner's: deep, in the dark: if not, the dark crossroads
+        # farthest from the others, if any)
+        if self.hecate == 255 or not dark(self.hecate):
+            h = plain(True, True)
+            if h != 255: self.hecate = h
         self.honey_k = (base >> 12) & 3
         self.ring_sec, self.ring_x, self.ring_y = 1 + (base >> 5) % 3, 1 + (base >> 7) % 5, 1 + (base >> 10) % 5
         self.foe = (base >> 4) & 3
