@@ -1460,6 +1460,7 @@ static int dbuf_blk = -1, dbuf_s;
 
 static void draw_window(struct window * w, int focused);
 static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
+static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
 static void eb_free(struct window * w);
 
@@ -1839,25 +1840,29 @@ static void stats_say(void)
    kept and reused ---- */
 
 #define COPY_BLOCKS 32
-static struct { unsigned int * p; unsigned long phys; int pages, used; } copy_pool[COPY_BLOCKS];
+static struct { unsigned int * p; unsigned long phys; int pages, used, cached; } copy_pool[COPY_BLOCKS];
 
 /* a copy of ww x hh pixels: a DMA block (the smallest free one that
    fits, else a new one) where the controller shows windows, else malloc's;
    its block in *blk (-1: malloc's), its physical address in *phys */
 /* a DMA block of the pool (the smallest free one that fits, else a new
    one): its address, its block in *blk, its physical address; NULL */
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys)
+/* (cached: memory a program draws in too, shared, which displayd reads
+   through the caches, coherent with the program's; uncached: displayd's
+   own elements, written by it only, read by the controller) */
+static unsigned int * dma_pool_get(int pages, int * blk, unsigned long * phys, int cached)
 {
   int i, best = -1;
   *blk = -1; *phys = 0;
   {
     for (i = 0; i < COPY_BLOCKS; i++)
-      if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages &&
+      if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages && copy_pool[i].cached == cached &&
           (best < 0 || copy_pool[i].pages < copy_pool[best].pages)) best = i;
     if (best < 0)
       for (i = 0; i < COPY_BLOCKS && best < 0; i++)
-        if (!copy_pool[i].p && (copy_pool[i].p = mynos_dmaAlloc(pages | MYNOS_DMA_UNCACHED, &copy_pool[i].phys))) {
+        if (!copy_pool[i].p && (copy_pool[i].p = mynos_dmaAlloc(pages | (cached ? 0 : MYNOS_DMA_UNCACHED), &copy_pool[i].phys))) {
           copy_pool[i].pages = pages;
+          copy_pool[i].cached = cached;
           best = i;
         }
     if (best >= 0) {
@@ -1868,6 +1873,9 @@ static unsigned int * dma_get(int pages, int * blk, unsigned long * phys)
   }
   return NULL;
 }
+
+static unsigned int * dma_get(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 0); }
+static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 1); }
 
 static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
 {
@@ -4616,7 +4624,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     bp = (w->w + 15) & ~15;              /* (64-byte rows: what display controllers read) */
     pages = (bp * w->h * 4 + 4095) / 4096;
     for (k = 0; k < 2; k++) {
-      if (!(w->buf[k] = dma_get(pages, &w->buf_blk[k], &w->buf_phys[k]))) {
+      if (!(w->buf[k] = dma_get_cached(pages, &w->buf_blk[k], &w->buf_phys[k]))) {
         w->nbuf = k;
         buffers_free(w);
         reply_error(ch, "buffers: no memory for them");
