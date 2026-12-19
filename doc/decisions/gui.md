@@ -553,6 +553,33 @@ list) links it in the system's programs; packages built for 2.0 run as
 before. Checked on a Pi 500: the controller's own picture (a writeback
 probe) shows Welcome's content straight from its buffer, advancing.
 
+**2, as built (2026-12-19, mynos-irm1).** `layer` (request 40): a
+rectangle of a window (x, y, width x height of its content; 0 wide or
+high: hidden) shows a buffer of its own, 1 or 2 of them, of any size up
+to 16 MB, from an offset; flag 1 reads its pixels' alpha (0xAARRGGBB,
+not premultiplied), else it is opaque. `layer_show` (41): buffer k from
+(ox, oy), and the rectangle that changed; scrolling is the offset alone.
+`layer_place` (42) moves or resizes it, `layer_drop` (43) ends it; its
+window's end ends it. Layers lie over the window's content and video, in
+the order made. Behind them:
+
+- where the controller has elements, each layer is one, its offset the
+  element's address, with the window's content an element too, room
+  allowing (all of a window's or none of them: else displayd draws them in
+  the frame's element); the rows a show changed, and with two buffers
+  those changed for the one shown before, written back from the caches;
+  the answer once the controller shows the new list, as `show`'s;
+- elsewhere displayd draws them, zoomed with their window, blended where
+  they have alpha; viewers see them either way.
+
+With one buffer a program draws only where the layer does not show
+(scrolling a tall page: the rows coming into view drawn before the
+offset moves to them). On 32-bit machines an OCaml int holds no alpha
+between 0x40 and 0xBF: such pixels are written as Int32 into the
+buffer's `pixels`. Checked by tests/viewer from the screen (shown,
+scrolled, moved, blended, dropped) and on the Pis from the controller's
+own picture.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

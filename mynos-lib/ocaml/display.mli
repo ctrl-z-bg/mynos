@@ -88,6 +88,10 @@ type _ request =
   | Brightness : int -> int request
   | Buffers : int -> (int * int) request
   | Show : (int * int * int) * (int * int * int) -> unit request
+  | Layer : (int * int * int) * ((int * int) * ((int * int) * (int * int))) -> (int * (int * int)) request
+  | Layer_show : (int * int * (int * int)) * ((int * int) * (int * int)) -> unit request
+  | Layer_place : (int * int * int) * (int * int) -> unit request
+  | Layer_drop : int -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -170,6 +174,35 @@ val show : window -> int -> x:int -> y:int -> w:int -> h:int -> unit
 (** [show win k ~x ~y ~w ~h]: buffer [k] shown from now on, the rectangle
     what changed since the one shown before; returns once the others are
     the program's to draw in again. *)
+
+type layer = { layer_id : int; layer_window : window; layer_buffers : Gfx.t array }
+(** A layer of a window (display/1's layer): a rectangle of the window
+    showing a buffer of its own from an offset, over the window's content
+    and video, in the order made. *)
+
+val layer : recv:(int -> int -> int -> int -> Gfx.t) -> ?count:int -> ?alpha:bool -> window ->
+  x:int -> y:int -> w:int -> h:int -> bw:int -> bh:int -> layer option
+(** [layer ~recv win ~x ~y ~w ~h ~bw ~bh]: a layer over the rectangle
+    [x, y, w, h] of the window's content, its [count] buffers (1 or 2,
+    default 2) [bw] x [bh] (rows [stride] apart), white; with [~alpha],
+    transparent, their pixels' alpha read (0xAARRGGBB, not
+    premultiplied). Not shown until {!layer_show}. [recv] as {!buffers}'s.
+    None: a remote display, or a displayd without layers. *)
+
+val layer_show : layer -> int -> ox:int -> oy:int -> ?x:int -> ?y:int -> ?w:int -> ?h:int -> unit -> unit
+(** [layer_show l k ~ox ~oy ~x ~y ~w ~h ()]: buffer [k] shown from
+    ([ox], [oy]); the rectangle (the buffer's coordinates; none: the
+    offset alone) what changed since the buffer shown before. Returns once
+    the display reads only what it shows now: the other buffer, and the
+    shown one's parts out of view, are the program's to draw in.
+    Scrolling: the offset changed. *)
+
+val layer_place : layer -> x:int -> y:int -> w:int -> h:int -> unit
+(** The layer's rectangle in its window, from now on (0 wide or high:
+    hidden). *)
+
+val layer_drop : layer -> unit
+(** The layer gone (its window's going takes it too). *)
 
 (** {1 The screen as composed: viewers}
 
