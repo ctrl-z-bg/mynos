@@ -402,7 +402,13 @@ static int window_element(unsigned int at, int k)
   if (y + h > FH) h = FH - y;
   if (w <= 0 || h <= 0) return 0;
   /* (opaque: the alpha fixed, 0xfff; else the pixels', as the screen's) */
-  ctl2 = v->opaque ? (e[2] & ~(0xfu << 28) & ~(0xfffu << 4)) | 1u << 30 | 0xfffu << 4 : e[2];
+  {
+    /* (its opacity: the alpha in bits 15:4; an opaque one's fixed, else
+       mixed with its pixels' own, bit 28) */
+    unsigned int a12 = (unsigned)(v->alpha >= 255 ? 0xfff : v->alpha <= 0 ? 0 : v->alpha * 0xfff / 255);
+    ctl2 = v->opaque ? (e[2] & ~(0xfu << 28) & ~(0xfffu << 4)) | 1u << 30 | a12 << 4
+         : v->alpha < 255 ? (e[2] & ~(0xfffu << 4)) | 1u << 28 | a12 << 4 : e[2];
+  }
   dx = el_x + (int)((long long)x * el_w / FW); dy = el_y + (int)((long long)y * el_h / FH);
   dw = el_x + (int)((long long)(x + w) * el_w / FW) - dx; dh = el_y + (int)((long long)(y + h) * el_h / FH) - dy;
   if (e[0] & CTL0_UNITY) {

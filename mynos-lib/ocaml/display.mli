@@ -92,6 +92,7 @@ type _ request =
   | Layer_show : (int * int * (int * int)) * ((int * int) * (int * int)) -> unit request
   | Layer_place : (int * int * int) * (int * int) -> unit request
   | Layer_drop : int -> unit request
+  | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -203,6 +204,15 @@ val layer_place : layer -> x:int -> y:int -> w:int -> h:int -> unit
 
 val layer_drop : layer -> unit
 (** The layer gone (its window's going takes it too). *)
+
+val animate : ?layer:layer -> ?ms:int -> ?pos:int * int -> ?opacity:int -> window -> unit
+(** [animate win ~pos:(x, y) ~opacity ~ms]: the window (or [~layer], one
+    of its layers) goes to [pos] (the window: its content's place on the
+    screen, as {!move}'s; a layer: its place in the window) and to
+    [opacity] (0 to 255), in [ms] milliseconds (default 0: at once),
+    eased; the display draws the steps, the program nothing (a slide, a
+    fade). Returns at once; another for the same replaces it from where it
+    is. Neither [pos] nor [opacity]: nothing. *)
 
 (** {1 The screen as composed: viewers}
 

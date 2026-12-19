@@ -50,6 +50,7 @@ struct vl_window {
   int pitch, w, h, x, y;
   int video;
   int opaque;                          /* its pixels' alpha byte ignored (a program's own pixels) */
+  int alpha;                           /* its opacity as a whole, 0 to 255 (mynos-qnim) */
 };
 
 /* a backend's operations (see hvs6.h for their meaning) */

@@ -148,6 +148,11 @@ let () =
      buffer taller than its rectangle: shown, scrolled (its offset), moved;
      a layer of its pixels' alpha blended; a layer dropped *)
   let recv = Display_buffers.recv_shared in
+  let first_of sc c =
+    let r = ref None in
+    for y = h - 1 downto 0 do for x = w - 1 downto 0 do
+        if px sc w x y = c then r := Some (x, y) done done;
+    !r in
   let look c = count (screen ()) w h c in
   let lw = Display.window ~display:d ~title:"Layers" 200 100 in
   (match Display.buffers ~recv lw with
@@ -188,6 +193,25 @@ let () =
           check "layer: its pixels' alpha, blended; transparent ones not seen"
             (look 0x80FFFF >= 50 && look 0x80FFFF < 100 && look 0x00FFFF = 200 * 100 - y - look 0x80FFFF);
           Display.layer_drop a);
+       (* animate (mynos-qnim): the display's own fades and slides *)
+       let first c = match first_of (screen ()) c with Some p -> p | None -> (-1, -1) in
+       Display.animate ~layer:l ~opacity:128 lw;
+       check "animate: a layer's opacity, at once (yellow half over cyan)"
+         (look 0x80FF7F = y && look 0xFFFF00 = 0);
+       Display.animate ~layer:l ~opacity:255 lw;
+       let lx, ly = first 0xFFFF00 in
+       Display.animate ~layer:l ~ms:300 ~pos:(20, 20) lw;
+       Mynos.sleep 1.5;
+       let lx2, ly2 = first 0xFFFF00 in
+       check "animate: a layer slid to its place in 300 ms" (lx2 = lx - 80 && ly2 = ly && look 0xFFFF00 = y);
+       let cx, cy = first 0x00FFFF in
+       Display.animate ~opacity:0 lw;
+       check "animate: the window's opacity 0, unseen" (look 0x00FFFF = 0 && look 0xFFFF00 = 0);
+       Display.animate ~opacity:255 lw;
+       check "animate: opaque again" (look 0x00FFFF = 200 * 100 - y);
+       Display.animate ~ms:300 ~pos:(cx + 40, cy) lw;
+       Mynos.sleep 1.5;
+       check "animate: the window slid 40 pixels in 300 ms" (first 0x00FFFF = (cx + 40, cy));
        Display.layer_drop l;
        check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
   Display.destroy lw;
