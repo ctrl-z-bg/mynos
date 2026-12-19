@@ -1,0 +1,44 @@
+<!doctype html><meta charset=utf-8><title>The resolved value of the margins and paddings: a rendered box's used value, auto margins as laid out (CSSOM)</title>
+<link rel="help" href="https://drafts.csswg.org/cssom/#resolved-value">
+<script src="/resources/testharness.js"></script><script src="/resources/testharnessreport.js"></script>
+<style>
+  .p { width: 300px; padding: 0 7px; border: 3px solid; margin: 0 }
+  .p > * { height: 10px }
+</style>
+<div class=p><div id=centred style="width: 100px; margin: 0 auto"></div></div>
+<div class=p><div id=right style="width: 100px; margin-left: auto"></div></div>
+<div class=p><span id=inl style="display: inline-flex; width: 40px; margin: 0 auto"></span></div>
+<div class=p><div id=fl style="float: left; width: 40px; margin: auto"></div></div>
+<div class=p><div id=pct style="width: 50px; margin-left: 10%; padding-right: 20%"></div></div>
+<div class=p><div id=fixed style="margin: 20.7px 1px 2px 3px; padding: 4px"></div></div>
+<div class=p><div id=none style="display: none; margin-left: auto; margin-right: 10%; padding-left: 5%"></div></div>
+<script>
+const m = (id, side) => getComputedStyle(document.getElementById(id))["margin" + side];
+test(() => assert_array_equals([m("centred", "Left"), m("centred", "Right")], ["100px", "100px"]),
+  "a block's auto margins, centred in its parent's content box");
+test(() => assert_array_equals([m("right", "Left"), m("right", "Right")], ["200px", "0px"]),
+  "a block's margin-left: auto, the rest of the line");
+test(() => assert_array_equals([m("centred", "Top"), m("centred", "Bottom")], ["0px", "0px"]),
+  "a block's auto top and bottom margins: 0");
+test(() => assert_array_equals([m("inl", "Left"), m("inl", "Right")], ["0px", "0px"]),
+  "an inline-flex box's auto margins: 0");
+test(() => assert_array_equals([m("fl", "Left"), m("fl", "Right")], ["0px", "0px"]),
+  "a float's auto margins: 0");
+test(() => {
+  const cs = getComputedStyle(document.getElementById("pct"));
+  assert_array_equals([cs.marginLeft, cs.paddingRight, cs.getPropertyValue("margin-left")], ["30px", "60px", "30px"]);
+}, "percentages of the containing block's width, not the box's own");
+test(() => {
+  const cs = getComputedStyle(document.getElementById("fixed"));
+  assert_array_equals([cs.marginTop, cs.marginRight, cs.marginBottom, cs.marginLeft, cs.paddingTop],
+    ["20.7px", "1px", "2px", "3px", "4px"]);
+}, "lengths as they are");
+test(() => {
+  const cs = getComputedStyle(document.getElementById("none"));
+  assert_array_equals([cs.marginLeft, cs.marginRight, cs.paddingLeft], ["auto", "10%", "5%"]);
+}, "a box not rendered: the computed values, auto and percentages kept");
+test(() => {
+  const w = ["Left", "Right"].map(s => parseFloat(m("centred", s)));
+  assert_false(w.some(isNaN));
+}, "parseFloat of an auto margin is a number (Gmail's formatting bar, mynos-6v9s)");
+</script>

@@ -49,6 +49,7 @@ struct vl_window {
   unsigned long phys;
   int pitch, w, h, x, y;
   int video;
+  int opaque;                          /* its pixels' alpha byte ignored (a program's own pixels) */
 };
 
 /* a backend's operations (see hvs6.h for their meaning) */
@@ -72,6 +73,10 @@ struct vl_ops {
      no room in the controller; displayd composes them itself); NULL: the
      controller has no window elements (mynos-6acg) */
   int (*windows)(const struct vl_window * ws, int n);
+  /* the commits asked so far (*asked), and the latest one whose list
+     the controller shows now (memory a list before it read is no longer
+     read): its number; NULL: not known (mynos-vpe1) */
+  unsigned int (*shown)(unsigned int * asked);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -105,6 +110,12 @@ unsigned int vl_hole(void);
    (none: no backend, it has none, or it refused) */
 int vl_windows(const struct vl_window * ws, int n);
 int vl_has_windows(void);
+
+/* 1 if the controller says which commit it shows (vl_shown) */
+int vl_has_shown(void);
+
+/* the latest commit the controller shows, *asked those asked so far */
+unsigned int vl_shown(unsigned int * asked);
 
 /* whether the controller in use has a writeback (vl_capture) */
 int vl_has_capture(void);

@@ -2,7 +2,7 @@
 
 let () =
   let size = 220 in
-  Gui.run ~title:"Clock" ~tick:1.0 size (size + 30) () (fun ui () ->
+  Gui.run ~title:"Clock" ~tick:1.0 ~direct:true size (size + 30) () (fun ui () ->
       let g = ui.Gui.g in
       let cx = size / 2 and cy = size / 2 and r = size / 2 - 14 in
       (* the face *)

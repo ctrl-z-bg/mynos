@@ -180,8 +180,12 @@ val menu_open : int -> bool
 
 exception Quit
 
+val buffers_hook : (Display.window -> Gfx.t array option) ref
+(** How {!run} [~direct] gets a window's buffers from displayd: set by
+    Display_buffers when a program links it (the system's programs). *)
+
 val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
-  ?back:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
+  ?back:bool -> ?direct:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
     event (and every [tick] seconds, if given), until it is closed (its
     close box, or [frame] raising {!Quit}). Outside the graphical session
@@ -196,7 +200,14 @@ val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resiz
     [settled] false bring back [tick] at once. With [~clear:false] the
     window is not filled with {!background} before each frame: [frame]
     draws all of it (with [~back:true], what it does not draw keeps the
-    last frame's pixels). *)
+    last frame's pixels). 
+
+    [~direct]: each frame drawn in a buffer displayd gives, shown as it
+    is, in turn (display/1's buffers: no copy where the display shows
+    them itself), for a program that draws only through {!Gfx} (a frame's
+    buffer's rows are [ui.g.stride] long, not its width). Each frame drawn
+    whole ([~clear]). Without the buffers (Display_buffers not linked, an
+    older displayd), as without it. *)
 
 val unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref
 (** Set by [frame] ([run ~back:true]): [Some (r, parts)], in rectangle

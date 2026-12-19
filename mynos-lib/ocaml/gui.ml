@@ -165,7 +165,7 @@ let highlight g x y w h =
   let x1 = min g.Gfx.width (x + w) and y1 = min g.Gfx.height (y + h) in
   for yy = y0 to y1 - 1 do
     for xx = x0 to x1 - 1 do
-      let k = yy * g.Gfx.width + xx in
+      let k = Gfx.index g xx yy in
       let c = Int32.to_int (Bigarray.Array1.unsafe_get g.Gfx.pixels k) land 0xFFFFFF in
       Bigarray.Array1.unsafe_set g.Gfx.pixels k (Int32.of_int (Gfx.mix c 0x3D8FE0 0.38))
     done
@@ -583,7 +583,12 @@ let present (window : Display.window) (g : Gfx.t) last =
 let next_event : (timeout:float -> Display.window -> Display.event) ref =
   ref (fun ~timeout w -> Display.next_event ~timeout w)
 
-let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false) w h state frame =
+(* a window's buffers from displayd (Display_buffers sets it, linked by the
+   system's programs: its primitive is not in 2.0's runtime) *)
+let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
+
+let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
+    ?(direct = false) w h state frame =
   (* (~settle: the tick as spaced after frames that showed nothing new,
      0. when not; an event since the last frame) *)
   let spaced = ref 0. and stirred = ref false in
@@ -598,8 +603,17 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
       exit 2
     | Mynos.Error _ ->
       prerr_endline "no display service (displayd)"; exit 2 in
+  (* (~direct: frames drawn in displayd's buffers, in turn: no copy; each
+     frame drawn whole, as ~clear draws it) *)
+  let bufs = ref None and next_buf = ref 0 in
+  let get_buffers (win : Display.window) =
+    bufs := (if direct && clear && not back then !buffers_hook win else None);
+    next_buf := 0 in
+  get_buffers window;
   let pixels_of (win : Display.window) =
-    if back then Gfx.create win.pixels.Gfx.width win.pixels.Gfx.height else win.pixels in
+    match !bufs with
+    | Some b -> b.(!next_buf)
+    | None -> if back then Gfx.create win.pixels.Gfx.width win.pixels.Gfx.height else win.pixels in
   let ui = { window; g = pixels_of window; mx = -1; my = -1; buttons = 0;
              clicked = false; press = (-1, -1); presses = 0; clicks = 0; keys = []; focused = true; tick = false;
              field = -1; wheel = 0; released = []; held = []; pointer = Display.Arrow } in
@@ -642,6 +656,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
       ui.tick <- true;
       next_tick := Mynos.uptime () +. tick ()
     end;
+    (match !bufs with Some b -> ui.g <- b.(!next_buf) | None -> ());
     if clear then Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
     ui.pointer <- Display.Arrow;
@@ -654,7 +669,12 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
         shown_pointer := ui.pointer;
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
-      match if back then present ui.window ui.g last else (Display.damage ui.window; true) with
+      match (match !bufs with
+          | Some b ->
+            Display.show ui.window !next_buf ~x:0 ~y:0 ~w:(width ui) ~h:(height ui);
+            next_buf := (!next_buf + 1) mod Array.length b;
+            true
+          | None -> if back then present ui.window ui.g last else (Display.damage ui.window; true)) with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | shown ->
       (* a frame that showed nothing new, nothing stirred since the last,
@@ -716,7 +736,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with
-          | win -> ui.window <- win; ui.g <- pixels_of win; last := None
+          | win -> ui.window <- win; get_buffers win; ui.g <- pixels_of win; last := None
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)

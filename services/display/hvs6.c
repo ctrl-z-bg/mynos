@@ -91,6 +91,9 @@ static unsigned int commits;
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static int pending, started;
+/* the commits asked, and the asked ones the list given last (and the one
+   before it) shows (mynos-vpe1) */
+static unsigned int asked, built, built_before;
 
 static struct layer {
   int on;
@@ -258,8 +261,9 @@ static void load_csc(void)
 
 static int hvs6_capture(unsigned long phys, int pitch);
 static int hvs6_windows(const struct vl_window * ws, int n);
+static unsigned int hvs6_shown(unsigned int * n);
 static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release, hvs6_capture,
-                                   0, hvs6_windows };
+                                   0, hvs6_windows, hvs6_shown };
 
 static void finish(int w, int h)
 {
@@ -402,7 +406,8 @@ static int window_element(unsigned int at, int k)
   dl_wr(at + 5, win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff));
   dl_wr(at + 6, (unsigned int)a);
   dl_wr(at + 7, (unsigned)v->pitch & 0x1ffff);
-  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(3u << 18)) | CTL0_NEXT(8));
+  /* (opaque: the alpha mask the firmware's, fixed; else the pixels') */
+  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(v->opaque ? 0u : 3u << 18)) | CTL0_NEXT(8));
   {
     static int said;
     if (said < 4) {
@@ -444,10 +449,12 @@ static unsigned int build_list(unsigned int at, int capture)
 static void put_list(void)
 {
   unsigned int at, next;
+  unsigned int snap = asked;
   next = lists[shown ^ 1];
   at = next + build_list(next, 0) - 9;
   wr(R_LPTRS, next);
   shown ^= 1;
+  built_before = built; built = snap;
   if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + 9 - next);
   commits++;
 }
@@ -548,9 +555,23 @@ void hvs6_commit(void)
     pthread_t t;
     started = pthread_create(&t, NULL, lister, NULL) == 0;
   }
+  asked++;
   pending = 1;
   pthread_cond_signal(&wake);
   pthread_mutex_unlock(&mx);
+}
+
+/* the latest commit whose list the HVS shows: the one given last once
+   it took it, else the one before (with the firmware's back: all) */
+static unsigned int hvs6_shown(unsigned int * n)
+{
+  unsigned int r, dl;
+  pthread_mutex_lock(&mx);
+  dl = rd(R_DL) & 0xfff;
+  r = !ready || dl == firmware_list ? asked : dl == lists[shown] ? built : built_before;
+  *n = asked;
+  pthread_mutex_unlock(&mx);
+  return r;
 }
 
 void hvs6_release(void)

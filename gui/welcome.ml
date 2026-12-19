@@ -4,7 +4,7 @@
 let logo = try Some (Gfx.load_mask "/share/mynos-logo.pgm") with _ -> None
 
 let () =
-  Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 520 394 () (fun ui () ->
+  Gui.run ~title:"Welcome to MyNOS" ~tick:2.0 ~direct:true 520 394 () (fun ui () ->
       let g = ui.Gui.g in
       (* a banner: the logo, light on blue, and the name *)
       Gfx.fill g 0 0 520 128 0x1B3A57;

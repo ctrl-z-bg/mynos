@@ -522,6 +522,37 @@ Each is a few requests in `display/1` and `display.ml`, the controller's
 elements under them (the Pi's HVS; elsewhere composed in software, the
 same requests).
 
+The owner chose them, in order, saying the protocol is not to be a
+Raspberry's: it says what programs need, each controller's limits stay
+in its backend.
+
+**1, as built (2026-12-19, mynos-vpe1).** `buffers` (request 38): two
+buffers of the window's size in shared memory displayd allocates, their
+rows `pitch` pixels apart (padded as controllers need: 64 bytes);
+`show` (39): buffer k shown from now on, with the rectangle that changed
+since the one shown before, answered once the other is the program's
+again. Behind them, per display:
+
+- everywhere, displayd keeps no copy of such a window: it composes, and
+  viewers read, the buffer shown;
+- where the controller says which list it shows (the Pis' HVS: the
+  backends' `shown`), the buffer shown is the window's content element
+  itself, opaque, over its frame's: a show writes the buffer back from
+  the processor's caches (they are cached: the program draws through
+  its own) and puts a new list; the answer waits until the controller
+  shows it, so the program never draws into what is on the screen. With
+  no room for these elements (handles, fetch memory, list words),
+  displayd copies into the frame's element, as before.
+
+`Gfx` got a stride (option A, the owner's): a picture's rows may be
+longer than its width (Gfx.index; old bytecode, three fields, still
+works). `Gui.run ~direct:true` draws each frame into a buffer and shows
+it: for programs that draw only through `Gfx` (Welcome and Clock now).
+`Display_buffers` (its primitive the system runtime's, not in 2.0's
+list) links it in the system's programs; packages built for 2.0 run as
+before. Checked on a Pi 500: the controller's own picture (a writeback
+probe) shows Welcome's content straight from its buffer, advancing.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

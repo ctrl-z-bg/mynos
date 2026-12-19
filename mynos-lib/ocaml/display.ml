@@ -58,6 +58,8 @@ type _ request =
   | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
   | Screen_on : unit request
   | Brightness : int -> int request
+  | Buffers : int -> (int * int) request
+  | Show : (int * int * int) * (int * int * int) -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -82,6 +84,9 @@ let put_args = Wire.(pair window_f
                        (field "tiles" (list (triple (pair (field "x" int) (field "y" int))
                                                size_codec (field "pixels" string)))))
 let resizable_args = Wire.(triple window_f (field "min_width" int) (field "min_height" int))
+let buffers_reply = Wire.(pair (field "count" int) (field "pitch" int))
+let show_args = Wire.(pair (triple window_f (field "buffer" int) (field "x" int))
+                        (triple (field "y" int) (field "width" int) (field "height" int)))
 
 let event_codec =
   Wire.(variant [
@@ -263,7 +268,13 @@ module Protocol = struct
         Wire.unit Wire.unit;
       request 37 "brightness"
         "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)."
-        Wire.(field "step" int) Wire.int ]
+        Wire.(field "step" int) Wire.int;
+      request 38 "buffers"
+        "Buffers for a window's content, which the display reads where it can show them as they are: count of them, each width x height 32-bit pixels (0xRRGGBB), rows pitch pixels apart. The same connection then carries them, shared messages, white. Drawn by the program, shown with show; a window's resize lets them go (asked again)."
+        window_f buffers_reply;
+      request 39 "show"
+        "The window shows that buffer from now on; the rectangle is what changed since the buffer shown before (the whole window the first time). The answer comes once the display reads the other buffers no more: then they are the program's to draw in."
+        show_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -309,6 +320,8 @@ module Protocol = struct
     | Video_show_at (a, b) -> case 35; Wire.write w video_show_at_args (a, b)
     | Screen_on -> case 36
     | Brightness n -> case 37; Wire.write w Wire.(field "step" int) n
+    | Buffers i -> case 38; Wire.write w window_f i
+    | Show (a, b) -> case 39; Wire.write w show_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -352,6 +365,8 @@ module Protocol = struct
     | 35 -> let a, b = Wire.read r video_show_at_args in Request (Video_show_at (a, b))
     | 36 -> Request Screen_on
     | 37 -> Request (Brightness (Wire.read r Wire.(field "step" int)))
+    | 38 -> Request (Buffers (Wire.read r window_f))
+    | 39 -> let a, b = Wire.read r show_args in Request (Show (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -393,6 +408,8 @@ module Protocol = struct
     | Video_show_at _ -> Wire.unit
     | Screen_on -> Wire.unit
     | Brightness _ -> Wire.int
+    | Buffers _ -> buffers_reply
+    | Show _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -448,6 +465,28 @@ let window ?display ?(title = "") w h =
          Mynos.recv ch) in
   I.read_reply answer (Attach id);
   { display = d; id; pixels }
+
+(* the window's content in buffers of displayd's (mynos-vpe1), received
+   by [recv ch width pitch height] (Display_buffers': a primitive of the
+   system's runtime, not 2.0's); None: a remote display, or a displayd
+   without them *)
+let buffers ~recv win =
+  if remote win.display then None else
+  let d = win.display in
+  match Mynos.connect (Mynos.lookup (I.service d)) with
+  | exception Mynos.Error _ -> None
+  | ch ->
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ()) (fun () ->
+        try
+          Mynos.send ch (I.request_message (Buffers win.id));
+          let count, pitch = I.read_reply (Mynos.recv ch) (Buffers win.id) in
+          let w = win.pixels.Gfx.width and h = win.pixels.Gfx.height in
+          Some (Array.init count (fun _ -> recv ch w pitch h))
+        with Ipc.Remote_error _ | Mynos.Error _ | Failure _ -> None)
+
+(* buffer k shown from now on, the rectangle what changed since the one
+   shown before; returns once the others are the program's again *)
+let show win k ~x ~y ~w ~h = call win.display (Show ((win.id, k, x), (y, w, h)))
 
 let tile = 16
 
