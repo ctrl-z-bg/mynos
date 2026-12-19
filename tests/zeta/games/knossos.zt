@@ -610,6 +610,20 @@
 # expect peek: g_mark_r+124 1
 # expect peek: g_mark_r+76 1
 # expect scene: Daedalus
+# scenario: escmap
+# The escape (poked: start_escape): SPACE held standing (280 to 340), no
+# map (the owner's: no time for one): the hold kept at 20 (where the map
+# would open, sp_t back to 0); let go, the jump.
+# frames: 360
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:0
+# poke: 30:g_start_came:4
+# input: 60:SPACE 66: 280:SPACE 340:
+# expect peek: g_sp_t 20
+# expect peek: f_Hero_up 7
 # scenario: standjump
 # Room 21, Theseus standing still: SPACE tapped (280 to 286), the jump as
 # it is let go (the owner's: walking, as it is pressed).
@@ -2869,6 +2883,14 @@ proc plan_key() -> u8 bank 0:
         cp 20
         ld a,0
         ret c
+        ld a,({&escaping})      ; (the owner's: no map in the escape; held, the jump still as it is let go)
+        or a
+        jr z,.mp
+        ld (hl),20
+        xor a
+        ret
+        .mp:
+        xor a
         ld (hl),a
         ld a,(f_Hero_wx)
         ld ({&back_x}),a

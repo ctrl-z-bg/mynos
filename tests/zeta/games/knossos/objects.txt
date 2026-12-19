@@ -357,16 +357,23 @@ XX...XX...XX
 .....XX.....
 ....XXXX....
 
-; a stone falling from the ceiling (the escape: the palace crumbling)
+; a stone falling from the ceiling (the escape: the palace crumbling): a
+; rough chunk of it, 12 x 12, lopsided: its top lit, its underside shaded
+; (hatched), its flank dark (the owner's: small, with depth, not regular,
+; not a cube; it was round, a ring in it)
 object stone foot 12
-....XXXXXX....
-..XX------XX..
-.X---XX----XX.
-X---X--X----XX
-X----XX-----XX
-XX---------XXX
-.XXX-----XXXX.
-...XXXXXXXX...
+..XXX.......
+.X---XX.....
+X------XXX..
+X---------X.
+XX---------X
+X-XXX-----XX
+XX-X-XXXX--X
+X-X-X-X----X
+.XX-X-X---X.
+..XX-X-X-XX.
+....XX-XX...
+......X.....
 ; Ariadne, standing outside the palace (art/ariadne.py)
 object ariadne foot 14 base 6
 .......XXXX.............
