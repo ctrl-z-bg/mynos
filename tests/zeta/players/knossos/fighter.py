@@ -14,7 +14,7 @@ players for the game's balance, mynos-4zav.73): on the duel's own game
 A person: a blow seen as his wind-up begins, its landing known from
 experience (here: the emulator's state saved, run on to the blow, put
 back), the shield raised aimed at the middle of the window a parry stops
-it in (TIMELY, and WIDE more with its scroll), off by a normal spread, and
+it in (PARRY_NO, PARRY_YES with its scroll; the charge's TIMELY), off by a normal spread, and
 never sooner than REACT after the wind-up began. Parried, the blow back
 REACT later where he is open: known with the strike scroll; without it
 guessed, then remembered (each blow's) from what struck home. One JSON
@@ -32,7 +32,8 @@ STATE = f'fighter-{os.getpid()}.z80'   # (the look ahead's saved state)
 S_READY, S_WIND, S_BLOW, S_RECOVER, S_PHIGH, S_PLOW, S_HURT, S_DOWN, S_WIN = 0, 1, 2, 3, 4, 5, 6, 7, 8
 S_CROUCH, S_RUSH, S_STUN = 9, 10, 11
 HIGH, MID, LOW = 1, 2, 3
-TIMELY, WIDE = 16, 12
+TIMELY = 16                                   # (the charge's parry window; fight.zt's)
+PARRY_NO, PARRY_YES = 12, 32                  # (a fist's or kick's: its parry scroll not held, held)
 FULL = 96
 KEYS_PARRY = {HIGH: '7', LOW: '6', MID: '7'}
 KEYS_STRIKE = {HIGH: 'SPACE+7', LOW: 'SPACE+6', MID: 'SPACE'}
@@ -107,7 +108,7 @@ def fight(e, hp0, scrolls, known, stats):
             if n is not None:
                 h = blow if blow in (HIGH, LOW) else MID
                 bit = 1 if h == HIGH else 4 if h == LOW else 0
-                window = TIMELY + (WIDE if scrolls & bit else 0)
+                window = TIMELY if h == MID else PARRY_YES if scrolls & bit else PARRY_NO
                 aim = n - window / 2 + rng.gauss(0, sigma)
                 raise_at = now + max(react, int(round(aim)))
                 plan = (raise_at, now + n + 4, KEYS_PARRY[h], h)
@@ -115,11 +116,14 @@ def fight(e, hp0, scrolls, known, stats):
             stats['parried'] += 1
             plan = None
             h = known.get(blow, rng.choice((HIGH, LOW)))
+            # (when, the height, the blow parried, his health then)
             strike_at = (now + react + max(0, int(rng.gauss(0, sigma / 2))), h, blow, s['f_Beast_hp'])
         if st != S_STUN and strike_at is not None:
-            if strike_at[0] < 10 ** 9 and strike_at[2] not in known:
-                # (guarded: the other height, next time)
-                known[strike_at[2]] = LOW if strike_at[1] == HIGH else HIGH
+            # the stagger over: did the blow strike home? (his health less)
+            if s['f_Beast_hp'] < strike_at[3]:
+                known.setdefault(strike_at[2], strike_at[1]); stats['struck'] += 1
+            elif strike_at[2] not in known:
+                known[strike_at[2]] = LOW if strike_at[1] == HIGH else HIGH   # (guarded: the other, next time)
                 stats['missed'] += 1
             strike_at = None
         if plan and now >= plan[0] and now <= plan[1]:
@@ -127,12 +131,15 @@ def fight(e, hp0, scrolls, known, stats):
         if plan and now > plan[1]:
             plan = None
         if strike_at and now >= strike_at[0]:
+            # the blow back as the player gives it: SPACE pressed, then held
+            # with the height (the duel's bot's rhythm: SPACE, then SPACE
+            # and the stick)
             gap = s['f_Beast_u'] - s['f_Fighter_u']
-            keys = toward if gap > 56 else KEYS_STRIKE[strike_at[1]]
-            if s['f_Beast_hp'] < strike_at[3]:
-                # struck home: that height remembered for this blow
-                known.setdefault(strike_at[2], strike_at[1]); stats['struck'] += 1
-                strike_at = (10 ** 9, strike_at[1], strike_at[2], s['f_Beast_hp'])
+            ph = now - strike_at[0]
+            if gap > 56: keys = toward
+            elif ph < 4: keys = 'SPACE'
+            elif ph < 9: keys = KEYS_STRIKE[strike_at[1]]
+            else: keys = '-'
         if st not in (S_WIND, S_BLOW, S_CROUCH, S_RUSH):
             seen = None if st != S_STUN else seen
         e.run(1, keys)
