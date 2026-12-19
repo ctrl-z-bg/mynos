@@ -4758,6 +4758,21 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
     if (w->copy) copy_free(w);
     if (vl_has_shown()) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    {
+      static int said;
+      if (said < 6 && vl_has_shown()) {
+        unsigned long pg = w->buf_phys[k] & ~4095UL;
+        size_t off = (size_t)w->bufp * (w->h / 2) * 4 + (size_t)(w->w / 2) * 4;
+        unsigned int * u = mynos_mapPhysical(pg, (int)((w->buf_phys[k] - pg + off + 8192) / 4096));
+        said++;
+        if (u) {
+          const unsigned int * uc = (const unsigned int *)((char *)u + (w->buf_phys[k] - pg));
+          mynos_log("displayd: DBG buffer %d of window %d: cached %08x %08x %08x, the controller's view %08x %08x %08x\n",
+                    k, w->id, w->buf[k][off / 4], w->buf[k][off / 4 + 1], w->buf[k][off / 4 + 2],
+                    uc[off / 4], uc[off / 4 + 1], uc[off / 4 + 2]);
+        }
+      }
+    }
     if (!w->shown) {                     /* (its first: as attach) */
       w->shown = 1;
       BAR_CHANGED();
