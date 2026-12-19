@@ -88,3 +88,9 @@ canvas-origin/ a canvas's origin-clean flag (HTML): another origin's picture
                drawn, as a pattern, through a canvas, an ImageBitmap, an
                OffscreenCanvas, is not read back; with CORS it is
                (mynos-3a9g.137)
+
+resolved-margins/
+               the resolved value of the margins and paddings (CSSOM): a
+               rendered box's used value, auto margins as laid out,
+               percentages of the containing block; a box not rendered,
+               the computed values (mynos-6v9s)
