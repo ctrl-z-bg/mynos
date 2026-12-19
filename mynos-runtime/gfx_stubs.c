@@ -39,6 +39,10 @@
 #define PIX(t) ((unsigned int *)Caml_ba_data_val(Field(t, 0)))
 #define BW(t) Long_val(Field(t, 1))
 #define BH(t) Long_val(Field(t, 2))
+/* its rows' length in pixels (mynos-vpe1: a buffer of displayd's, rows
+   padded); a record of before (three fields: bytecode built with an
+   older Gfx) has none: its width */
+#define BS(t) (Wosize_val(t) >= 4 ? Long_val(Field(t, 3)) : BW(t))
 
 /* the clip: every primitive draws only inside it (and the buffer).
    Gfx.with_clip sets it, nested ones intersected on the OCaml side. One
@@ -88,7 +92,7 @@ CAMLprim value caml_gfx_alloc(value w, value h)
 CAMLprim value caml_gfx_fill(value t, value x, value y, value w, value h, value c)
 {
   int x0 = Long_val(x), y0 = Long_val(y), x1 = x0 + Long_val(w), y1 = y0 + Long_val(h);
-  int bw = BW(t), i, j, bx0, by0, bx1, by1;
+  int bw = BS(t), i, j, bx0, by0, bx1, by1;
   unsigned int col = Long_val(c), * p = PIX(t);
   bounds(t, &bx0, &by0, &bx1, &by1);
   if (x0 < bx0) x0 = bx0;
@@ -110,14 +114,14 @@ CAMLprim value caml_gfx_get(value t, value x, value y)
 {
   int bx = Long_val(x), by = Long_val(y);
   if (bx < 0 || by < 0 || bx >= BW(t) || by >= BH(t)) return Val_long(-1);
-  return Val_long(PIX(t)[by * BW(t) + bx] & 0xFFFFFF);
+  return Val_long(PIX(t)[by * BS(t) + bx] & 0xFFFFFF);
 }
 
 static void plot(value t, int x, int y, unsigned int c)
 {
   int x0, y0, x1, y1;
   bounds(t, &x0, &y0, &x1, &y1);
-  if (x >= x0 && y >= y0 && x < x1 && y < y1) PIX(t)[y * BW(t) + x] = c;
+  if (x >= x0 && y >= y0 && x < x1 && y < y1) PIX(t)[y * BS(t) + x] = c;
 }
 
 /* a line, Bresenham's */
@@ -152,7 +156,7 @@ CAMLprim value caml_gfx_blit(value src, value vsx, value vsy, value dst, value v
 {
   int sx = Long_val(vsx), sy = Long_val(vsy), dx = Long_val(vdx), dy = Long_val(vdy);
   int w = Long_val(vw), h = Long_val(vh), r;
-  int sw = BW(src), sh = BH(src), dw = BW(dst), dh = BH(dst);
+  int sw = BW(src), sh = BH(src), dw = BW(dst), dh = BH(dst), ss = BS(src), ds = BS(dst);
   unsigned int * s = PIX(src), * d = PIX(dst);
   if (sx < 0) { w += sx; dx -= sx; sx = 0; }
   if (sy < 0) { h += sy; dy -= sy; sy = 0; }
@@ -171,10 +175,10 @@ CAMLprim value caml_gfx_blit(value src, value vsx, value vsy, value dst, value v
   if (w <= 0 || h <= 0) return Val_unit;
   if (s == d && dy > sy)
     for (r = h - 1; r >= 0; r--)
-      memmove(d + (dy + r) * dw + dx, s + (sy + r) * sw + sx, w * 4);
+      memmove(d + (dy + r) * ds + dx, s + (sy + r) * ss + sx, w * 4);
   else
     for (r = 0; r < h; r++)
-      memmove(d + (dy + r) * dw + dx, s + (sy + r) * sw + sx, w * 4);
+      memmove(d + (dy + r) * ds + dx, s + (sy + r) * ss + sx, w * 4);
   return Val_unit;
 }
 
@@ -201,16 +205,16 @@ CAMLprim value caml_gfx_video_compose(value dst, value vdx, value vdy, value b, 
   int w = Long_val(vw), h = Long_val(vh), r, i;
   int dw = BW(dst), dh = BH(dst), sw = BW(src), sh = BH(src);
   unsigned int * d = PIX(dst), * s = PIX(src), * pb = PIX(b), * pw = PIX(wh);
-  int lw = BW(b);                      /* (the layers' rows: the rectangle's width) */
+  int lw = BS(b), ds = BS(dst), ss = BS(src);   /* (rows' lengths) */
   if (w > lw || w > BW(wh) || h > BH(b) || h > BH(wh)) return Val_unit;
   if (dx < 0 || dy < 0 || sx < 0 || sy < 0 || dx + w > dw || dy + h > dh || sx + w > sw || sy + h > sh)
     return Val_unit;                   /* (the caller's rectangles are inside) */
   if (w <= 0 || h <= 0) return Val_unit;
   caml_enter_blocking_section();
   for (r = 0; r < h; r++) {
-    unsigned int * o = d + (size_t)(dy + r) * dw + dx;
-    const unsigned int * v = s + (size_t)(sy + r) * sw + sx;
-    const unsigned int * lb = pb + (size_t)r * lw, * lwh = pw + (size_t)r * lw;
+    unsigned int * o = d + (size_t)(dy + r) * ds + dx;
+    const unsigned int * v = s + (size_t)(sy + r) * ss + sx;
+    const unsigned int * lb = pb + (size_t)r * lw, * lwh = pw + (size_t)r * BS(wh);
     for (i = 0; i < w; i++) {
       unsigned int bb = lb[i], ww = lwh[i], vv = v[i], out = 0;
       int k;
@@ -241,7 +245,7 @@ CAMLprim value caml_gfx_draw_mask(value t, value vx, value vy, value ink, value 
 				  value vh, value c, value vopacity)
 {
   int x = Long_val(vx), y = Long_val(vy), w = Long_val(vw), h = Long_val(vh);
-  int opacity = Long_val(vopacity), bw = BW(t), bx0, by0, bx1, by1, i, j;
+  int opacity = Long_val(vopacity), bw = BS(t), bx0, by0, bx1, by1, i, j;
   unsigned int col = Long_val(c), * p = PIX(t);
   const unsigned char * m = (const unsigned char *)String_val(ink);
   int cr = (col >> 16) & 255, cg = (col >> 8) & 255, cb = col & 255;
@@ -298,7 +302,7 @@ CAMLprim value caml_gfx_draw_image(value t, value vx, value vy, value px, value 
 				   value vh, value vopacity, value vtint)
 {
   int x = Long_val(vx), y = Long_val(vy), w = Long_val(vw), h = Long_val(vh);
-  int opacity = Long_val(vopacity), bw = BW(t), bx0, by0, bx1, by1, i, j, i0, i1;
+  int opacity = Long_val(vopacity), bw = BS(t), bx0, by0, bx1, by1, i, j, i0, i1;
   long tint = Long_val(vtint);
   unsigned char tb = tint & 255, tg = (tint >> 8) & 255, tr = (tint >> 16) & 255;
   unsigned int * p = PIX(t);
@@ -441,7 +445,7 @@ CAMLprim value caml_gfx_text(value t, value vx, value vy, value s, value c,
   long lmax = Long_val(vmax);
   int x = Long_val(vx), y = Long_val(vy), cells = 0;
   int max = lmax > 0x7FFFFFFF ? 0x7FFFFFFF : (int)lmax;
-  int bw = BW(t), b = Bool_val(bold), bx0, by0, bx1, by1;
+  int bw = BS(t), b = Bool_val(bold), bx0, by0, bx1, by1;
   unsigned int col = Long_val(c), * p = PIX(t);
   const unsigned char * q = (const unsigned char *)String_val(s);
   const unsigned char * end = q + caml_string_length(s);
@@ -479,11 +483,11 @@ CAMLprim value caml_gfx_text_byte(value * argv, int argn)
 /* ---- sharing ---- */
 
 /* a buffer received on a channel, shared (another's memory, as display/1's
-   buffers give it: mynos-vpe1): pitch x height pixels, the message kept
-   (its memory the buffer's) */
-CAMLprim value caml_gfx_recv_shared(value ch, value pitch, value height)
+   buffers give it: mynos-vpe1): width x height pixels, rows pitch apart,
+   the message kept (its memory the buffer's) */
+CAMLprim value caml_gfx_recv_shared(value ch, value width, value pitch, value height)
 {
-  CAMLparam3(ch, pitch, height);
+  CAMLparam4(ch, width, pitch, height);
   CAMLlocal2(ba, t);
   mynos_msg_t * m = NULL;
   int r;
@@ -493,10 +497,12 @@ CAMLprim value caml_gfx_recv_shared(value ch, value pitch, value height)
   caml_leave_blocking_section();
   if (r < 0 || !m || (intnat)m->size < n * 4) caml_failwith("Gfx: no shared buffer of that size");
   ba = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT | CAML_BA_EXTERNAL, 1, m->start, n);
-  t = caml_alloc_tuple(3);
+  if (Long_val(width) > Long_val(pitch)) caml_invalid_argument("Gfx.recv_shared");
+  t = caml_alloc_tuple(4);
   Store_field(t, 0, ba);
-  Store_field(t, 1, pitch);
+  Store_field(t, 1, width);
   Store_field(t, 2, height);
+  Store_field(t, 3, pitch);
   CAMLreturn(t);
 }
 
@@ -507,7 +513,7 @@ CAMLprim value caml_gfx_send_shared(value ch, value t)
   CAMLparam2(ch, t);
   int ret;
   void * p = PIX(t);
-  unsigned int n = BW(t) * BH(t) * 4;
+  unsigned int n = BS(t) * BH(t) * 4;
   caml_enter_blocking_section();
   ret = mynos_send(Int_val(ch), p, n, MYNOS_IPC_SHARED);
   caml_leave_blocking_section();

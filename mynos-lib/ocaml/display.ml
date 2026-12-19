@@ -466,6 +466,28 @@ let window ?display ?(title = "") w h =
   I.read_reply answer (Attach id);
   { display = d; id; pixels }
 
+(* the window's content in buffers of displayd's (mynos-vpe1), received
+   by [recv ch width pitch height] (Display_buffers': a primitive of the
+   system's runtime, not 2.0's); None: a remote display, or a displayd
+   without them *)
+let buffers ~recv win =
+  if remote win.display then None else
+  let d = win.display in
+  match Mynos.connect (Mynos.lookup (I.service d)) with
+  | exception Mynos.Error _ -> None
+  | ch ->
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ()) (fun () ->
+        try
+          Mynos.send ch (I.request_message (Buffers win.id));
+          let count, pitch = I.read_reply (Mynos.recv ch) (Buffers win.id) in
+          let w = win.pixels.Gfx.width and h = win.pixels.Gfx.height in
+          Some (Array.init count (fun _ -> recv ch w pitch h))
+        with Ipc.Remote_error _ | Mynos.Error _ | Failure _ -> None)
+
+(* buffer k shown from now on, the rectangle what changed since the one
+   shown before; returns once the others are the program's again *)
+let show win k ~x ~y ~w ~h = call win.display (Show ((win.id, k, x), (y, w, h)))
+
 let tile = 16
 
 (* a remote window's rectangle: the runs of tiles that changed since

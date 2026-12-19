@@ -159,6 +159,18 @@ val video_layer : window -> x:int -> y:int -> w:int -> h:int -> int option
 
 val destroy : window -> unit
 
+val buffers : recv:(int -> int -> int -> int -> Gfx.t) -> window -> Gfx.t array option
+(** The window's content in buffers displayd gives (display/1's buffers):
+    drawn by the program, shown with {!show}, without a copy where the
+    display can show them as they are. [recv ch width pitch height]
+    receives one (Display_buffers gives it: the system's runtime). None: a
+    remote display, or a displayd without them. A resize lets them go. *)
+
+val show : window -> int -> x:int -> y:int -> w:int -> h:int -> unit
+(** [show win k ~x ~y ~w ~h]: buffer [k] shown from now on, the rectangle
+    what changed since the one shown before; returns once the others are
+    the program's to draw in again. *)
+
 (** {1 The screen as composed: viewers}
 
     A program may read the whole screen, as the display composed it (a

@@ -14,7 +14,13 @@ type t = private {
   pixels : (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t;
   width : int;
   height : int;
+  stride : int;  (** its rows' length in pixels: [width], but in a buffer of
+                     another's whose rows are padded (a display's: {!Display}) *)
 }
+
+val index : t -> int -> int -> int
+(** [index g x y]: the pixel (x, y)'s index in [g.pixels] ([y * g.stride + x]):
+    what code reading or writing [pixels] itself uses, not [width]. *)
 
 val create : int -> int -> t
 (** [create width height], white. Its pixels are page aligned, so that a

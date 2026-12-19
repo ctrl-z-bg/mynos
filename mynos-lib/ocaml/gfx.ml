@@ -4,6 +4,7 @@ type t = {
   pixels : (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t;
   width : int;
   height : int;
+  stride : int;
 }
 
 external alloc : int -> int -> (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t
@@ -51,7 +52,10 @@ let without_clip f =
   clips := []; apply ();
   Fun.protect ~finally:(fun () -> clips := saved; apply ()) f
 
-let create width height = { pixels = alloc width height; width; height }
+let create width height = { pixels = alloc width height; width; height; stride = width }
+
+(* the pixel (x, y)'s index in [pixels] *)
+let index g x y = y * g.stride + x
 
 let char_w = 8
 let char_h = 16
