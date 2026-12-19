@@ -125,12 +125,16 @@ var wise: u8 = 2
 # it; each eases its own: the parry's wind-up and window (WIDE more), the
 # stagger after; 255: none set, every blow by wise (the duel's own game)
 var scroll_bits: u8 = 255
-var b_wide: u8 = 0                       # the blow coming: its parry's window's more (WIDE: its scroll held)
-var b_ease: u8 = 2                       # its stagger's (OPENS' index)
-const WIDE = 12                          # a parry scroll's: its blow stopped by a parry raised this many steps earlier too
+var counter: bool = false                # Athena's teaching (Knossos's, the owner's: seven captives home): as he holds his fist's pose a low blow lands, his kick's a high one, his own broken off
+var b_tm: u8 = TIMELY                    # the blow coming: its parry's window (steps)
+var b_open: u8 = 45                      # the stagger after it parried (steps)
+# (the owner's, 2026-12-19: without a blow's scroll a little tighter than
+# before, with it a little looser: the parry window 16 then 12 or 32,
+# the stagger 25 or 65 then 21 or 72: PARRIES, OPENS by lvl)
 const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
 const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
-const OPENS: rom u8[] = [25, 35, 45, 55, 65]      # staggering, open
+const OPENS: rom u8[] = [21, 35, 45, 55, 72]      # staggering, open (the owner's, 2026-12-19: 25 and 65 at the ends, before)
+const PARRIES: rom u8[] = [12, 14, 16, 24, 32]    # a parry's window by ease (16, TIMELY, at wise 2: the duel's own; Knossos's 0 or 4, its scroll)
 # this Minotaur (Knossos: each game's, its scrolls showing it): where he is
 # open after a blocked fist (high), after a blocked kick (low)
 var open_fist: u8 = LOW
@@ -397,8 +401,12 @@ actor Fighter bank 4:
             return
         if u + T_TIP[a0 + fi] < beast.front(blow): return
         landed = true
-        # open only where a parry left him, just after it (staggering): else he guards
-        if beast.st != S_STUN or beast.open != blow:
+        # open only where a parry left him, just after it (staggering), or
+        # (Athena's teaching: counter) the other way from his blow as he
+        # holds its pose: else he guards
+        let cut: bool = counter and beast.st == S_WIND and blow != MID and blow + beast.blow == HIGH + LOW and beast.fi + 1 >= beast.wind
+        if cut and DUEL_LOG: log "counter"
+        if not cut and (beast.st != S_STUN or beast.open != blow):
             if DUEL_LOG: log "m parry"
             sound thud priority 2
             if beast.st != S_STUN: beast.guard(blow)
@@ -652,8 +660,8 @@ actor Beast bank 4:
         blow = h
         let k: u8 = 0 if h == HIGH else 2
         let l: u8 = lvl(k)
-        b_wide = WIDE if scroll_bits != 255 and l != 0 else 0
-        b_ease = lvl(k + 1)
+        b_tm = PARRIES[l]
+        b_open = OPENS[lvl(k + 1)]
         t = HOLDS[l]
         sound grunt priority 1
         if h == HIGH:
@@ -677,8 +685,8 @@ actor Beast bank 4:
         sound snort priority 1
         border magenta
         play(M_CHARGE_A, M_CHARGE_N, tell(wise) + 4, false)
-        b_wide = 0
-        b_ease = wise
+        b_tm = TIMELY
+        b_open = OPENS[wise]
         puffed = 0                       # his snort (puff)
         puff(vase.blank)
         if DUEL_LOG: log "m charge"
@@ -712,12 +720,11 @@ actor Beast bank 4:
             fighter.vault()
             return
         let up: bool = (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH)
-        let tm: u8 = TIMELY + b_wide
-        if up and fighter.pa > tm:
+        if up and fighter.pa > b_tm:
             # raised too early: the blow breaks through, Theseus thrown back
             if DUEL_LOG: log "early"
             if fighter.u >= 24: fighter.u -= 8
-        if up and fighter.pa <= tm:
+        if up and fighter.pa <= b_tm:
             # parried (raised in time): he staggers, open where the parry
             # leaves him (the fist's, low; the kick's, high; the charge's,
             # the chest); a clang, the border cyan (the shield's ring: its
@@ -738,7 +745,7 @@ actor Beast bank 4:
             fighter.hp = fighter.hp - c if fighter.hp > c else 1
             bars()
             st = S_STUN
-            t = OPENS[b_ease]
+            t = b_open
             play(M_STAG_A, M_STAG_N, 4, true)
             sound clang priority 2
             if DUEL_LOG: log "t parry {}", open

@@ -9,7 +9,7 @@ takes to draw a room; the duel by the Minotaur's state (his blow's height,
 his wind-up's countdown: the parry raised when it is 2, held till he
 staggers, then the blow where he is open); the escape out by each room's
 first door (came[]), then to Ariadne."""
-import heapq
+import heapq, os
 
 N = 8
 ENTRANCE, OUTSIDE = 127, 128                 # (16 x 8 rooms: mynos-4zav.58; 63, 64 in 8 x 8)
@@ -35,6 +35,7 @@ def log(*a):
 class Player:
     def __init__(self, e):
         self.e = e
+        self.fails = {}             # (room, door): crossings failed (two: the door avoided)
 
     # ---- what the game knows ----
     def scene(self):
@@ -92,7 +93,7 @@ class Player:
             for d in (1, 2, 3, 4):
                 if r == ENTRANCE and d == 4 and goal != OUTSIDE:
                     continue
-                if not self.door_open(r, d):
+                if not self.door_open(r, d) or self.fails.get((r, d), 0) >= 2:
                     continue
                 n = self.beyond(r, d)
                 cost = (nw + (1 if thread and n < NR and self.came[n] == 0 else 0), ln + 1)
@@ -121,6 +122,7 @@ class Player:
                 elif a in FLOOR: kind[(x, y)] = 'floor'
                 elif a in BONES: kind[(x, y)] = 'bones'
                 elif a == 7: kind[(x, y)] = 'rubble'       # (a fallen stone's: a block a layer high, jumped onto)
+                elif a == 4: kind[(x, y)] = 'rubble'       # (a larnax alone, 12 high: as the rubble, jumped onto, walked off)
                 elif a in HAZARD: kind[(x, y)] = 'hazard'
                 else: kind[(x, y)] = 'solid'
         return kind
@@ -144,7 +146,7 @@ class Player:
                 elif kind.get(n) == 'hazard':
                     n2 = (c[0] + 2 * dx, c[1] + 2 * dy)
                     if kind.get(n2) in ('floor', 'bones'):
-                        steps.append((n2, 8, (dx, dy)))
+                        steps.append((n2, 20, (dx, dy)))    # (a jump only with no way round: 8, a spike's jump was taken to save two steps, and missed)
                 for m, w, jump in steps:
                     nd = dd + w
                     if m not in dist or nd < dist[m]:
@@ -232,6 +234,7 @@ class Player:
 
     def cross_room(self, room, door):
         """from where he stands to the door, then through it"""
+        self.step_down(room)
         r, x, y, z, sc, dying = self.hero()
         kind = self.floor()
         here = ((x + 7) >> 4, (y + 7) >> 4)
@@ -297,8 +300,29 @@ class Player:
             if SCENE.get(s['g_zt_scene']) not in ('Play', 'Escape') or (s['f_Hero_wx'], s['f_Hero_wy']) == (s['g_ex'], s['g_ey']):
                 return
 
+    def step_down(self, room):
+        """on a larnax's top (its labrys taken: z 12): down beside it, onto
+        a floor cell round it (walked off: he lands there)"""
+        r, x, y, z, sc, dying = self.hero()
+        if z == 0: return True
+        kind = self.floor()
+        c = ((x + 7) >> 4, (y + 7) >> 4)
+        # (a side whence the room's middle is reached first: a corner
+        # walled in by the larnax and a column was taken, and kept him)
+        sides = [d for d in ((1, 0), (0, 1), (-1, 0), (0, -1)) if kind.get((c[0] + d[0], c[1] + d[1])) == 'floor']
+        sides.sort(key=lambda d: 0 if self.cell_path(kind, (c[0] + d[0], c[1] + d[1]), (3, 3)) is not None else 1)
+        for d in sides:
+            k = KEY[d]
+            for _ in range(30):
+                self.e.run(2, k)
+                if self.hero()[3] == 0: break
+            self.e.run(6, '-')
+            return self.hero()[3] == 0
+        return False
+
     def walk_to_cell(self, room, cell):
         """over the floor (round pits, over them if need be) to a cell's middle"""
+        self.step_down(room)
         r, x, y, z, sc, dying = self.hero()
         path = self.cell_path(self.floor(), ((x + 7) >> 4, (y + 7) >> 4), cell)
         if path is None:
@@ -392,8 +416,11 @@ class Player:
                     continue
                 if r2 == r:
                     log(f'  could not leave room {r} by door {doors[0]}')
-                    self.e.cmd(f'png /mynos/rzxt/stuck{r}.png')
-                    return 'stuck'
+                    self.fails[(r, doors[0])] = self.fails.get((r, doors[0]), 0) + 1
+                    if self.fails[(r, doors[0])] < 2: continue
+                    try: self.e.cmd(f"png {os.environ.get('STUCK_DIR', '/mynos/rzxt')}/stuck{r}.png")
+                    except RuntimeError: pass
+                    continue                # (the door avoided now: another way, if any)
         return 'too long'
 
 # ---- the tour: what the labyrinth has to show (the owner's: the maps,
@@ -631,7 +658,7 @@ class Tour:
         for _ in range(40):                     # (down to the floor)
             e.run(4, '-')
             if p.hero()[3] == 0: break
-        if self.swim_to(rs):
+        if self.swim_to(rs) and e.peek('g_air') > 15:
             p.walk_to_cell(r, (rx, ry))
             for _ in range(6):
                 if e.peek('g_has_ring'): break
@@ -727,8 +754,9 @@ class Tour:
             # the levers first (the gates shut the way)
             target = None
             for k, lr in enumerate(p.lever_room):
-                if lr != 255 and not p.pulled & (1 << k):
+                if lr != 255 and not p.pulled & (1 << k) and self.tried.get(('lever', lr), 0) < 2:
                     if lr == r:
+                        self.tried[('lever', lr)] = self.tried.get(('lever', lr), 0) + 1
                         p.pull_lever(r); target = 'again'; break
                     d, n = p.route(r, lr)
                     if d is not None and (target is None or n < target[1]):
@@ -777,8 +805,13 @@ class Tour:
             doors = target[2]
             if not p.cross_room(r, doors[0]):
                 r2, *_ = p.hero()
+                if p.scene() in CLOSEUPS:
+                    # (a captive, bones, a fresco walked into on the way: no failure)
+                    log(f'  a close-up on the way in room {r}: {p.scene()}')
+                    p.met(); continue
                 if r2 == r and p.scene() == 'Play':
                     log(f'  could not leave room {r} by door {doors[0]}')
+                    p.fails[(r, doors[0])] = p.fails.get((r, doors[0]), 0) + 1
                     e.run(10, '-')
         return 'too long'
 
@@ -937,6 +970,8 @@ def escape(p):
         r, x, y, z, sc, dying = p.hero()
         if sc == 'Shaking':
             p.press_on(); continue
+        if sc in CLOSEUPS:
+            p.met(); continue           # (a captive walked into on the way out: freed, on)
         if sc != 'Escape':
             return sc
         if dying or e.peek('f_Hero_ko'):

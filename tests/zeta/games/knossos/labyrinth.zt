@@ -2126,53 +2126,120 @@ proc furnish(r: u8, put: bool) bank 0:
     jar_x = 255
     alt_x = 255
     bones = false
-    if r == lair:
-        if put:
-            palace.set(1, 0, 1, MAZE)
-            palace.set(5, 0, 1, MAZE)
-            palace.set(0, 1, 1, MAZE)
-            palace.set(0, 5, 1, MAZE)
-        return
-    if r == ENTRANCE: return
-    # the pool: water (no floor: the pits' look) in the middle 3 x 3 but
-    # its back and front corners (the owner's: smaller than the 3 x 3, larger
-    # than a 2 x 2 puddle; seen, an oval), the altar in the far corner;
-    # nothing else
-    # the storeroom: its four jars along the north wall, either side of
-    # its doorway, each its seal painted above it, nothing else; the
-    # shell's room: the shell, nothing else
-    if r == store_room:
-        if put:
-            for k in 0 .. 4:
-                palace.set(QUART[k], 1, 0, PITHOS)
-                palace.set(QUART[k], 0, 1, SEAL_F + k)
-        return
-    if r == shell_room:
-        if put: palace.set(2, 2, 0, SHELL)
-        return
-    # a hero's bones, the sword under them (mynos-4zav.72); Hecate's lamp
-    # where three ways meet: each alone in its room
-    if r == sword_room:
-        if put: palace.set(2, 2, 0, SKELETON)
-        return
-    if r == hecate_room:
-        if put: palace.set(2, 2, 0, LAMP)
-        return
-    if r == pool_room:
-        if put:
-            for y in 2 .. 5:
-                for x in 2 .. 5:
-                    if x != y or x == 3: palace.set(x, y, 0, 0)
-            palace.set(PALT, PALT, 0, ALTAR_SEA)    # (the owner's: an altar, the ring to be set on it; Poseidon's, a trident on it)
-        return
-    # the dancing floor: its four tiles, its four dancers on the north wall
-    # beside its doorway, nothing else (no larnax, jar or hazard)
-    if r == dance_room:
-        if put:
-            for t in 0 .. 4:
-                palace.set(2 + 2 * (t & 1), 2 + (t & 2), 0, DANCE_T + t)
-                palace.set(QUART[t], 0, 1, DANCE_F + dance_order[t])
-        return
+    # the rooms of one thing (in assembly: bank 0 full): his chamber, the
+    # coins' labyrinth carved on its back walls; the entrance, nothing; the
+    # storeroom, its four jars along the north wall either side of its
+    # doorway, each its seal painted above it; the shell's room, the
+    # sword's (a hero's bones), Hecate's (her lamp where three ways meet):
+    # it alone in the middle; the pool, its water (no floor: the pits'
+    # look) in the middle 3 x 3 but its back and front corners (the
+    # owner's: seen, an oval), Poseidon's altar in the far corner (the
+    # ring to be set on it); the dancing floor, its four tiles, its four
+    # dancers on the north wall beside its doorway (their order, the
+    # dance's). Each with nothing else
+    asm:
+        ld a,{r}
+        ld c,a
+        ld a,({&lair})
+        cp c
+        jr nz,.f1
+        ld hl,.lz
+        jr .tp
+        .f1:
+        ld a,c
+        cp {ENTRANCE}
+        ret z
+        ld a,({&store_room})
+        cp c
+        jr nz,.f2
+        ld hl,.sz
+        jr .tp
+        .f2:
+        ld hl,.p1
+        ld a,({&shell_room})
+        cp c
+        jr z,.tp
+        ld hl,.p2
+        ld a,({&sword_room})
+        cp c
+        jr z,.tp
+        ld hl,.p3
+        ld a,({&hecate_room})
+        cp c
+        jr z,.tp
+        ld hl,.pz
+        ld a,({&pool_room})
+        cp c
+        jr z,.tp
+        ld a,({&dance_room})
+        cp c
+        jp nz,.fx
+        ld a,{put}
+        or a
+        ret z
+        ld hl,.dz
+        call .tb
+        ld b,0                  ; (the dancers: QUART[t], 0, 1, DANCE_F + dance_order[t])
+        .d0:
+        push bc
+        ld hl,{&dance_order}
+        ld e,b
+        ld d,0
+        add hl,de
+        ld a,(hl)
+        add a,{DANCE_F}
+        push af
+        ld hl,{&QUART}
+        add hl,de
+        ld a,(hl)
+        pop de
+        ld bc,0x0001
+        call zi_set
+        pop bc
+        inc b
+        ld a,b
+        cp 4
+        jr c,.d0
+        ret
+        ; table HL, if put: then return
+        .tp:
+        ld a,{put}
+        or a
+        ret z
+        ; table HL: x, y, z, block each, 255 last
+        .tb:
+        ld a,(hl)
+        cp 255
+        ret z
+        ld e,a
+        inc hl
+        ld b,(hl)
+        inc hl
+        ld c,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ld a,e
+        call zi_set
+        pop hl
+        jr .tb
+        .lz:
+        db 1,0,1,{MAZE}, 5,0,1,{MAZE}, 0,1,1,{MAZE}, 0,5,1,{MAZE}, 255
+        .sz:
+        db 1,1,0,{PITHOS}, 2,1,0,{PITHOS}, 4,1,0,{PITHOS}, 5,1,0,{PITHOS}
+        db 1,0,1,{SEAL_F}, 2,0,1,{SEAL_F}+1, 4,0,1,{SEAL_F}+2, 5,0,1,{SEAL_F}+3, 255
+        .p1:
+        db 2,2,0,{SHELL}, 255
+        .p2:
+        db 2,2,0,{SKELETON}, 255
+        .p3:
+        db 2,2,0,{LAMP}, 255
+        .pz:
+        db 3,2,0,0, 4,2,0,0, 2,3,0,0, 3,3,0,0, 4,3,0,0, 2,4,0,0, 3,4,0,0, {PALT},{PALT},0,{ALTAR_SEA}, 255
+        .dz:
+        db 2,2,0,{DANCE_T}, 4,2,0,{DANCE_T}+1, 2,4,0,{DANCE_T}+2, 4,4,0,{DANCE_T}+3, 255
+        .fx:
     seed(base + u16(r) * 251)
     # (the floor kept clear before a lever (1, 4), a gate's sign (2, 1) or
     # (1, 2): mynos-4zav.25)

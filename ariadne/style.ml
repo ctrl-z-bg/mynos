@@ -3668,7 +3668,10 @@ let in_closed_details (n : Dom.node) =
          && (match List.find_opt (fun c -> Dom.is_html c "summary") (Dom.children d) with Some s -> s == n | None -> false))
   | _ -> false
 
+(* how many restyles so far, of any document (Scripts' run epoch) *)
+let restyles = Atomic.make 0
 let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height sheets (doc : Dom.node) =
+  Atomic.incr restyles;
   last_recheck_diffs := [];
   let ph_t = ref (!prof_clock ()) in
   phases := [];

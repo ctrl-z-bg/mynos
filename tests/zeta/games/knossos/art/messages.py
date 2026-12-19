@@ -47,7 +47,6 @@ MSGS = [
                 ['COURAGE, THESEUS.', 'REMEMBER YOUR PROMISE.'],
                 ['THE WALLS THEMSELVES SEEM TO MOCK ME.'],
                 ['THE LABYRINTH HAS A LIFE OF ITS OWN.'],
-                ['GETTING IN WAS THE EASY PART.'],
                 ['I FEAR NO MAN.', 'BUT THIS IS NO MAN.']]),
     # the escape, now and then
     ('M_RUN', [['THE WALLS ARE COMING DOWN!'],
@@ -66,8 +65,6 @@ MSGS = [
     ('M_THREAD', [['NO TIME TO THINK.', 'FOLLOW THE THREAD!'],
                   ['ARIADNE...', 'I WILL NOT FAIL YOU!'],
                   ['HER THREAD IS MY LIFELINE.'],
-                  ['HOLD ON, MY LOVE.', 'I AM COMING!'],
-                  ['ONE PROMISE.', 'ONE THREAD.', 'ONE CHANCE.'],
                   ['SHE GAVE ME MORE THAN A THREAD.', 'SHE GAVE ME HOPE.']]),
     # the escape, near the way out
     ('M_OUT', [['A BREATH OF FRESH AIR!'],
@@ -123,6 +120,7 @@ MSGS = [
     ('M_UNDER', [['EXPLORE, OR SWIM UPWARDS', 'HERE TO GET OUT']]),
     ('M_LIFE', [['ATHENA IS PLEASED.', 'FOR LIVES SPARED, SHE GRANTS YOU ONE']]),
     ('M_SEA', [['THE SEA GOD TAKES THE RING.', 'HIS MAP SHOWS WHERE THEY WAIT']]),
+    ('M_ATHENA', [['ATHENA IS VERY PLEASED', 'AND WILL HELP YOU']]),
 ]
 
 def lay(parts):

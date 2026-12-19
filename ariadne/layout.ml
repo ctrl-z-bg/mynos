@@ -5958,7 +5958,10 @@ let dump ?(deep = false) p =
    program has it (the core has no Unix) *)
 let phase_clock : (unit -> float) ref = ref Sys.time
 let phases : (string * float) list ref = ref []
+(* how many layouts so far, of any document (Scripts' run epoch) *)
+let layouts = Atomic.make 0
 let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
+  Atomic.incr layouts;
   let ph_t = ref (!phase_clock ()) in phases := [];
   let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in

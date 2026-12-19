@@ -52,21 +52,38 @@
 # scenario: parryscroll
 # Knossos's scrolls (the owner's, 2026-12-19): the fist's parry scroll
 # held alone (scroll_bits 1, poked): his fist (g_ai 2) comes with its
-# parry's window WIDE more (b_wide 12), the stagger after it unhelped
-# (b_ease 0: the strike scroll not held).
+# parry's window wide (b_tm 32: PARRY_YES), the stagger after it short
+# (b_open 21: OPEN_NO, the strike scroll not held).
 # frames: 400
 # poke: 30:g_ai:2
 # poke: 30:g_scroll_bits:1
-# expect peek: g_b_wide 12
-# expect peek: g_b_ease 0
+# expect peek: g_b_tm 32
+# expect peek: g_b_open 21
 # scenario: strikescroll
-# Its strike scroll alone (scroll_bits 2): the fist's window as ever (no
-# b_wide), the stagger after a parried fist the longest (b_ease 4).
+# Its strike scroll alone (scroll_bits 2): the fist's window narrow (b_tm
+# 12: PARRY_NO), the stagger after a parried fist long (b_open 72:
+# OPEN_YES).
 # frames: 400
 # poke: 30:g_ai:2
 # poke: 30:g_scroll_bits:2
-# expect peek: g_b_ease 4
-# expect no peek: g_b_wide 12
+# expect peek: g_b_tm 12
+# expect peek: g_b_open 72
+# scenario: athenacounter
+# Athena's teaching (counter, poked; Knossos's seventh captive home): his
+# fist only (g_ai 2); Theseus's low blow as he holds the fist's pose (202):
+# it lands (his health 96 to 87), his blow broken off.
+# frames: 300
+# poke: 30:g_ai:2
+# poke: 30:g_counter:1
+# input: 202:DOWN+SPACE 208:
+# expect peek: f_Beast_hp 87
+# expect log: counter
+# scenario: nocounter
+# The same low blow without Athena's teaching: he guards it.
+# frames: 300
+# poke: 30:g_ai:2
+# input: 202:DOWN+SPACE 208:
+# expect no peek: f_Beast_hp 87
 # scenario: counter
 # Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
 # 200): the low blow lands; the high one would not.
