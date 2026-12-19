@@ -86,6 +86,8 @@ type _ request =
   | Video_show_at : (int * int * int) * ((int * int * int) * ((int * int * int) * int)) -> unit request
   | Screen_on : unit request
   | Brightness : int -> int request
+  | Buffers : int -> (int * int) request
+  | Show : (int * int * int) * (int * int * int) -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

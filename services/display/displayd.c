@@ -679,6 +679,12 @@ struct window {
   unsigned long eb_phys;
   int eb_blk, eb_s, eb_w, eb_h;
   unsigned int eb_sig;
+  /* [pix]'s rows' length (w, or the buffers' pitch); the buffers displayd
+     gave it (mynos-vpe1: display/1's buffers and show), the one shown */
+  int ps;
+  unsigned int * buf[2];
+  unsigned long buf_phys[2];
+  int buf_blk[2], nbuf, bufp, buf_shown;
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -1890,6 +1896,19 @@ static void eb_free(struct window * w)
   w->eb = NULL; w->eb_blk = -1; w->eb_phys = 0; w->eb_sig = 0;
 }
 
+/* the buffers displayd gave the window let go (its pixels then its copy's
+   until the program shows or attaches others) */
+static void buffers_free(struct window * w)
+{
+  int k;
+  for (k = 0; k < w->nbuf; k++) {
+    if (w->pix == w->buf[k]) { w->pix = NULL; w->ps = w->w; }
+    dma_put(w->buf_blk[k]);
+    w->buf[k] = NULL; w->buf_blk[k] = -1; w->buf_phys[k] = 0;
+  }
+  w->nbuf = 0; w->buf_shown = -1;
+}
+
 /* a row of a window's pixels into its copy: as they are, or (a copy the
    controller shows: its pixels' alpha read, as the screen's) opaque */
 static void copy_row(const struct window * w, unsigned int * d, const unsigned int * s, int n)
@@ -1906,7 +1925,7 @@ static void take_copy(struct window * w)
   copy_free(w);
   w->copy = copy_get(w->w, w->h, &w->copy_blk, &w->copy_phys, &w->cs);
   if (w->copy)
-    for (r = 0; r < w->h; r++) copy_row(w, w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->w, w->w);
+    for (r = 0; r < w->h; r++) copy_row(w, w->copy + (size_t)r * w->cs, w->pix + (size_t)r * w->ps, w->w);
 }
 
 static void copy_rect(struct window * w, int x, int y, int cw, int ch)
@@ -1919,7 +1938,7 @@ static void copy_rect(struct window * w, int x, int y, int cw, int ch)
   if (x + cw > w->w) cw = w->w - x;
   if (y + ch > w->h) ch = w->h - y;
   for (r = y; r < y + ch && cw > 0; r++)
-    copy_row(w, w->copy + r * w->cs + x, w->pix + r * w->w + x, cw);
+    copy_row(w, w->copy + r * w->cs + x, w->pix + r * w->ps + x, cw);
   stats.copies++;
   stats.copy_us += stats_us() - st0;
   if (cw > 0 && ch > 0) stats.copy_px += (long long)cw * ch;
@@ -1980,7 +1999,7 @@ static void draw_window(struct window * w, int focused)
   if (ix1 <= ix0) return;
   {
     unsigned int * src = w->copy ? w->copy : w->pix;
-    int ss = w->copy ? w->cs : w->w;     /* (its rows' length) */
+    int ss = w->copy ? w->cs : w->ps;    /* (its rows' length) */
     int y0 = w->y > cy0 ? w->y : cy0, n = ix1 - ix0;
     for (y = y0; y < w->y + sh && y < cy1; y++) {
       unsigned int * dst = tpx(ix0, y);  /* (the row, from ix0) */
@@ -2163,7 +2182,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
       if (k == 1) {                      /* (a row's piece at once) */
         int xs = x0 > ox ? x0 : ox, xe = x1 < ox + w->w ? x1 : ox + w->w;
         for (x = x0; x < xs && x < x1; x++) dst[x] = 0;
-        if (xe > xs) memcpy(dst + xs, src + (y - oy) * (w->copy ? w->cs : w->w) + (xs - ox), (xe - xs) * 4);
+        if (xe > xs) memcpy(dst + xs, src + (y - oy) * (w->copy ? w->cs : w->ps) + (xs - ox), (xe - xs) * 4);
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
         continue;
       }
@@ -2174,7 +2193,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
           if (y > y0 && y > oy && (y - oy) % k != 0)   /* the row above, again */
             memcpy(dst + xs, dst - W + xs, (xe - xs) * 4);
           else
-            zoom_row(dst + xs, src + ((y - oy) / k) * (w->copy ? w->cs : w->w), xs - ox, xe - xs, k);
+            zoom_row(dst + xs, src + ((y - oy) / k) * (w->copy ? w->cs : w->ps), xs - ox, xe - xs, k);
         }
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
       }
@@ -2674,6 +2693,7 @@ static void remove_window(int slot)
   w->used = 0;
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
+  buffers_free(w);
   w->pix = NULL;
   copy_free(w);
   eb_free(w);
@@ -3812,6 +3832,15 @@ static const wire_request_doc requests[] = {
     "The screen on again (a laptop's lid opened: acpid)." },
   { 0, "brightness", "step:I", "I",
     "The backlight a step brighter (1) or dimmer (-1), 10% each (never under 5%): its level in percent. An error where displayd drives none (a laptop's brightness keys: acpid)." },
+  { 0, "buffers", "window:I", "(count:I,pitch:I)",
+    "Buffers for a window's content, which the display reads where it can show them as they are: "
+    "count of them, each width x height 32-bit pixels (0xRRGGBB), rows pitch pixels apart. The "
+    "same connection then carries them, shared messages, white. Drawn by the program, shown with "
+    "show; a window's resize lets them go (asked again)." },
+  { 0, "show", "((window:I,buffer:I,x:I),(y:I,width:I,height:I))", "U",
+    "The window shows that buffer from now on; the rectangle is what changed since the buffer "
+    "shown before (the whole window the first time). The answer comes once the display reads "
+    "the other buffers no more: then they are the program's to draw in." },
 };
 
 static void describe(int ch)
@@ -3885,6 +3914,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->video = -1;
     w->copy_blk = -1;
     w->eb_blk = -1;
+    w->buf_blk[0] = w->buf_blk[1] = -1;
     w->owner = caller;
     w->w = ww; w->h = hh;
     /* a cascade from the top left */
@@ -3917,7 +3947,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     if (w->msg) mynos_freeMsg(&w->msg);
     w->msg = m;
+    buffers_free(w);
     w->pix = (unsigned int *)m->start;
+    w->ps = w->w;
     take_copy(w);
     w->shown = 1;
     BAR_CHANGED();
@@ -4067,7 +4099,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     ox = w->x; oy = w->y; ow = SW(w); oh = SH(w);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->msg = m;
+    buffers_free(w);
     w->pix = (unsigned int *)m->start;
+    w->ps = w->w;
     w->w = ww; w->h = hh;
     take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
@@ -4571,6 +4605,61 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if ((pc = igfx_backlight(step > 0 ? 1 : step < 0 ? -1 : 0)) < 0) { reply_error(ch, "no backlight driven by displayd"); return; }
     reply_int(ch, pc);
+    break;
+  }
+  case 38: {                                       /* buffers */
+    int wid = wire_get_int(&r), k, bp, pages;
+    wire_writer o;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    buffers_free(w);
+    bp = (w->w + 15) & ~15;              /* (64-byte rows: what display controllers read) */
+    pages = (bp * w->h * 4 + 4095) / 4096;
+    for (k = 0; k < 2; k++) {
+      if (!(w->buf[k] = dma_get(pages, &w->buf_blk[k], &w->buf_phys[k]))) {
+        w->nbuf = k;
+        buffers_free(w);
+        reply_error(ch, "buffers: no memory for them");
+        return;
+      }
+      memset(w->buf[k], 0xFF, (size_t)bp * w->h * 4);
+    }
+    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, 2);
+    wire_put_int(&o, bp);
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    for (k = 0; k < 2; k++) mynos_send(ch, w->buf[k], (unsigned int)((size_t)bp * w->h * 4), MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 39: {                                       /* show */
+    int wid = wire_get_int(&r), k = wire_get_int(&r), x = wire_get_int(&r);
+    int y = wire_get_int(&r), dw = wire_get_int(&r), dh = wire_get_int(&r);
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (k < 0 || k >= w->nbuf) { reply_error(ch, "show: no such buffer"); return; }
+    w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
+    if (!w->shown || !w->copy) {         /* (its first: as attach) */
+      take_copy(w);
+      w->shown = 1;
+      BAR_CHANGED();
+      if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+      reply_unit(ch);
+      compose_window(w);
+      break;
+    }
+    /* the changed rectangle into displayd's copy; then the answer: the
+       other buffer is no longer read */
+    copy_rect(w, x, y, dw, dh);
+    reply_unit(ch);
+    if (emode() && w->eb && w->eb_sig) {
+      int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
+      eb_draw(w, ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz, 0);
+      viewers_damage(ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz);
+    } else compose_content(w, x, y, dw, dh);
     break;
   }
   case 36:                                         /* screen_on */

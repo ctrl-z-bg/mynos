@@ -478,6 +478,28 @@ CAMLprim value caml_gfx_text_byte(value * argv, int argn)
 
 /* ---- sharing ---- */
 
+/* a buffer received on a channel, shared (another's memory, as display/1's
+   buffers give it: mynos-vpe1): pitch x height pixels, the message kept
+   (its memory the buffer's) */
+CAMLprim value caml_gfx_recv_shared(value ch, value pitch, value height)
+{
+  CAMLparam3(ch, pitch, height);
+  CAMLlocal2(ba, t);
+  mynos_msg_t * m = NULL;
+  int r;
+  intnat n = (intnat)Long_val(pitch) * Long_val(height);
+  caml_enter_blocking_section();
+  r = mynos_recv(Int_val(ch), &m, 0, 5000);
+  caml_leave_blocking_section();
+  if (r < 0 || !m || (intnat)m->size < n * 4) caml_failwith("Gfx: no shared buffer of that size");
+  ba = caml_ba_alloc_dims(CAML_BA_INT32 | CAML_BA_C_LAYOUT | CAML_BA_EXTERNAL, 1, m->start, n);
+  t = caml_alloc_tuple(3);
+  Store_field(t, 0, ba);
+  Store_field(t, 1, pitch);
+  Store_field(t, 2, height);
+  CAMLreturn(t);
+}
+
 /* send the buffer's pixels on a channel, shared (MYNOS_IPC_SHARED): the
    receiver sees the same memory from then on */
 CAMLprim value caml_gfx_send_shared(value ch, value t)
