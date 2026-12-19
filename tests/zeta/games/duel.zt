@@ -68,6 +68,22 @@
 # poke: 30:g_scroll_bits:2
 # expect peek: g_b_tm 12
 # expect peek: g_b_open 72
+# scenario: athenacounter
+# Athena's teaching (counter, poked; Knossos's seventh captive home): his
+# fist only (g_ai 2); Theseus's low blow as he holds the fist's pose (202):
+# it lands (his health 96 to 87), his blow broken off.
+# frames: 300
+# poke: 30:g_ai:2
+# poke: 30:g_counter:1
+# input: 202:DOWN+SPACE 208:
+# expect peek: f_Beast_hp 87
+# expect log: counter
+# scenario: nocounter
+# The same low blow without Athena's teaching: he guards it.
+# frames: 300
+# poke: 30:g_ai:2
+# input: 202:DOWN+SPACE 208:
+# expect no peek: f_Beast_hp 87
 # scenario: counter
 # Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
 # 200): the low blow lands; the high one would not.

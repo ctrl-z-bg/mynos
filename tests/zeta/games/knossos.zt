@@ -357,6 +357,21 @@
 # expect peek: g_cap_freed 8
 # expect peek: g_spool 45
 # expect peek: g_cap 255
+# scenario: athena
+# Room 33 (seed 1782's): six of the thirteen home already (cap_home 6,
+# poked); the youth freed is the seventh: Athena's teaching (counter, the
+# owner's: as the Minotaur holds a blow's pose, the other height lands),
+# her words back in the room, "ATHENA IS VERY PLEASED AND WILL HELP YOU"
+# (M_ATHENA, 92).
+# frames: 560
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:33
+# poke: 250:g_cap_home:6
+# input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
+# expect peek: g_counter 1
+# expect peek: g_msg 92
 # scenario: escapecaptive
 # The escape (poked, begun in room 33, seed 1782's): Theseus walks up to
 # the youth waiting there: freed, his words in the corner, no close-up
@@ -1208,7 +1223,7 @@ var cap_m: u8 = 0                           # the words of a captive's close-up
 var seen_r: u8[16]                          # the rooms walked into, a bit each (the victory's count)
 var rooms_n: u8 = 0                         # (their count, the victory's: its own, the screen's numbers live)
 var cap_home: u8 = 0                        # the captives gone home: each fourth, a life (the owner's)
-var life_due: bool = false                  # a life given: Athena's words, back from the close-up
+var life_due: u8 = 0                        # Athena's words, back from the close-up: 1 a life given, 2 her teaching (counter)
 var dance_n: u8 = 0                         # the dancing floor's steps danced right so far (mynos-4zav.68)
 # the pool and the drowned hall under it (the owner's, 2026-12-17: Minos's
 # ring): in it, Theseus swims (SPACE held, he rises; let go, he sinks
@@ -1553,8 +1568,24 @@ proc thread_to(d: u8) bank 4:
 # rooms from him (DIST; outside, farther than any)
 const CALL = 600                            # ticks between his calls
 proc far() -> u8 bank 4:
-    if room == OUTSIDE or dist[room] > 48: return 48   # (the faintest: 48 rooms and more; outside farther than any)
-    return dist[room]
+    # (the faintest: 48 rooms and more; outside farther than any. In
+    # assembly: bank 4 full)
+    asm:
+        ld a,({&room})
+        cp {OUTSIDE}
+        jr z,.f8
+        ld hl,{&dist}
+        add a,l
+        ld l,a
+        jr nc,.f0
+        inc h
+        .f0:
+        ld a,(hl)
+        cp 49
+        ret c
+        .f8:
+        ld a,48
+        ret
 
 proc nearness() bank 4:
     # the tune's lyre fainter, its bass and the heartbeat louder as the
@@ -1965,29 +1996,26 @@ proc air_hud() bank 0:
 
 # a new game: its values, its labyrinth, the thread for it
 proc new_game() bank 0:
-    axes = 0
     lives = 3
-    escaping = false
-    short = false
-    has_idol = false
-    has_crown = false
-    has_ring = false
-    has_tablet = false
-    has_honey = false
-    threaded = false
-    has_torch = false
-    duel_sword = false
-    ring_set = false
-    cap_freed = 0
-    cap_home = 0
-    life_due = false
-    at_cap = false
-    idol_set = false
     swift = 3
-    msg = 0
-    scrolls_got = 0
-    wisdom = 0
-    pulled = 0
+    asm:
+        ld hl,.zl               ; (the game's state cleared, a table of its bytes: bank 0 full)
+        .z0:
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,d
+        or e
+        jr z,.zd
+        xor a
+        ld (de),a
+        jr .z0
+        .zl:
+        dw {&axes},{&escaping},{&short},{&has_idol},{&has_crown},{&has_ring},{&has_tablet},{&has_honey}
+        dw {&threaded},{&has_torch},{&duel_sword},{&ring_set},{&cap_freed},{&cap_freed}+1,{&cap_home},{&life_due}
+        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},0
+        .zd:
     asm:
         ld hl,(sys_frame)       ; (the game's time from now)
         ld ({&t_last}),hl
@@ -1995,6 +2023,7 @@ proc new_game() bank 0:
         ld ({&t_lo}),hl
         xor a
         ld ({&t_hi}),a
+        ld ({&counter}),a       ; (Athena's teaching not yet)
         ld hl,{&seen_r}         ; (no room walked into yet)
         ld b,16
         .sz:
@@ -2751,6 +2780,14 @@ proc gift():
         ld hl,{&cap_home}
         inc (hl)
         ld a,(hl)
+        cp 7                    ; (the seventh: Athena's teaching, the owner's)
+        jr nz,.g7
+        ld a,1
+        ld ({&counter}),a
+        inc a
+        ld ({&life_due}),a      ; (2: her teaching's words)
+        ret
+        .g7:
         and 3
         ret nz                  ; (not a fourth)
         ld hl,{&lives}
@@ -2763,15 +2800,19 @@ proc gift():
 
 # back from a close-up (Play's, bank 4 mapped): no longer, and a life
 # given by a captive's going home, Athena's words (the owner's)
-proc back_done():
+proc back_done() bank 4:                       # (bank 4, its caller Play's: the home full)
     asm:
         xor a
         ld ({&back_x}),a
         ld hl,{&life_due}
-        cp (hl)
+        or (hl)
         ret z
-        ld (hl),a
+        ld (hl),0
+        dec a
         ld a,{M_LIFE}
+        jr z,.s
+        ld a,{M_ATHENA}         ; (2: Athena's teaching)
+        .s:
         ld (a_say_k),a
         jp p_say
 
@@ -2832,24 +2873,106 @@ proc tell() bank 4:                             # (bank 4: its caller meet's; ba
         dw {&hecate_room},{&idol_room},{&altar_room},{&dance_room}
         dw {&scroll_room},{&scroll_room}+1,{&scroll_room}+2,{&scroll_room}+3   ; (the scrolls: the owner's)
 
+var m_maid: u8 = 0                          # (meet's: the captive a maiden, nonzero)
 proc meet() bank 4:
-    let maid: bool = MAIDENS & BIT16[cap] != 0
-    if cap < CROWNS and crown_k == 255: crown_k = cap
-    if spool > 0:
-        cap_freed |= BIT16[cap]
-        cap_m = M_FREE_M if maid else M_FREE_Y
-        if cap != crown_k:
-            spool += SPOOL_YOUTH                # (a maiden's one more: SPOOL_MAID)
-            if maid: spool += SPOOL_MAID - SPOOL_YOUTH
-            if spool > 99: spool = 99
-        tell()                                  # (what lies near: marked on his map)
-        gift()                                  # (every fourth home, a life)
-        if cap == crown_k:
-            has_crown = true
-            cap_m = M_CROWN
-        cap = 255
-    elif cap == crown_k: cap_m = M_KEEP
-    else: cap_m = M_LOST_M if maid else M_LOST_Y
+    # the captive met (cap): a maiden or a youth (MAIDENS' bit); the crown's
+    # bearer the first met of the CROWNS; with thread on the spool freed
+    # (cap_freed's bit), their words, thread left (2 a youth, 3 a maiden,
+    # the crown's bearer none, 99 at most), their telling, Athena's gift
+    # (gift: a life every fourth, her teaching the seventh); else their
+    # words only. In assembly (bank 4 full): the 16-bit masks
+    asm:
+        ld a,({&cap})
+        ld b,a
+        ld hl,1
+        or a
+        jr z,.m1
+        .m0:
+        add hl,hl
+        djnz .m0
+        .m1:
+        ld a,l
+        and {MAIDENS} & 255
+        ld c,a
+        ld a,h
+        and {MAIDENS} >> 8
+        or c
+        ld ({&m_maid}),a
+        ld a,({&cap})
+        cp {CROWNS}
+        jr nc,.c1
+        ld a,({&crown_k})
+        inc a
+        jr nz,.c1
+        ld a,({&cap})
+        ld ({&crown_k}),a
+        .c1:
+        ld a,({&spool})
+        or a
+        jr z,.ns
+        ld de,({&cap_freed})
+        ld a,e
+        or l
+        ld e,a
+        ld a,d
+        or h
+        ld d,a
+        ld ({&cap_freed}),de
+        ld a,({&m_maid})
+        or a
+        ld a,{M_FREE_Y}
+        jr z,.f1
+        ld a,{M_FREE_M}
+        .f1:
+        ld ({&cap_m}),a
+        call .ck
+        jr z,.g1
+        ld a,({&m_maid})
+        or a
+        ld a,{SPOOL_YOUTH}
+        jr z,.g0
+        ld a,{SPOOL_MAID}
+        .g0:
+        ld hl,{&spool}
+        add a,(hl)
+        cp 100
+        jr c,.g2
+        ld a,99
+        .g2:
+        ld (hl),a
+        .g1:
+        call p_tell
+        call p_gift
+        call .ck
+        jr nz,.k1
+        ld a,1
+        ld ({&has_crown}),a
+        ld a,{M_CROWN}
+        ld ({&cap_m}),a
+        .k1:
+        ld a,255
+        ld ({&cap}),a
+        jr .done
+        .ns:
+        call .ck
+        ld a,{M_KEEP}
+        jr z,.n1
+        ld a,({&m_maid})
+        or a
+        ld a,{M_LOST_Y}
+        jr z,.n1
+        ld a,{M_LOST_M}
+        .n1:
+        ld ({&cap_m}),a
+        jr .done
+        ; Z: the captive the crown's bearer (cap == crown_k)
+        .ck:
+        ld a,({&crown_k})
+        ld b,a
+        ld a,({&cap})
+        cp b
+        ret
+        .done:
     if escaping:
         # (in the escape no close-up, the owner's "no time": their words
         # only; a close-up went back to Play, its clock stopped)
@@ -2857,11 +2980,42 @@ proc meet() bank 4:
         return
     back_x = hero.wx
     back_y = hero.wy
-    if maid: go Maiden
+    if m_maid != 0: go Maiden
     else: go Youth
 
 proc on(x: u8, y: u8, w: u8) -> bool bank 4:
-    return hero.wx + W > x and hero.wx < x + w and hero.wy + W > y and hero.wy < y + w
+    # (his box, W a side, over the square x, y, w a side. In assembly: bank 4 full)
+    asm:
+        ld a,{w}
+        ld d,a
+        ld a,(f_Hero_wx)
+        ld b,a
+        ld a,{x}
+        ld c,a
+        call .ax
+        ret z
+        ld a,(f_Hero_wy)
+        ld b,a
+        ld a,{y}
+        ld c,a
+        ; B + W > C and B < C + w: NZ (A 1), else Z (A 0)
+        .ax:
+        ld a,b
+        add a,{W}
+        cp c
+        jr z,.no
+        jr c,.no
+        ld a,c
+        add a,d
+        cp b
+        jr z,.no
+        jr c,.no
+        ld a,1
+        or a
+        ret
+        .no:
+        xor a
+        ret
 
 # Theseus in the labyrinth, a step: the doorways (room = N my + mx: only on
 # the floor, through a door; the walls keep him from the edges elsewhere),

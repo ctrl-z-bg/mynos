@@ -125,6 +125,7 @@ var wise: u8 = 2
 # it; each eases its own: the parry's wind-up and window (WIDE more), the
 # stagger after; 255: none set, every blow by wise (the duel's own game)
 var scroll_bits: u8 = 255
+var counter: bool = false                # Athena's teaching (Knossos's, the owner's: seven captives home): as he holds his fist's pose a low blow lands, his kick's a high one, his own broken off
 var b_tm: u8 = TIMELY                    # the blow coming: its parry's window (steps)
 var b_open: u8 = 45                      # the stagger after it parried (steps)
 # (the owner's, 2026-12-19: without a blow's scroll a little tighter than
@@ -400,8 +401,12 @@ actor Fighter bank 4:
             return
         if u + T_TIP[a0 + fi] < beast.front(blow): return
         landed = true
-        # open only where a parry left him, just after it (staggering): else he guards
-        if beast.st != S_STUN or beast.open != blow:
+        # open only where a parry left him, just after it (staggering), or
+        # (Athena's teaching: counter) the other way from his blow as he
+        # holds its pose: else he guards
+        let cut: bool = counter and beast.st == S_WIND and blow != MID and blow + beast.blow == HIGH + LOW and beast.fi + 1 >= beast.wind
+        if cut and DUEL_LOG: log "counter"
+        if not cut and (beast.st != S_STUN or beast.open != blow):
             if DUEL_LOG: log "m parry"
             sound thud priority 2
             if beast.st != S_STUN: beast.guard(blow)
