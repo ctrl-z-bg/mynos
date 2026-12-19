@@ -195,7 +195,7 @@ let () =
           check "layer: its pixels' alpha, blended; transparent ones not seen"
             (look 0x80FFFF >= 50 && look 0x80FFFF < 100 && look 0x00FFFF = 200 * 100 - y - look 0x80FFFF);
           Display.layer_drop a);
-       (* animate (mynos-qnim): the display's own fades and slides *)
+       (* animate (mynos-fvpy): the display's own fades and slides *)
        let first c = match first_of (screen ()) c with Some p -> p | None -> (-1, -1) in
        Display.animate ~layer:l ~opacity:128 lw;
        check "animate: a layer's opacity, at once (yellow half over cyan)"

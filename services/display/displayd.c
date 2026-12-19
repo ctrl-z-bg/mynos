@@ -689,7 +689,7 @@ struct window {
      and a show's answer held until the controller shows it (show_ch, the
      commit show_seq; at the latest at show_until) */
   int celem, celem_try, show_ch;
-  /* its opacity, 255 opaque (display/1's animate: mynos-qnim) */
+  /* its opacity, 255 opaque (display/1's animate: mynos-fvpy) */
   int op;
   unsigned int show_seq;
   long show_until;
@@ -729,7 +729,7 @@ struct dlayer {
 static struct dlayer lay[MAXLAYERS];
 static int next_layer_id = 1;
 
-/* displayd's own animations (display/1's animate, mynos-qnim): a window
+/* displayd's own animations (display/1's animate, mynos-fvpy): a window
    (lid 0) or a layer going from where it was to (tx, ty) and/or to the
    opacity to, in ms milliseconds from t0, eased; flags 1 the place, 2
    the opacity */
