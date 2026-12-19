@@ -362,7 +362,7 @@
 # poked); the youth freed is the seventh: Athena's teaching (counter, the
 # owner's: as the Minotaur holds a blow's pose, the other height lands),
 # her words back in the room, "ATHENA IS VERY PLEASED AND WILL HELP YOU"
-# (M_ATHENA, 92).
+# (M_ATHENA, 89).
 # frames: 560
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -371,7 +371,7 @@
 # poke: 250:g_cap_home:6
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect peek: g_counter 1
-# expect peek: g_msg 92
+# expect peek: g_msg 89
 # scenario: escapecaptive
 # The escape (poked, begun in room 33, seed 1782's): Theseus walks up to
 # the youth waiting there: freed, his words in the corner, no close-up
@@ -401,7 +401,7 @@
 # input: 60:SPACE 66: 290:UP 340: 470:SPACE 476:
 # expect scene: Youth
 # expect peek: g_lives 4
-# expect peek: g_msg 90
+# expect peek: g_msg 87
 # scenario: crown
 # Room 21 (seed 1782's), dark (a disc of light of 4): the maiden with
 # Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
@@ -419,7 +419,7 @@
 # expect peek: g_lr 0
 # scenario: kept
 # The same maiden met with the spool spent (poked to 0): "SHE HOLDS
-# ARIADNE'S CROWN, BUT KNOWS NO WAY BACK" (M_KEEP, 72); no crown, she
+# ARIADNE'S CROWN, BUT KNOWS NO WAY BACK" (M_KEEP, 69); no crown, she
 # stays, the room still dark.
 # frames: 480
 # poke: 30:g_maze_seed:246
@@ -429,16 +429,16 @@
 # poke: 280:g_spool:0
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
-# expect peek: g_cap_m 72
+# expect peek: g_cap_m 69
 # expect no peek: g_has_crown 1
 # expect no peek: g_cap_freed 1
 # scenario: dance
 # Room 5 (seed 1782's): Ariadne's dancing floor, the middle gate's lever
 # room (mynos-4zav.68): "A DANCING FLOOR. DANCERS PAINTED ON THE WALL"
-# (M_FLOOR, 73). Theseus put on its tiles in the dancers' order (horns
+# (M_FLOOR, 70). Theseus put on its tiles in the dancers' order (horns
 # 4,2; labrys 2,2; hoof 4,4; dagger 2,4): a note each, the fourth the whole
 # phrase, the middle gate's bit (2), "THE CRANE DANCE! SOMEWHERE, A GATE
-# RISES" (M_DANCED, 74).
+# RISES" (M_DANCED, 71).
 # frames: 430
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -453,10 +453,10 @@
 # poke: 390:f_Hero_wx:33
 # poke: 390:f_Hero_wy:65
 # input: 60:SPACE 66:
-# expect peek: g_msg 73
+# expect peek: g_msg 70
 # expect peek: g_dance_n 4
 # expect peek: g_pulled 2
-# expect peek: g_msg 74
+# expect peek: g_msg 71
 # scenario: misstep
 # The same floor danced wrong: the labrys first (a discord, nothing
 # danced), then horns, labrys, dagger (the dagger out of turn: begun again);
@@ -479,7 +479,7 @@
 # expect no peek: g_pulled 2
 # expect no peek: g_dance_n 3
 # scenario: dive
-# Room 88 (seed 1782's, the Minotaur in 35): the pool (M_POOL, 75).
+# Room 88 (seed 1782's, the Minotaur in 35): the pool (M_POOL, 72).
 # Theseus walks up into it: the drowned hall's first section, his breath
 # 40 seconds.
 # frames: 340
@@ -488,14 +488,14 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:88
 # input: 60:SPACE 66: 290:UP 314:
-# expect peek: g_msg 75
+# expect peek: g_msg 72
 # expect peek: g_diving 1
 # expect peek: g_air 40
 # expect no peek: g_sec 1
 # scenario: ring
 # Minos's ring put in the first section, on the cell he sinks onto (poked
 # after the labyrinth's): taken, "THE RING OF MINOS! THE KING CAST IT AWAY.
-# THE WATER KEPT IT" (M_RING, 76).
+# THE WATER KEPT IT" (M_RING, 73).
 # frames: 440
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -506,10 +506,10 @@
 # poke: 280:g_ring_y:3
 # input: 60:SPACE 66: 290:UP 314:
 # expect peek: g_has_ring 1
-# expect peek: g_msg 76
+# expect peek: g_msg 73
 # scenario: drown
 # His breath run out (poked to its last second): a life, and the water
-# casts him up in the pool's room, "NO BREATH LEFT." (M_DROWN, 77).
+# casts him up in the pool's room, "NO BREATH LEFT." (M_DROWN, 74).
 # frames: 410
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -518,7 +518,7 @@
 # poke: 350:g_air:1
 # input: 60:SPACE 66: 290:UP 314:
 # expect peek: g_lives 2
-# expect peek: g_msg 77
+# expect peek: g_msg 74
 # expect no peek: g_lives 1
 # scenario: surface
 # SPACE held in the first section: he rises as long as it is, to its top:
@@ -547,7 +547,7 @@
 # scenario: seaaltar
 # The pool room's altar, in its far corner: Theseus beside it with the
 # ring (poked), SPACE: the ring set on it, "THE SEA GOD TAKES THE RING.
-# HIS MAP SHOWS WHERE THEY WAIT" (M_SEA, 91): the captives on his map.
+# HIS MAP SHOWS WHERE THEY WAIT" (M_SEA, 88): the captives on his map.
 # frames: 380
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -559,11 +559,11 @@
 # poke: 330:g_has_ring:1
 # input: 60:SPACE 66: 350:SPACE 356:
 # expect peek: g_ring_set 1
-# expect peek: g_msg 91
+# expect peek: g_msg 88
 # scenario: tablet
 # Room 110 (seed 1782's, the Minotaur in 35): the scribe's clay tablet in
 # its middle (mynos-4zav.71); Theseus walks onto it: taken, "A SCRIBE'S
-# TABLET: A SEAL, AND THE SIGN FOR HONEY" (M_TABLET, 80), its seal in the
+# TABLET: A SEAL, AND THE SIGN FOR HONEY" (M_TABLET, 77), its seal in the
 # HUD.
 # frames: 360
 # poke: 30:g_maze_seed:246
@@ -572,12 +572,12 @@
 # poke: 30:g_start_room:110
 # input: 60:SPACE 66: 280:UP 340:
 # expect peek: g_has_tablet 1
-# expect peek: g_msg 80
+# expect peek: g_msg 77
 # scenario: honey
 # Room 61: the storeroom, "THE STOREROOMS. GREAT JARS, EACH UNDER ITS
-# SEAL" (M_STORE, 79), four jars along its north wall, the honey in the
+# SEAL" (M_STORE, 76), four jars along its north wall, the honey in the
 # westmost (the seed's). Theseus before it, SPACE: "HONEY! STILL SWEET
-# UNDER ITS SEAL" (M_HONEY, 81).
+# UNDER ITS SEAL" (M_HONEY, 78).
 # frames: 380
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -587,12 +587,12 @@
 # poke: 330:f_Hero_wy:33
 # poke: 330:f_Hero_look:3
 # input: 60:SPACE 66: 350:SPACE 356:
-# expect peek: g_msg 79
+# expect peek: g_msg 76
 # expect peek: g_has_honey 1
-# expect peek: g_msg 81
+# expect peek: g_msg 78
 # scenario: sting
 # The jar beside it searched: "A SCORPION, ASLEEP IN THE DARK OF THE JAR"
-# (M_STING, 82); a life, once the words are out and he has stood a while.
+# (M_STING, 79); a life, once the words are out and he has stood a while.
 # frames: 560
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -602,12 +602,12 @@
 # poke: 330:f_Hero_wy:33
 # poke: 330:f_Hero_look:3
 # input: 60:SPACE 66: 350:SPACE 356:
-# expect peek: g_msg 82
+# expect peek: g_msg 79
 # expect peek: g_lives 2
 # expect no peek: g_has_honey 1
 # scenario: shell
 # Room 84: Daedalus's shell, "A SPIRAL SHELL. MINOS ONCE ASKED WHO COULD
-# THREAD IT" (M_SHELL, 83). Theseus beside it with the honey (poked), SPACE:
+# THREAD IT" (M_SHELL, 80). Theseus beside it with the honey (poked), SPACE:
 # "AN ANT, A THREAD, HONEY: DAEDALUS'S ANSWER, AND HIS PLAN" (M_THREADED,
 # 84): threaded, the spool as it was (50).
 # frames: 380
@@ -620,7 +620,7 @@
 # poke: 330:f_Hero_look:3
 # poke: 330:g_has_honey:1
 # input: 60:SPACE 66: 350:SPACE 356:
-# expect peek: g_msg 83
+# expect peek: g_msg 80
 # expect peek: g_threaded 1
 # expect no peek: g_spool 56
 # scenario: telling
@@ -694,7 +694,7 @@
 # The first of the two crown maidens in the dark met has Ariadne's crown (the
 # owner's: any of them may, the first met does): room 25's maiden met
 # first (captive 1; room 21's in the crown scenario, captive 0): she gives
-# it (M_CROWN, 69).
+# it (M_CROWN, 66).
 # frames: 480
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -704,13 +704,13 @@
 # expect scene: Maiden
 # expect peek: g_crown_k 1
 # expect peek: g_has_crown 1
-# expect peek: g_cap_m 69
+# expect peek: g_cap_m 66
 # scenario: sword
 # Room 92 (seed 1782's, the Minotaur in 35: one of the rooms 2 to 5 off
 # the way in, at random, the owner's): a hero's bones alone in it,
 # a sword under them (mynos-4zav.72): Theseus on them, their close-up, a
 # gold glint by the hand over the owner's picture, "UNDER THE BONES, A
-# GLINT: A BRONZE SWORD, STILL KEEN" (M_SWORD, 87); the duel's blows a
+# GLINT: A BRONZE SWORD, STILL KEEN" (M_SWORD, 84); the duel's blows a
 # quarter harder.
 # frames: 470
 # poke: 30:g_maze_seed:246
@@ -722,14 +722,14 @@
 # input: 60:SPACE 66: 350:UP 354:
 # expect scene: Bones
 # expect peek: g_duel_sword 1
-# expect peek: g_msg 87
+# expect peek: g_msg 84
 # expect peek: g_sword_room 92
 # scenario: torch
 # Room 22 (seed 1782's: deep, in the dark, the owner's): a crossroads
 # (three doors), Hecate's lamp, "THREE WAYS MEET. A
-# LAMP BURNS HERE FOR HECATE" (M_CROSS, 85). Theseus by it with the honey
+# LAMP BURNS HERE FOR HECATE" (M_CROSS, 82). Theseus by it with the honey
 # (poked), SPACE: the honey hers, her close-up (the owner's picture),
-# "HECATE TAKES THE HONEY. HER FLAME GOES WITH HIM" (M_TORCH, 86), her
+# "HECATE TAKES THE HONEY. HER FLAME GOES WITH HIM" (M_TORCH, 83), her
 # torch his.
 # frames: 400
 # poke: 30:g_maze_seed:246
@@ -741,10 +741,10 @@
 # poke: 340:f_Hero_look:3
 # poke: 340:g_has_honey:1
 # input: 60:SPACE 66: 360:SPACE 366:
-# expect peek: g_msg 85
+# expect peek: g_msg 82
 # expect peek: g_has_torch 1
 # expect scene: Hecate
-# expect peek: g_msg 86
+# expect peek: g_msg 83
 # scenario: torchlight
 # Room 21, dark (its light 5 across: the crown scenario's), with Hecate's
 # torch (poked): magical, the dark blown away (the owner's): the room lit
@@ -786,7 +786,7 @@
 # scenario: diver
 # A diver's bones in the drowned hall, in the section after the ring's (the
 # ring poked into section 3: the bones in section 1): swum east into it,
-# Theseus put on them, "ANOTHER DIVER. HE DID NOT COME BACK UP" (M_DIVER, 88).
+# Theseus put on them, "ANOTHER DIVER. HE DID NOT COME BACK UP" (M_DIVER, 85).
 # frames: 580
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -797,7 +797,7 @@
 # poke: 520:f_Hero_wy:58
 # input: 60:SPACE 66: 290:UP 314: 320:RIGHT 330:SPACE+RIGHT 340:RIGHT 370:SPACE+RIGHT 380:RIGHT 490: 525:DOWN 530:
 # expect peek: g_sec 1
-# expect peek: g_msg 88
+# expect peek: g_msg 85
 # scenario: idol
 # Room 14's jar, at (2, 1) (art/maze.py), the idol poked into it (seed
 # 1782's in room 4's now: any jar, mynos-4zav.73). Theseus put
@@ -1867,8 +1867,7 @@ proc hud() bank 4:
         # each its colour: the axes gold, the thread red, the lives cyan
         icon(0, icons.axe)
         color light_yellow on black
-        number 3, 1, axes digits 2
-        text 6, 1, "OF 12"
+        number 3, 1, axes digits 2              # (no "OF 12", the owner's: all twelve no goal)
         if diving:
             # his breath in the spool's place
             text 21, 0, "   "
