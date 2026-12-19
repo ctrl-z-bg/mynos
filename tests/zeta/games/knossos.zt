@@ -986,7 +986,8 @@
 # scenario: home
 # The escape's end: from the entrance out by its south door into the
 # courtyard (the clock stopped), and up to Ariadne; the next labyrinth
-# harder (harder 4: mynos-1f64).
+# harder (harder 4: mynos-1f64); the game's time on the last screen, 9
+# seconds from the new game (t_s: the escape begun at once, poked).
 # frames: 736
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -998,6 +999,7 @@
 # expect peek: g_ey 2
 # expect scene: Escaped
 # expect peek: g_harder 4
+# expect peek: g_t_s 9
 # scenario: harder
 # Three wins (harder 12, poked): seed 1782's labyrinth with 24 crossroads
 # more, each between rooms one apart (no way shorter), his chamber deeper:
@@ -1972,6 +1974,12 @@ proc new_game() bank 0:
     wisdom = 0
     pulled = 0
     asm:
+        ld hl,(sys_frame)       ; (the game's time from now)
+        ld ({&t_last}),hl
+        ld hl,0
+        ld ({&t_lo}),hl
+        xor a
+        ld ({&t_hi}),a
         ld hl,{&seen_r}         ; (no room walked into yet)
         ld b,16
         .sz:
@@ -2940,8 +2948,30 @@ screen Daedalus bank 0:
 # the dance's gate heard rising (the owner's): its ratchet when the
 # phrase is over, a frame at a time (step); in assembly
 var gate_due: u8 = 0
-proc gate_tick():                              # (in the home: bank 4 full)
+# the game's time (the owner's: a speedrunner's score), from the new
+# game to the way out: the frames since step's last, read off the frame
+# counter (a close-up's, the map's, the duel's counted at the next step:
+# its 16 bits go round in 21 minutes), added up in 24 bits (93 hours);
+# Escaped makes them minutes and seconds
+var t_last: u16 = 0
+var t_lo: u16 = 0
+var t_hi: u8 = 0
+var t_s: u8 = 0
+var t_m: u8 = 0                             # (255 at most)
+proc gate_tick():                              # (in the home: bank 4 full; the time first)
     asm:
+        ld hl,(sys_frame)
+        ld de,({&t_last})
+        ld ({&t_last}),hl
+        or a
+        sbc hl,de
+        ld de,({&t_lo})
+        add hl,de
+        ld ({&t_lo}),hl
+        jr nc,.c0
+        ld hl,{&t_hi}
+        inc (hl)
+        .c0:
         ld hl,{&gate_due}
         ld a,(hl)
         or a
@@ -4602,6 +4632,82 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         ld ({&rooms_n}),a
     number 2, 23, rooms_n digits 3
     text 6, 23, "OF THE 128 ROOMS EXPLORED"
+    # (the time it took: the speedrunner's, the owner's): the frames, 50 a
+    # second, the seconds 60 a minute (255 at most)
+    asm:
+        ld hl,({&t_lo})
+        ld a,({&t_hi})
+        ld b,a
+        ld de,0
+        .q:
+        ld a,l
+        sub 50
+        ld l,a
+        ld a,h
+        sbc a,0
+        ld h,a
+        ld a,b
+        sbc a,0
+        ld b,a
+        jr c,.qd
+        inc de
+        jr .q
+        .qd:
+        ex de,hl
+        ld c,0
+        .m:
+        ld de,60
+        or a
+        sbc hl,de
+        jr c,.md
+        inc c
+        jr nz,.m
+        dec c
+        .md:
+        add hl,de
+        ld a,l
+        ld ({&t_s}),a
+        ld a,c
+        cp 100
+        jr c,.m9
+        ld a,99
+        .m9:
+        ld ({&t_m}),a
+        ld e,1                  ; ("MM MIN SS SEC IN THE LABYRINTH", row 21)
+        call .n2
+        ld a,({&t_s})
+        ld e,8
+        call .n2
+        ld hl,.tx
+        call txt_lines
+        jr .te
+        ; A (0 to 99) as two digits at column E, row 21
+        .n2:
+        ld c,21
+        ld b,-1
+        .t1:
+        inc b
+        sub 10
+        jr nc,.t1
+        add a,10
+        push af
+        ld a,b
+        add a,48
+        push af
+        di
+        call rt_txt_at
+        pop af
+        call rt_txt_putc
+        pop af
+        add a,48
+        call rt_txt_putc
+        ei
+        ret
+        .tx:
+        db 4,21,"MIN",0
+        db 11,21,"SEC IN THE LABYRINTH",0
+        db 255
+        .te:
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
 
