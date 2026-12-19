@@ -1508,7 +1508,6 @@ static unsigned long dbuf_phys;
 static int dbuf_blk = -1, dbuf_s;
 
 static void draw_window(struct window * w, int focused);
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
 static void eb_free(struct window * w);
@@ -1524,9 +1523,13 @@ static int emode(void)
 /* a window's element buffer drawn within (x0, y0)-(x1, y1) of the screen
    (its frame, its content, its video's holes), all of it transparent
    first if whole */
+static long long stats_us(void);
+static void stats_eb(long long us, long long px);
+static void dcache_clean(const void * p, size_t n);
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
+  long long st0 = stats_us();
   if (!w->eb) return;
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
@@ -1536,6 +1539,9 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     tgt_a = 0xFF000000u;
     draw_window(w, w == &win[focus]);
     tgt = NULL; tgt_a = 0;
+    /* (drawn through the caches: the rows written back for the controller) */
+    dcache_clean(w->eb + (size_t)(cy0 - ey) * w->eb_s, (size_t)(cy1 - cy0) * w->eb_s * 4);
+    stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
 }
@@ -1564,7 +1570,7 @@ static int eb_ready(struct window * w)
   if (!w->eb || w->eb_w != ew || w->eb_h != eh) {
     int pages = (es * eh * 4 + 4095) / 4096;
     eb_free(w);
-    if (!(w->eb = dma_get(pages, &w->eb_blk, &w->eb_phys))) return -1;
+    if (!(w->eb = dma_get_cached(pages, &w->eb_blk, &w->eb_phys))) return -1;
     w->eb_s = es; w->eb_w = ew; w->eb_h = eh;
     w->eb_sig = 0;
   }
@@ -1581,7 +1587,7 @@ static int desk_ready(void)
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1;
   if (!dbuf) {
     dbuf_s = (W + 15) & ~15;
-    if (!(dbuf = dma_get((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
+    if (!(dbuf = dma_get_cached((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
   }
   cx0 = 0; cy0 = 0; cx1 = W; cy1 = H;
   tgt = dbuf; tgt_stride = dbuf_s; tgt_ox = 0; tgt_oy = 0; tgt_a = 0xFF000000u;
@@ -1589,6 +1595,7 @@ static int desk_ready(void)
   draw_desktop();
   desk_part = 0;
   tgt = NULL; tgt_a = 0;
+  dcache_clean(dbuf, (size_t)dbuf_s * H * 4);
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
   return 0;
 }
@@ -1948,7 +1955,10 @@ static struct vlayer * video_by_token(int token)
 /* (measures, for window planes' worth: mynos-6acg) the time composing
    and copying windows' damage, logged every 5 s while /tmp/displaystats
    exists */
-static struct { long long compose_us, copy_us, compose_px, copy_px; int composes, copies; long since; } stats;
+static struct { long long compose_us, copy_us, compose_px, copy_px, eb_us, eb_px; int composes, copies, ebs; long since; } stats;
+/* (a window element's buffer drawn in: its time and pixels) */
+static void stats_eb(long long us, long long px) { stats.ebs++; stats.eb_us += us; stats.eb_px += px; }
+
 static long long stats_us(void)
 {
   struct timespec t;
@@ -1964,10 +1974,11 @@ static void stats_say(void)
     struct stat st;
     checked = now;
     on = stat("/tmp/displaystats", &st) == 0;
-    if (on && stats.since && (stats.composes || stats.copies))
-      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms\n",
+    if (on && stats.since && (stats.composes || stats.copies || stats.ebs))
+      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms; drawn in elements %d rectangles, %lld Kpixels, %lld ms\n",
                 now - stats.since, stats.composes, stats.compose_px / 1000, stats.compose_us / 1000,
-                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000);
+                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000,
+                stats.ebs, stats.eb_px / 1000, stats.eb_us / 1000);
     memset(&stats, 0, sizeof stats);
     stats.since = now;
   }
@@ -2014,7 +2025,6 @@ static unsigned int * dma_pool_get(int pages, int * blk, unsigned long * phys, i
   return NULL;
 }
 
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 0); }
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 1); }
 
 static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
