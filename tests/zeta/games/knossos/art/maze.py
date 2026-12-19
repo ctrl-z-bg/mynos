@@ -374,10 +374,18 @@ class Maze:
         # (labyrinth.zt's furnish: nothing hidden behind a column, nothing
         # flat behind a larnax, a jar or a lamp, no spikes or pit by
         # anything solid, nothing flat in the front row)
-        def free(m):
+        def free(m, reach=False):
+            # (reach, labyrinth.zt's, the altar's and a jar's: a corner
+            # quarter only with a neighbour free, across or else down, kept)
             c = g.randn(16); t = used[0] | m
             for _ in range(16):
                 if not t & (1 << c):
+                    if reach and c in (0, 3, 12, 15):
+                        n = c ^ 1 if not used[0] & (1 << (c ^ 1)) else c ^ 4 if not used[0] & (1 << (c ^ 4)) else None
+                        if n is None:
+                            c = (c + 1) & 15
+                            continue
+                        used[0] |= 1 << n
                     used[0] |= 1 << c
                     return c
                 c = (c + 1) & 15
@@ -395,14 +403,14 @@ class Maze:
             x, y = QUART[c & 3], QUART[c >> 2]
             items += [(x, y, 0, COLUMN), (x, y, 1, 11), (x, y, 2, 6)]
         if r == getattr(self, 'altar', 255):
-            c = free(shade | near)
+            c = free(shade | near, True)
             if c is not None:
                 shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
                 self.alt = (QUART[c & 3], QUART[c >> 2]); items.append(self.alt + (0, ALTAR))
         n = g.randn(5, const=False)
         if n > 1: n -= 1
         for _ in range(n):
-            c = free(shade | near)
+            c = free(shade | near, True)
             z = 1 if g.randn(10, const=False) < 3 and top is not None else 0   # (the first, the labrys's, never stacked)
             if c is None: continue
             shade |= BEHIND[c]; near |= FRONT[c]; solid |= 1 << c
@@ -424,13 +432,13 @@ class Maze:
                 items.append((CROSS_X[c], CROSS_Y[c], 0, b))
         # decorations (labyrinth.zt's): bones, a jar, a lamp
         if g.randn(3, const=False) == 0:
-            c = free(shade | FROW); b = SKELETON + g.randn(2)
+            c = free(shade | FROW, True); b = SKELETON + g.randn(2)
             if c is not None:
                 clear |= FRONT[c]
                 items.append((QUART[c & 3], QUART[c >> 2], 0, b))
         for b in (PITHOS, LAMP):
             if g.randn(4) == 0:
-                c = free(clear | shade)
+                c = free(clear | shade, b == PITHOS)
                 if c is not None:
                     shade |= BEHIND[c]
                     if b == PITHOS: self.jar = (QUART[c & 3], QUART[c >> 2])

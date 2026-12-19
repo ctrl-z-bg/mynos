@@ -129,18 +129,18 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# (the labyrinth made faster: the escape at 196)
+# (the escape at 201: the stone poked after it, 206)
 # frames: 781
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 201:g_st_x:50
-# poke: 201:g_st_y:50
-# poke: 201:g_st_z:8
-# poke: 201:g_st_on:1
-# poke: 201:rv_seed:1
-# poke: 201:rv_seed+1:1
+# poke: 206:g_st_x:50
+# poke: 206:g_st_y:50
+# poke: 206:g_st_z:8
+# poke: 206:g_st_on:1
+# poke: 206:rv_seed:1
+# poke: 206:rv_seed+1:1
 # input: 60:SPACE 66: 281:RIGHT 721:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
@@ -769,7 +769,7 @@
 # expect peek: g_sec 1
 # expect peek: g_msg 88
 # scenario: idol
-# Room 14's jar, at (2, 5) (art/maze.py), the idol poked into it (seed
+# Room 14's jar, at (2, 1) (art/maze.py), the idol poked into it (seed
 # 1782's in room 4's now: any jar, mynos-4zav.73). Theseus put
 # east of it (larnakes west and north), against it: SPACE, the jar searched, the idol found (no
 # jump); the caduceus top left (the last frame).
@@ -780,7 +780,7 @@
 # poke: 30:g_start_room:14
 # poke: 250:g_idol_room:14
 # poke: 366:f_Hero_wx:48
-# poke: 366:f_Hero_wy:84
+# poke: 366:f_Hero_wy:20
 # poke: 366:f_Hero_look:2
 # poke: 366:f_Hero_shown:0
 # input: 60:SPACE 66: 386:SPACE 392:
@@ -788,8 +788,8 @@
 # expect peek: g_altar_room 80
 # expect peek: g_has_idol 1
 # scenario: offrow
-# The idol's jar (room 14, at 2, 5) searched with Theseus a little off its
-# row (wy 92: his middle 11 below the jar's, 15 east of it; against it,
+# The idol's jar (room 14, at 2, 1) searched with Theseus a little off its
+# row (wy 28: his middle 11 below the jar's, 15 east of it; against it,
 # facing west): SPACE, the jar searched, the idol found (the owner's: a
 # jar faced, not only one squarely in front).
 # frames: 400
@@ -799,7 +799,7 @@
 # poke: 30:g_start_room:14
 # poke: 250:g_idol_room:14
 # poke: 366:f_Hero_wx:48
-# poke: 366:f_Hero_wy:92
+# poke: 366:f_Hero_wy:28
 # poke: 366:f_Hero_look:2
 # poke: 366:f_Hero_shown:0
 # input: 60:SPACE 66: 386:SPACE 392:

@@ -2208,7 +2208,11 @@ proc furnish(r: u8, put: bool) bank 0:
                 qset(c, 0, COLUMN)
                 qset(c, 1, SHAFT)
                 qset(c, 2, CAPITAL)
-    # Hermes's altar: in sight, before the rest (seek: its place)
+    # Hermes's altar: in sight, before the rest (seek: its place). What is
+    # met (the altar, the larnakes, the bones, the jar), in a corner only
+    # with a way to it kept (reach, the owner's: one walled in); the
+    # columns, the spikes and the lamp anywhere
+    reach = true
     if r == altar_room:
         let c: u8 = free(shade | near)
         if c != 255:
@@ -2235,6 +2239,7 @@ proc furnish(r: u8, put: bool) bank 0:
                 top_y = QUART[c >> 2]
                 top_z = z
     # spikes and pits, up to two: in sight, by nothing solid
+    reach = false
     n = rand(4)
     if n > 0: n -= 1
     for i in 0 .. n:
@@ -2254,6 +2259,7 @@ proc furnish(r: u8, put: bool) bank 0:
     # a hero's bones on the floor in a room of three (in sight), a storage
     # jar and a lamp in one of four each (before nothing flat), in cells
     # off the cross still free
+    reach = true
     if rand(3) == 0:
         let c: u8 = free(shade | FROW)
         let b: u8 = SKELETON + rand(2)
@@ -2268,6 +2274,7 @@ proc furnish(r: u8, put: bool) bank 0:
             jar_x = QUART[c & 3]
             jar_y = QUART[c >> 2]
             if put: palace.set(jar_x, jar_y, 0, PITHOS)
+    reach = false
     if rand(4) == 0:
         let c: u8 = free(clear | shade)
         if c != 255 and put: qset(c, 0, LAMP)
@@ -2283,7 +2290,7 @@ proc furnish(r: u8, put: bool) bank 0:
 # (8), clear (16); solid, its own (32)
 # a thing on quarter c of the room (furnish's: QUART[c & 3] across,
 # QUART[c >> 2] down), at height z (its calls 10: bank 0 full)
-proc qset(c: u8, z: u8, t: u8) bank 0:
+proc qset(c: u8, z: u8, t: u8) bank 4:          # (bank 4: bank 0 full)
     palace.set(QUART[c & 3], QUART[c >> 2], z, t)
 
 proc marks(c: u8, k: u8) bank 0:
@@ -2342,12 +2349,111 @@ proc marks(c: u8, k: u8) bank 0:
 
 # a cell off the middle cross not taken yet, nor in m (its number in
 # QUART x QUART; 255: none)
+# (reach, the altar's and a jar's, the owner's: a corner quarter (0, 3, 12,
+# 15: its cell by two walls) only with a neighbour quarter free, across
+# (c ^ 1) or else down (c ^ 4), kept free (used): something to stand on
+# beside it; otherwise it could be walled in by columns and larnakes)
+var reach: bool = false
 proc free(m: u16) -> u8 bank 0:
-    let c: u8 = rand(16)
-    let t: u16 = used | m
-    for k in 0 .. 16:
-        if t & BIT16[c] == 0:
-            used = used | BIT16[c]
-            return c
-        c = (c + 1) & 15
-    return 255
+    # a quarter at random, rand(16), or the next free one (used | m); 255:
+    # none. In assembly: bank 0 full
+    asm:
+        call rt_rand
+        and 15
+        ld c,a
+        ld hl,({&used})
+        ld de,{m}
+        ld a,l
+        or e
+        ld l,a
+        ld a,h
+        or d
+        ld h,a                  ; (HL: t)
+        ld b,16
+        .k:
+        ld a,c
+        call .bt
+        jr nz,.nx
+        ld a,({&reach})
+        or a
+        jr z,.tk
+        ld a,c
+        and 3
+        jr z,.cx
+        cp 3
+        jr nz,.tk
+        .cx:
+        ld a,c
+        and 12
+        jr z,.cy
+        cp 12
+        jr nz,.tk
+        .cy:
+        push hl
+        ld hl,({&used})
+        ld a,c
+        xor 1
+        ld e,a
+        call .bt
+        jr z,.rs
+        ld a,c
+        xor 4
+        ld e,a
+        call .bt
+        jr z,.rs
+        pop hl
+        jr .nx
+        .rs:
+        pop hl
+        ld a,e                  ; (the neighbour kept free)
+        call .us
+        .tk:
+        ld a,c
+        call .us
+        ld a,c
+        ret
+        .nx:
+        ld a,c
+        inc a
+        and 15
+        ld c,a
+        djnz .k
+        ld a,255
+        ret
+        ; NZ if bit A of HL is set (HL kept)
+        .bt:
+        push hl
+        or a
+        jr z,.b1
+        .b0:
+        srl h
+        rr l
+        dec a
+        jr nz,.b0
+        .b1:
+        bit 0,l
+        pop hl
+        ret
+        ; used |= bit A
+        .us:
+        push hl
+        push bc
+        ld hl,1
+        or a
+        jr z,.u1
+        .u0:
+        add hl,hl
+        dec a
+        jr nz,.u0
+        .u1:
+        ld bc,({&used})
+        ld a,l
+        or c
+        ld l,a
+        ld a,h
+        or b
+        ld h,a
+        ld ({&used}),hl
+        pop bc
+        pop hl
+        ret
