@@ -36,6 +36,7 @@ let () =
   let win = Display.window ~display:d ~title:"Viewer" 200 100 in
   Gfx.fill win.Display.pixels 0 0 200 100 0xFF0000;
   Display.damage win;
+  Mynos.sleep 0.3;                       (* (a new window fades in where the display does it: 150 ms) *)
   Display.raw_keys win true;
   let v = Display.screen_open ~display:d ~input:true () in
   let c = Display.changes ~timeout:2. v in
@@ -162,6 +163,7 @@ let () =
        (Array.length b = 2 && b.(0).Gfx.stride mod 16 = 0 && b.(0).Gfx.stride >= 200);
      Gfx.fill b.(0) 0 0 200 100 0x0000FF;
      Display.show lw 0 ~x:0 ~y:0 ~w:200 ~h:100;
+     Mynos.sleep 0.3;                    (* (its fade-in) *)
      check "show: buffer 0 on the screen" (look 0x0000FF >= 200 * 100);
      Gfx.fill b.(1) 0 0 200 100 0x00FFFF;
      Display.show lw 1 ~x:0 ~y:0 ~w:200 ~h:100;
