@@ -580,6 +580,24 @@ buffer's `pixels`. Checked by tests/viewer from the screen (shown,
 scrolled, moved, blended, dropped) and on the Pis from the controller's
 own picture.
 
+**3, as built (2026-12-19).** `animate` (request 44): a window (layer 0:
+its content's place on the screen, as `move`'s) or one of its layers
+(its place in the window) goes to a place (flags 1) and/or an opacity
+from 0 to 255 (flags 2) in a number of milliseconds, eased; displayd's
+timer drives it every 10 ms while one runs, the program draws nothing,
+another for the same target replaces it from where it is. Where the
+controller has elements, the opacity is each element's alpha (a
+layer's times its window's; mixed with the pixels' own alpha) and a
+slide is new lists: no pixels drawn, a fade free. Elsewhere displayd
+composes a window less than opaque over a copy of what is under it and
+blends it back, and blends layers by their opacity. The desktop's own:
+a new window fades in over 150 ms where the controller does it, at no
+cost; elsewhere it appears at once, as before (an old PC would pay for
+each step). Checked by tests/viewer (a layer's opacity and slide, a
+window's opacity and slide) in QEMU and on a Pi 500 from the
+controller's own picture. Intel's planes, few and in a fixed order, need
+displayd to choose what gets them (mynos-pw9k).
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards
