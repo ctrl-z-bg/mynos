@@ -1047,13 +1047,22 @@
 # scenario: harder
 # Three wins (harder 12, poked): seed 1782's labyrinth with 24 crossroads
 # more, each between rooms one apart (no way shorter), his chamber deeper:
-# room 50 (no win: 81), as maze.py's Maze(1782, wins=3).
+# room 16, in the left half (no win: 83), as maze.py's Maze(1782, wins=3).
 # frames: 260
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_harder:12
 # input: 60:SPACE 66:
-# expect peek: g_lair 50
+# expect peek: g_lair 16
+# scenario: lairleft
+# His chamber by chance (the owner's, 2026-12-19): the left half, at least
+# as deep as the middle four's farthest: seed 1782's room 83 (column 3), as
+# maze.py's Maze(1782).
+# frames: 260
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# input: 60:SPACE 66:
+# expect peek: g_lair 83
 game "Knossos" for zx128 strings 0 loading "knossos/palace.png"
 
 use "duel"
