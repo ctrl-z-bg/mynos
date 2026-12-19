@@ -4642,6 +4642,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     if (k < 0 || k >= w->nbuf) { reply_error(ch, "show: no such buffer"); return; }
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
+    {
+      static int said;
+      if (said < 6) {
+        said++;
+        mynos_log("displayd: show: window %d (%dx%d) buffer %d, pitch %d, copy's %d, rect %d,%d %dx%d\n",
+                  w->id, w->w, w->h, k, w->ps, w->cs, x, y, dw, dh);
+      }
+    }
     if (!w->shown || !w->copy) {         /* (its first: as attach) */
       take_copy(w);
       w->shown = 1;
