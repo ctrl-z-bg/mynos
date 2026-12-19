@@ -110,6 +110,9 @@ static unsigned int commits;
 static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static int pending, started;
+/* the commits asked, and the asked ones the list given last (and the one
+   before it) shows (mynos-vpe1) */
+static unsigned int asked, built, built_before;
 
 static struct layer {
   int on;
@@ -145,8 +148,9 @@ static void hvs5_commit(void);
 static void hvs5_release(void);
 static int hvs5_capture(unsigned long phys, int pitch);
 static int hvs5_windows(const struct vl_window * ws, int n);
+static unsigned int hvs5_shown(unsigned int * n);
 static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture,
-                                   0, hvs5_windows };
+                                   0, hvs5_windows, hvs5_shown };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {
@@ -390,17 +394,20 @@ static int window_element(unsigned int at, int k)
   const struct vl_window * v = &wins[k];
   const unsigned int * e = &fw[screen_at];
   int x = v->x, y = v->y, w = v->w, h = v->h, n, i, dx, dy, dw, dh;
+  unsigned int ctl2;
   unsigned long a = v->phys;
   if (x < 0) { a += (unsigned long)(-x) * 4; w += x; x = 0; }
   if (y < 0) { a += (unsigned long)(-y) * (unsigned long)v->pitch; h += y; y = 0; }
   if (x + w > FW) w = FW - x;
   if (y + h > FH) h = FH - y;
   if (w <= 0 || h <= 0) return 0;
+  /* (opaque: the alpha fixed, 0xfff; else the pixels', as the screen's) */
+  ctl2 = v->opaque ? (e[2] & ~(0xfu << 28) & ~(0xfffu << 4)) | 1u << 30 | 0xfffu << 4 : e[2];
   dx = el_x + (int)((long long)x * el_w / FW); dy = el_y + (int)((long long)y * el_h / FH);
   dw = el_x + (int)((long long)(x + w) * el_w / FW) - dx; dh = el_y + (int)((long long)(y + h) * el_h / FH) - dy;
   if (e[0] & CTL0_UNITY) {
     dl_wr(at + 1, (e[1] & ~0x0fff3fffu) | (unsigned)dy << 16 | (unsigned)dx);
-    dl_wr(at + 2, e[2]);
+    dl_wr(at + 2, ctl2);
     dl_wr(at + 3, (unsigned)h << 16 | (unsigned)w);
     dl_wr(at + 4, 0xc0c0c0c0);
     dl_wr(at + 5, BUS(a));
@@ -419,6 +426,7 @@ static int window_element(unsigned int at, int k)
   dl_wr(at + 7, 0xc0c0c0c0);
   dl_wr(at + 8, (e[8] & ~0xffffu) | ((unsigned)v->pitch & 0xffff));
   dl_wr(at + 9, win_lbm[k]);
+  dl_wr(at + 2, ctl2);
   dl_wr(at, e[0]);
   return n;
 }
@@ -476,6 +484,7 @@ static void put_list(void)
   __asm__ volatile ("dsb sy" : : : "memory");
   wr(R_LIST(chan), next);
   shown ^= 1;
+  built_before = built; built = asked;
   if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + nfw + 1 - next);
   commits++;
 }
@@ -594,9 +603,23 @@ static void hvs5_commit(void)
     pthread_t t;
     started = pthread_create(&t, NULL, lister, NULL) == 0;
   }
+  asked++;
   pending = 1;
   pthread_cond_signal(&wake);
   pthread_mutex_unlock(&mx);
+}
+
+/* the latest commit whose list the HVS shows: the one given last once
+   it took it, else the one before (with the firmware's back: all) */
+static unsigned int hvs5_shown(unsigned int * n)
+{
+  unsigned int r, dl;
+  pthread_mutex_lock(&mx);
+  dl = rd(R_LACT(chan)) & 0xfff;
+  r = !ready || dl == firmware_list ? asked : dl == lists[shown] ? built : built_before;
+  *n = asked;
+  pthread_mutex_unlock(&mx);
+  return r;
 }
 
 static void hvs5_release(void)

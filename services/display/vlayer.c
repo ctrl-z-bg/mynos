@@ -36,6 +36,15 @@ unsigned int vl_hole(void) { return in_use ? in_use->hole : 0; }
 
 int vl_has_windows(void) { return in_use && in_use->windows; }
 
+int vl_has_shown(void) { return in_use && in_use->shown; }
+
+unsigned int vl_shown(unsigned int * asked)
+{
+  if (in_use && in_use->shown) return in_use->shown(asked);
+  *asked = 0;
+  return 0;
+}
+
 int vl_windows(const struct vl_window * ws, int n)
 {
   return in_use && in_use->windows ? in_use->windows(ws, n) : -1;

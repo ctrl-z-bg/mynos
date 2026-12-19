@@ -685,6 +685,12 @@ struct window {
   unsigned int * buf[2];
   unsigned long buf_phys[2];
   int buf_blk[2], nbuf, bufp, buf_shown;
+  /* the shown buffer the controller's element itself (no copy: celem),
+     and a show's answer held until the controller shows it (show_ch, the
+     commit show_seq; at the latest at show_until) */
+  int celem, celem_try, show_ch;
+  unsigned int show_seq;
+  long show_until;
 };
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
@@ -1547,11 +1553,16 @@ static int desk_ready(void)
    desktop, each window; with a window on the whole screen, only its
    video's place. Told when they changed. 1 if told; 2 if refused (then
    displayd composes everything again this session); 0 */
-static int windows_sync(void)
+/* the elements' list into ws: its length (-1: too many; -2: no DMA
+   memory); planes, the windows' elements. content: a window showing a
+   buffer of displayd's gets it as an element of its own over its frame's
+   (opaque, unscaled; as many as there is room for, the lowest windows
+   first): celem_try */
+static int windows_list(struct vl_window * ws, int full, int content, int * planes)
 {
-  struct vl_window ws[VL_WINDOWS];
-  int n = 0, i, planes = 0, full = !emode();
-  if (!wplanes) return 0;
+  int n = 0, i, left = 0;
+  for (i = 0; i < norder; i++) left += win[order[i]].used && win[order[i]].shown;
+  *planes = 0;
   if (!full) {
     memset(&ws[0], 0, sizeof ws[0]);
     ws[0].phys = dbuf_phys; ws[0].pitch = dbuf_s * 4; ws[0].w = W; ws[0].h = H; ws[0].video = -1;
@@ -1560,26 +1571,62 @@ static int windows_sync(void)
   for (i = 0; i < norder; i++) {
     struct window * w = &win[order[i]];
     if (!w->used || !w->shown) continue;
+    w->celem_try = 0;
+    left--;
     if (full && w != &win[fullscreen]) continue;
-    if (n == VL_WINDOWS) { n = -1; break; }
+    if (n == VL_WINDOWS) return -1;
     memset(&ws[n], 0, sizeof ws[n]);
     ws[n].video = w->video;
     if (!full) {
-      if (eb_ready(w) < 0) { n = -2; break; }
+      if (eb_ready(w) < 0) return -2;
       ws[n].phys = w->eb_phys; ws[n].pitch = w->eb_s * 4;
       ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TITLE - 1;
-      planes++;
+      (*planes)++;
+      if (content && w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown] && ZK(w) == 1 &&
+          !(closing >= 0 && w == &win[closing]) && n + 1 + left < VL_WINDOWS) {
+        ws[n].video = -1;                /* (its video over its content) */
+        n++;
+        memset(&ws[n], 0, sizeof ws[n]);
+        ws[n].phys = w->buf_phys[w->buf_shown]; ws[n].pitch = w->bufp * 4;
+        ws[n].w = w->w; ws[n].h = w->h; ws[n].x = w->x; ws[n].y = w->y;
+        ws[n].video = w->video; ws[n].opaque = 1;
+        w->celem_try = 1;
+      }
     }
     n++;
   }
-  if (n >= 0 && n == nwins_told && !memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) return 0;
-  if (n < 0 || vl_windows(ws, n) < 0) {
+  return n;
+}
+
+static int windows_sync(void)
+{
+  struct vl_window ws[VL_WINDOWS];
+  int n, i, planes = 0, full = !emode(), content = !full && vl_has_shown(), refused = 0, told = 0;
+  if (!wplanes) return 0;
+  n = windows_list(ws, full, content, &planes);
+  if (n < 0 || n != nwins_told || memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) {
+    refused = n < 0 || vl_windows(ws, n) < 0;
+    if (refused && content && n != -2) {  /* (no room for the contents: the frames' copies show them) */
+      n = windows_list(ws, full, 0, &planes);
+      refused = n < 0 || vl_windows(ws, n) < 0;
+    }
+    told = !refused;
+  }
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    int now = !refused && w->used && w->shown && w->celem_try;
+    if (w->celem && !now && w->used && w->eb && emode())   /* (its content in its frame's again) */
+      eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
+    w->celem = now;
+  }
+  if (refused) {
     mynos_log("displayd: windows as the controller's elements: %s; composed by displayd from now on\n",
               n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them");
     wplanes = 0; nplanes = 0; nwins_told = -1;
     vl_windows(NULL, 0);
     return 2;
   }
+  if (!told) return 0;
   if (nwins_told < 0 && planes) mynos_log("displayd: the desktop and windows shown as the display controller's elements\n");
   memcpy(wins_told, ws, (size_t)n * sizeof ws[0]);
   nwins_told = n;
@@ -1904,11 +1951,63 @@ static void eb_free(struct window * w)
   w->eb = NULL; w->eb_blk = -1; w->eb_phys = 0; w->eb_sig = 0;
 }
 
+/* shows not answered yet (their windows' show_ch), answered by
+   shows_thread once the controller shows them */
+static int shows_out;
+static pthread_cond_t shows_wake = PTHREAD_COND_INITIALIZER;
+static void reply_unit(int ch);
+
+/* the shows the controller now shows answered (all: every one) */
+static void shows_answer(int all)
+{
+  unsigned int asked, now = vl_shown(&asked);
+  long t = now_ms();
+  int i;
+  for (i = 0; i < MAXWIN && shows_out > 0; i++) {
+    struct window * w = &win[i];
+    if (!w->used || w->show_ch < 0) continue;
+    if (all || (int)(now - w->show_seq) >= 0 || t >= w->show_until) {
+      reply_unit(w->show_ch);
+      w->show_ch = -1;
+      shows_out--;
+    }
+  }
+}
+
+static void * shows_thread(void * arg)
+{
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  for (;;) {
+    while (shows_out <= 0) pthread_cond_wait(&shows_wake, &lock);
+    pthread_mutex_unlock(&lock);
+    mynos_sleep(1000);
+    pthread_mutex_lock(&lock);
+    shows_answer(0);
+  }
+  return NULL;
+}
+
+/* memory the controller reads, written through the caches: written back
+   (a program's buffer, cached: mynos-vpe1) */
+static void dcache_clean(const void * p, size_t n)
+{
+#ifdef __aarch64__
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + n;
+  for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
+  __asm__ volatile ("dsb sy" : : : "memory");
+#else
+  (void)p; (void)n;
+#endif
+}
+
 /* the buffers displayd gave the window let go (its pixels then its copy's
    until the program shows or attaches others) */
 static void buffers_free(struct window * w)
 {
   int k;
+  if (w->show_ch >= 0) { reply_unit(w->show_ch); w->show_ch = -1; shows_out--; }
+  w->celem = 0;
   for (k = 0; k < w->nbuf; k++) {
     if (w->pix == w->buf[k]) { w->pix = NULL; w->ps = w->w; }
     dma_put(w->buf_blk[k]);
@@ -3923,6 +4022,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->copy_blk = -1;
     w->eb_blk = -1;
     w->buf_blk[0] = w->buf_blk[1] = -1;
+    w->show_ch = -1;
     w->owner = caller;
     w->w = ww; w->h = hh;
     /* a cascade from the top left */
@@ -4649,17 +4749,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     if (k < 0 || k >= w->nbuf) { reply_error(ch, "show: no such buffer"); return; }
+    if (w->show_ch >= 0) { reply_error(ch, "show: the one before not answered yet"); return; }
+    /* read where it is from now on: no copy of displayd's (the other
+       buffer the program's) */
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
-    {
-      static int said;
-      if (said < 6) {
-        said++;
-        mynos_log("displayd: show: window %d (%dx%d) buffer %d, pitch %d, copy's %d, rect %d,%d %dx%d\n",
-                  w->id, w->w, w->h, k, w->ps, w->cs, x, y, dw, dh);
-      }
-    }
-    if (!w->shown || !w->copy) {         /* (its first: as attach) */
-      take_copy(w);
+    if (w->copy) copy_free(w);
+    if (vl_has_shown()) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    if (!w->shown) {                     /* (its first: as attach) */
       w->shown = 1;
       BAR_CHANGED();
       if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
@@ -4667,15 +4763,26 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       compose_window(w);
       break;
     }
-    /* the changed rectangle into displayd's copy; then the answer: the
-       other buffer is no longer read */
-    copy_rect(w, x, y, dw, dh);
-    reply_unit(ch);
     if (emode() && w->eb && w->eb_sig) {
       int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
-      eb_draw(w, ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz, 0);
+      video_sync();                      /* (its content's element: this buffer) */
+      if (w->celem) {
+        /* the answer once the controller shows it: until then it reads
+           the other one */
+        unsigned int asked;
+        vl_shown(&asked);
+        w->show_ch = ch; w->show_seq = asked; w->show_until = now_ms() + 100;
+        shows_out++;
+        pthread_cond_signal(&shows_wake);
+      } else {
+        reply_unit(ch);
+        eb_draw(w, ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz, 0);
+      }
       viewers_damage(ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz);
-    } else compose_content(w, x, y, dw, dh);
+    } else {
+      reply_unit(ch);                    /* (the other buffer no longer read) */
+      compose_content(w, x, y, dw, dh);
+    }
     break;
   }
   case 36:                                         /* screen_on */
@@ -4802,6 +4909,7 @@ int main(void)
   pthread_create(&t, NULL, pointer_service, NULL);   /* a USB mouse's (usbd) */
 
   pthread_create(&t, NULL, timer_thread, NULL);
+  pthread_create(&t, NULL, shows_thread, NULL);
   pthread_create(&t, NULL, net_thread, NULL);       /* the network's icon */
 
   port = mynos_registryRegister(SERVICE);
