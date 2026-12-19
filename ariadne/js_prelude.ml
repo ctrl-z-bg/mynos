@@ -228,7 +228,43 @@ let source = {js|
   // the engine's eval and Function, for the prelude's own use (a page's
   // Content Security Policy may take the page's away)
   const realEval = globalThis.eval, RealFunction = Function;
-  const raw = globalThis[$dom];
+  const rawDom = globalThis[$dom];
+  // reads kept across runs (mynos-3a9g.123): Ariadne gives each run its
+  // epoch (__run, __epoch), a number that changes with anything a read may
+  // answer differently after (any page's tree, a restyle, a layout, a
+  // scroll, the focus, the hover, a field's value; every run while an
+  // animation goes on). A read's answer is kept while the epoch is the same
+  // and no call that may change anything was made since; any other call
+  // forgets them all. Kept on the clock, which a page's realms share (a
+  // frame's script reads its parent's tree). Gmail's To: ~3,200 of a
+  // letter's ~5,500 calls were reads asked again, their answer the same
+  const rcReads = new Set(["body", "documentElement", "head", "ownerDocument", "parent", "root", "children", "next",
+    "prev", "computed", "box", "boxes", "viewport", "pageHeight", "offsetParent", "getAttr", "getAttrNS", "attrNames",
+    "query", "queryAll", "closest", "matches", "byTag", "byClass", "byId", "shadowRootOf", "scrollInfo"]);
+  // (calls that change nothing a read answers: they forget nothing)
+  const rcNeutral = new Set(["fetchPoll", "cookie", "resourceTiming", "layoutStamp", "imageState", "docInfo",
+    "namedProps", "node", "ioRects", "frameViews"]);
+  const rcState = () => clock.rc || (clock.rc = { m: new Map(), ep: -1, check: false });
+  const raw = (op, ...a) => {
+    const st = clock.rc;
+    if (st !== undefined) {
+      if (rcReads.has(op)) {
+        const k = op + "\u0001" + a.map(String).join("\u0001");
+        const v = st.m.get(k);
+        if (v !== undefined) {
+          if (!st.check) return v.slice();
+          const r = rawDom(op, ...a);
+          if (r.join("\u0001") !== v.join("\u0001")) { try { rawDom("xRcBad", a[0], op); } catch (e) {} }
+          return r;
+        }
+        const r = rawDom(op, ...a);
+        st.m.set(k, r.slice());
+        return r;
+      }
+      if (!rcNeutral.has(op) && st.m.size) st.m.clear();
+    }
+    return rawDom(op, ...a);
+  };
   // the page's session first; the DOM's errors thrown as the DOMExceptions
   // they are ("DOMException:Name:message", or "Name: message")
   const exceptionNames = new Set(["IndexSizeError", "HierarchyRequestError", "WrongDocumentError", "InvalidCharacterError",
@@ -487,6 +523,12 @@ let source = {js|
   // onsubmit with it, is the same object to both: the HTML Standard's
   // similar-origin window agent, as browsers have it)
   const g = globalThis;
+  // a run's epoch (Ariadne's, at its start), then its entry; a script's
+  // run gets it before (__epoch)
+  const rcEpoch = ep => { const st = rcState(); if (st.ep !== ep) { st.m.clear(); st.ep = ep; } };
+  g[privateName("__run")] = function (ep, name, ...args) { rcEpoch(ep); return g[privateName(name)](...args); };
+  g[privateName("__epoch")] = function (ep) { rcEpoch(ep); };
+  g[privateName("__rcCheck")] = function () { rcState().check = true; };
   // (another realm's Map: not an instance of this realm's)
   const objects = Object.prototype.toString.call(g[$sharedObjects]) === "[object Map]" ? g[$sharedObjects] : new Map();
   Object.defineProperty(g, $sharedObjects, { value: objects, configurable: true, writable: true, enumerable: false });

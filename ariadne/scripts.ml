@@ -114,6 +114,9 @@ let service = lazy (
   let name = Printf.sprintf "ariadne-dom.%d" (Mynos.getpid ()) in
   let handler = { S.handle = fun (type a) _caller (r : a request) : a ->
       match r with
+      | Call ("xRcBad", _ :: what :: _) ->
+        (* (ARIADNE_X_RCHECK: a kept read's answer differed from the tree's) *)
+        Mynos.log (Printf.sprintf "ariadne: a kept read differed: %s\n" what); []
       | Call (op, sid :: args) ->
         (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
          (* (the trees: each call takes them, the script that makes it
@@ -440,6 +443,7 @@ type report = { ran : int; failed : int; console : string; ms : float; changed :
 (* a page's scripts, kept while it is shown: their context, its tree *)
 type session = {
   mutable cx : Js.context;
+  mutable rc_on : bool;                   (* the prelude there: runs get the epoch (run_epoch) *)
   dom : Dom_api.t;
   sid : int;
   mutable pending : int;                   (* timers waiting *)
@@ -1154,6 +1158,42 @@ let near_error text =
     else find (i + 1) in
   find 0
 
+(* the sessions alive, by id (BroadcastChannel's messages go to every other
+   of the same origin) *)
+let live : (int, session) Hashtbl.t = Hashtbl.create 8
+
+(* the epoch a run starts at: a number that changes with anything a read
+   of the page's tree, styles or layout may answer differently after
+   (any page's tree, a restyle, a layout, a scroll, a view's size, the
+   pictures and fonts in, the focus, the hover, a field's value), and at
+   every run while an animation goes on. The prelude keeps its reads'
+   answers while it is the same and the run makes no change (mynos-3a9g.123:
+   Gmail's To asks the same ~3,200 reads a letter, unchanged) *)
+let epoch_anim = Atomic.make 0
+(* one more at each of the window's events (a key, the pointer, the wheel,
+   the window's size) and each scroll Ariadne sets (Ariadne's set_scroll):
+   the hover, the focus, a field typed in, a box scrolled, the zoom *)
+let input_epoch = Atomic.make 0
+let run_epoch () =
+  let h = ref (Atomic.get Style.restyles * 7919 + Atomic.get Layout.layouts) in
+  let mix x = h := (!h * 1000003) lxor x in
+  mix (Atomic.get input_epoch); mix (Atomic.get Treebuilder.document_insertions);
+  let anim = ref false in
+  Mutex.protect lock (fun () ->
+      Hashtbl.iter (fun sid s ->
+          mix sid; mix s.dom.Dom_api.version; mix (s.fresh ());
+          let x, y = s.scroll and w, ht = s.view in mix x; mix y; mix w; mix ht;
+          if not !anim && Style.running_animations s.dom.Dom_api.doc <> [] then anim := true) live);
+  Hashtbl.iter (fun k (n : Dom.node) -> mix k; mix n.id) Nodes.focused;
+  List.iter (fun (k, (n : Dom.node)) -> mix k; mix n.id) (Atomic.get Nodes.hovered);
+  mix (Hashtbl.length Nodes.dirty_value); mix (Hashtbl.length Nodes.dirty_checked);
+  mix (Hashtbl.length Nodes.dirty_selected); mix (Hashtbl.length Nodes.field_text); mix !Nodes.chosen_gen;
+  mix (Hashtbl.length Nodes.popover_open); mix (Hashtbl.length Nodes.dialog_modal); mix (Hashtbl.length Nodes.fullscreen);
+  mix (!Nodes.visited_gen ());
+  if !anim then mix (Atomic.fetch_and_add epoch_anim 1);
+  !h land max_int
+let x_rcheck = Sys.getenv_opt "ARIADNE_X_RCHECK" <> None
+
 (* [entry]: the prelude's entry of that name called (Js.run), [code] its
    arguments' array; else [code] run as a script *)
 let eval ?entry s ~name code =
@@ -1167,7 +1207,17 @@ let eval ?entry s ~name code =
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
   (* (the trees let go while it runs, if this thread holds them: its calls
      to the DOM take them, and other tabs' scripts' calls meanwhile) *)
-  let run () = match entry with Some e -> Js.run s.cx e code | None -> Js.eval ~name s.cx code in
+  let ep = if s.rc_on && not s.closed then Some (with_dom run_epoch) else None in
+  let run () = match entry, ep with
+    | Some e, Some ep ->
+      (* (through __run: the epoch, then the entry with its arguments) *)
+      let inner = String.trim code in
+      let inner = if String.length inner >= 2 then String.trim (String.sub inner 1 (String.length inner - 2)) else "" in
+      Js.run s.cx "__run" (Printf.sprintf "[%d, %S%s]" ep e (if inner = "" then "" else ", " ^ inner))
+    | Some e, None -> Js.run s.cx e code
+    | None, ep ->
+      Option.iter (fun ep -> ignore (Js.run s.cx "__epoch" (Printf.sprintf "[%d]" ep))) ep;
+      Js.eval ~name s.cx code in
   let run () = if holds_dom () then (unlock_dom (); Fun.protect run ~finally:lock_dom) else run () in
   match run () with
   | r ->
@@ -1184,6 +1234,12 @@ let eval ?entry s ~name code =
                     Printf.sprintf "%s %d (%.0f ms)" op n (d *. 1000.)))))
     end;
     Buffer.add_string s.out r.Js.console;
+    (* (the prelude in: from now on each run gets the epoch; checked, with
+       ARIADNE_X_RCHECK: each kept answer asked again and compared) *)
+    if name = "prelude.js" && r.Js.ok then begin
+      s.rc_on <- true;
+      if x_rcheck then ignore (Js.run s.cx "__rcCheck" "[]")
+    end;
     (* what the scripts printed, in the trace too (ARIADNE_DEBUG); not a
        page's left already (its last timers' "no such page"); 20 lines a
        run, 500 with ARIADNE_DEBUG (a busy page's tasks print more) *)
@@ -1231,10 +1287,6 @@ let js_string s =
   go 0;
   Buffer.add_char b '"';
   Buffer.contents b
-
-(* the sessions alive, by id (BroadcastChannel's messages go to every other
-   of the same origin) *)
-let live : (int, session) Hashtbl.t = Hashtbl.create 8
 
 (* its timers pending (its page loop runs them while there are some); and
    those of the other windows of its agent (the HTML Standard's
@@ -1727,7 +1779,9 @@ let prelude_texts () = [ Js_prelude.url_polyfill; Js_prelude.source; Js_webaudio
 let set_realm_cx (cx : Js.context) sid id =
   match Option.bind (int_of_string_opt sid) (fun i -> Mutex.protect lock (fun () -> Hashtbl.find_opt live i)),
         int_of_string_opt id with
-  | Some s, Some id -> s.cx <- { s.cx with Js.id }; s.ready <- true
+  (* (its prelude ran before the parent's script told it: its runs get the
+     epoch, as the parent's, whose kept reads it shares) *)
+  | Some s, Some id -> s.cx <- { s.cx with Js.id }; s.ready <- true; s.rc_on <- true
   (* (closed meanwhile: nobody else knows the context; mynos-lqqb) *)
   | None, Some id -> destroy_later { cx with Js.id }
   | _ -> ()
@@ -1754,7 +1808,7 @@ let realm_session ~(parent : session) ~url ~width ~height doc =
     (Layout.layout ~width ~height styles doc, styles) in
   (* no context until the parent's script tells it: -1, never destroyed *)
   let s = { cx = { parent.cx with Js.id = -1 }; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = parent.log; out = Buffer.create 64; layout; laid = None; laid_scrolled = None; run_start = 0.; resample = ignore;
-            scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+            scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false; rc_on = false;
             workers = Hashtbl.create 1; owner = None; origin = parent.origin; tab = parent.tab; realm_of = parent.cx.Js.id; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
   t.geometry <- geometry_of s;
   t.layout_stamp <- (fun () -> let x, y = s.scroll in Printf.sprintf "%d %d %d %d" t.version (s.fresh ()) x y);
@@ -1801,7 +1855,7 @@ let rec spawn_worker owner url code =
                                      Option.iter (Hashtbl.replace progresses !next_sid) ah.progress; !next_sid) in
         let cx = Js.create ~js ~dom:(Lazy.force service) () in
         let w = { cx; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log = owner.log; out = Buffer.create 64; layout = owner.layout;
-                  laid = None; laid_scrolled = None; run_start = 0.; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false;
+                  laid = None; laid_scrolled = None; run_start = 0.; resample = ignore; scroll = (0, 0); view = (0, 0); want_scroll = None; scroll_moved = false; shown = true; closed = false; rc_on = false;
                   workers = Hashtbl.create 1; owner = Some (owner, id); origin = origin url; tab = owner.tab; realm_of = -1; posted = []; asyncs = []; styles = None; fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = true } in
         t.start_worker <- spawn_worker w;
         t.end_worker <- end_worker w;
@@ -1998,7 +2052,7 @@ let run ?progress ?(framed = false) ?(tab = 0) ?parent ?(agent = fun _ -> None) 
         (page, styles) in
       let s = { cx; dom = t; sid; pending = 0; next_due = infinity; waker = None; asleep = neg_infinity; log; out = Buffer.create 256; layout; laid = None; laid_scrolled = None;
                 run_start = 0.; resample = (fun _ -> resampled := true);
-                scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false;
+                scroll = (0, 0); view = (width, height); want_scroll = None; scroll_moved = false; shown = false; closed = false; rc_on = false;
                 workers = Hashtbl.create 2; owner = None; origin = my_origin; tab; realm_of; posted = []; asyncs = []; styles = Some restyle;
                 fresh = (fun () -> 0); laid_fresh = 0; laid_ins = -1; ready = false } in
       self := Some s;

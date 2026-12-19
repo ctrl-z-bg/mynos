@@ -3103,6 +3103,7 @@ let () = Style.clock := Unix.gettimeofday
    changed). One that snaps (CSS Scroll Snap) ends at a snap position: the
    nearest; [toward]: meant that way (the wheel, scrollBy), the next one there *)
 let set_scroll ?(toward = false) l (n : Dom.node) x y =
+  Atomic.incr Scripts.input_epoch;
   (* (the window's last layout; while loading, the scripts' own) *)
   let page = match l.last, l.js with
     | Some p, _ -> Some p
@@ -3464,6 +3465,7 @@ let window_events () =
       let rec wait () =
         match Mutex.protect event_lock (fun () -> let r = !got_event in got_event := None; r) with
         | Some (Ok e) ->
+          Atomic.incr Scripts.input_epoch;
           (match e with Display.Mouse _ | Key _ | Key_up _ | Wheel _ -> last_input := now () | _ -> ());
           e
         | Some (Error e) -> raise e
