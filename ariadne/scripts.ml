@@ -753,6 +753,30 @@ let geometry_of s : Dom_api.geometry =
     | None -> ""
     | Some st ->
       let w_ = lazy (match box n with Some r -> r.rw | None -> 0) in
+      (* its containing block's content box, x and width: its parent's (a
+         pseudo-element's, its element's), for the margins and paddings *)
+      let parent_content = lazy (
+        match (if pseudo <> None then Some n else Nodes.parent_element n) with
+        | None -> None
+        | Some p ->
+          let _, _, styles = laid_out s in
+          let pbox = let _, idx, _ = laid_out s in Layout.element_box ~laid:true idx p in
+          (match pbox, Style.get styles p with
+           | Some r, Some pst ->
+             let bw k = int_of_float (Style.border pst k) and pad k = Layout.px pst.Style.padding.(k) ~of_:r.rw in
+             Some (r.rx + bw 3 + pad 3, max 0 (r.rw - bw 1 - bw 3 - pad 1 - pad 3), pst.Style.display)
+           | _ -> None)) in
+      let cb_w = lazy (match Lazy.force parent_content with Some (_, w, _) -> w | None -> Lazy.force w_) in
+      let auto_margin (r : Layout.rect) p =
+        let side = String.sub p 7 (String.length p - 7) in
+        let inline_level = match st.display with
+          | Style.Inline | Inline_block | Inline_flex | Inline_grid -> true | _ -> false in
+        let out_of_flow = st.position = Style.Absolute || st.position = Style.Fixed || st.float_ <> "none" in
+        if inline_level || out_of_flow || (side <> "left" && side <> "right") then 0
+        else match Lazy.force parent_content with
+          | Some (cx, cw, (Style.Block | List_item | Inline_block | Table_cell | Table_caption)) ->
+            if side = "left" then r.rx - cx else cx + cw - (r.rx + r.rw)
+          | _ -> 0 in
       let side i = [| "top"; "right"; "bottom"; "left" |].(i) in
       let find a name = let rec go i = if i = 4 then None else if name = side i then Some a.(i) else go (i + 1) in go 0 in
       match prop with
@@ -818,10 +842,31 @@ let geometry_of s : Dom_api.geometry =
         (match box n with
          | Some r -> px (float (if prop = "width" then r.rw else r.rh))
          | None -> "auto")
+      (* CSSOM's resolved value of the margins and paddings: a rendered
+         box's used value, a percentage of its containing block's width
+         (its parent's content box; it was of its own width), an auto
+         margin as laid out: a block-level box's in normal flow, the room
+         between it and its parent's content edge; an inline-level box's,
+         a float's, a block's top and bottom, 0 (CSS 2 10.3, 10.6). It was
+         "auto": Gmail's formatting bar summed parseFloat of its margins,
+         NaN, and kept all its buttons in a Compose too narrow for them,
+         past its edge (mynos-6v9s). Flex and grid items, absolutely
+         positioned boxes: 0 (their auto margins as laid out not yet). A
+         box not rendered (display: none): the computed value, auto or a
+         percentage kept (a length is its own used value: no layout for it) *)
       | p when String.length p > 7 && String.sub p 0 7 = "margin-" ->
-        (match find st.margin (String.sub p 7 (String.length p - 7)) with Some l -> len l ~of_:w_ | None -> "")
+        (match find st.margin (String.sub p 7 (String.length p - 7)) with
+         | Some (Style.Len (q, 0.)) -> px q
+         | Some l when pseudo = None && box n = None -> computed_len l
+         | Some (Style.Len _ as l) -> len l ~of_:cb_w
+         | Some Style.Auto -> (match box n with None -> "0px" | Some r -> px (float (auto_margin r p)))
+         | None -> "")
       | p when String.length p > 8 && String.sub p 0 8 = "padding-" ->
-        (match find st.padding (String.sub p 8 (String.length p - 8)) with Some l -> len l ~of_:w_ | None -> "")
+        (match find st.padding (String.sub p 8 (String.length p - 8)) with
+         | Some (Style.Len (q, 0.)) -> px q
+         | Some l when pseudo = None && box n = None -> computed_len l
+         | Some l -> len l ~of_:cb_w
+         | None -> "")
       (* a border's width: 0 when its style is none or hidden (CSS
          Backgrounds 3); border-width, the four sides as CSSOM writes them
          (it was a String.sub of a negative length) *)
