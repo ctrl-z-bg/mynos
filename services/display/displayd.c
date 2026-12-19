@@ -4221,8 +4221,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->msg = m;
     buffers_free(w);
     w->pix = (unsigned int *)m->start;
-    w->ps = w->w;
     w->w = ww; w->h = hh;
+    w->ps = w->w;                        /* (its rows: the new width's) */
     take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
     if (full) { w->x = 0; w->y = 0; }
