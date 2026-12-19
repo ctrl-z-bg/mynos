@@ -1828,6 +1828,18 @@ static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
       unsigned int * d = t + (size_t)(row - y) * fw - x;
       for (col = x0; col < x1; col++) if (e[col] >> 24) d[col] = e[col];
     }
+    /* (its content its own element: the buffer shown, opaque, over the
+       frame's; a video's holes kept) */
+    if (w->celem && w->pix) {
+      x0 = w->x > x ? w->x : x; y0 = w->y > y ? w->y : y;
+      x1 = w->x + w->w < x + fw ? w->x + w->w : x + fw;
+      y1 = w->y + w->h < y + fh ? w->y + w->h : y + fh;
+      for (row = y0; row < y1; row++) {
+        const unsigned int * c = w->pix + (size_t)(row - w->y) * w->ps - w->x;
+        unsigned int * d = t + (size_t)(row - y) * fw - x;
+        for (col = x0; col < x1; col++) if (d[col] != HOLE) d[col] = c[col] | 0xFF000000u;
+      }
+    }
   }
   for (row = 0; row < fh; row++)
     for (col = 0; col < fw; col++) {
