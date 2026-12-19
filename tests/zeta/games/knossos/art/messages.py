@@ -122,6 +122,7 @@ MSGS = [
     # the pool's first section under water: the way out (the owner's words)
     ('M_UNDER', [['EXPLORE, OR SWIM UPWARDS', 'HERE TO GET OUT']]),
     ('M_LIFE', [['ATHENA IS PLEASED.', 'FOR LIVES SPARED, SHE GRANTS YOU ONE']]),
+    ('M_SEA', [['THE SEA GOD TAKES THE RING.', 'HIS MAP SHOWS WHERE THEY WAIT']]),
 ]
 
 def lay(parts):

@@ -83,7 +83,7 @@ class Game:
             if r in m.captives[:2] and not self.crown: self.crown = True; s['the crown'] = 1
             if self.way == 'map':
                 for t in self.sights():
-                    if m.apart(r, t[1]) <= NEAR: self.know.add(t)
+                    if t[1] != 255 and abs((r & 15) - (t[1] & 15)) <= NEAR and abs((r >> 4) - (t[1] >> 4)) <= NEAR: self.know.add(t)   # (2 across and 2 down, the game's)
         for k in list(self.shut):
             if m.lever[k] == r:
                 self.shut.discard(k); s['a lever (or the dance)'] += 1

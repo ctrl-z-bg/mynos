@@ -515,8 +515,8 @@
 # expect peek: g_sec 1
 # scenario: seaaltar
 # The pool room's altar, in its far corner: Theseus beside it with the
-# ring (poked), SPACE: the ring set on it, Poseidon's map (the captives'
-# rooms).
+# ring (poked), SPACE: the ring set on it, "THE SEA GOD TAKES THE RING.
+# HIS MAP SHOWS WHERE THEY WAIT" (M_SEA, 91): the captives on his map.
 # frames: 380
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -528,7 +528,7 @@
 # poke: 330:g_has_ring:1
 # input: 60:SPACE 66: 350:SPACE 356:
 # expect peek: g_ring_set 1
-# expect scene: Poseidon
+# expect peek: g_msg 91
 # scenario: tablet
 # Room 110 (seed 1782's, the Minotaur in 35): the scribe's clay tablet in
 # its middle (mynos-4zav.71); Theseus walks onto it: taken, "A SCRIBE'S
@@ -592,6 +592,22 @@
 # expect peek: g_msg 83
 # expect peek: g_threaded 1
 # expect no peek: g_spool 56
+# scenario: telling
+# Room 109 (seed 1782's): a youth freed (captive 7) tells what lies within
+# 2 rooms across and 2 down (mynos-4zav.73): the tablet (110), the sword's
+# bones (92), Hecate's lamp (125), marked on his map (mark_r bit 0); SPACE
+# held standing: his map.
+# frames: 520
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:109
+# input: 60:SPACE 66: 290:UP 340: 410:SPACE 416: 470:SPACE
+# expect peek: g_cap_freed 128
+# expect peek: g_mark_r+110 1
+# expect peek: g_mark_r+92 1
+# expect peek: g_mark_r+125 1
+# expect scene: Daedalus
 # scenario: standjump
 # Room 21, Theseus standing still: SPACE tapped (280 to 286), the jump as
 # it is let go (the owner's: walking, as it is pressed).
@@ -998,7 +1014,8 @@ const SC_TILE = 184                         # (their first: at 184)
 # their cells' colours only, PL_CYAN and PL_REDS)
 tiles plan_a = txt "knossos/plan_a.txt" palette {'.': light_red, 'C': cyan} block 16 at 184
 tiles plan_b = txt "knossos/plan_b.txt" palette {'.': cyan, 'K': black, 'R': light_red} block 16 at 188
-tiles swordmap = txt "knossos/swordmap.txt" palette {'.': cyan, 'R': light_red} block 16 at 220   # (Poseidon's map: the sword's bones, the owner's)
+# (knossos/swordmap.txt, the owner's sword's bones for Poseidon's map: the
+# map's marks now one, mynos-4zav.73)
 const PL_BAND = 184
 const PL_STONE = 188
 const PL_H = 200
@@ -1717,6 +1734,7 @@ const STAR: rom u8[] = [0x10, 0x54, 0x38, 0xFE, 0x38, 0x54, 0x10, 0x00] bank 0
 proc bones_m() -> u8 bank 0:
     if room != sword_room or duel_sword: return M_RESPECT
     duel_sword = true
+    taken()
     asm:
         ld d,10
         ld e,17
@@ -1788,6 +1806,12 @@ proc new_game() bank 0:
         ld (hl),0
         inc hl
         djnz .sz
+        ld hl,{&mark_r}         ; (nothing marked on his map)
+        ld b,128
+        .sm:
+        ld (hl),0
+        inc hl
+        djnz .sm
     # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making;
     # after a win, a harder one: mynos-1f64)
     if harder != 0: text center 22, "DAEDALUS DIGS DEEPER..."
@@ -2221,7 +2245,8 @@ var has_tablet: bool = false                # the scribe's tablet found (mynos-4
 var has_honey: bool = false                 # the honey taken from its jar
 var threaded: bool = false                  # Daedalus's shell threaded: his spool's thread Theseus's
 var has_torch: bool = false                 # Hecate's torch (mynos-4zav.72): the honey given her, every room lit (magical: the owner's)
-var ring_set: bool = false                  # set on the pool room's altar: Poseidon shows where the captives wait
+var ring_set: bool = false                  # set on the pool room's altar: Poseidon marks where the captives wait on his map
+var mark_r: u8[128]                         # his map's marks (mynos-4zav.73): bit 0 a freed captive told of it, bit 1 dealt with
 proc dive() bank 0:
     diving = true
     # the owner's tune for the water, at its own mix (the labyrinth's
@@ -2500,6 +2525,20 @@ scene Play music keep bank 4:              # (its mix set again by the room, nea
 # something found: its chime (in the main page: a call from banks 4 and 0)
 proc found():
     sound chime priority 2
+    taken()
+
+# the room's thing dealt with (found's: taken, used; mynos-4zav.73): no
+# longer a mark on his map
+proc taken():
+    asm:
+        ld a,({&room})
+        ld hl,{&mark_r}
+        add a,l
+        ld l,a
+        jr nc,.t0
+        inc h
+        .t0:
+        set 1,(hl)
 
 # Theseus's box on the w x w one at (x, y)
 # a captive met (mynos-4zav.67, the owner's): while the spool has thread,
@@ -2541,6 +2580,62 @@ proc back_done():
         ld (a_say_k),a
         jp p_say
 
+# a freed captive's telling (the owner's, mynos-4zav.73): the sights within
+# 2 rooms across and 2 down of their room marked on his map, but those dealt
+# with already
+proc tell() bank 0:
+    asm:
+        ld hl,.tb
+        ld b,9
+        .t1:
+        push bc
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ld a,(de)               ; (the sight's room)
+        cp 255
+        jr z,.tn
+        ld c,a
+        and 15
+        ld b,a
+        ld a,({&room})
+        and 15
+        sub b
+        jr nc,.x1
+        neg
+        .x1:
+        cp 3
+        jr nc,.tn
+        ld a,c
+        and 0xF0
+        ld b,a
+        ld a,({&room})
+        and 0xF0
+        sub b
+        jr nc,.y1
+        neg
+        .y1:
+        cp 0x30
+        jr nc,.tn
+        ld hl,{&mark_r}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.t2
+        inc h
+        .t2:
+        set 0,(hl)
+        .tn:
+        pop hl
+        pop bc
+        djnz .t1
+        ret
+        .tb:
+        dw {&pool_room},{&store_room},{&tab_room},{&shell_room},{&sword_room}
+        dw {&hecate_room},{&idol_room},{&altar_room},{&dance_room}
+
 proc meet() bank 4:
     let maid: bool = MAIDENS & BIT16[cap] != 0
     if cap < CROWNS and crown_k == 255: crown_k = cap
@@ -2548,6 +2643,7 @@ proc meet() bank 4:
         cap_freed |= BIT16[cap]
         cap_m = M_FREE_M if maid else M_FREE_Y
         if cap != crown_k: spool = 99 if spool > 99 - SPOOL_GIFT else spool + SPOOL_GIFT
+        tell()                                  # (what lies near: marked on his map)
         gift()                                  # (every fourth home, a life)
         if cap == crown_k:
             has_crown = true
@@ -3326,7 +3422,7 @@ proc pull() -> bool bank 4:
 proc seek() -> bool bank 0:
     if escaping: return false
     # the pool room's altar (the owner's): the ring set on it, Poseidon's
-    # help: where the captives wait (again each time after)
+    # help: where the captives wait, marked on his map (mynos-4zav.73)
     # the storeroom's jars (mynos-4zav.71): the honey in one, a scorpion
     # in the others (a life); Daedalus's shell: threaded with the honey (an
     # ant, a thread, the honey at its far end), his spool given
@@ -3368,12 +3464,10 @@ proc seek() -> bool bank 0:
             say(M_SHRINE)
             return true
         if not ring_set:
-            ring_set = true
+            ring_set = true                 # (the owner's: the captives marked on his own map, no map of Poseidon's)
             found()
             palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
-        back_x = hero.wx
-        back_y = hero.wy
-        go Poseidon
+        say(M_SEA)
         return true
     if by(jar_x, jar_y):
         if room == idol_room and not has_idol:
@@ -3823,14 +3917,12 @@ screen Hermes picture "knossos/hermes.png" cells data 6 music mystery_m bank 4:
 # 16 x 8 (no ways between them, the owner's: where, not how); those with
 # a captive yet painted red, Theseus's helmet in his own
 const P_RED = 0x55                          # a room walked with thread: red, the thread's (the stones are the glyphs' paper, the plaster their ink)
-const P_CAPT = 0x5D                         # a captive waiting (Poseidon's): magenta (the owner's; red is the thread's)
 const P_HELM = 0x69                         # Theseus's helmet: blue on it
 proc pmap(h: u8) bank 0:
     plan_a.load()                           # (its tiles here: bank 4 full)
     plan_b.load()
     icons.load()
     seals.load()
-    swordmap.load()
     asm:
         di
         ld b,0
@@ -3852,25 +3944,17 @@ proc pmap(h: u8) bank 0:
         ld a,b
         cp 32
         jr nz,.bd
-        ; the stones: a room walked with thread (came[]) red, the thread's
-        ; colour; one on Daedalus's plan only, as ever; else none (the
-        ; owner's: the map his, from the start, mynos-4zav.73)
+        ; the stones (the owner's, mynos-4zav.73): black, a room not
+        ; walked or walked with the thread spent; red, walked with thread
+        ; (came[]), the thread's colour
         xor a
         .rm:
         push af
+        call .sn
+        pop af
+        push af
         call .kc
-        jr nz,.dr
-        ld a,({&threaded})
-        or a
         jr z,.nx
-        pop af
-        push af
-        call .sn
-        jr .nx
-        .dr:
-        pop af
-        push af
-        call .sn
         pop af
         push af
         ld c,{P_RED}
@@ -3879,6 +3963,24 @@ proc pmap(h: u8) bank 0:
         pop af
         inc a
         jp p,.rm
+        ; what a freed captive told of (bit 0), not dealt with (bit 1)
+        xor a
+        .tq:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,{&mark_r}
+        add hl,de
+        ld a,(hl)
+        cp 1
+        jr nz,.tr
+        pop af
+        push af
+        call .mk
+        .tr:
+        pop af
+        inc a
+        jp p,.tq
         ; Poseidon's (the ring set): the captives waiting, the sword's bones
         ld a,({&ring_set})
         or a
@@ -3895,11 +3997,7 @@ proc pmap(h: u8) bank 0:
         push de
         push bc
         jr c,.fr
-        push af
-        call .sn
-        pop af
-        ld c,{P_CAPT}
-        call .st
+        call .mk
         .fr:
         pop bc
         pop de
@@ -3909,10 +4007,7 @@ proc pmap(h: u8) bank 0:
         or a
         jp nz,.sw
         ld a,({&sword_room})
-        ld c,a
-        call .at
-        ld a,220
-        call .g4
+        call .mk
         ; the doors: a line from a room's stone to the next's (east: two
         ; rows across the gap; south: two columns down it)
         .ln:
@@ -3977,7 +4072,7 @@ proc pmap(h: u8) bank 0:
         inc c
         bit 7,c
         jr z,.l1
-        jr .sw
+        jp .sw
         ; byte E at lines D, D + 1: an east door's half (ink, the gaps'
         ; colour, through the stones: paper)
         .pe:
@@ -4036,6 +4131,52 @@ proc pmap(h: u8) bank 0:
         add a,a
         add a,{PL_STONE}
         jp .g4
+        ; room A: something of interest (the owner's): a mark in its
+        ; stone's middle, 8 x 8, ink (the plaster's colour) on the stone
+        .mk:
+        ld c,a
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        and 0xF0
+        add a,20
+        ld d,a                  ; (its line 4)
+        ld hl,.mg
+        ld b,8
+        .m1:
+        push bc
+        ld c,(hl)
+        push hl
+        call .pa
+        ld a,c
+        rrca
+        rrca
+        rrca
+        rrca
+        ld b,a
+        and 0x0F
+        ld c,a
+        ld a,(hl)
+        and 0xF0
+        or c
+        ld (hl),a
+        inc l
+        ld a,b
+        and 0xF0
+        ld c,a
+        ld a,(hl)
+        and 0x0F
+        or c
+        ld (hl),a
+        pop hl
+        inc hl
+        inc d
+        pop bc
+        djnz .m1
+        ret
+        .mg:
+        db 0x18,0x18,0x7E,0xFF,0xFF,0x7E,0x18,0x18
         ; HL the screen's byte at line D, column byte E (the screen at
         ; 0x4000: bank 0's code at 0xC000, here)
         .pa:
@@ -4118,14 +4259,6 @@ proc pmap(h: u8) bank 0:
         inc a
         ret
         .end:
-
-# (the close-up, the owner's: Minoan, not a chart)
-screen Poseidon music mystery_m bank 4:
-    enter: pmap(icons.head)
-    color white on black
-    text center 21, "THE SEA GOD TAKES THE RING"
-    text center 22, "AND SHOWS HIM WHERE THEY WAIT"
-    after 500 or fire after 25: go Play
 
 # a captive met (mynos-4zav.67): their close-up (the owner's pictures,
 # 2026-12-17: a youth, a maiden; a quarter of the screen, kept in bank 3),
