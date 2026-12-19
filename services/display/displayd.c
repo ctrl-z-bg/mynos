@@ -1617,6 +1617,7 @@ static int windows_sync(void)
     int now = !refused && w->used && w->shown && w->celem_try;
     if (w->celem && !now && w->used && w->eb && emode())   /* (its content in its frame's again) */
       eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
+    if (w->celem != now && w->used) mynos_log("displayd: DBG window %d content element %d (buffer %d at %lx)\n", w->id, now, w->buf_shown, w->buf_shown >= 0 ? w->buf_phys[w->buf_shown] : 0UL);
     w->celem = now;
   }
   if (refused) {
@@ -1967,6 +1968,8 @@ static void shows_answer(int all)
     struct window * w = &win[i];
     if (!w->used || w->show_ch < 0) continue;
     if (all || (int)(now - w->show_seq) >= 0 || t >= w->show_until) {
+      static int said;
+      if (said < 12) { said++; mynos_log("displayd: DBG show answered: window %d, shown %u, its %u, asked %u, %s\n", w->id, now, w->show_seq, asked, t >= w->show_until ? "TIMED OUT" : "ok"); }
       reply_unit(w->show_ch);
       w->show_ch = -1;
       shows_out--;
