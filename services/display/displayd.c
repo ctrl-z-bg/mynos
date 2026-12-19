@@ -1480,9 +1480,12 @@ static int emode(void)
 /* a window's element buffer drawn within (x0, y0)-(x1, y1) of the screen
    (its frame, its content, its video's holes), all of it transparent
    first if whole */
+static long long stats_us(void);
+static void stats_eb(long long us, long long px);
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
+  long long st0 = stats_us();
   if (!w->eb) return;
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
@@ -1492,6 +1495,7 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     tgt_a = 0xFF000000u;
     draw_window(w, w == &win[focus]);
     tgt = NULL; tgt_a = 0;
+    stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
 }
@@ -1867,7 +1871,10 @@ static struct vlayer * video_by_token(int token)
 /* (measures, for window planes' worth: mynos-6acg) the time composing
    and copying windows' damage, logged every 5 s while /tmp/displaystats
    exists */
-static struct { long long compose_us, copy_us, compose_px, copy_px; int composes, copies; long since; } stats;
+static struct { long long compose_us, copy_us, compose_px, copy_px, eb_us, eb_px; int composes, copies, ebs; long since; } stats;
+/* (a window element's buffer drawn in: its time and pixels) */
+static void stats_eb(long long us, long long px) { stats.ebs++; stats.eb_us += us; stats.eb_px += px; }
+
 static long long stats_us(void)
 {
   struct timespec t;
@@ -1883,10 +1890,11 @@ static void stats_say(void)
     struct stat st;
     checked = now;
     on = stat("/tmp/displaystats", &st) == 0;
-    if (on && stats.since && (stats.composes || stats.copies))
-      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms\n",
+    if (on && stats.since && (stats.composes || stats.copies || stats.ebs))
+      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms; drawn in elements %d rectangles, %lld Kpixels, %lld ms\n",
                 now - stats.since, stats.composes, stats.compose_px / 1000, stats.compose_us / 1000,
-                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000);
+                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000,
+                stats.ebs, stats.eb_px / 1000, stats.eb_us / 1000);
     memset(&stats, 0, sizeof stats);
     stats.since = now;
   }
