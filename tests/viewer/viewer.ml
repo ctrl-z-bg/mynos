@@ -143,6 +143,54 @@ let () =
   Display.inject_keys v "\027[6;7~";
   let n = count (screen ()) w h 0xFF0000 in
   check "zoom: Ctrl-Alt-PgDn, 1 x 1 again" (n >= 200 * 100 && n < 2 * 200 * 100);
+  (* display/1's buffers and layers (mynos-vpe1, mynos-irm1): a window
+     drawn in displayd's buffers, shown in turn; a layer over it, its
+     buffer taller than its rectangle: shown, scrolled (its offset), moved;
+     a layer of its pixels' alpha blended; a layer dropped *)
+  let recv = Display_buffers.recv_shared in
+  let look c = count (screen ()) w h c in
+  let lw = Display.window ~display:d ~title:"Layers" 200 100 in
+  (match Display.buffers ~recv lw with
+   | None -> check "buffers: given" false
+   | Some b ->
+     check "buffers: two, rows padded to 64 bytes"
+       (Array.length b = 2 && b.(0).Gfx.stride mod 16 = 0 && b.(0).Gfx.stride >= 200);
+     Gfx.fill b.(0) 0 0 200 100 0x0000FF;
+     Display.show lw 0 ~x:0 ~y:0 ~w:200 ~h:100;
+     check "show: buffer 0 on the screen" (look 0x0000FF >= 200 * 100);
+     Gfx.fill b.(1) 0 0 200 100 0x00FFFF;
+     Display.show lw 1 ~x:0 ~y:0 ~w:200 ~h:100;
+     check "show: buffer 1 instead" (look 0x00FFFF >= 200 * 100 && look 0x0000FF = 0);
+     match Display.layer ~recv lw ~x:20 ~y:20 ~w:50 ~h:40 ~bw:50 ~bh:120 with
+     | None -> check "layer: made" false
+     | Some l ->
+       let lb = l.Display.layer_buffers.(0) in
+       Gfx.fill lb 0 0 50 40 0xFF00FF;
+       Gfx.fill lb 0 40 50 80 0xFFFF00;
+       check "layer: not shown before layer_show" (look 0xFF00FF = 0);
+       Display.layer_show l 0 ~ox:0 ~oy:0 ~w:50 ~h:120 ();
+       let m = look 0xFF00FF in
+       check "layer_show: its rectangle over the window" (m >= 50 * 40 && m < 2 * 50 * 40 && look 0xFFFF00 = 0);
+       Display.layer_show l 0 ~ox:0 ~oy:60 ();
+       let y = look 0xFFFF00 in
+       check "layer_show: scrolled by its offset alone" (look 0xFF00FF = 0 && y >= 50 * 40 && y < 2 * 50 * 40);
+       Display.layer_place l ~x:100 ~y:20 ~w:50 ~h:40;
+       check "layer_place: moved, the window's pixels where it was"
+         (look 0xFFFF00 = y && look 0x00FFFF = 200 * 100 - y);
+       (match Display.layer ~recv ~count:1 ~alpha:true lw ~x:0 ~y:0 ~w:10 ~h:10 ~bw:10 ~bh:10 with
+        | None -> check "layer: alpha, made" false
+        | Some a ->
+          (* (as an Int32: alpha 0x80 is no int of 31 bits, i386's) *)
+          let g = a.Display.layer_buffers.(0) in
+          for yy = 0 to 4 do for xx = 0 to 9 do
+              Bigarray.Array1.set g.Gfx.pixels (Gfx.index g xx yy) 0x80FFFFFFl done done;
+          Display.layer_show a 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
+          check "layer: its pixels' alpha, blended; transparent ones not seen"
+            (look 0x80FFFF >= 50 && look 0x80FFFF < 100 && look 0x00FFFF = 200 * 100 - y - look 0x80FFFF);
+          Display.layer_drop a);
+       Display.layer_drop l;
+       check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
+  Display.destroy lw;
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

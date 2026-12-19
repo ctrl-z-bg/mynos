@@ -704,6 +704,49 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
    timer then checks every 10 ms (the kernel's resolution), for 2 s */
 static long fast_until = 0;
 static struct window win[MAXWIN];
+
+/* a window's layers (display/1's layer, mynos-irm1): a rectangle of the
+   window (x, y, w x h of its content; w or h 0: hidden) showing its own
+   buffer (bw x bh, rows pitch pixels apart; n of them) from (ox, oy),
+   over the window's content and video, in the order made (their ids);
+   alpha: its pixels' alpha read (straight), else opaque. elem: the
+   controller's element now (else drawn by displayd); rx..rh: the
+   rectangle shown last (its lines written back from the caches again);
+   show_ch..show_until: a show's answer held, as a window's */
+#define MAXLAYERS 32
+struct dlayer {
+  int used, id, win, x, y, w, h, bw, bh, pitch, n, shown, ox, oy, alpha, elem, elem_try;
+  unsigned int * buf[2];
+  unsigned long phys[2];
+  int blk[2];
+  int rx, ry, rw, rh;
+  int show_ch;
+  unsigned int show_seq;
+  long show_until;
+};
+static struct dlayer lay[MAXLAYERS];
+static int next_layer_id = 1;
+
+/* window w's layers shown, in the order made: their number, into ls */
+static int layers_of(const struct window * w, struct dlayer ** ls)
+{
+  int i, j, n = 0, slot = (int)(w - win);
+  for (i = 0; i < MAXLAYERS; i++) {
+    struct dlayer * l = &lay[i];
+    if (!l->used || l->win != slot || l->shown < 0 || l->w <= 0 || l->h <= 0) continue;
+    for (j = n++; j > 0 && ls[j - 1]->id > l->id; j--) ls[j] = ls[j - 1];
+    ls[j] = l;
+  }
+  return n;
+}
+
+/* a layer's rectangle within its window's content: 0 if none */
+static int layer_clip(const struct dlayer * l, const struct window * w, int * x0, int * y0, int * x1, int * y1)
+{
+  *x0 = l->x > 0 ? l->x : 0; *y0 = l->y > 0 ? l->y : 0;
+  *x1 = l->x + l->w < w->w ? l->x + l->w : w->w; *y1 = l->y + l->h < w->h ? l->y + l->h : w->h;
+  return *x0 < *x1 && *y0 < *y1;
+}
 static int order[MAXWIN], norder = 0;  /* bottom to top */
 static int next_id = 1;
 static int focus = -1;                 /* a window's slot */
@@ -1465,10 +1508,10 @@ static unsigned long dbuf_phys;
 static int dbuf_blk = -1, dbuf_s;
 
 static void draw_window(struct window * w, int focused);
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
 static void eb_free(struct window * w);
+static void layers_draw(struct window * w, int ox, int oy, int k, int which);
 
 /* the windows as elements: displayd's, this session, unless one has the
    whole screen (then composed by displayd, as before) */
@@ -1480,9 +1523,13 @@ static int emode(void)
 /* a window's element buffer drawn within (x0, y0)-(x1, y1) of the screen
    (its frame, its content, its video's holes), all of it transparent
    first if whole */
+static long long stats_us(void);
+static void stats_eb(long long us, long long px);
+static void dcache_clean(const void * p, size_t n);
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
+  long long st0 = stats_us();
   if (!w->eb) return;
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
@@ -1492,6 +1539,9 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     tgt_a = 0xFF000000u;
     draw_window(w, w == &win[focus]);
     tgt = NULL; tgt_a = 0;
+    /* (drawn through the caches: the rows written back for the controller) */
+    dcache_clean(w->eb + (size_t)(cy0 - ey) * w->eb_s, (size_t)(cy1 - cy0) * w->eb_s * 4);
+    stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
 }
@@ -1520,7 +1570,7 @@ static int eb_ready(struct window * w)
   if (!w->eb || w->eb_w != ew || w->eb_h != eh) {
     int pages = (es * eh * 4 + 4095) / 4096;
     eb_free(w);
-    if (!(w->eb = dma_get(pages, &w->eb_blk, &w->eb_phys))) return -1;
+    if (!(w->eb = dma_get_cached(pages, &w->eb_blk, &w->eb_phys))) return -1;
     w->eb_s = es; w->eb_w = ew; w->eb_h = eh;
     w->eb_sig = 0;
   }
@@ -1537,7 +1587,7 @@ static int desk_ready(void)
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1;
   if (!dbuf) {
     dbuf_s = (W + 15) & ~15;
-    if (!(dbuf = dma_get((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
+    if (!(dbuf = dma_get_cached((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
   }
   cx0 = 0; cy0 = 0; cx1 = W; cy1 = H;
   tgt = dbuf; tgt_stride = dbuf_s; tgt_ox = 0; tgt_oy = 0; tgt_a = 0xFF000000u;
@@ -1545,6 +1595,7 @@ static int desk_ready(void)
   draw_desktop();
   desk_part = 0;
   tgt = NULL; tgt_a = 0;
+  dcache_clean(dbuf, (size_t)dbuf_s * H * 4);
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
   return 0;
 }
@@ -1560,7 +1611,7 @@ static int desk_ready(void)
    first): celem_try */
 static int windows_list(struct vl_window * ws, int full, int content, int * planes)
 {
-  int n = 0, i, left = 0;
+  int n = 0, i, k, left = 0;
   for (i = 0; i < norder; i++) left += win[order[i]].used && win[order[i]].shown;
   *planes = 0;
   if (!full) {
@@ -1572,6 +1623,7 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
     struct window * w = &win[order[i]];
     if (!w->used || !w->shown) continue;
     w->celem_try = 0;
+    for (k = 0; k < MAXLAYERS; k++) if (lay[k].used && lay[k].win == (int)(w - win)) lay[k].elem_try = 0;
     left--;
     if (full && w != &win[fullscreen]) continue;
     if (n == VL_WINDOWS) return -1;
@@ -1582,15 +1634,35 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
       ws[n].phys = w->eb_phys; ws[n].pitch = w->eb_s * 4;
       ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TITLE - 1;
       (*planes)++;
-      if (content && w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown] && ZK(w) == 1 &&
-          !(closing >= 0 && w == &win[closing]) && n + 1 + left < VL_WINDOWS) {
-        ws[n].video = -1;                /* (its video over its content) */
-        n++;
-        memset(&ws[n], 0, sizeof ws[n]);
-        ws[n].phys = w->buf_phys[w->buf_shown]; ws[n].pitch = w->bufp * 4;
-        ws[n].w = w->w; ws[n].h = w->h; ws[n].x = w->x; ws[n].y = w->y;
-        ws[n].video = w->video; ws[n].opaque = 1;
-        w->celem_try = 1;
+      if (content && ZK(w) == 1 && !(closing >= 0 && w == &win[closing])) {
+        /* its content, then its layers, elements of their own: all, room
+           allowing (else displayd draws them in its frame's) */
+        struct dlayer * ls[MAXLAYERS];
+        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown];
+        if ((buffered || nl) && n + 1 + buffered + nl + left <= VL_WINDOWS) {
+          if (buffered) {
+            ws[n].video = -1;            /* (its video over its content) */
+            n++;
+            memset(&ws[n], 0, sizeof ws[n]);
+            ws[n].phys = w->buf_phys[w->buf_shown]; ws[n].pitch = w->bufp * 4;
+            ws[n].w = w->w; ws[n].h = w->h; ws[n].x = w->x; ws[n].y = w->y;
+            ws[n].video = w->video; ws[n].opaque = 1;
+            w->celem_try = 1;
+          }
+          for (k = 0; k < nl; k++) {
+            struct dlayer * l = ls[k];
+            int lx0, ly0, lx1, ly1;
+            if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
+            n++;
+            memset(&ws[n], 0, sizeof ws[n]);
+            ws[n].phys = l->phys[l->shown] + ((unsigned long)(ly0 - l->y + l->oy) * (unsigned long)l->pitch
+                                              + (unsigned long)(lx0 - l->x + l->ox)) * 4;
+            ws[n].pitch = l->pitch * 4;
+            ws[n].w = lx1 - lx0; ws[n].h = ly1 - ly0; ws[n].x = w->x + lx0; ws[n].y = w->y + ly0;
+            ws[n].video = -1; ws[n].opaque = !l->alpha;
+            l->elem_try = 1;
+          }
+        }
       }
     }
     n++;
@@ -1614,10 +1686,18 @@ static int windows_sync(void)
   }
   for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
-    int now = !refused && w->used && w->shown && w->celem_try;
-    if (w->celem && !now && w->used && w->eb && emode())   /* (its content in its frame's again) */
-      eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
+    int now = !refused && w->used && w->shown && w->celem_try, lost = w->celem && !now, k;
+    for (k = 0; k < MAXLAYERS; k++) {
+      struct dlayer * l = &lay[k];
+      int lnow;
+      if (!l->used || l->win != i) continue;
+      lnow = !refused && w->used && w->shown && l->elem_try;
+      if (l->elem && !lnow) lost = 1;
+      l->elem = lnow;
+    }
     w->celem = now;
+    if (lost && w->used && w->eb && emode())   /* (its content, its layers, in its frame's again) */
+      eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
   }
   if (refused) {
     mynos_log("displayd: windows as the controller's elements: %s; composed by displayd from now on\n",
@@ -1839,6 +1919,14 @@ static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
         for (col = x0; col < x1; col++) if (d[col] != HOLE) d[col] = c[col] | 0xFF000000u;
       }
     }
+    {                                    /* (its layers that are elements: over them) */
+      int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1;
+      tgt = t; tgt_stride = fw; tgt_ox = x; tgt_oy = y; tgt_a = 0xFF000000u;
+      cx0 = x; cy0 = y; cx1 = x + fw; cy1 = y + fh;
+      layers_draw(w, w->x, w->y, 1, 2);
+      tgt = NULL; tgt_a = 0;
+      cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+    }
   }
   for (row = 0; row < fh; row++)
     for (col = 0; col < fw; col++) {
@@ -1867,7 +1955,10 @@ static struct vlayer * video_by_token(int token)
 /* (measures, for window planes' worth: mynos-6acg) the time composing
    and copying windows' damage, logged every 5 s while /tmp/displaystats
    exists */
-static struct { long long compose_us, copy_us, compose_px, copy_px; int composes, copies; long since; } stats;
+static struct { long long compose_us, copy_us, compose_px, copy_px, eb_us, eb_px; int composes, copies, ebs; long since; } stats;
+/* (a window element's buffer drawn in: its time and pixels) */
+static void stats_eb(long long us, long long px) { stats.ebs++; stats.eb_us += us; stats.eb_px += px; }
+
 static long long stats_us(void)
 {
   struct timespec t;
@@ -1883,10 +1974,11 @@ static void stats_say(void)
     struct stat st;
     checked = now;
     on = stat("/tmp/displaystats", &st) == 0;
-    if (on && stats.since && (stats.composes || stats.copies))
-      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms\n",
+    if (on && stats.since && (stats.composes || stats.copies || stats.ebs))
+      mynos_log("displayd: in %ld ms: composed %d rectangles, %lld Kpixels, %lld ms; copied %d damages, %lld Kpixels, %lld ms; drawn in elements %d rectangles, %lld Kpixels, %lld ms\n",
                 now - stats.since, stats.composes, stats.compose_px / 1000, stats.compose_us / 1000,
-                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000);
+                stats.copies, stats.copy_px / 1000, stats.copy_us / 1000,
+                stats.ebs, stats.eb_px / 1000, stats.eb_us / 1000);
     memset(&stats, 0, sizeof stats);
     stats.since = now;
   }
@@ -1898,7 +1990,7 @@ static void stats_say(void)
    pixels composed. mynos_dmaAlloc's memory is never freed: its blocks
    kept and reused ---- */
 
-#define COPY_BLOCKS 32
+#define COPY_BLOCKS 64
 static struct { unsigned int * p; unsigned long phys; int pages, used, cached; } copy_pool[COPY_BLOCKS];
 
 /* a copy of ww x hh pixels: a DMA block (the smallest free one that
@@ -1933,7 +2025,6 @@ static unsigned int * dma_pool_get(int pages, int * blk, unsigned long * phys, i
   return NULL;
 }
 
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 0); }
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 1); }
 
 static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
@@ -1984,6 +2075,15 @@ static void shows_answer(int all)
       shows_out--;
     }
   }
+  for (i = 0; i < MAXLAYERS && shows_out > 0; i++) {
+    struct dlayer * l = &lay[i];
+    if (!l->used || l->show_ch < 0) continue;
+    if (all || (int)(now - l->show_seq) >= 0 || t >= l->show_until) {
+      reply_unit(l->show_ch);
+      l->show_ch = -1;
+      shows_out--;
+    }
+  }
 }
 
 static void * shows_thread(void * arg)
@@ -2011,6 +2111,16 @@ static void dcache_clean(const void * p, size_t n)
 #else
   (void)p; (void)n;
 #endif
+}
+
+/* a layer let go: a show's answer held given, its buffers back to the pool */
+static void layer_free(struct dlayer * l)
+{
+  int k;
+  if (!l->used) return;
+  if (l->show_ch >= 0) { reply_unit(l->show_ch); l->show_ch = -1; shows_out--; }
+  for (k = 0; k < l->n; k++) dma_put(l->blk[k]);
+  memset(l, 0, sizeof *l);
 }
 
 /* the buffers displayd gave the window let go (its pixels then its copy's
@@ -2135,12 +2245,48 @@ static void draw_window(struct window * w, int focused)
     }
   }
   video_holes(w, w->x, w->y, k);
+  layers_draw(w, w->x, w->y, k, tgt && tgt == w->eb ? 1 : 0);   /* (an element's own not in its frame's) */
   if (w->resizable) {                  /* the grip: three short diagonals */
     int i, gx = w->x + sw, gy = w->y + sh;
     for (i = 0; i < GRIP - 2; i++) {
       fill(gx - 2 - i, gy - GRIP + 1 + i, gx - 1 - i, gy - GRIP + 2 + i, 0x7F8C98);
       if (i >= 4) fill(gx - 2 - i + 4, gy - GRIP + 1 + i, gx - 1 - i + 4, gy - GRIP + 2 + i, 0x7F8C98);
       if (i >= 8) fill(gx - 2 - i + 8, gy - GRIP + 1 + i, gx - 1 - i + 8, gy - GRIP + 2 + i, 0x7F8C98);
+    }
+  }
+}
+
+/* window w's layers, its content at (ox, oy) on the screen, each pixel
+   k x k, within the clip, into the target (tpx): which 0, all; 1, those
+   not the controller's elements; 2, those only. A video's hole under an
+   opaque one is covered (the layer over the video) */
+static void layers_draw(struct window * w, int ox, int oy, int k, int which)
+{
+  struct dlayer * ls[MAXLAYERS];
+  int i, n = layers_of(w, ls);
+  for (i = 0; i < n; i++) {
+    struct dlayer * l = ls[i];
+    int lx0, ly0, lx1, ly1, x0, y0, x1, y1, x, y;
+    if ((which == 1 && l->elem) || (which == 2 && !l->elem)) continue;
+    if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
+    x0 = ox + lx0 * k; y0 = oy + ly0 * k; x1 = ox + lx1 * k; y1 = oy + ly1 * k;
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    for (y = y0; y < y1; y++) {
+      const unsigned int * src = l->buf[l->shown] + (size_t)((y - oy) / k - l->y + l->oy) * l->pitch;
+      unsigned int * d = tpx(x0, y);
+      for (x = x0; x < x1; x++, d++) {
+        unsigned int p = src[(x - ox) / k - l->x + l->ox], a = p >> 24;
+        if (!l->alpha || a == 255) *d = (p & 0xFFFFFFu) | tgt_a;
+        else if (a && *d != HOLE && *d != WHOLE) {
+          unsigned int q = *d, r = ((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255,
+                       g = ((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)) / 255,
+                       b = ((p & 255) * a + (q & 255) * (255 - a)) / 255;
+          *d = r << 16 | g << 8 | b | tgt_a;
+        }
+      }
     }
   }
 }
@@ -2318,6 +2464,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
       }
     }
     video_holes(w, ox, oy, k);
+    layers_draw(w, ox, oy, k, 0);
     /* the top bar is gone, its warning is not: the screen read, or
        driven, from elsewhere shows over the window's top right corner */
     if (viewers_open()) {
@@ -2813,6 +2960,7 @@ static void remove_window(int slot)
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
   buffers_free(w);
+  for (i = 0; i < MAXLAYERS; i++) if (lay[i].used && lay[i].win == slot) layer_free(&lay[i]);
   w->pix = NULL;
   copy_free(w);
   eb_free(w);
@@ -3960,6 +4108,22 @@ static const wire_request_doc requests[] = {
     "The window shows that buffer from now on; the rectangle is what changed since the buffer "
     "shown before (the whole window the first time). The answer comes once the display reads "
     "the other buffers no more: then they are the program's to draw in." },
+  { 0, "layer", "((window:I,x:I,y:I),((width:I,height:I),((bwidth:I,bheight:I),(count:I,flags:I))))", "(layer:I,(count:I,pitch:I))",
+    "A layer of the window: its rectangle x, y, width x height (of its content; 0 wide or high: "
+    "hidden) shows a buffer of its own, bwidth x bheight, from an offset (layer_show): scrolling "
+    "is the offset changed. Over the window's content and its video, in the order made. count "
+    "buffers (1 or 2), 32-bit pixels, rows pitch pixels apart, then on the same connection, "
+    "shared messages: white, or, flags 1 (its pixels' alpha read: 0xAARRGGBB, not premultiplied), "
+    "transparent. Shown by the display where it can as they are; it goes with its window." },
+  { 0, "layer_show", "((layer:I,buffer:I,(ox:I,oy:I)),((x:I,y:I),(width:I,height:I)))", "U",
+    "The layer shows that buffer from (ox, oy) from now on; the rectangle (the buffer's "
+    "coordinates) is what changed since the buffer shown before. The answer comes once the "
+    "display reads only what it shows now: the other buffer, and the shown one's parts out of "
+    "view, are the program's to draw in." },
+  { 0, "layer_place", "((layer:I,x:I,y:I),(width:I,height:I))", "U",
+    "The layer's rectangle in its window, from now on (within its buffer from its offset)." },
+  { 0, "layer_drop", "layer:I", "U",
+    "The layer gone, its buffers with it." },
 };
 
 static void describe(int ch)
@@ -4221,8 +4385,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->msg = m;
     buffers_free(w);
     w->pix = (unsigned int *)m->start;
-    w->ps = w->w;
     w->w = ww; w->h = hh;
+    w->ps = w->w;                        /* (its rows: the new width's) */
     take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
     if (full) { w->x = 0; w->y = 0; }
@@ -4794,6 +4958,124 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     } else {
       reply_unit(ch);                    /* (the other buffer no longer read) */
       compose_content(w, x, y, dw, dh);
+    }
+    break;
+  }
+  case 40: {                                       /* layer */
+    int wid = wire_get_int(&r), lx = wire_get_int(&r), ly = wire_get_int(&r);
+    int lw = wire_get_int(&r), lh = wire_get_int(&r), bw = wire_get_int(&r), bh = wire_get_int(&r);
+    int count = wire_get_int(&r), flags = wire_get_int(&r), i, k, pitch, pages;
+    struct dlayer * l = NULL;
+    wire_writer o;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (lw < 0 || lh < 0 || bw < 1 || bh < 1 || bw > 8192 || bh > 32768 || lw > bw || lh > bh ||
+        count < 1 || count > 2) { reply_error(ch, "layer: bad size or count"); return; }
+    pitch = (bw + 15) & ~15;             /* (64-byte rows: what display controllers read) */
+    if ((long long)pitch * bh * 4 > 16LL << 20) { reply_error(ch, "layer: a buffer of more than 16 MB"); return; }
+    for (i = 0; i < MAXLAYERS && !l; i++) if (!lay[i].used) l = &lay[i];
+    if (!l) { reply_error(ch, "layer: too many layers"); return; }
+    memset(l, 0, sizeof *l);
+    pages = (int)(((long long)pitch * bh * 4 + 4095) / 4096);
+    l->blk[0] = l->blk[1] = -1;
+    for (k = 0; k < count; k++)
+      if (!(l->buf[k] = dma_get_cached(pages, &l->blk[k], &l->phys[k]))) {
+        for (i = 0; i < k; i++) dma_put(l->blk[i]);
+        memset(l, 0, sizeof *l);
+        reply_error(ch, "layer: no memory for its buffers");
+        return;
+      }
+    l->used = 1; l->id = next_layer_id++; l->win = (int)(w - win);
+    l->x = lx; l->y = ly; l->w = lw; l->h = lh; l->bw = bw; l->bh = bh; l->pitch = pitch; l->n = count;
+    l->alpha = flags & 1; l->shown = -1; l->show_ch = -1;
+    for (k = 0; k < count; k++) memset(l->buf[k], l->alpha ? 0 : 0xFF, (size_t)pitch * bh * 4);
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, l->id);
+    wire_put_int(&o, count);
+    wire_put_int(&o, pitch);
+    if (!o.error) mynos_send(ch, o.buf, o.len, 0);
+    wire_writer_free(&o);
+    for (k = 0; k < count; k++) mynos_send(ch, l->buf[k], (unsigned int)((size_t)pitch * bh * 4), MYNOS_IPC_SHARED);
+    mynos_freeChannel(ch);
+    break;
+  }
+  case 41: case 42: case 43: {                     /* layer_show, layer_place, layer_drop */
+    int lid = wire_get_int(&r), k = 0, ox = 0, oy = 0, x = 0, y = 0, dw = 0, dh = 0, i;
+    int px0, py0, px1, py1, had;
+    struct dlayer * l = NULL;
+    int op = kind;
+    if (op == 41) { k = wire_get_int(&r); ox = wire_get_int(&r); oy = wire_get_int(&r); }
+    if (op != 43) { x = wire_get_int(&r); y = wire_get_int(&r); dw = wire_get_int(&r); dh = wire_get_int(&r); }
+    END();
+    for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid) l = &lay[i];
+    if (!l) { reply_error(ch, "no such layer"); return; }
+    if (!(w = owned(ch, win[l->win].id, caller))) return;
+    /* (the rectangle it covered: drawn again where it no longer is) */
+    had = l->shown >= 0 && layer_clip(l, w, &px0, &py0, &px1, &py1);
+    if (op == 43) {
+      layer_free(l);
+      reply_unit(ch);
+    } else if (op == 42) {                         /* place */
+      if (dw < 0 || dh < 0 || l->ox + dw > l->bw || l->oy + dh > l->bh) {
+        reply_error(ch, "layer_place: larger than its buffer from its offset"); return;
+      }
+      l->x = x; l->y = y; l->w = dw; l->h = dh;
+      reply_unit(ch);
+    } else {                                       /* show */
+      int sy0, sy1;
+      if (k < 0 || k >= l->n) { reply_error(ch, "layer_show: no such buffer"); return; }
+      if (ox < 0 || oy < 0 || ox + l->w > l->bw || oy + l->h > l->bh) {
+        reply_error(ch, "layer_show: its offset out of its buffer"); return;
+      }
+      if (l->show_ch >= 0) { reply_error(ch, "layer_show: the one before not answered yet"); return; }
+      /* (written back from the caches: the rows changed now and, with two
+         buffers, those changed for the one shown before) */
+      sy0 = l->bh; sy1 = 0;
+      if (dw > 0 && dh > 0) { sy0 = y; sy1 = y + dh; }
+      if (l->n > 1 && l->rw > 0 && l->rh > 0) {
+        if (l->ry < sy0) sy0 = l->ry;
+        if (l->ry + l->rh > sy1) sy1 = l->ry + l->rh;
+      }
+      if (sy0 < 0) sy0 = 0;
+      if (sy1 > l->bh) sy1 = l->bh;
+      if (vl_has_shown() && sy0 < sy1)
+        dcache_clean(l->buf[k] + (size_t)sy0 * l->pitch, (size_t)(sy1 - sy0) * l->pitch * 4);
+      l->shown = k; l->ox = ox; l->oy = oy;
+      l->rx = x; l->ry = y; l->rw = dw; l->rh = dh;
+    }
+    /* then the screen: the controller's elements told; what displayd
+       draws, drawn where it was and where it is */
+    {
+      int kz = ZK(w), nx0, ny0, nx1, ny1, now = op != 43 && l->shown >= 0 && layer_clip(l, w, &nx0, &ny0, &nx1, &ny1);
+      int ax0 = had ? px0 : nx0, ay0 = had ? py0 : ny0, ax1 = had ? px1 : nx1, ay1 = had ? py1 : ny1;
+      if (now && had) {
+        if (nx0 < ax0) ax0 = nx0;
+        if (ny0 < ay0) ay0 = ny0;
+        if (nx1 > ax1) ax1 = nx1;
+        if (ny1 > ay1) ay1 = ny1;
+      }
+      if (!w->shown || (!had && !now)) {
+        if (op == 41) reply_unit(ch);
+        break;
+      }
+      if (emode() && w->eb && w->eb_sig) {
+        video_sync();
+        if (op == 41 && l->elem) {       /* (the answer once the controller shows it) */
+          unsigned int asked;
+          vl_shown(&asked);
+          l->show_ch = ch; l->show_seq = asked; l->show_until = now_ms() + 100;
+          shows_out++;
+          pthread_cond_signal(&shows_wake);
+        } else {
+          if (op == 41) reply_unit(ch);
+          eb_draw(w, w->x + ax0 * kz, w->y + ay0 * kz, w->x + ax1 * kz, w->y + ay1 * kz, 0);
+        }
+        viewers_damage(w->x + ax0 * kz, w->y + ay0 * kz, w->x + ax1 * kz, w->y + ay1 * kz);
+      } else {
+        if (op == 41) reply_unit(ch);
+        compose_content(w, ax0, ay0, ax1 - ax0, ay1 - ay0);
+      }
     }
     break;
   }

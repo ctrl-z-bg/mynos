@@ -60,6 +60,10 @@ type _ request =
   | Brightness : int -> int request
   | Buffers : int -> (int * int) request
   | Show : (int * int * int) * (int * int * int) -> unit request
+  | Layer : (int * int * int) * ((int * int) * ((int * int) * (int * int))) -> (int * (int * int)) request
+  | Layer_show : (int * int * (int * int)) * ((int * int) * (int * int)) -> unit request
+  | Layer_place : (int * int * int) * (int * int) -> unit request
+  | Layer_drop : int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -87,6 +91,16 @@ let resizable_args = Wire.(triple window_f (field "min_width" int) (field "min_h
 let buffers_reply = Wire.(pair (field "count" int) (field "pitch" int))
 let show_args = Wire.(pair (triple window_f (field "buffer" int) (field "x" int))
                         (triple (field "y" int) (field "width" int) (field "height" int)))
+let layer_f = Wire.(field "layer" int)
+let layer_args =
+  Wire.(pair (triple window_f (field "x" int) (field "y" int))
+          (pair size_codec
+             (pair (pair (field "bwidth" int) (field "bheight" int)) (pair (field "count" int) (field "flags" int)))))
+let layer_reply = Wire.(pair layer_f buffers_reply)
+let layer_show_args =
+  Wire.(pair (triple layer_f (field "buffer" int) (pair (field "ox" int) (field "oy" int)))
+          (pair (pair (field "x" int) (field "y" int)) size_codec))
+let layer_place_args = Wire.(pair (triple layer_f (field "x" int) (field "y" int)) size_codec)
 
 let event_codec =
   Wire.(variant [
@@ -274,7 +288,19 @@ module Protocol = struct
         window_f buffers_reply;
       request 39 "show"
         "The window shows that buffer from now on; the rectangle is what changed since the buffer shown before (the whole window the first time). The answer comes once the display reads the other buffers no more: then they are the program's to draw in."
-        show_args Wire.unit ]
+        show_args Wire.unit;
+      request 40 "layer"
+        "A layer of the window: its rectangle x, y, width x height (of its content; 0 wide or high: hidden) shows a buffer of its own, bwidth x bheight, from an offset (layer_show): scrolling is the offset changed. Over the window's content and its video, in the order made. count buffers (1 or 2), 32-bit pixels, rows pitch pixels apart, then on the same connection, shared messages: white, or, flags 1 (its pixels' alpha read: 0xAARRGGBB, not premultiplied), transparent. Shown by the display where it can as they are; it goes with its window."
+        layer_args layer_reply;
+      request 41 "layer_show"
+        "The layer shows that buffer from (ox, oy) from now on; the rectangle (the buffer's coordinates) is what changed since the buffer shown before. The answer comes once the display reads only what it shows now: the other buffer, and the shown one's parts out of view, are the program's to draw in."
+        layer_show_args Wire.unit;
+      request 42 "layer_place"
+        "The layer's rectangle in its window, from now on (within its buffer from its offset)."
+        layer_place_args Wire.unit;
+      request 43 "layer_drop"
+        "The layer gone, its buffers with it."
+        layer_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -322,6 +348,10 @@ module Protocol = struct
     | Brightness n -> case 37; Wire.write w Wire.(field "step" int) n
     | Buffers i -> case 38; Wire.write w window_f i
     | Show (a, b) -> case 39; Wire.write w show_args (a, b)
+    | Layer (a, b) -> case 40; Wire.write w layer_args (a, b)
+    | Layer_show (a, b) -> case 41; Wire.write w layer_show_args (a, b)
+    | Layer_place (a, b) -> case 42; Wire.write w layer_place_args (a, b)
+    | Layer_drop l -> case 43; Wire.write w layer_f l
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -367,6 +397,10 @@ module Protocol = struct
     | 37 -> Request (Brightness (Wire.read r Wire.(field "step" int)))
     | 38 -> Request (Buffers (Wire.read r window_f))
     | 39 -> let a, b = Wire.read r show_args in Request (Show (a, b))
+    | 40 -> let a, b = Wire.read r layer_args in Request (Layer (a, b))
+    | 41 -> let a, b = Wire.read r layer_show_args in Request (Layer_show (a, b))
+    | 42 -> let a, b = Wire.read r layer_place_args in Request (Layer_place (a, b))
+    | 43 -> Request (Layer_drop (Wire.read r layer_f))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -410,6 +444,10 @@ module Protocol = struct
     | Brightness _ -> Wire.int
     | Buffers _ -> buffers_reply
     | Show _ -> Wire.unit
+    | Layer _ -> layer_reply
+    | Layer_show _ -> Wire.unit
+    | Layer_place _ -> Wire.unit
+    | Layer_drop _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -487,6 +525,29 @@ let buffers ~recv win =
 (* buffer k shown from now on, the rectangle what changed since the one
    shown before; returns once the others are the program's again *)
 let show win k ~x ~y ~w ~h = call win.display (Show ((win.id, k, x), (y, w, h)))
+
+(* a layer of a window (display/1's layer, mynos-irm1): its rectangle of
+   the window shows one of its buffers from an offset *)
+type layer = { layer_id : int; layer_window : window; layer_buffers : Gfx.t array }
+
+let layer ~recv ?(count = 2) ?(alpha = false) win ~x ~y ~w ~h ~bw ~bh =
+  if remote win.display then None else
+  match Mynos.connect (Mynos.lookup (I.service win.display)) with
+  | exception Mynos.Error _ -> None
+  | ch ->
+    Fun.protect ~finally:(fun () -> try Mynos.free_channel ch with Mynos.Error _ -> ()) (fun () ->
+        let req = Layer ((win.id, x, y), ((w, h), ((bw, bh), (count, if alpha then 1 else 0)))) in
+        Mynos.send ch (I.request_message req);
+        let id, (n, pitch) = I.read_reply (Mynos.recv ch) req in
+        Some { layer_id = id; layer_window = win;
+               layer_buffers = Array.init n (fun _ -> recv ch bw pitch bh) })
+
+let layer_show l k ~ox ~oy ?(x = 0) ?(y = 0) ?(w = 0) ?(h = 0) () =
+  call l.layer_window.display (Layer_show ((l.layer_id, k, (ox, oy)), ((x, y), (w, h))))
+
+let layer_place l ~x ~y ~w ~h = call l.layer_window.display (Layer_place ((l.layer_id, x, y), (w, h)))
+
+let layer_drop l = call l.layer_window.display (Layer_drop l.layer_id)
 
 let tile = 16
 
