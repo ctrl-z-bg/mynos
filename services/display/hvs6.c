@@ -408,15 +408,6 @@ static int window_element(unsigned int at, int k)
   dl_wr(at + 7, (unsigned)v->pitch & 0x1ffff);
   /* (opaque: the alpha mask the firmware's, fixed; else the pixels') */
   dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(v->opaque ? 0u : 3u << 18)) | CTL0_NEXT(8));
-  if (v->opaque) {
-    static int osaid;
-    if (osaid < 14) {
-      osaid++;
-      mynos_log("displayd: DBG HVS content element %d at %u: %08x %08x %08x %08x %08x %08x %08x %08x (DL %u)\n",
-                k, at, dl_rd(at), dl_rd(at + 1), dl_rd(at + 2), dl_rd(at + 3), dl_rd(at + 4), dl_rd(at + 5),
-                dl_rd(at + 6), dl_rd(at + 7), rd(R_DL) & 0xfff);
-    }
-  }
   {
     static int said;
     if (said < 4) {
