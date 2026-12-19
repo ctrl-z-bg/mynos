@@ -1465,7 +1465,6 @@ static unsigned long dbuf_phys;
 static int dbuf_blk = -1, dbuf_s;
 
 static void draw_window(struct window * w, int focused);
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys);
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
 static void eb_free(struct window * w);
@@ -1482,6 +1481,7 @@ static int emode(void)
    first if whole */
 static long long stats_us(void);
 static void stats_eb(long long us, long long px);
+static void dcache_clean(const void * p, size_t n);
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
@@ -1495,6 +1495,8 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     tgt_a = 0xFF000000u;
     draw_window(w, w == &win[focus]);
     tgt = NULL; tgt_a = 0;
+    /* (drawn through the caches: the rows written back for the controller) */
+    dcache_clean(w->eb + (size_t)(cy0 - ey) * w->eb_s, (size_t)(cy1 - cy0) * w->eb_s * 4);
     stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
@@ -1524,7 +1526,7 @@ static int eb_ready(struct window * w)
   if (!w->eb || w->eb_w != ew || w->eb_h != eh) {
     int pages = (es * eh * 4 + 4095) / 4096;
     eb_free(w);
-    if (!(w->eb = dma_get(pages, &w->eb_blk, &w->eb_phys))) return -1;
+    if (!(w->eb = dma_get_cached(pages, &w->eb_blk, &w->eb_phys))) return -1;
     w->eb_s = es; w->eb_w = ew; w->eb_h = eh;
     w->eb_sig = 0;
   }
@@ -1541,7 +1543,7 @@ static int desk_ready(void)
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1;
   if (!dbuf) {
     dbuf_s = (W + 15) & ~15;
-    if (!(dbuf = dma_get((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
+    if (!(dbuf = dma_get_cached((dbuf_s * H * 4 + 4095) / 4096, &dbuf_blk, &dbuf_phys))) return -1;
   }
   cx0 = 0; cy0 = 0; cx1 = W; cy1 = H;
   tgt = dbuf; tgt_stride = dbuf_s; tgt_ox = 0; tgt_oy = 0; tgt_a = 0xFF000000u;
@@ -1549,6 +1551,7 @@ static int desk_ready(void)
   draw_desktop();
   desk_part = 0;
   tgt = NULL; tgt_a = 0;
+  dcache_clean(dbuf, (size_t)dbuf_s * H * 4);
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
   return 0;
 }
@@ -1941,7 +1944,6 @@ static unsigned int * dma_pool_get(int pages, int * blk, unsigned long * phys, i
   return NULL;
 }
 
-static unsigned int * dma_get(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 0); }
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 1); }
 
 static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
