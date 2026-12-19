@@ -357,6 +357,21 @@
 # expect peek: g_cap_freed 8
 # expect peek: g_spool 45
 # expect peek: g_cap 255
+# scenario: escapecaptive
+# The escape (poked, begun in room 33, seed 1782's): Theseus walks up to
+# the youth waiting there: freed, his words in the corner, no close-up
+# (the owner's: no time in the escape; its close-up went back to Play,
+# the escape's clock stopped), the escape's scene kept.
+# frames: 480
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:33
+# input: 60:SPACE 66: 290:UP 340:
+# expect peek: g_cap_freed 8
+# expect peek: g_escaping 1
+# expect no peek: g_back_x 50
 # scenario: gift
 # The captive scenario's youth, as the fourth sent home (three before,
 # poked): a life more (3 to 4), and back from his close-up (SPACE) in the
@@ -1626,7 +1641,7 @@ var wisdom: u8 = 0                          # how many
 var msg_end: u16 = 0
 
 # message k next (shown with the room about to be drawn)
-proc set_msg(k: u8) bank 4:
+proc set_msg(k: u8) bank 0:                   # (bank 0: bank 4 full)
     msg = k
     m_shown = 0
     msg_end = ticks + MSG_T
@@ -2709,7 +2724,7 @@ proc found():
 
 # the room's thing dealt with (found's: taken, used; mynos-4zav.73): no
 # longer a mark on his map
-proc taken():
+proc taken() bank 0:                             # (bank 0: the home full)
     asm:
         ld a,({&room})
         ld hl,{&mark_r}
@@ -2835,6 +2850,11 @@ proc meet() bank 4:
         cap = 255
     elif cap == crown_k: cap_m = M_KEEP
     else: cap_m = M_LOST_M if maid else M_LOST_Y
+    if escaping:
+        # (in the escape no close-up, the owner's "no time": their words
+        # only; a close-up went back to Play, its clock stopped)
+        set_msg(cap_m)
+        return
     back_x = hero.wx
     back_y = hero.wy
     if maid: go Maiden
