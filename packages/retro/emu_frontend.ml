@@ -455,7 +455,7 @@ module Make (M : MACHINE) = struct
        size, where the system has layers (else 2 times, drawn here as
        before); --crt, a television's for this run *)
     let video = Retro_video.load ~program:M.program (Retro_video.default Retro_video.Crisp) in
-    if crt then begin video.Retro_video.look <- Retro_video.Crt; video.size <- max 3 video.size end;
+    if crt then Retro_video.set_look video Retro_video.Crt;
     let scale, fit_note =
       if !Display.shared_recv = None then 2, None
       else Retro_video.fit ~width:(fun s -> M.width * M.x_scale * s / 2) ~height:(fun s -> M.height * s)
@@ -677,10 +677,7 @@ module Make (M : MACHINE) = struct
             let want_hidden = !menu <> None || bar_open in
             if want_hidden <> !rs_hidden then begin
               rs_hidden := want_hidden;
-              (try
-                 if want_hidden then Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:0 ~h:0
-                 else Display.layer_place t.Retro_screen.layer ~x:0 ~y:bar ~w:width ~h:pic_h
-               with _ -> ());
+              Retro_screen.hide t want_hidden;
               Array.fill (M.changed st.m) 0 M.height true;   (* (drawn whole again, there or here) *)
               if want_hidden then draw ()
             end

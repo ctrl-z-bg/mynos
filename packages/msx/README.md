@@ -64,9 +64,10 @@ from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).
 
 **The menu bar and the picture.** As the zxspectrum package's: Machine
-(pause, the sound, the pokes, quit) and Video (Crisp, Television (CRT)
-with its scanlines, or LCD; 2, 3 or 4 times; Adjust..., F4, the looks'
-numbers in the status line; a brightness above 1.0 in software), kept in `/home/user/.msx.video`; `msx --crt`
+(pause, the sound, the pokes, quit) and Video (Crisp, Television:
+scanlines or glowing scanlines, Television tube strong, classic or soft (in software), or LCD;
+2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
+kept in `/home/user/.msx.video`; `msx --crt`
 starts with the television's look. Enlarged by the display (displayd's
 layers): this version needs MyNOS 2.0.1+1020 or later.
 
