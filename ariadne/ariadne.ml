@@ -3752,8 +3752,12 @@ module Wlayer = struct
   let make ?(count = 2) ?(alpha = false) win ~x ~y ~w ~h ~bw ~bh =
     match shared_recv () with
     | Some recv when Atomic.get display_layers ->
-      (try Display.layer ~recv ~count ~alpha win ~x ~y ~w ~h ~bw ~bh
-       with Ipc.Remote_error _ | Mynos.Error _ | Failure _ | Invalid_argument _ -> None)
+      let refused m =
+        if debug then Printf.eprintf "ariadne: a layer %dx%d (%d buffers of %dx%d) refused: %s\n%!" w h count bw bh m;
+        None in
+      (try Display.layer ~recv ~count ~alpha win ~x ~y ~w ~h ~bw ~bh with
+       | Ipc.Remote_error (_, m) | Failure m | Invalid_argument m -> refused m
+       | Mynos.Error _ -> refused "the display service")
     | _ -> None
   let show (l : Display.layer) k ~ox ~oy ?x ?y ?w ?h () =
     try Display.layer_show l k ~ox ~oy ?x ?y ?w ?h (); true with Ipc.Remote_error _ | Mynos.Error _ -> false
@@ -3784,6 +3788,8 @@ type band = { bl : Display.layer; bbw : int; bbh : int; mutable bk : int; bvalid
               mutable bbase : int; mutable boy : int; mutable bkey : Obj.t list; mutable bpage : Layout.page option;
               mutable bplace : int * int * int * int; mutable bshown : bool }
 let band : band option ref = ref None
+(* (the view's size displayd refused a band for: not asked again until it changes) *)
+let band_refused : (int * int) option ref = ref None
 (* (a page's frames, videos: painted in the window's pixels, not a target's) *)
 let rec has_window_items (items : Layout.item array) =
   Array.exists (fun (it : Layout.item) -> match it with
@@ -6868,16 +6874,25 @@ let window first =
             let win = ui.Gui.window in
             let rows = min (3 * ih) (Wlayer.max_rows iw - 1) in
             let b = match !band with
-              | Some b when b.bbw = iw && b.bbh = rows -> Some b
+              | Some b when b.bbw = iw && b.bbh <= rows && b.bbh >= 3 * ih / 2 -> Some b
               | _ ->
                 band_drop ();
-                (match Wlayer.make win ~x:(box_x + 1) ~y:(box_y + 1) ~w:iw ~h:ih ~bw:iw ~bh:rows with
-                 | Some bl when Array.length bl.Display.layer_buffers = 2 ->
-                   let b = { bl; bbw = iw; bbh = rows; bk = 0; bvalid = [| false; false |]; bbase = 0; boy = -1;
-                             bkey = []; bpage = None; bplace = (0, 0, 0, 0); bshown = false } in
-                   band := Some b; Some b
-                 | Some bl -> Wlayer.drop bl; None
-                 | None -> None) in
+                (* (displayd's memory for it: three views, else two, else a
+                   view and a half) *)
+                let rec try_rows = function
+                  | [] -> None
+                  | r :: rest ->
+                    (match Wlayer.make win ~x:(box_x + 1) ~y:(box_y + 1) ~w:iw ~h:ih ~bw:iw ~bh:r with
+                     | Some bl when Array.length bl.Display.layer_buffers = 2 ->
+                       let b = { bl; bbw = iw; bbh = r; bk = 0; bvalid = [| false; false |]; bbase = 0; boy = -1;
+                                 bkey = []; bpage = None; bplace = (0, 0, 0, 0); bshown = false } in
+                       band := Some b; Some b
+                     | Some bl -> Wlayer.drop bl; None
+                     | None -> try_rows rest) in
+                if !band_refused = Some (iw, ih) then None
+                else match try_rows (List.sort_uniq (fun a c -> compare c a) [ rows; min rows (2 * ih); min rows (3 * ih / 2) ]) with
+                  | None -> band_refused := Some (iw, ih); None
+                  | b -> b in
             (* (the page as laid out: the band's, the same at each scroll) *)
             let bp = Option.value page.Layout.base ~default:page in
             let py = !offset and ox = page_x - (box_x + 1) in
@@ -6990,7 +7005,7 @@ let window first =
                 pin_layers := List.filter_map (fun (x, y, w, h) ->
                     Option.map (fun pl -> { pl; pw = w; ph = h; pk = 0; prect = (0, 0, 0, 0) })
                       (Wlayer.make win ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h ~bw:w ~bh:h)) pins;
-                if List.length !pin_layers <> List.length pins then (pins_drop (); shown := false)
+                if List.length !pin_layers <> List.length pins then (pins_drop (); shown := false; band_refused := Some (iw, ih))
               end;
               if !shown && (moved || List.exists (fun p -> p.prect = (0, 0, 0, 0)) !pin_layers) then
                 List.iter2 (fun p (x, y, w, h) ->
