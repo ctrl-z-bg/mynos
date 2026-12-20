@@ -49,6 +49,7 @@ struct SDL_PrivateVideoData {
 	int raw;                        /* scan events (raw_keys), not the keys' text */
 	char title[128];
 	int zoom;                       /* the window's pixels for each of the app's (1: none) */
+	int screen_w, screen_h;         /* the screen's (VideoInit's: SDL then sets info's to the mode's) */
 	int W, H;                       /* the window's size: w x h times zoom */
 	int layer;                      /* the app's surface as a layer of the window: its id; -1 none */
 	mynos_msg_t *lmsg;              /* the layer's buffer, displayd's (kept while used) */
@@ -194,7 +195,7 @@ static void layer_show(_THIS, int x, int y, int w, int h)
 static int zoom_for(_THIS, int width, int height)
 {
 	const char *e = SDL_getenv("SDL_MYNOS_ZOOM");
-	int z = 1, sw = this->info.current_w, sh = this->info.current_h;
+	int z = 1, sw = this->hidden->screen_w, sh = this->hidden->screen_h;
 	if (e && *e) z = SDL_atoi(e);
 	else if (width > 0 && width < 640) z = (640 + width - 1) / width;
 	if (z < 1) z = 1;
@@ -514,6 +515,8 @@ static int MYNOS_VideoInit(_THIS, SDL_PixelFormat *vformat)
 	if (request(this, &w, NULL, 0, &r, &msg) == 0) {
 		this->info.current_w = (int)wire_get_int(&r);
 		this->info.current_h = (int)wire_get_int(&r);
+		this->hidden->screen_w = this->info.current_w;
+		this->hidden->screen_h = this->info.current_h;
 		mynos_freeMsg(&msg);
 	}
 	this->info.wm_available = 1;
