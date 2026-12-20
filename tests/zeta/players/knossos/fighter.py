@@ -14,7 +14,8 @@ players for the game's balance, mynos-4zav.73): on the duel's own game
 A person: a blow seen as his wind-up begins, its landing known from
 experience (here: the emulator's state saved, run on to the blow, put
 back), the shield raised aimed at the middle of the window a parry stops
-it in (PARRY_NO, PARRY_YES with its scroll; the charge's TIMELY), off by a normal spread, and
+it in (a share of his wind-up: PARRY_NO, PARRY_YES 16ths with its
+scroll; the charge's TIMELY steps), off by a normal spread, and
 never sooner than REACT after the wind-up began. Parried, the blow back
 REACT later where he is open: known with the strike scroll; without it
 guessed, then remembered (each blow's) from what struck home. One JSON
@@ -33,7 +34,7 @@ S_READY, S_WIND, S_BLOW, S_RECOVER, S_PHIGH, S_PLOW, S_HURT, S_DOWN, S_WIN = 0, 
 S_CROUCH, S_RUSH, S_STUN = 9, 10, 11
 HIGH, MID, LOW = 1, 2, 3
 TIMELY = 16                                   # (the charge's parry window; fight.zt's)
-PARRY_NO, PARRY_YES = 12, 32                  # (a fist's or kick's: its parry scroll not held, held)
+PARRY_NO, PARRY_YES = 7, 10                   # (a fist's or kick's window, 16ths of his wind-up: its parry scroll not held, held)
 FULL = 96
 KEYS_PARRY = {HIGH: '7', LOW: '6', MID: '7'}
 KEYS_STRIKE = {HIGH: 'SPACE+7', LOW: 'SPACE+6', MID: 'SPACE'}
@@ -108,7 +109,7 @@ def fight(e, hp0, scrolls, known, stats):
             if n is not None:
                 h = blow if blow in (HIGH, LOW) else MID
                 bit = 1 if h == HIGH else 4 if h == LOW else 0
-                window = TIMELY if h == MID else PARRY_YES if scrolls & bit else PARRY_NO
+                window = TIMELY if h == MID else (n * (PARRY_YES if scrolls & bit else PARRY_NO)) >> 4
                 aim = n - window / 2 + rng.gauss(0, sigma)
                 raise_at = now + max(react, int(round(aim)))
                 plan = (raise_at, now + n + 4, KEYS_PARRY[h], h)

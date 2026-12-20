@@ -126,11 +126,20 @@ var wise: u8 = 2
 # stagger after; 255: none set, every blow by wise (the duel's own game)
 var scroll_bits: u8 = 255
 var counter: bool = false                # Athena's teaching (Knossos's, the owner's: seven captives home): as he holds his fist's pose a low blow lands, his kick's a high one, his own broken off
-var b_tm: u8 = TIMELY                    # the blow coming: its parry's window (steps)
+var b_tm: u8 = TIMELY                    # the blow coming: its parry's window (steps; b_share 0)
+var b_share: u8 = 0                      # or its share of his wind-up, in 16ths (Knossos's: PARRY_NO, PARRY_YES)
 var b_open: u8 = 45                      # the stagger after it parried (steps)
-# (the owner's, 2026-12-19: without a blow's scroll a little tighter than
-# before, with it a little looser: the parry window 16 then 12 or 32,
-# the stagger 25 or 65 then 21 or 72: PARRIES, OPENS by lvl)
+# Knossos's (the owner's, 2026-12-20): the scrolls are Theseus's knowledge,
+# they change him, not the beast (Athena, a goddess, may: her counter).
+# His wind-ups as without scrolls (TELLS, HOLDS' 0), whatever was found;
+# a blow's parry scroll widens Theseus's window, a share of the wind-up
+# counted back from the blow (never all of it, however quick he grows);
+# the stagger 21 steps, 12 more for each strike scroll held naming the
+# height he is open at (both naming it: 24 more)
+const PARRY_NO = 7                       # 7/16 of the wind-up (12 steps of a fist at full health)
+const PARRY_YES = 10                     # 10/16 (17)
+const OPEN_BASE = 21
+const OPEN_MORE = 12
 const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
 const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
 const OPENS: rom u8[] = [21, 35, 45, 55, 72]      # staggering, open (the owner's, 2026-12-19: 25 and 65 at the ends, before)
@@ -450,6 +459,7 @@ actor Beast bank 4:
     open: u8                             # parried: where he is open (HIGH, MID, LOW; 0 nowhere)
     rest: u8 = 50                        # steps before his next attack
     wind: u8                             # the frames of his attack's wind-up (its tell)
+    wt: u8                               # steps since its tell began (a parry's window its share)
     puffed: u8 = 3                       # his snort's moment (puff; 3 and up: none)
     a0: u8
     an: u8
@@ -515,11 +525,18 @@ actor Beast bank 4:
     proc tell(l: u8) -> u8:
         return TELLS[l] - ((FULL - hp) >> 5)
 
-    # a blow's ease (TELLS, HOLDS, OPENS' index): its scroll k held, 4;
-    # not, 0; none set, wise
-    proc lvl(k: u8) -> u8:
-        if scroll_bits == 255: return wise
-        return 4 if (scroll_bits >> k) & 1 != 0 else 0
+    # his wind-up's ease (TELLS, HOLDS' index): the duel on its own, wise;
+    # Knossos's, 0 (the scrolls change Theseus, not him)
+    proc lvl() -> u8:
+        return wise if scroll_bits == 255 else 0
+
+    # Knossos's stagger after a parry leaving him open at o: 12 steps more
+    # for each strike scroll held (1 the fist's, 3 the kick's) naming o
+    proc stagger(o: u8) -> u8:
+        let n: u8 = OPEN_BASE
+        if (scroll_bits >> 1) & 1 != 0 and open_fist == o: n += OPEN_MORE
+        if (scroll_bits >> 3) & 1 != 0 and open_kick == o: n += OPEN_MORE
+        return n
 
     proc act():
         let d: u8 = u - fighter.u
@@ -571,6 +588,7 @@ actor Beast bank 4:
                 u = min(u + (24 if fi == M_WALKF_N - 1 else 16), MFAR)
                 if u - fighter.u >= FAR or u == MFAR: charge()
         elif st == S_WIND:
+            if wt < 255: wt += 1
             # the tell, slow, its last pose held (HOLD); then the blow, quick
             if fi + 1 >= wind and t > 0: t -= 1
             else: tick()
@@ -586,6 +604,7 @@ actor Beast bank 4:
                 else:
                     st = S_BLOW
         elif st == S_BLOW:
+            if wt < 255: wt += 1
             tick()
             if not landed and M_TIP[a0 + fi] != 255: strike()
             if ended:
@@ -659,9 +678,15 @@ actor Beast bank 4:
         st = S_WIND
         blow = h
         let k: u8 = 0 if h == HIGH else 2
-        let l: u8 = lvl(k)
-        b_tm = PARRIES[l]
-        b_open = OPENS[lvl(k + 1)]
+        let l: u8 = lvl()
+        wt = 0
+        if scroll_bits == 255:
+            b_share = 0
+            b_tm = PARRIES[l]
+            b_open = OPENS[l]
+        else:
+            b_share = PARRY_YES if (scroll_bits >> k) & 1 != 0 else PARRY_NO
+            b_open = stagger(open_fist if h == HIGH else open_kick)
         t = HOLDS[l]
         sound grunt priority 1
         if h == HIGH:
@@ -681,12 +706,13 @@ actor Beast bank 4:
         st = S_WIND
         blow = MID
         wind = 3
-        t = HOLDS[wise]
+        t = HOLDS[lvl()]
         sound snort priority 1
         border magenta
-        play(M_CHARGE_A, M_CHARGE_N, tell(wise) + 4, false)
+        play(M_CHARGE_A, M_CHARGE_N, tell(lvl()) + 4, false)
         b_tm = TIMELY
-        b_open = OPENS[wise]
+        b_share = 0
+        b_open = OPENS[wise] if scroll_bits == 255 else OPEN_BASE
         puffed = 0                       # his snort (puff)
         puff(vase.blank)
         if DUEL_LOG: log "m charge"
@@ -720,6 +746,8 @@ actor Beast bank 4:
             fighter.vault()
             return
         let up: bool = (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH)
+        # (Knossos's: the window his wind-up's share, as long as it was)
+        if b_share != 0: b_tm = u8((u16(wt) * b_share) >> 4)
         if up and fighter.pa > b_tm:
             # raised too early: the blow breaks through, Theseus thrown back
             if DUEL_LOG: log "early"
