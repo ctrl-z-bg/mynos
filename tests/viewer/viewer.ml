@@ -290,6 +290,7 @@ let () =
              (Hashtbl.length lv >= 3 && abs (mean - 100) <= 6));
           Gfx.fill g 0 0 10 10 0x00C800;
           Display.layer_view sl ~w:10 ~h:10;
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
           check "layer_kernel: layer_view's filter again, the kernel gone" (greens () = [ (200, 1600) ]);
           Display.layer_drop sl);
        (* present (mynos-ds0k): a frame at once: the window's other
