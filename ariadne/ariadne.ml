@@ -6858,6 +6858,9 @@ let window first =
           let iw = box_w - 2 - Gui.bar_w and ih = box_h - 2 in
           let band_ok = Atomic.get display_layers && keepable && not over_start && Hashtbl.length l.frames = 0
                         && iw > 0 && ih > 0 && band_paintable page in
+          if debug && not band_ok && !band <> None then
+            trace "band: not used (layers %b, keepable %b, over %b, frames %d, paintable %b)" (Atomic.get display_layers) keepable over_start
+              (Hashtbl.length l.frames) (band_paintable page);
           if not band_ok && (match !band with Some b -> b.bshown | None -> false) then begin
             band_hide (); page_painted := None; last_clean := false
           end;
@@ -7005,6 +7008,11 @@ let window first =
                     end;
                     if not (Wlayer.show p.pl k ~ox:0 ~oy:0 ()) then shown := false;
                     p.pk <- k) !pin_layers pins;
+              if debug then
+                trace "band: py %d base %d rows %d; %s; pins %d; shown %b" py b.bbase b.bbh
+                  (if unchanged && fits b.bbase then "the offset" else match damage with
+                    | Some [] -> "nothing" | Some rs -> Printf.sprintf "%d rectangles" (List.length rs) | None -> "whole")
+                  (List.length pins) !shown;
               b.boy <- py; b.bshown <- true;
               (* (the box in the window under the layer: left as it is; its
                  kept painting no longer the page's) *)
