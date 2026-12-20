@@ -125,6 +125,10 @@ module type MACHINE = sig
   val tapes : bool
   (** It takes tapes (the Media menu's tape entries) *)
 
+  val tape_speeds : bool
+  (** Its tapes have speeds to choose (the Spectrum's: instant, fast,
+      normal; the MSX's BIOS routines are answered at once) *)
+
   val state_ext : string
   (** A saved state's extension (".z80", ".state"): the Media menu's. *)
 

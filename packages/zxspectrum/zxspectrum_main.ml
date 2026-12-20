@@ -121,6 +121,7 @@ module Machine (P : sig val m128 : bool end) = struct
   let rzx_stop = Spectrum.rzx_record_stop
   let tape_playing = Spectrum.tape_playing
   let tapes = true
+  let tape_speeds = true
   let state_ext = ".z80"
   let recordings = true
   let tape = Spectrum.tape_control

@@ -56,6 +56,10 @@ module type MACHINE = sig
   val tapes : bool
   (** It takes tapes (the Media menu's tape entries) *)
 
+  val tape_speeds : bool
+  (** Its tapes have speeds to choose (the Spectrum's: instant, fast,
+      normal; the MSX's BIOS routines are answered at once) *)
+
   val state_ext : string
   (** A saved state's extension (".z80", ".state"): the Media menu's. *)
 
@@ -651,9 +655,10 @@ module Make (M : MACHINE) = struct
                  [ (if playing then "Tape: stop" else "Tape: play"), (fun () -> M.tape st.m (if playing then `Stop else `Play));
                    "Tape: rewind", (fun () -> M.tape st.m `Rewind; say "the tape at its start, stopped") ]
                | None -> [])
-           @ [ mark (!speed = `Instant) "Tape speed: instant  F3", (fun () -> set_speed `Instant);
-               mark (!speed = `Fast) "Tape speed: fast", (fun () -> set_speed `Fast);
-               mark (!speed = `Normal) "Tape speed: normal", (fun () -> set_speed `Normal) ])
+           @ (if not M.tape_speeds then [] else
+                [ mark (!speed = `Instant) "Tape speed: instant  F3", (fun () -> set_speed `Instant);
+                  mark (!speed = `Fast) "Tape speed: fast", (fun () -> set_speed `Fast);
+                  mark (!speed = `Normal) "Tape speed: normal", (fun () -> set_speed `Normal) ]))
       @ [ "-", ignore;
           "Save state", (fun () ->
               let f = fresh (Filename.concat roms "states") M.state_ext in
@@ -776,7 +781,9 @@ module Make (M : MACHINE) = struct
                    Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sF4 video, Esc"
                       (if st.paused then "paused  " else "")
                       (match M.tape_status st.m with
-                       | Some (b, n, p) -> Printf.sprintf "tape %d of %d, %s, %s (F3)  " b n (if p then "playing" else "stopped") (speed_name ())
+                       | Some (b, n, p) ->
+                         Printf.sprintf "tape %d of %d, %s%s  " b n (if p then "playing" else "stopped")
+                           (if M.tape_speeds then ", " ^ speed_name () ^ " (F3)" else "")
                        | None -> "")
                       st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"

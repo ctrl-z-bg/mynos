@@ -98,5 +98,25 @@ let () =
   ok ("screenshot: " ^ png) (Sys.file_exists png);
   let refused r = match C.call c r with _ -> false | exception Ipc.Remote_error _ -> true in
   ok "screen_text: refused in Graphics II" (refused E.Screen_text);
+  (* a cassette (a .cas, mynos-tfjd), made here: a binary file (at C000:
+     text mode, "CAS OK ", then the tape's next block through the BIOS's
+     TAPION and TAPIN, five bytes printed) and a block of "TAPE!". C-BIOS
+     has no BASIC: the binary put in memory and run (Msx's loader), the
+     BIOS's tape routines answered from the tape *)
+  let marker = "\x1F\xA6\xDE\xBA\xCC\x13\x7D\x74" in
+  let code = String.init (String.length "cd6c002124c07eb72806cda2002318f6cde1000605c5cde400cda200c110f6cde70018fe434153204f4b2000" / 2) (fun i -> Char.chr (int_of_string ("0x" ^ String.sub "cd6c002124c07eb72806cda2002318f6cde1000605c5cde400cda200c110f6cde70018fe434153204f4b2000" (2 * i) 2))) in
+  let w v = String.init 2 (fun i -> Char.chr ((v lsr (8 * i)) land 255)) in
+  let pad s = s ^ String.make ((8 - String.length s mod 8) mod 8) '\000' in
+  let cas = marker ^ String.make 10 '\xD0' ^ "CASTST" ^ marker
+            ^ pad (w 0xC000 ^ w (0xC000 + String.length code - 1) ^ w 0xC000 ^ code)
+            ^ marker ^ pad "TAPE!" in
+  Out_channel.with_open_bin "/tmp/emutest.cas" (fun oc -> output_string oc cas);
+  let what = C.call c (E.Load "/tmp/emutest.cas") in
+  ok ("load a .cas: " ^ what) (String.length what > 4 && String.sub what 0 4 = "tape");
+  ignore (C.call c (E.Frames 20));
+  let text = try C.call c E.Screen_text with _ -> "" in
+  let has s = let n = String.length s in
+    let rec go i = i + n <= String.length text && (String.sub text i n = s || go (i + 1)) in go 0 in
+  ok "a .cas: its binary run, TAPION and TAPIN read" (has "CAS OK TAPE!");
   print_endline (if !all then "emu-msx: all checks passed" else "emu-msx: some checks FAILED");
   exit (if !all then 0 else 1)

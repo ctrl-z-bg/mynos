@@ -113,6 +113,11 @@ val audio_samples : t -> string
 (** {2 Files} *)
 
 val load : t -> string -> string
+
+val tape_control : t -> [ `Play | `Stop | `Rewind ] -> unit
+val tape_status : t -> (int * int * bool) option
+(** A cassette (a .cas loaded, mynos-tfjd): stopped, played, rewound;
+    its block (from 1), of how many, its motor on. *)
 (** A cartridge (.rom, .mx1, .mx2: put in slot 1, the machine reset) or a
     state (.state): what it was. *)
 

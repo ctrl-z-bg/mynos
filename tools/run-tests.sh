@@ -3805,6 +3805,7 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-msx: break 0038, frames 3: the interrupt               ok"
     expect "emu-msx: watch write FC9E (JIFFY), frames 3                ok"
     expect "emu-msx: state saved, 30 frames, loaded: JIFFY back        ok"
+    expect "emu-msx: a .cas: its binary run, TAPION and TAPIN read     ok"
     expect "emu-msx: all checks passed"
     expect "emu-msx2: vdp.rom: its results there                       ok"
     expect "emu-msx2: vdp.rom: S#2's EO, TR, BD, CE as openMSX's       ok"

@@ -64,8 +64,8 @@ from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).
 
 **The menu bar and the picture.** As the zxspectrum package's: Machine
-(pause, the sound, the pokes, quit), Media (Open... a cartridge, from
-`/home/user/roms/msx` on; Save state, a .state in its `states`, Load
+(pause, the sound, the pokes, quit), Media (Open... a cartridge or a
+tape, from `/home/user/roms/msx` on; the tape played, stopped, rewound; Save state, a .state in its `states`, Load
 state...; Reset) and Video (Crisp, Television:
 scanlines or glowing scanlines, Television tube strong, classic or soft (in software), or LCD;
 2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
@@ -95,3 +95,10 @@ Not emulated: the MSX2+ and turbo R, the cassette, disks, the SCC+
 key click. Of the V9938: interlace's half-line shift (its two fields
 show as one picture, the pages they alternate shown one after the
 other), the mouse and the light pen.
+
+**Tapes.** A cassette's `.cas` (`msx game.cas`, or Media, Open...): with a
+real BIOS the machine starts again and types the file's own command
+(`BLOAD"CAS:",R`, `CLOAD` and `RUN`, or `RUN"CAS:"`), and the BIOS's tape
+routines are answered from the file at once; with C-BIOS, which has no
+MSX-BASIC, the tape's first binary file is put in memory and run (as
+`BLOAD"CAS:",R` would), and a BASIC or ASCII program cannot be loaded.
