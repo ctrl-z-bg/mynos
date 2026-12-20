@@ -101,6 +101,10 @@ struct vl_ops {
   /* 1: windows() scales with a vl_window's kernels (kern); 0: a window
      with a layer that has one is composed by displayd (mynos-zkyj) */
   int kernels;
+  /* with kernels: 1 if it scales with that kernel (16 weights, as
+     vl_window's kern), 0 if not (its range: displayd scales that layer);
+     NULL: all of them (mynos-3ihu) */
+  int (*kernel_ok)(const int * k);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -108,6 +112,9 @@ void vl_use(const struct vl_ops * ops);
 
 /* 1 if the backend in use scales with kernels (vl_ops's kernels) */
 int vl_kernels(void);
+
+/* 1 if the backend in use scales with that kernel (vl_ops's kernel_ok) */
+int vl_kernel_ok(const int * k);
 
 /* 1 if layers may be used now */
 int vl_ready(void);

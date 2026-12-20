@@ -6096,6 +6096,8 @@ let window first =
         | Group { mask = Some _; _ } -> "paint masked" | Group _ -> "paint group" | Round _ -> "paint round" in
       Array.iter (fun (it : Layout.item) -> paint_timed depth (kind it) @@ fun () ->
           match it with
+          | Group { items; gx; gy; gw; gh; alpha; _ } when alpha < 255 ->
+            paint_faded l page ~dst:g ~items ~gx ~gy ~gw ~gh ~alpha ~ox ~oy ~vy0 ~vy1 ~depth
           | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
             when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
             paint_masked l page ~dst:g ~items ~texts ~tx:(ox + int_of_float m.(4)) ~ty:(oy + int_of_float m.(5))
@@ -6413,6 +6415,40 @@ let window first =
                     ((a * (255 - cov) + b * cov) / 255) lsl sh in
                   Bigarray.Array1.unsafe_set dp d (Int32.of_int (mix 16 lor mix 8 lor mix 0))
                 end
+              end
+            done
+          done
+        end
+      (* a translucent element's content as one group (CSS Color 4: its
+         background and content composited together, then blended once):
+         its items drawn opaque over what is there, then each pixel put back
+         between what was there and what was drawn, by the opacity *)
+      and paint_faded l page ~dst ~items ~gx ~gy ~gw ~gh ~alpha ~ox ~oy ~vy0 ~vy1 ~depth =
+        let x0 = ref (max (ox + gx) 0) and y0 = ref (max (oy + gy) (max vy0 0))
+        and x1 = ref (min (ox + gx + gw) dst.Gfx.width) and y1 = ref (min (oy + gy + gh) (min vy1 dst.Gfx.height)) in
+        Option.iter (fun (cx, cy, cw, ch) ->
+            x0 := max !x0 cx; y0 := max !y0 cy; x1 := min !x1 (cx + cw); y1 := min !y1 (cy + ch)) (Gfx.clip ());
+        let ax = !x0 and ay = !y0 and bx = !x1 and by = !y1 in
+        if bx > ax && by > ay && alpha > 0 then begin
+          let w = bx - ax and h = by - ay in
+          let dp = dst.Gfx.pixels in
+          let saved = Array.make (w * h) 0l in
+          for j = 0 to h - 1 do
+            let row = Gfx.index dst ax (ay + j) in
+            for i = 0 to w - 1 do saved.(j * w + i) <- Bigarray.Array1.unsafe_get dp (row + i) done
+          done;
+          Gfx.with_clip ax ay w h (fun () ->
+              paint_items ~target:dst ~items l page ~ox ~oy ~vy0:ay ~vy1:by ~depth:(depth + 1));
+          let k = alpha + (alpha lsr 7) in   (* 0..255 as 0..256 *)
+          for j = 0 to h - 1 do
+            let row = Gfx.index dst ax (ay + j) in
+            for i = 0 to w - 1 do
+              let di = row + i in
+              let o = Int32.to_int saved.(j * w + i) land 0xFFFFFF in
+              let n = Int32.to_int (Bigarray.Array1.unsafe_get dp di) land 0xFFFFFF in
+              if n <> o then begin
+                let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                Bigarray.Array1.unsafe_set dp di (Int32.of_int (mix 16 lor mix 8 lor mix 0))
               end
             done
           done

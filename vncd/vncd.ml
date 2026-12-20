@@ -16,10 +16,15 @@
    connect too, with no password: QEMU's host, 10.0.2.2, reaching MyNOS
    through a forwarding of QEMU's (the tests). One client at a
    time: a new one takes the place of the one before, which is closed.
-   Pixels raw (no compression), only those that changed: vncd
-   keeps a copy of what the client has, and of what displayd says it
-   composed again sends the 16x16 tiles that differ (a window drawn again
-   the same sends nothing). The client's pixel format honoured (true
+   Only the pixels that changed: vncd keeps a copy of what the client
+   has, and of what displayd says it composed again sends the 16x16
+   tiles that differ (a window drawn again the same sends nothing). To a
+   client that takes them (mynos-ja48): CopyRect, a scroll's rows moved
+   on the client's side (the rows that match the client's copy shifted
+   up or down, found by their hashes), and Tight, the rest in 3 bytes a
+   pixel compressed with zlib (compd: its stream reset each rectangle);
+   else raw. Raw pixels of a scrolled page through ssh's forwarding made
+   a Pi 4's client seconds late. The client's pixel format honoured (true
    colour). A client that takes a cursor (RFB's Cursor pseudo-encoding)
    draws the pointer itself, at once where its mouse is: displayd leaves
    it out of this viewer's frames (own_pointer). While a client is
@@ -219,6 +224,8 @@ type state = {
   mutable cursor : string list option;   (* the pointer's shape, to send *)
   mutable pf : pf;
   mutable desktop_size : bool;       (* the client takes a new size *)
+  mutable tight : bool;              (* the client takes Tight (7) *)
+  mutable copyrect : bool;           (* the client takes CopyRect (1) *)
   mutable over : bool;
 }
 
@@ -284,15 +291,101 @@ let cursor_rect pf rows =
   b_u16 b 0; b_u16 b 0; b_u16 b w; b_u16 b h; b_s32 b (-239);
   Buffer.contents b ^ convert pf (Buffer.contents px) ^ Buffer.contents mask
 
+(* {1 Scrolls: CopyRect (mynos-ja48)}
+
+   A rectangle composed again whose rows are the client's rows (its copy's)
+   shifted by dy: the most common shift among sampled rows' hashes, then
+   the runs of 16 rows or more that match whole. Each run moved in the
+   copy as the client will (CopyRect from (x, ry + dy) to (x, ry)); the
+   tiles compared after, against the moved copy: what remains. *)
+let moves shadow sw (x, y, w, h) px =
+  if w < 64 || h < 64 then []
+  else begin
+    let nrow r = String.sub px (r * w * 4) (w * 4)
+    and srow r = Bytes.sub_string shadow (((y + r) * sw + x) * 4) (w * 4) in
+    let old = Hashtbl.create h in
+    for r = 0 to h - 1 do Hashtbl.add old (Hashtbl.hash (srow r)) r done;
+    let votes = Hashtbl.create 16 in
+    let r = ref 0 in
+    while !r < h do
+      List.iter (fun o -> let dy = o - !r in
+                  if dy <> 0 then Hashtbl.replace votes dy (1 + try Hashtbl.find votes dy with Not_found -> 0))
+        (Hashtbl.find_all old (Hashtbl.hash (nrow !r)));
+      r := !r + 7
+    done;
+    match Hashtbl.fold (fun dy n best -> match best with
+        | Some (_, m) when m >= n -> best | _ -> Some (dy, n)) votes None with
+    | None -> []
+    | Some (dy, n) when n < 3 -> ignore dy; []
+    | Some (dy, _) ->
+      let same r = r + dy >= 0 && r + dy < h && nrow r = srow (r + dy) in
+      let runs = ref [] and start = ref (-1) in
+      for r = 0 to h do
+        if r < h && same r then (if !start < 0 then start := r)
+        else if !start >= 0 then begin
+          if r - !start >= 16 then runs := (!start, r - !start) :: !runs;
+          start := -1
+        end
+      done;
+      (* the copy moved as the client moves its pixels, the runs in the
+         order they are sent: from the side the move goes away from (up:
+         the top run first; down: the bottom one), so that no run reads
+         rows another wrote; in a run, rows likewise *)
+      let row_bytes = w * 4 in
+      let runs = if dy > 0 then List.rev !runs else !runs in
+      List.map (fun (r0, n) ->
+          let src = y + r0 + dy and dst = y + r0 in
+          for k = 0 to n - 1 do
+            let i = if dy > 0 then k else n - 1 - k in
+            Bytes.blit shadow (((src + i) * sw + x) * 4) shadow (((dst + i) * sw + x) * 4) row_bytes
+          done;
+          (x, dst, w, n, x, src)) runs
+  end
+
+(* {1 Tight (mynos-ja48)}: basic compression, no filter, stream 0 reset
+   each rectangle (compd's zlib, each a whole stream); its pixels as
+   TPIXELs (3 bytes: red, green, blue) for a client of 32 bits, depth 24.
+   A rectangle of fewer than 2048 bytes so goes raw (a compd call costs
+   more) *)
+let tight_ok pf = pf.bpp = 32 && pf.truecolour && pf.rmax = 255 && pf.gmax = 255 && pf.bmax = 255
+
+let tpixels px =
+  let n = String.length px / 4 in
+  let out = Bytes.create (n * 3) in
+  for i = 0 to n - 1 do
+    Bytes.unsafe_set out (3 * i) (String.unsafe_get px (4 * i + 2));
+    Bytes.unsafe_set out (3 * i + 1) (String.unsafe_get px (4 * i + 1));
+    Bytes.unsafe_set out (3 * i + 2) (String.unsafe_get px (4 * i))
+  done;
+  Bytes.unsafe_to_string out
+
+let compact_len b n =
+  b_u8 b ((n land 0x7F) lor (if n > 0x7F then 0x80 else 0));
+  if n > 0x7F then begin
+    b_u8 b (((n lsr 7) land 0x7F) lor (if n > 0x3FFF then 0x80 else 0));
+    if n > 0x3FFF then b_u8 b ((n lsr 14) land 0xFF)
+  end
+
 (* one message, sent at once: the clipboard's (another thread's) never
-   comes in the middle of it *)
-let send_update c st cursor rects =
+   comes in the middle of it. The moves first (from the client's pixels
+   as they were), then the rectangles *)
+let send_update ?(moves = []) ?comp c st cursor rects =
   let b = Buffer.create 65536 in
-  b_u8 b 0; b_u8 b 0; b_u16 b (List.length rects + (if cursor = None then 0 else 1));
+  b_u8 b 0; b_u8 b 0; b_u16 b (List.length moves + List.length rects + (if cursor = None then 0 else 1));
   Option.iter (fun rows -> Buffer.add_string b (cursor_rect st.pf rows)) cursor;
+  List.iter (fun (x, y, w, h, sx, sy) ->
+      b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 1; b_u16 b sx; b_u16 b sy) moves;
   List.iter (fun (x, y, w, h, px) ->
-      b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 0;
-      Buffer.add_string b (convert st.pf px)) rects;
+      match comp with
+      | Some comp when st.tight && tight_ok st.pf && w * h * 3 >= 2048 && w <= 2048 ->
+        let z = Comp.encode ~comp ~level:1 ~coding:"zlib" (tpixels px) in
+        b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 7;
+        b_u8 b 0x01;                     (* basic, stream 0, reset *)
+        compact_len b (String.length z);
+        Buffer.add_string b z
+      | _ ->
+        b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 0;
+        Buffer.add_string b (convert st.pf px)) rects;
   send c (Buffer.contents b)
 
 (* {1 The clipboard (mynos-c1xi)}
@@ -350,6 +443,8 @@ let updater c st viewer size =
   (* the client's copy: nothing yet (a byte no pixel has: all differ) *)
   let fresh (w, h) = Bytes.make (w * h * 4) '\255' in
   let shadow = ref (fresh !size) in
+  (* compd for Tight: none (an older system), raw then *)
+  let comp = try Some (Comp.connect ()) with _ -> None in
   let rec loop () =
     Mutex.lock st.m;
     while not st.requested && not st.over do Condition.wait st.cond st.m done;
@@ -370,18 +465,24 @@ let updater c st viewer size =
         loop ()
       end else begin
         let w, h = !size in
+        let copyrect = Mutex.protect st.m (fun () -> st.copyrect) in
+        let mv = ref [] in
         let rects =
           if full then begin
             let px = Display.frame viewer 0 0 w h in
             Bytes.blit_string px 0 !shadow 0 (String.length px);
             [ (0, 0, w, h, px) ]
-          end else
-            List.concat_map (fun (x, y, rw, rh) ->
-                changed !shadow w (x, y, rw, rh) (Display.frame viewer x y rw rh))
-              (if recheck then [ (0, 0, w, h) ] else ch.rects) in
-        if rects <> [] || cursor <> None then begin
+          end else begin
+            (* all framed, the moves found against the client's copy as
+               it is, then the tiles that still differ *)
+            let framed = List.map (fun (x, y, rw, rh) -> ((x, y, rw, rh), Display.frame viewer x y rw rh))
+                (if recheck then [ (0, 0, w, h) ] else ch.rects) in
+            if copyrect then mv := List.concat_map (fun (r, px) -> moves !shadow w r px) framed;
+            List.concat_map (fun (r, px) -> changed !shadow w r px) framed
+          end in
+        if rects <> [] || !mv <> [] || cursor <> None then begin
           Mutex.protect st.m (fun () -> st.requested <- false);
-          send_update c st cursor rects
+          send_update ~moves:!mv ?comp c st cursor rects
         end;
         loop ()
       end
@@ -413,7 +514,8 @@ let serve c =
       b_s32 b (String.length name); Buffer.add_string b name;
       send c (Buffer.contents b);
       let st = { m = Mutex.create (); cond = Condition.create (); requested = false; full = false;
-                 recheck = false; cursor = None; pf = native; desktop_size = false; over = false } in
+                 recheck = false; cursor = None; pf = native; desktop_size = false; over = false;
+                 tight = false; copyrect = false } in
       let up = Domain.spawn (fun () ->
           try updater c st viewer (w, h)
           with e -> vlog ("updates: " ^ Printexc.to_string e);
@@ -442,11 +544,14 @@ let serve c =
                  if st.cursor = None && !own then st.cursor <- !shape)
            | 2 -> ignore (need c 1);
              let n = u16 c in
+             Mutex.protect st.m (fun () -> st.tight <- false; st.copyrect <- false);
              let cursor = ref false in
              for _ = 1 to n do
                match s32 c with
                | -223 -> Mutex.protect st.m (fun () -> st.desktop_size <- true)
                | -239 -> cursor := true
+               | 7 -> Mutex.protect st.m (fun () -> st.tight <- true)
+               | 1 -> Mutex.protect st.m (fun () -> st.copyrect <- true)
                | _ -> ()
              done;
              (* the client draws the pointer: displayd leaves it out of

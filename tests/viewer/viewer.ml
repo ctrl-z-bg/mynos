@@ -271,7 +271,26 @@ let () =
                 && abs (nb - 800) <= 80 && abs (nd - 800) <= 80)
            | l -> check (Printf.sprintf "layer_kernel: scanlines down, two greens (%s)"
                            (String.concat " " (List.map (fun (g, n) -> Printf.sprintf "%d:%d" g n) l))) false);
+          (* a kernel adding up to one (a triangle: linear) on rows of green
+             and black, shown by the controller where it scales with
+             kernels (mynos-3ihu): smooth (levels between) and no darker
+             (green 100 on average over the layer's 40 x 40) *)
+          for yy = 0 to 9 do Gfx.fill g 0 yy 10 1 (if yy land 1 = 0 then 0x00C800 else 0) done;
           Display.layer_view sl ~w:10 ~h:10;
+          Display.layer_kernel sl ~axis:`Down (Display.kernel (fun x -> Float.max 0. (1. -. x)));
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
+          (let sc = screen () and sum = ref 0 and lv = Hashtbl.create 8 in
+           for y = 0 to h - 1 do for x = 0 to w - 1 do
+               let p = px sc w x y in
+               if p land 0xFF00FF = 0 && p land 0xFF00 <> 0 then begin
+                 sum := !sum + (p lsr 8 land 255); Hashtbl.replace lv (p lsr 8 land 255) () end done done;
+           let mean = !sum / 1600 in
+           check (Printf.sprintf "layer_kernel: a triangle down, smooth (%d levels), not darker (%d on average of 100)"
+                    (Hashtbl.length lv) mean)
+             (Hashtbl.length lv >= 3 && abs (mean - 100) <= 6));
+          Gfx.fill g 0 0 10 10 0x00C800;
+          Display.layer_view sl ~w:10 ~h:10;
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
           check "layer_kernel: layer_view's filter again, the kernel gone" (greens () = [ (200, 1600) ]);
           Display.layer_drop sl);
        (* present (mynos-ds0k): a frame at once: the window's other

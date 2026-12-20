@@ -22,6 +22,11 @@ int vl_ready(void) { return in_use != NULL; }
 
 int vl_kernels(void) { return in_use && in_use->kernels; }
 
+int vl_kernel_ok(const int * k)
+{
+  return in_use && in_use->kernels && (!in_use->kernel_ok || in_use->kernel_ok(k));
+}
+
 int vl_layout(void) { return in_use ? in_use->layout : VL_I420; }
 
 void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,

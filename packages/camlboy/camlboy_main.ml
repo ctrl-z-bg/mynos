@@ -31,7 +31,7 @@ let gb_w = 160 and gb_h = 144
    set, where the system has layers; the menu bar over the screen *)
 let video =
   let v = Retro_video.load ~program:"camlboy" { (Retro_video.default Retro_video.Crisp) with Retro_video.size = 3 } in
-  if Array.mem "--lcd" Sys.argv then begin v.Retro_video.look <- Retro_video.Lcd; v.size <- max 3 v.size end;
+  if Array.mem "--lcd" Sys.argv then Retro_video.set_look v Retro_video.Lcd;
   v
 let scale, fit_note =
   if !Display.shared_recv = None then 3, None
@@ -406,10 +406,7 @@ let () =
        (match !rs with
         | Some t when bar_open <> !rs_hidden ->
           rs_hidden := bar_open;
-          (try
-             if bar_open then Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:0 ~h:0
-             else Display.layer_place t.Retro_screen.layer ~x:0 ~y:bar ~w:(gb_w * scale) ~h:(gb_h * scale)
-           with _ -> ());
+          Retro_screen.hide t bar_open;
           Option.iter draw !last_fb; shown := -1
         | _ -> ());
        (match !rs with
