@@ -65,7 +65,7 @@ alone (emu/1's `keys` has them all).
 
 **The menu bar and the picture.** As the zxspectrum package's: Machine
 (pause, the sound, the pokes, quit) and Video (Crisp, Television:
-scanlines, Television tube strong, classic or soft (in software), or LCD;
+scanlines or glowing scanlines, Television tube strong, classic or soft (in software), or LCD;
 2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
 kept in `/home/user/.msx.video`; `msx --crt`
 starts with the television's look. Enlarged by the display (displayd's

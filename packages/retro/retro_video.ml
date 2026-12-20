@@ -16,9 +16,13 @@
      their gaps as on a tube. A controller that evens out its filter's
      weights cannot (the HVS's, the media session's finding): displayd
      scales it, in software.
+   - Television: glowing scanlines: Television's, and over them a copy of
+     the picture smoothed by the display, its pixels opaque as they are
+     bright: bright lines cover their gaps, dark ones keep them, as a
+     tube's do, composed by the display (Retro_screen's glow).
    - LCD: a grid between the pixels, a layer over them, as Television. *)
 
-type look = Crisp | Crt | Tube | Lcd
+type look = Crisp | Crt | Glow | Tube | Lcd
 
 type t = {
   mutable look : look;
@@ -35,9 +39,9 @@ let default look =
 
 let file program = "/home/user/." ^ program ^ ".video"
 
-let looks = [| Crisp; Crt; Tube; Lcd |]
-let look_name = function Crisp -> "crisp" | Crt -> "crt" | Tube -> "tube" | Lcd -> "lcd"
-let index_of_look l = match l with Crisp -> 0 | Crt -> 1 | Tube -> 2 | Lcd -> 3
+let looks = [| Crisp; Crt; Glow; Tube; Lcd |]
+let look_name = function Crisp -> "crisp" | Crt -> "crt" | Glow -> "glow" | Tube -> "tube" | Lcd -> "lcd"
+let index_of_look l = match l with Crisp -> 0 | Crt -> 1 | Glow -> 2 | Tube -> 3 | Lcd -> 4
 
 let clamp lo hi v = max lo (min hi v)
 
@@ -93,7 +97,7 @@ let soft_across t =
 let kernels t =
   match t.look with
   | Crisp | Lcd -> None, None
-  | Crt -> soft_across t, None
+  | Crt | Glow -> soft_across t, None
   | Tube ->
     let b = float t.bright /. 10. in
     Some (Display.kernel (fun x -> 0.855 *. gauss 0.45 x)),
@@ -104,9 +108,12 @@ let kernels t =
    pixels), or none *)
 let overlay t =
   match t.look with
-  | Crt -> `Scanlines [| 0.35; 0.55; 0.75 |].(t.lines)
+  | Crt | Glow -> `Scanlines [| 0.35; 0.55; 0.75 |].(t.lines)
   | Lcd -> `Grid [| 0.20; 0.35; 0.50 |].(t.grid)
   | Crisp | Tube -> `None
+
+(* a copy of the picture over the rest, glowing (Glow's) *)
+let glow t = t.look = Glow
 
 (* a look chosen: its numbers with it *)
 let set_look t l =
@@ -135,7 +142,8 @@ let items = [| "look"; "size"; "scanlines"; "tube"; "tube's brightness"; "softne
 
 let value t ~size_now i =
   match i with
-  | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "television" | Tube -> "television tube (in software)" | Lcd -> "LCD")
+  | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "television" | Glow -> "television, glowing"
+                          | Tube -> "television tube (in software)" | Lcd -> "LCD")
   | 1 -> Printf.sprintf "%d x%s" t.size (if t.size <> size_now then " (from the next start)" else "")
   | 2 -> [| "light"; "medium"; "dark" |].(t.lines)
   | 3 -> beams.(t.beam)
@@ -147,7 +155,7 @@ let value t ~size_now i =
 let change t i d =
   let wrap n v = ((v mod n) + n) mod n in
   match i with
-  | 0 -> set_look t looks.(wrap 4 (index_of_look t.look + d))
+  | 0 -> set_look t looks.(wrap 5 (index_of_look t.look + d))
   | 1 -> t.size <- clamp 2 4 (t.size + d)
   | 2 -> t.lines <- clamp 0 2 (t.lines + d)
   | 3 -> set_beam t (clamp 0 2 (t.beam + d))
@@ -178,7 +186,8 @@ let line t ~size_now sel =
 let menu t =
   let mark b s = (if b then "* " else "  ") ^ s in
   let tube b = mark (t.look = Tube && t.beam = b) ("Television tube: " ^ beams.(b) ^ " (in software)") in
-  [ mark (t.look = Crisp) "Crisp"; mark (t.look = Crt) "Television: scanlines"; tube 0; tube 1; tube 2;
+  [ mark (t.look = Crisp) "Crisp"; mark (t.look = Crt) "Television: scanlines";
+    mark (t.look = Glow) "Television: glowing scanlines"; tube 0; tube 1; tube 2;
     mark (t.look = Lcd) "LCD"; "-";
     mark (t.size = 2) "2 x"; mark (t.size = 3) "3 x"; mark (t.size = 4) "4 x"; "-";
     "Adjust...        F4" ]
@@ -190,10 +199,11 @@ let chosen ~program t i =
   match i with
   | 0 -> set_look t Crisp; save ~program t; `Look
   | 1 -> set_look t Crt; save ~program t; `Look
-  | 2 | 3 | 4 -> t.beam <- i - 2; set_look t Tube; save ~program t; `Look
-  | 5 -> set_look t Lcd; save ~program t; `Look
-  | 7 | 8 | 9 -> t.size <- i - 5; save ~program t; `Size
-  | 11 -> `Adjust
+  | 2 -> set_look t Glow; save ~program t; `Look
+  | 3 | 4 | 5 -> t.beam <- i - 3; set_look t Tube; save ~program t; `Look
+  | 6 -> set_look t Lcd; save ~program t; `Look
+  | 8 | 9 | 10 -> t.size <- i - 6; save ~program t; `Size
+  | 12 -> `Adjust
   | _ -> `None
 
 (* a word for the status line once the size chosen is not the window's *)

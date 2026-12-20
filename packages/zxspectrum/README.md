@@ -59,7 +59,9 @@ again after each frame, so a counter it fills stays full. A poke into a
 speed, the pokes, quit (each with its key). Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
-**Television tube** strong, classic or soft (the scanlines made by the
+**Television: glowing scanlines** (the same, bright lines glowing over
+their gaps as on a tube: a copy of the picture laid over them, opaque
+as it is bright), **Television tube** strong, classic or soft (the scanlines made by the
 beam itself: bright colours close their gaps as on a tube; strong the
 most visible and the darkest, soft the brightest) or **LCD** (a grid
 between the pixels); its size, 2, 3 or 4 times (the window's, from the
@@ -67,8 +69,8 @@ next start; a television's or an LCD's look needs 3 or more); and
 Adjust... (F4), the looks' numbers in the status line: Up and Down a
 setting (the brightness, the scanlines' width, the softness across, the
 LCD's grid), Left and Right its value, seen at once on the game; F4 or
-Escape closes. Crisp, Television: scanlines and LCD are the display's
-own work (enlarged, softened and overlaid: on a Raspberry Pi 5 its
+Escape closes. Crisp, the Television's scanlines, glowing or not, and LCD
+are the display's own work (enlarged, softened and overlaid: on a Raspberry Pi 5 its
 display controller's, for nothing); the tube's looks are displayd's, in
 software (the menu says so). Scanlines show best at 4 times, where the
 screen has room. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
