@@ -629,7 +629,7 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 
 /* ---- windows, events ---- */
 
-enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN };
+enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN, EV_ANIM_END };
 
 struct event {
   int kind;
@@ -2460,6 +2460,9 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
   }
 }
 
+static void kf_stop(int slot, int lid);
+static void post(struct window * w, const struct event * e);
+
 /* a window's (lid 0) or a layer's place and opacity now, drawn: in
    element mode the controller's list, else the rectangles composed */
 static void video_sync(void);
@@ -2535,6 +2538,7 @@ static void anim_start(struct window * w, struct dlayer * l, int flags, int x, i
   int i, slot = (int)(w - win), lid = l ? l->id : 0;
   struct anim * a = NULL;
   for (i = 0; i < MAXANIM; i++) if (anims[i].used && anims[i].win == slot && anims[i].lid == lid) anims[i].used = 0;
+  kf_stop(slot, lid);                    /* (a keyframes of the same: replaced) */
   if (ms <= 0) { anim_set(w, l, flags, x, y, op); return; }
   for (i = 0; i < MAXANIM && !a; i++) if (!anims[i].used) a = &anims[i];
   if (!a) { anim_set(w, l, flags, x, y, op); return; }
@@ -2543,6 +2547,155 @@ static void anim_start(struct window * w, struct dlayer * l, int flags, int x, i
   a->tx = flags & 1 ? x : a->fx; a->ty = flags & 1 ? y : a->fy; a->to = flags & 2 ? op : a->fo;
   a->t0 = now_ms(); a->ms = ms;
   fast_until = a->t0 + ms + 100;
+}
+
+/* keyframe animations (display/1's keyframes, mynos-sfo8): CSS's
+   animations as displayd's own. Segments in turn, each its duration, the
+   values it ends at (x, y: flags 1; opacity: flags 2) and its timing
+   (CSS's: linear; cubic-bezier; steps), evaluated continuously; a delay
+   (negative: started that long ago), iterations in thousandths (0:
+   infinite), a direction, a fill; the 0% values given or where the
+   target is. Answered at once; the end told to the program if it asked */
+#define MAXKF 16
+#define KF_SEGS 16
+struct kseg { int ms, flags, x, y, op, timing, a, b, c, d; };
+static struct kf {
+  int used, win, lid, delay, iters, dir, fill, notify, flags;
+  int bx, by, bo;                      /* where the target was */
+  int sx, sy, so;                      /* the 0% values (given, else where it was) */
+  long t0;
+  int nseg;
+  struct kseg seg[KF_SEGS];
+} kfs[MAXKF];
+
+/* a cubic Bezier's y at x (CSS's cubic-bezier, control points in
+   thousandths): x's parameter by Newton's steps, bisection if they stall */
+static double bez(double x1, double y1, double x2, double y2, double x)
+{
+  double t = x, lo = 0, hi = 1;
+  int i;
+  for (i = 0; i < 8; i++) {
+    double cx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t - x;
+    double dx = 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * t * (1 - t) + 3 * (1 - x2) * t * t;
+    if (cx > -1e-6 && cx < 1e-6) break;
+    if (dx < 1e-6 && dx > -1e-6) break;
+    t -= cx / dx;
+    if (t < 0 || t > 1) break;
+  }
+  if (t < 0 || t > 1 || i == 8) {
+    for (t = x, i = 0; i < 30; i++) {
+      double cx = 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t;
+      if (cx < x) lo = t; else hi = t;
+      t = (lo + hi) / 2;
+    }
+  }
+  return 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+}
+
+/* a segment's timing at p (0..1): 0 linear; 1 cubic-bezier(a, b, c, d in
+   thousandths); 2 steps(a, b: 0 jump-end, 1 jump-start, 2 jump-none, 3
+   jump-both); 3 ease, 4 ease-in, 5 ease-out, 6 ease-in-out */
+static double timing(const struct kseg * s, double p)
+{
+  if (p <= 0) {                        /* (steps jumping at the start: their first step at once) */
+    int n = s->a > 0 ? s->a : 1;
+    return s->timing == 2 && s->b == 1 ? 1.0 / n : s->timing == 2 && s->b == 3 ? 1.0 / (n + 1) : 0;
+  }
+  if (p >= 1) return 1;
+  switch (s->timing) {
+  case 1: return bez(s->a / 1000.0, s->b / 1000.0, s->c / 1000.0, s->d / 1000.0, p);
+  case 2: {
+    int n = s->a > 0 ? s->a : 1, k = (int)(p * n);
+    double v;
+    switch (s->b) {
+    case 1: v = (double)(k + 1) / n; break;
+    case 2: v = n > 1 ? (double)k / (n - 1) : 1; break;
+    case 3: v = (double)(k + 1) / (n + 1); break;
+    default: v = (double)k / n; break;
+    }
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+  case 3: return bez(0.25, 0.1, 0.25, 1.0, p);
+  case 4: return bez(0.42, 0, 1.0, 1.0, p);
+  case 5: return bez(0, 0, 0.58, 1.0, p);
+  case 6: return bez(0.42, 0, 0.58, 1.0, p);
+  default: return p;
+  }
+}
+
+/* a keyframes' values at t ms into one iteration (forward) */
+static void kf_at(const struct kf * k, long t, int * x, int * y, int * o)
+{
+  int cx = k->sx, cy = k->sy, co = k->so, i;
+  for (i = 0; i < k->nseg; i++) {
+    const struct kseg * s = &k->seg[i];
+    int ex = s->flags & 1 ? s->x : cx, ey = s->flags & 1 ? s->y : cy, eo = s->flags & 2 ? s->op : co;
+    if (t < s->ms || i == k->nseg - 1) {
+      double e = timing(s, s->ms > 0 ? (double)t / s->ms : 1.0);
+      *x = cx + (int)((ex - cx) * e); *y = cy + (int)((ey - cy) * e); *o = co + (int)((eo - co) * e);
+      return;
+    }
+    t -= s->ms;
+    cx = ex; cy = ey; co = eo;
+  }
+  *x = cx; *y = cy; *o = co;
+}
+
+/* the keyframes a step on: their values now set; the ended ones told
+   (notify) and left as their fill says */
+static void kfs_tick(long now)
+{
+  int i, k;
+  for (i = 0; i < MAXKF; i++) {
+    struct kf * a = &kfs[i];
+    struct window * w;
+    struct dlayer * l = NULL;
+    long d = 0, t;
+    int x, y, o, done = 0, fl = a->fill;
+    if (!a->used) continue;
+    w = &win[a->win];
+    if (a->lid) for (k = 0; k < MAXLAYERS && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
+    if (!w->used || (a->lid && !l)) { a->used = 0; continue; }
+    for (k = 0; k < a->nseg; k++) d += a->seg[k].ms;
+    t = now - a->t0 - a->delay;
+    if (d <= 0) d = 1;
+    if (t < 0) {                         /* (its delay: the 0% values held if backwards or both) */
+      if (fl == 2 || fl == 3) { kf_at(a, 0, &x, &y, &o); anim_set(w, l, a->flags, x, y, o); }
+      fast_until = now + 100;
+      continue;
+    }
+    {
+      long long done_ms = a->iters > 0 ? (long long)a->iters * d / 1000 : -1;   /* (its whole length) */
+      long long tt = t;
+      long it, tl;
+      int rev;
+      if (done_ms >= 0 && tt >= done_ms) { tt = done_ms; done = 1; }
+      it = (long)(tt / d); tl = (long)(tt - (long long)it * d);
+      if (done && tl == 0 && it > 0) { it--; tl = d; }   /* (an end on an iteration's end: that iteration's) */
+      rev = a->dir == 1 || (a->dir == 2 && (it & 1)) || (a->dir == 3 && !(it & 1));
+      kf_at(a, rev ? d - tl : tl, &x, &y, &o);
+    }
+    if (done) {
+      if (fl == 1 || fl == 3) anim_set(w, l, a->flags, x, y, o);   /* (forwards: kept) */
+      else anim_set(w, l, a->flags, a->bx, a->by, a->bo);          /* (none: back as it was) */
+      if (a->notify) {
+        struct event e;
+        memset(&e, 0, sizeof e);
+        e.kind = EV_ANIM_END; e.x = a->lid; e.y = a->iters;
+        post(w, &e);
+      }
+      a->used = 0;
+    } else {
+      anim_set(w, l, a->flags, x, y, o);
+      fast_until = now + 100;
+    }
+  }
+}
+
+static void kf_stop(int slot, int lid)
+{
+  int i;
+  for (i = 0; i < MAXKF; i++) if (kfs[i].used && kfs[i].win == slot && kfs[i].lid == lid) kfs[i].used = 0;
 }
 
 /* a window less than opaque, composed (displayd's software path): drawn
@@ -2953,6 +3106,10 @@ static void reply_event(int ch, const struct event * e)
     wire_put_int(&w, e->y);
     break;
   case EV_WHEEL: case EV_SCAN: wire_put_int(&w, e->x); break;
+  case EV_ANIM_END:                    /* (a keyframes' end, to the programs that asked) */
+    wire_put_int(&w, e->x);
+    wire_put_int(&w, e->y);
+    break;
   }
   send_reply(ch, &w);
 }
@@ -4220,6 +4377,7 @@ static void * timer_thread(void * arg)
     }
     /* a window with the whole screen (a video, a game) is looked at */
     anims_tick(now);
+    kfs_tick(now);
     if (fullscreen >= 0) last_input = now_s();
     else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) idle_answer(1);
     for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
@@ -4431,6 +4589,15 @@ static const wire_request_doc requests[] = {
     "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), "
     "scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's "
     "screen), 1 smooth. The display scales it where it can, else displayd does." },
+  { 0, "keyframes", "((window:I,layer:I,delay:I),((iterations:I,direction:I,fill:I),((notify:I,((x:I,y:I,opacity:I),flags:I)),segments:L<((ms:I,x:I,y:I),((opacity:I,flags:I),(timing:I,(a:I,b:I),(c:I,d:I))))>)))", "U",
+    "A CSS animation run by the display: the window (layer 0) or one of its layers goes through "
+    "segments in turn, each ms long, ending at x, y (flags 1) and opacity (flags 2), its timing 0 "
+    "linear, 1 cubic-bezier(a, b, c, d in thousandths), 2 steps(a; b: 0 jump-end, 1 jump-start, 2 "
+    "jump-none, 3 jump-both), 3 ease, 4 ease-in, 5 ease-out, 6 ease-in-out; from the 0% values "
+    "given (flags), else where it is. delay ms (negative: started that long ago); iterations in "
+    "thousandths (0: infinite); direction 0 normal, 1 reverse, 2 alternate, 3 alternate-reverse; "
+    "fill 0 none, 1 forwards, 2 backwards, 3 both; notify: an animation_ended event at its end. "
+    "Another keyframes or animate for the same replaces it. Answered at once." },
 };
 
 static void describe(int ch)
@@ -5421,6 +5588,48 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (op > 255) op = 255;
     reply_unit(ch);
     anim_start(w, l, flags & 3, x, y, op, ms);
+    break;
+  }
+  case 46: {                                       /* keyframes */
+    int wid = wire_get_int(&r), lid = wire_get_int(&r), delay = wire_get_int(&r);
+    int iters = wire_get_int(&r), dir = wire_get_int(&r), fill = wire_get_int(&r), notify = wire_get_int(&r);
+    int sx = wire_get_int(&r), sy = wire_get_int(&r), so = wire_get_int(&r), sflags = wire_get_int(&r);
+    int n = wire_get_int(&r), i, k, slot;
+    struct kseg sg[KF_SEGS];
+    struct dlayer * l = NULL;
+    struct kf * a = NULL;
+    if (n < 1 || n > KF_SEGS) { reply_error(ch, "keyframes: 1 to 16 segments"); return; }
+    for (i = 0; i < n; i++) {
+      sg[i].ms = wire_get_int(&r); sg[i].x = wire_get_int(&r); sg[i].y = wire_get_int(&r);
+      sg[i].op = wire_get_int(&r); sg[i].flags = wire_get_int(&r) & 3;
+      sg[i].timing = wire_get_int(&r); sg[i].a = wire_get_int(&r); sg[i].b = wire_get_int(&r);
+      sg[i].c = wire_get_int(&r); sg[i].d = wire_get_int(&r);
+      if (sg[i].ms < 0) sg[i].ms = 0;
+      if (sg[i].op < 0) sg[i].op = 0;
+      if (sg[i].op > 255) sg[i].op = 255;
+    }
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    slot = (int)(w - win);
+    if (lid) {
+      for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid && lay[i].win == slot) l = &lay[i];
+      if (!l) { reply_error(ch, "keyframes: no such layer of that window"); return; }
+    }
+    if (iters < 0 || dir < 0 || dir > 3 || fill < 0 || fill > 3) { reply_error(ch, "keyframes: bad iterations, direction or fill"); return; }
+    for (i = 0; i < MAXANIM; i++) if (anims[i].used && anims[i].win == slot && anims[i].lid == lid) anims[i].used = 0;
+    kf_stop(slot, lid);
+    for (i = 0; i < MAXKF && !a; i++) if (!kfs[i].used) a = &kfs[i];
+    if (!a) { reply_error(ch, "keyframes: too many running"); return; }
+    memset(a, 0, sizeof *a);
+    a->win = slot; a->lid = lid; a->delay = delay; a->iters = iters; a->dir = dir; a->fill = fill; a->notify = notify;
+    a->bx = l ? l->x : w->x; a->by = l ? l->y : w->y; a->bo = l ? l->op : w->op;
+    a->sx = sflags & 1 ? sx : a->bx; a->sy = sflags & 1 ? sy : a->by; a->so = sflags & 2 ? (so < 0 ? 0 : so > 255 ? 255 : so) : a->bo;
+    a->flags = sflags & 3;
+    for (k = 0; k < n; k++) { a->seg[k] = sg[k]; a->flags |= sg[k].flags; }
+    a->nseg = n; a->t0 = now_ms();
+    a->used = a->flags != 0;
+    reply_unit(ch);
+    if (a->used) { fast_until = a->t0 + 100; kfs_tick(a->t0); }
     break;
   }
   case 36:                                         /* screen_on */

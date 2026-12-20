@@ -11,6 +11,7 @@ type event =
   | Key_up of string
   | Resize of int * int
   | Scan of int
+  | Animation_ended of int * int
 
 type changes = {
   active : bool;
@@ -66,6 +67,7 @@ type _ request =
   | Layer_drop : int -> unit request
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
   | Layer_view : (int * int) * (int * int) -> unit request
+  | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -104,6 +106,15 @@ let layer_show_args =
           (pair (pair (field "x" int) (field "y" int)) size_codec))
 let layer_place_args = Wire.(pair (triple layer_f (field "x" int) (field "y" int)) size_codec)
 let layer_view_args = Wire.(pair (pair layer_f (field "width" int)) (pair (field "height" int) (field "filter" int)))
+let kf_start = Wire.(pair (triple (field "x" int) (field "y" int) (field "opacity" int)) (field "flags" int))
+let kf_segment =
+  Wire.(pair (triple (field "ms" int) (field "x" int) (field "y" int))
+          (pair (pair (field "opacity" int) (field "flags" int))
+             (triple (field "timing" int) (pair (field "a" int) (field "b" int)) (pair (field "c" int) (field "d" int)))))
+let keyframes_args =
+  Wire.(pair (triple window_f layer_f (field "delay" int))
+          (pair (triple (field "iterations" int) (field "direction" int) (field "fill" int))
+             (pair (pair (field "notify" int) kf_start) (field "segments" (list kf_segment)))))
 let animate_args =
   Wire.(pair (triple window_f layer_f (field "ms" int))
           (pair (pair (field "x" int) (field "y" int)) (pair (field "opacity" int) (field "flags" int))))
@@ -121,7 +132,9 @@ let event_codec =
       case ~name:"key_up" 6 string (fun s -> Key_up s) (function Key_up s -> Some s | _ -> None);
       case ~name:"resize" 7 size_codec (fun (w, h) -> Resize (w, h))
         (function Resize (w, h) -> Some (w, h) | _ -> None);
-      case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None) ])
+      case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None);
+      case ~name:"animation_ended" 9 (pair (field "layer" int) (field "iterations" int))
+        (fun (l, i) -> Animation_ended (l, i)) (function Animation_ended (l, i) -> Some (l, i) | _ -> None) ])
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
 let fullscreen_args = Wire.(pair window_f (field "on" bool))
@@ -312,7 +325,10 @@ module Protocol = struct
         animate_args Wire.unit;
       request 45 "layer_view"
         "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's screen), 1 smooth. The display scales it where it can, else displayd does."
-        layer_view_args Wire.unit ]
+        layer_view_args Wire.unit;
+      request 46 "keyframes"
+        "A CSS animation run by the display: the window (layer 0) or one of its layers goes through segments in turn, each ms long, ending at x, y (flags 1) and opacity (flags 2), its timing 0 linear, 1 cubic-bezier(a, b, c, d in thousandths), 2 steps(a; b: 0 jump-end, 1 jump-start, 2 jump-none, 3 jump-both), 3 ease, 4 ease-in, 5 ease-out, 6 ease-in-out; from the 0% values given (flags), else where it is. delay ms (negative: started that long ago); iterations in thousandths (0: infinite); direction 0 normal, 1 reverse, 2 alternate, 3 alternate-reverse; fill 0 none, 1 forwards, 2 backwards, 3 both; notify: an animation_ended event at its end. Another keyframes or animate for the same replaces it. Answered at once."
+        keyframes_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -366,6 +382,7 @@ module Protocol = struct
     | Layer_drop l -> case 43; Wire.write w layer_f l
     | Animate (a, b) -> case 44; Wire.write w animate_args (a, b)
     | Layer_view (a, b) -> case 45; Wire.write w layer_view_args (a, b)
+    | Keyframes (a, b) -> case 46; Wire.write w keyframes_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -417,6 +434,7 @@ module Protocol = struct
     | 43 -> Request (Layer_drop (Wire.read r layer_f))
     | 44 -> let a, b = Wire.read r animate_args in Request (Animate (a, b))
     | 45 -> let a, b = Wire.read r layer_view_args in Request (Layer_view (a, b))
+    | 46 -> let a, b = Wire.read r keyframes_args in Request (Keyframes (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -466,6 +484,7 @@ module Protocol = struct
     | Layer_drop _ -> Wire.unit
     | Animate _ -> Wire.unit
     | Layer_view _ -> Wire.unit
+    | Keyframes _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -581,6 +600,34 @@ let layer_drop l = call l.layer_window.display (Layer_drop l.layer_id)
 
 let layer_view ?(smooth = false) l ~w ~h =
   call l.layer_window.display (Layer_view ((l.layer_id, w), (h, if smooth then 1 else 0)))
+
+type timing = Linear | Cubic_bezier of float * float * float * float
+            | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out
+
+type keyframe = { ms : int; pos : (int * int) option; opacity : int option; timing : timing }
+
+let keyframes ?layer ?(delay = 0) ?(iterations = 1.0) ?(direction = `Normal) ?(fill = `None) ?(notify = false)
+    ?from_pos ?from_opacity win frames =
+  let th f = int_of_float (Float.round (f *. 1000.)) in
+  let seg { ms; pos; opacity; timing } =
+    let x, y = Option.value pos ~default:(0, 0) in
+    let flags = (if pos <> None then 1 else 0) lor (if opacity <> None then 2 else 0) in
+    let t, a, b, c, d = match timing with
+      | Linear -> 0, 0, 0, 0, 0
+      | Cubic_bezier (x1, y1, x2, y2) -> 1, th x1, th y1, th x2, th y2
+      | Steps (n, j) -> 2, n, (match j with `End -> 0 | `Start -> 1 | `None -> 2 | `Both -> 3), 0, 0
+      | Ease -> 3, 0, 0, 0, 0 | Ease_in -> 4, 0, 0, 0, 0 | Ease_out -> 5, 0, 0, 0, 0 | Ease_in_out -> 6, 0, 0, 0, 0 in
+    ((ms, x, y), ((Option.value opacity ~default:255, flags), (t, (a, b), (c, d)))) in
+  let sx, sy = Option.value from_pos ~default:(0, 0) in
+  let sflags = (if from_pos <> None then 1 else 0) lor (if from_opacity <> None then 2 else 0) in
+  let lid = match layer with Some l -> l.layer_id | None -> 0 in
+  let iters = if Float.is_integer iterations && iterations = 0. || iterations = Float.infinity then 0 else th iterations in
+  call win.display
+    (Keyframes ((win.id, lid, delay),
+                ((iters, (match direction with `Normal -> 0 | `Reverse -> 1 | `Alternate -> 2 | `Alternate_reverse -> 3),
+                  (match fill with `None -> 0 | `Forwards -> 1 | `Backwards -> 2 | `Both -> 3)),
+                 (((if notify then 1 else 0), ((sx, sy, Option.value from_opacity ~default:255), sflags)),
+                  List.map seg frames))))
 
 let animate ?layer ?(ms = 0) ?pos ?opacity win =
   let x, y = Option.value pos ~default:(0, 0) in

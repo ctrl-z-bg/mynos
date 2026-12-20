@@ -214,6 +214,20 @@ let () =
        Display.animate ~ms:300 ~pos:(cx + 40, cy) lw;
        Mynos.sleep 1.5;
        check "animate: the window slid 40 pixels in 300 ms" (first 0x00FFFF = (cx + 40, cy));
+       (* keyframes (mynos-sfo8): CSS's animations run by the display; a
+          fade-in from 0, fill forwards, its end told; a slide in steps,
+          fill none: back where it was *)
+       Display.keyframes ~layer:l ~from_opacity:0 ~fill:`Forwards ~notify:true lw
+         [ { Display.ms = 300; pos = None; opacity = Some 255; timing = Display.Linear } ];
+       check "keyframes: its end told (animation_ended)"
+         (event_until ~tries:8 lw (function Display.Animation_ended (id, 1000) -> id = l.Display.layer_id | _ -> false) <> None);
+       check "keyframes: faded in from 0, kept (fill forwards)" (look 0xFFFF00 = y);
+       let lx3, ly3 = first 0xFFFF00 in
+       Display.keyframes ~layer:l lw
+         [ { Display.ms = 300; pos = Some (60, 20); opacity = None; timing = Display.Steps (4, `End) } ];
+       Mynos.sleep 1.0;
+       check "keyframes: a slide in steps, back where it was after it (fill none)"
+         (first 0xFFFF00 = (lx3, ly3) && look 0xFFFF00 = y);
        (* scaled layers (layer_view): a 10 x 10 picture shown 40 x 40,
           its top half one colour, its bottom half another: the nearest
           pixel, then smooth (a row's difference allowed: a controller's
