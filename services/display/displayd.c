@@ -1751,7 +1751,7 @@ static int windows_sync(void)
                 wplanes_back / 1000);
     wplanes = 0; nplanes = 0; nwins_told = -1;
     wplanes_retry = now_ms() + wplanes_back;
-    if (wplanes_back < 60000) wplanes_back *= 2;
+    wplanes_back = wplanes_back >= 30000 ? 60000 : wplanes_back * 2;
     vl_windows(NULL, 0);
     if (wplanes_again) { wplanes_again = 0; return 0; }   /* (composed by displayd already) */
     return 2;
@@ -4536,6 +4536,9 @@ static void * timer_thread(void * arg)
     /* a window with the whole screen (a video, a game) is looked at */
     anims_tick(now);
     kfs_tick(now);
+    /* (window elements refused: tried again when due, composing by
+       displayd asking for no sync meanwhile) */
+    if (!wplanes && wplanes_session && active && now_ms() >= wplanes_retry) video_sync();
     if (fullscreen >= 0) last_input = now_s();
     else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) idle_answer(1);
     for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
