@@ -39,6 +39,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <pthread.h>
 #include <mynos.h>
 #include "hvs5.h"
@@ -142,6 +143,57 @@ static const unsigned int mitchell[6] = {
   KW(0, -2, -6), KW(-8, -10, -8), KW(-3, 2, 18), KW(50, 82, 119), KW(155, 187, 213), KW(227, 227, 0)
 };
 
+/* ---- scaled layers as elements (mynos-sare): written from hvs6's
+   (window_scaled, its kernels: mynos-irm1, mynos-3ihu) and Linux's gen 5
+   (vc4_plane_mode_set), not yet seen on a Pi 4: on only with
+   /home/user/hvs5scale at displayd's start, else refused (displayd scales
+   them, as before). ---- */
+static int scale_on;
+/* the nearest pixel (Linux's nearest_neighbour kernel) */
+static const unsigned int nearest[6] = {
+  KW(0, 0, 0), KW(0, 0, 0), KW(0, 0, 1), KW(1, 1, 1), KW(255, 255, 255), KW(255, 255, 0)
+};
+static unsigned int nearest_at;
+/* the layers' own kernels, as hvs6's: for each of the two lists, KSLOTS
+   windows' two (across, down), 16 words apart below the nearest kernel;
+   only a kernel whose taps add up to one at every phase (the HVS
+   normalises, seen on hvs6), each coefficient in its 9 bits */
+#define KSLOTS 4
+static int kern_room, kused;
+static unsigned int building;
+static unsigned int kslot_at(unsigned int li, int s, int axis)
+{
+  return nearest_at - 16u * (1u + (li * KSLOTS + (unsigned)s) * 2u + (unsigned)axis);
+}
+static int kern_coeffs(const int * f, int * c)
+{
+  int i, v, h, p, all[32];
+  for (i = 0; i < 16; i++) {
+    v = f[i] + (i < 15 ? f[i + 1] : 0);
+    h = v >= 0 ? (v + 1) / 2 : -((-v + 1) / 2);
+    if (h < -256 || h > 255) return 0;
+    c[15 - i] = h;
+  }
+  for (i = 0; i < 16; i++) { all[i] = c[i]; all[31 - i] = c[i]; }
+  for (p = 0; p < 8; p++) {
+    v = all[p] + all[p + 8] + all[p + 16] + all[p + 24];
+    if (v < 248 || v > 264) return 0;
+  }
+  return 1;
+}
+static int hvs5_kernel_ok(const int * f)
+{
+  int c[16];
+  return scale_on && kern_room && kern_coeffs(f, c);
+}
+static void kern_load(unsigned int at, const int * c)
+{
+  unsigned int w[6], i;
+  for (i = 0; i < 5; i++) w[i] = KW(c[3 * i], c[3 * i + 1], c[3 * i + 2]);
+  w[5] = KW(c[15], c[15], 0);
+  for (i = 0; i < KERNEL_WORDS; i++) dl_wr(at + i, w[i < 6 ? i : 10 - i]);
+}
+
 static void hvs5_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
                        int dx, int dy, int dw, int dh);
 static void hvs5_commit(void);
@@ -150,7 +202,7 @@ static int hvs5_capture(unsigned long phys, int pitch);
 static int hvs5_windows(const struct vl_window * ws, int n);
 static unsigned int hvs5_shown(unsigned int * n);
 static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture,
-                                   0, hvs5_windows, hvs5_shown };
+                                   0, hvs5_windows, hvs5_shown, NULL, 0, 1, hvs5_kernel_ok };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {
@@ -229,6 +281,14 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
   lists[1] = LISTS_AT + LIST_WORDS;
   kernel_at = lists[0] - 16;
   for (k = 0; k < KERNEL_WORDS; k++) dl_wr(kernel_at + k, mitchell[k < 6 ? k : 10 - k]);
+  nearest_at = kernel_at - 16;
+  for (k = 0; k < KERNEL_WORDS; k++) dl_wr(nearest_at + k, nearest[k < 6 ? k : 10 - k]);
+  kern_room = kslot_at(1, KSLOTS - 1, 1) > list + (unsigned)nfw + 16;
+  {
+    struct stat st;
+    scale_on = stat("/home/user/hvs5scale", &st) == 0;
+    if (scale_on) mynos_log("displayd: the Pi 4's HVS scales layers itself (/home/user/hvs5scale: not yet checked on a Pi 4)\n");
+  }
   /* where the screen has alpha 0 and no layer: black (the background
      fill, as Linux always sets it); given back at the end */
   bkgnd = rd(R_BKGND(chan));
@@ -389,6 +449,8 @@ static unsigned int win_lbm_need(int w) { return ((unsigned)w * 16 + 127) / 128 
 /* window k's element at word at, as the screen's (its position and size
    in the framebuffer's coordinates, scaled as the screen is); its length
    (0: off the screen) */
+static int window_scaled(unsigned int at, int k);
+
 static int window_element(unsigned int at, int k)
 {
   const struct vl_window * v = &wins[k];
@@ -396,6 +458,7 @@ static int window_element(unsigned int at, int k)
   int x = v->x, y = v->y, w = v->w, h = v->h, n, i, dx, dy, dw, dh;
   unsigned int ctl2;
   unsigned long a = v->phys;
+  if (v->sw && (v->sw != v->w || v->sh != v->h)) return window_scaled(at, k);
   if (x < 0) { a += (unsigned long)(-x) * 4; w += x; x = 0; }
   if (y < 0) { a += (unsigned long)(-y) * (unsigned long)v->pitch; h += y; y = 0; }
   if (x + w > FW) w = FW - x;
@@ -437,6 +500,66 @@ static int window_element(unsigned int at, int k)
   return n;
 }
 
+/* window k's element scaled (a layer's view: its picture sw x sh shown
+   w x h in the framebuffer's coordinates, then as the screen is), gen 5:
+   CTL0, POS0, CTL2, POS1 (on the display), POS2 (its picture), context,
+   pointer, its context, pitch, LBM, the PPF or TPZ words across then
+   down, the four kernels (HPPF, VPPF of plane 0 then 1); clipped to the
+   framebuffer with its source; its length (0: off the screen) */
+static int window_scaled(unsigned int at, int k)
+{
+  const struct vl_window * v = &wins[k];
+  const unsigned int * e = &fw[screen_at];
+  static const unsigned int mode[3][3] = { { 0, 0, 0 }, { 0, 0, 2 }, { 0, 1, 3 } };
+  unsigned int w[24], a12, ctl2, pw;
+  int x = v->x, y = v->y, fw_ = v->w, fh_ = v->h, sw = v->sw, sh = v->sh, sx = 0, sy = 0, n = 0, xs, ys, i;
+  int dx, dy, dw, dh;
+  unsigned long a;
+  if (x < 0) { int c = (int)((long long)-x * sw / fw_); sx += c; sw -= c; fw_ += x; x = 0; }
+  if (y < 0) { int c = (int)((long long)-y * sh / fh_); sy += c; sh -= c; fh_ += y; y = 0; }
+  if (x + fw_ > FW) { int c = (int)((long long)(x + fw_ - FW) * sw / fw_); sw -= c; fw_ = FW - x; }
+  if (y + fh_ > FH) { int c = (int)((long long)(y + fh_ - FH) * sh / fh_); sh -= c; fh_ = FH - y; }
+  if (fw_ <= 0 || fh_ <= 0 || sw <= 0 || sh <= 0) return 0;
+  /* (on the display: as the screen's element shows the framebuffer) */
+  dx = el_x + (int)((long long)x * el_w / FW); dy = el_y + (int)((long long)y * el_h / FH);
+  dw = el_x + (int)((long long)(x + fw_) * el_w / FW) - dx; dh = el_y + (int)((long long)(y + fh_) * el_h / FH) - dy;
+  if (dw <= 0 || dh <= 0) return 0;
+  a = v->phys + (unsigned long)sy * (unsigned long)v->pitch + (unsigned long)sx * 4;
+  xs = scaling(sw, dw); ys = scaling(sh, dh);
+  a12 = (unsigned)(v->alpha >= 255 ? 0xfff : v->alpha <= 0 ? 0 : v->alpha * 0xfff / 255);
+  ctl2 = v->opaque ? (e[2] & ~(0xfu << 28) & ~(0xfffu << 4)) | 1u << 30 | a12 << 4
+       : v->alpha < 255 ? (e[2] & ~(0xfffu << 4)) | 1u << 28 | a12 << 4 : e[2];
+  pw = (e[0] & CTL0_UNITY) ? e[7] : e[8];        /* (the screen's pitch word: its other bits kept) */
+  w[n++] = 0;
+  w[n++] = (unsigned)dy << 16 | (unsigned)dx;                     /* POS0 */
+  w[n++] = ctl2;                                                  /* CTL2 */
+  w[n++] = (unsigned)dh << 16 | (unsigned)dw;                     /* POS1: on the display */
+  w[n++] = (unsigned)sh << 16 | (unsigned)sw;                     /* POS2: its picture */
+  w[n++] = 0xc0c0c0c0;                                            /* context */
+  w[n++] = BUS(a);
+  w[n++] = 0xc0c0c0c0;
+  w[n++] = (pw & ~0xffffu) | ((unsigned)v->pitch & 0xffff);
+  w[n++] = win_lbm[k];                                            /* LBM */
+  if (xs == 1) w[n++] = ppf(sw, dw, 0);
+  if (ys == 1) { w[n++] = ppf(sh, dh, 0); w[n++] = 0xc0c0c0c0; }
+  if (xs == 2) tpz(w, &n, sw, dw);
+  if (ys == 2) { tpz(w, &n, sh, dh); w[n++] = 0xc0c0c0c0; }
+  if (xs == 1 || ys == 1) {
+    unsigned int kx = v->filter ? kernel_at : nearest_at, ky = kx;
+    int c[16];
+    if ((v->kern[0] || v->kern[1]) && kern_room && kused < KSLOTS) {
+      if (v->kern[0] && kern_coeffs(v->kern[0], c)) { kx = kslot_at(building, kused, 0); kern_load(kx, c); }
+      if (v->kern[1] && kern_coeffs(v->kern[1], c)) { ky = kslot_at(building, kused, 1); kern_load(ky, c); }
+      kused++;
+    }
+    w[n++] = kx & 0x3fff; w[n++] = ky & 0x3fff; w[n++] = kx & 0x3fff; w[n++] = ky & 0x3fff;
+  }
+  w[0] = (e[0] & ~(0x3fu << 24) & ~CTL0_UNITY & ~(0x3fu << 5)) | mode[xs][ys] << 5 | mode[xs][ys] << 8 | CTL0_NEXT(n);
+  for (i = 1; i < n; i++) dl_wr(at + (unsigned)i, w[i]);
+  dl_wr(at, w[0]);
+  return n;
+}
+
 /* the windows (bottom to top) as elements from the next commit: within
    the list's words and the LBM (a scaled screen's: above the layers'
    slots, beside the firmware's); else -1, none taken */
@@ -445,16 +568,21 @@ static int hvs5_windows(const struct vl_window * ws, int n)
   unsigned int words = 0, k, lbm[HVS5_WINDOWS], lo = VL_LAYERS * LBM_SLOT, fl = 0, fend = 0;
   int scaled;
   if (n < 0 || n > HVS5_WINDOWS || !ready) return -1;
-  /* (a scaled layer: not yet, displayd scales it: mynos-sare) */
-  for (k = 0; k < (unsigned)n; k++) if (ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) return -1;
+  /* (a scaled layer: as an element of its own with /home/user/hvs5scale
+     (mynos-sare), else refused: displayd scales it) */
+  for (k = 0; k < (unsigned)n; k++)
+    if (!scale_on && ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) return -1;
   scaled = !(fw[screen_at] & CTL0_UNITY);
   if (scaled) { fl = fw[screen_at + 9]; fend = fl + win_lbm_need(FW); }
   for (k = 0; k < (unsigned)n; k++) {
+    int own = ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h);
     lbm[k] = 0;
     if (!ws[k].phys) continue;
-    words += (unsigned)screen_words();
-    if (scaled) {
-      unsigned int need = win_lbm_need(ws[k].w);
+    words += own ? 24u : (unsigned)screen_words();
+    if (scaled || own) {
+      /* (the line buffer: its picture's width, its width on the
+         display when shrunk) */
+      unsigned int need = win_lbm_need(own ? (3 * ws[k].w >= 2 * ws[k].sw ? ws[k].sw : ws[k].w) : ws[k].w);
       if (lo < fl && lo + need > fl) lo = fend;      /* (past the firmware's) */
       if (lo + need > LBM_WORDS) return -1;
       lbm[k] = lo;
@@ -480,6 +608,7 @@ static void put_list(void)
   int i, k, done[VL_LAYERS] = { 0 };
   next = lists[shown ^ 1];
   at = next;
+  building = next == lists[0] ? 0 : 1; kused = 0;   /* (the layers' kernels: this list's slots) */
   for (k = 0; k < nwins; k++) {
     if (wins[k].phys) at += (unsigned)window_element(at, k);
     i = wins[k].video;
