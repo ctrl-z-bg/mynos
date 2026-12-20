@@ -522,11 +522,20 @@ let window ?display ?(title = "") w h =
   I.read_reply answer (Attach id);
   { display = d; id; pixels }
 
+(* how a picture displayd shares is received (recv ch width pitch height):
+   Display_buffers sets it, a primitive of the runtime newer than 2.0's;
+   None in a program linked for 2.0 (a package): then no buffers nor
+   layers, the program draws as before *)
+let shared_recv : (int -> int -> int -> int -> Gfx.t) option ref = ref None
+
 (* the window's content in buffers of displayd's (mynos-vpe1), received
    by [recv ch width pitch height] (Display_buffers': a primitive of the
    system's runtime, not 2.0's); None: a remote display, or a displayd
    without them *)
-let buffers ~recv win =
+let buffers ?recv win =
+  match (match recv with Some r -> Some r | None -> !shared_recv) with
+  | None -> None
+  | Some recv ->
   if remote win.display then None else
   let d = win.display in
   match Mynos.connect (Mynos.lookup (I.service d)) with
@@ -548,7 +557,10 @@ let show win k ~x ~y ~w ~h = call win.display (Show ((win.id, k, x), (y, w, h)))
    the window shows one of its buffers from an offset *)
 type layer = { layer_id : int; layer_window : window; layer_buffers : Gfx.t array }
 
-let layer ~recv ?(count = 2) ?(alpha = false) win ~x ~y ~w ~h ~bw ~bh =
+let layer ?recv ?(count = 2) ?(alpha = false) win ~x ~y ~w ~h ~bw ~bh =
+  match (match recv with Some r -> Some r | None -> !shared_recv) with
+  | None -> None
+  | Some recv ->
   if remote win.display then None else
   match Mynos.connect (Mynos.lookup (I.service win.display)) with
   | exception Mynos.Error _ -> None

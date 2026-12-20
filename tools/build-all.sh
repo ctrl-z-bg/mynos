@@ -108,7 +108,7 @@ make -C tests/spawn
 (cd tests/keys && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
-   -I ../../mynos-lib/ocaml mynos.cma display_buffers.cmo -o viewer.byte viewer.ml)
+   -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o viewer.byte viewer.ml)
 (cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
    ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&

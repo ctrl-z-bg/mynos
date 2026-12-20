@@ -2,7 +2,7 @@
 # command), welcome, clock, services, terminal, agent_window, wifi_window. Built in the dev container
 # (tools/build-all.sh), on the system RAM disk.
 OCAMLC = ocamlc -use-prims ../mynos-runtime/primitives -I ../mynos-lib/ocaml
-MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/display_buffers.cmo \
+MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/caps.cmo ../mynos-lib/ocaml/display_buffers.cmo \
 	../mynos-runtime/primitives
 
 PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordings.byte files.byte \
@@ -14,43 +14,43 @@ PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordin
 all: $(PROGRAMS)
 
 gui.byte: gui_main.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ gui_main.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ gui_main.ml
 
 lesson.cmo: lesson.ml
 	$(OCAMLC) -c lesson.ml
 
 system.byte: system.ml lesson.cmo $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo lesson.cmo -o $@ system.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo lesson.cmo -o $@ system.ml
 
 tour.byte: tour.ml lesson.cmo $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo lesson.cmo -o $@ tour.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo lesson.cmo -o $@ tour.ml
 
 # the screensaver and its picture (mynos-o31g)
 screensaver.byte: labyrinth.ml screensaver.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ labyrinth.ml screensaver.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ labyrinth.ml screensaver.ml
 
 # Files: what a file is, the work on files (tests/clipboard tests it)
 files.byte: kinds.ml fileops.ml files.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ kinds.ml fileops.ml files.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ kinds.ml fileops.ml files.ml
 
 # the Terminal, its terminal emulator apart (tests/vt tests it)
 terminal.byte: vt.ml terminal.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ vt.ml terminal.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ vt.ml terminal.ml
 
 # the Approvals window (mynos-hhmr.7)
 approvals.byte: approvals_window.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ approvals_window.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ approvals_window.ml
 
 # the Agents window (mynos-hhmr.13)
 agents.byte: agents_window.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ agents_window.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ agents_window.ml
 
 # Ask MyNOS: the agent window, which knows itself by its name
 ask.byte: agent_window.byte
 	cp agent_window.byte $@
 
 %.byte: %.ml $(MYNOS)
-	$(OCAMLC) mynos.cma display_buffers.cmo -o $@ $<
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ $<
 
 clean:
 	rm -f *.cm[io] *.byte

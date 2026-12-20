@@ -48,6 +48,7 @@ build/
 mynos-runtime/ocamlrun
 mynos-runtime/primitives
 mynos-runtime/prims.c
+mynos-runtime/caps.c
 services/console/consoled
 tests/files/AUTOEXEC.BAT
 tests/spawn/ocamlrun

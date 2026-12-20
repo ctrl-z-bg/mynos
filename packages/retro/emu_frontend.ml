@@ -484,6 +484,24 @@ module Make (M : MACHINE) = struct
           Gfx.blit row 0 0 screen 0 (2 * y + 1) width 1
         end
       done in
+    (* the screen as a layer the display enlarges, where the system has
+       layers (Retro_screen): each frame copied whole at the machine's
+       size (two buffers in turn), else enlarged here; hidden while the
+       poke screen, drawn in the window, is open *)
+    let layered = !Display.shared_recv <> None in
+    let rs = ref None and rs_tried = ref false and rs_hidden = ref false in
+    let draw_layer t =
+      let px = M.screen st.m and changed = M.changed st.m in
+      let g = Retro_screen.buffer t in
+      let gp = g.Gfx.pixels and stride = g.Gfx.stride in
+      for y = 0 to M.height - 1 do
+        changed.(y) <- false;
+        let base = y * M.width and o = y * stride in
+        for x = 0 to M.width - 1 do
+          Bigarray.Array1.unsafe_set gp (o + x) (Int32.of_int (Array.unsafe_get px (base + x)))
+        done
+      done;
+      Retro_screen.show t in
     let stream = try Some (Sound.open_stream ()) with _ -> None in
     let chunks = Queue.create () and lock = Mutex.create () and ready = Condition.create () in
     let muted = ref true and too_slow = ref false in
@@ -558,9 +576,15 @@ module Make (M : MACHINE) = struct
     let start = ref (Mynos.uptime ()) and done_frames = ref 0 and rate = ref (M.hz st.m) in
     let frames = ref 0 and since = ref (Mynos.uptime ()) in
     let title = M.title ^ (match file with Some f -> ": " ^ Filename.basename f | None -> "") in
-    Gui.run ~title ~tick:(1. /. !rate) width (pic_h + 24) ()
+    (* (with a layer, the window's own pixels change only with the status
+       line and the poke screen: ~back, only the rows that changed go) *)
+    Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
+         if layered && not !rs_tried then begin
+           rs_tried := true;
+           rs := Retro_screen.create ui.Gui.window ~x:0 ~y:0 ~w:M.width ~h:M.height ~sx:M.x_scale ~sy:scale
+         end;
          List.iter (fun k ->
              match !menu, k with
              | None, "\027[12~" -> menu := Some 0; audio ()
@@ -624,9 +648,26 @@ module Make (M : MACHINE) = struct
              else slow_windows := 0;
              if !slow_windows >= 2 && not !too_slow then begin too_slow := true; audio () end
            end;
-           draw ()
+           (match !rs with
+            | Some t when not !rs_hidden -> if Array.exists Fun.id (M.changed st.m) then draw_layer t
+            | _ -> draw ())
          end;
-         Gfx.blit screen 0 0 ui.Gui.g 0 0 width pic_h;
+         (match !rs with
+          | Some t ->
+            let want_hidden = !menu <> None in
+            if want_hidden <> !rs_hidden then begin
+              rs_hidden := want_hidden;
+              (try
+                 if want_hidden then Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:0 ~h:0
+                 else Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:width ~h:pic_h
+               with _ -> ());
+              Array.fill (M.changed st.m) 0 M.height true;   (* (drawn whole again, there or here) *)
+              if want_hidden then draw ()
+            end
+          | None -> ());
+         (match !rs with
+          | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 0 width pic_h 0       (* (under the layer) *)
+          | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 0 width pic_h);
          Option.iter (draw_menu ui.Gui.g) !menu;
          Gfx.fill ui.Gui.g 0 pic_h width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (pic_h + 4)

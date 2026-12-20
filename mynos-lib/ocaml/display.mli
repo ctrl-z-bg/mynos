@@ -165,7 +165,15 @@ val video_layer : window -> x:int -> y:int -> w:int -> h:int -> int option
 
 val destroy : window -> unit
 
-val buffers : recv:(int -> int -> int -> int -> Gfx.t) -> window -> Gfx.t array option
+val shared_recv : (int -> int -> int -> int -> Gfx.t) option ref
+(** How a picture displayd shares is received ([recv ch width pitch
+    height]): set by Display_buffers, whose primitive is the runtime's
+    after 2.0. None in a program linked for 2.0 (a package built with
+    PRIMITIVES=2.0): {!buffers} and {!layer} then give None, and the
+    program draws as before; the same code uses them once built for a
+    release that has it. *)
+
+val buffers : ?recv:(int -> int -> int -> int -> Gfx.t) -> window -> Gfx.t array option
 (** The window's content in buffers displayd gives (display/1's buffers):
     drawn by the program, shown with {!show}, without a copy where the
     display can show them as they are. [recv ch width pitch height]
@@ -182,7 +190,7 @@ type layer = { layer_id : int; layer_window : window; layer_buffers : Gfx.t arra
     showing a buffer of its own from an offset, over the window's content
     and video, in the order made. *)
 
-val layer : recv:(int -> int -> int -> int -> Gfx.t) -> ?count:int -> ?alpha:bool -> window ->
+val layer : ?recv:(int -> int -> int -> int -> Gfx.t) -> ?count:int -> ?alpha:bool -> window ->
   x:int -> y:int -> w:int -> h:int -> bw:int -> bh:int -> layer option
 (** [layer ~recv win ~x ~y ~w ~h ~bw ~bh]: a layer over the rectangle
     [x, y, w, h] of the window's content, its [count] buffers (1 or 2,

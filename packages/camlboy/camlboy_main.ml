@@ -269,6 +269,18 @@ let () =
   let keys = [ "\027[A", Joypad.Up; "\027[B", Joypad.Down; "\027[D", Joypad.Left;
                "\027[C", Joypad.Right; "x", Joypad.A; "X", Joypad.A; "z", Joypad.B;
                "Z", Joypad.B; "\r", Joypad.Start; "\n", Joypad.Start; " ", Joypad.Select ] in
+  (* the screen as a layer the display enlarges, where the system has
+     layers (Retro_screen): drawn at 160 x 144, once; else enlarged here *)
+  let layered = !Display.shared_recv <> None in
+  let rs = ref None and rs_tried = ref false in
+  let draw_layer t fb =
+    let g = Retro_screen.buffer t in
+    let px = g.Gfx.pixels and stride = g.Gfx.stride in
+    for y = 0 to gb_h - 1 do
+      let line = fb.(y) and o = y * stride in
+      for x = 0 to gb_w - 1 do Bigarray.Array1.unsafe_set px (o + x) (Int32.of_int (colour line.(x))) done
+    done;
+    Retro_screen.show t in
   let draw fb =
     for y = 0 to gb_h - 1 do
       let line = fb.(y) in
@@ -314,9 +326,15 @@ let () =
           while Queue.length chunks > 6 do ignore (Queue.pop chunks) done;
           Condition.signal ready) in
   let shown = ref (-1) in
-  Gui.run ~title:("Game Boy: " ^ Filename.basename rom) ~tick:(1. /. 60.) width height ()
+  (* (with a layer, the window's own pixels change only with the status
+     line: ~back, only the rows that changed go to the display) *)
+  Gui.run ~title:("Game Boy: " ^ Filename.basename rom) ~tick:(1. /. 60.) ~back:layered width height ()
     (fun ui () ->
        let now = Mynos.uptime () in
+       if layered && not !rs_tried then begin
+         rs_tried := true;
+         rs := Retro_screen.create ui.Gui.window ~x:0 ~y:0 ~w:gb_w ~h:gb_h ~sx:scale ~sy:scale
+       end;
        List.iter (function
            | "\027" -> raise Gui.Quit
            | "p" | "P" ->
@@ -351,10 +369,14 @@ let () =
              too_slow := true; C.set_audio !gb false end
          end;
          (match !last_fb with
-          | Some fb when !frame_no <> !shown -> draw fb; shown := !frame_no
+          | Some fb when !frame_no <> !shown ->
+            (match !rs with Some t -> draw_layer t fb | None -> draw fb);
+            shown := !frame_no
           | _ -> ())
        end;
-       Gfx.blit screen 0 0 ui.Gui.g 0 0 width (gb_h * scale);
+       (match !rs with
+        | Some _ -> Gfx.fill ui.Gui.g 0 0 width (gb_h * scale) 0     (* (under the layer) *)
+        | None -> Gfx.blit screen 0 0 ui.Gui.g 0 0 width (gb_h * scale));
        Gfx.fill ui.Gui.g 0 (gb_h * scale) width 24 0x2B2F33;
        ignore (Gfx.text ui.Gui.g 6 (gb_h * scale + 4)
                  (Printf.sprintf "%s%.0f fps%s  %s  arrows X Z Enter Space; P, M, Esc"
