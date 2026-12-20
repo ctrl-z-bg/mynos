@@ -1051,11 +1051,13 @@ static void g7v_off(const char * why)
   say("video: off (%s): the sprite off\n", why);
 }
 
+static void g7l_off(const char * why);
 static void g7v_commit(void)
 {
   unsigned int surf, ctl;
   int c = g7l.p.colours;
   if (!g7v_ok) return;
+  if (g7l.on) g7l_off("a video");                  /* (the sprite its) */
   if (!g7l.on) { g7v_off("no video"); return; }
   if (!(surf = g7v_map(&g7l.p))) { say("video: its picture does not fit a slot\n"); g7v_off("a picture too big"); return; }
   ctl = 0x80000000u                                 /* SPRITE_ENABLE */
@@ -1101,9 +1103,107 @@ static void g7v_commit(void)
   }
 }
 
-static void g7v_release(void) { g7v_off("the session's end"); }
+/* ---- the top window on Ivy Bridge's sprite (mynos-pw9k) ----
 
-static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer, g7v_commit, g7v_release, NULL, G7_KEY };
+   The sprite (one a pipe, over the primary) shows the topmost window's
+   frame and content, from its element buffer, opaque: Gen7's sprite reads
+   no alpha (i915's ivb_sprite_formats: XRGB and XBGR only), so its shadow
+   stays on the screen (displayd draws it there: vl_ops.lift_opaque) and a
+   window less than opaque is not lifted. 32-bit XRGB (SPRITE_FORMAT_RGBX888,
+   2 << 25), no key, not scaled; its FIFO and WM0 the firmware's, as the
+   video's. The buffer's pages in an 8 MB slot of the GTT (32-bit entries)
+   below the video's. Not while a video shows (the sprite its). Checked at
+   its first showing as the video is (its surface live, no underrun in
+   ERR_INT), else undone, and no more this session. */
+#define G7L_PAGES 2048
+static int g7l_ok, g7l_on, g7l_failed;
+static volatile unsigned int * g7l_gtt;
+static unsigned int g7l_first;
+static unsigned int g7l_saved[G7L_PAGES];
+static unsigned long g7l_mapped;
+static struct vl_window g7l_was;
+
+static void g7l_off(const char * why)
+{
+  unsigned int k;
+  if (!g7l_on) return;
+  wr(SPRCTL(pipe), 0);
+  wr(SPRSURF(pipe), 0);
+  next_frame();
+  next_frame();
+  for (k = 0; k < G7L_PAGES; k++) g7l_gtt[k] = g7l_saved[k];
+  (void)g7l_gtt[0];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  g7l_mapped = 0;
+  memset(&g7l_was, 0, sizeof g7l_was);
+  g7l_on = 0;
+  say("windows: off (%s): the sprite off\n", why);
+}
+
+static int g7l_lift(const struct vl_window * ws, int n)
+{
+  const struct vl_window * v;
+  unsigned int surf = g7l_first * 4096u;
+  int x, y, w, h, ox = 0, oy = 0;
+  if (!g7l_ok || g7l_failed || g7v_on || !ws || n < 1) { g7l_off(n ? "a video" : "none to lift"); return 0; }
+  v = &ws[n - 1];                                  /* (the topmost: one sprite) */
+  if ((v->phys & 4095) || (v->pitch & 63) || (unsigned long)v->pitch * (unsigned long)v->h > (unsigned long)G7L_PAGES * 4096) {
+    g7l_off("a window too big"); return 0;
+  }
+  if (g7l_on && !memcmp(&g7l_was, v, sizeof *v)) return 1;
+  x = v->x; y = v->y; w = v->w; h = v->h;
+  if (x < 0) { ox = -x; w += x; x = 0; }
+  if (y < 0) { oy = -y; h += y; y = 0; }
+  if (x + w > g7_w) w = g7_w - x;
+  if (y + h > g7_h) h = g7_h - y;
+  if (w < 8 || h < 1) { g7l_off("off the screen"); return 0; }
+  if (g7l_mapped != v->phys) {
+    unsigned int i, pages = (unsigned int)(((unsigned long)v->pitch * (unsigned long)v->h + 4095) / 4096);
+    for (i = 0; i < pages; i++) {
+      unsigned long a = v->phys + (unsigned long)i * 4096;
+      g7l_gtt[i] = (unsigned int)(a & 0xFFFFF000u) | (unsigned int)((a >> 28) & 0xFF0) | 1;
+    }
+    (void)g7l_gtt[pages - 1];
+    wr(GFX_FLSH_CNTL, 1);
+    (void)rd(GFX_FLSH_CNTL);
+    g7l_mapped = v->phys;
+  }
+  if (!g7l_on) wr(ERR_INT, ERR_UNDERRUN(pipe));
+  wr(SPRSTRIDE(pipe), (unsigned int)v->pitch);
+  wr(SPRPOS(pipe), (unsigned int)y << 16 | (unsigned int)x);
+  wr(SPRSIZE(pipe), (unsigned int)(h - 1) << 16 | (unsigned int)(w - 1));
+  wr(SPRSCALE(pipe), 0);
+  wr(SPRKEYVAL(pipe), 0); wr(SPRKEYMSK(pipe), 0); wr(SPRKEYMAX(pipe), 0);
+  wr(SPRLINOFF(pipe), (unsigned int)oy * (unsigned int)v->pitch + (unsigned int)ox * 4);
+  wr(SPRTILEOFF(pipe), 0);
+  wr(SPRCTL(pipe), 0x80000000u | 2u << 25 /* RGBX888 */ | 1u << 14 /* trickle feed off */ | 1u << 13 /* its gamma off */);
+  wr(SPRSURF(pipe), surf);
+  g7l_was = *v;
+  if (!g7l_on) {
+    unsigned int live, err;
+    g7l_on = 1;
+    next_frame();
+    next_frame();
+    live = rd(SPRSURFLIVE(pipe));
+    err = rd(ERR_INT);
+    if ((live & ~0xFFFu) != surf || (err & ERR_UNDERRUN(pipe))) {
+      say("windows: the sprite not live (%08x, ours %08x; ERR_INT %08x): undone, no window on it\n", live, surf, err);
+      mynos_log("displayd: Intel's sprite did not show the window right: undone\n");
+      g7l_off("its check failed");
+      g7l_failed = 1;
+      return 0;
+    }
+    say("windows: the top window on the sprite (%08x): live, no underrun\n", live);
+    mynos_log("displayd: the top window shown on Intel's sprite\n");
+  }
+  return 1;
+}
+
+static void g7v_release(void) { g7l_off("the session's end"); g7v_off("the session's end"); }
+
+static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer, g7v_commit, g7v_release, NULL, G7_KEY,
+                                       NULL, NULL, g7l_lift, 1 };
 
 /* whether this engine's sprite can show video layers: then vl_use */
 static void g7v_init(int w, int h)
@@ -1127,6 +1227,14 @@ static void g7v_init(int w, int h)
   for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
   g7_w = w; g7_h = h;
   g7v_ok = 1;
+  /* the window's slot: 2048 entries below the video's; /home/user/nowinplanes: none */
+  g7l_first = (g7v_first - G7L_PAGES) & ~1023u;
+  if (stat("/home/user/nowinplanes", &st) == 0) say("windows: not on the sprite (/home/user/nowinplanes)\n");
+  else if ((g7l_gtt = mynos_mapPhysical(gtt_base + (unsigned long)g7l_first * 4, G7L_PAGES * 4 / 4096))) {
+    for (k = 0; k < G7L_PAGES; k++) g7l_saved[k] = g7l_gtt[k];
+    g7l_ok = 1;
+    say("windows: the sprite for the top window, the GTT's entries %u-%u\n", g7l_first, g7l_first + G7L_PAGES - 1);
+  }
   vl_use(&g7v_ops);
   say("video: Ivy Bridge's sprite, WM0 %08x (sprite %u), the GTT's entries %u-%u (were %08x...): video layers ready\n",
       wm0, (wm0 >> 8) & 0x3F, g7v_first, g7v_first + VID_SLOTS * VID_SLOT_PAGES - 1, g7v_saved[0]);

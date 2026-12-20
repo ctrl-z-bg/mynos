@@ -40,6 +40,8 @@ int vl_has_shown(void) { return in_use && in_use->shown; }
 
 int vl_has_lift(void) { return in_use && in_use->lift; }
 
+int vl_lift_opaque(void) { return in_use && in_use->lift_opaque; }
+
 int vl_lift(const struct vl_window * ws, int n)
 {
   return in_use && in_use->lift ? in_use->lift(ws, n) : 0;

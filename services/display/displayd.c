@@ -1748,6 +1748,7 @@ static void lift_sync(void)
     struct window * w = &win[order[i]];
     if (!w->used || !w->shown) continue;
     if (closing >= 0 && w == &win[closing]) break;
+    if (vl_lift_opaque() && w->op < 255) break;   /* (planes without alpha: no fade there) */
     if (eb_ready(w) < 0) break;
     cand[n++] = w;
   }
@@ -1756,6 +1757,7 @@ static void lift_sync(void)
     memset(&ws[k], 0, sizeof ws[k]);
     ws[k].phys = w->eb_phys; ws[k].pitch = w->eb_s * 4; ws[k].w = w->eb_w; ws[k].h = w->eb_h;
     ws[k].x = w->x - 1; ws[k].y = w->y - TITLE - 1; ws[k].alpha = w->op; ws[k].video = -1;
+    if (vl_lift_opaque()) { ws[k].w = SW(w) + 2; ws[k].h = SH(w) + TITLE + 2; }   /* (its frame: the shadow the screen's) */
   }
   took = vl_lift(n ? ws : NULL, n);
   busy = 1;
@@ -2303,6 +2305,15 @@ static void zoom_row(unsigned int * dst, const unsigned int * row, int x, int n,
 #define ZB_W 22
 static int zoom_box_x(struct window * w) { return w->x + SW(w) - 24 - ZB_W; }
 
+/* a window's shadow alone (under a plane that shows its frame and
+   content opaque: Ivy Bridge's sprite), as draw_window draws it */
+static void draw_shadow(struct window * w)
+{
+  int fx0 = w->x - 1, fy0 = w->y - TITLE - 1, fx1 = w->x + SW(w) + 1, fy1 = w->y + SH(w) + 1;
+  fill(fx0 + 4, fy1, fx1 + 4, fy1 + 4, 0x05080B);
+  fill(fx1, fy0 + 4, fx1 + 4, fy1, 0x05080B);
+}
+
 static void draw_window(struct window * w, int focused)
 {
   int k = ZK(w), sw = SW(w), sh = SH(w);
@@ -2735,7 +2746,11 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (first < 0) { draw_desktop(); first = 0; }
   for (i = first; i < norder; i++) {
     struct window * w = &win[order[i]];
-    if (!w->used || !w->shown || w->lifted) continue;
+    if (!w->used || !w->shown) continue;
+    if (w->lifted) {                     /* (on a plane; on an opaque one, its shadow here) */
+      if (vl_lift_opaque()) draw_shadow(w);
+      continue;
+    }
     if (w->op >= 255) draw_window(w, order[i] == focus);
     else if (w->op > 0) draw_window_faded(w, order[i] == focus);
   }

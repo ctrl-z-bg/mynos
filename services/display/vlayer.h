@@ -84,6 +84,10 @@ struct vl_ops {
      straight; their alpha as a whole too); how many of them it shows,
      the topmost ones (0: none, n 0 to stop); NULL: none (mynos-pw9k) */
   int (*lift)(const struct vl_window * ws, int n);
+  /* 1: those planes show no alpha (Ivy Bridge's sprite): a window lifted
+     is its frame and content only, opaque (its shadow on the screen),
+     and one less than opaque is not lifted */
+  int lift_opaque;
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -120,6 +124,9 @@ int vl_has_windows(void);
 
 /* 1 if the controller lifts windows over the screen (vl_lift) */
 int vl_has_lift(void);
+
+/* 1 if the lifted windows' planes show no alpha */
+int vl_lift_opaque(void);
 
 /* the topmost of ws (bottom to top) on planes of their own: how many */
 int vl_lift(const struct vl_window * ws, int n);
