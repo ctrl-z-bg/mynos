@@ -85,7 +85,8 @@ struct vl_ops {
      controller whose screen is its lowest plane, few planes above it:
      Intel's): ws bottom to top, n of them (their alpha per pixel,
      straight; their alpha as a whole too); how many of them it shows,
-     the topmost ones (0: none, n 0 to stop); NULL: none (mynos-pw9k) */
+     the topmost ones (0: none, n 0 to stop; -1: never, off or failed:
+     not asked again); NULL: none (mynos-pw9k) */
   int (*lift)(const struct vl_window * ws, int n);
   /* 1: those planes show no alpha (Ivy Bridge's sprite): a window lifted
      is its frame and content only, opaque (its shadow on the screen),

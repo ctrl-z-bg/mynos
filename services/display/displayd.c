@@ -1753,8 +1753,13 @@ static void lift_sync(void)
   static int busy;
   struct vl_window ws[4];
   struct window * cand[4];
+  static int never, asked;
   int n = 0, i, k, took, ok;
-  if (busy || !vl_has_lift()) return;
+  if (busy || never || !vl_has_lift()) return;
+  if (!asked) {                          /* (once: off here? then not asked again) */
+    asked = 1;
+    if (vl_lift(NULL, 0) < 0) { never = 1; return; }
+  }
   ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
        !bat_open && resizing < 0 && igfx_cursor_live();
   for (i = 0; ok && i < VL_LAYERS; i++) if (vls[i].used) ok = 0;
@@ -1774,6 +1779,7 @@ static void lift_sync(void)
     if (vl_lift_opaque()) { ws[k].w = SW(w) + 2; ws[k].h = SH(w) + TITLE + 2; }   /* (its frame: the shadow the screen's) */
   }
   took = vl_lift(n ? ws : NULL, n);
+  if (took < 0) { never = 1; took = 0; }
   busy = 1;
   for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];

@@ -818,7 +818,7 @@ static int lift_start(const struct vl_window * ws, int n)
 static int vid_lift(const struct vl_window * ws, int n)
 {
   int k, take;
-  if (!lift_ok || lift_failed) return 0;
+  if (!lift_ok || lift_failed) return -1;         /* (never here: off, or its check failed) */
   if (vid_on || !ws) n = 0;                        /* (a video: planes 1 and 2 its) */
   take = n < LIFT_PLANES ? n : LIFT_PLANES;
   /* (each buffer within a slot, its pages whole; its rows 64-byte units) */
@@ -828,7 +828,7 @@ static int vid_lift(const struct vl_window * ws, int n)
   if (take == 0) { lift_off(n ? "windows not fit" : "none to lift"); return 0; }
   if (take == lift_n_was && !memcmp(lift_was, &ws[n - take], (size_t)take * sizeof ws[0])) return take;
   if (!lift_on) {
-    if (lift_start(&ws[n - take], take) < 0) return 0;
+    if (lift_start(&ws[n - take], take) < 0) return -1;
   } else
     for (k = 0; k < LIFT_PLANES; k++) lift_plane(k, k < take ? &ws[n - 1 - k] : NULL);
   memcpy(lift_was, &ws[n - take], (size_t)take * sizeof ws[0]);
@@ -1147,7 +1147,8 @@ static int g7l_lift(const struct vl_window * ws, int n)
   const struct vl_window * v;
   unsigned int surf = g7l_first * 4096u;
   int x, y, w, h, ox = 0, oy = 0;
-  if (!g7l_ok || g7l_failed || g7v_on || !ws || n < 1) { g7l_off(n ? "a video" : "none to lift"); return 0; }
+  if (!g7l_ok || g7l_failed) return -1;            /* (never here: off, or its check failed) */
+  if (g7v_on || !ws || n < 1) { g7l_off(n ? "a video" : "none to lift"); return 0; }
   v = &ws[n - 1];                                  /* (the topmost: one sprite) */
   if ((v->phys & 4095) || (v->pitch & 63) || (unsigned long)v->pitch * (unsigned long)v->h > (unsigned long)G7L_PAGES * 4096) {
     g7l_off("a window too big"); return 0;
@@ -1193,7 +1194,7 @@ static int g7l_lift(const struct vl_window * ws, int n)
       mynos_log("displayd: Intel's sprite did not show the window right: undone\n");
       g7l_off("its check failed");
       g7l_failed = 1;
-      return 0;
+      return -1;
     }
     say("windows: the top window on the sprite (%08x): live, no underrun\n", live);
     mynos_log("displayd: the top window shown on Intel's sprite\n");
