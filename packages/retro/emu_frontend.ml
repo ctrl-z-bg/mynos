@@ -597,7 +597,8 @@ module Make (M : MACHINE) = struct
          let now = Mynos.uptime () in
          if layered && not !rs_tried then begin
            rs_tried := true;
-           rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:M.width ~h:M.height ~dw:width ~dh:pic_h
+           rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:M.width ~h:M.height ~dw:width ~dh:pic_h;
+           if !rs <> None then Gui.menus_over_layers := true      (* (the bar's menus over the picture) *)
          end;
          (* (a menu of the bar open: the keys are its) *)
          let bar_open = Gui.menu_bar_open 1 in
@@ -674,7 +675,7 @@ module Make (M : MACHINE) = struct
          end;
          (match !rs with
           | Some t ->
-            let want_hidden = !menu <> None || bar_open in
+            let want_hidden = !menu <> None || (bar_open && not !Gui.menus_over_layers) in
             if want_hidden <> !rs_hidden then begin
               rs_hidden := want_hidden;
               Retro_screen.hide t want_hidden;

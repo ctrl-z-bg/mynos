@@ -178,6 +178,12 @@ val menu : ui -> int -> int option
 
 val menu_open : int -> bool
 
+val menus_over_layers : bool ref
+(** Set by a program whose window has layers (display/1's): its menus
+    (the menu bar's too) shown in a layer of their own while open, over
+    the others; [false] again by itself where displayd cannot (the
+    program then hides its layers under an open menu). *)
+
 (** {1 A menu bar} *)
 
 val menu_bar_height : int

@@ -349,7 +349,8 @@ let () =
        let now = Mynos.uptime () in
        if layered && not !rs_tried then begin
          rs_tried := true;
-         rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:gb_w ~h:gb_h ~dw:(gb_w * scale) ~dh:(gb_h * scale)
+         rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:gb_w ~h:gb_h ~dw:(gb_w * scale) ~dh:(gb_h * scale);
+         if !rs <> None then Gui.menus_over_layers := true        (* (the bar's menus over the picture) *)
        end;
        (* (a menu of the bar open: the keys are its; the settings open in
           the status line: theirs) *)
@@ -404,9 +405,9 @@ let () =
        (* (the layer hidden while a menu, drawn in the window, is open: the
           screen drawn here meanwhile) *)
        (match !rs with
-        | Some t when bar_open <> !rs_hidden ->
-          rs_hidden := bar_open;
-          Retro_screen.hide t bar_open;
+        | Some t when (bar_open && not !Gui.menus_over_layers) <> !rs_hidden ->
+          rs_hidden := bar_open && not !Gui.menus_over_layers;
+          Retro_screen.hide t !rs_hidden;
           Option.iter draw !last_fb; shown := -1
         | _ -> ());
        (match !rs with
