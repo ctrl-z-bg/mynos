@@ -7,6 +7,7 @@ CATEGORY=emulators
 COMMANDS='zxspectrum zx128'
 LICENSE='MIT; the ROM: Amstrad; the games: MIT'
 LIBRARIES=threads
+LAYERS=1                          # (displayd's layers where the system has them: the screen enlarged by the display, its looks)
 SRC=packages/zxspectrum
 # in the order ocamldep -sort gives; packages/retro's shared with other machines
 SOURCES='../retro/z80.mli ../retro/z80.ml ../retro/z80_disasm.mli ../retro/z80_disasm.ml ../retro/png.ml ../retro/emu_proto.mli ../retro/emu_proto.ml ../retro/emu_service.mli ../retro/emu_service.ml ../retro/retro_video.ml ../retro/retro_screen.ml ../retro/emu_frontend.mli ../retro/emu_frontend.ml keyboard.mli keyboard.ml ula.mli ula.ml beeper.mli beeper.ml tape.mli tape.ml ../zeta/src/inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml ../retro/ay8910.mli ../retro/ay8910.ml spectrum.mli spectrum.ml zxspectrum_main.ml'
