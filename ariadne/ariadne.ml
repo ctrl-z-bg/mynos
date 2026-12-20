@@ -6331,7 +6331,7 @@ let window first =
               paint_items ~target:mk ~items:texts l page ~ox:(tx - x0) ~oy:(ty - y0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
           Gfx.with_clip x0 y0 w h (fun () ->
               paint_items ~target:dst ~items l page ~ox:tx ~oy:ty ~vy0:y0 ~vy1:(y0 + h) ~depth:(depth + 1));
-          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and up = under.Gfx.pixels and mp = mk.Gfx.pixels in
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.stride and up = under.Gfx.pixels and mp = mk.Gfx.pixels in
           for j = 0 to h - 1 do
             for i = 0 to w - 1 do
               let k = j * w + i in
@@ -6390,7 +6390,7 @@ let window first =
                  took 1 ms: YouTube's player's buttons, 2 s in 10) *)
               let corner ax ay bx' by' =
                 let w = bx' - ax and h = by' - ay in
-                let dp = dst.Gfx.pixels and dw = dst.Gfx.width in
+                let dp = dst.Gfx.pixels and dw = dst.Gfx.stride in
                 let saved = Array.make (w * h) 0l in
                 for j = 0 to h - 1 do
                   for i = 0 to w - 1 do saved.(j * w + i) <- Bigarray.Array1.unsafe_get dp ((ay + j) * dw + ax + i) done
@@ -6482,7 +6482,7 @@ let window first =
           let sx0 = if ax then e - x1 else x0 - e and sy0 = if ay then f - y1 else y0 - f in
           let dx i = if ax then x1 - 1 - i else x0 + i and dy j = if ay then y1 - 1 - j else y0 + j in
           let tmp = Gfx.create w h in
-          let dp = dst.Gfx.pixels and dw = dst.Gfx.width and tp = tmp.Gfx.pixels in
+          let dp = dst.Gfx.pixels and dw = dst.Gfx.stride and tp = tmp.Gfx.pixels in
           let across f = for j = 0 to h - 1 do let row = dy j * dw in for i = 0 to w - 1 do f (j * w + i) (row + dx i) done done in
           across (fun t d -> Bigarray.Array1.unsafe_set tp t (Bigarray.Array1.unsafe_get dp d));
           let under = match round with
@@ -6545,7 +6545,7 @@ let window first =
                       paint_items ~target:white ~items l page ~ox:(- sx0) ~oy:(- sy0) ~vy0:0 ~vy1:h ~depth:(depth + 1));
                   if keepable then resample_keep key items black white;
                   (black, white) in
-              let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.width in
+              let bp = black.Gfx.pixels and wp = white.Gfx.pixels and dp = dst.Gfx.pixels and dw = dst.Gfx.stride in
               (* (the array's type given: unknown, a read was a call to C and an
                  int32 allocated, eight a pixel) *)
               let px (a : (int32, Bigarray.int32_elt, Bigarray.c_layout) Bigarray.Array1.t) i =
@@ -6637,7 +6637,7 @@ let window first =
           (* the corners *)
           let page_rr = { rr with rx = sx; ry = sy } in
           let page_hole = Option.map (fun (h : Layout.rrect) -> { h with rx = ox + h.rx; ry = oy + h.ry }) hole in
-          let dp = g.Gfx.pixels and dw = g.Gfx.width in
+          let dp = g.Gfx.pixels and dw = g.Gfx.stride in
           (* a corner's pixel's side (a ring's): split on the line from
              the outer corner to the hole's (the border widths') *)
           let bt, br_, bb, bl = match page_hole with
