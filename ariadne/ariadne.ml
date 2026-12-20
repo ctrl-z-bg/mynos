@@ -7103,9 +7103,11 @@ let window first =
                     | Some [] -> "nothing" | Some rs -> Printf.sprintf "%d rectangles" (List.length rs) | None -> "whole")
                   (List.length pins) !shown;
               b.boy <- py; b.bshown <- true;
-              (* (the box in the window under the layer: left as it is; its
-                 kept painting no longer the page's) *)
+              (* (the box in the window under the layer: left as it is, and
+                 promised so to Gui, which compares none of it; its kept
+                 painting no longer the page's) *)
               page_painted := None;
+              if !shown then (box_skipped := true; box_parts := []);
               inner_bars := bars_of page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h);
               if not !shown then (band_drop (); page_painted := None; last_clean := false);
               !shown in
