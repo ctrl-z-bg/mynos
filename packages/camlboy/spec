@@ -1,7 +1,7 @@
 # The package camlboy (tools/pkg-build.sh): CAMLBOY, a Game Boy emulator
 # in OCaml (third_party/camlboy, MIT), with a window of MyNOS's
 NAME=camlboy
-VERSION=1.5
+VERSION=1.6
 DESCRIPTION='A Game Boy, in a window and as a service (emu/1: camlboy<pid>): CAMLBOY, the emulator in OCaml by linoscope; full speed under KVM or on a PC, a third of it in QEMU without KVM; its picture crisp, as on a television (scanlines) or an LCD (the Video menu); a game with it (camlboy tobutobugirl)'
 CATEGORY=emulators
 LICENSE='MIT; the game: MIT and CC-BY-4.0'
