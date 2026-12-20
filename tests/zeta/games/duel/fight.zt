@@ -525,21 +525,24 @@ actor Beast bank 4:
     proc tell(l: u8) -> u8:
         return TELLS[l] - ((FULL - hp) >> 5)
 
-    # his wind-up's ease (TELLS, HOLDS' index): the duel on its own, wise;
-    # Knossos's, 0 (the scrolls change Theseus, not him)
-    proc lvl() -> u8:
-        return wise if scroll_bits == 255 else 0
 
     proc act():
         let d: u8 = u - fighter.u
+        wt += 1                          # (a blow's steps: its wind-up's start to its landing, well under 256)
         if st == S_READY:
             tick()
-            # (tests: g_ai 0 he only walks in, 2 the fist only, 3 the kick)
-            if ai != 1 and ai != 4:
-                if rest > 0: rest -= 1
-                if d > NEAR + 8: walk(S_WALKF)
-                elif ai != 0 and rest == 0: strike_at(HIGH if ai == 2 else LOW)
-                return
+            # (tests: g_ai 0 he only walks in, 2 the fist only, 3 the kick;
+            # Knossos: 0, its cheat, or 1)
+            if DUEL_ALONE:
+                if ai != 1 and ai != 4:
+                    if rest > 0: rest -= 1
+                    if d > NEAR + 8: walk(S_WALKF)
+                    elif ai != 0 and rest == 0: strike_at(HIGH if ai == 2 else LOW)
+                    return
+            else:
+                if ai == 0:
+                    if d > NEAR + 8: walk(S_WALKF)
+                    return
             if rest > 0:
                 rest -= 1
                 return
@@ -580,7 +583,6 @@ actor Beast bank 4:
                 u = min(u + (24 if fi == M_WALKF_N - 1 else 16), MFAR)
                 if u - fighter.u >= FAR or u == MFAR: charge()
         elif st == S_WIND:
-            if wt < 255: wt += 1
             # the tell, slow, its last pose held (HOLD); then the blow, quick
             if fi + 1 >= wind and t > 0: t -= 1
             else: tick()
@@ -596,7 +598,6 @@ actor Beast bank 4:
                 else:
                     st = S_BLOW
         elif st == S_BLOW:
-            if wt < 255: wt += 1
             tick()
             if not landed and M_TIP[a0 + fi] != 255: strike()
             if ended:
@@ -669,20 +670,64 @@ actor Beast bank 4:
         landed = false
         st = S_WIND
         blow = h
-        let l: u8 = lvl()
+        # (his wind-up's ease, TELLS, HOLDS' index: 0, whatever the
+        # scrolls; the duel on its own, wise)
+        let l: u8 = 0
         wt = 0
-        b_share = 0
-        b_tm = PARRIES[l]
-        b_open = OPENS[l]
-        if scroll_bits != 255:
-            # Knossos's: its parry scroll (1 the fist's, 4 the kick's) the
-            # window's share; 12 steps more for each strike scroll (2 the
-            # fist's, 8 the kick's) naming where he will be open
-            b_share = PARRY_YES if scroll_bits & (1 if h == HIGH else 4) != 0 else PARRY_NO
-            let o: u8 = open_fist if h == HIGH else open_kick
-            b_open = OPEN_BASE
-            if scroll_bits & 2 != 0 and open_fist == o: b_open += OPEN_MORE
-            if scroll_bits & 8 != 0 and open_kick == o: b_open += OPEN_MORE
+        # Knossos's scrolls (in assembly: bank 4 full): the blow's parry
+        # scroll (1 the fist's, 4 the kick's) the window's share; the
+        # stagger after it 12 steps more for each strike scroll (2 the
+        # fist's, 8 the kick's) naming where he will be open: its own; the
+        # other's too if he is open at the same height after both
+        asm(a = h):
+            ld b,a
+            ld a,({&scroll_bits})
+            ld c,a
+            ld d,2
+            ld a,b
+            cp {HIGH}
+            ld a,c
+            jr z,.e1
+            rrca
+            rrca
+            ld d,8
+            .e1:
+            ld e,{PARRY_NO}
+            rrca
+            jr nc,.e2
+            ld e,{PARRY_YES}
+            .e2:
+            ld a,e
+            ld ({&b_share}),a
+            ld a,({&open_fist})
+            ld hl,{&open_kick}
+            cp (hl)
+            jr nz,.e3
+            ld d,10
+            .e3:
+            ld a,c
+            and d
+            ld e,{OPEN_BASE}
+            bit 1,a
+            jr z,.e4
+            ld e,{OPEN_BASE + OPEN_MORE}
+            .e4:
+            bit 3,a
+            jr z,.e5
+            ld a,e
+            add a,{OPEN_MORE}
+            ld e,a
+            .e5:
+            ld a,e
+            ld ({&b_open}),a
+        if DUEL_ALONE:
+            if scroll_bits == 255:
+                # the duel on its own (no scrolls set): by wise, its window
+                # in steps
+                l = wise
+                b_share = 0
+                b_tm = PARRIES[l]
+                b_open = OPENS[l]
         t = HOLDS[l]
         sound grunt priority 1
         if h == HIGH:
@@ -702,13 +747,18 @@ actor Beast bank 4:
         st = S_WIND
         blow = MID
         wind = 3
-        t = HOLDS[lvl()]
+        let l: u8 = 0
+        b_open = OPEN_BASE
+        if DUEL_ALONE:
+            if scroll_bits == 255:
+                l = wise
+                b_open = OPENS[wise]
+        t = HOLDS[l]
         sound snort priority 1
         border magenta
-        play(M_CHARGE_A, M_CHARGE_N, tell(lvl()) + 4, false)
+        play(M_CHARGE_A, M_CHARGE_N, tell(l) + 4, false)
         b_tm = TIMELY
         b_share = 0
-        b_open = OPENS[wise] if scroll_bits == 255 else OPEN_BASE
         puffed = 0                       # his snort (puff)
         puff(vase.blank)
         if DUEL_LOG: log "m charge"

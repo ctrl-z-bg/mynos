@@ -1069,6 +1069,7 @@ use "duel"
 use "knossos"
 
 const DUEL_LOG = false                      # (the duel's blows not logged here: the room's)
+const DUEL_ALONE = false                    # (the scrolls always set: the duel-alone code left out, bank 4 full)
 
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's

@@ -26,6 +26,7 @@ game "Duel Trial" for zx128
 use "duel"
 
 const DUEL_LOG = true                       # (its test reads the fight begun)
+const DUEL_ALONE = false                    # (the scrolls always set, as in Knossos)
 
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's
