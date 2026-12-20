@@ -691,6 +691,9 @@ struct window {
   int celem, celem_try, show_ch;
   /* its opacity, 255 opaque (display/1's animate: mynos-fvpy) */
   int op;
+  /* on a plane of its own over the screen (Intel's: mynos-pw9k), its
+     element buffer: not in the screen's composition */
+  int lifted;
   unsigned int show_seq;
   long show_until;
 };
@@ -1724,6 +1727,81 @@ static int windows_sync(void)
   return 1;
 }
 
+/* the topmost windows on planes of their own over the screen, where the
+   controller has them (Intel's: mynos-pw9k): not while a menu, panel or
+   outline is drawn over windows, a window has the whole screen, a video
+   shows, or the pointer is displayd's own; a window lifted or set down
+   composed again where it is */
+static int nlifted;
+static void compose_window(struct window * w);
+static void lift_sync(void)
+{
+  static int busy;
+  struct vl_window ws[4];
+  struct window * cand[4];
+  int n = 0, i, k, took, ok;
+  if (busy || !vl_has_lift()) return;
+  ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
+       !bat_open && resizing < 0 && igfx_cursor_live();
+  for (i = 0; ok && i < VL_LAYERS; i++) if (vls[i].used) ok = 0;
+  for (i = norder - 1; ok && i >= 0 && n < 3; i--) {
+    struct window * w = &win[order[i]];
+    if (!w->used || !w->shown) continue;
+    if (closing >= 0 && w == &win[closing]) break;
+    if (eb_ready(w) < 0) break;
+    cand[n++] = w;
+  }
+  for (k = 0; k < n; k++) {              /* (bottom to top) */
+    struct window * w = cand[n - 1 - k];
+    memset(&ws[k], 0, sizeof ws[k]);
+    ws[k].phys = w->eb_phys; ws[k].pitch = w->eb_s * 4; ws[k].w = w->eb_w; ws[k].h = w->eb_h;
+    ws[k].x = w->x - 1; ws[k].y = w->y - TITLE - 1; ws[k].alpha = w->op; ws[k].video = -1;
+  }
+  took = vl_lift(n ? ws : NULL, n);
+  busy = 1;
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    int now = 0;
+    for (k = 0; k < took && k < n; k++) if (cand[k] == w) now = 1;
+    if (w->used && w->lifted != now) {
+      w->lifted = now;
+      /* (lifted: its buffer drawn whole, it may be old; the screen
+         composed without it, or, set down, with it) */
+      if (now) eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
+      if (w->shown) compose_window(w);
+    } else w->lifted = now;
+  }
+  busy = 0;
+  if (took != nlifted) mynos_log("displayd: %d window%s on the display controller's planes\n", took, took == 1 ? "" : "s");
+  nlifted = took;
+}
+
+/* a viewer's rectangle: the lifted windows over it, as the controller
+   shows them (their buffers' alpha, their opacity) */
+static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
+{
+  int i, row, col;
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    int ex = w->x - 1, ey = w->y - TITLE - 1, x0, y0, x1, y1;
+    if (!w->used || !w->shown || !w->lifted || !w->eb) continue;
+    x0 = ex > x ? ex : x; y0 = ey > y ? ey : y;
+    x1 = ex + w->eb_w < x + fw ? ex + w->eb_w : x + fw;
+    y1 = ey + w->eb_h < y + fh ? ey + w->eb_h : y + fh;
+    for (row = y0; row < y1; row++) {
+      const unsigned int * e = w->eb + (size_t)(row - ey) * w->eb_s - ex;
+      unsigned int * d = rect + (size_t)(row - y) * fw - x;
+      for (col = x0; col < x1; col++) {
+        unsigned int p = e[col], q = d[col], a = (p >> 24) * (unsigned)w->op / 255;
+        if (!a) continue;
+        d[col] = (((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255) << 16 |
+                 (((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)) / 255) << 8 |
+                 ((p & 255) * a + (q & 255) * (255 - a)) / 255;
+      }
+    }
+  }
+}
+
 /* the layers as the windows are now (after a compose): told to the
    controller when something changed */
 static void video_sync(void)
@@ -1770,6 +1848,7 @@ static void video_sync(void)
       changed = 1;
     }
   }
+  lift_sync();
   {
     int told = windows_sync();
     if (told) changed = 1;
@@ -2132,6 +2211,11 @@ static void dcache_clean(const void * p, size_t n)
   unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + n;
   for (; a < end; a += 64) __asm__ volatile ("dc cvac, %0" : : "r"(a) : "memory");
   __asm__ volatile ("dsb sy" : : : "memory");
+#elif defined(__x86_64__)
+  /* (Intel's display engine reads memory, not the caches: mynos-pw9k) */
+  unsigned long a = (unsigned long)p & ~63UL, end = (unsigned long)p + n;
+  for (; a < end; a += 64) __asm__ volatile ("clflush (%0)" : : "r"(a) : "memory");
+  __asm__ volatile ("mfence" : : : "memory");
 #else
   (void)p; (void)n;
 #endif
@@ -2328,7 +2412,7 @@ static void anim_set(struct window * w, struct dlayer * l, int flags, int x, int
     if (flags & 1) { w->x = x; w->y = y < TOP + TITLE ? TOP + TITLE : y; }
     if (flags & 2) w->op = op;
     if (!w->shown) return;
-    if (emode() && w->eb && w->eb_sig) {
+    if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       if (ox != w->x || oy != w->y) { compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5); compose_window(w); }
       video_sync();
       viewers_damage(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
@@ -2345,13 +2429,14 @@ static void anim_set(struct window * w, struct dlayer * l, int flags, int x, int
     now = l->shown >= 0 && layer_clip(l, w, &nx0, &ny0, &nx1, &ny1);
     if (!w->shown || (!had && !now)) return;
     if (!had) { px0 = nx0; py0 = ny0; px1 = nx1; py1 = ny1; }
+    /* (a lifted window's: its buffer drawn, as an element's) */
     if (now) {
       if (nx0 < px0) px0 = nx0;
       if (ny0 < py0) py0 = ny0;
       if (nx1 > px1) px1 = nx1;
       if (ny1 > py1) py1 = ny1;
     }
-    if (emode() && w->eb && w->eb_sig) {
+    if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();
       if (!l->elem) eb_draw(w, w->x + px0 * kz, w->y + py0 * kz, w->x + px1 * kz, w->y + py1 * kz, 0);
       viewers_damage(w->x + px0 * kz, w->y + py0 * kz, w->x + px1 * kz, w->y + py1 * kz);
@@ -2643,14 +2728,14 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   int first = -1;
   for (i = norder - 1; i >= 0 && first < 0; i--) {
     struct window * w = &win[order[i]];
-    if (w->used && w->shown && (w->copy || w->pix) && x0 >= w->x && y0 >= w->y &&
+    if (w->used && w->shown && !w->lifted && (w->copy || w->pix) && x0 >= w->x && y0 >= w->y &&
         x1 <= w->x + SW(w) && y1 <= w->y + SH(w))
       first = i;
   }
   if (first < 0) { draw_desktop(); first = 0; }
   for (i = first; i < norder; i++) {
     struct window * w = &win[order[i]];
-    if (!w->used || !w->shown) continue;
+    if (!w->used || !w->shown || w->lifted) continue;
     if (w->op >= 255) draw_window(w, order[i] == focus);
     else if (w->op > 0) draw_window_faded(w, order[i] == focus);
   }
@@ -4409,7 +4494,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        draw its next one at once (another processor) */
     copy_rect(w, x, y, dw, dh);
     reply_unit(ch);
-    if (emode() && w->eb && w->eb_sig) { /* (an element: its buffer only, the controller shows it) */
+    if ((emode() || w->lifted) && w->eb && w->eb_sig) { /* (an element: its buffer only, the controller shows it) */
       int k = ZK(w), ax = w->x + (x > 0 ? x : 0) * k, ay = w->y + (y > 0 ? y : 0) * k;
       eb_draw(w, ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k, 0);
       viewers_damage(ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k);
@@ -4630,6 +4715,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
             rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
           }
       }
+      if (nlifted) lifted_fill(rect, x, y, fw, fh);
       /* a video's holes: the controller's picture there (its writeback,
          taken again at most every 30 ms: mynos-lm9z.11.3), not black */
       if (holes_live) {
@@ -5097,7 +5183,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       compose_window(w);
       break;
     }
-    if (emode() && w->eb && w->eb_sig) {
+    if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
       video_sync();                      /* (its content's element: this buffer) */
       if (w->celem) {
@@ -5217,7 +5303,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         if (op == 41) reply_unit(ch);
         break;
       }
-      if (emode() && w->eb && w->eb_sig) {
+      if ((emode() || w->lifted) && w->eb && w->eb_sig) {
         video_sync();
         if (op == 41 && l->elem) {       /* (the answer once the controller shows it) */
           unsigned int asked;

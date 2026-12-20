@@ -38,6 +38,13 @@ int vl_has_windows(void) { return in_use && in_use->windows; }
 
 int vl_has_shown(void) { return in_use && in_use->shown; }
 
+int vl_has_lift(void) { return in_use && in_use->lift; }
+
+int vl_lift(const struct vl_window * ws, int n)
+{
+  return in_use && in_use->lift ? in_use->lift(ws, n) : 0;
+}
+
 unsigned int vl_shown(unsigned int * asked)
 {
   if (in_use && in_use->shown) return in_use->shown(asked);
