@@ -4422,15 +4422,15 @@ static const wire_request_doc requests[] = {
     "The layer's rectangle in its window, from now on (within its buffer from its offset)." },
   { 0, "layer_drop", "layer:I", "U",
     "The layer gone, its buffers with it." },
-  { 0, "layer_view", "((layer:I,width:I),(height:I,filter:I))", "U",
-    "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), "
-    "scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's "
-    "screen), 1 smooth. The display scales it where it can, else displayd does." },
   { 0, "animate", "((window:I,layer:I,ms:I),((x:I,y:I),(opacity:I,flags:I)))", "U",
     "The window (layer 0: its content's place on the screen, as move's) or one of its layers (its "
     "place in the window) goes to x, y (flags 1) and to that opacity, 0 to 255 (flags 2), in ms "
     "milliseconds (0: at once), eased, drawn by the display without the program: a slide, a "
     "fade. Another of the same replaces it from where it is. Answered at once." },
+  { 0, "layer_view", "((layer:I,width:I),(height:I,filter:I))", "U",
+    "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), "
+    "scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's "
+    "screen), 1 smooth. The display scales it where it can, else displayd does." },
 };
 
 static void describe(int ch)
