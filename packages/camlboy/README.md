@@ -11,6 +11,9 @@ mynos:/home/user$ camlboy /home/user/roms/gb/game.gb
 
 Arrows: the cross; X: A; Z: B; Enter: Start; Space: Select; P pauses;
 M turns the sound off and on; Escape quits.
+`camlboy --record FILE GAME` writes the buttons held, each time they
+change, as `# input:` lines (`FRAME:BUTTON+BUTTON`), on quitting: the MSX's
+and the Spectrum's `--record` notation.
 
 **The menu bar and the picture.** Game Boy: pause, the sound, quit.
 Video: the picture's look, **Crisp**, **LCD** (a faint grid between the

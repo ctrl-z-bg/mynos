@@ -51,6 +51,10 @@ let key_of_name s =
   | "UP" -> Joypad.Up | "DOWN" -> Joypad.Down | "LEFT" -> Joypad.Left | "RIGHT" -> Joypad.Right
   | _ -> failwith ("no key " ^ s ^ " (" ^ key_names ^ ")")
 
+let key_name = function
+  | Joypad.A -> "A" | Joypad.B -> "B" | Joypad.Start -> "START" | Joypad.Select -> "SELECT"
+  | Joypad.Up -> "UP" | Joypad.Down -> "DOWN" | Joypad.Left -> "LEFT" | Joypad.Right -> "RIGHT"
+
 (* emu/1's notation: groups of names joined by +, held 2 frames or :n *)
 let parse_keys s =
   List.map (fun w ->
@@ -88,10 +92,21 @@ let resolve f =
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
   let headless = List.mem "--headless" args in
-  let rom = match List.filter (fun a -> a <> "--headless" && a <> "--lcd") args with
+  (* --record FILE: the buttons held from the window, each time they
+     change, as "FRAME:BUTTON+BUTTON" (the frame the Game Boy first sees
+     them; "FRAME:" none): a test's # input lines, written on quitting,
+     as the MSX's and the Spectrum's front end writes them *)
+  let rec record_of = function "--record" :: f :: _ -> Some f | _ :: r -> record_of r | [] -> None in
+  let record = record_of args in
+  let rec others = function
+    | "--record" :: _ :: r -> others r
+    | ("--headless" | "--lcd") :: r -> others r
+    | a :: r -> a :: others r
+    | [] -> [] in
+  let rom = match others args with
     | r :: _ -> resolve r
     | [] ->
-      Printf.eprintf "usage: camlboy [--headless] [--lcd] ROM.gb (or a game of the package's: %s)\n"
+      Printf.eprintf "usage: camlboy [--headless] [--lcd] [--record FILE] ROM.gb (or a game of the package's: %s)\n"
         (String.concat ", " (games ()));
       exit 2 in
   let rom_bytes = match Read_rom_file.f rom with
@@ -118,6 +133,7 @@ let () =
   let keys_queue = Queue.create () and key_now = ref None and key_gap = ref 0 in
   let queued = ref [] in                     (* the buttons emu/1 holds now *)
   let window_down = ref [] and down = ref [] in
+  let recorded = ref [] and rec_last = ref [] in       (* (--record's: the changes, the buttons held last) *)
   let keys_pending () = !key_now <> None || !key_gap > 0 || not (Queue.is_empty keys_queue) in
   let keys_frame () =
     match !key_now with
@@ -371,6 +387,10 @@ let () =
        window_down :=
          if bar_open || !vsel <> None then []
          else List.sort_uniq compare (List.filter_map (fun k -> List.assoc_opt k keys) ui.Gui.held);
+       if record <> None && !window_down <> !rec_last then begin
+         rec_last := !window_down;
+         recorded := (!frame_no + 1, String.concat "+" (List.map key_name !window_down)) :: !recorded
+       end;
        apply_buttons ();
        if ui.Gui.tick then begin
          serve ();
@@ -440,5 +460,18 @@ let () =
           Option.iter (fun w -> note := (w, now +. 4.)) (Retro_video.size_note video ~size_now:scale)
         | _ -> ());
        ());
+  Option.iter (fun f ->
+      (* frames strictly after each other, 2 apart at least (buttons the
+         window held for less than a frame are held 2, as there) *)
+      let rec fix last = function
+        | [] -> []
+        | (fr, k) :: r -> let fr = if fr < last + 2 && last >= 0 then last + 2 else fr in (fr, k) :: fix fr r in
+      let entries = List.map (fun (fr, k) -> Printf.sprintf "%d:%s" fr k) (fix (-1) (List.rev !recorded)) in
+      let rec lines acc cur n = function
+        | [] -> List.rev (if cur = [] then acc else String.concat " " (List.rev cur) :: acc)
+        | e :: r -> if n = 8 then lines (String.concat " " (List.rev cur) :: acc) [ e ] 1 r else lines acc (e :: cur) (n + 1) r in
+      Out_channel.with_open_bin f (fun oc ->
+          Printf.fprintf oc "# frames: %d\n" !frame_no;
+          List.iter (fun l -> Printf.fprintf oc "# input: %s\n" l) (lines [] [] 0 entries))) record;
   Option.iter (fun s -> try Sound.stop s with _ -> ()) stream;
   exit 0
