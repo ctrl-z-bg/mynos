@@ -305,7 +305,10 @@ built = bytes(fb)
 s.sendall(struct.pack(">BBHi", 2, 0, 1, 0))           # raw only
 time.sleep(0.5 * slow)
 fb = bytearray(w * h * 4)
-update(0, 30 * slow)
+for _ in range(5):                                   # (an incremental one asked before may come first)
+    r = update(0, 30 * slow)
+    if r and any(x[2] == w and x[3] == h for x in r):
+        break
 diff = sum(1 for o in range(24 * w * 4, w * h * 4, 4) if built[o:o + 3] != fb[o:o + 3])
 check("Tight and CopyRect: the picture as raw's (%d pixels differ: a caret at most)" % diff, diff <= 400)
 s.close()
