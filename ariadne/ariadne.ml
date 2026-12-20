@@ -3783,7 +3783,7 @@ let compose_layer (win : Display.window) l =
   let seq, slot = Media_element.shown l.ring in
   if in_hw l then None                          (* (the display controller's) *)
   else if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
-    video_compose win.Display.pixels l.lx l.ly l.lb l.lwh l.ring (l.lx - l.bx)
+    video_compose (Gui.present_target win) l.lx l.ly l.lb l.lwh l.ring (l.lx - l.bx)
       (Media.vring_rows l.bw + slot * l.bh + (l.ly - l.by)) l.lw l.lh;
     l.seq <- seq;
     Some (l.lx, l.ly, l.lw, l.lh)
@@ -3803,10 +3803,14 @@ let start_video_domain () =
            | Some win ->
              let fresh = List.filter (fun l -> not (in_hw l) && fst (Media_element.shown l.ring) <> l.seq) (Atomic.get vlayers) in
              if fresh <> [] then begin
-               let rects = Mutex.protect Gui.present_lock (fun () -> List.filter_map (compose_layer win) fresh) in
-               List.iter (fun (x, y, w, h) ->
-                   Atomic.incr video_shown_by_domain;
-                   try Display.damage ~x ~y ~w ~h win with Ipc.Remote_error _ | Mynos.Error _ -> ()) rects
+               (* (into what displayd shows: the window's pixels, or the
+                  buffer of its own shown now, told under the lock, which
+                  the frames' show takes too: mynos-b9xa.2) *)
+               Mutex.protect Gui.present_lock (fun () ->
+                   List.iter (fun (x, y, w, h) ->
+                       Atomic.incr video_shown_by_domain;
+                       try Gui.present_damage win ~x ~y ~w ~h with Ipc.Remote_error _ | Mynos.Error _ -> ())
+                     (List.filter_map (compose_layer win) fresh))
              end
            | None -> ());
           Mynos.sleep 0.004;
@@ -4545,7 +4549,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted 900 640 st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)

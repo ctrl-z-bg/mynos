@@ -212,8 +212,10 @@ val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resiz
     is, in turn (display/1's buffers: no copy where the display shows
     them itself), for a program that draws only through {!Gfx} (a frame's
     buffer's rows are [ui.g.stride] long, not its width). Each frame drawn
-    whole ([~clear]). Without the buffers (Display_buffers not linked, an
-    older displayd), as without it. *)
+    whole ([~clear]); with [~back:true], only what changed is shown and
+    kept in both buffers, as [~back] keeps its own (see {!present_hook}).
+    Without the buffers (Display_buffers not linked, an older displayd),
+    as without it. *)
 
 val unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref
 (** Set by [frame] ([run ~back:true]): [Some (r, parts)], in rectangle
@@ -232,7 +234,23 @@ val present_hook : (Display.window -> unit) ref
     copied to the window's pixels (displayd's), the rows that changed, under
     [present_lock], and [!present_hook] called, the lock still held. Another domain may draw
     in the window's pixels between frames, under the lock, and tell
-    displayd itself ({!Display.damage}): Ariadne's videos. *)
+    displayd itself ({!Display.damage}): Ariadne's videos.
+
+    With [run ~back:true ~direct:true] and displayd's buffers, there is no
+    copy: the frame is drawn in the buffer not shown, shown with the rows
+    that changed, which are then copied into the other (both keep the last
+    frame's pixels); [!present_hook] is called before it is shown, the
+    lock held, with {!present_target} that buffer. Another domain then
+    draws in {!present_target} and tells displayd with {!present_damage},
+    both under the lock. *)
+
+val present_target : Display.window -> Gfx.t
+(** The pixels displayd shows for the window: its buffer shown now
+    ([run ~back:true ~direct:true]), else the window's pixels. *)
+
+val present_damage : Display.window -> x:int -> y:int -> w:int -> h:int -> unit
+(** The rectangle of {!present_target} drawn in, told to displayd
+    ({!Display.show} again, or {!Display.damage}); under [present_lock]. *)
 
 val present_whole : unit -> unit
 (** This frame's pixels all copied, not the changed rows alone: what
