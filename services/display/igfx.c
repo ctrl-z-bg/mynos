@@ -885,10 +885,11 @@ static void vid_init(int w, int h)
       rd(0x46000), rd(0x46070), rd(0x46074), rd(0x6F000), rd(0x6F004), rd(0x6F00C), rd(0x6F010));
   vid_w = w; vid_h = h;
   vid_ok = 1;
-  /* the windows' slots: 3 x 8 MB below the video's, 256 KB aligned;
-     /home/user/nowinplanes: none */
+  /* the windows' slots: 3 x 8 MB below the video's, 256 KB aligned. Off
+     until the owner has seen them on the machine: /home/user/igfxwindows
+     turns them on (mynos-pw9k) */
   lift_gtt_first = (vid_gtt_first - LIFT_PLANES * LIFT_SLOT_PAGES) & ~63u;
-  if (stat("/home/user/nowinplanes", &st) == 0) say("windows: not on planes (/home/user/nowinplanes)\n");
+  if (stat("/home/user/igfxwindows", &st) != 0) say("windows: not on planes (no /home/user/igfxwindows)\n");
   else if ((lift_gtt = mynos_mapPhysical(gtt_base + (unsigned long)lift_gtt_first * 8, LIFT_PLANES * LIFT_SLOT_PAGES * 8 / 4096))) {
     for (k = 0; k < LIFT_PLANES * LIFT_SLOT_PAGES; k++) lift_gtt_saved[k] = lift_gtt[k];
     lift_ok = 1;
@@ -1227,9 +1228,10 @@ static void g7v_init(int w, int h)
   for (k = 0; k < VID_SLOTS; k++) g7s[k].gtt = (g7v_first + k * VID_SLOT_PAGES) * 4096u;
   g7_w = w; g7_h = h;
   g7v_ok = 1;
-  /* the window's slot: 2048 entries below the video's; /home/user/nowinplanes: none */
+  /* the window's slot: 2048 entries below the video's. Off until the
+     owner has seen it: /home/user/igfxwindows turns it on (mynos-pw9k) */
   g7l_first = (g7v_first - G7L_PAGES) & ~1023u;
-  if (stat("/home/user/nowinplanes", &st) == 0) say("windows: not on the sprite (/home/user/nowinplanes)\n");
+  if (stat("/home/user/igfxwindows", &st) != 0) say("windows: not on the sprite (no /home/user/igfxwindows)\n");
   else if ((g7l_gtt = mynos_mapPhysical(gtt_base + (unsigned long)g7l_first * 4, G7L_PAGES * 4 / 4096))) {
     for (k = 0; k < G7L_PAGES; k++) g7l_saved[k] = g7l_gtt[k];
     g7l_ok = 1;
