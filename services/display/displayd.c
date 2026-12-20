@@ -44,6 +44,7 @@
 
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -665,14 +666,14 @@ struct window {
   int zoom;
   int fit;                             /* fullscreen without a resize: zoomed to fit */
   int video;                           /* its video layer (vls[]), or -1 */
-  /* its copy in DMA memory (a block of copy_pool's), for the controller
+  /* its copy in DMA memory (a block of displayd's arenas: mynos-glat), for the controller
      to show as an element (mynos-6acg): its physical address, or 0 (in
      malloc's memory: composed by displayd) */
   unsigned long copy_phys;
   int copy_blk;
   int cs;                              /* the copy's rows' length in pixels */
   /* its element (mynos-6acg): its frame and content in a DMA buffer
-     (copy_pool's block eb_blk) the controller shows, from (x - 1, y -
+     (its arenas' block eb_blk) the controller shows, from (x - 1, y -
      TITLE - 1) on the screen, eb_w x eb_h, rows eb_s pixels apart; what
      its frame was drawn for (eb_sig) */
   unsigned int * eb;
@@ -2115,42 +2116,98 @@ static void stats_say(void)
    pixels composed. mynos_dmaAlloc's memory is never freed: its blocks
    kept and reused ---- */
 
-#define COPY_BLOCKS 64
-static struct { unsigned int * p; unsigned long phys; int pages, used, cached; } copy_pool[COPY_BLOCKS];
+/* ---- displayd's memory for pictures (mynos-glat) ----
+   Contiguous memory (what a display controller reads: the Pis' HVS,
+   Intel's planes) for the elements' buffers, programs' buffers and
+   layers, carved from arenas of 16 MB (mynos_dmaAlloc's largest), two
+   taken at a session's start where the controller reads such memory
+   (before the kernel's memory is broken up by a day's use), more on
+   demand, an exact one last; a block freed goes back to its arena (its
+   neighbours' room joined), never to the kernel. Where no controller
+   reads programs' buffers (QEMU, PCs, Intel's: it lifts displayd's own
+   buffers only), those are ordinary memory, mapped and shared as any.
+   A block: an entry of blocks[] (its arena, first page, pages; or its
+   mapping) */
+#define ARENAS 24
+#define ARENA_PAGES 4096
+#define BLOCKS 256
+static struct { unsigned char * p; unsigned long phys; int pages; } arena[ARENAS];
+static int narena;
+static struct { int used, a, first, pages; void * mm; size_t mmsize; } blocks[BLOCKS];
 
-/* a copy of ww x hh pixels: a DMA block (the smallest free one that
-   fits, else a new one) where the controller shows windows, else malloc's;
-   its block in *blk (-1: malloc's), its physical address in *phys */
-/* a DMA block of the pool (the smallest free one that fits, else a new
-   one): its address, its block in *blk, its physical address; NULL */
-/* (cached: memory a program draws in too, shared, which displayd reads
-   through the caches, coherent with the program's; uncached: displayd's
-   own elements, written by it only, read by the controller) */
-static unsigned int * dma_pool_get(int pages, int * blk, unsigned long * phys, int cached)
+/* the first page of arena a where pages fit, or -1 */
+static int arena_fit(int a, int pages)
 {
-  int i, best = -1;
-  *blk = -1; *phys = 0;
-  {
-    for (i = 0; i < COPY_BLOCKS; i++)
-      if (copy_pool[i].p && !copy_pool[i].used && copy_pool[i].pages >= pages && copy_pool[i].cached == cached &&
-          (best < 0 || copy_pool[i].pages < copy_pool[best].pages)) best = i;
-    if (best < 0)
-      for (i = 0; i < COPY_BLOCKS && best < 0; i++)
-        if (!copy_pool[i].p && (copy_pool[i].p = mynos_dmaAlloc(pages | (cached ? 0 : MYNOS_DMA_UNCACHED), &copy_pool[i].phys))) {
-          copy_pool[i].pages = pages;
-          copy_pool[i].cached = cached;
-          best = i;
-        }
-    if (best >= 0) {
-      copy_pool[best].used = 1;
-      *blk = best; *phys = copy_pool[best].phys;
-      return copy_pool[best].p;
-    }
+  int start = 0, i, clash;
+  for (;;) {
+    for (clash = -1, i = 0; i < BLOCKS && clash < 0; i++)
+      if (blocks[i].used && !blocks[i].mm && blocks[i].a == a &&
+          blocks[i].first < start + pages && blocks[i].first + blocks[i].pages > start) clash = i;
+    if (clash < 0) return start + pages <= arena[a].pages ? start : -1;
+    start = blocks[clash].first + blocks[clash].pages;
+    if (start + pages > arena[a].pages) return -1;
   }
-  return NULL;
 }
 
-static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys) { return dma_pool_get(pages, blk, phys, 1); }
+/* a new arena of pages (16 MB, or what is asked): its index, or -1 */
+static int arena_new(int pages)
+{
+  void * p;
+  unsigned long phys;
+  if (narena == ARENAS || !(p = mynos_dmaAlloc(pages, &phys))) return -1;
+  arena[narena].p = p; arena[narena].phys = phys; arena[narena].pages = pages;
+  return narena++;
+}
+
+/* (a session's start where the controller reads displayd's buffers: two
+   arenas at once) */
+static void arenas_reserve(void)
+{
+  while (narena < 2 && arena_new(ARENA_PAGES) >= 0) ;
+}
+
+/* contiguous memory of pages, cached (drawn through the caches: written
+   back for the controller): its address, its block in *blk, its
+   physical address; NULL */
+static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys)
+{
+  int k, a, first = -1;
+  *blk = -1; *phys = 0;
+  for (k = 0; k < BLOCKS && blocks[k].used; k++) ;
+  if (k == BLOCKS || pages <= 0 || pages > ARENA_PAGES) return NULL;
+  for (a = 0; a < narena && first < 0; a++) first = arena_fit(a, pages);
+  if (first >= 0) a--;
+  else if ((a = arena_new(ARENA_PAGES)) >= 0 || (a = arena_new(pages)) >= 0) first = 0;
+  else return NULL;
+  blocks[k].used = 1; blocks[k].a = a; blocks[k].first = first; blocks[k].pages = pages; blocks[k].mm = NULL;
+  *blk = k; *phys = arena[a].phys + (unsigned long)first * 4096;
+  return (unsigned int *)(arena[a].p + (size_t)first * 4096);
+}
+
+/* memory of pages for a program's buffer or layer: contiguous where the
+   controller reads them (the Pis' HVS: it says which list it shows),
+   else ordinary (mapped; *phys 0) */
+static unsigned int * buf_get(int pages, int * blk, unsigned long * phys)
+{
+  int k;
+  void * m;
+  if (vl_has_shown()) return dma_get_cached(pages, blk, phys);
+  *blk = -1; *phys = 0;
+  for (k = 0; k < BLOCKS && blocks[k].used; k++) ;
+  if (k == BLOCKS) return NULL;
+  m = mmap(NULL, (size_t)pages * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (m == MAP_FAILED) return NULL;
+  blocks[k].used = 1; blocks[k].mm = m; blocks[k].mmsize = (size_t)pages * 4096; blocks[k].pages = pages;
+  *blk = k;
+  return m;
+}
+
+static void dma_put(int blk)
+{
+  if (blk < 0 || blk >= BLOCKS || !blocks[blk].used) return;
+  if (blocks[blk].mm) munmap(blocks[blk].mm, blocks[blk].mmsize);
+  memset(&blocks[blk], 0, sizeof blocks[blk]);
+}
 
 static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, int * cs)
 {
@@ -2160,11 +2217,9 @@ static unsigned int * copy_get(int ww, int hh, int * blk, unsigned long * phys, 
 
 static void copy_put(unsigned int * c, int blk)
 {
-  if (blk >= 0) copy_pool[blk].used = 0;
+  if (blk >= 0) dma_put(blk);
   else free(c);
 }
-
-static void dma_put(int blk) { if (blk >= 0) copy_pool[blk].used = 0; }
 
 /* the window's copy let go, and its element's buffer */
 static void copy_free(struct window * w)
@@ -3554,6 +3609,7 @@ static void start_session(int w, int h)
   {
     struct stat st;
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
+    if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {
@@ -5378,7 +5434,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     bp = (w->w + 15) & ~15;              /* (64-byte rows: what display controllers read) */
     pages = (bp * w->h * 4 + 4095) / 4096;
     for (k = 0; k < 2; k++) {
-      if (!(w->buf[k] = dma_get_cached(pages, &w->buf_blk[k], &w->buf_phys[k]))) {
+      if (!(w->buf[k] = buf_get(pages, &w->buf_blk[k], &w->buf_phys[k]))) {
         w->nbuf = k;
         buffers_free(w);
         reply_error(ch, "buffers: no memory for them");
@@ -5464,7 +5520,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     pages = (int)(((long long)pitch * bh * 4 + 4095) / 4096);
     l->blk[0] = l->blk[1] = -1;
     for (k = 0; k < count; k++)
-      if (!(l->buf[k] = dma_get_cached(pages, &l->blk[k], &l->phys[k]))) {
+      if (!(l->buf[k] = buf_get(pages, &l->blk[k], &l->phys[k]))) {
         for (i = 0; i < k; i++) dma_put(l->blk[i]);
         memset(l, 0, sizeof *l);
         reply_error(ch, "layer: no memory for its buffers");

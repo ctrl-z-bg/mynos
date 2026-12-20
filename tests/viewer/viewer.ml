@@ -248,6 +248,13 @@ let () =
           check (Printf.sprintf "layer_view: smooth, the two halves blended where they meet (%d pure)" a)
             (a > 200 && a < 760);
           Display.layer_drop sl);
+       (* (mynos-glat) a big layer made and dropped three times: its
+          memory given back each time, made again *)
+       check "layer: two buffers of 4 MB, made and dropped three times"
+         (List.for_all (fun _ ->
+              match Display.layer ~recv lw ~x:0 ~y:0 ~w:100 ~h:50 ~bw:1024 ~bh:1024 with
+              | Some big -> Display.layer_drop big; true
+              | None | exception _ -> false) [ 1; 2; 3 ]);
        Display.layer_drop l;
        check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
   Display.destroy lw;
