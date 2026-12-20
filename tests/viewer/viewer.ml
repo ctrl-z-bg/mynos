@@ -247,6 +247,32 @@ let () =
           let a = look 0x112233 in
           check (Printf.sprintf "layer_view: smooth, the two halves blended where they meet (%d pure)" a)
             (a > 200 && a < 760);
+          (* a kernel down (layer_kernel, mynos-zkyj): a Gaussian narrower
+             than a pixel, its weights not adding up to one: the 4 rows of
+             each of the picture's (all green 200) two bright, two darker,
+             the gaps (186 and 114 from its samples); across the nearest;
+             layer_view: the kernel gone *)
+          Gfx.fill g 0 0 10 10 0x00C800;
+          Display.layer_view sl ~w:10 ~h:10;
+          Display.layer_kernel sl ~axis:`Down (Display.kernel (fun x -> exp (-. x *. x /. 0.18)));
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
+          let greens () =
+            let sc = screen () and t = Hashtbl.create 8 in
+            for y = 0 to h - 1 do for x = 0 to w - 1 do
+                let p = px sc w x y in
+                if p land 0xFF00FF = 0 && p land 0xFF00 <> 0 then
+                  Hashtbl.replace t (p lsr 8 land 255) (1 + try Hashtbl.find t (p lsr 8 land 255) with Not_found -> 0)
+              done done;
+            List.sort compare (Hashtbl.fold (fun g n l -> if n >= 100 then (g, n) :: l else l) t []) in
+          (match greens () with
+           | [ (dim, nd); (bright, nb) ] ->
+             check (Printf.sprintf "layer_kernel: scanlines down, rows of green %d and %d (%d and %d pixels)" bright dim nb nd)
+               (bright >= 176 && bright <= 196 && dim * 100 >= bright * 54 && dim * 100 <= bright * 68
+                && abs (nb - 800) <= 80 && abs (nd - 800) <= 80)
+           | l -> check (Printf.sprintf "layer_kernel: scanlines down, two greens (%s)"
+                           (String.concat " " (List.map (fun (g, n) -> Printf.sprintf "%d:%d" g n) l))) false);
+          Display.layer_view sl ~w:10 ~h:10;
+          check "layer_kernel: layer_view's filter again, the kernel gone" (greens () = [ (200, 1600) ]);
           Display.layer_drop sl);
        (* present (mynos-ds0k): a frame at once: the window's other
           buffer, a layer's other buffer and its place, another layer's

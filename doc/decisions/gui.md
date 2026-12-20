@@ -609,6 +609,29 @@ it, nearest or bilinear. Checked by tests/viewer (10 x 10 shown 40 x 40)
 in QEMU and on a Pi 500 from the controller's picture. Not yet: the Pi
 4's HVS (mynos-sare), Intel's scalers (mynos-tpsh): displayd scales.
 
+**Scaling kernels (2026-12-20, mynos-zkyj).** `layer_kernel` (request
+48): a layer's scaling filter along an axis, in place of layer_view's,
+given by the program: a symmetric kernel, 16 weights in 1/256ths, its
+values at 0, 1/8 .. 15/8 of a source pixel from its centre (0 from 2
+on). Plain weights, no controller's format: each backend converts them.
+They need not add up to 256: a kernel narrower than a pixel leaves
+darker gaps between the pixels, one heavier than 256 brightens. The
+owner's: the protocol stays general (no "scanlines" in it), the looks
+are the programs'. `layer_view` sets both axes back to its filter.
+displayd scales with them in software (up to four taps an axis, the
+weights interpolated between the samples, never normalised); a window
+with a kernel layer is composed by displayd until the backend says it
+scales with kernels (`vl_ops`'s `kernels`; `vl_window`'s `kern` gives
+them): the Pi 5's HVS next, its polyphase filter loaded per layer (the
+media session's). Checked by tests/viewer in QEMU (a green picture shown
+4 times down with a Gaussian narrower than a line: rows of 186 and 114).
+The emulators' looks (`Retro_screen ~look`): the MSX and the Spectrum's
+`--crt` (3 times down, scanlines need it; 1.5 across): down a Gaussian
+beam (sigma 0.3) 1.4 times as bright, across a soft one, so bright
+colours close their gaps and dark ones keep them, as a tube's beam;
+CamlBoy's `--lcd`: a flat kernel a little narrower than a pixel both
+ways, a handheld's faint grid.
+
 **Intel's planes (2026-12-20, mynos-pw9k; off until seen on the
 machines: /home/user/igfxwindows).** Intel's screen is its lowest
 plane, with few planes above it in a fixed order, so the model is the

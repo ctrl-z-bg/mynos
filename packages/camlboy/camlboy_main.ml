@@ -25,8 +25,17 @@
    A Game Boy has no text screen, no disassembler here yet, no
    watchpoints, no saved states: those requests answer an error. *)
 
-let gb_w = 160 and gb_h = 144 and scale = 3
-let width = gb_w * scale and height = gb_h * scale + 24
+let gb_w = 160 and gb_h = 144
+(* the video settings (Retro_video, mynos-zkyj; the Video menu, F4): its
+   look (--lcd: a handheld's, for this run) and its size, 3 times unless
+   set, where the system has layers; the menu bar over the screen *)
+let video =
+  let v = Retro_video.load ~program:"camlboy" { (Retro_video.default Retro_video.Crisp) with Retro_video.size = 3 } in
+  if Array.mem "--lcd" Sys.argv then begin v.Retro_video.look <- Retro_video.Lcd; v.size <- max 3 v.size end;
+  v
+let scale = if !Display.shared_recv <> None then video.Retro_video.size else 3
+let bar = Gui.menu_bar_height
+let width = gb_w * scale and height = bar + gb_h * scale + 24
 
 let colour = function
   | `White -> 0xE5FBF4 | `Light_gray -> 0x97AEB8 | `Dark_gray -> 0x61687D | `Black -> 0x221E31
@@ -76,10 +85,10 @@ let resolve f =
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
   let headless = List.mem "--headless" args in
-  let rom = match List.filter (( <> ) "--headless") args with
+  let rom = match List.filter (fun a -> a <> "--headless" && a <> "--lcd") args with
     | r :: _ -> resolve r
     | [] ->
-      Printf.eprintf "usage: camlboy [--headless] ROM.gb (or a game of the package's: %s)\n"
+      Printf.eprintf "usage: camlboy [--headless] [--lcd] ROM.gb (or a game of the package's: %s)\n"
         (String.concat ", " (games ()));
       exit 2 in
   let rom_bytes = match Read_rom_file.f rom with
@@ -287,9 +296,7 @@ let () =
       for x = 0 to gb_w - 1 do
         let c = Int32.of_int (colour line.(x)) in
         let o = x * scale in
-        Bigarray.Array1.unsafe_set row.Gfx.pixels o c;
-        Bigarray.Array1.unsafe_set row.Gfx.pixels (o + 1) c;
-        Bigarray.Array1.unsafe_set row.Gfx.pixels (o + 2) c
+        for k = 0 to scale - 1 do Bigarray.Array1.unsafe_set row.Gfx.pixels (o + k) c done
       done;
       for k = 0 to scale - 1 do Gfx.blit row 0 0 screen 0 (y * scale + k) width 1 done
     done in
@@ -326,6 +333,11 @@ let () =
           while Queue.length chunks > 6 do ignore (Queue.pop chunks) done;
           Condition.signal ready) in
   let shown = ref (-1) in
+  let vsel = ref None and note = ref ("", 0.) and rs_hidden = ref false in
+  let do_pause () =
+    if !paused then paused := false else pause ();
+    start := Mynos.uptime (); done_frames := 0; C.set_audio !gb (audio_on ()) in
+  let do_sound () = muted := not !muted; C.set_audio !gb (audio_on ()) in
   (* (with a layer, the window's own pixels change only with the status
      line: ~back, only the rows that changed go to the display) *)
   Gui.run ~title:("Game Boy: " ^ Filename.basename rom) ~tick:(1. /. 60.) ~back:layered width height ()
@@ -333,16 +345,27 @@ let () =
        let now = Mynos.uptime () in
        if layered && not !rs_tried then begin
          rs_tried := true;
-         rs := Retro_screen.create ui.Gui.window ~x:0 ~y:0 ~w:gb_w ~h:gb_h ~sx:scale ~sy:scale
+         rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:gb_w ~h:gb_h ~dw:(gb_w * scale) ~dh:(gb_h * scale)
        end;
-       List.iter (function
-           | "\027" -> raise Gui.Quit
-           | "p" | "P" ->
-             if !paused then paused := false else pause ();
-             start := now; done_frames := 0; C.set_audio !gb (audio_on ())
-           | "m" | "M" -> muted := not !muted; C.set_audio !gb (audio_on ())
-           | _ -> ()) ui.Gui.keys;
-       window_down := List.sort_uniq compare (List.filter_map (fun k -> List.assoc_opt k keys) ui.Gui.held);
+       (* (a menu of the bar open: the keys are its; the settings open in
+          the status line: theirs) *)
+       let bar_open = Gui.menu_bar_open 1 in
+       if not bar_open then
+         List.iter (fun k ->
+             match !vsel, k with
+             | Some r, _ ->
+               (match Retro_video.key video r k with
+                | `Changed -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
+                | `Close -> vsel := None; Retro_video.save ~program:"camlboy" video
+                | `None -> ())
+             | None, "\027[14~" -> vsel := Some (ref 0)
+             | None, "\027" -> raise Gui.Quit
+             | None, ("p" | "P") -> do_pause ()
+             | None, ("m" | "M") -> do_sound ()
+             | None, _ -> ()) ui.Gui.keys;
+       window_down :=
+         if bar_open || !vsel <> None then []
+         else List.sort_uniq compare (List.filter_map (fun k -> List.assoc_opt k keys) ui.Gui.held);
        apply_buttons ();
        if ui.Gui.tick then begin
          serve ();
@@ -370,19 +393,50 @@ let () =
          end;
          (match !last_fb with
           | Some fb when !frame_no <> !shown ->
-            (match !rs with Some t -> draw_layer t fb | None -> draw fb);
+            (match !rs with Some t when not !rs_hidden -> draw_layer t fb | _ -> draw fb);
             shown := !frame_no
           | _ -> ())
        end;
+       (* (the layer hidden while a menu, drawn in the window, is open: the
+          screen drawn here meanwhile) *)
        (match !rs with
-        | Some _ -> Gfx.fill ui.Gui.g 0 0 width (gb_h * scale) 0     (* (under the layer) *)
-        | None -> Gfx.blit screen 0 0 ui.Gui.g 0 0 width (gb_h * scale));
-       Gfx.fill ui.Gui.g 0 (gb_h * scale) width 24 0x2B2F33;
-       ignore (Gfx.text ui.Gui.g 6 (gb_h * scale + 4)
-                 (Printf.sprintf "%s%.0f fps%s  %s  arrows X Z Enter Space; P, M, Esc"
-                    (if !paused then "paused  " else "") !fps
-                    (if stream = None then "" else if !too_slow then ", no sound (slow)"
-                     else if !muted then ", sound off" else ", sound") name) 0xB0BEC5);
+        | Some t when bar_open <> !rs_hidden ->
+          rs_hidden := bar_open;
+          (try
+             if bar_open then Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:0 ~h:0
+             else Display.layer_place t.Retro_screen.layer ~x:0 ~y:bar ~w:(gb_w * scale) ~h:(gb_h * scale)
+           with _ -> ());
+          Option.iter draw !last_fb; shown := -1
+        | _ -> ());
+       (match !rs with
+        | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 bar width (gb_h * scale) 0     (* (under the layer) *)
+        | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 bar width (gb_h * scale));
+       Gfx.fill ui.Gui.g 0 (bar + gb_h * scale) width 24 0x2B2F33;
+       ignore (Gfx.text ui.Gui.g 6 (bar + gb_h * scale + 4)
+                 (match !vsel with
+                  | Some r -> Retro_video.line video ~size_now:scale !r
+                  | None when snd !note > now -> fst !note
+                  | None ->
+                    Printf.sprintf "%s%.0f fps%s  %s  arrows X Z Enter Space; P, M, F4, Esc"
+                      (if !paused then "paused  " else "") !fps
+                      (if stream = None then "" else if !too_slow then ", no sound (slow)"
+                       else if !muted then ", sound off" else ", sound") name) 0xB0BEC5);
+       (* the bar, last: its menus over the rest *)
+       (match Gui.menu_bar ui 1
+                [ "Game Boy",
+                  [ (if !paused then "Resume      P" else "Pause       P");
+                    (if !muted then "Sound on    M" else "Sound off   M"); "-"; "Quit        Esc" ];
+                  "Video", Retro_video.menu video ] with
+        | Some (0, 0) -> do_pause ()
+        | Some (0, 1) -> do_sound ()
+        | Some (0, 3) -> raise Gui.Quit
+        | Some (1, i) ->
+          (match Retro_video.chosen ~program:"camlboy" video i with
+           | `Look -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
+           | `Adjust -> vsel := Some (ref 0)
+           | `Size | `None -> ());
+          Option.iter (fun w -> note := (w, now +. 4.)) (Retro_video.size_note video ~size_now:scale)
+        | _ -> ());
        ());
   Option.iter (fun s -> try Sound.stop s with _ -> ()) stream;
   exit 0

@@ -178,6 +178,22 @@ val menu : ui -> int -> int option
 
 val menu_open : int -> bool
 
+(** {1 A menu bar} *)
+
+val menu_bar_height : int
+(** The bar's height: what is under it starts there. *)
+
+val menu_bar : ui -> int -> (string * string list) list -> (int * int) option
+(** [menu_bar ui id menus]: a bar across the top of the window, each
+    [(title, labels)] a title opening its menu ({!menu}'s) under it:
+    [Some (m, i)] in the frame the [i]-th label of menu [m] was chosen.
+    Draw it last (its menus over the rest); while one is open the
+    window's other widgets get no pointer and no keys. *)
+
+val menu_bar_open : int -> bool
+(** One of the bar [id]'s menus is open (a program drawing over its
+    window's content, a layer, hides it meanwhile). *)
+
 exception Quit
 
 val buffers_hook : (Display.window -> Gfx.t array option) ref
