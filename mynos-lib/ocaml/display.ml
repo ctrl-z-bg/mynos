@@ -68,6 +68,7 @@ type _ request =
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
   | Layer_view : (int * int) * (int * int) -> unit request
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
+  | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -115,6 +116,12 @@ let keyframes_args =
   Wire.(pair (triple window_f layer_f (field "delay" int))
           (pair (triple (field "iterations" int) (field "direction" int) (field "fill" int))
              (pair (pair (field "notify" int) kf_start) (field "segments" (list kf_segment)))))
+let present_entry =
+  Wire.(pair (triple layer_f (field "kind" int) (field "buffer" int))
+          (pair (pair (field "ox" int) (field "oy" int)) (pair (pair (field "x" int) (field "y" int)) size_codec)))
+let present_args =
+  Wire.(pair (triple window_f (field "show" int) (triple (field "x" int) (field "y" int) size_codec))
+          (field "entries" (list present_entry)))
 let animate_args =
   Wire.(pair (triple window_f layer_f (field "ms" int))
           (pair (pair (field "x" int) (field "y" int)) (pair (field "opacity" int) (field "flags" int))))
@@ -328,7 +335,10 @@ module Protocol = struct
         layer_view_args Wire.unit;
       request 46 "keyframes"
         "A CSS animation run by the display: the window (layer 0) or one of its layers goes through segments in turn, each ms long, ending at x, y (flags 1) and opacity (flags 2), its timing 0 linear, 1 cubic-bezier(a, b, c, d in thousandths), 2 steps(a; b: 0 jump-end, 1 jump-start, 2 jump-none, 3 jump-both), 3 ease, 4 ease-in, 5 ease-out, 6 ease-in-out; from the 0% values given (flags), else where it is. delay ms (negative: started that long ago); iterations in thousandths (0: infinite); direction 0 normal, 1 reverse, 2 alternate, 3 alternate-reverse; fill 0 none, 1 forwards, 2 backwards, 3 both; notify: an animation_ended event at its end. Another keyframes or animate for the same replaces it. Answered at once."
-        keyframes_args Wire.unit ]
+        keyframes_args Wire.unit;
+      request 47 "present"
+        "A frame of the window at once: its layers' entries (kind 0: shows that buffer from (ox, oy), the rectangle what changed in it; kind 1: placed at x, y, width x height, 0 wide or high hidden) and, show 0 or more, the window's own buffer shown (the rectangle what changed; 0 wide or high: all of it). Applied together, the display's list written once: the answer once the display shows them (as show's and layer_show's). At most 32 entries."
+        present_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -383,6 +393,7 @@ module Protocol = struct
     | Animate (a, b) -> case 44; Wire.write w animate_args (a, b)
     | Layer_view (a, b) -> case 45; Wire.write w layer_view_args (a, b)
     | Keyframes (a, b) -> case 46; Wire.write w keyframes_args (a, b)
+    | Present (a, b) -> case 47; Wire.write w present_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -435,6 +446,7 @@ module Protocol = struct
     | 44 -> let a, b = Wire.read r animate_args in Request (Animate (a, b))
     | 45 -> let a, b = Wire.read r layer_view_args in Request (Layer_view (a, b))
     | 46 -> let a, b = Wire.read r keyframes_args in Request (Keyframes (a, b))
+    | 47 -> let a, b = Wire.read r present_args in Request (Present (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -485,6 +497,7 @@ module Protocol = struct
     | Animate _ -> Wire.unit
     | Layer_view _ -> Wire.unit
     | Keyframes _ -> Wire.unit
+    | Present _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -600,6 +613,21 @@ let layer_drop l = call l.layer_window.display (Layer_drop l.layer_id)
 
 let layer_view ?(smooth = false) l ~w ~h =
   call l.layer_window.display (Layer_view ((l.layer_id, w), (h, if smooth then 1 else 0)))
+
+type present_entry =
+  | Show_layer of layer * int * int * int * (int * int * int * int) option
+  | Place_layer of layer * int * int * int * int
+
+let present ?show win entries =
+  let ent = function
+    | Show_layer (l, k, ox, oy, r) ->
+      let x, y, w, h = Option.value r ~default:(0, 0, 0, 0) in
+      ((l.layer_id, 0, k), ((ox, oy), ((x, y), (w, h))))
+    | Place_layer (l, x, y, w, h) -> ((l.layer_id, 1, 0), ((0, 0), ((x, y), (w, h)))) in
+  let k, (x, y, w, h) = match show with
+    | Some (k, r) -> k, Option.value r ~default:(0, 0, 0, 0)
+    | None -> -1, (0, 0, 0, 0) in
+  call win.display (Present ((win.id, k, (x, y, (w, h))), List.map ent entries))
 
 type timing = Linear | Cubic_bezier of float * float * float * float
             | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out

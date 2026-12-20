@@ -4654,6 +4654,12 @@ static const wire_request_doc requests[] = {
     "thousandths (0: infinite); direction 0 normal, 1 reverse, 2 alternate, 3 alternate-reverse; "
     "fill 0 none, 1 forwards, 2 backwards, 3 both; notify: an animation_ended event at its end. "
     "Another keyframes or animate for the same replaces it. Answered at once." },
+  { 0, "present", "((window:I,show:I,(x:I,y:I,(width:I,height:I))),entries:L<((layer:I,kind:I,buffer:I),((ox:I,oy:I),((x:I,y:I),(width:I,height:I))))>)", "U",
+    "A frame of the window at once: its layers' entries (kind 0: shows that buffer from (ox, oy), "
+    "the rectangle what changed in it; kind 1: placed at x, y, width x height, 0 wide or high "
+    "hidden) and, show 0 or more, the window's own buffer shown (the rectangle what changed; 0 wide or high: all of it). "
+    "Applied together, the display's list written once: the answer once the display shows them "
+    "(as show's and layer_show's). At most 32 entries." },
 };
 
 static void describe(int ch)
@@ -5626,6 +5632,109 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         if (op == 41) reply_unit(ch);
         compose_content(w, ax0, ay0, ax1 - ax0, ay1 - ay0);
       }
+    }
+    break;
+  }
+  case 47: {                                       /* present: a frame's shows at once */
+#define PRESENT_MAX 32
+#define GROW(a0, b0, a1, b1) do { ux0 = (a0) < ux0 ? (a0) : ux0; uy0 = (b0) < uy0 ? (b0) : uy0; \
+                                  ux1 = (a1) > ux1 ? (a1) : ux1; uy1 = (b1) > uy1 ? (b1) : uy1; } while (0)
+    int wid = wire_get_int(&r), sk = wire_get_int(&r), sx = wire_get_int(&r), sy = wire_get_int(&r);
+    int sw = wire_get_int(&r), sh = wire_get_int(&r), n = wire_get_int(&r), i, j, slot, kz;
+    int ux0 = 1 << 30, uy0 = 1 << 30, ux1 = -1, uy1 = -1, any_elem = 0, first = 0;
+    struct { struct dlayer * l; int id, kind, k, ox, oy, x, y, w, h; } e[PRESENT_MAX];
+    if (n < 0 || n > PRESENT_MAX) { reply_error(ch, "present: at most 32 entries"); return; }
+    for (i = 0; i < n; i++) {
+      e[i].id = wire_get_int(&r); e[i].kind = wire_get_int(&r); e[i].k = wire_get_int(&r);
+      e[i].ox = wire_get_int(&r); e[i].oy = wire_get_int(&r);
+      e[i].x = wire_get_int(&r); e[i].y = wire_get_int(&r); e[i].w = wire_get_int(&r); e[i].h = wire_get_int(&r);
+    }
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    slot = (int)(w - win);
+    if (w->show_ch >= 0) { reply_error(ch, "present: the one before not answered yet"); return; }
+    if (sk >= 0 && sk >= w->nbuf) { reply_error(ch, "present: no such buffer of the window"); return; }
+    if (sk >= 0 && (sw <= 0 || sh <= 0)) { sx = 0; sy = 0; sw = w->w; sh = w->h; }
+    /* (all checked first: nothing applied if one is wrong) */
+    for (i = 0; i < n; i++) {
+      struct dlayer * l = NULL;
+      for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
+      if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
+      if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
+      if (e[i].kind == 0) {
+        if (e[i].k < 0 || e[i].k >= l->n) { reply_error(ch, "present: no such buffer of a layer"); return; }
+        if (e[i].ox < 0 || e[i].oy < 0 || e[i].ox + LVW(l) > l->bw || e[i].oy + LVH(l) > l->bh) {
+          reply_error(ch, "present: a layer's offset out of its buffer"); return;
+        }
+      } else if (e[i].kind == 1) {
+        if (e[i].w < 0 || e[i].h < 0 || (!l->vw && l->ox + e[i].w > l->bw) || (!l->vh && l->oy + e[i].h > l->bh)) {
+          reply_error(ch, "present: a layer's place larger than its buffer from its offset"); return;
+        }
+      } else { reply_error(ch, "present: an entry neither show (0) nor place (1)"); return; }
+      e[i].l = l;
+    }
+    /* applied: each layer's state; the window's buffer; the rectangle
+       they touched (the window's coordinates), where it was and is */
+    for (i = 0; i < n; i++) {
+      struct dlayer * l = e[i].l;
+      int a0, b0, a1, b1, had = l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1);
+      if (had) GROW(a0, b0, a1, b1);
+      if (e[i].kind == 1) { l->x = e[i].x; l->y = e[i].y; l->w = e[i].w; l->h = e[i].h; }
+      else {
+        int y0 = l->bh, y1 = 0, k = e[i].k;
+        if (e[i].w > 0 && e[i].h > 0) { y0 = e[i].y; y1 = e[i].y + e[i].h; }
+        if (l->n > 1 && l->rw > 0 && l->rh > 0) {
+          if (l->ry < y0) y0 = l->ry;
+          if (l->ry + l->rh > y1) y1 = l->ry + l->rh;
+        }
+        if (y0 < 0) y0 = 0;
+        if (y1 > l->bh) y1 = l->bh;
+        if (vl_has_shown() && y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
+        l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy;
+        l->rx = e[i].x; l->ry = e[i].y; l->rw = e[i].w; l->rh = e[i].h;
+      }
+      if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) GROW(a0, b0, a1, b1);
+    }
+    if (sk >= 0) {                       /* (the window's own: read where it is from now on) */
+      w->pix = w->buf[sk]; w->ps = w->bufp; w->buf_shown = sk;
+      if (w->copy) copy_free(w);
+      if (vl_has_shown()) dcache_clean(w->buf[sk], (size_t)w->bufp * w->h * 4);
+      if (!w->shown) {
+        first = 1;
+        w->shown = 1;
+        BAR_CHANGED();
+        if (fullscreen < 0 || !win[fullscreen].used) set_focus(slot);
+      } else if (sw > 0 && sh > 0) GROW(sx, sy, sx + sw, sy + sh);
+    }
+    if (ux0 < 0) ux0 = 0;
+    if (uy0 < 0) uy0 = 0;
+    if (ux1 > w->w) ux1 = w->w;
+    if (uy1 > w->h) uy1 = w->h;
+    if (first) { reply_unit(ch); appear(w); compose_window(w); break; }
+    if (!w->shown) { reply_unit(ch); break; }
+    kz = ZK(w);
+    if ((emode() || w->lifted) && w->eb && w->eb_sig) {
+      video_sync();                      /* (one list, all of it) */
+      if (shows_stalled) {               /* (shown again: no longer stalled?) */
+        unsigned int asked, now = vl_shown(&asked);
+        if (now == asked) shows_stalled = 0;
+      }
+      for (i = 0; i < n && !any_elem; i++) any_elem = e[i].kind == 0 && e[i].l->elem;
+      if (sk >= 0 && w->celem) any_elem = 1;
+      if (any_elem) {                    /* (the answer once the controller shows it) */
+        unsigned int asked;
+        vl_shown(&asked);
+        w->show_ch = ch; w->show_seq = asked; w->show_until = now_ms() + (shows_stalled ? 16 : 100);
+        shows_out++;
+        pthread_cond_signal(&shows_wake);
+      } else reply_unit(ch);
+      if (ux0 < ux1 && uy0 < uy1) {
+        eb_draw(w, w->x + ux0 * kz, w->y + uy0 * kz, w->x + ux1 * kz, w->y + uy1 * kz, 0);
+        viewers_damage(w->x + ux0 * kz, w->y + uy0 * kz, w->x + ux1 * kz, w->y + uy1 * kz);
+      }
+    } else {
+      reply_unit(ch);
+      if (ux0 < ux1 && uy0 < uy1) compose_content(w, ux0, uy0, ux1 - ux0, uy1 - uy0);
     }
     break;
   }
