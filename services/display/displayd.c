@@ -1663,7 +1663,8 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
         int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0;
-        for (k = 0; k < nl && !vl_kernels(); k++) kl |= ls[k]->has_kern[0] || ls[k]->has_kern[1];
+        for (k = 0; k < nl; k++)
+          kl |= (ls[k]->has_kern[0] && !vl_kernel_ok(ls[k]->kern[0])) || (ls[k]->has_kern[1] && !vl_kernel_ok(ls[k]->kern[1]));
         if ((buffered || nl) && !kl && n + 1 + buffered + nl + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
@@ -5683,6 +5684,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
          buffers, those changed for the one shown before) */
       sy0 = l->bh; sy1 = 0;
       if (dw > 0 && dh > 0) { sy0 = y; sy1 = y + dh; }
+      if (l->shown < 0) { sy0 = 0; sy1 = l->bh; }   /* (its first: all of it, whatever it says) */
       if (l->n > 1 && l->rw > 0 && l->rh > 0) {
         if (l->ry < sy0) sy0 = l->ry;
         if (l->ry + l->rh > sy1) sy1 = l->ry + l->rh;
@@ -5781,6 +5783,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       else {
         int y0 = l->bh, y1 = 0, k = e[i].k;
         if (e[i].w > 0 && e[i].h > 0) { y0 = e[i].y; y1 = e[i].y + e[i].h; }
+        if (l->shown < 0) { y0 = 0; y1 = l->bh; }      /* (its first: all of it, whatever it says) */
         if (l->n > 1 && l->rw > 0 && l->rh > 0) {
           if (l->ry < y0) y0 = l->ry;
           if (l->ry + l->rh > y1) y1 = l->ry + l->rh;
