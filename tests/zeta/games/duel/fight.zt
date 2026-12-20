@@ -134,12 +134,17 @@ var b_open: u8 = 45                      # the stagger after it parried (steps)
 # His wind-ups as without scrolls (TELLS, HOLDS' 0), whatever was found;
 # a blow's parry scroll widens Theseus's window, a share of the wind-up
 # counted back from the blow (never all of it, however quick he grows);
-# the stagger 21 steps, 12 more for each strike scroll held naming the
-# height he is open at (both naming it: 24 more)
-const PARRY_NO = 7                       # 7/16 of the wind-up (12 steps of a fist at full health)
-const PARRY_YES = 10                     # 10/16 (17)
-const OPEN_BASE = 21
-const OPEN_MORE = 12
+# the stagger 18 steps, 6 more for each strike scroll held naming the
+# height he is open at (both naming it: 12 more); a parried charge's 21,
+# Theseus dazed by it 6 steps first (the owner's, 2026-12-20: windows 10
+# and 14 of a fist at full health, staggers 18, 24, 30)
+const PARRY_NO = 6                       # 3/8 of the wind-up, 1/2 - 1/8 (10 steps of a fist at full health)
+const PARRY_YES = 9                      # 9/16, 1/2 + 1/16 (14)
+const OPEN_BASE = 18
+const OPEN_MORE = 6
+const CHARGE_OPEN = 21                   # (a parried charge: his stagger)
+const DAZE = 6                           # (and Theseus's, the blow taken on his shield: steps he cannot act)
+var daze: u8 = 0
 const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
 const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
 const OPENS: rom u8[] = [21, 35, 45, 55, 72]      # staggering, open (the owner's, 2026-12-19: 25 and 65 at the ends, before)
@@ -240,6 +245,10 @@ actor Fighter bank 4:
         play(T_IDLE_A, T_IDLE_N, 14, true)
 
     proc act():
+        # (a parried charge's shock: a few steps before he can act)
+        if daze > 0:
+            daze -= 1
+            return
         let d: u8 = beast.u - u
         # (the step toward him: RIGHT, on the other side LEFT)
         let mx: i8 = move.x
@@ -748,7 +757,7 @@ actor Beast bank 4:
         blow = MID
         wind = 3
         let l: u8 = 0
-        b_open = OPEN_BASE
+        b_open = CHARGE_OPEN
         if DUEL_ALONE:
             if scroll_bits == 255:
                 l = wise
@@ -793,8 +802,8 @@ actor Beast bank 4:
             return
         let up: bool = (fighter.st == S_PHIGH and blow != LOW) or (fighter.st == S_PLOW and blow != HIGH)
         # (Knossos's: the window his wind-up's share, as long as it was)
-        if b_share == PARRY_YES: b_tm = (wt >> 1) + (wt >> 3)
-        elif b_share == PARRY_NO: b_tm = (wt >> 1) - (wt >> 4)
+        if b_share == PARRY_YES: b_tm = (wt >> 1) + (wt >> 4)
+        elif b_share == PARRY_NO: b_tm = (wt >> 1) - (wt >> 3)
         if up and fighter.pa > b_tm:
             # raised too early: the blow breaks through, Theseus thrown back
             if DUEL_LOG: log "early"
@@ -816,7 +825,10 @@ actor Beast bank 4:
             # a parry still tires him (the owner's, 2026-12-18): a little,
             # a parried charge a little more; never his last (his own
             # parries, Asterion's, free)
-            let c: u8 = PARRY_C if blow == MID else PARRY_B
+            let c: u8 = PARRY_B
+            if blow == MID:
+                c = PARRY_C
+                if not DUEL_ALONE: daze = DAZE       # (Knossos's: the charge's shock, the owner's)
             fighter.hp = fighter.hp - c if fighter.hp > c else 1
             bars()
             st = S_STUN
