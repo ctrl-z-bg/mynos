@@ -3718,6 +3718,31 @@ let video_rects : (int * int * int * int) list ref = ref []
 let video_domain =
   Sys.getenv_opt "ARIADNE_VIDEO_DOMAIN" <> Some "0"
   && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
+(* ---- displayd's shared buffers and layers (display/1 38-44, mynos-b9xa):
+   where Ariadne is linked with Display_buffers (the tree's, and its
+   native packages: NATIVE_LINKS) and its displayd has them, the window's
+   content and the page's layers are drawn in displayd's own memory (on
+   the Pis the display controller's elements: no copy, a scroll the
+   offset changed). Elsewhere (the 2.0 bytecode package, whose runtime
+   lacks the primitive; a remote display; an older displayd) everything
+   is drawn as before. ARIADNE_LAYERS=0: as before too (A/B). The answer
+   found at the window's first frame (layers_probe), in display_layers. ---- *)
+let layers_wanted =
+  Sys.getenv_opt "ARIADNE_LAYERS" <> Some "0"
+  && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
+let shared_recv () = if layers_wanted then !Gui.recv_shared_hook else None
+let display_layers = Atomic.make false
+let layers_probed = ref false
+let layers_probe (win : Display.window) =
+  let why, ok = match shared_recv () with
+    | None -> (if layers_wanted then "this build has no shared buffers (the 2.0 runtime's)" else "turned off (ARIADNE_LAYERS=0)"), false
+    | Some recv ->
+      (match Display.layer ~recv ~count:1 win ~x:0 ~y:0 ~w:0 ~h:0 ~bw:1 ~bh:1 with
+       | Some l -> (try Display.layer_drop l with Ipc.Remote_error _ | Mynos.Error _ -> ()); "yes", true
+       | None -> "not this display's (remote)", false
+       | exception (Ipc.Remote_error _ | Mynos.Error _ | Failure _) -> "this displayd has none", false) in
+  Atomic.set display_layers ok;
+  if debug then Printf.eprintf "ariadne: display layers: %s\n%!" why
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
@@ -5051,6 +5076,7 @@ let window first =
                     else if animating st.shown then Some (show_pace ()) else None);
       Scripts.frame_pace := show_pace ();
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
+      if not !layers_probed then (layers_probed := true; layers_probe ui.Gui.window);
       mark "anim";
       refresh st.shown ~locked;
       mark "refresh";

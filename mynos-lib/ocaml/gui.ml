@@ -587,6 +587,11 @@ let next_event : (timeout:float -> Display.window -> Display.event) ref =
    system's programs: its primitive is not in 2.0's runtime) *)
 let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
 
+(* the receiving of displayd's shared buffers ([recv] of Display.buffers
+   and Display.layer), where Display_buffers is linked: for the programs
+   that make layers of their own (mynos-b9xa) *)
+let recv_shared_hook : (int -> int -> int -> int -> Gfx.t) option ref = ref None
+
 let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
     ?(direct = false) w h state frame =
   (* (~settle: the tick as spaced after frames that showed nothing new,

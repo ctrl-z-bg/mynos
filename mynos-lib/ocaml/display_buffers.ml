@@ -5,4 +5,6 @@
 
 external recv_shared : int -> int -> int -> int -> Gfx.t = "caml_gfx_recv_shared"
 
-let () = Gui.buffers_hook := (fun win -> Display.buffers ~recv:recv_shared win)
+let () =
+  Gui.buffers_hook := (fun win -> Display.buffers ~recv:recv_shared win);
+  Gui.recv_shared_hook := Some recv_shared

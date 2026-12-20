@@ -66,6 +66,16 @@ PY
     if [ -n "$MIN_MYNOS" ]; then
         MIN_MYNOS=$(. tools/pkg-generation.sh; printf '%s\n%s\n' "$MIN_MYNOS" "$generation" | sort -V | tail -n 1)
     fi
+    # mynos-lib's modules linked into the native build only (NATIVE_LINKS:
+    # their primitives the tree's, not in the bytecode's PRIMITIVES list;
+    # e.g. display_buffers, mynos-b9xa): compiled from the tree, before the
+    # package's own sources, outside its src/
+    NATIVE_LINKS=$(NATIVE_LINKS=; . "./packages/$name/spec"; printf '%s' "$NATIVE_LINKS")
+    nlinks=
+    for m in $NATIVE_LINKS; do
+        [ -f "mynos-lib/ocaml/$m.ml" ] || { echo "pkg-build-ocaml-native: $name: NATIVE_LINKS: no mynos-lib/ocaml/$m.ml" >&2; exit 1; }
+        mkdir -p "$st/nl" && cp "mynos-lib/ocaml/$m.ml" "$st/nl/" && nlinks="$nlinks ../nl/$m.ml"
+    done
     incs= cmxas=
     for l in $LIBS; do
         case $l in
@@ -87,11 +97,12 @@ PY
     for ps in $PROGS; do
         p=${ps%%:*} srcs=$(echo "${ps#*:}" | tr , ' ')
         prog=${p%.byte}
-        (cd "$st/src" && "$root/tools/ocamlopt-mynos.sh" $incs mynos.cmxa $cmxas $srcs -o "../bin/$prog" &&
+        (cd "$st/src" && "$root/tools/ocamlopt-mynos.sh" $incs mynos.cmxa $cmxas $nlinks $srcs -o "../bin/$prog" &&
          rm -f ./*.cm[iox] ./*.o)
         rm -f "$st/$p"
         first=${first:-$prog}
     done
+    rm -rf "$st/nl"
     rm -f "$st/package.json"
     # its commands: the program, or (several commands) the program given
     # each script's path

@@ -13,6 +13,9 @@ LIBRARIES=threads
 # (MyNOS 2.0.1's primitives: it draws pictures with Picture, after 1.0.1;
 # linked with this tree's, it would name two that 2.0.1 lacks and not start there)
 PRIMITIVES=2.0
+# (its native builds, of this tree's runtime: displayd's shared buffers and
+# layers, mynos-b9xa; the bytecode draws as before, its primitive not 2.0's)
+NATIVE_LINKS=display_buffers
 # (colours and SHA-1: a file for each word size, argb.mli; a pkg of
 # another word size than this bytecode's compiles the sources: mynos-nqm5)
 VARIANTS='argb.ml sha1.ml'
