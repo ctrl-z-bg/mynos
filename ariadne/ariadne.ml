@@ -3772,10 +3772,14 @@ end
    A change of the page: its rectangles painted into the buffer not shown,
    then shown; the band moved or the page another: the band painted whole.
    The two buffers kept alike (bvalid: a buffer that holds what the shown
-   one does). Not used (the layer hidden, the box painted in the window as
-   before) while anything is drawn over the page (a menu, a list, find, a
-   caret...), on pages with frames or videos (painted in the window's own
-   pixels), or with fixed or sticky boxes (until their own layer). ---- *)
+   one does). Its fixed and sticky boxes are left out of the band: each
+   (overlapping ones as one) is a small layer over it, the page painted
+   whole in its rectangle (what is under them too, so the order holds),
+   again at each scroll. Not used (the layers hidden, the box painted in
+   the window as before) while anything is drawn over the page (a menu,
+   a list, find, a caret...), on pages with frames or videos (painted in
+   the window's own pixels), or where fixed and sticky boxes cover much of
+   the view. ---- *)
 type band = { bl : Display.layer; bbw : int; bbh : int; mutable bk : int; bvalid : bool array;
               mutable bbase : int; mutable boy : int; mutable bkey : Obj.t list; mutable bpage : Layout.page option;
               mutable bplace : int * int * int * int; mutable bshown : bool }
@@ -3792,15 +3796,71 @@ let band_paintable (p : Layout.page) =
   match !band_checked with
   | Some (q, ok) when q == p -> ok
   | _ ->
-    let b = Option.value p.Layout.base ~default:p in
-    let ub = match b.Layout.zoom_of with Some (_, ub) -> ub | None -> b in
-    let ok = ub.Layout.pins.pitems = [||] && ub.Layout.sticks.pitems = [||] && not (has_window_items p.Layout.items) in
+    let ok = not (has_window_items p.Layout.items) in
     band_checked := Some (p, ok); ok
+(* the band's items: the page's but its fixed boxes and sticky ones (their
+   layers' instead) *)
+let band_items_of : (Layout.page * Layout.item array) option ref = ref None
+let band_items (bp : Layout.page) =
+  match !band_items_of with
+  | Some (q, a) when q == bp -> a
+  | _ ->
+    let pins = bp.Layout.pins.pitems and sticks = bp.Layout.sticks.pitems in
+    let rec strip (it : Layout.item) : Layout.item = match it with
+      | Group ({ sticky = Some _; _ } as gr) -> Group { gr with items = [||]; mask = None }
+      | Group gr when Layout.has_sticky it -> Group { gr with items = Array.map strip gr.items }
+      | it -> it in
+    let a = if pins = [||] && sticks = [||] then bp.Layout.items
+      else Array.mapi (fun i it ->
+          if Array.mem i pins then Layout.Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent }
+          else if Array.mem i sticks then strip it else it) bp.Layout.items in
+    band_items_of := Some (bp, a); a
+(* an item's bounds in the page (x0, y0, x1, y1): a group's, its laid-out
+   rectangle through its matrix *)
+let item_bounds (it : Layout.item) = match it with
+  | Fill { x; y; w; h; _ } | Image { x; y; w; h; _ } | Bg { x; y; w; h; _ } | Control { x; y; w; h; _ }
+  | Gradient { x; y; w; h; _ } | Frame { x; y; w; h; _ } | Round { x; y; w; h; _ } -> (x, y, x + w, y + h)
+  | Text { x; y; s; font; _ } -> (x, y - font.Fonts.ascent, x + Fonts.width font s, y + font.Fonts.descent)
+  | Group { m; gx; gy; gw; gh; sticky; _ } ->
+    let pt x y = (m.(0) *. float x +. m.(2) *. float y +. m.(4), m.(1) *. float x +. m.(3) *. float y +. m.(5)) in
+    let ps = [ pt gx gy; pt (gx + gw) gy; pt gx (gy + gh); pt (gx + gw) (gy + gh) ] in
+    let fx f = List.fold_left (fun a (x, _) -> f a x) (fst (List.hd ps)) ps
+    and fy f = List.fold_left (fun a (_, y) -> f a y) (snd (List.hd ps)) ps in
+    let x0 = int_of_float (Float.floor (fx Float.min)) and y0 = int_of_float (Float.floor (fy Float.min))
+    and x1 = int_of_float (Float.ceil (fx Float.max)) and y1 = int_of_float (Float.ceil (fy Float.max)) in
+    (match sticky with
+     | Some k -> (min x0 k.Layout.kx, min y0 k.Layout.ky, max x1 (k.kx + k.kw), max y1 (k.ky + k.kh))
+     | None -> (x0, y0, x1, y1))
+(* the fixed and sticky boxes of a page as scrolled (sp): their bounds *)
+let pinned_bounds (bp : Layout.page) (sp : Layout.page) =
+  let fixed = Array.to_list (Array.map (fun i -> item_bounds sp.Layout.items.(i)) bp.Layout.pins.pitems) in
+  let rec sticky (it : Layout.item) acc = match it with
+    | Group { sticky = Some _; _ } -> item_bounds it :: acc
+    | Group { items; _ } when Layout.has_sticky it -> Array.fold_right sticky items acc
+    | _ -> acc in
+  Array.fold_left (fun acc i -> sticky sp.Layout.items.(i) acc) fixed bp.Layout.sticks.pitems
+(* rectangles that meet, as one *)
+let rec merge_rects = function
+  | [] -> []
+  | (ax, ay, aw, ah) :: rest ->
+    let meets (bx, by, bw, bh) = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah in
+    (match List.partition meets rest with
+     | [], _ -> (ax, ay, aw, ah) :: merge_rects rest
+     | m, others ->
+       let x0 = List.fold_left (fun a (x, _, _, _) -> min a x) ax m and y0 = List.fold_left (fun a (_, y, _, _) -> min a y) ay m
+       and x1 = List.fold_left (fun a (x, _, w, _) -> max a (x + w)) (ax + aw) m
+       and y1 = List.fold_left (fun a (_, y, _, h) -> max a (y + h)) (ay + ah) m in
+       merge_rects ((x0, y0, x1 - x0, y1 - y0) :: others))
+(* the fixed and sticky boxes' layers, over the band (made after it) *)
+type pin_layer = { pl : Display.layer; pw : int; ph : int; mutable pk : int; mutable prect : int * int * int * int }
+let pin_layers : pin_layer list ref = ref []
+let pins_drop () = List.iter (fun p -> Wlayer.drop p.pl) !pin_layers; pin_layers := []
+let pins_hide () = List.iter (fun p -> ignore (Wlayer.place p.pl ~x:0 ~y:0 ~w:0 ~h:0); p.prect <- (0, 0, 0, 0)) !pin_layers
 let band_hide () =
   match !band with
-  | Some b when b.bshown -> b.bshown <- false; ignore (Wlayer.place b.bl ~x:0 ~y:0 ~w:0 ~h:0)
+  | Some b when b.bshown -> b.bshown <- false; ignore (Wlayer.place b.bl ~x:0 ~y:0 ~w:0 ~h:0); pins_hide ()
   | _ -> ()
-let band_drop () = Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
+let band_drop () = pins_drop (); Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
@@ -6815,10 +6875,28 @@ let window first =
                    band := Some b; Some b
                  | Some bl -> Wlayer.drop bl; None
                  | None -> None) in
+            (* (the page as laid out: the band's, the same at each scroll) *)
+            let bp = Option.value page.Layout.base ~default:page in
+            let py = !offset and ox = page_x - (box_x + 1) in
+            (* the fixed and sticky boxes in the view: their layers' rectangles *)
+            let pins =
+              let r = List.filter_map (fun (x0, y0, x1, y1) ->
+                  let ax = max 0 (x0 + ox) and ay = max 0 (y0 - py) and bx = min iw (x1 + ox) and by = min ih (y1 - py) in
+                  if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None) (pinned_bounds bp page) in
+              let r = merge_rects r in
+              if List.length r <= 4 then r
+              else match r with
+                | [] -> []
+                | (x, y, w, h) :: _ -> merge_rects [ List.fold_left (fun (x0, y0, w0, h0) (x, y, w, h) ->
+                    let a = min x0 x and c = min y0 y in (a, c, max (x0 + w0) (x + w) - a, max (y0 + h0) (y + h) - c)) (x, y, w, h) r ] in
+            let pinned_area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 pins in
             match b with
             | None -> false
+            | Some b when pinned_area > iw * ih / 3 ->
+              if b.bshown then (band_hide (); page_painted := None; last_clean := false);
+              false
             | Some b ->
-              let py = !offset and ox = page_x - (box_x + 1) and ph = page.height in
+              let ph = bp.Layout.height in
               let fits base = py >= base && (py + ih <= base + b.bbh || base + b.bbh >= ph) in
               let new_base () = max 0 (min (py - (b.bbh - ih) / 2) (max 0 (ph - b.bbh))) in
               (* (the keys alike but for the page (1), the scroll (2) and, damage
@@ -6838,8 +6916,8 @@ let window first =
                         List.iter (fun (rx, ry, rw, rh) ->
                             Gfx.with_clip rx ry rw rh (fun () ->
                                 Gfx.fill t rx ry rw rh page.background;
-                                paint_items ~target:t l page ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh) ~depth:0;
-                                draw_bars t (bars_of page ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh)))) rects)) in
+                                paint_items ~target:t ~items:(band_items bp) l bp ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh) ~depth:0;
+                                draw_bars t (bars_of bp ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh)))) rects)) in
               let copy a c rects =
                 let ta = b.bl.Display.layer_buffers.(a) and tc = b.bl.Display.layer_buffers.(c) in
                 Gfx.without_clip (fun () -> List.iter (fun (x, y, w, h) -> Gfx.blit ta x y tc x y w h) rects) in
@@ -6851,10 +6929,10 @@ let window first =
                 b.bplace <- place
               end;
               let tp0 = now () in
-              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == page | None -> false) && alike [ 2 ] b.bkey key in
+              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == bp | None -> false) && alike [ 1; 2 ] b.bkey key in
               let damage = match b.bpage with
                 | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 1; 2; 12; 14 ] b.bkey key ->
-                  (match Layout.damage old page,
+                  (match Layout.damage old bp,
                          controls_damage ~refocused:(List.nth b.bkey 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
                    | Some r, Some c ->
                      let clip (x, y, w, h) =
@@ -6862,7 +6940,7 @@ let window first =
                        and bx = min b.bbw (x + ox + w) and by = min b.bbh (y - b.bbase + h) in
                        if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
                      let bars r = bars_of r ~ox ~oy:(-b.bbase) ~vy0:0 ~vy1:b.bbh in
-                     let rs = List.filter_map clip (r @ c) @ bar_changes (bars page) (bars old) in
+                     let rs = List.filter_map clip (r @ c) @ bar_changes (bars bp) (bars old) in
                      let area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 rs in
                      if area <= b.bbw * b.bbh / 4 then Some rs else None
                    | _ -> None)
@@ -6895,10 +6973,38 @@ let window first =
                    shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - base) ();
                    b.bvalid.(k) <- true; b.bvalid.(1 - k) <- false;
                    b.bbase <- base; b.bk <- k);
-                b.bpage <- Some page; b.bkey <- key;
+                b.bpage <- Some bp; b.bkey <- key;
                 controls_kept := !controls_drawn; focus_kept := st.focus;
                 paint_time := !paint_time +. (now () -. tp0)
               end;
+              (* the fixed and sticky boxes: their layers, the page painted
+                 whole in each (what is under them too), at each scroll or
+                 change; remade when their sizes change *)
+              let moved = py <> b.boy || not unchanged || not b.bshown in
+              let sizes = List.map (fun (_, _, w, h) -> (w, h)) pins in
+              if List.map (fun p -> (p.pw, p.ph)) !pin_layers <> sizes then begin
+                pins_drop ();
+                pin_layers := List.filter_map (fun (x, y, w, h) ->
+                    Option.map (fun pl -> { pl; pw = w; ph = h; pk = 0; prect = (0, 0, 0, 0) })
+                      (Wlayer.make win ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h ~bw:w ~bh:h)) pins;
+                if List.length !pin_layers <> List.length pins then (pins_drop (); shown := false)
+              end;
+              if !shown && (moved || List.exists (fun p -> p.prect = (0, 0, 0, 0)) !pin_layers) then
+                List.iter2 (fun p (x, y, w, h) ->
+                    let k = if Array.length p.pl.Display.layer_buffers > 1 then 1 - p.pk else 0 in
+                    let t = p.pl.Display.layer_buffers.(k) in
+                    frame_mode := `Draw;
+                    Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                        Gfx.without_clip (fun () -> Gfx.with_clip 0 0 w h (fun () ->
+                            Gfx.fill t 0 0 w h page.background;
+                            paint_items ~target:t l page ~ox:(ox - x) ~oy:(-py - y) ~vy0:0 ~vy1:h ~depth:0;
+                            draw_bars t (bars_of page ~ox:(ox - x) ~oy:(-py - y) ~vy0:0 ~vy1:h))));
+                    if p.prect <> (x, y, w, h) then begin
+                      ignore (Wlayer.place p.pl ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h);
+                      p.prect <- (x, y, w, h)
+                    end;
+                    if not (Wlayer.show p.pl k ~ox:0 ~oy:0 ()) then shown := false;
+                    p.pk <- k) !pin_layers pins;
               b.boy <- py; b.bshown <- true;
               (* (the box in the window under the layer: left as it is; its
                  kept painting no longer the page's) *)
