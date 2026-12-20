@@ -744,7 +744,9 @@ static int next_layer_id = 1;
    opacity to, in ms milliseconds from t0, eased; flags 1 the place, 2
    the opacity */
 #define MAXANIM 32
-static struct anim { int used, win, lid, flags, fx, fy, fo, tx, ty, to; long t0, ms; } anims[MAXANIM];
+/* (lift: a fade-in that needs its window on a plane of its own, Intel's:
+   not lifted, displayd would draw each step: ended at once, mynos-czfl) */
+static struct anim { int used, win, lid, flags, fx, fy, fo, tx, ty, to, lift; long t0, ms; } anims[MAXANIM];
 
 /* window w's layers shown, in the order made: their number, into ls */
 static int layers_of(const struct window * w, struct dlayer ** ls)
@@ -2684,6 +2686,11 @@ static void anims_tick(long now)
     w = &win[a->win];
     if (a->lid) for (k = 0; k < MAXLAYERS && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
     if (!w->used || (a->lid && !l)) { a->used = 0; continue; }
+    if (a->lift && !w->lifted && !emode() && now - a->t0 > 40) {   /* (not on a plane: at once) */
+      anim_set(w, l, a->flags, a->tx, a->ty, a->to);
+      a->used = 0;
+      continue;
+    }
     f = a->ms > 0 ? (double)(now - a->t0) / (double)a->ms : 1.0;
     if (f >= 1.0) f = 1.0;
     e = f * f * (3.0 - 2.0 * f);          /* (eased: slow, fast, slow) */
@@ -2705,7 +2712,7 @@ static void anim_start(struct window * w, struct dlayer * l, int flags, int x, i
   if (ms <= 0) { anim_set(w, l, flags, x, y, op); return; }
   for (i = 0; i < MAXANIM && !a; i++) if (!anims[i].used) a = &anims[i];
   if (!a) { anim_set(w, l, flags, x, y, op); return; }
-  a->used = 1; a->win = slot; a->lid = lid; a->flags = flags;
+  a->used = 1; a->win = slot; a->lid = lid; a->flags = flags; a->lift = 0;
   a->fx = l ? l->x : w->x; a->fy = l ? l->y : w->y; a->fo = l ? l->op : w->op;
   a->tx = flags & 1 ? x : a->fx; a->ty = flags & 1 ? y : a->fy; a->to = flags & 2 ? op : a->fo;
   a->t0 = now_ms(); a->ms = ms;
@@ -2890,12 +2897,21 @@ static void draw_window_faded(struct window * w, int focused)
 }
 
 /* a window seen for the first time: faded in where the controller does
-   it (its elements' alpha: no pixels drawn); elsewhere at once */
+   it (its elements' alpha: no pixels drawn; Intel's planes with alpha
+   once lifted, while windows are: mynos-czfl); elsewhere at once */
 static void appear(struct window * w)
 {
-  if (!emode() || !vl_has_shown()) return;
+  int i;
+  if (emode() && vl_has_shown()) {
+    w->op = 0;
+    anim_start(w, NULL, 2, 0, 0, 255, 150);
+    return;
+  }
+  if (!(nlifted > 0 && vl_has_lift() && !vl_lift_opaque())) return;
   w->op = 0;
   anim_start(w, NULL, 2, 0, 0, 255, 150);
+  for (i = 0; i < MAXANIM; i++)
+    if (anims[i].used && anims[i].win == (int)(w - win) && anims[i].lid == 0) anims[i].lift = 1;
 }
 
 /* the outline of the size a grip asks for */
