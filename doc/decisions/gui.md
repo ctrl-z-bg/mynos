@@ -598,6 +598,32 @@ window's opacity and slide) in QEMU and on a Pi 500 from the
 controller's own picture. Intel's planes, few and in a fixed order, need
 displayd to choose what gets them (mynos-pw9k).
 
+**Scaled layers (2026-12-20).** `layer_view` (request 45): a layer's view
+in its buffer from its offset (width x height; 0: its rectangle's size)
+scaled to its rectangle, the nearest pixel (crisp: an emulator draws
+its machine's screen at its own size, the display enlarges it) or
+smooth. A layer's rectangle may then be larger than its buffer. The Pi
+5's HVS scales it as an element (PPF up, TPZ down; Linux's
+nearest-pixel kernel beside the Mitchell one); elsewhere displayd scales
+it, nearest or bilinear. Checked by tests/viewer (10 x 10 shown 40 x 40)
+in QEMU and on a Pi 500 from the controller's picture. Not yet: the Pi
+4's HVS (mynos-sare), Intel's scalers (mynos-tpsh): displayd scales.
+
+**Intel's planes (2026-12-20, mynos-pw9k; off until seen on the
+machines: /home/user/igfxwindows).** Intel's screen is its lowest
+plane, with few planes above it in a fixed order, so the model is the
+Pis' turned over: the topmost windows are lifted onto planes of their
+own over the screen (vl_ops.lift), the rest composed into it as before.
+Gemini Lake: planes 2 to 4, the three topmost windows with their
+shadows (per-pixel alpha) and their fades (the plane's alpha). Ivy
+Bridge: its one sprite, the top window opaque (no alpha there: its
+shadow drawn on the screen, no fade). A lifted window's damage redraws
+its buffer only; a move is the plane's position. Not while a menu,
+panel or outline is open, a window has the whole screen, a video plays
+(it has the planes), or displayd draws the pointer. Left out for now:
+Skylake-class PCs (mynos-7aji), layers and buffers on planes
+(mynos-tpsh), the Pi 3 (mynos-0j5b).
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

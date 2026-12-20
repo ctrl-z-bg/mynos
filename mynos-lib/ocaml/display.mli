@@ -30,6 +30,9 @@ type event =
       (** a key as it is, after {!raw_keys}: its scan code (set 1; 0x80 set
           on its release; 0xE000 + the byte for the grey keys), Shift, Ctrl
           and Alt alone too *)
+  | Animation_ended of int * int
+      (** a {!keyframes}'s end, asked with [~notify]: the layer's id (0:
+          the window's), its iterations in thousandths *)
 
 (** What the screen changed, for a viewer ({!changes}). *)
 type changes = {
@@ -93,6 +96,8 @@ type _ request =
   | Layer_place : (int * int * int) * (int * int) -> unit request
   | Layer_drop : int -> unit request
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
+  | Layer_view : (int * int) * (int * int) -> unit request
+  | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -164,7 +169,15 @@ val video_layer : window -> x:int -> y:int -> w:int -> h:int -> int option
 
 val destroy : window -> unit
 
-val buffers : recv:(int -> int -> int -> int -> Gfx.t) -> window -> Gfx.t array option
+val shared_recv : (int -> int -> int -> int -> Gfx.t) option ref
+(** How a picture displayd shares is received ([recv ch width pitch
+    height]): set by Display_buffers, whose primitive is the runtime's
+    after 2.0. None in a program linked for 2.0 (a package built with
+    PRIMITIVES=2.0): {!buffers} and {!layer} then give None, and the
+    program draws as before; the same code uses them once built for a
+    release that has it. *)
+
+val buffers : ?recv:(int -> int -> int -> int -> Gfx.t) -> window -> Gfx.t array option
 (** The window's content in buffers displayd gives (display/1's buffers):
     drawn by the program, shown with {!show}, without a copy where the
     display can show them as they are. [recv ch width pitch height]
@@ -181,7 +194,7 @@ type layer = { layer_id : int; layer_window : window; layer_buffers : Gfx.t arra
     showing a buffer of its own from an offset, over the window's content
     and video, in the order made. *)
 
-val layer : recv:(int -> int -> int -> int -> Gfx.t) -> ?count:int -> ?alpha:bool -> window ->
+val layer : ?recv:(int -> int -> int -> int -> Gfx.t) -> ?count:int -> ?alpha:bool -> window ->
   x:int -> y:int -> w:int -> h:int -> bw:int -> bh:int -> layer option
 (** [layer ~recv win ~x ~y ~w ~h ~bw ~bh]: a layer over the rectangle
     [x, y, w, h] of the window's content, its [count] buffers (1 or 2,
@@ -204,6 +217,33 @@ val layer_place : layer -> x:int -> y:int -> w:int -> h:int -> unit
 
 val layer_drop : layer -> unit
 (** The layer gone (its window's going takes it too). *)
+
+val layer_view : ?smooth:bool -> layer -> w:int -> h:int -> unit
+(** [layer_view l ~w ~h]: the layer's view in its buffer from its offset
+    is [w] x [h] (0, 0: its rectangle's size, as made), scaled to its
+    rectangle by the display: the nearest pixel (crisp: an emulator's
+    screen drawn at its own size, shown 3 x), or with [~smooth] filtered.
+    Where the display controller scales (the Pis' HVS), for nothing. *)
+
+type timing = Linear | Cubic_bezier of float * float * float * float
+            | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out
+(** CSS's timing functions *)
+
+type keyframe = { ms : int; pos : (int * int) option; opacity : int option; timing : timing }
+(** a segment: [ms] long, ending at [pos] (unchanged if None) and [opacity]
+    (0 to 255), with its timing *)
+
+val keyframes : ?layer:layer -> ?delay:int -> ?iterations:float ->
+  ?direction:[ `Normal | `Reverse | `Alternate | `Alternate_reverse ] ->
+  ?fill:[ `None | `Forwards | `Backwards | `Both ] -> ?notify:bool ->
+  ?from_pos:int * int -> ?from_opacity:int -> window -> keyframe list -> unit
+(** [keyframes win frames]: a CSS animation of the window (or [~layer])
+    run by the display, the program drawing nothing: its segments in
+    turn, from [from_pos]/[from_opacity] (the 0% keyframe; else where it
+    is), evaluated continuously; [delay] ms (negative: started that long
+    ago); [iterations] (fractional allowed; [infinity] or 0.: for ever);
+    [direction] and [fill] as CSS's; with [notify], an {!Animation_ended}
+    event at its end. Replaces an animation of the same. Returns at once. *)
 
 val animate : ?layer:layer -> ?ms:int -> ?pos:int * int -> ?opacity:int -> window -> unit
 (** [animate win ~pos:(x, y) ~opacity ~ms]: the window (or [~layer], one

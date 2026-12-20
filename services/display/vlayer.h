@@ -51,6 +51,9 @@ struct vl_window {
   int video;
   int opaque;                          /* its pixels' alpha byte ignored (a program's own pixels) */
   int alpha;                           /* its opacity as a whole, 0 to 255 (mynos-fvpy) */
+  /* its picture's size in memory when scaled to w x h (0: not scaled),
+     and how: 0 the nearest pixel, 1 smooth (mynos-irm1's scaled layers) */
+  int sw, sh, filter;
 };
 
 /* a backend's operations (see hvs6.h for their meaning) */
@@ -78,6 +81,17 @@ struct vl_ops {
      the controller shows now (memory a list before it read is no longer
      read): its number; NULL: not known (mynos-vpe1) */
   unsigned int (*shown)(unsigned int * asked);
+  /* the topmost windows over the screen, on planes of their own (a
+     controller whose screen is its lowest plane, few planes above it:
+     Intel's): ws bottom to top, n of them (their alpha per pixel,
+     straight; their alpha as a whole too); how many of them it shows,
+     the topmost ones (0: none, n 0 to stop; -1: never, off or failed:
+     not asked again); NULL: none (mynos-pw9k) */
+  int (*lift)(const struct vl_window * ws, int n);
+  /* 1: those planes show no alpha (Ivy Bridge's sprite): a window lifted
+     is its frame and content only, opaque (its shadow on the screen),
+     and one less than opaque is not lifted */
+  int lift_opaque;
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -111,6 +125,15 @@ unsigned int vl_hole(void);
    (none: no backend, it has none, or it refused) */
 int vl_windows(const struct vl_window * ws, int n);
 int vl_has_windows(void);
+
+/* 1 if the controller lifts windows over the screen (vl_lift) */
+int vl_has_lift(void);
+
+/* 1 if the lifted windows' planes show no alpha */
+int vl_lift_opaque(void);
+
+/* the topmost of ws (bottom to top) on planes of their own: how many */
+int vl_lift(const struct vl_window * ws, int n);
 
 /* 1 if the controller says which commit it shows (vl_shown) */
 int vl_has_shown(void);

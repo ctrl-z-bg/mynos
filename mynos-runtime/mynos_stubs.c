@@ -873,3 +873,51 @@ CAMLprim value caml_mynos_namespace(value op, value a, value b)
 {
   return Val_int(mynos_namespace(Int_val(op), Int_val(a), Int_val(b)));
 }
+
+/* ---- the runtime's capabilities ----
+   A program asks the runtime it runs on whether it has a primitive of
+   MyNOS's, and calls it by name: so code linked for a release's
+   primitives (a package) may use later ones where they are, and do
+   without them elsewhere. The table: caps.c (gen_caps.sh), MyNOS's own
+   primitives, in ocamlrun and in libmynosrt.a alike. Up to four
+   arguments (a primitive of more is called through one of its own). */
+
+struct mynos_cap { const char * name; void * fn; };
+extern const struct mynos_cap mynos_caps[];
+
+static void * cap_find(value name)
+{
+  const struct mynos_cap * c;
+  for (c = mynos_caps; c->name; c++)
+    if (!strcmp(c->name, String_val(name))) return c->fn;
+  return NULL;
+}
+
+static void * cap_need(value name)
+{
+  void * f = cap_find(name);
+  if (!f) caml_failwith("no such primitive in this MyNOS");
+  return f;
+}
+
+CAMLprim value caml_mynos_has_primitive(value name) { return Val_bool(cap_find(name) != NULL); }
+
+CAMLprim value caml_mynos_call_primitive1(value name, value a)
+{
+  return ((value (*)(value))cap_need(name))(a);
+}
+
+CAMLprim value caml_mynos_call_primitive2(value name, value a, value b)
+{
+  return ((value (*)(value, value))cap_need(name))(a, b);
+}
+
+CAMLprim value caml_mynos_call_primitive3(value name, value a, value b, value c)
+{
+  return ((value (*)(value, value, value))cap_need(name))(a, b, c);
+}
+
+CAMLprim value caml_mynos_call_primitive4(value name, value a, value b, value c, value d)
+{
+  return ((value (*)(value, value, value, value))cap_need(name))(a, b, c, d);
+}

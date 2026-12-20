@@ -3730,7 +3730,7 @@ let video_domain =
 let layers_wanted =
   Sys.getenv_opt "ARIADNE_LAYERS" <> Some "0"
   && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
-let shared_recv () = if layers_wanted then !Gui.recv_shared_hook else None
+let shared_recv () = if layers_wanted then !Display.shared_recv else None
 let display_layers = Atomic.make false
 let layers_probed = ref false
 (* ARIADNE_PROMISE_CHECK: the frames whose promise to Gui (the page's box

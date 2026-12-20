@@ -8,6 +8,14 @@
  * displayd without them, the keys' text (and their releases) as keysyms;
  * the mouse; close; focus.
  *
+ * A small mode (narrower than 640: 320 x 200) is shown enlarged, each
+ * pixel z x z (SDL_MYNOS_ZOOM says z; 1: not), so that DOSBox and
+ * ScummVM need no scaler of their own: the app's surface is then a layer
+ * of the window (display/1's layer and layer_view: displayd's buffer,
+ * enlarged by the display, the nearest pixel; the Pis' HVS for nothing),
+ * each update a layer_show. Where displayd has no layers, the driver
+ * enlarges the picture into the window itself, as before.
+ *
  * MyNOS team, 2026. LGPL 2.1 or later, as SDL 1.2.
  */
 
@@ -40,6 +48,14 @@ struct SDL_PrivateVideoData {
 	int buttons;                    /* the mouse's, as display/1 gives them */
 	int raw;                        /* scan events (raw_keys), not the keys' text */
 	char title[128];
+	int zoom;                       /* the window's pixels for each of the app's (1: none) */
+	int screen_w, screen_h;         /* the screen's (VideoInit's: SDL then sets info's to the mode's) */
+	int W, H;                       /* the window's size: w x h times zoom */
+	int layer;                      /* the app's surface as a layer of the window: its id; -1 none */
+	mynos_msg_t *lmsg;              /* the layer's buffer, displayd's (kept while used) */
+	int lpitch;                     /* its rows, in pixels */
+	void *apix;                     /* the app's own surface (no layer, zoom > 1) */
+	size_t asize;
 };
 
 /* ---- display/1 ---- */
@@ -88,6 +104,104 @@ static int simple(_THIS, wire_writer *w)
 	if (request(this, w, NULL, 0, &r, &msg) < 0) return -1;
 	mynos_freeMsg(&msg);
 	return 0;
+}
+
+/* ---- the app's surface as a layer (display/1's 40, 41, 43, 45) ---- */
+
+/* a layer over the whole window, its buffer the app's w x h, enlarged by
+   the zoom (layer_view, the nearest pixel): 0, or -1 (none: an older
+   displayd, or none to spare) */
+static int layer_open(_THIS, int width, int height)
+{
+	wire_writer w;
+	wire_reader r;
+	mynos_msg_t *msg = NULL, *buf = NULL;
+	int ch, id = -1, n = 0, pitch = 0;
+	start(&w, 40);                                  /* layer */
+	wire_put_int(&w, this->hidden->window);
+	wire_put_int(&w, 0);
+	wire_put_int(&w, 0);
+	wire_put_int(&w, this->hidden->W);
+	wire_put_int(&w, this->hidden->H);
+	wire_put_int(&w, width);
+	wire_put_int(&w, height);
+	wire_put_int(&w, 1);                            /* one buffer: SDL's updates are partial */
+	wire_put_int(&w, 0);                            /* opaque */
+	ch = mynos_connectToPort(this->hidden->port);
+	if (ch < 0) { wire_writer_free(&w); return -1; }
+	if (mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 0) >= 0) {
+		wire_reader_init(&r, msg->start, msg->size);
+		if (wire_get_int(&r) == 0) {
+			id = (int)wire_get_int(&r);
+			n = (int)wire_get_int(&r);
+			pitch = (int)wire_get_int(&r);
+			if (n < 1 || mynos_recv(ch, &buf, 0, 0) < 0) id = -1;
+		}
+		mynos_freeMsg(&msg);
+	}
+	mynos_freeChannel(ch);
+	wire_writer_free(&w);
+	if (id < 0) return -1;
+	this->hidden->layer = id;
+	this->hidden->lmsg = buf;
+	this->hidden->lpitch = pitch;
+	start(&w, 45);                                  /* layer_view: the app's size, enlarged */
+	wire_put_int(&w, id);
+	wire_put_int(&w, width);
+	wire_put_int(&w, height);
+	wire_put_int(&w, 0);                            /* the nearest pixel */
+	if (simple(this, &w) < 0) {
+		start(&w, 43);
+		wire_put_int(&w, id);
+		simple(this, &w);
+		mynos_freeMsg(&this->hidden->lmsg);
+		this->hidden->layer = -1;
+		return -1;
+	}
+	return 0;
+}
+
+static void layer_close(_THIS)
+{
+	if (this->hidden->layer >= 0 && this->hidden->window >= 0) {
+		wire_writer w;
+		start(&w, 43);                          /* layer_drop */
+		wire_put_int(&w, this->hidden->layer);
+		simple(this, &w);
+	}
+	if (this->hidden->lmsg) mynos_freeMsg(&this->hidden->lmsg);
+	this->hidden->lmsg = NULL;
+	this->hidden->layer = -1;
+}
+
+/* the layer's buffer shown, (x, y, w, h) of it changed */
+static void layer_show(_THIS, int x, int y, int w, int h)
+{
+	wire_writer wr;
+	start(&wr, 41);                                 /* layer_show */
+	wire_put_int(&wr, this->hidden->layer);
+	wire_put_int(&wr, 0);
+	wire_put_int(&wr, 0);
+	wire_put_int(&wr, 0);
+	wire_put_int(&wr, x);
+	wire_put_int(&wr, y);
+	wire_put_int(&wr, w);
+	wire_put_int(&wr, h);
+	simple(this, &wr);
+}
+
+/* the enlargement for a w x h mode: SDL_MYNOS_ZOOM's, else about 640
+   wide for a narrower one; at most 4, within the screen */
+static int zoom_for(_THIS, int width, int height)
+{
+	const char *e = SDL_getenv("SDL_MYNOS_ZOOM");
+	int z = 1, sw = this->hidden->screen_w, sh = this->hidden->screen_h;
+	if (e && *e) z = SDL_atoi(e);
+	else if (width > 0 && width < 640) z = (640 + width - 1) / width;
+	if (z < 1) z = 1;
+	if (z > 4) z = 4;
+	while (z > 1 && sw > 0 && sh > 0 && (width * z > sw - 16 || height * z > sh - 64)) z--;
+	return z;
 }
 
 /* ---- keys: display/1's text into SDL's keysyms ---- */
@@ -312,6 +426,7 @@ static void mouse_event(_THIS, int x, int y, int b)
 	static const struct { int bit; Uint8 button; } map[] = {
 		{ 1, SDL_BUTTON_LEFT }, { 2, SDL_BUTTON_RIGHT }, { 4, SDL_BUTTON_MIDDLE } };
 	unsigned int i;
+	if (this->hidden->zoom > 1) { x /= this->hidden->zoom; y /= this->hidden->zoom; }
 	SDL_PrivateMouseMotion(0, 0, (Sint16)x, (Sint16)y);
 	for (i = 0; i < 3; i++)
 		if ((b ^ this->hidden->buttons) & map[i].bit)
@@ -400,6 +515,8 @@ static int MYNOS_VideoInit(_THIS, SDL_PixelFormat *vformat)
 	if (request(this, &w, NULL, 0, &r, &msg) == 0) {
 		this->info.current_w = (int)wire_get_int(&r);
 		this->info.current_h = (int)wire_get_int(&r);
+		this->hidden->screen_w = this->info.current_w;
+		this->hidden->screen_h = this->info.current_h;
 		mynos_freeMsg(&msg);
 	}
 	this->info.wm_available = 1;
@@ -426,13 +543,15 @@ static SDL_Surface *MYNOS_SetVideoMode(_THIS, SDL_Surface *current,
 	wire_reader r;
 	mynos_msg_t *msg;
 	size_t size;
-	void *p = new_pixels(this, width, height, &size);
+	int z = zoom_for(this, width, height), W = width * z, H = height * z;
+	void *p = new_pixels(this, W, H, &size);
 	if (p == NULL) { SDL_OutOfMemory(); return NULL; }
+	layer_close(this);                              /* (the last mode's) */
 	if (this->hidden->window < 0) {
 		start(&w, 1);                           /* create */
 		wire_put_cstring(&w, this->hidden->title[0] ? this->hidden->title : "SDL");
-		wire_put_int(&w, width);
-		wire_put_int(&w, height);
+		wire_put_int(&w, W);
+		wire_put_int(&w, H);
 		if (request(this, &w, NULL, 0, &r, &msg) < 0) { munmap(p, size); return NULL; }
 		this->hidden->window = (int)wire_get_int(&r);
 		mynos_freeMsg(&msg);
@@ -445,10 +564,10 @@ static SDL_Surface *MYNOS_SetVideoMode(_THIS, SDL_Surface *current,
 	} else {
 		start(&w, 11);                          /* resize: new pixels */
 		wire_put_int(&w, this->hidden->window);
-		wire_put_int(&w, width);
-		wire_put_int(&w, height);
+		wire_put_int(&w, W);
+		wire_put_int(&w, H);
 	}
-	if (request(this, &w, p, (size_t)width * height * 4, &r, &msg) < 0) {
+	if (request(this, &w, p, (size_t)W * H * 4, &r, &msg) < 0) {
 		munmap(p, size);
 		return NULL;
 	}
@@ -463,8 +582,24 @@ static SDL_Surface *MYNOS_SetVideoMode(_THIS, SDL_Surface *current,
 	current->flags = SDL_SWSURFACE | (flags & SDL_ANYFORMAT);
 	this->hidden->w = current->w = width;
 	this->hidden->h = current->h = height;
-	current->pitch = (Uint16)(width * 4);
-	current->pixels = p;
+	this->hidden->zoom = z; this->hidden->W = W; this->hidden->H = H;
+	if (this->hidden->apix) munmap(this->hidden->apix, this->hidden->asize);
+	this->hidden->apix = NULL;
+	/* the app's surface: a layer's buffer (displayd's, enlarged by the
+	   display), else its own enlarged here (zoom > 1), else the window's */
+	if (layer_open(this, width, height) == 0) {
+		current->pitch = (Uint16)(this->hidden->lpitch * 4);
+		current->pixels = this->hidden->lmsg->start;
+		SDL_memset(current->pixels, 0, (size_t)current->pitch * height);
+		layer_show(this, 0, 0, width, height);
+	} else if (z > 1 && (this->hidden->apix = new_pixels(this, width, height, &this->hidden->asize))) {
+		current->pitch = (Uint16)(width * 4);
+		current->pixels = this->hidden->apix;
+	} else {
+		this->hidden->zoom = 1; this->hidden->W = width; this->hidden->H = height;
+		current->pitch = (Uint16)(width * 4);
+		current->pixels = p;
+	}
 	return current;
 }
 
@@ -487,6 +622,20 @@ static void MYNOS_UpdateRects(_THIS, int numrects, SDL_Rect *rects)
 		if (rects[i].y + rects[i].h > y1) y1 = rects[i].y + rects[i].h;
 	}
 	if (x1 <= x0 || y1 <= y0) return;
+	if (this->hidden->layer >= 0) { layer_show(this, x0, y0, x1 - x0, y1 - y0); return; }
+	if (this->hidden->zoom > 1 && this->hidden->apix) {  /* (enlarged here: no layers) */
+		int z = this->hidden->zoom, y, x, k;
+		const Uint32 *src = (const Uint32 *)this->hidden->apix;
+		Uint32 *dst = (Uint32 *)this->hidden->pixels;
+		for (y = y0; y < y1; y++) {
+			Uint32 *d = dst + (size_t)y * z * this->hidden->W + x0 * z;
+			const Uint32 *s = src + (size_t)y * this->hidden->w + x0;
+			for (x = 0; x < x1 - x0; x++)
+				for (k = 0; k < z; k++) d[x * z + k] = s[x];
+			for (k = 1; k < z; k++) SDL_memcpy(d + (size_t)k * this->hidden->W, d, (size_t)(x1 - x0) * z * 4);
+		}
+		x0 *= z; y0 *= z; x1 *= z; y1 *= z;
+	}
 	start(&w, 3);                                   /* damage */
 	wire_put_int(&w, this->hidden->window);
 	wire_put_int(&w, x0);
@@ -517,11 +666,14 @@ static void MYNOS_VideoQuit(_THIS)
 {
 	if (this->hidden->window >= 0) {
 		wire_writer w;
+		layer_close(this);
 		start(&w, 5);                           /* destroy */
 		wire_put_int(&w, this->hidden->window);
 		simple(this, &w);
 		this->hidden->window = -1;
 	}
+	if (this->hidden->apix) munmap(this->hidden->apix, this->hidden->asize);
+	this->hidden->apix = NULL;
 	if (this->hidden->pixels) munmap(this->hidden->pixels, this->hidden->size);
 	this->hidden->pixels = NULL;
 	if (this->screen) this->screen->pixels = NULL;
@@ -554,6 +706,8 @@ static SDL_VideoDevice *MYNOS_CreateDevice(int devindex)
 	}
 	SDL_memset(device->hidden, 0, sizeof *device->hidden);
 	device->hidden->window = -1;
+	device->hidden->layer = -1;
+	device->hidden->zoom = 1;
 	device->VideoInit = MYNOS_VideoInit;
 	device->ListModes = MYNOS_ListModes;
 	device->SetVideoMode = MYNOS_SetVideoMode;

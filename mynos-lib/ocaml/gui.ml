@@ -659,10 +659,6 @@ let next_event : (timeout:float -> Display.window -> Display.event) ref =
    system's programs: its primitive is not in 2.0's runtime) *)
 let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
 
-(* the receiving of displayd's shared buffers ([recv] of Display.buffers
-   and Display.layer), where Display_buffers is linked: for the programs
-   that make layers of their own (mynos-b9xa) *)
-let recv_shared_hook : (int -> int -> int -> int -> Gfx.t) option ref = ref None
 
 let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
     ?(direct = false) w h state frame =
@@ -827,6 +823,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)
+       | Display.Animation_ended _ -> loop state         (* (a program's keyframes: its own business) *)
        | exception Ipc.Remote_error _ -> ()
        (* a channel to displayd broken now and then (a long run of pages,
           Ariadne's): asked again; failing on, the display is gone *)

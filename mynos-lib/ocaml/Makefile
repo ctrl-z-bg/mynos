@@ -4,7 +4,7 @@
 # mynos.cmxa (its C stubs: mynos-runtime/libmynosrt.a).
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives
 
-all: mynos.cma display_buffers.cmo $(if $(MYNOS_OCAMLOPT),mynos.cmxa)
+all: mynos.cma caps.cmo display_buffers.cmo $(if $(MYNOS_OCAMLOPT),mynos.cmxa)
 
 mynos.cmi: mynos.mli
 	$(OCAMLC) -c mynos.mli
@@ -229,7 +229,10 @@ gui.cmo: gui.ml gui.cmi
 
 # (not in mynos.cma: linked by the system's programs only, its primitive
 # not in 2.0's runtime: mynos-vpe1)
-display_buffers.cmo: display_buffers.ml gui.cmi display.cmi gfx.cmi
+caps.cmo: caps.ml
+	$(OCAMLC) -c caps.ml
+
+display_buffers.cmo: display_buffers.ml caps.cmo gui.cmi display.cmi gfx.cmi
 	$(OCAMLC) -c display_buffers.ml
 
 power.cmi: power.mli ipc.cmi

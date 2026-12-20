@@ -184,12 +184,6 @@ val buffers_hook : (Display.window -> Gfx.t array option) ref
 (** How {!run} [~direct] gets a window's buffers from displayd: set by
     Display_buffers when a program links it (the system's programs). *)
 
-val recv_shared_hook : (int -> int -> int -> int -> Gfx.t) option ref
-(** The [recv] of {!Display.buffers} and {!Display.layer}, where
-    Display_buffers is linked (the system's programs; a package's native
-    build when its spec's NATIVE_LINKS names it); [None] elsewhere: a
-    program then draws as without layers. *)
-
 val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
   ?back:bool -> ?direct:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
