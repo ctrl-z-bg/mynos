@@ -796,7 +796,12 @@ module Make (M : MACHINE) = struct
              if !slow_windows >= 2 && not !too_slow then begin too_slow := true; audio () end
            end;
            (match !rs with
-            | Some t when not !rs_hidden -> if Array.exists Fun.id (M.changed st.m) then draw_layer t
+            | Some t when not !rs_hidden ->
+              (* (the picture made first: a Spectrum's is rendered when asked
+                 for, its rows marked changed then; else the layer never
+                 drew again after its first frame) *)
+              ignore (M.screen st.m);
+              if Array.exists Fun.id (M.changed st.m) then draw_layer t
             | _ -> draw ())
          end;
          (match !rs with
