@@ -15,7 +15,7 @@ With ws, PORT is httpd's, and the RFB goes through its WebSocket
 Sec-WebSocket-Accept checked, then the first checks only (the screen,
 the cursor, REMOTE).
 """
-import base64, hashlib, os, socket, struct, sys, time
+import zlib, base64, hashlib, os, socket, struct, sys, time
 
 port, logf = int(sys.argv[1]), sys.argv[2]
 slow = int(sys.argv[3]) if len(sys.argv) > 3 else 1      # waits multiplied (aarch64: 2)
@@ -120,6 +120,7 @@ fb = bytearray(w * h * 4)
 s.sendall(struct.pack(">BBHiii", 2, 0, 3, 0, -223, -239))   # raw, DesktopSize, Cursor
 cursor = []
 cut_texts = []
+seen = {}                                            # encodings seen: their rectangles' count
 
 def update(incremental, wait=10):
     """ask, then read one FramebufferUpdate into fb (its rectangles)"""
@@ -152,6 +153,32 @@ def update(incremental, wait=10):
                     o = ((y + row) * w + x) * 4
                     fb[o:o + rw * 4] = data[row * rw * 4:(row + 1) * rw * 4]
             rects.append((x, y, rw, rh, data))
+        elif enc == 1:                               # CopyRect (mynos-ja48): from the client's pixels
+            sx, sy = struct.unpack(">HH", need(4))
+            src = [bytes(fb[((sy + row) * w + sx) * 4:((sy + row) * w + sx + rw) * 4]) for row in range(rh)]
+            for row in range(rh):
+                o = ((y + row) * w + x) * 4
+                fb[o:o + rw * 4] = src[row]
+        elif enc == 7:                               # Tight, basic, no filter: TPIXELs (R, G, B)
+            ctl = need(1)[0]
+            assert ctl >> 4 < 4, "Tight: only basic compression, no filter, expected (%x)" % ctl
+            n = rw * rh * 3
+            if n < 12:
+                tp = need(n)
+            else:
+                ln, shift = 0, 0
+                for _ in range(3):
+                    b = need(1)[0]; ln |= (b & 0x7F) << shift; shift += 7
+                    if not b & 0x80: break
+                tp = zlib.decompress(need(ln))
+            for row in range(rh):
+                o = ((y + row) * w + x) * 4
+                for i in range(rw):
+                    t = (row * rw + i) * 3
+                    fb[o + 4 * i:o + 4 * i + 4] = bytes((tp[t + 2], tp[t + 1], tp[t], 0))
+        else:
+            raise AssertionError("encoding %d" % enc)
+        seen[enc] = seen.get(enc, 0) + 1
     return rects
 
 def px(x, y):
@@ -255,6 +282,35 @@ for (x, y, rw, rh, data) in r or []:
         o = (2 * w + 2) * 2
         ok = struct.unpack("<H", data[o:o + 2])[0] == want
 check("16 bits, 5-6-5: the top bar's colour, converted", ok)
+s.close()
+# Tight and CopyRect (mynos-ja48), on a connection of their own: the
+# screen in Tight; the Terminal's lines scrolled (a listing typed), sent as
+# CopyRect where its rows moved; then the picture built so compared with a
+# raw one asked for on the same connection (below the top bar: its clock)
+time.sleep(1 * slow)
+s = socket.create_connection(("127.0.0.1", port), timeout=30)
+need(12); s.sendall(b"RFB 003.008\n"); need(need(1)[0]); s.sendall(b"\x01"); need(4); s.sendall(b"\x01")
+need(4); need(16); need(struct.unpack(">I", need(4))[0])
+s.sendall(struct.pack(">BBHiii", 2, 0, 3, 7, 1, 0))     # Tight, CopyRect, raw
+bpp = 32
+fb = bytearray(w * h * 4)
+seen.clear()
+update(0, 30 * slow)
+check("Tight: the whole screen in Tight", seen.get(7, 0) > 0)
+for _ in range(3):
+    type_text("ls /bin\n")
+    screen_until(lambda: False, 2 * slow)
+check("CopyRect: the Terminal's scrolled lines moved on the client's side (%d)" % seen.get(1, 0), seen.get(1, 0) > 0)
+built = bytes(fb)
+s.sendall(struct.pack(">BBHi", 2, 0, 1, 0))           # raw only
+time.sleep(0.5 * slow)
+fb = bytearray(w * h * 4)
+for _ in range(5):                                   # (an incremental one asked before may come first)
+    r = update(0, 30 * slow)
+    if r and any(x[2] == w and x[3] == h for x in r):
+        break
+diff = sum(1 for o in range(24 * w * 4, w * h * 4, 4) if built[o:o + 3] != fb[o:o + 3])
+check("Tight and CopyRect: the picture as raw's (%d pixels differ: a caret at most)" % diff, diff <= 400)
 s.close()
 print("rfbtest: done %d failed" % fails, flush=True)
 sys.exit(1 if fails else 0)
