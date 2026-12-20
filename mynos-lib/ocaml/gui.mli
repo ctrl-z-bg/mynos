@@ -244,6 +244,11 @@ val present_hook : (Display.window -> unit) ref
     draws in {!present_target} and tells displayd with {!present_damage},
     both under the lock. *)
 
+val promise_check : (int -> int -> unit) option ref
+(** A check of {!unchanged}'s promises: [Some told], each frame's rows are
+    compared without it too, and [told y n] the band of rows that differed
+    though promised the same. *)
+
 val present_target : Display.window -> Gfx.t
 (** The pixels displayd shows for the window: its buffer shown now
     ([run ~back:true ~direct:true]), else the window's pixels. *)

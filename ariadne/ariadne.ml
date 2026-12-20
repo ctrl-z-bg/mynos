@@ -3733,6 +3733,12 @@ let layers_wanted =
 let shared_recv () = if layers_wanted then !Gui.recv_shared_hook else None
 let display_layers = Atomic.make false
 let layers_probed = ref false
+(* ARIADNE_PROMISE_CHECK: the frames whose promise to Gui (the page's box
+   unchanged but in its parts) was broken, logged (the scroll seam on a Pi) *)
+let promise_note = ref ""
+let () =
+  if Sys.getenv_opt "ARIADNE_PROMISE_CHECK" <> None then
+    Gui.promise_check := Some (fun y n -> Mynos.log (Printf.sprintf "ariadne: promise broken: rows %d+%d (%s)\n" y n !promise_note))
 let layers_probe (win : Display.window) =
   let why, ok = match shared_recv () with
     | None -> (if layers_wanted then "this build has no shared buffers (the 2.0 runtime's)" else "turned off (ARIADNE_LAYERS=0)"), false
@@ -8113,6 +8119,10 @@ incr frames_painted;
       (* the box as promised to Gui: left alone, nothing drawn over it *)
       (let over = over_start || over_page () || picker_input <> None in
        Gui.unchanged := (if !box_skipped && not over then Some (inner, !box_parts) else None);
+       if !Gui.promise_check <> None then
+         promise_note := Printf.sprintf "inner %d,%d %dx%d; parts %d; kept %d damaged %d painted %d; offset %d"
+             (let (x, _, _, _) = inner in x) (let (_, y, _, _) = inner in y) (let (_, _, w, _) = inner in w) (let (_, _, _, h) = inner in h)
+             (List.length !box_parts) !frames_kept !frames_damaged !frames_painted !offset;
        last_clean := not over;
        last_g := Some g);
       Gui.settled := locked && st.popup = None && !menu = None && ui.Gui.buttons = 0 && !held_wheel = None

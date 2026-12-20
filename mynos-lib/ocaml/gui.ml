@@ -518,6 +518,8 @@ let settled = ref true
 (* (a frame's promise, run ~back: in this rectangle only these may differ
    from the last frame; None after each frame) *)
 let unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref = ref None
+(* (a check: the rows a frame's promise left out that did change, told) *)
+let promise_check : (int -> int -> unit) option ref = ref None
 
 (* a window drawn in a buffer of its own (run ~back:true): each frame
    copied to the window's pixels, which displayd shows, under this lock,
@@ -550,7 +552,7 @@ let rec present (window : Display.window) (g : Gfx.t) last =
   let prev, all = match !last with
     | Some (p : Gfx.t) when p.width = w && p.height = h -> (p, !whole)
     | _ -> let p = Gfx.create w h in last := Some p; (p, true) in
-  let changed = if all then [ (0, h) ] else changed_bands g prev in
+  let changed = if all then [ (0, h) ] else checked_bands g prev in
   whole := false;
   unchanged := None;
   if changed <> [] then
@@ -600,6 +602,23 @@ and changed_bands (g : Gfx.t) (prev : Gfx.t) =
         | _ -> runs (y + n) ((y, n) :: acc) in
   runs 0 []
 
+(* changed_bands, the promise checked (promise_check): the bands compared
+   without it too, those it would have missed told *)
+and checked_bands g prev =
+  let promised = changed_bands g prev in
+  (match !promise_check, !unchanged with
+   | Some told, Some _ ->
+     let u = !unchanged in
+     unchanged := None;
+     let all = changed_bands g prev in
+     unchanged := u;
+     List.iter (fun (y, n) ->
+         for r = y / 16 to (y + n - 1) / 16 do
+           if not (List.exists (fun (py, pn) -> r * 16 >= py && r * 16 < py + pn) promised) then told (r * 16) 16
+         done) all
+   | _ -> ());
+  promised
+
 (* a frame drawn in displayd's buffer [k] of [b] (run ~back:true
    ~direct:true, mynos-b9xa.2): compared with the one shown (the last
    frame), shown with the rows that changed, then those rows copied into
@@ -612,7 +631,7 @@ let present_buffers (window : Display.window) (b : Gfx.t array) k =
   let g = b.(k) and prev = b.(1 - k) in
   let w = g.Gfx.width and h = g.Gfx.height in
   let all = !whole || !shown_buffer = None in
-  let changed = if all then [ (0, h) ] else changed_bands g prev in
+  let changed = if all then [ (0, h) ] else checked_bands g prev in
   whole := false;
   unchanged := None;
   if changed <> [] then begin
