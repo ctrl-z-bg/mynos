@@ -721,6 +721,9 @@ static struct window win[MAXWIN];
 #define MAXLAYERS 32
 struct dlayer {
   int used, id, win, x, y, w, h, bw, bh, pitch, n, shown, ox, oy, alpha, elem, elem_try, op;
+  /* its view in its buffer from the offset, vw x vh (0: w x h, not
+     scaled), scaled to its rectangle: smooth, else the nearest pixel */
+  int vw, vh, smooth;
   unsigned int * buf[2];
   unsigned long phys[2];
   int blk[2];
@@ -751,6 +754,10 @@ static int layers_of(const struct window * w, struct dlayer ** ls)
   }
   return n;
 }
+
+/* a layer's view's size in its buffer */
+#define LVW(l) ((l)->vw ? (l)->vw : (l)->w)
+#define LVH(l) ((l)->vh ? (l)->vh : (l)->h)
 
 /* a layer's rectangle within its window's content: 0 if none */
 static int layer_clip(const struct dlayer * l, const struct window * w, int * x0, int * y0, int * x1, int * y1)
@@ -1668,8 +1675,15 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
             if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
             n++;
             memset(&ws[n], 0, sizeof ws[n]);
-            ws[n].phys = l->phys[l->shown] + ((unsigned long)(ly0 - l->y + l->oy) * (unsigned long)l->pitch
-                                              + (unsigned long)(lx0 - l->x + l->ox)) * 4;
+            {                            /* (its view's part that shows: scaled, the source's) */
+              int vw = LVW(l), vh = LVH(l), sx0 = (lx0 - l->x) * vw / l->w, sy0 = (ly0 - l->y) * vh / l->h;
+              int sx1 = (lx1 - l->x) * vw / l->w, sy1 = (ly1 - l->y) * vh / l->h;
+              ws[n].phys = l->phys[l->shown] + ((unsigned long)(sy0 + l->oy) * (unsigned long)l->pitch
+                                                + (unsigned long)(sx0 + l->ox)) * 4;
+              if (vw != l->w || vh != l->h) {
+                ws[n].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[n].sh = sy1 > sy0 ? sy1 - sy0 : 1; ws[n].filter = l->smooth;
+              }
+            }
             ws[n].pitch = l->pitch * 4;
             ws[n].w = lx1 - lx0; ws[n].h = ly1 - ly0; ws[n].x = w->x + lx0; ws[n].y = w->y + ly0;
             ws[n].video = -1; ws[n].opaque = !l->alpha; ws[n].alpha = w->op * l->op / 255;
@@ -2394,10 +2408,32 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
     if (x1 > cx1) x1 = cx1;
     if (y1 > cy1) y1 = cy1;
     for (y = y0; y < y1; y++) {
-      const unsigned int * src = l->buf[l->shown] + (size_t)((y - oy) / k - l->y + l->oy) * l->pitch;
+      /* (the view scaled to the rectangle: the nearest pixel, or smooth,
+         from four in 1/256ths) */
+      int vw = LVW(l), vh = LVH(l), ly = (y - oy) / k - l->y;
+      long long fy = l->h > 0 ? ((long long)(2 * ly + 1) * vh * 256 / (2 * l->h)) - 128 : 0;
+      int sy0 = (int)(l->smooth ? (fy < 0 ? 0 : fy >> 8) : (long long)ly * vh / (l->h > 0 ? l->h : 1));
+      int sy1 = sy0 + 1 < vh ? sy0 + 1 : vh - 1;
+      unsigned int wy = l->smooth && fy > 0 ? (unsigned)(fy & 255) : 0;
+      const unsigned int * src = l->buf[l->shown] + (size_t)(sy0 + l->oy) * l->pitch + l->ox;
+      const unsigned int * src2 = l->buf[l->shown] + (size_t)(sy1 + l->oy) * l->pitch + l->ox;
       unsigned int * d = tpx(x0, y);
       for (x = x0; x < x1; x++, d++) {
-        unsigned int p = src[(x - ox) / k - l->x + l->ox], a = l->alpha ? p >> 24 : 255;
+        int lx = (x - ox) / k - l->x;
+        unsigned int p, a;
+        if (vw == l->w && vh == l->h) p = src[lx];
+        else if (!l->smooth) p = src[(long long)lx * vw / l->w];
+        else {
+          long long fx = (long long)(2 * lx + 1) * vw * 256 / (2 * l->w) - 128;
+          int sx0 = fx < 0 ? 0 : (int)(fx >> 8), sx1 = sx0 + 1 < vw ? sx0 + 1 : vw - 1, c;
+          unsigned int wx = fx > 0 ? (unsigned)(fx & 255) : 0, q00 = src[sx0], q01 = src[sx1], q10 = src2[sx0], q11 = src2[sx1];
+          for (p = 0, c = 0; c < 32; c += 8) {
+            unsigned int t = (((q00 >> c) & 255) * (256 - wx) + ((q01 >> c) & 255) * wx) * (256 - wy) +
+                             (((q10 >> c) & 255) * (256 - wx) + ((q11 >> c) & 255) * wx) * wy;
+            p |= (t >> 16) << c;
+          }
+        }
+        a = l->alpha ? p >> 24 : 255;
         if (l->op < 255) a = a * (unsigned)l->op / 255;
         if (a == 255) *d = (p & 0xFFFFFFu) | tgt_a;
         else if (a && *d != HOLE && *d != WHOLE) {
@@ -4373,6 +4409,10 @@ static const wire_request_doc requests[] = {
     "The layer's rectangle in its window, from now on (within its buffer from its offset)." },
   { 0, "layer_drop", "layer:I", "U",
     "The layer gone, its buffers with it." },
+  { 0, "layer_view", "((layer:I,width:I),(height:I,filter:I))", "U",
+    "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), "
+    "scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's "
+    "screen), 1 smooth. The display scales it where it can, else displayd does." },
   { 0, "animate", "((window:I,layer:I,ms:I),((x:I,y:I),(opacity:I,flags:I)))", "U",
     "The window (layer 0: its content's place on the screen, as move's) or one of its layers (its "
     "place in the window) goes to x, y (flags 1) and to that opacity, 0 to 255 (flags 2), in ms "
@@ -5259,13 +5299,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     mynos_freeChannel(ch);
     break;
   }
-  case 41: case 42: case 43: {                     /* layer_show, layer_place, layer_drop */
+  case 41: case 42: case 43: case 45: {            /* layer_show, layer_place, layer_drop, layer_view */
     int lid = wire_get_int(&r), k = 0, ox = 0, oy = 0, x = 0, y = 0, dw = 0, dh = 0, i;
     int px0, py0, px1, py1, had;
     struct dlayer * l = NULL;
     int op = kind;
     if (op == 41) { k = wire_get_int(&r); ox = wire_get_int(&r); oy = wire_get_int(&r); }
-    if (op != 43) { x = wire_get_int(&r); y = wire_get_int(&r); dw = wire_get_int(&r); dh = wire_get_int(&r); }
+    if (op != 43 && op != 45) { x = wire_get_int(&r); y = wire_get_int(&r); dw = wire_get_int(&r); dh = wire_get_int(&r); }
+    if (op == 45) { dw = wire_get_int(&r); dh = wire_get_int(&r); k = wire_get_int(&r); }
     END();
     for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid) l = &lay[i];
     if (!l) { reply_error(ch, "no such layer"); return; }
@@ -5275,8 +5316,16 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (op == 43) {
       layer_free(l);
       reply_unit(ch);
+    } else if (op == 45) {                         /* view: its size in the buffer, scaled */
+      int vw = dw ? dw : l->w, vh = dh ? dh : l->h;
+      if (dw < 0 || dh < 0 || l->ox + vw > l->bw || l->oy + vh > l->bh) {
+        reply_error(ch, "layer_view: larger than its buffer from its offset"); return;
+      }
+      l->vw = dw; l->vh = dh; l->smooth = k & 1;
+      k = 0;
+      reply_unit(ch);
     } else if (op == 42) {                         /* place */
-      if (dw < 0 || dh < 0 || l->ox + dw > l->bw || l->oy + dh > l->bh) {
+      if (dw < 0 || dh < 0 || (!l->vw && l->ox + dw > l->bw) || (!l->vh && l->oy + dh > l->bh)) {
         reply_error(ch, "layer_place: larger than its buffer from its offset"); return;
       }
       l->x = x; l->y = y; l->w = dw; l->h = dh;
@@ -5284,7 +5333,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     } else {                                       /* show */
       int sy0, sy1;
       if (k < 0 || k >= l->n) { reply_error(ch, "layer_show: no such buffer"); return; }
-      if (ox < 0 || oy < 0 || ox + l->w > l->bw || oy + l->h > l->bh) {
+      if (ox < 0 || oy < 0 || ox + LVW(l) > l->bw || oy + LVH(l) > l->bh) {
         reply_error(ch, "layer_show: its offset out of its buffer"); return;
       }
       if (l->show_ch >= 0) { reply_error(ch, "layer_show: the one before not answered yet"); return; }

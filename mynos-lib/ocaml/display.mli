@@ -93,6 +93,7 @@ type _ request =
   | Layer_place : (int * int * int) * (int * int) -> unit request
   | Layer_drop : int -> unit request
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
+  | Layer_view : (int * int) * (int * int) -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -204,6 +205,13 @@ val layer_place : layer -> x:int -> y:int -> w:int -> h:int -> unit
 
 val layer_drop : layer -> unit
 (** The layer gone (its window's going takes it too). *)
+
+val layer_view : ?smooth:bool -> layer -> w:int -> h:int -> unit
+(** [layer_view l ~w ~h]: the layer's view in its buffer from its offset
+    is [w] x [h] (0, 0: its rectangle's size, as made), scaled to its
+    rectangle by the display: the nearest pixel (crisp: an emulator's
+    screen drawn at its own size, shown 3 x), or with [~smooth] filtered.
+    Where the display controller scales (the Pis' HVS), for nothing. *)
 
 val animate : ?layer:layer -> ?ms:int -> ?pos:int * int -> ?opacity:int -> window -> unit
 (** [animate win ~pos:(x, y) ~opacity ~ms]: the window (or [~layer], one

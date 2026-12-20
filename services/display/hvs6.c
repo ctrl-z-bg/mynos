@@ -80,7 +80,7 @@ static volatile unsigned int * hvs;
 static int ready;
 static unsigned int screen_el[8];      /* the firmware's screen element */
 static unsigned int firmware_list;     /* its list, given back at the end */
-static unsigned int lists[3], kernel_at, shown = 1;   /* [2]: the capture's */
+static unsigned int lists[3], kernel_at, nearest_at, shown = 1;   /* [2]: the capture's */
 static volatile unsigned int * mop;
 static int captures;
 static int SW, SH;
@@ -109,6 +109,7 @@ static struct layer {
 #define WIN_HANDLE_FIRST (2u + 6 * HVS6_LAYERS)
 static struct vl_window wins[HVS6_WINDOWS];
 static unsigned int win_upm[HVS6_WINDOWS];
+static unsigned int win_lbm[HVS6_WINDOWS];         /* a scaled one's LBM */
 static int nwins;
 
 static unsigned int rd(unsigned int off) { return hvs[off / 4]; }
@@ -134,6 +135,17 @@ static const unsigned int csc[6][3][2] = {
 static const unsigned int mitchell[6] = {
   KW(0, -2, -6), KW(-8, -10, -8), KW(-3, 2, 18), KW(50, 82, 119), KW(155, 187, 213), KW(227, 227, 0)
 };
+/* the nearest pixel (Linux's nearest_neighbour kernel, vc4_hvs.c): a
+   scaled layer's crisp filter (mynos-irm1's layer_view) */
+static const unsigned int nearest[6] = {
+  KW(0, 0, 0), KW(0, 0, 0), KW(0, 0, 1), KW(1, 1, 1), KW(255, 255, 255), KW(255, 255, 0)
+};
+static void load_nearest(void)
+{
+  unsigned int i;
+  nearest_at = kernel_at - 16;
+  for (i = 0; i < KERNEL_WORDS; i++) dl_wr(nearest_at + i, nearest[i < 6 ? i : 10 - i]);
+}
 
 /* the scaling filter: the firmware's own (at the list memory's word 1,
    eleven words, symmetric), copied beside displayd's lists; 0 if it is not
@@ -180,6 +192,7 @@ int hvs6_init_own(unsigned long fb_phys, int w, int h)
   kernel_at = lists[2] - 16;
   if (!copy_kernel(kernel_at))
     for (i = 0; i < KERNEL_WORDS; i++) dl_wr(kernel_at + i, mitchell[i < 6 ? i : 10 - i]);
+  load_nearest();
   /* as the firmware's: unity, RGBA8888 (its alpha the pixels'), at 0,0 */
   screen_el[0] = 0x600cc007;
   screen_el[1] = 0;
@@ -241,6 +254,7 @@ int hvs6_init(unsigned long fb_phys, int w, int h)
     mynos_log("displayd: no scaling filter in the HVS's list memory: no layers\n");
     return -1;
   }
+  load_nearest();
   load_csc();
   finish(w, h);
   return 0;
@@ -389,11 +403,54 @@ static int element(unsigned int at, int i, struct layer * l)
 /* window k's element at word at: opaque (the alpha fixed, its pixels'
    byte ignored), not scaled, clipped to the screen; its length (0: off
    the screen) */
+/* window k's element scaled (a layer's view, mynos-irm1's layer_view): its
+   picture sw x sh shown w x h, as a layer's (PPF up, TPZ down: vc4's),
+   RGB one channel, the nearest or Mitchell kernel; clipped to the
+   screen with its source; its LBM after the layers' and their copies'
+   (512 words each); its length (0: off the screen) */
+static int window_scaled(unsigned int at, int k)
+{
+  const struct vl_window * v = &wins[k];
+  static const unsigned int mode[3][3] = { { 0, 0, 0 }, { 0, 0, 2 }, { 0, 1, 3 } };
+  unsigned int w[24];
+  int x = v->x, y = v->y, dw = v->w, dh = v->h, sw = v->sw, sh = v->sh, sx = 0, sy = 0, n = 0, xs, ys, i;
+  unsigned long a;
+  if (x < 0) { int c = (int)((long long)-x * sw / dw); sx += c; sw -= c; dw += x; x = 0; }
+  if (y < 0) { int c = (int)((long long)-y * sh / dh); sy += c; sh -= c; dh += y; y = 0; }
+  if (x + dw > SW) { int c = (int)((long long)(x + dw - SW) * sw / dw); sw -= c; dw = SW - x; }
+  if (y + dh > SH) { int c = (int)((long long)(y + dh - SH) * sh / dh); sh -= c; dh = SH - y; }
+  if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return 0;
+  a = v->phys + (unsigned long)sy * (unsigned long)v->pitch + (unsigned long)sx * 4;
+  xs = scaling(sw, dw); ys = scaling(sh, dh);
+  w[n++] = 0;
+  w[n++] = (unsigned)y << 16 | (unsigned)x;                       /* POS0 */
+  w[n++] = (unsigned)(v->alpha >= 255 ? 0xfff : v->alpha <= 0 ? 0 : v->alpha * 0xfff / 255) << 4 |
+           (!v->opaque && v->alpha < 255 ? 1u << 28 : 0);         /* CTL2 */
+  w[n++] = (unsigned)(dh - 1) << 16 | (unsigned)(dw - 1);         /* POS1: on the screen */
+  w[n++] = (unsigned)(sh - 1) << 16 | (unsigned)(sw - 1);         /* POS2: its picture */
+  w[n++] = 0xc0c0c0c0;                                            /* context */
+  w[n++] = win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff);
+  w[n++] = (unsigned int)a;
+  w[n++] = (unsigned)v->pitch & 0x1ffff;
+  w[n++] = win_lbm[k];                                            /* LBM */
+  if (xs == 1) w[n++] = ppf(sw, dw, 0);
+  if (ys == 1) { w[n++] = ppf(sh, dh, 0); w[n++] = 0xc0c0c0c0; }
+  if (xs == 2) tpz(w, &n, sw, dw);
+  if (ys == 2) { tpz(w, &n, sh, dh); w[n++] = 0xc0c0c0c0; }
+  if (xs == 1 || ys == 1) for (i = 0; i < 4; i++) w[n++] = v->filter ? kernel_at : nearest_at;
+  w[0] = (screen_el[0] & ~(0x3fu << 24) & ~CTL0_UNITY & ~(v->opaque ? 0u : 3u << 18) & ~(0x3fu << 5)) |
+         mode[xs][ys] << 5 | mode[xs][ys] << 8 | CTL0_NEXT(n);
+  for (i = 1; i < n; i++) dl_wr(at + (unsigned)i, w[i]);
+  dl_wr(at, w[0]);
+  return n;
+}
+
 static int window_element(unsigned int at, int k)
 {
   const struct vl_window * v = &wins[k];
   int x = v->x, y = v->y, w = v->w, h = v->h;
   unsigned long a = v->phys;
+  if (v->sw && (v->sw != v->w || v->sh != v->h)) return window_scaled(at, k);
   if (x < 0) { a += (unsigned long)(-x) * 4; w += x; x = 0; }
   if (y < 0) { a += (unsigned long)(-y) * (unsigned long)v->pitch; h += y; y = 0; }
   if (x + w > SW) w = SW - x;
@@ -535,8 +592,12 @@ static int hvs6_capture(unsigned long phys, int pitch)
    UPM's 1024 units, a handle each; else -1, none taken */
 static int hvs6_windows(const struct vl_window * ws, int n)
 {
-  unsigned int at = WIN_UPM_FIRST, k, sizes[HVS6_WINDOWS];
+  unsigned int at = WIN_UPM_FIRST, k, sizes[HVS6_WINDOWS], words = 9 + 40 * HVS6_LAYERS;
   if (n < 0 || n > HVS6_WINDOWS || !ready) return -1;
+  /* (the list's words: 8 a window, a scaled one's up to 20; the layers'
+     about 40 each; the screen's 9) */
+  for (k = 0; k < (unsigned)n; k++) words += ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h) ? 20 : 8;
+  if (words > LIST_WORDS) return -1;
   for (k = 0; k < (unsigned)n; k++) {
     unsigned int line = ((unsigned)ws[k].pitch + 62) / 32 * 32;
     sizes[k] = ws[k].phys ? (line * 2 + 255) / 256 : 0;
@@ -545,6 +606,11 @@ static int hvs6_windows(const struct vl_window * ws, int n)
   }
   pthread_mutex_lock(&mx);
   for (at = WIN_UPM_FIRST, k = 0; k < (unsigned)n; k++) { wins[k] = ws[k]; win_upm[k] = at; at += sizes[k]; }
+  {                                      /* (the scaled ones' LBM, 512 words each, after the layers' and their copies') */
+    unsigned int lbm = 2 * HVS6_LAYERS * 256;
+    for (k = 0; k < (unsigned)n; k++)
+      if (ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) { win_lbm[k] = lbm; lbm += 512; }
+  }
   nwins = n;
   pthread_mutex_unlock(&mx);
   return 0;

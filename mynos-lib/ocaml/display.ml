@@ -65,6 +65,7 @@ type _ request =
   | Layer_place : (int * int * int) * (int * int) -> unit request
   | Layer_drop : int -> unit request
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
+  | Layer_view : (int * int) * (int * int) -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -102,6 +103,7 @@ let layer_show_args =
   Wire.(pair (triple layer_f (field "buffer" int) (pair (field "ox" int) (field "oy" int)))
           (pair (pair (field "x" int) (field "y" int)) size_codec))
 let layer_place_args = Wire.(pair (triple layer_f (field "x" int) (field "y" int)) size_codec)
+let layer_view_args = Wire.(pair (pair layer_f (field "width" int)) (pair (field "height" int) (field "filter" int)))
 let animate_args =
   Wire.(pair (triple window_f layer_f (field "ms" int))
           (pair (pair (field "x" int) (field "y" int)) (pair (field "opacity" int) (field "flags" int))))
@@ -307,7 +309,10 @@ module Protocol = struct
         layer_f Wire.unit;
       request 44 "animate"
         "The window (layer 0: its content's place on the screen, as move's) or one of its layers (its place in the window) goes to x, y (flags 1) and to that opacity, 0 to 255 (flags 2), in ms milliseconds (0: at once), eased, drawn by the display without the program: a slide, a fade. Another of the same replaces it from where it is. Answered at once."
-        animate_args Wire.unit ]
+        animate_args Wire.unit;
+      request 45 "layer_view"
+        "The layer's view in its buffer, from its offset, width x height (0: its rectangle's size), scaled to its rectangle: filter 0 the nearest pixel (crisp: pixel art, an emulator's screen), 1 smooth. The display scales it where it can, else displayd does."
+        layer_view_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -360,6 +365,7 @@ module Protocol = struct
     | Layer_place (a, b) -> case 42; Wire.write w layer_place_args (a, b)
     | Layer_drop l -> case 43; Wire.write w layer_f l
     | Animate (a, b) -> case 44; Wire.write w animate_args (a, b)
+    | Layer_view (a, b) -> case 45; Wire.write w layer_view_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -410,6 +416,7 @@ module Protocol = struct
     | 42 -> let a, b = Wire.read r layer_place_args in Request (Layer_place (a, b))
     | 43 -> Request (Layer_drop (Wire.read r layer_f))
     | 44 -> let a, b = Wire.read r animate_args in Request (Animate (a, b))
+    | 45 -> let a, b = Wire.read r layer_view_args in Request (Layer_view (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -458,6 +465,7 @@ module Protocol = struct
     | Layer_place _ -> Wire.unit
     | Layer_drop _ -> Wire.unit
     | Animate _ -> Wire.unit
+    | Layer_view _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -558,6 +566,9 @@ let layer_show l k ~ox ~oy ?(x = 0) ?(y = 0) ?(w = 0) ?(h = 0) () =
 let layer_place l ~x ~y ~w ~h = call l.layer_window.display (Layer_place ((l.layer_id, x, y), (w, h)))
 
 let layer_drop l = call l.layer_window.display (Layer_drop l.layer_id)
+
+let layer_view ?(smooth = false) l ~w ~h =
+  call l.layer_window.display (Layer_view ((l.layer_id, w), (h, if smooth then 1 else 0)))
 
 let animate ?layer ?(ms = 0) ?pos ?opacity win =
   let x, y = Option.value pos ~default:(0, 0) in

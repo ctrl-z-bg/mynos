@@ -51,6 +51,9 @@ struct vl_window {
   int video;
   int opaque;                          /* its pixels' alpha byte ignored (a program's own pixels) */
   int alpha;                           /* its opacity as a whole, 0 to 255 (mynos-fvpy) */
+  /* its picture's size in memory when scaled to w x h (0: not scaled),
+     and how: 0 the nearest pixel, 1 smooth (mynos-irm1's scaled layers) */
+  int sw, sh, filter;
 };
 
 /* a backend's operations (see hvs6.h for their meaning) */

@@ -214,6 +214,26 @@ let () =
        Display.animate ~ms:300 ~pos:(cx + 40, cy) lw;
        Mynos.sleep 1.5;
        check "animate: the window slid 40 pixels in 300 ms" (first 0x00FFFF = (cx + 40, cy));
+       (* scaled layers (layer_view): a 10 x 10 picture shown 40 x 40,
+          its top half one colour, its bottom half another: the nearest
+          pixel, then smooth (a row's difference allowed: a controller's
+          own filter) *)
+       (match Display.layer ~recv ~count:1 lw ~x:110 ~y:50 ~w:40 ~h:40 ~bw:10 ~bh:10 with
+        | None -> check "layer_view: a layer made" false
+        | Some sl ->
+          let g = sl.Display.layer_buffers.(0) in
+          Gfx.fill g 0 0 10 5 0x112233;
+          Gfx.fill g 0 5 10 5 0x445566;
+          Display.layer_view sl ~w:10 ~h:10;
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
+          let a = look 0x112233 and b = look 0x445566 in
+          check (Printf.sprintf "layer_view: 10 x 10 shown 4 x, the nearest pixel (%d, %d of 800)" a b)
+            (abs (a - 800) <= 40 && abs (b - 800) <= 40);
+          Display.layer_view ~smooth:true sl ~w:10 ~h:10;
+          let a = look 0x112233 in
+          check (Printf.sprintf "layer_view: smooth, the two halves blended where they meet (%d pure)" a)
+            (a > 200 && a < 760);
+          Display.layer_drop sl);
        Display.layer_drop l;
        check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
   Display.destroy lw;

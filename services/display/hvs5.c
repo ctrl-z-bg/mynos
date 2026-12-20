@@ -445,6 +445,8 @@ static int hvs5_windows(const struct vl_window * ws, int n)
   unsigned int words = 0, k, lbm[HVS5_WINDOWS], lo = VL_LAYERS * LBM_SLOT, fl = 0, fend = 0;
   int scaled;
   if (n < 0 || n > HVS5_WINDOWS || !ready) return -1;
+  /* (a scaled layer: not yet, displayd scales it: mynos-sare) */
+  for (k = 0; k < (unsigned)n; k++) if (ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) return -1;
   scaled = !(fw[screen_at] & CTL0_UNITY);
   if (scaled) { fl = fw[screen_at + 9]; fend = fl + win_lbm_need(FW); }
   for (k = 0; k < (unsigned)n; k++) {
