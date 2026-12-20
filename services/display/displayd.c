@@ -2180,8 +2180,12 @@ static void eb_free(struct window * w)
 }
 
 /* shows not answered yet (their windows' show_ch), answered by
-   shows_thread once the controller shows them */
-static int shows_out;
+   shows_thread once the controller shows them. While the controller
+   shows nothing (the screen dark: the screensaver, a lid; or stalled: a
+   held show had to time out, until it shows a list again) shows are
+   answered at once: programs never wait on a screen nobody sees
+   (mynos-87u6) */
+static int shows_out, shows_stalled;
 static pthread_cond_t shows_wake = PTHREAD_COND_INITIALIZER;
 static void reply_unit(int ch);
 
@@ -2195,6 +2199,7 @@ static void shows_answer(int all)
     struct window * w = &win[i];
     if (!w->used || w->show_ch < 0) continue;
     if (all || (int)(now - w->show_seq) >= 0 || t >= w->show_until) {
+      if (!all) shows_stalled = (int)(now - w->show_seq) < 0;   /* (timed out: the controller stalled) */
       reply_unit(w->show_ch);
       w->show_ch = -1;
       shows_out--;
@@ -2204,6 +2209,7 @@ static void shows_answer(int all)
     struct dlayer * l = &lay[i];
     if (!l->used || l->show_ch < 0) continue;
     if (all || (int)(now - l->show_seq) >= 0 || t >= l->show_until) {
+      if (!all) shows_stalled = (int)(now - l->show_seq) < 0;
       reply_unit(l->show_ch);
       l->show_ch = -1;
       shows_out--;
@@ -2856,6 +2862,7 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
+  if (on && shows_out > 0) shows_answer(1);        /* (nobody waits on a dark screen) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
@@ -4789,7 +4796,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           cap = mynos_dmaAlloc(((W * H * 4 + 4095) / 4096) | MYNOS_DMA_UNCACHED, &cap_phys);
           cap_w = W; cap_h = H; cap_ms = -1000;
         }
-        if (cap && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        /* (dark: the controller composes nothing to write back) */
+        if (cap && !screen_dark && t - cap_ms >= 30) { cap_ok = vl_capture(cap_phys, W * 4) == 0; cap_ms = t; }
+        if (screen_dark) cap_ok = 0;
         if (nplanes) windows_fill(rect, x, y, fw, fh);
         if (!cap || !cap_ok) video_fill(rect, x, y, fw, fh);   /* (no writeback: converted here) */
         else
@@ -5247,7 +5256,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
       video_sync();                      /* (its content's element: this buffer) */
-      if (w->celem) {
+      if (shows_stalled) {               /* (shown again: no longer stalled?) */
+        unsigned int asked, now = vl_shown(&asked);
+        if (now == asked) shows_stalled = 0;
+      }
+      if (w->celem && !screen_dark && !shows_stalled) {
         /* the answer once the controller shows it: until then it reads
            the other one */
         unsigned int asked;
@@ -5377,7 +5390,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
         video_sync();
-        if (op == 41 && l->elem) {       /* (the answer once the controller shows it) */
+        if (op == 41 && l->elem && !screen_dark && !shows_stalled) {   /* (the answer once the controller shows it) */
           unsigned int asked;
           vl_shown(&asked);
           l->show_ch = ch; l->show_seq = asked; l->show_until = now_ms() + 100;
