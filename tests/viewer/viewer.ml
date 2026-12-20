@@ -148,7 +148,7 @@ let () =
      drawn in displayd's buffers, shown in turn; a layer over it, its
      buffer taller than its rectangle: shown, scrolled (its offset), moved;
      a layer of its pixels' alpha blended; a layer dropped *)
-  let recv = Display_buffers.recv_shared in
+  let recv = match !Display.shared_recv with Some r -> r | None -> failwith "this runtime has no caml_gfx_recv_shared" in
   let first_of sc c =
     let r = ref None in
     for y = h - 1 downto 0 do for x = w - 1 downto 0 do
