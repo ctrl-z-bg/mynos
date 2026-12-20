@@ -82,6 +82,19 @@ let kernels t =
         let u = Float.min 1. (Float.max 0. ((x -. t0) /. (0.6 -. t0))) in b *. (1. -. u *. u *. (3. -. 2. *. u))) in
     Some k, Some k
 
+(* the size the window opens at: the one chosen, or the largest under it
+   that fits the screen (its top bar 24, a title bar 22, the window's own
+   menu bar and status line [extra]; 2 at least); with a word for the
+   status line when it is smaller *)
+let fit ~width ~height ~extra size =
+  match Display.screen_size (Display.connect ()) with
+  | exception _ -> size, None
+  | sw, sh ->
+    let rec go s =
+      if s <= 2 || (width s <= sw - 8 && height s + extra <= sh - 24 - 22 - 8) then max 2 s else go (s - 1) in
+    let s = go size in
+    s, if s < size then Some (Printf.sprintf "%d x does not fit this screen: %d x" size s) else None
+
 (* ---- set in the status line ---- *)
 
 let items = [| "look"; "size"; "scanlines, brightness"; "scanlines, width"; "softness across"; "LCD grid" |]

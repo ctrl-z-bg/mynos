@@ -12,6 +12,15 @@ mynos:/home/user$ camlboy /home/user/roms/gb/game.gb
 Arrows: the cross; X: A; Z: B; Enter: Start; Space: Select; P pauses;
 M turns the sound off and on; Escape quits.
 
+**The menu bar and the picture.** Game Boy: pause, the sound, quit.
+Video: the picture's look, **Crisp**, **LCD** (a faint grid between the
+pixels, as the Game Boy's own screen) or Television (CRT); its size, 2, 3
+or 4 times (from the next start); Adjust... (F4), the looks' numbers in
+the status line (Up and Down a setting, Left and Right its value).
+Kept in `/home/user/.camlboy.video`; `camlboy --lcd GAME` starts with the
+LCD's look. Enlarged by the display (displayd's layers): this version
+needs MyNOS 2.0.1+1020 or later.
+
 **Sound.** The Game Boy's four channels (two squares, the wave, the
 noise) are emulated by MyNOS's `apu.ml` and played through the sound
 service, when there is a sound card (`run-demo.sh` gives one). Below 50

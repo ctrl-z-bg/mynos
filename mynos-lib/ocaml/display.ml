@@ -529,6 +529,8 @@ let connect () =
 
 let call = I.call
 
+let screen_size d = call d Info
+
 type window = { display : t; id : int; pixels : Gfx.t }
 
 (* A window of another machine's display (its name not "display": a

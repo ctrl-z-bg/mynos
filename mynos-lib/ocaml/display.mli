@@ -113,6 +113,10 @@ val connect : unit -> t
     screen; their pixels go by value, the tiles that changed at each
     {!damage}). *)
 
+val screen_size : t -> int * int
+(** The screen's width and height, in pixels (a window's largest size:
+    less the top bar and its title bar, 24 and 22). *)
+
 val call : t -> 'a request -> 'a
 
 type window = { display : t; id : int; pixels : Gfx.t }

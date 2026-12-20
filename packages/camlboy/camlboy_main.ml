@@ -33,7 +33,10 @@ let video =
   let v = Retro_video.load ~program:"camlboy" { (Retro_video.default Retro_video.Crisp) with Retro_video.size = 3 } in
   if Array.mem "--lcd" Sys.argv then begin v.Retro_video.look <- Retro_video.Lcd; v.size <- max 3 v.size end;
   v
-let scale = if !Display.shared_recv <> None then video.Retro_video.size else 3
+let scale, fit_note =
+  if !Display.shared_recv = None then 3, None
+  else Retro_video.fit ~width:(fun s -> gb_w * s) ~height:(fun s -> gb_h * s)
+      ~extra:(Gui.menu_bar_height + 24) video.Retro_video.size
 let bar = Gui.menu_bar_height
 let width = gb_w * scale and height = bar + gb_h * scale + 24
 
@@ -333,7 +336,8 @@ let () =
           while Queue.length chunks > 6 do ignore (Queue.pop chunks) done;
           Condition.signal ready) in
   let shown = ref (-1) in
-  let vsel = ref None and note = ref ("", 0.) and rs_hidden = ref false in
+  let vsel = ref None and rs_hidden = ref false in
+  let note = ref (match fit_note with Some w -> w, Mynos.uptime () +. 6. | None -> "", 0.) in
   let do_pause () =
     if !paused then paused := false else pause ();
     start := Mynos.uptime (); done_frames := 0; C.set_audio !gb (audio_on ()) in

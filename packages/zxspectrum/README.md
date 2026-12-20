@@ -55,6 +55,21 @@ F2 or Escape goes back to the game. A cheat that is on is held: poked
 again after each frame, so a counter it fills stays full. A poke into a
 128K's paged bank (above 0xBFFF) is left out.
 
+**The menu bar and the picture.** Machine: pause, the sound, the tape's
+speed, the pokes, quit (each with its key). Video: the picture's look,
+**Crisp** (the pixels as they are), **Television (CRT)** (scanlines: each
+line a beam with a darker gap under it, bright colours closing their gaps
+as on a tube, and a little softness across) or **LCD** (a faint grid
+between the pixels); its size, 2, 3 or 4 times (the window's, from the
+next start; a television's or an LCD's look needs 3 or more); and
+Adjust... (F4), the looks' numbers in the status line: Up and Down a
+setting (the scanlines' brightness and width, the softness across, the
+LCD's grid), Left and Right its value, seen at once on the game; F4 or
+Escape closes. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
+GAME` starts with the television's look. The picture is enlarged by the
+display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
+its display controller): this version needs MyNOS 2.0.1+1020 or later.
+
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
 hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7
 8, 0 to fire), which Zeta's games read too; its D-pad or its first stick,

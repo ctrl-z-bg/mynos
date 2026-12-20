@@ -13,7 +13,9 @@
 #
 # A spec (shell assignments) names: NAME, VERSION, DESCRIPTION, LICENSE;
 # CATEGORY, one of packages/categories's (mynos-944j: in the index only,
-# never in package.json, so that the archives stay as they were); LIBRARIES (graphics unix threads str num); SRC, the directory of the
+# never in package.json, so that the archives stay as they were); LIBRARIES (graphics unix threads str num); LAYERS=1,
+# displayd's buffers and layers linked where the primitives built against
+# have the runtime's capabilities (mynos-zkyj: not in package.json); SRC, the directory of the
 # sources, and SOURCES, in the order to compile them: its program,
 # NAME.byte (without SOURCES: a package of data); COMMANDS, if the
 # program is several commands: pkg makes each a script that runs the
@@ -100,7 +102,7 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 
 entries=
 for spec in packages/*/spec; do
-    NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA=
+    NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA= LAYERS=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
     SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
     . "./$spec"
@@ -188,9 +190,17 @@ for spec in packages/*/spec; do
         prims=$root/tools/primitives-1.0.txt
         [ "$PRIMITIVES" = 2.0 ] && prims=$root/tools/primitives-2.0.txt
         [ "$PRIMITIVES" = tree ] && prims=$root/mynos-runtime/primitives
+        # LAYERS=1 (a spec's, mynos-zkyj): displayd's buffers and layers
+        # (Display_buffers, through Caps: the runtime's capabilities),
+        # linked where the primitives built against have the capabilities
+        # (a release after 2.0, the tree's own); else as before, the
+        # program drawing its window itself. Not in package.json: a
+        # device's pkg optimize links what it knows
+        layers=
+        [ -n "$LAYERS" ] && grep -q caml_mynos_has_primitive "$prims" 2>/dev/null && layers="caps.cmo display_buffers.cmo"
         (cd "$d/src" &&
          ocamlc -use-prims "$prims" -I "$root/mynos-lib/ocaml" \
-             $incs -noautolink mynos.cma $cmas -o "../$p.byte" $srcs &&
+             $incs -noautolink mynos.cma $cmas $layers -o "../$p.byte" $srcs &&
          rm -f ./*.cm[io])
         pjson=${pjson:+$pjson,
 }"    {\"program\": \"$(json "$p").byte\", \"sources\": [$(jlist "$srcs")]}"

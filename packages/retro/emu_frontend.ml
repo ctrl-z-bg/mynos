@@ -456,7 +456,10 @@ module Make (M : MACHINE) = struct
        before); --crt, a television's for this run *)
     let video = Retro_video.load ~program:M.program (Retro_video.default Retro_video.Crisp) in
     if crt then begin video.Retro_video.look <- Retro_video.Crt; video.size <- max 3 video.size end;
-    let scale = if !Display.shared_recv <> None then video.Retro_video.size else 2 in
+    let scale, fit_note =
+      if !Display.shared_recv = None then 2, None
+      else Retro_video.fit ~width:(fun s -> M.width * M.x_scale * s / 2) ~height:(fun s -> M.height * s)
+          ~extra:(Gui.menu_bar_height + 24) video.Retro_video.size in
     let width = M.width * M.x_scale * scale / 2 and pic_h = M.height * scale in
     let vsel = ref None in                 (* (the settings open: the setting chosen) *)
     let screen = Gfx.create width pic_h in
@@ -588,7 +591,7 @@ module Make (M : MACHINE) = struct
       if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
       else muted := not !muted;
       audio () in
-    let note = ref ("", 0.) in            (* (a word in the status line, till then) *)
+    let note = ref (match fit_note with Some w -> w, Mynos.uptime () +. 6. | None -> "", 0.) in   (* (a word in the status line, till then) *)
     Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
