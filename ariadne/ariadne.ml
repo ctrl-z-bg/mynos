@@ -6948,9 +6948,17 @@ let window first =
                 | x :: xs, y :: ys -> (i = 1 || i = 12 || i = 14 || x == y) && go (i + 1) xs ys
                 | _ -> false) in
             List.length k = List.length key && go 0 k key in
-          let rec frame_in_group (items : Layout.item array) = Array.exists (fun (it : Layout.item) -> match it with
-              | Group { items; _ } -> Array.exists (fun (x : Layout.item) -> match x with Frame _ -> true | _ -> false) items
-                                      || frame_in_group items
+          (* a frame within a group that moves what it holds (a transform, a
+             translation: run_frames takes the frames' places as laid out);
+             one in a group that only cuts or fades it (rounded corners, a
+             clip, an opacity) is where it is laid out, its damage the
+             page's (mynos-9skz: Gmail's iframe in a rounded box made every
+             frame a whole painting, ~25 ms, up to 170 in 10 s idle) *)
+          let rec frame_in_group ?(moved = false) (items : Layout.item array) = Array.exists (fun (it : Layout.item) -> match it with
+              | Group { items; m; _ } ->
+                let moved = moved || not (m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. && m.(4) = 0. && m.(5) = 0.) in
+                frame_in_group ~moved items
+              | Frame _ -> moved
               | _ -> false) items in
           let clip_box (x, y, w, h) =
             let ax = max box_x x and ay = max box_y y and bx = min (box_x + box_w) (x + w) and by = min (box_y + box_h) (y + h) in
