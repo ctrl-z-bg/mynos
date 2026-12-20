@@ -75,11 +75,11 @@ let resolve f =
 
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
-  let headless = List.mem "--headless" args in
-  let rom = match List.filter (( <> ) "--headless") args with
+  let headless = List.mem "--headless" args and lcd = List.mem "--lcd" args in
+  let rom = match List.filter (fun a -> a <> "--headless" && a <> "--lcd") args with
     | r :: _ -> resolve r
     | [] ->
-      Printf.eprintf "usage: camlboy [--headless] ROM.gb (or a game of the package's: %s)\n"
+      Printf.eprintf "usage: camlboy [--headless] [--lcd] ROM.gb (or a game of the package's: %s)\n"
         (String.concat ", " (games ()));
       exit 2 in
   let rom_bytes = match Read_rom_file.f rom with
@@ -333,7 +333,7 @@ let () =
        let now = Mynos.uptime () in
        if layered && not !rs_tried then begin
          rs_tried := true;
-         rs := Retro_screen.create ui.Gui.window ~x:0 ~y:0 ~w:gb_w ~h:gb_h ~sx:scale ~sy:scale
+         rs := Retro_screen.create ~look:(if lcd then `Lcd else `Crisp) ui.Gui.window ~x:0 ~y:0 ~w:gb_w ~h:gb_h ~dw:(gb_w * scale) ~dh:(gb_h * scale)
        end;
        List.iter (function
            | "\027" -> raise Gui.Quit

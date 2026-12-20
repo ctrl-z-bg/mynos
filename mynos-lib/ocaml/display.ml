@@ -69,6 +69,7 @@ type _ request =
   | Layer_view : (int * int) * (int * int) -> unit request
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
   | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
+  | Layer_kernel : (int * int) * int list -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -107,6 +108,7 @@ let layer_show_args =
           (pair (pair (field "x" int) (field "y" int)) size_codec))
 let layer_place_args = Wire.(pair (triple layer_f (field "x" int) (field "y" int)) size_codec)
 let layer_view_args = Wire.(pair (pair layer_f (field "width" int)) (pair (field "height" int) (field "filter" int)))
+let layer_kernel_args = Wire.(pair (pair layer_f (field "axis" int)) (field "weights" (list int)))
 let kf_start = Wire.(pair (triple (field "x" int) (field "y" int) (field "opacity" int)) (field "flags" int))
 let kf_segment =
   Wire.(pair (triple (field "ms" int) (field "x" int) (field "y" int))
@@ -338,7 +340,10 @@ module Protocol = struct
         keyframes_args Wire.unit;
       request 47 "present"
         "A frame of the window at once: its layers' entries (kind 0: shows that buffer from (ox, oy), the rectangle what changed in it; kind 1: placed at x, y, width x height, 0 wide or high hidden) and, show 0 or more, the window's own buffer shown (the rectangle what changed; 0 wide or high: all of it). Applied together, the display's list written once: the answer once the display shows them (as show's and layer_show's). At most 32 entries."
-        present_args Wire.unit ]
+        present_args Wire.unit;
+      request 48 "layer_kernel"
+        "The layer's scaling filter along an axis (0 across, 1 down), in place of layer_view's: a symmetric kernel, 16 weights in 1/256ths, its values at 0, 1/8, 2/8 ... 15/8 of a source pixel from its centre (0 from 2 on). They need not add up to 256: a kernel narrower than a pixel leaves darker gaps between the pixels (an old screen's scanlines). layer_view sets both axes back to its filter. The display scales with it where it can, else displayd does."
+        layer_kernel_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -394,6 +399,7 @@ module Protocol = struct
     | Layer_view (a, b) -> case 45; Wire.write w layer_view_args (a, b)
     | Keyframes (a, b) -> case 46; Wire.write w keyframes_args (a, b)
     | Present (a, b) -> case 47; Wire.write w present_args (a, b)
+    | Layer_kernel (a, b) -> case 48; Wire.write w layer_kernel_args (a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -447,6 +453,7 @@ module Protocol = struct
     | 45 -> let a, b = Wire.read r layer_view_args in Request (Layer_view (a, b))
     | 46 -> let a, b = Wire.read r keyframes_args in Request (Keyframes (a, b))
     | 47 -> let a, b = Wire.read r present_args in Request (Present (a, b))
+    | 48 -> let a, b = Wire.read r layer_kernel_args in Request (Layer_kernel (a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -498,6 +505,7 @@ module Protocol = struct
     | Layer_view _ -> Wire.unit
     | Keyframes _ -> Wire.unit
     | Present _ -> Wire.unit
+    | Layer_kernel _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -628,6 +636,13 @@ let present ?show win entries =
     | Some (k, r) -> k, Option.value r ~default:(0, 0, 0, 0)
     | None -> -1, (0, 0, 0, 0) in
   call win.display (Present ((win.id, k, (x, y, (w, h))), List.map ent entries))
+
+let kernel f = Array.init 16 (fun i -> int_of_float (Float.round (256. *. f (float i /. 8.))))
+
+let layer_kernel l ~axis weights =
+  if Array.length weights <> 16 then invalid_arg "Display.layer_kernel: 16 weights";
+  call l.layer_window.display
+    (Layer_kernel ((l.layer_id, (match axis with `Across -> 0 | `Down -> 1)), Array.to_list weights))
 
 type timing = Linear | Cubic_bezier of float * float * float * float
             | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out

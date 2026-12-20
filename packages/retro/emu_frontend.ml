@@ -440,7 +440,7 @@ module Make (M : MACHINE) = struct
 
   (* ---- in a window ---- *)
 
-  let windowed ?record file =
+  let windowed ?record ?(crt = false) file =
     let st = make file in
     (* --record FILE: the keys held from the window, each time they
        change, as "FRAME:KEY+KEY" (the frame the machine first sees
@@ -451,8 +451,11 @@ module Make (M : MACHINE) = struct
         rec_last := keys;
         recorded := (M.frame st.m + 1, String.concat "+" (List.map M.key_name keys)) :: !recorded
       end in
-    let scale = 2 in
-    let width = M.width * M.x_scale and pic_h = M.height * scale in
+    (* (--crt, where the system has layers: 3 times down, scanlines need
+       it; 1.5 times as wide, the same shape, mynos-zkyj) *)
+    let crt = crt && !Display.shared_recv <> None in
+    let scale = if crt then 3 else 2 in
+    let width = if crt then M.width * M.x_scale * 3 / 2 else M.width * M.x_scale and pic_h = M.height * scale in
     let screen = Gfx.create width pic_h in
     let row = Gfx.create width 1 in
     (* the machine's keys down, each with the frames it must still stay
@@ -583,7 +586,7 @@ module Make (M : MACHINE) = struct
          let now = Mynos.uptime () in
          if layered && not !rs_tried then begin
            rs_tried := true;
-           rs := Retro_screen.create ui.Gui.window ~x:0 ~y:0 ~w:M.width ~h:M.height ~sx:M.x_scale ~sy:scale
+           rs := Retro_screen.create ~look:(if crt then `Crt else `Crisp) ui.Gui.window ~x:0 ~y:0 ~w:M.width ~h:M.height ~dw:width ~dh:pic_h
          end;
          List.iter (fun k ->
              match !menu, k with
@@ -696,6 +699,8 @@ module Make (M : MACHINE) = struct
     exit 0
 
   let main ?(args = List.tl (Array.to_list Sys.argv)) () =
+    let crt = List.mem "--crt" args and args = List.filter (( <> ) "--crt") args in
+    let windowed ?record f = windowed ?record ~crt f in
     match args with
     | "--headless" :: rest -> headless (match rest with f :: _ -> Some f | [] -> None)
     | "--bench" :: n :: rest ->
