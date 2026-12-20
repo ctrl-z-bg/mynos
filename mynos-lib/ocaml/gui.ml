@@ -520,6 +520,9 @@ let settled = ref true
 let unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref = ref None
 (* (a check: the rows a frame's promise left out that did change, told) *)
 let promise_check : (int -> int -> unit) option ref = ref None
+(* each frame's start and end (its showing included), and whether it had
+   the wheel: a program's measure of its frames *)
+let frame_hook : (bool -> float -> float -> unit) option ref = ref None
 
 (* a window drawn in a buffer of its own (run ~back:true): each frame
    copied to the window's pixels, which displayd shows, under this lock,
@@ -737,6 +740,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
     if clear then Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
     ui.pointer <- Display.Arrow;
+    let wheeled = ui.wheel <> 0 and tf0 = Mynos.uptime () in
     match frame ui state with
     | exception Quit -> destroy ()
     | state when !closing && ask_close () -> destroy ()
@@ -759,6 +763,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
           | None -> if back then present ui.window ui.g last else (Display.damage ui.window; true)) with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | shown ->
+      (match !frame_hook with Some f -> f wheeled tf0 (Mynos.uptime ()) | None -> ());
       (* a frame that showed nothing new, nothing stirred since the last,
          the program settled: the next tick twice as far (a page read on
          a Pi: ten frames a second, 6 ms each, for nothing) *)

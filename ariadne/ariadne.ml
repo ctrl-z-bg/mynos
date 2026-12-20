@@ -3736,6 +3736,14 @@ let layers_probed = ref false
 (* ARIADNE_PROMISE_CHECK: the frames whose promise to Gui (the page's box
    unchanged but in its parts) was broken, logged (the scroll seam on a Pi) *)
 let promise_note = ref ""
+(* ARIADNE_FRAME_TIMES: each frame that had the wheel, its time to the
+   screen, logged with how the page's box was drawn (mynos-b9xa.6) *)
+let frame_way = ref "window"
+let () =
+  if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None then
+    Gui.frame_hook := Some (fun wheeled t0 t1 ->
+        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s)\n" ((t1 -. t0) *. 1000.) !frame_way);
+        frame_way := "window")
 let () =
   if Sys.getenv_opt "ARIADNE_PROMISE_CHECK" <> None then
     Gui.promise_check := Some (fun y n -> Mynos.log (Printf.sprintf "ariadne: promise broken: rows %d+%d (%s)\n" y n !promise_note))
@@ -7036,6 +7044,8 @@ let window first =
                     end;
                     if not (Wlayer.show p.pl k ~ox:0 ~oy:0 ()) then shown := false;
                     p.pk <- k) !pin_layers pins;
+              frame_way := (if unchanged && fits b.bbase then "band: the offset" else match damage with
+                  | Some [] -> "band: nothing" | Some _ -> "band: rectangles" | None -> "band: whole");
               if debug then
                 trace "band: py %d base %d rows %d; %s; pins %d; shown %b" py b.bbase b.bbh
                   (if unchanged && fits b.bbase then "the offset" else match damage with
