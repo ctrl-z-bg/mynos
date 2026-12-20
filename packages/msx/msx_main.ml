@@ -142,6 +142,7 @@ module Machine (P : sig val msx2 : bool end) = struct
   let set_instant _ _ = ()
   let interfaces _ = []
   let set_interface _ _ _ = ()
+  let interface_notice _ _ = []
   let drives _ = []
   let drive_status _ _ = None
   let drive_insert _ _ _ = failwith "no drives on the MSX here"

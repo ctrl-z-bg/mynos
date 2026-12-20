@@ -84,6 +84,7 @@ module type MACHINE = sig
 
   val interfaces : t -> (string * bool) list
   val set_interface : t -> int -> bool -> unit
+  val interface_notice : t -> int -> string list
   (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
       their names, attached; interface n attached or taken off (the
       machine started again) *)
@@ -659,7 +660,28 @@ module Make (M : MACHINE) = struct
       let rec go n = let f = Filename.concat dir (Printf.sprintf "%s-%d%s" !last_file n ext) in
         if Sys.file_exists f then go (n + 1) else f in
       go 1 in
-    let open_file path =
+    (* a notice over the picture till a key or a click: what the user must
+       know about an interface just attached (the DivIDE's firmware) *)
+    let notice = ref None in
+    let noticing f =
+      let before = List.map snd (M.interfaces st.m) in
+      f ();
+      List.iteri (fun n (_, on) ->
+          if on && not (List.nth_opt before n = Some true) then
+            match M.interface_notice st.m n with [] -> () | l -> notice := Some l)
+        (M.interfaces st.m) in
+    (* (an interface attached by the file on the command line: told too) *)
+    List.iteri (fun n (_, on) ->
+        if on then match M.interface_notice st.m n with [] -> () | l -> notice := Some l)
+      (M.interfaces st.m);
+    let draw_notice (g : Gfx.t) lines =
+      let lh = 18 in
+      let w = width - 40 and h = (List.length lines + 2) * lh + 14 in
+      let x0 = 20 and y0 = Gui.menu_bar_height + max 4 ((pic_h - h) / 2) in
+      Gfx.fill g x0 y0 w h 0x1E2226;
+      List.iteri (fun k l -> ignore (Gfx.text g (x0 + 10) (y0 + 8 + k * lh) l 0xECEFF1)) lines;
+      ignore (Gfx.text g (x0 + 10) (y0 + 8 + (List.length lines + 1) * lh) "Any key or a click closes this." 0xB0BEC5) in
+    let open_file path = noticing @@ fun () ->
       match M.load st.m path with
       | what ->
         st.loaded <- what; st.cheats <- read_pok path;
@@ -708,7 +730,7 @@ module Make (M : MACHINE) = struct
             ("-", ignore)
             :: List.mapi (fun n (name, on) ->
                 mark on name, (fun () ->
-                    M.set_interface st.m n (not on);
+                    noticing (fun () -> M.set_interface st.m n (not on));
                     say (Printf.sprintf "%s %s: the machine started again" name (if on then "off" else "on")))) l)
       @ List.concat (List.mapi (fun n d ->
           match M.drive_status st.m n with
@@ -739,7 +761,9 @@ module Make (M : MACHINE) = struct
          end;
          (* (a menu of the bar open: the keys are its) *)
          let bar_open = Gui.menu_bar_open 1 || !picking in
-         if not bar_open then
+         let noticed = !notice <> None in
+         if noticed && (ui.Gui.keys <> [] || ui.Gui.clicked) then notice := None;
+         if not bar_open && not noticed then
          List.iter (fun k ->
              match !vsel, !menu, k with
              | Some r, _, _ ->
@@ -761,7 +785,7 @@ module Make (M : MACHINE) = struct
              | None, _ -> ()) ui.Gui.keys;
          (* (the poke screen open: the machine's keys let go) *)
          let now_down =
-           if !menu <> None || !vsel <> None || bar_open then []
+           if !menu <> None || !vsel <> None || bar_open || !notice <> None then []
            else List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
          record_keys now_down;
          List.iter (fun k ->
@@ -817,7 +841,7 @@ module Make (M : MACHINE) = struct
          end;
          (match !rs with
           | Some t ->
-            let want_hidden = !menu <> None || !picking || (bar_open && not !Gui.menus_over_layers) in
+            let want_hidden = !menu <> None || !picking || !notice <> None || (bar_open && not !Gui.menus_over_layers) in
             if want_hidden <> !rs_hidden then begin
               rs_hidden := want_hidden;
               Retro_screen.hide t want_hidden;
@@ -829,6 +853,7 @@ module Make (M : MACHINE) = struct
           | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 bar width pic_h 0       (* (under the layer) *)
           | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 bar width pic_h);
          Option.iter (draw_menu ui.Gui.g) !menu;
+         Option.iter (draw_notice ui.Gui.g) !notice;
          Gfx.fill ui.Gui.g 0 (bar + pic_h) width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (bar + pic_h + 4)
                    (match !vsel with

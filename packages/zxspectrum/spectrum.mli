@@ -7,14 +7,18 @@
 
 type t
 
-val create : ?if1:string -> ?divide:string -> rom:string -> t
+val create : ?if1:string -> ?divide:(unit -> string) -> rom:string -> t
 (** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1);
     [~if1] an Interface 1's ROM (8 KB): the Interface and its Microdrives
-    there to be put on; [~divide] a DivIDE's firmware (8 KB: ESXDOS; ""
-    none, the DivIDE then never mapping itself). *)
+    there to be put on; [~divide] the DivIDE's firmware (8 KB: ESXDOS; ""
+    none, the DivIDE then never mapping itself), looked for each time the
+    DivIDE is attached. *)
 
 val interfaces : t -> (string * bool) list
 val set_interface : t -> int -> bool -> unit
+val interface_notice : t -> int -> string list
+(** What to tell the user when interface n is attached (the DivIDE
+    without its firmware: where to put it); [] nothing. *)
 (** The interfaces to attach, their names and whether attached: the
     Interface 1 (if its ROM was given), the DivIDE; one attached or taken
     off, the machine started again. Off at first: the Interface 1's ROM

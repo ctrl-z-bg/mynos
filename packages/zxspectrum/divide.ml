@@ -38,7 +38,7 @@ type disk = {
 }
 
 type t = {
-  firmware : string;                    (* 8 KB; "" none *)
+  mutable firmware : string;            (* 8 KB; "" none (looked for again at each attaching) *)
   ram : Bytes.t;                        (* 32 KB, four banks *)
   mutable control : int;
   mutable mapram : bool;

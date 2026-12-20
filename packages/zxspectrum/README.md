@@ -83,7 +83,8 @@ master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
 8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
 ESXDOS's own folders (BIN, SYS) on its FAT, as on the real thing, and
 from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
-Without the firmware the DivIDE is still there for a program that drives
+The emulator says so when you attach the DivIDE without it; the
+firmware is looked for each time the DivIDE is attached. Without the firmware the DivIDE is still there for a program that drives
 it itself, but it never maps itself in. Changes go straight to the
 image's file; disks are kept in `/home/user/roms/zx/disks`. Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
