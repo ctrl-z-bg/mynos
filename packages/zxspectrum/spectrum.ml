@@ -72,6 +72,8 @@ type t = {
   mutable ear_out : int;                (* bit 4 last written: EAR read back *)
   mutable tape : Tape.t option;
   mutable instant : bool;               (* the ROM's loads at once (Tape.trap's); else every block a signal *)
+  if1 : If1.t option;                   (* an Interface 1 and its Microdrives (mynos-sae0) *)
+  mutable if1_on : bool;                (* attached: its ROM paged, its ports answered *)
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
   dbg : Buffer.t;                       (* port 0x2F's text since debug_output *)
@@ -123,7 +125,7 @@ let page t v =
       t.paged <- bank;
       t.alias := (match bank with 5 -> 0x4000 | 2 -> 0x8000 | _ -> 0)
     end;
-    if (v lxor t.port_7ffd) land 0x10 <> 0 then
+    if (v lxor t.port_7ffd) land 0x10 <> 0 && not (match t.if1 with Some i -> i.If1.active | None -> false) then
       Bytes.blit_string t.roms.((v lsr 4) land 1) 0 t.mem 0 16384;
     t.port_7ffd <- v land 0x3F
   end
@@ -162,6 +164,11 @@ let make_bus t_ref alias mem =
            | Some tp when Tape.playing tp -> if Tape.level tp then 0x40 else 0   (* EAR: the tape's signal *)
            | _ -> if t.ear_out <> 0 then 0x40 else 0)
     else if port land 0xFF = 0x1F then t.kempston
+    else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
+      (match t.if1, port land 0xFF with
+       | Some i, 0xE7 -> If1.data_in i
+       | Some i, 0xEF -> If1.status i
+       | _ -> 0xFF)
     else
       (* the floating bus: the IN's read, ~8 T-states into it *)
       let mem, base = shown t in
@@ -176,6 +183,11 @@ let make_bus t_ref alias mem =
       Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
     end
     else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF))
+    else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
+      (match t.if1, port land 0xFF with
+       | Some i, 0xE7 -> If1.data_out i v
+       | Some i, 0xEF -> If1.control i v
+       | _ -> ())
     else if t.m128 && port land 0x8003 = 0x0001 then page t v
     else if t.m128 && port land 0xC003 = 0xC001 then Ay8910.select t.ay v
     else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:t.ft v in
@@ -196,7 +208,7 @@ let font_of rom =
   Hashtbl.replace h (String.make 8 '\000') " ";
   h
 
-let create ~rom =
+let create ?if1 ~rom =
   let m128 = String.length rom = 32768 in
   if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
   let roms = if m128 then [| String.sub rom 0 16384; String.sub rom 16384 16384 |] else [| rom |] in
@@ -208,13 +220,25 @@ let create ~rom =
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
             kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
-            tape = None; instant = true; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
+            tape = None; instant = true; if1 = Option.map If1.create if1; if1_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
             port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   t
+
+(* the Interface 1's ROM in (its 8 KB twice over 0x0000-0x3FFF) or out
+   (the machine's own back) *)
+let if1_page t on =
+  match t.if1 with
+  | Some i when i.If1.active <> on ->
+    i.If1.active <- on;
+    if on then begin
+      Bytes.blit_string i.If1.rom 0 t.mem 0 8192; Bytes.blit_string i.If1.rom 0 t.mem 8192 8192
+    end else
+      Bytes.blit_string t.roms.(if t.m128 then (t.port_7ffd lsr 4) land 1 else 0) 0 t.mem 0 16384
+  | _ -> ()
 
 let reset t =
   Bytes.fill t.mem 0x4000 0xC000 '\000';
@@ -229,6 +253,7 @@ let reset t =
   Z80.set_bus t.z t.direct;
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
+  if1_page t false;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
   Keyboard.clear t.kq;
   Ula.invalidate t.ula
@@ -367,12 +392,19 @@ let one t =
     (match t.recording with Some r when r.rfetched > 0 -> rec_frame r | _ -> ())
   end else begin
     (match t.rzx with Some p when p.active && not t.int_taken -> t.int_taken <- true | _ -> ());
-    match t.tape with
-   | Some tape when Z80.get z Z80.PC = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) ->
-     if Tape.trap ~instant:t.instant tape z t.direct.Z80.write
-     then t.ft <- t.ft + 10
-     else t.ft <- t.ft + Z80.step z
-   | _ -> t.ft <- t.ft + Z80.step z
+    (* the Interface 1's ROM: in at a fetch from 0x0008 or 0x1708 (the
+       48 BASIC's ROM in), out after the instruction at 0x0700 *)
+    let pc = Z80.get z Z80.PC in
+    let if1_in = match t.if1 with Some i -> i.If1.active | None -> false in
+    if t.if1_on && (not if1_in) && (pc = 0x0008 || pc = 0x1708) && (not t.m128 || t.port_7ffd land 0x10 <> 0) then
+      if1_page t true;
+    (match t.tape with
+     | Some tape when pc = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) && not if1_in ->
+       if Tape.trap ~instant:t.instant tape z t.direct.Z80.write
+       then t.ft <- t.ft + 10
+       else t.ft <- t.ft + Z80.step z
+     | _ -> t.ft <- t.ft + Z80.step z);
+    if pc = 0x0700 && (match t.if1 with Some i -> i.If1.active | None -> false) then if1_page t false
   end;
   (* the tape on, as long (its signal read by the next IN) *)
   match t.tape with Some tp -> Tape.advance tp (t.ft - ft0) | None -> ()
@@ -553,7 +585,36 @@ and load_file_data t name ext data =
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
-let load t file = load_data t (Filename.basename file) (ext file) (read_file file)
+let if1_available t = t.if1 <> None
+let if1_on t = t.if1_on
+let set_if1 t on =
+  if t.if1 <> None && on <> t.if1_on then begin
+    if not on then Option.iter If1.save_all t.if1;
+    t.if1_on <- on; reset t
+  end
+
+let load t file =
+  match ext file, t.if1 with
+  | ".mdr", Some i ->
+    (* a Microdrive cartridge: in drive 1, written back to its file; the
+       Interface 1 attached for it *)
+    if not t.if1_on then set_if1 t true;
+    If1.insert i 0 ~file (read_file file);
+    Printf.sprintf "Microdrive 1: %s" (Filename.basename file)
+  | ".mdr", None -> failwith "mdr: no Interface 1 (its ROM, if1-2.rom, not found)"
+  | _ -> load_data t (Filename.basename file) (ext file) (read_file file)
+
+(* the Microdrives (the Media menu, mynos-sae0): how many (8 with an
+   Interface 1), drive n's cartridge (its file's name, write protected),
+   one put in from a file, a new one (unformatted, kept in [file]), one
+   taken out; their changes written back *)
+let drives t = match t.if1 with Some _ when t.if1_on -> 8 | _ -> 0
+let drive_status t n = match t.if1 with Some i -> If1.status_of i n | None -> None
+let drive_insert t n file =
+  match t.if1 with Some i -> If1.insert i n ~file (read_file file) | None -> failwith "no Interface 1"
+let drive_new t n file = match t.if1 with Some i -> If1.blank i n ~file | None -> failwith "no Interface 1"
+let drive_eject t n = Option.iter (fun i -> If1.eject i n) t.if1
+let save_drives t = Option.iter If1.save_all t.if1
 
 (* the recording playing or played: how far, how well *)
 let rzx_report t =

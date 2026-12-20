@@ -68,7 +68,7 @@ module Machine (P : sig val m128 : bool end) = struct
   let width = Ula.width
   let height = Ula.height
   let x_scale = 2
-  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna" ]
+  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna"; ".mdr" ]
 
   let create () =
     let names = if P.m128 then [ "128-0.rom"; "128-1.rom" ] else [ "48.rom" ] in
@@ -77,7 +77,10 @@ module Machine (P : sig val m128 : bool end) = struct
         if not (Sys.file_exists f) then
           failwith ("no ROM: " ^ n ^ " is not in /usr/local/pkg/zxspectrum (pkg install zxspectrum)");
         read_file f) names in
-    Spectrum.create ~rom:(String.concat "" roms)
+    (* the Interface 1's ROM, with the package (mynos-sae0): its Microdrives
+       there to be put on (the Media menu) *)
+    let if1 = let f = rom_path "if1-2.rom" in if Sys.file_exists f then Some (read_file f) else None in
+    Spectrum.create ?if1 ~rom:(String.concat "" roms)
 
   let machine _ = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum 48K"
   let rom_name _ = if P.m128 then "Sinclair 128K (Amstrad)" else "Sinclair 48K BASIC (Amstrad)"
@@ -127,6 +130,15 @@ module Machine (P : sig val m128 : bool end) = struct
   let tape = Spectrum.tape_control
   let tape_status = Spectrum.tape_status
   let set_instant = Spectrum.set_instant
+  let interface = Spectrum.if1_available
+  let interface_on = Spectrum.if1_on
+  let set_interface = Spectrum.set_if1
+  let drives = Spectrum.drives
+  let drive_status = Spectrum.drive_status
+  let drive_insert = Spectrum.drive_insert
+  let drive_new = Spectrum.drive_new
+  let drive_eject = Spectrum.drive_eject
+  let flush = Spectrum.save_drives
 end
 
 module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))

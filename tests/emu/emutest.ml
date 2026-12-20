@@ -80,5 +80,27 @@ let () =
   ignore (C.call c (E.Frames 2));
   ok "save_state, load_state: the 4 back" (has (C.call c E.Screen_text) "0 OK, 0:1");
   C.call c E.Resume;
+  (* the Interface 1 and a Microdrive (mynos-sae0): a blank cartridge made
+     here (254 sectors of zeros, not protected), loaded (the Interface on,
+     the machine started again); FORMAT "m";1;"t"; 10 PRINT "mdr ok";
+     SAVE *"m";1;"p"; NEW; LOAD *"m";1;"p"; RUN: its words on the
+     screen, the cartridge written back to its file *)
+  let mdr = "/tmp/emutest.mdr" in
+  Out_channel.with_open_bin mdr (fun oc -> output_string oc (String.make (254 * 543 + 1) '\000'));
+  let what = C.call c (E.Load mdr) in
+  ok ("load a blank .mdr: " ^ what) (has what "Microdrive 1");
+  ignore (ready 60);
+  let typed keys frames =
+    C.call c (E.Keys keys); ignore (C.call c (E.Frames frames)); C.call c E.Resume in
+  typed "CS+SS 0 SS+P M SS+P SS+O 1 SS+O SS+P T SS+P ENTER" 3000;     (* FORMAT "m";1;"t" *)
+  ok "FORMAT \"m\";1;\"t\": 0 OK" (has (C.call c E.Screen_text) "0 OK");
+  typed "1 0 P SS+P M D R SPACE O K SS+P ENTER" 5;                      (* 10 PRINT "mdr ok" *)
+  typed "S SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 1500;       (* SAVE *"m";1;"p" *)
+  typed "A ENTER" 10;                                                   (* NEW *)
+  typed "J SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 1500;       (* LOAD *"m";1;"p" *)
+  typed "R ENTER" 20;                                                   (* RUN *)
+  ok "SAVE *, NEW, LOAD *, RUN: the program back" (has (C.call c E.Screen_text) "mdr ok");
+  let written = In_channel.with_open_bin mdr In_channel.input_all in
+  ok "the cartridge written back to its file" (String.exists (( <> ) '\000') written);
   print_endline (if !all then "emu: all checks passed" else "emu: some checks FAILED");
   exit (if !all then 0 else 1)

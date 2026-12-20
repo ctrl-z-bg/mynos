@@ -140,6 +140,15 @@ module Machine (P : sig val msx2 : bool end) = struct
   let tape t a = Msx.tape_control t.m a
   let tape_status t = Msx.tape_status t.m
   let set_instant _ _ = ()
+  let interface _ = false
+  let interface_on _ = false
+  let set_interface _ _ = ()
+  let drives _ = 0
+  let drive_status _ _ = None
+  let drive_insert _ _ _ = failwith "no drives on the MSX here"
+  let drive_new _ _ _ = failwith "no drives on the MSX here"
+  let drive_eject _ _ = ()
+  let flush _ = ()
 end
 
 module F1 = Emu_frontend.Make (Machine (struct let msx2 = false end))

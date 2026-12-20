@@ -7,8 +7,16 @@
 
 type t
 
-val create : rom:string -> t
-(** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1). *)
+val create : ?if1:string -> rom:string -> t
+(** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1);
+    [~if1] an Interface 1's ROM (8 KB): the Interface and its Microdrives
+    there to be put on ({!set_if1}). *)
+
+val if1_available : t -> bool
+val if1_on : t -> bool
+val set_if1 : t -> bool -> unit
+(** The Interface 1 attached or taken off (off at first, as many games
+    want: its ROM takes every RST 8); the machine started again. *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t
@@ -129,6 +137,17 @@ val tape_playing : t -> bool
 val tape_control : t -> [ `Play | `Stop | `Rewind ] -> unit
 val tape_status : t -> (int * int * bool) option
 (** The tape in it: its block (from 1), of how many, playing. *)
+
+val drives : t -> int
+val drive_status : t -> int -> (string * bool) option
+val drive_insert : t -> int -> string -> unit
+val drive_new : t -> int -> string -> unit
+val drive_eject : t -> int -> unit
+val save_drives : t -> unit
+(** The Microdrives, with an Interface 1 (mynos-sae0): 8, else 0; drive
+    n's (0-7) cartridge (its file's name, write protected); a .mdr put in
+    (written back to it), a new unformatted one (kept in that file), one
+    taken out; the changes written back. *)
 
 val set_instant : t -> bool -> unit
 (** Its blocks in the ROM's own timing loaded at once (true, the default),

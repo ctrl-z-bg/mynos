@@ -64,7 +64,18 @@ speed, **instant** (the ROM's loads at once, other loaders flat out),
 true pace: the border's stripes, the sound), F3 going round them; Save
 state (a .z80 in `/home/user/roms/zx/states`, named after the game),
 Load state...; Record (RZX) and Stop recording (in
-`/home/user/roms/zx/recordings`), Play recording...; Reset. Video: the picture's look,
+`/home/user/roms/zx/recordings`), Play recording...; Reset.
+
+**The Interface 1 and its Microdrives.** Media, Interface 1 (Microdrives)
+attaches it (off at first: its ROM takes every RST 8, which some games
+do not expect; the machine starts again); opening a cartridge (.mdr,
+the format of Fuse and Spectaculator) attaches it too. Microdrive 1 and
+2: a cartridge inserted (its changes written back to its file when the
+drive stops and on quitting), a new one (blank: `FORMAT "m";1;"name"`
+from BASIC; kept in `/home/user/roms/zx/microdrives`), ejected. Then
+BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
+Interface 1's ROM (version 2) comes with the package, as Fuse ships it
+(ROM-LICENSE). Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
 **Television: glowing scanlines** (the same, bright lines glowing over

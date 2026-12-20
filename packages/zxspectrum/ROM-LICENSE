@@ -6,6 +6,12 @@ b4d2692115a9f2924df92a3cbfb358fb; its 48 BASIC, MD5
 from FUSE's repository, roms/); as FUSE (the Free Unix Spectrum Emulator)
 distributes them.
 
+if1-2.rom: the ROM of the ZX Interface 1, its second version (8192 bytes,
+MD5 31b704ae925305e74f50699271fddd9a, SHA-1 5cfb6bca4177c45fefd571734576b55e3a127c08, CRC
+bb66dd1e as MAME lists it), copyright 1983 Sinclair Research Ltd; taken
+on 2026-12-20 from Debian's spectrum-roms 20081224-5 (FUSE's ROMs), as
+FUSE distributes it.
+
 Amstrad have kindly given their permission for the redistribution of their
 copyrighted material but retain that copyright.
 

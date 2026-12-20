@@ -849,7 +849,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     sleep 1
     tools/type-keys.py "$tmp/mon-emu" '/home/user/zx/emutest.byte\n'
     i=0
-    while [ $i -lt 120 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
+    while [ $i -lt 300 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     sleep 1        # (the prompt back: typed sooner, the next line lost its first keys)
@@ -3799,6 +3799,10 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu: keys: P 2 SS+K 2 ENTER, then 4 on the screen               ok"
     expect "emu: break 02BF, frames 5: hit there                            ok"
     expect "emu: watch write 5C78, wait: hit                                ok"
+    expect "emu: load a blank .mdr: Microdrive 1: emutest.mdr               ok"
+    expect "emu: FORMAT \"m\";1;\"t\": 0 OK                                     ok"
+    expect "emu: SAVE *, NEW, LOAD *, RUN: the program back                 ok"
+    expect "emu: the cartridge written back to its file                     ok"
     expect "emu: all checks passed"
     expect "emu-gb: break 0040, frames 10: the VBlank interrupt        ok"
     expect "emu-gb: all checks passed"

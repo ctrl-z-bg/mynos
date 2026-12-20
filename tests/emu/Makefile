@@ -54,7 +54,7 @@ emutest_msx.byte: emutest_msx.ml ../../packages/retro/emu_proto.mli ../../packag
 	rm -rf em
 
 emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte msx.byte emutest_msx.byte \
-  ../../packages/zxspectrum/48.rom ../../third_party/glazx/glazx48.tap \
+  ../../packages/zxspectrum/48.rom ../../packages/zxspectrum/if1-2.rom ../../third_party/glazx/glazx48.tap \
   ../../third_party/tobutobugirl/tobutobugirl.gb ../../third_party/cbios/cbios_main_msx1.rom \
   ../../third_party/cbios/cbios_logo_msx1.rom ../../third_party/westen/westen.rom \
   ../../third_party/cbios/cbios_main_msx2.rom ../../third_party/cbios/cbios_logo_msx2.rom \
@@ -63,7 +63,7 @@ emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte msx.byte emut
 	mkfs.fat -C -F 32 $@ 65536 >/dev/null
 	../../tools/disk-folders.sh $@
 	mmd -i $@ ::/home/user/zx ::/home/user/zx/games
-	mcopy -i $@ zxspectrum.byte emutest.byte ../../packages/zxspectrum/48.rom ::/home/user/zx/
+	mcopy -i $@ zxspectrum.byte emutest.byte ../../packages/zxspectrum/48.rom ../../packages/zxspectrum/if1-2.rom ::/home/user/zx/
 	mcopy -i $@ ../../third_party/glazx/glazx48.tap ::/home/user/zx/games/glazx.tap
 	mmd -i $@ ::/home/user/gb ::/home/user/gb/games
 	mcopy -i $@ camlboy.byte emutest_gb.byte ::/home/user/gb/

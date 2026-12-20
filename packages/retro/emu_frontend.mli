@@ -144,6 +144,23 @@ module type MACHINE = sig
   (** A tape's blocks in the ROM's own timing loaded at once, or every
       block played as a signal (the tape speed: Instant, or Fast and
       Normal) *)
+
+  val interface : t -> bool
+  val interface_on : t -> bool
+  val set_interface : t -> bool -> unit
+  (** A Spectrum's Interface 1: there to be attached (its ROM found),
+      attached, attached or taken off (the machine started again) *)
+
+  val drives : t -> int
+  val drive_status : t -> int -> (string * bool) option
+  val drive_insert : t -> int -> string -> unit
+  val drive_new : t -> int -> string -> unit
+  val drive_eject : t -> int -> unit
+  val flush : t -> unit
+  (** Its drives (a Spectrum's Microdrives, with the Interface 1 on; 0
+      none): drive n's cartridge (its file's name, write protected); one
+      put in from a file (written back to it), a new one kept in a file,
+      one taken out; the changes written back (on quitting) *)
 end
 
 module Make (M : MACHINE) : sig
