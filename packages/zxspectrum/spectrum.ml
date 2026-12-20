@@ -619,9 +619,12 @@ and load_file_data t name ext data =
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
+(* the Interface 1 and the DivIDE: one or the other (both take RST 8, as
+   on the real machines, where they clash): one attached, the other off *)
 let set_if1 t on =
   if t.if1 <> None && on <> t.if1_on then begin
     if not on then Option.iter If1.save_all t.if1;
+    if on then t.divide_on <- false;
     t.if1_on <- on; reset t
   end
 
@@ -629,7 +632,11 @@ let set_if1 t on =
 let set_divide t on =
   if on <> t.divide_on then begin
     t.divide.Divide.mapram <- false;
-    if on then t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+    if on then begin
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if t.if1_on then Option.iter If1.save_all t.if1;
+      t.if1_on <- false
+    end;
     t.divide_on <- on; reset t
   end
 
@@ -672,7 +679,13 @@ let load t file =
   | ".mdr", None -> failwith "mdr: no Interface 1 (its ROM, if1-2.rom, not found)"
   | (".hdf" | ".img"), _ ->
     (* a disk: the DivIDE's master, the DivIDE attached for it *)
-    if not t.divide_on then set_divide t true;
+    if not t.divide_on then set_divide t true
+    else if not (Divide.has_firmware t.divide) then begin
+      (* (its firmware looked for again: found, the machine started again
+         for it to boot) *)
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if Divide.has_firmware t.divide then reset t
+    end;
     Divide.insert t.divide 0 ~file (read_file file);
     Printf.sprintf "DivIDE: %s" (Filename.basename file)
   | _ -> load_data t (Filename.basename file) (ext file) (read_file file)

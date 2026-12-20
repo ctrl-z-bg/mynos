@@ -141,5 +141,29 @@ let () =
   ok "WRITE SECTORS: done, the ROM back at 0" (List.nth r 2 = 0x58 && List.nth r 3 = 0x50 && List.nth r 4 = 0xF3);
   let disk = In_channel.with_open_bin img In_channel.input_all in
   ok "the disk's sector 2 written to its file" (String.sub disk 1024 512 = pattern);
+  (* ESXDOS, if the owner's tests gave it (tools/run-tests.sh: never
+     shipped): its firmware put where the user puts it, its disk opened (the
+     firmware found, the machine started again: ESXDOS boots); .ls lists
+     its folders; .tapein glazx.tap, LOAD "": the tape's program *)
+  if Sys.file_exists "/home/user/zx/fw/esxdisk.img" then begin
+    (try Sys.mkdir "/home/user/roms" 0o755 with Sys_error _ -> ());
+    (try Sys.mkdir "/home/user/roms/zx" 0o755 with Sys_error _ -> ());
+    Out_channel.with_open_bin "/home/user/roms/zx/esxide.bin" (fun oc ->
+        output_string oc (In_channel.with_open_bin "/home/user/zx/fw/ESXIDE.BIN" In_channel.input_all));
+    ignore (C.call c (E.Load "/home/user/zx/fw/esxdisk.img"));
+    ignore (ready 120);
+    let low t = String.lowercase_ascii t in
+    let t = low (typed "SS+M L S ENTER" 1500) in                              (* .ls *)
+    ok "ESXDOS: booted from the DivIDE, .ls: its folders" (shown ".ls" t (has t "sys" && has t "bin"));
+    ignore (typed "SS+M T A P E I N SPACE G L A Z X SS+M T A P ENTER" 500);    (* .tapein glazx.tap *)
+    C.call c (E.Keys "J SS+P SS+P ENTER");                                    (* LOAD "" *)
+    let rec seen n =
+      ignore (C.call c (E.Frames 25));
+      let t = C.call c E.Screen_text in
+      if has (low t) "glazx" || n = 0 then t else seen (n - 1) in
+    let t = seen 60 in
+    C.call c E.Resume;
+    ok "ESXDOS: .tapein, LOAD \"\": the tape's program" (shown "LOAD" t (has (low t) "glazx"))
+  end;
   print_endline (if !all then "emu: all checks passed" else "emu: some checks FAILED");
   exit (if !all then 0 else 1)

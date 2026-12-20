@@ -77,7 +77,8 @@ BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
 Interface 1's ROM (version 2) comes with the package, as Fuse ships it
 (ROM-LICENSE).
 
-**The DivIDE.** Media, DivIDE (IDE disk) attaches it; opening a disk
+**The DivIDE.** Media, DivIDE (IDE disk) attaches it (and takes the
+Interface 1 off: both take RST 8, and clash on the real machines too); opening a disk
 image (.hdf, Fuse's and RealSpectrum's, or a raw .img) does too, as its
 master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
 8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
