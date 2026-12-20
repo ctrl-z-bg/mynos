@@ -68,13 +68,15 @@ PY
     fi
     # mynos-lib's modules linked into the native build only (NATIVE_LINKS:
     # their primitives the tree's, not in the bytecode's PRIMITIVES list;
-    # e.g. display_buffers, mynos-b9xa): compiled from the tree, before the
-    # package's own sources, outside its src/
+    # e.g. caps and display_buffers, mynos-b9xa): compiled from the tree,
+    # before the package's own sources, in its src/ (each the others'
+    # interfaces from there), and taken out of it after
     NATIVE_LINKS=$(NATIVE_LINKS=; . "./packages/$name/spec"; printf '%s' "$NATIVE_LINKS")
     nlinks=
     for m in $NATIVE_LINKS; do
         [ -f "mynos-lib/ocaml/$m.ml" ] || { echo "pkg-build-ocaml-native: $name: NATIVE_LINKS: no mynos-lib/ocaml/$m.ml" >&2; exit 1; }
-        mkdir -p "$st/nl" && cp "mynos-lib/ocaml/$m.ml" "$st/nl/" && nlinks="$nlinks ../nl/$m.ml"
+        [ -e "$st/src/$m.ml" ] && { echo "pkg-build-ocaml-native: $name: NATIVE_LINKS: $m.ml is one of its own sources" >&2; exit 1; }
+        cp "mynos-lib/ocaml/$m.ml" "$st/src/" && nlinks="$nlinks $m.ml"
     done
     incs= cmxas=
     for l in $LIBS; do
@@ -102,7 +104,7 @@ PY
         rm -f "$st/$p"
         first=${first:-$prog}
     done
-    rm -rf "$st/nl"
+    for m in $NATIVE_LINKS; do rm -f "$st/src/$m.ml"; done
     rm -f "$st/package.json"
     # its commands: the program, or (several commands) the program given
     # each script's path
