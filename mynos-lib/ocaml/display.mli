@@ -99,6 +99,7 @@ type _ request =
   | Layer_view : (int * int) * (int * int) -> unit request
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
   | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
+  | Layer_kernel : (int * int) * int list -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -242,6 +243,20 @@ val present : ?show:int * (int * int * int * int) option -> window -> present_en
     the display shows them (one wait for all: what {!show} and
     {!layer_show} each wait for). Its layers only. A displayd before
     request 47 answers an error: use the separate requests. *)
+
+val kernel : (float -> float) -> int array
+(** [kernel f]: a scaling kernel for {!layer_kernel}, [f] at 0, 1/8 ..
+    15/8 of a source pixel from the centre (a symmetric filter's half;
+    1.0 the pixel itself), in 1/256ths. *)
+
+val layer_kernel : layer -> axis:[ `Across | `Down ] -> int array -> unit
+(** [layer_kernel l ~axis w]: the layer scaled along [axis] with that
+    kernel (16 weights, as {!kernel} makes) in place of {!layer_view}'s
+    filter, until the next {!layer_view}. The weights are used as given,
+    not made to add up to one: a kernel down narrower than a pixel
+    leaves darker gaps between the rows, an old screen's scanlines
+    ([kernel (fun x -> exp (-. x *. x /. 0.18))]). Where the display
+    controller scales with kernels, for nothing; else displayd does. *)
 
 type timing = Linear | Cubic_bezier of float * float * float * float
             | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out

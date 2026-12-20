@@ -54,6 +54,12 @@ struct vl_window {
   /* its picture's size in memory when scaled to w x h (0: not scaled),
      and how: 0 the nearest pixel, 1 smooth (mynos-irm1's scaled layers) */
   int sw, sh, filter;
+  /* its kernels, across and down (display/1's layer_kernel, mynos-zkyj):
+     16 weights in 1/256ths, the kernel's values at 0, 1/8 .. 15/8 of a
+     source pixel from its centre (0 from 2 on; their sum need not be
+     256), in place of filter's; NULL: filter's. Given only to a backend
+     with kernels set */
+  const int * kern[2];
 };
 
 /* a backend's operations (see hvs6.h for their meaning) */
@@ -92,10 +98,16 @@ struct vl_ops {
      is its frame and content only, opaque (its shadow on the screen),
      and one less than opaque is not lifted */
   int lift_opaque;
+  /* 1: windows() scales with a vl_window's kernels (kern); 0: a window
+     with a layer that has one is composed by displayd (mynos-zkyj) */
+  int kernels;
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
 void vl_use(const struct vl_ops * ops);
+
+/* 1 if the backend in use scales with kernels (vl_ops's kernels) */
+int vl_kernels(void);
 
 /* 1 if layers may be used now */
 int vl_ready(void);

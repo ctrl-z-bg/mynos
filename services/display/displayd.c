@@ -725,6 +725,9 @@ struct dlayer {
   /* its view in its buffer from the offset, vw x vh (0: w x h, not
      scaled), scaled to its rectangle: smooth, else the nearest pixel */
   int vw, vh, smooth;
+  /* its kernels across [0] and down [1] where has_kern (layer_kernel,
+     mynos-zkyj): in place of smooth's or the nearest pixel's */
+  int has_kern[2], kern[2][16];
   unsigned int * buf[2];
   unsigned long phys[2];
   int blk[2];
@@ -1659,8 +1662,9 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
         /* its content, then its layers, elements of their own: all, room
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
-        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown];
-        if ((buffered || nl) && n + 1 + buffered + nl + left <= VL_WINDOWS) {
+        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0;
+        for (k = 0; k < nl && !vl_kernels(); k++) kl |= ls[k]->has_kern[0] || ls[k]->has_kern[1];
+        if ((buffered || nl) && !kl && n + 1 + buffered + nl + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
             n++;
@@ -1683,6 +1687,8 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
                                                 + (unsigned long)(sx0 + l->ox)) * 4;
               if (vw != l->w || vh != l->h) {
                 ws[n].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[n].sh = sy1 > sy0 ? sy1 - sy0 : 1; ws[n].filter = l->smooth;
+                ws[n].kern[0] = l->has_kern[0] ? l->kern[0] : NULL;
+                ws[n].kern[1] = l->has_kern[1] ? l->kern[1] : NULL;
               }
             }
             ws[n].pitch = l->pitch * 4;
@@ -2457,6 +2463,50 @@ static void draw_window(struct window * w, int focused)
   }
 }
 
+/* a scaled layer's taps along an axis (0 across, 1 down) for its pixel
+   o of on, its view vn pixels long: up to four of the view's pixels
+   (idx, the edges repeated) and their weights in 1/256ths (wt); their
+   number. With a kernel (layer_kernel, mynos-zkyj) its weights as
+   given, interpolated between its samples (1/8 of a pixel apart), never
+   made to add up to 256: a kernel narrower than a pixel leaves gaps */
+static int layer_taps(const struct dlayer * l, int axis, int o, int on, int vn, int * idx, int * wt)
+{
+  long long u;
+  int i, n = 0, base;
+  if (on <= 0 || vn <= 0) { idx[0] = 0; wt[0] = 256; return 1; }
+  u = (long long)(2 * o + 1) * vn * 256 / (2 * on) - 128;   /* (its centre in the view, in 1/256ths) */
+  base = (int)(u >= 0 ? u / 256 : -((-u + 255) / 256));
+  for (i = base - 1; i <= base + 2; i++) {
+    long long d = u - (long long)i * 256;
+    int j, fr, wgt;
+    if (d < 0) d = -d;
+    if (d >= 512) continue;
+    j = (int)(d / 32); fr = (int)(d % 32) * 8;
+    wgt = (l->kern[axis][j] * (256 - fr) + (j < 15 ? l->kern[axis][j + 1] : 0) * fr) / 256;
+    if (!wgt) continue;
+    idx[n] = i < 0 ? 0 : i >= vn ? vn - 1 : i; wt[n++] = wgt;
+  }
+  if (!n) { idx[0] = 0; wt[0] = 0; n = 1; }
+  return n;
+}
+
+/* the same along an axis without a kernel: smooth (two, as layers_draw's
+   bilinear) or the nearest pixel (one) */
+static int layer_taps_plain(const struct dlayer * l, int o, int on, int vn, int * idx, int * wt)
+{
+  long long u;
+  if (on <= 0 || vn <= 0) { idx[0] = 0; wt[0] = 256; return 1; }
+  if (!l->smooth) { idx[0] = (int)((long long)o * vn / on); wt[0] = 256; return 1; }
+  u = (long long)(2 * o + 1) * vn * 256 / (2 * on) - 128;
+  if (u < 0) u = 0;
+  idx[0] = (int)(u >> 8); idx[1] = idx[0] + 1 < vn ? idx[0] + 1 : vn - 1;
+  wt[1] = (int)(u & 255); wt[0] = 256 - wt[1];
+  return 2;
+}
+
+#define KTAPS_W 4096                   /* (a kernel layer's taps across, precomputed: its width at most) */
+static int ktap_n[KTAPS_W], ktap_i[KTAPS_W][4], ktap_w[KTAPS_W][4];
+
 /* window w's layers, its content at (ox, oy) on the screen, each pixel
    k x k, within the clip, into the target (tpx): which 0, all; 1, those
    not the controller's elements; 2, those only. A video's hole under an
@@ -2467,7 +2517,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
   int i, n = layers_of(w, ls);
   for (i = 0; i < n; i++) {
     struct dlayer * l = ls[i];
-    int lx0, ly0, lx1, ly1, x0, y0, x1, y1, x, y;
+    int lx0, ly0, lx1, ly1, x0, y0, x1, y1, x, y, kern;
     if ((which == 1 && l->elem) || (which == 2 && !l->elem)) continue;
     if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
     x0 = ox + lx0 * k; y0 = oy + ly0 * k; x1 = ox + lx1 * k; y1 = oy + ly1 * k;
@@ -2475,9 +2525,18 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
     if (y0 < cy0) y0 = cy0;
     if (x1 > cx1) x1 = cx1;
     if (y1 > cy1) y1 = cy1;
+    kern = l->has_kern[0] || l->has_kern[1];
+    if (kern) {                          /* (its taps across, once a draw) */
+      if (x1 - x0 > KTAPS_W) x1 = x0 + KTAPS_W;
+      for (x = x0; x < x1; x++) {
+        int lx = (x - ox) / k - l->x, vw = LVW(l);
+        ktap_n[x - x0] = l->has_kern[0] ? layer_taps(l, 0, lx, l->w, vw, ktap_i[x - x0], ktap_w[x - x0])
+                                        : layer_taps_plain(l, lx, l->w, vw, ktap_i[x - x0], ktap_w[x - x0]);
+      }
+    }
     for (y = y0; y < y1; y++) {
       /* (the view scaled to the rectangle: the nearest pixel, or smooth,
-         from four in 1/256ths) */
+         from four in 1/256ths; or by its kernels) */
       int vw = LVW(l), vh = LVH(l), ly = (y - oy) / k - l->y;
       long long fy = l->h > 0 ? ((long long)(2 * ly + 1) * vh * 256 / (2 * l->h)) - 128 : 0;
       int sy0 = (int)(l->smooth ? (fy < 0 ? 0 : fy >> 8) : (long long)ly * vh / (l->h > 0 ? l->h : 1));
@@ -2486,10 +2545,27 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
       const unsigned int * src = l->buf[l->shown] + (size_t)(sy0 + l->oy) * l->pitch + l->ox;
       const unsigned int * src2 = l->buf[l->shown] + (size_t)(sy1 + l->oy) * l->pitch + l->ox;
       unsigned int * d = tpx(x0, y);
+      int yi[4], yw[4], ny = !kern ? 0 : l->has_kern[1] ? layer_taps(l, 1, ly, l->h, vh, yi, yw)
+                                                         : layer_taps_plain(l, ly, l->h, vh, yi, yw);
       for (x = x0; x < x1; x++, d++) {
         int lx = (x - ox) / k - l->x;
         unsigned int p, a;
-        if (vw == l->w && vh == l->h) p = src[lx];
+        if (kern) {                      /* (by its kernels: the taps down times those across) */
+          long long acc[4] = { 0, 0, 0, 0 };
+          int t, u2, c, nx = ktap_n[x - x0];
+          for (t = 0; t < ny; t++) {
+            const unsigned int * s = l->buf[l->shown] + (size_t)(yi[t] + l->oy) * l->pitch + l->ox;
+            for (u2 = 0; u2 < nx; u2++) {
+              unsigned int q = s[ktap_i[x - x0][u2]];
+              long long wq = (long long)yw[t] * ktap_w[x - x0][u2];
+              for (c = 0; c < 4; c++) acc[c] += wq * ((q >> (8 * c)) & 255);
+            }
+          }
+          for (p = 0, c = 0; c < 4; c++) {
+            long long v = acc[c] >> 16;
+            p |= (unsigned int)(v < 0 ? 0 : v > 255 ? 255 : v) << (8 * c);
+          }
+        } else if (vw == l->w && vh == l->h) p = src[lx];
         else if (!l->smooth) p = src[(long long)lx * vw / l->w];
         else {
           long long fx = (long long)(2 * lx + 1) * vw * 256 / (2 * l->w) - 128;
@@ -4660,6 +4736,12 @@ static const wire_request_doc requests[] = {
     "hidden) and, show 0 or more, the window's own buffer shown (the rectangle what changed; 0 wide or high: all of it). "
     "Applied together, the display's list written once: the answer once the display shows them "
     "(as show's and layer_show's). At most 32 entries." },
+  { 0, "layer_kernel", "((layer:I,axis:I),weights:L<I>)", "U",
+    "The layer's scaling filter along an axis (0 across, 1 down), in place of layer_view's: a "
+    "symmetric kernel, 16 weights in 1/256ths, its values at 0, 1/8, 2/8 ... 15/8 of a source pixel "
+    "from its centre (0 from 2 on). They need not add up to 256: a kernel narrower than a pixel "
+    "leaves darker gaps between the pixels (an old screen's scanlines). layer_view sets both axes "
+    "back to its filter. The display scales with it where it can, else displayd does." },
 };
 
 static void describe(int ch)
@@ -5547,14 +5629,19 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     mynos_freeChannel(ch);
     break;
   }
-  case 41: case 42: case 43: case 45: {            /* layer_show, layer_place, layer_drop, layer_view */
+  case 41: case 42: case 43: case 45: case 48: {    /* layer_show, layer_place, layer_drop, layer_view, layer_kernel */
     int lid = wire_get_int(&r), k = 0, ox = 0, oy = 0, x = 0, y = 0, dw = 0, dh = 0, i;
+    int kaxis = 0, kn = 0, kw[16];
     int px0, py0, px1, py1, had;
     struct dlayer * l = NULL;
     int op = kind;
     if (op == 41) { k = wire_get_int(&r); ox = wire_get_int(&r); oy = wire_get_int(&r); }
-    if (op != 43 && op != 45) { x = wire_get_int(&r); y = wire_get_int(&r); dw = wire_get_int(&r); dh = wire_get_int(&r); }
+    if (op == 41 || op == 42) { x = wire_get_int(&r); y = wire_get_int(&r); dw = wire_get_int(&r); dh = wire_get_int(&r); }
     if (op == 45) { dw = wire_get_int(&r); dh = wire_get_int(&r); k = wire_get_int(&r); }
+    if (op == 48) {
+      kaxis = wire_get_int(&r); kn = wire_get_int(&r);
+      for (i = 0; i < kn; i++) { int v = wire_get_int(&r); if (i < 16) kw[i] = v; }
+    }
     END();
     for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid) l = &lay[i];
     if (!l) { reply_error(ch, "no such layer"); return; }
@@ -5570,6 +5657,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         reply_error(ch, "layer_view: larger than its buffer from its offset"); return;
       }
       l->vw = dw; l->vh = dh; l->smooth = k & 1;
+      l->has_kern[0] = l->has_kern[1] = 0;         /* (its filter on both axes again) */
+      k = 0;
+      reply_unit(ch);
+    } else if (op == 48) {                         /* a kernel along an axis (mynos-zkyj) */
+      if (kaxis < 0 || kaxis > 1 || kn != 16) { reply_error(ch, "layer_kernel: an axis 0 or 1 and 16 weights"); return; }
+      for (i = 0; i < 16; i++) l->kern[kaxis][i] = kw[i] < -1024 ? -1024 : kw[i] > 1024 ? 1024 : kw[i];
+      l->has_kern[kaxis] = 1;
       k = 0;
       reply_unit(ch);
     } else if (op == 42) {                         /* place */

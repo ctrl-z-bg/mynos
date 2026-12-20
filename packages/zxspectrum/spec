@@ -9,7 +9,7 @@ LICENSE='MIT; the ROM: Amstrad; the games: MIT'
 LIBRARIES=threads
 SRC=packages/zxspectrum
 # in the order ocamldep -sort gives; packages/retro's shared with other machines
-SOURCES='../retro/z80.mli ../retro/z80.ml ../retro/z80_disasm.mli ../retro/z80_disasm.ml ../retro/png.ml ../retro/emu_proto.mli ../retro/emu_proto.ml ../retro/emu_service.mli ../retro/emu_service.ml ../retro/retro_screen.ml ../retro/emu_frontend.mli ../retro/emu_frontend.ml keyboard.mli keyboard.ml ula.mli ula.ml beeper.mli beeper.ml tape.mli tape.ml ../zeta/src/inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml ../retro/ay8910.mli ../retro/ay8910.ml spectrum.mli spectrum.ml zxspectrum_main.ml'
+SOURCES='../retro/z80.mli ../retro/z80.ml ../retro/z80_disasm.mli ../retro/z80_disasm.ml ../retro/png.ml ../retro/emu_proto.mli ../retro/emu_proto.ml ../retro/emu_service.mli ../retro/emu_service.ml ../retro/retro_video.ml ../retro/retro_screen.ml ../retro/emu_frontend.mli ../retro/emu_frontend.ml keyboard.mli keyboard.ml ula.mli ula.ml beeper.mli beeper.ml tape.mli tape.ml ../zeta/src/inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml ../retro/ay8910.mli ../retro/ay8910.ml spectrum.mli spectrum.ml zxspectrum_main.ml'
 # the games, in games/ (README.md says where a user's ROMs and tapes go)
 EXTRA='packages/zxspectrum/48.rom packages/zxspectrum/128-0.rom packages/zxspectrum/128-1.rom packages/zxspectrum/ROM-LICENSE packages/zxspectrum/LICENSE
   third_party/glazx/glazx48.tap:games/glazx.tap third_party/glazx/LICENSE:games/glazx-LICENSE
