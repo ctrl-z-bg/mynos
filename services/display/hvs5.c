@@ -145,9 +145,10 @@ static const unsigned int mitchell[6] = {
 
 /* ---- scaled layers as elements (mynos-sare): written from hvs6's
    (window_scaled, its kernels: mynos-irm1, mynos-3ihu) and Linux's gen 5
-   (vc4_plane_mode_set), not yet seen on a Pi 4: on only with
-   /home/user/hvs5scale at displayd's start, else refused (displayd scales
-   them, as before). ---- */
+   (vc4_plane_mode_set); checked on a Pi 400 (2026-12-20, the HVS's
+   output captured: tests/viewer's layer_view and layer_kernel as on a
+   Pi 500). On by default; /home/user/hvs5noscale at displayd's start:
+   refused, displayd scales them. ---- */
 static int scale_on;
 /* the nearest pixel (Linux's nearest_neighbour kernel) */
 static const unsigned int nearest[6] = {
@@ -286,8 +287,8 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
   kern_room = kslot_at(1, KSLOTS - 1, 1) > list + (unsigned)nfw + 16;
   {
     struct stat st;
-    scale_on = stat("/home/user/hvs5scale", &st) == 0;
-    if (scale_on) mynos_log("displayd: the Pi 4's HVS scales layers itself (/home/user/hvs5scale: not yet checked on a Pi 4)\n");
+    scale_on = stat("/home/user/hvs5noscale", &st) != 0;
+    if (!scale_on) mynos_log("displayd: the Pi 4's HVS scales no layers (/home/user/hvs5noscale): displayd does\n");
   }
   /* where the screen has alpha 0 and no layer: black (the background
      fill, as Linux always sets it); given back at the end */
@@ -568,8 +569,8 @@ static int hvs5_windows(const struct vl_window * ws, int n)
   unsigned int words = 0, k, lbm[HVS5_WINDOWS], lo = VL_LAYERS * LBM_SLOT, fl = 0, fend = 0;
   int scaled;
   if (n < 0 || n > HVS5_WINDOWS || !ready) return -1;
-  /* (a scaled layer: as an element of its own with /home/user/hvs5scale
-     (mynos-sare), else refused: displayd scales it) */
+  /* (a scaled layer: as an element of its own (mynos-sare), unless
+     /home/user/hvs5noscale: refused, displayd scales it) */
   for (k = 0; k < (unsigned)n; k++)
     if (!scale_on && ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) return -1;
   scaled = !(fw[screen_at] & CTL0_UNITY);
