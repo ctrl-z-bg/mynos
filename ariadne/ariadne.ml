@@ -3741,8 +3741,10 @@ let promise_note = ref ""
 let frame_way = ref "window"
 let () =
   if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None then
+    let n = ref 0 in
     Gui.frame_hook := Some (fun wheeled t0 t1 ->
-        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s)\n" ((t1 -. t0) *. 1000.) !frame_way);
+        incr n;
+        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way !n);
         frame_way := "window")
 let () =
   if Sys.getenv_opt "ARIADNE_PROMISE_CHECK" <> None then
