@@ -849,7 +849,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     sleep 1
     tools/type-keys.py "$tmp/mon-emu" '/home/user/zx/emutest.byte\n'
     i=0
-    while [ $i -lt 300 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
+    while [ $i -lt 900 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     sleep 1        # (the prompt back: typed sooner, the next line lost its first keys)

@@ -90,16 +90,31 @@ let () =
   let what = C.call c (E.Load mdr) in
   ok ("load a blank .mdr: " ^ what) (has what "Microdrive 1");
   ignore (ready 60);
-  let typed keys frames =
-    C.call c (E.Keys keys); ignore (C.call c (E.Frames frames)); C.call c E.Resume in
-  typed "CS+SS 0 SS+P M SS+P SS+O 1 SS+O SS+P T SS+P ENTER" 3000;     (* FORMAT "m";1;"t" *)
-  ok "FORMAT \"m\";1;\"t\": 0 OK" (has (C.call c E.Screen_text) "0 OK");
-  typed "1 0 P SS+P M D R SPACE O K SS+P ENTER" 5;                      (* 10 PRINT "mdr ok" *)
-  typed "S SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 1500;       (* SAVE *"m";1;"p" *)
-  typed "A ENTER" 10;                                                   (* NEW *)
-  typed "J SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 1500;       (* LOAD *"m";1;"p" *)
-  typed "R ENTER" 20;                                                   (* RUN *)
-  ok "SAVE *, NEW, LOAD *, RUN: the program back" (has (C.call c E.Screen_text) "mdr ok");
+  (* a command typed, then run (at the machine's pace) till BASIC's
+     report shows on the bottom line ("0 OK, 0:1"), at most [limit]
+     frames; the screen's text then (shown when a check fails) *)
+  let last_line t =
+    List.fold_left (fun acc l -> if String.trim l <> "" then l else acc) "" (String.split_on_char '\n' t) in
+  let typed keys limit =
+    C.call c (E.Keys keys);
+    ignore (C.call c (E.Frames 100));
+    let rec wait n =
+      let t = C.call c E.Screen_text in
+      if has (last_line t) ":1" || n <= 0 then t
+      else (ignore (C.call c (E.Frames 50)); wait (n - 50)) in
+    let t = wait limit in
+    C.call c E.Resume; t in
+  let shown name t b = if not b then Printf.printf "emu: (the screen, %s:)\n%s\n%!" name t; b in
+  let t = typed "CS+SS 0 SS+P M SS+P SS+O 1 SS+O SS+P T SS+P ENTER" 9000 in   (* FORMAT "m";1;"t" *)
+  ok "FORMAT \"m\";1;\"t\": 0 OK" (shown "FORMAT" t (has (last_line t) "0 OK"));
+  ignore (typed "1 0 P 1 1 1 SS+B 3 ENTER" 0);                              (* 10 PRINT 111*3 *)
+  let t = typed "S SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 3000 in   (* SAVE *"m";1;"p" *)
+  ignore (shown "SAVE" t (has (last_line t) "0 OK"));
+  ignore (typed "A ENTER" 0);                                               (* NEW *)
+  let t = typed "J SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 3000 in   (* LOAD *"m";1;"p" *)
+  ignore (shown "LOAD" t (has (last_line t) "0 OK"));
+  let t = typed "R ENTER" 200 in                                            (* RUN *)
+  ok "SAVE *, NEW, LOAD *, RUN: the program back" (shown "RUN" t (has t "333"));
   let written = In_channel.with_open_bin mdr In_channel.input_all in
   ok "the cartridge written back to its file" (String.exists (( <> ) '\000') written);
   (* the DivIDE (mynos-dlo6), without its firmware: a raw disk of 64
@@ -117,7 +132,7 @@ let () =
   ok ("load a raw disk: " ^ what) (has what "DivIDE");
   ignore (ready 60);
   C.call c (E.Poke (E.Ram, 0x8000 - 0x4000, [ 0xF3, 0x3E, 0x80, 0xD3, 0xE3, 0x3E, 0x5A, 0x32, 0x00, 0x20, 0x3A, 0x00, 0x20, 0x32, 0x00, 0x90, 0x3E, 0xE0, 0xD3, 0xBB, 0x3E, 0x01, 0xD3, 0xAB, 0xD3, 0xAF, 0xAF, 0xD3, 0xB3, 0xD3, 0xB7, 0x3E, 0x20, 0xD3, 0xBF, 0xDB, 0xBF, 0x32, 0x01, 0x90, 0x21, 0x00, 0x91, 0x06, 0x00, 0xDB, 0xA3, 0x77, 0x23, 0xDB, 0xA3, 0x77, 0x23, 0x10, 0xF6, 0x3E, 0x02, 0xD3, 0xAF, 0x3E, 0x01, 0xD3, 0xAB, 0x3E, 0x30, 0xD3, 0xBF, 0xDB, 0xBF, 0x32, 0x02, 0x90, 0x21, 0x00, 0x91, 0x06, 0x00, 0x7E, 0xD3, 0xA3, 0x23, 0x7E, 0xD3, 0xA3, 0x23, 0x10, 0xF6, 0xDB, 0xBF, 0x32, 0x03, 0x90, 0xAF, 0xD3, 0xE3, 0x3A, 0x00, 0x00, 0x32, 0x04, 0x90, 0xFB, 0xC9 ]));
-  typed "T CS+SS L 3 2 7 6 8 ENTER" 20;                                  (* RANDOMIZE USR 32768 *)
+  ignore (typed "T CS+SS L 3 2 7 6 8 ENTER" 200);                                  (* RANDOMIZE USR 32768 *)
   let r = C.call c (E.Peek (E.Cpu, 0x9000, 5)) in
   ok "conmem: a byte through its RAM at 0x2000" (List.nth r 0 = 0x5A);
   let read = Array.of_list (C.call c (E.Peek (E.Cpu, 0x9100, 512))) in
