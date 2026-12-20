@@ -83,7 +83,7 @@ module Machine (P : sig val m128 : bool end) = struct
     (* the DivIDE's firmware, the user's (ESXDOS: ESXIDE.BIN, 8 KB), in
        /home/user/roms/zx (mynos-dlo6); without it the DivIDE does not map
        itself, its disk read and written by a program's own *)
-    let divide =
+    let divide () =
       let dir = "/home/user/roms/zx" in
       match (try Array.to_list (Sys.readdir dir) with Sys_error _ -> []) |> List.find_opt (fun f ->
           List.mem (String.lowercase_ascii f) [ "esxide.bin"; "esxdos.rom"; "divide.rom"; "esxdos.bin" ]
@@ -142,6 +142,7 @@ module Machine (P : sig val m128 : bool end) = struct
   let set_instant = Spectrum.set_instant
   let interfaces = Spectrum.interfaces
   let set_interface = Spectrum.set_interface
+  let interface_notice = Spectrum.interface_notice
   let drives t =
     List.map (fun (label, exts, dir, blank) -> { Emu_frontend.label; exts; dir; blank }) (Spectrum.drives t)
   let drive_status = Spectrum.drive_status

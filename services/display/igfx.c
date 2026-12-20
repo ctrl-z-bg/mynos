@@ -681,10 +681,16 @@ static void vid_commit(void)
    video's slots. Checked at the first lift as the video is (live
    surfaces, no underrun nor fault), else undone, and no more this
    session. */
-#define LIFT_PLANES     3
+#define LIFT_PLANES     3                          /* at most: Gemini Lake's */
 #define LIFT_SLOT_PAGES 2048
 #define PL(n)           ((n) * 0x100)              /* plane n + 1's registers from plane 1's */
 static int lift_ok, lift_on, lift_failed;
+/* (mynos-7aji) the planes over the screen this pipe has: Gemini Lake 3
+   (display version 10); Skylake to Comet Lake and Apollo Lake (version
+   9) 2 on pipes A and B, 1 on C (i915's num_sprites); and where a plane's
+   per-pixel alpha is set: version 9 in PLANE_CTL's 5:4 (no
+   PLANE_COLOR_CTL), version 10 in PLANE_COLOR_CTL's */
+static int lift_planes = LIFT_PLANES, lift_alpha_ctl;
 static volatile unsigned long * lift_gtt;
 static unsigned int lift_gtt_first;
 static unsigned long lift_gtt_saved[LIFT_PLANES * LIFT_SLOT_PAGES];
@@ -725,8 +731,12 @@ static void lift_plane(int k, const struct vl_window * v)
   wr(PLANE_KEYVAL(pipe) + d, 0);
   wr(PLANE_KEYMSK(pipe) + d, a < 255 ? 0x80000000u : 0);
   wr(PLANE_KEYMAX(pipe) + d, a << 24);
-  wr(PLANE_COLOR_CTL(pipe) + d, (svl[0].color & ~0x30u) | 3u << 4);
-  wr(PLANE_CTL(pipe) + d, svl[0].ctl);
+  if (lift_alpha_ctl)                              /* (straight alpha, the hardware premultiplying) */
+    wr(PLANE_CTL(pipe) + d, (svl[0].ctl & ~0x30u) | 3u << 4);
+  else {
+    wr(PLANE_COLOR_CTL(pipe) + d, (svl[0].color & ~0x30u) | 3u << 4);
+    wr(PLANE_CTL(pipe) + d, svl[0].ctl);
+  }
   wr(PLANE_SURF(pipe) + d, slot_gtt);
 }
 
@@ -736,7 +746,7 @@ static void lift_off(const char * why)
   int k, i;
   if (!lift_on) return;
   next_frame();
-  for (k = 1; k <= LIFT_PLANES; k++) {
+  for (k = 1; k <= lift_planes; k++) {
     for (i = 0; i < 8; i++) wr(PLANE_WM(pipe, i) + PL(k), 0);
     wr(PLANE_WM_TRANS(pipe) + PL(k), 0);
     wr(PLANE_BUF_CFG(pipe) + PL(k), 0);
@@ -762,11 +772,11 @@ static int lift_start(const struct vl_window * ws, int n)
 {
   unsigned int s, e, total, half, each, l, iir, faults = FAULT_P1 | FAULT_P2 | 1u << 9 | 1u << 10;
   int k, bad = 0;
-  for (k = 0; k <= LIFT_PLANES; k++) vid_read_plane((unsigned)PL(k), &svl[k]);
-  for (k = 1; k <= LIFT_PLANES; k++)
+  for (k = 0; k <= lift_planes; k++) vid_read_plane((unsigned)PL(k), &svl[k]);
+  for (k = 1; k <= lift_planes; k++)
     if (svl[k].ctl & 0x80000000u || svl[k].buf) { say("windows: plane %d in use: no windows on planes\n", k + 1); return -1; }
   s = svl[0].buf & 0x3FF; e = (svl[0].buf >> 16) & 0x3FF; total = e - s + 1;
-  half = total / 2; each = (total - half) / LIFT_PLANES;
+  half = total / 2; each = (total - half) / (unsigned)lift_planes;
   if (each < 16) { say("windows: plane 1's display buffer %u blocks: too few to share\n", total); return -1; }
   sv_imr = rd(DE_PIPE_IMR(pipe));
   wr(DE_PIPE_IMR(pipe), sv_imr & ~(UNDERRUN | faults));
@@ -777,17 +787,17 @@ static int lift_start(const struct vl_window * ws, int n)
     wr(PLANE_WM(pipe, l), (v & WM_ENABLE) && WM_BLOCKS(v) < half ? v : 0);
   }
   wr(PLANE_BUF_CFG(pipe), s | (s + half - 1) << 16);
-  for (k = 1; k <= LIFT_PLANES; k++) {
+  for (k = 1; k <= lift_planes; k++) {
     unsigned int b0 = s + half + (unsigned)(k - 1) * each;
     wr(PLANE_WM(pipe, 0) + PL(k), WM_ENABLE | 4u << 14 | each / 2);
     for (l = 1; l < 8; l++) wr(PLANE_WM(pipe, l) + PL(k), 0);
     wr(PLANE_WM_TRANS(pipe) + PL(k), 0);
     wr(PLANE_BUF_CFG(pipe) + PL(k), b0 | (b0 + each - 1) << 16);
-    wr(PLANE_NV12_BUF_CFG(pipe) + PL(k), 0);
+    if (!lift_alpha_ctl) wr(PLANE_NV12_BUF_CFG(pipe) + PL(k), 0);
   }
   say("windows: display buffer: the screen %u-%u, each window plane %u blocks from %u\n", s, s + half - 1, each, s + half);
   lift_on = 1;
-  for (k = 0; k < LIFT_PLANES; k++) lift_plane(k, k < n ? &ws[n - 1 - k] : NULL);
+  for (k = 0; k < lift_planes; k++) lift_plane(k, k < n ? &ws[n - 1 - k] : NULL);
   next_frame();
   {
     unsigned int was = rd(DE_PIPE_IIR(pipe));
@@ -797,7 +807,7 @@ static int lift_start(const struct vl_window * ws, int n)
   next_frame();
   next_frame();
   next_frame();
-  for (k = 0; k < n && k < LIFT_PLANES; k++) {
+  for (k = 0; k < n && k < lift_planes; k++) {
     unsigned int live = rd(PLANE_SURFLIVE(pipe) + PL(k + 1)) & ~0xFFFu, want = (lift_gtt_first + (unsigned)k * LIFT_SLOT_PAGES) * 4096u;
     if (live != want) { say("windows: plane %d live %08x, its buffer at %08x\n", k + 2, live, want); bad = 1; }
   }
@@ -820,7 +830,7 @@ static int vid_lift(const struct vl_window * ws, int n)
   int k, take;
   if (!lift_ok || lift_failed) return -1;         /* (never here: off, or its check failed) */
   if (vid_on || !ws) n = 0;                        /* (a video: planes 1 and 2 its) */
-  take = n < LIFT_PLANES ? n : LIFT_PLANES;
+  take = n < lift_planes ? n : lift_planes;
   /* (each buffer within a slot, its pages whole; its rows 64-byte units) */
   for (k = n - take; k < n; k++)
     if ((ws[k].phys & 4095) || (ws[k].pitch & 63) ||
@@ -830,7 +840,7 @@ static int vid_lift(const struct vl_window * ws, int n)
   if (!lift_on) {
     if (lift_start(&ws[n - take], take) < 0) return -1;
   } else
-    for (k = 0; k < LIFT_PLANES; k++) lift_plane(k, k < take ? &ws[n - 1 - k] : NULL);
+    for (k = 0; k < lift_planes; k++) lift_plane(k, k < take ? &ws[n - 1 - k] : NULL);
   memcpy(lift_was, &ws[n - take], (size_t)take * sizeof ws[0]);
   lift_n_was = take;
   return take;
@@ -840,6 +850,29 @@ static void vid_release(void) { lift_off("the session's end"); vid_off("the sess
 
 static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release, NULL,
                                        0, NULL, NULL, vid_lift };
+/* (Skylake's class: windows lifted, no video layers yet: mynos-ea1p) */
+static const struct vl_ops lift_ops = { "Intel's planes (Skylake's class)", VL_NV12, NULL, NULL, vid_release, NULL,
+                                        0, NULL, NULL, vid_lift };
+
+/* the windows' slots (LIFT_PLANES x 8 MB of the GTT, 256 KB aligned)
+   below entry top; off until the owner has seen them on the machine:
+   /home/user/igfxwindows turns them on (mynos-pw9k; Skylake's class
+   mynos-7aji, not yet seen on one) */
+static void lift_init(unsigned int top)
+{
+  struct stat st;
+  unsigned int k;
+  lift_gtt_first = (top - LIFT_PLANES * LIFT_SLOT_PAGES) & ~63u;
+  if (stat("/home/user/igfxwindows", &st) != 0) { say("windows: not on planes (no /home/user/igfxwindows)\n"); return; }
+  if (!(lift_gtt = mynos_mapPhysical(gtt_base + (unsigned long)lift_gtt_first * 8, LIFT_PLANES * LIFT_SLOT_PAGES * 8 / 4096))) {
+    say("windows: the GTT's entries not mapped: not on planes\n");
+    return;
+  }
+  for (k = 0; k < LIFT_PLANES * LIFT_SLOT_PAGES; k++) lift_gtt_saved[k] = lift_gtt[k];
+  lift_ok = 1;
+  say("windows: planes 2 to %d for the topmost windows, the GTT's entries %u-%u\n",
+      lift_planes + 1, lift_gtt_first, lift_gtt_first + LIFT_PLANES * LIFT_SLOT_PAGES - 1);
+}
 
 /* whether this engine can show video layers: then vl_use (the planes not
    touched until a video shows) */
@@ -849,7 +882,19 @@ static void vid_init(int w, int h)
   int id;
   struct stat st;
   vid_glk = device == 0x3184 || device == 0x3185;
-  if (!vid_glk) { say("video: not a Gemini Lake: no video layers (yet)\n"); return; }
+  if (!vid_glk) {
+    /* (Skylake's class, display version 9: windows on its spare planes,
+       no video layers yet: mynos-7aji, mynos-ea1p) */
+    say("video: not a Gemini Lake: no video layers (yet)\n");
+    if (rd(FBC_CTL) & 0x80000000u) { say("windows: frame buffer compression on: not on planes\n"); return; }
+    if (rd(EDP_PSR_CTL) & 0x80000000u) { say("windows: panel self refresh on: not on planes\n"); return; }
+    lift_planes = pipe == 2 ? 1 : 2;
+    lift_alpha_ctl = 1;
+    vid_w = w; vid_h = h;
+    lift_init((gtt_entries - 512) & ~511u);
+    if (lift_ok) vl_use(&lift_ops);
+    return;
+  }
   /* on by default (the owner's word, 2026-12-17: three clean rounds on
      the Y11); /home/user/igfxvideo, if there: "off" turns the layers off,
      "desktop", "rgb", "nv12" or "all" tries the switch in part, then
@@ -885,17 +930,8 @@ static void vid_init(int w, int h)
       rd(0x46000), rd(0x46070), rd(0x46074), rd(0x6F000), rd(0x6F004), rd(0x6F00C), rd(0x6F010));
   vid_w = w; vid_h = h;
   vid_ok = 1;
-  /* the windows' slots: 3 x 8 MB below the video's, 256 KB aligned. Off
-     until the owner has seen them on the machine: /home/user/igfxwindows
-     turns them on (mynos-pw9k) */
-  lift_gtt_first = (vid_gtt_first - LIFT_PLANES * LIFT_SLOT_PAGES) & ~63u;
-  if (stat("/home/user/igfxwindows", &st) != 0) say("windows: not on planes (no /home/user/igfxwindows)\n");
-  else if ((lift_gtt = mynos_mapPhysical(gtt_base + (unsigned long)lift_gtt_first * 8, LIFT_PLANES * LIFT_SLOT_PAGES * 8 / 4096))) {
-    for (k = 0; k < LIFT_PLANES * LIFT_SLOT_PAGES; k++) lift_gtt_saved[k] = lift_gtt[k];
-    lift_ok = 1;
-    say("windows: planes 2 to 4 for the topmost windows, the GTT's entries %u-%u\n",
-        lift_gtt_first, lift_gtt_first + LIFT_PLANES * LIFT_SLOT_PAGES - 1);
-  }
+  /* the windows' slots below the video's */
+  lift_init(vid_gtt_first);
   vl_use(&vid_ops);
 }
 

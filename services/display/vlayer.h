@@ -66,6 +66,8 @@ struct vl_window {
 struct vl_ops {
   const char * name;
   int layout;                          /* VL_I420 or VL_NV12: plane[2] unused in NV12 */
+  /* (layer and commit NULL: no video layers, windows lifted only:
+     Skylake's class, mynos-7aji) */
   void (*layer)(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
                 int dx, int dy, int dw, int dh);
   void (*commit)(void);
@@ -116,8 +118,11 @@ int vl_kernels(void);
 /* 1 if the backend in use scales with that kernel (vl_ops's kernel_ok) */
 int vl_kernel_ok(const int * k);
 
-/* 1 if layers may be used now */
+/* 1 if video layers may be used now (a backend with layer()) */
 int vl_ready(void);
+
+/* 1 if a backend is in use (video layers, or windows lifted only) */
+int vl_in_use(void);
 
 /* the backend's layout (VL_I420 without one) */
 int vl_layout(void);
