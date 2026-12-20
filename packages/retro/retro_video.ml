@@ -12,13 +12,13 @@ type look = Crisp | Crt | Lcd
 type t = {
   mutable look : look;
   mutable size : int;                  (* the window's scale, 2 to 4, from the next start *)
-  mutable bright : int;                (* the CRT's beam, in tenths: 10 to 16 *)
+  mutable bright : int;                (* the look's brightness, in tenths: 10 to 16 (above 10: in software) *)
   mutable beam : int;                  (* its width: 0 thin, 1 normal, 2 wide *)
   mutable soft : int;                  (* across: 0 none, 1 soft, 2 softer *)
   mutable grid : int;                  (* the LCD's grid: 0 faint, 1 medium, 2 strong *)
 }
 
-let default look = { look; size = (if look = Crisp then 2 else 3); bright = 14; beam = 1; soft = 1; grid = 0 }
+let default look = { look; size = (if look = Crisp then 2 else 3); bright = 10; beam = 2; soft = 1; grid = 0 }
 
 let file program = "/home/user/." ^ program ^ ".video"
 
@@ -59,27 +59,34 @@ let save ~program t =
   with Sys_error _ -> ()
 
 (* the kernels, across and down (None: the nearest pixel). The CRT's:
-   down a Gaussian beam narrower than a line, brighter than one (the gaps'
-   light given back: bright colours saturate and close their gaps, dark
-   ones keep them, a tube's beam wider the brighter; scanlines need 3
-   times down or more); across a soft one, adding up to about one. The
-   LCD's: a flat kernel a little narrower than a pixel both ways, a faint
-   grid between the pixels *)
+   down a Gaussian beam narrower than a line (scanlines need 3 times down
+   or more; the wide one, the default, as bright as a crisp picture, its
+   gaps softer); across a soft one, adding up to about one. The LCD's: a
+   flat kernel a little narrower than a pixel both ways, a grid between
+   the pixels. Their weights 255/256 at most, as a display controller
+   takes them (the Pi 5's: 9-bit coefficients; the owner's, 2026-12-20):
+   the display scales for nothing. Brighter than 1.0 (the gaps' light
+   given back: bright colours saturate and close their gaps, a tube's beam
+   wider the brighter) only displayd can: in software *)
 let gauss s x = exp (-. x *. x /. (2. *. s *. s))
+let in_software t = t.look <> Crisp && t.bright > 10
+let kernel t f =
+  let k = Display.kernel (fun x -> float t.bright /. 10. *. f x) in
+  if in_software t then k else Array.map (min 255) k
 let kernels t =
   match t.look with
   | Crisp -> None, None
   | Crt ->
-    let s = [| 0.25; 0.30; 0.36 |].(t.beam) and b = float t.bright /. 10. in
+    let s = [| 0.30; 0.36; 0.42 |].(t.beam) in
     let across = match t.soft with
       | 0 -> None
-      | 1 -> Some (Display.kernel (fun x -> 0.855 *. gauss 0.45 x))
-      | _ -> Some (Display.kernel (fun x -> 0.664 *. gauss 0.60 x)) in
-    across, Some (Display.kernel (fun x -> b *. gauss s x))
+      | 1 -> Some (Array.map (min 255) (Display.kernel (fun x -> 0.855 *. gauss 0.45 x)))
+      | _ -> Some (Array.map (min 255) (Display.kernel (fun x -> 0.664 *. gauss 0.60 x))) in
+    across, Some (kernel t (gauss s))
   | Lcd ->
-    let t0 = [| 0.25; 0.20; 0.12 |].(t.grid) and b = [| 1.1; 1.15; 1.25 |].(t.grid) in
-    let k = Display.kernel (fun x ->
-        let u = Float.min 1. (Float.max 0. ((x -. t0) /. (0.6 -. t0))) in b *. (1. -. u *. u *. (3. -. 2. *. u))) in
+    let t0 = [| 0.28; 0.25; 0.18 |].(t.grid) in
+    let k = kernel t (fun x ->
+        let u = Float.min 1. (Float.max 0. ((x -. t0) /. (0.6 -. t0))) in 1. -. u *. u *. (3. -. 2. *. u)) in
     Some k, Some k
 
 (* the size the window opens at: the one chosen, or the largest under it
@@ -97,13 +104,13 @@ let fit ~width ~height ~extra size =
 
 (* ---- set in the status line ---- *)
 
-let items = [| "look"; "size"; "scanlines, brightness"; "scanlines, width"; "softness across"; "LCD grid" |]
+let items = [| "look"; "size"; "brightness"; "scanlines, width"; "softness across"; "LCD grid" |]
 
 let value t ~size_now i =
   match i with
   | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "CRT" | Lcd -> "LCD")
   | 1 -> Printf.sprintf "%d x%s" t.size (if t.size <> size_now then " (from the next start)" else "")
-  | 2 -> Printf.sprintf "%d.%d" (t.bright / 10) (t.bright mod 10)
+  | 2 -> Printf.sprintf "%d.%d%s" (t.bright / 10) (t.bright mod 10) (if in_software t then " (in software)" else "")
   | 3 -> [| "thin"; "normal"; "wide" |].(t.beam)
   | 4 -> [| "none"; "soft"; "softer" |].(t.soft)
   | _ -> [| "faint"; "medium"; "strong" |].(t.grid)

@@ -63,9 +63,13 @@ as on a tube, and a little softness across) or **LCD** (a faint grid
 between the pixels); its size, 2, 3 or 4 times (the window's, from the
 next start; a television's or an LCD's look needs 3 or more); and
 Adjust... (F4), the looks' numbers in the status line: Up and Down a
-setting (the scanlines' brightness and width, the softness across, the
+setting (the brightness, the scanlines' width, the softness across, the
 LCD's grid), Left and Right its value, seen at once on the game; F4 or
-Escape closes. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
+Escape closes. The television's look is as bright as the crisp one
+with its wide beam (the default); a brightness above 1.0 gives darker
+gaps and brighter lines, made by displayd in software (said so: "in
+software"), where on a Raspberry Pi 5 the rest is its display
+controller's, for nothing. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
 GAME` starts with the television's look. The picture is enlarged by the
 display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
 its display controller): this version needs MyNOS 2.0.1+1020 or later.
