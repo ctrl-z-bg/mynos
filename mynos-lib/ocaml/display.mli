@@ -98,6 +98,7 @@ type _ request =
   | Animate : (int * int * int) * ((int * int) * (int * int)) -> unit request
   | Layer_view : (int * int) * (int * int) -> unit request
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
+  | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -224,6 +225,23 @@ val layer_view : ?smooth:bool -> layer -> w:int -> h:int -> unit
     rectangle by the display: the nearest pixel (crisp: an emulator's
     screen drawn at its own size, shown 3 x), or with [~smooth] filtered.
     Where the display controller scales (the Pis' HVS), for nothing. *)
+
+type present_entry =
+  | Show_layer of layer * int * int * int * (int * int * int * int) option
+      (** [Show_layer (l, k, ox, oy, changed)]: as {!layer_show} *)
+  | Place_layer of layer * int * int * int * int
+      (** [Place_layer (l, x, y, w, h)]: as {!layer_place} (0 wide or
+          high: hidden) *)
+
+val present : ?show:int * (int * int * int * int) option -> window -> present_entry list -> unit
+(** [present ~show:(k, changed) win entries]: a frame of the window at
+    once: its layers' shows and places (at most 32) and, with [~show],
+    its own buffer [k] shown ({!show}'s; [changed] x, y, w, h; None: all
+    of it), applied
+    together and switched by the display in the same frame; returns once
+    the display shows them (one wait for all: what {!show} and
+    {!layer_show} each wait for). Its layers only. A displayd before
+    request 47 answers an error: use the separate requests. *)
 
 type timing = Linear | Cubic_bezier of float * float * float * float
             | Steps of int * [ `End | `Start | `None | `Both ] | Ease | Ease_in | Ease_out | Ease_in_out

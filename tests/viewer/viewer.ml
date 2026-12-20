@@ -248,6 +248,24 @@ let () =
           check (Printf.sprintf "layer_view: smooth, the two halves blended where they meet (%d pure)" a)
             (a > 200 && a < 760);
           Display.layer_drop sl);
+       (* present (mynos-ds0k): a frame at once: the window's other
+          buffer, a layer's other buffer and its place, another layer's
+          first show *)
+       (match Display.layer ~recv ~count:1 lw ~x:150 ~y:60 ~w:10 ~h:10 ~bw:10 ~bh:10 with
+        | None -> check "present: a layer made" false
+        | Some p ->
+          Gfx.fill p.Display.layer_buffers.(0) 0 0 10 10 0x123456;
+          Gfx.fill b.(0) 0 0 200 100 0x0000FF;
+          Gfx.fill l.Display.layer_buffers.(1) 0 0 50 120 0x00FF00;
+          Display.present ~show:(0, None) lw
+            [ Display.Show_layer (l, 1, 0, 0, Some (0, 0, 50, 120)); Display.Place_layer (l, 100, 20, 50, 40);
+              Display.Show_layer (p, 0, 0, 0, None) ];
+          let g = look 0x00FF00 and q = look 0x123456 and bl = look 0x0000FF in
+          check (Printf.sprintf "present: all of it in one (layer %d of 2000, other layer %d of 100, window %d)" g q bl)
+            (g = 2000 && q = 100 && bl = 200 * 100 - 2100 && look 0xFFFF00 = 0 && look 0x00FFFF = 0);
+          Display.layer_drop p;
+          Display.layer_show l 0 ~ox:0 ~oy:60 ();
+          Display.show lw 1 ~x:0 ~y:0 ~w:200 ~h:100);
        (* (mynos-glat) a big layer made and dropped three times: its
           memory given back each time, made again *)
        check "layer: two buffers of 4 MB, made and dropped three times"
