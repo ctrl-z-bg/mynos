@@ -728,6 +728,15 @@ struct dlayer {
   /* its kernels across [0] and down [1] where has_kern (layer_kernel,
      mynos-zkyj): in place of smooth's or the nearest pixel's */
   int has_kern[2], kern[2][16];
+  /* (kernels on a controller that normalises them, mynos-zkyj: their
+     shape in 9 bits for it (kshape); what each pixel's weights add up to,
+     an overlay of black over the layer (ovl, its alpha 1 - sum / G, made
+     again when ovl_sig changes); G above one: the view brightened by G
+     into gbuf, the two in turn (gk the one shown, gstale: shown again
+     since) */
+  int kshape[2][16];
+  unsigned int * ovl; unsigned long ovl_phys; int ovl_blk, ovl_pitch, ovl_sig;
+  unsigned int * gbuf[2]; unsigned long gphys[2]; int gblk[2], gpitch, gk, gstale, gain;
   unsigned int * buf[2];
   unsigned long phys[2];
   int blk[2];
@@ -1541,6 +1550,7 @@ static int dbuf_blk = -1, dbuf_s;
 static void draw_window(struct window * w, int focused);
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
+static int kern_split(struct dlayer * l);
 static void eb_free(struct window * w);
 static void layers_draw(struct window * w, int ox, int oy, int k, int which);
 
@@ -1670,10 +1680,17 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
         /* its content, then its layers, elements of their own: all, room
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
-        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0;
-        for (k = 0; k < nl; k++)
-          kl |= (ls[k]->has_kern[0] && !vl_kernel_ok(ls[k]->kern[0])) || (ls[k]->has_kern[1] && !vl_kernel_ok(ls[k]->kern[1]));
-        if ((buffered || nl) && !kl && n + 1 + buffered + nl + left <= VL_WINDOWS) {
+        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0, extra = 0;
+        for (k = 0; k < nl; k++) {
+          struct dlayer * l = ls[k];
+          if (!l->has_kern[0] && !l->has_kern[1]) continue;
+          if (LVW(l) == l->w && LVH(l) == l->h) kl = 1;          /* (a kernel, not scaled: displayd's) */
+          else if (vl_kernels_normalise()) {                    /* (its shape the controller's, the rest here) */
+            if (kern_split(l) < 0) kl = 1;
+            else if (l->ovl) extra++;
+          } else kl |= (l->has_kern[0] && !vl_kernel_ok(l->kern[0])) || (l->has_kern[1] && !vl_kernel_ok(l->kern[1]));
+        }
+        if ((buffered || nl) && !kl && n + 1 + buffered + nl + extra + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
             n++;
@@ -1694,16 +1711,32 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
               int sx1 = (lx1 - l->x) * vw / l->w, sy1 = (ly1 - l->y) * vh / l->h;
               ws[n].phys = l->phys[l->shown] + ((unsigned long)(sy0 + l->oy) * (unsigned long)l->pitch
                                                 + (unsigned long)(sx0 + l->ox)) * 4;
+              ws[n].pitch = l->pitch * 4;
               if (vw != l->w || vh != l->h) {
+                int split = (l->has_kern[0] || l->has_kern[1]) && vl_kernels_normalise();
                 ws[n].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[n].sh = sy1 > sy0 ? sy1 - sy0 : 1; ws[n].filter = l->smooth;
-                ws[n].kern[0] = l->has_kern[0] ? l->kern[0] : NULL;
-                ws[n].kern[1] = l->has_kern[1] ? l->kern[1] : NULL;
+                ws[n].kern[0] = l->has_kern[0] ? (split ? l->kshape[0] : l->kern[0]) : NULL;
+                ws[n].kern[1] = l->has_kern[1] ? (split ? l->kshape[1] : l->kern[1]) : NULL;
+                if (split && l->gain > 256 && l->gbuf[l->gk]) {     /* (the view brightened) */
+                  ws[n].phys = l->gphys[l->gk] + ((unsigned long)sy0 * (unsigned long)l->gpitch + (unsigned long)sx0) * 4;
+                  ws[n].pitch = l->gpitch * 4;
+                }
               }
             }
-            ws[n].pitch = l->pitch * 4;
             ws[n].w = lx1 - lx0; ws[n].h = ly1 - ly0; ws[n].x = w->x + lx0; ws[n].y = w->y + ly0;
             ws[n].video = -1; ws[n].opaque = !l->alpha; ws[n].alpha = w->op * l->op / 255;
             l->elem_try = 1;
+            if ((l->has_kern[0] || l->has_kern[1]) && vl_kernels_normalise() && l->ovl) {
+              /* (its overlay: what each pixel's weights add up to, as black's
+                 alpha, over it) */
+              struct vl_window * o = &ws[n + 1];
+              n++;
+              memset(o, 0, sizeof *o);
+              o->phys = l->ovl_phys + ((unsigned long)(ly0 - l->y) * (unsigned long)l->ovl_pitch + (unsigned long)(lx0 - l->x)) * 4;
+              o->pitch = l->ovl_pitch * 4;
+              o->w = lx1 - lx0; o->h = ly1 - ly0; o->x = w->x + lx0; o->y = w->y + ly0;
+              o->video = -1; o->opaque = 0; o->alpha = w->op * l->op / 255;
+            }
           }
         }
       }
@@ -2352,6 +2385,8 @@ static void layer_free(struct dlayer * l)
   if (!l->used) return;
   if (l->show_ch >= 0) { reply_unit(l->show_ch); l->show_ch = -1; shows_out--; }
   for (k = 0; k < l->n; k++) dma_put(l->blk[k]);
+  if (l->ovl) dma_put(l->ovl_blk);
+  for (k = 0; k < 2; k++) if (l->gbuf[k]) dma_put(l->gblk[k]);
   memset(l, 0, sizeof *l);
 }
 
@@ -2522,6 +2557,88 @@ static int layer_taps(const struct dlayer * l, int axis, int o, int on, int vn, 
   }
   if (!n) { idx[0] = 0; wt[0] = 0; n = 1; }
   return n;
+}
+
+/* a layer's kernels on a controller that normalises them (the Pis' HVS):
+   their shape given it (kshape); what the weights of each of the layer's
+   pixels add up to (layer_taps': displayd's own scaling, as given),
+   sx across times sy down, made an overlay of black over the layer, its
+   alpha 1 - s / G, G the largest s if above one (else one); then the
+   view brightened by G (saturating) where G is above one, the overlay
+   darkening it back: as displayd's own, but for the brightest colours,
+   clipped before their darkening, not after. 0, or -1 (no memory, a
+   kernel the controller cannot take: displayd scales the layer) */
+static int kern_split(struct dlayer * l)
+{
+  static int sxs[8192], sys_[8192];
+  int a, i, x, y, vw = LVW(l), vh = LVH(l), mx[2] = { 256, 256 }, unity = 1, sig, g;
+  int idx[4], wt[4];
+  if (l->w <= 0 || l->h <= 0 || l->w > 8192 || l->h > 8192) return -1;
+  for (a = 0; a < 2; a++) {
+    int peak = 0, * sa = a ? sys_ : sxs, on = a ? l->h : l->w, vn = a ? vh : vw, o, n, k;
+    if (!l->has_kern[a]) { for (o = 0; o < on; o++) sa[o] = 256; continue; }
+    for (i = 0; i < 16; i++) if (abs(l->kern[a][i]) > peak) peak = abs(l->kern[a][i]);
+    for (i = 0; i < 16; i++) l->kshape[a][i] = peak > 255 ? l->kern[a][i] * 255 / peak : l->kern[a][i];
+    if (!vl_kernel_ok(l->kshape[a])) return -1;
+    mx[a] = 0;
+    for (o = 0; o < on; o++) {
+      n = layer_taps(l, a, o, on, vn, idx, wt);
+      for (sa[o] = 0, k = 0; k < n; k++) sa[o] += wt[k];
+      if (sa[o] > mx[a]) mx[a] = sa[o];
+      if (sa[o] < 248 || sa[o] > 264) unity = 0;
+    }
+  }
+  g = mx[0] * mx[1] / 256;
+  if (g < 256) g = 256;
+  /* the overlay: made again when the kernels, the size or the view change */
+  sig = (int)(((unsigned)l->w * 31u + (unsigned)l->h) * 31u + (unsigned)vw * 7u + (unsigned)vh + (unsigned)g);
+  for (a = 0; a < 2; a++) for (i = 0; i < 16; i++) sig = sig * 33 + (l->has_kern[a] ? l->kern[a][i] : 0);
+  if (unity) {
+    if (l->ovl) { dma_put(l->ovl_blk); l->ovl = NULL; }
+  } else if (!l->ovl || l->ovl_sig != sig) {
+    int pitch = (l->w + 15) & ~15;
+    if (l->ovl) { dma_put(l->ovl_blk); l->ovl = NULL; }
+    if (!(l->ovl = dma_get_cached((int)(((long long)pitch * l->h * 4 + 4095) / 4096), &l->ovl_blk, &l->ovl_phys))) return -1;
+    l->ovl_pitch = pitch;
+    for (y = 0; y < l->h; y++)
+      for (x = 0; x < l->w; x++) {
+        int s2 = (int)((long long)sxs[x] * sys_[y] / 256), al = 255 - s2 * 255 / g;
+        l->ovl[(size_t)y * pitch + x] = (unsigned)(al < 0 ? 0 : al > 255 ? 255 : al) << 24;
+      }
+    dcache_clean(l->ovl, (size_t)pitch * l->h * 4);
+    l->ovl_sig = sig;
+  }
+  /* the view brightened, where G is above one */
+  if (g <= 264) {
+    for (i = 0; i < 2; i++) if (l->gbuf[i]) { dma_put(l->gblk[i]); l->gbuf[i] = NULL; }
+    l->gain = 256;
+    return 0;
+  }
+  if (!l->gbuf[0] || l->gpitch < ((vw + 15) & ~15) || l->gain != g) {
+    int pitch = (vw + 15) & ~15, pages = (int)(((long long)pitch * vh * 4 + 4095) / 4096);
+    for (i = 0; i < 2; i++) if (l->gbuf[i]) { dma_put(l->gblk[i]); l->gbuf[i] = NULL; }
+    for (i = 0; i < 2; i++)
+      if (!(l->gbuf[i] = dma_get_cached(pages, &l->gblk[i], &l->gphys[i]))) {
+        if (i) { dma_put(l->gblk[0]); l->gbuf[0] = NULL; }
+        return -1;
+      }
+    l->gpitch = pitch; l->gain = g; l->gstale = 1;
+  }
+  if (l->gstale) {
+    unsigned int * d = l->gbuf[l->gk ^ 1];
+    const unsigned int * src = l->buf[l->shown];
+    for (y = 0; y < vh; y++)
+      for (x = 0; x < vw; x++) {
+        unsigned int p = src[(size_t)(l->oy + y) * l->pitch + l->ox + x];
+        int r = (int)((p >> 16 & 255) * (unsigned)g / 256), gr = (int)((p >> 8 & 255) * (unsigned)g / 256),
+            b = (int)((p & 255) * (unsigned)g / 256);
+        d[(size_t)y * l->gpitch + x] = (p & 0xFF000000u) | (unsigned)(r > 255 ? 255 : r) << 16 |
+                                       (unsigned)(gr > 255 ? 255 : gr) << 8 | (unsigned)(b > 255 ? 255 : b);
+      }
+    dcache_clean(d, (size_t)l->gpitch * vh * 4);
+    l->gk ^= 1; l->gstale = 0;
+  }
+  return 0;
 }
 
 /* the same along an axis without a kernel: smooth (two, as layers_draw's
@@ -5709,13 +5826,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (dw < 0 || dh < 0 || l->ox + vw > l->bw || l->oy + vh > l->bh) {
         reply_error(ch, "layer_view: larger than its buffer from its offset"); return;
       }
-      l->vw = dw; l->vh = dh; l->smooth = k & 1;
+      l->vw = dw; l->vh = dh; l->smooth = k & 1; l->gstale = 1;
       l->has_kern[0] = l->has_kern[1] = 0;         /* (its filter on both axes again) */
       k = 0;
       reply_unit(ch);
     } else if (op == 48) {                         /* a kernel along an axis (mynos-zkyj) */
       if (kaxis < 0 || kaxis > 1 || kn != 16) { reply_error(ch, "layer_kernel: an axis 0 or 1 and 16 weights"); return; }
       for (i = 0; i < 16; i++) l->kern[kaxis][i] = kw[i] < -1024 ? -1024 : kw[i] > 1024 ? 1024 : kw[i];
+      l->gstale = 1;
       l->has_kern[kaxis] = 1;
       k = 0;
       reply_unit(ch);
@@ -5745,7 +5863,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (sy1 > l->bh) sy1 = l->bh;
       if (vl_has_shown() && sy0 < sy1)
         dcache_clean(l->buf[k] + (size_t)sy0 * l->pitch, (size_t)(sy1 - sy0) * l->pitch * 4);
-      l->shown = k; l->ox = ox; l->oy = oy;
+      l->shown = k; l->ox = ox; l->oy = oy; l->gstale = 1;
       l->rx = x; l->ry = y; l->rw = dw; l->rh = dh;
     }
     /* then the screen: the controller's elements told; what displayd
@@ -5843,7 +5961,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         if (y0 < 0) y0 = 0;
         if (y1 > l->bh) y1 = l->bh;
         if (vl_has_shown() && y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
-        l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy;
+        l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy; l->gstale = 1;
         l->rx = e[i].x; l->ry = e[i].y; l->rw = e[i].w; l->rh = e[i].h;
       }
       if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }

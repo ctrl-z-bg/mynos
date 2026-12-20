@@ -178,7 +178,7 @@ static int kern_coeffs(const int * f, int * c)
   for (i = 0; i < 16; i++) { all[i] = c[i]; all[31 - i] = c[i]; }
   for (p = 0; p < 8; p++) {
     v = all[p] + all[p + 8] + all[p + 16] + all[p + 24];
-    if (v < 248 || v > 264) return 0;
+    if (v < 16) return 0;                /* (normalised by the HVS: a sum near 0 cannot be) */
   }
   return 1;
 }
@@ -203,7 +203,7 @@ static int hvs5_capture(unsigned long phys, int pitch);
 static int hvs5_windows(const struct vl_window * ws, int n);
 static unsigned int hvs5_shown(unsigned int * n);
 static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture,
-                                   0, hvs5_windows, hvs5_shown, NULL, 0, 1, hvs5_kernel_ok };
+                                   0, hvs5_windows, hvs5_shown, NULL, 0, 1, hvs5_kernel_ok, 1 };
 
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {

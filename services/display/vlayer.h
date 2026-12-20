@@ -107,6 +107,11 @@ struct vl_ops {
      vl_window's kern), 0 if not (its range: displayd scales that layer);
      NULL: all of them (mynos-3ihu) */
   int (*kernel_ok)(const int * k);
+  /* 1: it applies a kernel normalised (each output pixel's taps weighted
+     by their sum: the Pis' HVS); kernel_ok then says only whether it can
+     take that shape: displayd keeps what the sums change (an overlay, a
+     brightened view: mynos-zkyj) */
+  int kernels_normalise;
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -117,6 +122,9 @@ int vl_kernels(void);
 
 /* 1 if the backend in use scales with that kernel (vl_ops's kernel_ok) */
 int vl_kernel_ok(const int * k);
+
+/* 1 if the backend in use normalises kernels (vl_ops's kernels_normalise) */
+int vl_kernels_normalise(void);
 
 /* 1 if video layers may be used now (a backend with layer()) */
 int vl_ready(void);

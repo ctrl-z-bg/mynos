@@ -271,6 +271,19 @@ let () =
                 && abs (nb - 800) <= 80 && abs (nd - 800) <= 80)
            | l -> check (Printf.sprintf "layer_kernel: scanlines down, two greens (%s)"
                            (String.concat " " (List.map (fun (g, n) -> Printf.sprintf "%d:%d" g n) l))) false);
+          (* the same beam 1.4 times brighter than a line (mynos-zkyj: on a
+             controller that normalises kernels, the view brightened and
+             the rows darkened back by an overlay), on green 100 (nothing
+             clipped): rows of about 130 and 80 *)
+          Gfx.fill g 0 0 10 10 0x006400;
+          Display.layer_kernel sl ~axis:`Down (Display.kernel (fun x -> 1.4 *. exp (-. x *. x /. 0.18)));
+          Display.layer_show sl 0 ~ox:0 ~oy:0 ~w:10 ~h:10 ();
+          (match greens () with
+           | [ (dim, nd); (bright, nb) ] ->
+             check (Printf.sprintf "layer_kernel: a beam brighter than a line, rows of green %d and %d (%d and %d pixels)" bright dim nb nd)
+               (bright >= 124 && bright <= 136 && dim >= 74 && dim <= 86 && abs (nb - 800) <= 80 && abs (nd - 800) <= 80)
+           | l -> check (Printf.sprintf "layer_kernel: a beam brighter than a line, two greens (%s)"
+                           (String.concat " " (List.map (fun (g, n) -> Printf.sprintf "%d:%d" g n) l))) false);
           (* a kernel adding up to one (a triangle: linear) on rows of green
              and black, shown by the controller where it scales with
              kernels (mynos-3ihu): smooth (levels between) and no darker

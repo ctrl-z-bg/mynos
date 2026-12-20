@@ -26,6 +26,8 @@ int vl_in_use(void) { return in_use != NULL; }
 
 int vl_kernels(void) { return in_use && in_use->kernels; }
 
+int vl_kernels_normalise(void) { return in_use && in_use->kernels && in_use->kernels_normalise; }
+
 int vl_kernel_ok(const int * k)
 {
   return in_use && in_use->kernels && (!in_use->kernel_ok || in_use->kernel_ok(k));
