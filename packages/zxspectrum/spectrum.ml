@@ -686,7 +686,7 @@ let load t file =
       t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
       if Divide.has_firmware t.divide then reset t
     end;
-    Divide.insert t.divide 0 ~file (read_file file);
+    Divide.insert t.divide 0 ~file;
     Printf.sprintf "DivIDE: %s" (Filename.basename file)
   | _ -> load_data t (Filename.basename file) (ext file) (read_file file)
 
@@ -704,12 +704,12 @@ let drives t =
 let drive_status t n =
   match List.nth_opt (drive_list t) n, t.if1 with
   | Some (`Md m), Some i -> If1.status_of i m
-  | Some (`Ide m), _ -> Option.map (fun f -> f, false) (Divide.disk_name t.divide m)
+  | Some (`Ide m), _ -> Divide.disk_status t.divide m
   | _ -> None
 let drive_insert t n file =
   match List.nth_opt (drive_list t) n, t.if1 with
   | Some (`Md m), Some i -> If1.insert i m ~file (read_file file)
-  | Some (`Ide m), _ -> Divide.insert t.divide m ~file (read_file file)
+  | Some (`Ide m), _ -> Divide.insert t.divide m ~file
   | _ -> failwith "no such drive"
 let drive_new t n file =
   match List.nth_opt (drive_list t) n, t.if1 with
