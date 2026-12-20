@@ -2182,9 +2182,10 @@ static void eb_free(struct window * w)
 /* shows not answered yet (their windows' show_ch), answered by
    shows_thread once the controller shows them. While the controller
    takes no lists (stalled: a held show had to time out; until it shows
-   a list again) shows are answered at once, so programs never wait on a
-   controller that does not run (mynos-87u6). (The screen off is not
-   that: the controller still composes, for the viewers, unseen) */
+   a list again) a show is answered a frame later (16 ms), not 100: the
+   program keeps the display's pace, neither stuck nor running loose
+   (mynos-87u6). (The screen off is not that: the controller still
+   composes, for the viewers, unseen: nothing changes for programs) */
 static int shows_out, shows_stalled;
 static pthread_cond_t shows_wake = PTHREAD_COND_INITIALIZER;
 static void reply_unit(int ch);
@@ -5257,12 +5258,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         unsigned int asked, now = vl_shown(&asked);
         if (now == asked) shows_stalled = 0;
       }
-      if (w->celem && !shows_stalled) {
+      if (w->celem) {
         /* the answer once the controller shows it: until then it reads
            the other one */
         unsigned int asked;
         vl_shown(&asked);
-        w->show_ch = ch; w->show_seq = asked; w->show_until = now_ms() + 100;
+        w->show_ch = ch; w->show_seq = asked; w->show_until = now_ms() + (shows_stalled ? 16 : 100);
         shows_out++;
         pthread_cond_signal(&shows_wake);
       } else {
@@ -5387,10 +5388,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
         video_sync();
-        if (op == 41 && l->elem && !shows_stalled) {   /* (the answer once the controller shows it) */
+        if (op == 41 && l->elem) {       /* (the answer once the controller shows it) */
           unsigned int asked;
           vl_shown(&asked);
-          l->show_ch = ch; l->show_seq = asked; l->show_until = now_ms() + 100;
+          l->show_ch = ch; l->show_seq = asked; l->show_until = now_ms() + (shows_stalled ? 16 : 100);
           shows_out++;
           pthread_cond_signal(&shows_wake);
         } else {
