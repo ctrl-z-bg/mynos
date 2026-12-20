@@ -3796,6 +3796,8 @@ type band = { bl : Display.layer; bbw : int; bbh : int; mutable bk : int; bvalid
 let band : band option ref = ref None
 (* (the view's size displayd refused a band for: not asked again until it changes) *)
 let band_refused : (int * int) option ref = ref None
+(* ARIADNE_BAND_ONE: one buffer for the band, as where two do not fit (to test it) *)
+let band_one = Sys.getenv_opt "ARIADNE_BAND_ONE" <> None
 (* (a page's frames, videos: painted in the window's pixels, not a target's) *)
 let rec has_window_items (items : Layout.item array) =
   Array.exists (fun (it : Layout.item) -> match it with
@@ -6885,18 +6887,21 @@ let window first =
                 band_drop ();
                 (* (displayd's memory for it: three views, else two, else a
                    view and a half) *)
+                (* (two buffers, else one: drawn in where it shows, then shown;
+                   a Pi's contiguous memory may not hold two, mynos-glat) *)
                 let rec try_rows = function
                   | [] -> None
-                  | r :: rest ->
-                    (match Wlayer.make win ~x:(box_x + 1) ~y:(box_y + 1) ~w:iw ~h:ih ~bw:iw ~bh:r with
-                     | Some bl when Array.length bl.Display.layer_buffers = 2 ->
+                  | (count, r) :: rest ->
+                    (match Wlayer.make ~count win ~x:(box_x + 1) ~y:(box_y + 1) ~w:iw ~h:ih ~bw:iw ~bh:r with
+                     | Some bl when Array.length bl.Display.layer_buffers = count ->
                        let b = { bl; bbw = iw; bbh = r; bk = 0; bvalid = [| false; false |]; bbase = 0; boy = -1;
                                  bkey = []; bpage = None; bplace = (0, 0, 0, 0); bshown = false } in
                        band := Some b; Some b
-                     | Some bl -> Wlayer.drop bl; None
+                     | Some bl -> Wlayer.drop bl; try_rows rest
                      | None -> try_rows rest) in
+                let sizes = List.sort_uniq (fun a c -> compare c a) [ rows; min rows (2 * ih); min rows (3 * ih / 2) ] in
                 if !band_refused = Some (iw, ih) then None
-                else match try_rows (List.sort_uniq (fun a c -> compare c a) [ rows; min rows (2 * ih); min rows (3 * ih / 2) ]) with
+                else match try_rows ((if band_one then [] else List.map (fun r -> (2, r)) sizes) @ List.map (fun r -> (1, r)) sizes) with
                   | None -> band_refused := Some (iw, ih); None
                   | b -> b in
             (* (the page as laid out: the band's, the same at each scroll) *)
@@ -6974,20 +6979,21 @@ let window first =
                 (* a scroll alone: the offset *)
                 if py <> b.boy || not b.bshown then shown := Wlayer.show b.bl b.bk ~ox:0 ~oy:(py - b.bbase) ()
               end else begin
-                let k = 1 - b.bk in
+                let two = Array.length b.bl.Display.layer_buffers = 2 in
+                let k = if two then 1 - b.bk else b.bk in
                 (match damage with
                  | Some [] ->
                    if py <> b.boy || not b.bshown then shown := Wlayer.show b.bl b.bk ~ox:0 ~oy:(py - b.bbase) ()
                  | Some rs ->
                    incr frames_damaged;
-                   if not b.bvalid.(k) then (copy b.bk k whole; b.bvalid.(k) <- true);
+                   if two && not b.bvalid.(k) then (copy b.bk k whole; b.bvalid.(k) <- true);
                    paint_into k b.bbase rs;
                    let x0 = List.fold_left (fun a (x, _, _, _) -> min a x) max_int rs
                    and y0 = List.fold_left (fun a (_, y, _, _) -> min a y) max_int rs
                    and x1 = List.fold_left (fun a (x, _, w, _) -> max a (x + w)) 0 rs
                    and y1 = List.fold_left (fun a (_, y, _, h) -> max a (y + h)) 0 rs in
                    shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - b.bbase) ~x:x0 ~y:y0 ~w:(x1 - x0) ~h:(y1 - y0) ();
-                   copy k b.bk rs;
+                   if two then copy k b.bk rs;
                    b.bk <- k
                  | None ->
                    incr frames_painted;
@@ -6995,7 +7001,7 @@ let window first =
                    let base = new_base () in
                    paint_into k base whole;
                    shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - base) ();
-                   b.bvalid.(k) <- true; b.bvalid.(1 - k) <- false;
+                   b.bvalid.(k) <- true; if two then b.bvalid.(1 - k) <- false;
                    b.bbase <- base; b.bk <- k);
                 b.bpage <- Some bp; b.bkey <- key;
                 controls_kept := !controls_drawn; focus_kept := st.focus;
@@ -7009,8 +7015,9 @@ let window first =
               if List.map (fun p -> (p.pw, p.ph)) !pin_layers <> sizes then begin
                 pins_drop ();
                 pin_layers := List.filter_map (fun (x, y, w, h) ->
+                    let make count = Wlayer.make ~count win ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h ~bw:w ~bh:h in
                     Option.map (fun pl -> { pl; pw = w; ph = h; pk = 0; prect = (0, 0, 0, 0) })
-                      (Wlayer.make win ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h ~bw:w ~bh:h)) pins;
+                      (match make 2 with Some l -> Some l | None -> make 1)) pins;
                 if List.length !pin_layers <> List.length pins then (pins_drop (); shown := false; band_refused := Some (iw, ih))
               end;
               if !shown && (moved || List.exists (fun p -> p.prect = (0, 0, 0, 0)) !pin_layers) then
