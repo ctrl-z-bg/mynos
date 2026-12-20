@@ -128,6 +128,12 @@ let advance t n =
 
 let playing t = t.play
 let level t = t.lvl
+
+(* the user's (the Media menu, mynos-cmkg): stopped, on from where it is,
+   back to its start (stopped) *)
+let stop t = t.play <- false
+let play t = if t.bi < Array.length t.b then t.play <- true
+let rewind t = t.bi <- 0; t.loops <- []; start t; t.play <- false
 let blocks t = Array.fold_left (fun n b -> if signal b then n + 1 else n) 0 t.b
 let left t =
   let n = ref 0 in
@@ -203,8 +209,9 @@ let of_tzx ?(m128 = true) s =
 
 (* ---- the ROM's LD-BYTES, at once ---- *)
 
-let trap t z poke =
+let trap ?(instant = true) t z poke =
   t.play <- true;
+  if not instant then false else
   (* the block's pause played already (its data read by the ROM): the next *)
   let rec here () =
     if t.bi >= Array.length t.b then None

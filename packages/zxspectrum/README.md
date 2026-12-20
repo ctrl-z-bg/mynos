@@ -55,8 +55,16 @@ F2 or Escape goes back to the game. A cheat that is on is held: poked
 again after each frame, so a counter it fills stays full. A poke into a
 128K's paged bank (above 0xBFFF) is left out.
 
-**The menu bar and the picture.** Machine: pause, the sound, the tape's
-speed, the pokes, quit (each with its key). Video: the picture's look,
+**The menu bar and the picture.** Machine: pause, the sound, the pokes,
+quit (each with its key). Media: Open... a tape (.tap, .tzx), a snapshot
+(.z80, .sna) or a recording (.rzx), from `/home/user/roms/zx` on; the
+tape played, stopped, rewound, its block shown in the status line; its
+speed, **instant** (the ROM's loads at once, other loaders flat out),
+**fast** (every block played as a signal, flat out) or **normal** (at its
+true pace: the border's stripes, the sound), F3 going round them; Save
+state (a .z80 in `/home/user/roms/zx/states`, named after the game),
+Load state...; Record (RZX) and Stop recording (in
+`/home/user/roms/zx/recordings`), Play recording...; Reset. Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
 **Television: glowing scanlines** (the same, bright lines glowing over

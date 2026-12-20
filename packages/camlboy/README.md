@@ -16,6 +16,8 @@ change, as `# input:` lines (`FRAME:BUTTON+BUTTON`), on quitting: the MSX's
 and the Spectrum's `--record` notation.
 
 **The menu bar and the picture.** Game Boy: pause, the sound, quit.
+Media: Open cartridge... (from `/home/user/roms/gb`: CamlBoy starts again
+on it), Reset.
 Video: the picture's look, **Crisp**, **LCD** (a faint grid between the
 pixels, as the Game Boy's own screen) or Television (scanlines, glowing or not; or a
 tube's, strong, classic or soft, in software); its size, 2, 3

@@ -126,6 +126,14 @@ val rzx_record_stop : t -> unit
 val tape_playing : t -> bool
 (** A tape in it, playing (its signal on EAR). *)
 
+val tape_control : t -> [ `Play | `Stop | `Rewind ] -> unit
+val tape_status : t -> (int * int * bool) option
+(** The tape in it: its block (from 1), of how many, playing. *)
+
+val set_instant : t -> bool -> unit
+(** Its blocks in the ROM's own timing loaded at once (true, the default),
+    or every block played as a signal (the Media menu's tape speed). *)
+
 val rzx_report : t -> string option
 (** The recording played (or playing): its frames played of all, the port
     reads past a frame's values and the frames whose values were not all

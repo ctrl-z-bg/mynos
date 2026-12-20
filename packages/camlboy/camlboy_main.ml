@@ -353,6 +353,11 @@ let () =
           Condition.signal ready) in
   let shown = ref (-1) in
   let vsel = ref None and rs_hidden = ref false in
+  (* the Media menu (mynos-cmkg): another cartridge (CamlBoy started again
+     on it, this one gone: its emulator is made for one cartridge's
+     kind), and a reset *)
+  let picking = ref false in
+  let reset_gb () = gb := C.create_with_rom ~rom_bytes ~print_serial_port:false; down := []; apply_buttons () in
   let note = ref (match fit_note with Some w -> w, Mynos.uptime () +. 6. | None -> "", 0.) in
   let do_pause () =
     if !paused then paused := false else pause ();
@@ -370,7 +375,7 @@ let () =
        end;
        (* (a menu of the bar open: the keys are its; the settings open in
           the status line: theirs) *)
-       let bar_open = Gui.menu_bar_open 1 in
+       let bar_open = Gui.menu_bar_open 1 || !picking in
        if not bar_open then
          List.iter (fun k ->
              match !vsel, k with
@@ -425,8 +430,8 @@ let () =
        (* (the layer hidden while a menu, drawn in the window, is open: the
           screen drawn here meanwhile) *)
        (match !rs with
-        | Some t when (bar_open && not !Gui.menus_over_layers) <> !rs_hidden ->
-          rs_hidden := bar_open && not !Gui.menus_over_layers;
+        | Some t when (!picking || (bar_open && not !Gui.menus_over_layers)) <> !rs_hidden ->
+          rs_hidden := !picking || (bar_open && not !Gui.menus_over_layers);
           Retro_screen.hide t !rs_hidden;
           Option.iter draw !last_fb; shown := -1
         | _ -> ());
@@ -448,17 +453,32 @@ let () =
                 [ "Game Boy",
                   [ (if !paused then "Resume      P" else "Pause       P");
                     (if !muted then "Sound on    M" else "Sound off   M"); "-"; "Quit        Esc" ];
+                  "Media", [ "Open cartridge..."; "-"; "Reset" ];
                   "Video", Retro_video.menu video ] with
         | Some (0, 0) -> do_pause ()
         | Some (0, 1) -> do_sound ()
         | Some (0, 3) -> raise Gui.Quit
-        | Some (1, i) ->
+        | Some (1, 0) ->
+          let dir = "/home/user/roms/gb" in
+          (try if not (Sys.file_exists dir) then Sys.mkdir dir 0o755 with _ -> ());
+          picking := true;
+          Gui.open_file_picker ~title:"A Game Boy cartridge" ~dir
+            ~filter:(fun n -> List.mem (String.lowercase_ascii (Filename.extension n)) [ ".gb"; ".gbc" ]) 7
+        | Some (1, 2) -> reset_gb (); note := ("reset", now +. 4.)
+        | Some (2, i) ->
           (match Retro_video.chosen ~program:"camlboy" video i with
            | `Look -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
            | `Adjust -> vsel := Some (ref 0)
            | `Size | `None -> ());
           Option.iter (fun w -> note := (w, now +. 4.)) (Retro_video.size_note video ~size_now:scale)
         | _ -> ());
+       (match Gui.file_picker ui 7 with
+        | Some (Gui.Picked p) ->
+          picking := false;
+          Gui.spawn ~args:((if Array.mem "--lcd" Sys.argv then [ "--lcd" ] else []) @ [ p ]) Sys.argv.(0);
+          raise Gui.Quit
+        | Some Gui.Cancelled -> picking := false
+        | None -> ());
        ());
   Option.iter (fun f ->
       (* frames strictly after each other, 2 apart at least (buttons the

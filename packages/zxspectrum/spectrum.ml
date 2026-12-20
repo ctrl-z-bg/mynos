@@ -71,6 +71,7 @@ type t = {
   mutable frame : int;
   mutable ear_out : int;                (* bit 4 last written: EAR read back *)
   mutable tape : Tape.t option;
+  mutable instant : bool;               (* the ROM's loads at once (Tape.trap's); else every block a signal *)
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
   dbg : Buffer.t;                       (* port 0x2F's text since debug_output *)
@@ -207,7 +208,7 @@ let create ~rom =
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
             kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
-            tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
+            tape = None; instant = true; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
             port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
@@ -368,7 +369,7 @@ let one t =
     (match t.rzx with Some p when p.active && not t.int_taken -> t.int_taken <- true | _ -> ());
     match t.tape with
    | Some tape when Z80.get z Z80.PC = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) ->
-     if Tape.trap tape z t.direct.Z80.write
+     if Tape.trap ~instant:t.instant tape z t.direct.Z80.write
      then t.ft <- t.ft + 10
      else t.ft <- t.ft + Z80.step z
    | _ -> t.ft <- t.ft + Z80.step z
@@ -618,6 +619,19 @@ let rzx_record t =
 let rzx_recorded t = match t.recording with Some r -> r.nframes | None -> 0
 
 let tape_playing t = match t.tape with Some tp -> Tape.playing tp | None -> false
+
+(* the Media menu's (mynos-cmkg): the tape stopped, played, rewound; where
+   it is (its block from 1, of how many, playing); its blocks in the ROM's
+   timing at once or as a signal *)
+let tape_control t a =
+  match t.tape with
+  | Some tp -> (match a with `Play -> Tape.play tp | `Stop -> Tape.stop tp | `Rewind -> Tape.rewind tp)
+  | None -> ()
+let tape_status t =
+  match t.tape with
+  | Some tp -> let n = Tape.blocks tp in Some (min n (n - Tape.left tp + 1), n, Tape.playing tp)
+  | None -> None
+let set_instant t b = t.instant <- b
 
 let rzx_record_stop t =
   t.recording <- None;

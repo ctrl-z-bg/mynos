@@ -120,6 +120,12 @@ module Machine (P : sig val m128 : bool end) = struct
   let rzx_save t f = Spectrum.rzx_record_save t f; Spectrum.rzx_recorded t
   let rzx_stop = Spectrum.rzx_record_stop
   let tape_playing = Spectrum.tape_playing
+  let tapes = true
+  let state_ext = ".z80"
+  let recordings = true
+  let tape = Spectrum.tape_control
+  let tape_status = Spectrum.tape_status
+  let set_instant = Spectrum.set_instant
 end
 
 module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))

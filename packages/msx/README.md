@@ -64,7 +64,9 @@ from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).
 
 **The menu bar and the picture.** As the zxspectrum package's: Machine
-(pause, the sound, the pokes, quit) and Video (Crisp, Television:
+(pause, the sound, the pokes, quit), Media (Open... a cartridge, from
+`/home/user/roms/msx` on; Save state, a .state in its `states`, Load
+state...; Reset) and Video (Crisp, Television:
 scanlines or glowing scanlines, Television tube strong, classic or soft (in software), or LCD;
 2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
 kept in `/home/user/.msx.video`; `msx --crt`

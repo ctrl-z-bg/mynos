@@ -26,7 +26,7 @@ val blocks : t -> int
 val left : t -> int
 (** Those not yet played or loaded. *)
 
-val trap : t -> Z80.t -> (int -> int -> unit) -> bool
+val trap : ?instant:bool -> t -> Z80.t -> (int -> int -> unit) -> bool
 (** At LD-BYTES's entry (PC 0x0556: A the flag wanted, the carry set to
     load, clear to verify, IX where, DE how many): the tape plays from
     now; if its block is in the ROM's timing, the block at once, its
@@ -34,12 +34,19 @@ val trap : t -> Z80.t -> (int -> int -> unit) -> bool
     set if all went well, then LD-BYTES's RET, the tape at the next
     block. [false] (nothing done) otherwise: a block in another timing
     (the ROM reads its signal, as the machine would), or the tape at its
-    end. *)
+    end. With [~instant:false] the tape plays from now and nothing more:
+    every block read as a signal (a tape's true pace, or flat out). *)
 
 val advance : t -> int -> unit
 (** The tape on by this many T-states, if it plays. *)
 
 val playing : t -> bool
+
+val stop : t -> unit
+val play : t -> unit
+val rewind : t -> unit
+(** The user's: the tape stopped; on from where it is; back to its start,
+    stopped (the Media menu). *)
 
 val level : t -> bool
 (** The signal now: high or low (EAR, bit 6 of port 0xFE). *)

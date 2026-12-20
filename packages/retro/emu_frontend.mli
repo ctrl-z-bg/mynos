@@ -122,6 +122,24 @@ module type MACHINE = sig
   val reset_keeps_loaded : bool
   (** After a reset, is what was loaded still there (an MSX's cartridge)
       or gone (a Spectrum's tape)? [info]'s [loaded] says so. *)
+  val tapes : bool
+  (** It takes tapes (the Media menu's tape entries) *)
+
+  val state_ext : string
+  (** A saved state's extension (".z80", ".state"): the Media menu's. *)
+
+  val recordings : bool
+  (** RZX recordings (rzx_record...) work on it *)
+
+  val tape : t -> [ `Play | `Stop | `Rewind ] -> unit
+  val tape_status : t -> (int * int * bool) option
+  (** The tape in it: its block (from 1), of how many, playing; None: none
+      (the Media menu, mynos-cmkg) *)
+
+  val set_instant : t -> bool -> unit
+  (** A tape's blocks in the ROM's own timing loaded at once, or every
+      block played as a signal (the tape speed: Instant, or Fast and
+      Normal) *)
 end
 
 module Make (M : MACHINE) : sig
