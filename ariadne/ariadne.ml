@@ -3719,12 +3719,12 @@ let video_domain =
   Sys.getenv_opt "ARIADNE_VIDEO_DOMAIN" <> Some "0"
   && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
 (* ---- displayd's shared buffers and layers (display/1 38-44, mynos-b9xa):
-   where Ariadne is linked with Display_buffers (the tree's, and its
-   native packages: NATIVE_LINKS) and its displayd has them, the window's
+   where Ariadne is linked with Display_buffers (the tree's, its package's
+   bytecode: LAYERS, and its native builds: NATIVE_LINKS) and its displayd has them, the window's
    content and the page's layers are drawn in displayd's own memory (on
    the Pis the display controller's elements: no copy, a scroll the
-   offset changed). Elsewhere (the 2.0 bytecode package, whose runtime
-   lacks the primitive; a remote display; an older displayd) everything
+   offset changed). Elsewhere (the 2.0 package, whose runtime lacks the
+   primitive; a remote display; an older displayd) everything
    is drawn as before. ARIADNE_LAYERS=0: as before too (A/B). The answer
    found at the window's first frame (layers_probe), in display_layers. ---- *)
 let layers_wanted =
