@@ -100,7 +100,7 @@ let of_image ~file =
   let size = (Unix.fstat fd).Unix.st_size in
   let d0 = { fd; writable; offset = 0; sectors = 0; file; heads = 16; spt = 63; cyls = 1 } in
   let h = Bytes.make 0x16 '\000' in
-  pread d0 h 0 0x16;
+  pread d0 0 h 0 0x16;
   let offset =
     if size >= 0x16 && Bytes.sub_string h 0 7 = "RS-IDE\x1A" then begin
       if Bytes.get_uint8 h 8 land 1 <> 0 then (Unix.close fd; failwith "hdf: a halved image (8-bit): not here");
