@@ -7,6 +7,8 @@ CATEGORY=emulators
 LICENSE='MIT; C-BIOS: BSD; the game: Apache-2.0'
 LIBRARIES=threads
 LAYERS=1                          # (displayd's layers where the system has them: the screen enlarged by the display, its looks)
+PRIMITIVES=tree                   # (the runtime's capabilities, Display_buffers's: a MyNOS as new, mynos-zkyj)
+MIN_MYNOS=2.0.1+1020              # (01e06775, the capabilities: no primitive added since)
 SRC=packages/msx
 # in the order ocamldep -sort gives; packages/retro's shared with other machines
 SOURCES='../retro/z80.mli ../retro/z80.ml ../retro/z80_disasm.mli ../retro/z80_disasm.ml ../retro/png.ml ../retro/emu_proto.mli ../retro/emu_proto.ml ../retro/emu_service.mli ../retro/emu_service.ml ../retro/ay8910.mli ../retro/ay8910.ml ../retro/retro_video.ml ../retro/retro_screen.ml ../retro/emu_frontend.mli ../retro/emu_frontend.ml vdp_cmd.mli vdp_cmd.ml vdp.mli vdp.ml rtc.mli rtc.ml scc.mli scc.ml cartridge.mli cartridge.ml msx_keys.mli msx_keys.ml msx.mli msx.ml msx_main.ml'
