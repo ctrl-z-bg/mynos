@@ -451,11 +451,14 @@ module Make (M : MACHINE) = struct
         rec_last := keys;
         recorded := (M.frame st.m + 1, String.concat "+" (List.map M.key_name keys)) :: !recorded
       end in
-    (* (--crt, where the system has layers: 3 times down, scanlines need
-       it; 1.5 times as wide, the same shape, mynos-zkyj) *)
-    let crt = crt && !Display.shared_recv <> None in
-    let scale = if crt then 3 else 2 in
-    let width = if crt then M.width * M.x_scale * 3 / 2 else M.width * M.x_scale and pic_h = M.height * scale in
+    (* the video settings (Retro_video, mynos-zkyj; F4): the look, and the
+       size, where the system has layers (else 2 times, drawn here as
+       before); --crt, a television's for this run *)
+    let video = Retro_video.load ~program:M.program (Retro_video.default Retro_video.Crisp) in
+    if crt then begin video.Retro_video.look <- Retro_video.Crt; video.size <- max 3 video.size end;
+    let scale = if !Display.shared_recv <> None then video.Retro_video.size else 2 in
+    let width = M.width * M.x_scale * scale / 2 and pic_h = M.height * scale in
+    let vsel = ref None in                 (* (the settings open: the setting chosen) *)
     let screen = Gfx.create width pic_h in
     let row = Gfx.create width 1 in
     (* the machine's keys down, each with the frames it must still stay
@@ -467,24 +470,19 @@ module Make (M : MACHINE) = struct
       down := List.filter (fun (k, left) ->
           if !left <= 0 && not (List.mem k held) then begin M.press st.m k false; false end
           else true) !down in
+    (* (enlarged here, the nearest pixel, to the window's size: no layers,
+       or one hidden under a menu) *)
     let draw () =
       let px = M.screen st.m and changed = M.changed st.m in
       for y = 0 to M.height - 1 do
         if changed.(y) then begin
           changed.(y) <- false;
           let base = y * M.width in
-          if M.x_scale = 2 then
-            for x = 0 to M.width - 1 do
-              let c = Int32.of_int (Array.unsafe_get px (base + x)) in
-              Bigarray.Array1.unsafe_set row.Gfx.pixels (2 * x) c;
-              Bigarray.Array1.unsafe_set row.Gfx.pixels (2 * x + 1) c
-            done
-          else
-            for x = 0 to M.width - 1 do
-              Bigarray.Array1.unsafe_set row.Gfx.pixels x (Int32.of_int (Array.unsafe_get px (base + x)))
-            done;
-          Gfx.blit row 0 0 screen 0 (2 * y) width 1;
-          Gfx.blit row 0 0 screen 0 (2 * y + 1) width 1
+          for x = 0 to width - 1 do
+            Bigarray.Array1.unsafe_set row.Gfx.pixels x
+              (Int32.of_int (Array.unsafe_get px (base + x * M.width / width)))
+          done;
+          for k = 0 to scale - 1 do Gfx.blit row 0 0 screen 0 (scale * y + k) width 1 done
         end
       done in
     (* the screen as a layer the display enlarges, where the system has
@@ -543,7 +541,7 @@ module Make (M : MACHINE) = struct
     let draw_menu (g : Gfx.t) i =
       let n = Array.length st.cheats and lh = 18 in
       let w = width - 40 and h = (max 1 n + 1) * lh + 14 in
-      let x0 = 20 and y0 = max 4 ((pic_h - h) / 2) in
+      let x0 = 20 and y0 = Gui.menu_bar_height + max 4 ((pic_h - h) / 2) in
       Gfx.fill g x0 y0 w h 0x1E2226;
       ignore (Gfx.text g (x0 + 10) (y0 + 6) "Pokes: Up, Down; Enter switches one; F2 or Esc closes" 0xB0BEC5);
       if n = 0 then ignore (Gfx.text g (x0 + 10) (y0 + 6 + lh) "none: no .pok beside the game" 0xECEFF1)
@@ -581,32 +579,48 @@ module Make (M : MACHINE) = struct
     let title = M.title ^ (match file with Some f -> ": " ^ Filename.basename f | None -> "") in
     (* (with a layer, the window's own pixels change only with the status
        line and the poke screen: ~back, only the rows that changed go) *)
-    Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (pic_h + 24) ()
+    (* the menu bar (Gui's): the machine's, the video's; the picture under it *)
+    let bar = Gui.menu_bar_height in
+    let do_pause () =
+      if st.paused then st.paused <- false else pause st;
+      start := Mynos.uptime (); done_frames := 0; audio () in
+    let do_sound () =
+      if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
+      else muted := not !muted;
+      audio () in
+    let note = ref ("", 0.) in            (* (a word in the status line, till then) *)
+    Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
          if layered && not !rs_tried then begin
            rs_tried := true;
-           rs := Retro_screen.create ~look:(if crt then `Crt else `Crisp) ui.Gui.window ~x:0 ~y:0 ~w:M.width ~h:M.height ~dw:width ~dh:pic_h
+           rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:M.width ~h:M.height ~dw:width ~dh:pic_h
          end;
+         (* (a menu of the bar open: the keys are its) *)
+         let bar_open = Gui.menu_bar_open 1 in
+         if not bar_open then
          List.iter (fun k ->
-             match !menu, k with
+             match !vsel, !menu, k with
+             | Some r, _, _ ->
+               (match Retro_video.key video r k with
+                | `Changed -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
+                | `Close -> vsel := None; Retro_video.save ~program:M.program video
+                | `None -> ())
+             | None, None, "\027[14~" -> vsel := Some (ref 0)
+             | None, menu_, k ->
+             match menu_, k with
              | None, "\027[12~" -> menu := Some 0; audio ()
              | Some _, ("\027[12~" | "\027") when !entry = None ->
                menu := None; start := now; done_frames := 0; audio ()
              | Some i, _ -> menu_key i k
              | None, "\027" -> raise Gui.Quit
-             | None, "\027[5~" ->
-               if st.paused then st.paused <- false else pause st;
-               start := now; done_frames := 0; audio ()
+             | None, "\027[5~" -> do_pause ()
              | None, "\027[13~" -> fast_load := not !fast_load
-             | None, "\027[6~" ->
-               if !too_slow then begin too_slow := false; slow_windows := 0; muted := false end
-               else muted := not !muted;
-               audio ()
+             | None, "\027[6~" -> do_sound ()
              | None, _ -> ()) ui.Gui.keys;
          (* (the poke screen open: the machine's keys let go) *)
          let now_down =
-           if !menu <> None then []
+           if !menu <> None || !vsel <> None || bar_open then []
            else List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
          record_keys now_down;
          List.iter (fun k ->
@@ -657,31 +671,55 @@ module Make (M : MACHINE) = struct
          end;
          (match !rs with
           | Some t ->
-            let want_hidden = !menu <> None in
+            let want_hidden = !menu <> None || bar_open in
             if want_hidden <> !rs_hidden then begin
               rs_hidden := want_hidden;
               (try
                  if want_hidden then Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:0 ~h:0
-                 else Display.layer_place t.Retro_screen.layer ~x:0 ~y:0 ~w:width ~h:pic_h
+                 else Display.layer_place t.Retro_screen.layer ~x:0 ~y:bar ~w:width ~h:pic_h
                with _ -> ());
               Array.fill (M.changed st.m) 0 M.height true;   (* (drawn whole again, there or here) *)
               if want_hidden then draw ()
             end
           | None -> ());
          (match !rs with
-          | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 0 width pic_h 0       (* (under the layer) *)
-          | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 0 width pic_h);
+          | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 bar width pic_h 0       (* (under the layer) *)
+          | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 bar width pic_h);
          Option.iter (draw_menu ui.Gui.g) !menu;
-         Gfx.fill ui.Gui.g 0 pic_h width 24 0x2B2F33;
-         ignore (Gfx.text ui.Gui.g 6 (pic_h + 4)
-                   (Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sEsc"
+         Gfx.fill ui.Gui.g 0 (bar + pic_h) width 24 0x2B2F33;
+         ignore (Gfx.text ui.Gui.g 6 (bar + pic_h + 4)
+                   (match !vsel with
+                    | Some r -> Retro_video.line video ~size_now:scale !r
+                    | None when snd !note > now -> fst !note
+                    | None ->
+                   Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sF4 video, Esc"
                       (if st.paused then "paused  " else "")
                       (if M.tape_playing st.m then (if !fast_load then "loading fast (F3: real time)  " else "loading (F3: fast)  ") else "")
                       st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
                       (Emu_service.name st.svc)
-                      (if Array.length st.cheats > 0 then "F2 pokes, " else "")) 0xB0BEC5));
+                      (if Array.length st.cheats > 0 then "F2 pokes, " else "")) 0xB0BEC5);
+         (* the bar, last: its menus over the rest *)
+         (match Gui.menu_bar ui 1
+                  [ "Machine",
+                    [ (if st.paused then "Resume           PgUp" else "Pause            PgUp");
+                      (if !muted || !too_slow then "Sound on         PgDn" else "Sound off        PgDn");
+                      (if !fast_load then "Tape: real time  F3" else "Tape: fast       F3");
+                      "Pokes...         F2"; "-"; "Quit             Esc" ];
+                    "Video", Retro_video.menu video ] with
+          | Some (0, 0) -> do_pause ()
+          | Some (0, 1) -> do_sound ()
+          | Some (0, 2) -> fast_load := not !fast_load
+          | Some (0, 3) -> menu := Some 0; audio ()
+          | Some (0, 5) -> raise Gui.Quit
+          | Some (1, i) ->
+            (match Retro_video.chosen ~program:M.program video i with
+             | `Look -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
+             | `Adjust -> vsel := Some (ref 0)
+             | `Size | `None -> ());
+            Option.iter (fun w -> note := (w, now +. 4.)) (Retro_video.size_note video ~size_now:scale)
+          | _ -> ()));
     Option.iter (fun f ->
         (* frames strictly after each other, 2 apart at least (a key the
            window held for less than a frame is held 2, as there) *)

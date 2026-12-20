@@ -7,43 +7,37 @@
    for 2.0's primitives: Display.shared_recv None; a remote display),
    none: the emulator draws its window as before.
 
-   ~look (mynos-zkyj): the machine's own screen's, by the display's
-   scaling kernels (display/1's layer_kernel). `Crt, a television's: down
-   a Gaussian beam narrower than a line (sigma 0.3), its weights not adding
-   up to one, so darker gaps between the lines (scanlines: 3 times down or
-   more, at 2 both of a line's rows are as far from its middle); across a
-   soft one, the beam's spot blurring its neighbours. `Lcd, a handheld's
-   (the Game Boy's): a flat kernel a little narrower than a pixel, both
-   ways, a faint grid between the pixels. A display without kernels, and
-   `Crisp: the nearest pixel. *)
+   ~video (mynos-zkyj): its look by Retro_video's settings (a television's
+   scanlines, a handheld's grid), by the display's scaling kernels
+   (display/1's layer_kernel); set again with restyle. A display without
+   kernels: crisp. *)
 
 type t = { layer : Display.layer; w : int; h : int; mutable next : int }
 
-(* (1.4 times: the gaps' light given back to the lines, the picture as
-   bright as a crisp one; bright colours saturate and close the gaps,
-   dark ones keep them: a tube's beam, wider the brighter) *)
-let scanlines = Display.kernel (fun x -> 1.4 *. exp (-. x *. x /. 0.18))
-let soft = Display.kernel (fun x -> 0.855 *. exp (-. x *. x /. 0.405))
-let grid = Display.kernel (fun x ->
-    let t = Float.min 1. (Float.max 0. ((x -. 0.25) /. 0.35)) in 1.1 *. (1. -. t *. t *. (3. -. 2. *. t)))
+(* the layer's look: its view, then the kernels the settings give (an
+   error from them, a display without kernels: the nearest pixel) *)
+let style l ~w ~h video =
+  Display.layer_view l ~w ~h;
+  match Retro_video.kernels video with
+  | across, down ->
+    (try
+       Option.iter (Display.layer_kernel l ~axis:`Across) across;
+       Option.iter (Display.layer_kernel l ~axis:`Down) down
+     with _ -> (try Display.layer_view l ~w ~h with _ -> ()))
 
-(* the machine's w x h screen shown at (x, y) of the window, dw x dh;
-   None: no layers here *)
-let create ?(look = `Crisp) (win : Display.window) ~x ~y ~w ~h ~dw ~dh =
+(* the machine's w x h screen shown at (x, y) of the window, dw x dh,
+   its look the settings'; None: no layers here *)
+let create ?(video = Retro_video.default Retro_video.Crisp) (win : Display.window) ~x ~y ~w ~h ~dw ~dh =
   match Display.layer ~count:2 win ~x ~y ~w:dw ~h:dh ~bw:w ~bh:h with
   | exception _ -> None
   | None -> None
   | Some l ->
-    match Display.layer_view l ~w ~h with
-    | () ->
-      (try
-         match look with
-         | `Crt -> Display.layer_kernel l ~axis:`Down scanlines; Display.layer_kernel l ~axis:`Across soft
-         | `Lcd -> Display.layer_kernel l ~axis:`Down grid; Display.layer_kernel l ~axis:`Across grid
-         | `Crisp -> ()
-       with _ -> (try Display.layer_view l ~w ~h with _ -> ()));
-      Some { layer = l; w; h; next = 0 }
+    match style l ~w ~h video with
+    | () -> Some { layer = l; w; h; next = 0 }
     | exception _ -> (try Display.layer_drop l with _ -> ()); None
+
+(* the look set again (the settings changed) *)
+let restyle t video = try style t.layer ~w:t.w ~h:t.h video with _ -> ()
 
 (* the buffer the next frame is drawn in: w x h, its pixel (x, y) at
    y * stride + x of its pixels *)

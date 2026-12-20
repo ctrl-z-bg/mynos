@@ -948,3 +948,38 @@ let menu ui id =
           ui.clicked <- false; ui.press <- (-1, -1); ui.keys <- []
         end;
         !answer)
+
+(* ---- a menu bar (the owner's, 2026-12-20: the emulators' first) ----
+   its menus Gui's own, opened under their titles, with ids of their
+   own: - (id * 64 + m + 1), apart from the program's *)
+
+let menu_bar_height = 22
+
+let bar_menu id m = - (id * 64 + m + 1)
+
+let menu_bar_open id =
+  Hashtbl.fold (fun k _ found -> found || (k < 0 && (- k - 1) / 64 = id)) menus false
+
+let menu_bar ui id bar =
+  let h = menu_bar_height and w = ui.g.Gfx.width in
+  Gfx.fill ui.g 0 0 w h 0xF1F3F5;
+  Gfx.fill ui.g 0 (h - 1) w 1 0xD5DBE1;
+  let x = ref 4 in
+  List.iteri (fun m (title, items) ->
+      let mid = bar_menu id m and tw = 16 + Gfx.char_w * Gfx.cells title in
+      let opened = Hashtbl.mem menus mid and over = hovered ui !x 0 tw (h - 1) in
+      if opened || over then Gfx.fill ui.g !x 0 tw (h - 1) (if opened then 0x1B3A57 else 0xDDE3E8);
+      ignore (Gfx.text ui.g (!x + 8) ((h - Gfx.char_h) / 2) title (if opened then 0xFFFFFF else 0x1B2A38));
+      let px, py = ui.press in
+      if ui.clicked && over && px >= !x && py >= 0 && px < !x + tw && py < h then begin
+        if not opened then begin
+          incr modals;
+          Hashtbl.replace menus mid { mx0 = !x; my0 = h; labels = items; opened = ui.presses }
+        end;
+        ui.clicked <- false
+      end;
+      x := !x + tw) bar;
+  (* the open one, over the rest: its item chosen *)
+  let answer = ref None in
+  List.iteri (fun m _ -> match menu ui (bar_menu id m) with Some i -> answer := Some (m, i) | None -> ()) bar;
+  !answer
