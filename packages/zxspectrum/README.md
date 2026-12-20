@@ -75,7 +75,17 @@ drive stops and on quitting), a new one (blank: `FORMAT "m";1;"name"`
 from BASIC; kept in `/home/user/roms/zx/microdrives`), ejected. Then
 BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
 Interface 1's ROM (version 2) comes with the package, as Fuse ships it
-(ROM-LICENSE). Video: the picture's look,
+(ROM-LICENSE).
+
+**The DivIDE.** Media, DivIDE (IDE disk) attaches it; opening a disk
+image (.hdf, Fuse's and RealSpectrum's, or a raw .img) does too, as its
+master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
+8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
+ESXDOS's own folders (BIN, SYS) on its FAT, as on the real thing, and
+from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
+Without the firmware the DivIDE is still there for a program that drives
+it itself, but it never maps itself in. Changes go straight to the
+image's file; disks are kept in `/home/user/roms/zx/disks`. Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
 **Television: glowing scanlines** (the same, bright lines glowing over

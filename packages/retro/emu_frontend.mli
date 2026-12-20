@@ -20,6 +20,12 @@ type stop = Frame_done | Breakpoint of int | Watch of int * int
 (** As the machines' own: a frame done, a breakpoint (before the
     instruction at this PC), a watchpoint (at this PC, this address). *)
 
+(** A drive, as the Media menu shows it: its name ("Microdrive 1"), the
+    files it takes (".mdr"), the folder of /home/user/roms/NAME they are
+    in ("microdrives"), a new medium's word ("cartridge"; None: none made
+    here) *)
+type drive = { label : string; exts : string list; dir : string; blank : string option }
+
 module type MACHINE = sig
   type t
   type key
@@ -145,22 +151,23 @@ module type MACHINE = sig
       block played as a signal (the tape speed: Instant, or Fast and
       Normal) *)
 
-  val interface : t -> bool
-  val interface_on : t -> bool
-  val set_interface : t -> bool -> unit
-  (** A Spectrum's Interface 1: there to be attached (its ROM found),
-      attached, attached or taken off (the machine started again) *)
+  val interfaces : t -> (string * bool) list
+  val set_interface : t -> int -> bool -> unit
+  (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
+      their names, attached; interface n attached or taken off (the
+      machine started again) *)
 
-  val drives : t -> int
+  val drives : t -> drive list
   val drive_status : t -> int -> (string * bool) option
   val drive_insert : t -> int -> string -> unit
   val drive_new : t -> int -> string -> unit
   val drive_eject : t -> int -> unit
   val flush : t -> unit
-  (** Its drives (a Spectrum's Microdrives, with the Interface 1 on; 0
-      none): drive n's cartridge (its file's name, write protected); one
-      put in from a file (written back to it), a new one kept in a file,
-      one taken out; the changes written back (on quitting) *)
+  (** Its drives, of the interfaces attached (a Spectrum's Microdrives 1
+      and 2, its DivIDE's disk; [] none): drive n's medium (its file's
+      name, write protected); one put in from a file (written back to
+      it), a new one kept in a file, one taken out; the changes written
+      back (on quitting) *)
 end
 
 module Make (M : MACHINE) : sig

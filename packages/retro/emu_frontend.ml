@@ -5,6 +5,12 @@
 
 type stop = Frame_done | Breakpoint of int | Watch of int * int
 
+(** A drive, as the Media menu shows it: its name ("Microdrive 1"), the
+    files it takes (".mdr"), the folder of /home/user/roms/NAME they are
+    in ("microdrives"), a new medium's word ("cartridge"; None: none made
+    here) *)
+type drive = { label : string; exts : string list; dir : string; blank : string option }
+
 module type MACHINE = sig
   type t
   type key
@@ -76,22 +82,23 @@ module type MACHINE = sig
       block played as a signal (the tape speed: Instant, or Fast and
       Normal) *)
 
-  val interface : t -> bool
-  val interface_on : t -> bool
-  val set_interface : t -> bool -> unit
-  (** A Spectrum's Interface 1: there to be attached (its ROM found),
-      attached, attached or taken off (the machine started again) *)
+  val interfaces : t -> (string * bool) list
+  val set_interface : t -> int -> bool -> unit
+  (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
+      their names, attached; interface n attached or taken off (the
+      machine started again) *)
 
-  val drives : t -> int
+  val drives : t -> drive list
   val drive_status : t -> int -> (string * bool) option
   val drive_insert : t -> int -> string -> unit
   val drive_new : t -> int -> string -> unit
   val drive_eject : t -> int -> unit
   val flush : t -> unit
-  (** Its drives (a Spectrum's Microdrives, with the Interface 1 on; 0
-      none): drive n's cartridge (its file's name, write protected); one
-      put in from a file (written back to it), a new one kept in a file,
-      one taken out; the changes written back (on quitting) *)
+  (** Its drives, of the interfaces attached (a Spectrum's Microdrives 1
+      and 2, its DivIDE's disk; [] none): drive n's medium (its file's
+      name, write protected); one put in from a file (written back to
+      it), a new one kept in a file, one taken out; the changes written
+      back (on quitting) *)
 end
 
 module Make (M : MACHINE) = struct
@@ -692,30 +699,34 @@ module Make (M : MACHINE) = struct
                    M.rzx_stop st.m; recording := false
                  end);
              "Play recording...", (fun () -> pick 9 "A recording (RZX)" (Filename.concat roms "recordings") (fun n -> ext_of n = ".rzx")) ])
-      @ (if not (M.interface st.m) then [] else
-           (* the Interface 1 and its Microdrives (mynos-sae0): drives 1 and
-              2 here (all 8 through emu/1), their cartridges in
-              /home/user/roms/zx/microdrives *)
-           [ "-", ignore;
-             mark (M.interface_on st.m) "Interface 1 (Microdrives)", (fun () ->
-                 M.set_interface st.m (not (M.interface_on st.m));
-                 say (if M.interface_on st.m then "the Interface 1 on: the machine started again"
-                      else "the Interface 1 off: the machine started again")) ]
-           @ (if M.drives st.m = 0 then [] else
-                List.concat_map (fun n ->
-                    match M.drive_status st.m n with
-                    | Some (name, wp) ->
-                      [ Printf.sprintf "Microdrive %d: %s%s (eject)" (n + 1) name (if wp then ", protected" else ""),
-                        (fun () -> M.drive_eject st.m n; say (Printf.sprintf "Microdrive %d: out" (n + 1))) ]
-                    | None ->
-                      [ Printf.sprintf "Microdrive %d: insert..." (n + 1),
-                        (fun () -> pick (10 + n) (Printf.sprintf "A cartridge for Microdrive %d" (n + 1))
-                            (Filename.concat roms "microdrives") (fun f -> ext_of f = ".mdr"));
-                        Printf.sprintf "Microdrive %d: new cartridge" (n + 1),
-                        (fun () ->
-                           let f = fresh (Filename.concat roms "microdrives") ".mdr" in
-                           (try M.drive_new st.m n f; say (Printf.sprintf "Microdrive %d: a new cartridge (FORMAT it), kept in %s" (n + 1) f)
-                            with Failure m -> say m)) ]) [ 0; 1 ]))
+      (* the interfaces (a Spectrum's Interface 1 and DivIDE: mynos-sae0,
+         mynos-dlo6), then the drives of those attached, their media in
+         /home/user/roms/NAME/DIR *)
+      @ (match M.interfaces st.m with
+          | [] -> []
+          | l ->
+            ("-", ignore)
+            :: List.mapi (fun n (name, on) ->
+                mark on name, (fun () ->
+                    M.set_interface st.m n (not on);
+                    say (Printf.sprintf "%s %s: the machine started again" name (if on then "off" else "on")))) l)
+      @ List.concat (List.mapi (fun n d ->
+          match M.drive_status st.m n with
+          | Some (name, wp) ->
+            [ Printf.sprintf "%s: %s%s (eject)" d.label name (if wp then ", protected" else ""),
+              (fun () -> M.drive_eject st.m n; say (d.label ^ ": out")) ]
+          | None ->
+            (d.label ^ ": insert...",
+             (fun () -> pick (10 + n) ("For " ^ d.label) (Filename.concat roms d.dir)
+                 (fun f -> List.mem (ext_of f) d.exts)))
+            :: (match d.blank with
+                | None -> []
+                | Some what ->
+                  [ Printf.sprintf "%s: new %s" d.label what,
+                    (fun () ->
+                       let f = fresh (Filename.concat roms d.dir) (List.hd d.exts) in
+                       (try M.drive_new st.m n f; say (Printf.sprintf "%s: a new %s, kept in %s" d.label what f)
+                        with Failure m -> say m)) ])) (M.drives st.m))
       @ [ "-", ignore;
           "Reset", (fun () -> M.reset st.m; if not M.reset_keeps_loaded then st.loaded <- ""; say "reset") ] in
     Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
@@ -863,14 +874,14 @@ module Make (M : MACHINE) = struct
              | Some (Gui.Picked p) -> picking := false; open_file p
              | Some Gui.Cancelled -> picking := false
              | None -> ()) [ 7; 8; 9 ];
-         List.iter (fun n ->
+         List.iteri (fun n d ->
              match Gui.file_picker ui (10 + n) with
              | Some (Gui.Picked p) ->
                picking := false;
-               (try M.drive_insert st.m n p; say (Printf.sprintf "Microdrive %d: %s" (n + 1) (Filename.basename p))
+               (try M.drive_insert st.m n p; say (Printf.sprintf "%s: %s" d.label (Filename.basename p))
                 with Failure m | Sys_error m -> say m)
              | Some Gui.Cancelled -> picking := false
-             | None -> ()) [ 0; 1 ]);
+             | None -> ()) (M.drives st.m));
     Option.iter (fun f ->
         (* frames strictly after each other, 2 apart at least (a key the
            window held for less than a frame is held 2, as there) *)

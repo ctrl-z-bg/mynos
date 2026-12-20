@@ -7,16 +7,19 @@
 
 type t
 
-val create : ?if1:string -> rom:string -> t
+val create : ?if1:string -> ?divide:string -> rom:string -> t
 (** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1);
     [~if1] an Interface 1's ROM (8 KB): the Interface and its Microdrives
-    there to be put on ({!set_if1}). *)
+    there to be put on; [~divide] a DivIDE's firmware (8 KB: ESXDOS; ""
+    none, the DivIDE then never mapping itself). *)
 
-val if1_available : t -> bool
-val if1_on : t -> bool
-val set_if1 : t -> bool -> unit
-(** The Interface 1 attached or taken off (off at first, as many games
-    want: its ROM takes every RST 8); the machine started again. *)
+val interfaces : t -> (string * bool) list
+val set_interface : t -> int -> bool -> unit
+(** The interfaces to attach, their names and whether attached: the
+    Interface 1 (if its ROM was given), the DivIDE; one attached or taken
+    off, the machine started again. Off at first: the Interface 1's ROM
+    takes every RST 8, the DivIDE's the restarts and the tape's routine,
+    which some games do not expect. *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t
@@ -138,16 +141,19 @@ val tape_control : t -> [ `Play | `Stop | `Rewind ] -> unit
 val tape_status : t -> (int * int * bool) option
 (** The tape in it: its block (from 1), of how many, playing. *)
 
-val drives : t -> int
+val drives : t -> (string * string list * string * string option) list
 val drive_status : t -> int -> (string * bool) option
 val drive_insert : t -> int -> string -> unit
 val drive_new : t -> int -> string -> unit
 val drive_eject : t -> int -> unit
 val save_drives : t -> unit
-(** The Microdrives, with an Interface 1 (mynos-sae0): 8, else 0; drive
-    n's (0-7) cartridge (its file's name, write protected); a .mdr put in
-    (written back to it), a new unformatted one (kept in that file), one
-    taken out; the changes written back. *)
+(** The drives of the interfaces attached: Microdrives 1 and 2 (the
+    Interface 1, mynos-sae0), the DivIDE's master and slave (mynos-dlo6);
+    each its name, the files it takes, their folder, a new medium's word.
+    Drive n's medium (its file's name, write protected); one put in (a
+    .mdr, a .hdf or raw .img: written back to it), a new unformatted
+    cartridge (kept in that file), one taken out; the changes written
+    back. *)
 
 val set_instant : t -> bool -> unit
 (** Its blocks in the ROM's own timing loaded at once (true, the default),

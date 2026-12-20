@@ -102,5 +102,29 @@ let () =
   ok "SAVE *, NEW, LOAD *, RUN: the program back" (has (C.call c E.Screen_text) "mdr ok");
   let written = In_channel.with_open_bin mdr In_channel.input_all in
   ok "the cartridge written back to its file" (String.exists (( <> ) '\000') written);
+  (* the DivIDE (mynos-dlo6), without its firmware: a raw disk of 64
+     sectors made here, its sector 1 a pattern, loaded (the DivIDE on, the
+     machine started again); a program poked at 0x8000 and run (RANDOMIZE
+     USR 32768): CONMEM on, a byte through its RAM at 0x2000; sector 1 read
+     by the IDE registers (LBA) into 0x9100, written to sector 2; CONMEM
+     off, the ROM back at 0 *)
+  let img = "/tmp/emutest.img" in
+  let pattern = String.init 512 (fun i -> if i < 15 then "DIVIDE SECTOR 1".[i] else Char.chr ((i * 7) land 0xFF)) in
+  Out_channel.with_open_bin img (fun oc ->
+      output_string oc (String.make 512 '\000'); output_string oc pattern;
+      output_string oc (String.make (62 * 512) '\000'));
+  let what = C.call c (E.Load img) in
+  ok ("load a raw disk: " ^ what) (has what "DivIDE");
+  ignore (ready 60);
+  C.call c (E.Poke (E.Ram, 0x8000 - 0x4000, [ 0xF3, 0x3E, 0x80, 0xD3, 0xE3, 0x3E, 0x5A, 0x32, 0x00, 0x20, 0x3A, 0x00, 0x20, 0x32, 0x00, 0x90, 0x3E, 0xE0, 0xD3, 0xBB, 0x3E, 0x01, 0xD3, 0xAB, 0xD3, 0xAF, 0xAF, 0xD3, 0xB3, 0xD3, 0xB7, 0x3E, 0x20, 0xD3, 0xBF, 0xDB, 0xBF, 0x32, 0x01, 0x90, 0x21, 0x00, 0x91, 0x06, 0x00, 0xDB, 0xA3, 0x77, 0x23, 0xDB, 0xA3, 0x77, 0x23, 0x10, 0xF6, 0x3E, 0x02, 0xD3, 0xAF, 0x3E, 0x01, 0xD3, 0xAB, 0x3E, 0x30, 0xD3, 0xBF, 0xDB, 0xBF, 0x32, 0x02, 0x90, 0x21, 0x00, 0x91, 0x06, 0x00, 0x7E, 0xD3, 0xA3, 0x23, 0x7E, 0xD3, 0xA3, 0x23, 0x10, 0xF6, 0xDB, 0xBF, 0x32, 0x03, 0x90, 0xAF, 0xD3, 0xE3, 0x3A, 0x00, 0x00, 0x32, 0x04, 0x90, 0xFB, 0xC9 ]));
+  typed "T CS+SS L 3 2 7 6 8 ENTER" 20;                                  (* RANDOMIZE USR 32768 *)
+  let r = C.call c (E.Peek (E.Cpu, 0x9000, 5)) in
+  ok "conmem: a byte through its RAM at 0x2000" (List.nth r 0 = 0x5A);
+  let read = Array.of_list (C.call c (E.Peek (E.Cpu, 0x9100, 512))) in
+  ok "READ SECTORS: DRQ, the sector's 512 bytes" (List.nth r 1 = 0x58
+    && Array.length read = 512 && String.init 512 (fun i -> Char.chr read.(i)) = pattern);
+  ok "WRITE SECTORS: done, the ROM back at 0" (List.nth r 2 = 0x58 && List.nth r 3 = 0x50 && List.nth r 4 = 0xF3);
+  let disk = In_channel.with_open_bin img In_channel.input_all in
+  ok "the disk's sector 2 written to its file" (String.sub disk 1024 512 = pattern);
   print_endline (if !all then "emu: all checks passed" else "emu: some checks FAILED");
   exit (if !all then 0 else 1)
