@@ -518,6 +518,11 @@ let settled = ref true
 (* (a frame's promise, run ~back: in this rectangle only these may differ
    from the last frame; None after each frame) *)
 let unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref = ref None
+(* (a check: the rows a frame's promise left out that did change, told) *)
+let promise_check : (int -> int -> unit) option ref = ref None
+(* each frame's start and end (its showing included), and whether it had
+   the wheel: a program's measure of its frames *)
+let frame_hook : (bool -> float -> float -> unit) option ref = ref None
 
 (* a window drawn in a buffer of its own (run ~back:true): each frame
    copied to the window's pixels, which displayd shows, under this lock,
@@ -526,6 +531,55 @@ let unchanged : ((int * int * int * int) * (int * int * int * int) list) option 
 let present_lock = Mutex.create ()
 let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
 
+(* run ~back:true ~direct:true (mynos-b9xa.2): the buffer of displayd's
+   shown now, and its number; None: the window's pixels are what it shows *)
+let shown_buffer : (Gfx.t * int) option ref = ref None
+
+(* a frame's layer entries (mynos-b9xa: a program's layers shown and
+   placed): sent with the window's own show in one present (display/1's
+   47: one wait for them all, switched in the same frame); a displayd
+   without it, or an entry refused: each on its own, as before, a refused
+   one told (entries_failed) *)
+let frame_entries : Display.present_entry list ref = ref []
+let entries_failed = ref false
+let present_ok = ref true
+let add_entry e = frame_entries := e :: !frame_entries
+let forget_layer (l : Display.layer) =
+  frame_entries := List.filter (fun (e : Display.present_entry) -> match e with
+      | Show_layer (x, _, _, _, _) | Place_layer (x, _, _, _, _) -> x.Display.layer_id <> l.Display.layer_id) !frame_entries
+let flush_entries ?show (window : Display.window) =
+  let es = List.rev !frame_entries in
+  frame_entries := [];
+  let separately () =
+    (match show with
+     | Some (k, r) ->
+       let x, y, w, h = match r with Some r -> r | None -> (0, 0, window.Display.pixels.Gfx.width, window.pixels.Gfx.height) in
+       Display.show window k ~x ~y ~w ~h
+     | None -> ());
+    List.iter (fun (e : Display.present_entry) ->
+        try match e with
+          | Show_layer (l, k, ox, oy, Some (x, y, w, h)) -> Display.layer_show l k ~ox ~oy ~x ~y ~w ~h ()
+          | Show_layer (l, k, ox, oy, None) -> Display.layer_show l k ~ox ~oy ()
+          | Place_layer (l, x, y, w, h) -> Display.layer_place l ~x ~y ~w ~h
+        with Ipc.Remote_error _ | Mynos.Error _ -> entries_failed := true) es in
+  if es = [] then separately ()
+  else if !present_ok then
+    (try Display.present ?show window es with
+     | Ipc.Remote_error _ | Mynos.Error _ ->
+       let failed = !entries_failed in
+       separately ();
+       (* (all applied one by one: no request 47 here) *)
+       if !entries_failed = failed then present_ok := false)
+  else separately ()
+
+let present_target (window : Display.window) =
+  match !shown_buffer with Some (g, _) -> g | None -> window.Display.pixels
+
+let present_damage (window : Display.window) ~x ~y ~w ~h =
+  match !shown_buffer with
+  | Some (_, k) -> Display.show window k ~x ~y ~w ~h
+  | None -> Display.damage ~x ~y ~w ~h window
+
 (* a frame drawn in [g] (run ~back:true), its changes shown: the rows that
    differ from the last one's ([last], a copy of it; None: all), by bands
    of 16, copied to the window's pixels, and displayd told of them: most
@@ -533,16 +587,38 @@ let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
    window for each *)
 let whole = ref false
 let present_whole () = whole := true
-let present (window : Display.window) (g : Gfx.t) last =
+let rec present (window : Display.window) (g : Gfx.t) last =
   let w = g.Gfx.width and h = g.Gfx.height in
   let prev, all = match !last with
     | Some (p : Gfx.t) when p.width = w && p.height = h -> (p, !whole)
     | _ -> let p = Gfx.create w h in last := Some p; (p, true) in
-  let rows (a : Gfx.t) y n = Bigarray.Array1.sub a.pixels (y * w) (n * w) in
+  let changed = if all then [ (0, h) ] else checked_bands g prev in
+  whole := false;
+  unchanged := None;
+  if changed <> [] then
+    Mutex.protect present_lock (fun () ->
+        List.iter (fun (y, n) ->
+            Gfx.blit g 0 y window.pixels 0 y w n;
+            Gfx.blit g 0 y prev 0 y w n) changed;
+        !present_hook window);
+  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
+  if !frame_entries <> [] then flush_entries window;
+  changed <> []
+
+(* the bands of 16 rows where [g] differs from [prev] (the same size), as
+   (y, rows) runs; with the frame's promise (unchanged), only the parts
+   that may differ compared *)
+and changed_bands (g : Gfx.t) (prev : Gfx.t) =
+  let w = g.Gfx.width and h = g.Gfx.height in
+  let gs = g.Gfx.stride and ps = prev.Gfx.stride in
   (* (a row's columns x0 .. x1 the same in both) *)
   let same_part y x0 x1 =
-    x1 <= x0 || compare (Bigarray.Array1.sub g.pixels (y * w + x0) (x1 - x0))
-                  (Bigarray.Array1.sub prev.pixels (y * w + x0) (x1 - x0)) = 0 in
+    x1 <= x0 || compare (Bigarray.Array1.sub g.pixels (y * gs + x0) (x1 - x0))
+                  (Bigarray.Array1.sub prev.pixels (y * ps + x0) (x1 - x0)) = 0 in
+  let rows_same y n =
+    if gs = w && ps = w then compare (Bigarray.Array1.sub g.pixels (y * w) (n * w))
+                               (Bigarray.Array1.sub prev.pixels (y * w) (n * w)) = 0
+    else let rec go r = r >= y + n || (same_part r 0 w && go (r + 1)) in go y in
   (* a band of n rows from y the same: all of it compared, or, with the
      frame's promise (unchanged), its parts outside the rectangle and
      those of the rectangle that may differ *)
@@ -556,7 +632,7 @@ let present (window : Display.window) (g : Gfx.t) last =
                     r < py || r >= py + ph || same_part r (max ux0 px) (min ux1 (px + pw))) parts)
           && go (r + 1)) in
       go y
-    | _ -> compare (rows g y n) (rows prev y n) = 0 in
+    | _ -> rows_same y n in
   let rec runs y acc =
     if y >= h then List.rev acc
     else
@@ -565,17 +641,51 @@ let present (window : Display.window) (g : Gfx.t) last =
       else match acc with
         | (y0, n0) :: rest when y0 + n0 = y -> runs (y + n) ((y0, n0 + n) :: rest)
         | _ -> runs (y + n) ((y, n) :: acc) in
+  runs 0 []
+
+(* changed_bands, the promise checked (promise_check): the bands compared
+   without it too, those it would have missed told *)
+and checked_bands g prev =
+  let promised = changed_bands g prev in
+  (match !promise_check, !unchanged with
+   | Some told, Some _ ->
+     let u = !unchanged in
+     unchanged := None;
+     let all = changed_bands g prev in
+     unchanged := u;
+     List.iter (fun (y, n) ->
+         for r = y / 16 to (y + n - 1) / 16 do
+           if not (List.exists (fun (py, pn) -> r * 16 >= py && r * 16 < py + pn) promised) then told (r * 16) 16
+         done) all
+   | _ -> ());
+  promised
+
+(* a frame drawn in displayd's buffer [k] of [b] (run ~back:true
+   ~direct:true, mynos-b9xa.2): compared with the one shown (the last
+   frame), shown with the rows that changed, then those rows copied into
+   the other, which the next frame draws in: both keep the last frame's
+   pixels, as ~back's buffer does. No copy of the window's (displayd reads
+   the buffer itself; on the Pis the controller does). The present_hook
+   (another domain's pictures) composes into the buffer before it is
+   shown, under present_lock, and into present_target between frames *)
+let present_buffers (window : Display.window) (b : Gfx.t array) k =
+  let g = b.(k) and prev = b.(1 - k) in
+  let w = g.Gfx.width and h = g.Gfx.height in
+  let all = !whole || !shown_buffer = None in
+  let changed = if all then [ (0, h) ] else checked_bands g prev in
   whole := false;
-  let changed = if all then [ (0, h) ] else runs 0 [] in
   unchanged := None;
-  if changed <> [] then
+  if changed <> [] then begin
+    let y0 = List.fold_left (fun a (y, _) -> min a y) h changed
+    and y1 = List.fold_left (fun a (y, n) -> max a (y + n)) 0 changed in
     Mutex.protect present_lock (fun () ->
-        List.iter (fun (y, n) ->
-            Gfx.blit g 0 y window.pixels 0 y w n;
-            Gfx.blit g 0 y prev 0 y w n) changed;
-        !present_hook window);
-  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
-  changed <> []
+        shown_buffer := Some (g, k);
+        !present_hook window;
+        flush_entries ~show:(k, Some (0, y0, w, y1 - y0)) window);
+    (* (the other is the program's again: the changes copied into it) *)
+    List.iter (fun (y, n) -> Gfx.blit g 0 y prev 0 y w n) changed
+  end else if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
+  changed <> [] || not (!frame_entries = [])
 
 (* how run waits for the window's next event (timeout: Display's): a
    program's own, one that its other threads may cut short with a Tick
@@ -586,6 +696,7 @@ let next_event : (timeout:float -> Display.window -> Display.event) ref =
 (* a window's buffers from displayd (Display_buffers sets it, linked by the
    system's programs: its primitive is not in 2.0's runtime) *)
 let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
+
 
 let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
     ?(direct = false) w h state frame =
@@ -607,7 +718,10 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
      frame drawn whole, as ~clear draws it) *)
   let bufs = ref None and next_buf = ref 0 in
   let get_buffers (win : Display.window) =
-    bufs := (if direct && clear && not back then !buffers_hook win else None);
+    bufs := (if direct && (back || clear) then
+               (match !buffers_hook win with Some b when back && Array.length b <> 2 -> None | x -> x)
+             else None);
+    shown_buffer := None;
     next_buf := 0 in
   get_buffers window;
   let pixels_of (win : Display.window) =
@@ -660,6 +774,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
     if clear then Gfx.fill ui.g 0 0 (width ui) (height ui) background;
     pieces := [];
     ui.pointer <- Display.Arrow;
+    let wheeled = ui.wheel <> 0 and tf0 = Mynos.uptime () in
     match frame ui state with
     | exception Quit -> destroy ()
     | state when !closing && ask_close () -> destroy ()
@@ -670,6 +785,11 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
         try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
       end;
       match (match !bufs with
+          | Some b when back ->
+            let k = !next_buf in
+            let shown = present_buffers ui.window b k in
+            if shown then next_buf := 1 - k;
+            shown
           | Some b ->
             Display.show ui.window !next_buf ~x:0 ~y:0 ~w:(width ui) ~h:(height ui);
             next_buf := (!next_buf + 1) mod Array.length b;
@@ -677,6 +797,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
           | None -> if back then present ui.window ui.g last else (Display.damage ui.window; true)) with
       | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()
       | shown ->
+      (match !frame_hook with Some f -> f wheeled tf0 (Mynos.uptime ()) | None -> ());
       (* a frame that showed nothing new, nothing stirred since the last,
          the program settled: the next tick twice as far (a page read on
          a Pi: ten frames a second, 6 ms each, for nothing) *)
