@@ -1489,6 +1489,12 @@ static void * net_thread(void * arg)
 #define HOLE 0xFE000000u               /* a back buffer's pixel: the layer's */
 #define WHOLE 0xFD000000u              /* a back buffer's pixel: a window element's (mynos-6acg) */
 static int wplanes;                    /* this session's windows may be the controller's elements */
+/* (mynos-9tjt) refused (no memory for an element's buffer, too many
+   windows, the controller): composed by displayd meanwhile, tried again
+   at wplanes_retry (ms), the wait doubling from 5 s to a minute, at once
+   when a window goes; wplanes_session: this session may have them */
+static int wplanes_session, wplanes_back = 5000, wplanes_again;
+static long wplanes_retry;
 static int nplanes;                    /* windows shown as elements now */
 #define VL_SLOTS_MAX 4
 #define VL_POOLS 4
@@ -1709,7 +1715,11 @@ static int windows_sync(void)
 {
   struct vl_window ws[VL_WINDOWS];
   int n, i, planes = 0, full = !emode(), content = !full && vl_has_shown(), refused = 0, told = 0;
-  if (!wplanes) return 0;
+  if (!wplanes) {
+    if (!wplanes_session || now_ms() < wplanes_retry) return 0;
+    wplanes = 1; nwins_told = -1; wplanes_again = 1;
+    full = !emode(); content = !full && vl_has_shown();
+  }
   n = windows_list(ws, full, content, &planes);
   if (n < 0 || n != nwins_told || memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) {
     refused = n < 0 || vl_windows(ws, n) < 0;
@@ -1735,13 +1745,26 @@ static int windows_sync(void)
       eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
   }
   if (refused) {
-    mynos_log("displayd: windows as the controller's elements: %s; composed by displayd from now on\n",
-              n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them");
+    if (!wplanes_again || wplanes_back >= 60000)
+      mynos_log("displayd: windows as the controller's elements: %s; composed by displayd, tried again in %d s\n",
+                n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them",
+                wplanes_back / 1000);
     wplanes = 0; nplanes = 0; nwins_told = -1;
+    wplanes_retry = now_ms() + wplanes_back;
+    if (wplanes_back < 60000) wplanes_back *= 2;
     vl_windows(NULL, 0);
+    if (wplanes_again) { wplanes_again = 0; return 0; }   /* (composed by displayd already) */
     return 2;
   }
   if (!told) return 0;
+  wplanes_back = 5000;
+  if (wplanes_again) {                   /* (the screen composed again as the desktop's element) */
+    wplanes_again = 0;
+    mynos_log("displayd: windows as the controller's elements again\n");
+    memcpy(wins_told, ws, (size_t)n * sizeof ws[0]);
+    nwins_told = n;
+    return 2;
+  }
   if (nwins_told < 0 && planes) mynos_log("displayd: the desktop and windows shown as the display controller's elements\n");
   memcpy(wins_told, ws, (size_t)n * sizeof ws[0]);
   nwins_told = n;
@@ -2166,11 +2189,12 @@ static int arena_new(int pages)
   return narena++;
 }
 
-/* (a session's start where the controller reads displayd's buffers: two
-   arenas at once) */
+/* (a session's start where the controller reads displayd's buffers: four
+   arenas at once, 64 MB, while memory is in large pieces: a Pi 400 hours
+   on had no 16 MB piece for a fifth window's buffers, mynos-9tjt) */
 static void arenas_reserve(void)
 {
-  while (narena < 2 && arena_new(ARENA_PAGES) >= 0) ;
+  while (narena < 4 && arena_new(ARENA_PAGES) >= 0) ;
 }
 
 /* contiguous memory of pages, cached (drawn through the caches: written
@@ -3686,12 +3710,13 @@ static void start_session(int w, int h)
   {
     struct stat st;
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
+    wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {
       mynos_log("displayd: no DMA memory for the desktop's element: composed by displayd\n");
-      wplanes = 0;
+      wplanes = 0; wplanes_session = 0;
     }
   }
   active = 1;
@@ -3729,7 +3754,7 @@ static void end_session(void)
   viewers_all();
   igfx_cursor_hide();
   for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
-  wplanes = 0; nplanes = 0; nwins_told = -1;
+  wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
   dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
   vl_release();
   if (vgpu) vgpu_off();
@@ -4908,6 +4933,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     reply_unit(ch);
+    wplanes_retry = 0;                   /* (its memory back: elements tried again at once) */
     if (w->video >= 0 && video_said < 12) {
       video_said++;
       mynos_log("displayd: window %d (a video's) destroyed by its owner, process %d (caller %d)\n", w->id, w->owner, caller);
