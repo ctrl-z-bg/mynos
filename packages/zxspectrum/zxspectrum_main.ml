@@ -68,7 +68,7 @@ module Machine (P : sig val m128 : bool end) = struct
   let width = Ula.width
   let height = Ula.height
   let x_scale = 2
-  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna" ]
+  let game_exts = [ ".tap"; ".tzx"; ".z80"; ".sna"; ".mdr"; ".hdf"; ".img" ]
 
   let create () =
     let names = if P.m128 then [ "128-0.rom"; "128-1.rom" ] else [ "48.rom" ] in
@@ -77,7 +77,20 @@ module Machine (P : sig val m128 : bool end) = struct
         if not (Sys.file_exists f) then
           failwith ("no ROM: " ^ n ^ " is not in /usr/local/pkg/zxspectrum (pkg install zxspectrum)");
         read_file f) names in
-    Spectrum.create ~rom:(String.concat "" roms)
+    (* the Interface 1's ROM, with the package (mynos-sae0): its Microdrives
+       there to be put on (the Media menu) *)
+    let if1 = let f = rom_path "if1-2.rom" in if Sys.file_exists f then Some (read_file f) else None in
+    (* the DivIDE's firmware, the user's (ESXDOS: ESXIDE.BIN, 8 KB), in
+       /home/user/roms/zx (mynos-dlo6); without it the DivIDE does not map
+       itself, its disk read and written by a program's own *)
+    let divide () =
+      let dir = "/home/user/roms/zx" in
+      match (try Array.to_list (Sys.readdir dir) with Sys_error _ -> []) |> List.find_opt (fun f ->
+          List.mem (String.lowercase_ascii f) [ "esxide.bin"; "esxdos.rom"; "divide.rom"; "esxdos.bin" ]
+          && (try String.length (read_file (Filename.concat dir f)) = 8192 with _ -> false)) with
+      | Some f -> read_file (Filename.concat dir f)
+      | None -> "" in
+    Spectrum.create ?if1 ~divide ~rom:(String.concat "" roms)
 
   let machine _ = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum 48K"
   let rom_name _ = if P.m128 then "Sinclair 128K (Amstrad)" else "Sinclair 48K BASIC (Amstrad)"
@@ -120,6 +133,23 @@ module Machine (P : sig val m128 : bool end) = struct
   let rzx_save t f = Spectrum.rzx_record_save t f; Spectrum.rzx_recorded t
   let rzx_stop = Spectrum.rzx_record_stop
   let tape_playing = Spectrum.tape_playing
+  let tapes = true
+  let tape_speeds = true
+  let state_ext = ".z80"
+  let recordings = true
+  let tape = Spectrum.tape_control
+  let tape_status = Spectrum.tape_status
+  let set_instant = Spectrum.set_instant
+  let interfaces = Spectrum.interfaces
+  let set_interface = Spectrum.set_interface
+  let interface_notice = Spectrum.interface_notice
+  let drives t =
+    List.map (fun (label, exts, dir, blank) -> { Emu_frontend.label; exts; dir; blank }) (Spectrum.drives t)
+  let drive_status = Spectrum.drive_status
+  let drive_insert = Spectrum.drive_insert
+  let drive_new = Spectrum.drive_new
+  let drive_eject = Spectrum.drive_eject
+  let flush = Spectrum.save_drives
 end
 
 module F48 = Emu_frontend.Make (Machine (struct let m128 = false end))

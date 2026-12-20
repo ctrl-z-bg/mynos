@@ -830,6 +830,26 @@ sec_emu() {
 # way, and the MSX2 (emutest_msx.byte msx2: a test ROM against openMSX)
 if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     cp tests/emu/emu.img "$tmp/emu.img"
+    # firmware MyNOS does not ship, the owner's for its tests (never in the
+    # repository or a package): in tmp/firmware, if there. ESXDOS (its
+    # zip unpacked in tmp/firmware/esxdos): the DivIDE's ESXIDE.BIN, and a
+    # disk of 16 MB, an MBR and a FAT16 partition from sector 2048 with
+    # ESXDOS's BIN, SYS, TMP and a tape, for emutest's ESXDOS checks
+    esx=tmp/firmware/esxdos
+    if [ -f "$esx/ESXIDE.BIN" ]; then
+        mkfs.fat -C -F 16 -n ESXDOS "$tmp/esxpart.img" 16384 >/dev/null
+        mcopy -s -i "$tmp/esxpart.img" "$esx/BIN" "$esx/SYS" "$esx/TMP" ::/
+        mcopy -i "$tmp/esxpart.img" third_party/glazx/glazx48.tap ::/glazx.tap
+        dd if=/dev/zero of="$tmp/esxdisk.img" bs=512 count=2048 2>/dev/null
+        cat "$tmp/esxpart.img" >> "$tmp/esxdisk.img"
+        printf '\000\000\000\000\006\000\000\000\000\010\000\000\000\200\000\000' |
+            dd of="$tmp/esxdisk.img" bs=1 seek=446 conv=notrunc 2>/dev/null
+        printf '\125\252' | dd of="$tmp/esxdisk.img" bs=1 seek=510 conv=notrunc 2>/dev/null
+        mmd -i "$tmp/emu.img" ::/home/user/zx/fw
+        mcopy -i "$tmp/emu.img" "$esx/ESXIDE.BIN" "$tmp/esxdisk.img" ::/home/user/zx/fw/
+        rm -f "$tmp/esxpart.img" "$tmp/esxdisk.img"
+        : > "$tmp/esx-tested"           # (its checks expected below)
+    fi
     : > "$tmp/logemu"
     DISK=$tmp/emu.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -849,7 +869,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     sleep 1
     tools/type-keys.py "$tmp/mon-emu" '/home/user/zx/emutest.byte\n'
     i=0
-    while [ $i -lt 120 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
+    while [ $i -lt 900 ] && ! grep -aq 'emu: all checks passed\|emu: some checks FAILED\|PANIC' "$tmp/logemu"; do
         sleep 1; i=$((i + 1))
     done
     sleep 1        # (the prompt back: typed sooner, the next line lost its first keys)
@@ -3799,12 +3819,26 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu: keys: P 2 SS+K 2 ENTER, then 4 on the screen               ok"
     expect "emu: break 02BF, frames 5: hit there                            ok"
     expect "emu: watch write 5C78, wait: hit                                ok"
+    expect "emu: load a blank .mdr: Microdrive 1: emutest.mdr               ok"
+    expect "emu: FORMAT \"m\";1;\"t\": 0 OK                                     ok"
+    expect "emu: SAVE *, NEW, LOAD *, RUN: the program back                 ok"
+    expect "emu: the cartridge written back to its file                     ok"
+    expect "emu: load a raw disk: DivIDE: emutest.img                       ok"
+    expect "emu: conmem: a byte through its RAM at 0x2000                   ok"
+    expect "emu: READ SECTORS: DRQ, the sector's 512 bytes                  ok"
+    expect "emu: WRITE SECTORS: done, the ROM back at 0                     ok"
+    expect "emu: the disk's sector 2 written to its file                    ok"
+    if [ -f "$tmp/esx-tested" ]; then
+        expect "emu: ESXDOS: booted from the DivIDE, .ls: its folders           ok"
+        expect "emu: ESXDOS: .tapein, LOAD \"\": the tape's program               ok"
+    fi
     expect "emu: all checks passed"
     expect "emu-gb: break 0040, frames 10: the VBlank interrupt        ok"
     expect "emu-gb: all checks passed"
     expect "emu-msx: break 0038, frames 3: the interrupt               ok"
     expect "emu-msx: watch write FC9E (JIFFY), frames 3                ok"
     expect "emu-msx: state saved, 30 frames, loaded: JIFFY back        ok"
+    expect "emu-msx: a .cas: its binary run, TAPION and TAPIN read     ok"
     expect "emu-msx: all checks passed"
     expect "emu-msx2: vdp.rom: its results there                       ok"
     expect "emu-msx2: vdp.rom: S#2's EO, TR, BD, CE as openMSX's       ok"

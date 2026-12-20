@@ -71,6 +71,12 @@ type t = {
   mutable frame : int;
   mutable ear_out : int;                (* bit 4 last written: EAR read back *)
   mutable tape : Tape.t option;
+  mutable instant : bool;               (* the ROM's loads at once (Tape.trap's); else every block a signal *)
+  if1 : If1.t option;                   (* an Interface 1 and its Microdrives (mynos-sae0) *)
+  mutable if1_on : bool;                (* attached: its ROM paged, its ports answered *)
+  divide : Divide.t;                    (* a DivIDE (mynos-dlo6) *)
+  divide_fw : unit -> string;           (* its firmware, looked for when it is attached *)
+  mutable divide_on : bool;
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
   dbg : Buffer.t;                       (* port 0x2F's text since debug_output *)
@@ -104,6 +110,15 @@ let beam t =
   let mem, base = shown t in
   Ula.catch_up t.ula mem ~base ~flash:(flash t) ~tstate:t.ft
 
+(* what 0x0000-0x3FFF hold: the DivIDE's memory (mapped), the Interface
+   1's ROM (its 8 KB twice), or the machine's ROM *)
+let low t =
+  if t.divide_on && Divide.mapped t.divide then Bytes.blit (Divide.page t.divide) 0 t.mem 0 0x4000
+  else match t.if1 with
+    | Some i when i.If1.active ->
+      Bytes.blit_string i.If1.rom 0 t.mem 0 8192; Bytes.blit_string i.If1.rom 0 t.mem 8192 8192
+    | _ -> Bytes.blit_string t.roms.(if t.m128 then (t.port_7ffd lsr 4) land 1 else 0) 0 t.mem 0 16384
+
 (* port 0x7FFD: the bank at 0xC000 (the one that was there copied back),
    the screen, the ROM; locked once bit 5 is set *)
 let page t v =
@@ -122,9 +137,9 @@ let page t v =
       t.paged <- bank;
       t.alias := (match bank with 5 -> 0x4000 | 2 -> 0x8000 | _ -> 0)
     end;
-    if (v lxor t.port_7ffd) land 0x10 <> 0 then
-      Bytes.blit_string t.roms.((v lsr 4) land 1) 0 t.mem 0 16384;
-    t.port_7ffd <- v land 0x3F
+    let rom_changed = (v lxor t.port_7ffd) land 0x10 <> 0 in
+    t.port_7ffd <- v land 0x3F;
+    if rom_changed then low t
   end
 
 (* a bank's contents now, wherever it is *)
@@ -137,7 +152,12 @@ let bank t b =
 let make_bus t_ref alias mem =
   let rd a = Char.code (Bytes.unsafe_get mem a) in
   let wr a v =
-    if a >= 0x4000 then begin
+    if a < 0x4000 then begin
+      match !t_ref with
+      | Some t when t.divide_on && Divide.mapped t.divide ->
+        if Divide.write t.divide a v then Bytes.unsafe_set mem a (Char.unsafe_chr v)
+      | _ -> ()
+    end else begin
       (* the screen (bank 5's, or a 128K's at 0xC000): the picture the
          beam composed up to now first *)
       if a < 0x5B00 || (a >= 0xC000 && a < 0xDB00) then
@@ -161,6 +181,13 @@ let make_bus t_ref alias mem =
            | Some tp when Tape.playing tp -> if Tape.level tp then 0x40 else 0   (* EAR: the tape's signal *)
            | _ -> if t.ear_out <> 0 then 0x40 else 0)
     else if port land 0xFF = 0x1F then t.kempston
+    else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
+      (match t.if1, port land 0xFF with
+       | Some i, 0xE7 -> If1.data_in i
+       | Some i, 0xEF -> If1.status i
+       | _ -> 0xFF)
+    else if t.divide_on && port land 3 = 3 && port land 0xFF >= 0xA3 && port land 0xFF <= 0xBF then
+      (match Divide.port_in t.divide (port land 0xFF) with Some v -> v | None -> 0xFF)
     else
       (* the floating bus: the IN's read, ~8 T-states into it *)
       let mem, base = shown t in
@@ -175,6 +202,13 @@ let make_bus t_ref alias mem =
       Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
     end
     else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF))
+    else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
+      (match t.if1, port land 0xFF with
+       | Some i, 0xE7 -> If1.data_out i v
+       | Some i, 0xEF -> If1.control i v
+       | _ -> ())
+    else if t.divide_on && (port land 0xFF = 0xE3 || (port land 3 = 3 && port land 0xFF >= 0xA3 && port land 0xFF <= 0xBF)) then
+      ignore (Divide.port_out t.divide (port land 0xFF) v ~remap:(fun () -> low t))
     else if t.m128 && port land 0x8003 = 0x0001 then page t v
     else if t.m128 && port land 0xC003 = 0xC001 then Ay8910.select t.ay v
     else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:t.ft v in
@@ -195,7 +229,7 @@ let font_of rom =
   Hashtbl.replace h (String.make 8 '\000') " ";
   h
 
-let create ~rom =
+let create ?if1 ?(divide = fun () -> "") ~rom =
   let m128 = String.length rom = 32768 in
   if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
   let roms = if m128 then [| String.sub rom 0 16384; String.sub rom 16384 16384 |] else [| rom |] in
@@ -207,13 +241,21 @@ let create ~rom =
   let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
             kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
-            tape = None; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
+            tape = None; instant = true; if1 = Option.map If1.create if1; if1_on = false;
+            divide = Divide.create ""; divide_fw = divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
             port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   t
+
+(* the Interface 1's ROM in (its 8 KB twice over 0x0000-0x3FFF) or out
+   (the machine's own back) *)
+let if1_page t on =
+  match t.if1 with
+  | Some i when i.If1.active <> on -> i.If1.active <- on; low t
+  | _ -> ()
 
 let reset t =
   Bytes.fill t.mem 0x4000 0xC000 '\000';
@@ -228,6 +270,9 @@ let reset t =
   Z80.set_bus t.z t.direct;
   Z80.reset t.z;
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
+  Option.iter (fun i -> i.If1.active <- false) t.if1;
+  t.divide.Divide.auto <- false; t.divide.Divide.control <- 0;
+  low t;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
   Keyboard.clear t.kq;
   Ula.invalidate t.ula
@@ -366,12 +411,34 @@ let one t =
     (match t.recording with Some r when r.rfetched > 0 -> rec_frame r | _ -> ())
   end else begin
     (match t.rzx with Some p when p.active && not t.int_taken -> t.int_taken <- true | _ -> ());
-    match t.tape with
-   | Some tape when Z80.get z Z80.PC = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) ->
-     if Tape.trap tape z t.direct.Z80.write
-     then t.ft <- t.ft + 10
-     else t.ft <- t.ft + Z80.step z
-   | _ -> t.ft <- t.ft + Z80.step z
+    (* the Interface 1's ROM: in at a fetch from 0x0008 or 0x1708 (the
+       48 BASIC's ROM in), out after the instruction at 0x0700 *)
+    let pc = Z80.get z Z80.PC in
+    let if1_in = match t.if1 with Some i -> i.If1.active | None -> false in
+    if t.if1_on && (not if1_in) && (pc = 0x0008 || pc = 0x1708) && (not t.m128 || t.port_7ffd land 0x10 <> 0) then
+      if1_page t true;
+    (* the DivIDE's own mapping (its firmware there): at once at a fetch
+       from 0x3D00-0x3DFF, after the instruction at one of its entries *)
+    let dv = t.divide_on && Divide.has_firmware t.divide in
+    if dv && pc land 0xFF00 = 0x3D00 && not t.divide.Divide.auto then begin
+      t.divide.Divide.auto <- true; low t
+    end;
+    (match t.tape with
+     | Some tape when pc = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) && not if1_in
+                      && not (t.divide_on && Divide.mapped t.divide) ->
+       if Tape.trap ~instant:t.instant tape z t.direct.Z80.write
+       then t.ft <- t.ft + 10
+       else t.ft <- t.ft + Z80.step z
+     | _ -> t.ft <- t.ft + Z80.step z);
+    if pc = 0x0700 && (match t.if1 with Some i -> i.If1.active | None -> false) then if1_page t false;
+    if dv then begin
+      let d = t.divide in
+      if (not d.Divide.auto) && (pc = 0x0000 || pc = 0x0008 || pc = 0x0038 || pc = 0x0066 || pc = 0x04C6 || pc = 0x0562) then begin
+        d.Divide.auto <- true; low t
+      end else if d.Divide.auto && pc land 0xFFF8 = 0x1FF8 then begin
+        d.Divide.auto <- false; low t
+      end
+    end
   end;
   (* the tape on, as long (its signal read by the next IN) *)
   match t.tape with Some tp -> Tape.advance tp (t.ft - ft0) | None -> ()
@@ -552,7 +619,108 @@ and load_file_data t name ext data =
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
-let load t file = load_data t (Filename.basename file) (ext file) (read_file file)
+(* the Interface 1 and the DivIDE: one or the other (both take RST 8, as
+   on the real machines, where they clash): one attached, the other off *)
+let set_if1 t on =
+  if t.if1 <> None && on <> t.if1_on then begin
+    if not on then Option.iter If1.save_all t.if1;
+    if on then t.divide_on <- false;
+    t.if1_on <- on; reset t
+  end
+
+(* the DivIDE attached (powered on: MAPRAM off) or taken off *)
+let set_divide t on =
+  if on <> t.divide_on then begin
+    t.divide.Divide.mapram <- false;
+    if on then begin
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if t.if1_on then Option.iter If1.save_all t.if1;
+      t.if1_on <- false
+    end;
+    t.divide_on <- on; reset t
+  end
+
+(* the interfaces, by number: the Interface 1 (its ROM found), the DivIDE *)
+let interface_list t = (if t.if1 <> None then [ `If1 ] else []) @ [ `Divide ]
+let interfaces t =
+  List.map (function
+      | `If1 -> "Interface 1 (Microdrives)", t.if1_on
+      | `Divide -> "DivIDE (IDE disk)", t.divide_on)
+    (interface_list t)
+(* what to tell the user when interface n is attached: the DivIDE without
+   its firmware, where to put it *)
+let interface_notice t n =
+  match List.nth_opt (interface_list t) n with
+  | Some `Divide when not (Divide.has_firmware t.divide) ->
+    [ "The DivIDE needs its firmware, ESXDOS, not included with MyNOS.";
+      "";
+      "Download ESXDOS for the DivIDE from esxdos.org, and put its";
+      "ESXIDE.BIN (8 KB; esxdos.bin is fine too) in /home/user/roms/zx;";
+      "then choose Media, DivIDE again (off, then on).";
+      "";
+      "The disk needs ESXDOS's BIN and SYS folders, as on a real DivIDE.";
+      "Until then the DivIDE is attached but never maps itself in." ]
+  | _ -> []
+
+let set_interface t n on =
+  match List.nth_opt (interface_list t) n with
+  | Some `If1 -> set_if1 t on
+  | Some `Divide -> set_divide t on
+  | None -> ()
+
+let load t file =
+  match ext file, t.if1 with
+  | ".mdr", Some i ->
+    (* a Microdrive cartridge: in drive 1, written back to its file; the
+       Interface 1 attached for it *)
+    if not t.if1_on then set_if1 t true;
+    If1.insert i 0 ~file (read_file file);
+    Printf.sprintf "Microdrive 1: %s" (Filename.basename file)
+  | ".mdr", None -> failwith "mdr: no Interface 1 (its ROM, if1-2.rom, not found)"
+  | (".hdf" | ".img"), _ ->
+    (* a disk: the DivIDE's master, the DivIDE attached for it *)
+    if not t.divide_on then set_divide t true
+    else if not (Divide.has_firmware t.divide) then begin
+      (* (its firmware looked for again: found, the machine started again
+         for it to boot) *)
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if Divide.has_firmware t.divide then reset t
+    end;
+    Divide.insert t.divide 0 ~file;
+    Printf.sprintf "DivIDE: %s" (Filename.basename file)
+  | _ -> load_data t (Filename.basename file) (ext file) (read_file file)
+
+(* the Microdrives (the Media menu, mynos-sae0): how many (8 with an
+   Interface 1), drive n's cartridge (its file's name, write protected),
+   one put in from a file, a new one (unformatted, kept in [file]), one
+   taken out; their changes written back *)
+let drive_list t =
+  (if t.if1_on && t.if1 <> None then [ `Md 0; `Md 1 ] else []) @ (if t.divide_on then [ `Ide 0; `Ide 1 ] else [])
+let drives t =
+  List.map (function
+      | `Md n -> Printf.sprintf "Microdrive %d" (n + 1), [ ".mdr" ], "microdrives", Some "cartridge"
+      | `Ide n -> (if n = 0 then "DivIDE master" else "DivIDE slave"), [ ".hdf"; ".img" ], "disks", None)
+    (drive_list t)
+let drive_status t n =
+  match List.nth_opt (drive_list t) n, t.if1 with
+  | Some (`Md m), Some i -> If1.status_of i m
+  | Some (`Ide m), _ -> Divide.disk_status t.divide m
+  | _ -> None
+let drive_insert t n file =
+  match List.nth_opt (drive_list t) n, t.if1 with
+  | Some (`Md m), Some i -> If1.insert i m ~file (read_file file)
+  | Some (`Ide m), _ -> Divide.insert t.divide m ~file
+  | _ -> failwith "no such drive"
+let drive_new t n file =
+  match List.nth_opt (drive_list t) n, t.if1 with
+  | Some (`Md m), Some i -> If1.blank i m ~file
+  | _ -> failwith "no new medium for that drive here"
+let drive_eject t n =
+  match List.nth_opt (drive_list t) n, t.if1 with
+  | Some (`Md m), Some i -> If1.eject i m
+  | Some (`Ide m), _ -> Divide.eject t.divide m
+  | _ -> ()
+let save_drives t = Option.iter If1.save_all t.if1
 
 (* the recording playing or played: how far, how well *)
 let rzx_report t =
@@ -618,6 +786,19 @@ let rzx_record t =
 let rzx_recorded t = match t.recording with Some r -> r.nframes | None -> 0
 
 let tape_playing t = match t.tape with Some tp -> Tape.playing tp | None -> false
+
+(* the Media menu's (mynos-cmkg): the tape stopped, played, rewound; where
+   it is (its block from 1, of how many, playing); its blocks in the ROM's
+   timing at once or as a signal *)
+let tape_control t a =
+  match t.tape with
+  | Some tp -> (match a with `Play -> Tape.play tp | `Stop -> Tape.stop tp | `Rewind -> Tape.rewind tp)
+  | None -> ()
+let tape_status t =
+  match t.tape with
+  | Some tp -> let n = Tape.blocks tp in Some (min n (n - Tape.left tp + 1), n, Tape.playing tp)
+  | None -> None
+let set_instant t b = t.instant <- b
 
 let rzx_record_stop t =
   t.recording <- None;

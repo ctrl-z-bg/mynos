@@ -68,7 +68,7 @@ module Machine (P : sig val msx2 : bool end) = struct
   let width = if P.msx2 then 576 else 288
   let height = if P.msx2 then 228 else 216
   let x_scale = if P.msx2 then 1 else 2
-  let game_exts = [ ".rom"; ".mx1"; ".mx2" ]
+  let game_exts = [ ".rom"; ".mx1"; ".mx2"; ".cas" ]
 
   let create () = let m, rom = machine2 P.msx2 () in { m; rom }
 
@@ -133,6 +133,22 @@ module Machine (P : sig val msx2 : bool end) = struct
   let rzx_save _ _ = failwith "rzx: no recordings on the MSX (RZX is the Spectrum's)"
   let rzx_stop _ = ()
   let tape_playing _ = false
+  let tapes = true                      (* (its cassette, a .cas: mynos-tfjd) *)
+  let tape_speeds = false               (* (the BIOS's routines answered at once: one speed) *)
+  let state_ext = ".state"
+  let recordings = false
+  let tape t a = Msx.tape_control t.m a
+  let tape_status t = Msx.tape_status t.m
+  let set_instant _ _ = ()
+  let interfaces _ = []
+  let set_interface _ _ _ = ()
+  let interface_notice _ _ = []
+  let drives _ = []
+  let drive_status _ _ = None
+  let drive_insert _ _ _ = failwith "no drives on the MSX here"
+  let drive_new _ _ _ = failwith "no drives on the MSX here"
+  let drive_eject _ _ = ()
+  let flush _ = ()
 end
 
 module F1 = Emu_frontend.Make (Machine (struct let msx2 = false end))

@@ -5,6 +5,12 @@
 
 type stop = Frame_done | Breakpoint of int | Watch of int * int
 
+(** A drive, as the Media menu shows it: its name ("Microdrive 1"), the
+    files it takes (".mdr"), the folder of /home/user/roms/NAME they are
+    in ("microdrives"), a new medium's word ("cartridge"; None: none made
+    here) *)
+type drive = { label : string; exts : string list; dir : string; blank : string option }
+
 module type MACHINE = sig
   type t
   type key
@@ -53,6 +59,47 @@ module type MACHINE = sig
   val rzx_stop : t -> unit
   val tape_playing : t -> bool
   val reset_keeps_loaded : bool
+  val tapes : bool
+  (** It takes tapes (the Media menu's tape entries) *)
+
+  val tape_speeds : bool
+  (** Its tapes have speeds to choose (the Spectrum's: instant, fast,
+      normal; the MSX's BIOS routines are answered at once) *)
+
+  val state_ext : string
+  (** A saved state's extension (".z80", ".state"): the Media menu's. *)
+
+  val recordings : bool
+  (** RZX recordings (rzx_record...) work on it *)
+
+  val tape : t -> [ `Play | `Stop | `Rewind ] -> unit
+  val tape_status : t -> (int * int * bool) option
+  (** The tape in it: its block (from 1), of how many, playing; None: none
+      (the Media menu, mynos-cmkg) *)
+
+  val set_instant : t -> bool -> unit
+  (** A tape's blocks in the ROM's own timing loaded at once, or every
+      block played as a signal (the tape speed: Instant, or Fast and
+      Normal) *)
+
+  val interfaces : t -> (string * bool) list
+  val set_interface : t -> int -> bool -> unit
+  val interface_notice : t -> int -> string list
+  (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
+      their names, attached; interface n attached or taken off (the
+      machine started again) *)
+
+  val drives : t -> drive list
+  val drive_status : t -> int -> (string * bool) option
+  val drive_insert : t -> int -> string -> unit
+  val drive_new : t -> int -> string -> unit
+  val drive_eject : t -> int -> unit
+  val flush : t -> unit
+  (** Its drives, of the interfaces attached (a Spectrum's Microdrives 1
+      and 2, its DivIDE's disk; [] none): drive n's medium (its file's
+      name, write protected); one put in from a file (written back to
+      it), a new one kept in a file, one taken out; the changes written
+      back (on quitting) *)
 end
 
 module Make (M : MACHINE) = struct
@@ -511,6 +558,13 @@ module Make (M : MACHINE) = struct
     let muted = ref true and too_slow = ref false in
     (* a tape playing: flat out (F3: real time) *)
     let fast_load = ref true in
+    (* the tape's speed (the Media menu, F3; mynos-cmkg): Instant, the ROM's
+       loads at once and the rest flat out; Fast, every block a signal,
+       flat out; Normal, at its true pace (the stripes, the sound) *)
+    let speed = ref `Instant in
+    let speed_name () = match !speed with `Instant -> "instant" | `Fast -> "fast" | `Normal -> "normal" in
+    let set_speed s = speed := s; fast_load := s <> `Normal; M.set_instant st.m (s = `Instant) in
+    let next_speed () = set_speed (match !speed with `Instant -> `Fast | `Fast -> `Normal | `Normal -> `Instant) in
     let windows = ref 0 and slow_windows = ref 0 in
     (* the poke screen (F2): the cheat chosen, the value being typed for
        an asked one; the machine still while it is open *)
@@ -592,16 +646,124 @@ module Make (M : MACHINE) = struct
       else muted := not !muted;
       audio () in
     let note = ref (match fit_note with Some w -> w, Mynos.uptime () +. 6. | None -> "", 0.) in   (* (a word in the status line, till then) *)
+    let say w = note := (w, Mynos.uptime () +. 5.) in
+    (* the Media menu (mynos-cmkg): files opened with Gui's picker (ids 7:
+       a game, 8: a state, 9: a recording, all of them loaded alike), the
+       states and the recordings kept beside the games, named after the
+       last file opened *)
+    let roms = "/home/user/roms/" ^ (match M.program with "zxspectrum" -> "zx" | p -> p) in
+    let last_file = ref (match file with Some f -> Filename.remove_extension (Filename.basename f) | None -> "machine") in
+    let picking = ref false and recording = ref false in
+    let rec mkdirs d = if not (Sys.file_exists d) then (mkdirs (Filename.dirname d); try Sys.mkdir d 0o755 with _ -> ()) in
+    let fresh dir ext =
+      mkdirs dir;
+      let rec go n = let f = Filename.concat dir (Printf.sprintf "%s-%d%s" !last_file n ext) in
+        if Sys.file_exists f then go (n + 1) else f in
+      go 1 in
+    (* a notice over the picture till a key or a click: what the user must
+       know about an interface just attached (the DivIDE's firmware) *)
+    let notice = ref None in
+    let noticing f =
+      let before = List.map snd (M.interfaces st.m) in
+      f ();
+      List.iteri (fun n (_, on) ->
+          if on && not (List.nth_opt before n = Some true) then
+            match M.interface_notice st.m n with [] -> () | l -> notice := Some l)
+        (M.interfaces st.m) in
+    (* (an interface attached by the file on the command line: told too) *)
+    List.iteri (fun n (_, on) ->
+        if on then match M.interface_notice st.m n with [] -> () | l -> notice := Some l)
+      (M.interfaces st.m);
+    let draw_notice (g : Gfx.t) lines =
+      let lh = 18 in
+      let w = width - 40 and h = (List.length lines + 2) * lh + 14 in
+      let x0 = 20 and y0 = Gui.menu_bar_height + max 4 ((pic_h - h) / 2) in
+      Gfx.fill g x0 y0 w h 0x1E2226;
+      List.iteri (fun k l -> ignore (Gfx.text g (x0 + 10) (y0 + 8 + k * lh) l 0xECEFF1)) lines;
+      ignore (Gfx.text g (x0 + 10) (y0 + 8 + (List.length lines + 1) * lh) "Any key or a click closes this." 0xB0BEC5) in
+    let open_file path = noticing @@ fun () ->
+      match M.load st.m path with
+      | what ->
+        st.loaded <- what; st.cheats <- read_pok path;
+        last_file := Filename.remove_extension (Filename.basename path);
+        start := Mynos.uptime (); done_frames := 0; say ("loaded: " ^ what)
+      | exception (Failure m | Sys_error m) -> say ("not loaded: " ^ m) in
+    let pick id title dir filter = mkdirs dir; picking := true; Gui.open_file_picker ~title ~dir ~filter id in
+    let ext_of f = String.lowercase_ascii (Filename.extension f) in
+    let media () =
+      let tape = M.tape_status st.m in
+      let mark b s = (if b then "* " else "  ") ^ s in
+      [ "Open...", (fun () -> pick 7 "A game" roms (fun n -> List.mem (ext_of n) (M.game_exts @ [ M.state_ext ]) || (M.recordings && ext_of n = ".rzx"))) ]
+      @ (if not M.tapes then [] else
+           [ "-", ignore ]
+           @ (match tape with
+               | Some (_, _, playing) ->
+                 [ (if playing then "Tape: stop" else "Tape: play"), (fun () -> M.tape st.m (if playing then `Stop else `Play));
+                   "Tape: rewind", (fun () -> M.tape st.m `Rewind; say "the tape at its start, stopped") ]
+               | None -> [])
+           @ (if not M.tape_speeds then [] else
+                [ mark (!speed = `Instant) "Tape speed: instant  F3", (fun () -> set_speed `Instant);
+                  mark (!speed = `Fast) "Tape speed: fast", (fun () -> set_speed `Fast);
+                  mark (!speed = `Normal) "Tape speed: normal", (fun () -> set_speed `Normal) ]))
+      @ [ "-", ignore;
+          "Save state", (fun () ->
+              let f = fresh (Filename.concat roms "states") M.state_ext in
+              (try M.save_state st.m f; say ("saved: " ^ f) with Failure m | Sys_error m -> say ("not saved: " ^ m)));
+          "Load state...", (fun () -> pick 8 "A saved state" (Filename.concat roms "states") (fun n -> ext_of n = M.state_ext)) ]
+      @ (if not M.recordings then [] else
+           [ "-", ignore;
+             (if !recording then "Stop recording (RZX)" else "Record (RZX)"), (fun () ->
+                 if not !recording then (try M.rzx_record st.m; recording := true; say "recording (RZX)" with Failure m -> say m)
+                 else begin
+                   let f = fresh (Filename.concat roms "recordings") ".rzx" in
+                   (try let n = M.rzx_save st.m f in say (Printf.sprintf "recorded, %d frames: %s" n f)
+                    with Failure m | Sys_error m -> say ("not recorded: " ^ m));
+                   M.rzx_stop st.m; recording := false
+                 end);
+             "Play recording...", (fun () -> pick 9 "A recording (RZX)" (Filename.concat roms "recordings") (fun n -> ext_of n = ".rzx")) ])
+      (* the interfaces (a Spectrum's Interface 1 and DivIDE: mynos-sae0,
+         mynos-dlo6), then the drives of those attached, their media in
+         /home/user/roms/NAME/DIR *)
+      @ (match M.interfaces st.m with
+          | [] -> []
+          | l ->
+            ("-", ignore)
+            :: List.mapi (fun n (name, on) ->
+                mark on name, (fun () ->
+                    noticing (fun () -> M.set_interface st.m n (not on));
+                    say (Printf.sprintf "%s %s: the machine started again" name (if on then "off" else "on")))) l)
+      @ List.concat (List.mapi (fun n d ->
+          match M.drive_status st.m n with
+          | Some (name, wp) ->
+            [ Printf.sprintf "%s: %s%s (eject)" d.label name (if wp then ", protected" else ""),
+              (fun () -> M.drive_eject st.m n; say (d.label ^ ": out")) ]
+          | None ->
+            (d.label ^ ": insert...",
+             (fun () -> pick (10 + n) ("For " ^ d.label) (Filename.concat roms d.dir)
+                 (fun f -> List.mem (ext_of f) d.exts)))
+            :: (match d.blank with
+                | None -> []
+                | Some what ->
+                  [ Printf.sprintf "%s: new %s" d.label what,
+                    (fun () ->
+                       let f = fresh (Filename.concat roms d.dir) (List.hd d.exts) in
+                       (try M.drive_new st.m n f; say (Printf.sprintf "%s: a new %s, kept in %s" d.label what f)
+                        with Failure m -> say m)) ])) (M.drives st.m))
+      @ [ "-", ignore;
+          "Reset", (fun () -> M.reset st.m; if not M.reset_keeps_loaded then st.loaded <- ""; say "reset") ] in
     Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
          if layered && not !rs_tried then begin
            rs_tried := true;
-           rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:M.width ~h:M.height ~dw:width ~dh:pic_h
+           rs := Retro_screen.create ~video ui.Gui.window ~x:0 ~y:bar ~w:M.width ~h:M.height ~dw:width ~dh:pic_h;
+           if !rs <> None then Gui.menus_over_layers := true      (* (the bar's menus over the picture) *)
          end;
          (* (a menu of the bar open: the keys are its) *)
-         let bar_open = Gui.menu_bar_open 1 in
-         if not bar_open then
+         let bar_open = Gui.menu_bar_open 1 || !picking in
+         let noticed = !notice <> None in
+         if noticed && (ui.Gui.keys <> [] || ui.Gui.clicked) then notice := None;
+         if not bar_open && not noticed then
          List.iter (fun k ->
              match !vsel, !menu, k with
              | Some r, _, _ ->
@@ -618,12 +780,12 @@ module Make (M : MACHINE) = struct
              | Some i, _ -> menu_key i k
              | None, "\027" -> raise Gui.Quit
              | None, "\027[5~" -> do_pause ()
-             | None, "\027[13~" -> fast_load := not !fast_load
+             | None, "\027[13~" -> next_speed (); say ("tape speed: " ^ speed_name ())
              | None, "\027[6~" -> do_sound ()
              | None, _ -> ()) ui.Gui.keys;
          (* (the poke screen open: the machine's keys let go) *)
          let now_down =
-           if !menu <> None || !vsel <> None || bar_open then []
+           if !menu <> None || !vsel <> None || bar_open || !notice <> None then []
            else List.sort_uniq compare (List.concat (List.filter_map M.keys_of ui.Gui.held)) in
          record_keys now_down;
          List.iter (fun k ->
@@ -669,12 +831,17 @@ module Make (M : MACHINE) = struct
              if !slow_windows >= 2 && not !too_slow then begin too_slow := true; audio () end
            end;
            (match !rs with
-            | Some t when not !rs_hidden -> if Array.exists Fun.id (M.changed st.m) then draw_layer t
+            | Some t when not !rs_hidden ->
+              (* (the picture made first: a Spectrum's is rendered when asked
+                 for, its rows marked changed then; else the layer never
+                 drew again after its first frame) *)
+              ignore (M.screen st.m);
+              if Array.exists Fun.id (M.changed st.m) then draw_layer t
             | _ -> draw ())
          end;
          (match !rs with
           | Some t ->
-            let want_hidden = !menu <> None || bar_open in
+            let want_hidden = !menu <> None || !picking || !notice <> None || (bar_open && not !Gui.menus_over_layers) in
             if want_hidden <> !rs_hidden then begin
               rs_hidden := want_hidden;
               Retro_screen.hide t want_hidden;
@@ -686,6 +853,7 @@ module Make (M : MACHINE) = struct
           | Some _ when not !rs_hidden -> Gfx.fill ui.Gui.g 0 bar width pic_h 0       (* (under the layer) *)
           | _ -> Gfx.blit screen 0 0 ui.Gui.g 0 bar width pic_h);
          Option.iter (draw_menu ui.Gui.g) !menu;
+         Option.iter (draw_notice ui.Gui.g) !notice;
          Gfx.fill ui.Gui.g 0 (bar + pic_h) width 24 0x2B2F33;
          ignore (Gfx.text ui.Gui.g 6 (bar + pic_h + 4)
                    (match !vsel with
@@ -694,32 +862,51 @@ module Make (M : MACHINE) = struct
                     | None ->
                    Printf.sprintf "%s%s%.0f fps%s   %s   PgUp pause, PgDn sound, %sF4 video, Esc"
                       (if st.paused then "paused  " else "")
-                      (if M.tape_playing st.m then (if !fast_load then "loading fast (F3: real time)  " else "loading (F3: fast)  ") else "")
+                      (match M.tape_status st.m with
+                       | Some (b, n, p) ->
+                         Printf.sprintf "tape %d of %d, %s%s  " b n (if p then "playing" else "stopped")
+                           (if M.tape_speeds then ", " ^ speed_name () ^ " (F3)" else "")
+                       | None -> "")
                       st.fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
                        else if !muted then ", sound off" else ", sound")
                       (Emu_service.name st.svc)
                       (if Array.length st.cheats > 0 then "F2 pokes, " else "")) 0xB0BEC5);
          (* the bar, last: its menus over the rest *)
+         let media_items = media () in
          (match Gui.menu_bar ui 1
                   [ "Machine",
                     [ (if st.paused then "Resume           PgUp" else "Pause            PgUp");
                       (if !muted || !too_slow then "Sound on         PgDn" else "Sound off        PgDn");
-                      (if !fast_load then "Tape: real time  F3" else "Tape: fast       F3");
                       "Pokes...         F2"; "-"; "Quit             Esc" ];
+                    "Media", List.map fst media_items;
                     "Video", Retro_video.menu video ] with
           | Some (0, 0) -> do_pause ()
           | Some (0, 1) -> do_sound ()
-          | Some (0, 2) -> fast_load := not !fast_load
-          | Some (0, 3) -> menu := Some 0; audio ()
-          | Some (0, 5) -> raise Gui.Quit
-          | Some (1, i) ->
+          | Some (0, 2) -> menu := Some 0; audio ()
+          | Some (0, 4) -> raise Gui.Quit
+          | Some (1, i) -> (snd (List.nth media_items i)) ()
+          | Some (2, i) ->
             (match Retro_video.chosen ~program:M.program video i with
              | `Look -> Option.iter (fun t -> Retro_screen.restyle t video) !rs
              | `Adjust -> vsel := Some (ref 0)
              | `Size | `None -> ());
             Option.iter (fun w -> note := (w, now +. 4.)) (Retro_video.size_note video ~size_now:scale)
-          | _ -> ()));
+          | _ -> ());
+         (* the pickers, over the rest (their window's: the picture hidden meanwhile) *)
+         List.iter (fun id ->
+             match Gui.file_picker ui id with
+             | Some (Gui.Picked p) -> picking := false; open_file p
+             | Some Gui.Cancelled -> picking := false
+             | None -> ()) [ 7; 8; 9 ];
+         List.iteri (fun n d ->
+             match Gui.file_picker ui (10 + n) with
+             | Some (Gui.Picked p) ->
+               picking := false;
+               (try M.drive_insert st.m n p; say (Printf.sprintf "%s: %s" d.label (Filename.basename p))
+                with Failure m | Sys_error m -> say m)
+             | Some Gui.Cancelled -> picking := false
+             | None -> ()) (M.drives st.m));
     Option.iter (fun f ->
         (* frames strictly after each other, 2 apart at least (a key the
            window held for less than a frame is held 2, as there) *)
@@ -733,6 +920,7 @@ module Make (M : MACHINE) = struct
         Out_channel.with_open_bin f (fun oc ->
             Printf.fprintf oc "# frames: %d\n" (M.frame st.m);
             List.iter (fun l -> Printf.fprintf oc "# input: %s\n" l) (lines [] [] 0 entries))) record;
+    M.flush st.m;                       (* (the drives' changes written back) *)
     Option.iter (fun s -> try Sound.stop s with _ -> ()) stream;
     exit 0
 

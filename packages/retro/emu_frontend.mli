@@ -20,6 +20,12 @@ type stop = Frame_done | Breakpoint of int | Watch of int * int
 (** As the machines' own: a frame done, a breakpoint (before the
     instruction at this PC), a watchpoint (at this PC, this address). *)
 
+(** A drive, as the Media menu shows it: its name ("Microdrive 1"), the
+    files it takes (".mdr"), the folder of /home/user/roms/NAME they are
+    in ("microdrives"), a new medium's word ("cartridge"; None: none made
+    here) *)
+type drive = { label : string; exts : string list; dir : string; blank : string option }
+
 module type MACHINE = sig
   type t
   type key
@@ -122,6 +128,47 @@ module type MACHINE = sig
   val reset_keeps_loaded : bool
   (** After a reset, is what was loaded still there (an MSX's cartridge)
       or gone (a Spectrum's tape)? [info]'s [loaded] says so. *)
+  val tapes : bool
+  (** It takes tapes (the Media menu's tape entries) *)
+
+  val tape_speeds : bool
+  (** Its tapes have speeds to choose (the Spectrum's: instant, fast,
+      normal; the MSX's BIOS routines are answered at once) *)
+
+  val state_ext : string
+  (** A saved state's extension (".z80", ".state"): the Media menu's. *)
+
+  val recordings : bool
+  (** RZX recordings (rzx_record...) work on it *)
+
+  val tape : t -> [ `Play | `Stop | `Rewind ] -> unit
+  val tape_status : t -> (int * int * bool) option
+  (** The tape in it: its block (from 1), of how many, playing; None: none
+      (the Media menu, mynos-cmkg) *)
+
+  val set_instant : t -> bool -> unit
+  (** A tape's blocks in the ROM's own timing loaded at once, or every
+      block played as a signal (the tape speed: Instant, or Fast and
+      Normal) *)
+
+  val interfaces : t -> (string * bool) list
+  val set_interface : t -> int -> bool -> unit
+  val interface_notice : t -> int -> string list
+  (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
+      their names, attached; interface n attached or taken off (the
+      machine started again) *)
+
+  val drives : t -> drive list
+  val drive_status : t -> int -> (string * bool) option
+  val drive_insert : t -> int -> string -> unit
+  val drive_new : t -> int -> string -> unit
+  val drive_eject : t -> int -> unit
+  val flush : t -> unit
+  (** Its drives, of the interfaces attached (a Spectrum's Microdrives 1
+      and 2, its DivIDE's disk; [] none): drive n's medium (its file's
+      name, write protected); one put in from a file (written back to
+      it), a new one kept in a file, one taken out; the changes written
+      back (on quitting) *)
 end
 
 module Make (M : MACHINE) : sig

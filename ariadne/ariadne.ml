@@ -7143,7 +7143,9 @@ let window first =
                    Hashtbl.reset !controls_drawn; videos_drawn := [];
                    let base = new_base () in
                    paint_into k base whole;
-                   shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - base) ();
+                   (* (all of it changed: told, for displayd writes back
+                      from the caches only what changed) *)
+                   shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - base) ~x:0 ~y:0 ~w:b.bbw ~h:b.bbh ();
                    b.bvalid.(k) <- true; if two then b.bvalid.(1 - k) <- false;
                    b.bbase <- base; b.bk <- k);
                 b.bpage <- Some bp; b.bkey <- key;
@@ -7176,7 +7178,11 @@ let window first =
                                 paint_items ~target:sf ~items l page ~ox:(ox - x) ~oy:(-py - y) ~vy0:0 ~vy1:h ~depth:0)));
                         sf in
                       alpha_from (surf 0x000000) (surf 0xFFFFFF) p.pl.Display.layer_buffers.(0) w h;
-                      if not (Wlayer.show p.pl 0 ~ox:0 ~oy:0 ()) then shown := false;
+                      (* (its one buffer repainted in place: all of it told
+                         as changed, or displayd, seeing an offset alone,
+                         would not write the new pixels back from the caches
+                         and the controller could show the old ones) *)
+                      if not (Wlayer.show p.pl 0 ~ox:0 ~oy:0 ~x:0 ~y:0 ~w ~h ()) then shown := false;
                       p.pkey <- k
                     end;
                     if p.prect <> (x, y, w, h) then begin

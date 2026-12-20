@@ -1039,6 +1039,34 @@ let open_menu ui id labels =
 
 let menu_open id = Hashtbl.mem menus id
 
+(* menus over the program's layers (the owner's, 2026-12-20, mynos-zkyj):
+   an open menu, drawn as ever in the window, copied into a layer of its
+   own, made when it opens (layers stack as they are made: over the
+   others), shown at each frame, dropped when it closes. Off if a layer
+   cannot be made (an older displayd) *)
+let menus_over_layers = ref false
+let menu_layers : (int, Display.layer * (int * int * int * int)) Hashtbl.t = Hashtbl.create 2
+
+let menu_layer_drop id =
+  Option.iter (fun (l, _) -> try Display.layer_drop l with _ -> ()) (Hashtbl.find_opt menu_layers id);
+  Hashtbl.remove menu_layers id
+
+let menu_layer_sync ui id x y w h =
+  let w = min w (ui.g.Gfx.width - x) and h = min h (ui.g.Gfx.height - y) in
+  if !menus_over_layers && w > 0 && h > 0 then begin
+    let l = match Hashtbl.find_opt menu_layers id with
+      | Some (l, r) when r = (x, y, w, h) -> Some l
+      | _ ->
+        menu_layer_drop id;
+        match Display.layer ~count:1 ui.window ~x ~y ~w ~h ~bw:w ~bh:h with
+        | Some l -> Hashtbl.replace menu_layers id (l, (x, y, w, h)); Some l
+        | None -> menus_over_layers := false; None
+        | exception _ -> menus_over_layers := false; None in
+    Option.iter (fun l ->
+        Gfx.blit ui.g x y l.Display.layer_buffers.(0) 0 0 w h;
+        try Display.layer_show l 0 ~ox:0 ~oy:0 ~w ~h () with _ -> ()) l
+  end
+
 let menu ui id =
   match Hashtbl.find_opt menus id with
   | None -> None
@@ -1060,11 +1088,12 @@ let menu ui id =
             if l = "-" then Gfx.fill ui.g (x + 6) (ry + 3) (w - 12) 1 0xD5DBE1
             else if list_item ui (x + 2) ry (w - 4) ~selected:false l then answer := Some i;
             (i + 1, ry + height_of l)) (0, y + 2) m.labels);
+        menu_layer_sync ui id x y (w + 3) (h + 3);
         (* a press elsewhere, the right button again or Escape: closed *)
         let elsewhere = ui.presses <> m.opened && not (hovered ui x y w h) in
         if !answer <> None || elsewhere || List.mem "\027" ui.keys
            || (!right && (ui.mx, ui.my) <> (m.mx0, m.my0)) then begin
-          Hashtbl.remove menus id; decr modals;
+          Hashtbl.remove menus id; decr modals; menu_layer_drop id;
           (* the press that closed it is nothing else *)
           ui.clicked <- false; ui.press <- (-1, -1); ui.keys <- []
         end;

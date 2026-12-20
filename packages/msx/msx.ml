@@ -35,6 +35,7 @@ type t = {
   ram : Bytes.t;                        (* MSX1: slot 3's 64 KB; MSX2: the mapper's 512 KB *)
   empty : Bytes.t;                      (* 8 KB of 0xFF *)
   mutable cart : Cartridge.t option;
+  mutable cas : Cas.t option;           (* a cassette (mynos-tfjd): the BIOS's tape routines answered from it *)
   mutable cart_name : string;
   mutable cart_digest : string;
   rbuf : Bytes.t array;
@@ -228,7 +229,7 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
   Ay8910.set_port_in psg (fun p -> if p = 0 then 0x40 lor (lnot !joy land 0x3F) else 0xFF);
   let t = { msx2; bios = b; has_logo = logo <> None;
             ram = Bytes.make (if msx2 then segments * 0x4000 else 0x10000) '\000';
-            empty = Bytes.make 0x2000 '\xFF'; cart = None; cart_name = ""; cart_digest = "";
+            empty = Bytes.make 0x2000 '\xFF'; cart = None; cas = None; cart_name = ""; cart_digest = "";
             rbuf = Array.make 8 (Bytes.create 0); roff = Array.make 8 0; wmode = Array.make 8 0;
             pslot = 0; sslot = 0; mapper = [| 3; 2; 1; 0 |]; port_c = 0; joy;
             vdp = Vdp.create ~v9938:msx2 (); psg; scc = Scc.create (); scc_block = Bytes.make 0x2000 '\xFF'; rtc = Rtc.create ~clock; z = Z80.create dummy_bus;
@@ -332,6 +333,26 @@ let end_frame t =
 (* one instruction, or the VDP's interrupt taken (while its line is held):
    the handler's first instruction is the next step, so that a
    breakpoint on 0x0038 sees it *)
+(* a BIOS tape routine at its entry (Cas.trap's): answered from the tape,
+   then its RET; true if it was one *)
+let tape_trap t cas pc =
+  let z = t.z in
+  match Cas.trap cas pc (Z80.get z Z80.A) with
+  | None -> false
+  | Some (a, carry) ->
+    Option.iter (Z80.set z Z80.A) a;
+    Z80.set z Z80.F ((Z80.get z Z80.F land 0xFE) lor (if carry then 1 else 0));
+    (* TAPION and TAPIN with the interrupts off, TAPIOF back on: the BIOS's *)
+    (match pc with
+     | 0x00E1 | 0x00E4 -> Z80.set z Z80.IFF1 0; Z80.set z Z80.IFF2 0
+     | 0x00E7 -> Z80.set z Z80.IFF1 1; Z80.set z Z80.IFF2 1
+     | _ -> ());
+    let sp = Z80.get z Z80.SP in
+    let rd a = t.direct.Z80.read (a land 0xFFFF) in
+    Z80.set z Z80.PC (rd sp lor (rd (sp + 1) lsl 8));
+    Z80.set z Z80.SP ((sp + 2) land 0xFFFF);
+    true
+
 let one t =
   let z = t.z in
   if t.vcheck then begin
@@ -340,7 +361,11 @@ let one t =
   end;
   (* an interrupt's acknowledge is an M1 cycle too: its wait state *)
   let n = if Vdp.irq t.vdp then Z80.interrupt z 0xFF else 0 in
-  let c = if n > 0 then n + 1 else begin
+  let pc = Z80.get z Z80.PC in
+  let c = if n > 0 then n + 1
+    else if pc >= 0x00E1 && pc <= 0x00F3 && t.pslot land 3 = 0 && t.cas <> None
+            && (match t.cas with Some cas -> tape_trap t cas pc | None -> false) then 40
+    else begin
       (* the fetches counted after the step (OCaml evaluates a sum's
          right operand first) *)
       let m = t.m1 in
@@ -574,7 +599,46 @@ let load t file =
   | ".state" ->
     load_state t data;
     Printf.sprintf "state %s" (Filename.basename file)
-  | e -> failwith ("not a cartridge (.rom, .mx1, .mx2) nor a .state: " ^ e)
+  | ".cas" ->
+    (* a cassette (mynos-tfjd). C-BIOS (its logo: no BASIC): the tape's
+       first binary file put in memory and run, as BLOAD"CAS:",R would;
+       a real BIOS: the machine started again, the file's own command
+       typed (BLOAD"CAS:",R; CLOAD and RUN; RUN"CAS:"), as the Spectrum's
+       LOAD "". The BIOS's tape routines answered from the tape either way *)
+    let c = Cas.of_string data in
+    let name = Filename.basename file in
+    if t.has_logo then begin
+      match Cas.next_binary c with
+      | Some (start, run, bytes) ->
+        String.iteri (fun i ch -> t.direct.Z80.write ((start + i) land 0xFFFF) (Char.code ch)) bytes;
+        Z80.set t.z Z80.PC run;
+        t.cas <- Some c;
+        Printf.sprintf "tape %s: a binary file, %d bytes at %04X, run at %04X" name (String.length bytes) start run
+      | None ->
+        failwith "cas: no binary file on it: BASIC's and ASCII files need MSX-BASIC (a real BIOS in /home/user/roms/msx)"
+    end else begin
+      reset t;
+      t.cas <- Some c;
+      let command = match Cas.first_kind c with
+        | Some `Binary -> [ "bload\"cas:\",r" ]
+        | Some `Basic -> [ "cload"; "run" ]
+        | Some `Ascii | None -> [ "run\"cas:\"" ] in
+      let typed s = List.filter_map (fun ch -> Option.map (fun k -> k, 2) (Msx_keys.of_char ch)) (List.of_seq (String.to_seq s)) in
+      queue_keys t (([], 300) :: List.concat_map (fun s -> typed s @ [ [ Msx_keys.of_name "ENTER" ], 2; [], 60 ]) command);
+      Printf.sprintf "tape %s, %d blocks" name (Cas.blocks c)
+    end
+  | e -> failwith ("not a cartridge (.rom, .mx1, .mx2), a tape (.cas) nor a .state: " ^ e)
+
+(* the Media menu's (mynos-cmkg): the tape stopped, played, rewound; where
+   it is (its block from 1, of how many, playing) *)
+let tape_control t a =
+  match t.cas with
+  | Some c -> (match a with `Play -> Cas.play c | `Stop -> Cas.stop c | `Rewind -> Cas.rewind c)
+  | None -> ()
+let tape_status t =
+  match t.cas with
+  | Some c -> let n = Cas.blocks c in Some (min n (n - Cas.left c + 1), n, Cas.playing c)
+  | None -> None
 
 (* a game controller as joystick 1 (both ports read it): up 1, down 2,
    left 4, right 8, trigger A 16, trigger B 32 *)

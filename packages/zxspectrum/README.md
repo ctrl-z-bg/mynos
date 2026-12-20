@@ -55,8 +55,39 @@ F2 or Escape goes back to the game. A cheat that is on is held: poked
 again after each frame, so a counter it fills stays full. A poke into a
 128K's paged bank (above 0xBFFF) is left out.
 
-**The menu bar and the picture.** Machine: pause, the sound, the tape's
-speed, the pokes, quit (each with its key). Video: the picture's look,
+**The menu bar and the picture.** Machine: pause, the sound, the pokes,
+quit (each with its key). Media: Open... a tape (.tap, .tzx), a snapshot
+(.z80, .sna) or a recording (.rzx), from `/home/user/roms/zx` on; the
+tape played, stopped, rewound, its block shown in the status line; its
+speed, **instant** (the ROM's loads at once, other loaders flat out),
+**fast** (every block played as a signal, flat out) or **normal** (at its
+true pace: the border's stripes, the sound), F3 going round them; Save
+state (a .z80 in `/home/user/roms/zx/states`, named after the game),
+Load state...; Record (RZX) and Stop recording (in
+`/home/user/roms/zx/recordings`), Play recording...; Reset.
+
+**The Interface 1 and its Microdrives.** Media, Interface 1 (Microdrives)
+attaches it (off at first: its ROM takes every RST 8, which some games
+do not expect; the machine starts again); opening a cartridge (.mdr,
+the format of Fuse and Spectaculator) attaches it too. Microdrive 1 and
+2: a cartridge inserted (its changes written back to its file when the
+drive stops and on quitting), a new one (blank: `FORMAT "m";1;"name"`
+from BASIC; kept in `/home/user/roms/zx/microdrives`), ejected. Then
+BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
+Interface 1's ROM (version 2) comes with the package, as Fuse ships it
+(ROM-LICENSE).
+
+**The DivIDE.** Media, DivIDE (IDE disk) attaches it (and takes the
+Interface 1 off: both take RST 8, and clash on the real machines too); opening a disk
+image (.hdf, Fuse's and RealSpectrum's, or a raw .img) does too, as its
+master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
+8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
+ESXDOS's own folders (BIN, SYS) on its FAT, as on the real thing, and
+from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
+The emulator says so when you attach the DivIDE without it; the
+firmware is looked for each time the DivIDE is attached. Without the firmware the DivIDE is still there for a program that drives
+it itself, but it never maps itself in. Changes go straight to the
+image's file; disks are kept in `/home/user/roms/zx/disks`. Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
 **Television: glowing scanlines** (the same, bright lines glowing over
