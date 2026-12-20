@@ -63,6 +63,13 @@ the sound on and off (off at the start), Escape quits. Not reachable
 from a window: F1-F5, STOP, SELECT, GRAPH, CODE, and SHIFT or CTRL
 alone (emu/1's `keys` has them all).
 
+**The menu bar and the picture.** As the zxspectrum package's: Machine
+(pause, the sound, the pokes, quit) and Video (Crisp, Television (CRT)
+with its scanlines, or LCD; 2, 3 or 4 times; Adjust..., F4, the looks'
+numbers in the status line), kept in `/home/user/.msx.video`; `msx --crt`
+starts with the television's look. Enlarged by the display (displayd's
+layers): this version needs MyNOS 2.0.1+1020 or later.
+
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
 hidpadd): joystick 1 (both ports read it); its D-pad or its first stick,
 buttons 1 and 3 trigger A, 2 and 4 trigger B.

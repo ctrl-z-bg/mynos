@@ -38,7 +38,9 @@ each comes with games: `zxspectrum glazx`, `zxspectrum snake`, `camlboy
 tobutobugirl`, `msx westen`. Your own tapes and cartridges go in
 `/home/user/roms/zx`, `/home/user/roms/gb`, `/home/user/roms/msx`: the
 packages' READMEs say which ROMs a machine can use.) The window's status line says
-the service's name. A program finds the emulators running with
+the service's name; its menu bar (Gui.menu_bar) has the machine's commands
+and the picture's look: crisp, a television's scanlines, an LCD's grid
+(the display's scaling kernels, display/1's `layer_kernel`). A program finds the emulators running with
 `Emu_proto.find`, which lists the registered names made of a prefix and
 digits only:
 
