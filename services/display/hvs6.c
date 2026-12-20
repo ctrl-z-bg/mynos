@@ -140,11 +140,52 @@ static const unsigned int mitchell[6] = {
 static const unsigned int nearest[6] = {
   KW(0, 0, 0), KW(0, 0, 0), KW(0, 0, 1), KW(1, 1, 1), KW(255, 255, 255), KW(255, 255, 0)
 };
+/* the layers' own kernels (display/1's layer_kernel, mynos-3ihu): for
+   each list (the two shown in turn, the capture's), KSLOTS windows' two
+   (across, down), 16 words apart below the nearest kernel; written as the
+   list is built. From the program's samples f(0), f(1/8) .. f(15/8)
+   (1/256ths) to the HVS's 16 coefficients, Linux's order (c15 at the
+   centre): c(15 - i) the kernel at (2i + 1)/16, between two samples (as
+   Linux's Mitchell-Netravali is sampled); 9 bits signed, never
+   normalised: a kernel out of -256 .. 255 is not taken (displayd scales
+   that layer) */
+#define KSLOTS 4
+static int kern_room, kused;
+static unsigned int building;
+static unsigned int kslot_at(unsigned int li, int s, int axis)
+{
+  return nearest_at - 16u * (1u + (li * KSLOTS + (unsigned)s) * 2u + (unsigned)axis);
+}
+static int kern_coeffs(const int * f, int * c)
+{
+  int i, v, h;
+  for (i = 0; i < 16; i++) {
+    v = f[i] + (i < 15 ? f[i + 1] : 0);
+    h = v >= 0 ? (v + 1) / 2 : -((-v + 1) / 2);
+    if (h < -256 || h > 255) return 0;
+    c[15 - i] = h;
+  }
+  return 1;
+}
+static int hvs6_kernel_ok(const int * f)
+{
+  int c[16];
+  return kern_room && kern_coeffs(f, c);
+}
+static void kern_load(unsigned int at, const int * c)
+{
+  unsigned int w[6], i;
+  for (i = 0; i < 5; i++) w[i] = KW(c[3 * i], c[3 * i + 1], c[3 * i + 2]);
+  w[5] = KW(c[15], c[15], 0);
+  for (i = 0; i < KERNEL_WORDS; i++) dl_wr(at + i, w[i < 6 ? i : 10 - i]);
+}
+
 static void load_nearest(void)
 {
   unsigned int i;
   nearest_at = kernel_at - 16;
   for (i = 0; i < KERNEL_WORDS; i++) dl_wr(nearest_at + i, nearest[i < 6 ? i : 10 - i]);
+  kern_room = kslot_at(2, KSLOTS - 1, 1) > firmware_list + 64;
 }
 
 /* the scaling filter: the firmware's own (at the list memory's word 1,
@@ -276,8 +317,9 @@ static void load_csc(void)
 static int hvs6_capture(unsigned long phys, int pitch);
 static int hvs6_windows(const struct vl_window * ws, int n);
 static unsigned int hvs6_shown(unsigned int * n);
+static int hvs6_kernel_ok(const int * f);
 static const struct vl_ops ops = { "the Pi 5's HVS", VL_I420, hvs6_layer, hvs6_commit, hvs6_release, hvs6_capture,
-                                   0, hvs6_windows, hvs6_shown };
+                                   0, hvs6_windows, hvs6_shown, NULL, 0, 1, hvs6_kernel_ok };
 
 static void finish(int w, int h)
 {
@@ -437,7 +479,16 @@ static int window_scaled(unsigned int at, int k)
   if (ys == 1) { w[n++] = ppf(sh, dh, 0); w[n++] = 0xc0c0c0c0; }
   if (xs == 2) tpz(w, &n, sw, dw);
   if (ys == 2) { tpz(w, &n, sh, dh); w[n++] = 0xc0c0c0c0; }
-  if (xs == 1 || ys == 1) for (i = 0; i < 4; i++) w[n++] = v->filter ? kernel_at : nearest_at;
+  if (xs == 1 || ys == 1) {           /* (HPPF, VPPF of plane 0, then of plane 1: vc4's order) */
+    unsigned int kx = v->filter ? kernel_at : nearest_at, ky = kx;
+    int c[16];
+    if ((v->kern[0] || v->kern[1]) && kern_room && kused < KSLOTS) {
+      if (v->kern[0] && kern_coeffs(v->kern[0], c)) { kx = kslot_at(building, kused, 0); kern_load(kx, c); }
+      if (v->kern[1] && kern_coeffs(v->kern[1], c)) { ky = kslot_at(building, kused, 1); kern_load(ky, c); }
+      kused++;
+    }
+    w[n++] = kx; w[n++] = ky; w[n++] = kx; w[n++] = ky;
+  }
   w[0] = (screen_el[0] & ~(0x3fu << 24) & ~CTL0_UNITY & ~(v->opaque ? 0u : 3u << 18) & ~(0x3fu << 5)) |
          mode[xs][ys] << 5 | mode[xs][ys] << 8 | CTL0_NEXT(n);
   for (i = 1; i < n; i++) dl_wr(at + (unsigned)i, w[i]);
@@ -483,6 +534,8 @@ static int window_element(unsigned int at, int k)
 static unsigned int build_list(unsigned int at, int capture)
 {
   unsigned int first = at;
+  building = at == lists[0] ? 0 : at == lists[1] ? 1 : 2;
+  kused = 0;
   int i, k, done[HVS6_LAYERS] = { 0 };
   /* (not in the capture's: viewers take windows from displayd's copies) */
   for (k = 0; !capture && k < nwins; k++) {

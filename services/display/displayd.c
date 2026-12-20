@@ -1663,7 +1663,8 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
         int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0;
-        for (k = 0; k < nl && !vl_kernels(); k++) kl |= ls[k]->has_kern[0] || ls[k]->has_kern[1];
+        for (k = 0; k < nl; k++)
+          kl |= (ls[k]->has_kern[0] && !vl_kernel_ok(ls[k]->kern[0])) || (ls[k]->has_kern[1] && !vl_kernel_ok(ls[k]->kern[1]));
         if ((buffered || nl) && !kl && n + 1 + buffered + nl + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
