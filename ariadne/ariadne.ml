@@ -3743,6 +3743,64 @@ let layers_probe (win : Display.window) =
        | exception (Ipc.Remote_error _ | Mynos.Error _ | Failure _) -> "this displayd has none", false) in
   Atomic.set display_layers ok;
   if debug then Printf.eprintf "ariadne: display layers: %s\n%!" why
+(* the window's layers (mynos-b9xa: the page's scrolling band, its fixed
+   and sticky boxes, animated elements): made, shown, placed, dropped
+   through these; None or false where displayd refuses one (out of
+   elements, memory, an older displayd): the caller then paints as
+   without layers *)
+module Wlayer = struct
+  let make ?(count = 2) ?(alpha = false) win ~x ~y ~w ~h ~bw ~bh =
+    match shared_recv () with
+    | Some recv when Atomic.get display_layers ->
+      (try Display.layer ~recv ~count ~alpha win ~x ~y ~w ~h ~bw ~bh
+       with Ipc.Remote_error _ | Mynos.Error _ | Failure _ | Invalid_argument _ -> None)
+    | _ -> None
+  let show (l : Display.layer) k ~ox ~oy ?x ?y ?w ?h () =
+    try Display.layer_show l k ~ox ~oy ?x ?y ?w ?h (); true with Ipc.Remote_error _ | Mynos.Error _ -> false
+  let place (l : Display.layer) ~x ~y ~w ~h =
+    try Display.layer_place l ~x ~y ~w ~h; true with Ipc.Remote_error _ | Mynos.Error _ -> false
+  let drop (l : Display.layer) = try Display.layer_drop l with Ipc.Remote_error _ | Mynos.Error _ -> ()
+  (* the biggest buffer displayd gives: 16 MB, rows padded to 16 pixels *)
+  let max_rows w = (16 lsl 20) / (4 * ((w + 15) land lnot 15))
+end
+
+(* ---- the page's scrolling band (mynos-b9xa.3): where displayd has
+   layers, the page's box is a layer of its own over the window, its
+   buffers a band of the page taller than the view (up to three views); a
+   scroll within the band is the layer's offset changed, nothing painted
+   (the box was painted whole at each step of a scroll: 13+ ms on a Pi).
+   A change of the page: its rectangles painted into the buffer not shown,
+   then shown; the band moved or the page another: the band painted whole.
+   The two buffers kept alike (bvalid: a buffer that holds what the shown
+   one does). Not used (the layer hidden, the box painted in the window as
+   before) while anything is drawn over the page (a menu, a list, find, a
+   caret...), on pages with frames or videos (painted in the window's own
+   pixels), or with fixed or sticky boxes (until their own layer). ---- *)
+type band = { bl : Display.layer; bbw : int; bbh : int; mutable bk : int; bvalid : bool array;
+              mutable bbase : int; mutable boy : int; mutable bkey : Obj.t list; mutable bpage : Layout.page option;
+              mutable bplace : int * int * int * int; mutable bshown : bool }
+let band : band option ref = ref None
+(* (a page's frames, videos: painted in the window's pixels, not a target's) *)
+let rec has_window_items (items : Layout.item array) =
+  Array.exists (fun (it : Layout.item) -> match it with
+      | Image { src; _ } -> String.starts_with ~prefix:"video:" src
+      | Frame _ -> true
+      | Group { items; _ } -> has_window_items items
+      | _ -> false) items
+let band_checked : (Layout.page * bool) option ref = ref None
+let band_paintable (p : Layout.page) =
+  match !band_checked with
+  | Some (q, ok) when q == p -> ok
+  | _ ->
+    let b = Option.value p.Layout.base ~default:p in
+    let ub = match b.Layout.zoom_of with Some (_, ub) -> ub | None -> b in
+    let ok = ub.Layout.pins.pitems = [||] && ub.Layout.sticks.pitems = [||] && not (has_window_items p.Layout.items) in
+    band_checked := Some (p, ok); ok
+let band_hide () =
+  match !band with
+  | Some b when b.bshown -> b.bshown <- false; ignore (Wlayer.place b.bl ~x:0 ~y:0 ~w:0 ~h:0)
+  | _ -> ()
+let band_drop () = Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
@@ -6735,10 +6793,124 @@ let window first =
           (* the box left as the last frame left it: the same page, nothing
              over it then nor now, the same pixels; else filled (the clip:
              its inside) and drawn *)
+          (* the page's scrolling band (mynos-b9xa.3): the box a layer of
+             its own; else the layer hidden and the box painted here whole *)
+          let iw = box_w - 2 - Gui.bar_w and ih = box_h - 2 in
+          let band_ok = Atomic.get display_layers && keepable && not over_start && Hashtbl.length l.frames = 0
+                        && iw > 0 && ih > 0 && band_paintable page in
+          if not band_ok && (match !band with Some b -> b.bshown | None -> false) then begin
+            band_hide (); page_painted := None; last_clean := false
+          end;
+          let band_frame () =
+            let win = ui.Gui.window in
+            let rows = min (3 * ih) (Wlayer.max_rows iw - 1) in
+            let b = match !band with
+              | Some b when b.bbw = iw && b.bbh = rows -> Some b
+              | _ ->
+                band_drop ();
+                (match Wlayer.make win ~x:(box_x + 1) ~y:(box_y + 1) ~w:iw ~h:ih ~bw:iw ~bh:rows with
+                 | Some bl when Array.length bl.Display.layer_buffers = 2 ->
+                   let b = { bl; bbw = iw; bbh = rows; bk = 0; bvalid = [| false; false |]; bbase = 0; boy = -1;
+                             bkey = []; bpage = None; bplace = (0, 0, 0, 0); bshown = false } in
+                   band := Some b; Some b
+                 | Some bl -> Wlayer.drop bl; None
+                 | None -> None) in
+            match b with
+            | None -> false
+            | Some b ->
+              let py = !offset and ox = page_x - (box_x + 1) and ph = page.height in
+              let fits base = py >= base && (py + ih <= base + b.bbh || base + b.bbh >= ph) in
+              let new_base () = max 0 (min (py - (b.bbh - ih) / 2) (max 0 (ph - b.bbh))) in
+              (* (the keys alike but for the page (1), the scroll (2) and, damage
+                 telling what they changed, the tree's version (12) and the
+                 focused control (14)) *)
+              let alike skip a c =
+                let rec go i a c = match a, c with
+                  | x :: xs, y :: ys -> (List.mem i skip || x == y) && go (i + 1) xs ys
+                  | [], [] -> true
+                  | _ -> false in
+                go 0 a c in
+              let paint_into k base rects =
+                let t = b.bl.Display.layer_buffers.(k) in
+                frame_mode := `Draw;
+                Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                    Gfx.without_clip (fun () ->
+                        List.iter (fun (rx, ry, rw, rh) ->
+                            Gfx.with_clip rx ry rw rh (fun () ->
+                                Gfx.fill t rx ry rw rh page.background;
+                                paint_items ~target:t l page ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh) ~depth:0;
+                                draw_bars t (bars_of page ~ox ~oy:(-base) ~vy0:ry ~vy1:(ry + rh)))) rects)) in
+              let copy a c rects =
+                let ta = b.bl.Display.layer_buffers.(a) and tc = b.bl.Display.layer_buffers.(c) in
+                Gfx.without_clip (fun () -> List.iter (fun (x, y, w, h) -> Gfx.blit ta x y tc x y w h) rects) in
+              let whole = [ (0, 0, b.bbw, b.bbh) ] in
+              let place = (box_x + 1, box_y + 1, iw, ih) in
+              if not b.bshown || b.bplace <> place then begin
+                let (x, y, w, h) = place in
+                ignore (Wlayer.place b.bl ~x ~y ~w ~h);
+                b.bplace <- place
+              end;
+              let tp0 = now () in
+              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == page | None -> false) && alike [ 2 ] b.bkey key in
+              let damage = match b.bpage with
+                | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 1; 2; 12; 14 ] b.bkey key ->
+                  (match Layout.damage old page,
+                         controls_damage ~refocused:(List.nth b.bkey 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
+                   | Some r, Some c ->
+                     let clip (x, y, w, h) =
+                       let ax = max 0 (x + ox) and ay = max 0 (y - b.bbase)
+                       and bx = min b.bbw (x + ox + w) and by = min b.bbh (y - b.bbase + h) in
+                       if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
+                     let bars r = bars_of r ~ox ~oy:(-b.bbase) ~vy0:0 ~vy1:b.bbh in
+                     let rs = List.filter_map clip (r @ c) @ bar_changes (bars page) (bars old) in
+                     let area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 rs in
+                     if area <= b.bbw * b.bbh / 4 then Some rs else None
+                   | _ -> None)
+                | _ -> None in
+              let shown = ref true in
+              if unchanged && fits b.bbase then begin
+                (* a scroll alone: the offset *)
+                if py <> b.boy || not b.bshown then shown := Wlayer.show b.bl b.bk ~ox:0 ~oy:(py - b.bbase) ()
+              end else begin
+                let k = 1 - b.bk in
+                (match damage with
+                 | Some [] ->
+                   if py <> b.boy || not b.bshown then shown := Wlayer.show b.bl b.bk ~ox:0 ~oy:(py - b.bbase) ()
+                 | Some rs ->
+                   incr frames_damaged;
+                   if not b.bvalid.(k) then (copy b.bk k whole; b.bvalid.(k) <- true);
+                   paint_into k b.bbase rs;
+                   let x0 = List.fold_left (fun a (x, _, _, _) -> min a x) max_int rs
+                   and y0 = List.fold_left (fun a (_, y, _, _) -> min a y) max_int rs
+                   and x1 = List.fold_left (fun a (x, _, w, _) -> max a (x + w)) 0 rs
+                   and y1 = List.fold_left (fun a (_, y, _, h) -> max a (y + h)) 0 rs in
+                   shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - b.bbase) ~x:x0 ~y:y0 ~w:(x1 - x0) ~h:(y1 - y0) ();
+                   copy k b.bk rs;
+                   b.bk <- k
+                 | None ->
+                   incr frames_painted;
+                   Hashtbl.reset !controls_drawn; videos_drawn := [];
+                   let base = new_base () in
+                   paint_into k base whole;
+                   shown := Wlayer.show b.bl k ~ox:0 ~oy:(py - base) ();
+                   b.bvalid.(k) <- true; b.bvalid.(1 - k) <- false;
+                   b.bbase <- base; b.bk <- k);
+                b.bpage <- Some page; b.bkey <- key;
+                controls_kept := !controls_drawn; focus_kept := st.focus;
+                paint_time := !paint_time +. (now () -. tp0)
+              end;
+              b.boy <- py; b.bshown <- true;
+              (* (the box in the window under the layer: left as it is; its
+                 kept painting no longer the page's) *)
+              page_painted := None;
+              inner_bars := bars_of page ~ox:page_x ~oy:top ~vy0:box_y ~vy1:(box_y + box_h);
+              if not !shown then (band_drop (); page_painted := None; last_clean := false);
+              !shown in
           let reuse = !last_clean && (match !last_g with Some g' -> g' == g | None -> false) && not over_start in
           box_parts := [];
           controls_drawn := Hashtbl.copy !controls_kept;
           (match !page_painted, !painted_page with
+           | _ when band_ok && band_frame () -> ()
            | Some (buf, k), _ when copyable && not !kept_incomplete && same_key k key ->
              incr frames_kept;
              if reuse then box_skipped := true else Gfx.blit buf 0 0 g box_x box_y box_w box_h
