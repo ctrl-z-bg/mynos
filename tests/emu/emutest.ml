@@ -105,7 +105,7 @@ let () =
     let t = wait limit in
     C.call c E.Resume; t in
   let shown name t b = if not b then Printf.printf "emu: (the screen, %s:)\n%s\n%!" name t; b in
-  let t = typed "CS+SS 0 SS+P M SS+P SS+O 1 SS+O SS+P T SS+P ENTER" 9000 in   (* FORMAT "m";1;"t" *)
+  let t = typed "CS+SS SS+0 SS+P M SS+P SS+O 1 SS+O SS+P T SS+P ENTER" 9000 in   (* FORMAT (E mode, SS+0) "m";1;"t" *)
   ok "FORMAT \"m\";1;\"t\": 0 OK" (shown "FORMAT" t (has (last_line t) "0 OK"));
   ignore (typed "1 0 P 1 1 1 SS+B 3 ENTER" 0);                              (* 10 PRINT 111*3 *)
   let t = typed "S SS+B SS+P M SS+P SS+O 1 SS+O SS+P P SS+P ENTER" 3000 in   (* SAVE *"m";1;"p" *)
