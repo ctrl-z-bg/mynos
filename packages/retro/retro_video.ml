@@ -1,28 +1,43 @@
 (* Retro_video: the emulators' video settings (the owner's, 2026-12-20,
-   mynos-zkyj). The screen's look (crisp, an old television's, a
-   handheld's LCD), its size, and the looks' numbers, made by the
-   display's scaling kernels (display/1's layer_kernel, through
-   Retro_screen). Set in the status line (F4): Up and Down choose a
-   setting, Left and Right change it, seen at once on the running game
-   (the size from the next start: the window's); F4 or Esc closes and
-   keeps them, in /home/user/.PROGRAM.video, one "key value" a line. *)
+   mynos-zkyj). The screen's look, its size, and the looks' numbers. Set
+   in the Video menu, and in the status line (Adjust, F4): Up and Down
+   choose a setting, Left and Right change it, seen at once on the running
+   game (the size from the next start: the window's); F4 or Esc closes and
+   keeps them, in /home/user/.PROGRAM.video, one "key value" a line.
 
-type look = Crisp | Crt | Lcd
+   The looks (the owner's: in the display controller, but for a few):
+   - Crisp: the pixels as they are, enlarged by the display.
+   - Television: scanlines as a layer over the picture, dark rows between
+     its lines (Retro_screen's overlay), and a softness across by a
+     kernel adding up to one: what a display controller composes and
+     scales itself (the Pi 5's HVS: for nothing).
+   - Television tube: the scanlines made by the scaling itself, a Gaussian
+     beam narrower than a line, brighter than one: bright colours close
+     their gaps as on a tube. A controller that evens out its filter's
+     weights cannot (the HVS's, the media session's finding): displayd
+     scales it, in software.
+   - LCD: a grid between the pixels, a layer over them, as Television. *)
+
+type look = Crisp | Crt | Tube | Lcd
 
 type t = {
   mutable look : look;
   mutable size : int;                  (* the window's scale, 2 to 4, from the next start *)
-  mutable bright : int;                (* the look's brightness, in tenths: 10 to 16 (above 10: in software) *)
-  mutable beam : int;                  (* its width: 0 thin, 1 normal, 2 wide *)
+  mutable lines : int;                 (* Television's scanlines: 0 light, 1 medium, 2 dark *)
+  mutable beam : int;                  (* the tube's: 0 strong, 1 classic, 2 soft *)
+  mutable bright : int;                (* the tube's brightness, in tenths: 10 to 16 *)
   mutable soft : int;                  (* across: 0 none, 1 soft, 2 softer *)
   mutable grid : int;                  (* the LCD's grid: 0 faint, 1 medium, 2 strong *)
 }
 
-let default look = { look; size = (if look = Crisp then 2 else 3); bright = 10; beam = 2; soft = 1; grid = 0 }
+let default look =
+  { look; size = (if look = Crisp then 2 else 3); lines = 1; beam = 1; bright = 14; soft = 1; grid = 0 }
 
 let file program = "/home/user/." ^ program ^ ".video"
 
-let look_name = function Crisp -> "crisp" | Crt -> "crt" | Lcd -> "lcd"
+let looks = [| Crisp; Crt; Tube; Lcd |]
+let look_name = function Crisp -> "crisp" | Crt -> "crt" | Tube -> "tube" | Lcd -> "lcd"
+let index_of_look l = match l with Crisp -> 0 | Crt -> 1 | Tube -> 2 | Lcd -> 3
 
 let clamp lo hi v = max lo (min hi v)
 
@@ -34,17 +49,16 @@ let load ~program d =
    | s ->
      List.iter (fun line ->
          match String.split_on_char ' ' (String.trim line) with
-         | [ "look"; "crisp" ] -> t.look <- Crisp
-         | [ "look"; "crt" ] -> t.look <- Crt
-         | [ "look"; "lcd" ] -> t.look <- Lcd
+         | [ "look"; n ] -> Array.iter (fun l -> if look_name l = n then t.look <- l) looks
          | [ k; v ] ->
            (match int_of_string_opt v with
             | None -> ()
             | Some n ->
               match k with
               | "size" -> t.size <- clamp 2 4 n
-              | "bright" -> t.bright <- clamp 10 16 n
+              | "lines" -> t.lines <- clamp 0 2 n
               | "beam" -> t.beam <- clamp 0 2 n
+              | "bright" -> t.bright <- clamp 10 16 n
               | "soft" -> t.soft <- clamp 0 2 n
               | "grid" -> t.grid <- clamp 0 2 n
               | _ -> ())
@@ -54,40 +68,52 @@ let load ~program d =
 let save ~program t =
   try
     Out_channel.with_open_bin (file program) (fun oc ->
-        Printf.fprintf oc "look %s\nsize %d\nbright %d\nbeam %d\nsoft %d\ngrid %d\n"
-          (look_name t.look) t.size t.bright t.beam t.soft t.grid)
+        Printf.fprintf oc "look %s\nsize %d\nlines %d\nbeam %d\nbright %d\nsoft %d\ngrid %d\n"
+          (look_name t.look) t.size t.lines t.beam t.bright t.soft t.grid)
   with Sys_error _ -> ()
 
-(* the kernels, across and down (None: the nearest pixel). The CRT's:
-   down a Gaussian beam narrower than a line (scanlines need 3 times down
-   or more; the wide one, the default, as bright as a crisp picture, its
-   gaps softer); across a soft one, adding up to about one. The LCD's: a
-   flat kernel a little narrower than a pixel both ways, a grid between
-   the pixels. Their weights 255/256 at most, as a display controller
-   takes them (the Pi 5's: 9-bit coefficients; the owner's, 2026-12-20):
-   the display scales for nothing. Brighter than 1.0 (the gaps' light
-   given back: bright colours saturate and close their gaps, a tube's beam
-   wider the brighter) only displayd can: in software *)
+(* ---- what the display is asked for ---- *)
+
 let gauss s x = exp (-. x *. x /. (2. *. s *. s))
-let in_software t = t.look <> Crisp && t.bright > 10
-let kernel t f =
-  let k = Display.kernel (fun x -> float t.bright /. 10. *. f x) in
-  if in_software t then k else Array.map (min 255) k
+let beams = [| "strong"; "classic"; "soft" |]
+let beam_sigma = [| 0.22; 0.30; 0.42 |]
+let beam_bright = [| 13; 14; 10 |]             (* (each tube's brightness, set with it) *)
+
+(* across, softly, adding up to one at every place (a controller's own):
+   a triangle (bilinear), a cubic B-spline (softer) *)
+let soft_across t =
+  match t.soft with
+  | 0 -> None
+  | 1 -> Some (Display.kernel (fun x -> Float.max 0. (1. -. x)))
+  | _ -> Some (Display.kernel (fun x ->
+      if x < 1. then 2. /. 3. -. x *. x +. x *. x *. x /. 2.
+      else if x < 2. then (2. -. x) ** 3. /. 6. else 0.))
+
+(* the kernels, across and down (None: the nearest pixel) *)
 let kernels t =
   match t.look with
-  | Crisp -> None, None
-  | Crt ->
-    let s = [| 0.30; 0.36; 0.42 |].(t.beam) in
-    let across = match t.soft with
-      | 0 -> None
-      | 1 -> Some (Array.map (min 255) (Display.kernel (fun x -> 0.855 *. gauss 0.45 x)))
-      | _ -> Some (Array.map (min 255) (Display.kernel (fun x -> 0.664 *. gauss 0.60 x))) in
-    across, Some (kernel t (gauss s))
-  | Lcd ->
-    let t0 = [| 0.28; 0.25; 0.18 |].(t.grid) in
-    let k = kernel t (fun x ->
-        let u = Float.min 1. (Float.max 0. ((x -. t0) /. (0.6 -. t0))) in 1. -. u *. u *. (3. -. 2. *. u)) in
-    Some k, Some k
+  | Crisp | Lcd -> None, None
+  | Crt -> soft_across t, None
+  | Tube ->
+    let b = float t.bright /. 10. in
+    Some (Display.kernel (fun x -> 0.855 *. gauss 0.45 x)),
+    Some (Display.kernel (fun x -> b *. gauss beam_sigma.(t.beam) x))
+
+(* the layer over the picture: scanlines (the darkness of the rows between
+   its lines, 0 to 1), a grid (of the rows and columns between its
+   pixels), or none *)
+let overlay t =
+  match t.look with
+  | Crt -> `Scanlines [| 0.35; 0.55; 0.75 |].(t.lines)
+  | Lcd -> `Grid [| 0.20; 0.35; 0.50 |].(t.grid)
+  | Crisp | Tube -> `None
+
+(* a look chosen: its numbers with it *)
+let set_look t l =
+  t.look <- l;
+  if l = Tube then t.bright <- beam_bright.(t.beam);
+  if (l = Tube || l = Lcd) && t.size < 3 then t.size <- 3     (* (a tube's beam and a grid need 3 times) *)
+let set_beam t b = t.beam <- b; if t.look = Tube then t.bright <- beam_bright.(b)
 
 (* the size the window opens at: the one chosen, or the largest under it
    that fits the screen (its top bar 24, a title bar 22, the window's own
@@ -102,30 +128,31 @@ let fit ~width ~height ~extra size =
     let s = go size in
     s, if s < size then Some (Printf.sprintf "%d x does not fit this screen: %d x" size s) else None
 
+
 (* ---- set in the status line ---- *)
 
-let items = [| "look"; "size"; "brightness"; "scanlines, width"; "softness across"; "LCD grid" |]
+let items = [| "look"; "size"; "scanlines"; "tube"; "tube's brightness"; "softness across"; "LCD grid" |]
 
 let value t ~size_now i =
   match i with
-  | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "CRT" | Lcd -> "LCD")
+  | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "television" | Tube -> "television tube (in software)" | Lcd -> "LCD")
   | 1 -> Printf.sprintf "%d x%s" t.size (if t.size <> size_now then " (from the next start)" else "")
-  | 2 -> Printf.sprintf "%d.%d%s" (t.bright / 10) (t.bright mod 10) (if in_software t then " (in software)" else "")
-  | 3 -> [| "thin"; "normal"; "wide" |].(t.beam)
-  | 4 -> [| "none"; "soft"; "softer" |].(t.soft)
+  | 2 -> [| "light"; "medium"; "dark" |].(t.lines)
+  | 3 -> beams.(t.beam)
+  | 4 -> Printf.sprintf "%d.%d" (t.bright / 10) (t.bright mod 10)
+  | 5 -> [| "none"; "soft"; "softer" |].(t.soft)
   | _ -> [| "faint"; "medium"; "strong" |].(t.grid)
 
 (* item i changed by d (-1 or +1) *)
 let change t i d =
   let wrap n v = ((v mod n) + n) mod n in
   match i with
-  | 0 ->
-    t.look <- [| Crisp; Crt; Lcd |].(wrap 3 ((match t.look with Crisp -> 0 | Crt -> 1 | Lcd -> 2) + d));
-    if t.look <> Crisp && t.size < 3 then t.size <- 3          (* (scanlines and grids need 3 times) *)
+  | 0 -> set_look t looks.(wrap 4 (index_of_look t.look + d))
   | 1 -> t.size <- clamp 2 4 (t.size + d)
-  | 2 -> t.bright <- clamp 10 16 (t.bright + d)
-  | 3 -> t.beam <- clamp 0 2 (t.beam + d)
-  | 4 -> t.soft <- clamp 0 2 (t.soft + d)
+  | 2 -> t.lines <- clamp 0 2 (t.lines + d)
+  | 3 -> set_beam t (clamp 0 2 (t.beam + d))
+  | 4 -> t.bright <- clamp 10 16 (t.bright + d)
+  | 5 -> t.soft <- clamp 0 2 (t.soft + d)
   | _ -> t.grid <- clamp 0 2 (t.grid + d)
 
 (* a key while the settings are open (sel the setting chosen): `Changed
@@ -150,7 +177,9 @@ let line t ~size_now sel =
 (* its labels, the settings now marked *)
 let menu t =
   let mark b s = (if b then "* " else "  ") ^ s in
-  [ mark (t.look = Crisp) "Crisp"; mark (t.look = Crt) "Television (CRT)"; mark (t.look = Lcd) "LCD"; "-";
+  let tube b = mark (t.look = Tube && t.beam = b) ("Television tube: " ^ beams.(b) ^ " (in software)") in
+  [ mark (t.look = Crisp) "Crisp"; mark (t.look = Crt) "Television: scanlines"; tube 0; tube 1; tube 2;
+    mark (t.look = Lcd) "LCD"; "-";
     mark (t.size = 2) "2 x"; mark (t.size = 3) "3 x"; mark (t.size = 4) "4 x"; "-";
     "Adjust...        F4" ]
 
@@ -159,12 +188,12 @@ let menu t =
    line), `None *)
 let chosen ~program t i =
   match i with
-  | 0 | 1 | 2 ->
-    t.look <- [| Crisp; Crt; Lcd |].(i);
-    if t.look <> Crisp && t.size < 3 then t.size <- 3;
-    save ~program t; `Look
-  | 4 | 5 | 6 -> t.size <- i - 2; save ~program t; `Size
-  | 8 -> `Adjust
+  | 0 -> set_look t Crisp; save ~program t; `Look
+  | 1 -> set_look t Crt; save ~program t; `Look
+  | 2 | 3 | 4 -> t.beam <- i - 2; set_look t Tube; save ~program t; `Look
+  | 5 -> set_look t Lcd; save ~program t; `Look
+  | 7 | 8 | 9 -> t.size <- i - 5; save ~program t; `Size
+  | 11 -> `Adjust
   | _ -> `None
 
 (* a word for the status line once the size chosen is not the window's *)

@@ -57,19 +57,21 @@ again after each frame, so a counter it fills stays full. A poke into a
 
 **The menu bar and the picture.** Machine: pause, the sound, the tape's
 speed, the pokes, quit (each with its key). Video: the picture's look,
-**Crisp** (the pixels as they are), **Television (CRT)** (scanlines: each
-line a beam with a darker gap under it, bright colours closing their gaps
-as on a tube, and a little softness across) or **LCD** (a faint grid
+**Crisp** (the pixels as they are), **Television: scanlines** (dark rows
+between the lines, light, medium or dark, and a little softness across),
+**Television tube** strong, classic or soft (the scanlines made by the
+beam itself: bright colours close their gaps as on a tube; strong the
+most visible and the darkest, soft the brightest) or **LCD** (a grid
 between the pixels); its size, 2, 3 or 4 times (the window's, from the
 next start; a television's or an LCD's look needs 3 or more); and
 Adjust... (F4), the looks' numbers in the status line: Up and Down a
 setting (the brightness, the scanlines' width, the softness across, the
 LCD's grid), Left and Right its value, seen at once on the game; F4 or
-Escape closes. The television's look is as bright as the crisp one
-with its wide beam (the default); a brightness above 1.0 gives darker
-gaps and brighter lines, made by displayd in software (said so: "in
-software"), where on a Raspberry Pi 5 the rest is its display
-controller's, for nothing. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
+Escape closes. Crisp, Television: scanlines and LCD are the display's
+own work (enlarged, softened and overlaid: on a Raspberry Pi 5 its
+display controller's, for nothing); the tube's looks are displayd's, in
+software (the menu says so). Scanlines show best at 4 times, where the
+screen has room. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
 GAME` starts with the television's look. The picture is enlarged by the
 display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
 its display controller): this version needs MyNOS 2.0.1+1020 or later.
