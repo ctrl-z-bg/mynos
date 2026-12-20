@@ -5639,9 +5639,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
 #define PRESENT_MAX 32
 #define GROW(a0, b0, a1, b1) do { ux0 = (a0) < ux0 ? (a0) : ux0; uy0 = (b0) < uy0 ? (b0) : uy0; \
                                   ux1 = (a1) > ux1 ? (a1) : ux1; uy1 = (b1) > uy1 ? (b1) : uy1; } while (0)
+#define SGROW(a0, b0, a1, b1) do { sx0 = (a0) < sx0 ? (a0) : sx0; sy0 = (b0) < sy0 ? (b0) : sy0; \
+                                   sx1 = (a1) > sx1 ? (a1) : sx1; sy1 = (b1) > sy1 ? (b1) : sy1; } while (0)
     int wid = wire_get_int(&r), sk = wire_get_int(&r), sx = wire_get_int(&r), sy = wire_get_int(&r);
     int sw = wire_get_int(&r), sh = wire_get_int(&r), n = wire_get_int(&r), i, j, slot, kz;
     int ux0 = 1 << 30, uy0 = 1 << 30, ux1 = -1, uy1 = -1, any_elem = 0, first = 0;
+    int sx0 = 1 << 30, sy0 = 1 << 30, sx1 = -1, sy1 = -1;   /* (what displayd draws itself) */
     struct { struct dlayer * l; int id, kind, k, ox, oy, x, y, w, h; } e[PRESENT_MAX];
     if (n < 0 || n > PRESENT_MAX) { reply_error(ch, "present: at most 32 entries"); return; }
     for (i = 0; i < n; i++) {
@@ -5678,7 +5681,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     for (i = 0; i < n; i++) {
       struct dlayer * l = e[i].l;
       int a0, b0, a1, b1, had = l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1);
-      if (had) GROW(a0, b0, a1, b1);
+      int soft = e[i].kind == 1 || !l->elem;     /* (a place, or no element: displayd draws it) */
+      if (had) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
       if (e[i].kind == 1) { l->x = e[i].x; l->y = e[i].y; l->w = e[i].w; l->h = e[i].h; }
       else {
         int y0 = l->bh, y1 = 0, k = e[i].k;
@@ -5693,7 +5697,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy;
         l->rx = e[i].x; l->ry = e[i].y; l->rw = e[i].w; l->rh = e[i].h;
       }
-      if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) GROW(a0, b0, a1, b1);
+      if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
     }
     if (sk >= 0) {                       /* (the window's own: read where it is from now on) */
       w->pix = w->buf[sk]; w->ps = w->bufp; w->buf_shown = sk;
@@ -5704,7 +5708,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         w->shown = 1;
         BAR_CHANGED();
         if (fullscreen < 0 || !win[fullscreen].used) set_focus(slot);
-      } else if (sw > 0 && sh > 0) GROW(sx, sy, sx + sw, sy + sh);
+      } else if (sw > 0 && sh > 0) { GROW(sx, sy, sx + sw, sy + sh); if (!w->celem) SGROW(sx, sy, sx + sw, sy + sh); }
     }
     if (ux0 < 0) ux0 = 0;
     if (uy0 < 0) uy0 = 0;
@@ -5729,7 +5733,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         pthread_cond_signal(&shows_wake);
       } else reply_unit(ch);
       if (ux0 < ux1 && uy0 < uy1) {
-        eb_draw(w, w->x + ux0 * kz, w->y + uy0 * kz, w->x + ux1 * kz, w->y + uy1 * kz, 0);
+        /* (displayd draws only what the controller does not show itself:
+           a layer of no element of its own, the window's buffer where it
+           has none, a layer placed: as layer_show, show, layer_place) */
+        if (sx0 < 0) sx0 = 0;
+        if (sy0 < 0) sy0 = 0;
+        if (sx1 > w->w) sx1 = w->w;
+        if (sy1 > w->h) sy1 = w->h;
+        if (sx0 < sx1 && sy0 < sy1) eb_draw(w, w->x + sx0 * kz, w->y + sy0 * kz, w->x + sx1 * kz, w->y + sy1 * kz, 0);
         viewers_damage(w->x + ux0 * kz, w->y + uy0 * kz, w->x + ux1 * kz, w->y + uy1 * kz);
       }
     } else {
