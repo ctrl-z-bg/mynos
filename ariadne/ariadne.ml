@@ -3810,11 +3810,11 @@ let band : band option ref = ref None
 let band_refused : (int * int) option ref = ref None
 (* ARIADNE_BAND_ONE: one buffer for the band, as where two do not fit (to test it) *)
 let band_one = Sys.getenv_opt "ARIADNE_BAND_ONE" <> None
-(* (a page's frames, videos: painted in the window's pixels, not a target's) *)
+(* (a page's videos: composed in the window's pixels, not a target's; its
+   frames are drawn into the band, mynos-b9xa.7) *)
 let rec has_window_items (items : Layout.item array) =
   Array.exists (fun (it : Layout.item) -> match it with
       | Image { src; _ } -> String.starts_with ~prefix:"video:" src
-      | Frame _ -> true
       | Group { items; _ } -> has_window_items items
       | _ -> false) items
 let band_checked : (Layout.page * bool) option ref = ref None
@@ -3930,6 +3930,10 @@ let band_hide () =
   | Some b when b.bshown -> b.bshown <- false; ignore (Wlayer.place b.bl ~x:0 ~y:0 ~w:0 ~h:0); pins_hide ()
   | _ -> ()
 let band_drop () = pins_drop (); Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
+(* the window's top of the page when the band's frames' lives last ran;
+   None after a frame painted otherwise (the band's frames then all drawn
+   again) *)
+let band_frames_top : int option ref = ref None
 type vlayer = { lid : int; ring : Gfx.t; bx : int; by : int; bw : int; bh : int;
                 lx : int; ly : int; lw : int; lh : int; lb : Gfx.t; lwh : Gfx.t; mutable seq : int }
 let vlayers : vlayer list Atomic.t = Atomic.make []
@@ -6092,6 +6096,8 @@ let window first =
         | Group { mask = Some _; _ } -> "paint masked" | Group _ -> "paint group" | Round _ -> "paint round" in
       Array.iter (fun (it : Layout.item) -> paint_timed depth (kind it) @@ fun () ->
           match it with
+          | Group { items; gx; gy; gw; gh; alpha; _ } when alpha < 255 ->
+            paint_faded l page ~dst:g ~items ~gx ~gy ~gw ~gh ~alpha ~ox ~oy ~vy0 ~vy1 ~depth
           | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
             when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
             paint_masked l page ~dst:g ~items ~texts ~tx:(ox + int_of_float m.(4)) ~ty:(oy + int_of_float m.(5))
@@ -6103,7 +6109,7 @@ let window first =
             paint_round g ~ox ~oy ~vy0 ~vy1 { Layout.rx = x; ry = y; rw = w; rh = h; rr = r } hole color sides clip
           | Frame { x; y; w; h; node; clip } ->
             let clip = Option.map (fun (a, b, c, d) -> (ox + a, oy + b, ox + c, oy + d)) clip in
-            paint_frame l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
+            paint_frame ?target l node ~sx:(ox + x) ~sy:(oy + y) ~w ~h ~clip ~vy0 ~vy1 ~depth
           | Fill { x; y; w; h; color } ->
             let yy = oy + y in
             if yy + h > vy0 && yy < vy1 && w > 0 && h > 0 then begin
@@ -6409,6 +6415,40 @@ let window first =
                     ((a * (255 - cov) + b * cov) / 255) lsl sh in
                   Bigarray.Array1.unsafe_set dp d (Int32.of_int (mix 16 lor mix 8 lor mix 0))
                 end
+              end
+            done
+          done
+        end
+      (* a translucent element's content as one group (CSS Color 4: its
+         background and content composited together, then blended once):
+         its items drawn opaque over what is there, then each pixel put back
+         between what was there and what was drawn, by the opacity *)
+      and paint_faded l page ~dst ~items ~gx ~gy ~gw ~gh ~alpha ~ox ~oy ~vy0 ~vy1 ~depth =
+        let x0 = ref (max (ox + gx) 0) and y0 = ref (max (oy + gy) (max vy0 0))
+        and x1 = ref (min (ox + gx + gw) dst.Gfx.width) and y1 = ref (min (oy + gy + gh) (min vy1 dst.Gfx.height)) in
+        Option.iter (fun (cx, cy, cw, ch) ->
+            x0 := max !x0 cx; y0 := max !y0 cy; x1 := min !x1 (cx + cw); y1 := min !y1 (cy + ch)) (Gfx.clip ());
+        let ax = !x0 and ay = !y0 and bx = !x1 and by = !y1 in
+        if bx > ax && by > ay && alpha > 0 then begin
+          let w = bx - ax and h = by - ay in
+          let dp = dst.Gfx.pixels in
+          let saved = Array.make (w * h) 0l in
+          for j = 0 to h - 1 do
+            let row = Gfx.index dst ax (ay + j) in
+            for i = 0 to w - 1 do saved.(j * w + i) <- Bigarray.Array1.unsafe_get dp (row + i) done
+          done;
+          Gfx.with_clip ax ay w h (fun () ->
+              paint_items ~target:dst ~items l page ~ox ~oy ~vy0:ay ~vy1:by ~depth:(depth + 1));
+          let k = alpha + (alpha lsr 7) in   (* 0..255 as 0..256 *)
+          for j = 0 to h - 1 do
+            let row = Gfx.index dst ax (ay + j) in
+            for i = 0 to w - 1 do
+              let di = row + i in
+              let o = Int32.to_int saved.(j * w + i) land 0xFFFFFF in
+              let n = Int32.to_int (Bigarray.Array1.unsafe_get dp di) land 0xFFFFFF in
+              if n <> o then begin
+                let mix sh = ((((n lsr sh) land 255) * k + ((o lsr sh) land 255) * (256 - k)) lsr 8) lsl sh in
+                Bigarray.Array1.unsafe_set dp di (Int32.of_int (mix 16 lor mix 8 lor mix 0))
               end
             done
           done
@@ -6736,16 +6776,21 @@ let window first =
           List.iter corner [ (0, (sx, sy, ci a.(0), top)); (1, (sx + rr.rw - ci a.(2), sy, ci a.(2), top));
                              (3, (sx, sy + rr.rh - bot, ci a.(6), bot)); (2, (sx + rr.rw - ci a.(4), sy + rr.rh - bot, ci a.(4), bot)) ]
         end
-      and paint_frame l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
+      and paint_frame ?target l node ~sx ~sy ~w ~h ~clip ~vy0 ~vy1 ~depth =
         if !frame_mode = `Draw then begin
-          (* drawn from what its life made this frame, where asked *)
+          (* drawn from what its life made this frame, where asked: its
+             life's place (the window's) moved to where this painting puts
+             it (the same but on another surface: the page's band, a fixed
+             box's layer, mynos-b9xa.7) *)
           match Hashtbl.find_opt frames_prepared node.Dom.id with
-          | Some (x0, y0, x1, y1, _, c, cp, cox, coy, _, _) ->
+          | Some (x0, y0, x1, y1, _, c, cp, cox, coy, _, sc) ->
+            let dx = sx - cox and dy = sy - (coy + zoomv z sc) in
+            let x0 = x0 + dx and x1 = x1 + dx and y0 = y0 + dy and y1 = y1 + dy in
             let y0 = max y0 vy0 and y1 = min y1 vy1 in
             if x1 > x0 && y1 > y0 then
               Gfx.with_clip x0 y0 (x1 - x0) (y1 - y0) (fun () ->
-                  Option.iter (Gfx.fill g x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
-                  paint_items c cp ~ox:cox ~oy:coy ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
+                  Option.iter (Gfx.fill (Option.value target ~default:g) x0 y0 (x1 - x0) (y1 - y0)) cp.canvas;
+                  paint_items ?target c cp ~ox:(cox + dx) ~oy:(coy + dy) ~vy0:y0 ~vy1:y1 ~depth:(depth + 1))
           | None -> ()
         end else
         let x0, y0, x1, y1 = match clip with
@@ -6925,11 +6970,13 @@ let window first =
           (* the page's scrolling band (mynos-b9xa.3): the box a layer of
              its own; else the layer hidden and the box painted here whole *)
           let iw = box_w - 2 - Gui.bar_w and ih = box_h - 2 in
-          let band_ok = Atomic.get display_layers && keepable && not over_start && Hashtbl.length l.frames = 0
-                        && iw > 0 && ih > 0 && band_paintable page in
+          let band_ok = Atomic.get display_layers && keepable && not over_start
+                        && iw > 0 && ih > 0 && band_paintable page && not (frame_in_group page.items) in
           if debug && not band_ok && !band <> None then
-            trace "band: not used (layers %b, keepable %b, over %b, frames %d, paintable %b)" (Atomic.get display_layers) keepable over_start
-              (Hashtbl.length l.frames) (band_paintable page);
+            trace "band: not used (layers %b, keepable %b, over %b, paintable %b)" (Atomic.get display_layers) keepable over_start
+              (band_paintable page);
+          let frames_top0 = !band_frames_top in
+          band_frames_top := None;
           if not band_ok && (match !band with Some b -> b.bshown | None -> false) then begin
             band_hide (); page_painted := None; last_clean := false
           end;
@@ -6986,9 +7033,10 @@ let window first =
               (* (the keys alike but for the page (1), the scroll (2) and, damage
                  telling what they changed, the tree's version (12) and the
                  focused control (14)) *)
+              (* (the frames' parts of the key apart: their damage below) *)
               let alike skip a c =
                 let rec go i a c = match a, c with
-                  | x :: xs, y :: ys -> (List.mem i skip || x == y) && go (i + 1) xs ys
+                  | x :: xs, y :: ys -> (List.mem i skip || i >= nbase || x == y) && go (i + 1) xs ys
                   | [], [] -> true
                   | _ -> false in
                 go 0 a c in
@@ -7013,7 +7061,47 @@ let window first =
                 b.bplace <- place
               end;
               let tp0 = now () in
-              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == bp | None -> false) && alike [ 1; 2 ] b.bkey key in
+              (* the frames' lives (mynos-b9xa.7), run over all the band
+                 may show (its rows now and after a new base), in the
+                 window's coordinates; what they drew differently: the
+                 page's rectangles of the frames whose page, place in it,
+                 scroll or controls changed, and of those gone *)
+              let fdamage =
+                if Hashtbl.length l.frames = 0 && Hashtbl.length frames_prepared = 0 then []
+                else begin
+                  let before = Hashtbl.copy frames_prepared in
+                  Hashtbl.reset frames_prepared;
+                  frames_drawn := [];
+                  let nb = new_base () in
+                  frame_mode := `Live;
+                  Fun.protect ~finally:(fun () -> frame_mode := `All) (fun () ->
+                      run_frames l page ~ox:page_x ~oy:top ~vy0:(top + min b.bbase nb) ~vy1:(top + max b.bbase nb + b.bbh) ~depth:0);
+                  band_frames_top := Some top;
+                  (* (where the pointer finds them: in the view) *)
+                  frames_drawn := List.filter_map (fun (x0, y0, x1, y1, f, c, cp, cox, coy) ->
+                      let ax = max x0 (box_x + 1) and ay = max y0 (box_y + 1)
+                      and bx = min x1 (box_x + 1 + iw) and by = min y1 (box_y + 1 + ih) in
+                      if bx > ax && by > ay then Some (ax, ay, bx, by, f, c, cp, cox, coy) else None) !frames_drawn;
+                  let at t (x0, y0, x1, y1) = (x0 - page_x, y0 - t, x1 - x0, y1 - y0) in
+                  let refocused = match b.bkey with [] -> true | k -> List.nth k 14 != List.nth key 14 in
+                  match frames_top0 with
+                  | None -> Hashtbl.fold (fun _ (x0, y0, x1, y1, _, _, _, _, _, _, _) acc -> at top (x0, y0, x1, y1) :: acc) frames_prepared []
+                  | Some t0 ->
+                    let changed = Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, cox, coy, cp0, sc) acc ->
+                        match Hashtbl.find_opt before id with
+                        | Some (a0, b0, a1, b1, _, c, _, ox', oy', p0, sc') when a0 = x0 && a1 = x1 && ox' = cox
+                                                                             && b0 - t0 = y0 - top && b1 - t0 = y1 - top && oy' - t0 = coy - top
+                                                                             && p0 == cp0 && sc' = sc
+                                                                             && controls_damage ~refocused ~focus:st.focus ~doc:c.doc cp0.items = Some [] -> acc
+                        | Some (a0, b0, a1, b1, _, _, _, _, _, _, _) ->
+                          let now_r = at top (x0, y0, x1, y1) and was = at t0 (a0, b0, a1, b1) in
+                          if now_r = was then now_r :: acc else now_r :: was :: acc
+                        | None -> at top (x0, y0, x1, y1) :: acc) frames_prepared [] in
+                    Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, _, _, _, _) acc ->
+                        if Hashtbl.mem frames_prepared id then acc else at t0 (x0, y0, x1, y1) :: acc) before changed
+                end in
+              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == bp | None -> false) && alike [ 1; 2 ] b.bkey key
+                              && fdamage = [] in
               let damage = match b.bpage with
                 | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 1; 2; 12; 14 ] b.bkey key ->
                   (match Layout.damage old bp,
@@ -7024,7 +7112,7 @@ let window first =
                        and bx = min b.bbw (x + ox + w) and by = min b.bbh (y - b.bbase + h) in
                        if bx > ax && by > ay then Some (ax, ay, bx - ax, by - ay) else None in
                      let bars r = bars_of r ~ox ~oy:(-b.bbase) ~vy0:0 ~vy1:b.bbh in
-                     let rs = List.filter_map clip (r @ c) @ bar_changes (bars bp) (bars old) in
+                     let rs = List.filter_map clip (r @ c @ fdamage) @ bar_changes (bars bp) (bars old) in
                      let area = List.fold_left (fun a (_, _, w, h) -> a + w * h) 0 rs in
                      if area <= b.bbw * b.bbh / 4 then Some rs else None
                    | _ -> None)

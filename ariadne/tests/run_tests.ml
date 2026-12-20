@@ -167,7 +167,8 @@ let sources () =
   (let d = layout_of {|<style>body{margin:0}#a{opacity:.5;background:#f00;height:20px}#b{opacity:.5}#b p{margin:0;opacity:50%;background:#00f;height:10px}#c{background:rgba(0,0,0,.05);height:5px}</style><div id=a>hi</div><div id=b><p></p></div><div id=c></div>|} in
    let has sub = let n = String.length d and m = String.length sub in
      let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
-   check "opacity: a box and its text at half" (has "fill 0,0 800x20 #ff0000/80" && has "#000000/80 hi");
+   check "opacity: a box and its text at half, one group blended once (they overlap)"
+     (has "group 0,0 800x20 matrix(1,0,0,1,0,0) 2 items alpha 128");
    check "opacity: nested, multiplied (a quarter)" (has "#0000ff/40");
    check "opacity: rgba()'s alpha kept for the painter" (has "#000000/0d"));
   (* a cascade made anew gives equal styles (the layout keeps the boxes
@@ -1290,6 +1291,24 @@ let sources () =
    check "transform: scale then translate, origin 0 0" (has "group 0,80 100x40 matrix(2,0,0,2,10,-80)");
    check "transform: the rotate property" (has "group 0,120 100x40 matrix(-1,1.22e-16,-1.22e-16,-1,100,280)");
    check "transform: an invalid list ignored" (has "fill 0,160 100x40 #123456"));
+  (* CSS Color 4's opacity: a translucent element whose content overlaps
+     (its background under its text, a child over another) one group,
+     blended once; nothing overlapping, its items as before *)
+  (let d = layout_of {|<style>body{margin:0} div{width:100px;height:20px}</style>
+     <div style="opacity:0.5;background:#ff0000">over</div>
+     <div style="opacity:0.5"><div style="background:#00ff00;height:10px"></div></div>
+     <div style="opacity:0.5;background:#0000ff"><div style="opacity:0.5;background:#ffff00;height:10px">x</div></div>|} in
+   let has sub = let n = String.length d and m = String.length sub in
+     let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+   check "opacity: a background under its text, one group at its opacity" (has "group 0,0 100x20 matrix(1,0,0,1,0,0) 2 items alpha 128");
+   check "opacity: nothing overlapping, its items translucent as before"
+     (has "fill 0,20 100x10 #00ff00" && not (has "group 0,20"));
+   check "opacity: a translucent group in another, its opacity its own"
+     (has "group 0,40 100x20 matrix(1,0,0,1,0,0) 2 items alpha 128"
+      && (match Layout.unop 128 (Layout.Fill { x = 0; y = 0; w = 1; h = 1; color = Argb.make 64 0xffff00 }) with
+          | Layout.Fill { color; _ } -> Argb.alpha color = 127 | _ -> false)
+      && (match Layout.unop 128 (Layout.Fill { x = 0; y = 0; w = 1; h = 1; color = Argb.make 128 0xffff00 }) with
+          | Layout.Fill { color; _ } -> Argb.alpha color = 0 | _ -> false)));
   (let ctx = { Style.vw = 800.; vh = 600.; root_fs = 16.; fs = 16.; parent_fs = 16. } in
    let tl s = Style.transform_list ctx (Css.parse_values s) in
    check "transform: matrix3d's plane" (tl "matrix3d(1,0,0,0, 0,1,0,0, 0,0,1,0, 5,6,0,1)" = Some [ Style.Tf_matrix (1., 0., 0., 1., 5., 6.) ]);
