@@ -146,9 +146,14 @@ static const unsigned int nearest[6] = {
    list is built. From the program's samples f(0), f(1/8) .. f(15/8)
    (1/256ths) to the HVS's 16 coefficients, Linux's order (c15 at the
    centre): c(15 - i) the kernel at (2i + 1)/16, between two samples (as
-   Linux's Mitchell-Netravali is sampled); 9 bits signed, never
-   normalised: a kernel out of -256 .. 255 is not taken (displayd scales
-   that layer) */
+   Linux's Mitchell-Netravali is sampled); 9 bits signed. The HVS
+   normalises: each output pixel's four taps weighted by their sum (seen
+   on a Pi 500: a flat 32 left a plain colour as it was, a narrow Gaussian
+   on rows of two colours gave the normalised values), where display/1's
+   kernels are used as given (a kernel adding up to less than one darkens,
+   scanlines' gaps). So only a kernel whose taps add up to one at every
+   phase (within 3%: 248 .. 264), each coefficient in its 9 bits, is taken:
+   there both agree; any other is scaled by displayd */
 #define KSLOTS 4
 static int kern_room, kused;
 static unsigned int building;
@@ -158,12 +163,18 @@ static unsigned int kslot_at(unsigned int li, int s, int axis)
 }
 static int kern_coeffs(const int * f, int * c)
 {
-  int i, v, h;
+  int i, v, h, p, all[32];
   for (i = 0; i < 16; i++) {
     v = f[i] + (i < 15 ? f[i + 1] : 0);
     h = v >= 0 ? (v + 1) / 2 : -((-v + 1) / 2);
     if (h < -256 || h > 255) return 0;
     c[15 - i] = h;
+  }
+  /* (the 32 taps, c0 .. c15 c15 .. c0; a phase's four 8 apart) */
+  for (i = 0; i < 16; i++) { all[i] = c[i]; all[31 - i] = c[i]; }
+  for (p = 0; p < 8; p++) {
+    v = all[p] + all[p + 8] + all[p + 16] + all[p + 24];
+    if (v < 248 || v > 264) return 0;
   }
   return 1;
 }
