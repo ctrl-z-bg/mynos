@@ -2184,17 +2184,24 @@ static int arena_new(int pages)
 {
   void * p;
   unsigned long phys;
-  if (narena == ARENAS || !(p = mynos_dmaAlloc(pages, &phys))) return -1;
+  if (narena == ARENAS) return -1;
+  if (!(p = mynos_dmaAlloc(pages, &phys))) {
+    static int said;
+    if (said++ < 8)
+      mynos_log("displayd: no arena of %d pages (%d arenas, %d MB, held): the kernel's log says the largest piece\n",
+                pages, narena, narena * ARENA_PAGES / 256);
+    return -1;
+  }
   arena[narena].p = p; arena[narena].phys = phys; arena[narena].pages = pages;
   return narena++;
 }
 
-/* (a session's start where the controller reads displayd's buffers: four
-   arenas at once, 64 MB, while memory is in large pieces: a Pi 400 hours
-   on had no 16 MB piece for a fifth window's buffers, mynos-9tjt) */
+/* (a session's start where the controller reads displayd's buffers: two
+   arenas at once; the kernel keeps the memory devices reach in large
+   pieces, ordinary pages placed past it first: mynos-9tjt) */
 static void arenas_reserve(void)
 {
-  while (narena < 4 && arena_new(ARENA_PAGES) >= 0) ;
+  while (narena < 2 && arena_new(ARENA_PAGES) >= 0) ;
 }
 
 /* contiguous memory of pages, cached (drawn through the caches: written

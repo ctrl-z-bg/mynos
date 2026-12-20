@@ -289,7 +289,20 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   }
   if (run < npages) {
     /* (the linear pages stay reserved, unmapped: rare, and freed with
-       the process) */
+       the process). Said, with the largest free piece the devices
+       reach, the first few times (mynos-9tjt: how memory is broken up) */
+    static int said;
+    if (said < 8) {
+      uint32_t best = 0, cur = 0, p;
+      for (p = 0x1000; p < __total_phy_pages && p < ARCH_DMA_LIMIT_PAGE; p++) {
+        if (__memory_bitmap[p / 8] & (1 << (p % 8))) cur = 0;
+        else if (++cur > best) best = cur;
+      }
+      said++;
+      printk("dmaAlloc: no free piece of "); print_uint(npages);
+      printk(" pages; the largest the devices reach: "); print_uint(best);
+      printk(" pages ("); print_uint(__number_of_free_physical_pages); printk(" free in all)\n");
+    }
     return NULL;
   }
   first = page + 1 - npages;
