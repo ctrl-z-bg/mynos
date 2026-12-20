@@ -157,13 +157,16 @@ let () =
     ok "ESXDOS: booted from the DivIDE, .ls: its folders" (shown ".ls" t (has t "sys" && has t "bin"));
     ignore (typed "SS+M T A P E I N SPACE G L A Z X SS+M T A P ENTER" 500);    (* .tapein glazx.tap *)
     C.call c (E.Keys "J SS+P SS+P ENTER");                                    (* LOAD "" *)
+    (* loaded: the game's picture on the screen (no text: its cells
+       read back as "?"; ESXDOS loads at once, the header's line gone) *)
+    let picture t = List.length (String.split_on_char '?' t) > 300 in
     let rec seen n =
       ignore (C.call c (E.Frames 25));
       let t = C.call c E.Screen_text in
-      if has (low t) "glazx" || n = 0 then t else seen (n - 1) in
+      if picture t || n = 0 then t else seen (n - 1) in
     let t = seen 60 in
     C.call c E.Resume;
-    ok "ESXDOS: .tapein, LOAD \"\": the tape's program" (shown "LOAD" t (has (low t) "glazx"))
+    ok "ESXDOS: .tapein, LOAD \"\": the tape's program" (shown "LOAD" t (picture t))
   end;
   print_endline (if !all then "emu: all checks passed" else "emu: some checks FAILED");
   exit (if !all then 0 else 1)
