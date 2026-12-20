@@ -5268,7 +5268,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_writer o;
     END();
     if (!(w = owned(ch, wid, caller))) return;
-    if (lw < 0 || lh < 0 || bw < 1 || bh < 1 || bw > 8192 || bh > 32768 || lw > bw || lh > bh ||
+    /* (its rectangle may be larger than its buffer: shown scaled, its
+       view set by layer_view before layer_show) */
+    if (lw < 0 || lh < 0 || bw < 1 || bh < 1 || bw > 8192 || bh > 32768 || lw > 8192 || lh > 8192 ||
         count < 1 || count > 2) { reply_error(ch, "layer: bad size or count"); return; }
     pitch = (bw + 15) & ~15;             /* (64-byte rows: what display controllers read) */
     if ((long long)pitch * bh * 4 > 16LL << 20) { reply_error(ch, "layer: a buffer of more than 16 MB"); return; }
