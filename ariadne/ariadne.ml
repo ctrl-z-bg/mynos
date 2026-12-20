@@ -3773,11 +3773,13 @@ module Wlayer = struct
        | Ipc.Remote_error (_, m) | Failure m | Invalid_argument m -> refused m
        | Mynos.Error _ -> refused "the display service")
     | _ -> None
+  (* (with the frame's own show, in one present: Gui.add_entry; a refusal
+     told by Gui.entries_failed, read at the next frame) *)
   let show (l : Display.layer) k ~ox ~oy ?x ?y ?w ?h () =
-    try Display.layer_show l k ~ox ~oy ?x ?y ?w ?h (); true with Ipc.Remote_error _ | Mynos.Error _ -> false
-  let place (l : Display.layer) ~x ~y ~w ~h =
-    try Display.layer_place l ~x ~y ~w ~h; true with Ipc.Remote_error _ | Mynos.Error _ -> false
-  let drop (l : Display.layer) = try Display.layer_drop l with Ipc.Remote_error _ | Mynos.Error _ -> ()
+    let changed = match x, y, w, h with Some x, Some y, Some w, Some h -> Some (x, y, w, h) | _ -> None in
+    Gui.add_entry (Display.Show_layer (l, k, ox, oy, changed)); true
+  let place (l : Display.layer) ~x ~y ~w ~h = Gui.add_entry (Display.Place_layer (l, x, y, w, h)); true
+  let drop (l : Display.layer) = Gui.forget_layer l; try Display.layer_drop l with Ipc.Remote_error _ | Mynos.Error _ -> ()
   (* the biggest buffer displayd gives: 16 MB, rows padded to 16 pixels *)
   let max_rows w = (16 lsl 20) / (4 * ((w + 15) land lnot 15))
 end
@@ -6928,6 +6930,10 @@ let window first =
               (Hashtbl.length l.frames) (band_paintable page);
           if not band_ok && (match !band with Some b -> b.bshown | None -> false) then begin
             band_hide (); page_painted := None; last_clean := false
+          end;
+          if !Gui.entries_failed then begin
+            Gui.entries_failed := false;
+            if !band <> None then (band_drop (); band_refused := Some (iw, ih); page_painted := None; last_clean := false)
           end;
           let band_frame () =
             let win = ui.Gui.window in

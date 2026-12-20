@@ -535,6 +535,43 @@ let present_hook : (Display.window -> unit) ref = ref (fun _ -> ())
    shown now, and its number; None: the window's pixels are what it shows *)
 let shown_buffer : (Gfx.t * int) option ref = ref None
 
+(* a frame's layer entries (mynos-b9xa: a program's layers shown and
+   placed): sent with the window's own show in one present (display/1's
+   47: one wait for them all, switched in the same frame); a displayd
+   without it, or an entry refused: each on its own, as before, a refused
+   one told (entries_failed) *)
+let frame_entries : Display.present_entry list ref = ref []
+let entries_failed = ref false
+let present_ok = ref true
+let add_entry e = frame_entries := e :: !frame_entries
+let forget_layer (l : Display.layer) =
+  frame_entries := List.filter (fun (e : Display.present_entry) -> match e with
+      | Show_layer (x, _, _, _, _) | Place_layer (x, _, _, _, _) -> x.Display.layer_id <> l.Display.layer_id) !frame_entries
+let flush_entries ?show (window : Display.window) =
+  let es = List.rev !frame_entries in
+  frame_entries := [];
+  let separately () =
+    (match show with
+     | Some (k, r) ->
+       let x, y, w, h = match r with Some r -> r | None -> (0, 0, window.Display.pixels.Gfx.width, window.pixels.Gfx.height) in
+       Display.show window k ~x ~y ~w ~h
+     | None -> ());
+    List.iter (fun (e : Display.present_entry) ->
+        try match e with
+          | Show_layer (l, k, ox, oy, Some (x, y, w, h)) -> Display.layer_show l k ~ox ~oy ~x ~y ~w ~h ()
+          | Show_layer (l, k, ox, oy, None) -> Display.layer_show l k ~ox ~oy ()
+          | Place_layer (l, x, y, w, h) -> Display.layer_place l ~x ~y ~w ~h
+        with Ipc.Remote_error _ | Mynos.Error _ -> entries_failed := true) es in
+  if es = [] then separately ()
+  else if !present_ok then
+    (try Display.present ?show window es with
+     | Ipc.Remote_error _ | Mynos.Error _ ->
+       let failed = !entries_failed in
+       separately ();
+       (* (all applied one by one: no request 47 here) *)
+       if !entries_failed = failed then present_ok := false)
+  else separately ()
+
 let present_target (window : Display.window) =
   match !shown_buffer with Some (g, _) -> g | None -> window.Display.pixels
 
@@ -565,6 +602,7 @@ let rec present (window : Display.window) (g : Gfx.t) last =
             Gfx.blit g 0 y prev 0 y w n) changed;
         !present_hook window);
   List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
+  if !frame_entries <> [] then flush_entries window;
   changed <> []
 
 (* the bands of 16 rows where [g] differs from [prev] (the same size), as
@@ -643,11 +681,11 @@ let present_buffers (window : Display.window) (b : Gfx.t array) k =
     Mutex.protect present_lock (fun () ->
         shown_buffer := Some (g, k);
         !present_hook window;
-        Display.show window k ~x:0 ~y:y0 ~w ~h:(y1 - y0));
+        flush_entries ~show:(k, Some (0, y0, w, y1 - y0)) window);
     (* (the other is the program's again: the changes copied into it) *)
     List.iter (fun (y, n) -> Gfx.blit g 0 y prev 0 y w n) changed
-  end;
-  changed <> []
+  end else if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
+  changed <> [] || not (!frame_entries = [])
 
 (* how run waits for the window's next event (timeout: Display's): a
    program's own, one that its other threads may cut short with a Tick

@@ -248,6 +248,18 @@ val frame_hook : (bool -> float -> float -> unit) option ref
     it had the wheel's notches, when it began and when it was shown
     ({!Mynos.uptime}). *)
 
+val add_entry : Display.present_entry -> unit
+(** A layer's show or place for this frame: sent after it, with the
+    window's own show, in one {!Display.present} (one wait, switched
+    together); a displayd without it: each on its own. *)
+
+val forget_layer : Display.layer -> unit
+(** The layer's entries of this frame taken back (it is dropped). *)
+
+val entries_failed : bool ref
+(** Set when an entry was refused (its layer then shows what it did):
+    the program reads and clears it. *)
+
 val present_target : Display.window -> Gfx.t
 (** The pixels displayd shows for the window: its buffer shown now
     ([run ~back:true ~direct:true]), else the window's pixels. *)
