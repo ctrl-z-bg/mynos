@@ -1860,7 +1860,7 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
 static void video_sync(void)
 {
   int i, changed = 0;
-  if (!vl_ready()) return;
+  if (!vl_in_use()) return;               /* (a backend may only lift windows: mynos-7aji) */
   for (i = 0; i < VL_LAYERS; i++) {
     struct vlayer * v = &vls[i];
     struct window * w = v->used ? find(v->window) : NULL;
