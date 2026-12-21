@@ -114,6 +114,8 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_pciConfig\n"\
 	 "   cmpl $104, %eax\n"\
 	 "   je .mynos_fb\n"\
+	 "   cmpl $107, %eax\n"\
+	 "   je .mynos_acpi\n"\
 	 "   cmpl $200, %eax\n"\
 	 "   je .mynos_createThread\n"\
 	 "   cmpl $201, %eax\n"\
@@ -294,6 +296,13 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ebx\n"\
 	 "   call i386_fb_call\n"\
 	 "   addl $16, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_acpi:\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call i386_acpi_call\n"\
+	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_pciConfig:\n"\
 	 "   pushl %edx\n"\
