@@ -45,13 +45,13 @@ const UNSEEN = 255                          # a distance not known yet
 const QUART: rom u8[] = [1, 2, 4, 5] # the cells off the middle cross, a side
 const CROSS_X: rom u8[] = [3, 3, 2, 4]   # on it, by the middle
 const CROSS_Y: rom u8[] = [2, 4, 3, 3]
-const FRESCO = 35                           # blocks.txt's painted ones: the top course, the lower
+const FRESCO = 36                           # blocks.txt's painted ones: the top course, the lower
 const FRESCOES = 5
-const GATE_HIL = 41                         # blocks.txt's gates: the upper course, the lower, on the
-const GATE_LOL = 42                         # left faces (the north wall, a south doorway), the right
-const GATE_HIR = 43                         # (the west wall, an east doorway)
-const GATE_LOR = 44
-const SIGN_N = 45                           # the signs (painted by the game): the north wall's, the west's
+const GATE_HIL = 42                         # blocks.txt's gates: the upper course, the lower, on the
+const GATE_LOL = 43                         # left faces (the north wall, a south doorway), the right
+const GATE_HIR = 44                         # (the west wall, an east doorway)
+const GATE_LOR = 45
+const SIGN_N = 46                           # the signs (painted by the game): the north wall's, the west's
 const VEIL_X = 27                           # blocks.txt's veils of water (art/water.py): the drowned hall's sides, thin planes through the middle of their cells, along x (north, south)
 const VEIL_Y = 28                           # along y (west, east)
 const VEIL_NW = 29                          # the corners: two half planes meeting in the middle
@@ -60,10 +60,11 @@ const VEIL_SW = 31
 const VEIL_SE = 32
 const SHELL = 33                            # Daedalus's shell on its stand (art/stores.py)
 const ALTAR_SEA = 34                        # Poseidon's altar in the pool room (art/stores.py: Hermes's, no wings, a trident cut in it)
-const SEAL_F = 51                           # the storeroom's seals, painted on its north wall above its jars (51 to 54)
+const CRACKED = 35                          # the escape's cracked slab (art/cracked.py, mynos-4zav.76): the last unpainted one
+const SEAL_F = 52                           # the storeroom's seals, painted on its north wall above its jars (52 to 55)
 const DANCE_T = 23                          # blocks.txt's dancing floor (art/dance.py): its tiles, labrys, horns, dagger, hoof
-const DANCE_F = 47                          # its dancers, the same marks painted on the north wall
-const SIGN_W = 46
+const DANCE_F = 48                          # its dancers, the same marks painted on the north wall
+const SIGN_W = 47
 const SKELETON = 18                         # blocks.txt's decorations: the bones (head left, right),
 const PITHOS = 20                           # a storage jar, a lamp
 const LAMP = 21
@@ -169,21 +170,38 @@ var path_n: u8 = 0                          # (labyrinth's: the way in's length)
 # queue). The labyrinth's procedures all in bank 0, the home's second
 # half (bank 4 is full; calls within a bank: no trampoline)
 proc labyrinth() bank 0:
-    pool_room = 255                         # (none while the rooms are furnished for the labryses)
-    store_room = 255
-    tab_room = 255
-    shell_room = 255
-    sword_room = 255
-    hecate_room = 255
+    # (none while the rooms are furnished for the labryses: the pool's,
+    # the storeroom's, the tablet's, the shell's, the sword's, Hecate's;
+    # the rooms' doors none, their distances unseen. In assembly: bank 0
+    # full; then base the seed poked, or the clock's)
+    asm:
+        ld a,255
+        ld ({&pool_room}),a
+        ld ({&store_room}),a
+        ld ({&tab_room}),a
+        ld ({&shell_room}),a
+        ld ({&sword_room}),a
+        ld ({&hecate_room}),a
+        ld hl,{&cell}
+        ld b,{NR}
+        .z:
+        ld (hl),0
+        inc hl
+        djnz .z
+        ld hl,{&dist}
+        ld b,{NR}
+        .u:
+        ld (hl),{UNSEEN}
+        inc hl
+        djnz .u
+        xor a
+        ld ({&dist} + {ENTRANCE}),a
+        ld a,{ENTRANCE}
+        ld ({&came}),a
     base = maze_seed
     if base == 0: base = ticks
     seed(base)
-    for r in 0 .. NR:
-        cell[r] = 0
-        dist[r] = UNSEEN
     # the walk
-    dist[ENTRANCE] = 0
-    came[0] = ENTRANCE
     # (came[] its stack: the top room's ways not walked yet counted, one
     # drawn, rand(n), carved to; none, back. In assembly: bank 0 full)
     asm:
@@ -496,17 +514,62 @@ proc labyrinth() bank 0:
     search(lair)
     # the way in, from the entrance to him (md[0 .. path_n]: scratch till
     # the labryses; the gates' too)
-    let f: u8 = ENTRANCE
-    path_n = 0
-    while f != lair:
-        md[path_n] = f
-        path_n += 1
-        f = beside(f, way(f))
-    md[path_n] = lair
+    # (in assembly: bank 0 full; md[path_n] each room, from the entrance;
+    # his the last, path_n its place)
+    asm:
+        xor a
+        ld ({&path_n}),a
+        ld a,{ENTRANCE}
+        .w:
+        ld (.f),a
+        ld c,a
+        ld a,({&path_n})
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld (hl),c
+        ld a,({&lair})
+        cp c
+        jr z,.x
+        inc e
+        ld a,e
+        ld ({&path_n}),a
+        call .nx
+        jr .w
+        .nx:                    ; the room beyond .f toward him: beside(f, way(f))
+        ld a,(.f)
+        ld (a_way_r),a
+        call p_way
+        ld (a_beside_d),a
+        ld a,(.f)
+        ld (a_beside_r),a
+        jp p_beside
+        .f:
+        db 0
+        .x:
     # the frescoes: a third of the way in, and anywhere
-    let steps: u8 = path_n // 3
-    if steps == 0: steps = 1
-    fresco_room[0] = md[steps]
+    # (fresco_room[0] = md[path_n // 3], at least md[1]: in assembly, bank
+    # 0 full)
+    asm:
+        ld a,({&path_n})
+        ld e,0
+        .d3:
+        sub 3
+        jr c,.d4
+        inc e
+        jr .d3
+        .d4:
+        ld a,e
+        or a
+        jr nz,.d5
+        inc e
+        .d5:
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld a,(hl)
+        ld ({&fresco_room}),a
     # (the others: each a room at random, rand(NR), or the next one on that
     # is not the entrance, his chamber or a fresco's already. In assembly:
     # bank 0 full)
@@ -560,6 +623,7 @@ proc labyrinth() bank 0:
         jr .fw
         .fd:
     gates()
+    caves()
     # the dancing floor: the middle gate's lever room; its order the seed's
     # (a permutation, base / 4 % 24); no bull fresco there (moved on)
     dance_room = 255
@@ -620,34 +684,172 @@ proc labyrinth() bank 0:
             pop hl
             ld a,h
             djnz .pi
-        for k in 0 .. FRESCOES:
-            if fresco_room[k] == dance_room:
-                fresco_room[k] = 255
-                let o: u8 = (dance_room + 1) & 127
-                while o == ENTRANCE or o == lair or o == dance_room or has_fresco(o): o = (o + 1) & 127
-                fresco_room[k] = o
+        # (a fresco there moved on: the next room after the dancing floor
+        # that is not the entrance, his chamber, the floor or a fresco's.
+        # In assembly: bank 0 full)
+        asm:
+            ld b,0
+            .fk:
+            ld e,b
+            ld d,0
+            ld hl,{&fresco_room}
+            add hl,de
+            ld a,({&dance_room})
+            cp (hl)
+            jr nz,.fn
+            ld (hl),255
+            push hl
+            push bc
+            .fi:
+            inc a
+            and 127
+            ld (.o),a
+            cp {ENTRANCE}
+            jr z,.fa
+            ld c,a
+            ld a,({&lair})
+            cp c
+            jr z,.fa
+            ld a,({&dance_room})
+            cp c
+            jr z,.fa
+            ld a,c
+            ld (a_has_fresco_r),a
+            call p_has_fresco
+            or a
+            jr z,.fd
+            .fa:
+            ld a,(.o)
+            jr .fi
+            .fd:
+            pop bc
+            pop hl
+            ld a,(.o)
+            ld (hl),a
+            .fn:
+            inc b
+            ld a,b
+            cp {FRESCOES}
+            jr c,.fk
+            jr .fe
+            .o:
+            db 0
+            .fe:
     # Hermes's altar (mynos-4zav.26): anywhere but the entrance, his
     # chamber, a gate's rooms and a fresco's; his idol (below) in the jar
     # farthest from it
     # (first the false lever, mynos-72se: in the next such room after the
     # first gate's: met about as often as a true one is before its gate)
-    gate_of[plain(lever_room[0] + 1)] = 0x40
-    gate_of[plain(lever_room[1] + 1)] = 0x80
-    altar_room = plain(rand(NR))
-    idol_room = 255
-    let nj: u8 = 0                          # (his idol in any jar, by the seed: the owner's, mynos-4zav.73; md[] the jars' rooms meanwhile)
+    # (gate_of[plain(lever_room[0] + 1)] = 0x40, the same with lever 1 and
+    # 0x80; altar_room = plain(rand(NR)); idol_room none; each room but
+    # the entrance and his: came[r] 0, furnished (not put), came[r] 1 if
+    # it has a larnax free on top, md[nj] its jar's room if any (not the
+    # altar's); his idol in md[(u8(base) ^ u8(base >> 8)) % nj]. In
+    # assembly: bank 0 full)
     # the labryses: each in the room farthest from the others and the
     # entrance (rooms apart, across and down), the farther from him the
     # better; on a larnax (came[r]: 1 if the room has one free on top)
-    for r in 0 .. NR:
-        came[r] = 0
-        if r != ENTRANCE and r != lair:
-            furnish(r, false)
-            if top_x != 255: came[r] = 1
-            if jar_x != 255 and r != altar_room:
-                md[nj] = r
-                nj += 1
-    if nj != 0: idol_room = md[(u8(base) ^ u8(base >> 8)) % nj]
+    asm:
+        ld a,({&lever_room})
+        inc a
+        ld (a_plain_a),a
+        call p_plain
+        ld e,a
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        ld (hl),0x40
+        ld a,({&lever_room} + 1)
+        inc a
+        ld (a_plain_a),a
+        call p_plain
+        ld e,a
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        ld (hl),0x80
+        call rt_rand
+        and {NR} - 1
+        ld (a_plain_a),a
+        call p_plain
+        ld ({&altar_room}),a
+        ld a,255
+        ld ({&idol_room}),a
+        xor a
+        ld (.nj),a
+        ld (.r),a
+        .fl:
+        ld a,(.r)
+        ld e,a
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld (hl),0
+        cp {ENTRANCE}
+        jr z,.fn
+        ld hl,{&lair}
+        cp (hl)
+        jr z,.fn
+        ld (a_furnish_r),a
+        xor a
+        ld (a_furnish_put),a
+        call p_furnish
+        ld a,({&top_x})
+        inc a
+        jr z,.f1
+        ld a,(.r)
+        ld e,a
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld (hl),1
+        .f1:
+        ld a,({&jar_x})
+        inc a
+        jr z,.fn
+        ld a,({&altar_room})
+        ld b,a
+        ld a,(.r)
+        cp b
+        jr z,.fn
+        ld c,a
+        ld a,(.nj)
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld (hl),c
+        inc a
+        ld (.nj),a
+        .fn:
+        ld a,(.r)
+        inc a
+        ld (.r),a
+        cp {NR}
+        jr c,.fl
+        ld a,(.nj)
+        or a
+        jr z,.fe
+        ld c,a
+        ld hl,({&base})
+        ld a,l
+        xor h
+        .fm:
+        sub c
+        jr nc,.fm
+        add a,c
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld a,(hl)
+        ld ({&idol_room}),a
+        jr .fe
+        .nj:
+        db 0
+        .r:
+        db 0
+        .fe:
     # (md[r]: room r's distance to the nearest of the entrance and those
     # chosen so far, kept as each is chosen: one pass a choice)
     # (the labryses: each the room marked (came[r] 1) best by 8 md + its
@@ -777,10 +979,31 @@ proc labyrinth() bank 0:
     # (a disc of light: light), about midway in (a radius of 4 or 5),
     # the better off the way in, each farthest from the others and those
     # chosen so far; the ten others as the scrolls (came[r] 2: the way in)
-    let f2: u8 = ENTRANCE
-    while f2 != lair:
-        came[f2] = 2
-        f2 = beside(f2, way(f2))
+    # (came[] 2 on the way in: in assembly, bank 0 full)
+    asm:
+        ld a,{ENTRANCE}
+        .v:
+        ld (.g),a
+        ld c,a
+        ld a,({&lair})
+        cp c
+        jr z,.y
+        ld e,c
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld (hl),2
+        ld a,(.g)
+        ld (a_way_r),a
+        call p_way
+        ld (a_beside_d),a
+        ld a,(.g)
+        ld (a_beside_r),a
+        call p_beside
+        jr .v
+        .g:
+        db 0
+        .y:
     # (each: the first three, of the dark rooms (dist + 4 < de), the best
     # by 4 md, +32 a quarter to three quarters in, +16 off the way in;
     # none, or the others: the farthest (md); the last of the best. In
@@ -929,39 +1152,145 @@ proc labyrinth() bank 0:
         .hit:
         db 0
         .end:
-    crown_k = 255                           # (none till one of the two is met: CROWNS)
+    # (crown_k none till one of the two is met: CROWNS)
     # the pool, then the storeroom, the tablet's room, the shell's: each
     # the room farthest from all chosen so far, a plain one (far_room);
     # the ring's section and cell, the honey's jar, the seed's
     # (the owner's: each of them, at a toss, 2 to 5 rooms off the way in,
     # as the sword; else far as before: art/maze.py the same draws)
-    seed(base ^ 0x1357)
-    pool_room = nearfar(false)
-    store_room = nearfar(false)
-    tab_room = nearfar(false)
-    shell_room = nearfar(false)
-    honey_near()
+    # (seed(base ^ 0x1357); pool_room, store_room, tab_room, shell_room,
+    # each nearfar(false); honey_near(); then seed(base ^ 0x5D0D), the
+    # sword's draw (below), Hecate's room: in assembly, bank 0 full)
+    asm:
+        ld a,255
+        ld ({&crown_k}),a
+        ld de,0x1357
+        call .sd
+        call .nf
+        ld ({&pool_room}),a
+        call .nf
+        ld ({&store_room}),a
+        call .nf
+        ld ({&tab_room}),a
+        call .nf
+        ld ({&shell_room}),a
+        call p_honey_near
     # the sword: at random among the rooms 2 to 5 off the way in (the
     # owner's: a side trip, never on the way; far, it was never found)
-    seed(base ^ 0x5D0D)                     # (its draw the labyrinth's seed's alone: art/maze.py the same)
-    sword_room = band_pick(false)
-    if sword_room == 255: sword_room = far_room(false)
-    else: nearest(sword_room)
-    hecate_room = nearfar(true)
+        ld de,0x5D0D            ; (its draw the labyrinth's seed's alone: art/maze.py the same)
+        call .sd
+        xor a                   ; (sword_room = band_pick(false); none: far_room(false); else nearest(it))
+        ld (a_band_pick_cross),a
+        call p_band_pick
+        ld ({&sword_room}),a
+        cp 255
+        jr nz,.ne
+        xor a
+        ld (a_far_room_cross),a
+        call p_far_room
+        ld ({&sword_room}),a
+        jr .hc
+        .ne:
+        ld (a_nearest_m),a
+        call p_nearest
+        .hc:
+        ld a,1                  ; (hecate_room = nearfar(true))
+        ld (a_nearfar_cross),a
+        call p_nearfar
+        ld ({&hecate_room}),a
+        jr .end
+        .sd:                    ; seed(base ^ DE)
+        ld hl,({&base})
+        ld a,h
+        xor d
+        ld h,a
+        ld a,l
+        xor e
+        ld l,a
+        jp zt_seed
+        .nf:                    ; nearfar(false)
+        xor a
+        ld (a_nearfar_cross),a
+        jp p_nearfar
+        .end:
     # (the owner's: deep, in the dark; if not, the dark crossroads farthest
     # from the others, if any: art/maze.py the same)
-    if hecate_room == 255 or dist[hecate_room] + 4 >= dist[ENTRANCE]:
-        want_dark = true
-        let h: u8 = far_room(true)
-        want_dark = false
-        if h != 255: hecate_room = h
-    honey_k = u8((base >> 12) & 3)
-    # (the drowned hall 2 x 2 sections, as the pool above is 2 x 2 cells,
-    # the owner's: the ring in any but the first, on any cell of its floor)
-    ring_sec = 1 + u8((base >> 5) % 3)
-    ring_x = 1 + u8((base >> 7) % 5)
-    ring_y = 1 + u8((base >> 10) % 5)
-    foe = (base >> 4) & 3
+    # (none, or dist[hecate_room] + 4 >= dist[ENTRANCE]: far_room(true)
+    # with want_dark, if any. In assembly: bank 0 full)
+    asm:
+        ld a,({&hecate_room})
+        cp 255
+        jr z,.h
+        ld e,a
+        ld d,0
+        ld hl,{&dist}
+        add hl,de
+        ld a,(hl)
+        add a,4
+        ld b,a
+        ld a,({&dist} + {ENTRANCE})
+        cp b
+        jr z,.h
+        jr nc,.hx
+        .h:
+        ld a,1
+        ld ({&want_dark}),a
+        ld (a_far_room_cross),a
+        call p_far_room
+        ld b,a
+        xor a
+        ld ({&want_dark}),a
+        ld a,b
+        cp 255
+        jr z,.hx
+        ld ({&hecate_room}),a
+        .hx:
+    # honey_k = (base >> 12) & 3; (the drowned hall 2 x 2 sections, as
+    # the pool above is 2 x 2 cells, the owner's: the ring in any but the
+    # first, on any cell of its floor) ring_sec = 1 + (base >> 5) % 3,
+    # ring_x = 1 + (base >> 7) % 5, ring_y = 1 + (base >> 10) % 5; foe =
+    # (base >> 4) & 3. (In assembly: bank 0 full)
+    asm:
+        ld hl,({&base})
+        ld a,h
+        rrca
+        rrca
+        rrca
+        rrca
+        and 3
+        ld ({&honey_k}),a
+        ld a,l
+        rrca
+        rrca
+        rrca
+        rrca
+        and 3
+        ld ({&foe}),a
+        ld bc,0x0503
+        call .m
+        ld ({&ring_sec}),a
+        ld bc,0x0705
+        call .m
+        ld ({&ring_x}),a
+        ld bc,0x0A05
+        call .m
+        ld ({&ring_y}),a
+        jr .e
+        .m:                     ; 1 + (base >> B) % C
+        ld hl,({&base})
+        .s:
+        srl h
+        rr l
+        djnz .s
+        or a
+        .d:
+        sbc hl,bc
+        jr nc,.d
+        add hl,bc
+        ld a,l
+        inc a
+        ret
+        .e:
     for r in 0 .. NR + 1: came[r] = 0
     seed(ticks)
 
@@ -1144,6 +1473,377 @@ proc gates() bank 0:
         .end:
     search(lair)
 
+# the passages that cave in at the escape (mynos-4zav.76, the owner's):
+# up to CAVES doors of the way in (md[0 .. path_n], as gates() leaves it;
+# the owner's: only where the labyrinth has a way round already, no wall
+# opened for one), GAP apart, each one whose loss still leaves its room a
+# way to the Minotaur no more than DETOUR rooms longer; tried with the ones
+# already chosen shut, so that all of them shut together cut nothing off;
+# never a gate's, nor the Minotaur's own. Found as the labyrinth is made
+# (search() free then: came[] its queue); in the escape shut, rubble in
+# their doorways (rubble)
+const CAVES = 3
+const DETOUR = 6
+const GAP = 3
+var cave: u8[6]                             # each one: its room on the way in, its door there (1 west, 2 east, 3 north, 4 south); 255 none
+
+proc caves() bank 0:
+    # (in assembly: bank 0 full) .i the place on the way in, its room's
+    # door to the next (by their difference: -1 west, 1 east, -N north, N
+    # south); .p the next free pair of cave[]
+    asm:
+        ld hl,{&cave}
+        ld b,6
+        .c0:
+        ld (hl),255
+        inc hl
+        djnz .c0
+        ld hl,{&cave}
+        ld (.p),hl
+        ld a,1                  ; (from the entrance's next door)
+        ld (.i),a
+        xor a
+        ld (.n),a
+        .lp:
+        ld a,(.n)
+        cp {CAVES}
+        jp z,.done              ; (CAVES of them)
+        ld a,(.i)
+        inc a
+        ld b,a
+        ld a,({&path_n})
+        cp b
+        jp z,.done              ; (the next the Minotaur's: none)
+        jp c,.done
+        ld a,(.i)
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld b,(hl)               ; B: the room
+        inc hl
+        ld c,(hl)               ; C: the next
+        ld hl,{&gate_of}
+        ld e,b
+        add hl,de
+        ld a,(hl)
+        ld hl,{&gate_of}
+        ld e,c
+        add hl,de
+        or (hl)
+        jr nz,.no               ; (a gate's door: not that one)
+        ld a,c
+        sub b
+        ld c,1
+        cp 255
+        jr z,.dw
+        inc c
+        cp 1
+        jr z,.dw
+        inc c
+        cp 256 - {N}
+        jr z,.dw
+        inc c
+        .dw:
+        ld a,b
+        ld (.r),a
+        ld a,c
+        ld (.w),a
+        ld hl,{&dist}
+        ld e,b
+        add hl,de
+        ld a,(hl)
+        add a,{DETOUR}
+        ld (.lim),a
+        xor a
+        call .door              ; (shut)
+        call .srch
+        ld a,(.r)
+        ld e,a
+        ld d,0
+        ld hl,{&dist}
+        add hl,de
+        ld a,(.lim)
+        cp (hl)
+        jr c,.undo              ; (cut off, or the way round too long)
+        ld hl,(.p)              ; (kept: its two sides)
+        ld a,(.r)
+        ld (hl),a
+        inc hl
+        ld a,(.w)
+        ld (hl),a
+        inc hl
+        ld (.p),hl
+        ld hl,.n
+        inc (hl)
+        ld a,{GAP}
+        jr .step
+        .undo:
+        ld a,1
+        call .door
+        call .srch
+        .no:
+        ld a,1
+        .step:
+        ld hl,.i
+        add a,(hl)
+        ld (hl),a
+        jp .lp
+        .done:
+        ld hl,{&cave}           ; (all open again; each one's far side)
+        ld b,{CAVES}
+        .rl:
+        ld a,(hl)
+        cp 255
+        jr z,.srch
+        push bc
+        ld (.r),a
+        inc hl
+        ld a,(hl)
+        ld (.w),a
+        inc hl
+        push hl
+        ld a,1
+        call .door
+        pop hl
+        pop bc
+        djnz .rl
+        .srch:
+        ld a,({&lair})
+        ld (a_search_f),a
+        jp p_search
+        .door:
+        ld (a_set_door_on),a
+        ld a,(.r)
+        ld (a_set_door_r),a
+        ld a,(.w)
+        ld (a_set_door_w),a
+        jp p_set_door
+        .n:
+        db 0
+        .i:
+        db 0
+        .r:
+        db 0
+        .w:
+        db 0
+        .lim:
+        db 0
+        .p:
+        dw 0
+
+# room r being built: in the escape, the passages caved in shut (again:
+# the rooms, the thread and the way out know them so; none of them the
+# Minotaur's room, the first built) and rubble in their doorways on
+# either side (piled to the back wall's lintel, two high over the
+# front's): cave[]'s pairs (the far side's door the
+# opposite, ((w - 1) ^ 1) + 1, worked out here)
+proc rubble(r: u8) bank 0:
+    # (in assembly: bank 0 full; .t each door's pile: x, y, its height)
+    asm:
+        ld a,({&escaping})
+        or a
+        ret z
+        ld a,{r}                ; (a slab cracked: rooms but his and the entrance's; the courtyard is never built here)
+        ld c,a
+        ld a,({&lair})
+        cp c
+        jr z,.k9
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.k9
+        add a,a                 ; (h = 37 r ^ base: none if h & 3 is 0; k = h >> 2 & 3)
+        add a,a
+        ld d,a
+        add a,a
+        add a,a
+        add a,a
+        add a,d
+        add a,c
+        ld hl,{&base}
+        xor (hl)
+        ld e,a
+        and 3
+        jr z,.k9
+        ld a,e
+        rrca
+        rrca
+        and 3
+        ld e,a
+        ld d,0
+        ld hl,.kt
+        add hl,de
+        ld e,(hl)               ; (its cell in the room being built: x + 7 y)
+        ld hl,zi_rbuf
+        add hl,de
+        ld a,(hl)
+        cp {SLAB}               ; (a slab there: nothing on it)
+        jr nz,.k9
+        ld (hl),{CRACKED}
+        .k9:
+        ld hl,{&cave}
+        ld b,{CAVES}
+        .lp:
+        ld a,(hl)
+        cp 255
+        ret z
+        inc hl
+        ld d,(hl)               ; D: the door
+        inc hl
+        push bc
+        push hl
+        ld c,a                  ; C: its room
+        ld (a_set_door_r),a
+        ld a,d
+        ld (a_set_door_w),a
+        xor a
+        ld (a_set_door_on),a
+        push bc
+        push de
+        call p_set_door
+        pop de
+        pop bc
+        ld a,{r}
+        cp c
+        jr z,.pl
+        ld a,c                  ; (the far side: the room beyond)
+        ld (a_beside_r),a
+        ld a,d
+        ld (a_beside_d),a
+        push de
+        call p_beside
+        pop de
+        ld c,a
+        ld a,{r}
+        cp c
+        jr nz,.nx
+        ld a,d
+        dec a
+        xor 1
+        inc a
+        ld d,a
+        .pl:
+        ld a,d
+        dec a
+        ld e,a
+        add a,a
+        add a,e
+        ld e,a
+        ld d,0
+        ld hl,.t
+        add hl,de
+        ld a,(hl)
+        ld (.px),a
+        inc hl
+        ld a,(hl)
+        ld (.py),a
+        inc hl
+        ld b,(hl)               ; (its height: rubble on each layer)
+        ld c,0
+        .pz:
+        push bc
+        ld d,{RUBBLE}
+        call .put
+        pop bc
+        inc c
+        djnz .pz
+        .nx:
+        pop hl
+        pop bc
+        djnz .lp
+        ret
+        .put:                   ; block D set at (.px, .py, C)
+        ld a,(.py)
+        ld b,a
+        ld a,(.px)
+        jp zi_set
+        .t:
+        db 0,3,3,6,3,2,3,0,3,3,6,2
+        .kt:
+        db 23,25,17,31          ; (west, east, north, south of the middle)
+        .px:
+        db 0
+        .py:
+        db 0
+
+# the floor giving way (mynos-4zav.76): in the escape, a slab of room r's
+# cross cracked (CRACKED), beside its middle (west, east, north or south:
+# the seed's and the room's, no random number drawn), in three rooms of
+# four, not his chamber nor the entrance's; stood on CRACK_T steps in one
+# place it gives way (crack): a pit. The thread, laid on whole slabs only,
+# breaks there
+const CRACK_T = 12                          # (steps: a walk across takes some 5)
+var cr_at: u8                               # the cell stood on (x + 16 y; 0, a wall corner: none), its steps
+var cr_t: u8
+
+# in the escape, Theseus on the ground over a cracked slab (msg_tick's,
+# each frame before step): CRACK_T steps in one place, it gives way (the
+# pit: step's fall at once); another cracked slab, the count from nothing
+proc crack() bank 0:
+    # (in assembly: bank 0 full; .x, .y his cell)
+    asm:
+        ld a,({&escaping})
+        or a
+        ret z
+        ld a,(f_Hero_wz)
+        or a
+        ret nz
+        ld a,(f_Hero_wy)
+        add a,7
+        and 0xF0
+        ld (.c),a               ; (his cell: x + 16 y)
+        rrca
+        rrca
+        rrca
+        rrca
+        ld (.y),a
+        ld b,a
+        ld a,(f_Hero_wx)
+        add a,7
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld (.x),a
+        ld c,0
+        call zi_cellat
+        cp {CRACKED}
+        ret nz
+        ld a,(.x)
+        ld hl,.c
+        or (hl)
+        ld hl,{&cr_at}
+        cp (hl)
+        jr z,.s
+        ld (hl),a
+        xor a
+        ld ({&cr_t}),a
+        .s:
+        ld hl,{&cr_t}
+        inc (hl)
+        ld a,(hl)
+        cp {CRACK_T}
+        ret nz
+        ld a,(.y)               ; (it gives way: no block there, the cell drawn again)
+        ld b,a
+        ld a,(.x)
+        ld c,0
+        ld d,0
+        push bc
+        push af
+        call zi_set
+        pop af
+        pop bc
+        ld d,4
+        jp zi_refresh
+        .x:
+        db 0
+        .y:
+        db 0
+        .c:
+        db 0
+
 # door w of room r walled (its bit cleared), or open: the bit, EAST of
 # the room west of it or SOUTH of the room north of it
 proc set_door(r: u8, w: u8, on: bool) bank 0:
@@ -1316,10 +2016,39 @@ proc place_lever(k: u8, i: u8) -> bool bank 0:
 # the first room from a on that is neither the entrance, his chamber, a
 # lever's, a gate's, nor a fresco's
 proc plain(a: u8) -> u8 bank 0:
-    while true:
-        a = a & 127
-        if a != ENTRANCE and a != lair and gate_of[a] == 0 and not has_fresco(a): return a
-        a += 1
+    # (a, or the next room on, & 127: not the entrance, his chamber, a
+    # gate's or lever's, a fresco's. In assembly: bank 0 full)
+    asm:
+        ld a,{a}
+        .l:
+        and 127
+        ld c,a
+        cp {ENTRANCE}
+        jr z,.n
+        ld hl,{&lair}
+        cp (hl)
+        jr z,.n
+        ld e,a
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        ld a,(hl)
+        or a
+        jr nz,.n
+        ld a,c
+        ld (a_has_fresco_r),a
+        push bc
+        call p_has_fresco
+        pop bc
+        or a
+        jr nz,.n
+        ld a,c
+        ret
+        .n:
+        ld a,c
+        inc a
+        jr .l
+    return 0
 
 # md[] kept: room m chosen
 # the room farthest from all chosen so far, a plain one (no gate, lever,
@@ -1745,8 +2474,21 @@ proc nearest(m: u8) bank 0:
 
 # room r has the fresco
 proc has_fresco(r: u8) -> bool bank 0:
-    for k in 0 .. FRESCOES:
-        if fresco_room[k] == r: return true
+    # (r among fresco_room[]: in assembly, bank 0 full)
+    asm:
+        ld a,{r}
+        ld hl,{&fresco_room}
+        ld b,{FRESCOES}
+        .l:
+        cp (hl)
+        jr z,.y
+        inc hl
+        djnz .l
+        xor a
+        ret
+        .y:
+        ld a,1
+        ret
     return false
 
 # rooms r and m apart: across, and down
@@ -2127,10 +2869,21 @@ proc way(r: u8) -> u8 bank 0:
 # room r's furnishings, from the seed and its number (put: in the palace;
 # else only top_x, top_y, top_z: its first larnax free on top, 255 none)
 proc furnish(r: u8, put: bool) bank 0:
-    top_x = 255
-    jar_x = 255
-    alt_x = 255
-    bones = false
+    # (top_x, jar_x, alt_x none; no bones; nothing marked yet: shade,
+    # near, clear, solid. In assembly: bank 0 full)
+    asm:
+        ld a,255
+        ld ({&top_x}),a
+        ld ({&jar_x}),a
+        ld ({&alt_x}),a
+        xor a
+        ld ({&bones}),a
+        ld h,a
+        ld l,a
+        ld ({&shade}),hl
+        ld ({&near}),hl
+        ld ({&clear}),hl
+        ld ({&solid}),hl
     # the rooms of one thing (in assembly: bank 0 full): his chamber, the
     # coins' labyrinth carved on its back walls; the entrance, nothing; the
     # storeroom, its four jars along the north wall either side of its
@@ -2245,7 +2998,24 @@ proc furnish(r: u8, put: bool) bank 0:
         .dz:
         db 2,2,0,{DANCE_T}, 4,2,0,{DANCE_T}+1, 2,4,0,{DANCE_T}+2, 4,4,0,{DANCE_T}+3, 255
         .fx:
-    seed(base + u16(r) * 251)
+    # (seed(base + 251 r): 256 r - 5 r. In assembly: bank 0 full)
+    asm:
+        ld a,{r}
+        ld e,a
+        ld d,0
+        ld h,d
+        ld l,e
+        add hl,hl
+        add hl,hl
+        add hl,de
+        ex de,hl
+        ld h,a
+        ld l,0
+        or a
+        sbc hl,de
+        ld de,({&base})
+        add hl,de
+        call zt_seed
     # (the floor kept clear before a lever (1, 4), a gate's sign (2, 1) or
     # (1, 2): mynos-4zav.25)
     let g: u8 = gate_of[r]
@@ -2264,10 +3034,6 @@ proc furnish(r: u8, put: bool) bank 0:
                 palace.set(4 + k, 0, 1, FRESCO + 3 + k)
     # columns: none, one or two (first: what is behind them kept empty;
     # none before the middle, the scroll's place, nor before a lever)
-    shade = 0
-    near = 0
-    clear = 0
-    solid = 0
     let n: u8 = rand(4)
     if n == 3: n = 1
     let keep: u16 = 0x400
@@ -2289,8 +3055,29 @@ proc furnish(r: u8, put: bool) bank 0:
         let c: u8 = free(shade | near)
         if c != 255:
             marks(c, 42)
-            alt_x = QUART[c & 3]
-            alt_y = QUART[c >> 2]
+            asm(a = c):
+                call .q
+                ld ({&alt_x}),a
+                ld a,b
+                ld ({&alt_y}),a
+                jr .qe
+                .q:                 ; (QUART[A & 3] in A, QUART[A >> 2] in B)
+                ld c,a
+                rrca
+                rrca
+                and 3
+                call .qi
+                ld b,a
+                ld a,c
+                and 3
+                .qi:
+                ld e,a
+                ld d,0
+                ld hl,{&QUART}
+                add hl,de
+                ld a,(hl)
+                ret
+                .qe:
             if put: palace.set(alt_x, alt_y, 0, ALTAR)
     # larnakes, up to three, some stacked (none right behind another, nor
     # right before one: its labrys in sight); the first, the labrys's, never
@@ -2352,9 +3139,29 @@ proc furnish(r: u8, put: bool) bank 0:
         if c != 255 and put: qset(c, 0, LAMP)
     # the coins' labyrinth carved in a back wall
     if put and not fr:
-        if r % 5 == 2: palace.set(5, 0, 1, MAZE)
-        elif r % 5 == 4: palace.set(0, 5, 1, MAZE)
+        # (r % 5 == 2: the north wall's, (5, 0); 4: the west's, (0, 5). In
+        # assembly: bank 0 full)
+        asm:
+            ld a,{r}
+            .m5:
+            sub 5
+            jr nc,.m5
+            add a,5
+            ld bc,0x0001        ; (B: y 0, C: z 1)
+            ld e,5              ; (x 5)
+            cp 2
+            jr z,.mz
+            cp 4
+            jr nz,.mx
+            ld bc,0x0501
+            ld e,0
+            .mz:
+            ld a,e
+            ld d,{MAZE}
+            call zi_set
+            .mx:
     # (the random numbers random again: the stones, the remarks)
+    rubble(r)                               # (escaping, its own test: passages fallen in, a slab cracked, mynos-4zav.76; here, bank 0's, no trampoline)
     seed(ticks)
 
 # the masks a thing put at cell c changes, by k's bits: from the cells

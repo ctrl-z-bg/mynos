@@ -129,18 +129,19 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# (the escape at 201: the stone poked after it, 206)
+# (the escape at 234, the labyrinth's caves sought as it is made: the
+# stone poked after it, 240)
 # frames: 781
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 206:g_st_x:50
-# poke: 206:g_st_y:50
-# poke: 206:g_st_z:8
-# poke: 206:g_st_on:1
-# poke: 206:rv_seed:1
-# poke: 206:rv_seed+1:1
+# poke: 240:g_st_x:50
+# poke: 240:g_st_y:50
+# poke: 240:g_st_z:8
+# poke: 240:g_st_on:1
+# poke: 240:rv_seed:1
+# poke: 240:rv_seed+1:1
 # input: 60:SPACE 66: 281:RIGHT 721:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
@@ -174,6 +175,36 @@
 # poke: 268:g_st_on:1
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+8 7
+# scenario: caved
+# The escape (poked: seed 1782's labyrinth, begun in room 95): its west
+# door, the third of the way in, caved in (mynos-4zav.76, the owner's:
+# where the labyrinth has a way round already, here 4 rooms longer),
+# rubble in its doorway up to the lintel (layers 0 to 2); a slab south of
+# the room's middle cracked (CRACKED, 35: the seed's and the room's)
+# frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:95
+# input: 60:SPACE 66:
+# expect peek: g_cave 95
+# expect peek: g_cave+1 1
+# expect peek: zi_rbuf+21 7
+# expect peek: zi_rbuf+70 7
+# expect peek: zi_rbuf+119 7
+# expect peek: zi_rbuf+31 35
+# scenario: crackfall
+# The same, Theseus put on the cracked slab (300): CRACK_T steps there, it
+# gives way (no block: a pit), he falls into it
+# frames: 340
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:95
+# poke: 300:f_Hero_wy:66
+# input: 60:SPACE 66:
+# expect peek: zi_rbuf+31 0
+# expect peek: g_dying 140
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
@@ -196,7 +227,7 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:15
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 35
+# expect peek: zi_rbuf+102 36
 # expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
@@ -1578,11 +1609,47 @@ proc thread_laid(r: u8, side: u8) bank 4:
 # the thread from the room's middle to door d (1 west, 2 east, 3 north,
 # 4 south): the three cells between
 proc thread_to(d: u8) bank 4:
-    for i in 0 .. 3:
-        if d == 1: thread_cell(i, 3, THREAD_X)
-        elif d == 2: thread_cell(6 - i, 3, THREAD_X)
-        elif d == 3: thread_cell(3, i, THREAD_Y)
-        else: thread_cell(3, 6 - i, THREAD_Y)
+    # (i 0, 1, 2: west (i, 3), east (6 - i, 3), north (3, i), south (3,
+    # 6 - i); in assembly: bank 4 full)
+    asm:
+        ld b,0
+        .l:
+        push bc
+        ld c,b
+        ld a,{d}
+        cp 3
+        jr c,.h
+        ld d,{THREAD_Y}
+        cp 4
+        ld a,c
+        jr nz,.y1
+        ld a,6
+        sub c
+        .y1:
+        ld (a_thread_cell_y),a
+        ld a,3
+        ld (a_thread_cell_x),a
+        jr .c
+        .h:
+        ld d,{THREAD_X}
+        cp 2
+        ld a,c
+        jr nz,.x1
+        ld a,6
+        sub c
+        .x1:
+        ld (a_thread_cell_x),a
+        ld a,3
+        ld (a_thread_cell_y),a
+        .c:
+        ld a,d
+        ld (a_thread_cell_b),a
+        call p_thread_cell
+        pop bc
+        inc b
+        ld a,b
+        cp 3
+        jr c,.l
 
 # the Minotaur heard (mynos-4zav.19): the heartbeat in the labyrinth's
 # music (its deep bass, channel C) louder as the thread runs out
@@ -1726,6 +1793,7 @@ proc reveal(n: u8) bank 0:
 
 # a letter more each step; then its while; then gone
 proc msg_tick() bank 0:
+    crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
     if msg == 0: return
     if m_shown == 0: msg_find()             # (set_msg's: its place found here, bank 0)
     if m_shown < m_len:

@@ -153,12 +153,17 @@ def main():
     elif old2 in s: head_at = old2
     elif head in s: head_at = head
     else: head_at = None
-    j = s.index('block fresco_tl face ashlar left')
+    crack = "; the escape's cracked slab (art/cracked.py)\n"   # (after the shell and the altar, kept)
+    j = s.index(crack) if crack in s else s.index('block fresco_tl face ashlar left')
     if head_at: s = s[:s.index(head_at)] + head + shell + s[j:]
     else: s = s[:j] + head + shell + s[j:]
     tail = "; the storeroom's seals, on the north wall above its jars (art/stores.py)\n"
-    if tail in s: s = s[:s.index(tail)]
-    s = s.rstrip('\n') + '\n\n' + tail + seals
+    rest = ''                               # (a section after the seals, another script's: kept after them)
+    if tail in s:
+        i = s.index(tail); k = s.find('\n; ', i + 1)
+        if k >= 0: rest = s[k + 1:]
+        s = s[:i]
+    s = s.rstrip('\n') + '\n\n' + tail + seals + ('\n' + rest if rest else '')
     open(p, 'w').write(s)
     p = os.path.join(kn, 'objects.txt'); s = open(p).read()
     obj = "; a scribe's clay tablet on the floor (art/stores.py)\nobject tablet foot 8\n" + '\n'.join(TABLET) + '\n'
