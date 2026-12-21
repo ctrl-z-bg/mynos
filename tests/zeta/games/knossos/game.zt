@@ -519,15 +519,53 @@ proc doorway(x: u8, y: u8) bank 4:
 # now (side: escaping, the room he left by it is further from the exit);
 # not over a pit, the spikes or a block
 proc thread_laid(r: u8, side: u8) bank 4:
-    let d: u8 = came[r]
-    if d != 0:
-        thread_to(d)
-        let e: u8 = d
-        if side != 0 and side != d:
-            thread_to(side)
-            e = side
-        # in the middle: on, or turning from one door to the other
-        if bare(3, 3): palace.set(3, 3, 0, MIDDLE[4 * (d - 1) + e - 1])
+    # (d = came[r]: none, no thread; to door d, and to side if another (e);
+    # in the middle, a slab there, on or turning, MIDDLE[4 (d - 1) + e - 1],
+    # written straight into the room being built: zi_rbuf + 3 + 7 3. In
+    # assembly: bank 4 full)
+    asm:
+        ld a,{r}
+        ld e,a
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld a,(hl)
+        or a
+        ret z
+        ld (.d),a
+        ld (a_thread_to_d),a
+        call p_thread_to
+        ld a,(.d)
+        ld c,a
+        ld a,{side}
+        or a
+        jr z,.m
+        cp c
+        jr z,.m
+        ld (a_thread_to_d),a
+        push af
+        call p_thread_to
+        pop af
+        ld c,a
+        .m:
+        ld a,(zi_rbuf + 24)
+        cp {SLAB}
+        ret nz
+        ld a,(.d)
+        dec a
+        add a,a
+        add a,a
+        add a,c
+        dec a
+        ld e,a
+        ld d,0
+        ld hl,{&MIDDLE}
+        add hl,de
+        ld a,(hl)
+        ld (zi_rbuf + 24),a
+        ret
+        .d:
+        db 0
 
 # the thread from the room's middle to door d (1 west, 2 east, 3 north,
 # 4 south): the three cells between
@@ -631,6 +669,21 @@ proc call() bank 4:
 # lay it on: thread_cell left it out), drawn over them (objects 0 and 2,
 # drawn before Theseus's 4 where they meet: he is over the thread;
 # the rooms' pits and spikes on its way are next to the middle, two at most)
+# Athena's spear in flight (msg_tick's, each frame: object 7, hidden as each
+# room is entered), as rubble found it (labyrinth.zt): the picture after
+# spear_sw, sp_k (255 none: a picture's name only a place's here), its
+# place, its step (sp_dx, sp_dy) and its frames flown (sp_f)
+const MID = 56                              # (the middle of a room, x and y: where her spear's flight begins)
+const SP_F = 16                             # (its frames: from the middle to a slab before her door, 2 a frame)
+var sp_k: u8 = 255
+var sp_x: u8
+var sp_y: u8
+var sp_dx: u8
+var sp_dy: u8
+var sp_f: u8
+proc spear_put() bank 0:
+    palace.place(7, spear_sw + sp_k, sp_x, sp_y, SPEAR_Z)
+
 proc thread_over(r: u8, side: u8) bank 4:
     let d: u8 = came[r]
     if d == 0: return
@@ -656,8 +709,26 @@ proc over_to(d: u8, k: u8) -> u8 bank 4:
 # a pit or spikes of the room's own at (x, y) (as built: palace.cell
 # reads the room being built)
 proc hazard(x: u8, y: u8) -> bool bank 4:
-    let b: u8 = palace.cell(x, y, 0)
-    return b == 0 or b == SPIKES
+    # (none there, the spikes, or a cracked slab: the thread over it too,
+    # the owner's. In assembly: bank 4 full)
+    asm:
+        ld a,{y}
+        ld b,a
+        ld a,{x}
+        ld c,0
+        call zi_cellat
+        or a
+        jr z,.t
+        cp {SPIKES}
+        jr z,.t
+        cp {CRACKED}
+        jr z,.t
+        xor a
+        ret
+        .t:
+        ld a,1
+        ret
+    return false
 
 proc thread_cell(x: u8, y: u8, b: u8) bank 4:
     if bare(x, y): palace.set(x, y, 0, b)
@@ -666,7 +737,30 @@ proc thread_cell(x: u8, y: u8, b: u8) bank 4:
 # there (a pit, the spikes, a block). Walls aside: the thread runs between
 # doors
 proc bare(x: u8, y: u8) -> bool bank 4:
-    return palace.cell(x, y, 0) == SLAB
+    # (read in the room being built, zi_rbuf, x + 7 y: palace.cell reads
+    # the room shown, none yet when the escape begins at once: the Escape
+    # Trial's, the cheat's. In assembly)
+    asm:
+        ld a,{y}
+        ld b,a
+        add a,a
+        add a,a
+        add a,a
+        sub b
+        ld c,a
+        ld a,{x}
+        add a,c
+        ld e,a
+        ld d,0
+        ld hl,zi_rbuf
+        add hl,de
+        ld a,(hl)
+        cp {SLAB}
+        ld a,1
+        ret z
+        xor a
+        ret
+    return false
 
 # messages (mynos-4zav.21): what Theseus finds, bottom right, only in the
 # corner the rooms never draw on (knossos/messages.zt, made by
@@ -717,18 +811,80 @@ proc reveal(n: u8) bank 0:
 # a letter more each step; then its while; then gone
 proc msg_tick() bank 0:
     crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
-    if msg == 0: return
-    if m_shown == 0: msg_find()             # (set_msg's: its place found here, bank 0)
-    if m_shown < m_len:
-        # two letters a frame (the owner's: quicker to appear)
-        for i in 0 .. 2:
-            if m_shown < m_len:
-                reveal_at(m_shown)
-                m_shown += 1
-        msg_end = ticks + MSG_T
-    elif ticks - msg_end < 1000:
-        msg = 0
-        msg_clear()
+    # (Athena's spear, her way found (sp_k not 255: rubble's): flying from
+    # the middle of the room to her door, high, 2 a frame, SP_F frames, and
+    # again: seen moving, as a still one is not, thin among the floor's and
+    # the walls' lines. In assembly: bank 0 full)
+    asm:
+        ld a,({&sp_k})
+        inc a
+        jr z,.ns
+        ld hl,{&sp_f}
+        inc (hl)
+        ld a,(hl)
+        cp {SP_F}
+        jr c,.mv
+        ld (hl),0
+        ld a,{MID}
+        ld ({&sp_x}),a
+        ld ({&sp_y}),a
+        .mv:
+        ld hl,{&sp_x}
+        ld a,({&sp_dx})
+        add a,(hl)
+        ld (hl),a
+        ld hl,{&sp_y}
+        ld a,({&sp_dy})
+        add a,(hl)
+        ld (hl),a
+        call p_spear_put
+        .ns:
+    # (a message: its place found first (set_msg's, msg_find); its letters
+    # still dark, two revealed a frame (the owner's: quicker to appear),
+    # its time from then (msg_end, MSG_T on); all shown, its time past
+    # (ticks - msg_end under 1000), gone. In assembly: bank 0 full)
+    asm:
+        ld a,({&msg})
+        or a
+        ret z
+        ld a,({&m_shown})
+        or a
+        call z,p_msg_find
+        ld a,({&m_len})
+        ld c,a
+        ld a,({&m_shown})
+        cp c
+        jr nc,.e
+        ld b,2
+        .r:
+        ld a,({&m_shown})
+        cp c
+        jr nc,.t
+        ld (a_reveal_at_n),a
+        push bc
+        call p_reveal_at
+        pop bc
+        ld hl,{&m_shown}
+        inc (hl)
+        djnz .r
+        .t:
+        ld hl,(sys_frame)
+        ld de,{MSG_T}
+        add hl,de
+        ld ({&msg_end}),hl
+        ret
+        .e:
+        ld hl,(sys_frame)
+        ld de,({&msg_end})
+        or a
+        sbc hl,de
+        ld de,1000
+        or a
+        sbc hl,de
+        ret nc
+        xor a
+        ld ({&msg}),a
+        jp p_msg_clear
 
 # the scrolls found (mynos-4zav.23), bottom left (the corner the rooms
 # never draw on: columns 0-7, rows 18-23), two by two: the fist's pair
@@ -991,18 +1147,56 @@ proc bones_m() -> u8 bank 0:
 # the tablet, its seal, till the honey is found; the honey till the shell
 # is threaded (top right, a row under the crown); the sword, under them
 proc seal_hud() bank 0:
-    let st: u8 = 0
-    if has_torch:                           # (Hecate's torch: its glyph over the honey's, the honey hers now)
-        torch_t.load()
-        st = seals.honey
-    elif has_honey:
-        if not threaded: st = seals.honey
-    elif has_tablet: st = seals.s0 + honey_k
-    # (a row clear under the crown, the owner's: rows 6 and 8, a row
-    # clear between them too)
-    if st != 0: tile 31, 6, st
-    else: text 31, 6, " "
-    if duel_sword: tile 31, 8, seals.sword       # (a row clear under the tablet: the owner's)
+    if has_torch: torch_t.load()            # (Hecate's torch: its glyph over the honey's, the honey hers now)
+    let s0: u8 = seals.s0                   # (the seals' glyphs: s0 to s3, honey, sword, in that order)
+    # (its glyph, the torch's; else the honey's, not yet threaded; else
+    # the tablet's; else none. A row clear under the crown, the owner's:
+    # rows 6 and 8, a row clear between them too; the sword's at 8, a row
+    # clear under the tablet: the owner's. In assembly: bank 0 full)
+    asm:
+        ld a,({s0})
+        add a,4                 ; (the honey's)
+        ld b,a
+        ld a,({&has_torch})
+        or a
+        jr nz,.p
+        ld a,({&has_honey})
+        or a
+        jr z,.t
+        ld a,({&threaded})
+        or a
+        jr z,.p
+        jr .n
+        .t:
+        ld a,({&has_tablet})
+        or a
+        jr z,.n
+        ld a,({&honey_k})
+        ld hl,{&s0}
+        add a,(hl)
+        ld b,a
+        jr .p
+        .n:
+        ld b,32                 ; (a space)
+        .p:
+        ld c,6
+        call .put
+        ld a,({&duel_sword})
+        or a
+        ret z
+        ld a,({s0})
+        add a,5                 ; (the sword's)
+        ld b,a
+        ld c,8
+        .put:
+        push bc
+        ld e,31
+        di
+        call rt_txt_at
+        pop af                  ; (A: the glyph, B's)
+        call rt_txt_putc
+        ei
+        ret
 
 proc air_hud() bank 0:
     color white on black
@@ -1028,7 +1222,7 @@ proc new_game() bank 0:
         .zl:
         dw {&axes},{&escaping},{&short},{&has_idol},{&has_crown},{&has_ring},{&has_tablet},{&has_honey}
         dw {&threaded},{&has_torch},{&duel_sword},{&ring_set},{&cap_freed},{&cap_freed}+1,{&cap_home},{&life_due}
-        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},0
+        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},{&ath_on},0
         .zd:
     asm:
         ld hl,(sys_frame)       ; (the game's time from now)
@@ -1059,9 +1253,10 @@ proc new_game() bank 0:
 
 # room r's light: its disc's radius; the room drawn in its colours
 # (zi_attr: black for a dark one); the light's tables (light)
+var esc_dark: bool = false                  # the escape's rooms dark too (the Escape Trial's D: the owner's, to see what it adds; Knossos: lit)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and not escaping and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
+    if not has_torch and (not escaping or esc_dark) and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
         let de: u8 = dist[ENTRANCE]
         # (the owner's: the dark coming in gradually: the first dark rooms
         # 8 across, near the lair 3; it was 6 at once after the lit ones;
@@ -1478,8 +1673,7 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         msg = 0
         msg_clear()
     palace.clear(0)
-    for yy in 0 .. 7:
-        for xx in 0 .. 7: palace.set(xx, yy, 0, SLAB)
+    # (its floor's slabs: below, with the veils)
     # its four sides veils of water, three blocks high, always (the
     # owner's: no walls in the pool, no doors: he swims; flat, seen
     # through: the north and south sides their left face, the west and
@@ -1487,22 +1681,152 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
     # behind it takes him there (swim)
     # (each a thin plane through the middle of its cells, the owner's: one
     # outline, the corners two half planes)
-    for zz in 0 .. 3:
-        for i in 1 .. 6:
-            palace.set(i, 0, zz, VEIL_X)
-            palace.set(i, 6, zz, VEIL_X)
-            palace.set(0, i, zz, VEIL_Y)
-            palace.set(6, i, zz, VEIL_Y)
-        palace.set(0, 0, zz, VEIL_NW)
-        palace.set(6, 0, zz, VEIL_NE)
-        palace.set(0, 6, zz, VEIL_SW)
-        palace.set(6, 6, zz, VEIL_SE)
-    seed(base + u16(s) * 97)
-    for k in 0 .. 2 + rand(2):
-        let c: u8 = rand(16)
-        let h: u8 = 2 + rand(2)             # (one block: its capital alone, lying on the floor)
-        for zz in 0 .. h: palace.set(QUART[c & 3], QUART[c >> 2], zz, SHAFT if zz > 0 else COLUMN)
-        palace.set(QUART[c & 3], QUART[c >> 2], h - 1, CAPITAL)
+    # (the floor's slabs; on layers 0 to 2 the veils, x 1 to 5 at y 0 and 6,
+    # y 1 to 5 at x 0 and 6, the corners: straight into the room being
+    # built, zi_rbuf, x + 7 y + 49 z, as palace.set does. In assembly: bank
+    # 0 full)
+    asm:
+        ld hl,zi_rbuf
+        ld b,49
+        .s:
+        ld (hl),{SLAB}
+        inc hl
+        djnz .s
+        ld hl,zi_rbuf
+        ld c,3
+        .z:
+        push hl
+        inc hl
+        ld b,5
+        ld a,{VEIL_X}
+        call .row
+        pop hl
+        push hl
+        ld de,43
+        add hl,de
+        ld b,5
+        call .row
+        pop hl
+        push hl
+        ld de,7
+        add hl,de
+        ld b,5
+        ld a,{VEIL_Y}
+        call .col
+        pop hl
+        push hl
+        ld de,13
+        add hl,de
+        ld b,5
+        call .col
+        pop hl
+        ld (hl),{VEIL_NW}
+        push hl
+        ld de,6
+        add hl,de
+        ld (hl),{VEIL_NE}
+        ld e,36
+        add hl,de
+        ld (hl),{VEIL_SW}
+        ld e,6
+        add hl,de
+        ld (hl),{VEIL_SE}
+        pop hl
+        ld de,49
+        add hl,de
+        dec c
+        jr nz,.z
+        jr .e
+        .row:
+        ld (hl),a
+        inc hl
+        djnz .row
+        ret
+        .col:
+        ld de,7
+        .c0:
+        ld (hl),a
+        add hl,de
+        djnz .c0
+        ret
+        .e:
+    # (seed(base + 97 s); 2 + rand(2) columns, each at QUART[c & 3],
+    # QUART[c >> 2], c rand(16), 2 + rand(2) high: its foot, a shaft if 3,
+    # its capital on top; straight into the room being built, zi_rbuf, x
+    # + 7 y + 49 z. In assembly: bank 0 full; the same draws in the same
+    # order)
+    asm:
+        ld a,{s}
+        ld l,a
+        ld h,0
+        ld d,h
+        ld e,l
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        push hl
+        add hl,hl
+        pop bc
+        add hl,bc
+        add hl,de
+        ld de,({&base})
+        add hl,de
+        call zt_seed
+        call rt_rand
+        and 1
+        add a,2
+        ld b,a
+        .k:
+        push bc
+        call rt_rand
+        and 15
+        ld c,a
+        and 3
+        call .q
+        ld e,a
+        ld a,c
+        rrca
+        rrca
+        and 3
+        call .q
+        ld d,a
+        add a,a
+        add a,a
+        add a,a
+        sub d
+        add a,e
+        ld e,a
+        ld d,0
+        ld hl,zi_rbuf
+        add hl,de
+        push hl
+        call rt_rand
+        and 1
+        pop hl
+        ld (hl),{COLUMN}
+        ld de,49
+        add hl,de
+        or a
+        jr z,.cp
+        ld (hl),{SHAFT}
+        add hl,de
+        .cp:
+        ld (hl),{CAPITAL}
+        pop bc
+        djnz .k
+        jr .ce
+        .q:                     ; QUART[A]
+        ld hl,{&QUART}
+        add a,l
+        ld l,a
+        jr nc,.q0
+        inc h
+        .q0:
+        ld a,(hl)
+        ret
+        .ce:
     seed(ticks)
     # a diver who did not come back up (the owner's): his bones in the
     # section after the ring's, on a cell no column takes (x 3)
@@ -1611,13 +1935,52 @@ proc pose() bank 0:
     # SPACE held, he rises as long as it is (the owner's; the walker's
     # stroke starts on a press: kept going here)
     if held fire and hero.up == 0: hero.up = 1
-    bt += 1
-    if bt >= 10 or hero.up == hjump - 1:      # (a stroke begun: its first unit up taken)
-        bt = 0
-        let k: u8 = 0 if bub_z[0] == 0 else 1
-        bub_x[k] = hero.wx + 6
-        bub_y[k] = hero.wy + 6
-        bub_z[k] = hero.wz + (16 if hero.wz > 0 else 30)
+    # (every 10 loops, or a stroke begun, its first unit up taken (hero.up
+    # hjump - 1): a bubble from him, the first free of the two (bub_z 0),
+    # at his place, over his head (16 up; 30 on the floor). In assembly:
+    # bank 0 full)
+    asm:
+        ld hl,{&bt}
+        inc (hl)
+        ld a,(hl)
+        cp 10
+        jr nc,.go
+        ld a,({&hjump})
+        dec a
+        ld b,a
+        ld a,(f_Hero_up)
+        cp b
+        jr nz,.no
+        .go:
+        ld (hl),0
+        ld a,({&bub_z})
+        or a
+        ld e,0
+        jr z,.k0
+        inc e
+        .k0:
+        ld d,0
+        ld a,(f_Hero_wx)
+        add a,6
+        ld hl,{&bub_x}
+        add hl,de
+        ld (hl),a
+        ld a,(f_Hero_wy)
+        add a,6
+        ld hl,{&bub_y}
+        add hl,de
+        ld (hl),a
+        ld a,(f_Hero_wz)
+        or a
+        ld b,30
+        jr z,.z
+        ld b,16
+        .z:
+        add a,b
+        ld hl,{&bub_z}
+        add hl,de
+        ld (hl),a
+        .no:
     # (each bubble up 2 a loop, aside 1 by its height's bit 2; past the
     # roof, gone. In assembly: bank 0 full)
     asm:
@@ -1738,7 +2101,7 @@ proc taken() bank 0:                             # (bank 0: the home full)
 # words under it, and back where he stood
 # a captive home: every fourth, a life (the owner's; nine at most, the
 # HUD's one digit), Athena's words back in the room from their close-up
-proc gift():
+proc gift() bank 4:                              # (bank 4, its caller meet's: the home full)
     asm:
         ld hl,{&cap_home}
         inc (hl)
@@ -3410,7 +3773,7 @@ proc pmap(h: u8) bank 0:
 # what became of them under it, and back where he stood
 # (the owner's: the mystery when they go home, the lament when they know
 # no way back)
-screen Youth picture "knossos/youth.png" cells data 3 bank 4:
+screen Youth picture "knossos/youth.png" cells data 3 music keep bank 4:   # (keep: the escape's on, its own set below else)
     enter:
         if escaping: pass
         elif cap_m == M_LOST_Y:
@@ -3419,7 +3782,7 @@ screen Youth picture "knossos/youth.png" cells data 3 bank 4:
             music mystery_m
         closeup(cap_m)
     after 500 or fire after 25: closeup_end()
-screen Maiden picture "knossos/maiden.png" cells data 3 bank 4:
+screen Maiden picture "knossos/maiden.png" cells data 3 music keep bank 4:
     enter:
         if escaping: pass
         elif cap_m == M_LOST_M or cap_m == M_KEEP:

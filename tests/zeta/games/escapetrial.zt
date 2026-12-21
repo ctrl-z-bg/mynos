@@ -1,8 +1,9 @@
 # escapetrial.zt: Knossos's escape on its own (the owner's, 2026-12-21: to
 # try it as the Duel Trial tries the duel). Set what the way in would have
 # left (the thread laid along the shortest way in or none, Hermes's idol on
-# his altar, a light: Hecate's torch or Ariadne's crown, the captives still
-# waiting, the lives, a new labyrinth or the same again), SPACE: the escape
+# his altar, the captives still waiting, the lives, a new labyrinth or the
+# same again; the rooms dark as on the way in or not, Knossos's escape lit,
+# and a light: Hecate's torch or Ariadne's crown), SPACE: the escape
 # from the Minotaur's chamber, the palace falling; its end, whichever, back
 # here, the same set. Knossos's own code (knossos/game.zt and the rest of
 # the folder), without its duel: the Chamber never reached (chamber_in),
@@ -10,15 +11,15 @@
 #
 # scenario: trial
 # Each setting changed by its key (the thread off and on again, the idol,
-# the light twice: the crown, the captives once: 12, the lives once: 4),
-# then SPACE: the escape begun in his chamber, the thread laid from it
-# (came[] there), the crown's light, the idol's quicker feet.
+# the captives once: 12, the lives once: 4), then SPACE: the escape begun
+# in his chamber, the thread laid from it (came[] there), the idol's
+# quicker feet.
 # frames: 520
-# input: 40:T 44: 48:T 52: 56:I 60: 64:L 68: 72:L 76: 80:C 84: 88:V 92: 120:SPACE 124:
+# input: 40:T 44: 48:T 52: 56:I 60: 80:C 84: 88:V 92: 120:SPACE 124:
 # expect scene: Escape
 # expect peek: g_escaping 1
 # expect peek: g_idol_set 1
-# expect peek: g_has_crown 1
+# expect peek: g_came+127 4
 # expect peek: g_swift 4
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
@@ -31,10 +32,12 @@ controls:
     button fire = key SPACE, key 0, joy 1 a
     button k_thread = key t
     button k_idol = key i
-    button k_light = key l
     button k_caps = key c
     button k_lives = key v
     button k_new = key n
+    button k_dark = key d
+    button k_light = key l
+    button k_athena = key h
 
 # (the duel's, Knossos's duel/fight.zt: no duel here, its flags kept for
 # the code shared: Athena's teaching, the hero's sword)
@@ -62,10 +65,12 @@ proc keep_text():
 
 var t_thread: bool = true                   # the thread laid along the shortest way in
 var t_idol: bool = false                    # Hermes's idol on his altar: quicker feet
-var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
 var t_caps: u8 = 13                         # the captives still waiting (the others home)
 var t_lives: u8 = 3
 var t_same: bool = false                    # the same labyrinth again (else a new one)
+var t_dark: bool = false                    # the escape's rooms dark (Knossos's: lit)
+var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
+var t_athena: bool = false                  # Athena's help (seven captives home): her thread round the rubble
 
 # a yes or no at (28, r)
 proc yes_no(r: u8, b: bool):
@@ -76,13 +81,15 @@ proc yes_no(r: u8, b: bool):
 proc show():
     yes_no(5, t_thread)
     yes_no(7, t_idol)
-    if t_light == 0: text 22, 9, "    NONE"
-    elif t_light == 1: text 22, 9, "   TORCH"
-    else: text 22, 9, "   CROWN"
-    number 29, 11, t_caps digits 2
-    number 30, 13, t_lives digits 1
-    if t_same: text 25, 15, "  SAME"
-    else: text 25, 15, "   NEW"
+    number 29, 9, t_caps digits 2
+    number 30, 11, t_lives digits 1
+    if t_same: text 25, 13, "  SAME"
+    else: text 25, 13, "   NEW"
+    yes_no(15, t_dark)
+    if t_light == 0: text 22, 17, "    NONE"
+    elif t_light == 1: text 22, 17, "   TORCH"
+    else: text 22, 17, "   CROWN"
+    yes_no(19, t_athena)
 
 # the thread as the way in would have left it: each room of the shortest
 # way first entered by its door toward the entrance (came[]), the
@@ -105,20 +112,24 @@ scene Title:
         text 3, 1, "THE ESCAPE, AS FROM THE DUEL"
         text 1, 5, "T  THE THREAD LAID"
         text 1, 7, "I  HERMES'S IDOL SET"
-        text 1, 9, "L  A LIGHT"
-        text 1, 11, "C  CAPTIVES WAITING"
-        text 1, 13, "V  LIVES"
-        text 1, 15, "N  THE LABYRINTH"
-        text 9, 21, "SPACE: ESCAPE"
+        text 1, 9, "C  CAPTIVES WAITING"
+        text 1, 11, "V  LIVES"
+        text 1, 13, "N  THE LABYRINTH"
+        text 1, 15, "D  THE ROOMS DARK"
+        text 1, 17, "L  A LIGHT"
+        text 1, 19, "H  ATHENA'S HELP"
+        text 9, 22, "SPACE: ESCAPE"
         show()
     update:
         let c: bool = true
         if pressed k_thread: t_thread = not t_thread
         elif pressed k_idol: t_idol = not t_idol
-        elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
         elif pressed k_caps: t_caps = 13 if t_caps == 0 else t_caps - 1
         elif pressed k_lives: t_lives = 1 if t_lives == 9 else t_lives + 1
         elif pressed k_new: t_same = not t_same
+        elif pressed k_dark: t_dark = not t_dark
+        elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
+        elif pressed k_athena: t_athena = not t_athena
         else: c = false
         if c: show()
         if pressed fire:
@@ -127,6 +138,8 @@ scene Title:
             new_game()
             lives = t_lives
             idol_set = t_idol
+            esc_dark = t_dark
+            counter = t_athena
             has_torch = t_light == 1
             has_crown = t_light == 2
             # (the others home: the first of the thirteen)

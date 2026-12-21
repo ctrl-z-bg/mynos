@@ -1641,6 +1641,8 @@ proc caves() bank 0:
 proc rubble(r: u8) bank 0:
     # (in assembly: bank 0 full; .t each door's pile: x, y, its height)
     asm:
+        ld a,255                ; (no spear of Athena's flying (msg_tick's), till one found here: in the escape only)
+        ld ({&sp_k}),a
         ld a,({&escaping})
         or a
         ret z
@@ -1686,7 +1688,7 @@ proc rubble(r: u8) bank 0:
         .lp:
         ld a,(hl)
         cp 255
-        ret z
+        jr z,.sq
         inc hl
         ld d,(hl)               ; D: the door
         inc hl
@@ -1722,6 +1724,17 @@ proc rubble(r: u8) bank 0:
         xor 1
         inc a
         ld d,a
+        push de                 ; (his side of it, reached from him: the rubble's words; with Athena's help, her thread)
+        ld a,({&counter})
+        or a
+        ld a,{M_RUBBLE}
+        jr z,.ms
+        call p_athena
+        ld a,{M_ATHENA_WAY}
+        .ms:
+        ld (a_set_msg_k),a
+        call p_set_msg
+        pop de
         .pl:
         ld a,d
         dec a
@@ -1751,6 +1764,41 @@ proc rubble(r: u8) bank 0:
         pop hl
         pop bc
         djnz .lp
+        .sq:
+        ld a,({&ath_on})        ; (Athena's way found: in this room, if her door is not the thread's, her spear before it)
+        or a
+        ret z
+        ld a,{r}
+        ld e,a
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld a,(hl)
+        or a
+        ret z
+        ld c,a
+        ld hl,{&came}
+        add hl,de
+        ld a,(hl)
+        cp c
+        ret z
+        ld a,c
+        and 3                   ; (its picture: the door & 3 after spear_sw, objects.txt's order)
+        ld ({&sp_k}),a
+        ld a,c
+        dec a
+        add a,a
+        ld e,a
+        ld d,0
+        ld hl,.st
+        add hl,de
+        ld a,(hl)
+        ld ({&sp_dx}),a
+        inc hl
+        ld a,(hl)
+        ld ({&sp_dy}),a
+        ld a,{SP_F} - 1         ; (its flight from the middle at the first frame)
+        ld ({&sp_f}),a
         ret
         .put:                   ; block D set at (.px, .py, C)
         ld a,(.py)
@@ -1761,6 +1809,8 @@ proc rubble(r: u8) bank 0:
         db 0,3,3,6,3,2,3,0,3,3,6,2
         .kt:
         db 23,25,17,31          ; (west, east, north, south of the middle)
+        .st:
+        db 254,0,2,0,0,254,0,2       ; (her spear's step toward each door: x, y)
         .px:
         db 0
         .py:
@@ -1776,8 +1826,80 @@ const CRACK_T = 12                          # (steps: a walk across takes some 5
 var cr_at: u8                               # the cell stood on (x + 16 y; 0, a wall corner: none), its steps
 var cr_t: u8
 
-# in the escape, Theseus on the ground over a cracked slab (msg_tick's,
-# each frame before step): CRACK_T steps in one place, it gives way (the
+# Athena's spear (art/spear.py, objects.txt; the owner's 2026-12-21): her
+# way found at the rubble (athena), in each room built (rubble's) where her
+# door is not the thread's, her spear flying high from the middle of the
+# room toward that door (msg_tick's), again and again (object 2, hidden as each room is
+# entered; the thread over a pit's placed after: on top, if both)
+const SPEAR_Z = 40                          # (high: over the columns and the floor's things, the owner's)
+
+# Athena's help at the rubble (the owner's, 2026-12-21): her way from every
+# room, the shortest open to the entrance (md[]: each room's door toward
+# it, the caves shut; the labyrinth's scratch, free in play), the thread
+# left as it is; shown by her spear in each room where her door is not the
+# thread's (spear_in); the distances from his chamber again after (the
+# dark's; came[] the searches' queue, kept meanwhile in md[]'s low halves)
+var ath_on: bool = false                    # her way found: the arrows shown
+proc athena() bank 0:
+    # (in assembly: bank 0 full; md[r]: the thread's door in its low half
+    # meanwhile, hers in its high one)
+    asm:
+        ld hl,{&came}
+        ld de,{&md}
+        ld bc,{NR}
+        ldir
+        ld a,{ENTRANCE}
+        ld (a_search_f),a
+        call p_search
+        ld c,0
+        .l:
+        push bc
+        ld a,c
+        ld (a_way_r),a
+        call p_way
+        pop bc
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        ld b,a
+        ld e,c
+        ld d,0
+        ld hl,{&md}
+        add hl,de
+        ld a,(hl)
+        or b
+        ld (hl),a
+        inc c
+        ld a,c
+        cp {NR}
+        jr c,.l
+        ld a,({&lair})
+        ld (a_search_f),a
+        call p_search
+        ld hl,{&md}
+        ld de,{&came}
+        ld b,{NR}
+        .u:
+        ld a,(hl)
+        and 15
+        ld (de),a
+        ld a,(hl)
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld (hl),a
+        inc hl
+        inc de
+        djnz .u
+        ld a,1
+        ld ({&ath_on}),a
+        ret
+
+# in the escape (and his light there, dark: the Escape Trial's D), Theseus
+# on the ground over a cracked slab (msg_tick's, each frame before step): CRACK_T steps in one place, it gives way (the
 # pit: step's fall at once); another cracked slab, the count from nothing
 proc crack() bank 0:
     # (in assembly: bank 0 full; .x, .y his cell)
@@ -1785,6 +1907,13 @@ proc crack() bank 0:
         ld a,({&escaping})
         or a
         ret z
+        ld a,({&esc_dark})      ; (dark, the Escape Trial's D: his light as on the way in, light(1); after the frame's redraws)
+        or a
+        jr z,.nd
+        ld a,1
+        ld (a_light_k),a
+        call p_light
+        .nd:
         ld a,(f_Hero_wz)
         or a
         ret nz

@@ -107,20 +107,23 @@ def turned(r, y0, y1, rings=(), top=False):
 # the shaft in two layers, wider as it rises: its foot (4.5 to 5.5), its
 # upper part (5.5 to 6.5); a layer is 12 lines, its axis from 20 up to 8
 def shaft(rbot, rtop): return turned(lambda y: rbot + (rtop - rbot) * (20 - y) / 12, 8, 20)
+# (the owner's, 2026-12-21: three quarters as wide as they were: they hid
+# too much; the Minoan taper kept, wider as it rises)
+SLIM = 0.75
 def capital():
     # (from its foot up) the shaft's top, the lower moulding, the cushion
     # (bulging), the upper moulding; then the abacus, a square slab
     import math
     def r(y):
-        if y >= 18: return 6.5
-        if y >= 16: return 7.8
-        if y >= 11: return 7.8 + 3.2 * math.sin(math.pi * (16 - y) / 5)
-        if y >= 9: return 8.2
+        if y >= 18: return 6.5 * SLIM
+        if y >= 16: return 7.8 * SLIM
+        if y >= 11: return (7.8 + 3.2 * math.sin(math.pi * (16 - y) / 5)) * SLIM
+        if y >= 9: return 8.2 * SLIM
         return 0
     g = turned(r, 9, 20, rings=(16, 11))
     # the abacus: a square slab along the axes (a rhombus 2 across, 1 down),
     # its top face paper, its two sides ink and hatched, 3 lines thick
-    cx, cyt, hw = 15.5, 5.5, 11
+    cx, cyt, hw = 15.5, 5.5, round(11 * SLIM)
     for py in range(28):
         for px in range(32):
             dx = abs(px + .5 - cx)
@@ -416,13 +419,13 @@ print(out('ashlar', ashlar))
 print(out('slab', floor(), True))
 print(SPIKES)
 print(out('larnax', larnax))
-print(out('column', shaft(4.5, 5.5), inset=4))        # 7.8 across
-print(out('capital', capital(), inset=2))              # its abacus 11 square
+print(out('column', shaft(4.5 * SLIM, 5.5 * SLIM), inset=5))   # 5.8 across
+print(out('capital', capital(), inset=4))              # its abacus 8 square
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
 print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
-print(out('shaft', shaft(5.5, 6.5), inset=3))         # 9.2
+print(out('shaft', shaft(5.5 * SLIM, 6.5 * SLIM), inset=5))   # 6.9
 print(out('grass', grass(), True))
 print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))
