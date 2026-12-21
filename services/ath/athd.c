@@ -2264,8 +2264,11 @@ static int radio_blocked(struct ath_hw *ah)
   return 1;
 }
 
+static char env_ssid[33];                       /* (wifi.env's network, named in the scan's lines) */
+
 /* a passive scan of channels 1 to 13, DWELL_MS each: nothing sent. -2
-   if the RF kill switch blocks the radio */
+   if the RF kill switch blocks the radio. The networks said: their
+   channel, signal, security; a name only if it is the one to join */
 static int scan(struct ath_hw *ah)
 {
   int i, j, n = 0;
@@ -2323,11 +2326,11 @@ static int scan(struct ath_hw *ah)
         scans, i, 2407 + 5 * i, ch_frames[i], ch_beacons[i], ch_bad[i], nets, ch_nf[i]);
   }
   pthread_mutex_lock(&qlock);
-  for (i = 0; i < nbss; i++) {
+  for (i = 0; i < nbss; i++) {                  /* (other people's networks unnamed, no address said) */
     struct bss * x = &bsses[i];
-    say("  %-32s channel %2d, %4d dBm, %-14s %02x:%02x:%02x:%02x:%02x:%02x, %d beacons", x->ssid[0] ? x->ssid : "(hidden)",
-        x->channel, x->rssi, x->sec, x->bssid[0], x->bssid[1], x->bssid[2], x->bssid[3], x->bssid[4], x->bssid[5],
-        x->beacons);
+    int ours = x->ssid[0] && ((env_ssid[0] && !strcmp(x->ssid, env_ssid)) || (lk.ssid[0] && !strcmp(x->ssid, lk.ssid)));
+    say("  %-32s channel %2d, %4d dBm, %-14s %s%d beacons", ours ? x->ssid : x->ssid[0] ? "(another network)" : "(hidden)",
+        x->channel, x->rssi, x->sec, x->ht ? "HT, " : "", x->beacons);
     n++;
   }
   pthread_mutex_unlock(&qlock);
@@ -3008,9 +3011,8 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   if (lk.rsn && !lk.b.psk) { want("the network's WPA2 is not PSK (802.1X or SAE): not supported", err, errlen); return -1; }
   if (lk.rsn && !pass[0]) { want("the network needs a passphrase", err, errlen); return -1; }
   if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
-  say("join: \"%s\", %02x:%02x:%02x:%02x:%02x:%02x, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
-      ssid, lk.b.bssid[0], lk.b.bssid[1], lk.b.bssid[2], lk.b.bssid[3], lk.b.bssid[4], lk.b.bssid[5],
-      lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
+  say("join: \"%s\", channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
+      ssid, lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
       lk.b.bintval, lk.b.dtim_period);
   choose_ht(ah);
   if (lk.rsn) wpa_start(ssid, pass, hw.common.macaddr, lk.b.group);
@@ -3447,6 +3449,7 @@ int main(void)
   rx_filter = ATH9K_RX_FILTER_UCAST | ATH9K_RX_FILTER_BCAST | ATH9K_RX_FILTER_MCAST | ATH9K_RX_FILTER_BEACON;
   say("stage 2: TX gain table %d, RX gain table %d (the EEPROM's txrxgain %02x); a passive scan of channels 1 to 13, %d ms each",
       ar9003_hw_get_tx_gain_idx(&hw), ar9003_hw_get_rx_gain_idx(&hw), hw.eeprom.ar9300_eep.baseEepHeader.txrxgain, DWELL_MS);
+  read_env();                                   /* (the network to join, named in the first scan's lines) */
   r = ath_rx_edma_init(&hw);
   if (r == 0) r = scan(&hw);
   if (r == -1) {
