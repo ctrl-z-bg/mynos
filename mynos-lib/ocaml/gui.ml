@@ -556,6 +556,8 @@ let entries_seen : ((int * (int * int * int * int) option) option -> Display.pre
   ref (fun _ _ -> ())
 (* (a measure: the last present's call, sent and returned, Mynos.uptime) *)
 let present_called = ref (0., 0.)
+(* (a measure: a present refused, why; then its entries sent one by one) *)
+let present_fell_back : (string -> unit) ref = ref (fun _ -> ())
 let flush_entries ?show (window : Display.window) =
   !entries_hook ();
   let es = List.rev !frame_entries in
@@ -578,7 +580,8 @@ let flush_entries ?show (window : Display.window) =
   if es = [] then separately ()
   else if !present_ok then
     (try Display.present ?show window es with
-     | Ipc.Remote_error _ | Mynos.Error _ ->
+     | (Ipc.Remote_error _ | Mynos.Error _) as e ->
+       !present_fell_back (Printexc.to_string e);
        let failed = !entries_failed in
        separately ();
        (* (all applied one by one: no request 47 here) *)

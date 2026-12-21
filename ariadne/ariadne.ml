@@ -4146,6 +4146,8 @@ let () = Gui.entries_hook := (fun () -> band_marks.(3) <- Mynos.uptime (); List.
    layer_show of the video domain, on stderr with the time (ms) and the
    thread: what displayd is sent (a measure, mynos-b9xa.9) *)
 let entries_trace = Sys.getenv_opt "ARIADNE_ENTRIES" <> None
+let () = if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None || entries_trace then
+    Gui.present_fell_back := (fun why -> Mynos.log (Printf.sprintf "ariadne: a present refused (%s): its entries one by one\n" why))
 let rect_s = function Some (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h | None -> "none"
 let () =
   if entries_trace then

@@ -289,6 +289,11 @@ val present_called : (float * float) ref
     one present or one by one), when it was sent and when it returned
     ({!Mynos.uptime}). *)
 
+val present_fell_back : (string -> unit) ref
+(** A measure: called when a present is refused, with why; its entries
+    are then sent one by one (and, if they all pass, presents are not
+    used again). *)
+
 val forget_layer : Display.layer -> unit
 (** The layer's entries of this frame taken back (it is dropped). *)
 
