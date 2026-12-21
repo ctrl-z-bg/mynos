@@ -582,10 +582,15 @@ let flush_entries ?show (window : Display.window) =
     (try Display.present ?show window es with
      | (Ipc.Remote_error _ | Mynos.Error _) as e ->
        !present_fell_back (Printexc.to_string e);
-       let failed = !entries_failed in
        separately ();
-       (* (all applied one by one: no request 47 here) *)
-       if !entries_failed = failed then present_ok := false)
+       (* (a displayd without request 47: one by one from now on; one
+          that refused this present, an entry wrong against the layers as
+          they were (it checks them all first), only this one: giving up
+          presents for good made every later frame wait for each entry,
+          two scans and more, mynos-b9xa.9) *)
+       (match e with
+        | Ipc.Remote_error (_, m) when m = "unknown request" -> present_ok := false
+        | _ -> ()))
   else separately ()
 
 let present_target (window : Display.window) =
