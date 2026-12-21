@@ -37,6 +37,31 @@
 # expect peek: g_cave 21
 # expect peek: g_cave+1 4
 # expect peek: g_cave+2 53
+# scenario: backon
+# R's labyrinth (seed 259), the escape begun in room 21 (poked), on the
+# thread (it leaves by the east door, 2), Athena's help on and her door
+# there poked the thread's: back on it, her help over (the owner's,
+# 2026-12-21: her spear had gone on to Ariadne), no spear (its picture
+# would be 2: east)
+# frames: 520
+# poke: 100:g_start_escape:1
+# poke: 100:g_start_room:21
+# poke: 420:g_ath_on:1
+# poke: 420:g_md+21:2
+# input: 40:R 44: 120:SPACE 124:
+# expect peek: g_room 21
+# expect no peek: g_sp_k 2
+# scenario: offthread
+# The same, her door poked west (1), not the thread's: her spear (its
+# picture 1, spear_nw), her help on
+# frames: 520
+# poke: 100:g_start_escape:1
+# poke: 100:g_start_room:21
+# poke: 420:g_ath_on:1
+# poke: 420:g_md+21:1
+# input: 40:R 44: 120:SPACE 124:
+# expect peek: g_room 21
+# expect peek: g_sp_k 1
 game "Escape Trial" for zx128 strings 0
 
 use "knossos"

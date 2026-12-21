@@ -1856,7 +1856,11 @@ proc rubble(r: u8) bank 0:
         add hl,de
         ld a,(hl)
         cp c
-        ret z
+        jr nz,.sk
+        xor a                   ; (her door the thread's: back on it, her help over (the owner's, 2026-12-21: it went on to Ariadne, her way the shortest, the thread not); again at the next rubble's far side: athena)
+        ld ({&ath_on}),a
+        ret
+        .sk:
         ld a,c
         and 3                   ; (its picture: the door & 3 after spear_sw, objects.txt's order)
         ld ({&sp_k}),a
@@ -1905,7 +1909,9 @@ var cr_t: u8
 # way found at the rubble (athena), in each room built (rubble's) where her
 # door is not the thread's, her spear flying from the middle of the room
 # into that doorway, high in it, and resting there, again and again
-# (msg_tick's; object 7, hidden as each room is entered)
+# (msg_tick's; object 7, hidden as each room is entered); the first room
+# where her door is the thread's, back on it: her help over (ath_on), till
+# the next rubble met from its far side
 const SPEAR_Z = 24                          # (high in the doorway: its opening layers 1 and 2, 12 to 36, the lintel above, the owner's 2026-12-21: at 40, the lintel's height, it flew at the wall over the door; over the floor's things still)
 
 # Athena's help at the rubble (the owner's, 2026-12-21): her way from every
