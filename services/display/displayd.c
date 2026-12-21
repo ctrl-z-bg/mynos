@@ -679,6 +679,13 @@ struct window {
   unsigned int * eb;
   unsigned long eb_phys;
   int eb_blk, eb_s, eb_w, eb_h;
+  /* (lifted onto a plane: its second buffer, drawn while the plane shows
+     the first, then switched to at the frame's start: no frame seen half
+     drawn (the TravelMate's scrolling, 2026-12-21); the rectangle drawn
+     last, which the other lacks) */
+  unsigned int * eb2;
+  unsigned long eb2_phys;
+  int eb2_blk, ebp_x0, ebp_y0, ebp_x1, ebp_y1, ebp_set;
   unsigned int eb_sig;
   /* [pix]'s rows' length (w, or the buffers' pitch); the buffers displayd
      gave it (mynos-vpe1: display/1's buffers and show), the one shown */
@@ -1577,11 +1584,40 @@ static int emode(void)
 static long long stats_us(void);
 static void stats_eb(long long us, long long px);
 static void dcache_clean(const void * p, size_t n);
+static void lift_sync(void);
+static int lift_busy, lift_again;
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
   long long st0 = stats_us();
   if (!w->eb) return;
+  if (w->lifted && vl_has_lift() && !w->eb2) {      /* (its second buffer: lifted) */
+    int pages = (w->eb_s * w->eb_h * 4 + 4095) / 4096;
+    if ((w->eb2 = dma_get_cached(pages, &w->eb2_blk, &w->eb2_phys))) {
+      memcpy(w->eb2, w->eb, (size_t)w->eb_s * w->eb_h * 4);
+      dcache_clean(w->eb2, (size_t)w->eb_s * w->eb_h * 4);
+      w->ebp_set = 0;
+    }
+  }
+  if (w->lifted && w->eb2) {
+    /* (into the buffer the plane does not show, once it has left it; with
+       the rectangle drawn last, which that one lacks; then the two
+       swapped and the plane told: switched at the next frame's start) */
+    unsigned int * t; unsigned long tp; int tb;
+    int ux0 = x0, uy0 = y0, ux1 = x1, uy1 = y1;
+    vl_lift_wait();
+    if (w->ebp_set) {
+      if (w->ebp_x0 < ux0) ux0 = w->ebp_x0;
+      if (w->ebp_y0 < uy0) uy0 = w->ebp_y0;
+      if (w->ebp_x1 > ux1) ux1 = w->ebp_x1;
+      if (w->ebp_y1 > uy1) uy1 = w->ebp_y1;
+    } else { ux0 = ex; uy0 = ey; ux1 = ex + w->eb_w; uy1 = ey + w->eb_h; whole = 1; }
+    w->ebp_x0 = x0; w->ebp_y0 = y0; w->ebp_x1 = x1; w->ebp_y1 = y1; w->ebp_set = 1;
+    t = w->eb; w->eb = w->eb2; w->eb2 = t;
+    tp = w->eb_phys; w->eb_phys = w->eb2_phys; w->eb2_phys = tp;
+    tb = w->eb_blk; w->eb_blk = w->eb2_blk; w->eb2_blk = tb;
+    x0 = ux0; y0 = uy0; x1 = ux1; y1 = uy1;
+  }
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
   if (cx0 < cx1 && cy0 < cy1) {
@@ -1595,6 +1631,10 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+  if (w->lifted && w->eb2) {             /* (the plane on the buffer just drawn) */
+    if (lift_busy) lift_again = 1;
+    else lift_sync();
+  }
 }
 
 /* what a window's frame shows: drawn again when it changes */
@@ -1836,7 +1876,7 @@ static int lift_no_parts;              /* (a window's parts refused this session
 static void compose_window(struct window * w);
 static void lift_sync(void)
 {
-  static int busy;
+#define busy lift_busy
   struct vl_window ws[8];
   struct window * cand[8];
   struct window * f = NULL;
@@ -1949,6 +1989,8 @@ static void lift_sync(void)
   if (took != nlifted) mynos_log("displayd: %d plane%s of the display controller's for windows%s\n",
                                   took, took == 1 ? "" : "s", f ? " (the focused one's content on planes)" : "");
   nlifted = took;
+  if (lift_again) { lift_again = 0; lift_sync(); }   /* (a lifted window drawn meanwhile: its new buffer) */
+#undef busy
 }
 
 /* a viewer's rectangle: the lifted windows over it, as the controller
@@ -2433,6 +2475,8 @@ static void eb_free(struct window * w)
 {
   dma_put(w->eb_blk);
   w->eb = NULL; w->eb_blk = -1; w->eb_phys = 0; w->eb_sig = 0;
+  if (w->eb2) dma_put(w->eb2_blk);
+  w->eb2 = NULL; w->eb2_phys = 0; w->ebp_set = 0;
 }
 
 /* shows not answered yet (their windows' show_ch), answered by
