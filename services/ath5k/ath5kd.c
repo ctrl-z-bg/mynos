@@ -32,8 +32,8 @@
   ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
   OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-  base.c (and rfkill.c, Copyright (c) 2009 Tobias Doerffel, under the
-  same terms):
+  base.c (and rfkill.c, Copyright (c) 2009 Tobias Doerffel, and led.c,
+  Copyright (c) 2009 Bob Copeland, under the same terms):
 
   Copyright (c) 2002-2005 Sam Leffler, Errno Consulting
   Copyright (c) 2004-2005 Atheros Communications, Inc.
@@ -87,10 +87,11 @@
  *
  * The stages of mynos-4gob:
  *   1. the card on PCI: brought to D0, ASPM's L0s off (pci.c's
- *      pci_disable_link_state), its memory and bus mastering on, BAR0
- *      mapped; ath5k_hw_init: the MAC's revision (AR5K_SREV), the chip
- *      woken and reset (ath5k_hw_nic_wakeup), the PHY's and the radio's
- *      revisions, the power-on self test, the EEPROM (version 5: the
+ *      pci_disable_link_state), its memory and bus mastering on, its
+ *      bridges' too (pci_enable_bridge), BAR0 mapped; ath5k_hw_init:
+ *      the MAC's revision (AR5K_SREV), the chip woken and reset
+ *      (ath5k_hw_nic_wakeup), the PHY's and the radio's revisions, the
+ *      power-on self test, the EEPROM (version 5: the
  *      MAC address, the modes, the regulatory domain, the calibration
  *      and power data), the PCI Express SERDES, the capabilities;
  *   2. the radio on 2.4 GHz: ath5k_hw_reset onto a channel (the
@@ -113,6 +114,8 @@
  *      (its beacons, deauthentication), the PHY calibrated every 10 s
  *      (base.c's short and full calibrations); left with the chip on
  *      hold.
+ * The Wi-Fi LED where led.c knows the board (the Aspire One's: GPIO 3,
+ * lit at 0), lit while the Wi-Fi is on and its switch lets it.
  * Each step logged ("ath5kd: "), and into
  * /var/hwinfo/<processor>/ath5k.txt with the EEPROM's details, Linux's
  * debugging lines and the registers after a reset. Neither other
@@ -326,8 +329,8 @@ static int pci_cap_of(int b, int d, int f, int id)
   return 0;
 }
 
-/* the bridge above the card (its secondary bus the card's), or -1 */
-static int find_bridge(int * bb, int * bd, int * bf)
+/* the bridge above bus sec (its secondary bus), or -1 */
+static int find_bridge_of(int sec, int * bb, int * bd, int * bf)
 {
   int bus, dev, fn;
   for (bus = 0; bus < 256; bus++)
@@ -336,13 +339,48 @@ static int find_bridge(int * bb, int * bd, int * bf)
         unsigned int id = pci_read32(bus, dev, fn, 0);
         if (id == 0xFFFFFFFF || id == 0) { if (fn == 0) break; continue; }
         if (((pci_read32(bus, dev, fn, 12) >> 16) & 0x7F) == 1 &&
-            (int)((pci_read32(bus, dev, fn, 0x18) >> 8) & 0xFF) == pci_bus) {
+            (int)((pci_read32(bus, dev, fn, 0x18) >> 8) & 0xFF) == sec) {
           *bb = bus; *bd = dev; *bf = fn;
           return 0;
         }
         if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;
       }
   return -1;
+}
+
+static int find_bridge(int * bb, int * bd, int * bf)
+{
+  return find_bridge_of(pci_bus, bb, bd, bf);
+}
+
+/* pci.c's pci_enable_device and pci_set_master enable the bridges
+   above the card too (pci_enable_bridge: memory and bus mastering on
+   each, up to the root): without a bridge's bus mastering the card's
+   DMA does not reach memory. Each said with its status */
+static void enable_bridges(void)
+{
+  int sec = pci_bus, bb, bd, bf, n = 0;
+  while (sec != 0 && n++ < 8 && find_bridge_of(sec, &bb, &bd, &bf) == 0) {
+    unsigned int c = pci_read32(bb, bd, bf, 4), sst = pci_read32(bb, bd, bf, 0x1C) >> 16;
+    if ((c & 0x6) != 0x6) pci_write16(bb, bd, bf, 4, (c & 0xFFFF) | 0x6);
+    say("PCI: bridge %02x:%02x.%x above bus %02x: command %04x -> %04x, status %04x, secondary status %04x",
+        bb, bd, bf, sec, c & 0xFFFF, pci_read32(bb, bd, bf, 4) & 0xFFFF, c >> 16, sst);
+    sec = bb;
+  }
+}
+
+/* the card's and its bridge's error bits (PCI status: master and target
+   aborts; PCI Express Device Status: unsupported requests), as they are
+   at a step */
+static void pci_diag(const char * when)
+{
+  int e = pci_cap_of(pci_bus, pci_dev, pci_fn, 0x10), bb, bd, bf, be = 0, br = find_bridge(&bb, &bd, &bf) == 0;
+  if (br) be = pci_cap_of(bb, bd, bf, 0x10);
+  say("PCI %s: card command %04x status %04x, PCIe device status %04x; bridge command %04x status %04x, secondary status %04x, PCIe device status %04x",
+      when, pci_read32(pci_bus, pci_dev, pci_fn, 4) & 0xFFFF, pci_read32(pci_bus, pci_dev, pci_fn, 4) >> 16,
+      e ? pci_read32(pci_bus, pci_dev, pci_fn, e + 8) >> 16 : 0, br ? pci_read32(bb, bd, bf, 4) & 0xFFFF : 0,
+      br ? pci_read32(bb, bd, bf, 4) >> 16 : 0, br ? pci_read32(bb, bd, bf, 0x1C) >> 16 : 0,
+      be ? pci_read32(bb, bd, bf, be + 8) >> 16 : 0);
 }
 
 /* pci_disable_link_state(pdev, PCIE_LINK_STATE_L0S), as pci.c asks it
@@ -385,6 +423,7 @@ static int ath5k_pci_setup(void)
     }
   }
   aspm_l0s_off();
+  enable_bridges();
 
   cmd = pci_read32(pci_bus, pci_dev, pci_fn, 4) & 0xFFFF;
   pci_write32(pci_bus, pci_dev, pci_fn, 4, cmd & ~0x7u);     /* (decoding off while BAR0 is sized) */
@@ -706,6 +745,45 @@ static int rfkill_blocked(struct ath5k_hw *ah)
 }
 
 static int rfkill_said = -2;
+
+/* ---- the Wi-Fi LED (led.c's) ---- */
+
+/* led.c's ath5k_led_devices, the Aspire One's lines: the LED on GPIO 3,
+   lit at 0 */
+static const struct { u16 subv, subd; u8 pin, polarity; } ath5k_led_devices[] = {
+  { 0x105b, 0xe008, 3, 0 },     /* Acer Aspire One A150 */
+  { 0x105b, 0xe00d, 3, 0 },     /* Acer Aspire One AO531h AO751h */
+};
+
+static int led_pin = -1, led_on_val, led_lit = -1;
+
+/* ath5k_init_leds: the card's LED if led.c knows its maker's board */
+static void ath5k_init_leds(u16 subv, u16 subd)
+{
+  unsigned int i;
+  for (i = 0; i < ARRAY_SIZE(ath5k_led_devices); i++)
+    if (ath5k_led_devices[i].subv == subv && ath5k_led_devices[i].subd == subd) {
+      led_pin = ath5k_led_devices[i].pin;
+      led_on_val = ath5k_led_devices[i].polarity;
+      say("Wi-Fi LED: GPIO %d, lit at %d (led.c's table)", led_pin, led_on_val);
+      return;
+    }
+}
+
+/* ath5k_led_on and _off: the GPIO an output, driven (the LED lit while
+   the Wi-Fi is on and its switch does not block it; mac80211's
+   triggers, the frames' blinking, not taken) */
+static void led_set(struct ath5k_hw *ah, int on)
+{
+  if (led_pin < 0) return;
+  ath5k_hw_set_gpio_output(ah, (u32)led_pin);
+  ath5k_hw_set_gpio(ah, (u32)led_pin, on ? (u32)led_on_val : (u32)!led_on_val);
+  if (on != led_lit) note("Wi-Fi LED %s (AR5K_GPIOCR %08x AR5K_GPIODO %08x)", on ? "on" : "off",
+                          ath5k_hw_reg_read(ah, AR5K_GPIOCR), ath5k_hw_reg_read(ah, AR5K_GPIODO));
+  led_lit = on;
+}
+
+static void led_update(struct ath5k_hw *ah);
 
 static void say_rfkill(struct ath5k_hw *ah)
 {
@@ -1388,6 +1466,7 @@ static int ath5k_reset(struct ath5k_hw *ah, int i)
   if (resets == 1)
     note("channel %d (%u MHz): the first reset in %lld us, noise floor %d dBm", i + 1, ah->channels[i].center_freq,
          now_us() - t0, ah->ah_noise_floor);
+  led_update(ah);
   return 0;
 }
 
@@ -1406,6 +1485,8 @@ static void ath5k_stop(struct ath5k_hw *ah)
   ath5k_hw_on_hold(ah);
   on_hold = 1;
   cur_chan = -1;
+  led_lit = -1;
+  led_update(ah);                               /* (the GPIOs again after the warm reset) */
 }
 
 /* base.c's calibration (ath5k_intr_calibration_poll and
@@ -1441,6 +1522,42 @@ static void calibrate(struct ath5k_hw *ah)
 static int scans;
 static char env_ssid[33], env_pass[65];
 
+/* what the chip did on a channel, from the reset to the end of the
+   dwell: RXDP and the receive buffer at the head (its descriptor's six
+   words: link, data, the two control words, the two status words), the
+   MAC's counters (FCS failures, beacons: they count without the DMA),
+   the profile counters' cycles (receiving, the medium busy, sending,
+   all) */
+static struct { u32 rxdp, cycle, rx, rxclr, tx; int head; } dg;
+
+static void diag_start(struct ath5k_hw *ah)
+{
+  dg.rxdp = ath5k_hw_get_rxdp(ah);
+  dg.head = rx_head;
+  (void)ath5k_hw_reg_read(ah, AR5K_FCS_FAIL);   /* (read and cleared) */
+  (void)ath5k_hw_reg_read(ah, AR5K_BEACON_CNT);
+  dg.cycle = ath5k_hw_reg_read(ah, AR5K_PROFCNT_CYCLE);
+  dg.rx = ath5k_hw_reg_read(ah, AR5K_PROFCNT_RX);
+  dg.rxclr = ath5k_hw_reg_read(ah, AR5K_PROFCNT_RXCLR);
+  dg.tx = ath5k_hw_reg_read(ah, AR5K_PROFCNT_TX);
+}
+
+static void diag_end(struct ath5k_hw *ah, int ch, int to_log)
+{
+  u32 * d = (u32 *)rx_desc(rx_head), * d1 = (u32 *)rx_desc((rx_head + 1) % NRXBUF);
+  u32 fcs = ath5k_hw_reg_read(ah, AR5K_FCS_FAIL), bcn = ath5k_hw_reg_read(ah, AR5K_BEACON_CNT);
+  __sync_synchronize();
+  ath5k_printk(to_log, "rx channel %d: %d frames read; RXDP %08x -> %08x (buffer %d -> head %d at %08x); AR5K_CR %08x DIAG_SW %08x CFG %08x MIBC %08x; "
+               "MAC counters: FCS failures %u, beacons %u; cycles %u: receiving %u, medium busy %u, sending %u",
+               ch, ch_frames[ch], dg.rxdp, ath5k_hw_get_rxdp(ah), dg.head, rx_head, rx_daddr(rx_head),
+               ath5k_hw_reg_read(ah, AR5K_CR), ath5k_hw_reg_read(ah, AR5K_DIAG_SW_5211), ath5k_hw_reg_read(ah, AR5K_CFG),
+               ath5k_hw_reg_read(ah, AR5K_MIBC), fcs, bcn, ath5k_hw_reg_read(ah, AR5K_PROFCNT_CYCLE) - dg.cycle,
+               ath5k_hw_reg_read(ah, AR5K_PROFCNT_RX) - dg.rx, ath5k_hw_reg_read(ah, AR5K_PROFCNT_RXCLR) - dg.rxclr,
+               ath5k_hw_reg_read(ah, AR5K_PROFCNT_TX) - dg.tx);
+  ath5k_printk(to_log, "rx channel %d: head descriptor %08x %08x %08x %08x %08x %08x, next %08x %08x %08x %08x %08x %08x",
+               ch, d[0], d[1], d[2], d[3], d[4], d[5], d1[0], d1[1], d1[2], d1[3], d1[4], d1[5]);
+}
+
 /* a passive scan of channels 1 to 13, DWELL_MS each: nothing sent; the
    chip on hold after it */
 static int scan(struct ath5k_hw *ah)
@@ -1459,18 +1576,21 @@ static int scan(struct ath5k_hw *ah)
     scan_ch = i + 1;
     if (ath5k_reset(ah, i) < 0) { ath5k_stop(ah); return -1; }
     if (i == 0 && scans == 0) {
-      say("on channel 1: noise floor %d dBm, TX power %d to %d (quarter dB), AR5K_PHY_AGCCTL %08x",
+      say("on channel 1: noise floor %d dBm, TX power %d to %d (quarter dB), AR5K_PHY_AGCCTL %08x, AR5K_CFG %08x (no swapping: 0 or 100)",
           ah->ah_noise_floor, ah->ah_txpower.txp_min_pwr, ah->ah_txpower.txp_max_pwr,
-          ath5k_hw_reg_read(ah, AR5K_PHY_AGCCTL));
+          ath5k_hw_reg_read(ah, AR5K_PHY_AGCCTL), ath5k_hw_reg_read(ah, AR5K_CFG));
       note_registers(ah, "on channel 1 after the first reset");
     }
     if (i == 0) say_rfkill(ah);
+    diag_start(ah);
     end = now_us() + DWELL_MS * 1000LL;
     while (now_us() < end) {
       rx_poll(ah);
       mynos_sleep(2000);
     }
     rx_poll(ah);
+    diag_end(ah, i + 1, scans == 0 || i == 0);
+    if (scans == 0 && i == 0) pci_diag("after channel 1's dwell");
     ath5k_hw_update_noise_floor(ah);
     ch_nf[i + 1] = ah->ah_noise_floor;
   }
@@ -1885,6 +2005,11 @@ static long long next_join;
 
 #define ENV_FILE "/etc/secrets/wifi.env"
 
+static void led_update(struct ath5k_hw *ah)
+{
+  led_set(ah, enabled && rfkill_blocked(ah) != 1);
+}
+
 static void read_env(void)
 {
   FILE * f = fopen(ENV_FILE, "r");
@@ -2187,6 +2312,7 @@ int main(void)
       hw.devid, pci_subvendor, pci_subdevice, pci_read32(pci_bus, pci_dev, pci_fn, 8) & 0xFF,
       pci_bus, pci_dev, pci_fn, pci_read32(pci_bus, pci_dev, pci_fn, 0x3C) & 0xFF);
   if (ath5k_pci_setup() < 0) { say("stopped at PCI"); return 1; }
+  pci_diag("after the setup");
 
   /* ath5k_pci_probe's and ath5k_init_ah's */
   hw.pdev = &pdev;
@@ -2233,6 +2359,7 @@ int main(void)
     return 0;
   }
   say("stage 1 done: the chip woken, its EEPROM read");
+  ath5k_init_leds(pci_subvendor, pci_subdevice);
 
   /* stages 2 and 3: a station (ath5k_init's bands and queue,
      ath5k_start's reset), a first scan; then what is asked, and the
@@ -2273,6 +2400,10 @@ int main(void)
       }
     }
     do_asked(&hw);
+    {
+      static long long next_led;
+      if (now_us() >= next_led) { next_led = now_us() + 1000000LL; led_update(&hw); }
+    }
     if (lk.lost && lk.state != L_IDLE) {        /* (dropped by the AP, its beacons lost: joined again soon) */
       leave(&hw, 0);
       lk.lost = 0;

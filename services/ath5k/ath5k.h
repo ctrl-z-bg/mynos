@@ -176,7 +176,11 @@
 #define AR5K_INIT_CARR_SENSE_EN			1
 
 /*Swap RX/TX Descriptor for big endian archs*/
-#if defined(__BIG_ENDIAN)
+/* (MyNOS: the compiler's byte order, not the kernel's __BIG_ENDIAN: a C
+   library's <endian.h> defines __BIG_ENDIAN (4321) on every processor,
+   and the chip then swapped the PC's descriptors, AR5K_CFG 0x105: no
+   frame was read, the receive DMA never stopped) */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define AR5K_INIT_CFG	(		\
 	AR5K_CFG_SWTD | AR5K_CFG_SWRD	\
 )
