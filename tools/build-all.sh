@@ -22,6 +22,7 @@
 #   tests/console/echo.byte          reads lines from the console
 #   tests/keys/keys.byte             a window that logs keys and releases
 #   tests/viewer/viewer.byte         display/1's viewers, checked from inside
+#   tests/hwround/hwround.byte       a hardware round on a stick, by itself (ROUND=1)
 #   tests/vnc/cliptest.byte          the clipboard, for rfbtest.py (vncd)
 #   tests/clipboard/clipfiles.byte   the clipboard, Files' copies, checked from inside
 #   tests/ipc/ipctest.byte           typed IPC between machines, the importing side
@@ -110,6 +111,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o viewer.byte viewer.ml)
+(cd tests/hwround && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o hwround.byte hwround.ml)
 (cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
    ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&

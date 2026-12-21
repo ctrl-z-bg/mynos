@@ -143,6 +143,11 @@ struct usb_hc {
   int (*iso_open)(struct stream * st, const unsigned char * ep, const char ** why);
   void (*iso_start)(struct stream * st);
   void (*iso_close)(struct stream * st, int gone);
+  /* the machine's power-off (usb/1's off, init's, before S5): the
+     controller stopped, its ports given back to the firmware; NULL:
+     nothing to do. A BIOS's own code at S5 hung with EHCI still running
+     (the Aspire One's, 2026-12-21; Linux's ehci_shutdown does as much) */
+  void (*halt)(struct usb_hc * hc);
 };
 
 /* ---- the common part's, for the controllers ---- */
