@@ -13,9 +13,10 @@
      scales itself (the Pi 5's HVS: for nothing).
    - Television tube: the scanlines made by the scaling itself, a Gaussian
      beam narrower than a line, brighter than one: bright colours close
-     their gaps as on a tube. A controller that evens out its filter's
-     weights cannot (the HVS's, the media session's finding): displayd
-     scales it, in software.
+     their gaps as on a tube. Where it is scaled is displayd's business
+     (the Pis' HVS since next f4f5270c, the kernel's shape and its sums
+     as an overlay of displayd's; a PC's planes have no kernels: in
+     software): the menu does not say.
    - Television: glowing scanlines: Television's, and over them a copy of
      the picture smoothed by the display, its pixels opaque as they are
      bright: bright lines cover their gaps, dark ones keep them, as a
@@ -143,7 +144,7 @@ let items = [| "look"; "size"; "scanlines"; "tube"; "tube's brightness"; "softne
 let value t ~size_now i =
   match i with
   | 0 -> (match t.look with Crisp -> "crisp" | Crt -> "television" | Glow -> "television, glowing"
-                          | Tube -> "television tube (in software)" | Lcd -> "LCD")
+                          | Tube -> "television tube" | Lcd -> "LCD")
   | 1 -> Printf.sprintf "%d x%s" t.size (if t.size <> size_now then " (from the next start)" else "")
   | 2 -> [| "light"; "medium"; "dark" |].(t.lines)
   | 3 -> beams.(t.beam)
@@ -185,7 +186,7 @@ let line t ~size_now sel =
 (* its labels, the settings now marked *)
 let menu t =
   let mark b s = (if b then "* " else "  ") ^ s in
-  let tube b = mark (t.look = Tube && t.beam = b) ("Television tube: " ^ beams.(b) ^ " (in software)") in
+  let tube b = mark (t.look = Tube && t.beam = b) ("Television tube: " ^ beams.(b)) in
   [ mark (t.look = Crisp) "Crisp"; mark (t.look = Crt) "Television: scanlines";
     mark (t.look = Glow) "Television: glowing scanlines"; tube 0; tube 1; tube 2;
     mark (t.look = Lcd) "LCD"; "-";

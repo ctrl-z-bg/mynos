@@ -100,10 +100,9 @@ next start; a television's or an LCD's look needs 3 or more); and
 Adjust... (F4), the looks' numbers in the status line: Up and Down a
 setting (the brightness, the scanlines' width, the softness across, the
 LCD's grid), Left and Right its value, seen at once on the game; F4 or
-Escape closes. Crisp, the Television's scanlines, glowing or not, and LCD
-are the display's own work (enlarged, softened and overlaid: on a Raspberry Pi 5 its
-display controller's, for nothing); the tube's looks are displayd's, in
-software (the menu says so). Scanlines show best at 4 times, where the
+Escape closes. The looks are the display's own work (enlarged, softened
+and overlaid: on a Raspberry Pi its display controller's, the tube's too;
+on a PC displayd's). Scanlines show best at 4 times, where the
 screen has room. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
 GAME` starts with the television's look. The picture is enlarged by the
 display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by

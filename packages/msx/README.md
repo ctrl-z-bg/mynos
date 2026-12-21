@@ -67,7 +67,7 @@ alone (emu/1's `keys` has them all).
 (pause, the sound, the pokes, quit), Media (Open... a cartridge or a
 tape, from `/home/user/roms/msx` on; the tape played, stopped, rewound; Save state, a .state in its `states`, Load
 state...; Reset) and Video (Crisp, Television:
-scanlines or glowing scanlines, Television tube strong, classic or soft (in software), or LCD;
+scanlines or glowing scanlines, Television tube strong, classic or soft, or LCD;
 2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
 kept in `/home/user/.msx.video`; `msx --crt`
 starts with the television's look. Enlarged by the display (displayd's
