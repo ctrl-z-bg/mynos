@@ -7521,13 +7521,19 @@ let window first =
                             before its offset changed, ran past the buffer and
                             was refused, which left the band) *)
                          let moved = pw > 0 && (not v.bv_shown || (px, py') <> (ox0, oy0)) in
-                         if moved then ignore (Wlayer.place v.bv_layer ~x:0 ~y:0 ~w:0 ~h:0);
-                         if moved then begin
+                         let (_, _, w0, h0) = v.bv_part in
+                         let show () =
                            (* (the first: all of it told, written back) *)
                            if v.bv_shown then ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ())
-                           else (ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ~x:0 ~y:0 ~w:bw ~h:bh ()); v.bv_shown <- true)
+                           else (ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ~x:0 ~y:0 ~w:bw ~h:bh ()); v.bv_shown <- true) in
+                         let place () = ignore (Wlayer.place v.bv_layer ~x:(box_x + 1 + ax) ~y:(box_y + 1 + ay) ~w:pw ~h:ph) in
+                         let fits ox oy w h = ox + w <= bw && oy + h <= bh in
+                         if not moved then place ()
+                         else if fits ox0 oy0 pw ph then (place (); show ())       (* (placed from the old offset, then moved) *)
+                         else if fits px py' w0 h0 then (show (); place ())        (* (moved with the old size, then placed) *)
+                         else begin
+                           ignore (Wlayer.place v.bv_layer ~x:0 ~y:0 ~w:0 ~h:0); show (); place ()
                          end;
-                         ignore (Wlayer.place v.bv_layer ~x:(box_x + 1 + ax) ~y:(box_y + 1 + ay) ~w:pw ~h:ph);
                          v.bv_part <- (if pw > 0 then part else (ox0, oy0, 0, 0))
                        end) next;
                    if debug && (!made <> [] || dropped <> []) then
