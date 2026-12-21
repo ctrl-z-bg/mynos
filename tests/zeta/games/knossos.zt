@@ -129,18 +129,19 @@
 # room's middle): knocked out, not killed; he comes to and walks on (the
 # random numbers pinned, rv_seed: the stones then falling by chance kept
 # off his way, whatever frame the labyrinth was done at).
-# (the escape at 201: the stone poked after it, 206)
+# (the escape at 234, the labyrinth's caves sought as it is made: the
+# stone poked after it, 240)
 # frames: 781
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
-# poke: 206:g_st_x:50
-# poke: 206:g_st_y:50
-# poke: 206:g_st_z:8
-# poke: 206:g_st_on:1
-# poke: 206:rv_seed:1
-# poke: 206:rv_seed+1:1
+# poke: 240:g_st_x:50
+# poke: 240:g_st_y:50
+# poke: 240:g_st_z:8
+# poke: 240:g_st_on:1
+# poke: 240:rv_seed:1
+# poke: 240:rv_seed+1:1
 # input: 60:SPACE 66: 281:RIGHT 721:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
@@ -174,6 +175,37 @@
 # poke: 268:g_st_on:1
 # input: 60:SPACE 66:
 # expect peek: zi_rbuf+8 7
+# scenario: caved
+# The escape (poked: seed 1782's labyrinth, begun in room 95): its west
+# door, the third of the way in, caved in (mynos-4zav.76, the owner's:
+# where the labyrinth has a way round already, here 4 rooms longer),
+# rubble in its doorway up to the lintel (layers 0 to 2); a slab south of
+# the room's middle cracked (CRACKED, 35: the seed's and the room's)
+# frames: 400
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:95
+# input: 60:SPACE 66:
+# expect peek: g_cave 95
+# expect peek: g_cave+1 1
+# expect peek: zi_rbuf+21 7
+# expect peek: zi_rbuf+70 7
+# expect peek: zi_rbuf+119 7
+# expect peek: zi_rbuf+31 35
+# scenario: crackfall
+# The same (the escape begun on the captive waiting in the room's middle:
+# their close-up, SPACE back), Theseus put on the cracked slab (330):
+# CRACK_T steps there, it gives way (no block: a pit), he falls into it
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:95
+# poke: 330:f_Hero_wy:66
+# input: 60:SPACE 66: 290:SPACE 294:
+# expect peek: zi_rbuf+31 0
+# expect peek: g_dying 140
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
 # entrance, the room after it has none.
@@ -196,7 +228,7 @@
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:15
 # input: 60:SPACE 66:
-# expect peek: zi_rbuf+102 35
+# expect peek: zi_rbuf+102 36
 # expect peek: g_room 15
 # expect peek: g_ey 82
 # scenario: lever
@@ -374,19 +406,21 @@
 # expect peek: g_msg 89
 # scenario: escapecaptive
 # The escape (poked, begun in room 33, seed 1782's): Theseus walks up to
-# the youth waiting there: freed, his words in the corner, no close-up
-# (the owner's: no time in the escape; its close-up went back to Play,
-# the escape's clock stopped), the escape's scene kept.
-# frames: 480
+# the youth waiting there: freed whatever the spool (the owner's,
+# 2026-12-21: they follow him out), his close-up, its words FOLLOW
+# THESEUS TO SAFETY (M_FOLLOW, 90), the escape's clock stopped
+# meanwhile; SPACE: back in the escape, where he stood.
+# frames: 520
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_escape:1
 # poke: 30:g_start_room:33
-# input: 60:SPACE 66: 290:UP 340:
+# input: 60:SPACE 66: 290:UP 340: 430:SPACE 434:
 # expect peek: g_cap_freed 8
+# expect peek: g_cap_m 90
+# expect scene: Youth
 # expect peek: g_escaping 1
-# expect no peek: g_back_x 50
 # scenario: gift
 # The captive scenario's youth, as the fourth sent home (three before,
 # poked): a life more (3 to 4), and back from his close-up (SPACE) in the
@@ -1536,15 +1570,51 @@ proc courtyard() bank 4:
 # items (a block here, a pit there)
 proc build(r: u8) bank 4:
     palace.clear(0)
-    for y in 0 .. 7:
-        for x in 0 .. 7:
-            palace.set(x, y, 0, SLAB)
-    for i in 0 .. 7:
-        for z in 0 .. 3:
-            palace.set(0, i, z, ASHLAR)
-            palace.set(i, 0, z, ASHLAR)
-        palace.set(6, i, 0, ASHLAR)
-        palace.set(i, 6, 0, ASHLAR)
+    # (the floor slabs; the back walls three high, x 0 and y 0; the front
+    # ones a course, x 6 and y 6: written straight into the room being
+    # built, zi_rbuf, x + 7 y + 49 z, as palace.set does. In assembly: bank
+    # 4 full)
+    asm:
+        ld hl,zi_rbuf
+        ld b,49
+        .s:
+        ld (hl),{SLAB}
+        inc hl
+        djnz .s
+        ld hl,zi_rbuf
+        ld c,3
+        .z:
+        push hl
+        call .col
+        pop hl
+        push hl
+        call .row
+        pop hl
+        ld de,49
+        add hl,de
+        dec c
+        jr nz,.z
+        ld hl,zi_rbuf + 6
+        call .col
+        ld hl,zi_rbuf + 42
+        call .row
+        jr .e
+        .col:
+        ld b,7
+        ld de,7
+        .c0:
+        ld (hl),{ASHLAR}
+        add hl,de
+        djnz .c0
+        ret
+        .row:
+        ld b,7
+        .r0:
+        ld (hl),{ASHLAR}
+        inc hl
+        djnz .r0
+        ret
+        .e:
     let d: u8 = doors(r)
     if d & 1 != 0: doorway(0, 3)
     if d & 2 != 0: palace.set(6, 3, 0, SLAB)
@@ -1578,11 +1648,47 @@ proc thread_laid(r: u8, side: u8) bank 4:
 # the thread from the room's middle to door d (1 west, 2 east, 3 north,
 # 4 south): the three cells between
 proc thread_to(d: u8) bank 4:
-    for i in 0 .. 3:
-        if d == 1: thread_cell(i, 3, THREAD_X)
-        elif d == 2: thread_cell(6 - i, 3, THREAD_X)
-        elif d == 3: thread_cell(3, i, THREAD_Y)
-        else: thread_cell(3, 6 - i, THREAD_Y)
+    # (i 0, 1, 2: west (i, 3), east (6 - i, 3), north (3, i), south (3,
+    # 6 - i); in assembly: bank 4 full)
+    asm:
+        ld b,0
+        .l:
+        push bc
+        ld c,b
+        ld a,{d}
+        cp 3
+        jr c,.h
+        ld d,{THREAD_Y}
+        cp 4
+        ld a,c
+        jr nz,.y1
+        ld a,6
+        sub c
+        .y1:
+        ld (a_thread_cell_y),a
+        ld a,3
+        ld (a_thread_cell_x),a
+        jr .c
+        .h:
+        ld d,{THREAD_X}
+        cp 2
+        ld a,c
+        jr nz,.x1
+        ld a,6
+        sub c
+        .x1:
+        ld (a_thread_cell_x),a
+        ld a,3
+        ld (a_thread_cell_y),a
+        .c:
+        ld a,d
+        ld (a_thread_cell_b),a
+        call p_thread_cell
+        pop bc
+        inc b
+        ld a,b
+        cp 3
+        jr c,.l
 
 # the Minotaur heard (mynos-4zav.19): the heartbeat in the labyrinth's
 # music (its deep bass, channel C) louder as the thread runs out
@@ -1726,6 +1832,7 @@ proc reveal(n: u8) bank 0:
 
 # a letter more each step; then its while; then gone
 proc msg_tick() bank 0:
+    crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
     if msg == 0: return
     if m_shown == 0: msg_find()             # (set_msg's: its place found here, bank 0)
     if m_shown < m_len:
@@ -2745,15 +2852,7 @@ scene Play music keep bank 4:              # (its mix set again by the room, nea
         crown.load()
         scrolls.load()
         if not hero.alive: spawn Hero()
-        if back_x != 0:
-            # back from the fresco's close-up: the room again, him where he
-            # stood (where he came in kept: a pit puts him back there)
-            let sx: u8 = ex
-            let sy: u8 = ey
-            enter_room(room, back_x, back_y, 0)
-            ex = sx
-            ey = sy
-            back_done()
+        if back_x != 0: back_in()           # (back from a close-up)
         elif start_room == OUTSIDE:
             enter_room(OUTSIDE, 50, 50, 4)
             say(M_ARIADNE)                  # (the owner's: hers, in her colour)
@@ -2823,6 +2922,16 @@ proc gift():
 
 # back from a close-up (Play's, bank 4 mapped): no longer, and a life
 # given by a captive's going home, Athena's words (the owner's)
+# back from a close-up (Play's, the escape's): the room again, him where
+# he stood (where he came in kept: a pit puts him back there)
+proc back_in() bank 4:
+    let sx: u8 = ex
+    let sy: u8 = ey
+    enter_room(room, back_x, back_y, 0)
+    ex = sx
+    ey = sy
+    back_done()
+
 proc back_done() bank 4:                       # (bank 4, its caller Play's: the home full)
     asm:
         xor a
@@ -2930,8 +3039,10 @@ proc meet() bank 4:
         ld a,({&cap})
         ld ({&crown_k}),a
         .c1:
-        ld a,({&spool})
-        or a
+        ld a,({&spool})         ; (in the escape always freed: they follow him out; else by the thread on the spool. HL: their bit)
+        ld b,a
+        ld a,({&escaping})
+        or b
         jr z,.ns
         ld de,({&cap_freed})
         ld a,e
@@ -2996,11 +3107,10 @@ proc meet() bank 4:
         cp b
         ret
         .done:
-    if escaping:
-        # (in the escape no close-up, the owner's "no time": their words
-        # only; a close-up went back to Play, its clock stopped)
-        set_msg(cap_m)
-        return
+    # (in the escape, the owner's 2026-12-21: their close-up too, its words
+    # always FOLLOW THESEUS TO SAFETY, the clock stopped meanwhile, the
+    # music the escape's; back to the escape: closeup_end)
+    if escaping: cap_m = M_FOLLOW
     back_x = hero.wx
     back_y = hero.wy
     if m_maid != 0: go Maiden
@@ -3397,18 +3507,24 @@ proc esc_clock() bank 0:
         .ts:
         ld ({&left}),a
 
-scene Escape music escape_m bank 4:
+scene Escape music keep bank 4:            # (its music begun at its start: a close-up leaves it on)
     enter:
         icons.load()
         seals.load()
         cadu.load()
         crown.load()
         scrolls.load()
+        last_t = ticks                      # (back from a close-up: its time not counted)
+        if not hero.alive: spawn Hero()
+        if back_x != 0:
+            # back from a captive's close-up (the owner's, 2026-12-21): the
+            # room again, him where he stood, the clock where it was
+            back_in()
+            return
+        music escape_m
         escaping = true
         if idol_set: swift = 4              # Hermes's gift: quicker feet
         esc_clock()
-        last_t = ticks
-        if not hero.alive: spawn Hero()
         if start_escape != 0 and start_room != OUTSIDE:
             if start_came != 0: came[start_room] = start_came
             enter_room(start_room, 50, 50, 0)
@@ -4678,20 +4794,28 @@ proc pmap(h: u8) bank 0:
 # no way back)
 screen Youth picture "knossos/youth.png" cells data 3 bank 4:
     enter:
-        if cap_m == M_LOST_Y:
+        if escaping: pass
+        elif cap_m == M_LOST_Y:
             music lament_m
         else:
             music mystery_m
         closeup(cap_m)
-    after 500 or fire after 25: go Play
+    after 500 or fire after 25: closeup_end()
 screen Maiden picture "knossos/maiden.png" cells data 3 bank 4:
     enter:
-        if cap_m == M_LOST_M or cap_m == M_KEEP:
+        if escaping: pass
+        elif cap_m == M_LOST_M or cap_m == M_KEEP:
             music lament_m
         else:
             music mystery_m
         closeup(cap_m)
-    after 500 or fire after 25: go Play
+    after 500 or fire after 25: closeup_end()
+
+# a captive's close-up over: back to the escape (its music kept, its clock
+# on from where it stopped), or to the labyrinth
+proc closeup_end() bank 4:
+    if escaping: go Escape
+    else: go Play
 
 # a hero's bones stepped on: their close-up (the owner's picture,
 # 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO

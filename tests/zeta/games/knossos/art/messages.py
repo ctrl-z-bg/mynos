@@ -121,6 +121,8 @@ MSGS = [
     ('M_LIFE', [['ATHENA IS PLEASED.', 'FOR LIVES SPARED, SHE GRANTS YOU ONE']]),
     ('M_SEA', [['THE SEA GOD TAKES THE RING.', 'HIS MAP SHOWS WHERE THEY WAIT']]),
     ('M_ATHENA', [['ATHENA IS VERY PLEASED', 'AND WILL HELP YOU']]),
+    # the owner's (2026-12-21): a captive met in the escape, always
+    ('M_FOLLOW', [['FOLLOW THESEUS TO SAFETY']]),
 ]
 
 def lay(parts):

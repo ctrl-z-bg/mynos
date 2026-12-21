@@ -1,0 +1,317 @@
+(* hwround: a hardware round, all by itself (mynos-eblt). On a test stick
+   (tools/make-usb-pc.sh with ROUND=1) /etc/autostart runs it at boot: the
+   owner plugs the stick in, boots, watches, and at the end presses the
+   power button. It does what a round's checklist asked of him:
+
+   - Ariadne (installed with pkg if it is not: the stick's Wi-Fi) on
+     long2.html, scrolled slowly then fast, as a person does;
+   - windows of its own, with moving content, opened, dragged by their
+     title bars, raised by clicks;
+   - first, viewer.byte (display/1's viewers, buffers, layers), if it is
+     there, alone on the screen;
+   - a video in Orpheus for some seconds, if the stick has both;
+   - the screen dark, then a touch of the pointer: it comes back (the
+     backlight with it);
+   - where the display has the switch igfxflip (Gemini Lake): the same
+     again in a second session with the screen in two buffers, the switch
+     taken away after;
+   - what the display says it shows (displayinfo's: the backend, each
+     window and layer) at each stage.
+
+   Each step is a line "round: ..." in the kernel's log, which hwinfo
+   writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
+   drivers' own (igfx.txt): one stick, several machines, nothing to name
+   by hand. At the end one question for the eyes (junk, flicker, a cut
+   while things moved: Y or N), then the power button turns the machine
+   off (ACPI's, through acpid: a check of its own). *)
+
+let log fmt = Printf.ksprintf (fun s -> Mynos.log ("round: " ^ s ^ "\n")) fmt
+
+let exists f = Sys.file_exists f
+
+(* a command line run by sh, as typed: its process *)
+let sh_spawn line =
+  let f = Printf.sprintf "/tmp/round-%d.sh" (int_of_float (Mynos.uptime () *. 1000.)) in
+  Out_channel.with_open_bin f (fun oc -> output_string oc (line ^ "\n"));
+  Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/sh.byte"; f |]
+
+let sh_run line =
+  match Mynos.wait (sh_spawn line) with
+  | Mynos.Exited c -> c
+  | _ -> -1
+
+(* ---- the screen, as a viewer with input sees it ---- *)
+
+let d = lazy (Display.connect ())
+let viewer = ref None
+
+let rec session ?(tries = 120) () =
+  match !viewer with
+  | Some v -> v
+  | None ->
+    let v = try Some (Display.screen_open ~display:(Lazy.force d) ~input:true ()) with _ -> None in
+    (match v with
+     | Some v when (try (Display.changes ~timeout:1. v).Display.active with _ -> false) ->
+       viewer := Some v; v
+     | Some v ->
+       (try Display.screen_close v with _ -> ());
+       if tries = 0 then failwith "no graphical session";
+       Mynos.sleep 0.5; session ~tries:(tries - 1) ()
+     | None ->
+       if tries = 0 then failwith "no display";
+       Mynos.sleep 0.5; session ~tries:(tries - 1) ())
+
+let close_viewer () =
+  (match !viewer with Some v -> (try Display.screen_close v with _ -> ()) | None -> ());
+  viewer := None
+
+let size () =
+  let c = Display.changes ~timeout:(-1.) (session ()) in
+  (c.Display.width, c.Display.height)
+
+let pointer ?wheel x y b = Display.inject_pointer ?wheel (session ()) x y b
+let keys s = Display.inject_keys (session ()) s
+
+let click x y =
+  pointer x y 0; Mynos.sleep 0.05;
+  pointer x y 1; Mynos.sleep 0.08;
+  pointer x y 0; Mynos.sleep 0.3
+
+(* a drag, as a hand does it: steps of a few pixels, 60 a second *)
+let drag (x0, y0) (x1, y1) =
+  let n = max 1 (max (abs (x1 - x0)) (abs (y1 - y0)) / 6) in
+  pointer x0 y0 0; Mynos.sleep 0.1;
+  pointer x0 y0 1; Mynos.sleep 0.1;
+  for i = 1 to n do
+    pointer (x0 + (x1 - x0) * i / n) (y0 + (y1 - y0) * i / n) 1;
+    Mynos.sleep 0.016
+  done;
+  pointer x1 y1 0; Mynos.sleep 0.3
+
+(* where this colour is on the screen: its bounding box, if any *)
+let find colour =
+  let w, h = size () in
+  let s = Display.frame (session ()) 0 0 w h in
+  let x0 = ref w and y0 = ref h and x1 = ref (-1) and y1 = ref (-1) in
+  for y = 0 to h - 1 do
+    for x = 0 to w - 1 do
+      let i = 4 * (y * w + x) in
+      let p = Char.code s.[i] lor (Char.code s.[i + 1] lsl 8) lor (Char.code s.[i + 2] lsl 16) in
+      if p = colour then begin
+        if x < !x0 then x0 := x;
+        if y < !y0 then y0 := y;
+        if x > !x1 then x1 := x;
+        if y > !y1 then y1 := y
+      end
+    done
+  done;
+  if !x1 < 0 then None else Some (!x0, !y0, !x1 - !x0 + 1, !y1 - !y0 + 1)
+
+(* displayinfo's, into the log *)
+let describe stage =
+  (try
+     let name, can, switches = Display.backend ~display:(Lazy.force d) () in
+     log "[%s] backend: %s; in hardware: %s; switches: %s" stage name
+       (if can = [] then "nothing" else String.concat ", " can)
+       (if switches = [] then "none" else String.concat ", " switches)
+   with e -> log "[%s] backend: %s" stage (Printexc.to_string e));
+  try
+    List.iter (fun (id, title, items) ->
+        log "[%s] window %d \"%s\"" stage id title;
+        List.iter (fun (h : Display.how) ->
+            log "[%s]   %s: %s%s" stage h.what h.how (if h.why = "" then "" else "; " ^ h.why))
+          items)
+      (Display.how_all (session ()))
+  with e -> log "[%s] windows: %s" stage (Printexc.to_string e)
+
+let titled pred =
+  try List.exists (fun (_, t, _) -> pred t) (Display.how_all (session ())) with _ -> false
+
+let contains s sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+let wait_for what ?(secs = 30.) f =
+  let until = Mynos.uptime () +. secs in
+  let rec loop () =
+    if f () then true
+    else if Mynos.uptime () > until then (log "%s: not in %.0f s" what secs; false)
+    else (Mynos.sleep 0.5; loop ())
+  in
+  loop ()
+
+(* ---- the steps ---- *)
+
+let ariadne_bin = "/usr/local/bin/ariadne"
+
+let install_ariadne () =
+  let rec go k =
+    if exists ariadne_bin then log "Ariadne: installed"
+    else if k = 0 then log "Ariadne: not installed (no network?): its steps left out"
+    else begin
+      log "Ariadne: pkg install ariadne (try %d)" (7 - k);
+      ignore (sh_run "pkg install ariadne");
+      if not (exists ariadne_bin) then Mynos.sleep 10.;
+      go (k - 1)
+    end
+  in
+  go 6
+
+let ariadne_pid = ref None
+
+let ariadne stage =
+  if exists ariadne_bin && exists "/home/user/long2.html" then begin
+    let is_ariadne t = contains t "Ariadne" || contains t "long" in
+    if not (titled is_ariadne) then begin
+      ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
+      if wait_for "Ariadne's window" (fun () -> titled is_ariadne) then Mynos.sleep 6.
+    end;
+    (* the new window has the focus: the keys go to it; the wheel where
+       the pointer is, the screen's middle (Ariadne's window, new, there) *)
+    let w, h = size () in
+    let t0 = Mynos.uptime () in
+    for _ = 1 to 40 do keys "\027[B"; Mynos.sleep 0.06 done;      (* slowly: Down *)
+    for _ = 1 to 20 do pointer ~wheel:(-1) (w / 2) (h / 2) 0; Mynos.sleep 0.05 done;
+    for _ = 1 to 8 do keys "\027[6~"; Mynos.sleep 0.12 done;      (* fast: PgDn *)
+    for _ = 1 to 8 do keys "\027[5~"; Mynos.sleep 0.12 done;      (* PgUp *)
+    for _ = 1 to 30 do pointer ~wheel:3 (w / 2) (h / 2) 0; Mynos.sleep 0.03 done;
+    log "[%s] Ariadne scrolled for %.1f s" stage (Mynos.uptime () -. t0);
+    describe (stage ^ ", Ariadne focused")
+  end
+
+(* three windows of its own, their content moving: dragged, raised *)
+let colours = [| 0x1E7BC8; 0xC8501E; 0x2EA05A |]
+
+let own_windows stage =
+  let w, h = size () in
+  let ws = Array.mapi (fun i c ->
+      let win = Display.window ~display:(Lazy.force d) ~title:(Printf.sprintf "Round %c" (Char.chr (65 + i))) 300 180 in
+      Gfx.fill win.Display.pixels 0 0 300 180 c;
+      ignore (Gfx.text win.Display.pixels 10 10 (Printf.sprintf "window %c" (Char.chr (65 + i))) 0xFFFFFF);
+      Display.damage win;
+      Display.move win (60 + 140 * i) (90 + 70 * i);
+      win) colours in
+  let frame k =
+    Array.iteri (fun i win ->
+        let x = (k * (3 + i)) mod 280 in
+        Gfx.fill win.Display.pixels 0 60 300 60 colours.(i);
+        Gfx.fill win.Display.pixels x 60 20 60 0xFFFFFF;
+        Display.damage ~x:0 ~y:60 ~w:300 ~h:60 win) ws in
+  for k = 1 to 60 do frame k; Mynos.sleep 0.016 done;
+  describe (stage ^ ", three windows");
+  (* each dragged by its title bar (22 px above its content), across *)
+  Array.iteri (fun i c ->
+      match find c with
+      | Some (x, y, _, _) ->
+        let tx = x + 120 and ty = y - 11 in
+        drag (tx, ty) (min (w - 200) (tx + 260 - 90 * i), min (h - 220) (ty + 120));
+        frame (100 + i)
+      | None -> log "[%s] window %d: not found on the screen" stage i) colours;
+  (* raised by a click on each in turn, twice *)
+  for _ = 1 to 2 do
+    Array.iteri (fun i c ->
+        match find c with
+        | Some (x, y, cw, ch) -> click (x + cw - 20) (y + ch - 20); frame (200 + i); Mynos.sleep 0.5
+        | None -> ()) colours
+  done;
+  describe (stage ^ ", windows moved and raised");
+  Array.iter Display.destroy ws
+
+(* viewer.byte starts the session itself and ends it: run before gui's,
+   alone on the screen, as the tests run it (with gui's windows about,
+   its checks of what is where failed) *)
+let viewer_test () =
+  if exists "/home/user/viewer.byte" then begin
+    log "viewer.byte: started";
+    let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/home/user/viewer.byte" |]) with
+      | Mynos.Exited c -> c | _ -> -1 in
+    log "viewer.byte: ended (%d): its checks are its lines \"viewer: ...\"" code
+  end
+
+let video () =
+  let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
+  if exists o && exists v then begin
+    log "Orpheus: the video for 12 s";
+    let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+    Mynos.sleep 6.;
+    describe "a video playing";
+    Mynos.sleep 6.;
+    (try Mynos.kill p with _ -> ());
+    ignore (Mynos.wait p);
+    log "Orpheus: closed"
+  end
+
+let dark () =
+  log "the screen dark for 8 s";
+  (try Display.call (Lazy.force d) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
+  Mynos.sleep 8.;
+  let w, h = size () in
+  pointer (w / 2) (h / 2) 0; pointer (w / 2 + 40) (h / 2 + 20) 0;     (* somebody there *)
+  Mynos.sleep 3.;
+  log "the pointer moved: the screen back"
+
+let stage name =
+  log "== %s" name;
+  ignore (session ());
+  describe name;
+  ariadne name;
+  own_windows name
+
+(* what only eyes see (no capture of Intel's output here): one question,
+   one key, its answer in the log; then the power button *)
+let done_window () =
+  let win = Display.window ~display:(Lazy.force d) ~title:"The round" 600 170 in
+  let say lines =
+    Gfx.fill win.Display.pixels 0 0 600 170 0x1B3A57;
+    List.iteri (fun i (bold, l) -> ignore (Gfx.text ~bold win.Display.pixels 20 (24 + 30 * i) l 0xFFFFFF)) lines;
+    Display.damage win in
+  say [ (true, "Nearly done: one question.");
+        (false, "While the pages and windows moved, did you see junk,");
+        (false, "flicker, or a cut across the picture?");
+        (true, "Press Y (yes, I saw some) or N (no, all clean).") ];
+  let rec answer k =
+    match Display.next_event ~timeout:5. win with
+    | Display.Key ("y" | "Y") -> "yes: junk, flicker or a cut seen"
+    | Display.Key ("n" | "N") -> "no: all clean"
+    | Display.Tick when k > 120 -> "no answer in 10 minutes"
+    | _ -> answer (k + 1)
+  in
+  log "[eyes] %s" (answer 0);
+  say [ (true, "Thank you: the round's log is being written..."); ];
+  Mynos.sleep 12.;                  (* (hwinfo writes log.txt every 10 s) *)
+  say [ (true, "The round is done.");
+        (false, "Press the power button: the machine turns off.");
+        (false, "Then the stick goes to the next machine.") ];
+  let rec idle () = ignore (Display.next_event ~timeout:5. win); idle () in
+  idle ()
+
+let () =
+  log "started (hwround, mynos-eblt)";
+  (try viewer_test () with e -> log "viewer.byte: %s" (Printexc.to_string e));
+  (* then gui's session, Ariadne installed while it opens *)
+  ignore (sh_spawn "gui");
+  install_ariadne ();
+  (try
+     stage "first session";
+     video ();
+     dark ();
+     describe "after the dark";
+     let name, _, _ = Display.backend ~display:(Lazy.force d) () in
+     if contains name "Gemini" then begin
+       log "igfxflip: on, a second session";
+       Out_channel.with_open_bin "/home/user/igfxflip" (fun oc -> output_string oc "\n");
+       close_viewer ();
+       (try Display.call (Lazy.force d) Display.Stop with _ -> ());
+       Mynos.sleep 3.;
+       ignore (sh_spawn "gui");
+       stage "second session, igfxflip";
+       dark ();
+       describe "igfxflip, after the dark";
+       (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
+       log "igfxflip: taken away (the next boot without it)"
+     end
+   with e -> log "stopped: %s" (Printexc.to_string e));
+  log "done: the question, then the power button";
+  close_viewer ();                  (* (the top bar no more REMOTE) *)
+  done_window ()
