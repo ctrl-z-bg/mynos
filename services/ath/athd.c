@@ -1711,6 +1711,7 @@ static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
 static int opt_legacy, opt_noht, opt_nosgi, opt_swccmp, opt_noampdu;
 static unsigned ccmp_tx_acked;                  /* (data frames acknowledged, the link's first 20 s: CCMP's watch) */
 static int ht_on, sgi_on;                       /* this link's: MCS rates sent, with the short GI */
+static int ht_refused;                          /* (the last association with HT failed: the next without) */
 
 /* ath_tx_init and ath_tx_edma_init: the TX status ring, the frames'
    slots; ath_txq_setup's data queue (best effort, its interrupts
@@ -2898,7 +2899,7 @@ static void choose_ht(struct ath_hw *ah)
     say("switches in /home/user:%s%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
         opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI)" : "",
         opt_swccmp ? " athswccmp (CCMP on the host)" : "", opt_noampdu ? " athnoampdu (no A-MPDU received)" : "");
-  ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1);
+  ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1) && !ht_refused;
   sgi_on = ht_on && (lk.b.ht_cap & HT_CAP_SGI_20) && (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) && !opt_nosgi;
   if (lk.b.ht) {
     say_ht_cap(a, sizeof a, lk.b.ht_cap);
@@ -2918,6 +2919,7 @@ static void choose_ht(struct ath_hw *ah)
     say("HT: used: data sent at MCS 0-7%s, 20 MHz", sgi_on ? " with the short GI" : "");
   } else
     say("HT: not used (%s): legacy rates", opt_legacy ? "athlegacy" : opt_noht ? "athnoht" : !lk.b.ht ? "the access point is not HT" :
+        ht_refused ? "the last association with HT failed: this one without" :
         !(ah->caps.hw_caps & ATH9K_HW_CAP_HT) ? "the chip is not HT" : "the access point's MCS 0 missing");
 }
 
@@ -3068,12 +3070,14 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
     wait_flag(ah, &lk.got_assoc, 500);
   }
   if (!lk.got_assoc || lk.assoc_status) {
+    ht_refused = ht_on;                         /* (the next join without HT, the one after with it again) */
     leave(ah, 1);
     snprintf(err, (size_t)errlen, lk.got_assoc ? "the access point refused the association (status %d)" :
              "no answer to the association", lk.assoc_status);
     say("join: %s", err);
     return -1;
   }
+  ht_refused = 0;
   ah->common.curaid = lk.aid;
   ath9k_hw_write_associd(ah);
   say("join: associated (AID %u) in %lld ms", lk.aid, (now_us() - t0) / 1000);
