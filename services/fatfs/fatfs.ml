@@ -82,20 +82,48 @@ let connected () = List.map snd (connected_named ())
    others: mynos-ewyy.3) *)
 let taken = ref ""
 
-(* the first disk with a FAT volume *)
-let rec device tries =
-  match List.find_opt (fun (_, d) -> has_fat d) (connected_named ()) with
+(* the label of the disk's FAT volume (the whole disk's, or its first FAT
+   partition's): MyNOS's disks say MYNOS (tools/make-usb-pc.sh,
+   make-sd-raspi.sh, grow-disk.sh, the tests' images) *)
+let label d =
+  try
+    let s0 = Bytes.of_string (Block.read d 0 1) in
+    let whole = u16 s0 11 = 512 && (u8 s0 16 = 1 || u8 s0 16 = 2) in
+    let rec first i =
+      if i = 4 then -1
+      else let e = 446 + 16 * i in
+        if List.mem (u8 s0 (e + 4)) [0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E] then u32 s0 (e + 8)
+        else first (i + 1) in
+    let at = if whole then 0 else if u16 s0 510 = 0xAA55 then first 0 else -1 in
+    if at < 0 then ""
+    else
+      let b = Bytes.of_string (Block.read d at 1) in
+      let fat32 = u16 b 22 = 0 in            (* (sectors per FAT 0: FAT32's place) *)
+      String.trim (Bytes.sub_string b (if fat32 then 71 else 43) 11)
+  with _ -> ""
+
+(* the disk: the first whose FAT volume is MyNOS's (labelled MYNOS), else,
+   at the last try, the first with a FAT volume. A laptop's own disk may
+   have a FAT partition of its own (Windows', a maker's recovery): MyNOS
+   started from its USB stick took the stick's, not the laptop's, once ata
+   found disks on more places than the primary's master (the Aspire One,
+   2026-12) *)
+let rec device ?(any = false) tries =
+  let named = connected_named () in
+  match List.find_opt (fun (_, d) -> has_fat d && label d = "MYNOS") named with
   | Some (s, d) -> taken := s; d
   | None ->
-    if tries > 0 then (Mynos.sleep 0.1; device (tries - 1))
-    else raise (Mynos.Error ("no disk", -1))
+    if tries > 0 then (Mynos.sleep 0.1; device ~any (tries - 1))
+    else match (if any then List.find_opt (fun (_, d) -> has_fat d) named else None) with
+      | Some (s, d) -> taken := s; d
+      | None -> raise (Mynos.Error ("no disk", -1))
 
 (* no block service after 10 s, 30 s if there is USB (a drive's medium is
    found a few seconds after usbd starts, later for a card reader's slots):
    no disk (ata found none, or is not there). Ending with 0 says so to
    init, which then does not start fatfs again five times (mynos-f2d) *)
 let dev =
-  let found tries = match device tries with d -> Some d | exception Mynos.Error _ -> None in
+  let found ?any tries = match device ?any tries with d -> Some d | exception Mynos.Error _ -> None in
   let usb_here () = match Mynos.lookup "usb" with _ -> true | exception Mynos.Error _ -> false in
   match found 100 with
   | Some d -> d
@@ -103,6 +131,9 @@ let dev =
     match (if usb_here () then found 200 else None) with
     | Some d -> d
     | None ->
+      match found ~any:true 0 with             (* no MYNOS volume: any FAT one *)
+      | Some d -> d
+      | None ->
       match connected_named () with
       | (s, d) :: _ -> taken := s; d    (* none with FAT: the first, as before *)
       | [] ->
