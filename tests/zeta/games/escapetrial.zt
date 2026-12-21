@@ -26,16 +26,17 @@
 # expect peek: g_cap_home 1
 # scenario: rubble
 # R (rubble always), SPACE: the first labyrinth (its seed the ticks: 109)
-# has no passage caved in, so another is made, and another, till one has
-# (here seed 387, its first cave room 76's north door, 59 the room
-# before its far side): the escape begun
+# has no passage caved in on the thread (laid along the shortest way in;
+# the caves chosen on it: made's esc_caves, as the escape's start), so
+# another is made (seed 259), and it has: room 21's south door, 53 the
+# room before its far side; the escape begun, the same chosen again
 # frames: 600
 # input: 40:R 44: 120:SPACE 124:
 # expect scene: Escape
 # expect peek: g_escaping 1
-# expect peek: g_cave 76
-# expect peek: g_cave+1 3
-# expect peek: g_cave+2 59
+# expect peek: g_cave 21
+# expect peek: g_cave+1 4
+# expect peek: g_cave+2 53
 game "Escape Trial" for zx128 strings 0
 
 use "knossos"
@@ -120,6 +121,13 @@ proc thread_laid_in():
         came[q] = ((w - 1) ^ 1) + 1
         r = q
 
+# a new game, the thread laid as set, the caves chosen on it (the escape's
+# start does it again, the same)
+proc made():
+    new_game()
+    if t_thread: thread_laid_in()
+    esc_caves()
+
 scene Title:
     enter:
         keep_text()
@@ -153,11 +161,12 @@ scene Title:
         if pressed fire:
             # (a new labyrinth, or the last one again: its seed)
             maze_seed = base if t_same else 0
-            new_game()
+            made()
             # (rubble always: made again, a new seed each time (the ticks:
-            # some 3 s a labyrinth), till one has a cave; the same one
-            # again as it is)
-            while t_cave and not t_same and cave[0] == 255: new_game()
+            # some 3 s a labyrinth), till one has a cave on the thread
+            # (made's esc_caves, as the escape's start: the same); the same
+            # one again as it is)
+            while t_cave and not t_same and cave[0] == 255: made()
             lives = t_lives
             idol_set = t_idol
             esc_dark = t_dark
@@ -168,5 +177,4 @@ scene Title:
             let home: u8 = 13 - t_caps
             cap_home = home
             for k in 0 .. home: cap_freed = cap_freed | BIT16[k]
-            if t_thread: thread_laid_in()
             go Escape

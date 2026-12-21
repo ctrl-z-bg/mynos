@@ -797,15 +797,58 @@ proc say(k: u8) bank 4:
 
 # its letter n revealed (its cell's colour lit)
 proc reveal_at(n: u8) -> bool bank 0:
-    let k: u8 = n
-    let o: u8 = 0
-    for r in m_row .. 24:
-        let l: u8 = line_len(o)
-        if k < l:
-            ula.attr(32 - l + k, r, msg_attr())
-            return true
-        k -= l
-        o += l
+    # (from row m_row, line by line (line_len, o its first letter in
+    # ml_buf): the line holding letter n, its cell (right-aligned: 32 - its
+    # length + n's place in it) given the message's colour (msg_attr);
+    # false past its last. In assembly, B n left, C o, D the row: bank 0
+    # full)
+    asm:
+        ld a,{n}
+        ld b,a
+        ld c,0
+        ld a,({&m_row})
+        ld d,a
+        .r:
+        ld a,d
+        cp 24
+        jr nc,.no
+        ld a,c
+        ld (a_line_len_o),a
+        push bc
+        push de
+        call p_line_len
+        pop de
+        pop bc
+        ld e,a                  ; E: its length
+        ld a,b
+        cp e
+        jr c,.yes
+        sub e
+        ld b,a
+        ld a,c
+        add a,e
+        ld c,a
+        inc d
+        jr .r
+        .yes:
+        ld a,32
+        sub e
+        add a,b
+        ld e,d                  ; E: the row
+        ld d,a                  ; D: the column
+        push de
+        call p_msg_attr
+        pop de
+        call zx_ula_attr
+        ld a,1
+        ret
+        .no:
+        xor a
+        ret
+    # (never run, the assembly returned: the ULA's attribute routine linked
+    # by it, compiled code's only (zx_ula_attr: show_msg's, pool_water's
+    # and this one's assembly call it))
+    ula.attr(0, 0, 0)
     return false
 
 # its first n (shown again, a room drawn)
@@ -2698,6 +2741,7 @@ proc fallen() bank 0:
 # way in's rooms besides), 250 at most. The bot's runs: some 5 s a room
 proc esc_clock() bank 0:
     asm:
+        call p_esc_caves        ; (the caves along the thread: here, bank 0's, no trampoline)
         ld a,({&lair})
         ld c,a
         ld b,0
