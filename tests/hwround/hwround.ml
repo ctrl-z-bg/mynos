@@ -21,8 +21,9 @@
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
    drivers' own (igfx.txt): one stick, several machines, nothing to name
-   by hand. At the end a window says the round is done: the power button
-   turns the machine off (ACPI's, through acpid: a check of its own). *)
+   by hand. At the end one question for the eyes (junk, flicker, a cut
+   while things moved: Y or N), then the power button turns the machine
+   off (ACPI's, through acpid: a check of its own). *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("round: " ^ s ^ "\n")) fmt
 
@@ -257,13 +258,31 @@ let stage name =
   ariadne name;
   own_windows name
 
+(* what only eyes see (no capture of Intel's output here): one question,
+   one key, its answer in the log; then the power button *)
 let done_window () =
-  let win = Display.window ~display:(Lazy.force d) ~title:"The round" 520 140 in
-  Gfx.fill win.Display.pixels 0 0 520 140 0x1B3A57;
-  ignore (Gfx.text ~bold:true win.Display.pixels 20 30 "The round is done." 0xFFFFFF);
-  ignore (Gfx.text win.Display.pixels 20 60 "Press the power button: the machine turns off." 0xFFFFFF);
-  ignore (Gfx.text win.Display.pixels 20 90 "Then the stick goes to the next machine." 0xFFFFFF);
-  Display.damage win;
+  let win = Display.window ~display:(Lazy.force d) ~title:"The round" 600 170 in
+  let say lines =
+    Gfx.fill win.Display.pixels 0 0 600 170 0x1B3A57;
+    List.iteri (fun i (bold, l) -> ignore (Gfx.text ~bold win.Display.pixels 20 (24 + 30 * i) l 0xFFFFFF)) lines;
+    Display.damage win in
+  say [ (true, "Nearly done: one question.");
+        (false, "While the pages and windows moved, did you see junk,");
+        (false, "flicker, or a cut across the picture?");
+        (true, "Press Y (yes, I saw some) or N (no, all clean).") ];
+  let rec answer k =
+    match Display.next_event ~timeout:5. win with
+    | Display.Key ("y" | "Y") -> "yes: junk, flicker or a cut seen"
+    | Display.Key ("n" | "N") -> "no: all clean"
+    | Display.Tick when k > 120 -> "no answer in 10 minutes"
+    | _ -> answer (k + 1)
+  in
+  log "[eyes] %s" (answer 0);
+  say [ (true, "Thank you: the round's log is being written..."); ];
+  Mynos.sleep 12.;                  (* (hwinfo writes log.txt every 10 s) *)
+  say [ (true, "The round is done.");
+        (false, "Press the power button: the machine turns off.");
+        (false, "Then the stick goes to the next machine.") ];
   let rec idle () = ignore (Display.next_event ~timeout:5. win); idle () in
   idle ()
 
@@ -293,7 +312,6 @@ let () =
        log "igfxflip: taken away (the next boot without it)"
      end
    with e -> log "stopped: %s" (Printexc.to_string e));
-  log "done: press the power button";
-  Mynos.sleep 12.;                  (* (hwinfo's next log.txt has it all) *)
+  log "done: the question, then the power button";
   close_viewer ();                  (* (the top bar no more REMOTE) *)
   done_window ()
