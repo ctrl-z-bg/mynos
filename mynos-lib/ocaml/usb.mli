@@ -29,6 +29,10 @@ type _ request =
       (** a device's configuration descriptors, as it gave them *)
   | Configuration_at : (int * int) -> string request
       (** a device's configuration by its index (0 the first), in use or not *)
+  | Off : unit request
+      (** The controllers stopped, their ports given back to the firmware:
+          init's alone, at the machine's power-off (a BIOS hung at S5 with
+          EHCI running: the Aspire One's). *)
 
 type t
 

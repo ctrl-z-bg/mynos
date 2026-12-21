@@ -219,6 +219,18 @@ let shutdown () =
   log "shutting down";
   power_off ();
   print_endline "\nMyNOS: turning the machine off.";
+  (* the USB controllers stopped, their ports the firmware's again (the
+     disks wrote what they had: power_off): the Aspire One's BIOS hung at
+     S5 with EHCI running, the screen blank and the machine on *)
+  (match Mynos.lookup "usb" with
+   | _ ->
+     let done_ = Atomic.make false in
+     ignore (Domain.spawn (fun () ->
+         (try Usb.call (Usb.connect ()) Usb.Off with _ -> ());
+         Atomic.set done_ true));
+     let rec wait n = Atomic.get done_ || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
+     if not (wait 40) then log "usbd did not stop its controllers: going on"
+   | exception Mynos.Error _ -> ());
   (* acpid first, where there is one (a PC's ACPI through ACPICA,
      mynos-gx3x.14.4): the firmware's _PTS, every GPE disabled and its
      status cleared, then S5. Written here, with acpid's events on, S5 woke

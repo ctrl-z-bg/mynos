@@ -623,6 +623,25 @@ static void take_from_bios(struct ehc * e)
   }
 }
 
+/* the machine's power-off (usbhc.h's halt): as Linux's
+   ehci_silence_controller, no interrupts, stopped, the ports' power off
+   where the controller switches it, the ports routed back to the
+   companion controllers (CONFIGFLAG 0): the firmware's again */
+static void halt(struct usb_hc * hc)
+{
+  struct ehc * e = E(hc);
+  unsigned int hcs_params = *(volatile unsigned int *)(e->cap + 4);
+  int ms, p;
+  OP(e, USBINTR) = 0;
+  OP(e, USBCMD) &= ~(CMD_RS | CMD_PSE | CMD_ASE);
+  for (ms = 0; ms < 20 && !(OP(e, USBSTS) & STS_HALTED); ms++) mynos_sleep(1000);
+  if (hcs_params & (1u << 4))
+    for (p = 0; p < e->nports; p++) OP(e, PORTSC(p)) = OP(e, PORTSC(p)) & ~PS_W1C & ~PS_PP;
+  OP(e, CONFIGFLAG) = 0;
+  mynos_log("usbd: EHCI %02x:%02x.%x stopped (%s) for the power-off\n", e->bus, e->dev, e->fn,
+            OP(e, USBSTS) & STS_HALTED ? "halted" : "not halted");
+}
+
 static struct ehc ehcs[MAXE];
 
 static int start(struct ehc * e, struct ehc * before, int nbefore)
@@ -691,6 +710,7 @@ static int start(struct ehc * e, struct ehc * before, int nbefore)
     for (p = 0; p < e->nports; p++) OP(e, PORTSC(p)) = (OP(e, PORTSC(p)) & ~PS_W1C) | PS_PP;
   mynos_sleep(20000);
   e->hc.name = "EHCI";
+  e->hc.halt = halt;
   e->hc.events = events;
   e->hc.ports = ports;
   e->hc.address = address;
