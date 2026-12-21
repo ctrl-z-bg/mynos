@@ -476,7 +476,13 @@ let updater c st viewer size =
             (* all framed, the moves found against the client's copy as
                it is, then the tiles that still differ *)
             let framed = List.map (fun (x, y, rw, rh) -> ((x, y, rw, rh), Display.frame viewer x y rw rh))
-                (if recheck then [ (0, 0, w, h) ] else ch.rects) in
+                (if recheck then [ (0, 0, w, h) ] else
+                   (* (within the screen: a displayd before 2026-12-21 gave
+                      rectangles past its edge, whose frames it refused) *)
+                   List.filter_map (fun (x, y, rw, rh) ->
+                       let x0 = max 0 x and y0 = max 0 y in
+                       let x1 = min w (x + rw) and y1 = min h (y + rh) in
+                       if x1 > x0 && y1 > y0 then Some (x0, y0, x1 - x0, y1 - y0) else None) ch.rects) in
             if copyrect then mv := List.concat_map (fun (r, px) -> moves !shadow w r px) framed;
             List.concat_map (fun (r, px) -> changed !shadow w r px) framed
           end in
