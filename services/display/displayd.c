@@ -3830,6 +3830,14 @@ static void reply_changes(struct viewer * v)
 static void viewers_damage(int x0, int y0, int x1, int y1)
 {
   int i, k;
+  /* (within the screen: a window reaching past its edge (Ariadne's on
+     the Pi 400's 1024x600, 2026-12-21) gave rectangles a viewer's frame
+     request refused, "not within the screen": vncd's updates ended) */
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > W) x1 = W;
+  if (y1 > H) y1 = H;
+  if (x0 >= x1 || y0 >= y1) return;
   for (i = 0; i < MAXVIEW; i++) {
     struct viewer * v = &views[i];
     if (!v->used) continue;

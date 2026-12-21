@@ -92,7 +92,14 @@ static int ready, chan;
 static unsigned int fw[FW_MAX];        /* the firmware's list, its screen's CTL2 changed */
 static int nfw, screen_at;
 static unsigned int firmware_list, bkgnd;
-static unsigned int lists[2], kernel_at, shown = 1;
+/* displayd's lists: three where they fit (a commit while the last list
+   is not taken yet builds into the third and replaces it: shown at the
+   next frame; with two it waited for that frame, then one more: a
+   video's 25 shows a second put the frames' presents two scans late,
+   35 ms on the Pi 400, 2026-12-21), else two. cur: the one given last;
+   seq: the commit each one shows */
+static unsigned int lists[3], kernel_at, nlists = 2, seq[3];
+static int cur = -1;
 static volatile unsigned int * txp;
 /* the windows and the desktop as elements (mynos-6acg), bottom to top,
    each like the firmware's screen element: unscaled, or scaled as it is
@@ -113,7 +120,7 @@ static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
 static int pending, started;
 /* the commits asked, and the asked ones the list given last (and the one
    before it) shows (mynos-vpe1) */
-static unsigned int asked, built, built_before;
+static unsigned int asked;
 
 static struct layer {
   int on;
@@ -280,11 +287,13 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
   firmware_list = list;
   lists[0] = LISTS_AT;
   lists[1] = LISTS_AT + LIST_WORDS;
-  kernel_at = lists[0] - 16;
+  lists[2] = LISTS_AT - LIST_WORDS;
+  nlists = list + (unsigned)nfw + 1 + 16 < lists[2] ? 3 : 2;
+  kernel_at = lists[nlists == 3 ? 2 : 0] - 16;
   for (k = 0; k < KERNEL_WORDS; k++) dl_wr(kernel_at + k, mitchell[k < 6 ? k : 10 - k]);
   nearest_at = kernel_at - 16;
   for (k = 0; k < KERNEL_WORDS; k++) dl_wr(nearest_at + k, nearest[k < 6 ? k : 10 - k]);
-  kern_room = kslot_at(1, KSLOTS - 1, 1) > list + (unsigned)nfw + 16;
+  kern_room = kslot_at(nlists - 1, KSLOTS - 1, 1) > list + (unsigned)nfw + 16;
   {
     struct stat st;
     scale_on = stat("/home/user/hvs5noscale", &st) != 0;
@@ -296,10 +305,12 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
   wr(R_BKGND(chan), (bkgnd & ~(0xe0ffffffu)) | 1u << 24);
   SW = (int)((ctrl >> 16) & 0x1fff); SH = (int)(ctrl & 0x1fff);
   memset(layers, 0, sizeof layers);
+  cur = -1;
   ready = 1;
   vl_use(&ops);
-  mynos_log("displayd: the HVS (Pi 4, id %x, channel %d, %dx%d, the screen %dx%d at %d,%d as %dx%d): %d layers under it, lists at %u and %u\n",
-            rd(R_DISPID), chan, SW, SH, w, h, el_x, el_y, el_w, el_h, VL_LAYERS, lists[0], lists[1]);
+  mynos_log("displayd: the HVS (Pi 4, id %x, channel %d, %dx%d, the screen %dx%d at %d,%d as %dx%d): %d layers under it, %u lists at %u, %u%s (the firmware's at %u)\n",
+            rd(R_DISPID), chan, SW, SH, w, h, el_x, el_y, el_w, el_h, VL_LAYERS, nlists, lists[0], lists[1],
+            nlists == 3 ? " and below" : "", list);
   return 0;
 }
 
@@ -607,13 +618,13 @@ static int hvs5_windows(const struct vl_window * ws, int n)
    other layers, then the firmware's list (its screen with per-pixel
    alpha), into the list not shown, which the HVS takes at the next frame
    (under mx) */
-static void put_list(void)
+static void put_list(int ni)
 {
   unsigned int at, next;
   int i, k, done[VL_LAYERS] = { 0 };
-  next = lists[shown ^ 1];
+  next = lists[ni];
   at = next;
-  building = next == lists[0] ? 0 : 1; kused = 0;   /* (the layers' kernels: this list's slots) */
+  building = (unsigned)ni; kused = 0;   /* (the layers' kernels: this list's slots) */
   for (k = 0; k < nwins; k++) {
     if (wins[k].phys) at += (unsigned)window_element(at, k);
     i = wins[k].video;
@@ -625,8 +636,8 @@ static void put_list(void)
   dl_wr(at + nfw, CTL0_END);
   __asm__ volatile ("dsb sy" : : : "memory");
   wr(R_LIST(chan), next);
-  shown ^= 1;
-  built_before = built; built = asked;
+  cur = ni;
+  seq[ni] = asked;
   if (commits < 3) mynos_log("displayd: HVS list %u, %u words\n", next, at + nfw + 1 - next);
   commits++;
 }
@@ -639,15 +650,19 @@ static void * lister(void * arg)
     unsigned int dl;
     while (!pending) pthread_cond_wait(&wake, &mx);
     if (!ready) { pending = 0; continue; }
+    int ni;
     dl = rd(R_LACT(chan)) & 0xfff;
-    if (dl != lists[shown] && dl != firmware_list) {
+    /* (a list neither shown nor given last: with two, none while the
+       last one is not taken yet) */
+    for (ni = 0; ni < (int)nlists && (ni == cur || lists[ni] == dl); ni++) ;
+    if (ni == (int)nlists) {
       pthread_mutex_unlock(&mx);       /* (the last one not taken yet: a frame at most) */
       mynos_sleep(1000);
       pthread_mutex_lock(&mx);
       continue;
     }
     pending = 0;
-    put_list();
+    put_list(ni);
   }
   return NULL;
 }
@@ -755,10 +770,14 @@ static void hvs5_commit(void)
    it took it, else the one before (with the firmware's back: all) */
 static unsigned int hvs5_shown(unsigned int * n)
 {
-  unsigned int r, dl;
+  unsigned int r, dl, i;
   pthread_mutex_lock(&mx);
   dl = rd(R_LACT(chan)) & 0xfff;
-  r = !ready || dl == firmware_list ? asked : dl == lists[shown] ? built : built_before;
+  if (!ready || dl == firmware_list) r = asked;
+  else {
+    r = asked - 0x40000000u;            /* (none of ours: the oldest) */
+    for (i = 0; i < nlists; i++) if (lists[i] == dl) r = seq[i];
+  }
   *n = asked;
   pthread_mutex_unlock(&mx);
   return r;
@@ -773,6 +792,7 @@ static void hvs5_release(void)
   pending = 0;
   ready = 0;
   wr(R_LIST(chan), firmware_list);
+  cur = -1;
   wr(R_BKGND(chan), bkgnd);
   if (captures) wr(R_CTRL(2), 0);                  /* (the capture's channel off) */
   pthread_mutex_unlock(&mx);
