@@ -1474,7 +1474,8 @@ proc gates() bank 0:
     search(lair)
 
 # the passages that cave in at the escape (mynos-4zav.76, the owner's):
-# up to CAVES doors of the way in (md[0 .. path_n], as gates() leaves it;
+# up to CAVES doors of the way in (md[0 .. path_n], as gates() leaves it,
+# or the thread's as the escape begins: esc_caves;
 # the owner's: only where the labyrinth has a way round already, no wall
 # opened for one), GAP apart, each one whose far side (met on the way
 # out) still has a way out, no more than DETOUR rooms longer, and not back
@@ -1489,6 +1490,66 @@ const CAVES = 3
 const DETOUR = 6
 const GAP = 3
 var cave: u8[9]                             # each one: its room on the way in, its door there (1 west, 2 east, 3 north, 4 south), the room before its far side on the way out; 255 none
+
+# the escape begun (esc_clock's): the caves chosen again along the thread
+# (the owner's, 2026-12-21: rubble always, none on the way: they were on
+# the way in labyrinth() made, md[], and the thread goes its own way): from
+# his chamber, each room's came[] (the door first entered by) back to the
+# entrance, laid into md[0 .. path_n] as labyrinth() leaves its way in (the
+# entrance first), caves() on it. The thread broken, or none (a test's
+# start): the caves as labyrinth() chose them. came[] search()'s queue
+# meanwhile: kept in zi_rbuf, free till the escape's first room is built
+proc esc_caves() bank 0:
+    asm:
+        ld a,({&lair})
+        ld c,a                  ; C: the room
+        ld hl,{&md} + {NR} - 1  ; (written from the top down: then moved)
+        ld b,0                  ; B: rooms back
+        .w:
+        ld (hl),c
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.got
+        push hl
+        ld e,c
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld a,(hl)
+        pop hl
+        or a
+        ret z                   ; (broken)
+        ld (a_beside_d),a
+        ld a,c
+        ld (a_beside_r),a
+        push hl
+        push bc
+        call p_beside
+        pop bc
+        pop hl
+        ld c,a
+        dec hl
+        inc b
+        bit 7,b                 ; (more than the rooms: none)
+        ret nz
+        jr .w
+        .got:
+        ld a,b
+        ld ({&path_n}),a
+        ld de,{&md}
+        ld c,b
+        ld b,0
+        inc c
+        ldir
+        ld hl,{&came}
+        ld de,zi_rbuf
+        ld bc,{NR}
+        ldir
+        call p_caves
+        ld hl,zi_rbuf
+        ld de,{&came}
+        ld bc,{NR}
+        ldir
 
 proc caves() bank 0:
     # (in assembly: bank 0 full) .i the place on the way in, its room's
@@ -1842,10 +1903,10 @@ var cr_t: u8
 
 # Athena's spear (art/spear.py, objects.txt; the owner's 2026-12-21): her
 # way found at the rubble (athena), in each room built (rubble's) where her
-# door is not the thread's, her spear flying high from the middle of the
-# room toward that door (msg_tick's), again and again (object 2, hidden as each room is
-# entered; the thread over a pit's placed after: on top, if both)
-const SPEAR_Z = 40                          # (high: over the columns and the floor's things, the owner's)
+# door is not the thread's, her spear flying from the middle of the room
+# into that doorway, high in it, and resting there, again and again
+# (msg_tick's; object 7, hidden as each room is entered)
+const SPEAR_Z = 24                          # (high in the doorway: its opening layers 1 and 2, 12 to 36, the lintel above, the owner's 2026-12-21: at 40, the lintel's height, it flew at the wall over the door; over the floor's things still)
 
 # Athena's help at the rubble (the owner's, 2026-12-21): her way from every
 # room, the shortest open to the entrance (md[]: each room's door toward
