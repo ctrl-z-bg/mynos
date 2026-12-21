@@ -175,9 +175,11 @@ menuentry "MyNOS $version (${e%%|*})" {
     # an Intel 9xx's video BIOS lists no mode of a netbook's panel (the
     # Aspire One's 945GSE: 800x600 at most for a 1024x600 panel): GRUB's
     # 915resolution writes 1024x600 at 32 bits into its unused mode 5c,
-    # as Linux's users did; on another chipset it says so and does nothing
+    # as Linux's users did; on another chipset it fails, harmlessly: in an
+    # if, as its error would otherwise stop the entry at "press any key"
+    # (QEMU's, 12-21)
     insmod 915resolution
-    915resolution -q 5c 1024 600 32
+    if 915resolution -q 5c 1024 600 32; then true; fi
     multiboot /boot/mynos/i386/kernel.elf
     module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
     module /boot/mynos/i386/registry registry $c_reg32
