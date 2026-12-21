@@ -267,6 +267,12 @@ proc wall(x: u8, y: u8) -> bool:
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    # (the border black: the escape's shaking, quake's, stops while a room
+    # is drawn, half a second; red when it began, red all through it: the
+    # owner's. In assembly: bank 4 full)
+    asm:
+        ld a,1                  ; (Zeta's black: 1)
+        call zt_border
     # through a doorway: the last room's message gone (the owner's), kept
     # back from a close-up or a fall (side 0)
     if side != 0 and msg != 0:
@@ -2352,6 +2358,11 @@ proc meet() bank 4:
     if escaping: cap_m = M_FOLLOW
     back_x = hero.wx
     back_y = hero.wy
+    # (the border black: the escape's shaking, quake's, stops till the
+    # close-up is over; red when it began, red all through it: the owner's)
+    asm:
+        ld a,1                  ; (Zeta's black: 1)
+        call zt_border
     if m_maid != 0: go Maiden
     else: go Youth
 
@@ -2789,11 +2800,30 @@ proc quake() bank 4:
             border black
             go Collapse
             return
-    # the palace shaking
-    let q: u8 = rand(16)
-    if q == 0: border red
-    elif q == 1: border black
-    elif q == 2 and rand(8) == 0: sound rumble priority 1
+    # the palace shaking: one in 16 loops the border red, one in 16 black
+    # again (Zeta's colours: red 8, black 1), one in 128 a rumble. In
+    # assembly: bank 4 full
+    asm:
+        call rt_rand
+        and 15
+        cp 2
+        jr nc,.r
+        or a
+        ld a,8
+        jr z,.b
+        ld a,1
+        .b:
+        call zt_border
+        jr .x
+        .r:
+        jr nz,.x
+        call rt_rand
+        and 7
+        jr nz,.x
+        ld hl,t_rumble
+        ld bc,0x0102            ; (B its priority, C its channel: as sound's)
+        call za_rt_sfx_play
+        .x:
     # the stones
     for k in 0 .. 2:
         if st_on[k] != 0:

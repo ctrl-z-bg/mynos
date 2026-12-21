@@ -3,7 +3,8 @@
 # left (the thread laid along the shortest way in or none, Hermes's idol on
 # his altar, the captives still waiting, the lives, a new labyrinth or the
 # same again; the rooms dark as on the way in or not, Knossos's escape lit,
-# and a light: Hecate's torch or Ariadne's crown), SPACE: the escape
+# and a light: Hecate's torch or Ariadne's crown; Athena's help; a
+# labyrinth with a passage caved in, always), SPACE: the escape
 # from the Minotaur's chamber, the palace falling; its end, whichever, back
 # here, the same set. Knossos's own code (knossos/game.zt and the rest of
 # the folder), without its duel: the Chamber never reached (chamber_in),
@@ -23,6 +24,18 @@
 # expect peek: g_swift 4
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
+# scenario: rubble
+# R (rubble always), SPACE: the first labyrinth (its seed the ticks: 109)
+# has no passage caved in, so another is made, and another, till one has
+# (here seed 387, its first cave room 76's north door, 59 the room
+# before its far side): the escape begun
+# frames: 600
+# input: 40:R 44: 120:SPACE 124:
+# expect scene: Escape
+# expect peek: g_escaping 1
+# expect peek: g_cave 76
+# expect peek: g_cave+1 3
+# expect peek: g_cave+2 59
 game "Escape Trial" for zx128 strings 0
 
 use "knossos"
@@ -38,6 +51,7 @@ controls:
     button k_dark = key d
     button k_light = key l
     button k_athena = key h
+    button k_cave = key r
 
 # (the duel's, Knossos's duel/fight.zt: no duel here, its flags kept for
 # the code shared: Athena's teaching, the hero's sword)
@@ -71,6 +85,7 @@ var t_same: bool = false                    # the same labyrinth again (else a n
 var t_dark: bool = false                    # the escape's rooms dark (Knossos's: lit)
 var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
 var t_athena: bool = false                  # Athena's help (seven captives home): her thread round the rubble
+var t_cave: bool = false                    # a new labyrinth made again till one has a passage caved in (the owner's, 2026-12-21: some 4 in 10 have none)
 
 # a yes or no at (28, r)
 proc yes_no(r: u8, b: bool):
@@ -90,6 +105,7 @@ proc show():
     elif t_light == 1: text 22, 17, "   TORCH"
     else: text 22, 17, "   CROWN"
     yes_no(19, t_athena)
+    yes_no(21, t_cave)
 
 # the thread as the way in would have left it: each room of the shortest
 # way first entered by its door toward the entrance (came[]), the
@@ -118,7 +134,8 @@ scene Title:
         text 1, 15, "D  THE ROOMS DARK"
         text 1, 17, "L  A LIGHT"
         text 1, 19, "H  ATHENA'S HELP"
-        text 9, 22, "SPACE: ESCAPE"
+        text 1, 21, "R  RUBBLE ALWAYS"
+        text 9, 23, "SPACE: ESCAPE"
         show()
     update:
         let c: bool = true
@@ -130,12 +147,17 @@ scene Title:
         elif pressed k_dark: t_dark = not t_dark
         elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
         elif pressed k_athena: t_athena = not t_athena
+        elif pressed k_cave: t_cave = not t_cave
         else: c = false
         if c: show()
         if pressed fire:
             # (a new labyrinth, or the last one again: its seed)
             maze_seed = base if t_same else 0
             new_game()
+            # (rubble always: made again, a new seed each time (the ticks:
+            # some 3 s a labyrinth), till one has a cave; the same one
+            # again as it is)
+            while t_cave and not t_same and cave[0] == 255: new_game()
             lives = t_lives
             idol_set = t_idol
             esc_dark = t_dark
