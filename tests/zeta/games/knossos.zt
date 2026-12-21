@@ -1157,7 +1157,6 @@ cheat "The duel: the Minotaur's kind ... (0-3)": foe = ask
 cheat "The duel: the hero's sword": duel_sword = true
 cheat "Athena's help (the duel, the escape)": counter = true
 cheat "The escape: Hermes's idol set": idol_set = true
-cheat "The escape: the rooms dark": esc_dark = true
 cheat "Hecate's torch (every room lit)": has_torch = true
 cheat "Ariadne's crown (the light wider)": has_crown = true
 

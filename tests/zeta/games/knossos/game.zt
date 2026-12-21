@@ -1309,10 +1309,11 @@ proc new_game() bank 0:
 
 # room r's light: its disc's radius; the room drawn in its colours
 # (zi_attr: black for a dark one); the light's tables (light)
-var esc_dark: bool = false                  # the escape's rooms dark too (the Escape Trial's D: the owner's, to see what it adds; Knossos: lit)
+# (the escape's rooms dark as on the way in: the owner's, 2026-12-21, tried
+# in the Escape Trial first)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and (not escaping or esc_dark) and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
+    if not has_torch and r != OUTSIDE:      # (Hecate's torch, magical: every room lit, the owner's)
         let de: u8 = dist[ENTRANCE]
         # (the owner's: the dark coming in gradually: the first dark rooms
         # 8 across, near the lair 3; it was 6 at once after the lit ones;
