@@ -1522,6 +1522,7 @@ static int wplanes;                    /* this session's windows may be the cont
    when a window goes; wplanes_session: this session may have them */
 static int wplanes_session, wplanes_back = 5000, wplanes_again;
 static char wins_why[160];             /* (mynos-e704) the last refusal, said */
+static char contents_why[160];         /* (the contents left out of the list: why) */
 static long wplanes_retry;
 static int nplanes;                    /* windows shown as elements now */
 #define VL_SLOTS_MAX 4
@@ -1829,7 +1830,9 @@ static int windows_sync(void)
     if (refused && content && n != -2) {  /* (no room for the contents: the frames' copies show them) */
       n = windows_list(ws, full, 0, &planes);
       refused = n < 0 || vl_windows(ws, n) < 0;
-    }
+      if (!refused) snprintf(contents_why, sizeof contents_why,
+                             "the display controller had no room for the windows' contents (its list or line buffer): their frames only");
+    } else if (!refused) contents_why[0] = 0;
     told = !refused;
   }
   for (i = 0; i < MAXWIN; i++) {
@@ -3599,7 +3602,8 @@ static void how_window(wire_writer * o, struct window * w)
   why[0] = 0;
   if (ZK(w) > 1) wy = "zoomed (displayd enlarges it)";
   else if (w->clifted) wy = NULL;
-  else if (!w->lifted && !(emode() && w->celem)) wy = w->why ? w->why : how_session_why(why, sizeof why);
+  else if (!w->lifted && !(emode() && w->celem))
+    wy = w->why ? w->why : emode() && contents_why[0] ? contents_why : how_session_why(why, sizeof why);
   wire_put_cstring(o, "window");
   if (w->clifted)
     wire_put_cstring(o, "its buffer on a plane of the display controller's, read where the program draws; "
@@ -6233,7 +6237,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
         video_sync();
-        if (op == 41 && l->elem) {       /* (the answer once the controller shows it) */
+        if (op == 41 && l->elem && l->n == 1) reply_unit(ch);   /* (one buffer: nothing to wait for, nothing to draw) */
+        else if (op == 41 && l->elem) {  /* (the answer once the controller shows it) */
           unsigned int asked;
           vl_shown(&asked);
           l->show_ch = ch; l->show_seq = asked; l->show_until = now_ms() + (shows_stalled ? 16 : 100);
@@ -6341,7 +6346,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         unsigned int asked, now = vl_shown(&asked);
         if (now == asked) shows_stalled = 0;
       }
-      for (i = 0; i < n && !any_elem; i++) any_elem = e[i].kind == 0 && e[i].l->elem;
+      for (i = 0; i < n && !any_elem; i++) any_elem = e[i].kind == 0 && e[i].l->elem && e[i].l->n > 1;   /* (one buffer: no wait) */
       if (sk >= 0 && w->celem) any_elem = 1;
       if (any_elem) {                    /* (the answer once the controller shows it) */
         unsigned int asked;

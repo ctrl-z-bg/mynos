@@ -581,9 +581,13 @@ static int hvs5_windows(const struct vl_window * ws, int n)
     if (!ws[k].phys) continue;
     words += own ? 24u : (unsigned)screen_words();
     if (scaled || own) {
-      /* (the line buffer: its picture's width, its width on the
-         display when shrunk) */
-      unsigned int need = win_lbm_need(own ? (3 * ws[k].w >= 2 * ws[k].sw ? ws[k].sw : ws[k].w) : ws[k].w);
+      /* (the line buffer: its picture's width; when shrunk (TPZ: the
+         screen's element smaller than the framebuffer, or a layer
+         shrunk), its width on the display, as Linux's __vc4_lbm_size:
+         the Pi 400 on a 720x576 output, 2026-12-21, reserved by the
+         picture's width, ran out, and windows' contents were composed) */
+      int dwid = (el_w < FW) ? ws[k].w * el_w / FW : ws[k].w;
+      unsigned int need = win_lbm_need(own ? (3 * ws[k].w >= 2 * ws[k].sw ? ws[k].sw : dwid) : (el_w < FW ? dwid : ws[k].w));
       if (lo < fl && lo + need > fl) lo = fend;      /* (past the firmware's) */
       if (lo + need > LBM_WORDS) return -1;
       lbm[k] = lo;
