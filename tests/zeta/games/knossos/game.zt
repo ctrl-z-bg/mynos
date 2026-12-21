@@ -267,6 +267,12 @@ proc wall(x: u8, y: u8) -> bool:
 # time, the door remembered (the thread). The Minotaur's: the duel,
 # Theseus as strong as the axes he found. Escaping: the thread shown
 proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    # (the border black: the escape's shaking, quake's, stops while a room
+    # is drawn, half a second; red when it began, red all through it: the
+    # owner's. In assembly: bank 4 full)
+    asm:
+        ld a,1                  ; (Zeta's black: 1)
+        call zt_border
     # through a doorway: the last room's message gone (the owner's), kept
     # back from a close-up or a fall (side 0)
     if side != 0 and msg != 0:
@@ -674,7 +680,7 @@ proc call() bank 4:
 # spear_sw, sp_k (255 none: a picture's name only a place's here), its
 # place, its step (sp_dx, sp_dy) and its frames flown (sp_f)
 const MID = 56                              # (the middle of a room, x and y: where her spear's flight begins)
-const SP_F = 16                             # (its frames: from the middle to a slab before her door, 2 a frame)
+const SP_F = 48                             # (its frames: from the middle into her doorway, 48 across, 4 every other frame, then as long at rest there)
 var sp_k: u8 = 255
 var sp_x: u8
 var sp_y: u8
@@ -791,15 +797,58 @@ proc say(k: u8) bank 4:
 
 # its letter n revealed (its cell's colour lit)
 proc reveal_at(n: u8) -> bool bank 0:
-    let k: u8 = n
-    let o: u8 = 0
-    for r in m_row .. 24:
-        let l: u8 = line_len(o)
-        if k < l:
-            ula.attr(32 - l + k, r, msg_attr())
-            return true
-        k -= l
-        o += l
+    # (from row m_row, line by line (line_len, o its first letter in
+    # ml_buf): the line holding letter n, its cell (right-aligned: 32 - its
+    # length + n's place in it) given the message's colour (msg_attr);
+    # false past its last. In assembly, B n left, C o, D the row: bank 0
+    # full)
+    asm:
+        ld a,{n}
+        ld b,a
+        ld c,0
+        ld a,({&m_row})
+        ld d,a
+        .r:
+        ld a,d
+        cp 24
+        jr nc,.no
+        ld a,c
+        ld (a_line_len_o),a
+        push bc
+        push de
+        call p_line_len
+        pop de
+        pop bc
+        ld e,a                  ; E: its length
+        ld a,b
+        cp e
+        jr c,.yes
+        sub e
+        ld b,a
+        ld a,c
+        add a,e
+        ld c,a
+        inc d
+        jr .r
+        .yes:
+        ld a,32
+        sub e
+        add a,b
+        ld e,d                  ; E: the row
+        ld d,a                  ; D: the column
+        push de
+        call p_msg_attr
+        pop de
+        call zx_ula_attr
+        ld a,1
+        ret
+        .no:
+        xor a
+        ret
+    # (never run, the assembly returned: the ULA's attribute routine linked
+    # by it, compiled code's only (zx_ula_attr: show_msg's, pool_water's
+    # and this one's assembly call it))
+    ula.attr(0, 0, 0)
     return false
 
 # its first n (shown again, a room drawn)
@@ -812,9 +861,11 @@ proc reveal(n: u8) bank 0:
 proc msg_tick() bank 0:
     crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
     # (Athena's spear, her way found (sp_k not 255: rubble's): flying from
-    # the middle of the room to her door, high, 2 a frame, SP_F frames, and
-    # again: seen moving, as a still one is not, thin among the floor's and
-    # the walls' lines. In assembly: bank 0 full)
+    # the middle of the room to her door, high, 4 every other frame, then
+    # resting there as long, and again: seen moving, as a still one is not,
+    # thin among the floor's and the walls' lines; each move a redraw
+    # behind it, every frame a third slower walking, the owner's
+    # "sluggish": this a sixth as much. In assembly: bank 0 full)
     asm:
         ld a,({&sp_k})
         inc a
@@ -824,11 +875,16 @@ proc msg_tick() bank 0:
         ld a,(hl)
         cp {SP_F}
         jr c,.mv
-        ld (hl),0
         ld a,{MID}
         ld ({&sp_x}),a
         ld ({&sp_y}),a
+        xor a
+        ld (hl),a
         .mv:
+        cp {SP_F} / 2
+        jr nc,.ns               ; (resting)
+        rrca
+        jr c,.ns                ; (every other frame)
         ld hl,{&sp_x}
         ld a,({&sp_dx})
         add a,(hl)
@@ -1622,8 +1678,36 @@ proc glint(a: u8) bank 0:
         djnz .row
 const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
 proc pool_water(a: u8) bank 0:
-    for k in 0 .. 3:
-        for x in POOLS[3 * k + 1] .. POOLS[3 * k + 2]: ula.attr(x, POOLS[3 * k], a)
+    # (each of POOLS's three rows, its cells from x to x2 (not it) colour a.
+    # In assembly: bank 0 full)
+    asm:
+        ld hl,{&POOLS}
+        ld b,3
+        .k:
+        push bc
+        ld e,(hl)               ; E: the row
+        inc hl
+        ld d,(hl)               ; D: x
+        inc hl
+        ld c,(hl)               ; C: x2
+        inc hl
+        .x:
+        ld a,d
+        cp c
+        jr nc,.n
+        push hl
+        push de
+        push bc
+        ld a,{a}
+        call zx_ula_attr
+        pop bc
+        pop de
+        pop hl
+        inc d
+        jr .x
+        .n:
+        pop bc
+        djnz .k
 
 # into the water: the drowned hall's first section, high in it, sinking
 var dry: u8 = 3                             # his pace out of the water (swift's, kept while he dives)
@@ -2317,6 +2401,11 @@ proc meet() bank 4:
     if escaping: cap_m = M_FOLLOW
     back_x = hero.wx
     back_y = hero.wy
+    # (the border black: the escape's shaking, quake's, stops till the
+    # close-up is over; red when it began, red all through it: the owner's)
+    asm:
+        ld a,1                  ; (Zeta's black: 1)
+        call zt_border
     if m_maid != 0: go Maiden
     else: go Youth
 
@@ -2652,6 +2741,7 @@ proc fallen() bank 0:
 # way in's rooms besides), 250 at most. The bot's runs: some 5 s a room
 proc esc_clock() bank 0:
     asm:
+        call p_esc_caves        ; (the caves along the thread: here, bank 0's, no trampoline)
         ld a,({&lair})
         ld c,a
         ld b,0
@@ -2754,11 +2844,30 @@ proc quake() bank 4:
             border black
             go Collapse
             return
-    # the palace shaking
-    let q: u8 = rand(16)
-    if q == 0: border red
-    elif q == 1: border black
-    elif q == 2 and rand(8) == 0: sound rumble priority 1
+    # the palace shaking: one in 16 loops the border red, one in 16 black
+    # again (Zeta's colours: red 8, black 1), one in 128 a rumble. In
+    # assembly: bank 4 full
+    asm:
+        call rt_rand
+        and 15
+        cp 2
+        jr nc,.r
+        or a
+        ld a,8
+        jr z,.b
+        ld a,1
+        .b:
+        call zt_border
+        jr .x
+        .r:
+        jr nz,.x
+        call rt_rand
+        and 7
+        jr nz,.x
+        ld hl,t_rumble
+        ld bc,0x0102            ; (B its priority, C its channel: as sound's)
+        call za_rt_sfx_play
+        .x:
     # the stones
     for k in 0 .. 2:
         if st_on[k] != 0:
