@@ -75,6 +75,7 @@ type t = {
   if1 : If1.t option;                   (* an Interface 1 and its Microdrives (mynos-sae0) *)
   mutable if1_on : bool;                (* attached: its ROM paged, its ports answered *)
   divide : Divide.t;                    (* a DivIDE (mynos-dlo6) *)
+  divide_fw : unit -> string;           (* its firmware, looked for when it is attached *)
   mutable divide_on : bool;
   mutable watch_hit : int;              (* an address a watchpoint saw, -1 none *)
   font : (string, string) Hashtbl.t;    (* the ROM's characters, as cells *)
@@ -228,7 +229,7 @@ let font_of rom =
   Hashtbl.replace h (String.make 8 '\000') " ";
   h
 
-let create ?if1 ?(divide = "") ~rom =
+let create ?if1 ?(divide = fun () -> "") ~rom =
   let m128 = String.length rom = 32768 in
   if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
   let roms = if m128 then [| String.sub rom 0 16384; String.sub rom 16384 16384 |] else [| rom |] in
@@ -241,7 +242,7 @@ let create ?if1 ?(divide = "") ~rom =
             kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
             tape = None; instant = true; if1 = Option.map If1.create if1; if1_on = false;
-            divide = Divide.create divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
+            divide = Divide.create ""; divide_fw = divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
             port_7ffd = 0; paged = 0; alias; rzx = None; recording = None;
@@ -618,9 +619,12 @@ and load_file_data t name ext data =
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
+(* the Interface 1 and the DivIDE: one or the other (both take RST 8, as
+   on the real machines, where they clash): one attached, the other off *)
 let set_if1 t on =
   if t.if1 <> None && on <> t.if1_on then begin
     if not on then Option.iter If1.save_all t.if1;
+    if on then t.divide_on <- false;
     t.if1_on <- on; reset t
   end
 
@@ -628,6 +632,11 @@ let set_if1 t on =
 let set_divide t on =
   if on <> t.divide_on then begin
     t.divide.Divide.mapram <- false;
+    if on then begin
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if t.if1_on then Option.iter If1.save_all t.if1;
+      t.if1_on <- false
+    end;
     t.divide_on <- on; reset t
   end
 
@@ -636,8 +645,23 @@ let interface_list t = (if t.if1 <> None then [ `If1 ] else []) @ [ `Divide ]
 let interfaces t =
   List.map (function
       | `If1 -> "Interface 1 (Microdrives)", t.if1_on
-      | `Divide -> (if Divide.has_firmware t.divide then "DivIDE (IDE disk)" else "DivIDE (IDE disk, no firmware)"), t.divide_on)
+      | `Divide -> "DivIDE (IDE disk)", t.divide_on)
     (interface_list t)
+(* what to tell the user when interface n is attached: the DivIDE without
+   its firmware, where to put it *)
+let interface_notice t n =
+  match List.nth_opt (interface_list t) n with
+  | Some `Divide when not (Divide.has_firmware t.divide) ->
+    [ "The DivIDE needs its firmware, ESXDOS, not included with MyNOS.";
+      "";
+      "Download ESXDOS for the DivIDE from esxdos.org, and put its";
+      "ESXIDE.BIN (8 KB; esxdos.bin is fine too) in /home/user/roms/zx;";
+      "then choose Media, DivIDE again (off, then on).";
+      "";
+      "The disk needs ESXDOS's BIN and SYS folders, as on a real DivIDE.";
+      "Until then the DivIDE is attached but never maps itself in." ]
+  | _ -> []
+
 let set_interface t n on =
   match List.nth_opt (interface_list t) n with
   | Some `If1 -> set_if1 t on
@@ -655,8 +679,14 @@ let load t file =
   | ".mdr", None -> failwith "mdr: no Interface 1 (its ROM, if1-2.rom, not found)"
   | (".hdf" | ".img"), _ ->
     (* a disk: the DivIDE's master, the DivIDE attached for it *)
-    if not t.divide_on then set_divide t true;
-    Divide.insert t.divide 0 ~file (read_file file);
+    if not t.divide_on then set_divide t true
+    else if not (Divide.has_firmware t.divide) then begin
+      (* (its firmware looked for again: found, the machine started again
+         for it to boot) *)
+      t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
+      if Divide.has_firmware t.divide then reset t
+    end;
+    Divide.insert t.divide 0 ~file;
     Printf.sprintf "DivIDE: %s" (Filename.basename file)
   | _ -> load_data t (Filename.basename file) (ext file) (read_file file)
 
@@ -674,12 +704,12 @@ let drives t =
 let drive_status t n =
   match List.nth_opt (drive_list t) n, t.if1 with
   | Some (`Md m), Some i -> If1.status_of i m
-  | Some (`Ide m), _ -> Option.map (fun f -> f, false) (Divide.disk_name t.divide m)
+  | Some (`Ide m), _ -> Divide.disk_status t.divide m
   | _ -> None
 let drive_insert t n file =
   match List.nth_opt (drive_list t) n, t.if1 with
   | Some (`Md m), Some i -> If1.insert i m ~file (read_file file)
-  | Some (`Ide m), _ -> Divide.insert t.divide m ~file (read_file file)
+  | Some (`Ide m), _ -> Divide.insert t.divide m ~file
   | _ -> failwith "no such drive"
 let drive_new t n file =
   match List.nth_opt (drive_list t) n, t.if1 with

@@ -96,7 +96,7 @@ type item =
           there (a page of its own) *)
   | Group of { m : float array; items : item array; gx : int; gy : int; gw : int; gh : int;
                clip : (int * int * int * int) option; round : rrect option; sticky : sticky option;
-               mask : item array option; alpha : int }
+               mask : item array option; alpha : int; layer : int }
       (** a transformed element's items (CSS Transforms), in their painting
           order, as laid out (within gx, gy, gw x gh), drawn through [m]
           (a, b, c, d, e, f: x' = a x + c y + e, y' = b x + d y + f, in the
@@ -557,7 +557,7 @@ let clipped o it =
               transformed, which the window draws straight within the
               clip) *)
            else Some (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx = t.x; gy = top; gw = w; gh = bot - top;
-                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None; alpha = 255 })
+                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None; alpha = 255; layer = -1 })
          else None
        | Group _ -> Some it
        | Round r ->
@@ -721,13 +721,15 @@ let rec place_item dx dy = function
                                                            kcbr = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c, d)) k.kcbr }) gr.sticky }
   | it -> move_item dx dy it
 
-let translate o m dx dy =
+let translate ?(items = true) o m dx dy =
   (* (a hit's clip moved with it, as an item's is) *)
   let move_clip = Option.map (fun (a, b, c, d) -> (a + dx, b + dy, c + dx, d + dy)) in
   if (dx <> 0 || dy <> 0) && o.dry = 0 then begin
-    for i = m.mi to Buf.length o.items_ - 1 do
-      Buf.set o.items_ i (place_item dx dy (Buf.get o.items_ i))
-    done;
+    (* (not the items of a layer's element: its group's matrix moves them) *)
+    if items then
+      for i = m.mi to Buf.length o.items_ - 1 do
+        Buf.set o.items_ i (place_item dx dy (Buf.get o.items_ i))
+      done;
     for i = m.mh to Buf.length o.hits_ - 1 do
       let h = Buf.get o.hits_ i in
       Buf.set o.hits_ i { h with hx = h.hx + dx; hy = h.hy + dy; hclip = move_clip h.hclip; hu = move_hu dx dy h.hu }
@@ -1053,7 +1055,7 @@ let damage (a : page) (b : page) =
           (match ia, ib with
            | Group ga, Group gb when m = None && Array.length ga.items = Array.length gb.items
                                     && (ga.m == gb.m || ga.m = gb.m) && ga.gx = gb.gx && ga.gy = gb.gy && ga.gw = gb.gw
-                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky && ga.alpha = gb.alpha
+                                    && ga.gh = gb.gh && ga.clip = gb.clip && ga.round = gb.round && ga.sticky == gb.sticky && ga.alpha = gb.alpha && ga.layer = gb.layer
                                     && ga.mask = None && gb.mask = None ->
              cmp (Some ga.m) ga.items gb.items
            (* (another group with a frame in it: painted whole, the frames'
@@ -1081,13 +1083,13 @@ let rec zcompare a b = match a, b with
    another: there the group's look differs from each item translucent on
    its own, which is what was drawn before, and stays where nothing
    overlaps: the same pixels, cheaper) *)
-let opacity_group o m a =
+let opacity_group ?(layer = -1) ?(tx = 0) ?(ty = 0) o m a =
   let n = Buf.length o.items_ in
-  if o.dry = 0 && a < 255 && n - m.mi >= 2 then begin
+  if o.dry = 0 && (a < 255 || layer >= 0) && n - m.mi >= (if layer >= 0 then 1 else 2) then begin
     let boxes = Array.init (n - m.mi) (fun i -> item_box (Buf.get o.items_ (m.mi + i))) in
     let k = Array.length boxes in
     let overlap =
-      k > 300 ||
+      layer >= 0 || k > 300 ||
       (let found = ref false in
        for i = 0 to k - 1 do
          let (x, y, w, h) = boxes.(i) in
@@ -1111,8 +1113,8 @@ let opacity_group o m a =
       Buf.truncate o.zkeys_ m.mi;
       Buf.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
-        Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                       clip = None; round = None; sticky = None; mask = None; alpha = a });
+        Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; float tx; float ty |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
+                                       clip = None; round = None; sticky = None; mask = None; alpha = a; layer });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
       end
     end
@@ -1139,7 +1141,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Buf.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None; alpha = 255 });
+      Buf.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None; alpha = 255; layer = -1 });
       Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
     end
   end;
@@ -1227,7 +1229,7 @@ let rr_cover rr px py =
 (* an item cut to a rounded box: a group of it, untransformed *)
 let rounded it rr =
   let gx, gy, gw, gh = item_box it in
-  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None; alpha = 255 }
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = -1 }
 
 (* a stacking context's end (CSS 2.1 Appendix E: it is atomic): what it
    emitted since [m], in its own painting order (zkeys, then tree order),
@@ -1358,7 +1360,7 @@ let round_group ?key o m rr =
           (max_int, max_int, min_int, min_int) items in
       if x1 > x0 && y1 > y0 then begin
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = Some rr; sticky = None; mask = None; alpha = 255 });
+                                            clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = -1 });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ key
       end in
     let count = Array.length subs in
@@ -1387,7 +1389,7 @@ let sticky_group o m (k : sticky) =
        box sticks: what a script reads of it, an observer's sentinel) *)
     let empty okey items =
       Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = k.kx; gy = k.ky; gw = 0; gh = 0;
-                                     clip = None; round = None; sticky = Some k; mask = None; alpha = 255 });
+                                     clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = -1 });
       Buf.add_last o.okeys_ okey; Buf.add_last o.zkeys_ o.zkey in
     if m.mi >= n then empty (o.oprefix @ [ o.oseq ]) [||]
     else begin
@@ -1404,7 +1406,7 @@ let sticky_group o m (k : sticky) =
     Buf.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = None; sticky = Some k; mask = None; alpha = 255 });
+                                            clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = -1 });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
       end else empty okey0 items
     end;
@@ -3662,7 +3664,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent })) slots;
       set_slot o (List.hd slots)
         (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = Array.of_list bgs; gx = bx; gy = y; gw = bw; gh = h;
-                 clip = o.clip; round = None; sticky = None; mask = Some (Buf.to_array texts); alpha = 255 })
+                 clip = o.clip; round = None; sticky = None; mask = Some (Buf.to_array texts); alpha = 255; layer = -1 })
     end
   end;
   (* a border-image draws the border instead *)
@@ -3719,6 +3721,10 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
      let i k = px ins.(k) ~of_:(if k = 0 || k = 2 then h else bw) in
      cut_since o start (bx + rdx + i 3, y + rdy + i 0, bx + rdx + bw - i 1, y + rdy + h - i 2)
    | _ -> ());
+  (* (an element of a layer of its own, mynos-b9xa.4: will-change, or its
+     animations changing only opacity and transform) *)
+  let layered = (st.will_layer || st.anim_layer) && o.dry = 0 in
+  let ltx = ref 0 and lty = ref 0 in
   if transformed then begin
     o.clip <- clip_out;
     keeping_marks ~at:o.zkey o start.mi (fun () -> group o start st ~bx:(bx + rdx) ~by:(y + rdy) ~bw ~bh:h ~clip:clip_out)
@@ -3726,11 +3732,19 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     let dx, dy = List.fold_left (fun (dx, dy) f -> match f with
         | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:h)
         | _ -> (dx, dy)) (0, 0) (transforms st) in
-    translate o start dx dy
+    (* (a layer's translation on its group: its items where they are laid
+       out, the same as it moves, the layer moved and not painted again) *)
+    if layered then (translate ~items:false o start dx dy; ltx := dx; lty := dy)
+    else translate o start dx dy
   end;
+  (* (its border box: the percentages of the display's plan of its animation) *)
+  if st.anim_layer && o.dry = 0 then Style.note_box n.id (float bw) (float h);
   (* translucent: its content one group, blended at once, where it overlaps *)
-  if st.own_opacity < 1. && o.dry = 0 then
-    keeping_marks ~at:o.zkey o start.mi (fun () -> opacity_group o start (op_of st));
+  (* (a layer's element: its items one group too, tagged with its id; its
+     opacity and translation the group's, the layer's) *)
+  if (st.own_opacity < 1. || layered) && o.dry = 0 then
+    keeping_marks ~at:o.zkey o start.mi (fun () ->
+        opacity_group ~layer:(if layered then n.id else -1) ~tx:!ltx ~ty:!lty o start (op_of st));
   (* sticky: grouped, to stick as the page scrolls *)
   if st.position = Sticky && o.dry = 0 then begin
     let parent = Nodes.parent_element n in
@@ -6002,11 +6016,11 @@ let dump ?(deep = false) p =
       | Bg { x; y; w; h; layer; tint; op; _ } ->
         Printf.bprintf b "%s %d,%d %dx%d %s%s\n" (if tint = None then "bg" else "mask") x y w h
           (Option.value layer.image ~default:"") (op_note op)
-      | Group { m; items = items_; gx; gy; gw; gh; round; alpha; _ } ->
-        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s%s\n" gx gy gw gh
+      | Group { m; items = items_; gx; gy; gw; gh; round; alpha; layer; _ } ->
+        Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s%s%s\n" gx gy gw gh
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items_)
           (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "")
-          (if alpha < 255 then Printf.sprintf " alpha %d" alpha else "");
+          (if alpha < 255 then Printf.sprintf " alpha %d" alpha else "") (if layer >= 0 then " layer" else "");
         if deep then begin
           let saved = !ind in
           ind := saved ^ "  "; items items_; ind := saved

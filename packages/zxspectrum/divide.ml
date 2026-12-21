@@ -24,13 +24,15 @@
    Images: raw (.img: its 512-byte sectors), or .hdf (RS-IDE: a header,
    "RS-IDE" and 0x1A, its version, its flags, its data's offset; its
    sectors 512 bytes, a halved image's (8-bit, flags bit 0) refused).
-   Written back to their file when changed (each sector written, at
-   once: a disk is a file). *)
+   Read and written a sector at a time in their file, never held whole (a
+   disk is hundreds of MB; a byte string here at most 16 MB); a file not
+   writable: the disk write protected. *)
 
 let sector = 512
 
 type disk = {
-  data : Bytes.t;                       (* the image, its header too *)
+  fd : Unix.file_descr;
+  writable : bool;
   offset : int;                         (* its sectors' first byte *)
   sectors : int;
   file : string;
@@ -38,7 +40,7 @@ type disk = {
 }
 
 type t = {
-  firmware : string;                    (* 8 KB; "" none *)
+  mutable firmware : string;            (* 8 KB; "" none (looked for again at each attaching) *)
   ram : Bytes.t;                        (* 32 KB, four banks *)
   mutable control : int;
   mutable mapram : bool;
@@ -82,21 +84,37 @@ let write t a v =
 
 (* ---- the disk ---- *)
 
-let of_image ~file s =
-  let n = String.length s in
-  let offset =
-    if n >= 0x16 && String.sub s 0 7 = "RS-IDE\x1A" then begin
-      if Char.code s.[8] land 1 <> 0 then failwith "hdf: a halved image (8-bit): not here";
-      Char.code s.[9] lor (Char.code s.[10] lsl 8)
-    end else 0 in
-  let sectors = (n - offset) / sector in
-  if sectors <= 0 then failwith "ide: not a disk image (512-byte sectors)";
-  let heads = 16 and spt = 63 in
-  { data = Bytes.of_string s; offset; sectors; file; heads; spt; cyls = max 1 (sectors / (heads * spt)) }
+(* n bytes at [pos] of the disk's file into [b] at [o] (short: zeros) *)
+let pread d pos b o n =
+  ignore (Unix.lseek d.fd pos Unix.SEEK_SET);
+  let rec go k = if k < n then match Unix.read d.fd b (o + k) (n - k) with 0 -> () | r -> go (k + r) in
+  Bytes.fill b o n '\000';
+  go 0
 
-let insert t n ~file s = t.disks.(n) <- Some (of_image ~file s)
-let eject t n = t.disks.(n) <- None
-let disk_name t n = Option.map (fun d -> Filename.basename d.file) t.disks.(n)
+let of_image ~file =
+  let fd, writable =
+    try Unix.openfile file [ Unix.O_RDWR ] 0, true
+    with Unix.Unix_error _ ->
+      (try Unix.openfile file [ Unix.O_RDONLY ] 0, false
+       with Unix.Unix_error (e, _, _) -> failwith (file ^ ": " ^ Unix.error_message e)) in
+  let size = (Unix.fstat fd).Unix.st_size in
+  let d0 = { fd; writable; offset = 0; sectors = 0; file; heads = 16; spt = 63; cyls = 1 } in
+  let h = Bytes.make 0x16 '\000' in
+  pread d0 0 h 0 0x16;
+  let offset =
+    if size >= 0x16 && Bytes.sub_string h 0 7 = "RS-IDE\x1A" then begin
+      if Bytes.get_uint8 h 8 land 1 <> 0 then (Unix.close fd; failwith "hdf: a halved image (8-bit): not here");
+      Bytes.get_uint16_le h 9
+    end else 0 in
+  let sectors = (size - offset) / sector in
+  if sectors <= 0 then (Unix.close fd; failwith "ide: not a disk image (512-byte sectors)");
+  { d0 with offset; sectors; cyls = max 1 (sectors / (d0.heads * d0.spt)) }
+
+let eject t n =
+  Option.iter (fun d -> try Unix.close d.fd with Unix.Unix_error _ -> ()) t.disks.(n);
+  t.disks.(n) <- None
+let insert t n ~file = let d = of_image ~file in eject t n; t.disks.(n) <- Some d
+let disk_status t n = Option.map (fun d -> Filename.basename d.file, not d.writable) t.disks.(n)
 
 let current t = t.disks.((t.head lsr 4) land 1)
 
@@ -107,12 +125,13 @@ let address t =
     | Some d -> (((t.lba2 lsl 8) lor t.lba1) * d.heads + (t.head land 0x0F)) * d.spt + (t.lba0 - 1)
     | None -> 0
 
-let save_sector d lba =
+(* a sector of [b] written in the disk's file *)
+let save_sector d lba b =
   try
-    Out_channel.with_open_gen [ Open_wronly; Open_binary ] 0o644 d.file (fun oc ->
-        seek_out oc (d.offset + lba * sector);
-        output oc d.data (d.offset + lba * sector) sector)
-  with Sys_error _ -> ()
+    ignore (Unix.lseek d.fd (d.offset + lba * sector) Unix.SEEK_SET);
+    let rec go k = if k < sector then go (k + Unix.write d.fd b k (sector - k)) in
+    go 0
+  with Unix.Unix_error _ -> ()
 
 let fail t = t.status <- 0x41; t.error <- 0x04; t.left <- 0      (* DRDY, ERR; ABRT *)
 
@@ -120,7 +139,7 @@ let fail t = t.status <- 0x41; t.error <- 0x04; t.left <- 0      (* DRDY, ERR; A
 let next_read t =
   match current t with
   | Some d when t.left > 0 && t.lba < d.sectors ->
-    Bytes.blit d.data (d.offset + t.lba * sector) t.buf 0 sector;
+    pread d (d.offset + t.lba * sector) t.buf 0 sector;
     t.pos <- 0; t.status <- 0x58                                   (* DRDY, DSC, DRQ *)
   | Some _ when t.left > 0 -> t.error <- 0x10; t.status <- 0x41; t.left <- 0   (* IDNF *)
   | _ -> t.status <- 0x50
@@ -148,7 +167,8 @@ let command t v =
       t.writing <- false; t.lba <- address t; t.left <- (if t.count = 0 then 256 else t.count); next_read t
     | 0x30 | 0x31 ->
       t.writing <- true; t.lba <- address t; t.left <- (if t.count = 0 then 256 else t.count);
-      if t.lba < d.sectors then (t.pos <- 0; t.status <- 0x58) else (t.error <- 0x10; t.status <- 0x41)
+      if not d.writable then fail t
+      else if t.lba < d.sectors then (t.pos <- 0; t.status <- 0x58) else (t.error <- 0x10; t.status <- 0x41)
     | 0x91 | 0xEF | 0x10 | 0xC6 | 0xE7 | 0xEA | 0xE0 | 0xE1 | 0xE5 | 0x40 | 0x41 | 0x70 ->
       t.status <- 0x50
     | _ -> fail t
@@ -174,8 +194,7 @@ let data_out t v =
     if t.pos >= sector then
       match current t with
       | Some d ->
-        Bytes.blit t.buf 0 d.data (d.offset + t.lba * sector) sector;
-        save_sector d t.lba;
+        save_sector d t.lba t.buf;
         t.left <- t.left - 1; t.lba <- t.lba + 1; t.count <- (t.count - 1) land 0xFF; t.pos <- 0;
         if t.left > 0 && t.lba < d.sectors then t.status <- 0x58 else (t.status <- 0x50; t.writing <- false)
       | None -> t.status <- 0x50

@@ -695,6 +695,10 @@ struct window {
   /* on a plane of its own over the screen (Intel's: mynos-pw9k), its
      element buffer: not in the screen's composition */
   int lifted;
+  /* (mynos-tpsh) its content (the program's buffer) and its layers on
+     planes of their own, its frame on the screen's: content changes go
+     to the planes, nothing composed */
+  int clifted;
   unsigned int show_seq;
   long show_until;
 };
@@ -728,6 +732,15 @@ struct dlayer {
   /* its kernels across [0] and down [1] where has_kern (layer_kernel,
      mynos-zkyj): in place of smooth's or the nearest pixel's */
   int has_kern[2], kern[2][16];
+  /* (kernels on a controller that normalises them, mynos-zkyj: their
+     shape in 9 bits for it (kshape); what each pixel's weights add up to,
+     an overlay of black over the layer (ovl, its alpha 1 - sum / G, made
+     again when ovl_sig changes); G above one: the view brightened by G
+     into gbuf, the two in turn (gk the one shown, gstale: shown again
+     since) */
+  int kshape[2][16];
+  unsigned int * ovl; unsigned long ovl_phys; int ovl_blk, ovl_pitch, ovl_sig;
+  unsigned int * gbuf[2]; unsigned long gphys[2]; int gblk[2], gpitch, gk, gstale, gain;
   unsigned int * buf[2];
   unsigned long phys[2];
   int blk[2];
@@ -744,7 +757,9 @@ static int next_layer_id = 1;
    opacity to, in ms milliseconds from t0, eased; flags 1 the place, 2
    the opacity */
 #define MAXANIM 32
-static struct anim { int used, win, lid, flags, fx, fy, fo, tx, ty, to; long t0, ms; } anims[MAXANIM];
+/* (lift: a fade-in that needs its window on a plane of its own, Intel's:
+   not lifted, displayd would draw each step: ended at once, mynos-czfl) */
+static struct anim { int used, win, lid, flags, fx, fy, fo, tx, ty, to, lift; long t0, ms; } anims[MAXANIM];
 
 /* window w's layers shown, in the order made: their number, into ls */
 static int layers_of(const struct window * w, struct dlayer ** ls)
@@ -1539,6 +1554,7 @@ static int dbuf_blk = -1, dbuf_s;
 static void draw_window(struct window * w, int focused);
 static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys);
 static void dma_put(int blk);
+static int kern_split(struct dlayer * l);
 static void eb_free(struct window * w);
 static void layers_draw(struct window * w, int ox, int oy, int k, int which);
 
@@ -1668,10 +1684,17 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
         /* its content, then its layers, elements of their own: all, room
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
-        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0;
-        for (k = 0; k < nl; k++)
-          kl |= (ls[k]->has_kern[0] && !vl_kernel_ok(ls[k]->kern[0])) || (ls[k]->has_kern[1] && !vl_kernel_ok(ls[k]->kern[1]));
-        if ((buffered || nl) && !kl && n + 1 + buffered + nl + left <= VL_WINDOWS) {
+        int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0, extra = 0;
+        for (k = 0; k < nl; k++) {
+          struct dlayer * l = ls[k];
+          if (!l->has_kern[0] && !l->has_kern[1]) continue;
+          if (LVW(l) == l->w && LVH(l) == l->h) kl = 1;          /* (a kernel, not scaled: displayd's) */
+          else if (vl_kernels_normalise()) {                    /* (its shape the controller's, the rest here) */
+            if (kern_split(l) < 0) kl = 1;
+            else if (l->ovl) extra++;
+          } else kl |= (l->has_kern[0] && !vl_kernel_ok(l->kern[0])) || (l->has_kern[1] && !vl_kernel_ok(l->kern[1]));
+        }
+        if ((buffered || nl) && !kl && n + 1 + buffered + nl + extra + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
             n++;
@@ -1692,16 +1715,32 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
               int sx1 = (lx1 - l->x) * vw / l->w, sy1 = (ly1 - l->y) * vh / l->h;
               ws[n].phys = l->phys[l->shown] + ((unsigned long)(sy0 + l->oy) * (unsigned long)l->pitch
                                                 + (unsigned long)(sx0 + l->ox)) * 4;
+              ws[n].pitch = l->pitch * 4;
               if (vw != l->w || vh != l->h) {
+                int split = (l->has_kern[0] || l->has_kern[1]) && vl_kernels_normalise();
                 ws[n].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[n].sh = sy1 > sy0 ? sy1 - sy0 : 1; ws[n].filter = l->smooth;
-                ws[n].kern[0] = l->has_kern[0] ? l->kern[0] : NULL;
-                ws[n].kern[1] = l->has_kern[1] ? l->kern[1] : NULL;
+                ws[n].kern[0] = l->has_kern[0] ? (split ? l->kshape[0] : l->kern[0]) : NULL;
+                ws[n].kern[1] = l->has_kern[1] ? (split ? l->kshape[1] : l->kern[1]) : NULL;
+                if (split && l->gain > 256 && l->gbuf[l->gk]) {     /* (the view brightened) */
+                  ws[n].phys = l->gphys[l->gk] + ((unsigned long)sy0 * (unsigned long)l->gpitch + (unsigned long)sx0) * 4;
+                  ws[n].pitch = l->gpitch * 4;
+                }
               }
             }
-            ws[n].pitch = l->pitch * 4;
             ws[n].w = lx1 - lx0; ws[n].h = ly1 - ly0; ws[n].x = w->x + lx0; ws[n].y = w->y + ly0;
             ws[n].video = -1; ws[n].opaque = !l->alpha; ws[n].alpha = w->op * l->op / 255;
             l->elem_try = 1;
+            if ((l->has_kern[0] || l->has_kern[1]) && vl_kernels_normalise() && l->ovl) {
+              /* (its overlay: what each pixel's weights add up to, as black's
+                 alpha, over it) */
+              struct vl_window * o = &ws[n + 1];
+              n++;
+              memset(o, 0, sizeof *o);
+              o->phys = l->ovl_phys + ((unsigned long)(ly0 - l->y) * (unsigned long)l->ovl_pitch + (unsigned long)(lx0 - l->x)) * 4;
+              o->pitch = l->ovl_pitch * 4;
+              o->w = lx1 - lx0; o->h = ly1 - ly0; o->x = w->x + lx0; o->y = w->y + ly0;
+              o->video = -1; o->opaque = 0; o->alpha = w->op * l->op / 255;
+            }
           }
         }
       }
@@ -1782,10 +1821,11 @@ static void compose_window(struct window * w);
 static void lift_sync(void)
 {
   static int busy;
-  struct vl_window ws[4];
-  struct window * cand[4];
+  struct vl_window ws[8];
+  struct window * cand[8];
+  struct window * f = NULL;
   static int never, asked;
-  int n = 0, i, k, took, ok;
+  int n = 0, i, k, took, ok, room, parts = 0;
   if (busy || never || !vl_has_lift()) return;
   if (!asked) {                          /* (once: off here? then not asked again) */
     asked = 1;
@@ -1794,28 +1834,88 @@ static void lift_sync(void)
   ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
        !bat_open && resizing < 0 && igfx_cursor_live();
   for (i = 0; ok && i < VL_LAYERS; i++) if (vls[i].used) ok = 0;
-  for (i = norder - 1; ok && i >= 0 && n < 3; i--) {
+  room = ok ? vl_lift_room() : 0;
+  if (room > 8) room = 8;
+  /* (mynos-tpsh, the owner's order) the focused window's content first:
+     its buffer read by a plane, its layers each on one (not scaled: no
+     scaler here yet), its frame on the screen's; all of them or none */
+  if (room > 0 && norder > 0) {
+    struct window * t = &win[order[norder - 1]];
+    struct dlayer * ls[MAXLAYERS];
+    int nl = t->used ? layers_of(t, ls) : 0, fits = 1;
+    if (t->used && t->shown && !(closing >= 0 && t == &win[closing]) && ZK(t) == 1 &&
+        t->nbuf && t->buf_shown >= 0 && t->pix == t->buf[t->buf_shown] && t->buf_phys[t->buf_shown]) {
+      /* (a scaled one by the backend's scaler, if it has one free: it
+         says; with a kernel, displayd's) */
+      for (k = 0; k < nl; k++) fits &= ls[k]->phys[ls[k]->shown] && !ls[k]->has_kern[0] && !ls[k]->has_kern[1];
+      if (vl_lift_opaque()) fits &= nl == 0 && t->op >= 255;   /* (planes without alpha: its opaque content only) */
+      if (fits && 1 + nl <= room) {
+        f = t;
+        memset(&ws[0], 0, sizeof ws[0]);
+        ws[0].phys = t->buf_phys[t->buf_shown]; ws[0].pitch = t->bufp * 4; ws[0].w = t->w; ws[0].h = t->h;
+        ws[0].x = t->x; ws[0].y = t->y; ws[0].alpha = t->op; ws[0].opaque = 1; ws[0].video = -1;
+        parts = 1;
+        for (k = 0; k < nl; k++) {
+          struct dlayer * l = ls[k];
+          int lx0, ly0, lx1, ly1;
+          if (!layer_clip(l, t, &lx0, &ly0, &lx1, &ly1)) continue;
+          memset(&ws[parts], 0, sizeof ws[parts]);
+          {                              /* (its view's part that shows: scaled, the source's) */
+            int vw = LVW(l), vh = LVH(l), sx0 = (lx0 - l->x) * vw / l->w, sy0 = (ly0 - l->y) * vh / l->h;
+            int sx1 = (lx1 - l->x) * vw / l->w, sy1 = (ly1 - l->y) * vh / l->h;
+            ws[parts].phys = l->phys[l->shown] + ((unsigned long)(sy0 + l->oy) * (unsigned long)l->pitch
+                                                  + (unsigned long)(sx0 + l->ox)) * 4;
+            if (vw != l->w || vh != l->h) {
+              ws[parts].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[parts].sh = sy1 > sy0 ? sy1 - sy0 : 1;
+              ws[parts].filter = l->smooth;
+            }
+          }
+          ws[parts].pitch = l->pitch * 4; ws[parts].w = lx1 - lx0; ws[parts].h = ly1 - ly0;
+          ws[parts].x = t->x + lx0; ws[parts].y = t->y + ly0;
+          ws[parts].alpha = t->op * l->op / 255; ws[parts].opaque = !l->alpha; ws[parts].video = -1;
+          parts++;
+        }
+      }
+    }
+  }
+  /* then whole windows on the planes left, top down: with the focused
+     window's content on planes, only those clear of its frame (they would
+     cover it: its frame is on the screen's) */
+  for (i = norder - 1 - (f ? 1 : 0); ok && i >= 0 && n + parts < room; i--) {
     struct window * w = &win[order[i]];
     if (!w->used || !w->shown) continue;
     if (closing >= 0 && w == &win[closing]) break;
     if (vl_lift_opaque() && w->op < 255) break;   /* (planes without alpha: no fade there) */
+    if (f) {                             /* (its frame and shadow, 16 pixels round, against f's) */
+      int fx1 = f->x + f->w * ZK(f) + 16, fy1 = f->y + f->h * ZK(f) + 16;
+      int wx1 = w->x + SW(w) + 16, wy1 = w->y + SH(w) + 16;
+      if (w->x - 17 < fx1 && f->x - 17 < wx1 && w->y - TITLE - 17 < fy1 && f->y - TITLE - 17 < wy1) break;
+    }
     if (eb_ready(w) < 0) break;
     cand[n++] = w;
   }
-  for (k = 0; k < n; k++) {              /* (bottom to top) */
-    struct window * w = cand[n - 1 - k];
-    memset(&ws[k], 0, sizeof ws[k]);
-    ws[k].phys = w->eb_phys; ws[k].pitch = w->eb_s * 4; ws[k].w = w->eb_w; ws[k].h = w->eb_h;
-    ws[k].x = w->x - 1; ws[k].y = w->y - TITLE - 1; ws[k].alpha = w->op; ws[k].video = -1;
-    if (vl_lift_opaque()) { ws[k].w = SW(w) + 2; ws[k].h = SH(w) + TITLE + 2; }   /* (its frame: the shadow the screen's) */
+  {                                      /* (the list bottom to top: the whole windows, then the content's parts) */
+    struct vl_window all[8];
+    for (k = 0; k < n; k++) {
+      struct window * w = cand[n - 1 - k];
+      memset(&all[k], 0, sizeof all[k]);
+      all[k].phys = w->eb_phys; all[k].pitch = w->eb_s * 4; all[k].w = w->eb_w; all[k].h = w->eb_h;
+      all[k].x = w->x - 1; all[k].y = w->y - TITLE - 1; all[k].alpha = w->op; all[k].video = -1;
+      if (vl_lift_opaque()) { all[k].w = SW(w) + 2; all[k].h = SH(w) + TITLE + 2; }
+    }
+    for (k = 0; k < parts; k++) all[n + k] = ws[k];
+    took = vl_lift(n + parts ? all : NULL, n + parts);
   }
-  took = vl_lift(n ? ws : NULL, n);
   if (took < 0) { never = 1; took = 0; }
+  if (f && took < parts) {               /* (its parts not all taken: none of them, whole windows as before) */
+    f = NULL; parts = 0;
+    took = 0;
+  }
   busy = 1;
   for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
-    int now = 0;
-    for (k = 0; k < took && k < n; k++) if (cand[k] == w) now = 1;
+    int now = 0, cnow = w == f;
+    for (k = 0; k < took - parts && k < n; k++) if (cand[k] == w) now = 1;
     if (w->used && w->lifted != now) {
       w->lifted = now;
       /* (lifted: its buffer drawn whole, it may be old; the screen
@@ -1823,9 +1923,14 @@ static void lift_sync(void)
       if (now) eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
       if (w->shown) compose_window(w);
     } else w->lifted = now;
+    if (w->used && w->clifted != cnow) {
+      w->clifted = cnow;
+      if (!cnow && w->shown) compose_window(w);   /* (its content on the screen's again: as it is now) */
+    } else w->clifted = cnow;
   }
   busy = 0;
-  if (took != nlifted) mynos_log("displayd: %d window%s on the display controller's planes\n", took, took == 1 ? "" : "s");
+  if (took != nlifted) mynos_log("displayd: %d plane%s of the display controller's for windows%s\n",
+                                  took, took == 1 ? "" : "s", f ? " (the focused one's content on planes)" : "");
   nlifted = took;
 }
 
@@ -1833,7 +1938,7 @@ static void lift_sync(void)
    shows them (their buffers' alpha, their opacity) */
 static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
 {
-  int i, row, col;
+  int i, row, col, x0, y0, x1, y1;
   for (i = 0; i < norder; i++) {
     struct window * w = &win[order[i]];
     int ex = w->x - 1, ey = w->y - TITLE - 1, x0, y0, x1, y1;
@@ -1853,6 +1958,45 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
       }
     }
   }
+  /* (mynos-tpsh) a window whose content is on planes: the screen's copy
+     of it is old; its buffer and layers as the planes show them */
+  for (i = 0; i < norder; i++) {
+    struct window * w = &win[order[i]];
+    struct dlayer * ls[MAXLAYERS];
+    int nl, k;
+    if (!w->used || !w->shown || !w->clifted || !w->pix) continue;
+    x0 = w->x > x ? w->x : x; y0 = w->y > y ? w->y : y;
+    x1 = w->x + w->w < x + fw ? w->x + w->w : x + fw;
+    y1 = w->y + w->h < y + fh ? w->y + w->h : y + fh;
+    for (row = y0; row < y1; row++)
+      memcpy(rect + (size_t)(row - y) * fw + (x0 - x), w->pix + (size_t)(row - w->y) * w->ps + (x0 - w->x),
+             (size_t)(x1 > x0 ? x1 - x0 : 0) * 4);
+    nl = layers_of(w, ls);
+    for (k = 0; k < nl; k++) {
+      struct dlayer * l = ls[k];
+      int lx0, ly0, lx1, ly1;
+      if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
+      lx0 += w->x; lx1 += w->x; ly0 += w->y; ly1 += w->y;
+      if (lx0 < x) lx0 = x;
+      if (ly0 < y) ly0 = y;
+      if (lx1 > x + fw) lx1 = x + fw;
+      if (ly1 > y + fh) ly1 = y + fh;
+      for (row = ly0; row < ly1; row++) {
+        /* (scaled: the nearest pixel of its view, near what the plane shows) */
+        int vw = LVW(l), vh = LVH(l), sy = (row - w->y - l->y) * vh / l->h + l->oy;
+        const unsigned int * src = l->buf[l->shown] + (size_t)sy * l->pitch;
+        unsigned int * d = rect + (size_t)(row - y) * fw - x;
+        for (col = lx0; col < lx1; col++) {
+          unsigned int p = src[(col - w->x - l->x) * vw / l->w + l->ox], q = d[col], a = l->alpha ? p >> 24 : 255;
+          if (!a) continue;
+          d[col] = a == 255 ? p & 0xFFFFFF :
+                   (((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255) << 16 |
+                   (((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)) / 255) << 8 |
+                   ((p & 255) * a + (q & 255) * (255 - a)) / 255;
+        }
+      }
+    }
+  }
 }
 
 /* the layers as the windows are now (after a compose): told to the
@@ -1860,7 +2004,7 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
 static void video_sync(void)
 {
   int i, changed = 0;
-  if (!vl_ready()) return;
+  if (!vl_in_use()) return;               /* (a backend may only lift windows: mynos-7aji) */
   for (i = 0; i < VL_LAYERS; i++) {
     struct vlayer * v = &vls[i];
     struct window * w = v->used ? find(v->window) : NULL;
@@ -2184,17 +2328,24 @@ static int arena_new(int pages)
 {
   void * p;
   unsigned long phys;
-  if (narena == ARENAS || !(p = mynos_dmaAlloc(pages, &phys))) return -1;
+  if (narena == ARENAS) return -1;
+  if (!(p = mynos_dmaAlloc(pages, &phys))) {
+    static int said;
+    if (said++ < 8)
+      mynos_log("displayd: no arena of %d pages (%d arenas, %d MB, held): the kernel's log says the largest piece\n",
+                pages, narena, narena * ARENA_PAGES / 256);
+    return -1;
+  }
   arena[narena].p = p; arena[narena].phys = phys; arena[narena].pages = pages;
   return narena++;
 }
 
-/* (a session's start where the controller reads displayd's buffers: four
-   arenas at once, 64 MB, while memory is in large pieces: a Pi 400 hours
-   on had no 16 MB piece for a fifth window's buffers, mynos-9tjt) */
+/* (a session's start where the controller reads displayd's buffers: two
+   arenas at once; the kernel keeps the memory devices reach in large
+   pieces, ordinary pages placed past it first: mynos-9tjt) */
 static void arenas_reserve(void)
 {
-  while (narena < 4 && arena_new(ARENA_PAGES) >= 0) ;
+  while (narena < 2 && arena_new(ARENA_PAGES) >= 0) ;
 }
 
 /* contiguous memory of pages, cached (drawn through the caches: written
@@ -2222,7 +2373,7 @@ static unsigned int * buf_get(int pages, int * blk, unsigned long * phys)
 {
   int k;
   void * m;
-  if (vl_has_shown()) return dma_get_cached(pages, blk, phys);
+  if (vl_has_shown() || vl_has_lift()) return dma_get_cached(pages, blk, phys);   /* (Intel's planes read them too: mynos-tpsh) */
   *blk = -1; *phys = 0;
   for (k = 0; k < BLOCKS && blocks[k].used; k++) ;
   if (k == BLOCKS) return NULL;
@@ -2343,6 +2494,8 @@ static void layer_free(struct dlayer * l)
   if (!l->used) return;
   if (l->show_ch >= 0) { reply_unit(l->show_ch); l->show_ch = -1; shows_out--; }
   for (k = 0; k < l->n; k++) dma_put(l->blk[k]);
+  if (l->ovl) dma_put(l->ovl_blk);
+  for (k = 0; k < 2; k++) if (l->gbuf[k]) dma_put(l->gblk[k]);
   memset(l, 0, sizeof *l);
 }
 
@@ -2515,6 +2668,88 @@ static int layer_taps(const struct dlayer * l, int axis, int o, int on, int vn, 
   return n;
 }
 
+/* a layer's kernels on a controller that normalises them (the Pis' HVS):
+   their shape given it (kshape); what the weights of each of the layer's
+   pixels add up to (layer_taps': displayd's own scaling, as given),
+   sx across times sy down, made an overlay of black over the layer, its
+   alpha 1 - s / G, G the largest s if above one (else one); then the
+   view brightened by G (saturating) where G is above one, the overlay
+   darkening it back: as displayd's own, but for the brightest colours,
+   clipped before their darkening, not after. 0, or -1 (no memory, a
+   kernel the controller cannot take: displayd scales the layer) */
+static int kern_split(struct dlayer * l)
+{
+  static int sxs[8192], sys_[8192];
+  int a, i, x, y, vw = LVW(l), vh = LVH(l), mx[2] = { 256, 256 }, unity = 1, sig, g;
+  int idx[4], wt[4];
+  if (l->w <= 0 || l->h <= 0 || l->w > 8192 || l->h > 8192) return -1;
+  for (a = 0; a < 2; a++) {
+    int peak = 0, * sa = a ? sys_ : sxs, on = a ? l->h : l->w, vn = a ? vh : vw, o, n, k;
+    if (!l->has_kern[a]) { for (o = 0; o < on; o++) sa[o] = 256; continue; }
+    for (i = 0; i < 16; i++) if (abs(l->kern[a][i]) > peak) peak = abs(l->kern[a][i]);
+    for (i = 0; i < 16; i++) l->kshape[a][i] = peak > 255 ? l->kern[a][i] * 255 / peak : l->kern[a][i];
+    if (!vl_kernel_ok(l->kshape[a])) return -1;
+    mx[a] = 0;
+    for (o = 0; o < on; o++) {
+      n = layer_taps(l, a, o, on, vn, idx, wt);
+      for (sa[o] = 0, k = 0; k < n; k++) sa[o] += wt[k];
+      if (sa[o] > mx[a]) mx[a] = sa[o];
+      if (sa[o] < 248 || sa[o] > 264) unity = 0;
+    }
+  }
+  g = mx[0] * mx[1] / 256;
+  if (g < 256) g = 256;
+  /* the overlay: made again when the kernels, the size or the view change */
+  sig = (int)(((unsigned)l->w * 31u + (unsigned)l->h) * 31u + (unsigned)vw * 7u + (unsigned)vh + (unsigned)g);
+  for (a = 0; a < 2; a++) for (i = 0; i < 16; i++) sig = sig * 33 + (l->has_kern[a] ? l->kern[a][i] : 0);
+  if (unity) {
+    if (l->ovl) { dma_put(l->ovl_blk); l->ovl = NULL; }
+  } else if (!l->ovl || l->ovl_sig != sig) {
+    int pitch = (l->w + 15) & ~15;
+    if (l->ovl) { dma_put(l->ovl_blk); l->ovl = NULL; }
+    if (!(l->ovl = dma_get_cached((int)(((long long)pitch * l->h * 4 + 4095) / 4096), &l->ovl_blk, &l->ovl_phys))) return -1;
+    l->ovl_pitch = pitch;
+    for (y = 0; y < l->h; y++)
+      for (x = 0; x < l->w; x++) {
+        int s2 = (int)((long long)sxs[x] * sys_[y] / 256), al = 255 - s2 * 255 / g;
+        l->ovl[(size_t)y * pitch + x] = (unsigned)(al < 0 ? 0 : al > 255 ? 255 : al) << 24;
+      }
+    dcache_clean(l->ovl, (size_t)pitch * l->h * 4);
+    l->ovl_sig = sig;
+  }
+  /* the view brightened, where G is above one */
+  if (g <= 264) {
+    for (i = 0; i < 2; i++) if (l->gbuf[i]) { dma_put(l->gblk[i]); l->gbuf[i] = NULL; }
+    l->gain = 256;
+    return 0;
+  }
+  if (!l->gbuf[0] || l->gpitch < ((vw + 15) & ~15) || l->gain != g) {
+    int pitch = (vw + 15) & ~15, pages = (int)(((long long)pitch * vh * 4 + 4095) / 4096);
+    for (i = 0; i < 2; i++) if (l->gbuf[i]) { dma_put(l->gblk[i]); l->gbuf[i] = NULL; }
+    for (i = 0; i < 2; i++)
+      if (!(l->gbuf[i] = dma_get_cached(pages, &l->gblk[i], &l->gphys[i]))) {
+        if (i) { dma_put(l->gblk[0]); l->gbuf[0] = NULL; }
+        return -1;
+      }
+    l->gpitch = pitch; l->gain = g; l->gstale = 1;
+  }
+  if (l->gstale) {
+    unsigned int * d = l->gbuf[l->gk ^ 1];
+    const unsigned int * src = l->buf[l->shown];
+    for (y = 0; y < vh; y++)
+      for (x = 0; x < vw; x++) {
+        unsigned int p = src[(size_t)(l->oy + y) * l->pitch + l->ox + x];
+        int r = (int)((p >> 16 & 255) * (unsigned)g / 256), gr = (int)((p >> 8 & 255) * (unsigned)g / 256),
+            b = (int)((p & 255) * (unsigned)g / 256);
+        d[(size_t)y * l->gpitch + x] = (p & 0xFF000000u) | (unsigned)(r > 255 ? 255 : r) << 16 |
+                                       (unsigned)(gr > 255 ? 255 : gr) << 8 | (unsigned)(b > 255 ? 255 : b);
+      }
+    dcache_clean(d, (size_t)l->gpitch * vh * 4);
+    l->gk ^= 1; l->gstale = 0;
+  }
+  return 0;
+}
+
 /* the same along an axis without a kernel: smooth (two, as layers_draw's
    bilinear) or the nearest pixel (one) */
 static int layer_taps_plain(const struct dlayer * l, int o, int on, int vn, int * idx, int * wt)
@@ -2677,6 +2912,11 @@ static void anims_tick(long now)
     w = &win[a->win];
     if (a->lid) for (k = 0; k < MAXLAYERS && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
     if (!w->used || (a->lid && !l)) { a->used = 0; continue; }
+    if (a->lift && !w->lifted && !emode() && now - a->t0 > 40) {   /* (not on a plane: at once) */
+      anim_set(w, l, a->flags, a->tx, a->ty, a->to);
+      a->used = 0;
+      continue;
+    }
     f = a->ms > 0 ? (double)(now - a->t0) / (double)a->ms : 1.0;
     if (f >= 1.0) f = 1.0;
     e = f * f * (3.0 - 2.0 * f);          /* (eased: slow, fast, slow) */
@@ -2698,7 +2938,7 @@ static void anim_start(struct window * w, struct dlayer * l, int flags, int x, i
   if (ms <= 0) { anim_set(w, l, flags, x, y, op); return; }
   for (i = 0; i < MAXANIM && !a; i++) if (!anims[i].used) a = &anims[i];
   if (!a) { anim_set(w, l, flags, x, y, op); return; }
-  a->used = 1; a->win = slot; a->lid = lid; a->flags = flags;
+  a->used = 1; a->win = slot; a->lid = lid; a->flags = flags; a->lift = 0;
   a->fx = l ? l->x : w->x; a->fy = l ? l->y : w->y; a->fo = l ? l->op : w->op;
   a->tx = flags & 1 ? x : a->fx; a->ty = flags & 1 ? y : a->fy; a->to = flags & 2 ? op : a->fo;
   a->t0 = now_ms(); a->ms = ms;
@@ -2883,12 +3123,21 @@ static void draw_window_faded(struct window * w, int focused)
 }
 
 /* a window seen for the first time: faded in where the controller does
-   it (its elements' alpha: no pixels drawn); elsewhere at once */
+   it (its elements' alpha: no pixels drawn; Intel's planes with alpha
+   once lifted, while windows are: mynos-czfl); elsewhere at once */
 static void appear(struct window * w)
 {
-  if (!emode() || !vl_has_shown()) return;
+  int i;
+  if (emode() && vl_has_shown()) {
+    w->op = 0;
+    anim_start(w, NULL, 2, 0, 0, 255, 150);
+    return;
+  }
+  if (!(nlifted > 0 && vl_has_lift() && !vl_lift_opaque())) return;
   w->op = 0;
   anim_start(w, NULL, 2, 0, 0, 255, 150);
+  for (i = 0; i < MAXANIM; i++)
+    if (anims[i].used && anims[i].win == (int)(w - win) && anims[i].lid == 0) anims[i].lift = 1;
 }
 
 /* the outline of the size a grip asks for */
@@ -3119,6 +3368,24 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (bat_open) draw_bat_panel();
   draw_pointer();
   }
+  {
+  /* (a PC's Intel screen in two buffers, igfx_flip: this frame into the
+     one not shown, with the rectangle of the frame before, which it
+     lacks; flipped to it at the next frame's start) */
+  static int fx0, fy0, fx1, fy1, fset;
+  int cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1, ffull = 0;
+  unsigned int * dst = fb, * ft = screen_dark ? NULL : igfx_flip_target(&ffull);
+  if (ft) {
+    dst = ft;
+    if (ffull || !fset) { cx0 = 0; cy0 = 0; cx1 = W; cy1 = H; }
+    else {
+      if (fx0 < cx0) cx0 = fx0;
+      if (fy0 < cy0) cy0 = fy0;
+      if (fx1 > cx1) cx1 = fx1;
+      if (fy1 > cy1) cy1 = fy1;
+    }
+    fx0 = x0; fy0 = y0; fx1 = x1; fy1 = y1; fset = 1;
+  }
   if (!screen_dark && pifb16 && fb == pifb_map) {
     for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
       unsigned short * d = (unsigned short *)fb + y * FBW + x0;
@@ -3128,29 +3395,34 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
     }
   } else if (!screen_dark && alpha_screen()) {
-    for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
+    for (y = cy0; y < cy1; y++) {           /* (a Pi's at 32 bits: ARGB, the alpha opaque;
                                                0 a transparent pixel, a Pi 5's screen
                                                black: mynos-lm9z.15; a PC's with video
                                                layers, its screen on an alpha plane) */
-      unsigned int * d = fb + y * FBW + x0;
-      const unsigned int * p = back + y * W + x0;
+      unsigned int * d = dst + y * FBW + cx0;
+      const unsigned int * p = back + y * W + cx0;
       int x;
       if (holes_live && vl_hole()) {     /* (a key colour: the layer over the screen shows
                                             there; a pixel of that colour otherwise nudged) */
         unsigned int key = vl_hole();
-        for (x = x0; x < x1; x++, p++) {
+        for (x = cx0; x < cx1; x++, p++) {
           unsigned int v = *p | 0xFF000000u;
           *d++ = *p == HOLE || *p == WHOLE ? key : v == key ? v ^ 1u : v;
         }
       } else if (holes_live)             /* (a layer's hole: alpha 0, the layer shows) */
-        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
+        for (x = cx0; x < cx1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
       else
-        for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
+        for (x = cx0; x < cx1; x++) *d++ = *p++ | 0xFF000000u;
     }
   } else if (!screen_dark) {
-    for (y = y0; y < y1; y++)
-      memcpy(fb + y * FBW + x0, back + y * W + x0, (x1 - x0) * 4);
+    for (y = cy0; y < cy1; y++)
+      memcpy(dst + y * FBW + cx0, back + y * W + cx0, (cx1 - cx0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  }
+  if (ft) {                              /* (written back from the caches, then flipped) */
+    for (y = cy0; y < cy1; y++) dcache_clean(dst + y * FBW + cx0, (size_t)(cx1 - cx0) * 4);
+    igfx_flip_commit();
+  }
   }
   viewers_damage(x0, y0, x1, y1);
   video_sync();
@@ -3172,6 +3444,7 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
+  igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
@@ -3712,6 +3985,7 @@ static void start_session(int w, int h)
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
+    if (!pifb16) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {
@@ -4901,6 +5175,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     /* the frame into displayd's copy, then the reply: the program may
        draw its next one at once (another processor) */
     copy_rect(w, x, y, dw, dh);
+    if (w->clifted && w->pix) {          /* (its buffer on a plane: written back, nothing composed, mynos-tpsh) */
+      int yy0 = y < 0 ? 0 : y, yy1 = y + dh > w->h ? w->h : y + dh;
+      if (yy0 < yy1) dcache_clean(w->pix + (size_t)yy0 * w->ps, (size_t)(yy1 - yy0) * w->ps * 4);
+      reply_unit(ch);
+      break;
+    }
     reply_unit(ch);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) { /* (an element: its buffer only, the controller shows it) */
       int k = ZK(w), ax = w->x + (x > 0 ? x : 0) * k, ay = w->y + (y > 0 ? y : 0) * k;
@@ -5582,7 +5862,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        buffer the program's) */
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
     if (w->copy) copy_free(w);
-    if (vl_has_shown()) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    if (vl_has_shown() || w->clifted) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    if (w->clifted && w->shown) {        /* (its content on a plane: that plane on this buffer, mynos-tpsh) */
+      reply_unit(ch);
+      video_sync();
+      break;
+    }
     if (!w->shown) {                     /* (its first: as attach) */
       w->shown = 1;
       BAR_CHANGED();
@@ -5686,13 +5971,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (dw < 0 || dh < 0 || l->ox + vw > l->bw || l->oy + vh > l->bh) {
         reply_error(ch, "layer_view: larger than its buffer from its offset"); return;
       }
-      l->vw = dw; l->vh = dh; l->smooth = k & 1;
+      l->vw = dw; l->vh = dh; l->smooth = k & 1; l->gstale = 1;
       l->has_kern[0] = l->has_kern[1] = 0;         /* (its filter on both axes again) */
       k = 0;
       reply_unit(ch);
     } else if (op == 48) {                         /* a kernel along an axis (mynos-zkyj) */
       if (kaxis < 0 || kaxis > 1 || kn != 16) { reply_error(ch, "layer_kernel: an axis 0 or 1 and 16 weights"); return; }
       for (i = 0; i < 16; i++) l->kern[kaxis][i] = kw[i] < -1024 ? -1024 : kw[i] > 1024 ? 1024 : kw[i];
+      l->gstale = 1;
       l->has_kern[kaxis] = 1;
       k = 0;
       reply_unit(ch);
@@ -5720,9 +6006,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       if (sy0 < 0) sy0 = 0;
       if (sy1 > l->bh) sy1 = l->bh;
-      if (vl_has_shown() && sy0 < sy1)
+      if ((vl_has_shown() || w->clifted) && sy0 < sy1)
         dcache_clean(l->buf[k] + (size_t)sy0 * l->pitch, (size_t)(sy1 - sy0) * l->pitch * 4);
-      l->shown = k; l->ox = ox; l->oy = oy;
+      l->shown = k; l->ox = ox; l->oy = oy; l->gstale = 1;
       l->rx = x; l->ry = y; l->rw = dw; l->rh = dh;
     }
     /* then the screen: the controller's elements told; what displayd
@@ -5738,6 +6024,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       if (!w->shown || (!had && !now)) {
         if (op == 41) reply_unit(ch);
+        break;
+      }
+      if (w->clifted) {                  /* (its layers on planes: as they are now, mynos-tpsh) */
+        if (op == 41) reply_unit(ch);
+        video_sync();
         break;
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
@@ -5819,8 +6110,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         }
         if (y0 < 0) y0 = 0;
         if (y1 > l->bh) y1 = l->bh;
-        if (vl_has_shown() && y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
-        l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy;
+        if ((vl_has_shown() || w->clifted) && y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
+        l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy; l->gstale = 1;
         l->rx = e[i].x; l->ry = e[i].y; l->rw = e[i].w; l->rh = e[i].h;
       }
       if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
@@ -5828,7 +6119,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (sk >= 0) {                       /* (the window's own: read where it is from now on) */
       w->pix = w->buf[sk]; w->ps = w->bufp; w->buf_shown = sk;
       if (w->copy) copy_free(w);
-      if (vl_has_shown()) dcache_clean(w->buf[sk], (size_t)w->bufp * w->h * 4);
+      if (vl_has_shown() || w->clifted) dcache_clean(w->buf[sk], (size_t)w->bufp * w->h * 4);
       if (!w->shown) {
         first = 1;
         w->shown = 1;
@@ -5842,6 +6133,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (uy1 > w->h) uy1 = w->h;
     if (first) { reply_unit(ch); appear(w); compose_window(w); break; }
     if (!w->shown) { reply_unit(ch); break; }
+    if (w->clifted) { reply_unit(ch); video_sync(); break; }   /* (on planes: as they are now, mynos-tpsh) */
     kz = ZK(w);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();                      /* (one list, all of it) */

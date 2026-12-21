@@ -150,8 +150,37 @@ ushort16_t pmem_countref(uint32_t page) {
   return pmemdes.page[page].countref;
 }
 
+/* a free page among the bitmap's bytes lo .. hi - 1, from where the last
+   search there stopped (*cur, a byte): 0 if none (page 0 is never free) */
+static uint32_t find_free_in(uint32_t * cur, uint32_t lo, uint32_t hi) {
+  uint32_t b = *cur, start, i;
+  if (b < lo || b >= hi) b = lo;
+  start = b;
+  do {
+    if ((ubyte_t)__GET_MEMORY_BITMAP_BYTE(b) != 0xFF)
+      for (i = 0; i < 8; i++)
+        if (__IS_PHYSICAL_PAGE_FREE(__MEMORY_BITMAP_BIT_TO_PAGE(b, i))) {
+          *cur = b;
+          return __MEMORY_BITMAP_BIT_TO_PAGE(b, i);
+        }
+    if (++b == hi) b = lo;
+  } while (b != start);
+  return 0;
+}
+
 uint32_t pmem_findAFreePhysicalPage() {
   static uint32_t current_page = 0;
+#ifdef ARCH_DMA_LIMIT_PAGE
+  /* (a board with memory past what its devices reach, a Pi's first GB:
+     ordinary pages from past it first, the first GB last, so that it
+     stays in large pieces for __OS_allocDma: a Pi 400 hours on had no
+     16 MB piece left there for displayd, mynos-9tjt) */
+  if (__total_phy_pages > ARCH_DMA_LIMIT_PAGE + 4096) {
+    static uint32_t high_cur, low_cur;
+    uint32_t page = find_free_in(&high_cur, ARCH_DMA_LIMIT_PAGE / 8, __memory_bitmap_size);
+    return page ? page : find_free_in(&low_cur, 0, ARCH_DMA_LIMIT_PAGE / 8);
+  }
+#endif
   uint32_t current_byte        = current_page / 8;
   uint32_t old_current_byte    = current_byte;
   uint32_t memory_full         = 0;

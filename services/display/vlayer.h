@@ -66,6 +66,8 @@ struct vl_window {
 struct vl_ops {
   const char * name;
   int layout;                          /* VL_I420 or VL_NV12: plane[2] unused in NV12 */
+  /* (layer and commit NULL: no video layers, windows lifted only:
+     Skylake's class, mynos-7aji) */
   void (*layer)(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
                 int dx, int dy, int dw, int dh);
   void (*commit)(void);
@@ -105,6 +107,14 @@ struct vl_ops {
      vl_window's kern), 0 if not (its range: displayd scales that layer);
      NULL: all of them (mynos-3ihu) */
   int (*kernel_ok)(const int * k);
+  /* 1: it applies a kernel normalised (each output pixel's taps weighted
+     by their sum: the Pis' HVS); kernel_ok then says only whether it can
+     take that shape: displayd keeps what the sums change (an overlay, a
+     brightened view: mynos-zkyj) */
+  int kernels_normalise;
+  /* how many planes lift may take now (0: none; NULL: as many as asked):
+     displayd keeps a window's parts together within it (mynos-tpsh) */
+  int (*lift_room)(void);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -116,8 +126,14 @@ int vl_kernels(void);
 /* 1 if the backend in use scales with that kernel (vl_ops's kernel_ok) */
 int vl_kernel_ok(const int * k);
 
-/* 1 if layers may be used now */
+/* 1 if the backend in use normalises kernels (vl_ops's kernels_normalise) */
+int vl_kernels_normalise(void);
+
+/* 1 if video layers may be used now (a backend with layer()) */
 int vl_ready(void);
+
+/* 1 if a backend is in use (video layers, or windows lifted only) */
+int vl_in_use(void);
 
 /* the backend's layout (VL_I420 without one) */
 int vl_layout(void);
@@ -150,6 +166,9 @@ int vl_has_lift(void);
 
 /* 1 if the lifted windows' planes show no alpha */
 int vl_lift_opaque(void);
+
+/* how many planes vl_lift may take now (vl_ops's lift_room; 3 if not said) */
+int vl_lift_room(void);
 
 /* the topmost of ws (bottom to top) on planes of their own: how many */
 int vl_lift(const struct vl_window * ws, int n);

@@ -18,9 +18,15 @@ static const struct vl_ops * in_use;
 
 void vl_use(const struct vl_ops * ops) { in_use = ops; }
 
-int vl_ready(void) { return in_use != NULL; }
+/* (video layers: a backend with layer(); one may only lift windows,
+   mynos-7aji) */
+int vl_ready(void) { return in_use != NULL && in_use->layer != NULL; }
+
+int vl_in_use(void) { return in_use != NULL; }
 
 int vl_kernels(void) { return in_use && in_use->kernels; }
+
+int vl_kernels_normalise(void) { return in_use && in_use->kernels && in_use->kernels_normalise; }
 
 int vl_kernel_ok(const int * k)
 {
@@ -32,10 +38,10 @@ int vl_layout(void) { return in_use ? in_use->layout : VL_I420; }
 void vl_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
               int dx, int dy, int dw, int dh)
 {
-  if (in_use && i >= 0 && i < VL_LAYERS) in_use->layer(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
+  if (in_use && in_use->layer && i >= 0 && i < VL_LAYERS) in_use->layer(i, p, sx, sy, sw, sh, dx, dy, dw, dh);
 }
 
-void vl_commit(void) { if (in_use) in_use->commit(); }
+void vl_commit(void) { if (in_use && in_use->commit) in_use->commit(); }
 
 int vl_has_capture(void) { return in_use && in_use->capture; }
 
@@ -48,6 +54,12 @@ int vl_has_shown(void) { return in_use && in_use->shown; }
 int vl_has_lift(void) { return in_use && in_use->lift; }
 
 int vl_lift_opaque(void) { return in_use && in_use->lift_opaque; }
+
+int vl_lift_room(void)
+{
+  if (!in_use || !in_use->lift) return 0;
+  return in_use->lift_room ? in_use->lift_room() : 3;
+}
 
 int vl_lift(const struct vl_window * ws, int n)
 {

@@ -20,7 +20,7 @@ Media: Open cartridge... (from `/home/user/roms/gb`: CamlBoy starts again
 on it), Reset.
 Video: the picture's look, **Crisp**, **LCD** (a faint grid between the
 pixels, as the Game Boy's own screen) or Television (scanlines, glowing or not; or a
-tube's, strong, classic or soft, in software); its size, 2, 3
+tube's, strong, classic or soft); its size, 2, 3
 or 4 times (from the next start); Adjust... (F4), the looks' numbers in
 the status line (Up and Down a setting, Left and Right its value).
 Kept in `/home/user/.camlboy.video`; `camlboy --lcd GAME` starts with the

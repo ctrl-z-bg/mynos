@@ -77,13 +77,15 @@ BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
 Interface 1's ROM (version 2) comes with the package, as Fuse ships it
 (ROM-LICENSE).
 
-**The DivIDE.** Media, DivIDE (IDE disk) attaches it; opening a disk
+**The DivIDE.** Media, DivIDE (IDE disk) attaches it (and takes the
+Interface 1 off: both take RST 8, and clash on the real machines too); opening a disk
 image (.hdf, Fuse's and RealSpectrum's, or a raw .img) does too, as its
 master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
 8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
 ESXDOS's own folders (BIN, SYS) on its FAT, as on the real thing, and
 from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
-Without the firmware the DivIDE is still there for a program that drives
+The emulator says so when you attach the DivIDE without it; the
+firmware is looked for each time the DivIDE is attached. Without the firmware the DivIDE is still there for a program that drives
 it itself, but it never maps itself in. Changes go straight to the
 image's file; disks are kept in `/home/user/roms/zx/disks`. Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
@@ -98,10 +100,9 @@ next start; a television's or an LCD's look needs 3 or more); and
 Adjust... (F4), the looks' numbers in the status line: Up and Down a
 setting (the brightness, the scanlines' width, the softness across, the
 LCD's grid), Left and Right its value, seen at once on the game; F4 or
-Escape closes. Crisp, the Television's scanlines, glowing or not, and LCD
-are the display's own work (enlarged, softened and overlaid: on a Raspberry Pi 5 its
-display controller's, for nothing); the tube's looks are displayd's, in
-software (the menu says so). Scanlines show best at 4 times, where the
+Escape closes. The looks are the display's own work (enlarged, softened
+and overlaid: on a Raspberry Pi its display controller's, the tube's too;
+on a PC displayd's). Scanlines show best at 4 times, where the
 screen has room. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
 GAME` starts with the television's look. The picture is enlarged by the
 display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by

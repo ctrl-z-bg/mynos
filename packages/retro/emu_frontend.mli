@@ -153,6 +153,7 @@ module type MACHINE = sig
 
   val interfaces : t -> (string * bool) list
   val set_interface : t -> int -> bool -> unit
+  val interface_notice : t -> int -> string list
   (** Its interfaces to attach (a Spectrum's Interface 1, its DivIDE):
       their names, attached; interface n attached or taken off (the
       machine started again) *)
