@@ -1354,6 +1354,11 @@ let sources () =
       let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
     check "will-change: transform, the element one group of its own (a layer's), opaque; color, none"
       (has "group 0,0 10x10 matrix(1,0,0,1,0,0) 1 items layer" && has "fill 0,10 10x10 #00ff00"));
+   (let d = layout_of {|<style>body{margin:0} @keyframes pu{from{transform:scale(0.5);opacity:1}to{transform:scale(2);opacity:0}}
+      li{position:relative;list-style:none;width:50px;height:20px} li::before{content:'';position:absolute;right:0;top:0;width:10px;height:10px;background:#3366cc;animation:pu 3s ease-out infinite}</style><ul><li>x</li></ul>|} in
+    let has sub = let n = String.length d and m = String.length sub in
+      let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+    check "a ::before's animation of transform and opacity: a layer's group" (has " layer"));
    (let d = layout_of {|<style>body{margin:0}</style><div style="will-change:transform;transform:translateX(30px);background:#ff0000;width:10px;height:10px"></div>|} in
     let has sub = let n = String.length d and m = String.length sub in
       let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
