@@ -275,6 +275,11 @@ val add_entry : Display.present_entry -> unit
     window's own show, in one {!Display.present} (one wait, switched
     together); a displayd without it: each on its own. *)
 
+val entries_hook : (unit -> unit) ref
+(** Called as a frame's entries are sent, under [present_lock]: another
+    domain that shows the same layers (Ariadne's videos, mynos-b9xa.9)
+    uses their new places and offsets from then on. *)
+
 val forget_layer : Display.layer -> unit
 (** The layer's entries of this frame taken back (it is dropped). *)
 

@@ -544,10 +544,15 @@ let frame_entries : Display.present_entry list ref = ref []
 let entries_failed = ref false
 let present_ok = ref true
 let add_entry e = frame_entries := e :: !frame_entries
+(* called as a frame's entries are sent, under present_lock: what another
+   domain shows of the same layers (Ariadne's videos' pictures, mynos-b9xa.9)
+   follows their places and offsets from then on *)
+let entries_hook : (unit -> unit) ref = ref (fun () -> ())
 let forget_layer (l : Display.layer) =
   frame_entries := List.filter (fun (e : Display.present_entry) -> match e with
       | Show_layer (x, _, _, _, _) | Place_layer (x, _, _, _, _) -> x.Display.layer_id <> l.Display.layer_id) !frame_entries
 let flush_entries ?show (window : Display.window) =
+  !entries_hook ();
   let es = List.rev !frame_entries in
   frame_entries := [];
   let separately () =
@@ -602,7 +607,7 @@ let rec present (window : Display.window) (g : Gfx.t) last =
             Gfx.blit g 0 y prev 0 y w n) changed;
         !present_hook window);
   List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
-  if !frame_entries <> [] then flush_entries window;
+  if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
   changed <> []
 
 (* the bands of 16 rows where [g] differs from [prev] (the same size), as
