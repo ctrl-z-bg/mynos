@@ -6414,23 +6414,41 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->show_ch >= 0) { reply_error(ch, "present: the one before not answered yet"); return; }
     if (sk >= 0 && sk >= w->nbuf) { reply_error(ch, "present: no such buffer of the window"); return; }
     if (sk >= 0 && (sw <= 0 || sh <= 0)) { sx = 0; sy = 0; sw = w->w; sh = w->h; }
-    /* (all checked first: nothing applied if one is wrong) */
-    for (i = 0; i < n; i++) {
-      struct dlayer * l = NULL;
-      for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
-      if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
-      if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
-      if (e[i].kind == 0) {
-        if (e[i].k < 0 || e[i].k >= l->n) { reply_error(ch, "present: no such buffer of a layer"); return; }
-        if (e[i].ox < 0 || e[i].oy < 0 || e[i].ox + LVW(l) > l->bw || e[i].oy + LVH(l) > l->bh) {
-          reply_error(ch, "present: a layer's offset out of its buffer"); return;
+    /* (all checked first: nothing applied if one is wrong. Each layer as
+       the frame leaves it: its offset and place together, whatever their
+       order; the states between are never shown. Checked one entry at a
+       time against the layer before the frame, a video's layer at the
+       edge of Ariadne's band, its offset and size changing in one frame,
+       was refused in either order, and Ariadne drew its frames one call
+       at a time: two scans each, mynos-b9xa.9, 2026-12-21) */
+    {
+      struct { struct dlayer * l; int w, h, ox, oy, moved; } st[PRESENT_MAX];
+      int ns = 0, q;
+      for (i = 0; i < n; i++) {
+        struct dlayer * l = NULL;
+        for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
+        if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
+        if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
+        if (e[i].kind == 0) {
+          if (e[i].k < 0 || e[i].k >= l->n) { reply_error(ch, "present: no such buffer of a layer"); return; }
+        } else if (e[i].kind == 1) {
+          if (e[i].w < 0 || e[i].h < 0) { reply_error(ch, "present: a layer's place of a negative size"); return; }
+        } else { reply_error(ch, "present: an entry neither show (0) nor place (1)"); return; }
+        e[i].l = l;
+        for (q = 0; q < ns && st[q].l != l; q++) ;
+        if (q == ns) { st[q].l = l; st[q].w = l->w; st[q].h = l->h; st[q].ox = l->ox; st[q].oy = l->oy; st[q].moved = 0; ns++; }
+        if (e[i].kind == 0) { st[q].ox = e[i].ox; st[q].oy = e[i].oy; st[q].moved = 1; }
+        else { st[q].w = e[i].w; st[q].h = e[i].h; }
+      }
+      for (q = 0; q < ns; q++) {
+        struct dlayer * l = st[q].l;
+        int vw = l->vw ? l->vw : st[q].w, vh = l->vh ? l->vh : st[q].h;
+        if (st[q].ox < 0 || st[q].oy < 0 || st[q].ox + vw > l->bw || st[q].oy + vh > l->bh) {
+          reply_error(ch, st[q].moved ? "present: a layer's offset out of its buffer (as the frame leaves it)"
+                                      : "present: a layer's place larger than its buffer from its offset");
+          return;
         }
-      } else if (e[i].kind == 1) {
-        if (e[i].w < 0 || e[i].h < 0 || (!l->vw && l->ox + e[i].w > l->bw) || (!l->vh && l->oy + e[i].h > l->bh)) {
-          reply_error(ch, "present: a layer's place larger than its buffer from its offset"); return;
-        }
-      } else { reply_error(ch, "present: an entry neither show (0) nor place (1)"); return; }
-      e[i].l = l;
+      }
     }
     /* applied: each layer's state; the window's buffer; the rectangle
        they touched (the window's coordinates), where it was and is */
