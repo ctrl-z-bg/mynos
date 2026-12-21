@@ -7473,15 +7473,24 @@ let window first =
                        let sx = bx + ox and sy = by - py in
                        let ax = max 0 sx and ay = max 0 sy and cx = min iw (sx + bw) and cy = min ih (sy + bh) in
                        let part = if cx > ax && cy > ay then (ax - sx, ay - sy, cx - ax, cy - ay) else (0, 0, 0, 0) in
-                       if part <> v.bv_part || not v.bv_shown then begin
-                         let (px, py', pw, ph) = part in
-                         ignore (Wlayer.place v.bv_layer ~x:(box_x + 1 + ax) ~y:(box_y + 1 + ay) ~w:pw ~h:ph);
-                         if pw > 0 then begin
+                       let (_, _, pw, _) = part and (_, _, w0, _) = v.bv_part in
+                       if not (pw = 0 && w0 = 0) && (part <> v.bv_part || not v.bv_shown) then begin
+                         let (px, py', pw, ph) = part and (ox0, oy0, _, _) = v.bv_part in
+                         (* (displayd checks each entry in turn: its rectangle
+                            from its offset within its buffer. A new offset:
+                            hidden, shown from it, then placed, in the same
+                            present; else a part growing upwards, placed
+                            before its offset changed, ran past the buffer and
+                            was refused, which left the band) *)
+                         let moved = pw > 0 && (not v.bv_shown || (px, py') <> (ox0, oy0)) in
+                         if moved then ignore (Wlayer.place v.bv_layer ~x:0 ~y:0 ~w:0 ~h:0);
+                         if moved then begin
                            (* (the first: all of it told, written back) *)
                            if v.bv_shown then ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ())
                            else (ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ~x:0 ~y:0 ~w:bw ~h:bh ()); v.bv_shown <- true)
                          end;
-                         v.bv_part <- part
+                         ignore (Wlayer.place v.bv_layer ~x:(box_x + 1 + ax) ~y:(box_y + 1 + ay) ~w:pw ~h:ph);
+                         v.bv_part <- (if pw > 0 then part else (ox0, oy0, 0, 0))
                        end) next;
                    if debug && (!made <> [] || dropped <> []) then
                      trace "band: %d videos' layers (%d made)%s" (List.length next) (List.length !made)
