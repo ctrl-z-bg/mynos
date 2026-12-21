@@ -3,7 +3,8 @@
 # left (the thread laid along the shortest way in or none, Hermes's idol on
 # his altar, the captives still waiting, the lives, a new labyrinth or the
 # same again; the rooms dark as on the way in or not, Knossos's escape lit,
-# and a light: Hecate's torch or Ariadne's crown), SPACE: the escape
+# and a light: Hecate's torch or Ariadne's crown; Athena's help; a
+# labyrinth with a passage caved in, always), SPACE: the escape
 # from the Minotaur's chamber, the palace falling; its end, whichever, back
 # here, the same set. Knossos's own code (knossos/game.zt and the rest of
 # the folder), without its duel: the Chamber never reached (chamber_in),
@@ -23,6 +24,44 @@
 # expect peek: g_swift 4
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
+# scenario: rubble
+# R (rubble always), SPACE: the first labyrinth (its seed the ticks: 109)
+# has no passage caved in on the thread (laid along the shortest way in;
+# the caves chosen on it: made's esc_caves, as the escape's start), so
+# another is made (seed 259), and it has: room 21's south door, 53 the
+# room before its far side; the escape begun, the same chosen again
+# frames: 600
+# input: 40:R 44: 120:SPACE 124:
+# expect scene: Escape
+# expect peek: g_escaping 1
+# expect peek: g_cave 21
+# expect peek: g_cave+1 4
+# expect peek: g_cave+2 53
+# scenario: backon
+# R's labyrinth (seed 259), the escape begun in room 21 (poked), on the
+# thread (it leaves by the east door, 2), Athena's help on and her door
+# there poked the thread's: back on it, her help over (the owner's,
+# 2026-12-21: her spear had gone on to Ariadne), no spear (its picture
+# would be 2: east)
+# frames: 520
+# poke: 100:g_start_escape:1
+# poke: 100:g_start_room:21
+# poke: 420:g_ath_on:1
+# poke: 420:g_md+21:2
+# input: 40:R 44: 120:SPACE 124:
+# expect peek: g_room 21
+# expect no peek: g_sp_k 2
+# scenario: offthread
+# The same, her door poked west (1), not the thread's: her spear (its
+# picture 1, spear_nw), her help on
+# frames: 520
+# poke: 100:g_start_escape:1
+# poke: 100:g_start_room:21
+# poke: 420:g_ath_on:1
+# poke: 420:g_md+21:1
+# input: 40:R 44: 120:SPACE 124:
+# expect peek: g_room 21
+# expect peek: g_sp_k 1
 game "Escape Trial" for zx128 strings 0
 
 use "knossos"
@@ -38,6 +77,7 @@ controls:
     button k_dark = key d
     button k_light = key l
     button k_athena = key h
+    button k_cave = key r
 
 # (the duel's, Knossos's duel/fight.zt: no duel here, its flags kept for
 # the code shared: Athena's teaching, the hero's sword)
@@ -71,6 +111,7 @@ var t_same: bool = false                    # the same labyrinth again (else a n
 var t_dark: bool = false                    # the escape's rooms dark (Knossos's: lit)
 var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
 var t_athena: bool = false                  # Athena's help (seven captives home): her thread round the rubble
+var t_cave: bool = false                    # a new labyrinth made again till one has a passage caved in (the owner's, 2026-12-21: some 4 in 10 have none)
 
 # a yes or no at (28, r)
 proc yes_no(r: u8, b: bool):
@@ -90,6 +131,7 @@ proc show():
     elif t_light == 1: text 22, 17, "   TORCH"
     else: text 22, 17, "   CROWN"
     yes_no(19, t_athena)
+    yes_no(21, t_cave)
 
 # the thread as the way in would have left it: each room of the shortest
 # way first entered by its door toward the entrance (came[]), the
@@ -103,6 +145,13 @@ proc thread_laid_in():
         let q: u8 = beside(r, w)
         came[q] = ((w - 1) ^ 1) + 1
         r = q
+
+# a new game, the thread laid as set, the caves chosen on it (the escape's
+# start does it again, the same)
+proc made():
+    new_game()
+    if t_thread: thread_laid_in()
+    esc_caves()
 
 scene Title:
     enter:
@@ -118,7 +167,8 @@ scene Title:
         text 1, 15, "D  THE ROOMS DARK"
         text 1, 17, "L  A LIGHT"
         text 1, 19, "H  ATHENA'S HELP"
-        text 9, 22, "SPACE: ESCAPE"
+        text 1, 21, "R  RUBBLE ALWAYS"
+        text 9, 23, "SPACE: ESCAPE"
         show()
     update:
         let c: bool = true
@@ -130,12 +180,18 @@ scene Title:
         elif pressed k_dark: t_dark = not t_dark
         elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
         elif pressed k_athena: t_athena = not t_athena
+        elif pressed k_cave: t_cave = not t_cave
         else: c = false
         if c: show()
         if pressed fire:
             # (a new labyrinth, or the last one again: its seed)
             maze_seed = base if t_same else 0
-            new_game()
+            made()
+            # (rubble always: made again, a new seed each time (the ticks:
+            # some 3 s a labyrinth), till one has a cave on the thread
+            # (made's esc_caves, as the escape's start: the same); the same
+            # one again as it is)
+            while t_cave and not t_same and cave[0] == 255: made()
             lives = t_lives
             idol_set = t_idol
             esc_dark = t_dark
@@ -146,5 +202,4 @@ scene Title:
             let home: u8 = 13 - t_caps
             cap_home = home
             for k in 0 .. home: cap_freed = cap_freed | BIT16[k]
-            if t_thread: thread_laid_in()
             go Escape

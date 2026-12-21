@@ -1474,26 +1474,90 @@ proc gates() bank 0:
     search(lair)
 
 # the passages that cave in at the escape (mynos-4zav.76, the owner's):
-# up to CAVES doors of the way in (md[0 .. path_n], as gates() leaves it;
+# up to CAVES doors of the way in (md[0 .. path_n], as gates() leaves it,
+# or the thread's as the escape begins: esc_caves;
 # the owner's: only where the labyrinth has a way round already, no wall
-# opened for one), GAP apart, each one whose loss still leaves its room a
-# way to the Minotaur no more than DETOUR rooms longer; tried with the ones
+# opened for one), GAP apart, each one whose far side (met on the way
+# out) still has a way out, no more than DETOUR rooms longer, and not back
+# through the room before it (the owner's, 2026-12-21: Athena sent him
+# back into the Minotaur's chamber, out by its other door): Athena's
+# question (athena: her way, the same search); tried with the ones
 # already chosen shut, so that all of them shut together cut nothing off;
-# never a gate's, nor the Minotaur's own. Found as the labyrinth is made
-# (search() free then: came[] its queue); in the escape shut, rubble in
-# their doorways (rubble)
+# never a gate's, nor the Minotaur's own.
+# Found as the labyrinth is made (search() free then: came[] its queue);
+# in the escape shut, rubble in their doorways (rubble)
 const CAVES = 3
 const DETOUR = 6
 const GAP = 3
-var cave: u8[6]                             # each one: its room on the way in, its door there (1 west, 2 east, 3 north, 4 south); 255 none
+var cave: u8[9]                             # each one: its room on the way in, its door there (1 west, 2 east, 3 north, 4 south), the room before its far side on the way out; 255 none
+
+# the escape begun (esc_clock's): the caves chosen again along the thread
+# (the owner's, 2026-12-21: rubble always, none on the way: they were on
+# the way in labyrinth() made, md[], and the thread goes its own way): from
+# his chamber, each room's came[] (the door first entered by) back to the
+# entrance, laid into md[0 .. path_n] as labyrinth() leaves its way in (the
+# entrance first), caves() on it. The thread broken, or none (a test's
+# start): the caves as labyrinth() chose them. came[] search()'s queue
+# meanwhile: kept in zi_rbuf, free till the escape's first room is built
+proc esc_caves() bank 0:
+    asm:
+        ld a,({&lair})
+        ld c,a                  ; C: the room
+        ld hl,{&md} + {NR} - 1  ; (written from the top down: then moved)
+        ld b,0                  ; B: rooms back
+        .w:
+        ld (hl),c
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.got
+        push hl
+        ld e,c
+        ld d,0
+        ld hl,{&came}
+        add hl,de
+        ld a,(hl)
+        pop hl
+        or a
+        ret z                   ; (broken)
+        ld (a_beside_d),a
+        ld a,c
+        ld (a_beside_r),a
+        push hl
+        push bc
+        call p_beside
+        pop bc
+        pop hl
+        ld c,a
+        dec hl
+        inc b
+        bit 7,b                 ; (more than the rooms: none)
+        ret nz
+        jr .w
+        .got:
+        ld a,b
+        ld ({&path_n}),a
+        ld de,{&md}
+        ld c,b
+        ld b,0
+        inc c
+        ldir
+        ld hl,{&came}
+        ld de,zi_rbuf
+        ld bc,{NR}
+        ldir
+        call p_caves
+        ld hl,zi_rbuf
+        ld de,{&came}
+        ld bc,{NR}
+        ldir
 
 proc caves() bank 0:
     # (in assembly: bank 0 full) .i the place on the way in, its room's
     # door to the next (by their difference: -1 west, 1 east, -N north, N
-    # south); .p the next free pair of cave[]
+    # south); .p the next free three of cave[]
     asm:
         ld hl,{&cave}
-        ld b,6
+        ld b,{CAVES} * 3
         .c0:
         ld (hl),255
         inc hl
@@ -1523,6 +1587,11 @@ proc caves() bank 0:
         ld b,(hl)               ; B: the room
         inc hl
         ld c,(hl)               ; C: the next
+        ld a,c
+        ld (.f),a               ; (the far side, met on the way out)
+        inc hl
+        ld a,(hl)
+        ld (kn_s_out),a         ; (not back through the one after it)
         ld hl,{&gate_of}
         ld e,b
         add hl,de
@@ -1549,28 +1618,28 @@ proc caves() bank 0:
         ld (.r),a
         ld a,c
         ld (.w),a
-        ld hl,{&dist}
-        ld e,b
-        add hl,de
-        ld a,(hl)
-        add a,{DETOUR}
-        ld (.lim),a
         xor a
         call .door              ; (shut)
-        call .srch
-        ld a,(.r)
+        ld a,{ENTRANCE}         ; (Athena's question: the way out from there)
+        ld (a_search_f),a
+        call p_search
+        ld a,(.f)
         ld e,a
         ld d,0
         ld hl,{&dist}
         add hl,de
-        ld a,(.lim)
+        ld a,(.i)
+        add a,{DETOUR} + 1      ; (its place on the way in, one more: at most DETOUR rooms more)
         cp (hl)
         jr c,.undo              ; (cut off, or the way round too long)
-        ld hl,(.p)              ; (kept: its two sides)
+        ld hl,(.p)              ; (kept: its two sides, the room before)
         ld a,(.r)
         ld (hl),a
         inc hl
         ld a,(.w)
+        ld (hl),a
+        inc hl
+        ld a,(kn_s_out)
         ld (hl),a
         inc hl
         ld (.p),hl
@@ -1581,7 +1650,6 @@ proc caves() bank 0:
         .undo:
         ld a,1
         call .door
-        call .srch
         .no:
         ld a,1
         .step:
@@ -1590,6 +1658,8 @@ proc caves() bank 0:
         ld (hl),a
         jp .lp
         .done:
+        ld a,255
+        ld (kn_s_out),a
         ld hl,{&cave}           ; (all open again; each one's far side)
         ld b,{CAVES}
         .rl:
@@ -1601,6 +1671,7 @@ proc caves() bank 0:
         inc hl
         ld a,(hl)
         ld (.w),a
+        inc hl
         inc hl
         push hl
         ld a,1
@@ -1627,7 +1698,7 @@ proc caves() bank 0:
         db 0
         .w:
         db 0
-        .lim:
+        .f:
         db 0
         .p:
         dw 0
@@ -1636,7 +1707,7 @@ proc caves() bank 0:
 # the rooms, the thread and the way out know them so; none of them the
 # Minotaur's room, the first built) and rubble in their doorways on
 # either side (piled to the back wall's lintel, two high over the
-# front's): cave[]'s pairs (the far side's door the
+# front's): cave[]'s threes (the far side's door the
 # opposite, ((w - 1) ^ 1) + 1, worked out here)
 proc rubble(r: u8) bank 0:
     # (in assembly: bank 0 full; .t each door's pile: x, y, its height)
@@ -1692,6 +1763,8 @@ proc rubble(r: u8) bank 0:
         inc hl
         ld d,(hl)               ; D: the door
         inc hl
+        ld e,(hl)               ; E: the room before its far side
+        inc hl
         push bc
         push hl
         ld c,a                  ; C: its room
@@ -1729,6 +1802,8 @@ proc rubble(r: u8) bank 0:
         or a
         ld a,{M_RUBBLE}
         jr z,.ms
+        ld a,e                  ; (her way not back through the room before)
+        ld (kn_s_out),a
         call p_athena
         ld a,{M_ATHENA_WAY}
         .ms:
@@ -1781,7 +1856,11 @@ proc rubble(r: u8) bank 0:
         add hl,de
         ld a,(hl)
         cp c
-        ret z
+        jr nz,.sk
+        xor a                   ; (her door the thread's: back on it, her help over (the owner's, 2026-12-21: it went on to Ariadne, her way the shortest, the thread not); again at the next rubble's far side: athena)
+        ld ({&ath_on}),a
+        ret
+        .sk:
         ld a,c
         and 3                   ; (its picture: the door & 3 after spear_sw, objects.txt's order)
         ld ({&sp_k}),a
@@ -1810,7 +1889,7 @@ proc rubble(r: u8) bank 0:
         .kt:
         db 23,25,17,31          ; (west, east, north, south of the middle)
         .st:
-        db 254,0,2,0,0,254,0,2       ; (her spear's step toward each door: x, y)
+        db 252,0,4,0,0,252,0,4       ; (her spear's step toward each door: x, y)
         .px:
         db 0
         .py:
@@ -1828,10 +1907,12 @@ var cr_t: u8
 
 # Athena's spear (art/spear.py, objects.txt; the owner's 2026-12-21): her
 # way found at the rubble (athena), in each room built (rubble's) where her
-# door is not the thread's, her spear flying high from the middle of the
-# room toward that door (msg_tick's), again and again (object 2, hidden as each room is
-# entered; the thread over a pit's placed after: on top, if both)
-const SPEAR_Z = 40                          # (high: over the columns and the floor's things, the owner's)
+# door is not the thread's, her spear flying from the middle of the room
+# into that doorway, high in it, and resting there, again and again
+# (msg_tick's; object 7, hidden as each room is entered); the first room
+# where her door is the thread's, back on it: her help over (ath_on), till
+# the next rubble met from its far side
+const SPEAR_Z = 24                          # (high in the doorway: its opening layers 1 and 2, 12 to 36, the lintel above, the owner's 2026-12-21: at 40, the lintel's height, it flew at the wall over the door; over the floor's things still)
 
 # Athena's help at the rubble (the owner's, 2026-12-21): her way from every
 # room, the shortest open to the entrance (md[]: each room's door toward
@@ -1874,6 +1955,8 @@ proc athena() bank 0:
         ld a,c
         cp {NR}
         jr c,.l
+        ld a,255                ; (rubble's s_out: none again)
+        ld (kn_s_out),a
         ld a,({&lair})
         ld (a_search_f),a
         call p_search
@@ -2830,7 +2913,9 @@ proc beside(r: u8, d: u8) -> u8 bank 0:
     return 0
 
 # each room's distance in rooms from room f (a breadth-first search, came[]
-# its queue)
+# its queue); never through room kn_s_out (255: none; caves' and Athena's:
+# not back through the room before the rubble; a byte of its own, bank 0's
+# as all who set it: the home full)
 proc search(f: u8) bank 0:
     # (in assembly: 233 bytes compiled, bank 0 full)
     asm:
@@ -2900,10 +2985,13 @@ proc search(f: u8) bank 0:
         bit 3,c                 ; south (not out of the entrance)
         call nz,.try
         jr .lp
-        ; room A: not reached yet, its distance, queued
+        ; room A: not reached yet (nor s_out), its distance, queued
         .try:
         push bc
         ld c,a
+        ld hl,kn_s_out
+        cp (hl)
+        jr z,.tx
         ld hl,{&dist}
         add a,l
         ld l,a
@@ -2929,6 +3017,8 @@ proc search(f: u8) bank 0:
         ret
         .nd:
         db 0
+        kn_s_out:
+        db 255
 
 # the way to the Minotaur from room r: the door to a nearer room (1 LEFT,
 # 2 RIGHT, 3 UP, 4 DOWN; 0 his room)
