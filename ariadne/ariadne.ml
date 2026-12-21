@@ -3824,6 +3824,27 @@ let band_paintable (p : Layout.page) =
   | _ ->
     let ok = not (has_window_items p.Layout.items) in
     band_checked := Some (p, ok); ok
+(* the elements of a layer of their own (mynos-b9xa.4: will-change), the
+   page's own items: tagged groups (Layout.Group.layer) at its top level
+   that nothing painted after them overlaps (a layer lies over the band:
+   what the page paints over the element would go under it), by index *)
+let layered_of : (Layout.page * int array) option ref = ref None
+let layered (bp : Layout.page) =
+  match !layered_of with
+  | Some (q, a) when q == bp -> a
+  | _ ->
+    let items = bp.Layout.items in
+    let n = Array.length items in
+    let bounds = Array.map (fun (it : Layout.item) ->
+        let x, y, w, h = Layout.item_box it in (x, y, x + w, y + h)) items in
+    let late_over i =
+      let (x0, y0, x1, y1) = bounds.(i) in
+      let rec go j = j < n && (let (a, b, c, d) = bounds.(j) in (c > a && d > b && a < x1 && x0 < c && b < y1 && y0 < d) || go (j + 1)) in
+      go (i + 1) in
+    let a = Array.of_list (List.filter (fun i -> match items.(i) with
+        | Layout.Group { layer; _ } -> layer >= 0 && not (Array.mem i bp.Layout.pins.pitems) && not (late_over i)
+        | _ -> false) (List.init n Fun.id)) in
+    layered_of := Some (bp, a); a
 (* the band's items: the page's but its fixed boxes and sticky ones (their
    layers' instead) *)
 let band_items_of : (Layout.page * Layout.item array) option ref = ref None
@@ -3831,7 +3852,7 @@ let band_items (bp : Layout.page) =
   match !band_items_of with
   | Some (q, a) when q == bp -> a
   | _ ->
-    let pins = bp.Layout.pins.pitems and sticks = bp.Layout.sticks.pitems in
+    let pins = Array.append bp.Layout.pins.pitems (layered bp) and sticks = bp.Layout.sticks.pitems in
     let rec strip (it : Layout.item) : Layout.item = match it with
       | Group ({ sticky = Some _; _ } as gr) -> Group { gr with items = [||]; mask = None }
       | Group gr when Layout.has_sticky it -> Group { gr with items = Array.map strip gr.items }
@@ -3841,6 +3862,14 @@ let band_items (bp : Layout.page) =
           if Array.mem i pins then Layout.Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent }
           else if Array.mem i sticks then strip it else it) bp.Layout.items in
     band_items_of := Some (bp, a); a
+(* what changed in the band between two pages: their layers' elements left
+   out (a layer moved or faded: nothing of the band painted again) *)
+let band_damage (old : Layout.page) (bp : Layout.page) =
+  if layered old = [||] && layered bp = [||] then Layout.damage old bp
+  else begin
+    let a = band_items old in
+    Layout.damage { old with items = a } { bp with items = band_items bp }
+  end
 (* an item's bounds in the page (x0, y0, x1, y1): a group's, its laid-out
    rectangle through its matrix *)
 let item_bounds (it : Layout.item) = match it with
@@ -3868,7 +3897,8 @@ let pinned_bounds (bp : Layout.page) (sp : Layout.page) =
 (* the fixed and sticky boxes of a page as scrolled: each its items and
    bounds; those that meet as one (their items in that order) *)
 let pinned_units (bp : Layout.page) (sp : Layout.page) =
-  let fixed = Array.to_list (Array.map (fun i -> let it = sp.Layout.items.(i) in ([ it ], item_bounds it)) bp.Layout.pins.pitems) in
+  let fixed = Array.to_list (Array.map (fun i -> let it = sp.Layout.items.(i) in ([ it ], item_bounds it))
+                              (Array.append bp.Layout.pins.pitems (layered bp))) in
   let rec sticky (it : Layout.item) acc = match it with
     | Group { sticky = Some _; _ } -> ([ it ], item_bounds it) :: acc
     | Group { items; _ } when Layout.has_sticky it -> Array.fold_right sticky items acc
@@ -3899,12 +3929,48 @@ let rec merge_rects = function
        merge_rects ((x0, y0, x1 - x0, y1 - y0) :: others))
 (* the fixed and sticky boxes' layers, over the band (made after it) *)
 type pin_layer = { pl : Display.layer; pw : int; ph : int; mutable pk : int; mutable prect : int * int * int * int;
-                   mutable pkey : int * int * int }
+                   mutable pkey : int * int * int;
+                   (* (a layer's element, mynos-b9xa.4/.5: its id; its items as
+                      painted, the layer's opacity as set; the display's
+                      animation of it running: its key, its rest place) *)
+                   mutable pid : int; mutable pitems : Layout.item array; mutable pfrac : float * float; mutable pop : int;
+                   mutable prun : (string * int * int) option }
 (* (one more at each change of the page's content: the pinned layers painted again) *)
 let pins_gen = ref 0
 let pin_layers : pin_layer list ref = ref []
-let pins_drop () = List.iter (fun p -> Wlayer.drop p.pl) !pin_layers; pin_layers := []
-let pins_hide () = List.iter (fun p -> ignore (Wlayer.place p.pl ~x:0 ~y:0 ~w:0 ~h:0); p.prect <- (0, 0, 0, 0)) !pin_layers
+(* two items' arrays the same painting, groups compared within (a
+   layer's element laid out anew: its items new, their values the same) *)
+let rec items_same (a : Layout.item array) (b : Layout.item array) =
+  a == b || (Array.length a = Array.length b
+             && (let ok = ref true and i = ref 0 in
+                 while !ok && !i < Array.length a do ok := item_same_deep a.(!i) b.(!i); incr i done;
+                 !ok))
+and item_same_deep (x : Layout.item) (y : Layout.item) = match x, y with
+  | Group g, Group h ->
+    g.m = h.m && g.gx = h.gx && g.gy = h.gy && g.gw = h.gw && g.gh = h.gh && g.clip = h.clip && g.round = h.round
+    && g.sticky == h.sticky && g.alpha = h.alpha && g.layer = h.layer && items_same g.items h.items
+    && (match g.mask, h.mask with None, None -> true | Some a, Some b -> items_same a b | _ -> false)
+  | _ -> Layout.item_same x y
+(* CSS's timing functions as the display's *)
+let kf_timing : Style.easing -> Display.timing = function
+  | Style.Ease_linear -> Display.Linear
+  | Ease_bezier (a, b, c, d) -> Cubic_bezier (a, b, c, d)
+  | Ease_steps (n, p) -> Steps (n, match p with "start" | "jump-start" -> `Start | "jump-none" -> `None | "jump-both" -> `Both | _ -> `End)
+(* a layer's element no longer run by the display: its animation stopped
+   there (the layer where it is), its element restyled each frame again *)
+let pin_unrun p =
+  match p.prun with
+  | Some (_, wx, wy) ->
+    if debug then trace "layer %d: the display's animation stopped" p.pid;
+    p.prun <- None;
+    Style.set_display_run p.pid false;
+    (* (at its rest place until placed again, at the next frame) *)
+    (try Display.animate ~layer:p.pl ~ms:0 ~pos:(wx, wy) p.pl.Display.layer_window
+     with Ipc.Remote_error _ | Mynos.Error _ -> ());
+    p.prect <- (-1, -1, -1, -1); p.pop <- -1
+  | None -> ()
+let pins_drop () = List.iter (fun p -> pin_unrun p; Wlayer.drop p.pl) !pin_layers; pin_layers := []
+let pins_hide () = List.iter (fun p -> pin_unrun p; ignore (Wlayer.place p.pl ~x:0 ~y:0 ~w:0 ~h:0); p.prect <- (0, 0, 0, 0)) !pin_layers
 (* a layer's pixels from a painting over black and one over white (the
    same items): where they differ, the painting's alpha, its colour as it
    is over nothing (0xAARRGGBB, not premultiplied) *)
@@ -5268,7 +5334,10 @@ let window first =
       if locked then anim_tick st.shown ~left:(unzoom z st.hscroll) ~top:(unzoom z !offset) ~view_h:(unzoom z box_h);
       (* (a video playing: its pictures drawn as mediad shows them) *)
       Gui.set_tick (if Media_element.videos_playing () && not !vd_covering then Some 0.02
-                    else if animating st.shown then Some (show_pace ()) else None);
+                    else if animating st.shown then Some (show_pace ())
+                    else match Style.next_turn st.shown.doc with
+                      | Some t -> Some (Float.max 0.004 (t -. !Style.clock ()))
+                      | None -> None);
       Scripts.frame_pace := show_pace ();
       if video_domain then Atomic.set vwindow (Some ui.Gui.window);
       if not !layers_probed then (layers_probed := true; layers_probe ui.Gui.window);
@@ -6096,8 +6165,10 @@ let window first =
         | Group { mask = Some _; _ } -> "paint masked" | Group _ -> "paint group" | Round _ -> "paint round" in
       Array.iter (fun (it : Layout.item) -> paint_timed depth (kind it) @@ fun () ->
           match it with
-          | Group { items; gx; gy; gw; gh; alpha; _ } when alpha < 255 ->
-            paint_faded l page ~dst:g ~items ~gx ~gy ~gw ~gh ~alpha ~ox ~oy ~vy0 ~vy1 ~depth
+          | Group { items; gx; gy; gw; gh; alpha; m; _ } when alpha < 255 ->
+            (* (a layer's element: its translation on the group) *)
+            let tx = int_of_float (Float.round m.(4)) and ty = int_of_float (Float.round m.(5)) in
+            paint_faded l page ~dst:g ~items ~gx ~gy ~gw ~gh ~alpha ~ox:(ox + tx) ~oy:(oy + ty) ~vy0 ~vy1 ~depth
           | Group { m; items; gx; gy; gw; gh; clip; mask = Some texts; _ }
             when m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1. ->
             paint_masked l page ~dst:g ~items ~texts ~tx:(ox + int_of_float m.(4)) ~ty:(oy + int_of_float m.(5))
@@ -7112,7 +7183,7 @@ let window first =
                               && fdamage = [] in
               let damage = match b.bpage with
                 | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 1; 2; 12; 14 ] b.bkey key ->
-                  (match Layout.damage old bp,
+                  (match band_damage old bp,
                          controls_damage ~refocused:(List.nth b.bkey 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
                    | Some r, Some c ->
                      let clip (x, y, w, h) =
@@ -7169,14 +7240,40 @@ let window first =
               if List.map (fun p -> (p.pw, p.ph)) !pin_layers <> sizes then begin
                 pins_drop ();
                 pin_layers := List.filter_map (fun (_, (x, y, w, h), _) ->
-                    Option.map (fun pl -> { pl; pw = w; ph = h; pk = 0; prect = (0, 0, 0, 0); pkey = (-1, -1, -1) })
+                    Option.map (fun pl -> { pl; pw = w; ph = h; pk = 0; prect = (0, 0, 0, 0); pkey = (-1, -1, -1);
+                                            pid = -1; pitems = [||]; pfrac = (0., 0.); pop = 255; prun = None })
                       (Wlayer.make ~count:1 ~alpha:true win ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h ~bw:w ~bh:h)) pins;
                 if List.length !pin_layers <> List.length pins then (pins_drop (); shown := false; band_refused := Some (iw, ih))
               end;
               if !shown then
                 List.iter2 (fun p (items, (x, y, w, h), (cx, cy)) ->
-                    let k = (!pins_gen, cx, cy) in
-                    if p.pkey <> k then begin
+                    (* a layer's element (mynos-b9xa.4) alone in its layer, all
+                       of it in the view: painted at full opacity, its items
+                       compared, not the page's generation; moved and faded
+                       as its group says, or by the display running its
+                       animation (mynos-b9xa.5) *)
+                    let moving = match items with
+                      | [| Layout.Group ({ layer; m; items = gi; alpha; _ } as g) as it |] when layer >= 0 && cx = 0 && cy = 0 ->
+                        let (x0, y0, x1, y1) = item_bounds it in
+                        if x1 - x0 = w && y1 - y0 = h then Some (layer, m, gi, alpha, Layout.Group { g with alpha = 255 }) else None
+                      | _ -> None in
+                    let set_op v =
+                      if p.pop <> v then begin
+                        (try Display.animate ~layer:p.pl ~ms:0 ~opacity:v win with Ipc.Remote_error _ | Mynos.Error _ -> ());
+                        p.pop <- v
+                      end in
+                    (match moving with
+                     | Some (lid, _, _, _, _) when lid = p.pid -> ()
+                     | _ -> pin_unrun p; p.pitems <- [||]; set_op 255);
+                    p.pid <- (match moving with Some (lid, _, _, _, _) -> lid | None -> -1);
+                    let frac v = v -. Float.round v in
+                    let items, repaint = match moving with
+                      | Some (_, gm, gi, _, opaque) ->
+                        [| opaque |],
+                        p.pitems == [||] || not (items_same gi p.pitems) || p.pfrac <> (frac gm.(4), frac gm.(5))
+                      | None -> items, p.pkey <> (!pins_gen, cx, cy) in
+                    let k = match moving with Some _ -> (-1, -1, -1) | None -> (!pins_gen, cx, cy) in
+                    if repaint then begin
                       let surf c =
                         let sf = Gfx.create w h in
                         frame_mode := `Draw;
@@ -7191,12 +7288,72 @@ let window first =
                          would not write the new pixels back from the caches
                          and the controller could show the old ones) *)
                       if not (Wlayer.show p.pl 0 ~ox:0 ~oy:0 ~x:0 ~y:0 ~w ~h ()) then shown := false;
-                      p.pkey <- k
+                      p.pkey <- k;
+                      (match moving with
+                       | Some (_, gm, gi, _, _) -> p.pitems <- gi; p.pfrac <- (frac gm.(4), frac gm.(5))
+                       | None -> ())
                     end;
-                    if p.prect <> (x, y, w, h) then begin
-                      ignore (Wlayer.place p.pl ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h);
-                      p.prect <- (x, y, w, h)
-                    end) !pin_layers pins;
+                    (* (the display running its animation: its key, its place at rest) *)
+                    let run = match moving with
+                      | None -> None
+                      | Some (lid, gm, _, ga, _) ->
+                        let rwx = box_x + 1 + x - int_of_float (Float.round gm.(4))
+                        and rwy = box_y + 1 + y - int_of_float (Float.round gm.(5)) in
+                        match Style.display_anim lid with
+                        | Some da when (match p.prun with Some (k, a, b) -> k = da.da_key && a = rwx && b = rwy | None -> false) -> Some `Running
+                        | Some ({ da_box = Some (bw, bh); _ } as da) ->
+                          (match da.da_plan ~w:bw ~h:bh with
+                           | Some plan when plan.Style.kf_iterations > 0. && List.length plan.kf_segs <= 16 ->
+                             let zf v = int_of_float (Float.round (v *. z)) in
+                             let pos a b = match a, b with Some a, Some b -> Some (rwx + zf a, rwy + zf b) | _ -> None in
+                             let opa = Option.map (fun o -> int_of_float (Float.round (Float.min 1. (Float.max 0. o) *. 255.))) in
+                             (* (every place of it in the page's box, no curve
+                                overshooting one: the layer stays within the view) *)
+                             let places = List.filter_map (fun (a, b) -> pos a b)
+                                 ((plan.kf_from_x, plan.kf_from_y) :: List.map (fun (sg : Style.kf_seg) -> (sg.kf_x, sg.kf_y)) plan.kf_segs) in
+                             let inside = List.for_all (fun (px, py) ->
+                                 px >= box_x + 1 && py >= box_y + 1 && px + w <= box_x + 1 + iw && py + h <= box_y + 1 + ih) places in
+                             let tame = List.for_all (fun (sg : Style.kf_seg) -> sg.kf_x = None || match sg.kf_easing with
+                                 | Style.Ease_bezier (_, y1, _, y2) -> y1 >= 0. && y1 <= 1. && y2 >= 0. && y2 <= 1.
+                                 | _ -> true) plan.kf_segs in
+                             if not (inside && tame) then None
+                             else begin
+                               set_op ga;
+                               let elapsed = (!Style.clock () -. da.da_start) *. 1000. in
+                               let segs = List.map (fun (sg : Style.kf_seg) ->
+                                   { Display.ms = int_of_float (Float.round sg.kf_ms); pos = pos sg.kf_x sg.kf_y;
+                                     opacity = opa sg.kf_opacity; timing = kf_timing sg.kf_easing }) plan.kf_segs in
+                               match Display.keyframes ~layer:p.pl ~delay:(int_of_float (Float.round (plan.kf_delay -. elapsed)))
+                                       ~iterations:plan.kf_iterations
+                                       ~direction:(match plan.kf_direction with
+                                           | "reverse" -> `Reverse | "alternate" -> `Alternate
+                                           | "alternate-reverse" -> `Alternate_reverse | _ -> `Normal)
+                                       ~fill:(match plan.kf_fill with
+                                           | "forwards" -> `Forwards | "backwards" -> `Backwards | "both" -> `Both | _ -> `None)
+                                       ?from_pos:(pos plan.kf_from_x plan.kf_from_y) ?from_opacity:(opa plan.kf_from_opacity) win segs with
+                               | () ->
+                                 if debug then trace "layer %d: the display runs its animation (%s) from %d,%d" lid da.da_key rwx rwy;
+                                 p.prun <- Some (da.da_key, rwx, rwy); p.pop <- -1;
+                                 Style.set_display_run lid true;
+                                 Some `Running
+                               | exception (Ipc.Remote_error _ | Mynos.Error _ | Failure _) -> None
+                             end
+                           | _ -> None)
+                        | _ -> None in
+                    (match run, moving with
+                     | Some `Running, _ -> ()
+                     | None, Some (_, _, _, ga, _) ->
+                       pin_unrun p;
+                       set_op ga;
+                       if p.prect <> (x, y, w, h) then begin
+                         ignore (Wlayer.place p.pl ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h);
+                         p.prect <- (x, y, w, h)
+                       end
+                     | None, None ->
+                       if p.prect <> (x, y, w, h) then begin
+                         ignore (Wlayer.place p.pl ~x:(box_x + 1 + x) ~y:(box_y + 1 + y) ~w ~h);
+                         p.prect <- (x, y, w, h)
+                       end)) !pin_layers pins;
               frame_way := (if unchanged && fits b.bbase then "band: the offset" else match damage with
                   | Some [] -> "band: nothing" | Some _ -> "band: rectangles" | None -> "band: whole");
               if debug then
