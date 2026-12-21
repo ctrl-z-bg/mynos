@@ -115,6 +115,10 @@ struct vl_ops {
   /* how many planes lift may take now (0: none; NULL: as many as asked):
      displayd keeps a window's parts together within it (mynos-tpsh) */
   int (*lift_room)(void);
+  /* the planes on the buffers lift gave them last: waited for (a frame
+     at most), before displayd draws into the ones they left (lifted
+     windows in two buffers: mynos-tpsh); NULL: none to wait for */
+  void (*lift_wait)(void);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -134,6 +138,9 @@ int vl_ready(void);
 
 /* 1 if a backend is in use (video layers, or windows lifted only) */
 int vl_in_use(void);
+
+/* the backend's name (NULL: none) */
+const char * vl_name(void);
 
 /* the backend's layout (VL_I420 without one) */
 int vl_layout(void);
@@ -169,6 +176,9 @@ int vl_lift_opaque(void);
 
 /* how many planes vl_lift may take now (vl_ops's lift_room; 3 if not said) */
 int vl_lift_room(void);
+
+/* the planes on the buffers given last (vl_ops's lift_wait) */
+void vl_lift_wait(void);
 
 /* the topmost of ws (bottom to top) on planes of their own: how many */
 int vl_lift(const struct vl_window * ws, int n);

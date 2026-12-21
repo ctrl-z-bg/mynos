@@ -67,6 +67,7 @@
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
 #   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
+#   displayinfo/displayinfo.byte     how the display shows things: hardware or displayd, and why
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
 
@@ -165,6 +166,7 @@ make -C record
 make -C usb
 make -C mounts
 make -C screenshot
+make -C displayinfo
 make -C vncd
 make -C services/llm
 make -C services/approvals

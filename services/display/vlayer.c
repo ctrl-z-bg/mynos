@@ -24,6 +24,8 @@ int vl_ready(void) { return in_use != NULL && in_use->layer != NULL; }
 
 int vl_in_use(void) { return in_use != NULL; }
 
+const char * vl_name(void) { return in_use ? in_use->name : NULL; }
+
 int vl_kernels(void) { return in_use && in_use->kernels; }
 
 int vl_kernels_normalise(void) { return in_use && in_use->kernels && in_use->kernels_normalise; }
@@ -54,6 +56,8 @@ int vl_has_shown(void) { return in_use && in_use->shown; }
 int vl_has_lift(void) { return in_use && in_use->lift; }
 
 int vl_lift_opaque(void) { return in_use && in_use->lift_opaque; }
+
+void vl_lift_wait(void) { if (in_use && in_use->lift_wait) in_use->lift_wait(); }
 
 int vl_lift_room(void)
 {

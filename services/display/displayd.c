@@ -679,6 +679,13 @@ struct window {
   unsigned int * eb;
   unsigned long eb_phys;
   int eb_blk, eb_s, eb_w, eb_h;
+  /* (lifted onto a plane: its second buffer, drawn while the plane shows
+     the first, then switched to at the frame's start: no frame seen half
+     drawn (the TravelMate's scrolling, 2026-12-21); the rectangle drawn
+     last, which the other lacks) */
+  unsigned int * eb2;
+  unsigned long eb2_phys;
+  int eb2_blk, ebp_x0, ebp_y0, ebp_x1, ebp_y1, ebp_set;
   unsigned int eb_sig;
   /* [pix]'s rows' length (w, or the buffers' pitch); the buffers displayd
      gave it (mynos-vpe1: display/1's buffers and show), the one shown */
@@ -699,6 +706,10 @@ struct window {
      planes of their own, its frame on the screen's: content changes go
      to the planes, nothing composed */
   int clifted;
+  /* (mynos-e704) why it is composed by displayd, if it is (NULL: the
+     session's reason); how it was last said (the log's) */
+  const char * why;
+  int how_was;
   unsigned int show_seq;
   long show_until;
 };
@@ -739,6 +750,7 @@ struct dlayer {
      into gbuf, the two in turn (gk the one shown, gstale: shown again
      since) */
   int kshape[2][16];
+  const char * why;                    /* (mynos-e704: why displayd composes it, if it does) */
   unsigned int * ovl; unsigned long ovl_phys; int ovl_blk, ovl_pitch, ovl_sig;
   unsigned int * gbuf[2]; unsigned long gphys[2]; int gblk[2], gpitch, gk, gstale, gain;
   unsigned int * buf[2];
@@ -1509,6 +1521,7 @@ static int wplanes;                    /* this session's windows may be the cont
    at wplanes_retry (ms), the wait doubling from 5 s to a minute, at once
    when a window goes; wplanes_session: this session may have them */
 static int wplanes_session, wplanes_back = 5000, wplanes_again;
+static char wins_why[160];             /* (mynos-e704) the last refusal, said */
 static long wplanes_retry;
 static int nplanes;                    /* windows shown as elements now */
 #define VL_SLOTS_MAX 4
@@ -1571,11 +1584,40 @@ static int emode(void)
 static long long stats_us(void);
 static void stats_eb(long long us, long long px);
 static void dcache_clean(const void * p, size_t n);
+static void lift_sync(void);
+static int lift_busy, lift_again;
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
   long long st0 = stats_us();
   if (!w->eb) return;
+  if (w->lifted && vl_has_lift() && !w->eb2) {      /* (its second buffer: lifted) */
+    int pages = (w->eb_s * w->eb_h * 4 + 4095) / 4096;
+    if ((w->eb2 = dma_get_cached(pages, &w->eb2_blk, &w->eb2_phys))) {
+      memcpy(w->eb2, w->eb, (size_t)w->eb_s * w->eb_h * 4);
+      dcache_clean(w->eb2, (size_t)w->eb_s * w->eb_h * 4);
+      w->ebp_set = 0;
+    }
+  }
+  if (w->lifted && w->eb2) {
+    /* (into the buffer the plane does not show, once it has left it; with
+       the rectangle drawn last, which that one lacks; then the two
+       swapped and the plane told: switched at the next frame's start) */
+    unsigned int * t; unsigned long tp; int tb;
+    int ux0 = x0, uy0 = y0, ux1 = x1, uy1 = y1;
+    vl_lift_wait();
+    if (w->ebp_set) {
+      if (w->ebp_x0 < ux0) ux0 = w->ebp_x0;
+      if (w->ebp_y0 < uy0) uy0 = w->ebp_y0;
+      if (w->ebp_x1 > ux1) ux1 = w->ebp_x1;
+      if (w->ebp_y1 > uy1) uy1 = w->ebp_y1;
+    } else { ux0 = ex; uy0 = ey; ux1 = ex + w->eb_w; uy1 = ey + w->eb_h; whole = 1; }
+    w->ebp_x0 = x0; w->ebp_y0 = y0; w->ebp_x1 = x1; w->ebp_y1 = y1; w->ebp_set = 1;
+    t = w->eb; w->eb = w->eb2; w->eb2 = t;
+    tp = w->eb_phys; w->eb_phys = w->eb2_phys; w->eb2_phys = tp;
+    tb = w->eb_blk; w->eb_blk = w->eb2_blk; w->eb2_blk = tb;
+    x0 = ux0; y0 = uy0; x1 = ux1; y1 = uy1;
+  }
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
   if (cx0 < cx1 && cy0 < cy1) {
@@ -1589,6 +1631,10 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
+  if (w->lifted && w->eb2) {             /* (the plane on the buffer just drawn) */
+    if (lift_busy) lift_again = 1;
+    else lift_sync();
+  }
 }
 
 /* what a window's frame shows: drawn again when it changes */
@@ -1687,13 +1733,18 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
         int nl = layers_of(w, ls), buffered = w->nbuf && w->buf_shown >= 0 && w->pix == w->buf[w->buf_shown], kl = 0, extra = 0;
         for (k = 0; k < nl; k++) {
           struct dlayer * l = ls[k];
+          l->why = NULL;
           if (!l->has_kern[0] && !l->has_kern[1]) continue;
-          if (LVW(l) == l->w && LVH(l) == l->h) kl = 1;          /* (a kernel, not scaled: displayd's) */
+          if (LVW(l) == l->w && LVH(l) == l->h) { kl = 1; l->why = "a kernel on a layer not scaled"; }
           else if (vl_kernels_normalise()) {                    /* (its shape the controller's, the rest here) */
-            if (kern_split(l) < 0) kl = 1;
+            if (kern_split(l) < 0) { kl = 1; l->why = "a kernel the display controller cannot take, or no memory for its overlay"; }
             else if (l->ovl) extra++;
-          } else kl |= (l->has_kern[0] && !vl_kernel_ok(l->kern[0])) || (l->has_kern[1] && !vl_kernel_ok(l->kern[1]));
+          } else if ((l->has_kern[0] && !vl_kernel_ok(l->kern[0])) || (l->has_kern[1] && !vl_kernel_ok(l->kern[1]))) {
+            kl = 1; l->why = "a kernel the display controller cannot take";
+          }
         }
+        w->why = kl ? "a layer's kernel (displayd's: see the layer)"
+               : n + 1 + buffered + nl + extra + left > VL_WINDOWS ? "no room in the display controller's list" : NULL;
         if ((buffered || nl) && !kl && n + 1 + buffered + nl + extra + left <= VL_WINDOWS) {
           if (buffered) {
             ws[n].video = -1;            /* (its video over its content) */
@@ -1784,6 +1835,9 @@ static int windows_sync(void)
       eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
   }
   if (refused) {
+    snprintf(wins_why, sizeof wins_why, "the display controller's elements refused (%s); tried again in %d s",
+             n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them",
+             wplanes_back / 1000);
     if (!wplanes_again || wplanes_back >= 60000)
       mynos_log("displayd: windows as the controller's elements: %s; composed by displayd, tried again in %d s\n",
                 n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them",
@@ -1796,6 +1850,7 @@ static int windows_sync(void)
     return 2;
   }
   if (!told) return 0;
+  wins_why[0] = 0;
   wplanes_back = 5000;
   if (wplanes_again) {                   /* (the screen composed again as the desktop's element) */
     wplanes_again = 0;
@@ -1817,10 +1872,11 @@ static int windows_sync(void)
    shows, or the pointer is displayd's own; a window lifted or set down
    composed again where it is */
 static int nlifted;
+static int lift_no_parts;              /* (a window's parts refused this session: whole windows only) */
 static void compose_window(struct window * w);
 static void lift_sync(void)
 {
-  static int busy;
+#define busy lift_busy
   struct vl_window ws[8];
   struct window * cand[8];
   struct window * f = NULL;
@@ -1839,7 +1895,7 @@ static void lift_sync(void)
   /* (mynos-tpsh, the owner's order) the focused window's content first:
      its buffer read by a plane, its layers each on one (not scaled: no
      scaler here yet), its frame on the screen's; all of them or none */
-  if (room > 0 && norder > 0) {
+  if (room > 0 && norder > 0 && !lift_no_parts) {
     struct window * t = &win[order[norder - 1]];
     struct dlayer * ls[MAXLAYERS];
     int nl = t->used ? layers_of(t, ls) : 0, fits = 1;
@@ -1907,9 +1963,10 @@ static void lift_sync(void)
     took = vl_lift(n + parts ? all : NULL, n + parts);
   }
   if (took < 0) { never = 1; took = 0; }
-  if (f && took < parts) {               /* (its parts not all taken: none of them, whole windows as before) */
+  if (f && took < parts) {               /* (its parts not all taken: none of them; whole windows from the next sync) */
     f = NULL; parts = 0;
     took = 0;
+    lift_no_parts = 1;
   }
   busy = 1;
   for (i = 0; i < MAXWIN; i++) {
@@ -1932,6 +1989,8 @@ static void lift_sync(void)
   if (took != nlifted) mynos_log("displayd: %d plane%s of the display controller's for windows%s\n",
                                   took, took == 1 ? "" : "s", f ? " (the focused one's content on planes)" : "");
   nlifted = took;
+  if (lift_again) { lift_again = 0; lift_sync(); }   /* (a lifted window drawn meanwhile: its new buffer) */
+#undef busy
 }
 
 /* a viewer's rectangle: the lifted windows over it, as the controller
@@ -2001,6 +2060,7 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
 
 /* the layers as the windows are now (after a compose): told to the
    controller when something changed */
+static void how_log(void);
 static void video_sync(void)
 {
   int i, changed = 0;
@@ -2054,6 +2114,7 @@ static void video_sync(void)
     holes_live |= nplanes > 0;
     if (told == 2) compose(0, 0, W, H);  /* (the windows' pixels composed again) */
   }
+  how_log();
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
@@ -2414,6 +2475,8 @@ static void eb_free(struct window * w)
 {
   dma_put(w->eb_blk);
   w->eb = NULL; w->eb_blk = -1; w->eb_phys = 0; w->eb_sig = 0;
+  if (w->eb2) dma_put(w->eb2_blk);
+  w->eb2 = NULL; w->eb2_phys = 0; w->ebp_set = 0;
 }
 
 /* shows not answered yet (their windows' show_ch), answered by
@@ -3445,6 +3508,7 @@ static void set_dark(int on)
   screen_dark = on;
   if (on) igfx_cursor_hide();
   igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
+  igfx_backlight_dark(on);               /* (a laptop's panel dark too) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
@@ -3475,6 +3539,104 @@ static void compose_content(struct window * w, int x, int y, int cw, int chh)
   int k = ZK(w), ox = w->x, oy = w->y;
   if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
   compose(ox + x * k, oy + y * k, ox + (x + cw) * k, oy + (y + chh) * k);
+}
+
+/* ---- how things are shown (display/1's how, how_all, backend;
+   mynos-e704): by the display controller or composed by displayd, and
+   why, in displayd's words; the backend adds its own (its name) ---- */
+
+/* why a window is composed by displayd when nothing of its own says */
+static const char * how_session_why(char * b, size_t n)
+{
+  struct stat st;
+  if (!vl_has_windows() && !vl_has_lift()) {
+    snprintf(b, n, "this display has no elements nor planes for windows (%s)",
+             vl_name() ? vl_name() : "a framebuffer only");
+    return b;
+  }
+  if (vl_has_windows() && !wplanes_session)
+    return stat("/home/user/nowinplanes", &st) == 0 ? "/home/user/nowinplanes" : "no memory for the desktop's element";
+  if (wins_why[0]) return wins_why;
+  return NULL;
+}
+
+/* a window's entries (what, how, why): itself, then its layers shown */
+static void how_window(wire_writer * o, struct window * w)
+{
+  struct dlayer * ls[MAXLAYERS];
+  int nl = layers_of(w, ls), k;
+  char what[48], how[240], why[200];
+  const char * wy = NULL;
+  wire_put_int(o, 1 + nl);
+  why[0] = 0;
+  if (ZK(w) > 1) wy = "zoomed (displayd enlarges it)";
+  else if (w->clifted) wy = NULL;
+  else if (!w->lifted && !(emode() && w->celem)) wy = w->why ? w->why : how_session_why(why, sizeof why);
+  wire_put_cstring(o, "window");
+  if (w->clifted)
+    wire_put_cstring(o, "its buffer on a plane of the display controller's, read where the program draws; "
+                        "its frame composed by displayd on the screen's");
+  else if (w->lifted)
+    wire_put_cstring(o, "on a plane of the display controller's: the whole window, composed by displayd into its buffer");
+  else if (emode() && w->celem)
+    wire_put_cstring(o, "the display controller's elements: its frame, and its buffer read where the program draws");
+  else if (emode())
+    wire_put_cstring(o, w->nbuf ? "the display controller's element: its frame, its content composed into it by displayd"
+                                : "the display controller's element: its frame, its content (drawn into displayd's copy) composed into it");
+  else
+    wire_put_cstring(o, "composed by displayd on the screen");
+  if (!wy && vl_has_lift() && !w->lifted && !w->clifted && !emode())
+    wy = "Intel's planes are few: the focused window's content first, then windows clear of it";
+  wire_put_cstring(o, wy ? wy : "");
+  for (k = 0; k < nl; k++) {
+    struct dlayer * l = ls[k];
+    int scaled = LVW(l) != l->w || LVH(l) != l->h, kern = l->has_kern[0] || l->has_kern[1];
+    int split = kern && l->elem && vl_kernels_normalise() && scaled;
+    const char * by = l->elem ? "the display controller" : w->clifted ? "a pipe scaler" : "displayd";
+    snprintf(what, sizeof what, "layer %d", l->id);
+    snprintf(how, sizeof how, "%s%s%s%s%s%s",
+             l->elem ? "an element of the display controller's" : w->clifted ? "a plane of the display controller's" : "composed by displayd",
+             scaled ? "; scaled by " : "", scaled ? by : "",
+             !scaled ? "" : kern ? (split ? (l->ovl ? ", a kernel: its shape by the controller, what its weights add up to an overlay element"
+                                                    : ", a kernel adding up to one, by the controller")
+                                         : ", a kernel") : l->smooth ? ", smooth" : ", the nearest pixel",
+             split && l->gain > 256 ? "; its view brightened in software (the beam above one)" : "",
+             l->alpha ? "; its pixels' alpha" : "");
+    wire_put_cstring(o, what);
+    wire_put_cstring(o, how);
+    wire_put_cstring(o, l->elem || w->clifted ? "" : l->why ? l->why : wy ? wy : "");
+  }
+}
+
+/* a short code of how a window is shown, its layers' too: said in the
+   log when it changes (a fallback seen at once, not only on asking) */
+static int how_code(struct window * w)
+{
+  struct dlayer * ls[MAXLAYERS];
+  int nl = layers_of(w, ls), k, c = w->clifted ? 4 : w->lifted ? 3 : emode() ? (w->celem ? 2 : 1) : 0;
+  for (k = 0; k < nl && k < 8; k++) c |= (ls[k]->elem || w->clifted ? 1 : 0) << (4 + k);
+  return c + 1;
+}
+
+static void how_log(void)
+{
+  int i;
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    int c;
+    if (!w->used || !w->shown) continue;
+    c = how_code(w);
+    if (c == w->how_was) continue;
+    if (w->how_was) {
+      char b[200];
+      const char * y = w->why ? w->why : how_session_why(b, sizeof b);
+      mynos_log("displayd: window %d (%s): %s%s%s\n", w->id, w->title,
+                w->clifted ? "its content on planes" : w->lifted ? "on a plane" :
+                emode() ? (w->celem ? "its content an element" : "its content composed into its element") : "composed by displayd",
+                (c & 15) <= 2 && y ? "; why: " : "", (c & 15) <= 2 && y ? y : "");
+    }
+    w->how_was = c;
+  }
 }
 
 /* ---- replies ---- */
@@ -3982,8 +4144,10 @@ static void start_session(int w, int h)
      /home/user/nowinplanes: composed by displayd, as before) */
   {
     struct stat st;
+    if (!pifb16) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
+    lift_no_parts = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
     if (!pifb16) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
     nplanes = 0;
@@ -5045,6 +5209,14 @@ static const wire_request_doc requests[] = {
     "from its centre (0 from 2 on). They need not add up to 256: a kernel narrower than a pixel "
     "leaves darker gaps between the pixels (an old screen's scanlines). layer_view sets both axes "
     "back to its filter. The display scales with it where it can, else displayd does." },
+  { 1, "how", "window:I", "L<(what:S,how:S,why:S)>",
+    "How the window and each of its layers are shown: by the display controller (an element, a plane, "
+    "scaled by it) or composed by displayd, and why when displayd composes it." },
+  { 1, "how_all", "viewer:I", "L<((window:I,title:S),items:L<(what:S,how:S,why:S)>)>",
+    "how, for every window on the screen, bottom to top: through a viewer (screen_open)." },
+  { 1, "backend", "U", "((name:S,can:L<S>),switches:L<S>)",
+    "The display's backend: its name, what it does in hardware, and the switches in /home/user that "
+    "change it." },
 };
 
 static void describe(int ch)
@@ -6255,6 +6427,69 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       w->pointer = shape;
       compose(px - PHX, py, px - PHX + PW, py + PH);
     }
+    break;
+  }
+  case 49: {                                       /* how */
+    int wid = wire_get_int(&r);
+    wire_writer o;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    how_window(&o, w);
+    send_reply(ch, &o);
+    break;
+  }
+  case 50: {                                       /* how_all: every window, through a viewer */
+    int vid = wire_get_int(&r), i, n = 0;
+    wire_writer o;
+    END();
+    if (!viewer_owned(ch, vid, caller)) return;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    for (i = 0; i < norder; i++) if (win[order[i]].used && win[order[i]].shown) n++;
+    wire_put_int(&o, n);
+    for (i = 0; i < norder; i++) {
+      struct window * x = &win[order[i]];
+      if (!x->used || !x->shown) continue;
+      wire_put_int(&o, x->id);
+      wire_put_cstring(&o, x->title);
+      how_window(&o, x);
+    }
+    send_reply(ch, &o);
+    break;
+  }
+  case 51: {                                       /* backend */
+    static const char * const switches[] = {
+      "/home/user/nowinplanes", "/home/user/hvs5noscale", "/home/user/igfxwindows", "/home/user/igfxflip",
+      "/home/user/igfxvideo", NULL };
+    const char * can[12];
+    char lift[64];
+    int nc = 0, i, ns = 0;
+    struct stat st;
+    wire_writer o;
+    END();
+    if (vl_ready()) can[nc++] = "video layers";
+    if (vl_has_windows()) can[nc++] = "windows, their content and layers as the controller's elements";
+    if (vl_has_lift()) {
+      snprintf(lift, sizeof lift, "windows on planes (%d now)", vl_lift_room());
+      can[nc++] = lift;
+    }
+    if (vl_kernels()) can[nc++] = vl_kernels_normalise() ? "scaling kernels (normalised: displayd keeps their sums)" : "scaling kernels";
+    if (vl_has_shown()) can[nc++] = "shows answered once the display shows them";
+    if (vl_has_capture()) can[nc++] = "the screen captured as shown (viewers)";
+    if (igfx_flipping()) can[nc++] = "the screen in two buffers, flipped (tear-free)";
+    if (vl_has_lift() && vl_lift_opaque()) can[nc++] = "planes without alpha (opaque content only)";
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_cstring(&o, vl_name() ? vl_name() : vgpu ? "virtio-gpu (no controller of its own: displayd composes)"
+                                                     : "a framebuffer (displayd composes)");
+    wire_put_int(&o, nc);
+    for (i = 0; i < nc; i++) wire_put_cstring(&o, can[i]);
+    for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) ns++;
+    wire_put_int(&o, ns);
+    for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
+    send_reply(ch, &o);
     break;
   }
   default:

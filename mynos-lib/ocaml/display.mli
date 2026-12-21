@@ -100,6 +100,9 @@ type _ request =
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
   | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
   | Layer_kernel : (int * int) * int list -> unit request
+  | How : int -> (string * string * string) list request
+  | How_all : int -> ((int * string) * (string * string * string) list) list request
+  | Backend : ((string * string list) * string list) request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -323,6 +326,27 @@ val inject_pointer : ?wheel:int -> viewer -> int -> int -> int -> unit
     its notches, positive up. *)
 
 val screen_close : viewer -> unit
+
+(** {1 How things are shown (mynos-e704)}
+
+    Whether the display controller shows a window or layer (an element,
+    a plane, scaled by it) or displayd composes it, and why: to see that
+    what one expected of the hardware really is so. *)
+
+type how = { what : string; how : string; why : string }
+(** [what]: "window" or "layer N"; [how] it is shown; [why] displayd
+    composes it ("" if it does not) *)
+
+val how : window -> how list
+(** The window, then each of its layers shown. *)
+
+val how_all : viewer -> (int * string * how list) list
+(** Every window on the screen (its number, its title, its [how]),
+    bottom to top. *)
+
+val backend : ?display:t -> unit -> string * string list * string list
+(** The display's backend: its name, what it does in hardware, the
+    switches in /home/user that change it. *)
 
 val own_pointer : viewer -> string list
 (** The viewer draws the pointer itself (a VNC client's cursor): its

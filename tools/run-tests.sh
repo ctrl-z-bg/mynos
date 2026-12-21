@@ -1634,8 +1634,11 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
         sleep 1; i=$((i + 1))
     done
     tools/type-keys.py "$tmp/mon-v2" '/home/user/viewer.byte\n'
+    # (120 s: its checks of the display's animations, kernels and present
+    # wait for what the display does in time; 60 was passed at 64 on a
+    # loaded test machine, mynos-ss2l)
     i=0
-    while [ $i -lt $((60 * slow)) ] && ! grep -aq 'viewer: done' "$tmp/logv"; do
+    while [ $i -lt $((120 * slow)) ] && ! grep -aq 'viewer: done' "$tmp/logv"; do
         sleep 1; i=$((i + 1))
     done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-v2" >/dev/null || true
