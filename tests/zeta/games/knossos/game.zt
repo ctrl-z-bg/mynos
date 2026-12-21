@@ -674,7 +674,7 @@ proc call() bank 4:
 # spear_sw, sp_k (255 none: a picture's name only a place's here), its
 # place, its step (sp_dx, sp_dy) and its frames flown (sp_f)
 const MID = 56                              # (the middle of a room, x and y: where her spear's flight begins)
-const SP_F = 16                             # (its frames: from the middle to a slab before her door, 2 a frame)
+const SP_F = 32                             # (its frames: from the middle to a slab before her door, 4 every other frame, then as long at rest)
 var sp_k: u8 = 255
 var sp_x: u8
 var sp_y: u8
@@ -812,9 +812,11 @@ proc reveal(n: u8) bank 0:
 proc msg_tick() bank 0:
     crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
     # (Athena's spear, her way found (sp_k not 255: rubble's): flying from
-    # the middle of the room to her door, high, 2 a frame, SP_F frames, and
-    # again: seen moving, as a still one is not, thin among the floor's and
-    # the walls' lines. In assembly: bank 0 full)
+    # the middle of the room to her door, high, 4 every other frame, then
+    # resting there as long, and again: seen moving, as a still one is not,
+    # thin among the floor's and the walls' lines; each move a redraw
+    # behind it, every frame a third slower walking, the owner's
+    # "sluggish": this a sixth as much. In assembly: bank 0 full)
     asm:
         ld a,({&sp_k})
         inc a
@@ -824,11 +826,16 @@ proc msg_tick() bank 0:
         ld a,(hl)
         cp {SP_F}
         jr c,.mv
-        ld (hl),0
         ld a,{MID}
         ld ({&sp_x}),a
         ld ({&sp_y}),a
+        xor a
+        ld (hl),a
         .mv:
+        cp {SP_F} / 2
+        jr nc,.ns               ; (resting)
+        rrca
+        jr c,.ns                ; (every other frame)
         ld hl,{&sp_x}
         ld a,({&sp_dx})
         add a,(hl)
@@ -1622,8 +1629,36 @@ proc glint(a: u8) bank 0:
         djnz .row
 const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
 proc pool_water(a: u8) bank 0:
-    for k in 0 .. 3:
-        for x in POOLS[3 * k + 1] .. POOLS[3 * k + 2]: ula.attr(x, POOLS[3 * k], a)
+    # (each of POOLS's three rows, its cells from x to x2 (not it) colour a.
+    # In assembly: bank 0 full)
+    asm:
+        ld hl,{&POOLS}
+        ld b,3
+        .k:
+        push bc
+        ld e,(hl)               ; E: the row
+        inc hl
+        ld d,(hl)               ; D: x
+        inc hl
+        ld c,(hl)               ; C: x2
+        inc hl
+        .x:
+        ld a,d
+        cp c
+        jr nc,.n
+        push hl
+        push de
+        push bc
+        ld a,{a}
+        call zx_ula_attr
+        pop bc
+        pop de
+        pop hl
+        inc d
+        jr .x
+        .n:
+        pop bc
+        djnz .k
 
 # into the water: the drowned hall's first section, high in it, sinking
 var dry: u8 = 3                             # his pace out of the water (swift's, kept while he dives)
