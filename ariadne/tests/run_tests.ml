@@ -1171,6 +1171,52 @@ let sources () =
    check "animation: ended, fill both: the to values kept" (near (ml s3 "d") 100.);
    check "animation: the ease curve (0.5 -> 0.802)"
      (match Style.timing_of [ Css.Tok (Css.Ident "ease") ] with Some f -> Float.abs (f 0.5 -. 0.8024) < 0.001 | None -> false);
+   (* a timing function as its parameters (what displayd's keyframes take),
+      its function the same as before *)
+   let e s = Style.easing_of (Css.parse_values s) in
+   check "animation: timing functions as parameters"
+     (e "ease" = Some (Style.Ease_bezier (0.25, 0.1, 0.25, 1.)) && e "linear" = Some Style.Ease_linear
+      && e "cubic-bezier(0.1, 0.7, 1, 0.1)" = Some (Style.Ease_bezier (0.1, 0.7, 1., 0.1))
+      && e "steps(4, jump-both)" = Some (Style.Ease_steps (4, "jump-both")) && e "step-start" = Some (Style.Ease_steps (1, "start"))
+      && e "steps(3)" = Some (Style.Ease_steps (3, "end"))
+      && e "cubic-bezier(2, 0, 0, 1)" = None && e "steps(1, jump-none)" = None && e "bounce" = None
+      && (match Style.timing_of (Css.parse_values "ease-in-out"), e "ease-in-out" with
+          | Some f, Some d -> List.for_all (fun x -> f x = Style.timing_fn d x) [ 0.; 0.25; 0.5; 0.9; 1. ]
+          | _ -> false));
+   (* an animation or transition of opacity and translate as displayd's
+      keyframes would run it (mynos-b9xa.5) *)
+   let kctx = { Style.vw = 800.; vh = 600.; root_fs = 16.; fs = 16.; parent_fs = 16. } in
+   let d name v = { Css.name; value = Css.parse_values v; important = false } in
+   let plan frames = Style.keyframes_plan kctx ~w:200. ~h:50. ~base:(0., 0., 1.) ~frames ~dur:1000. ~delay:0.
+       ~iterations:1. ~direction:"normal" ~fill:"none" ~easing:(Style.Ease_bezier (0.25, 0.1, 0.25, 1.)) in
+   let fade = plan [ ([ 0. ], [ d "opacity" "0" ]); ([ 1. ], [ d "opacity" "1" ]) ] in
+   check "keyframes plan: a fade in, one segment from 0 to 1"
+     (match fade with
+      | Some { Style.kf_from_opacity = Some 0.; kf_segs = [ { kf_ms = 1000.; kf_opacity = Some 1.; kf_x = None; _ } ]; _ } -> true
+      | _ -> false);
+   let slide = plan [ ([ 0. ], [ d "transform" "translateX(-100%)"; d "animation-timing-function" "linear" ]);
+                      ([ 0.5 ], [ d "transform" "translate(10px, 5px)" ]) ] in
+   check "keyframes plan: a slide by its width, a keyframe's timing, 100% the element's own"
+     (match slide with
+      | Some { Style.kf_from_x = Some (-200.); kf_from_y = Some 0.;
+               kf_segs = [ { kf_ms = 500.; kf_x = Some 10.; kf_y = Some 5.; kf_easing = Style.Ease_linear; _ };
+                           { kf_ms = 500.; kf_x = Some 0.; kf_y = Some 0.; kf_easing = Style.Ease_bezier _; _ } ]; _ } -> true
+      | _ -> false);
+   check "keyframes plan: a scale, another property, or values at different offsets: not run by the display"
+     (plan [ ([ 0. ], [ d "transform" "scale(2)" ]); ([ 1. ], [ d "transform" "none" ]) ] = None
+      && plan [ ([ 1. ], [ d "color" "red" ]) ] = None
+      && plan [ ([ 0. ], [ d "opacity" "0"; d "transform" "none" ]); ([ 0.5 ], [ d "opacity" "0.5" ]);
+                ([ 1. ], [ d "opacity" "1"; d "transform" "translateY(4px)" ]) ] = None);
+   let tp prop a b = Style.transition_plan kctx ~w:200. ~h:50. ~prop ~from:(Css.parse_values a) ~to_:(Css.parse_values b)
+       ~dur:300. ~delay:100. ~easing:Style.Ease_linear in
+   check "transition plan: opacity and a translation; a rotation not"
+     ((match tp "opacity" "1" "0.25" with
+       | Some { Style.kf_from_opacity = Some 1.; kf_delay = 100.; kf_fill = "both";
+                kf_segs = [ { kf_ms = 300.; kf_opacity = Some 0.25; _ } ]; _ } -> true
+       | _ -> false)
+      && (match tp "transform" "none" "translateY(50%)" with
+          | Some { Style.kf_from_y = Some 0.; kf_segs = [ { kf_y = Some 25.; _ } ]; _ } -> true | _ -> false)
+      && tp "transform" "none" "rotate(10deg)" = None && tp "width" "1px" "2px" = None);
    let evs = List.map (fun (_, t, nm, _, _) -> t ^ " " ^ nm) (Style.take_anim_events ()) in
    check "animation: its events (start, iteration, end)"
      (List.mem "animationstart slide" evs && List.mem "animationend slide" evs && List.mem "animationiteration slide" evs));
@@ -1303,6 +1349,31 @@ let sources () =
    check "opacity: a background under its text, one group at its opacity" (has "group 0,0 100x20 matrix(1,0,0,1,0,0) 2 items alpha 128");
    check "opacity: nothing overlapping, its items translucent as before"
      (has "fill 0,20 100x10 #00ff00" && not (has "group 0,20"));
+   (let d = layout_of {|<style>body{margin:0}</style><div style="will-change:transform;background:#ff0000;width:10px;height:10px"></div><div style="will-change:color;background:#00ff00;width:10px;height:10px"></div>|} in
+    let has sub = let n = String.length d and m = String.length sub in
+      let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+    check "will-change: transform, the element one group of its own (a layer's), opaque; color, none"
+      (has "group 0,0 10x10 matrix(1,0,0,1,0,0) 1 items layer" && has "fill 0,10 10x10 #00ff00"));
+   (let d = layout_of {|<style>body{margin:0}</style><div style="will-change:transform;transform:translateX(30px);background:#ff0000;width:10px;height:10px"></div>|} in
+    let has sub = let n = String.length d and m = String.length sub in
+      let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+    check "will-change: a translation on the layer's group, its items where laid out (the layer moved, not painted again)"
+      (has "group 0,0 10x10 matrix(1,0,0,1,30,0) 1 items layer"));
+   (let d = layout_of {|<style>body{margin:0} @keyframes sl{from{transform:translateX(0)}to{transform:translateX(100px)}}
+      @keyframes co{from{color:red}to{color:blue}}</style>
+      <div id=a style="animation:sl 1s linear infinite;background:#ff0000;width:10px;height:20px"></div>
+      <div style="animation:co 1s linear infinite;background:#00ff00;width:10px;height:10px"></div>|} in
+    let has sub = let n = String.length d and m = String.length sub in
+      let rec go i = i + m <= n && (String.sub d i m = sub || go (i + 1)) in go 0 in
+    check "an animation of transform: a layer's group; of color: none" (has "group 0,0 10x20 matrix(1,0,0,1,0,0) 1 items layer" && has "fill 0,20 10x10 #00ff00");
+    let plan = Hashtbl.fold (fun _ (da : Style.display_anim) acc ->
+        if String.length da.da_key > 4 && String.sub da.da_key 0 4 = "a sl" then
+          (match da.da_box with Some (w, h) -> da.da_plan ~w ~h | None -> None) else acc) Style.display_anims None in
+    check "an animation of transform: the display's plan, from its box (layout's)"
+      (match plan with
+       | Some { Style.kf_segs = [ { kf_ms = 1000.; kf_x = Some 100.; kf_y = Some 0.; kf_opacity = None; _ } ];
+                kf_from_x = Some 0.; kf_iterations; _ } -> kf_iterations = infinity
+       | _ -> false));
    check "opacity: a translucent group in another, its opacity its own"
      (has "group 0,40 100x20 matrix(1,0,0,1,0,0) 2 items alpha 128"
       && (match Layout.unop 128 (Layout.Fill { x = 0; y = 0; w = 1; h = 1; color = Argb.make 64 0xffff00 }) with

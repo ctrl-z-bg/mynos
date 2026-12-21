@@ -125,6 +125,8 @@ type t = {
   mutable border_box : bool;
   mutable visible : bool;
   mutable pointer_events : bool;      (* pointer-events: auto (true), none: what hit testing finds *)
+  mutable will_layer : bool;          (* will-change names transform, translate, rotate, scale or opacity: a layer of its own (mynos-b9xa.4) *)
+  mutable anim_layer : bool;          (* its running animations and transitions change only opacity and transform: a layer of its own (mynos-b9xa.4) *)
   mutable cursor : string;            (* cursor (CSS UI 4): its keyword, after any images (auto) *)
   mutable text_overflow : string option;  (* text-overflow (CSS Overflow 3): the end edge's marker ("…" for ellipsis); None: clip *)
   mutable list_style : string;
@@ -238,7 +240,7 @@ let initial () = {
   margin = Array.make 4 (Len (0., 0.)); padding = Array.make 4 (Len (0., 0.));
   border_width = Array.make 4 3.; border_style = Array.make 4 false; border_color = Array.make 4 Argb.none; border_declared = false;
   width = Auto; height = Auto; min_width = Auto; max_width = Auto;
-  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; cursor = "auto"; text_overflow = None;
+  min_height = Auto; max_height = Auto; border_box = false; visible = true; pointer_events = true; will_layer = false; anim_layer = false; cursor = "auto"; text_overflow = None;
   list_style = "disc"; list_inside = false; custom = Smap.empty; custom_from = Smap.empty; custom_own = [];
   clear = "none"; inset = Array.make 4 Auto; overflow_clip = false; hides_y = false; overflow_xy = 0; overflow_bfc = false; scroll_x = false; scroll_y = false; scrollable_y = false;
   clipped = false; clip_inset = None; vertical_align = "baseline"; va_len = Len (0., 0.);
@@ -987,33 +989,42 @@ let steps n pos x =
   let step = if x <= 1. && step > jumps then jumps else step in
   if jumps <= 0. then 0. else step /. jumps
 
-(* a timing function's value (CSS Easing Functions 1), as a function *)
-let timing_of (v : cv list) : (float -> float) option =
+(* a timing function (CSS Easing Functions 1) as its parameters: what a
+   display that animates by itself (displayd's keyframes, mynos-b9xa.5) is
+   given; [timing_fn] its value as a function *)
+type easing = Ease_linear | Ease_bezier of float * float * float * float | Ease_steps of int * string
+let easing_of (v : cv list) : easing option =
   match List.filter (fun c -> c <> Tok Whitespace) v with
   | [ Tok (Ident k) ] ->
     (match String.lowercase_ascii k with
-     | "linear" -> Some Fun.id
-     | "ease" -> Some (cubic_bezier 0.25 0.1 0.25 1.)
-     | "ease-in" -> Some (cubic_bezier 0.42 0. 1. 1.)
-     | "ease-out" -> Some (cubic_bezier 0. 0. 0.58 1.)
-     | "ease-in-out" -> Some (cubic_bezier 0.42 0. 0.58 1.)
-     | "step-start" -> Some (steps 1 "start")
-     | "step-end" -> Some (steps 1 "end")
+     | "linear" -> Some Ease_linear
+     | "ease" -> Some (Ease_bezier (0.25, 0.1, 0.25, 1.))
+     | "ease-in" -> Some (Ease_bezier (0.42, 0., 1., 1.))
+     | "ease-out" -> Some (Ease_bezier (0., 0., 0.58, 1.))
+     | "ease-in-out" -> Some (Ease_bezier (0.42, 0., 0.58, 1.))
+     | "step-start" -> Some (Ease_steps (1, "start"))
+     | "step-end" -> Some (Ease_steps (1, "end"))
      | _ -> None)
   | [ Func ("cubic-bezier", args) ] ->
     (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
      | [ [ Tok (Number (x1, _)) ]; [ Tok (Number (y1, _)) ]; [ Tok (Number (x2, _)) ]; [ Tok (Number (y2, _)) ] ]
-       when x1 >= 0. && x1 <= 1. && x2 >= 0. && x2 <= 1. -> Some (cubic_bezier x1 y1 x2 y2)
+       when x1 >= 0. && x1 <= 1. && x2 >= 0. && x2 <= 1. -> Some (Ease_bezier (x1, y1, x2, y2))
      | _ -> None)
   | [ Func ("steps", args) ] ->
     (match List.map (List.filter (fun c -> c <> Tok Whitespace)) (split_commas args) with
-     | [ [ Tok (Number (n, true)) ] ] when n >= 1. -> Some (steps (int_of_float n) "end")
+     | [ [ Tok (Number (n, true)) ] ] when n >= 1. -> Some (Ease_steps (int_of_float n, "end"))
      | [ [ Tok (Number (n, true)) ]; [ Tok (Ident p) ] ] ->
        let p = String.lowercase_ascii p in
        if List.mem p [ "start"; "end"; "jump-start"; "jump-end"; "jump-both" ] && n >= 1.
-          || (p = "jump-none" && n >= 2.) then Some (steps (int_of_float n) p) else None
+          || (p = "jump-none" && n >= 2.) then Some (Ease_steps (int_of_float n, p)) else None
      | _ -> None)
   | _ -> None
+let timing_fn = function
+  | Ease_linear -> Fun.id
+  | Ease_bezier (x1, y1, x2, y2) -> cubic_bezier x1 y1 x2 y2
+  | Ease_steps (n, p) -> steps n p
+(* a timing function's value (CSS Easing Functions 1), as a function *)
+let timing_of (v : cv list) : (float -> float) option = Option.map timing_fn (easing_of v)
 
 (* a colour's channels, its alpha 0 to 255, as [color] parses it (an
    opaque one's alpha byte 255: 0 is transparent, rgba(255,255,255,0)'s;
@@ -1529,6 +1540,10 @@ let rec apply ctx (s : t) (parent : t) name (v : cv list) =
   (* (CSS UI 4; SVG's values all but none hit as auto does here) *)
   | "pointer-events" ->
     (match ident v with Some "none" -> s.pointer_events <- false | Some _ -> s.pointer_events <- true | None -> ())
+  (* will-change (CSS Will Change 1): the properties a page says it will
+     change; those a display can animate by itself make a layer *)
+  | "will-change" ->
+    s.will_layer <- List.exists (fun k -> List.mem (String.lowercase_ascii k) [ "transform"; "translate"; "rotate"; "scale"; "opacity" ]) (idents v)
   (* cursor (CSS UI 4, 8.1): images (none drawn) then a keyword, the one
      shown *)
   | "cursor" ->
@@ -2291,6 +2306,103 @@ type font_face = { ff_family : string; ff_src : (string * string option) list; f
 (* an @keyframes rule: its keyframes, each its offsets (0 to 1) and its
    declarations *)
 type keyframes = (float list * decl list) list
+
+(* ---- an animation or transition of opacity and translate as the display
+   runs it by itself (displayd's keyframes, mynos-b9xa.5): Ariadne's clock
+   stays the truth (events, getComputedStyle), the display draws the steps.
+   Pixels and opacity 0 to 1; the caller converts (zoom, 0-255) ---- *)
+type kf_seg = { kf_ms : float; kf_x : float option; kf_y : float option; kf_opacity : float option; kf_easing : easing }
+type kf_plan = {
+  kf_delay : float; kf_iterations : float; kf_direction : string; kf_fill : string;
+  kf_from_x : float option; kf_from_y : float option; kf_from_opacity : float option; kf_segs : kf_seg list;
+}
+
+(* a transform as a translation (x, y) of a box w x h: translate(),
+   translateX/Y, a matrix with no scale, rotation nor skew; none: (0, 0);
+   anything else None *)
+let translate_of ctx ~w ~h (v : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Ident n) ] when String.lowercase_ascii n = "none" -> Some (0., 0.)
+  | _ ->
+    match transform_list ctx v with
+    | None -> None
+    | Some l ->
+      let px (l : length) r = match l with Len (p, pc) -> Some (p +. pc /. 100. *. r) | Auto -> None in
+      List.fold_left (fun acc t -> match acc, t with
+          | None, _ -> None
+          | Some (x, y), Tf_translate (a, b) ->
+            (match px a w, px b h with Some dx, Some dy -> Some (x +. dx, y +. dy) | _ -> None)
+          | Some (x, y), Tf_matrix (1., 0., 0., 1., e, f) -> Some (x +. e, y +. f)
+          | Some _, _ -> None) (Some (0., 0.)) l
+
+let opacity_of_cv (v : cv list) =
+  match List.filter (fun c -> c <> Tok Whitespace) v with
+  | [ Tok (Number (a, _)) ] -> Some (Float.min 1. (Float.max 0. a))
+  | [ Tok (Percentage a) ] -> Some (Float.min 1. (Float.max 0. (a /. 100.)))
+  | _ -> None
+
+(* an @keyframes animation as segments, if its keyframes set only opacity,
+   transform (a translation) and animation-timing-function, and each
+   property it animates is set at every keyframe that sets any (a segment
+   has one timing function for all it moves); a 0% or 100% not given: the
+   element's own values [base] (x, y, opacity). Milliseconds *)
+let keyframes_plan ctx ~w ~h ~base:(bx, by, bo) ~(frames : keyframes) ~dur ~delay ~iterations ~direction ~fill
+    ~(easing : easing) =
+  let exception No in
+  try
+    (* each offset: its opacity, its translation, its timing (the last
+       declaration of an offset given twice winning) *)
+    let at : (float, float option ref * (float * float) option ref * easing option ref) Hashtbl.t = Hashtbl.create 4 in
+    List.iter (fun (offs, ds) ->
+        List.iter (fun o ->
+            let (op, tr, tm) = match Hashtbl.find_opt at o with
+              | Some c -> c | None -> let c = (ref None, ref None, ref None) in Hashtbl.replace at o c; c in
+            List.iter (fun (d : decl) ->
+                match String.lowercase_ascii d.name with
+                | "opacity" -> (match opacity_of_cv d.value with Some a -> op := Some a | None -> raise No)
+                | "transform" -> (match translate_of ctx ~w ~h d.value with Some t -> tr := Some t | None -> raise No)
+                | "animation-timing-function" -> (match easing_of d.value with Some e -> tm := Some e | None -> raise No)
+                | _ -> raise No) ds) offs) frames;
+    let keys = List.sort compare (Hashtbl.fold (fun o _ acc -> o :: acc) at []) in
+    let moves_op = Hashtbl.fold (fun _ (op, _, _) acc -> acc || !op <> None) at false
+    and moves_tr = Hashtbl.fold (fun _ (_, tr, _) acc -> acc || !tr <> None) at false in
+    if not (moves_op || moves_tr) then raise No;
+    (* every keyframe giving values gives all of those animated *)
+    let frames = List.filter_map (fun o ->
+        let op, tr, tm = Hashtbl.find at o in
+        match !op, !tr with
+        | None, None -> if o = 0. || o = 1. then Some (o, (if moves_op then Some bo else None), (if moves_tr then Some (bx, by) else None), !tm) else None
+        | op, tr ->
+          if (moves_op && op = None) || (moves_tr && tr = None) then raise No;
+          Some (o, op, tr, !tm)) keys in
+    let base_frame o = (o, (if moves_op then Some bo else None), (if moves_tr then Some (bx, by) else None), None) in
+    let frames = (match frames with (0., _, _, _) :: _ -> frames | _ -> base_frame 0. :: frames) in
+    let frames = (match List.rev frames with (1., _, _, _) :: _ -> frames | _ -> frames @ [ base_frame 1. ]) in
+    let rec segs = function
+      | (o0, _, _, tm) :: ((o1, op, tr, _) :: _ as rest) ->
+        { kf_ms = (o1 -. o0) *. dur; kf_x = Option.map fst tr; kf_y = Option.map snd tr; kf_opacity = op;
+          kf_easing = Option.value tm ~default:easing } :: segs rest
+      | _ -> [] in
+    let _, op0, tr0, _ = List.hd frames in
+    Some { kf_delay = delay; kf_iterations = iterations; kf_direction = direction; kf_fill = fill;
+           kf_from_x = Option.map fst tr0; kf_from_y = Option.map snd tr0; kf_from_opacity = op0; kf_segs = segs frames }
+  with No | Not_found -> None
+
+(* a transition of opacity or of transform (a translation) as one segment:
+   its start value through its delay, its end kept after (fill both) *)
+let transition_plan ctx ~w ~h ~prop ~(from : cv list) ~(to_ : cv list) ~dur ~delay ~(easing : easing) =
+  let plan ?fx ?fy ?fo ?x ?y ?o () =
+    Some { kf_delay = delay; kf_iterations = 1.; kf_direction = "normal"; kf_fill = "both";
+           kf_from_x = fx; kf_from_y = fy; kf_from_opacity = fo;
+           kf_segs = [ { kf_ms = dur; kf_x = x; kf_y = y; kf_opacity = o; kf_easing = easing } ] } in
+  match String.lowercase_ascii prop with
+  | "opacity" ->
+    (match opacity_of_cv from, opacity_of_cv to_ with Some a, Some b -> plan ~fo:a ~o:b () | _ -> None)
+  | "transform" ->
+    (match translate_of ctx ~w ~h from, translate_of ctx ~w ~h to_ with
+     | Some (x0, y0), Some (x1, y1) -> plan ~fx:x0 ~fy:y0 ~x:x1 ~y:y1 ()
+     | _ -> None)
+  | _ -> None
 
 type sheet = { rules : rule list; imports : (string * cv list) list; faces : font_face list;
                keyframes : (string * keyframes) list;
@@ -3132,6 +3244,27 @@ let anim_info : (int, (string * int * float * float * float * string * string * 
 (* each document's @keyframes as its last cascade had them (getKeyframes) *)
 let doc_keyframes : (int, (string, keyframes) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
 
+(* ---- animations the display runs (mynos-b9xa.5) ---- *)
+(* an element's one running animation or transition, of opacity and a
+   translation, as displayd's keyframes would run it: which one it is (a
+   new one, another key), its time 0 (the clock's, its delay counted
+   from it), its plan for a border box w x h (CSS pixels), and that box
+   as layout last found it *)
+type display_anim = { da_key : string; da_start : float; da_plan : w:float -> h:float -> kf_plan option;
+                      mutable da_box : (float * float) option }
+let display_anims : (int, display_anim) Hashtbl.t = Hashtbl.create 8
+(* those the window has the display run: not restyled each frame, only at
+   their turns (a start, an iteration, an end) and when a script reads
+   them (stale_animations) *)
+let display_run : (int, unit) Hashtbl.t = Hashtbl.create 8
+let set_display_run id on =
+  Mutex.protect anim_lock (fun () -> if on then Hashtbl.replace display_run id () else Hashtbl.remove display_run id)
+let display_anim id = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt display_anims id)
+(* (layout: the element's border box) *)
+let note_box id w h =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt display_anims id with Some d -> d.da_box <- Some (w, h) | None -> ())
+
 (* the animations' and transitions' state, saved: a function that puts it
    back (ARIADNE_STYLE_CHECK's second cascade, of all, which would else
    advance and end transitions the window's own styles never saw end) *)
@@ -3204,6 +3337,15 @@ let turned id ~since ~now =
           nm = name && j = i && (passed (start +. delay) || passed (start +. delay +. dur *. iters))) (of_table anim_info))
     (of_table anim_starts)
   || List.exists (fun (_, _, _, start, dur, _) -> passed start || passed (start +. dur)) (of_table trans_running)
+  (* (one the display runs: its iterations too, its events at their time) *)
+  || (Hashtbl.mem display_run id
+      && List.exists (fun (name, i, start, paused) ->
+          paused = None
+          && List.exists (fun (nm, j, dur, delay, iters, _, _, _) ->
+              nm = name && j = i && dur > 0.
+              && (let k t = Float.floor ((t -. start -. delay) /. dur) in
+                  let a = k since and b = k now in a >= 0. && a <> b && b < iters)) (of_table anim_info))
+        (of_table anim_starts))
   || List.exists (fun a -> match a.sa_hold, a.sa_start with
       | None, Some st ->
         let at t = let p, live = effect_progress a ((t *. 1000. -. st) *. a.sa_rate) in (p = None, live) in
@@ -3237,10 +3379,35 @@ let running_animations (doc : Dom.node) =
       | Some t when Hashtbl.length t > 0 ->
         let now = !clock () in
         Hashtbl.fold (fun id n acc ->
-            if Hashtbl.mem waiting id
+            if (Hashtbl.mem waiting id || Hashtbl.mem display_run id)
             && (match Hashtbl.find_opt sampled id with Some since -> not (turned id ~since ~now) | None -> false) then acc
             else n :: acc) t []
       | _ -> [])
+
+(* the next turn (clock time) of the elements the display runs: when the
+   window restyles them again, their events fired *)
+let next_turn (doc : Dom.node) =
+  Mutex.protect anim_lock (fun () ->
+      match Hashtbl.find_opt animating doc.id with
+      | Some t when Hashtbl.length display_run > 0 ->
+        let now = !clock () and best = ref infinity in
+        let at x = if x > now && x < !best then best := x in
+        Hashtbl.iter (fun id _ ->
+            if Hashtbl.mem display_run id then begin
+              let info = Option.value (Hashtbl.find_opt anim_info id) ~default:[] in
+              List.iter (fun (name, i, start, paused) ->
+                  if paused = None then
+                    List.iter (fun (nm, j, dur, delay, iters, _, _, _) ->
+                        if nm = name && j = i then begin
+                          let s0 = start +. delay in
+                          at s0; at (s0 +. dur *. iters);
+                          if dur > 0. && now >= s0 then at (s0 +. dur *. (Float.floor ((now -. s0) /. dur) +. 1.))
+                        end) info) (Option.value (Hashtbl.find_opt anim_starts id) ~default:[]);
+              List.iter (fun (_, _, _, start, dur, _) -> at start; at (start +. dur))
+                (Option.value (Hashtbl.find_opt trans_running id) ~default:[])
+            end) t;
+        if !best < infinity then Some !best else None
+      | _ -> None)
 
 let take_anim_events () =
   Mutex.protect anim_lock (fun () -> let l = List.of_seq (Queue.to_seq anim_events) in Queue.clear anim_events; l)
@@ -4115,6 +4282,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
           | "list-style-position" -> s.list_inside <- src.list_inside
           | "list-style" -> s.list_style <- src.list_style; s.list_inside <- src.list_inside
           | "pointer-events" -> s.pointer_events <- src.pointer_events
+          | "will-change" -> s.will_layer <- src.will_layer
           | "text-decoration" | "text-decoration-line" ->
             s.underline <- src.underline; s.line_through <- src.line_through
           | "margin" -> s.margin <- Array.copy src.margin
@@ -4172,7 +4340,9 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         (s, ctx) in
       (* its animations' values, over its declarations (not !important ones) *)
       (match node with
-       | Some n -> animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls
+       | Some n ->
+         animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls;
+         if !anim_state_n > 0 || !script_n > 0 then note_display n s ctx decls
        | None -> Option.iter (fun (n, w) -> animate ~pseudo:w n s parent ctx decls) pseudo_of);
       (* the opacity it is painted with: its own, within its ancestors' *)
       s.opacity <- s.opacity *. s.own_opacity;
@@ -4347,6 +4517,67 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
      changed since the last style starts a transition, from where it was
      (a running one's current value) to the new value; running ones give
      their value at the clock's time; transitionend queued when done *)
+  (* an element whose running animations and transitions change only
+     opacity and transform: a layer of its own (anim_layer, mynos-b9xa.4);
+     if they are one, of opacity and a translation, its plan for the
+     display (display_anims, mynos-b9xa.5) *)
+  and note_display (n : Dom.node) s ctx decls =
+    let id = n.id in
+    let layer_prop p = p = "opacity" || p = "transform" in
+    let frames_ok frames = List.for_all (fun (_, ds) -> List.for_all (fun (d : decl) ->
+        let p = String.lowercase_ascii d.name in layer_prop p || p = "animation-timing-function") ds) frames in
+    let nth l i default = match l with [] -> default | _ -> List.nth l (i mod List.length l) in
+    let state = Mutex.protect anim_lock (fun () ->
+        if not (Hashtbl.mem running id) then (Hashtbl.remove display_anims id; None)
+        else
+          let get t = Option.value (Hashtbl.find_opt t id) ~default:[] in
+          let starts = List.filter (fun (name, i, _, _) ->
+              match Hashtbl.find_opt css_holds (id, name, i) with Some h -> not h.h_cancelled | None -> true) (get anim_starts) in
+          Some (starts, get anim_info, get trans_running, get script_anims)) in
+    match state with
+    | None -> ()
+    | Some (starts, info, trans, scripts) ->
+      let anims = List.filter_map (fun (name, i, start, paused) ->
+          match Hashtbl.find_opt keyframes name, List.find_opt (fun (nm, j, _, _, _, _, _, _) -> nm = name && j = i) info with
+          | Some frames, Some inf -> Some (start, paused, frames, inf)
+          | _ -> None) starts in
+      let ok = (anims <> [] || trans <> [] || scripts <> [])
+               && List.for_all (fun (_, _, frames, _) -> frames_ok frames) anims
+               && List.for_all (fun (p, _, _, _, _, _) -> layer_prop p) trans
+               && List.for_all (fun a -> frames_ok a.sa_frames) scripts in
+      s.anim_layer <- ok;
+      let declared prop = List.fold_left (fun acc (d : decl) -> if String.lowercase_ascii d.name = prop then Some d.value else acc) None decls in
+      let plan =
+        if not ok || scripts <> [] then None
+        else match anims, trans with
+          | [ (start, None, frames, (name, i, dur, delay, iters, dir, fill, tstr)) ], [] when dur > 0. ->
+            Option.map (fun easing ->
+                let base_op = match declared "opacity" with Some v -> opacity_of_cv v | None -> Some 1.
+                and base_tr = declared "transform" in
+                { da_key = Printf.sprintf "a %s %d %.6f %g %g %g %s %s %s" name i start dur delay iters dir fill tstr;
+                  da_start = start; da_box = None;
+                  da_plan = (fun ~w ~h ->
+                      match (match base_tr with None -> Some (0., 0.) | Some v -> translate_of ctx ~w ~h v), base_op with
+                      | Some (bx, by), Some bo ->
+                        keyframes_plan ctx ~w ~h ~base:(bx, by, bo) ~frames ~dur:(dur *. 1000.) ~delay:(delay *. 1000.)
+                          ~iterations:iters ~direction:dir ~fill ~easing
+                      | _ -> None) })
+              (easing_of (nth s.a_timings i [ Tok (Ident "ease") ]))
+          | [], [ (prop, from, to_, start, dur, _) ] when dur > 0. ->
+            let found = ref None in
+            List.iteri (fun i p -> if p = prop || p = "all" then found := Some i) s.t_props;
+            Option.bind !found (fun i ->
+                Option.map (fun easing ->
+                    { da_key = Printf.sprintf "t %s %.6f %g %s %s" prop start dur (Css.to_string from) (Css.to_string to_);
+                      da_start = start; da_box = None;
+                      da_plan = (fun ~w ~h -> transition_plan ctx ~w ~h ~prop ~from ~to_ ~dur:(dur *. 1000.) ~delay:0. ~easing) })
+                  (easing_of (nth s.t_timings i [ Tok (Ident "ease") ])))
+          | _ -> None in
+      Mutex.protect anim_lock (fun () ->
+          match plan, Hashtbl.find_opt display_anims id with
+          | Some p, Some q when p.da_key = q.da_key -> ()
+          | Some p, _ -> Hashtbl.replace display_anims id p
+          | None, _ -> Hashtbl.remove display_anims id)
   and transition (n : Dom.node) s parent ctx decls =
     (* (no transition here, and no state anywhere: nothing to do) *)
     let none = s.t_props = [] || (List.for_all (fun d -> d <= 0.) s.t_durs && List.for_all (fun d -> d <= 0.) s.t_delays) in
@@ -5033,6 +5264,7 @@ let () = Nodes.forget_also := (fun mine ->
     let drop t = Hashtbl.filter_map_inplace (fun id v -> if mine id then None else Some v) t
     and drop3 t = Hashtbl.filter_map_inplace (fun (id, _, _) v -> if mine id then None else Some v) t in
     Mutex.protect anim_lock (fun () ->
+        drop display_anims; drop display_run;
         drop animating; drop sampled; drop waiting; drop anim_starts; drop anim_info; drop trans_seen; drop trans_running; drop script_anims;
         drop doc_keyframes; drop3 anim_phases; drop3 css_holds; drop3 anim_serials;
         let events = List.filter (fun ((n : Dom.node), _, _, _, _) -> not (mine n.id)) (List.of_seq (Queue.to_seq anim_events)) in
