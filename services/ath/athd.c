@@ -67,11 +67,21 @@
  *      wifictl, as iwmd and wifid serve them: wifi scan, wifi connect,
  *      the Wi-Fi window), /etc/secrets/wifi.env's network joined at
  *      boot; the link watched (its beacons, deauthentication, the RF
- *      kill switch), left with the chip asleep.
+ *      kill switch), left with the chip asleep;
+ *   6. (stage 4) 802.11n: our HT Capabilities in the probe and
+ *      association requests (one stream, 20 MHz, the short GI), the
+ *      access point's HT elements read; data sent at MCS 0 to 7 (the
+ *      descriptor's 0x80 | MCS, ath_pkt_duration's air time) under a
+ *      rate control of MyNOS's (minstrel's idea: each rate's success
+ *      measured, a frame in ten sampling a better one, four rates in
+ *      each frame's series), its choice in the link's line each minute
+ *      with the rates received; the access point's block ack sessions
+ *      declined (no A-MPDU yet). The switches athlegacy, athnoht,
+ *      athnosgi in /home/user take it back.
  * Each step logged ("athd: "), and into /var/hwinfo/<processor>/ath.txt
  * with the EEPROM's base header, Linux's debugging lines and the
  * registers after the reset. Without such a card it ends at once.
- * Next: the chip's key cache, HT rates, power save.
+ * Next: the chip's key cache, A-MPDUs, 40 MHz, power save.
  */
 
 #include <stdio.h>
@@ -884,6 +894,9 @@ static int ath9k_hw_fill_cap_info(struct ath_hw *ah)
   else
     pCap->hw_caps &= ~ATH9K_HW_CAP_HT;
 
+  if (AR_SREV_9287_11_OR_LATER(ah) || AR_SREV_9271(ah))
+    pCap->hw_caps |= ATH9K_HW_CAP_SGI_20;
+
   ah->rfsilent = ath9k_hw_ar9300_get_eeprom(ah, EEP_RF_SILENT);
   if (ah->rfsilent & EEP_RFSILENT_ENABLED) {
     ah->rfkill_gpio =
@@ -1406,6 +1419,10 @@ struct bss {
   int nrates, ht, wmm, psk;
   uint8_t dtim_period;
   int beacons;
+  uint16_t ht_cap;                              /* its HT Capabilities: the capabilities' field, */
+  uint8_t ht_ampdu, ht_mcs[4];                  /* A-MPDU's parameters, the MCS it receives (0 to 31) */
+  int ht_op;                                    /* an HT Operation element heard: */
+  uint8_t ht_chan, ht_op1, ht_op2;              /* its primary channel, its 2nd and 3rd bytes */
 };
 #define MAX_BSS 64
 static struct bss bsses[MAX_BSS];
@@ -1457,6 +1474,7 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
   int at, i, ch = 0, privacy, rsn = 0, wpa = 0, psk = 0, eap = 0, sae = 0, secured, group = 0, nr = 0, ht = 0, wmm = 0, dp = 0;
   char ssid[33] = "", sec[24];
   uint8_t rates[16];
+  const uint8_t * htcap = NULL, * htop = NULL;
   if (len < 36) return;
   privacy = (f[34] & 0x10) != 0;               /* (the capability's privacy bit) */
   for (at = 36; at + 2 <= len && at + 2 + f[at + 1] <= len; at += 2 + f[at + 1]) {
@@ -1469,7 +1487,8 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
     } else if (t == 3 && l == 1) ch = v[0];
     else if ((t == 1 || t == 50) && l) { for (k = 0; k < l && nr < 16; k++) rates[nr++] = v[k]; }
     else if (t == 5 && l >= 2) dp = v[1];
-    else if (t == 45 && l >= 26) ht = 1;
+    else if (t == 45 && l >= 26) { ht = 1; htcap = v; }
+    else if (t == 61 && l >= 22) htop = v;
     else if (t == 48 && l >= 2) {
       rsn = 1;
       if (l >= 6 && v[2] == 0x00 && v[3] == 0x0f && v[4] == 0xac) group = v[5];
@@ -1512,6 +1531,13 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
     x->cap = (uint16_t)(f[34] | f[35] << 8);
     if (nr) { memcpy(x->rates, rates, (size_t)nr); x->nrates = nr; }
     x->ht = ht;
+    if (htcap) {
+      x->ht_cap = (uint16_t)(htcap[0] | htcap[1] << 8);
+      x->ht_ampdu = htcap[2];
+      memcpy(x->ht_mcs, htcap + 3, 4);
+    }
+    x->ht_op = htop != NULL;
+    if (htop) { x->ht_chan = htop[0]; x->ht_op1 = htop[1]; x->ht_op2 = htop[2]; }
     x->wmm = wmm;
     if (dp) x->dtim_period = (uint8_t)dp;
     x->beacons++;
@@ -1521,6 +1547,34 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
 
 static void rx_join_mgmt(const uint8_t * f, int len);
 static void rx_data(const uint8_t * f, int len, int rssi);
+static int rate_of_hw(u8 code);
+static const char * rate_name(int code, int sgi, char * b, int n);
+
+/* the access point's data frames by their rate (the minute's, for the
+   link's line): the 12 legacy rates, then MCS 0 to 7; with the short GI,
+   at 40 MHz; the first HT one said */
+#define RX_RATES (12 + 8)
+static unsigned rx_by_rate[RX_RATES], rx_sgi, rx_40, rx_count;
+static int rx_ht_said;
+
+static void rx_rate_count(const struct ath_rx_status * rs)
+{
+  int i, sgi = (rs->enc_flags & RX_ENC_FLAG_SHORT_GI) != 0;
+  char rn[48];
+  if (rs->rs_rate & 0x80) {
+    if ((rs->rs_rate & 0x7f) > 7) return;
+    i = 12 + (rs->rs_rate & 7);
+    if (!rx_ht_said) {
+      rx_ht_said = 1;
+      say("RX: HT frames from the access point, the first at %s%s", rate_name(rs->rs_rate, sgi, rn, sizeof rn),
+          rs->bw == RATE_INFO_BW_40 ? ", 40 MHz" : ", 20 MHz");
+    }
+  } else if ((i = rate_of_hw(rs->rs_rate)) < 0) return;
+  rx_by_rate[i]++;
+  rx_count++;
+  rx_sgi += sgi;
+  rx_40 += rs->bw == RATE_INFO_BW_40;
+}
 
 /* a received frame: its status checked (ath9k_rx_skb_preprocess's
    errors; a key miss is no error: no key is in the chip's cache, CCMP
@@ -1539,8 +1593,10 @@ static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const u
   type = f[0] & 0x0c;
   sub = f[0] & 0xf0;
   rssi = rs->rs_rssi == ATH9K_RSSI_BAD ? -256 : ah->noise + rs->rs_rssi;
-  if (type == 0x08) rx_data(f, len, rssi);
-  else if (type != 0) return;
+  if (type == 0x08) {
+    if (lk.state >= L_ASSOC && !memcmp(f + 10, lk.b.bssid, 6)) rx_rate_count(rs);
+    rx_data(f, len, rssi);
+  } else if (type != 0) return;
   else if (sub == 0x80 || sub == 0x50) {
     ch_beacons[scan_ch]++;
     rx_beacon(f, len, rssi);
@@ -1604,19 +1660,42 @@ static const struct { u8 hw; int kbps; u8 phy; u8 unit; } rates[] = {
 #define TX_DATA 256
 #define TX_MAX (4096 - TX_DATA)
 
+/* MCS 0 to 7 (one stream, 20 MHz): kb/s with the long and the short
+   guard interval */
+static const int mcs_kbps[8][2] = {
+  { 6500, 7200 },   { 13000, 14400 }, { 19500, 21700 }, { 26000, 28900 },
+  { 39000, 43300 }, { 52000, 57800 }, { 58500, 65000 }, { 65000, 72200 },
+};
+
+/* a frame's rate series, up to four as the AR9003's descriptor takes
+   them (ath_buf_set_rate's): each a rate (a legacy rate's index in
+   rates[], or 0x80 | MCS), its short GI, its tries; rc the rate
+   control's entry it came from (-1 none) */
+struct series { u8 code, sgi, tries; int8_t rc; };
+
 static int has_rate(int r);
 static int lower_rate(int r);
+static void rc_done(const struct series * s, int ns, const struct ath_tx_status * ts, int ok);
 static unsigned char * ts_va, * tx_va;
 static unsigned long ts_pa, tx_pa;
 static int txq = -1;                            /* the queue (ath_txq_setup's best effort one) */
 static struct {
-  int slot, kind, rate;                         /* kind: 0 data, 1 management or EAPOL (logged), 2 probe */
+  int slot, kind;                               /* kind: 0 data, 1 management or EAPOL (logged), 2 probe */
   long long t;
   u8 sub;
+  struct series s[4];                           /* its rates */
+  int ns;
 } inflight[ATH_TXFIFO_DEPTH_];
 static int nin, inhead, txslot;
 static u16 seqno;
 static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
+
+/* the switches, files of /home/user read at each join (as other drivers'
+   are): athlegacy, stage 3's ways (legacy rates stepped, no HT, CCMP on
+   the host); athnoht, no HT (the legacy rates under the rate control);
+   athnosgi, MCS rates without the short GI; athswccmp, CCMP on the host */
+static int opt_legacy, opt_noht, opt_nosgi, opt_swccmp;
+static int ht_on, sgi_on;                       /* this link's: MCS rates sent, with the short GI */
 
 /* ath_tx_init and ath_tx_edma_init: the TX status ring, the frames'
    slots; ath_txq_setup's data queue (best effort, its interrupts
@@ -1647,14 +1726,27 @@ static int ath_tx_init(struct ath_hw *ah)
   return 0;
 }
 
-/* a frame's status (ar9003_hw_proc_txdesc): acknowledged or not; the
-   data rate stepped down after two failures, up after twenty successes
-   (MyNOS's: minstrel later) */
+/* a rate as said: "MCS 5 (57.8 Mb/s, short GI)", "11 Mb/s" */
+static const char * rate_name(int code, int sgi, char * b, int n)
+{
+  if (code & 0x80) {
+    int k = mcs_kbps[code & 7][sgi != 0];
+    snprintf(b, (size_t)n, "MCS %d (%d.%d Mb/s%s)", code & 0x7f, k / 1000, k % 1000 / 100, sgi ? ", short GI" : "");
+  } else
+    snprintf(b, (size_t)n, "%d%s Mb/s", rates[code].kbps / 1000, rates[code].kbps % 1000 ? ".5" : "");
+  return b;
+}
+
+/* a frame's status (ar9003_hw_proc_txdesc): acknowledged or not, at which
+   of its rates, after how many tries; for data, the rate control told
+   (with athlegacy, stage 3's: the data rate stepped down after two
+   failures, up after twenty successes) */
 static void tx_done(struct ath_hw *ah, const struct ath_tx_status * ts)
 {
-  int k, ok;
+  int k, ok, fin;
+  char rn[48];
   static const char * subs[16] = { "association request", 0, 0, 0, "probe request", 0, 0, 0, 0, 0,
-                                   "disassociation", "authentication", "deauthentication" };
+                                   "disassociation", "authentication", "deauthentication", "an action frame" };
   if (!nin) { note("TX: a status without a frame (queue %d)", ts->qid); return; }
   k = inhead;
   inhead = (inhead + 1) % ATH_TXFIFO_DEPTH_;
@@ -1662,15 +1754,17 @@ static void tx_done(struct ath_hw *ah, const struct ath_tx_status * ts)
   ok = !(ts->ts_status & (ATH9K_TXERR_XRETRY | ATH9K_TXERR_FIFO | ATH9K_TXERR_FILT | ATH9K_TXERR_TIMER_EXPIRED));
   if (ok) tx_ok++;
   else tx_fail++;
+  fin = ts->ts_rateindex < inflight[k].ns ? ts->ts_rateindex : inflight[k].ns - 1;
   if (inflight[k].kind == 1 || (!ok && tx_said < 10)) {
     if (!ok && inflight[k].kind != 1) tx_said++;
-    (inflight[k].kind == 1 ? athd_say : athd_note)("TX: %s at %d.%d Mb/s %s (status %02x, %d retries)",
+    (inflight[k].kind == 1 ? athd_say : athd_note)("TX: %s at %s %s (status %02x, %d retries)",
          (inflight[k].sub & 0x0c) == 0x08 ? (inflight[k].kind ? "an EAPOL frame" : "a data frame") :
          subs[inflight[k].sub >> 4] ? subs[inflight[k].sub >> 4] : "a management frame",
-         rates[inflight[k].rate].kbps / 1000, rates[inflight[k].rate].kbps % 1000 / 100,
+         rate_name(inflight[k].s[fin].code, inflight[k].s[fin].sgi, rn, sizeof rn),
          ok ? "acknowledged" : "not acknowledged", ts->ts_status, ts->ts_longretry);
   }
   if (inflight[k].kind != 0) return;
+  if (!opt_legacy) { rc_done(inflight[k].s, inflight[k].ns, ts, ok); return; }
   if (ok) {
     fail_run = 0;
     if (++ok_run >= 20) {
@@ -1716,29 +1810,105 @@ static void tx_drain(struct ath_hw *ah)
   nin = 0;
 }
 
+/* xmit.c's ath_pkt_duration: an HT frame's air time (us), its training
+   and signal fields with it; one stream, 20 MHz here */
+#define OFDM_PLCP_BITS_HT       22
+#define HT_RC_2_STREAMS(_rc)    ((((_rc) & 0x78) >> 3) + 1)
+#define L_STF                   8
+#define L_LTF                   8
+#define L_SIG                   4
+#define HT_SIG                  8
+#define HT_STF                  4
+#define HT_LTF(_ns)             (4 * (_ns))
+#define SYMBOL_TIME(_ns)        ((_ns) << 2) /* ns * 4 us */
+#define SYMBOL_TIME_HALFGI(_ns) (((_ns) * 18 + 4) / 5)  /* ns * 3.6 us */
+
+static const u16 bits_per_symbol[][2] = {
+	/* 20MHz 40MHz */
+	{    26,   54 },     /*  0: BPSK */
+	{    52,  108 },     /*  1: QPSK 1/2 */
+	{    78,  162 },     /*  2: QPSK 3/4 */
+	{   104,  216 },     /*  3: 16-QAM 1/2 */
+	{   156,  324 },     /*  4: 16-QAM 3/4 */
+	{   208,  432 },     /*  5: 64-QAM 2/3 */
+	{   234,  486 },     /*  6: 64-QAM 3/4 */
+	{   260,  540 },     /*  7: 64-QAM 5/6 */
+};
+
+static u32 ath_pkt_duration(u8 rix, int pktlen, int width,
+		     int half_gi, bool shortPreamble)
+{
+	u32 nbits, nsymbits, duration, nsymbols;
+	int streams;
+
+	(void)shortPreamble;
+	/* find number of symbols: PLCP + data */
+	streams = HT_RC_2_STREAMS(rix);
+	nbits = (pktlen << 3) + OFDM_PLCP_BITS_HT;
+	nsymbits = bits_per_symbol[rix % 8][width] * streams;
+	nsymbols = (nbits + nsymbits - 1) / nsymbits;
+
+	if (!half_gi)
+		duration = SYMBOL_TIME(nsymbols);
+	else
+		duration = SYMBOL_TIME_HALFGI(nsymbols);
+
+	/* addup duration for legacy/ht training and signal fields */
+	duration += L_STF + L_LTF + L_SIG + HT_SIG + HT_STF + HT_LTF(streams);
+
+	return duration;
+}
+
+/* a frame's air time at a rate (us) */
+static int air_time(struct ath_hw *ah, int code, int sgi, int len)
+{
+  if (code & 0x80) return (int)ath_pkt_duration((u8)(code & 0x7f), len, 0, sgi, false);
+  return ath9k_hw_computetxtime(ah, rates[code].phy, rates[code].kbps, (u32)len, (u16)code, false);
+}
+
+/* the legacy series of stage 3: the rate given, then two lower each time
+   (a broadcast: once, at that rate) */
+static int legacy_series(struct series * s, int rate, int mcast)
+{
+  int i, r;
+  for (i = 0, r = rate; i < 3; i++) {
+    s[i].code = (u8)r;
+    s[i].sgi = 0;
+    s[i].rc = -1;
+    s[i].tries = (u8)(mcast ? (i == 0) : (i == 0 ? 4 : 2));
+    if (!s[i].tries) break;
+    r = lower_rate(lower_rate(r));
+  }
+  return i;
+}
+
 /* a frame (its 802.11 header, its body; the FCS the chip's) to the air
-   at the rate given, as ath_tx_fill_desc and ath_buf_set_rate fill its
-   descriptor: up to three rates, the given one and two lower; no key
-   (CCMP is the host's); 0, or -1 */
-static int tx_frame(struct ath_hw *ah, uint8_t * wh, int hdrlen, const uint8_t * body, int blen, int kind, int rate)
+   at the rates given, as ath_tx_fill_desc and ath_buf_set_rate fill its
+   descriptor; keyix the key cache's entry that encrypts it (its CCMP
+   header in the body, the chip adds its MIC: icv bytes), or
+   ATH9K_TXKEYIX_INVALID; 0, or -1 */
+static int tx_frame_at(struct ath_hw *ah, uint8_t * wh, int hdrlen, const uint8_t * body, int blen, int kind,
+                       const struct series * s, int ns, int keyix, int icv)
 {
   struct ath_tx_info info;
   unsigned char * base;
   unsigned long pa;
-  int len = hdrlen + blen, i, mcast = wh[4] & 1, at, r, ack;
+  int len = hdrlen + blen, i, mcast = wh[4] & 1, at, ack;
   long long end = now_us() + 50000;
-  if (txq < 0 || ah->power_mode != ATH9K_PM_AWAKE || len > TX_MAX) return -1;
+  if (txq < 0 || ah->power_mode != ATH9K_PM_AWAKE || len > TX_MAX || ns < 1) return -1;
   while (nin >= ATH_TXFIFO_DEPTH_ && now_us() < end) { tx_poll(ah); mynos_sleep(500); }
   if (nin >= ATH_TXFIFO_DEPTH_) return -1;
   /* the sequence number (AR_STA_ID1_PRESERVE_SEQNUM: mac80211's to
      give), the duration: the ACK's time at the lowest rate of the same
-     kind (the chip updates it, AR_DurUpdateEna) */
+     kind, 6 Mb/s for MCS rates (the chip updates it, AR_DurUpdateEna) */
   if ((wh[0] & 0x0c) != 0x04) {
     wh[22] = (uint8_t)(seqno << 4);
     wh[23] = (uint8_t)(seqno >> 4);
     seqno = (u16)((seqno + 1) & 0xfff);
   }
-  ack = mcast ? 0 : ath9k_hw_computetxtime(ah, rates[rate].phy, rates[rate].phy == WLAN_RC_PHY_CCK ? 1000 : 6000, 14, 0, false);
+  ack = mcast ? 0 : !(s[0].code & 0x80) && rates[s[0].code].phy == WLAN_RC_PHY_CCK ?
+        ath9k_hw_computetxtime(ah, WLAN_RC_PHY_CCK, 1000, 14, 0, false) :
+        ath9k_hw_computetxtime(ah, WLAN_RC_PHY_OFDM, 6000, 14, 0, false);
   wh[2] = (uint8_t)ack;
   wh[3] = (uint8_t)(ack >> 8);
   at = txslot;
@@ -1757,31 +1927,43 @@ static int tx_frame(struct ath_hw *ah, uint8_t * wh, int hdrlen, const uint8_t *
   info.flags = ATH9K_TXDESC_INTREQ | ATH9K_TXDESC_CLRDMASK;
   if (mcast) info.flags |= ATH9K_TXDESC_NOACK;
   info.dur_update = true;
-  for (i = 0, r = rate; i < 3; i++) {           /* (the rate, then two lower: ath9k's multi-rate retries) */
-    info.rates[i].Tries = mcast ? (i == 0) : (i == 0 ? 4 : 2);
-    if (!info.rates[i].Tries) break;
-    info.rates[i].Rate = rates[r].hw;
+  info.pkt_len = len + icv + 4;                 /* (FCS_LEN, and the MIC the chip adds) */
+  for (i = 0; i < ns && i < 4; i++) {           /* (ath_buf_set_rate's: MCS rates as 0x80 | MCS) */
+    info.rates[i].Tries = s[i].tries;
+    if (s[i].code & 0x80) {
+      info.rates[i].Rate = s[i].code;
+      if (s[i].sgi) info.rates[i].RateFlags |= ATH9K_RATESERIES_HALFGI;
+    } else
+      info.rates[i].Rate = rates[s[i].code].hw;
     info.rates[i].ChSel = ah->txchainmask;
-    info.rates[i].PktDuration = ath9k_hw_computetxtime(ah, rates[r].phy, rates[r].kbps, (u32)(len + 4), (u16)r, false);
+    info.rates[i].PktDuration = (u32)air_time(ah, s[i].code, s[i].sgi, info.pkt_len);
     info.txpower[i] = MAX_RATE_POWER;           /* (ath_get_rate_txpower without TPC) */
-    r = lower_rate(lower_rate(r));          /* (two steps down each time) */
   }
   info.buf_addr[0] = (dma_addr_t)(pa + TX_DATA);
   info.buf_len[0] = len;
-  info.pkt_len = len + 4;                       /* (FCS_LEN) */
-  info.keyix = ATH9K_TXKEYIX_INVALID;
-  info.keytype = ATH9K_KEY_TYPE_CLEAR;
+  info.keyix = (u8)keyix;
+  info.keytype = keyix != ATH9K_TXKEYIX_INVALID ? ATH9K_KEY_TYPE_AES : ATH9K_KEY_TYPE_CLEAR;
   ath9k_hw_set_txdesc(ah, base, &info);
   __sync_synchronize();
   ath9k_hw_puttxbuf(ah, (u32)txq, (u32)pa);
   i = (inhead + nin) % ATH_TXFIFO_DEPTH_;
   inflight[i].slot = at;
   inflight[i].kind = kind;
-  inflight[i].rate = rate;
+  memcpy(inflight[i].s, s, sizeof inflight[i].s[0] * (size_t)(ns < 4 ? ns : 4));
+  inflight[i].ns = ns < 4 ? ns : 4;
   inflight[i].sub = wh[0];
   inflight[i].t = now_us();
   nin++;
   return 0;
+}
+
+/* a frame at a legacy rate and two lower (stage 3's way), unencrypted
+   by the chip: management, EAPOL, broadcasts */
+static int tx_frame(struct ath_hw *ah, uint8_t * wh, int hdrlen, const uint8_t * body, int blen, int kind, int rate)
+{
+  struct series s[4];
+  int ns = legacy_series(s, rate, wh[4] & 1);
+  return tx_frame_at(ah, wh, hdrlen, body, blen, kind, s, ns, ATH9K_TXKEYIX_INVALID, 0);
 }
 
 /* the network's rates: whether it has rate r */
@@ -1816,6 +1998,200 @@ static int mgmt_rate(void)
     for (j = 0; j < lk.b.nrates; j++)
       if ((lk.b.rates[j] & 0x80) && (lk.b.rates[j] & 0x7f) == rates[r].unit) return r;
   return RATE_1M;
+}
+
+/* a received frame's legacy rate code (its CCK ones with the short
+   preamble's bit, 0x04, too): the rate's index, or -1 */
+static int rate_of_hw(u8 code)
+{
+  int r;
+  for (r = 0; r < NRATES; r++)
+    if (rates[r].hw == code || (rates[r].phy == WLAN_RC_PHY_CCK && r > RATE_1M && (rates[r].hw | 0x04) == code)) return r;
+  return -1;
+}
+
+/* ---- the rate control (MyNOS's, after minstrel's idea, written anew:
+   no mac80211 code) ----
+
+   The data rates the link may use: the network's legacy ones; with HT,
+   its CCK ones and MCS 0 to 7 (they do better than OFDM's at each step).
+   Each rate's frames counted, tries and successes, from the TX status
+   (the series used up to the final one, its tries); every 100 ms each
+   rate tried has its success (per mille) averaged in, three parts the
+   old to one the new, and a throughput expected from it: a 1200-byte
+   frame's bits over its air time with the ACK and the backoff, times
+   the success. A frame goes at the best rate (3 tries), then the
+   second best (2), then the surest (2: the best of those through at 95%,
+   else the one most through), then the lowest (2). One data frame in
+   ten samples a rate not the best that could do better than the best
+   does (its air time alone says so), once, before those; a rate seldom
+   through (under 10%) is passed over three times in four. Nothing
+   measured yet: from the rate nearest 26 Mb/s down. A new best said in
+   the log once in 30 s at most, into ath.txt (a thousand times at most
+   for a link) between; the link's line each minute. */
+
+#define RC_MAX 20
+#define RC_PERIOD_US 100000LL
+#define RC_SAMPLE_EVERY 10
+
+static struct rc {
+  u8 code, sgi;                                 /* a legacy rate's index, or 0x80 | MCS; the short GI */
+  int kbps, us;                                 /* nominal; a 1200-byte frame's air time, its ACK and backoff */
+  int prob, tput;                               /* per mille through (-1 not tried); kb/s expected */
+  unsigned att, ok, passed;                     /* this period's tries and successes; samples passed over */
+  unsigned tot_att, tot_ok;                     /* (the minute's) */
+} rc[RC_MAX];
+static int nrc, rc_best, rc_second, rc_robust, rc_turn, rc_frames, rc_said_best = -1, rc_noted;
+static long long rc_next, rc_said_at;
+static unsigned rc_samples, rc_sent, rc_first, rc_retried, rc_lost;   /* (the minute's data frames) */
+
+static void rc_add(struct ath_hw *ah, int code, int sgi)
+{
+  int ack, frame, i;
+  struct rc * x;
+  if (nrc == RC_MAX) return;
+  for (i = nrc; i > 0; i--) {                   /* (sorted by kb/s) */
+    int k = code & 0x80 ? mcs_kbps[code & 7][sgi] : rates[code].kbps;
+    if (rc[i - 1].kbps <= k) break;
+    rc[i] = rc[i - 1];
+  }
+  x = &rc[i];
+  memset(x, 0, sizeof *x);
+  x->code = (u8)code;
+  x->sgi = (u8)sgi;
+  x->kbps = code & 0x80 ? mcs_kbps[code & 7][sgi] : rates[code].kbps;
+  frame = air_time(ah, code, sgi, 1200 + 4);
+  ack = !(code & 0x80) && rates[code].phy == WLAN_RC_PHY_CCK ? ath9k_hw_computetxtime(ah, WLAN_RC_PHY_CCK, 1000, 14, 0, false)
+                                                           : ath9k_hw_computetxtime(ah, WLAN_RC_PHY_OFDM, 6000, 14, 0, false);
+  x->us = frame + ack + 28 + 68;                /* (+ DIFS, the mean backoff of CWmin 15) */
+  if (x->us < 1) x->us = 1;
+  x->prob = x->tput = -1;
+  nrc++;
+}
+
+/* the link's rates, its start */
+static void rc_setup(struct ath_hw *ah)
+{
+  int r, m, start = 0;
+  char a[48], b[48], c[48];
+  nrc = 0;
+  for (r = 0; r < NRATES; r++)
+    if (has_rate(r) && !(ht_on && rates[r].phy == WLAN_RC_PHY_OFDM)) rc_add(ah, r, 0);
+  if (ht_on)
+    for (m = 0; m < 8; m++)
+      if (lk.b.ht_mcs[0] & (1 << m)) rc_add(ah, 0x80 | m, sgi_on);
+  if (!nrc) rc_add(ah, RATE_1M, 0);
+  for (r = 0; r < nrc; r++) if (rc[r].kbps <= 26000) start = r;
+  rc_best = start;
+  rc_second = start > 0 ? start - 1 : start;
+  rc_robust = 0;
+  rc_turn = rc_frames = 0;
+  rc_said_best = -1;
+  rc_noted = 0;
+  rc_next = now_us() + RC_PERIOD_US;
+  rc_samples = rc_sent = rc_first = rc_retried = rc_lost = 0;
+  say("rate: %d rates, from %s to %s; starting at %s", nrc, rate_name(rc[0].code, rc[0].sgi, a, sizeof a),
+      rate_name(rc[nrc - 1].code, rc[nrc - 1].sgi, b, sizeof b), rate_name(rc[start].code, rc[start].sgi, c, sizeof c));
+}
+
+/* every 100 ms: the period's counts averaged in, the best, the second,
+   the surest chosen again; a new best said */
+static void rc_update(void)
+{
+  int i, b = -1, s = -1, r = -1;
+  char n1[48], n2[48], n3[48];
+  if (now_us() < rc_next || !nrc) return;
+  rc_next = now_us() + RC_PERIOD_US;
+  for (i = 0; i < nrc; i++) {
+    struct rc * x = &rc[i];
+    if (!x->att) continue;
+    {
+      int p = (int)(x->ok > x->att ? 1000 : x->ok * 1000 / x->att);
+      x->prob = x->prob < 0 ? p : (x->prob * 3 + p) / 4;
+    }
+    x->tput = x->prob < 100 ? 0 : (int)(x->prob * 9600LL / x->us);
+    x->att = x->ok = 0;
+  }
+  for (i = 0; i < nrc; i++) if (rc[i].prob >= 0 && (b < 0 || rc[i].tput > rc[b].tput)) b = i;
+  if (b < 0) return;                            /* (nothing measured: the start's) */
+  for (i = 0; i < nrc; i++) if (i != b && rc[i].prob >= 0 && (s < 0 || rc[i].tput > rc[s].tput)) s = i;
+  for (i = 0; i < nrc; i++) if (rc[i].prob >= 950 && (r < 0 || rc[i].tput > rc[r].tput)) r = i;
+  if (r < 0) for (i = 0; i < nrc; i++) if (rc[i].prob >= 0 && (r < 0 || rc[i].prob > rc[r].prob)) r = i;
+  if (s < 0) s = b > 0 ? b - 1 : b;
+  rc_best = b;
+  rc_second = s;
+  rc_robust = r;
+  if (b != rc_said_best && (now_us() - rc_said_at >= 30000000LL || rc_noted < 1000)) {
+    int loud = now_us() - rc_said_at >= 30000000LL;
+    rc_said_best = b;
+    if (loud) rc_said_at = now_us();
+    else rc_noted++;
+    (loud ? athd_say : athd_note)("rate: now %s, %d%% through (%d.%d Mb/s expected); then %s, %d%%; surest %s, %d%%",
+         rate_name(rc[b].code, rc[b].sgi, n1, sizeof n1), rc[b].prob / 10, rc[b].tput / 1000, rc[b].tput % 1000 / 100,
+         rate_name(rc[s].code, rc[s].sgi, n2, sizeof n2), rc[s].prob < 0 ? 0 : rc[s].prob / 10,
+         rate_name(rc[r].code, rc[r].sgi, n3, sizeof n3), rc[r].prob / 10);
+  }
+}
+
+/* a rate to sample, or -1: in turn, one not the best whose air time
+   alone could beat the best's throughput */
+static int rc_sample(void)
+{
+  int k, i, bt = rc[rc_best].tput < 0 ? 0 : rc[rc_best].tput;
+  for (k = 0; k < nrc; k++) {
+    i = rc_turn;
+    rc_turn = (rc_turn + 1) % nrc;
+    if (i == rc_best || (int)(1000 * 9600LL / rc[i].us) <= bt) continue;
+    if (rc[i].prob >= 0 && rc[i].prob < 100 && (rc[i].passed++ & 3) != 3) continue;
+    return i;
+  }
+  return -1;
+}
+
+/* a data frame's series: up to four distinct rates */
+static int rc_series(struct series * s)
+{
+  int c[5], t[5], n = 0, i, j, k, smp = -1;
+  rc_update();
+  if (nrc > 1 && ++rc_frames % RC_SAMPLE_EVERY == 0) smp = rc_sample();
+  if (smp >= 0) { c[n] = smp; t[n++] = 1; rc_samples++; }
+  c[n] = rc_best; t[n++] = smp >= 0 ? 2 : 3;
+  c[n] = rc_second; t[n++] = 2;
+  c[n] = rc_robust; t[n++] = 2;
+  c[n] = 0; t[n++] = 2;
+  for (i = 0, k = 0; i < n && k < 4; i++) {
+    for (j = 0; j < k; j++) if (s[j].rc == c[i]) break;
+    if (j < k) continue;
+    s[k].code = rc[c[i]].code;
+    s[k].sgi = rc[c[i]].sgi;
+    s[k].tries = (u8)t[i];
+    s[k].rc = (int8_t)c[i];
+    k++;
+  }
+  return k;
+}
+
+/* a data frame's status into its rates' counts: each series before the
+   final one tried in full and failed; the final one's tries its
+   retries and one more, through if acknowledged (as ath_tx_rc_status
+   counts them) */
+static void rc_done(const struct series * s, int ns, const struct ath_tx_status * ts, int ok)
+{
+  int fin = ts->ts_rateindex < ns ? ts->ts_rateindex : ns - 1, i, tries = 0;
+  if (ts->ts_status & (ATH9K_TXERR_FIFO | ATH9K_TXERR_FILT)) return;   /* (not the air's doing) */
+  for (i = 0; i <= fin; i++) {
+    int n = i < fin ? s[i].tries : ts->ts_longretry + 1;
+    if (n > s[i].tries) n = s[i].tries;
+    tries += n;
+    if (s[i].rc < 0 || s[i].rc >= nrc) continue;
+    rc[s[i].rc].att += (unsigned)n;
+    rc[s[i].rc].tot_att += (unsigned)n;
+    if (i == fin && ok) { rc[s[i].rc].ok++; rc[s[i].rc].tot_ok++; }
+  }
+  rc_sent++;
+  if (!ok) rc_lost++;
+  else if (tries <= 1) rc_first++;
+  else rc_retried++;
 }
 
 /* ---- the scan ---- */
@@ -1975,15 +2351,61 @@ static int rate_elements(uint8_t * b)
   return n;
 }
 
+/* our HT Capabilities element (28 bytes), the AR9485 as ath9k's
+   ath9k_cmn_setup_ht_cap describes it, 20 MHz only (MyNOS: 40 MHz
+   later): SM power save off, the short GI at 20 MHz if the chip has it
+   (ATH9K_HW_CAP_SGI_20), STBC received on one stream, no LDPC (not the
+   AR9485's); A-MPDUs up to 64 KB, 8 us apart; MCS 0 to 7 received (one
+   chain), the same sent */
+#define HT_CAP_SGI_20 0x0020
+
+static int ht_cap_element(struct ath_hw *ah, uint8_t * b)
+{
+  u16 cap = 0x000c | 1 << 8;                    /* (SM power save disabled; RX STBC, one stream) */
+  int i, streams = 0;
+  if (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) cap |= HT_CAP_SGI_20;
+  if (ah->caps.hw_caps & ATH9K_HW_CAP_LDPC) cap |= 0x0001;
+  for (i = 0; i < 3; i++) streams += (ah->rxchainmask >> i) & 1;
+  memset(b, 0, 28);
+  b[0] = 45; b[1] = 26;
+  b[2] = (uint8_t)cap; b[3] = (uint8_t)(cap >> 8);
+  b[4] = 3 | 6 << 2;                            /* (IEEE80211_HT_MAX_AMPDU_64K, IEEE80211_HT_MPDU_DENSITY_8) */
+  for (i = 0; i < streams && i < 3; i++) b[5 + i] = 0xff;
+  b[5 + 12] = 0x01;                             /* (IEEE80211_HT_MCS_TX_DEFINED: the same sent) */
+  return 28;
+}
+
+/* an HT Capabilities field, said: "20/40 MHz, short GI 20 and 40, ..." */
+static void say_ht_cap(char * o, int n, u16 cap)
+{
+  snprintf(o, (size_t)n, "%s MHz, short GI%s%s%s, %sSTBC sent, STBC received on %d streams, SM power save %s",
+           cap & 0x0002 ? "20/40" : "20", cap & 0x0020 ? " at 20" : "", cap & 0x0040 ? " at 40" : "",
+           cap & 0x0060 ? "" : " none", cap & 0x0080 ? "" : "no ", (cap >> 8) & 3,
+           ((cap >> 2) & 3) == 3 ? "off" : ((cap >> 2) & 3) == 1 ? "dynamic" : "static");
+  if (cap & 0x0001) strncat(o, ", LDPC", (size_t)n - strlen(o) - 1);
+  if (cap & 0x0800) strncat(o, ", A-MSDUs of 7935 bytes", (size_t)n - strlen(o) - 1);
+}
+
+/* the access point's MCS (its receive mask): "MCS 0-15 (2 streams)" */
+static void say_mcs(char * o, int n, const uint8_t * m)
+{
+  int i, hi = -1, streams = 0;
+  for (i = 0; i < 32; i++) if (m[i / 8] & (1 << (i % 8))) hi = i;
+  for (i = 0; i < 4; i++) streams += m[i] != 0;
+  if (hi < 0) snprintf(o, (size_t)n, "no MCS");
+  else snprintf(o, (size_t)n, "MCS 0-%d (%d stream%s)", hi, streams, streams == 1 ? "" : "s");
+}
+
 /* a probe request for the network's name, to its access point */
 static int send_probe(struct ath_hw *ah)
 {
-  uint8_t h[24], b[64];
+  uint8_t h[24], b[96];
   int n = 0, l = (int)strlen(lk.ssid);
   hdr80211(h, 0x40, 0, lk.b.bssid, lk.b.bssid);
   b[n++] = 0; b[n++] = (uint8_t)l;
   memcpy(b + n, lk.ssid, (size_t)l); n += l;
   n += rate_elements(b + n);
+  if (ht_on) n += ht_cap_element(ah, b + n);
   return tx_frame(ah, h, 24, b, n, 2, mgmt_rate());
 }
 
@@ -2008,7 +2430,8 @@ static int send_assoc(struct ath_hw *ah)
   b[n++] = 0; b[n++] = (uint8_t)strlen(lk.ssid);
   memcpy(b + n, lk.ssid, strlen(lk.ssid)); n += (int)strlen(lk.ssid);
   n += rate_elements(b + n);
-  if (rsn && rl > 0 && n + rl < (int)sizeof b - 16) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
+  if (rsn && rl > 0 && n + rl < (int)sizeof b - 48) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
+  if (ht_on) n += ht_cap_element(ah, b + n);
   if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
     static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
     memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
@@ -2023,6 +2446,19 @@ static void send_deauth(struct ath_hw *ah, int reason)
   tx_frame(ah, h, 24, b, 2, 1, mgmt_rate());
 }
 
+/* an ADDBA request answered: declined (37, "the request has been
+   declined"), its dialog token and its parameters given back */
+static void send_addba_decline(struct ath_hw *ah, const uint8_t * req)
+{
+  uint8_t h[24], b[9];
+  hdr80211(h, 0xd0, 0, lk.b.bssid, lk.b.bssid);
+  b[0] = 3; b[1] = 1; b[2] = req[26];           /* (block ack, ADDBA response, the token) */
+  b[3] = 37; b[4] = 0;
+  b[5] = req[27]; b[6] = req[28];
+  b[7] = 0; b[8] = 0;                           /* (no timeout) */
+  tx_frame(ah, h, 24, b, 9, 1, mgmt_rate());
+}
+
 /* the AP's answers while joining; its deauthentication or disassociation */
 static void rx_join_mgmt(const uint8_t * f, int len)
 {
@@ -2034,6 +2470,14 @@ static void rx_join_mgmt(const uint8_t * f, int len)
     lk.assoc_status = f[26] | f[27] << 8;
     lk.aid = (uint16_t)((f[28] | f[29] << 8) & 0x3fff);
     lk.got_assoc = 1;
+  } else if (sub == 0xd0 && len >= 33 && f[24] == 3 && f[25] == 0) {   /* an ADDBA request (a block ack session) */
+    static int said;
+    int tid = (f[27] | f[28] << 8) >> 2 & 15, size = (f[27] | f[28] << 8) >> 6;
+    (said++ < 3 ? athd_say : athd_note)("HT: the access point asks for a block ack session (TID %d, %d frames): declined, "
+                                         "no A-MPDU received yet (its frames come one by one)", tid, size);
+    send_addba_decline(&hw, f);
+  } else if (sub == 0xd0 && len >= 26 && f[24] == 3 && f[25] == 2) {
+    note("HT: the access point ends a block ack session (DELBA)");
   } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
     lk.lost = f[24] | f[25] << 8;
     say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", lk.lost);
@@ -2083,11 +2527,19 @@ static int send_eth(struct ath_hw *ah, const uint8_t * eth, int n, int kind)
   memcpy(body, "\xaa\xaa\x03\x00\x00\x00", 6);
   memcpy(body + 6, eth + 12, (size_t)(n - 12));
   bl = 6 + n - 12;
-  if (!lk.have_ptk) return tx_frame(ah, h, 24, body, bl, kind, mgmt_rate());
-  h[1] |= 0x40;                                /* protected */
-  bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
-  if (bl < 0) return -1;
-  return tx_frame(ah, h, 24, out, bl, kind, kind ? mgmt_rate() : data_rate);
+  if (lk.rsn && !lk.have_ptk) return tx_frame(ah, h, 24, body, bl, kind, mgmt_rate());
+  if (lk.have_ptk) {
+    h[1] |= 0x40;                              /* protected */
+    bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
+    if (bl < 0) return -1;
+  } else
+    memcpy(out, body, (size_t)bl);
+  if (kind || opt_legacy) return tx_frame(ah, h, 24, out, bl, kind, kind ? mgmt_rate() : data_rate);
+  {                                            /* (the rate control's series) */
+    struct series s[4];
+    int ns = rc_series(s);
+    return tx_frame_at(ah, h, 24, out, bl, 0, s, ns, ATH9K_TXKEYIX_INVALID, 0);
+  }
 }
 
 static void eapol(const uint8_t * eth, int n)
@@ -2130,6 +2582,17 @@ static void rx_data(const uint8_t * f, int len, int rssi)
   if (rssi > -256) lk.rssi = rssi;
   body = f + hl;
   bl = len - hl;
+  if (hl & 3) {                                /* (the chip pads the header to 4 bytes, ath9k says) */
+    int pad = hl & 3, padded;
+    static int said = -1;
+    if (f[1] & 0x40) padded = bl >= pad + 8 && f[hl + pad + 2] == 0 && (f[hl + pad + 3] & 0x20);
+    else padded = bl >= pad + 8 && body[pad] == 0xaa && body[pad + 1] == 0xaa && body[pad + 2] == 0x03;
+    if (padded != said) {
+      said = padded;
+      note("RX: a QoS data frame's %d-byte header %s", hl, padded ? "padded to 4 bytes, as ath9k has it" : "not padded");
+    }
+    if (padded) { body += pad; bl -= pad; }
+  }
   if (f[1] & 0x40) {                           /* protected: the pairwise key, or the group's */
     int group = f[4] & 1;
     const uint8_t * key = group ? lk.gtk : lk.tk;
@@ -2182,6 +2645,99 @@ static void leave(struct ath_hw *ah, int deauth)
   pthread_mutex_unlock(&qlock);
 }
 
+/* a switch: /home/user/NAME there */
+static int switch_on(const char * name)
+{
+  char path[64];
+  FILE * f;
+  snprintf(path, sizeof path, "/home/user/%s", name);
+  if (!(f = fopen(path, "r"))) return 0;
+  fclose(f);
+  return 1;
+}
+
+/* the switches read; HT chosen for the link, the access point's HT and
+   ours said (capabilities, never an address) */
+static void choose_ht(struct ath_hw *ah)
+{
+  static const char * dens[8] = { "no", "1/4 us", "1/2 us", "1 us", "2 us", "4 us", "8 us", "16 us" };
+  static const char * prot[4] = { "none", "non-member", "20 MHz", "non-HT mixed" };
+  static const char * sec[4] = { "none", "above", "?", "below" };
+  char a[200], m[48];
+  uint8_t ours[28];
+  opt_legacy = switch_on("athlegacy");
+  opt_noht = switch_on("athnoht");
+  opt_nosgi = switch_on("athnosgi");
+  opt_swccmp = switch_on("athswccmp");
+  if (opt_legacy || opt_noht || opt_nosgi || opt_swccmp)
+    say("switches in /home/user:%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
+        opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI)" : "",
+        opt_swccmp ? " athswccmp (CCMP on the host)" : "");
+  ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1);
+  sgi_on = ht_on && (lk.b.ht_cap & HT_CAP_SGI_20) && (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) && !opt_nosgi;
+  if (lk.b.ht) {
+    say_ht_cap(a, sizeof a, lk.b.ht_cap);
+    say_mcs(m, sizeof m, lk.b.ht_mcs);
+    say("HT: the access point's: %s, %s; A-MPDUs up to %d KB, %s apart", m, a, 8 << (lk.b.ht_ampdu & 3),
+        dens[(lk.b.ht_ampdu >> 2) & 7]);
+    if (lk.b.ht_op)
+      say("HT: its operation: primary channel %d, secondary channel %s, %s; protection %s%s%s", lk.b.ht_chan,
+          sec[lk.b.ht_op1 & 3], lk.b.ht_op1 & 4 ? "any width" : "20 MHz only", prot[lk.b.ht_op2 & 3],
+          lk.b.ht_op2 & 4 ? ", non-greenfield stations" : "", lk.b.ht_op2 & 0x10 ? ", non-HT stations nearby" : "");
+  }
+  ht_cap_element(ah, ours);
+  say_ht_cap(a, sizeof a, (u16)(ours[2] | ours[3] << 8));
+  say_mcs(m, sizeof m, ours + 5);
+  if (ht_on) {
+    say("HT: ours (in the probe and association requests): %s, %s; A-MPDUs up to 64 KB, 8 us apart", m, a);
+    say("HT: used: data sent at MCS 0-7%s, 20 MHz", sgi_on ? " with the short GI" : "");
+  } else
+    say("HT: not used (%s): legacy rates", opt_legacy ? "athlegacy" : opt_noht ? "athnoht" : !lk.b.ht ? "the access point is not HT" :
+        !(ah->caps.hw_caps & ATH9K_HW_CAP_HT) ? "the chip is not HT" : "the access point's MCS 0 missing");
+}
+
+/* the link said once a minute: its signal; the data frames sent (at the
+   first try, retried, lost), the rates chosen; those received, by rate;
+   where CCMP is done */
+static long long link_next;
+
+static void say_link(void)
+{
+  int i, most = -1;
+  unsigned ht = 0;
+  char a[48], b[48], c[48];
+  if (now_us() < link_next) return;
+  link_next = now_us() + 60000000LL;
+  for (i = 0; i < RX_RATES; i++) {
+    if (rx_by_rate[i] && (most < 0 || rx_by_rate[i] > rx_by_rate[most])) most = i;
+    if (i >= 12) ht += rx_by_rate[i];
+  }
+  if (opt_legacy)
+    say("link: %d dBm, channel %d; TX at %s (stage 3's stepping), %d acknowledged, %d not", lk.rssi, lk.b.channel,
+        rate_name(data_rate, 0, a, sizeof a), tx_ok, tx_fail);
+  else {
+    say("link: %d dBm, channel %d%s; TX %u data frames: %u at the first try, %u retried, %u lost; %u samples", lk.rssi,
+        lk.b.channel, ht_on ? ", HT" : "", rc_sent, rc_first, rc_retried, rc_lost, rc_samples);
+    say("link: TX at %s %d%%, then %s %d%%, surest %s %d%%", rate_name(rc[rc_best].code, rc[rc_best].sgi, a, sizeof a),
+        rc[rc_best].prob < 0 ? 0 : rc[rc_best].prob / 10, rate_name(rc[rc_second].code, rc[rc_second].sgi, b, sizeof b),
+        rc[rc_second].prob < 0 ? 0 : rc[rc_second].prob / 10, rate_name(rc[rc_robust].code, rc[rc_robust].sgi, c, sizeof c),
+        rc[rc_robust].prob < 0 ? 0 : rc[rc_robust].prob / 10);
+  }
+  say("link: RX %u data frames%s%s, %u%% HT, %u%% short GI%s; %s", rx_count, most >= 0 ? ", most at " : "",
+      most >= 0 ? (most >= 12 ? rate_name(0x80 | (most - 12), 0, b, sizeof b) : rate_name(most, 0, b, sizeof b)) : "",
+      rx_count ? ht * 100 / rx_count : 0, rx_count ? rx_sgi * 100 / rx_count : 0, rx_40 ? ", some at 40 MHz" : "",
+      lk.rsn ? "CCMP on the host" : "open network");
+  if (!opt_legacy)
+    for (i = 0; i < nrc; i++)
+      if (rc[i].tot_att)
+        note("link:   %s: %u tries, %u through, %d%% lately", rate_name(rc[i].code, rc[i].sgi, a, sizeof a), rc[i].tot_att,
+             rc[i].tot_ok, rc[i].prob < 0 ? 0 : rc[i].prob / 10);
+  for (i = 0; i < nrc; i++) rc[i].tot_att = rc[i].tot_ok = 0;
+  memset(rx_by_rate, 0, sizeof rx_by_rate);
+  rx_sgi = rx_40 = rx_count = 0;
+  rc_sent = rc_first = rc_retried = rc_lost = rc_samples = 0;
+}
+
 /* wait (polling) for a flag, up to ms */
 static int wait_flag(struct ath_hw *ah, volatile int * flag, int ms)
 {
@@ -2224,8 +2780,9 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
   say("join: \"%s\", %02x:%02x:%02x:%02x:%02x:%02x, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
       ssid, lk.b.bssid[0], lk.b.bssid[1], lk.b.bssid[2], lk.b.bssid[3], lk.b.bssid[4], lk.b.bssid[5],
-      lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT (legacy rates here)" : "",
+      lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
       lk.b.bintval, lk.b.dtim_period);
+  choose_ht(ah);
   if (lk.rsn) wpa_start(ssid, pass, hw.common.macaddr, lk.b.group);
   lk.rssi = lk.b.rssi;
   lk.aid = 0;
@@ -2242,6 +2799,10 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
     return -1;
   }
   scan_ch = lk.b.channel;
+  if (!opt_legacy) rc_setup(ah);              /* (the channel set: its rates' air times) */
+  memset(rx_by_rate, 0, sizeof rx_by_rate);
+  rx_sgi = rx_40 = rx_count = 0;
+  rx_ht_said = 0;
   if (radio_blocked(ah)) { lk.state = L_AUTH; leave(ah, 0); want("the radio is off (the Wi-Fi key, its RF kill switch)", err, errlen); return -1; }
   memcpy(ah->common.curbssid, lk.b.bssid, 6);
   ah->common.curaid = 0;
@@ -2304,6 +2865,7 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   lk.count++;
   lk.last_beacon = now_us();
   pthread_mutex_unlock(&qlock);
+  link_next = now_us() + 60000000LL;
   say("join: connected to \"%s\" in %lld ms: the link is up (netd's DHCP next)", ssid, (now_us() - t0) / 1000);
   return 0;
 }
@@ -2593,6 +3155,7 @@ static void watch_link(struct ath_hw *ah)
     next_rfkill = now_us() + 1000000LL;
     if (radio_blocked(ah)) { say("the radio was switched off (the Wi-Fi key): disconnected"); lk.lost = -3; }
   }
+  say_link();
 }
 
 int main(void)
