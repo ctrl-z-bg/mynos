@@ -76,8 +76,9 @@
  *      measured, a frame in ten sampling a better one, four rates in
  *      each frame's series), its choice in the link's line each minute
  *      with the rates received; the access point's block ack sessions
- *      declined (no A-MPDU yet). The switches athlegacy, athnoht,
- *      athnosgi in /home/user take it back;
+ *      accepted, its A-MPDUs received (the chip's block acks, MyNOS's
+ *      reordering). The switches athlegacy, athnoht, athnosgi,
+ *      athnoampdu in /home/user take it back;
  *   7. CCMP in the chip: the pairwise and group keys in its key cache
  *      (key.c's ath_hw_set_keycache_entry) after the 4-way handshake,
  *      sent frames given the entry (the CCMP header the host's, the MIC
@@ -87,7 +88,7 @@
  * Each step logged ("athd: "), and into /var/hwinfo/<processor>/ath.txt
  * with the EEPROM's base header, Linux's debugging lines and the
  * registers after the reset. Without such a card it ends at once.
- * Next: A-MPDUs, 40 MHz, ANI, power save.
+ * Next: A-MPDUs sent, 40 MHz, ANI, power save.
  */
 
 #include <stdio.h>
@@ -1560,7 +1561,7 @@ static const char * rate_name(int code, int sgi, char * b, int n);
    link's line): the 12 legacy rates, then MCS 0 to 7; with the short GI,
    at 40 MHz; the first HT one said */
 #define RX_RATES (12 + 8)
-static unsigned rx_by_rate[RX_RATES], rx_sgi, rx_40, rx_count;
+static unsigned rx_by_rate[RX_RATES], rx_sgi, rx_40, rx_count, rx_aggr;
 static int rx_ht_said;
 
 static void rx_rate_count(const struct ath_rx_status * rs)
@@ -1580,6 +1581,7 @@ static void rx_rate_count(const struct ath_rx_status * rs)
   rx_count++;
   rx_sgi += sgi;
   rx_40 += rs->bw == RATE_INFO_BW_40;
+  rx_aggr += rs->rs_isaggr != 0;
 }
 
 /* a received frame: its status checked (ath9k_rx_skb_preprocess's and
@@ -1704,8 +1706,9 @@ static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
 /* the switches, files of /home/user read at each join (as other drivers'
    are): athlegacy, stage 3's ways (legacy rates stepped, no HT, CCMP on
    the host); athnoht, no HT (the legacy rates under the rate control);
-   athnosgi, MCS rates without the short GI; athswccmp, CCMP on the host */
-static int opt_legacy, opt_noht, opt_nosgi, opt_swccmp;
+   athnosgi, MCS rates without the short GI; athswccmp, CCMP on the host;
+   athnoampdu, the access point's block ack sessions declined */
+static int opt_legacy, opt_noht, opt_nosgi, opt_swccmp, opt_noampdu;
 static unsigned ccmp_tx_acked;                  /* (data frames acknowledged, the link's first 20 s: CCMP's watch) */
 static int ht_on, sgi_on;                       /* this link's: MCS rates sent, with the short GI */
 
@@ -2459,18 +2462,25 @@ static void send_deauth(struct ath_hw *ah, int reason)
   tx_frame(ah, h, 24, b, 2, 1, mgmt_rate());
 }
 
-/* an ADDBA request answered: declined (37, "the request has been
-   declined"), its dialog token and its parameters given back */
-static void send_addba_decline(struct ath_hw *ah, const uint8_t * req)
+/* an ADDBA request answered: accepted (0: the immediate policy, its
+   TID, a window of size frames, its timeout given back), or declined
+   (37, "the request has been declined", its parameters given back); its
+   dialog token */
+static void send_addba_response(struct ath_hw *ah, const uint8_t * req, int size)
 {
   uint8_t h[24], b[9];
+  u16 par = (u16)(req[27] | req[28] << 8);
   hdr80211(h, 0xd0, 0, lk.b.bssid, lk.b.bssid);
   b[0] = 3; b[1] = 1; b[2] = req[26];           /* (block ack, ADDBA response, the token) */
-  b[3] = 37; b[4] = 0;
-  b[5] = req[27]; b[6] = req[28];
-  b[7] = 0; b[8] = 0;                           /* (no timeout) */
+  b[3] = size ? 0 : 37; b[4] = 0;
+  if (size) par = (u16)((par & 0x3c) | 0x02 | size << 6);
+  b[5] = (uint8_t)par; b[6] = (uint8_t)(par >> 8);
+  b[7] = size ? req[29] : 0; b[8] = size ? req[30] : 0;
   tx_frame(ah, h, 24, b, 9, 1, mgmt_rate());
 }
+
+static int ba_start(int tid, int size, int ssn);
+static void ba_stop(int tid, const char * why);
 
 /* the AP's answers while joining; its deauthentication or disassociation */
 static void rx_join_mgmt(const uint8_t * f, int len)
@@ -2485,12 +2495,15 @@ static void rx_join_mgmt(const uint8_t * f, int len)
     lk.got_assoc = 1;
   } else if (sub == 0xd0 && len >= 33 && f[24] == 3 && f[25] == 0) {   /* an ADDBA request (a block ack session) */
     static int said;
-    int tid = (f[27] | f[28] << 8) >> 2 & 15, size = (f[27] | f[28] << 8) >> 6;
-    (said++ < 3 ? athd_say : athd_note)("HT: the access point asks for a block ack session (TID %d, %d frames): declined, "
-                                         "no A-MPDU received yet (its frames come one by one)", tid, size);
-    send_addba_decline(&hw, f);
-  } else if (sub == 0xd0 && len >= 26 && f[24] == 3 && f[25] == 2) {
-    note("HT: the access point ends a block ack session (DELBA)");
+    int par = f[27] | f[28] << 8, tid = par >> 2 & 15, size = par >> 6, imm = par & 2, ssn = (f[31] | f[32] << 8) >> 4, got = 0;
+    if (ht_on && !opt_noampdu && imm && tid < 8) got = ba_start(tid, size, ssn);
+    (said++ < 4 ? athd_say : athd_note)("HT: the access point asks for a block ack session (TID %d, %d frames%s): %s", tid, size,
+         imm ? "" : ", delayed", got ? "accepted, its A-MPDUs received (the chip answers with the block acks)" :
+         !ht_on ? "declined (not HT)" : opt_noampdu ? "declined (athnoampdu): its frames come one by one" : "declined");
+    send_addba_response(&hw, f, got);
+  } else if (sub == 0xd0 && len >= 28 && f[24] == 3 && f[25] == 2) {   /* DELBA */
+    int par = f[26] | f[27] << 8;
+    if (par & 0x0800) ba_stop(par >> 12, "the access point ended it (DELBA)");
   } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
     lk.lost = f[24] | f[25] << 8;
     say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", lk.lost);
@@ -2540,7 +2553,7 @@ static void keys_clear(struct ath_hw *ah)
   ccmp_chip_tx = 0;
 }
 
-#define QLEN   64
+#define QLEN   256                              /* (an A-MPDU's subframes at once) */
 #define QFRAME 1600
 struct fq { unsigned char d[QLEN][QFRAME]; int len[QLEN], head, n; };
 static struct fq rxq, txq_eth;
@@ -2607,6 +2620,119 @@ static int send_eth(struct ath_hw *ah, const uint8_t * eth, int n, int kind)
   return tx_frame_at(ah, h, 24, out, bl, kind, s, ns, keyix, icv);
 }
 
+/* ---- A-MPDUs received: the access point's block ack sessions ----
+
+   The chip answers an A-MPDU with its block ack itself (ath9k does
+   nothing for IEEE80211_AMPDU_RX_START); its subframes come as frames.
+   Those the access point sends again (not in the block ack) come late:
+   a session's frames are held by their sequence number in a window of
+   its size (802.11's receive reordering, MyNOS's code) and handed to
+   netd in order: the next expected, those after it held; one past the
+   window moves it, what it leaves handed on; a hole kept 100 ms given
+   up. A frame before the window, or one held already: a duplicate,
+   dropped. */
+
+#define BA_WIN 64
+#define BA_TIDS 8
+static struct ba {
+  int on, size, held;
+  u16 head;                                     /* the next sequence number expected */
+  long long since;                              /* (the oldest held frame's arrival) */
+  int len[BA_WIN];
+  u16 sn[BA_WIN];
+  unsigned char (*buf)[QFRAME];                 /* BA_WIN frames, Ethernet's */
+} ba[BA_TIDS];
+static unsigned ba_inorder, ba_late, ba_dup, ba_gaveup;   /* (the minute's) */
+
+static void deliver(const unsigned char * eth, int n)
+{
+  pthread_mutex_lock(&qlock);
+  if (rx_attached && fq_put(&rxq, eth, n) == 0) pthread_cond_signal(&rx_ready);
+  pthread_mutex_unlock(&qlock);
+}
+
+static int ba_start(int tid, int size, int ssn)
+{
+  struct ba * b = &ba[tid];
+  if (!size || size > BA_WIN) size = BA_WIN;
+  if (!b->buf && !(b->buf = malloc(sizeof *b->buf * BA_WIN))) return 0;
+  b->on = 1;
+  b->size = size;
+  b->held = 0;
+  b->head = (u16)(ssn & 0xfff);
+  memset(b->len, 0, sizeof b->len);
+  return size;
+}
+
+/* the window's head handed on if held (a frame, or a place kept: -1),
+   moved one on; a hole counted given up */
+static void ba_step(struct ba * b)
+{
+  int i = b->head % BA_WIN;
+  if (b->len[i] && b->sn[i] == b->head) {
+    if (b->len[i] > 0) { deliver(b->buf[i], b->len[i]); ba_late++; }
+    b->len[i] = 0;
+    b->held--;
+  } else
+    ba_gaveup++;
+  b->head = (u16)((b->head + 1) & 0xfff);
+}
+
+/* those held next in order handed on */
+static void ba_flow(struct ba * b)
+{
+  int i;
+  while (b->held && b->len[i = b->head % BA_WIN] && b->sn[i] == b->head) ba_step(b);
+}
+
+static void ba_stop(int tid, const char * why)
+{
+  struct ba * b;
+  if (tid < 0 || tid >= BA_TIDS || !ba[tid].on) return;
+  b = &ba[tid];
+  while (b->held) ba_step(b);
+  b->on = 0;
+  free(b->buf);
+  b->buf = NULL;
+  note("HT: the block ack session of TID %d ended: %s", tid, why);
+}
+
+/* a frame of a session, sequence number sn: handed on, held or dropped
+   (eth NULL: one not for netd, EAPOL's, its place kept) */
+static void ba_rx(struct ba * b, int sn, const unsigned char * eth, int n)
+{
+  int d = (sn - b->head) & 0xfff, i;
+  if (d >= 2048) { ba_dup++; return; }          /* (before the window) */
+  while (d >= b->size) { ba_step(b); d--; }     /* (past it: the window moved) */
+  if (d == 0) {                                 /* (the next expected) */
+    if (eth) { deliver(eth, n); ba_inorder++; }
+    b->head = (u16)((b->head + 1) & 0xfff);
+    ba_flow(b);
+    if (b->held) b->since = now_us();
+    return;
+  }
+  i = sn % BA_WIN;
+  if (b->len[i] && b->sn[i] == sn) { ba_dup++; return; }
+  if (!b->held) b->since = now_us();
+  if (eth) memcpy(b->buf[i], eth, (size_t)n);
+  b->len[i] = eth ? n : -1;
+  b->sn[i] = (u16)sn;
+  b->held++;
+}
+
+/* a hole kept 100 ms: given up, the frames after it handed on */
+static void ba_timeout(void)
+{
+  int t, i;
+  for (t = 0; t < BA_TIDS; t++)
+    if (ba[t].on && ba[t].held && now_us() - ba[t].since > 100000) {
+      struct ba * b = &ba[t];
+      while (b->held && !(b->len[i = b->head % BA_WIN] && b->sn[i] == b->head)) ba_step(b);
+      ba_flow(b);
+      b->since = now_us();
+    }
+}
+
 static void eapol(const uint8_t * eth, int n)
 {
   unsigned char reply[300];
@@ -2647,6 +2773,7 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
   const uint8_t * body;
   static int last_seq = -1;
   int seq = f[22] | f[23] << 8;
+  struct ba * sess;
   if (lk.state < L_ASSOC || !lk.got_assoc || (f[1] & 3) != 2 || memcmp(f + 10, lk.b.bssid, 6)) return;
   if (f[0] & 0x40) return;                     /* (no data: a null frame) */
   if ((f[4] & 1) && !memcmp(f + 16, hw.common.macaddr, 6)) return;   /* (our own broadcast, sent back) */
@@ -2695,11 +2822,14 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
   memcpy(eth + 6, f + 16, 6);                  /* SA: A3 */
   eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
   memcpy(eth + 14, body + 8, (size_t)(bl - 8));
-  if (type == 0x888e) { eapol(eth, bl - 8 + 14); return; }
-  if (lk.state != L_RUN) return;
-  pthread_mutex_lock(&qlock);
-  if (rx_attached && fq_put(&rxq, eth, bl - 8 + 14) == 0) pthread_cond_signal(&rx_ready);
-  pthread_mutex_unlock(&qlock);
+  sess = qos && !(f[4] & 1) && !(f[24] & 8) && ba[f[24] & 7].on ? &ba[f[24] & 7] : NULL;
+  if (type == 0x888e || lk.state != L_RUN) {    /* (not for netd: its place in a session's window kept) */
+    if (sess) ba_rx(sess, seq >> 4, NULL, 0);
+    if (type == 0x888e) eapol(eth, bl - 8 + 14);
+    return;
+  }
+  if (sess) ba_rx(sess, seq >> 4, eth, bl - 8 + 14);
+  else deliver(eth, bl - 8 + 14);
 }
 
 /* ---- joining and leaving ---- */
@@ -2709,6 +2839,7 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
    asleep: nothing left sending */
 static void leave(struct ath_hw *ah, int deauth)
 {
+  int i;
   if (lk.state == L_IDLE) return;
   if (deauth && lk.state >= L_ASSOC && ah->power_mode == ATH9K_PM_AWAKE) {
     send_deauth(ah, 3);
@@ -2723,6 +2854,7 @@ static void leave(struct ath_hw *ah, int deauth)
     ath_stoprecv(ah);
     ath9k_hw_setpower(ah, ATH9K_PM_FULL_SLEEP);
   }
+  for (i = 0; i < BA_TIDS; i++) ba_stop(i, "the link left");
   pthread_mutex_lock(&qlock);
   lk.state = L_IDLE;
   ccmp_ptk_entry = ccmp_gtk_entry = -1;
@@ -2758,10 +2890,11 @@ static void choose_ht(struct ath_hw *ah)
   opt_noht = switch_on("athnoht");
   opt_nosgi = switch_on("athnosgi");
   opt_swccmp = switch_on("athswccmp");
-  if (opt_legacy || opt_noht || opt_nosgi || opt_swccmp)
-    say("switches in /home/user:%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
+  opt_noampdu = switch_on("athnoampdu");
+  if (opt_legacy || opt_noht || opt_nosgi || opt_swccmp || opt_noampdu)
+    say("switches in /home/user:%s%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
         opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI)" : "",
-        opt_swccmp ? " athswccmp (CCMP on the host)" : "");
+        opt_swccmp ? " athswccmp (CCMP on the host)" : "", opt_noampdu ? " athnoampdu (no A-MPDU received)" : "");
   ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1);
   sgi_on = ht_on && (lk.b.ht_cap & HT_CAP_SGI_20) && (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) && !opt_nosgi;
   if (lk.b.ht) {
@@ -2815,9 +2948,14 @@ static void say_link(void)
   if (!lk.rsn) snprintf(cc, sizeof cc, "open network");
   else snprintf(cc, sizeof cc, "CCMP: sent %u by the chip, %u by the host; received %u by the chip, %u by the host",
                 ccmp_tx_chip, ccmp_tx_host, ccmp_rx_chip, ccmp_rx_host);
-  say("link: RX %u data frames%s%s, %u%% HT, %u%% short GI%s; %s", rx_count, most >= 0 ? ", most at " : "",
+  say("link: RX %u data frames%s%s, %u%% HT, %u%% short GI%s, %u%% in A-MPDUs; %s", rx_count, most >= 0 ? ", most at " : "",
       most >= 0 ? (most >= 12 ? rate_name(0x80 | (most - 12), 0, b, sizeof b) : rate_name(most, 0, b, sizeof b)) : "",
-      rx_count ? ht * 100 / rx_count : 0, rx_count ? rx_sgi * 100 / rx_count : 0, rx_40 ? ", some at 40 MHz" : "", cc);
+      rx_count ? ht * 100 / rx_count : 0, rx_count ? rx_sgi * 100 / rx_count : 0, rx_40 ? ", some at 40 MHz" : "",
+      rx_count ? rx_aggr * 100 / rx_count : 0, cc);
+  if (ba_inorder || ba_late || ba_dup || ba_gaveup)
+    note("link:   block ack sessions: %u frames in order, %u held and handed on, %u duplicates dropped, %u lost (holes given up)",
+         ba_inorder, ba_late, ba_dup, ba_gaveup);
+  ba_inorder = ba_late = ba_dup = ba_gaveup = 0;
   ccmp_rx_chip = ccmp_rx_host = ccmp_tx_chip = ccmp_tx_host = 0;
   if (!opt_legacy)
     for (i = 0; i < nrc; i++)
@@ -2826,7 +2964,7 @@ static void say_link(void)
              rc[i].tot_ok, rc[i].prob < 0 ? 0 : rc[i].prob / 10);
   for (i = 0; i < nrc; i++) rc[i].tot_att = rc[i].tot_ok = 0;
   memset(rx_by_rate, 0, sizeof rx_by_rate);
-  rx_sgi = rx_40 = rx_count = 0;
+  rx_sgi = rx_40 = rx_count = rx_aggr = 0;
   rc_sent = rc_first = rc_retried = rc_lost = rc_samples = 0;
 }
 
@@ -2893,7 +3031,7 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   scan_ch = lk.b.channel;
   if (!opt_legacy) rc_setup(ah);              /* (the channel set: its rates' air times) */
   memset(rx_by_rate, 0, sizeof rx_by_rate);
-  rx_sgi = rx_40 = rx_count = 0;
+  rx_sgi = rx_40 = rx_count = rx_aggr = 0;
   rx_ht_said = 0;
   if (radio_blocked(ah)) { lk.state = L_AUTH; leave(ah, 0); want("the radio is off (the Wi-Fi key, its RF kill switch)", err, errlen); return -1; }
   memcpy(ah->common.curbssid, lk.b.bssid, 6);
@@ -3257,6 +3395,7 @@ static void watch_link(struct ath_hw *ah)
     ccmp_chip_tx = 0;
     ccmp_tx_doubted = 1;
   }
+  ba_timeout();
   say_link();
 }
 
