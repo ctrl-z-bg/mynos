@@ -3462,6 +3462,7 @@ static void set_dark(int on)
   screen_dark = on;
   if (on) igfx_cursor_hide();
   igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
+  igfx_backlight_dark(on);               /* (a laptop's panel dark too) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;

@@ -23,6 +23,9 @@ int igfx_cursor_live(void);
    (none to drive) */
 int igfx_backlight(int step);
 
+/* the screen dark (1: the backlight off, its level kept) or lit again (0) */
+void igfx_backlight_dark(int on);
+
 /* the screen in two buffers, flipped at the frame's start (tear-free,
    paced: mynos-gx3x's PCs, as the Pis' lists): with /home/user/igfxflip,
    on a linear screen of fbw pixels a row, h rows, its pixels at fb: 0,

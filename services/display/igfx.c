@@ -1124,6 +1124,7 @@ static void vid_init(int w, int h)
 
 static int bl_ctl = -1;                       /* Apollo/Gemini Lake: its controller */
 static int bl_pch;                            /* the PCH's layout */
+static int bl_dark = -1;                      /* the duty kept while the screen is dark; -1: lit */
 
 static void backlight_init(void)
 {
@@ -1147,6 +1148,7 @@ int igfx_backlight(int step)
 {
   unsigned int max, duty;
   int pc;
+  if (bl_dark >= 0) return -1;                /* (dark: its level kept, not changed) */
   if (bl_ctl >= 0) { max = rd(BXT_BLC_PWM_FREQ(bl_ctl)); duty = rd(BXT_BLC_PWM_DUTY(bl_ctl)); }
   else if (bl_pch == 2) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_CPU_CTL) & 0xFFFF; }
   else if (bl_pch) { max = rd(BLC_PWM_PCH_CTL2) >> 16; duty = rd(BLC_PWM_PCH_CTL2) & 0xFFFF; }
@@ -1161,6 +1163,25 @@ int igfx_backlight(int step)
   else wr(BLC_PWM_PCH_CTL2, (rd(BLC_PWM_PCH_CTL2) & 0xFFFF0000u) | duty);
   say("backlight: %d%% (duty %u of %u)\n", pc, duty, max);
   return pc;
+}
+
+/* the screen dark (the idle time, screen_off): the backlight's duty 0,
+   kept, put back when it is lit (a laptop's panel dark too; the owner
+   on the Y11, 2026-12-21: it stayed lit) */
+void igfx_backlight_dark(int on)
+{
+  if (on && bl_dark < 0) {
+    if (bl_ctl >= 0) { bl_dark = (int)rd(BXT_BLC_PWM_DUTY(bl_ctl)); wr(BXT_BLC_PWM_DUTY(bl_ctl), 0); }
+    else if (bl_pch == 2) { bl_dark = (int)(rd(BLC_PWM_CPU_CTL) & 0xFFFF); wr(BLC_PWM_CPU_CTL, rd(BLC_PWM_CPU_CTL) & 0xFFFF0000u); }
+    else if (bl_pch) { bl_dark = (int)(rd(BLC_PWM_PCH_CTL2) & 0xFFFF); wr(BLC_PWM_PCH_CTL2, rd(BLC_PWM_PCH_CTL2) & 0xFFFF0000u); }
+    if (bl_dark >= 0) say("backlight: off (the screen dark; duty %d kept)\n", bl_dark);
+  } else if (!on && bl_dark >= 0) {
+    if (bl_ctl >= 0) wr(BXT_BLC_PWM_DUTY(bl_ctl), (unsigned int)bl_dark);
+    else if (bl_pch == 2) wr(BLC_PWM_CPU_CTL, (rd(BLC_PWM_CPU_CTL) & 0xFFFF0000u) | (unsigned int)bl_dark);
+    else wr(BLC_PWM_PCH_CTL2, (rd(BLC_PWM_PCH_CTL2) & 0xFFFF0000u) | (unsigned int)bl_dark);
+    say("backlight: on again (duty %d)\n", bl_dark);
+    bl_dark = -1;
+  }
 }
 
 /* ---- found ---- */
@@ -1629,6 +1650,7 @@ unsigned int * igfx_flip_target(int * full) { (void)full; return 0; }
 void igfx_flip_commit(void) { }
 void igfx_flip_hold(int on) { (void)on; }
 int igfx_flipping(void) { return 0; }
+void igfx_backlight_dark(int on) { (void)on; }
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
 int igfx_cursor_live(void) { return 0; }
