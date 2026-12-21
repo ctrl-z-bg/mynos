@@ -3739,12 +3739,18 @@ let promise_note = ref ""
 (* ARIADNE_FRAME_TIMES: each frame that had the wheel, its time to the
    screen, logged with how the page's box was drawn (mynos-b9xa.6) *)
 let frame_way = ref "window"
+(* (the band's code: when it began and ended, its videos' part's time, Mynos.uptime: a frame's split) *)
+let band_marks = [| 0.; 0.; 0. |]
 let () =
   if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None then
     let n = ref 0 in
     Gui.frame_hook := Some (fun wheeled t0 t1 ->
         incr n;
-        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way !n);
+        let split = if band_marks.(1) >= t0 && band_marks.(1) <= t1 then
+            Printf.sprintf "; to the band %.1f, the band %.1f (videos %.1f), then to shown %.1f ms"
+              ((band_marks.(0) -. t0) *. 1000.) ((band_marks.(1) -. band_marks.(0)) *. 1000.)
+              (band_marks.(2) *. 1000.) ((t1 -. band_marks.(1)) *. 1000.) else "" in
+        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way split !n);
         frame_way := "window")
 let () =
   if Sys.getenv_opt "ARIADNE_PROMISE_CHECK" <> None then
@@ -7262,6 +7268,7 @@ let window first =
             if !band <> None then (band_drop (); band_refused := Some (iw, ih); page_painted := None; last_clean := false)
           end;
           let band_frame () =
+            band_marks.(0) <- Mynos.uptime (); band_marks.(2) <- 0.;
             let win = ui.Gui.window in
             let rows = min (3 * ih) (Wlayer.max_rows iw - 1) in
             let b = match !band with
@@ -7449,6 +7456,7 @@ let window first =
                  over it, placed at its part in view; the domain shows
                  their pictures. Refused: the page left to the window *)
               videos_drawn := []; video_rects := [];
+              let tv0 = Mynos.uptime () in
               (match band_videos bp with
                | None | Some [] -> bvideos_drop ()
                | Some vs ->
@@ -7527,6 +7535,7 @@ let window first =
                        (String.concat "" (List.map (fun v -> let (x, y, w, h) = v.bv_box in Printf.sprintf " [#%d %d,%d %dx%d]" v.bv_id x y w h) next));
                    if next <> [] then start_video_domain ()
                  end);
+              band_marks.(2) <- Mynos.uptime () -. tv0;
               (* the fixed and sticky boxes: layers of their own pixels
                  (alpha), over the band; painted again only when the page
                  changes or their clip does, moved as sticky ones move;
@@ -7657,7 +7666,7 @@ let window first =
                   (if unchanged && fits b.bbase then "the offset" else match damage with
                     | Some [] -> "nothing" | Some rs -> Printf.sprintf "%d rectangles" (List.length rs) | None -> "whole")
                   (List.length pins) !shown;
-              b.boy <- py; b.bshown <- true;
+              b.boy <- py; b.bshown <- true; band_marks.(1) <- Mynos.uptime ();
               (* (the box in the window under the layer: left as it is, and
                  promised so to Gui, which compares none of it; its kept
                  painting no longer the page's) *)
