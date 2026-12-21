@@ -6346,8 +6346,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         break;
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
+        int was_elem = l->elem;
         video_sync();
-        if (op == 41 && l->elem && l->n == 1) reply_unit(ch);   /* (one buffer: nothing to wait for, nothing to draw) */
+        if (op == 42 && was_elem && l->elem) ;  /* (an element moved: the controller's, nothing drawn) */
+        else if (op == 41 && l->elem && l->n == 1) reply_unit(ch);   /* (one buffer: nothing to wait for, nothing to draw) */
         else if (op == 41 && l->elem) {  /* (the answer once the controller shows it) */
           unsigned int asked;
           vl_shown(&asked);
@@ -6412,7 +6414,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     for (i = 0; i < n; i++) {
       struct dlayer * l = e[i].l;
       int a0, b0, a1, b1, had = l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1);
-      int soft = e[i].kind == 1 || !l->elem;     /* (a place, or no element: displayd draws it) */
+      /* (no element: displayd draws it; an element placed is the
+         controller's to move: nothing drawn, unless it is no element
+         after the list (below). Every place was drawn, and each frame
+         of Ariadne's band moving its video's layer cost a draw, its wait
+         for the list shown and a list more: its present answered two
+         scans late, mynos-b9xa.9, 2026-12-21) */
+      int soft = !l->elem;
       if (had) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
       if (e[i].kind == 1) { l->x = e[i].x; l->y = e[i].y; l->w = e[i].w; l->h = e[i].h; }
       else {
@@ -6452,6 +6460,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     kz = ZK(w);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();                      /* (one list, all of it) */
+      for (i = 0; i < n; i++)            /* (a layer no element now: drawn where it is) */
+        if (!e[i].l->elem && e[i].l->shown >= 0) {
+          int a0, b0, a1, b1;
+          if (layer_clip(e[i].l, w, &a0, &b0, &a1, &b1)) SGROW(a0, b0, a1, b1);
+        }
       if (shows_stalled) {               /* (shown again: no longer stalled?) */
         unsigned int asked, now = vl_shown(&asked);
         if (now == asked) shows_stalled = 0;
