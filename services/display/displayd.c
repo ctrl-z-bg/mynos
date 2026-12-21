@@ -1832,6 +1832,7 @@ static int windows_sync(void)
    shows, or the pointer is displayd's own; a window lifted or set down
    composed again where it is */
 static int nlifted;
+static int lift_no_parts;              /* (a window's parts refused this session: whole windows only) */
 static void compose_window(struct window * w);
 static void lift_sync(void)
 {
@@ -1854,7 +1855,7 @@ static void lift_sync(void)
   /* (mynos-tpsh, the owner's order) the focused window's content first:
      its buffer read by a plane, its layers each on one (not scaled: no
      scaler here yet), its frame on the screen's; all of them or none */
-  if (room > 0 && norder > 0) {
+  if (room > 0 && norder > 0 && !lift_no_parts) {
     struct window * t = &win[order[norder - 1]];
     struct dlayer * ls[MAXLAYERS];
     int nl = t->used ? layers_of(t, ls) : 0, fits = 1;
@@ -1922,9 +1923,10 @@ static void lift_sync(void)
     took = vl_lift(n + parts ? all : NULL, n + parts);
   }
   if (took < 0) { never = 1; took = 0; }
-  if (f && took < parts) {               /* (its parts not all taken: none of them, whole windows as before) */
+  if (f && took < parts) {               /* (its parts not all taken: none of them; whole windows from the next sync) */
     f = NULL; parts = 0;
     took = 0;
+    lift_no_parts = 1;
   }
   busy = 1;
   for (i = 0; i < MAXWIN; i++) {
@@ -4098,8 +4100,10 @@ static void start_session(int w, int h)
      /home/user/nowinplanes: composed by displayd, as before) */
   {
     struct stat st;
+    if (!pifb16) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
+    lift_no_parts = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
     if (!pifb16) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
     nplanes = 0;

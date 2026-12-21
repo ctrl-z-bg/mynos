@@ -26,6 +26,9 @@ int igfx_backlight(int step);
 /* the screen dark (1: the backlight off, its level kept) or lit again (0) */
 void igfx_backlight_dark(int on);
 
+/* a graphical session's start: the backend chosen at boot in use again */
+void igfx_session(void);
+
 /* the screen in two buffers, flipped at the frame's start (tear-free,
    paced: mynos-gx3x's PCs, as the Pis' lists): with /home/user/igfxflip,
    on a linear screen of fbw pixels a row, h rows, its pixels at fb: 0,

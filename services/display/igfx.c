@@ -695,6 +695,10 @@ static volatile unsigned long * flip_gtt;
 #define LIFT_SLOT_PAGES 4096                       /* 16 MB: a program's buffer or layer, displayd's largest */
 #define PL(n)           ((n) * 0x100)              /* plane n + 1's registers from plane 1's */
 static int lift_ok, lift_on, lift_failed;
+/* (a failed check with a window's parts in it, content or layers: those
+   refused from then on, whole windows tried: which one underruns, said) */
+static int lift_parts_failed;
+#define LIFT_PART(v) ((v)->opaque || ((v)->sw && ((v)->sw != (v)->w || (v)->sh != (v)->h)))
 /* (mynos-7aji) the planes over the screen this pipe has: Gemini Lake 3
    (display version 10); Skylake to Comet Lake and Apollo Lake (version
    9) 2 on pipes A and B, 1 on C (i915's num_sprites); and where a plane's
@@ -863,6 +867,12 @@ static int lift_start(const struct vl_window * ws, int n)
     if (!lift_alpha_ctl) wr(PLANE_NV12_BUF_CFG(pipe) + PL(k), 0);
   }
   say("windows: display buffer: the screen %u-%u, each window plane %u blocks from %u\n", s, s + half - 1, each, s + half);
+  for (k = 0; k < n; k++) {
+    const struct vl_window * v = &ws[n - 1 - k];
+    say("windows: plane %d: %dx%d at %d,%d, pitch %d, its first page's offset %lu, %s%s\n", k + 2, v->w, v->h, v->x, v->y,
+        v->pitch, v->phys & 4095, v->opaque ? "opaque (a program's buffer)" : "alpha (a window whole)",
+        v->sw && (v->sw != v->w || v->sh != v->h) ? ", scaled" : "");
+  }
   lift_on = 1;
   for (k = 0; k < lift_planes; k++) lift_plane(k, k < n ? &ws[n - 1 - k] : NULL);
   next_frame();
@@ -881,9 +891,13 @@ static int lift_start(const struct vl_window * ws, int n)
   iir = rd(DE_PIPE_IIR(pipe));
   wr(DE_PIPE_IMR(pipe), sv_imr);
   if (bad || (iir & (UNDERRUN | faults))) {
-    say("windows: not shown right (pipe IIR %08x): undone, no windows on planes\n", iir);
-    mynos_log("displayd: Intel's planes did not show the windows right: undone\n");
+    int parts = 0;
+    for (k = 0; k < n; k++) parts |= LIFT_PART(&ws[k]);
+    say("windows: not shown right (pipe IIR %08x): undone, %s\n", iir,
+        parts ? "windows' parts refused from now on, whole windows tried" : "no windows on planes");
+    mynos_log("displayd: Intel's planes did not show the windows right: undone%s\n", parts ? " (whole windows tried instead)" : "");
     lift_off("its check failed");
+    if (parts) { lift_parts_failed = 1; return 0; }
     lift_failed = 1;
     return -1;
   }
@@ -897,6 +911,8 @@ static int vid_lift(const struct vl_window * ws, int n)
   int k, take;
   if (!lift_ok || lift_failed) return -1;         /* (never here: off, or its check failed) */
   if (vid_on || !ws) n = 0;                        /* (a video: planes 1 and 2 its) */
+  if (lift_parts_failed)                           /* (a window's parts refused: none taken) */
+    for (k = 0; k < n; k++) if (LIFT_PART(&ws[k])) return 0;
   take = n < lift_planes ? n : lift_planes;
   /* (each buffer within a slot, its pages whole; its rows 64-byte units) */
   {                                                /* (scaled ones: one, a scaler, whole on the screen) */
@@ -938,7 +954,9 @@ static void lift_init(unsigned int top)
 {
   struct stat st;
   unsigned int k;
-  lift_gtt_first = (top - LIFT_PLANES * LIFT_SLOT_PAGES) & ~63u;
+  /* (a page of entries, 512, aligned: the mapping's; 2 MB of the GTT's
+     space, past the surfaces' 256 KB) */
+  lift_gtt_first = (top - LIFT_PLANES * LIFT_SLOT_PAGES) & ~511u;
   if (stat("/home/user/igfxwindows", &st) != 0) { say("windows: not on planes (no /home/user/igfxwindows)\n"); return; }
   if (!(lift_gtt = mynos_mapPhysical(gtt_base + (unsigned long)lift_gtt_first * 8, LIFT_PLANES * LIFT_SLOT_PAGES * 8 / 4096))) {
     say("windows: the GTT's entries not mapped: not on planes\n");
@@ -999,7 +1017,9 @@ int igfx_flip_init(unsigned int * fb, int fbw, int h)
   pages = (flip_bytes + 4095) / 4096;
   if (pages > FLIP_PAGES) { say("flip: a screen of %u pages: one buffer\n", pages); return -1; }
   /* (below the lowest the video's and the windows' slots may take) */
-  flip_gtt_first = (gtt_entries - 512 - VID_SLOTS * VID_SLOT_PAGES - LIFT_PLANES * LIFT_SLOT_PAGES - FLIP_PAGES - 64) & ~63u;
+  /* (a page of entries aligned, 512: mapped from a page's start; the Y11
+     2026-12-21: 64-aligned, not mapped) */
+  flip_gtt_first = (gtt_entries - 512 - VID_SLOTS * VID_SLOT_PAGES - LIFT_PLANES * LIFT_SLOT_PAGES - FLIP_PAGES - 512) & ~511u;
   if (!(flip_gtt = mynos_mapPhysical(gtt_base + (unsigned long)flip_gtt_first * 8, FLIP_PAGES * 8 / 4096))) {
     say("flip: the GTT's entries not mapped: one buffer\n"); return -1;
   }
@@ -1059,6 +1079,12 @@ void igfx_flip_hold(int on)
 
 static void igfx_flip_hold_v(void) { igfx_flip_hold(1); }
 
+/* the backend chosen at boot (displayd lets it go at each session's end:
+   taken again at the next's start; the Y11 2026-12-21: after a session
+   restart no planes nor video layers) */
+static const struct vl_ops * igfx_ops;
+void igfx_session(void) { if (igfx_ops) vl_use(igfx_ops); }
+
 /* whether this engine can show video layers: then vl_use (the planes not
    touched until a video shows) */
 static void vid_init(int w, int h)
@@ -1077,7 +1103,7 @@ static void vid_init(int w, int h)
     lift_alpha_ctl = 1;
     vid_w = w; vid_h = h;
     lift_init((gtt_entries - 512) & ~511u);
-    if (lift_ok) vl_use(&lift_ops);
+    if (lift_ok) vl_use(igfx_ops = &lift_ops);
     return;
   }
   /* on by default (the owner's word, 2026-12-17: three clean rounds on
@@ -1117,7 +1143,7 @@ static void vid_init(int w, int h)
   vid_ok = 1;
   /* the windows' slots below the video's */
   lift_init(vid_gtt_first);
-  vl_use(&vid_ops);
+  vl_use(igfx_ops = &vid_ops);
 }
 
 /* ---- the backlight ---- */
@@ -1481,7 +1507,7 @@ static void g7v_init(int w, int h)
     g7l_ok = 1;
     say("windows: the sprite for the top window, the GTT's entries %u-%u\n", g7l_first, g7l_first + G7L_PAGES - 1);
   }
-  vl_use(&g7v_ops);
+  vl_use(igfx_ops = &g7v_ops);
   say("video: Ivy Bridge's sprite, WM0 %08x (sprite %u), the GTT's entries %u-%u (were %08x...): video layers ready\n",
       wm0, (wm0 >> 8) & 0x3F, g7v_first, g7v_first + VID_SLOTS * VID_SLOT_PAGES - 1, g7v_saved[0]);
 }
@@ -1651,6 +1677,7 @@ void igfx_flip_commit(void) { }
 void igfx_flip_hold(int on) { (void)on; }
 int igfx_flipping(void) { return 0; }
 void igfx_backlight_dark(int on) { (void)on; }
+void igfx_session(void) { }
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
 int igfx_cursor_live(void) { return 0; }
