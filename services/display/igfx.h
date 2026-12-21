@@ -42,4 +42,7 @@ void igfx_flip_commit(void);
    dark, a video, the session's end); off: flipping again */
 void igfx_flip_hold(int on);
 
+/* 1 if the screen is in two buffers now (flipped, not held) */
+int igfx_flipping(void);
+
 #endif

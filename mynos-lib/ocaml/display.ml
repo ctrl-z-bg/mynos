@@ -70,6 +70,9 @@ type _ request =
   | Keyframes : (int * int * int) * ((int * int * int) * ((int * ((int * int * int) * int)) * ((int * int * int) * ((int * int) * (int * (int * int) * (int * int)))) list)) -> unit request
   | Present : (int * int * (int * int * (int * int))) * ((int * int * int) * ((int * int) * ((int * int) * (int * int)))) list -> unit request
   | Layer_kernel : (int * int) * int list -> unit request
+  | How : int -> (string * string * string) list request
+  | How_all : int -> ((int * string) * (string * string * string) list) list request
+  | Backend : ((string * string list) * string list) request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -108,6 +111,10 @@ let layer_show_args =
           (pair (pair (field "x" int) (field "y" int)) size_codec))
 let layer_place_args = Wire.(pair (triple layer_f (field "x" int) (field "y" int)) size_codec)
 let layer_view_args = Wire.(pair (pair layer_f (field "width" int)) (pair (field "height" int) (field "filter" int)))
+let how_item = Wire.(triple (field "what" string) (field "how" string) (field "why" string))
+let how_r = Wire.list how_item
+let how_all_r = Wire.(list (pair (pair window_f (field "title" string)) (field "items" (list how_item))))
+let backend_r = Wire.(pair (pair (field "name" string) (field "can" (list string))) (field "switches" (list string)))
 let layer_kernel_args = Wire.(pair (pair layer_f (field "axis" int)) (field "weights" (list int)))
 let kf_start = Wire.(pair (triple (field "x" int) (field "y" int) (field "opacity" int)) (field "flags" int))
 let kf_segment =
@@ -343,7 +350,16 @@ module Protocol = struct
         present_args Wire.unit;
       request 48 "layer_kernel"
         "The layer's scaling filter along an axis (0 across, 1 down), in place of layer_view's: a symmetric kernel, 16 weights in 1/256ths, its values at 0, 1/8, 2/8 ... 15/8 of a source pixel from its centre (0 from 2 on). They need not add up to 256: a kernel narrower than a pixel leaves darker gaps between the pixels (an old screen's scanlines). layer_view sets both axes back to its filter. The display scales with it where it can, else displayd does."
-        layer_kernel_args Wire.unit ]
+        layer_kernel_args Wire.unit;
+      request ~safe:true 49 "how"
+        "How the window and each of its layers are shown: by the display controller (an element, a plane, scaled by it) or composed by displayd, and why when displayd composes it."
+        window_f how_r;
+      request ~safe:true 50 "how_all"
+        "how, for every window on the screen, bottom to top: through a viewer (screen_open)."
+        viewer_f how_all_r;
+      request ~safe:true 51 "backend"
+        "The display's backend: its name, what it does in hardware, and the switches in /home/user that change it."
+        Wire.unit backend_r ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -400,6 +416,9 @@ module Protocol = struct
     | Keyframes (a, b) -> case 46; Wire.write w keyframes_args (a, b)
     | Present (a, b) -> case 47; Wire.write w present_args (a, b)
     | Layer_kernel (a, b) -> case 48; Wire.write w layer_kernel_args (a, b)
+    | How i -> case 49; Wire.write w window_f i
+    | How_all v -> case 50; Wire.write w viewer_f v
+    | Backend -> case 51
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -454,6 +473,9 @@ module Protocol = struct
     | 46 -> let a, b = Wire.read r keyframes_args in Request (Keyframes (a, b))
     | 47 -> let a, b = Wire.read r present_args in Request (Present (a, b))
     | 48 -> let a, b = Wire.read r layer_kernel_args in Request (Layer_kernel (a, b))
+    | 49 -> Request (How (Wire.read r window_f))
+    | 50 -> Request (How_all (Wire.read r viewer_f))
+    | 51 -> Request Backend
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -506,6 +528,9 @@ module Protocol = struct
     | Keyframes _ -> Wire.unit
     | Present _ -> Wire.unit
     | Layer_kernel _ -> Wire.unit
+    | How _ -> how_r
+    | How_all _ -> how_all_r
+    | Backend -> backend_r
 end
 
 module I = Ipc.Make (Protocol)
@@ -792,4 +817,17 @@ let frame v x y w h = call v.vdisplay (Frame (v.vid, x, y, w, h))
 let inject_keys v k = call v.vdisplay (Inject_keys (v.vid, k))
 let inject_pointer ?(wheel = 0) v x y buttons = call v.vdisplay (Inject_pointer (v.vid, x, y, buttons, wheel))
 let screen_close v = try call v.vdisplay (Screen_close v.vid) with Ipc.Remote_error _ -> ()
+
+type how = { what : string; how : string; why : string }
+
+let how_of (what, how, why) = { what; how; why }
+
+let how win = List.map how_of (call win.display (How win.id))
+
+let how_all v = List.map (fun ((id, title), items) -> (id, title, List.map how_of items)) (call v.vdisplay (How_all v.vid))
+
+let backend ?display () =
+  let d = match display with Some d -> d | None -> connect () in
+  let (name, can), switches = call d Backend in
+  name, can, switches
 let own_pointer v = snd (call v.vdisplay (Own_pointer v.vid))

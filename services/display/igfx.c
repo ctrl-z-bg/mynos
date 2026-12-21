@@ -1028,6 +1028,8 @@ unsigned int * igfx_flip_target(int * full)
   return flip_map[flip_cur ^ 1];
 }
 
+int igfx_flipping(void) { return flip_ok && !flip_held; }
+
 void igfx_flip_commit(void)
 {
   if (!flip_ok || flip_held || vid_on) return;
@@ -1626,6 +1628,7 @@ int igfx_flip_init(unsigned int * fb, int fbw, int h) { (void)fb; (void)fbw; (vo
 unsigned int * igfx_flip_target(int * full) { (void)full; return 0; }
 void igfx_flip_commit(void) { }
 void igfx_flip_hold(int on) { (void)on; }
+int igfx_flipping(void) { return 0; }
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
 int igfx_cursor_live(void) { return 0; }

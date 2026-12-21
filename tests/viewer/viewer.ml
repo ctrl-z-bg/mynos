@@ -331,6 +331,19 @@ let () =
               match Display.layer ~recv lw ~x:0 ~y:0 ~w:100 ~h:50 ~bw:1024 ~bh:1024 with
               | Some big -> Display.layer_drop big; true
               | None | exception _ -> false) [ 1; 2; 3 ]);
+       (* how (mynos-e704): the backend named; the window then its layer,
+          each said how it is shown (and why, where displayd composes) *)
+       (let name, _, _ = Display.backend ~display:d () in
+        check (Printf.sprintf "backend: named (%s)" name) (name <> ""));
+       (match Display.how lw with
+        | (h : Display.how) :: ls ->
+          check "how: the window first, how it is shown" (h.what = "window" && h.how <> "");
+          check "how: its layer after it" (List.exists (fun (x : Display.how) -> x.what = Printf.sprintf "layer %d" l.Display.layer_id && x.how <> "") ls)
+        | [] -> check "how: the window first, how it is shown" false);
+       (let hv = Display.screen_open ~display:d () in
+        let all = Display.how_all hv in
+        Display.screen_close hv;
+        check "how_all: this window among the screen's" (List.exists (fun (_, t, _) -> t = "Layers") all));
        Display.layer_drop l;
        check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
   Display.destroy lw;

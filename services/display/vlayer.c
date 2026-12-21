@@ -24,6 +24,8 @@ int vl_ready(void) { return in_use != NULL && in_use->layer != NULL; }
 
 int vl_in_use(void) { return in_use != NULL; }
 
+const char * vl_name(void) { return in_use ? in_use->name : NULL; }
+
 int vl_kernels(void) { return in_use && in_use->kernels; }
 
 int vl_kernels_normalise(void) { return in_use && in_use->kernels && in_use->kernels_normalise; }

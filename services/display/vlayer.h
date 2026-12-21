@@ -135,6 +135,9 @@ int vl_ready(void);
 /* 1 if a backend is in use (video layers, or windows lifted only) */
 int vl_in_use(void);
 
+/* the backend's name (NULL: none) */
+const char * vl_name(void);
+
 /* the backend's layout (VL_I420 without one) */
 int vl_layout(void);
 
