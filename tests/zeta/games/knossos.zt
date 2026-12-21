@@ -76,12 +76,14 @@
 # Into his chamber from room 36 (its west door, the chamber's only one):
 # the chamber's card, "READY FOR THE FIGHT, OR NOT?"; the stick let go,
 # then pushed: not yet (the owner's), back in room 36 a step from the door.
-# frames: 520
+# (the keys a few frames longer than needed: the dark rooms' light, wider
+# since 2026-12-21, makes each step a little slower)
+# frames: 540
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:36
-# input: 60:SPACE 66: 290:UP 344: 348:LEFT 448: 480:RIGHT 486:
+# input: 60:SPACE 66: 290:UP 350: 354:LEFT 460: 492:RIGHT 498:
 # expect scene: Chamber
 # expect peek: g_room 36
 # expect peek: f_Hero_wx 32
