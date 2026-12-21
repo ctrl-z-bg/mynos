@@ -58,6 +58,14 @@ A game may be several files: the one with the `game` line, the other
 (`msx`, `zxspectrum`, `zx128` headless; `--target T` for one); `zt run`
 and `zt profile` take the first, or `--target T`.
 
+Knossos, Theseus and the Minotaur on the 128K, comes built, in
+`/usr/local/pkg/zeta/games`: `knossos.z80`, a snapshot
+(`zx128 /usr/local/pkg/zeta/games/knossos.z80`), and its tapes for an
+emulator or a real Spectrum 128: `knossos.tap`, loaded by the ROM (some 12
+minutes), and `knossos.tzx`, its own turbo loader drawing a labyrinth and
+Ariadne's thread as it loads (some 6 minutes); `knossos.pok` holds its
+cheats (the emulators' poke screen).
+
 The examples are the tests' games (`/usr/local/pkg/zeta/examples`); the
 language is `/usr/local/pkg/zeta/doc/SPEC.md`, and
 [doc/GUIDE.md](doc/GUIDE.md) is the short guide to it (what is built,
