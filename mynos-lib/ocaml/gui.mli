@@ -280,6 +280,10 @@ val entries_hook : (unit -> unit) ref
     domain that shows the same layers (Ariadne's videos, mynos-b9xa.9)
     uses their new places and offsets from then on. *)
 
+val entries_seen : ((int * (int * int * int * int) option) option -> Display.present_entry list -> unit) ref
+(** A measure: called with each present's window show (its buffer and
+    rectangle) and its entries, as sent, under [present_lock]. *)
+
 val forget_layer : Display.layer -> unit
 (** The layer's entries of this frame taken back (it is dropped). *)
 

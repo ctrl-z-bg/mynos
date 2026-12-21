@@ -551,10 +551,14 @@ let entries_hook : (unit -> unit) ref = ref (fun () -> ())
 let forget_layer (l : Display.layer) =
   frame_entries := List.filter (fun (e : Display.present_entry) -> match e with
       | Show_layer (x, _, _, _, _) | Place_layer (x, _, _, _, _) -> x.Display.layer_id <> l.Display.layer_id) !frame_entries
+(* (a measure: each present's window show and entries, as sent) *)
+let entries_seen : ((int * (int * int * int * int) option) option -> Display.present_entry list -> unit) ref =
+  ref (fun _ _ -> ())
 let flush_entries ?show (window : Display.window) =
   !entries_hook ();
   let es = List.rev !frame_entries in
   frame_entries := [];
+  !entries_seen show es;
   let separately () =
     (match show with
      | Some (k, r) ->

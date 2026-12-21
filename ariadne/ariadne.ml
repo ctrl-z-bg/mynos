@@ -4140,6 +4140,19 @@ let bvideos_drop () =
       Atomic.set bvideos [];
       List.iter (fun v -> Wlayer.drop v.bv_layer) old)
 let () = Gui.entries_hook := (fun () -> band_marks.(3) <- Mynos.uptime (); List.iter (fun v -> v.bv_cur <- v.bv_part) (Atomic.get bvideos))
+(* ARIADNE_ENTRIES: each present's window show and layer entries, and each
+   layer_show of the video domain, on stderr with the time (ms) and the
+   thread: what displayd is sent (a measure, mynos-b9xa.9) *)
+let entries_trace = Sys.getenv_opt "ARIADNE_ENTRIES" <> None
+let rect_s = function Some (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h | None -> "none"
+let () =
+  if entries_trace then
+    Gui.entries_seen := (fun show es ->
+        Printf.eprintf "entries %.1f: show %s%s\n%!" (Mynos.uptime () *. 1000.)
+          (match show with Some (k, r) -> Printf.sprintf "buffer %d rect %s" k (rect_s r) | None -> "none")
+          (String.concat "" (List.map (fun (e : Display.present_entry) -> match e with
+               | Show_layer (l, k, ox, oy, ch) -> Printf.sprintf "; Show_layer %d k %d off %d,%d changed %s" l.Display.layer_id k ox oy (rect_s ch)
+               | Place_layer (l, x, y, w, h) -> Printf.sprintf "; Place_layer %d %d,%d %dx%d" l.Display.layer_id x y w h) es)))
 let band_hide () =
   bvideos_drop ();
   match !band with
@@ -4235,6 +4248,9 @@ let compose_bvideo v =
     Atomic.incr video_shown_by_domain;
     (* (all of it told: displayd writes back what changed, the parts out
        of view too, which a scroll shows next) *)
+    if entries_trace then
+      Printf.eprintf "domain %.1f: layer_show %d k 0 off %d,%d changed 0,0 %dx%d\n%!" (Mynos.uptime () *. 1000.)
+        v.bv_layer.Display.layer_id px py bw bh;
     vd_note `Show (fun () ->
         try Display.layer_show v.bv_layer 0 ~ox:px ~oy:py ~x:0 ~y:0 ~w:bw ~h:bh ()
         with Ipc.Remote_error _ | Mynos.Error _ -> ())
