@@ -12,6 +12,20 @@ def sheet(frames):
     h = max(len(f) for f in frames)
     return '\n'.join(' '.join(f[y] for f in frames) for y in range(h)) + '\n'
 t_rows, m_rows = cut.frames()
+# the Minotaur's idle, his feet still (the owner's, 2026-12-21: they moved
+# between its two frames): the second sways 2 pixels left from the chest
+# down (the head in place), so its rows go back right, 1 from row 38, 2
+# from row 52 (the legs then over the first's), and its feet (rows 84 on)
+# are the first's
+IDLE2 = 1                                   # (M_IDLE_A + 1: the frames as cut.py gives them)
+def idle_still(f0, f1):
+    out = []
+    for y, r in enumerate(f1):
+        if y >= 84: out.append(f0[y]); continue
+        k = 2 if y >= 52 else 1 if y >= 38 else 0
+        out.append(('.' * k + r)[:len(r)])
+    return out
+m_rows[IDLE2] = idle_still(m_rows[0], m_rows[IDLE2])
 # Theseus without his sword (a sword held out is not him): what is thinner
 # than 3 pixels left out
 def body(rows):
