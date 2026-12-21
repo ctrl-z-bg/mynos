@@ -4,8 +4,9 @@
    timings, the DMA's settings, the TX queues' reset, the interrupts' masks
    (written as ath9k writes them; athd polls, AR_IER stays off), the
    GPIOs, the receive filter, the TSF; with ../hw.c's
-   ath_hw_setbssidmask, ../key.c's ath_hw_keyreset and common.c's
-   ath9k_cmn_init_crypto. athd.c has hw.c's attach, its power and its first
+   ath_hw_setbssidmask, ../key.c's ath_hw_keyreset, ath_hw_keysetmac and
+   ath_hw_set_keycache_entry (AES-CCM's and the clear entry's part), and
+   common.c's ath9k_cmn_init_crypto. athd.c has hw.c's attach, its power and its first
    reset (stage 1). As they are; what changed is marked "MyNOS". ANI,
    Bluetooth coexistence and MCI, the generic timers and
    DFS come later. */
@@ -1501,7 +1502,7 @@ void ath_hw_setbssidmask(struct ath_common *common)
    initial power up" (MyNOS: the keys themselves come with joining) */
 #define ATH_CRYPT_CAP_MIC_COMBINED	BIT(1)
 
-static bool ath_hw_keyreset(struct ath_hw *ah, u16 entry, u32 crypt_caps)
+bool ath_hw_keyreset(struct ath_hw *ah, u16 entry, u32 crypt_caps)
 {
 	u32 keyType;
 
@@ -1547,4 +1548,90 @@ void ath9k_cmn_init_crypto(struct ath_hw *ah)
 
 	for (i = 0; i < AR_KEYTABLE_SIZE; i++)
 		ath_hw_keyreset(ah, (u16) i, crypt_caps);
+}
+
+/* ../key.c's: an entry's MAC address. MyNOS: is_multicast_ether_addr's
+   test written out */
+bool ath_hw_keysetmac(struct ath_hw *ah, u16 entry, const u8 *mac)
+{
+	u32 macHi, macLo;
+	u32 unicast_flag = AR_KEYTABLE_VALID;
+
+	if (entry >= AR_KEYTABLE_SIZE)
+		return false;
+
+	if (mac != NULL) {
+		/*
+		 * AR_KEYTABLE_VALID indicates that the address is a unicast
+		 * address, which must match the transmitter address for
+		 * decrypting frames.
+		 * Not setting this bit allows the hardware to use the key
+		 * for multicast frame decryption.
+		 */
+		if (mac[0] & 0x01)
+			unicast_flag = 0;
+
+		macLo = get_unaligned_le32(mac);
+		macHi = get_unaligned_le16(mac + 4);
+		macLo >>= 1;
+		macLo |= (macHi & 1) << 31;
+		macHi >>= 1;
+	} else {
+		macLo = macHi = 0;
+	}
+	ENABLE_REGWRITE_BUFFER(ah);
+
+	REG_WRITE(ah, AR_KEYTABLE_MAC0(entry), macLo);
+	REG_WRITE(ah, AR_KEYTABLE_MAC1(entry), macHi | unicast_flag);
+
+	REGWRITE_BUFFER_FLUSH(ah);
+
+	return true;
+}
+
+/* ../key.c's ath_hw_set_keycache_entry, MyNOS: a 16-byte key of type
+   AR_KEYTABLE_TYPE_CCM (or _CLR) alone, TKIP's and WEP's parts left
+   out (athd joins WPA2-CCMP networks only) */
+bool ath_hw_set_keycache_entry(struct ath_hw *ah, u16 entry,
+			       const u8 *kv_val, u32 keyType, const u8 *mac)
+{
+	u32 key0, key1, key2, key3, key4;
+
+	if (entry >= AR_KEYTABLE_SIZE ||
+	    (keyType != AR_KEYTABLE_TYPE_CCM && keyType != AR_KEYTABLE_TYPE_CLR))
+		return false;
+
+	key0 = get_unaligned_le32(kv_val + 0);
+	key1 = get_unaligned_le16(kv_val + 4);
+	key2 = get_unaligned_le32(kv_val + 6);
+	key3 = get_unaligned_le16(kv_val + 10);
+	key4 = get_unaligned_le32(kv_val + 12);
+
+	/*
+	 * Note: Key cache registers access special memory area that requires
+	 * two 32-bit writes to actually update the values in the internal
+	 * memory. Consequently, the exact order and pairs used here must be
+	 * maintained.
+	 */
+
+	ENABLE_REGWRITE_BUFFER(ah);
+
+	/* Write key[47:0] */
+	REG_WRITE(ah, AR_KEYTABLE_KEY0(entry), key0);
+	REG_WRITE(ah, AR_KEYTABLE_KEY1(entry), key1);
+
+	/* Write key[95:48] */
+	REG_WRITE(ah, AR_KEYTABLE_KEY2(entry), key2);
+	REG_WRITE(ah, AR_KEYTABLE_KEY3(entry), key3);
+
+	/* Write key[127:96] and key type */
+	REG_WRITE(ah, AR_KEYTABLE_KEY4(entry), key4);
+	REG_WRITE(ah, AR_KEYTABLE_TYPE(entry), keyType);
+
+	REGWRITE_BUFFER_FLUSH(ah);
+
+	/* Write MAC address for the entry */
+	(void) ath_hw_keysetmac(ah, entry, mac);
+
+	return true;
 }

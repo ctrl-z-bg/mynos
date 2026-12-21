@@ -4,9 +4,10 @@
 # ar9003_eeprom.c its EEPROM and power, hw.c its reset, ar9003_phy.c and
 # ar9003_calib.c its baseband and calibrations, mac.c its receiving and
 # transmitting. WPA2's handshakes from the Pi's wifid (../wifi/wpa.c),
-# CCMP on the host (iwmd's ../iwm/ccmp.c); SHA-1 and AES from mbedTLS,
-# with netd's configuration, as iwmd builds them. -fno-strict-overflow
-# as the kernel builds ath9k (it shifts into the sign bit)
+# CCMP in the chip's key cache, else on the host (iwmd's ../iwm/ccmp.c);
+# SHA-1 and AES from mbedTLS, with netd's configuration, as iwmd builds
+# them. -fno-strict-overflow as the kernel builds ath9k (it shifts into
+# the sign bit)
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)

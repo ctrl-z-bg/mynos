@@ -77,11 +77,17 @@
  *      each frame's series), its choice in the link's line each minute
  *      with the rates received; the access point's block ack sessions
  *      declined (no A-MPDU yet). The switches athlegacy, athnoht,
- *      athnosgi in /home/user take it back.
+ *      athnosgi in /home/user take it back;
+ *   7. CCMP in the chip: the pairwise and group keys in its key cache
+ *      (key.c's ath_hw_set_keycache_entry) after the 4-way handshake,
+ *      sent frames given the entry (the CCMP header the host's, the MIC
+ *      the chip's), received ones taken decrypted where the chip did;
+ *      the host's CCMP for the rest, for all with athswccmp, and for
+ *      what is sent if nothing comes back in the link's first 20 s.
  * Each step logged ("athd: "), and into /var/hwinfo/<processor>/ath.txt
  * with the EEPROM's base header, Linux's debugging lines and the
  * registers after the reset. Without such a card it ends at once.
- * Next: the chip's key cache, A-MPDUs, 40 MHz, power save.
+ * Next: A-MPDUs, 40 MHz, ANI, power save.
  */
 
 #include <stdio.h>
@@ -1546,7 +1552,7 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
 }
 
 static void rx_join_mgmt(const uint8_t * f, int len);
-static void rx_data(const uint8_t * f, int len, int rssi);
+static void rx_data(const uint8_t * f, int len, int rssi, int chip);
 static int rate_of_hw(u8 code);
 static const char * rate_name(int code, int sgi, char * b, int n);
 
@@ -1576,16 +1582,20 @@ static void rx_rate_count(const struct ath_rx_status * rs)
   rx_40 += rs->bw == RATE_INFO_BW_40;
 }
 
-/* a received frame: its status checked (ath9k_rx_skb_preprocess's
-   errors; a key miss is no error: no key is in the chip's cache, CCMP
-   is the host's), its signal in dBm as ath9k_cmn_process_rssi has it
-   (the noise floor plus the combined RSSI); beacons and probe responses
-   kept, the link's management and data frames to it */
+/* a received frame: its status checked (ath9k_rx_skb_preprocess's and
+   ath9k_cmn_rx_accept's errors; a key miss, a decryption's or a MIC's
+   error are none: the host decrypts such a frame), its signal in dBm as
+   ath9k_cmn_process_rssi has it (the noise floor plus the combined
+   RSSI); beacons and probe responses kept, the link's management and
+   data frames to it, the data with whether the chip decrypted them (its
+   key cache's entry, no error: ath9k_cmn_rx_skb_postprocess's
+   RX_FLAG_DECRYPTED) */
 static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const uint8_t * f)
 {
-  int len = rs->rs_datalen, type, sub, rssi;
+  int len = rs->rs_datalen, type, sub, rssi, chip;
+  u8 crypt = ATH9K_RXERR_KEYMISS | ATH9K_RXERR_DECRYPT | ATH9K_RXERR_MIC;
   ch_frames[scan_ch]++;
-  if ((rs->rs_status & ~ATH9K_RXERR_KEYMISS) || rs->rs_more || len < 24 || len > RX_BUFSIZE - ah->caps.rx_status_len) {
+  if ((rs->rs_status & ~crypt) || rs->rs_more || len < 24 || len > RX_BUFSIZE - ah->caps.rx_status_len) {
     ch_bad[scan_ch]++;
     return;
   }
@@ -1595,7 +1605,8 @@ static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const u
   rssi = rs->rs_rssi == ATH9K_RSSI_BAD ? -256 : ah->noise + rs->rs_rssi;
   if (type == 0x08) {
     if (lk.state >= L_ASSOC && !memcmp(f + 10, lk.b.bssid, 6)) rx_rate_count(rs);
-    rx_data(f, len, rssi);
+    chip = (f[1] & 0x40) && rs->rs_keyix != ATH9K_RXKEYIX_INVALID && !(rs->rs_status & crypt);
+    rx_data(f, len, rssi, chip);
   } else if (type != 0) return;
   else if (sub == 0x80 || sub == 0x50) {
     ch_beacons[scan_ch]++;
@@ -1695,6 +1706,7 @@ static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
    the host); athnoht, no HT (the legacy rates under the rate control);
    athnosgi, MCS rates without the short GI; athswccmp, CCMP on the host */
 static int opt_legacy, opt_noht, opt_nosgi, opt_swccmp;
+static unsigned ccmp_tx_acked;                  /* (data frames acknowledged, the link's first 20 s: CCMP's watch) */
 static int ht_on, sgi_on;                       /* this link's: MCS rates sent, with the short GI */
 
 /* ath_tx_init and ath_tx_edma_init: the TX status ring, the frames'
@@ -1764,6 +1776,7 @@ static void tx_done(struct ath_hw *ah, const struct ath_tx_status * ts)
          ok ? "acknowledged" : "not acknowledged", ts->ts_status, ts->ts_longretry);
   }
   if (inflight[k].kind != 0) return;
+  if (ok) ccmp_tx_acked++;
   if (!opt_legacy) { rc_done(inflight[k].s, inflight[k].ns, ts, ok); return; }
   if (ok) {
     fail_run = 0;
@@ -2487,6 +2500,46 @@ static void rx_join_mgmt(const uint8_t * f, int len)
 
 /* ---- stage 3: data frames, Ethernet's to 802.11's and back ---- */
 
+/* CCMP in the chip (key.c's ath_key_config for a station): the pairwise
+   key in the key cache's entry 4 (ath_reserve_key_cache_slot's first, past
+   the four group ones) for the access point's address, the group key in
+   the entry of its index without an address; the chip decrypts what
+   matches, the host what it did not (or with athswccmp, athlegacy:
+   all). Sent frames carry the CCMP header the host writes (mac80211's
+   IEEE80211_KEY_FLAG_GENERATE_IV), the chip adds the MIC; if nothing
+   comes back to us in the link's first 20 s though the access point
+   acknowledged our frames, the host encrypts again, for this boot */
+#define KEY_PAIRWISE 4
+static int ccmp_chip_tx, ccmp_tx_doubted, ccmp_gtk_entry = -1, ccmp_ptk_entry = -1;
+static unsigned ccmp_rx_chip, ccmp_rx_host, ccmp_rx_unicast, ccmp_tx_chip, ccmp_tx_host;
+static long long ccmp_since;
+
+/* a key into the key cache, read back: 0, or -1 */
+static int key_install(struct ath_hw *ah, int entry, const uint8_t key[16], const uint8_t * mac)
+{
+  u32 t, m1;
+  if (!ath_hw_set_keycache_entry(ah, (u16)entry, key, AR_KEYTABLE_TYPE_CCM, mac)) return -1;
+  t = REG_READ(ah, AR_KEYTABLE_TYPE(entry));
+  m1 = REG_READ(ah, AR_KEYTABLE_MAC1(entry));
+  note("CCMP: the key cache's entry %d: type %08x, MAC1 %08x", entry, t, m1);
+  if ((t & 7) != AR_KEYTABLE_TYPE_CCM) {       /* (as ath_hw_keyreset reads it) */
+    say("CCMP: the key cache's entry %d did not take the key (its type reads %08x): CCMP on the host", entry, t);
+    ath_hw_keyreset(ah, (u16)entry, 0);
+    return -1;
+  }
+  return 0;
+}
+
+static void keys_clear(struct ath_hw *ah)
+{
+  if (ah->power_mode == ATH9K_PM_AWAKE) {
+    if (ccmp_ptk_entry >= 0) ath_hw_keyreset(ah, (u16)ccmp_ptk_entry, 0);
+    if (ccmp_gtk_entry >= 0) ath_hw_keyreset(ah, (u16)ccmp_gtk_entry, 0);
+  }
+  ccmp_ptk_entry = ccmp_gtk_entry = -1;
+  ccmp_chip_tx = 0;
+}
+
 #define QLEN   64
 #define QFRAME 1600
 struct fq { unsigned char d[QLEN][QFRAME]; int len[QLEN], head, n; };
@@ -2516,30 +2569,42 @@ static int fq_get(struct fq * q, unsigned char * d)
   return n;
 }
 
-/* an Ethernet frame (ours) to the AP: LLC/SNAP, CCMP (the host's) once
-   the PTK is known (EAPOL's first replies before it); kind 1: logged */
+/* an Ethernet frame (ours) to the AP: LLC/SNAP, CCMP once the PTK is
+   known (EAPOL's first replies before it): the chip's (the CCMP header
+   ours, its key cache's entry in the descriptor), else the host's; data
+   at the rate control's rates, kind 1 (logged) at the lowest basic one */
 static int send_eth(struct ath_hw *ah, const uint8_t * eth, int n, int kind)
 {
   uint8_t h[24], body[QFRAME + 16], out[QFRAME + 32];
   int bl;
+  struct series s[4];
+  int ns, keyix = ATH9K_TXKEYIX_INVALID, icv = 0;
   if (n < 14 || n > QFRAME) return -1;
   hdr80211(h, 0x08, 0x01, lk.b.bssid, eth);     /* ToDS: A1 the AP, A2 us, A3 the destination */
   memcpy(body, "\xaa\xaa\x03\x00\x00\x00", 6);
   memcpy(body + 6, eth + 12, (size_t)(n - 12));
   bl = 6 + n - 12;
   if (lk.rsn && !lk.have_ptk) return tx_frame(ah, h, 24, body, bl, kind, mgmt_rate());
-  if (lk.have_ptk) {
+  if (lk.have_ptk && ccmp_chip_tx) {           /* (the chip's: the CCMP header ours, key 0, the MIC its) */
+    uint64_t pn = ++lk.tx_pn;
+    h[1] |= 0x40;
+    out[0] = (uint8_t)pn; out[1] = (uint8_t)(pn >> 8); out[2] = 0; out[3] = 0x20;
+    out[4] = (uint8_t)(pn >> 16); out[5] = (uint8_t)(pn >> 24); out[6] = (uint8_t)(pn >> 32); out[7] = (uint8_t)(pn >> 40);
+    memcpy(out + 8, body, (size_t)bl);
+    bl += 8;
+    keyix = ccmp_ptk_entry;
+    icv = 8;
+    ccmp_tx_chip++;
+  } else if (lk.have_ptk) {
     h[1] |= 0x40;                              /* protected */
     bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
     if (bl < 0) return -1;
+    ccmp_tx_host++;
   } else
     memcpy(out, body, (size_t)bl);
-  if (kind || opt_legacy) return tx_frame(ah, h, 24, out, bl, kind, kind ? mgmt_rate() : data_rate);
-  {                                            /* (the rate control's series) */
-    struct series s[4];
-    int ns = rc_series(s);
-    return tx_frame_at(ah, h, 24, out, bl, 0, s, ns, ATH9K_TXKEYIX_INVALID, 0);
-  }
+  if (kind || opt_legacy) ns = legacy_series(s, kind ? mgmt_rate() : data_rate, 0);
+  else ns = rc_series(s);                      /* (the rate control's series) */
+  return tx_frame_at(ah, h, 24, out, bl, kind, s, ns, keyix, icv);
 }
 
 static void eapol(const uint8_t * eth, int n)
@@ -2552,17 +2617,30 @@ static void eapol(const uint8_t * eth, int n)
   r = wpa_eapol(eth, n, reply, &rl, &k);
   if (r) say("WPA2: an EAPOL-Key message from the access point%s", r & WPA_REPLY ? ", answered" : "");
   if (r & WPA_REPLY) send_eth(&hw, reply, rl, 1);
-  if (r & WPA_PTK) { memcpy(lk.tk, k.tk, 16); lk.have_ptk = 1; lk.tx_pn = 0; say("WPA2: the pairwise key (CCMP, on the host)"); }
+  if (r & WPA_PTK) {
+    int chip = !opt_legacy && !opt_swccmp && key_install(&hw, KEY_PAIRWISE, k.tk, lk.b.bssid) == 0;
+    memcpy(lk.tk, k.tk, 16); lk.have_ptk = 1; lk.tx_pn = 0;
+    ccmp_ptk_entry = chip ? KEY_PAIRWISE : -1;
+    ccmp_chip_tx = chip && !ccmp_tx_doubted;
+    say("WPA2: the pairwise key (CCMP %s)", !chip ? "on the host" : ccmp_chip_tx ? "in the chip: its key cache's entry 4" :
+        "in the chip's key cache for what comes, sent encrypted by the host: the chip's encryption doubted this boot");
+  }
   if (r & WPA_GTK) {
     if (k.gtk_len != 16) say("WPA2: a group key of %d bytes (not CCMP): broadcasts lost", k.gtk_len);
-    else { memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1; say("WPA2: the group key (index %d)", k.gtk_idx); }
+    else {
+      int chip = ccmp_ptk_entry >= 0 && k.gtk_idx >= 0 && k.gtk_idx < 4 && key_install(&hw, k.gtk_idx, k.gtk, NULL) == 0;
+      if (ccmp_gtk_entry >= 0 && ccmp_gtk_entry != (chip ? k.gtk_idx : -1)) ath_hw_keyreset(&hw, (u16)ccmp_gtk_entry, 0);
+      ccmp_gtk_entry = chip ? k.gtk_idx : -1;
+      memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1;
+      say("WPA2: the group key (index %d, CCMP %s)", k.gtk_idx, chip ? "in the chip" : "on the host");
+    }
   }
 }
 
 static int data_said;
 
 /* a data frame from the AP: decrypted, to Ethernet, to netd (EAPOL to wpa.c) */
-static void rx_data(const uint8_t * f, int len, int rssi)
+static void rx_data(const uint8_t * f, int len, int rssi, int chip)
 {
   static uint8_t plain[4096], eth[QFRAME + 32];
   int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, type;
@@ -2597,9 +2675,17 @@ static void rx_data(const uint8_t * f, int len, int rssi)
     int group = f[4] & 1;
     const uint8_t * key = group ? lk.gtk : lk.tk;
     if (group ? !lk.have_gtk : !lk.have_ptk) return;
-    bl = ccmp_decrypt(key, f, hl, body, bl, plain, NULL, NULL);
-    if (bl < 0) { if (data_said++ < 5) say("a %s frame not decrypted", group ? "group" : "unicast"); return; }
-    body = plain;
+    if (chip && bl >= 16 + 8 && body[8] == 0xaa && body[9] == 0xaa && body[10] == 0x03) {
+      body += 8;                               /* (decrypted by the chip: its CCMP header and MIC left) */
+      bl -= 16;
+      ccmp_rx_chip++;
+    } else {
+      bl = ccmp_decrypt(key, f, hl, body, bl, plain, NULL, NULL);
+      if (bl < 0) { if (data_said++ < 5) say("a %s frame not decrypted%s", group ? "group" : "unicast", chip ? " (the chip said it was)" : ""); return; }
+      body = plain;
+      ccmp_rx_host++;
+    }
+    if (!group && lk.state == L_RUN) ccmp_rx_unicast++;
   } else if (lk.rsn && !(bl >= 8 && body[6] == 0x88 && body[7] == 0x8e))
     return;                                    /* (unprotected on a WPA2 network: only EAPOL) */
   if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) return;
@@ -2630,6 +2716,7 @@ static void leave(struct ath_hw *ah, int deauth)
   }
   if (ah->power_mode == ATH9K_PM_AWAKE) {
     tx_drain(ah);
+    keys_clear(ah);
     memset(ah->common.curbssid, 0, 6);
     ah->common.curaid = 0;
     ath9k_hw_write_associd(ah);
@@ -2638,6 +2725,8 @@ static void leave(struct ath_hw *ah, int deauth)
   }
   pthread_mutex_lock(&qlock);
   lk.state = L_IDLE;
+  ccmp_ptk_entry = ccmp_gtk_entry = -1;
+  ccmp_chip_tx = 0;
   lk.have_ptk = lk.have_gtk = 0;
   memset(lk.tk, 0, sizeof lk.tk);
   memset(lk.gtk, 0, sizeof lk.gtk);
@@ -2705,7 +2794,7 @@ static void say_link(void)
 {
   int i, most = -1;
   unsigned ht = 0;
-  char a[48], b[48], c[48];
+  char a[48], b[48], c[48], cc[120];
   if (now_us() < link_next) return;
   link_next = now_us() + 60000000LL;
   for (i = 0; i < RX_RATES; i++) {
@@ -2723,10 +2812,13 @@ static void say_link(void)
         rc[rc_second].prob < 0 ? 0 : rc[rc_second].prob / 10, rate_name(rc[rc_robust].code, rc[rc_robust].sgi, c, sizeof c),
         rc[rc_robust].prob < 0 ? 0 : rc[rc_robust].prob / 10);
   }
+  if (!lk.rsn) snprintf(cc, sizeof cc, "open network");
+  else snprintf(cc, sizeof cc, "CCMP: sent %u by the chip, %u by the host; received %u by the chip, %u by the host",
+                ccmp_tx_chip, ccmp_tx_host, ccmp_rx_chip, ccmp_rx_host);
   say("link: RX %u data frames%s%s, %u%% HT, %u%% short GI%s; %s", rx_count, most >= 0 ? ", most at " : "",
       most >= 0 ? (most >= 12 ? rate_name(0x80 | (most - 12), 0, b, sizeof b) : rate_name(most, 0, b, sizeof b)) : "",
-      rx_count ? ht * 100 / rx_count : 0, rx_count ? rx_sgi * 100 / rx_count : 0, rx_40 ? ", some at 40 MHz" : "",
-      lk.rsn ? "CCMP on the host" : "open network");
+      rx_count ? ht * 100 / rx_count : 0, rx_count ? rx_sgi * 100 / rx_count : 0, rx_40 ? ", some at 40 MHz" : "", cc);
+  ccmp_rx_chip = ccmp_rx_host = ccmp_tx_chip = ccmp_tx_host = 0;
   if (!opt_legacy)
     for (i = 0; i < nrc; i++)
       if (rc[i].tot_att)
@@ -2858,7 +2950,8 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
       want(lk.have_ptk ? "no group key from the access point" : "the WPA2 handshake failed (a wrong passphrase?)", err, errlen);
       return -1;
     }
-    say("join: the keys installed (CCMP on the host, ccmp.c: the chip's key cache later)");
+    say("join: the keys installed (CCMP: sent %s, received %s)", ccmp_chip_tx ? "by the chip" : "by the host (ccmp.c)",
+        ccmp_ptk_entry >= 0 ? "by the chip, the host when it did not" : "by the host (ccmp.c)");
   }
   pthread_mutex_lock(&qlock);
   lk.state = L_RUN;
@@ -2866,6 +2959,9 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   lk.last_beacon = now_us();
   pthread_mutex_unlock(&qlock);
   link_next = now_us() + 60000000LL;
+  ccmp_since = now_us();
+  ccmp_rx_unicast = ccmp_tx_acked = 0;
+  ccmp_rx_chip = ccmp_rx_host = ccmp_tx_chip = ccmp_tx_host = 0;
   say("join: connected to \"%s\" in %lld ms: the link is up (netd's DHCP next)", ssid, (now_us() - t0) / 1000);
   return 0;
 }
@@ -3154,6 +3250,12 @@ static void watch_link(struct ath_hw *ah)
   } else if (now_us() >= next_rfkill) {
     next_rfkill = now_us() + 1000000LL;
     if (radio_blocked(ah)) { say("the radio was switched off (the Wi-Fi key): disconnected"); lk.lost = -3; }
+  }
+  if (ccmp_chip_tx && !ccmp_rx_unicast && ccmp_tx_acked >= 5 && now_us() - ccmp_since > 20000000LL) {
+    say("CCMP: nothing came back to us in the link's first 20 s, %u frames of ours acknowledged: the chip's encryption "
+        "doubted, the host encrypts from now on (this boot; the chip still decrypts)", ccmp_tx_acked);
+    ccmp_chip_tx = 0;
+    ccmp_tx_doubted = 1;
   }
   say_link();
 }
