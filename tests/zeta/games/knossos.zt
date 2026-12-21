@@ -193,6 +193,33 @@
 # expect peek: zi_rbuf+70 7
 # expect peek: zi_rbuf+119 7
 # expect peek: zi_rbuf+31 35
+# scenario: rubblemsg
+# The escape begun in room 94 (poked; seed 1782's), beyond room 95's caved
+# west door, his side of it: the rubble's words, RUBBLES IN THE WAY! MUST
+# DETOUR! (M_RUBBLE, 91)
+# frames: 330
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:94
+# input: 60:SPACE 66:
+# expect peek: g_msg 91
+# scenario: athena
+# The same with Athena's help (counter, poked after the new game): RUBBLES!
+# ATHENA SHOWS THE WAY (M_ATHENA_WAY, 92), her way found (ath_on; room
+# 94's out by its north door, 3, in md[]), the thread left as it was
+# (none here: came[] 0), her spear in the air before that door (object 2)
+# frames: 340
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:94
+# poke: 200:g_counter:1
+# input: 60:SPACE 66:
+# expect peek: g_msg 92
+# expect peek: g_ath_on 1
+# expect peek: g_md+94 3
+# expect no peek: g_came+94 3
 # scenario: crackfall
 # The same (the escape begun on the captive waiting in the room's middle:
 # their close-up, SPACE back), Theseus put on the cracked slab (330):

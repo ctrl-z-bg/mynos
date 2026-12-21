@@ -994,6 +994,9 @@ static const wire_request_doc requests[] = {
     "The device's configuration whose value this is, from now on (its interfaces anew), if "
     "none of its interfaces is held." },
   { 1, "string", "(id:I,index:I)", "S", "A device's string descriptor (its MAC address: CDC Ethernet's)." },
+  { 0, "off", "U", "U",
+    "The controllers stopped, their ports given back to the firmware: init's, at the machine's "
+    "power-off, after the disks wrote what they had." },
 };
 
 static void reply(int ch, wire_writer * w)
@@ -1254,6 +1257,17 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
       if (waiting[i].ch < 0) { waiting[i].ch = ch; waiting[i].pid = caller; return; }
     }
     reply_error(ch, "too many programs wait already");
+    return;
+  }
+  if (kind == 14) {                                /* off: init's, the power-off */
+    wire_writer w;
+    END();
+    if (caller != 1) { reply_error(ch, "only init turns the controllers off"); return; }
+    for (i = 0; i < nhcs; i++)
+      if (hcs[i]->halt) hcs[i]->halt(hcs[i]);
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    reply(ch, &w);
     return;
   }
   if (kind < 0 || kind > 13) { reply_error(ch, "unknown request"); return; }

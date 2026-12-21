@@ -123,6 +123,10 @@ MSGS = [
     ('M_ATHENA', [['ATHENA IS VERY PLEASED', 'AND WILL HELP YOU']]),
     # the owner's (2026-12-21): a captive met in the escape, always
     ('M_FOLLOW', [['FOLLOW THESEUS TO SAFETY']]),
+    # the owner's (2026-12-21): a passage caved in on the way out, reached
+    # from his side; with Athena's help, her thread round it
+    ('M_RUBBLE', [['RUBBLES IN THE WAY!', 'MUST DETOUR!']]),
+    ('M_ATHENA_WAY', [['RUBBLES!', 'ATHENA SHOWS THE WAY']]),
 ]
 
 def lay(parts):
@@ -268,14 +272,70 @@ def main():
     o.append('proc show_msg() bank 0:')
     o.append('    msg_clear()')
     o.append('    msg_find()')
-    o.append('    let o: u8 = 0')
-    o.append('    for r in m_row .. 24:')
-    o.append('        let l: u8 = line_len(o)')
-    o.append('        for k in 32 - l .. 32:')
-    o.append('            tile k, r, ml_buf[o] & 127')
-    o.append('            ula.attr(k, r, 0)')
-    o.append('            o += 1')
-    o.append('    reveal(m_shown)')
+    # (from row m_row to 23, each line right-aligned: its letters (ml_buf,
+    # a line's last + 128) as tiles, their cells black on black. In
+    # assembly, B the letter, C the row, D the column: bank 0 full)
+    asm = '''ld b,0
+ld a,({&m_row})
+ld c,a
+.r:
+ld a,c
+cp 24
+jr nc,.e
+ld a,b
+ld (a_line_len_o),a
+push bc
+call p_line_len
+pop bc
+neg
+add a,32
+ld d,a
+.k:
+ld a,d
+cp 32
+jr nc,.n
+push bc
+push de
+ld e,b
+ld d,0
+ld hl,{&ml_buf}
+add hl,de
+ld a,(hl)
+and 127
+pop de
+push de
+push af
+ld e,d
+di
+call rt_txt_at
+pop af
+call rt_txt_putc
+ei
+pop de
+pop bc
+push bc
+push de
+ld e,c
+xor a
+call zx_ula_attr
+pop de
+pop bc
+inc b
+inc d
+jr .k
+.n:
+inc c
+jr .r
+.e:
+ld a,({&m_shown})
+ld (a_reveal_n),a
+jp p_reveal'''
+    o.append('    # (from row m_row to 23, each line right-aligned: its letters (ml_buf,')
+    o.append('    # a line\'s last + 128) as tiles, their cells black on black, then')
+    o.append('    # those shown revealed. In assembly, B the letter, C the row, D the')
+    o.append('    # column: bank 0 full)')
+    o.append('    asm:')
+    for l in asm.split('\n'): o.append('        ' + l)
     o.append('')
     o.append('# the corner cleared')
     o.append('proc msg_clear() bank 0:')
