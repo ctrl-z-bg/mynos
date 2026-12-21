@@ -701,6 +701,14 @@ static int lift_ok, lift_on, lift_failed;
    per-pixel alpha is set: version 9 in PLANE_CTL's 5:4 (no
    PLANE_COLOR_CTL), version 10 in PLANE_COLOR_CTL's */
 static int lift_planes = LIFT_PLANES, lift_alpha_ctl;
+/* (mynos-tpsh) a lifted layer scaled: a pipe scaler on its plane (one:
+   the scaler video uses, free without one), its plane's number (-1:
+   none); crisp (the nearest pixel) by programmed coefficients, Gemini
+   Lake's (display version 10; i915's glk_program_nearest_filter_coefs),
+   else smooth (the medium filter). Not yet seen on a machine */
+static int lift_scaler = -1, lift_scaled_k = -1, lift_nearest_ok;
+#define PS_COEF_INDEX(id)  (0x68198 + (id) * 0x100)
+#define PS_COEF_DATA(id)   (0x6819C + (id) * 0x100)
 static volatile unsigned long * lift_gtt;
 static unsigned int lift_gtt_first;
 static unsigned long lift_gtt_saved[LIFT_PLANES * LIFT_SLOT_PAGES];
@@ -708,6 +716,27 @@ static unsigned long lift_mapped[LIFT_PLANES];     /* the buffer each slot maps 
 static typeof(sv1) svl[LIFT_PLANES + 1];           /* planes 1 to 4 as found */
 static struct vl_window lift_was[LIFT_PLANES];
 static int lift_n_was = -1;
+
+/* the scaler's coefficient set 0 the nearest pixel: 17 phases of 7 taps,
+   1.0 (0x0800) on the middle one, 0 (0x3000) on the others */
+static void lift_nearest_coefs(int id)
+{
+  int i;
+  wr(pipe * 0x800 + PS_COEF_INDEX(id), 1u << 10);   /* (from 0, its index going up by itself) */
+  for (i = 0; i < 17 * 7; i += 2)
+    wr(pipe * 0x800 + PS_COEF_DATA(id), (i % 7 == 3 ? 0x0800u : 0x3000u) | (((i + 1) % 7 == 3 ? 0x0800u : 0x3000u) << 16));
+  wr(pipe * 0x800 + PS_COEF_INDEX(id), 0);
+}
+
+/* plane k's scaler off (if it had it) */
+static void lift_unscale(int k)
+{
+  if (lift_scaled_k != k || lift_scaler < 0) return;
+  wr(PS(pipe, lift_scaler, PS_CTRL), 0);
+  wr(PS(pipe, lift_scaler, PS_WIN_POS), 0);
+  wr(PS(pipe, lift_scaler, PS_WIN_SZ), 0);
+  lift_scaled_k = -1;
+}
 
 /* window k's plane (k 0: plane 2) as ws says, its buffer mapped in slot
    k; off if not on the screen */
@@ -721,6 +750,7 @@ static void lift_plane(int k, const struct vl_window * v)
   if (x + w > vid_w) w = vid_w - x;
   if (y + h > vid_h) h = vid_h - y;
   if (!v || w < 8 || h < 1) {                      /* (off) */
+    lift_unscale(k);
     wr(PLANE_CTL(pipe) + d, 0);
     wr(PLANE_SURF(pipe) + d, 0);
     return;
@@ -742,9 +772,24 @@ static void lift_plane(int k, const struct vl_window * v)
     lift_mapped[k] = v->phys & ~4095ul;
   }
   wr(PLANE_STRIDE(pipe) + d, (unsigned)v->pitch / 64);
-  wr(PLANE_POS(pipe) + d, (unsigned)y << 16 | (unsigned)x);
-  wr(PLANE_SIZE(pipe) + d, (unsigned)(h - 1) << 16 | (unsigned)(w - 1));
-  wr(PLANE_OFFSET(pipe) + d, (unsigned)oy << 16 | (unsigned)ox);
+  if (v->sw && (v->sw != v->w || v->sh != v->h)) {
+    /* (scaled: its picture's size the plane's, unclipped; the scaler's
+       window where it shows: vid_lift took it only whole on the screen) */
+    unsigned int filter = !v->filter && lift_nearest_ok ? 1u << 23 /* programmed: set 0, the nearest */ : 0;
+    if (lift_scaled_k != k) { lift_unscale(lift_scaled_k); lift_scaled_k = k; }
+    if (filter) lift_nearest_coefs(lift_scaler);
+    wr(PS(pipe, lift_scaler, PS_CTRL), 0x80000000u | filter | (unsigned)(k + 2) << 25);
+    wr(PS(pipe, lift_scaler, PS_WIN_POS), (unsigned)v->x << 16 | (unsigned)v->y);
+    wr(PS(pipe, lift_scaler, PS_WIN_SZ), (unsigned)v->w << 16 | (unsigned)v->h);
+    wr(PLANE_POS(pipe) + d, 0);
+    wr(PLANE_SIZE(pipe) + d, (unsigned)(v->sh - 1) << 16 | (unsigned)(v->sw - 1));
+    wr(PLANE_OFFSET(pipe) + d, (unsigned)(oy - (v->y < 0 ? -v->y : 0)) << 16 | (unsigned)(ox - (v->x < 0 ? -v->x : 0)));
+  } else {
+    lift_unscale(k);
+    wr(PLANE_POS(pipe) + d, (unsigned)y << 16 | (unsigned)x);
+    wr(PLANE_SIZE(pipe) + d, (unsigned)(h - 1) << 16 | (unsigned)(w - 1));
+    wr(PLANE_OFFSET(pipe) + d, (unsigned)oy << 16 | (unsigned)ox);
+  }
   wr(PLANE_AUX_DIST(pipe) + d, 0); wr(PLANE_AUX_OFFSET(pipe) + d, 0);
   wr(PLANE_KEYVAL(pipe) + d, 0);
   wr(PLANE_KEYMSK(pipe) + d, a < 255 ? 0x80000000u : 0);
@@ -766,6 +811,7 @@ static void lift_off(const char * why)
   int k, i;
   if (!lift_on) return;
   next_frame();
+  lift_unscale(lift_scaled_k);
   for (k = 1; k <= lift_planes; k++) {
     for (i = 0; i < 8; i++) wr(PLANE_WM(pipe, i) + PL(k), 0);
     wr(PLANE_WM_TRANS(pipe) + PL(k), 0);
@@ -853,6 +899,14 @@ static int vid_lift(const struct vl_window * ws, int n)
   if (vid_on || !ws) n = 0;                        /* (a video: planes 1 and 2 its) */
   take = n < lift_planes ? n : lift_planes;
   /* (each buffer within a slot, its pages whole; its rows 64-byte units) */
+  {                                                /* (scaled ones: one, a scaler, whole on the screen) */
+    int scaled = 0;
+    for (k = n - take; k < n; k++)
+      if (ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h) &&
+          (lift_scaler < 0 || scaled++ || ws[k].kern[0] || ws[k].kern[1] || (!ws[k].filter && !lift_nearest_ok) ||
+           ws[k].x < 0 || ws[k].y < 0 || ws[k].x + ws[k].w > vid_w || ws[k].y + ws[k].h > vid_h))
+        take = n - 1 - k;
+  }
   for (k = n - take; k < n; k++)
     if ((ws[k].pitch & 63) ||
         (ws[k].phys & 4095) + (unsigned long)ws[k].pitch * (unsigned long)ws[k].h > (unsigned long)LIFT_SLOT_PAGES * 4096) take = n - 1 - k;
@@ -892,6 +946,11 @@ static void lift_init(unsigned int top)
   }
   for (k = 0; k < LIFT_PLANES * LIFT_SLOT_PAGES; k++) lift_gtt_saved[k] = lift_gtt[k];
   lift_ok = 1;
+  /* (a scaler for a scaled layer: video's where it has one, else a free one) */
+  lift_scaler = vid_scaler;
+  for (k = 0; lift_scaler < 0 && k < (pipe == 2 ? 1u : 2u); k++)
+    if (!(rd(PS(pipe, k, PS_CTRL)) & 0x80000000u)) lift_scaler = (int)k;
+  lift_nearest_ok = !lift_alpha_ctl;               /* (Gemini Lake's programmed coefficients) */
   say("windows: planes 2 to %d for the topmost windows, the GTT's entries %u-%u\n",
       lift_planes + 1, lift_gtt_first, lift_gtt_first + LIFT_PLANES * LIFT_SLOT_PAGES - 1);
 }

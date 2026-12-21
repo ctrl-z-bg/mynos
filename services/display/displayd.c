@@ -1845,7 +1845,9 @@ static void lift_sync(void)
     int nl = t->used ? layers_of(t, ls) : 0, fits = 1;
     if (t->used && t->shown && !(closing >= 0 && t == &win[closing]) && ZK(t) == 1 &&
         t->nbuf && t->buf_shown >= 0 && t->pix == t->buf[t->buf_shown] && t->buf_phys[t->buf_shown]) {
-      for (k = 0; k < nl; k++) fits &= LVW(ls[k]) == ls[k]->w && LVH(ls[k]) == ls[k]->h && ls[k]->phys[ls[k]->shown];
+      /* (a scaled one by the backend's scaler, if it has one free: it
+         says; with a kernel, displayd's) */
+      for (k = 0; k < nl; k++) fits &= ls[k]->phys[ls[k]->shown] && !ls[k]->has_kern[0] && !ls[k]->has_kern[1];
       if (vl_lift_opaque()) fits &= nl == 0 && t->op >= 255;   /* (planes without alpha: its opaque content only) */
       if (fits && 1 + nl <= room) {
         f = t;
@@ -1858,8 +1860,16 @@ static void lift_sync(void)
           int lx0, ly0, lx1, ly1;
           if (!layer_clip(l, t, &lx0, &ly0, &lx1, &ly1)) continue;
           memset(&ws[parts], 0, sizeof ws[parts]);
-          ws[parts].phys = l->phys[l->shown] + ((unsigned long)(ly0 - l->y + l->oy) * (unsigned long)l->pitch
-                                                + (unsigned long)(lx0 - l->x + l->ox)) * 4;
+          {                              /* (its view's part that shows: scaled, the source's) */
+            int vw = LVW(l), vh = LVH(l), sx0 = (lx0 - l->x) * vw / l->w, sy0 = (ly0 - l->y) * vh / l->h;
+            int sx1 = (lx1 - l->x) * vw / l->w, sy1 = (ly1 - l->y) * vh / l->h;
+            ws[parts].phys = l->phys[l->shown] + ((unsigned long)(sy0 + l->oy) * (unsigned long)l->pitch
+                                                  + (unsigned long)(sx0 + l->ox)) * 4;
+            if (vw != l->w || vh != l->h) {
+              ws[parts].sw = sx1 > sx0 ? sx1 - sx0 : 1; ws[parts].sh = sy1 > sy0 ? sy1 - sy0 : 1;
+              ws[parts].filter = l->smooth;
+            }
+          }
           ws[parts].pitch = l->pitch * 4; ws[parts].w = lx1 - lx0; ws[parts].h = ly1 - ly0;
           ws[parts].x = t->x + lx0; ws[parts].y = t->y + ly0;
           ws[parts].alpha = t->op * l->op / 255; ws[parts].opaque = !l->alpha; ws[parts].video = -1;
@@ -1972,10 +1982,12 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
       if (lx1 > x + fw) lx1 = x + fw;
       if (ly1 > y + fh) ly1 = y + fh;
       for (row = ly0; row < ly1; row++) {
-        const unsigned int * src = l->buf[l->shown] + (size_t)(row - w->y - l->y + l->oy) * l->pitch + (l->ox - l->x - w->x);
+        /* (scaled: the nearest pixel of its view, near what the plane shows) */
+        int vw = LVW(l), vh = LVH(l), sy = (row - w->y - l->y) * vh / l->h + l->oy;
+        const unsigned int * src = l->buf[l->shown] + (size_t)sy * l->pitch;
         unsigned int * d = rect + (size_t)(row - y) * fw - x;
         for (col = lx0; col < lx1; col++) {
-          unsigned int p = src[col], q = d[col], a = l->alpha ? p >> 24 : 255;
+          unsigned int p = src[(col - w->x - l->x) * vw / l->w + l->ox], q = d[col], a = l->alpha ? p >> 24 : 255;
           if (!a) continue;
           d[col] = a == 255 ? p & 0xFFFFFF :
                    (((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255) << 16 |
