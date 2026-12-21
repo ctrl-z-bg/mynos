@@ -284,6 +284,11 @@ val entries_seen : ((int * (int * int * int * int) option) option -> Display.pre
 (** A measure: called with each present's window show (its buffer and
     rectangle) and its entries, as sent, under [present_lock]. *)
 
+val present_called : (float * float) ref
+(** A measure: the last present's call (its window show and entries, as
+    one present or one by one), when it was sent and when it returned
+    ({!Mynos.uptime}). *)
+
 val forget_layer : Display.layer -> unit
 (** The layer's entries of this frame taken back (it is dropped). *)
 

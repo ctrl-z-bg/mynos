@@ -3751,7 +3751,9 @@ let () =
               ((band_marks.(0) -. t0) *. 1000.) ((band_marks.(1) -. band_marks.(0)) *. 1000.)
               (band_marks.(2) *. 1000.) ((t1 -. band_marks.(1)) *. 1000.)
             ^ (if band_marks.(3) >= band_marks.(1) && band_marks.(3) <= t1 then
-                 Printf.sprintf " (entries sent at %.1f, answered %.1f later)" ((band_marks.(3) -. band_marks.(1)) *. 1000.) ((t1 -. band_marks.(3)) *. 1000.)
+                 Printf.sprintf " (entries sent at %.1f, answered %.1f later; the call %.1f ms, back %.1f before the frame's end)"
+                   ((band_marks.(3) -. band_marks.(1)) *. 1000.) ((t1 -. band_marks.(3)) *. 1000.)
+                   ((snd !Gui.present_called -. fst !Gui.present_called) *. 1000.) ((t1 -. snd !Gui.present_called) *. 1000.)
                else "") else "" in
         if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way split !n);
         frame_way := "window")

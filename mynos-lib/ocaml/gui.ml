@@ -554,6 +554,8 @@ let forget_layer (l : Display.layer) =
 (* (a measure: each present's window show and entries, as sent) *)
 let entries_seen : ((int * (int * int * int * int) option) option -> Display.present_entry list -> unit) ref =
   ref (fun _ _ -> ())
+(* (a measure: the last present's call, sent and returned, Mynos.uptime) *)
+let present_called = ref (0., 0.)
 let flush_entries ?show (window : Display.window) =
   !entries_hook ();
   let es = List.rev !frame_entries in
@@ -571,6 +573,8 @@ let flush_entries ?show (window : Display.window) =
           | Show_layer (l, k, ox, oy, None) -> Display.layer_show l k ~ox ~oy ()
           | Place_layer (l, x, y, w, h) -> Display.layer_place l ~x ~y ~w ~h
         with Ipc.Remote_error _ | Mynos.Error _ -> entries_failed := true) es in
+  let t0 = Mynos.uptime () in
+  Fun.protect ~finally:(fun () -> present_called := (t0, Mynos.uptime ())) @@ fun () ->
   if es = [] then separately ()
   else if !present_ok then
     (try Display.present ?show window es with
