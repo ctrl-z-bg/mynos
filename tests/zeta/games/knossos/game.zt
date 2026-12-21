@@ -680,7 +680,7 @@ proc call() bank 4:
 # spear_sw, sp_k (255 none: a picture's name only a place's here), its
 # place, its step (sp_dx, sp_dy) and its frames flown (sp_f)
 const MID = 56                              # (the middle of a room, x and y: where her spear's flight begins)
-const SP_F = 32                             # (its frames: from the middle to a slab before her door, 4 every other frame, then as long at rest)
+const SP_F = 48                             # (its frames: from the middle into her doorway, 48 across, 4 every other frame, then as long at rest there)
 var sp_k: u8 = 255
 var sp_x: u8
 var sp_y: u8

@@ -1903,10 +1903,10 @@ var cr_t: u8
 
 # Athena's spear (art/spear.py, objects.txt; the owner's 2026-12-21): her
 # way found at the rubble (athena), in each room built (rubble's) where her
-# door is not the thread's, her spear flying high from the middle of the
-# room toward that door (msg_tick's), again and again (object 2, hidden as each room is
-# entered; the thread over a pit's placed after: on top, if both)
-const SPEAR_Z = 40                          # (high: over the columns and the floor's things, the owner's)
+# door is not the thread's, her spear flying from the middle of the room
+# into that doorway, high in it, and resting there, again and again
+# (msg_tick's; object 7, hidden as each room is entered)
+const SPEAR_Z = 24                          # (high in the doorway: its opening layers 1 and 2, 12 to 36, the lintel above, the owner's 2026-12-21: at 40, the lintel's height, it flew at the wall over the door; over the floor's things still)
 
 # Athena's help at the rubble (the owner's, 2026-12-21): her way from every
 # room, the shortest open to the entrance (md[]: each room's door toward
