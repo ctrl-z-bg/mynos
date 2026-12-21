@@ -147,6 +147,10 @@ driver iwmd
 # card; the network in /etc/secrets/wifi.env joined; without one it ends
 # at once
 driver athd
+# a PC's older Atheros Wi-Fi, the AR5212 family's AR2425 (AR5007EG) first
+# (ath5kd: Linux's ath5k; mynos-4gob): wifi/1 as athd's, netd's card;
+# without one it ends at once
+driver ath5kd
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd
@@ -161,3 +165,4 @@ needs telegramd netd approvalsd
 needs wifid netd
 needs iwmd netd
 needs athd netd
+needs ath5kd netd
