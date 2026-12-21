@@ -3260,6 +3260,13 @@ let display_run : (int, unit) Hashtbl.t = Hashtbl.create 8
 let set_display_run id on =
   Mutex.protect anim_lock (fun () -> if on then Hashtbl.replace display_run id () else Hashtbl.remove display_run id)
 let display_anim id = Mutex.protect anim_lock (fun () -> Hashtbl.find_opt display_anims id)
+(* two styles of a box the same but for its opacity and transform: an
+   animation's step that changes what it paints, not where anything is *)
+let paint_only_same (a : t) (b : t) =
+  (* (and the values kept for scripts, extra: those two's as the step left them) *)
+  let strip x = { x with own_opacity = 0.; opacity = 0.; transform = a.transform; tfm = a.tfm; transparent = false;
+                         extra = List.filter (fun (k, _) -> k <> "transform" && k <> "opacity") x.extra } in
+  try strip a = strip b with Invalid_argument _ -> false
 (* (layout: the element's border box) *)
 let note_box id w h =
   Mutex.protect anim_lock (fun () ->
@@ -4343,12 +4350,17 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
        | Some n ->
          animate n s parent ctx decls; transition n s parent ctx decls; script_animate n s parent ctx decls;
          if !anim_state_n > 0 || !script_n > 0 then note_display n s ctx decls
-       | None -> Option.iter (fun (n, w) -> animate ~pseudo:w n s parent ctx decls) pseudo_of);
-      (* the opacity it is painted with: its own, within its ancestors' *)
-      s.opacity <- s.opacity *. s.own_opacity;
+       | None -> Option.iter (fun (n, w) -> animate ~pseudo:w n s parent ctx decls; pseudo_layer (Dom.generated_id n w) s) pseudo_of);
+      (* the opacity it is painted with: its own, within its ancestors'
+         (a layer's element: its own the layer's, its group's alpha, not
+         in what it and its descendants paint with: an animation of it
+         changes their styles in nothing, mynos-b9xa.4) *)
+      let layer = s.anim_layer || s.will_layer in
+      if not layer then s.opacity <- s.opacity *. s.own_opacity;
       (* nothing of it painted: its opacity (the one that won: a rule's 0
-         and a later one's 1, the box shown), or an ancestor's, 0 *)
-      s.transparent <- parent.transparent || s.own_opacity <= 0.01;
+         and a later one's 1, the box shown), or an ancestor's, 0 (a
+         layer's element at 0: there, its group at 0) *)
+      s.transparent <- parent.transparent || (s.own_opacity <= 0.01 && not layer);
       (* (a legacy box: its direction its orient's, flex-direction not
          applying to it) *)
       if s.legacy_box then s.flex_direction <- (if s.box_vertical then "column" else "row");
@@ -4521,6 +4533,16 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
      opacity and transform: a layer of its own (anim_layer, mynos-b9xa.4);
      if they are one, of opacity and a translation, its plan for the
      display (display_anims, mynos-b9xa.5) *)
+  (* a ::before's or ::after's animations changing only opacity and
+     transform: a layer's box (anim_layer), as an element's *)
+  and pseudo_layer id s =
+    let starts = Mutex.protect anim_lock (fun () -> Option.value (Hashtbl.find_opt anim_starts id) ~default:[]) in
+    if starts <> [] then
+      s.anim_layer <- List.for_all (fun (name, _, _, _) ->
+          match Hashtbl.find_opt keyframes name with
+          | Some frames -> List.for_all (fun (_, ds) -> List.for_all (fun (d : decl) ->
+              List.mem (String.lowercase_ascii d.name) [ "opacity"; "transform"; "animation-timing-function" ]) ds) frames
+          | None -> false) starts
   and note_display (n : Dom.node) s ctx decls =
     let id = n.id in
     let layer_prop p = p = "opacity" || p = "transform" in
@@ -4970,8 +4992,13 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
             && (match prev with
                 | Some ((ps : styles), _, _) ->
                   (match Hashtbl.find_opt ps.table n.id with
+                   (* (animated: made again; its ::before's or ::after's
+                      animations too, made with it: Wikipedia's pulsating
+                      dot, kept with its element, stayed at its first frame) *)
                    | Some old when soft && (old.a_names <> [] || Mutex.protect anim_lock (fun () ->
-                       Hashtbl.mem trans_running n.id || (!script_n > 0 && Hashtbl.mem script_anims n.id))) -> true
+                       Hashtbl.mem trans_running n.id || (!script_n > 0 && Hashtbl.mem script_anims n.id)
+                       || Hashtbl.mem anim_starts (Dom.generated_id n "before")
+                       || Hashtbl.mem anim_starts (Dom.generated_id n "after"))) -> true
                    | Some old ->
                      let qr = if !profiling then !prof_clock () else 0. in
                      let w0 = if !profiling then Gc.minor_words () else 0. in

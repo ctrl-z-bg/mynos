@@ -164,6 +164,13 @@ type loaded = {
   mutable restyled_since : bool;
   mutable changed_since : (int, unit) Hashtbl.t option;
   mutable unchanged_since : bool;
+  (* (the restyles since then all an animation's steps of layers'
+     elements, their opacity and transform alone: those elements' styles,
+     to patch the last layout with (Layout.patch_layers); and those patched
+     since its last layout, laid out again by the next) *)
+  mutable patch_ok : bool;
+  patch_styles : (int, Style.t) Hashtbl.t;
+  patched : (int, unit) Hashtbl.t;
   mutable relaying : bool;             (* a layout being made in the background *)
   mutable inval : int;                 (* the layout dropped without the DOM's lock (an element's wheel scroll): counted, a layout made meanwhile not kept *)
   mutable sharing : bool;              (* its scripts' layout the window's while it loads: their changes its restyle's *)
@@ -256,6 +263,8 @@ let short_data m =
    made the figures they told (a Pi's Meet call: the main thread 78% of a
    processor under the trace and bytecode, 10% natively without) *)
 let stats = debug || Sys.getenv_opt "ARIADNE_STATS" <> None
+(* ARIADNE_NO_PATCH: an animation's steps laid out as before (to compare) *)
+let no_patch = Sys.getenv_opt "ARIADNE_NO_PATCH" <> None
 let trace_if on fmt = Printf.ksprintf (fun m ->
     if on then begin
       let m = short_data m in
@@ -660,7 +669,7 @@ let load ?post ?html ?base_url ?framed ?frame ?(tab = 0) ?parent ?agent ?(sandbo
             pics = Hashtbl.create 16; started = Hashtbl.create 16; ended = Hashtbl.create 16; imgs = Hashtbl.create 16; svg_pics = Hashtbl.create 4; lazy_imgs = Hashtbl.create 4; lazy_index = None; view_index = None; anim_shown = false; load_waits = ""; relaid = false; anim_dirt = Hashtbl.create 8; hover_dirt = Hashtbl.create 8; anim_last = 0.; el_scroll = Hashtbl.create 4; snapped = Hashtbl.create 2; snap_passing = Hashtbl.create 1; snap_wheel = 0.; scrolled = Hashtbl.create 4; scroll_gen = 0; imgs_version = -1; imgs_ins = -1; imgs_view = (0, 0); links = Hashtbl.create 8; links_version = -1; links_ins = -1; reported = Hashtbl.create 16; hurried = Hashtbl.create 16; policies = Hashtbl.create 4;
             sized = 0; laid_sized = 0; console = ""; session = None; js = None; scripts_done = false; attached = false;
             frames_version = -1; frames_scanned = false; load_sent = false; window_loaded = false;
-            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0; view_y = 0; anchor_delta = 0;
+            closed = false; frames = Hashtbl.create 2; up = frame; tab; last_version = -1; t_relayout = 0.; t_changed = 0.; font_gen = 0; restyle = false; restyled_since = false; changed_since = None; unchanged_since = true; patch_ok = true; patch_styles = Hashtbl.create 4; patched = Hashtbl.create 4; relaying = false; inval = 0; sharing = false; lcache = Layout.new_cache (); progress; settled = false; lh = 0; view_y = 0; anchor_delta = 0;
             times = [ "load", ms t0 t1; "decode", ms t1 t2; "parse", ms t2 t3; "css", ms t3 t4 ] } in
   Option.iter (fun f -> f.newest <- Some l) frame;
   (* [early]: the page given to the window now, parsed and styled, before
@@ -972,6 +981,7 @@ let screen_size : (int * int) option ref = ref None
 let restyle_at l ~width ~height =
   view_height l height;
   let changed = ref None and unchanged = ref false in
+  let l_patch_ok = ref true and l_patch_styles = Hashtbl.create 4 in
   match l.styled with
   | Some (w, s) when w = width && not l.restyle -> s
   | before ->
@@ -1176,6 +1186,55 @@ let restyle_at l ~width ~height =
                | _ -> ()) l.doc
          | None -> ());
         if prev <> None && only_free && snd !Style.last_counts = 0 then unchanged := true;
+        (* an animation's step alone, on layers' elements, their opacity
+           and transform changed and nothing else: their styles, for the
+           last layout patched (Layout.patch_layers), none laid out *)
+        let paint_only = match prev, dirt, before with
+          | Some _, Some (roots, checks, changes), Some (_, ps)
+            when Hashtbl.length checks = 0 && Hashtbl.length changes = 0 && Hashtbl.length roots > 0
+                 && Hashtbl.fold (fun id _ ok -> ok && Hashtbl.mem animated id) roots true ->
+            let found = ref [] in
+            let same (a : Style.t) b = a == b || (try a = b with Invalid_argument _ -> false) in
+            let box id a b = match a, b with
+              | None, None -> true
+              (* (a box of animations of opacity and transform alone: what a
+                 step changes, its style the same record or its new one
+                 the same but for them) *)
+              | Some (a : Style.t), Some (b : Style.t)
+                when b.anim_layer && (a == b || (a.anim_layer && a.will_layer = b.will_layer && Style.paint_only_same a b)) ->
+                found := (id, b) :: !found; true
+              | Some (a : Style.t), Some (b : Style.t) when same a b -> true
+              | a, b ->
+                if debug then
+                  trace "paint-only: box %d not (%s)" id (match a, b with
+                      | Some (a : Style.t), Some (b : Style.t) ->
+                        Printf.sprintf "layer %b/%b will %b/%b, the rest the same %b" a.anim_layer b.anim_layer a.will_layer b.will_layer (Style.paint_only_same a b)
+                      | None, _ -> "none before" | _, None -> "none now");
+                false in
+            let ok = Hashtbl.fold (fun _ (n : Dom.node) ok ->
+                ok && box n.id (Style.get ps n) (Style.get s n)
+                && List.for_all (fun w -> box (Dom.generated_id n w) (Option.map fst (Style.pseudo ps n w)) (Option.map fst (Style.pseudo s n w))) [ "before"; "after" ]
+                && (let rest = ref true in
+                    Dom.iter (fun (d : Dom.node) ->
+                        if !rest && d != n then
+                          match Style.get ps d, Style.get s d with
+                          | None, None -> ()
+                          | Some a, Some b when same a b -> ()
+                          | _ -> if debug then trace "paint-only: a descendant %d changed" d.id; rest := false) n;
+                    !rest)) roots true in
+            if ok then Some !found else None
+          | _ ->
+            if debug && Hashtbl.length animated > 0 then
+              trace "paint-only: not an animation's step alone (%s)" (match prev, dirt, before with
+                  | None, _, _ -> "a whole cascade"
+                  | _, Some (roots, checks, changes), _ ->
+                    Printf.sprintf "%d roots, %d animated, %d checks, %d changes" (Hashtbl.length roots) (Hashtbl.length animated)
+                      (Hashtbl.length checks) (Hashtbl.length changes)
+                  | _ -> "no dirt");
+            None in
+        (match paint_only with
+         | Some l -> List.iter (fun (id, st) -> Hashtbl.replace l_patch_styles id st) l
+         | None -> l_patch_ok := false);
         if debug then trace "cascade: computed in %.0f ms (%d kept, %d computed; %s)" ((now () -. tc0) *. 1000.)
             (fst !Style.last_counts) (snd !Style.last_counts) !Style.last_skip;
         (* (a large one: its roots, their subtrees' sizes, the rest's) *)
@@ -1201,8 +1260,12 @@ let restyle_at l ~width ~height =
         s end in
         (* kept for the next layout *)
         if not l.restyled_since then begin
+          l.patch_ok <- !l_patch_ok; Hashtbl.reset l.patch_styles;
+          Hashtbl.iter (Hashtbl.replace l.patch_styles) l_patch_styles;
           l.restyled_since <- true; l.changed_since <- !changed; l.unchanged_since <- !unchanged
         end else begin
+          l.patch_ok <- l.patch_ok && !l_patch_ok;
+          Hashtbl.iter (Hashtbl.replace l.patch_styles) l_patch_styles;
           l.unchanged_since <- l.unchanged_since && !unchanged;
           l.changed_since <- (match l.changed_since, !changed with
               | Some a, Some b -> Hashtbl.iter (fun k () -> Hashtbl.replace a k ()) b; Some a
@@ -1465,15 +1528,42 @@ let rec layout_at ?(snapping = true) l ~width ~height =
     let restyled = ref l.restyled_since in
     let changed = ref (if l.restyled_since then l.changed_since else None) in
     let unchanged = ref (l.restyled_since && l.unchanged_since) in
+    (* (an animation's steps alone, of layers' elements: the last layout
+       patched, their groups' alpha and matrix, nothing laid out) *)
+    let patch = if l.restyled_since && l.patch_ok && Hashtbl.length l.patch_styles > 0
+      then Some (Hashtbl.fold (fun id st acc -> (id, st) :: acc) l.patch_styles []) else None in
+    Hashtbl.reset l.patch_styles; l.patch_ok <- true;
     l.restyled_since <- false; l.changed_since <- None; l.unchanged_since <- true;
     let t1 = now () in
-    match !unchanged, l.last with
-    | true, Some p ->
+    let patched = match !unchanged, l.last, patch with
+      | false, Some p, Some ps when Mutex.protect pics_lock (fun () -> l.sized) = l.laid_sized && not no_patch ->
+        (match Layout.patch_layers p ps with
+         | Some q -> Some (q, ps)
+         | None -> if debug then trace "paint-only: the layout not patched (%s)" !Layout.patch_why; None)
+      | _ -> None in
+    match !unchanged, l.last, patched with
+    | true, Some p, _ ->
       if debug then trace "laid out: the last layout stands (changed by: %s)" (Dom_api.take_changes ());
       (* (the layout of the tree as it is now) *)
       l.last_version <- tree_version l;
       keep p; p
+    | _, _, Some (q, ps) ->
+      if debug then trace "laid out: %d layers' groups patched in %.1f ms, nothing laid out" (List.length ps) ((now () -. t1) *. 1000.);
+      List.iter (fun (id, _) -> Hashtbl.replace l.patched id ()) ps;
+      (let z = page_zoom l in if z <> 1. then ignore (Layout.zoom z q));
+      keep q;
+      l.last <- Some q;
+      l.last_version <- tree_version l;
+      l.relaid <- true;
+      Option.iter (fun s -> s.Scripts.laid <- None; s.Scripts.laid_scrolled <- None) l.session;
+      q
     | _ ->
+    (* (those patched since the last layout: laid out again, their
+       subtrees' kept layouts of before the patches) *)
+    (match !changed with
+     | Some c -> Hashtbl.iter (fun id () -> Hashtbl.replace c id ()) l.patched
+     | None -> ());
+    Hashtbl.reset l.patched;
     l.laid_sized <- Mutex.protect pics_lock (fun () -> l.sized);
     (* the styles kept (pictures' sizes arrived, say): nothing the scripts
        changed (the cache looks at the pictures itself) *)
@@ -3842,7 +3932,7 @@ let layered (bp : Layout.page) =
       let rec go j = j < n && (let (a, b, c, d) = bounds.(j) in (c > a && d > b && a < x1 && x0 < c && b < y1 && y0 < d) || go (j + 1)) in
       go (i + 1) in
     let a = Array.of_list (List.filter (fun i -> match items.(i) with
-        | Layout.Group { layer; _ } -> layer >= 0 && not (Array.mem i bp.Layout.pins.pitems) && not (late_over i)
+        | Layout.Group { layer; _ } -> layer <> Layout.no_layer && not (Array.mem i bp.Layout.pins.pitems) && not (late_over i)
         | _ -> false) (List.init n Fun.id)) in
     layered_of := Some (bp, a); a
 (* the band's items: the page's but its fixed boxes and sticky ones (their
@@ -7323,7 +7413,7 @@ let window first =
                        as its group says, or by the display running its
                        animation (mynos-b9xa.5) *)
                     let moving = match items with
-                      | [| Layout.Group ({ layer; m; items = gi; alpha; _ } as g) as it |] when layer >= 0 && cx = 0 && cy = 0 ->
+                      | [| Layout.Group ({ layer; m; items = gi; alpha; _ } as g) as it |] when layer <> Layout.no_layer && cx = 0 && cy = 0 ->
                         let (x0, y0, x1, y1) = item_bounds it in
                         if x1 - x0 = w && y1 - y0 = h then Some (layer, m, gi, alpha, Layout.Group { g with alpha = 255 }) else None
                       | _ -> None in
@@ -7344,6 +7434,8 @@ let window first =
                       | None -> items, p.pkey <> (!pins_gen, cx, cy) in
                     let k = match moving with Some _ -> (-1, -1, -1) | None -> (!pins_gen, cx, cy) in
                     if repaint then begin
+                      if debug then trace "pin layer %d: painted %dx%d at %d,%d (%s)" p.pid w h x y
+                          (match moving with Some (_, gm, _, ga, _) -> Printf.sprintf "moving, alpha %d, m %g,%g" ga gm.(4) gm.(5) | None -> "pinned");
                       let surf c =
                         let sf = Gfx.create w h in
                         frame_mode := `Draw;
