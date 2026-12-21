@@ -1147,6 +1147,19 @@ cheat "The escape's clock stopped": left = 255
 cheat "Theseus swifter": swift = 5
 cheat "Straight to the escape (at the title)": start_escape = 1
 cheat "Start in room ... (at the title)": start_room = ask
+# the duel's and the escape's settings, as the trials set them (the
+# owner's, 2026-12-21): what the labyrinth would have given, held from the
+# start (chamber_in reads the scrolls, the kind and the axes; the escape's
+# start the idol)
+cheat "The duel: all four scrolls": scrolls_got = 15, wisdom = 4
+cheat "The duel: scrolls ... (bits 1, 2, 4, 8)": scrolls_got = ask
+cheat "The duel: the Minotaur's kind ... (0-3)": foe = ask
+cheat "The duel: the hero's sword": duel_sword = true
+cheat "Athena's help (the duel, the escape)": counter = true
+cheat "The escape: Hermes's idol set": idol_set = true
+cheat "The escape: the rooms dark": esc_dark = true
+cheat "Hecate's torch (every room lit)": has_torch = true
+cheat "Ariadne's crown (the light wider)": has_crown = true
 
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
