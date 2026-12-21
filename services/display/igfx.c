@@ -692,7 +692,7 @@ static unsigned int * flip_map[2];
 static volatile unsigned long * flip_gtt;
 
 #define LIFT_PLANES     3                          /* at most: Gemini Lake's */
-#define LIFT_SLOT_PAGES 2048
+#define LIFT_SLOT_PAGES 4096                       /* 16 MB: a program's buffer or layer, displayd's largest */
 #define PL(n)           ((n) * 0x100)              /* plane n + 1's registers from plane 1's */
 static int lift_ok, lift_on, lift_failed;
 /* (mynos-7aji) the planes over the screen this pipe has: Gemini Lake 3
@@ -725,13 +725,21 @@ static void lift_plane(int k, const struct vl_window * v)
     wr(PLANE_SURF(pipe) + d, 0);
     return;
   }
-  if (lift_mapped[k] != v->phys) {                 /* (its pages in the slot) */
-    unsigned int i, pages = (unsigned int)(((unsigned long)v->pitch * (unsigned long)v->h + 4095) / 4096);
-    for (i = 0; i < pages; i++) lift_gtt[k * LIFT_SLOT_PAGES + i] = (v->phys + (unsigned long)i * 4096) | 1;
+  /* (its picture from a page's start: the rest an offset in the plane,
+     a layer's view anywhere in its buffer: mynos-tpsh) */
+  {
+    unsigned long off = v->phys & 4095;
+    unsigned int skip = (unsigned int)(off / (unsigned long)v->pitch);
+    ox += (int)((off % (unsigned long)v->pitch) / 4); oy += (int)skip;
+  }
+  if (lift_mapped[k] != (v->phys & ~4095ul)) {    /* (its pages in the slot) */
+    unsigned long base = v->phys & ~4095ul;
+    unsigned int i, pages = (unsigned int)(((v->phys - base) + (unsigned long)v->pitch * (unsigned long)v->h + 4095) / 4096);
+    for (i = 0; i < pages; i++) lift_gtt[k * LIFT_SLOT_PAGES + i] = (base + (unsigned long)i * 4096) | 1;
     (void)lift_gtt[k * LIFT_SLOT_PAGES + pages - 1];
     wr(GFX_FLSH_CNTL, 1);
     (void)rd(GFX_FLSH_CNTL);
-    lift_mapped[k] = v->phys;
+    lift_mapped[k] = v->phys & ~4095ul;
   }
   wr(PLANE_STRIDE(pipe) + d, (unsigned)v->pitch / 64);
   wr(PLANE_POS(pipe) + d, (unsigned)y << 16 | (unsigned)x);
@@ -741,10 +749,12 @@ static void lift_plane(int k, const struct vl_window * v)
   wr(PLANE_KEYVAL(pipe) + d, 0);
   wr(PLANE_KEYMSK(pipe) + d, a < 255 ? 0x80000000u : 0);
   wr(PLANE_KEYMAX(pipe) + d, a << 24);
-  if (lift_alpha_ctl)                              /* (straight alpha, the hardware premultiplying) */
-    wr(PLANE_CTL(pipe) + d, (svl[0].ctl & ~0x30u) | 3u << 4);
+  /* (straight alpha, the hardware premultiplying; opaque, a program's own
+     pixels: their alpha byte not read) */
+  if (lift_alpha_ctl)
+    wr(PLANE_CTL(pipe) + d, (svl[0].ctl & ~0x30u) | (v->opaque ? 0u : 3u << 4));
   else {
-    wr(PLANE_COLOR_CTL(pipe) + d, (svl[0].color & ~0x30u) | 3u << 4);
+    wr(PLANE_COLOR_CTL(pipe) + d, (svl[0].color & ~0x30u) | (v->opaque ? 0u : 3u << 4));
     wr(PLANE_CTL(pipe) + d, svl[0].ctl);
   }
   wr(PLANE_SURF(pipe) + d, slot_gtt);
@@ -844,8 +854,8 @@ static int vid_lift(const struct vl_window * ws, int n)
   take = n < lift_planes ? n : lift_planes;
   /* (each buffer within a slot, its pages whole; its rows 64-byte units) */
   for (k = n - take; k < n; k++)
-    if ((ws[k].phys & 4095) || (ws[k].pitch & 63) ||
-        (unsigned long)ws[k].pitch * (unsigned long)ws[k].h > (unsigned long)LIFT_SLOT_PAGES * 4096) take = n - 1 - k;
+    if ((ws[k].pitch & 63) ||
+        (ws[k].phys & 4095) + (unsigned long)ws[k].pitch * (unsigned long)ws[k].h > (unsigned long)LIFT_SLOT_PAGES * 4096) take = n - 1 - k;
   if (take == 0) { lift_off(n ? "windows not fit" : "none to lift"); return 0; }
   if (take == lift_n_was && !memcmp(lift_was, &ws[n - take], (size_t)take * sizeof ws[0])) return take;
   if (!lift_on) {
@@ -859,11 +869,12 @@ static int vid_lift(const struct vl_window * ws, int n)
 
 static void vid_release(void) { lift_off("the session's end"); vid_off("the session's end"); igfx_flip_hold(1); }
 
+static int vid_lift_room(void) { return lift_ok && !lift_failed && !vid_on ? lift_planes : 0; }
 static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release, NULL,
-                                       0, NULL, NULL, vid_lift };
+                                       0, NULL, NULL, vid_lift, 0, 0, NULL, 0, vid_lift_room };
 /* (Skylake's class: windows lifted, no video layers yet: mynos-ea1p) */
 static const struct vl_ops lift_ops = { "Intel's planes (Skylake's class)", VL_NV12, NULL, NULL, vid_release, NULL,
-                                        0, NULL, NULL, vid_lift };
+                                        0, NULL, NULL, vid_lift, 0, 0, NULL, 0, vid_lift_room };
 
 /* the windows' slots (LIFT_PLANES x 8 MB of the GTT, 256 KB aligned)
    below entry top; off until the owner has seen them on the machine:
@@ -1353,8 +1364,9 @@ static int g7l_lift(const struct vl_window * ws, int n)
 
 static void g7v_release(void) { g7l_off("the session's end"); g7v_off("the session's end"); }
 
+static int g7l_room(void) { return g7l_ok && !g7l_failed && !g7v_on ? 1 : 0; }
 static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer, g7v_commit, g7v_release, NULL, G7_KEY,
-                                       NULL, NULL, g7l_lift, 1 };
+                                       NULL, NULL, g7l_lift, 1, 0, NULL, 0, g7l_room };
 
 /* whether this engine's sprite can show video layers: then vl_use */
 static void g7v_init(int w, int h)

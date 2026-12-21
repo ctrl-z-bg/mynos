@@ -55,6 +55,12 @@ int vl_has_lift(void) { return in_use && in_use->lift; }
 
 int vl_lift_opaque(void) { return in_use && in_use->lift_opaque; }
 
+int vl_lift_room(void)
+{
+  if (!in_use || !in_use->lift) return 0;
+  return in_use->lift_room ? in_use->lift_room() : 3;
+}
+
 int vl_lift(const struct vl_window * ws, int n)
 {
   return in_use && in_use->lift ? in_use->lift(ws, n) : 0;
