@@ -103,6 +103,7 @@ type _ request =
   | How : int -> (string * string * string) list request
   | How_all : int -> ((int * string) * (string * string * string) list) list request
   | Backend : ((string * string list) * string list) request
+  | Output : ((int * int) * (string * (int * int) * int)) request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -347,6 +348,13 @@ val how_all : viewer -> (int * string * how list) list
 val backend : ?display:t -> unit -> string * string list * string list
 (** The display's backend: its name, what it does in hardware, the
     switches in /home/user that change it. *)
+
+type output = { driven : (int * int) option; name : string; own : (int * int) option; hz : int }
+val output : ?display:t -> unit -> output
+(** The screen: the mode it is driven at, and its own (from its EDID:
+    its name, size and refresh rate in Hz); None where not known. A
+    screen driven at another mode than its own shows a scaled picture
+    (mynos-1fj6). *)
 
 val own_pointer : viewer -> string list
 (** The viewer draws the pointer itself (a VNC client's cursor): its

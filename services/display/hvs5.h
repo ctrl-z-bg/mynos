@@ -24,4 +24,8 @@
    in use (vl_use). Else < 0, said in the log. */
 int hvs5_init(unsigned long fb_phys, int w, int h);
 
+/* 0 and the size of the mode HDMI is driven at (the HVS channel feeding
+   it), before or during a session (mynos-1fj6); -1 where there is none */
+int hvs5_output(int * w, int * h);
+
 #endif

@@ -335,6 +335,16 @@ let () =
           each said how it is shown (and why, where displayd composes) *)
        (let name, _, _ = Display.backend ~display:d () in
         check (Printf.sprintf "backend: named (%s)" name) (name <> ""));
+       (* output (mynos-1fj6): answered; a mode said is a size, the
+          screen's own with its refresh *)
+       (match Display.output ~display:d () with
+        | o ->
+          let ok = function None -> true | Some (w, h) -> w > 0 && h > 0 in
+          check (Printf.sprintf "output: answered (driven %s, own %s at %d Hz)"
+                   (match o.Display.driven with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?")
+                   (match o.own with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?") o.hz)
+            (ok o.driven && ok o.own && (o.own = None || o.hz >= 0))
+        | exception e -> check ("output: answered: " ^ Printexc.to_string e) false);
        (match Display.how lw with
         | (h : Display.how) :: ls ->
           check "how: the window first, how it is shown" (h.what = "window" && h.how <> "");

@@ -537,6 +537,44 @@ by 1.pool.ntp.org, 312 s ago: the clock was 4860.217 s behind, and was set
 
 ---
 
+### DISPLAYINFO
+
+**Purpose** Says how the display shows things: its backend, the screen's
+modes, and each window.
+
+**Syntax** `displayinfo [mode]`
+
+**Type** Program (`/bin/displayinfo.byte`).
+
+**Description** `displayinfo` names the display's backend and what it
+does in hardware (video layers, windows as the controller's elements,
+planes...), the switches in `/home/user` that change it, then the screen:
+the mode it is driven at and its own (from its EDID: its size, refresh and
+name). A screen driven at another mode than its own shows a scaled, perhaps
+distorted, picture. Then each window on the screen, bottom to top, and its
+layers: shown by the display controller or composed by `displayd`, and why
+`displayd` composes it. While it reads, the top bar says SHARED.
+
+`displayinfo mode`, on a Raspberry Pi whose firmware drives the screen at
+another mode than its own (a TV mode on a small panel): writes the
+screen's own mode into the card's `config.txt` (the old one kept as
+`config.prev`), used from the next start.
+
+**Example**
+
+```
+mynos:/home/user$ displayinfo
+backend: the Pi 4's HVS
+  in hardware: video layers
+  ...
+screen: driven at 720x576; its own mode 1024x600 at 60 Hz (its EDID)
+  the picture is scaled to 720x576, perhaps distorted: displayinfo mode sets its own from the next start
+```
+
+**See also** GUI, SCREENSHOT.
+
+---
+
 ### ECHO
 
 **Purpose** Prints its arguments.
@@ -731,8 +769,11 @@ window, and waits until the session ends (the MyNOS menu's Exit); then it
 prints `gui: the graphical session ended`. `gui WxH` (`gui 1280x800`)
 starts it with the screen at that size and keeps the size in
 `/home/user/.display` for the next `gui`; `gui WxH once` does not keep it.
-`gui sizes` lists the usual sizes the video memory holds, and marks the
-one `gui` starts with. `gui stop` ends the session
+Without a size kept, the session takes the screen's own size where the
+display knows it (a Raspberry Pi's, a PC firmware's), else 1024x768; a
+size kept that is larger than the screen gives way to the screen's.
+`gui sizes` lists the usual sizes the video memory holds and the screen's
+own, and marks the one `gui` starts with. `gui stop` ends the session
 from any program. `gui check` compares the display server's description
 of its protocol with the library's (for the tests).
 

@@ -212,6 +212,23 @@ static unsigned int hvs5_shown(unsigned int * n);
 static const struct vl_ops ops = { "the Pi 4's HVS", VL_I420, hvs5_layer, hvs5_commit, hvs5_release, hvs5_capture,
                                    0, hvs5_windows, hvs5_shown, NULL, 0, 1, hvs5_kernel_ok, 1 };
 
+int hvs5_output(int * w, int * h)
+{
+  unsigned int ctrl;
+  int c;
+  if ((mynos_piDevices() & (MYNOS_PI_PCIE | MYNOS_PI_RP1)) != MYNOS_PI_PCIE) return -1;
+  if (!hvs && !(hvs = mynos_mapPhysical(HVS_PHYS, HVS_PAGES))) return -1;
+  if (!(rd(R_DISPCTRL) & (1u << 31))) return -1;
+  c = (int)(rd(R_DISPEOLN) >> 30);
+  if (c == 3) c = (int)(rd(R_DISPDITHER) >> 30);
+  if (c == 3) return -1;
+  ctrl = rd(R_CTRL(c));
+  if (!(ctrl & (1u << 31))) return -1;
+  *w = (int)((ctrl >> 16) & 0x1fff);
+  *h = (int)(ctrl & 0x1fff);
+  return *w > 0 && *h > 0 ? 0 : -1;
+}
+
 int hvs5_init(unsigned long fb_phys, int w, int h)
 {
   unsigned int ctrl, list, at, el0, i;
@@ -803,5 +820,6 @@ static void hvs5_release(void)
 #else
 
 int hvs5_init(unsigned long fb_phys, int w, int h) { (void)fb_phys; (void)w; (void)h; return -1; }
+int hvs5_output(int * w, int * h) { (void)w; (void)h; return -1; }
 
 #endif

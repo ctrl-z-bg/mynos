@@ -2,7 +2,10 @@
 
      gui           start it, with a welcome window; back to the text
                    console when it ends (the MyNOS menu's Exit); at the
-                   size chosen last (/home/user/.display), or 1024x768
+                   size chosen last (/home/user/.display), or the
+                   screen's own (1024x768 where it is not known); a size
+                   chosen larger than the screen gives way to the
+                   screen's (mynos-1fj6)
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
@@ -53,13 +56,26 @@ let () =
        prerr_endline "gui: no display service (displayd: QEMU's standard VGA is needed)";
        exit 1
      | d ->
+       (* (a size saved larger than the screen as driven: shrunk by the
+          display, perhaps distorted; the screen's own size instead,
+          this time: mynos-1fj6) *)
+       let size = match size, args with
+         | Some (w, h), [] ->
+           (match (try (Display.output ~display:d ()).Display.driven with _ -> None) with
+            | Some (ow, oh) when w > ow || h > oh ->
+              Printf.eprintf "gui: %dx%d (the size chosen) is larger than the screen, %dx%d: \
+                              the screen's own size this time\n%!" w h ow oh;
+              None
+            | _ -> size)
+         | _ -> size in
        (match size with
-        | None | Some (1024, 768) -> start d
+        | None -> start d
+        | Some (1024, 768) when (try (Display.output ~display:d ()).Display.driven = None with _ -> true) -> start d
         | Some (w, h) ->
           (match Display.call d (Display.Start_at (w, h)) with
            | () -> ()
            | exception Ipc.Remote_error (_, m) ->
-             Printf.eprintf "gui: %dx%d: %s; 1024x768\n%!" w h m;
+             Printf.eprintf "gui: %dx%d: %s; the screen's own size, or 1024x768\n%!" w h m;
              start d));
        if keep then
          (try Out_channel.with_open_bin saved (fun oc ->

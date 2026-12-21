@@ -4093,6 +4093,92 @@ static void spawn_program(const char * path, const char * arg)
 static void * keys_thread(void * arg);
 
 /* a size the video memory holds, past the text-mode memory kept: 0 if so */
+/* ---- the screen's own mode and the one it is driven at (mynos-1fj6).
+   The owner's 1024x600 panel on the Pi 400 (2026-12-21) was driven by
+   the firmware in a TV mode, 720x576, and the session at 1200x768 shrunk
+   into it: squashed. The screen's EDID (its first detailed timing: its
+   own mode) asked of the firmware on a Pi 4 (displayd has the io
+   privilege, programs have not); a Pi 5's displayd drives HDMI from the
+   EDID itself (own_mode); a PC's firmware's mode is its panel's */
+static struct {
+  int asked, w, h, hz;                 /* 0 x 0: not known */
+  char name[14];
+} edid;
+
+static void edid_ask(void)
+{
+#ifdef __aarch64__
+  unsigned int b[40];
+  const unsigned char * e = (const unsigned char *)&b[7];
+  int i, k;
+  if (edid.asked) return;
+  edid.asked = 1;
+  if (!pifb || (mynos_piDevices() & (MYNOS_PI_PCIE | MYNOS_PI_RP1)) != MYNOS_PI_PCIE) return;
+  memset(b, 0, sizeof b);
+  b[0] = sizeof b;
+  b[2] = 0x00030020;                   /* GET_EDID_BLOCK */
+  b[3] = 136;
+  b[4] = 4;
+  b[5] = 0;                            /* block 0 */
+  if (mynos_piFirmware(b, sizeof b) != 0 || !(b[4] & 0x80000000u) || b[6] != 0 ||
+      b[7] != 0xFFFFFF00u || b[8] != 0x00FFFFFFu) {
+    mynos_log("displayd: the screen's EDID: the firmware has none\n");
+    return;
+  }
+  for (k = 0; k < 4; k++) {
+    const unsigned char * d = e + 54 + 18 * k;
+    unsigned int clk = (unsigned)(d[0] | d[1] << 8) * 10000u;    /* Hz */
+    if (clk && !edid.w) {              /* (the first: the screen's own mode) */
+      int hb = d[3] | (d[4] & 15) << 8, vb = d[6] | (d[7] & 15) << 8;
+      edid.w = d[2] | (d[4] >> 4) << 8;
+      edid.h = d[5] | (d[7] >> 4) << 8;
+      if (edid.w + hb > 0 && edid.h + vb > 0)
+        edid.hz = (int)(((double)clk / ((double)(edid.w + hb) * (edid.h + vb))) + 0.5);
+    } else if (!clk && d[3] == 0xFC) {                           /* its name */
+      for (i = 0; i < 13 && d[5 + i] != '\n' && d[5 + i]; i++) edid.name[i] = (char)d[5 + i];
+      while (i > 0 && edid.name[i - 1] == ' ') i--;
+      edid.name[i] = 0;
+    }
+  }
+  mynos_log("displayd: the screen's EDID: %s, its own mode %dx%d at %d Hz\n",
+            edid.name[0] ? edid.name : "no name", edid.w, edid.h, edid.hz);
+#endif
+}
+
+/* the mode the screen is driven at: 0, or -1 if not known */
+static int output_mode(int * w, int * h)
+{
+#ifdef __aarch64__
+  if (own_screen || pifb_late) {
+    if (!own_mode.clock) return -1;
+    *w = own_mode.w; *h = own_mode.h;
+    return 0;
+  }
+  if (pifb && hvs5_output(w, h) == 0) return 0;
+#endif
+  if (pifb && pifb_fixed) { *w = W; *h = H; return 0; }
+  return -1;
+}
+
+/* the screen's own mode: 0, or -1 if not known */
+static int screen_own(int * w, int * h, int * hz)
+{
+#ifdef __aarch64__
+  if (own_screen || pifb_late) {
+    if (!own_mode.clock) return -1;
+    *w = own_mode.w; *h = own_mode.h;
+    *hz = (int)((double)own_mode.clock /
+                ((double)(own_mode.w + own_mode.hfp + own_mode.hsync + own_mode.hbp) *
+                 (own_mode.h + own_mode.vfp + own_mode.vsync + own_mode.vbp)) + 0.5);
+    return 0;
+  }
+#endif
+  edid_ask();
+  if (!edid.w || !edid.h) return -1;
+  *w = edid.w; *h = edid.h; *hz = edid.hz;
+  return 0;
+}
+
 static const char * size_refused(int w, int h)
 {
   unsigned long rows;
@@ -5257,6 +5343,10 @@ static const wire_request_doc requests[] = {
   { 1, "backend", "U", "((name:S,can:L<S>),switches:L<S>)",
     "The display's backend: its name, what it does in hardware, and the switches in /home/user that "
     "change it." },
+  { 1, "output", "U", "(driven:(width:I,height:I),(name:S,own:(width:I,height:I),hz:I))",
+    "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
+    "in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, "
+    "perhaps distorted, picture." },
 };
 
 static void describe(int ch)
@@ -5447,27 +5537,39 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
-  case 7:                                          /* start */
+  case 7: {                                        /* start */
+    int ow, oh;
     END();
-    start_session(1024, 768);
+    /* (the screen's size as driven, where known and possible: not
+       shrunk or enlarged by the controller; mynos-1fj6) */
+    if (!active && output_mode(&ow, &oh) == 0 && !size_refused(ow, oh)) start_session(ow, oh);
+    else start_session(1024, 768);
     if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
     else if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
     else reply_unit(ch);
     break;
+  }
   case 14: {                                       /* sizes */
     static const int usual[][2] = {
       { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 },
       { 1280, 960 }, { 1280, 1024 }, { 1360, 768 }, { 1440, 900 }, { 1600, 900 },
       { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 },
       { 2560, 1600 }, { 3840, 2160 } };
-    int k, n = 0;
+    int k, n = 0, ow, oh, extra = 0;
     wire_writer o;
     END();
     for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
       if (!size_refused(usual[k][0], usual[k][1])) n++;
+    /* (the screen's as driven, if not one of them: mynos-1fj6) */
+    if (output_mode(&ow, &oh) == 0 && !size_refused(ow, oh)) {
+      extra = 1;
+      for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
+        if (usual[k][0] == ow && usual[k][1] == oh) extra = 0;
+    }
     wire_writer_init(&o);
     wire_reply_ok(&o);
-    wire_put_int(&o, n);
+    wire_put_int(&o, n + extra);
+    if (extra) { wire_put_int(&o, ow); wire_put_int(&o, oh); }
     for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
       if (!size_refused(usual[k][0], usual[k][1])) {
         wire_put_int(&o, usual[k][0]);
@@ -6533,6 +6635,20 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     send_reply(ch, &o);
     break;
   }
+  case 52: {                                       /* output (mynos-1fj6) */
+    int dw = 0, dh = 0, ow = 0, oh = 0, hz = 0;
+    wire_writer o;
+    END();
+    if (output_mode(&dw, &dh) < 0) dw = dh = 0;
+    if (screen_own(&ow, &oh, &hz) < 0) ow = oh = hz = 0;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, dw); wire_put_int(&o, dh);
+    wire_put_cstring(&o, edid.name);
+    wire_put_int(&o, ow); wire_put_int(&o, oh); wire_put_int(&o, hz);
+    send_reply(ch, &o);
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -6593,6 +6709,12 @@ int main(void)
     return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
   nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
+  if (pifb) {                   /* (the screen's own mode, said if it is driven at another: mynos-1fj6) */
+    int dw, dh, ow, oh, hz;
+    if (output_mode(&dw, &dh) == 0 && screen_own(&ow, &oh, &hz) == 0 && (dw != ow || dh != oh))
+      mynos_log("displayd: the screen is driven at %dx%d, its own mode is %dx%d at %d Hz: its picture "
+                "scaled by it (displayinfo mode: its own from the next start)\n", dw, dh, ow, oh, hz);
+  }
   back = malloc(W * H * 4);
   if (!back) {
     mynos_log("displayd: no memory\n");
