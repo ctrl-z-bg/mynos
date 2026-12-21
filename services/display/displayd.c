@@ -3259,6 +3259,24 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (bat_open) draw_bat_panel();
   draw_pointer();
   }
+  {
+  /* (a PC's Intel screen in two buffers, igfx_flip: this frame into the
+     one not shown, with the rectangle of the frame before, which it
+     lacks; flipped to it at the next frame's start) */
+  static int fx0, fy0, fx1, fy1, fset;
+  int cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1, ffull = 0;
+  unsigned int * dst = fb, * ft = screen_dark ? NULL : igfx_flip_target(&ffull);
+  if (ft) {
+    dst = ft;
+    if (ffull || !fset) { cx0 = 0; cy0 = 0; cx1 = W; cy1 = H; }
+    else {
+      if (fx0 < cx0) cx0 = fx0;
+      if (fy0 < cy0) cy0 = fy0;
+      if (fx1 > cx1) cx1 = fx1;
+      if (fy1 > cy1) cy1 = fy1;
+    }
+    fx0 = x0; fy0 = y0; fx1 = x1; fy1 = y1; fset = 1;
+  }
   if (!screen_dark && pifb16 && fb == pifb_map) {
     for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
       unsigned short * d = (unsigned short *)fb + y * FBW + x0;
@@ -3268,29 +3286,34 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         *d++ = (unsigned short)((*p >> 8 & 0xF800) | (*p >> 5 & 0x07E0) | (*p >> 3 & 0x1F));
     }
   } else if (!screen_dark && alpha_screen()) {
-    for (y = y0; y < y1; y++) {             /* (a Pi's at 32 bits: ARGB, the alpha opaque;
+    for (y = cy0; y < cy1; y++) {           /* (a Pi's at 32 bits: ARGB, the alpha opaque;
                                                0 a transparent pixel, a Pi 5's screen
                                                black: mynos-lm9z.15; a PC's with video
                                                layers, its screen on an alpha plane) */
-      unsigned int * d = fb + y * FBW + x0;
-      const unsigned int * p = back + y * W + x0;
+      unsigned int * d = dst + y * FBW + cx0;
+      const unsigned int * p = back + y * W + cx0;
       int x;
       if (holes_live && vl_hole()) {     /* (a key colour: the layer over the screen shows
                                             there; a pixel of that colour otherwise nudged) */
         unsigned int key = vl_hole();
-        for (x = x0; x < x1; x++, p++) {
+        for (x = cx0; x < cx1; x++, p++) {
           unsigned int v = *p | 0xFF000000u;
           *d++ = *p == HOLE || *p == WHOLE ? key : v == key ? v ^ 1u : v;
         }
       } else if (holes_live)             /* (a layer's hole: alpha 0, the layer shows) */
-        for (x = x0; x < x1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
+        for (x = cx0; x < cx1; x++, p++) *d++ = *p == HOLE || *p == WHOLE ? 0 : *p | 0xFF000000u;
       else
-        for (x = x0; x < x1; x++) *d++ = *p++ | 0xFF000000u;
+        for (x = cx0; x < cx1; x++) *d++ = *p++ | 0xFF000000u;
     }
   } else if (!screen_dark) {
-    for (y = y0; y < y1; y++)
-      memcpy(fb + y * FBW + x0, back + y * W + x0, (x1 - x0) * 4);
+    for (y = cy0; y < cy1; y++)
+      memcpy(dst + y * FBW + cx0, back + y * W + cx0, (cx1 - cx0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
+  }
+  if (ft) {                              /* (written back from the caches, then flipped) */
+    for (y = cy0; y < cy1; y++) dcache_clean(dst + y * FBW + cx0, (size_t)(cx1 - cx0) * 4);
+    igfx_flip_commit();
+  }
   }
   viewers_damage(x0, y0, x1, y1);
   video_sync();
@@ -3312,6 +3335,7 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (on) igfx_cursor_hide();
+  igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
     size_t i;
     for (i = 0; i < (size_t)FBW * H; i++) fb[i] = 0xFF000000u;
@@ -3852,6 +3876,7 @@ static void start_session(int w, int h)
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
+    if (!pifb16) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {

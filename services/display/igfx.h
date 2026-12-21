@@ -23,4 +23,23 @@ int igfx_cursor_live(void);
    (none to drive) */
 int igfx_backlight(int step);
 
+/* the screen in two buffers, flipped at the frame's start (tear-free,
+   paced: mynos-gx3x's PCs, as the Pis' lists): with /home/user/igfxflip,
+   on a linear screen of fbw pixels a row, h rows, its pixels at fb: 0,
+   else -1 (displayd writes fb as before) */
+int igfx_flip_init(unsigned int * fb, int fbw, int h);
+
+/* the buffer to write this frame into (not on the screen; the one before
+   taken by the display, waited for: at most a frame), *full set if it
+   needs the whole screen (else the rectangles of this frame and the one
+   before); NULL: not flipping now (write fb) */
+unsigned int * igfx_flip_target(int * full);
+
+/* that buffer shown from the next frame */
+void igfx_flip_commit(void);
+
+/* on: the firmware's buffer the screen again, flipping held (the screen
+   dark, a video, the session's end); off: flipping again */
+void igfx_flip_hold(int on);
+
 #endif

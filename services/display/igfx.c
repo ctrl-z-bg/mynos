@@ -527,15 +527,18 @@ static void vid_off(const char * why)
   memset(slot, 0, sizeof slot);
   for (k = 0; k < VID_SLOTS; k++) slot[k].gtt = (vid_gtt_first + (unsigned)k * VID_SLOT_PAGES) * 4096u;
   vid_on = 0;
+  igfx_flip_hold(0);                               /* (the screen's two buffers again) */
   vid_cur_surf = 0;
   say("video: off (%s): the planes as the firmware left them\n", why);
 }
 
 /* the switch: the desktop to plane 2 (alpha per pixel), the video on plane
    1; checked two frames later. 0, or -1 (undone) */
+static void igfx_flip_hold_v(void);
 static int vid_try(int mode, unsigned int y)
 {
   unsigned int live1, live2, iir;
+  igfx_flip_hold_v();                              /* (plane 1 the video's: the firmware's buffer the screen) */
   vid_read_plane(0, &sv1);
   vid_read_plane(0x100, &sv2);
   sv_bottom = rd(BOTTOM_COLOR(pipe));
@@ -681,6 +684,13 @@ static void vid_commit(void)
    video's slots. Checked at the first lift as the video is (live
    surfaces, no underrun nor fault), else undone, and no more this
    session. */
+/* (the screen's two buffers: below, with igfx_flip_init) */
+#define FLIP_PAGES 4096                            /* 16 MB: up to 2560 x 1600 */
+static int flip_ok, flip_pending, flip_cur, flip_held, flip_full;
+static unsigned int flip_surf[2], flip_gtt_first, flip_bytes;
+static unsigned int * flip_map[2];
+static volatile unsigned long * flip_gtt;
+
 #define LIFT_PLANES     3                          /* at most: Gemini Lake's */
 #define LIFT_SLOT_PAGES 2048
 #define PL(n)           ((n) * 0x100)              /* plane n + 1's registers from plane 1's */
@@ -753,6 +763,7 @@ static void lift_off(const char * why)
     wr(PLANE_CTL(pipe) + PL(k), svl[k].ctl);
     wr(PLANE_SURF(pipe) + PL(k), svl[k].surf);
   }
+  if (flip_ok) svl[0].surf = flip_surf[flip_cur];  /* (the screen's buffer as now: flipped since) */
   vid_write_plane(0, &svl[0]);
   next_frame();
   next_frame();
@@ -846,7 +857,7 @@ static int vid_lift(const struct vl_window * ws, int n)
   return take;
 }
 
-static void vid_release(void) { lift_off("the session's end"); vid_off("the session's end"); }
+static void vid_release(void) { lift_off("the session's end"); vid_off("the session's end"); igfx_flip_hold(1); }
 
 static const struct vl_ops vid_ops = { "Intel's planes (Gemini Lake)", VL_NV12, vid_layer, vid_commit, vid_release, NULL,
                                        0, NULL, NULL, vid_lift };
@@ -873,6 +884,108 @@ static void lift_init(unsigned int top)
   say("windows: planes 2 to %d for the topmost windows, the GTT's entries %u-%u\n",
       lift_planes + 1, lift_gtt_first, lift_gtt_first + LIFT_PLANES * LIFT_SLOT_PAGES - 1);
 }
+
+/* ---- the screen in two buffers (tear-free, paced to the display) ----
+
+   displayd composes into its own copy, then copies what changed into the
+   screen the display scans: a copy across the scan line tears, and a
+   program is answered before its frame is on the screen. With
+   /home/user/igfxflip: a second buffer (contiguous memory, mapped in the
+   GTT below the windows' and the video's slots, the firmware's stride),
+   the copy into the one not shown, plane 1's surface flipped to it (taken
+   at the next frame's start); before the next copy the flip waited for
+   (PLANE_SURFLIVE: at most a frame), which paces displayd, and so its
+   programs, to the display. Each buffer is a frame behind the other:
+   this frame's rectangle and the one before are copied. Held (the
+   firmware's buffer shown) while the screen is dark, a video shows
+   (plane 1 is its) or the session ends. Not yet seen on a machine. */
+
+static void flip_wait(void)
+{
+  int i;
+  for (i = 0; flip_pending && i < 25; i++) {
+    if ((rd(PLANE_SURFLIVE(pipe)) & ~0xFFFu) == flip_surf[flip_cur]) flip_pending = 0;
+    else mynos_sleep(1000);
+  }
+  flip_pending = 0;
+}
+
+int igfx_flip_init(unsigned int * fb, int fbw, int h)
+{
+  struct stat st;
+  unsigned long phys;
+  unsigned int pages, k;
+  void * b;
+  if (pipe < 0 || g7 || stat("/home/user/igfxflip", &st) != 0) return -1;
+  if (flip_ok) {                                   /* (a new session: from the firmware's again) */
+    flip_cur = 0; flip_pending = 0; flip_held = 0; flip_full = 1;
+    return 0;
+  }
+  if (rd(PLANE_CTL(pipe)) & (7u << 10)) { say("flip: the screen is tiled: one buffer\n"); return -1; }
+  if (rd(FBC_CTL) & 0x80000000u) { say("flip: frame buffer compression on: one buffer\n"); return -1; }
+  if (rd(EDP_PSR_CTL) & 0x80000000u) { say("flip: panel self refresh on: one buffer\n"); return -1; }
+  if ((rd(PLANE_STRIDE(pipe)) & 0x3FF) * 64u != (unsigned)fbw * 4) { say("flip: the plane's stride is not the framebuffer's: one buffer\n"); return -1; }
+  flip_bytes = (unsigned)fbw * (unsigned)h * 4;
+  pages = (flip_bytes + 4095) / 4096;
+  if (pages > FLIP_PAGES) { say("flip: a screen of %u pages: one buffer\n", pages); return -1; }
+  /* (below the lowest the video's and the windows' slots may take) */
+  flip_gtt_first = (gtt_entries - 512 - VID_SLOTS * VID_SLOT_PAGES - LIFT_PLANES * LIFT_SLOT_PAGES - FLIP_PAGES - 64) & ~63u;
+  if (!(flip_gtt = mynos_mapPhysical(gtt_base + (unsigned long)flip_gtt_first * 8, FLIP_PAGES * 8 / 4096))) {
+    say("flip: the GTT's entries not mapped: one buffer\n"); return -1;
+  }
+  if (!(b = mynos_dmaAlloc((int)pages, &phys))) { say("flip: no memory for a second buffer: one buffer\n"); return -1; }
+  memcpy(b, fb, flip_bytes);
+  for (k = 0; k < pages; k++) flip_gtt[k] = (phys + (unsigned long)k * 4096) | 1;
+  (void)flip_gtt[pages - 1];
+  wr(GFX_FLSH_CNTL, 1);
+  (void)rd(GFX_FLSH_CNTL);
+  flip_surf[0] = rd(PLANE_SURF(pipe)) & ~0xFFFu;
+  flip_surf[1] = flip_gtt_first * 4096u;
+  flip_map[0] = fb; flip_map[1] = b;
+  flip_cur = 0; flip_full = 1; flip_ok = 1;
+  say("flip: the screen in two buffers (the firmware's at %08x, the second at %08x, the GTT's entries from %u)\n",
+      flip_surf[0], flip_surf[1], flip_gtt_first);
+  return 0;
+}
+
+unsigned int * igfx_flip_target(int * full)
+{
+  *full = 0;
+  if (!flip_ok || flip_held || vid_on) return 0;
+  flip_wait();
+  *full = flip_full;
+  flip_full = 0;
+  return flip_map[flip_cur ^ 1];
+}
+
+void igfx_flip_commit(void)
+{
+  if (!flip_ok || flip_held || vid_on) return;
+  flip_cur ^= 1;
+  wr(PLANE_SURF(pipe), flip_surf[flip_cur]);
+  flip_pending = 1;
+}
+
+void igfx_flip_hold(int on)
+{
+  if (!flip_ok) return;
+  if (on && !flip_held) {
+    flip_wait();
+    if (flip_cur) {                                /* (the firmware's the screen again, as the second) */
+      memcpy(flip_map[0], flip_map[1], flip_bytes);
+      flip_cur = 0;
+      wr(PLANE_SURF(pipe), flip_surf[0]);
+      flip_pending = 1;
+      flip_wait();
+    }
+    flip_held = 1;
+  } else if (!on && flip_held) {
+    flip_held = 0;
+    flip_full = 1;                                 /* (the second behind: all of it) */
+  }
+}
+
+static void igfx_flip_hold_v(void) { igfx_flip_hold(1); }
 
 /* whether this engine can show video layers: then vl_use (the planes not
    touched until a video shows) */
@@ -1437,6 +1550,11 @@ int igfx_init(int w, int h)
 }
 
 #else   /* no Intel graphics but on a PC */
+
+int igfx_flip_init(unsigned int * fb, int fbw, int h) { (void)fb; (void)fbw; (void)h; return -1; }
+unsigned int * igfx_flip_target(int * full) { (void)full; return 0; }
+void igfx_flip_commit(void) { }
+void igfx_flip_hold(int on) { (void)on; }
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
 int igfx_cursor_live(void) { return 0; }
