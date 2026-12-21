@@ -108,15 +108,26 @@ let label d =
    started from its USB stick took the stick's, not the laptop's, once ata
    found disks on more places than the primary's master (the Aspire One,
    2026-12) *)
+let usb_here () = match Mynos.lookup "usb" with _ -> true | exception Mynos.Error _ -> false
+
+(* usbd there, or still starting (its process alive, its service not yet
+   registered): a USB drive may come *)
+let usb_may_come () =
+  usb_here () || (try List.exists (fun p -> p.Mynos.name = "usbd") (Mynos.processes ()) with _ -> false)
+
+(* (waited for only where a USB drive may still come: without usbd, a FAT
+   disk is taken at once, labelled or not: the tests' disks, a QEMU's) *)
 let rec device ?(any = false) tries =
   let named = connected_named () in
   match List.find_opt (fun (_, d) -> has_fat d && label d = "MYNOS") named with
   | Some (s, d) -> taken := s; d
   | None ->
-    if tries > 0 then (Mynos.sleep 0.1; device ~any (tries - 1))
-    else match (if any then List.find_opt (fun (_, d) -> has_fat d) named else None) with
-      | Some (s, d) -> taken := s; d
-      | None -> raise (Mynos.Error ("no disk", -1))
+    let fat = List.find_opt (fun (_, d) -> has_fat d) named in
+    match fat with
+    | Some (s, d) when any || not (usb_may_come ()) -> taken := s; d
+    | _ ->
+      if tries > 0 then (Mynos.sleep 0.1; device ~any (tries - 1))
+      else raise (Mynos.Error ("no disk", -1))
 
 (* no block service after 10 s, 30 s if there is USB (a drive's medium is
    found a few seconds after usbd starts, later for a card reader's slots):
@@ -124,7 +135,6 @@ let rec device ?(any = false) tries =
    init, which then does not start fatfs again five times (mynos-f2d) *)
 let dev =
   let found ?any tries = match device ?any tries with d -> Some d | exception Mynos.Error _ -> None in
-  let usb_here () = match Mynos.lookup "usb" with _ -> true | exception Mynos.Error _ -> false in
   match found 100 with
   | Some d -> d
   | None ->
