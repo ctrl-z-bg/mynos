@@ -4191,19 +4191,44 @@ let compose_layer (win : Display.window) l =
    its top left; a scroll then shows another part, nothing composed),
    shown with the part in view as the window's loop last sent it; under
    Gui.present_lock *)
+(* ARIADNE_VD_TIMES: the video domain's pictures timed, the window's
+   and the band's: waiting for the lock, composing, showing; logged every
+   100 (a measure, mynos-b9xa.9) *)
+let vd_times = Sys.getenv_opt "ARIADNE_VD_TIMES" <> None
+let vd_acc = Array.make 4 0.   (* (wait, compose, show, pictures) *)
+let vd_note what f =
+  if not vd_times then f ()
+  else begin
+    let t = Unix.gettimeofday () in
+    let r = f () in
+    let i = match what with `Wait -> 0 | `Compose -> 1 | `Show -> 2 in
+    vd_acc.(i) <- vd_acc.(i) +. (Unix.gettimeofday () -. t); r
+  end
+let vd_count way =
+  if vd_times then begin
+    vd_acc.(3) <- vd_acc.(3) +. 1.;
+    if vd_acc.(3) >= 100. then begin
+      Mynos.log (Printf.sprintf "ariadne: video domain (%s), 100 pictures: lock waited %.0f ms, composing %.0f ms, showing %.0f ms\n"
+                   way (vd_acc.(0) *. 1000.) (vd_acc.(1) *. 1000.) (vd_acc.(2) *. 1000.));
+      Array.fill vd_acc 0 4 0.
+    end
+  end
 let compose_bvideo v =
   let seq, slot = Media_element.shown v.bv_ring in
   let (px, py, pw, _) = v.bv_cur in
   if pw > 0 && seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
     let (_, _, bw, bh) = v.bv_box in
-    video_compose v.bv_layer.Display.layer_buffers.(0) 0 0 v.bv_lb v.bv_lwh v.bv_ring 0
-      (Media.vring_rows bw + slot * bh) bw bh;
+    vd_note `Compose (fun () ->
+        video_compose v.bv_layer.Display.layer_buffers.(0) 0 0 v.bv_lb v.bv_lwh v.bv_ring 0
+          (Media.vring_rows bw + slot * bh) bw bh);
+    vd_count "band";
     v.bv_seq <- seq;
     Atomic.incr video_shown_by_domain;
     (* (all of it told: displayd writes back what changed, the parts out
        of view too, which a scroll shows next) *)
-    (try Display.layer_show v.bv_layer 0 ~ox:px ~oy:py ~x:0 ~y:0 ~w:bw ~h:bh ()
-     with Ipc.Remote_error _ | Mynos.Error _ -> ())
+    vd_note `Show (fun () ->
+        try Display.layer_show v.bv_layer 0 ~ox:px ~oy:py ~x:0 ~y:0 ~w:bw ~h:bh ()
+        with Ipc.Remote_error _ | Mynos.Error _ -> ())
   end
 (* every video the last painting drew has its layers: the domain shows
    their pictures, a new one paints nothing in the window's loop *)
@@ -4223,21 +4248,26 @@ let start_video_domain () =
                (* (into what displayd shows: the window's pixels, or the
                   buffer of its own shown now, told under the lock, which
                   the frames' show takes too: mynos-b9xa.2) *)
-               Mutex.protect Gui.present_lock (fun () ->
+               vd_note `Wait (fun () -> Mutex.lock Gui.present_lock);
+               Fun.protect ~finally:(fun () -> Mutex.unlock Gui.present_lock) (fun () ->
                    List.iter (fun (x, y, w, h) ->
                        Atomic.incr video_shown_by_domain;
-                       try Gui.present_damage win ~x ~y ~w ~h with Ipc.Remote_error _ | Mynos.Error _ -> ())
-                     (List.filter_map (compose_layer win) fresh))
+                       vd_count "window";
+                       vd_note `Show (fun () ->
+                           try Gui.present_damage win ~x ~y ~w ~h with Ipc.Remote_error _ | Mynos.Error _ -> ()))
+                     (List.filter_map (fun l -> vd_note `Compose (fun () -> compose_layer win l)) fresh))
              end
            | None -> ());
           (* (the band's videos: in their layers) *)
           let fresh = List.filter (fun v -> let (_, _, pw, _) = v.bv_cur in
                                     pw > 0 && fst (Media_element.shown v.bv_ring) <> v.bv_seq) (Atomic.get bvideos) in
-          if fresh <> [] then
-            Mutex.protect Gui.present_lock (fun () ->
+          if fresh <> [] then begin
+            vd_note `Wait (fun () -> Mutex.lock Gui.present_lock);
+            Fun.protect ~finally:(fun () -> Mutex.unlock Gui.present_lock) (fun () ->
                 (* (those still the band's: one dropped meanwhile is gone) *)
                 let now = Atomic.get bvideos in
-                List.iter (fun v -> if List.memq v now then compose_bvideo v) fresh);
+                List.iter (fun v -> if List.memq v now then compose_bvideo v) fresh)
+          end;
           Mynos.sleep 0.004;
           loop () in
         try loop () with e -> Mynos.log (Printf.sprintf "ariadne: the video domain stopped: %s\n" (Printexc.to_string e))))
