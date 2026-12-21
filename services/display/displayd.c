@@ -1666,8 +1666,8 @@ static int eb_ready(struct window * w)
     w->eb_sig = 0;
   }
   if (sig != w->eb_sig) {
+    w->eb_sig = sig;                     /* (said before: eb_draw may come back here) */
     eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + ew, w->y - TITLE - 1 + eh, 1);
-    w->eb_sig = sig;
   }
   return 0;
 }
@@ -1883,9 +1883,13 @@ static void lift_sync(void)
   static int never, asked;
   int n = 0, i, k, took, ok, room, parts = 0;
   if (busy || never || !vl_has_lift()) return;
+  /* (busy all through: eb_ready and eb_draw below may come back here, a
+     lifted window drawn: the TravelMate 2026-12-21, displayd's stack
+     overflowed, lift_sync -> eb_ready -> eb_draw -> lift_sync ...) */
+  busy = 1;
   if (!asked) {                          /* (once: off here? then not asked again) */
     asked = 1;
-    if (vl_lift(NULL, 0) < 0) { never = 1; return; }
+    if (vl_lift(NULL, 0) < 0) { never = 1; busy = 0; return; }
   }
   ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
        !bat_open && resizing < 0 && igfx_cursor_live();
@@ -1968,7 +1972,6 @@ static void lift_sync(void)
     took = 0;
     lift_no_parts = 1;
   }
-  busy = 1;
   for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int now = 0, cnow = w == f;
