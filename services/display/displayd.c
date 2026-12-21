@@ -693,6 +693,7 @@ struct window {
   unsigned int * buf[2];
   unsigned long buf_phys[2];
   int buf_blk[2], nbuf, bufp, buf_shown;
+  int shows_n, shown_y0, shown_y1;      /* (its shows, the rows changed at the last: buf_clean) */
   /* the shown buffer the controller's element itself (no copy: celem),
      and a show's answer held until the controller shows it (show_ch, the
      commit show_seq; at the latest at show_until) */
@@ -2579,6 +2580,28 @@ static void dcache_clean(const void * p, size_t n)
 #else
   (void)p; (void)n;
 #endif
+}
+
+/* a window's buffer k shown, rows y to y + h changed: written back from
+   the caches, those rows and the last show's (two buffers: the one shown
+   now missed the last change too), all of it at a buffer's first shows.
+   All of it each time, 2.3 MB of Ariadne's on the Pi 400 at each of its
+   scroll frames (its scrollbar's rows shown with its band): the present
+   then reached the list late, mynos-b9xa.9, 2026-12-21 */
+static void buf_clean(struct window * w, int k, int y, int h)
+{
+  int y0 = y, y1 = y + h;
+  if (y0 < 0) y0 = 0;
+  if (y1 > w->h || h <= 0) { if (h <= 0) y0 = 0; y1 = w->h; }
+  if (w->shows_n < w->nbuf) { y0 = 0; y1 = w->h; }
+  else {
+    if (w->shown_y0 < y0) y0 = w->shown_y0;
+    if (w->shown_y1 > y1) y1 = w->shown_y1;
+  }
+  w->shows_n++;
+  if (h <= 0) { w->shown_y0 = 0; w->shown_y1 = w->h; }   /* (none said: all of it) */
+  else { w->shown_y0 = y < 0 ? 0 : y; w->shown_y1 = y + h > w->h ? w->h : y + h; }
+  if (y0 < y1) dcache_clean(w->buf[k] + (size_t)y0 * w->bufp, (size_t)(y1 - y0) * w->bufp * 4);
 }
 
 /* a layer let go: a show's answer held given, its buffers back to the pool */
@@ -6154,7 +6177,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       memset(w->buf[k], 0xFF, (size_t)bp * w->h * 4);
     }
-    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1;
+    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1; w->shows_n = 0;
     wire_writer_init(&o);
     wire_reply_ok(&o);
     wire_put_int(&o, 2);
@@ -6176,7 +6199,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        buffer the program's) */
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
     if (w->copy) copy_free(w);
-    if (vl_has_shown() || w->clifted) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    if (vl_has_shown() || w->clifted) buf_clean(w, k, y, dh);
     if (w->clifted && w->shown) {        /* (its content on a plane: that plane on this buffer, mynos-tpsh) */
       reply_unit(ch);
       video_sync();
@@ -6442,7 +6465,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (sk >= 0) {                       /* (the window's own: read where it is from now on) */
       w->pix = w->buf[sk]; w->ps = w->bufp; w->buf_shown = sk;
       if (w->copy) copy_free(w);
-      if (vl_has_shown() || w->clifted) dcache_clean(w->buf[sk], (size_t)w->bufp * w->h * 4);
+      if (vl_has_shown() || w->clifted) buf_clean(w, sk, sy, sh);
       if (!w->shown) {
         first = 1;
         w->shown = 1;
