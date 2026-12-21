@@ -42,7 +42,10 @@ type t = {
 
 exception Bad of string
 
-let u8 d o = Char.code (String.unsafe_get d o)
+(* (every read checked: a short or damaged font's offsets past its data
+   are Bad, not a read out of the string, which crashed the native
+   builds: mynos-n487) *)
+let u8 d o = if o < 0 || o >= String.length d then raise (Bad "past the font's data") else Char.code (String.unsafe_get d o)
 let u16 d o = (u8 d o lsl 8) lor u8 d (o + 1)
 let i16 d o = let v = u16 d o in if v >= 0x8000 then v - 0x10000 else v
 let u32 d o = (u16 d o lsl 16) lor u16 d (o + 2)
@@ -63,6 +66,7 @@ let read_cmap d off =
   match pick with
   | Some (_, _, o) when fmt (0, 0, o) = 12 ->
     let groups = u32 d (o + 12) in
+    if o + 16 + 12 * groups > String.length d then raise (Bad "its cmap's groups past its data");
     let g = Array.init groups (fun i ->
         let r = o + 16 + 12 * i in (u32 d r, u32 d (r + 4), u32 d (r + 8))) in
     (fun cp ->
@@ -125,10 +129,13 @@ let load data =
   let d = data in
   if String.length d < 12 then raise (Bad "too short");
   let n = u16 d 4 in
+  if String.length d < 12 + 16 * n then raise (Bad "its table directory past its data");
   let tables = Hashtbl.create 32 in
   for i = 0 to n - 1 do
     let r = 12 + 16 * i in
-    Hashtbl.replace tables (String.sub d r 4) (u32 d (r + 8), u32 d (r + 12))
+    let off = u32 d (r + 8) and len = u32 d (r + 12) in
+    (* (a table that starts past the data: as if missing) *)
+    if off < String.length d then Hashtbl.replace tables (String.sub d r 4) (off, len)
   done;
   let head, _ = table tables "head" and hhea, _ = table tables "hhea" and maxp, _ = table tables "maxp" in
   let cmap, _ = table tables "cmap" in
@@ -137,7 +144,7 @@ let load data =
     metrics = u16 d (hhea + 34); glyphs = u16 d (maxp + 4);
     cmap = read_cmap d cmap; kerning = read_kern d tables; ligatures = [||] }
 
-let glyph_index t cp = t.cmap cp
+let glyph_index t cp = try t.cmap cp with Bad _ -> 0
 
 (* a face from another reader's tables *)
 let of_remote ?(ligatures = [||]) ~upem ~ascent ~descent ~line_gap ~glyphs ~cmap ~kerning ~advance ~raster () =
@@ -168,9 +175,11 @@ let ligate t (gs : int array) =
 
 let advance t g =
   match t.remote with Some r -> r.r_advance g | None ->
-  let hmtx, _ = table t.tables "hmtx" in
-  let i = if g < t.metrics then g else t.metrics - 1 in
-  u16 t.data (hmtx + 4 * i)
+  try
+    let hmtx, _ = table t.tables "hmtx" in
+    let i = if g < t.metrics then g else t.metrics - 1 in
+    u16 t.data (hmtx + 4 * i)
+  with Bad _ -> 0
 
 let kern t a b = Option.value (Hashtbl.find_opt t.kerning ((a lsl 16) lor b)) ~default:0
 
@@ -308,7 +317,7 @@ let rasterize t g ~size =
   match t.remote with
   | Some r -> (try r.r_raster g size with _ -> empty)
   | None ->
-  let ctrs = contours t g in
+  let ctrs = try contours t g with Bad _ -> [] in
   if ctrs = [] then empty
   else begin
     let scale = float size /. float t.upem in
