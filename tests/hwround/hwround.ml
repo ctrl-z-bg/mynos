@@ -16,7 +16,8 @@
      again in a second session with the screen in two buffers, the switch
      taken away after;
    - what the display says it shows (displayinfo's: the backend, each
-     window and layer) at each stage.
+     window and layer) at each stage;
+   - the network's speed: a 9.5 MB file fetched twice, timed.
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
@@ -182,6 +183,28 @@ let install_ariadne () =
   in
   go 6
 
+(* the network's speed, as a program sees it: a package of 9.5 MB
+   (Ariadne 0.17's archive) fetched from the packages' server into /tmp,
+   timed; the Wi-Fi drivers' refinements measured by it (mynos-u03m) *)
+let speed_url =
+  "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/packages/ariadne-0.17-51eb84968426.tar"
+
+let speed () =
+  let up = try let c = Net.call (Net.connect ()) Net.Config in c.Net.address <> "" with _ -> false in
+  if not up then log "speed: no network: left out"
+  else begin
+    let f = "/tmp/round-speed.bin" in
+    let t0 = Mynos.uptime () in
+    let code = sh_run (Printf.sprintf "fetch -o %s %s" f speed_url) in
+    let dt = Mynos.uptime () -. t0 in
+    let size = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> -1 in
+    (try Sys.remove f with Sys_error _ -> ());
+    if code = 0 && size > 0 then
+      log "speed: %d bytes in %.1f s: %.2f MB/s (%.1f Mb/s)" size dt
+        (float size /. dt /. 1e6) (float size *. 8. /. dt /. 1e6)
+    else log "speed: the fetch failed (%d, %d bytes in %.1f s)" code size dt
+  end
+
 let ariadne_pid = ref None
 
 let ariadne stage =
@@ -336,6 +359,7 @@ let () =
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   install_ariadne ();
+  step "the network's speed" (fun () -> speed (); speed ());
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the dark" (fun () -> dark (); describe "after the dark");
