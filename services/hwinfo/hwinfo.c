@@ -442,18 +442,26 @@ static void disks(void)
   fclose(f);
 }
 
+/* log.txt written whole or not at all: into log.new, then renamed over
+   it (fatfs: the old one goes). Written in place, a power button pressed
+   while it was (every 10 s) left it cut at 16 KB: the TravelMate's and
+   the Aspire One's round of 2026-12-21 (mynos-eblt) */
 static void klog(void)
 {
-  FILE * f = out("log.txt");
+  FILE * f = out("log.new");
   static char buf[65536];
-  int n, total = mynos_klog(0, NULL, 0);
+  char from_path[256], to_path[256];
+  int n, total = mynos_klog(0, NULL, 0), ok = 1;
   unsigned int from = total > (int)sizeof buf ? total - sizeof buf : 0;
   if (!f) return;
   while ((n = mynos_klog(from, buf, sizeof buf)) > 0) {
-    fwrite(buf, 1, n, f);
+    if (fwrite(buf, 1, n, f) != (size_t)n) ok = 0;
     from += n;
   }
-  fclose(f);
+  if (fclose(f) != 0) ok = 0;
+  snprintf(from_path, sizeof from_path, "%s/log.new", dir);
+  snprintf(to_path, sizeof to_path, "%s/log.txt", dir);
+  if (ok) rename(from_path, to_path);
 }
 
 int main(int argc, char ** argv)

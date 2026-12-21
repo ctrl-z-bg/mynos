@@ -42,14 +42,21 @@ let sh_run line =
 
 (* ---- the screen, as a viewer with input sees it ---- *)
 
-let d = lazy (Display.connect ())
+(* the display service: connected when first needed, again after an
+   error (displayd not there yet, or restarted: the TravelMate's crashed) *)
+let dref = ref None
+let disp () =
+  match !dref with
+  | Some d -> d
+  | None -> let d = Display.connect () in dref := Some d; d
+let forget () = dref := None
 let viewer = ref None
 
 let rec session ?(tries = 120) () =
   match !viewer with
   | Some v -> v
   | None ->
-    let v = try Some (Display.screen_open ~display:(Lazy.force d) ~input:true ()) with _ -> None in
+    let v = try Some (Display.screen_open ~display:(disp ()) ~input:true ()) with _ -> forget (); None in
     (match v with
      | Some v when (try (Display.changes ~timeout:1. v).Display.active with _ -> false) ->
        viewer := Some v; v
@@ -110,7 +117,7 @@ let find colour =
 (* displayinfo's, into the log *)
 let describe stage =
   (try
-     let name, can, switches = Display.backend ~display:(Lazy.force d) () in
+     let name, can, switches = Display.backend ~display:(disp ()) () in
      log "[%s] backend: %s; in hardware: %s; switches: %s" stage name
        (if can = [] then "nothing" else String.concat ", " can)
        (if switches = [] then "none" else String.concat ", " switches)
@@ -145,7 +152,18 @@ let wait_for what ?(secs = 30.) f =
 
 let ariadne_bin = "/usr/local/bin/ariadne"
 
+(* an address from DHCP (netd's config), within a minute: Wi-Fi joins some
+   seconds after boot, and pkg run before it died in the console (the Y11) *)
+let network () =
+  let up () =
+    try
+      let c = Net.call (Net.connect ()) Net.Config in
+      c.Net.address <> "" && c.Net.address <> "0.0.0.0"
+    with _ -> false in
+  if wait_for "a network address" ~secs:60. up then log "the network: up"
+
 let install_ariadne () =
+  if not (exists ariadne_bin) then network ();
   let rec go k =
     if exists ariadne_bin then log "Ariadne: installed"
     else if k = 0 then log "Ariadne: not installed (no network?): its steps left out"
@@ -186,7 +204,7 @@ let colours = [| 0x1E7BC8; 0xC8501E; 0x2EA05A |]
 let own_windows stage =
   let w, h = size () in
   let ws = Array.mapi (fun i c ->
-      let win = Display.window ~display:(Lazy.force d) ~title:(Printf.sprintf "Round %c" (Char.chr (65 + i))) 300 180 in
+      let win = Display.window ~display:(disp ()) ~title:(Printf.sprintf "Round %c" (Char.chr (65 + i))) 300 180 in
       Gfx.fill win.Display.pixels 0 0 300 180 c;
       ignore (Gfx.text win.Display.pixels 10 10 (Printf.sprintf "window %c" (Char.chr (65 + i))) 0xFFFFFF);
       Display.damage win;
@@ -222,6 +240,11 @@ let own_windows stage =
    alone on the screen, as the tests run it (with gui's windows about,
    its checks of what is where failed) *)
 let viewer_test () =
+  (* displayd answers some seconds after boot (the Y11: viewer.byte, run
+     before it did, died at once: exit 2) *)
+  ignore (wait_for "the display service" ~secs:60.
+            (fun () -> try ignore (Display.backend ~display:(disp ()) ()); true
+              with _ -> forget (); false));
   if exists "/home/user/viewer.byte" then begin
     log "viewer.byte: started";
     let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/home/user/viewer.byte" |]) with
@@ -244,7 +267,7 @@ let video () =
 
 let dark () =
   log "the screen dark for 8 s";
-  (try Display.call (Lazy.force d) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
+  (try Display.call (disp ()) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
   Mynos.sleep 8.;
   let w, h = size () in
   pointer (w / 2) (h / 2) 0; pointer (w / 2 + 40) (h / 2 + 20) 0;     (* somebody there *)
@@ -261,7 +284,7 @@ let stage name =
 (* what only eyes see (no capture of Intel's output here): one question,
    one key, its answer in the log; then the power button *)
 let done_window () =
-  let win = Display.window ~display:(Lazy.force d) ~title:"The round" 600 170 in
+  let win = Display.window ~display:(disp ()) ~title:"The round" 600 170 in
   let say lines =
     Gfx.fill win.Display.pixels 0 0 600 170 0x1B3A57;
     List.iteri (fun i (bold, l) -> ignore (Gfx.text ~bold win.Display.pixels 20 (24 + 30 * i) l 0xFFFFFF)) lines;
@@ -286,32 +309,44 @@ let done_window () =
   let rec idle () = ignore (Display.next_event ~timeout:5. win); idle () in
   idle ()
 
+(* each step on its own: one that fails (displayd gone: the TravelMate's
+   crashed and init restarted it) is logged, the session started again,
+   and the round goes on *)
+let step name f =
+  try f () with e ->
+    log "%s: stopped: %s" name (Printexc.to_string e);
+    close_viewer ();
+    forget ();
+    Mynos.sleep 3.;
+    if not (try (Display.changes ~timeout:1. (session ~tries:4 ())).Display.active with _ -> false) then begin
+      log "the session again (gui)";
+      close_viewer ();
+      ignore (sh_spawn "gui")
+    end
+
 let () =
   log "started (hwround, mynos-eblt)";
-  (try viewer_test () with e -> log "viewer.byte: %s" (Printexc.to_string e));
+  step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   install_ariadne ();
-  (try
-     stage "first session";
-     video ();
-     dark ();
-     describe "after the dark";
-     let name, _, _ = Display.backend ~display:(Lazy.force d) () in
-     if contains name "Gemini" then begin
-       log "igfxflip: on, a second session";
-       Out_channel.with_open_bin "/home/user/igfxflip" (fun oc -> output_string oc "\n");
-       close_viewer ();
-       (try Display.call (Lazy.force d) Display.Stop with _ -> ());
-       Mynos.sleep 3.;
-       ignore (sh_spawn "gui");
-       stage "second session, igfxflip";
-       dark ();
-       describe "igfxflip, after the dark";
-       (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
-       log "igfxflip: taken away (the next boot without it)"
-     end
-   with e -> log "stopped: %s" (Printexc.to_string e));
+  step "the first session" (fun () -> stage "first session");
+  step "the video" video;
+  step "the dark" (fun () -> dark (); describe "after the dark");
+  let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
+    with _ -> false in
+  if gemini then begin
+    log "igfxflip: on, a second session";
+    Out_channel.with_open_bin "/home/user/igfxflip" (fun oc -> output_string oc "\n");
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step "the second session" (fun () -> stage "second session, igfxflip");
+    step "the dark, igfxflip" (fun () -> dark (); describe "igfxflip, after the dark");
+    (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
+    log "igfxflip: taken away (the next boot without it)"
+  end;
   log "done: the question, then the power button";
   close_viewer ();                  (* (the top bar no more REMOTE) *)
-  done_window ()
+  step "the question" done_window

@@ -1,0 +1,137 @@
+# escapetrial.zt: Knossos's escape on its own (the owner's, 2026-12-21: to
+# try it as the Duel Trial tries the duel). Set what the way in would have
+# left (the thread laid along the shortest way in or none, Hermes's idol on
+# his altar, a light: Hecate's torch or Ariadne's crown, the captives still
+# waiting, the lives, a new labyrinth or the same again), SPACE: the escape
+# from the Minotaur's chamber, the palace falling; its end, whichever, back
+# here, the same set. Knossos's own code (knossos/game.zt and the rest of
+# the folder), without its duel: the Chamber never reached (chamber_in),
+# the duel's flags stand-ins.
+#
+# scenario: trial
+# Each setting changed by its key (the thread off and on again, the idol,
+# the light twice: the crown, the captives once: 12, the lives once: 4),
+# then SPACE: the escape begun in his chamber, the thread laid from it
+# (came[] there), the crown's light, the idol's quicker feet.
+# frames: 520
+# input: 40:T 44: 48:T 52: 56:I 60: 64:L 68: 72:L 76: 80:C 84: 88:V 92: 120:SPACE 124:
+# expect scene: Escape
+# expect peek: g_escaping 1
+# expect peek: g_idol_set 1
+# expect peek: g_has_crown 1
+# expect peek: g_swift 4
+# expect peek: g_lives 4
+# expect peek: g_cap_home 1
+game "Escape Trial" for zx128 strings 0
+
+use "knossos"
+
+controls:
+    stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
+    button fire = key SPACE, key 0, joy 1 a
+    button k_thread = key t
+    button k_idol = key i
+    button k_light = key l
+    button k_caps = key c
+    button k_lives = key v
+    button k_new = key n
+
+# (the duel's, Knossos's duel/fight.zt: no duel here, its flags kept for
+# the code shared: Athena's teaching, the hero's sword)
+var counter: bool = false
+var duel_sword: bool = false
+
+# (the duel's shield ringing: the chime of something found is made from it)
+# (the Minotaur heard far off, Theseus struck, a stone landing: the duel's sounds, as Knossos plays them)
+sfx roar = tone volume [6, 8, 10, 12, 13, 14, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 15, 10, 14, 10, 15, 9, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0] period [910, 1183, 936, 1217, 922, 1199, 896, 1165, 906, 1178, 943, 1226, 954, 1240, 930, 1209, 920, 1196, 951, 1236, 983, 1278, 975, 1268, 952, 1238, 966, 1256, 1007, 1309, 1021, 1327, 1000, 1300, 994, 1292, 1028, 1336, 1063, 1382, 1057, 1374, 1037, 1348, 1054, 1370, 1097, 1426, 1114, 1448, 1095, 1424] bank auto
+sfx aargh = tone volume [10, 13, 15, 15, 14, 14, 13, 12, 11, 9, 7, 5, 1, 1] period [498, 506, 494, 466, 443, 447, 465, 498, 639, 539, 868, 1174, 726, 1000] bank auto
+sfx thud = tone volume [15, 13, 11, 9, 7, 5, 3, 1, 0] period [31, 31, 31, 31, 31, 31, 31, 31, 31] noise bank auto
+sfx clang = tone volume [15, 15, 14, 12, 10, 8, 7, 6, 5, 4, 3, 2, 2, 1, 0] period [560, 500, 220, 311, 222, 314, 224, 316, 225, 319, 227, 321, 229, 324, 231] bank auto
+
+# (reaching his chamber on the way in: never, the escape the whole game)
+proc chamber_in():
+    pass
+
+# (Knossos's text routine, txt_lines, a label in chamber_lines' assembly,
+# its other callers' assembly calling it by that label: kept here by naming
+# chamber_lines, never run; Knossos keeps it by its Chamber)
+proc keep_text():
+    asm:
+        ret
+        call p_chamber_lines
+
+var t_thread: bool = true                   # the thread laid along the shortest way in
+var t_idol: bool = false                    # Hermes's idol on his altar: quicker feet
+var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
+var t_caps: u8 = 13                         # the captives still waiting (the others home)
+var t_lives: u8 = 3
+var t_same: bool = false                    # the same labyrinth again (else a new one)
+
+# a yes or no at (28, r)
+proc yes_no(r: u8, b: bool):
+    if b: text 28, r, "YES"
+    else: text 28, r, " NO"
+
+# the settings as they are
+proc show():
+    yes_no(5, t_thread)
+    yes_no(7, t_idol)
+    if t_light == 0: text 22, 9, "    NONE"
+    elif t_light == 1: text 22, 9, "   TORCH"
+    else: text 22, 9, "   CROWN"
+    number 29, 11, t_caps digits 2
+    number 30, 13, t_lives digits 1
+    if t_same: text 25, 15, "  SAME"
+    else: text 25, 15, "   NEW"
+
+# the thread as the way in would have left it: each room of the shortest
+# way first entered by its door toward the entrance (came[]), the
+# entrance's by its south door
+proc thread_laid_in():
+    came[ENTRANCE] = 4
+    let r: u8 = ENTRANCE
+    while r != lair:
+        let w: u8 = way(r)
+        if w == 0: return
+        let q: u8 = beside(r, w)
+        came[q] = ((w - 1) ^ 1) + 1
+        r = q
+
+scene Title:
+    enter:
+        keep_text()
+        color white on black border black
+        cls
+        text 3, 1, "THE ESCAPE, AS FROM THE DUEL"
+        text 1, 5, "T  THE THREAD LAID"
+        text 1, 7, "I  HERMES'S IDOL SET"
+        text 1, 9, "L  A LIGHT"
+        text 1, 11, "C  CAPTIVES WAITING"
+        text 1, 13, "V  LIVES"
+        text 1, 15, "N  THE LABYRINTH"
+        text 9, 21, "SPACE: ESCAPE"
+        show()
+    update:
+        let c: bool = true
+        if pressed k_thread: t_thread = not t_thread
+        elif pressed k_idol: t_idol = not t_idol
+        elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
+        elif pressed k_caps: t_caps = 13 if t_caps == 0 else t_caps - 1
+        elif pressed k_lives: t_lives = 1 if t_lives == 9 else t_lives + 1
+        elif pressed k_new: t_same = not t_same
+        else: c = false
+        if c: show()
+        if pressed fire:
+            # (a new labyrinth, or the last one again: its seed)
+            maze_seed = base if t_same else 0
+            new_game()
+            lives = t_lives
+            idol_set = t_idol
+            has_torch = t_light == 1
+            has_crown = t_light == 2
+            # (the others home: the first of the thirteen)
+            let home: u8 = 13 - t_caps
+            cap_home = home
+            for k in 0 .. home: cap_freed = cap_freed | BIT16[k]
+            if t_thread: thread_laid_in()
+            go Escape

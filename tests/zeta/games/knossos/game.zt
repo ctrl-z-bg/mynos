@@ -1,0 +1,3681 @@
+# game.zt: Knossos (knossos.zt) shared with the Escape Trial (escapetrial.zt):
+# the labyrinth walked, its rooms, Theseus, the thread, the escape, the
+# endings (the owner's, 2026-12-21: the escape tried on its own, as the duel
+# is in the Duel Trial). Each game its own: its title, its cheats, the
+# duel's Chamber or none (chamber_in)
+
+
+const DUEL_LOG = false                      # (the duel's blows not logged here: the room's)
+const DUEL_ALONE = false                    # (the scrolls always set: the duel-alone code left out, bank 4 full)
+
+# the letters (mynos-4zav.11): angular capitals, as painted on the vases
+# (knossos/art/font.py), not the Spectrum's
+tiles greek = txt "knossos/font.txt" palette {'K': white}
+# the HUD's icons, 16 x 16, cut from the game's own pictures (the labrys,
+# Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
+# thread, the lives
+tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16
+# the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
+# low, block low, strike high; 12 tiles each), past the font's (128-171)
+# and the icons' (172-183); the duel's vase after them (232-243)
+tiles scrolls = txt "knossos/scrolls.txt" palette {'Y': light_yellow} at 184
+const SC_TILE = 184                         # (their first: at 184)
+# a gate's map close-up (mynos-4zav.25: knossos/art/plan.py), its glyphs
+# over the scrolls' while it is shown (Play loads those again): on red,
+# the bands' wave; on cyan, three stones, the waves between rooms across
+# and down, the gate, the lever's horn (the plaster and the red sides:
+# their cells' colours only, PL_CYAN and PL_REDS)
+tiles plan_a = txt "knossos/plan_a.txt" palette {'.': light_red, 'C': cyan} block 16 at 184
+tiles plan_b = txt "knossos/plan_b.txt" palette {'.': cyan, 'K': black, 'R': light_red} block 16 at 188
+# (knossos/swordmap.txt, the owner's sword's bones for Poseidon's map: the
+# map's marks now one, mynos-4zav.73)
+const PL_BAND = 184
+const PL_STONE = 188
+const PL_H = 200
+const PL_V = 204
+const PL_GATE = 208
+const PL_HORN = 212
+const PL_CRANE = 216                        # (the dancing floor's, the dance its gate's lever: the owner's)
+const PL_CYAN = 0x6F                        # (bright: cyan paper; red paper)
+const PL_REDS = 0x57
+font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
+
+# the labyrinth's music: eerie; the escape's: the palace falling, the clock
+# running; the quake's rumble (the audio bank, with the duel's sound); the
+# songs packed (ZX0: unpacked as each begins, mynos-4zav.28)
+song labyrinth_m = mml "knossos/sound/labyrinth.mml" packed bank auto
+song escape_m = mml "knossos/sound/escape.mml" packed bank auto
+song death_m = mml "knossos/sound/death.mml" packed bank auto     # the owner's cues (art/cues.py)
+song victory_m = mml "knossos/sound/victory.mml" packed bank auto
+song lament_m = mml "knossos/sound/lament.mml" packed bank auto     # the bones' close-up
+song mystery_m = mml "knossos/sound/mystery.mml" packed bank auto
+song beneath_m = mml "knossos/sound/beneath.mml" packed bank auto   # the drowned hall's (the owner's)   # the fresco's, the map's, Hermes's
+# a gate rising, somewhere (mynos-4zav.25): a rusty iron ratchet (the
+# owner's, 2026-12-15, mynos-4zav.53): uneven clicks of dark noise, each
+# with a dull iron ring at a pitch picked from a clashing set (about 300
+# to 390 Hz: no tune), its tone and noise mixed; its 20 steps three times
+sfx ratchet = tone volume [9, 3, 9, 1, 7, 1, 7, 2, 7, 1, 7, 2, 7, 3, 2, 3, 6, 1, 7, 1] period [349, 0, 298, 0, 298, 0, 349, 0, 287, 0, 287, 0, 313, 0, 298, 0, 371, 0, 287, 0] noise [31, 0, 25, 0, 26, 0, 25, 0, 22, 0, 23, 0, 23, 0, 22, 0, 20, 0, 20, 0] bank auto repeat 3
+# his scream (a pit, the spikes: mynos-4zav.32; a Wilhelm scream, the
+# owner's of 2026-12-15, for a shriek, a catcall's whistle): up to 700 Hz
+# in three steps, held 11 wavering (5%, seven times a second), the break
+# (down to 430, back up to 610), held 10 falling to 520, then falling
+# away to 230 Hz with a rasp; a man's voice, no trill (37 steps, 0.74 s)
+sfx scream = tone volume [9, 13, 15, 15, 15, 14, 15, 15, 14, 15, 14, 15, 14, 14, 12, 11, 13, 15, 15, 15, 14, 15, 14, 14, 14, 13, 14, 13, 13, 12, 11, 10, 8, 6, 4, 2, 1] period [320, 213, 160, 160, 155, 154, 159, 167, 173, 173, 167, 162, 161, 166, 233, 259, 219, 186, 183, 186, 182, 183, 191, 203, 212, 213, 208, 204, 205, 222, 240, 262, 288, 320, 431, 697, 574] bank auto
+# something found (a labrys, a scroll, Hermes's idol): the ring of the
+# parry's clang, its knock left out (the owner's, 2026-12-15, mynos-4zav.53):
+# no bytes of its own
+sfx chime = clang from 3
+# the dancing floor's notes (mynos-4zav.68): a step danced right, each a
+# step higher (E, G, A; the fourth the whole phrase, E G A B), a wrong one
+# two notes rubbing
+sfx note_a = tone volume [13, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1] period [168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168] bank auto
+sfx note_b = tone volume [13, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1] period [141, 141, 141, 141, 141, 141, 141, 141, 141, 141, 141, 141, 141, 141, 141] bank auto
+sfx note_c = tone volume [13, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1] period [126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126, 126] bank auto
+sfx danced = tone volume [13, 13, 12, 13, 13, 12, 13, 13, 12, 14, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1] period [168, 168, 168, 141, 141, 141, 126, 126, 126, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112, 112] bank auto
+sfx discord = tone volume [12, 12, 11, 11, 10, 10, 9, 9, 8, 7, 6, 5, 4, 3, 2, 1] period [300, 318, 300, 318, 300, 318, 300, 318, 300, 318, 300, 318, 300, 318, 300, 318] bank auto
+# the palace's rumble (the escape: its shaking, a stone falling; the
+# owner's, 2026-12-15, mynos-4zav.53, for dark noise, a sack falling):
+# rolling, uneven swells of dark noise chopped by a tone about 38 Hz
+# (tone and noise mixed), its 16 steps twice; a stone's landing the
+# duel's thud
+sfx rumble = tone volume [6, 10, 13, 11, 8, 10, 13, 14, 11, 9, 12, 10, 7, 5, 3, 1] period [3354, 2498, 2854, 2697, 2554, 3220, 3123, 2557, 3447, 2662, 3508, 2736, 2723, 2495, 2588, 2939] noise [31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31] bank auto repeat 2
+
+# (no cheats: the owner's, 2026-12-12; Esc is the emulator's, it quits)
+# (the controls: each game's, knossos.zt's, escapetrial.zt's)
+
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once flip dark top 12:
+    '#': ashlar
+    'f': slab
+    '^': spikes
+    'c': larnax
+    'k': column
+    'K': capital
+
+const SPIKES = 3                            # blocks.txt's third
+const W = 14                                # the hero's footprint, its height
+const H = 30
+# (the labyrinth, a new one each game: knossos/labyrinth.zt: N, ENTRANCE,
+# LABS; labyrinth(), lair, doors(r), way(r), furnish(r, put), lab_room)
+const BIT: rom u8[] = [1, 2, 4, 8, 16, 32, 64, 128]
+const ASHLAR = 1                            # blocks.txt's
+const SLAB = 2
+const RUBBLE = 7
+const COLUMN = 5                            # a column's foot, its capital
+const CAPITAL = 6
+const SHAFT = 11                            # a column's upper part (wider: Minoan)
+const GRASS = 12                            # outside: the courtyard's
+const TURN_NW = 13                          # the thread turning in a cell's middle, from north to west
+const MAZE = 14                             # the labyrinth of the coins, carved in a wall
+const HORNS = 15                            # the horns of consecration
+const OUTSIDE = 128                         # the courtyard before the palace: a room of its own
+const THREAD_X = 8                          # Ariadne's thread on a slab, along x, along y
+const THREAD_Y = 9
+const TURN_NE = 10                          # (north to east, south to west, south to east)
+const TURN_SW = 16
+const TURN_SE = 17
+# the thread's piece in a room's middle, between the doors a and b (1 west,
+# 2 east, 3 north, 4 south): MIDDLE[4 (a - 1) + b - 1]; one door, straight on
+const MIDDLE: rom u8[] = [8, 8, 13, 16, 8, 8, 10, 17, 13, 10, 9, 9, 16, 17, 9, 9] bank 4
+const SECONDS = 150                         # the escape's: the palace falls then
+
+var start_room: u8 = OUTSIDE                # the first room (a scenario's poke)
+var start_escape: u8 = 0                    # 1: the escape at once, from start_room's (a scenario's poke)
+var start_came: u8 = 0                      # the door start_room was first come in by, then (a scenario's poke)
+var room: u8 = 0
+var axes: u8 = 0
+var lives: u8 = 3
+var stars_t: u8 = 0                         # the stars' picture shown (knocked out)
+var dying: u8 = 0                           # a pit, the spikes: steps more he stands, frozen, his message out
+var ex: u8 = 50                             # where the hero came in
+var ey: u8 = 50
+# Ariadne's thread on its spool (mynos-4zav.18): a room's worth unwound
+# into each room Theseus first enters (the courtyard none); spent, the
+# rooms after it have none: the escape's thread ends there (lost, not dead).
+# Sized to the labyrinth: the rooms of the shortest way to the Minotaur
+# (the entrance's and his own counted), and ROAM more to explore (the
+# owner's: searching is slow, the rooms worth looking into)
+const ROAM = 20                             # (the owner's, 2026-12-19: 27 was slack, the thread now managed; art/coverage.py: an explorer short of thread in about 1 game in 5, a speedrunner never; 14 before the gates' levers, mynos-4zav.49)
+var spool: u8 = 26
+var next_call: u16 = 0                      # (ticks) the Minotaur's next call, heard in the labyrinth
+var ox: u8 = 50                             # where the hero was (Ariadne stops him)
+var oy: u8 = 50
+# Ariadne's thread: each room's door Theseus first came in by (1 west,
+# 2 east, 3 north, 4 south; 0 never there): the way he came, back
+var came: u8[129]
+var in_side: u8 = 0                         # the door Theseus came into this room by (enter_room's: a fall draws the room again)
+var escaping: bool
+var at_wall: bool = false                   # against the fresco or a sign (its close-up shown once till he steps back)
+var has_idol: bool = false                  # Hermes's idol found (in its jar)
+var has_crown: bool = false                 # Ariadne's crown found: it shines, the dark rooms' light two steps wider (the owner's)
+# the dark (the owner's, 2026-12-17): a room deep in the labyrinth lit only
+# about Theseus's middle, a disc of lr cells (the room drawn as ever; its
+# cells outside the disc black on black; a ring one cell wide about it a
+# chequer drawn over: zi_rect's redraws chequered again after), the
+# deeper the smaller (3 at the Minotaur's door); none in the first rooms,
+# nor with Ariadne's crown, nor in the escape (the roof coming apart lets
+# the light in); the screen's corners (the HUD's, the scrolls', the
+# message's) never: the room's only
+var lr: u8 = 0                              # the disc's radius, cells (0: all lit)
+var lcx: u8 = 255                           # the light's middle, its cell (255: none yet)
+var lcy: u8 = 0
+var lnx: u8 = 0                             # (its new middle: after lcx, lcy)
+var lny: u8 = 0
+
+var idol_set: bool = false                  # set on his altar: the escape quicker
+var swift: u8 = 3                           # Theseus's units a frame (4 in the escape, the idol set; 2 and 3 before the owner's quicker Theseus, 2026-12-16)
+var at_bones: bool = false                  # on a hero's bones (their close-up shown once till he steps off)
+var cap: u8 = 255                           # the captive of the room Theseus is in (255 none)
+var at_cap: bool = false                    # by them (their close-up shown once till he steps away)
+var cap_freed: u16 = 0                      # the captives gone home, a bit each
+var cap_m: u8 = 0                           # the words of a captive's close-up
+var seen_r: u8[16]                          # the rooms walked into, a bit each (the victory's count)
+var rooms_n: u8 = 0                         # (their count, the victory's: its own, the screen's numbers live)
+var cap_home: u8 = 0                        # the captives gone home: each fourth, a life (the owner's)
+var life_due: u8 = 0                        # Athena's words, back from the close-up: 1 a life given, 2 her teaching (counter)
+var dance_n: u8 = 0                         # the dancing floor's steps danced right so far (mynos-4zav.68)
+# the pool and the drowned hall under it (the owner's, 2026-12-17: Minos's
+# ring): in it, Theseus swims (SPACE held, he rises; let go, he sinks
+# slowly; on the floor he walks, slowly); its four sections (2 x 2, as
+# the pool), the first under the pool, its light on the floor, its top
+# the way out
+var diving: bool = false
+var sec: u8 = 0                             # the section he is in
+var hjump: u8 = 8                           # his jump (on land 8: 16 units up), a stroke (3)
+var hfall: u8 = 3                           # his fall a loop (on land 3), his sinking (1)
+const WATER = 0x01                          # the hall's colours: blue on black (the labyrinth's yellow, blue)
+const POOLC = 0x0E                          # the pool's water in its room: the room's yellow on blue
+const TOPZ = 44                             # the hall's roof (he swims no higher; its walls 36 high); the first's surface
+var dance_on: u8 = 255                      # the tile he stands on (255: none)
+const SPOOL_MAID = 3                        # a maiden's spool left to Theseus: its rooms of thread (the owner's)
+const SPOOL_YOUTH = 2                       # a youth's (the crown's bearer: the crown, no thread)
+var back_x: u8 = 0                          # back from a close-up: where he stood (0: not)
+var back_y: u8 = 0
+var plan_k: u8 = 0                          # the gate whose sign's close-up is shown
+# a lever's place: out of the west wall, its cell 4; drawn at (17, 70,
+# 14), but placed 6 back along the line of sight (x, y and z each 6 less:
+# the same pixels): its depth (x + y of its box's middle) 83, behind
+# Theseus wherever he pulls it from (87 and more; at 17, 70 it was 95,
+# drawn over him: the owner's) and still before its wall's block (80)
+const LEV_X = 11
+const LEV_Y = 64
+const LEV_Z = 8
+var short: bool = false                     # the thread spent before his chamber
+var left: u8 = SECONDS                      # the escape's seconds left
+var last_t: u16 = 0
+var st_on: u8[2]                            # the stones falling (slots 6, 7)
+var st_x: u8[2]
+var st_y: u8[2]
+var st_z: u8[2]
+
+# Theseus: the walker moves his legs (seven each way: standing, a walk of
+# six, the next every 3 units he walks, his feet keeping to the ground);
+# each names his top half, one each way, composed over them as they are
+# placed (objects.txt: top theseus 23)
+# Struck by a stone he is knocked out for KO of the escape's seconds: he
+# stands dazed, stars over his head, the clock running on. (No RAM to
+# spare: ko the second it began, 0 none; the stars' picture in stars_t)
+const KO = 3
+const DYING = 140                           # steps he stands, fallen, his message out (some 2.8 s: the owner's, 40 too quick to read it)
+# (the objects: 0 and 2 the thread over a pit, 1 the labrys, 3 Ariadne, 4
+# Theseus, 5 his stars, 6 and 7 the stones: on a diagonal the lower drawn
+# first, under the higher). Slide 3: his side caught on a jamb or a
+# column by 3 units or less (of his 14), he sidesteps round it. A jump 16
+# units high (jump 8, 2 a frame), down at 3 a frame: some 14 frames in
+# the air, 42 units walked at 3 a frame (the owner's quicker Theseus,
+# 2026-12-16: it was 20 high and 2 a frame down, 40 units at 2), a pit or
+# the spikes 16; a larnax's top (12) still reached. The front walls keep him off their tops (bound)
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump hjump fall hfall swim diving speed swift slot 4 slide 3 bound wall bank 4:
+    ko: u8
+    update:
+        if dying != 0: return               # (fallen: still, till he is back)
+        if ko == 0:
+            if pressed fire:
+                if pull(): return
+                if seek(): return
+            if plan_key() != 0: return
+            act_()
+            return
+        if ko - left >= KO:
+            ko = 0
+            palace.hide(5)
+            return
+        let w: u8 = (ticks >> 3) & 1
+        if w != stars_t:
+            stars_t = w
+            palace.place(5, stars + w, wx, wy, wz + 44)
+
+    # knocked out: still, the stars shown
+    proc knock():
+        ko = left
+        stars_t = 2
+
+# whether Theseus's box at (x, y) is over a front wall (the east and
+# south ones: drawn one block high, to see into the room, they rise to
+# the ceiling as the back ones; on the floor their blocks keep him off
+# them, in the air this): the east one (but its doorway, if it has one:
+# the box within it), the south one. Not in the courtyard (its edges kept).
+# A doorway: its cell not the wall's ashlar (a slab; the escape's thread
+# on it too: a slab's test kept him from going out by an east or a south
+# door along the thread, found by a player of the game, mynos-4zav.55)
+proc wall(x: u8, y: u8) -> bool:
+    if room == OUTSIDE or diving: return false      # (in the water: its veils solid, the rest open)
+    if x > 96 - W and (y < 48 or y > 64 - W or palace.cell(6, 3, 0) == ASHLAR): return true
+    return y > 96 - W and (x < 48 or x > 64 - W or palace.cell(3, 6, 0) == ASHLAR)
+
+# a room entered (by its door side: 1 west, 2 east, 3 north, 4 south; 0
+# again): drawn, its labrys (if not taken), Theseus at (x, y); the first
+# time, the door remembered (the thread). The Minotaur's: the duel,
+# Theseus as strong as the axes he found. Escaping: the thread shown
+proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
+    # through a doorway: the last room's message gone (the owner's), kept
+    # back from a close-up or a fall (side 0)
+    if side != 0 and msg != 0:
+        msg = 0
+        msg_clear()
+    # (every room walked into, a bit each: the victory's count, the owner's)
+    asm:
+        ld a,{r}
+        cp {NR}
+        jr nc,.sx
+        ld c,a
+        rrca
+        rrca
+        rrca
+        and 15
+        ld hl,{&seen_r}
+        add a,l
+        ld l,a
+        jr nc,.s0
+        inc h
+        .s0:
+        ld a,c
+        and 7
+        ld b,a
+        ld a,1
+        inc b
+        .s1:
+        dec b
+        jr z,.s2
+        add a,a
+        jr .s1
+        .s2:
+        or (hl)
+        ld (hl),a
+        .sx:
+    let first: bool = not escaping and came[r] == 0
+    if not escaping and came[r] == 0 and (spool > 0 or r == OUTSIDE):
+        came[r] = side
+        if r != OUTSIDE:
+            spool -= 1
+            if spool == 0:
+                if r != lair: short = true
+                set_msg(M_SPENT)
+            elif spool == 3:
+                set_msg(M_SHORT)
+    if r == lair and not escaping:
+        in_side = 0                         # (the escape begins in his room: no door come in by)
+        hero.kill()
+        chamber_in()                        # (the game's: Knossos's duel; the Escape Trial's none)
+        return
+    let was: u8 = far()                     # (his distance from the room left)
+    room = r
+    ex = x
+    ey = y
+    if escaping:
+        st_on[0] = 0
+        st_on[1] = 0
+    palace.hide(0)                          # (the thread over a pit: thread_over)
+    palace.hide(2)
+    # (a fall, side 0: the door he came in by, kept: the thread's other half
+    # drawn again; mynos-4zav.63, the owner's: after a death on spikes the
+    # room had half its thread)
+    if side == 0: side = in_side
+    in_side = side
+    if r == OUTSIDE: courtyard()
+    else:
+        build(r)
+        if escaping: thread_laid(r, side)
+    dark_room(r)
+    palace.draw(255)
+    if r == pool_room: pool_water(POOLC)
+    hero.wx = x
+    hero.wy = y
+    ox = x
+    oy = y
+    hero.wz = 0
+    hero.up = 0
+    hero.shown = false
+    lab = 255
+    cap = 255
+    dance_n = 0
+    dance_on = 255
+    if r == OUTSIDE:
+        bones = false
+        palace.place(3, ariadne, AX, AY, 0)
+    else:
+        # its labrys, if not taken: on its larnax (furnish's, as built)
+        scr = 255
+        if not escaping:
+            for k in 0 .. LABS:
+                if lab_room[k] == r: lab = k         # (taken: its room 255, none)
+            for k in 0 .. 4:
+                if scroll_room[k] == r and scrolls_got & BIT[k] == 0: scr = k
+        if lab != 255: palace.place(1, labrys, 16 * top_x + 4, 16 * top_y + 4, 12 * top_z + 12)
+        if r == pool_room and ring_set: palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
+        if r == tab_room and not has_tablet: palace.place(3, tablet, SCX, SCX, 0)
+        # its scroll, if not found: in its middle
+        if scr != 255: palace.place(3, scroll, SCX, SCX, 0)
+        # its captive, if not gone home (mynos-4zav.67): standing there
+        # (no scroll in their rooms), in the escape too
+        for k in 0 .. CAPTIVES:
+            if cap_room[k] == r and cap_freed & BIT16[k] == 0: cap = k
+        if cap != 255:
+            if MAIDENS & BIT16[cap] != 0: palace.place(3, maiden, SCX, SCX, 0)
+            else: palace.place(3, youth, SCX, SCX, 0)
+        # its lever (not in the escape: slot 6 the stones')
+        palace.hide(6)
+        let lk: u8 = lever_in(r)
+        if lk != 255 and r != dance_room:
+            if pulled & BIT[lk] != 0: palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
+            else: palace.place(6, lever_up, LEV_X, LEV_Y, LEV_Z)
+        if escaping: thread_over(r, side)
+    # (the message chosen, then said once: a say a branch cost 3 bytes more)
+    let m: u8 = 0
+    if not escaping:
+        nearness()
+        # what he finds, the first time
+        if first and r == ENTRANCE: m = M_PALACE
+        elif first and has_fresco(r): m = M_FRESCO
+        elif first and r == dance_room: m = M_FLOOR
+        elif first and r == pool_room: m = M_POOL
+        elif first and r == store_room: m = M_STORE
+        elif first and r == shell_room: m = M_SHELL
+        elif first and r == hecate_room: m = M_CROSS
+        elif first and lever_in(r) != 255: m = M_MECHANISM
+        elif first and r == altar_room: m = M_ALTAR
+        elif far() <= 2 and r != OUTSIDE and msg == 0: m = M_NEAR
+        # what the room holds (the owner's): a scroll, a hero's bones
+        elif first and scr != 255: m = M_KNOWLEDGE
+        elif first and bones and msg == 0: m = M_BONES + rand(M_BONES_N)
+        # farther from him, nearer: the sound, now and then remarked
+        elif r != OUTSIDE and far() > was and rand(2) == 0: m = M_QUIETER
+        elif r != OUTSIDE and far() < was and rand(2) == 0: m = M_LOUDER
+        # and now and then his thoughts, nothing else said
+        elif r != OUTSIDE and msg == 0 and rand(4) == 0: m = M_ROAM + rand(M_ROAM_N)
+    elif r != OUTSIDE and msg == 0 and rand(2) == 0:
+        # the escape (the owner's): near the way out; the thread there
+        # (came: laid through the room), or not
+        if dist[r] + 2 >= dist[ENTRANCE]: m = M_OUT + rand(M_OUT_N)
+        elif came[r] != 0 and rand(2) == 0: m = M_THREAD + rand(M_THREAD_N)
+        else: m = M_RUN + rand(M_RUN_N)
+    if m != 0: say(m)
+    hud()
+    draw_scrolls()
+    if msg != 0: show_msg()
+
+# the courtyard before the palace (outside): an open field of grass; north
+# the palace's front, three courses of ashlar, its door in the middle
+# between two red columns (a propylon), the labyrinth of the coins carved
+# either side, the horns of consecration on its top; Ariadne standing
+# out in the field, away from the door (west of its line, so Theseus
+# never passes her on screen). Her thread is not laid yet when Theseus
+# sets out (he unwinds it as he goes); on his way back it runs on the
+# grass from the door, turning to her hand
+const AX = 17                               # Ariadne (cell 1, 5)
+const AY = 81
+proc courtyard() bank 4:
+    palace.clear(0)
+    for y in 0 .. 7:
+        for x in 0 .. 7:
+            palace.set(x, y, 0, GRASS)
+    for i in 0 .. 7:
+        for z in 0 .. 3:
+            palace.set(i, 0, z, ASHLAR)
+    doorway(3, 0)
+    palace.set(1, 0, 1, MAZE)
+    palace.set(5, 0, 1, MAZE)
+    palace.set(0, 0, 3, HORNS)
+    palace.set(2, 0, 3, HORNS)
+    palace.set(4, 0, 3, HORNS)
+    palace.set(6, 0, 3, HORNS)
+    for x in 2 .. 5:
+        if x != 3:
+            palace.set(x, 1, 0, COLUMN)
+            palace.set(x, 1, 1, SHAFT)
+            palace.set(x, 1, 2, CAPITAL)
+    if escaping:
+        for y in 0 .. 5: palace.set(3, y, 0, THREAD_Y)
+        palace.set(3, 5, 0, TURN_NW)
+        palace.set(2, 5, 0, THREAD_X)
+
+# room r built from its few bytes, as Filmation's (palace.set; drawn by
+# draw(255)): the floor, the back walls three high, the front ones one (low
+# enough to see in over them), its doors in the middle of its walls, its
+# items (a block here, a pit there)
+proc build(r: u8) bank 4:
+    palace.clear(0)
+    # (the floor slabs; the back walls three high, x 0 and y 0; the front
+    # ones a course, x 6 and y 6: written straight into the room being
+    # built, zi_rbuf, x + 7 y + 49 z, as palace.set does. In assembly: bank
+    # 4 full)
+    asm:
+        ld hl,zi_rbuf
+        ld b,49
+        .s:
+        ld (hl),{SLAB}
+        inc hl
+        djnz .s
+        ld hl,zi_rbuf
+        ld c,3
+        .z:
+        push hl
+        call .col
+        pop hl
+        push hl
+        call .row
+        pop hl
+        ld de,49
+        add hl,de
+        dec c
+        jr nz,.z
+        ld hl,zi_rbuf + 6
+        call .col
+        ld hl,zi_rbuf + 42
+        call .row
+        jr .e
+        .col:
+        ld b,7
+        ld de,7
+        .c0:
+        ld (hl),{ASHLAR}
+        add hl,de
+        djnz .c0
+        ret
+        .row:
+        ld b,7
+        .r0:
+        ld (hl),{ASHLAR}
+        inc hl
+        djnz .r0
+        ret
+        .e:
+    let d: u8 = doors(r)
+    if d & 1 != 0: doorway(0, 3)
+    if d & 2 != 0: palace.set(6, 3, 0, SLAB)
+    if d & 4 != 0: doorway(3, 0)
+    if d & 8 != 0: palace.set(3, 6, 0, SLAB)
+    furnish(r, true)
+    gates_in(r)
+
+# a door in a back wall: the floor, the wall above it gone
+proc doorway(x: u8, y: u8) bank 4:
+    palace.set(x, y, 0, SLAB)
+    palace.set(x, y, 1, 0)
+    palace.set(x, y, 2, 0)
+
+# Ariadne's thread in room r, on its floor (built, before it is drawn):
+# from the door Theseus first came in by (the way out) to the room's
+# middle, her ball of thread there, and on to the door he has come in by
+# now (side: escaping, the room he left by it is further from the exit);
+# not over a pit, the spikes or a block
+proc thread_laid(r: u8, side: u8) bank 4:
+    let d: u8 = came[r]
+    if d != 0:
+        thread_to(d)
+        let e: u8 = d
+        if side != 0 and side != d:
+            thread_to(side)
+            e = side
+        # in the middle: on, or turning from one door to the other
+        if bare(3, 3): palace.set(3, 3, 0, MIDDLE[4 * (d - 1) + e - 1])
+
+# the thread from the room's middle to door d (1 west, 2 east, 3 north,
+# 4 south): the three cells between
+proc thread_to(d: u8) bank 4:
+    # (i 0, 1, 2: west (i, 3), east (6 - i, 3), north (3, i), south (3,
+    # 6 - i); in assembly: bank 4 full)
+    asm:
+        ld b,0
+        .l:
+        push bc
+        ld c,b
+        ld a,{d}
+        cp 3
+        jr c,.h
+        ld d,{THREAD_Y}
+        cp 4
+        ld a,c
+        jr nz,.y1
+        ld a,6
+        sub c
+        .y1:
+        ld (a_thread_cell_y),a
+        ld a,3
+        ld (a_thread_cell_x),a
+        jr .c
+        .h:
+        ld d,{THREAD_X}
+        cp 2
+        ld a,c
+        jr nz,.x1
+        ld a,6
+        sub c
+        .x1:
+        ld (a_thread_cell_x),a
+        ld a,3
+        ld (a_thread_cell_y),a
+        .c:
+        ld a,d
+        ld (a_thread_cell_b),a
+        call p_thread_cell
+        pop bc
+        inc b
+        ld a,b
+        cp 3
+        jr c,.l
+
+# the Minotaur heard (mynos-4zav.19): the heartbeat in the labyrinth's
+# music (its deep bass, channel C) louder as the thread runs out
+# (nearness); the nearer his chamber, the louder his call (a bull's bellow, the
+# duel's roar) now and then (not at each doorway: mynos-4zav.32): the
+# right way, louder; the wrong one, softer. far():
+# rooms from him (DIST; outside, farther than any)
+const CALL = 600                            # ticks between his calls
+proc far() -> u8 bank 4:
+    # (the faintest: 48 rooms and more; outside farther than any. In
+    # assembly: bank 4 full)
+    asm:
+        ld a,({&room})
+        cp {OUTSIDE}
+        jr z,.f8
+        ld hl,{&dist}
+        add a,l
+        ld l,a
+        jr nc,.f0
+        inc h
+        .f0:
+        ld a,(hl)
+        cp 49
+        ret c
+        .f8:
+        ld a,48
+        ret
+
+proc nearness() bank 4:
+    # the tune's lyre fainter, its bass and the heartbeat louder as the
+    # thread runs out (the owner's counterpoint, mynos-4zav.28 and .32:
+    # the time spent in the labyrinth makes Theseus uneasy; not where he
+    # is, nor how near the Minotaur: no guide to him): by 0 to 7, the
+    # spool's rooms spent of those it had; the bass and the heartbeat from
+    # the courtyard's 12 up to full by three sevenths of the thread, the
+    # lyre down to 10 (15, 15, 14, 13, 12, 12, 11, 10: the owner's mix of
+    # 2026-12-15, heard at the entrance, the middle and deep in)
+    let full: u16 = u16(dist[ENTRANCE]) + 1 + ROAM
+    let d: u8 = u8((u16(7) * (full - u16(spool))) // full)
+    music volume 15 - ((d * 3) >> 2) channel 0
+    let v: u8 = 12 + d if d < 3 else 15
+    music volume v channel 1
+    music volume v channel 2
+    # his call soon only if none is coming (the first rooms): not at each
+    # doorway, a guide to him (the owner's)
+    if next_call - ticks > CALL + 200: next_call = ticks + 60
+
+proc call() bank 4:
+    sound roar priority 1 volume 15 - ((far() * 5) >> 4)   # (48 the faintest: 24 in the 64 rooms)
+    # now and then, while he is still faint (FAINT rooms away or more):
+    # what is it? (the player made to listen)
+    if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
+    next_call = ticks + CALL + u16(rand(200))
+
+# the thread across a pit or through spikes on its way (no slab there to
+# lay it on: thread_cell left it out), drawn over them (objects 0 and 2,
+# drawn before Theseus's 4 where they meet: he is over the thread;
+# the rooms' pits and spikes on its way are next to the middle, two at most)
+proc thread_over(r: u8, side: u8) bank 4:
+    let d: u8 = came[r]
+    if d == 0: return
+    let k: u8 = over_to(d, 0)
+    if side != 0 and side != d: over_to(side, k)
+
+proc over_to(d: u8, k: u8) -> u8 bank 4:
+    for i in 0 .. 3:
+        let x: u8 = i
+        let y: u8 = 3
+        if d == 2: x = 6 - i
+        elif d == 3:
+            x = 3
+            y = i
+        elif d == 4:
+            x = 3
+            y = 6 - i
+        if k <= 2 and hazard(x, y):
+            palace.place(k, thread_ox + ((d - 1) >> 1), 16 * x + 8, 16 * y + 8, 0)
+            k += 2
+    return k
+
+# a pit or spikes of the room's own at (x, y) (as built: palace.cell
+# reads the room being built)
+proc hazard(x: u8, y: u8) -> bool bank 4:
+    let b: u8 = palace.cell(x, y, 0)
+    return b == 0 or b == SPIKES
+
+proc thread_cell(x: u8, y: u8, b: u8) bank 4:
+    if bare(x, y): palace.set(x, y, 0, b)
+
+# the floor of the room being built bare at (x, y): no item of its own
+# there (a pit, the spikes, a block). Walls aside: the thread runs between
+# doors
+proc bare(x: u8, y: u8) -> bool bank 4:
+    return palace.cell(x, y, 0) == SLAB
+
+# messages (mynos-4zav.21): what Theseus finds, bottom right, only in the
+# corner the rooms never draw on (knossos/messages.zt, made by
+# art/messages.py from their texts: their numbers, where their lines go,
+# show_msg, msg_clear): written dark, revealed two letters a step (msg_tick),
+# then a while (MSG_T ticks); a new one in its place; shown again when a
+# room is drawn
+const FAINT = 10                            # rooms away: his call faint (7 in the 64 rooms)
+const MSG_T = 250                           # (5 s whole: the owner's, 3 s before)
+var msg: u8 = 0
+var m_row: u8 = 24                          # its first row, its letters (msg_find: in ml_buf)
+var m_len: u8 = 0                           # its letters
+var m_shown: u8 = 0                         # its letters revealed
+var scr: u8 = 255                           # the scroll of the room Theseus is in (255 none)
+var scrolls_got: u8 = 0                     # the scrolls found, a bit each
+var wisdom: u8 = 0                          # how many
+var msg_end: u16 = 0
+
+# message k next (shown with the room about to be drawn)
+proc set_msg(k: u8) bank 0:                   # (bank 0: bank 4 full)
+    msg = k
+    m_shown = 0
+    msg_end = ticks + MSG_T
+
+proc say(k: u8) bank 4:
+    set_msg(k)
+    show_msg()
+
+# its letter n revealed (its cell's colour lit)
+proc reveal_at(n: u8) -> bool bank 0:
+    let k: u8 = n
+    let o: u8 = 0
+    for r in m_row .. 24:
+        let l: u8 = line_len(o)
+        if k < l:
+            ula.attr(32 - l + k, r, msg_attr())
+            return true
+        k -= l
+        o += l
+    return false
+
+# its first n (shown again, a room drawn)
+proc reveal(n: u8) bank 0:
+    for i in 0 .. n:
+        if not reveal_at(i): return
+
+
+# a letter more each step; then its while; then gone
+proc msg_tick() bank 0:
+    crack()                                 # (each frame, before step: the escape's floor giving way, mynos-4zav.76)
+    if msg == 0: return
+    if m_shown == 0: msg_find()             # (set_msg's: its place found here, bank 0)
+    if m_shown < m_len:
+        # two letters a frame (the owner's: quicker to appear)
+        for i in 0 .. 2:
+            if m_shown < m_len:
+                reveal_at(m_shown)
+                m_shown += 1
+        msg_end = ticks + MSG_T
+    elif ticks - msg_end < 1000:
+        msg = 0
+        msg_clear()
+
+# the scrolls found (mynos-4zav.23), bottom left (the corner the rooms
+# never draw on: columns 0-7, rows 18-23), two by two: the fist's pair
+# yellow (block high, and where he is then open), the kick's grey (block
+# low, and where then): the pictures as this Minotaur fights (foe); each
+# scroll its piece
+const SCX = 52                              # a scroll's place: the room's middle
+proc draw_scrolls() bank 4:
+    # (each scroll held, k: its picture pic (block high, then strike: low
+    # (1) or high (3), by foe), its 12 tiles from SC_TILE + 12 pic at
+    # column (k & 1) 4, row 18 + (k >> 1) 3, 4 across, 3 down; the lower
+    # two greyed: a tile's yellow grey (white without BRIGHT), ink or
+    # paper, whichever the tile made it: bit 0 of each set where its bits
+    # 2 and 1 are, BRIGHT and FLASH dropped. In assembly: bank 4 full)
+    asm:
+        ld b,0
+        .k:
+        push bc
+        ld a,b
+        ld (.kk),a
+        ld a,({&scrolls_got})
+        ld c,b
+        inc c
+        .s1:
+        rrca
+        dec c
+        jr nz,.s1
+        jp nc,.nk
+        ld c,b                  ; (C: pic)
+        ld a,b
+        cp 1
+        jr nz,.p3
+        ld a,({&foe})
+        and 1
+        jr z,.pd
+        ld c,3
+        jr .pd
+        .p3:
+        cp 3
+        jr nz,.pd
+        ld c,3
+        ld a,({&foe})
+        and 2
+        jr z,.pd
+        ld c,1
+        .pd:
+        ld a,c
+        add a,a
+        add a,c
+        add a,a
+        add a,a
+        add a,{SC_TILE}
+        ld (.gb),a
+        ld a,b
+        and 1
+        add a,a
+        add a,a
+        ld (.c0),a
+        ld a,b
+        srl a
+        ld c,a
+        add a,a
+        add a,c
+        add a,18
+        ld (.y),a
+        ld c,3
+        .j:
+        push bc
+        ld a,(.c0)
+        ld (.x),a
+        ld b,4
+        .i:
+        push bc
+        ld a,(.x)
+        ld e,a
+        ld a,(.y)
+        ld c,a
+        di
+        call rt_txt_at
+        ld a,(.gb)
+        call rt_txt_putc
+        ei
+        ld a,(.kk)
+        cp 2
+        jr c,.ng
+        ld a,(.y)
+        ld d,a
+        ld a,(.x)
+        ld e,a
+        call zx_cell
+        ex de,hl
+        ld a,(hl)
+        ld b,a
+        rrca
+        ld c,a
+        rrca
+        and c
+        and 9
+        or b
+        and 63
+        ld (hl),a
+        .ng:
+        ld hl,.gb
+        inc (hl)
+        ld hl,.x
+        inc (hl)
+        pop bc
+        djnz .i
+        ld hl,.y
+        inc (hl)
+        pop bc
+        dec c
+        jr nz,.j
+        .nk:
+        pop bc
+        inc b
+        ld a,b
+        cp 4
+        jp c,.k
+        jr .end
+        .kk:
+        db 0
+        .gb:
+        db 0
+        .c0:
+        db 0
+        .x:
+        db 0
+        .y:
+        db 0
+        .end:
+
+# the HUD, two lines, in the top corners (the room's back corner between
+# them): the axes left, the thread and the lives right; each icon its 2 x
+# 2 tiles, its number beside it
+proc icon(c: u8, t: u8) bank 4:
+    tile c, 0, t
+    tile c + 1, 0, t + 1
+    tile c, 1, t + 2
+    tile c + 1, 1, t + 3
+
+proc hud() bank 4:
+    if escaping:
+        text 0, 0, "          "
+        text 0, 1, "TIME "
+        number 5, 1, left digits 3
+        text 8, 1, "   "
+        text 21, 0, "     "
+        text 21, 1, "     "
+    else:
+        # each its colour: the axes gold, the thread red, the lives cyan
+        icon(0, icons.axe)
+        color light_yellow on black
+        number 3, 1, axes digits 2              # (no "OF 12", the owner's: all twelve no goal)
+        if diving:
+            # his breath in the spool's place
+            text 21, 0, "   "
+            text 21, 1, "AIR"
+            air_hud()
+        else:
+            icon(21, icons.spool)
+            color light_red on black
+            number 24, 1, spool digits 2
+    # Hermes's caduceus (the idol held), 3 x 6 from row 3 left; Ariadne's
+    # crown, 3 x 2 at column 29; a tile 0: none (in assembly: bank 4 full)
+    asm:
+        ld a,({&has_idol})
+        or a
+        jr z,.h1
+        ld hl,{&CADU}
+        ld bc,0x0603
+        ld e,0
+        call .bk
+        .h1:
+        ld a,({&has_crown})
+        or a
+        jr z,.h3
+        ld hl,{&CROWN}
+        ld bc,0x0203
+        ld e,29
+        call .bk
+        jr .h3
+        ; table HL, B rows of 3 from column E, row C
+        .bk:
+        push bc
+        push de
+        ld d,3
+        .bc:
+        ld a,(hl)
+        inc hl
+        or a
+        jr z,.bz
+        push hl
+        push de
+        push bc
+        push af
+        di
+        call rt_txt_at
+        pop af
+        call rt_txt_putc
+        ei
+        pop bc
+        pop de
+        pop hl
+        .bz:
+        inc e
+        dec d
+        jr nz,.bc
+        pop de
+        pop bc
+        inc c
+        djnz .bk
+        ret
+        .h3:
+    seal_hud()
+    icon(27, icons.head)
+    color cyan on black
+    number 30, 1, lives digits 1
+    color white on black
+
+# the scribe's tablet (mynos-4zav.71) in its room: Theseus on it, taken
+proc tablet_on() bank 0:
+    if not has_tablet and hero.wz < 8 and on(SCX, SCX, 8):
+        has_tablet = true
+        palace.hide(3)
+        hud()
+        found()
+        say(M_TABLET)
+
+# the bones' close-up: their words; the sword's (mynos-4zav.72, the owner's):
+# a glint on the tip of the sword beside the bones, over the owner's
+# picture (its cell 17, 10, the owner's: a star of eight points, bright
+# gold on its paper: white was lost among the bones),
+# the sword taken (the duel's blows a quarter
+# harder), its words
+const STAR: rom u8[] = [0x10, 0x54, 0x38, 0xFE, 0x38, 0x54, 0x10, 0x00] bank 0
+proc bones_m() -> u8 bank 0:
+    if room != sword_room or duel_sword: return M_RESPECT
+    duel_sword = true
+    taken()
+    asm:
+        ld d,10
+        ld e,17
+        call zx_cell
+        ld a,(de)
+        and 0x38
+        or 0x46
+        ld (de),a
+        ld de,{&STAR}
+        ld b,8
+        .l:
+        ld a,(de)
+        or (hl)
+        ld (hl),a
+        inc de
+        inc h
+        djnz .l
+    return M_SWORD
+
+# the tablet, its seal, till the honey is found; the honey till the shell
+# is threaded (top right, a row under the crown); the sword, under them
+proc seal_hud() bank 0:
+    let st: u8 = 0
+    if has_torch:                           # (Hecate's torch: its glyph over the honey's, the honey hers now)
+        torch_t.load()
+        st = seals.honey
+    elif has_honey:
+        if not threaded: st = seals.honey
+    elif has_tablet: st = seals.s0 + honey_k
+    # (a row clear under the crown, the owner's: rows 6 and 8, a row
+    # clear between them too)
+    if st != 0: tile 31, 6, st
+    else: text 31, 6, " "
+    if duel_sword: tile 31, 8, seals.sword       # (a row clear under the tablet: the owner's)
+
+proc air_hud() bank 0:
+    color white on black
+    number 24, 1, air digits 2
+
+# a new game: its values, its labyrinth, the thread for it
+proc new_game() bank 0:
+    lives = 3
+    swift = 3
+    asm:
+        ld hl,.zl               ; (the game's state cleared, a table of its bytes: bank 0 full)
+        .z0:
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        ld a,d
+        or e
+        jr z,.zd
+        xor a
+        ld (de),a
+        jr .z0
+        .zl:
+        dw {&axes},{&escaping},{&short},{&has_idol},{&has_crown},{&has_ring},{&has_tablet},{&has_honey}
+        dw {&threaded},{&has_torch},{&duel_sword},{&ring_set},{&cap_freed},{&cap_freed}+1,{&cap_home},{&life_due}
+        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},0
+        .zd:
+    asm:
+        ld hl,(sys_frame)       ; (the game's time from now)
+        ld ({&t_last}),hl
+        ld hl,0
+        ld ({&t_lo}),hl
+        xor a
+        ld ({&t_hi}),a
+        ld ({&counter}),a       ; (Athena's teaching not yet)
+        ld hl,{&seen_r}         ; (no room walked into yet)
+        ld b,16
+        .sz:
+        ld (hl),0
+        inc hl
+        djnz .sz
+        ld hl,{&mark_r}         ; (nothing marked on his map)
+        ld b,128
+        .sm:
+        ld (hl),0
+        inc hl
+        djnz .sm
+    # (over PRESS SPACE, white as it: the labyrinth some 3 s in the making;
+    # after a win, a harder one: mynos-1f64)
+    if harder != 0: text center 22, "DAEDALUS DIGS DEEPER..."
+    else: text center 22, "DAEDALUS IS AT WORK..."
+    labyrinth()
+    spool = dist[ENTRANCE] + 1 + ROAM
+
+# room r's light: its disc's radius; the room drawn in its colours
+# (zi_attr: black for a dark one); the light's tables (light)
+proc dark_room(r: u8) bank 4:
+    lr = 0
+    if not has_torch and not escaping and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
+        let de: u8 = dist[ENTRANCE]
+        # (the owner's: the dark coming in gradually: the first dark rooms
+        # 8 across, near the lair 3; it was 6 at once after the lit ones;
+        # 9 drew no red ring, its ring past the tables)
+        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 6) // u16(de - 4))
+    lcx = 255
+    light(0)
+    asm:
+        ld a,({&lr})
+        or a
+        ld a,ZI_ATTR
+        jr z,.lit
+        xor a
+        .lit:
+        ld (zi_attr),a
+
+# the light (k = 0: the room's tables; 1: after the frame's redraws, his
+# middle in another cell, the light moved): attribute work only (the
+# owner's, 2026-12-17): the room's cells within the disc yellow, those in
+# a ring one cell wide about it red (LRING: the light falling off), the
+# others black; nothing drawn, nothing saved (the pixel chequer it was:
+# 1.4 KB, its bits saved, given back, chequered again as the frame drew)
+const LRING = 2                             # the ring's colour: red ink on black
+proc light(k: u8) bank 0:
+    if k == 0 and has_crown and lr != 0:     # (Ariadne's crown, shining: two steps wider, the owner's; 8 the widest with its red ring)
+        lr += 2
+        if lr > 8: lr = 8
+    asm:
+        ld a,({&lr})
+        or a
+        jp z,.out
+        ld a,{k}
+        or a
+        jr nz,.post
+        ; the room's: each row's half widths, the disc's (.lh) and the
+        ; reach's (.lh + 10): a row dy from the middle, its cells within
+        ; w - 1 of the middle's column (0: none)
+        ld a,({&lr})
+        inc a
+        ld (.rr),a
+        ld hl,.lh
+        ld c,0
+        .s1:
+        ld a,({&lr})
+        call .cnt
+        ld (hl),a
+        push hl
+        ld de,10
+        add hl,de
+        ld a,(.rr)
+        call .cnt
+        ld (hl),a
+        pop hl
+        inc hl
+        inc c
+        ld a,c
+        cp 10
+        jr c,.s1
+        jp .out
+        ; his middle: its cell (slot 4's drawn rectangle)
+        .post:
+        push ix
+        ld ix,zi_objs + 4 * ZIO_SIZE
+        ld a,(ix+ZIO_C1)
+        sub (ix+ZIO_C0)
+        jp c,.end
+        jp z,.end
+        ld a,(ix+ZIO_C0)
+        add a,(ix+ZIO_C1)
+        rra
+        ld ({&lnx}),a
+        ld (.nx+1),a
+        ld a,(ix+ZIO_L0)
+        add a,(ix+ZIO_L1)
+        rra
+        rrca
+        rrca
+        rrca
+        and 31
+        ld ({&lny}),a
+        ld hl,({&lcx})          ; (lcx, lcy)
+        ld de,({&lnx})          ; (lnx, lny)
+        or a
+        sbc hl,de
+        jp z,.end
+        ; the box: within R of either middle (none before: the new alone)
+        ld a,({&lny})
+        ld b,a
+        ld c,a
+        ld a,({&lnx})
+        ld d,a
+        ld e,a
+        ld a,({&lcx})
+        cp 255
+        jr z,.b1
+        cp d
+        jr nc,.b2
+        ld d,a                  ; D the left, E the right
+        .b2:
+        cp e
+        jr c,.b3
+        ld e,a
+        .b3:
+        ld a,({&lcy})
+        cp b
+        jr nc,.b4
+        ld b,a                  ; B the top, C the bottom
+        .b4:
+        cp c
+        jr c,.b1
+        ld c,a
+        .b1:
+        ld a,(.rr)
+        ld h,a
+        ld a,d
+        sub h
+        jr nc,.b5
+        xor a
+        .b5:
+        ld (.xx),a
+        ld a,e
+        add a,h
+        inc a
+        ld (.xe),a
+        ld a,b
+        sub h
+        jr nc,.b6
+        xor a
+        .b6:
+        ld (.yy),a
+        ld a,c
+        add a,h
+        inc a
+        cp 24
+        jr c,.b7
+        ld a,24
+        .b7:
+        ld (.ye),a
+        ; row by row: its cells in the box and the room, each the room's
+        ; (black, yellow or red; not the HUD's, a message's, a scroll's)
+        ; lit, red or black by its distance from the new middle
+        .row:
+        ld a,(.yy)
+        ld e,a
+        ld a,({&lny})
+        sub e
+        jr nc,.r1
+        neg
+        .r1:
+        cp 10
+        jr c,.r0
+        xor a                   ; (10 rows off or more: none)
+        ld d,a
+        jr .r2
+        .r0:
+        ld hl,.lh
+        call .ix
+        ld d,(hl)               ; D the disc's w
+        ld a,10
+        call .ix
+        ld a,(hl)
+        .r2:
+        ld (.wo+1),a            ; the reach's (0 if D is)
+        ld a,e
+        add a,a
+        ld hl,.room
+        call .ix
+        ld a,(.xx)
+        cp (hl)
+        jr nc,.r3
+        ld a,(hl)
+        .r3:
+        ld b,a                  ; B its first column
+        inc hl
+        ld a,(.xe)
+        cp (hl)
+        jr c,.r4
+        ld a,(hl)
+        .r4:
+        sub b
+        jr c,.rn
+        jr z,.rn
+        ld c,a                  ; C its cells
+        ld a,e
+        rrca
+        rrca
+        rrca
+        ld l,a
+        and 3
+        or 0x58
+        ld h,a
+        ld a,l
+        and 0xE0
+        or b
+        ld l,a                  ; HL its colours
+        .cell:
+        ld a,(hl)
+        or a
+        jr z,.c1
+        cp ZI_ATTR
+        jr z,.c1
+        cp {LRING}
+        jr nz,.c4               ; (not the room's)
+        .c1:
+        ld a,b
+        .nx:
+        sub 99                  ; (the new middle's column)
+        jr nc,.c2
+        neg
+        .c2:
+        cp d
+        ld e,ZI_ATTR
+        jr c,.c3
+        .wo:
+        cp 99                   ; (the reach's w)
+        ld e,{LRING}
+        jr c,.c3
+        ld e,0
+        .c3:
+        ld (hl),e
+        .c4:
+        inc l
+        inc b
+        dec c
+        jr nz,.cell
+        .rn:
+        ld a,(.yy)
+        inc a
+        ld (.yy),a
+        ld hl,.ye
+        cp (hl)
+        jp c,.row
+        ld hl,({&lnx})
+        ld ({&lcx}),hl
+        .end:
+        pop ix
+        jp .out
+        ; A = a radius, C = a row's dy: A, its cells k with k² + dy² ≤ r²
+        ; (BC, HL kept)
+        .cnt:
+        push hl
+        push bc
+        ld hl,.sq
+        call .ix
+        ld b,(hl)
+        ld a,c
+        ld hl,.sq
+        call .ix
+        ld a,b
+        sub (hl)
+        ld c,0
+        jr c,.cz
+        ld b,a
+        ld hl,.sq
+        .cl:
+        ld a,b
+        cp (hl)
+        jr c,.cz
+        inc c
+        inc hl
+        ld a,c
+        cp 10
+        jr c,.cl
+        .cz:
+        ld a,c
+        pop bc
+        pop hl
+        ret
+        .ix:
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ret
+        ; each row's room: its columns [first, end) (the HUD's above, the
+        ; caduceus's and the crown's below it, the scrolls' and the
+        ; message's at the bottom: none of the room's)
+        .room:
+        db 11,21, 11,21, 0,32, 3,29, 3,29, 3,32, 3,32, 3,32, 3,32
+        db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
+        db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
+        .sq:
+        db 0, 1, 4, 9, 16, 25, 36, 49, 64, 81
+        .rr:
+        db 0                    ; R, the reach's radius: lr + 1
+        .yy:
+        db 0
+        .ye:
+        db 0
+        .xx:
+        db 0
+        .xe:
+        db 0
+        .lh:
+        ds 20
+        .out:
+
+# the pool's water in its room: the screen's cells over its middle 3 x 3
+# (rows 12 to 16, their columns: the diamonds' cells) yellow on blue
+const BEAM = 0x45                           # the light under the pool: bright cyan
+const GOLD = 0x46                           # the ring's cells while it lies there: bright yellow, the one gold thing in the blue
+
+# the cells the ring (object 0) is drawn over (its columns and lines as
+# the engine placed it) coloured a (the owner's: colour); straight to the
+# screen's attributes, as light's
+proc glint(a: u8) bank 0:
+    asm:
+        ld a,(zi_objs+11)
+        ld c,a
+        ld a,(zi_objs+10)
+        cp c
+        ret nc
+        ld a,(zi_objs+13)
+        ld c,a
+        ld a,(zi_objs+12)
+        cp c
+        ret nc
+        ld a,(zi_objs+12)
+        and 0xF8
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        ld a,(zi_objs+10)
+        add a,l
+        ld l,a
+        ld a,h
+        adc a,0x58
+        ld h,a
+        ld a,(zi_objs+13)
+        dec a
+        and 0xF8
+        ld b,a
+        ld a,(zi_objs+12)
+        and 0xF8
+        ld c,a
+        ld a,b
+        sub c
+        rrca
+        rrca
+        rrca
+        inc a
+        ld b,a
+        .row:
+        push bc
+        push hl
+        ld a,(zi_objs+11)
+        ld c,a
+        ld a,(zi_objs+10)
+        sub c
+        neg
+        ld b,a
+        ld a,{a}
+        .col:
+        ld (hl),a
+        inc hl
+        djnz .col
+        pop hl
+        ld de,32
+        add hl,de
+        pop bc
+        djnz .row
+const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
+proc pool_water(a: u8) bank 0:
+    for k in 0 .. 3:
+        for x in POOLS[3 * k + 1] .. POOLS[3 * k + 2]: ula.attr(x, POOLS[3 * k], a)
+
+# into the water: the drowned hall's first section, high in it, sinking
+var dry: u8 = 3                             # his pace out of the water (swift's, kept while he dives)
+const AIR = 40                              # his breath: seconds under water
+var air: u8 = AIR
+var air_t: u16 = 0                          # (ticks) the last second counted
+var has_ring: bool = false                  # Minos's ring brought up from the drowned hall
+var has_tablet: bool = false                # the scribe's tablet found (mynos-4zav.71): the honey's seal shown
+var has_honey: bool = false                 # the honey taken from its jar
+var threaded: bool = false                  # Daedalus's shell threaded: his spool's thread Theseus's
+var has_torch: bool = false                 # Hecate's torch (mynos-4zav.72): the honey given her, every room lit (magical: the owner's)
+var ring_set: bool = false                  # set on the pool room's altar: Poseidon marks where the captives wait on his map
+var mark_r: u8[128]                         # his map's marks (mynos-4zav.73): bit 0 a freed captive told of it, bit 1 dealt with
+proc dive() bank 0:
+    diving = true
+    # the owner's tune for the water, at its own mix (the labyrinth's
+    # again on surfacing: enter_room's nearness)
+    music beneath_m
+    music volume 15 channel 0
+    music volume 15 channel 1
+    music volume 15 channel 2
+    air = AIR
+    air_t = ticks
+    dry = swift
+    hjump = 3
+    hfall = 1
+    enter_sec(0, 50, 50, 20)                # (the light's middle: under the pool's)
+
+# out of it: the pool's room again, on its floor south of the water (a
+# cell of the middle cross: never water nor a hazard)
+proc surface() bank 0:
+    diving = false
+    swift = dry
+    music labyrinth_m
+    hjump = 8
+    hfall = 3
+    hero.wz = 0
+    enter_room(pool_room, 50, 82, 0)
+
+# section s of the drowned hall (s & 1 across, s >> 1 down): its veils,
+# its columns (the seed's), the ring if there; blue on black (no light:
+# lit by the sea), the first the pool's light on its floor; Theseus at
+# (x, y, z)
+proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
+    sec = s
+    if msg != 0:
+        msg = 0
+        msg_clear()
+    palace.clear(0)
+    for yy in 0 .. 7:
+        for xx in 0 .. 7: palace.set(xx, yy, 0, SLAB)
+    # its four sides veils of water, three blocks high, always (the
+    # owner's: no walls in the pool, no doors: he swims; flat, seen
+    # through: the north and south sides their left face, the west and
+    # east their right, the corners both); swum into, one with a section
+    # behind it takes him there (swim)
+    # (each a thin plane through the middle of its cells, the owner's: one
+    # outline, the corners two half planes)
+    for zz in 0 .. 3:
+        for i in 1 .. 6:
+            palace.set(i, 0, zz, VEIL_X)
+            palace.set(i, 6, zz, VEIL_X)
+            palace.set(0, i, zz, VEIL_Y)
+            palace.set(6, i, zz, VEIL_Y)
+        palace.set(0, 0, zz, VEIL_NW)
+        palace.set(6, 0, zz, VEIL_NE)
+        palace.set(0, 6, zz, VEIL_SW)
+        palace.set(6, 6, zz, VEIL_SE)
+    seed(base + u16(s) * 97)
+    for k in 0 .. 2 + rand(2):
+        let c: u8 = rand(16)
+        let h: u8 = 2 + rand(2)             # (one block: its capital alone, lying on the floor)
+        for zz in 0 .. h: palace.set(QUART[c & 3], QUART[c >> 2], zz, SHAFT if zz > 0 else COLUMN)
+        palace.set(QUART[c & 3], QUART[c >> 2], h - 1, CAPITAL)
+    seed(ticks)
+    # a diver who did not come back up (the owner's): his bones in the
+    # section after the ring's, on a cell no column takes (x 3)
+    if s == ring_sec % 3 + 1: palace.set(3, 4, 0, SKELETON + 1)
+    lr = 0
+    asm:
+        ld a,{WATER}
+        ld (zi_attr),a
+    let rx: u8 = ring_x
+    let ry: u8 = ring_y
+    let rg: bool = s == ring_sec and not has_ring
+    if rg:
+        for zz in 0 .. 4: palace.set(rx, ry, zz, SLAB if zz == 0 else 0)
+    for k in 0 .. 8:
+        if k != 4: palace.hide(k)
+    bub_z[0] = 0
+    bub_z[1] = 0
+    palace.draw(255)
+    # under the pool, the light through it on the floor (the owner's): the
+    # pool's shape, cyan as it is blue above
+    # and the way out told (the owner's words: M_UNDER)
+    if s == 0:
+        pool_water(BEAM)
+        say(M_UNDER)
+    # the ring (after the drawing, which clears the objects), its cells gold
+    if rg:
+        palace.place(0, ring, 16 * rx + 4, 16 * ry + 4, 0)
+        glint(GOLD)
+    hero.wx = x
+    hero.wy = y
+    hero.wz = z
+    hero.shown = false
+    hud()
+
+# a loop in the water: a veil swum into, a section behind it: through to
+# it (at any depth, by the veil across it); no higher than the roof; the
+# first's roof the surface
+proc swim() -> bool bank 0:
+    # his breath, a second at a time; spent, a life, and the water casts
+    # him up in the pool's room
+    if ticks - air_t >= 50:
+        air_t += 50
+        air -= 1
+        air_hud()
+        if air == 0:
+            sound scream priority 3
+            lives -= 1
+            if lives == 0:
+                diving = false
+                swift = dry
+                go Drowned
+                return true
+            surface()
+            say(M_DROWN)
+            return true
+    # the diver's bones (the owner's): his words, once while on them
+    if sec == ring_sec % 3 + 1 and hero.wz < 8 and (hero.wx + 7) >> 4 == 3 and (hero.wy + 7) >> 4 == 4:
+        if not at_bones:
+            at_bones = true
+            say(M_DIVER)
+    else: at_bones = false
+    # the ring, in its section's cell, on the floor
+    if sec == ring_sec and not has_ring and hero.wz < 8:
+        if on(16 * ring_x + 4, 16 * ring_y + 4, 8):
+            has_ring = true
+            glint(WATER)
+            palace.hide(0)
+            found()
+            say(M_RING)
+    if hero.wz >= TOPZ:
+        if sec == 0:
+            surface()
+            return true
+        hero.wz = TOPZ
+    if hero.wx <= 16 and move.x < 0 and sec & 1 != 0:
+        enter_sec(sec - 1, 81, hero.wy, hero.wz)
+        return true
+    if hero.wx >= 82 and move.x > 0 and sec & 1 == 0:
+        enter_sec(sec + 1, 17, hero.wy, hero.wz)
+        return true
+    if hero.wy <= 16 and move.y < 0 and sec >= 2:
+        enter_sec(sec - 2, hero.wx, 81, hero.wz)
+        return true
+    if hero.wy >= 82 and move.y > 0 and sec < 2:
+        enter_sec(sec + 2, hero.wx, 17, hero.wz)
+        return true
+    return false
+
+# off the floor in the water: his swimming picture, the way he faces (left
+# or right on the screen), in his walking one's place; on the floor he
+# walks. And bubbles (objects 5 and 6, the stars' and the stones', unused
+# there): one from his head every 10 loops and at each stroke, rising 2
+# units a loop, a unit aside every other, gone past the roof
+var swum: u8 = 255                          # the picture last put (255: none, or walking)
+var stroke: u8 = 0                          # loops swum: the stroke's picture
+var bub_x: u8[2]                               # the bubbles: where (bub_z 0: none)
+var bub_y: u8[2]
+var bub_z: u8[2]
+var bt: u8 = 0                              # loops since the last
+# bubble k where it is (pose's assembly's: a picture's name is the
+# compiler's, in palace.place)
+proc bub_put(k: u8) bank 0:
+    palace.place(5 + k, bubble, bub_x[k], bub_y[k], bub_z[k])
+
+proc pose() bank 0:
+    # SPACE held, he rises as long as it is (the owner's; the walker's
+    # stroke starts on a press: kept going here)
+    if held fire and hero.up == 0: hero.up = 1
+    bt += 1
+    if bt >= 10 or hero.up == hjump - 1:      # (a stroke begun: its first unit up taken)
+        bt = 0
+        let k: u8 = 0 if bub_z[0] == 0 else 1
+        bub_x[k] = hero.wx + 6
+        bub_y[k] = hero.wy + 6
+        bub_z[k] = hero.wz + (16 if hero.wz > 0 else 30)
+    # (each bubble up 2 a loop, aside 1 by its height's bit 2; past the
+    # roof, gone. In assembly: bank 0 full)
+    asm:
+        xor a
+        .bk:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,{&bub_z}
+        add hl,de
+        ld a,(hl)
+        or a
+        jr z,.bn
+        add a,2
+        ld (hl),a
+        cp {TOPZ} + 25
+        jr c,.bm
+        ld (hl),0
+        pop af
+        push af
+        add a,5
+        call zi_hide
+        jr .bn
+        .bm:
+        ld b,a
+        ld hl,{&bub_x}
+        add hl,de
+        bit 2,a
+        jr z,.bl
+        inc (hl)
+        jr .bp
+        .bl:
+        dec (hl)
+        .bp:
+        pop af
+        push af
+        ld (a_bub_put_k),a
+        call p_bub_put
+        .bn:
+        pop af
+        inc a
+        cp 2
+        jr c,.bk
+    # (the owner's: he walks very slowly under water, 1 unit a frame;
+    # swims faster, 2)
+    if hero.wz == 0:
+        swift = 1
+        swum = 255
+        return
+    swift = 2
+    # the stroke's four pictures, the next every 4 loops (left on the
+    # screen swim_l0..3, right their mirrors, swim_r0..3)
+    stroke += 1
+    let p: u8 = (stroke >> 2) & 3
+    if hero.look == 1 or hero.look == 3: p += 4
+    if p != swum or hero.moved:
+        swum = p
+        palace.place(4, swim_l0 + p, hero.wx, hero.wy, hero.wz)
+
+# the labyrinth's tune: back from a close-up, on from where it was left
+# (the owner's: not begun again, its pause before the melody); a new
+# game's from its start (the title's plain music forgets its place). In
+# bank 4, its caller's (the home full)
+proc tune() bank 4:
+    music resume labyrinth_m
+
+scene Play music keep bank 4:              # (its mix set again by the room, nearness)
+    enter:
+        tune()
+        icons.load()
+        seals.load()
+        cadu.load()
+        crown.load()
+        scrolls.load()
+        if not hero.alive: spawn Hero()
+        if back_x != 0: back_in()           # (back from a close-up)
+        elif start_room == OUTSIDE:
+            enter_room(OUTSIDE, 50, 50, 4)
+            say(M_ARIADNE)                  # (the owner's: hers, in her colour)
+        else: enter_room(start_room, 50, 82, 4)
+    update:
+        if diving: pose()
+        palace.update()
+        light(1)
+        msg_tick()
+        if step(): return
+        # his call, when due (ticks past next_call, within a while); not
+        # under water, nor its message (the owner's: the water's tune alone;
+        # out again, the room's nearness sets the next)
+        if ticks - next_call < 1000 and not diving: call()
+
+# something found: its chime (in the main page: a call from banks 4 and 0)
+proc found():
+    sound chime priority 2
+    taken()
+
+# the room's thing dealt with (found's: taken, used; mynos-4zav.73): no
+# longer a mark on his map
+proc taken() bank 0:                             # (bank 0: the home full)
+    asm:
+        ld a,({&room})
+        ld hl,{&mark_r}
+        add a,l
+        ld l,a
+        jr nc,.t0
+        inc h
+        .t0:
+        set 1,(hl)
+
+# Theseus's box on the w x w one at (x, y)
+# a captive met (mynos-4zav.67, the owner's): while the spool has thread,
+# home by it (gone from the room), their spool left to him, or the one
+# with Ariadne's crown giving it (its light two steps wider: light); without, they
+# know no way back and stay, the crown with her. The crown's: the first of
+# the two crown maidens in the dark met (the owner's: either may have it,
+# the first met has; the other, and the third in the dark, the
+# thread's). Their close-up, the
+# words under it, and back where he stood
+# a captive home: every fourth, a life (the owner's; nine at most, the
+# HUD's one digit), Athena's words back in the room from their close-up
+proc gift():
+    asm:
+        ld hl,{&cap_home}
+        inc (hl)
+        ld a,(hl)
+        cp 7                    ; (the seventh: Athena's teaching, the owner's)
+        jr nz,.g7
+        ld a,1
+        ld ({&counter}),a
+        inc a
+        ld ({&life_due}),a      ; (2: her teaching's words)
+        ret
+        .g7:
+        and 3
+        ret nz                  ; (not a fourth)
+        ld hl,{&lives}
+        ld a,(hl)
+        cp 9
+        ret nc                  ; (nine already, or the cheat's 255)
+        inc (hl)
+        ld a,1
+        ld ({&life_due}),a      ; (Athena's words when back in the room)
+
+# back from a close-up (Play's, bank 4 mapped): no longer, and a life
+# given by a captive's going home, Athena's words (the owner's)
+# back from a close-up (Play's, the escape's): the room again, him where
+# he stood (where he came in kept: a pit puts him back there)
+proc back_in() bank 4:
+    let sx: u8 = ex
+    let sy: u8 = ey
+    enter_room(room, back_x, back_y, 0)
+    ex = sx
+    ey = sy
+    back_done()
+
+proc back_done() bank 4:                       # (bank 4, its caller Play's: the home full)
+    asm:
+        xor a
+        ld ({&back_x}),a
+        ld hl,{&life_due}
+        or (hl)
+        ret z
+        ld (hl),0
+        dec a
+        ld a,{M_LIFE}
+        jr z,.s
+        ld a,{M_ATHENA}         ; (2: Athena's teaching)
+        .s:
+        ld (a_say_k),a
+        jp p_say
+
+# a freed captive's telling (the owner's, mynos-4zav.73): the sights within
+# 2 rooms across and 2 down of their room marked on his map, but those dealt
+# with already
+proc tell() bank 4:                             # (bank 4: its caller meet's; bank 0 full)
+    asm:
+        ld hl,.tb
+        ld b,13
+        .t1:
+        push bc
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ld a,(de)               ; (the sight's room)
+        cp 255
+        jr z,.tn
+        ld c,a
+        and 15
+        ld b,a
+        ld a,({&room})
+        and 15
+        sub b
+        jr nc,.x1
+        neg
+        .x1:
+        cp 3
+        jr nc,.tn
+        ld a,c
+        and 0xF0
+        ld b,a
+        ld a,({&room})
+        and 0xF0
+        sub b
+        jr nc,.y1
+        neg
+        .y1:
+        cp 0x30
+        jr nc,.tn
+        ld hl,{&mark_r}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.t2
+        inc h
+        .t2:
+        set 0,(hl)
+        .tn:
+        pop hl
+        pop bc
+        djnz .t1
+        ret
+        .tb:
+        dw {&pool_room},{&store_room},{&tab_room},{&shell_room},{&sword_room}
+        dw {&hecate_room},{&idol_room},{&altar_room},{&dance_room}
+        dw {&scroll_room},{&scroll_room}+1,{&scroll_room}+2,{&scroll_room}+3   ; (the scrolls: the owner's)
+
+var m_maid: u8 = 0                          # (meet's: the captive a maiden, nonzero)
+proc meet() bank 4:
+    # the captive met (cap): a maiden or a youth (MAIDENS' bit); the crown's
+    # bearer the first met of the CROWNS; with thread on the spool freed
+    # (cap_freed's bit), their words, thread left (2 a youth, 3 a maiden,
+    # the crown's bearer none, 99 at most), their telling, Athena's gift
+    # (gift: a life every fourth, her teaching the seventh); else their
+    # words only. In assembly (bank 4 full): the 16-bit masks
+    asm:
+        ld a,({&cap})
+        ld b,a
+        ld hl,1
+        or a
+        jr z,.m1
+        .m0:
+        add hl,hl
+        djnz .m0
+        .m1:
+        ld a,l
+        and {MAIDENS} & 255
+        ld c,a
+        ld a,h
+        and {MAIDENS} >> 8
+        or c
+        ld ({&m_maid}),a
+        ld a,({&cap})
+        cp {CROWNS}
+        jr nc,.c1
+        ld a,({&crown_k})
+        inc a
+        jr nz,.c1
+        ld a,({&cap})
+        ld ({&crown_k}),a
+        .c1:
+        ld a,({&spool})         ; (in the escape always freed: they follow him out; else by the thread on the spool. HL: their bit)
+        ld b,a
+        ld a,({&escaping})
+        or b
+        jr z,.ns
+        ld de,({&cap_freed})
+        ld a,e
+        or l
+        ld e,a
+        ld a,d
+        or h
+        ld d,a
+        ld ({&cap_freed}),de
+        ld a,({&m_maid})
+        or a
+        ld a,{M_FREE_Y}
+        jr z,.f1
+        ld a,{M_FREE_M}
+        .f1:
+        ld ({&cap_m}),a
+        call .ck
+        jr z,.g1
+        ld a,({&m_maid})
+        or a
+        ld a,{SPOOL_YOUTH}
+        jr z,.g0
+        ld a,{SPOOL_MAID}
+        .g0:
+        ld hl,{&spool}
+        add a,(hl)
+        cp 100
+        jr c,.g2
+        ld a,99
+        .g2:
+        ld (hl),a
+        .g1:
+        call p_tell
+        call p_gift
+        call .ck
+        jr nz,.k1
+        ld a,1
+        ld ({&has_crown}),a
+        ld a,{M_CROWN}
+        ld ({&cap_m}),a
+        .k1:
+        ld a,255
+        ld ({&cap}),a
+        jr .done
+        .ns:
+        call .ck
+        ld a,{M_KEEP}
+        jr z,.n1
+        ld a,({&m_maid})
+        or a
+        ld a,{M_LOST_Y}
+        jr z,.n1
+        ld a,{M_LOST_M}
+        .n1:
+        ld ({&cap_m}),a
+        jr .done
+        ; Z: the captive the crown's bearer (cap == crown_k)
+        .ck:
+        ld a,({&crown_k})
+        ld b,a
+        ld a,({&cap})
+        cp b
+        ret
+        .done:
+    # (in the escape, the owner's 2026-12-21: their close-up too, its words
+    # always FOLLOW THESEUS TO SAFETY, the clock stopped meanwhile, the
+    # music the escape's; back to the escape: closeup_end)
+    if escaping: cap_m = M_FOLLOW
+    back_x = hero.wx
+    back_y = hero.wy
+    if m_maid != 0: go Maiden
+    else: go Youth
+
+proc on(x: u8, y: u8, w: u8) -> bool bank 4:
+    # (his box, W a side, over the square x, y, w a side. In assembly: bank 4 full)
+    asm:
+        ld a,{w}
+        ld d,a
+        ld a,(f_Hero_wx)
+        ld b,a
+        ld a,{x}
+        ld c,a
+        call .ax
+        ret z
+        ld a,(f_Hero_wy)
+        ld b,a
+        ld a,{y}
+        ld c,a
+        ; B + W > C and B < C + w: NZ (A 1), else Z (A 0)
+        .ax:
+        ld a,b
+        add a,{W}
+        cp c
+        jr z,.no
+        jr c,.no
+        ld a,c
+        add a,d
+        cp b
+        jr z,.no
+        jr c,.no
+        ld a,1
+        or a
+        ret
+        .no:
+        xor a
+        ret
+
+# Theseus in the labyrinth, a step: the doorways (room = N my + mx: only on
+# the floor, through a door; the walls keep him from the edges elsewhere),
+# the way out (escaping, the entrance's south door), the labrys, the spikes
+# and the pits. True when he left the room (the step's end)
+# SPACE standing still (the owner's): the jump as it is let go (walking:
+# as it is pressed, act_); held some 20 frames with Daedalus's plan (the
+# shell threaded), the plan; under water, a stroke as ever. The press,
+# standing: 1, act_ not this frame (no jump yet); held: 0, act_ as ever
+# (no press: no jump; his fall goes on); let go, or the stick pushed: a
+# press made of it, act_ jumps (from a floor, as ever); 2: the plan
+var sp_t: u8 = 0
+proc plan_key() -> u8 bank 0:
+    asm:
+        ld a,({&diving})
+        or a
+        jr nz,.zero
+        ld a,(zt_in_cur)
+        ld c,a
+        ld hl,{&sp_t}
+        ld a,(hl)
+        or a
+        jr nz,.hold
+        ld a,(zt_in_prev)       ; (a press, the stick still, no jump under way)
+        cpl
+        and c
+        and 16
+        ret z
+        ld a,c
+        and 15
+        jr nz,.zero
+        ld a,(f_Hero_up)
+        or a
+        jr nz,.zero
+        inc (hl)
+        ld a,1
+        ret
+        .hold:
+        ld a,c
+        and 15
+        jr nz,.jump             ; (the stick pushed: the jump now)
+        ld a,c
+        and 16
+        jr z,.jump              ; (let go: the jump)
+        inc (hl)
+        ld a,(hl)
+        cp 20
+        ld a,0
+        ret c
+        ld a,({&escaping})      ; (the owner's: no map in the escape; held, the jump still as it is let go)
+        or a
+        jr z,.mp
+        ld (hl),20
+        xor a
+        ret
+        .mp:
+        xor a
+        ld (hl),a
+        ld a,(f_Hero_wx)
+        ld ({&back_x}),a
+        ld a,(f_Hero_wy)
+        ld ({&back_y}),a
+        jr .plan
+        .jump:
+        ld a,c                  ; (a press, this frame: act_'s jump)
+        or 16
+        ld (zt_in_cur),a
+        ld hl,zt_in_prev
+        res 4,(hl)
+        .zero:
+        xor a
+        ld ({&sp_t}),a
+        ret
+        .plan:
+    go Daedalus
+    return 2
+
+# Daedalus's plan of his house (the owner's: the shell's gift): Poseidon's
+# map, the rooms joined by their doors (lines), Theseus where he stands;
+# no chamber marked (a plan of a house, not of the beast). While SPACE is
+# held; let go, back where he stood
+screen Daedalus bank 0:
+    enter: pmap(icons.head)
+    color white on black
+    asm:
+        ld hl,.dp
+        ld a,({&threaded})
+        or a
+        jr nz,.dt
+        ld hl,.dk
+        .dt:
+        call txt_lines
+        jr .de
+        .dp:
+        db 2,21,"DAEDALUS'S PLAN OF HIS HOUSE",0
+        db 255
+        .dk:
+        db 3,21,"ALL HE KNOWS OF THE HOUSE",0
+        db 255
+        .de:
+    every 1:
+        if not held fire: go Play
+
+# the dance's gate heard rising (the owner's): its ratchet when the
+# phrase is over, a frame at a time (step); in assembly
+var gate_due: u8 = 0
+# the game's time (the owner's: a speedrunner's score), from the new
+# game to the way out: the frames since step's last, read off the frame
+# counter (a close-up's, the map's, the duel's counted at the next step:
+# its 16 bits go round in 21 minutes), added up in 24 bits (93 hours);
+# Escaped makes them minutes and seconds
+var t_last: u16 = 0
+var t_lo: u16 = 0
+var t_hi: u8 = 0
+var t_s: u8 = 0
+var t_m: u8 = 0                             # (255 at most)
+proc gate_tick():                              # (in the home: bank 4 full; the time first)
+    asm:
+        ld hl,(sys_frame)
+        ld de,({&t_last})
+        ld ({&t_last}),hl
+        or a
+        sbc hl,de
+        ld de,({&t_lo})
+        add hl,de
+        ld ({&t_lo}),hl
+        jr nc,.c0
+        ld hl,{&t_hi}
+        inc (hl)
+        .c0:
+        ld hl,{&gate_due}
+        ld a,(hl)
+        or a
+        ret z
+        dec (hl)
+        ret nz
+        ld hl,t_ratchet
+        ld bc,0x0202
+        jp tr_0_za_rt_sfx_play
+
+proc step() -> bool bank 4:
+    gate_tick()
+    if diving: return swim()
+    if dying != 0:
+        if m_shown >= m_len:                # (counted once his message is out)
+            dying -= 1
+            if msg != M_SPIKES and msg != M_STING: palace.hide(4)  # (down the pit; stung, he stays)
+        if dying == 0: fallen()
+        return true
+    if room == OUTSIDE:
+        # the open field: its edges are not doors (only the palace's is)
+        if hero.wx < 2: hero.wx = 2
+        if hero.wx > 96: hero.wx = 96
+        if hero.wy > 96: hero.wy = 96
+        # nor does he walk through Ariadne: a step into her is undone
+        if on(AX, AY, 14):
+            hero.wx = ox
+            hero.wy = oy
+            hero.shown = false
+        ox = hero.wx
+        oy = hero.wy
+    if hero.wz == 0:
+        if hero.wx == 0:
+            enter_room(room - 1, 96, 50, 2)
+            return true
+        if hero.wx >= 98:
+            enter_room(room + 1, 2, 50, 1)
+            return true
+        if hero.wy == 0:
+            if room == OUTSIDE: enter_room(ENTRANCE, 50, 96, 4)
+            else: enter_room(room - N, 50, 96, 4)
+            return true
+        if hero.wy >= 98:
+            if room == ENTRANCE: enter_room(OUTSIDE, 50, 2, 3)
+            else: enter_room(room + N, 50, 2, 3)
+            return true
+    if room == OUTSIDE: return false
+    # the fresco walked into (north, against the two cells right of the
+    # door it is painted on, his middle before it): its close-up, once till
+    # he steps back from it (not in the escape: the clock runs)
+    # (and so a gate's sign: its map; not in the escape: no gates)
+    let sk: u8 = 255
+    if not escaping: sk = at_sign()
+    if sk != 255:
+        if sk >= 16 and not at_wall:
+            at_wall = true
+            plan_k = sk - 16
+            back_x = hero.wx
+            back_y = hero.wy
+            go Plan
+            return true
+    elif hero.wy == 16 and hero.wx > 56 and hero.wx < 89 and not escaping and has_fresco(room):
+        if move.y < 0 and not at_wall:
+            at_wall = true
+            back_x = hero.wx
+            back_y = 16
+            go Fresco
+            return true
+    else: at_wall = false
+    # the labrys: Theseus's box on it
+    if lab != 255:
+        let cz: u8 = 12 * top_z + 12
+        if on(16 * top_x + 4, 16 * top_y + 4, 8) and hero.wz + H > cz and hero.wz < cz + 8:
+            lab_room[lab] = 255                 # (taken: no bit kept, its room forgotten)
+            lab = 255
+            axes += 1
+            palace.hide(1)
+            hud()
+            found()
+            if axes == LABS: say(M_AXES)
+            else: say(M_AXE)
+    # the scribe's tablet: Theseus's box on it
+    if room == tab_room: tablet_on()
+    # a scroll: Theseus's box on it
+    if scr != 255:
+        if on(SCX, SCX, 8) and hero.wz < 8:
+            scrolls_got |= BIT[scr]
+            wisdom += 1
+            palace.hide(3)
+            scr = 255
+            draw_scrolls()
+            found()
+            say(M_SCROLL)
+    # Ariadne's dancing floor (mynos-4zav.68): a tile stepped on, the next
+    # in the dancers' order (a note, the next higher; the fourth: the gate
+    # rises), or not (a discord: the dance begun again, from this tile if
+    # it is the first)
+    if room == dance_room and pulled & BIT[DANCE_K] == 0:
+        let cx: u8 = (hero.wx + 7) >> 4
+        let cy: u8 = (hero.wy + 7) >> 4
+        let t: u8 = 255
+        if hero.wz == 0 and (cx == 2 or cx == 4) and (cy == 2 or cy == 4): t = (cx >> 2) + ((cy >> 2) << 1)
+        if t != dance_on:
+            dance_on = t
+            if t != 255:
+                if t == dance_order[dance_n]:
+                    dance_n += 1
+                    if dance_n == 1: sound note_a priority 2
+                    elif dance_n == 2: sound note_b priority 2
+                    elif dance_n == 3: sound note_c priority 2
+                    else:
+                        pulled = pulled | BIT[DANCE_K]
+                        sound danced priority 2
+                        gate_due = 24               # (the phrase over, the gate heard rising: gate_tick, the owner's)
+                        say(M_DANCED)
+                else:
+                    dance_n = 1 if t == dance_order[0] else 0
+                    sound discord priority 2
+    # a captive met: their close-up, once till he steps away
+    if cap != 255 and hero.wz < 8 and on(SCX - 4, SCX - 4, 16):
+        if not at_cap:
+            at_cap = true
+            meet()
+            return true
+    else: at_cap = false
+    # spikes underfoot, or a pit
+    let under: u8 = palace.cell((hero.wx + 7) >> 4, (hero.wy + 7) >> 4, 0)
+    if room == pool_room and under == 0:
+        if hero.wz == 0 and not escaping:
+            dive()
+            return true
+    elif hero.wz == 0 and (under == SPIKES or under == 0):
+        # (the owner's: not at once) his cry, frozen there while the
+        # message says what befell him, a while more; then back (step)
+        if under == SPIKES: say(M_SPIKES)
+        elif msg != M_TRAP: say(M_PIT)      # (the false lever's: its own words)
+        sound scream priority 3
+        dying = DYING
+        return true
+    # a hero's bones stepped on: their close-up, once till he steps off
+    # them (not in the escape: the clock runs)
+    if under == SKELETON or under == SKELETON + 1:
+        if not at_bones and not escaping and hero.wz == 0:
+            at_bones = true
+            back_x = hero.wx
+            back_y = hero.wy
+            go Bones
+            return true
+    else: at_bones = false
+    return false
+
+proc fallen() bank 0:
+    lives -= 1
+    if lives == 0:
+        if escaping: go Collapse
+        else: go Lost
+        return
+    enter_room(room, ex, ey, 0)
+
+# the escape (the Minotaur slain): back by Ariadne's thread to the entrance
+# and out of its south door before the palace falls (SECONDS); stones
+# falling into the rooms, landing as rubble (a full layer: jumped over),
+# crushing Theseus if he is under one; the border shaking, a rumble
+# the escape's clock (the owner's: some made it easily, some not, its 150 s
+# the same for every thread): 30 s and 6 a room of the thread from his
+# chamber to the entrance (came[] followed back; where it is broken, the
+# way in's rooms besides), 250 at most. The bot's runs: some 5 s a room
+proc esc_clock() bank 0:
+    asm:
+        ld a,({&lair})
+        ld c,a
+        ld b,0
+        .t:
+        ld a,c
+        cp {ENTRANCE}
+        jr z,.td
+        ld hl,{&came}
+        add a,l
+        ld l,a
+        jr nc,.t0
+        inc h
+        .t0:
+        ld a,(hl)
+        or a
+        jr z,.tb
+        inc b
+        dec a
+        jr nz,.t1
+        dec c
+        jr .tn
+        .t1:
+        dec a
+        jr nz,.t2
+        inc c
+        jr .tn
+        .t2:
+        dec a
+        ld a,c
+        jr nz,.t3
+        sub 16
+        jr .t4
+        .t3:
+        add a,16
+        .t4:
+        ld c,a
+        .tn:
+        ld a,b
+        cp 60
+        jr c,.t
+        jr .td
+        .tb:
+        ld a,({&dist} + {ENTRANCE})   ; (no thread from here: the way in's length besides)
+        add a,b
+        ld b,a
+        .td:
+        ld a,b
+        cp 37
+        jr c,.tm
+        ld a,250
+        jr .ts
+        .tm:
+        add a,a
+        add a,b
+        add a,a                 ; (6 a room)
+        add a,30
+        .ts:
+        ld ({&left}),a
+
+scene Escape music keep bank 4:            # (its music begun at its start: a close-up leaves it on)
+    enter:
+        icons.load()
+        seals.load()
+        cadu.load()
+        crown.load()
+        scrolls.load()
+        last_t = ticks                      # (back from a close-up: its time not counted)
+        if not hero.alive: spawn Hero()
+        if back_x != 0:
+            # back from a captive's close-up (the owner's, 2026-12-21): the
+            # room again, him where he stood, the clock where it was
+            back_in()
+            return
+        music escape_m
+        escaping = true
+        if idol_set: swift = 4              # Hermes's gift: quicker feet
+        esc_clock()
+        if start_escape != 0 and start_room != OUTSIDE:
+            if start_came != 0: came[start_room] = start_came
+            enter_room(start_room, 50, 50, 0)
+        else: enter_room(lair, 50, 50, 0)
+    update:
+        palace.update()
+        msg_tick()
+        if step(): return
+        if room == OUTSIDE:
+            # out: the clock stopped, no stones; Ariadne waiting
+            if on(AX - 12, AY - 12, 45):        # (19 about her)
+                go Escaped
+            return
+        quake()
+
+proc quake() bank 4:
+    # the clock
+    if ticks - last_t >= 50:
+        last_t += 50
+        left -= 1
+        number 5, 1, left digits 3
+        if left == 0:
+            border black
+            go Collapse
+            return
+    # the palace shaking
+    let q: u8 = rand(16)
+    if q == 0: border red
+    elif q == 1: border black
+    elif q == 2 and rand(8) == 0: sound rumble priority 1
+    # the stones
+    for k in 0 .. 2:
+        if st_on[k] != 0:
+            if st_z[k] > 4:
+                st_z[k] -= 4
+                palace.place(6 + k, stone, st_x[k], st_y[k], st_z[k])
+            else:
+                land(k)
+                return
+        elif rand(90) == 0:
+            let cx: u8 = 1 + rand(5)
+            let cy: u8 = 1 + rand(5)
+            let f: u8 = palace.cell(cx, cy, 0)
+            if (f == SLAB or f == THREAD_X or f == THREAD_Y or f == TURN_NE or f == TURN_NW or f == TURN_SW or f == TURN_SE) and palace.cell(cx, cy, 1) == 0:
+                st_on[k] = 1
+                st_x[k] = cx * 16 + 2
+                st_y[k] = cy * 16 + 2
+                st_z[k] = 40
+                sound rumble priority 1     # (its fall rolling; its landing a thud: land)
+
+# a stone down: rubble in its cell, the room shaken (drawn again); on
+# Theseus, it breaks on him and knocks him out (no rubble: he stands there)
+proc land(k: u8) bank 4:
+    st_on[k] = 0
+    let cx: u8 = st_x[k] >> 4
+    let cy: u8 = st_y[k] >> 4
+    palace.hide(6 + k)
+    sound thud priority 2
+    if hero.wz < 12 and on(cx * 16, cy * 16, 16):
+        say(M_STONE)
+        sound aargh priority 3
+        border white
+        hero.knock()
+        return
+    palace.set(cx, cy, 0, RUBBLE)
+    # (the room shown changed in that cell only: it alone drawn again)
+    palace.refresh(cx, cy, 0, 6 + k)
+
+# lines of text from a table (hl): each its column, its row, its words
+# and a 0; a 255 after the last (the compiler's text: 19 bytes a line,
+# here 2). The chamber's card, its words the owner's, each line centred
+proc chamber_lines():
+    asm:
+        ld hl,chamber_t
+        txt_lines:
+        di
+        txt_lines_l:
+        ld a,(hl)
+        inc hl
+        ld (rv_txtx),a
+        ld a,(hl)
+        inc hl
+        ld (rv_txty),a
+        call rt_txt_puts
+        inc hl
+        ld a,(hl)
+        inc a
+        jr nz,txt_lines_l
+        ei
+        ret
+        chamber_t:
+        db 7,13,"AS THESEUS CROSSES",0
+        db 1,14,"THE THRESHOLD OF THE CHAMBER,",0
+        db 1,15,"THE NOISE, THE SMELL, THE FEAR",0
+        db 6,16,"BECOME OVERWHELMING.",0
+        db 0,18,"THIS IS THE DOMAIN OF ASTERION,",0
+        db 4,19,"THE MINOTAUR OF KNOSSOS!",0
+        db 255
+
+# the owner's cards (2026-12-11), bright yellow on black (red read poorly), their call white: his chamber's threshold,
+# before the duel; the palace trembling, before the escape (her thread's
+# line only if it reaches his chamber), in the home. SPACE, or a while,
+# goes on
+# (the owner's: a choice, his: ready for the fight or not; the stick let
+# go, then pushed: not yet, back where he stood, a step from the door)
+var ch_free: bool = false
+
+# the last life lost: the owner's picture (Theseus fallen, the Minotaur
+# over him), kept in bank 0 (bank 1 holds the songs and sounds)
+screen Over picture "knossos/death.png" music death_m bank 0:
+    color light_red on black
+    text center 15, "THE BEAST STILL REIGNS"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# the gates (mynos-4zav.25): room r's, as it is built (not in the
+# escape: the beast dead, the palace's gates open; gate_of: its part in
+# them). GT: what a gate puts, by its way (north, west), 4 bytes each (x,
+# y, z, block): before it its sign, then its gate in the back wall's
+# doorway, its three courses (the owner's: the doorway three blocks high,
+# its floor's too: two left it open below); beyond it, its gate in the
+# low front wall's
+const GT: rom u8[] = [2, 0, 1, SIGN_N, 3, 0, 1, GATE_LOL, 3, 0, 2, GATE_HIL, 3, 0, 0, GATE_LOL, 3, 6, 0, GATE_LOL,
+                      0, 2, 1, SIGN_W, 0, 3, 1, GATE_LOR, 0, 3, 2, GATE_HIR, 0, 3, 0, GATE_LOR, 6, 3, 0, GATE_LOR] bank 4
+proc gates_in(r: u8) bank 4:
+    if escaping: return
+    let t: u8 = lever_in(r)
+    if t >= NLOCKS and t != 255 and pulled & BIT[t] != 0: palace.set(1, 4, 0, 0)
+    let g: u8 = gate_of[r]
+    let k: u8 = (g & 3) - 1
+    if k != 255:
+        paint_sign(k)
+        gt(0 if g & 0x40 != 0 else 20, 1 if pulled & BIT[k] != 0 else 4)
+    k = ((g >> 2) & 3) - 1
+    if k != 255 and pulled & BIT[k] == 0: gt(16 if g & 0x80 != 0 else 36, 1)
+proc gt(e: u8, n: u8) bank 4:
+    while n > 0:
+        palace.set(GT[e], GT[e + 1], GT[e + 2], GT[e + 3])
+        e += 4
+        n -= 1
+
+# room r's lever (255 none, nor in the escape): a gate's (0 to NLOCKS -
+# 1: bits 4-5), or NLOCKS and NLOCKS + 1, the false ones (0x40, 0x80 alone)
+proc lever_in(r: u8) -> u8 bank 4:
+    # (in the escape none; the false ones NLOCKS and NLOCKS + 1; a gate's,
+    # its number. In assembly: 55 bytes compiled, bank 4 full)
+    asm:
+        ld a,({&escaping})
+        or a
+        ld a,255
+        ret nz
+        ld a,{r}
+        ld e,a
+        ld d,0
+        ld hl,{&gate_of}
+        add hl,de
+        ld a,(hl)
+        ld b,{NLOCKS}
+        cp 0x40
+        jr z,.b
+        inc b
+        cp 0x80
+        jr z,.b
+        rrca
+        rrca
+        rrca
+        rrca
+        and 3
+        dec a
+        ret
+        .b:
+        ld a,b
+        ret
+
+# SPACE against a lever not pulled: pulled (its gate rises, somewhere);
+# true if so (no jump then). The false one (Daedalus's trap, on no gate's
+# map: mynos-72se): the floor under him opens, a pit (step: a life),
+# there from then on
+proc pull() -> bool bank 4:
+    if room == dance_room: return false     # (its gate's: the dance, no lever)
+    let k: u8 = lever_in(room)
+    # (within reach of it: by the wall, x 20 at most, his body across the
+    # lever's, y 52 to 76; the owner's: flush at x 16, y 57 to 72, too hard;
+    # and facing its wall, west: a jar faced there his, not the lever)
+    if k == 255 or pulled & BIT[k] != 0 or hero.look != 2 or hero.wx > 20 or hero.wz != 0 or hero.wy < 52 or hero.wy > 76: return false
+    pulled = pulled | BIT[k]
+    palace.place(6, lever_down, LEV_X, LEV_Y, LEV_Z)
+    sound ratchet priority 2
+    if k >= NLOCKS:
+        palace.set(1, 4, 0, 0)
+        palace.refresh(1, 4, 0, 6)
+        say(M_TRAP)
+    else: say(M_GATE)
+    return true
+
+# SPACE against a jar: searched (Hermes's idol in one), or against his
+# altar: the idol set on it (his close-up), the escape quicker; true if
+# so (no jump then). Not in the escape
+proc seek() -> bool bank 0:
+    if escaping: return false
+    # the pool room's altar (the owner's): the ring set on it, Poseidon's
+    # help: where the captives wait, marked on his map (mynos-4zav.73)
+    # the storeroom's jars (mynos-4zav.71): the honey in one, a scorpion
+    # in the others (a life); Daedalus's shell: threaded with the honey (an
+    # ant, a thread, the honey at its far end), his spool given
+    if room == store_room:
+        for k in 0 .. 4:
+            if by(QUART[k], 1):
+                if k != honey_k:
+                    say(M_STING)
+                    sound scream priority 3
+                    dying = DYING
+                elif not has_honey:
+                    has_honey = true
+                    hud()
+                    found()
+                    say(M_HONEY)
+                else: say(M_EMPTY)
+                return true
+    # Hecate's lamp (mynos-4zav.72): the honey given her (not the shell's
+    # then), her torch: the dark rooms' light a step wider
+    if room == hecate_room and by(2, 2):
+        if has_honey and not threaded and not has_torch:
+            has_torch = true
+            has_honey = false
+            back_x = hero.wx
+            back_y = hero.wy
+            go Hecate
+        else: say(M_CROSS)
+        return true
+    if room == shell_room and by(2, 2):
+        if has_honey and not threaded:
+            threaded = true                 # (his answer: his plan of the house, SPACE held: plan_key; the owner's, no thread)
+            hud()
+            found()
+            say(M_THREADED)
+        else: say(M_SHELL)
+        return true
+    if room == pool_room and by(PALT, PALT):
+        if not has_ring and not ring_set:
+            say(M_SHRINE)
+            return true
+        if not ring_set:
+            ring_set = true                 # (the owner's: the captives marked on his own map, no map of Poseidon's)
+            found()
+            palace.place(1, ring, 16 * PALT + 4, 16 * PALT + 4, 12)
+        say(M_SEA)
+        return true
+    if by(jar_x, jar_y):
+        if room == idol_room and not has_idol:
+            has_idol = true
+            hud()
+            found()
+            say(M_IDOL)
+        else: say(M_EMPTY + rand(M_EMPTY_N))
+        return true
+    if by(alt_x, alt_y) and not idol_set:
+        if not has_idol:
+            say(M_ALTAR)
+            return true
+        idol_set = true
+        back_x = hero.wx
+        back_y = hero.wy
+        go Hermes
+        return true
+    return false
+
+# Theseus on the floor, against cell (x, y) (or nearly: 2 units), and
+# facing it: SPACE acts on what he faces, else he jumps (the owner's: beside
+# a jar, facing a larnax to jump onto it, it was the jar searched)
+proc by(x: u8, y: u8) -> bool bank 0:
+    # against it (his middle and its within 16 across and down), and it in
+    # front of him (the owner's): its middle ahead of his along his look,
+    # more along than across (a quarter turn's cone: a jar beside him not
+    # what he faces; a little off its row no matter). In assembly: 319
+    # bytes compiled, bank 0 full
+    asm:
+        ld a,(f_Hero_wz)
+        or a
+        jr nz,.no
+        ld a,(f_Hero_wx)
+        ld b,a
+        ld a,{x}
+        cp 255
+        jr z,.no
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        inc a
+        sub b                   ; (its middle less his, across: 16 x + 8 - (wx + 7))
+        ld d,a
+        call .abs
+        cp 17
+        jr nc,.no
+        ld e,a
+        ld a,(f_Hero_wy)
+        ld b,a
+        ld a,{y}
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        inc a
+        sub b                   ; (down)
+        ld c,a
+        call .abs
+        cp 17
+        jr nc,.no
+        ld l,a
+        ld a,(f_Hero_look)      ; (0 south, 1 east, 2 west, 3 north)
+        cp 3
+        jr z,.n
+        or a
+        jr z,.s
+        cp 2
+        ld a,d
+        jr nz,.e
+        neg
+        .e:
+        ld h,e                  ; (along: across's; across: down's)
+        ld e,l
+        jr .cmp
+        .n:
+        ld a,c
+        neg
+        jr .ns
+        .s:
+        ld a,c
+        .ns:
+        ld h,l                  ; (along: down's; across: across's)
+        .cmp:
+        or a                    ; (ahead of him: more than 0)
+        jr z,.no
+        jp m,.no
+        ld a,h
+        cp e
+        jr c,.no
+        ld a,1
+        ret
+        .no:
+        xor a
+        ret
+        .abs:
+        or a
+        ret p
+        neg
+        ret
+    return false
+
+# against the sign of this room's gate (along its wall, before it): the
+# gate's number, + 16 if he pushes on it (255: not)
+proc at_sign() -> u8 bank 4:
+    let g: u8 = gate_of[room]
+    let k: u8 = (g & 3) - 1
+    if k == 255: return 255
+    let north: bool = g & 0x40 != 0
+    let a: u8 = hero.wx if north else hero.wy
+    if (hero.wy if north else hero.wx) != 16 or a < 25 or a > 40: return 255
+    if (north and move.y < 0) or (not north and move.x < 0): return k + 16
+    return k
+
+# gate k's map: its room (pa), its lever's (pl), its window's first (pr0)
+var pa: u8
+var pl: u8
+var pr0: u8
+var face_p: u16                             # (the sign's face, painted there)
+
+# gate k's sign: its map, 4 x 4 rooms, each 3 x 2 pixels and one between
+# (the 16 x 12 face: two rooms a byte, a line between rows): the lever's
+# room filled, the gate's an arch, the others a dot (palace.face: drawn
+# as the room is)
+proc paint_sign(k: u8) bank 0:
+    pa = lock_room[k]
+    pl = lever_room[k]
+    face_p = palace.face_at(SIGN_N if gate_of[pa] & 0x40 != 0 else SIGN_W)
+    # (pr0: across and down, the window of 4 that holds the gate's room
+    # and the lever's: from the lever's if it is before, else from the
+    # one before, 4 at most)
+    asm:
+        ld a,{pa}
+        ld c,a
+        ld a,{pl}
+        ld b,a
+        ld a,c
+        and 15
+        ld d,a
+        ld a,b
+        and 15
+        ld l,13                 ; (across: 12 at most, 16 rooms)
+        call .win
+        ld e,a
+        ld a,c
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld d,a
+        ld a,b
+        rrca
+        rrca
+        rrca
+        rrca
+        and 15
+        ld l,5                  ; (down: 4 at most, 8 rooms)
+        call .win
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        add a,e
+        ld ({&pr0}),a
+        jr .made
+        ; (A the lever's, D the gate's, L the last first + 1: the first of the window)
+        .win:
+        cp d
+        jr c,.w4
+        ld a,d
+        or a
+        jr z,.w4
+        dec a
+        .w4:
+        cp l
+        ret c
+        ld a,l
+        dec a
+        ret
+        .made:
+    asm:
+        ld hl,({&face_p})
+        ld a,{pr0}
+        ld c,a
+        ld b,4
+        .row:
+        push bc
+        xor a
+        call .line
+        ld a,1
+        call .line
+        xor a
+        ld (hl),a
+        inc hl
+        ld (hl),a
+        inc hl
+        pop bc
+        ld a,c
+        add a,{N}
+        ld c,a
+        djnz .row
+        jr .done
+        .line:
+        ld e,a
+        ld d,c
+        call .byte
+        .byte:
+        call .pat
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        ld b,a
+        inc d
+        call .pat
+        or b
+        ld (hl),a
+        inc hl
+        inc d
+        ret
+        .pat:
+        ld a,{pl}
+        cp d
+        ld a,0x0E
+        ret z
+        ld a,{pa}
+        cp d
+        jr nz,.dot
+        ld a,e
+        or a
+        ld a,0x0E
+        ret z
+        ld a,0x0A
+        ret
+        .dot:
+        ld a,e
+        or a
+        ld a,0x04
+        ret z
+        xor a
+        ret
+        .done:
+
+# gate k's map, close up (pa, pl, pr0 set: paint_sign's): a painted panel,
+# 16 x 18 cells from column 8: the bands (rows 0 and 16), the red sides,
+# the plaster; the window's 4 x 4 rooms (each 2 x 2 glyphs, 2 cells
+# between): black stones (one of three by the room's number), the gate's
+# room its gate, the lever's its horn; a wave across or down for each way
+# there is between them (cell[]'s doors)
+proc draw_plan() bank 0:
+    asm:
+        di
+        ld d,2
+        ld e,8
+        call zx_cell
+        ex de,hl
+        ld b,14
+        .fr:
+        ld (hl),{PL_REDS}
+        inc hl
+        ld c,14
+        .fc:
+        ld (hl),{PL_CYAN}
+        inc hl
+        dec c
+        jr nz,.fc
+        ld (hl),{PL_REDS}
+        ld de,32 - 15
+        add hl,de
+        djnz .fr
+        ld e,8
+        .bd:
+        ld b,0
+        ld a,{PL_BAND}
+        call .put4
+        ld b,16
+        ld a,{PL_BAND}
+        call .put4
+        inc e
+        inc e
+        ld a,e
+        cp 24
+        jr nz,.bd
+        ld a,{pr0}
+        ld l,a
+        ld b,2
+        .rj:
+        ld e,9
+        .ri:
+        ld a,l
+        and 3
+        cp 3
+        jr nz,.st
+        ld a,1
+        .st:
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        ld d,a
+        ld a,{pa}
+        cp l
+        jr nz,.nl
+        ld d,{PL_GATE}
+        .nl:
+        ld a,{pl}
+        cp l
+        jr nz,.nh
+        ld d,{PL_HORN}
+        ld a,({&dance_room})
+        cp l
+        jr nz,.nh
+        ld d,{PL_CRANE}         ; (the dance its lever: a crane)
+        .nh:
+        ld a,d
+        call .put4
+        push hl
+        push de
+        ld h,0
+        ld de,{&cell}
+        add hl,de
+        ld a,(hl)
+        pop de
+        pop hl
+        ld d,a
+        ld a,e
+        cp 21
+        jr z,.ne
+        bit 6,d
+        jr z,.ne
+        push de
+        inc e
+        inc e
+        ld a,{PL_H}
+        call .put4
+        pop de
+        .ne:
+        ld a,b
+        cp 14
+        jr z,.ns
+        bit 7,d
+        jr z,.ns
+        push bc
+        inc b
+        inc b
+        ld a,{PL_V}
+        call .put4
+        pop bc
+        .ns:
+        inc l
+        ld a,e
+        add a,4
+        ld e,a
+        cp 25
+        jr nz,.ri
+        ld a,l
+        add a,{N} - 4
+        ld l,a
+        ld a,b
+        add a,4
+        ld b,a
+        cp 18
+        jr nz,.rj
+        ei
+        jr .end
+        .put4:
+        push hl
+        push de
+        push bc
+        ld c,b
+        push af
+        call rt_txt_at
+        pop af
+        call .two
+        pop bc
+        pop de
+        push de
+        push bc
+        ld c,b
+        inc c
+        push af
+        call rt_txt_at
+        pop af
+        call .two
+        pop bc
+        pop de
+        pop hl
+        ret
+        .two:
+        push af
+        call rt_txt_putc
+        pop af
+        inc a
+        push af
+        call rt_txt_putc
+        pop af
+        inc a
+        ret
+        .end:
+
+# a gate's sign walked into: its close-up, the map painted on it (drawn
+# from the labyrinth, of glyphs), what Theseus makes of it (the owner's
+# words), and back where he stood (Play: back_x, back_y)
+screen Plan music mystery_m bank 0:
+    enter:
+        plan_a.load()
+        plan_b.load()
+        paint_sign(plan_k)
+        draw_plan()
+    color white on black
+    text center 20, "LOOKS LIKE A SMALL MAP"
+    after 500 or fire after 25: go Play
+
+# a close-up's words, all at once (the fresco's, Hermes's, the bones')
+proc closeup(m: u8) bank 4:
+    set_msg(m)
+    m_shown = 255
+    show_msg()
+
+# the fresco walked into: its close-up (the owner's picture, 2026-12-12:
+# a quarter of the screen, its 128 x 96 drawn from it; 866 bytes, kept in
+# bank 1), the room's message about it revealed under it, and back to the
+# room (Play: back_x, back_y)
+screen Fresco picture "knossos/fresco.png" cells data 1 music mystery_m bank 4:
+    enter: closeup(M_FRESCO)                # (the room's words, the owner's)
+    after 500 or fire after 25: go Play
+
+# Hermes's idol set on his altar: his close-up (the owner's picture,
+# 2026-12-12: a quarter of the screen, kept in bank 0), "GUIDE OF
+# TRAVELLERS, SPEED MY WAY HOME", and back where he stood
+# Hecate's torch given (mynos-4zav.72): her close-up (the owner's picture,
+# 2026-12-18: Hecate handing Theseus her torch, read at 128 x 96, two
+# colours a cell), her words under it, and back where he stood
+screen Hecate picture "knossos/hecate.png" cells data 1 music mystery_m bank 0:
+    enter: closeup(M_TORCH)
+    after 500 or fire after 25: go Play
+
+screen Hermes picture "knossos/hermes.png" cells data 6 music mystery_m bank 4:
+    enter: closeup(M_HERMES)
+    after 500 or fire after 25: go Play
+
+# Minos's ring set on the pool room's altar (the owner's): Poseidon shows
+# where the captives wait. A close-up computed, not stored (the owner's:
+# Minoan, not a chart): the gate signs' painted panel (art/plan.py), its
+# wave bands above and below, the labyrinth's rooms its painted stones,
+# 16 x 8 (no ways between them, the owner's: where, not how); those with
+# a captive yet painted red, Theseus's helmet in his own
+const P_RED = 0x55                          # a room walked with thread: red, the thread's (the stones are the glyphs' paper, the plaster their ink)
+const P_HELM = 0x69                         # Theseus's helmet: blue on it
+proc pmap(h: u8) bank 0:
+    plan_a.load()                           # (its tiles here: bank 4 full)
+    plan_b.load()
+    icons.load()
+    seals.load()
+    asm:
+        di
+        ld b,0
+        .bd:
+        push bc
+        ld e,b
+        ld d,0
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        push bc
+        ld e,b
+        ld d,18
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        inc b
+        inc b
+        ld a,b
+        cp 32
+        jr nz,.bd
+        ; the stones (the owner's, mynos-4zav.73): black, a room not
+        ; walked or walked with the thread spent; red, walked with thread
+        ; (came[]), the thread's colour
+        xor a
+        .rm:
+        push af
+        call .sn
+        pop af
+        push af
+        call .kc
+        jr z,.nx
+        pop af
+        push af
+        ld c,{P_RED}
+        call .st
+        .nx:
+        pop af
+        inc a
+        jp p,.rm
+        ; what a freed captive told of (bit 0), not dealt with (bit 1)
+        xor a
+        .tq:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,{&mark_r}
+        add hl,de
+        ld a,(hl)
+        cp 1
+        jr nz,.tr
+        pop af
+        push af
+        call .mk
+        .tr:
+        pop af
+        inc a
+        jp p,.tq
+        ; Poseidon's (the ring set): the captives waiting, the sword's bones
+        ld a,({&ring_set})
+        or a
+        jp z,.ln
+        ld hl,({&cap_freed})
+        ld de,{&cap_room}
+        ld b,{CAPTIVES}
+        .cp:
+        srl h
+        rr l
+        ld a,(de)
+        inc de
+        push hl
+        push de
+        push bc
+        jr c,.fr
+        call .mk
+        .fr:
+        pop bc
+        pop de
+        pop hl
+        djnz .cp
+        ld a,({&duel_sword})    ; the sword's bones, not found yet: a sword (the owner's)
+        or a
+        jp nz,.sw
+        ld a,({&sword_room})
+        call .mk
+        ; the doors: a line from a room's stone to the next's (east: two
+        ; rows across the gap; south: two columns down it)
+        .ln:
+        ld c,0
+        .l1:
+        ld hl,{&cell}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.l2
+        inc h
+        .l2:
+        ld b,(hl)
+        ld a,c
+        and 15
+        add a,a
+        ld e,a                  ; (E: its first column's byte)
+        ld a,c
+        and 0xF0
+        add a,16
+        ld d,a                  ; (D: its first line, y)
+        bit 6,b
+        jr z,.l4
+        ld a,c
+        and 15
+        cp 15
+        jr z,.l4
+        push de                 ; (centre to centre, bytes e+1, e+2 at its lines 7, 8: each half its room's, shown)
+        inc e
+        ld a,d
+        add a,7
+        ld d,a
+        ld a,c
+        call .kn
+        call nz,.pe
+        inc e
+        ld a,c
+        inc a
+        call .kn
+        call nz,.pe
+        pop de
+        .l4:
+        bit 7,b
+        jr z,.l6
+        ld a,c
+        cp {NR - N}
+        jr nc,.l6
+        ld a,d                  ; (its lines 8 to 15 its own half, 16 to 23 the next's)
+        add a,8
+        ld d,a
+        ld a,c
+        call .kn
+        call nz,.p8
+        ld a,d
+        add a,8
+        ld d,a
+        ld a,c
+        add a,{N}
+        call .kn
+        call nz,.p8
+        .l6:
+        inc c
+        bit 7,c
+        jr z,.l1
+        jp .sw
+        ; byte E at lines D, D + 1: an east door's half (ink, the gaps'
+        ; colour, through the stones: paper)
+        .pe:
+        call .pa
+        ld (hl),0xFF
+        inc d
+        call .pa
+        ld (hl),0xFF
+        dec d
+        ret
+        ; a south door's half: columns 7, 8 at lines D to D + 7
+        .p8:
+        push de
+        ld b,8
+        .p9:
+        call .pa
+        ld a,(hl)
+        or 0x01
+        ld (hl),a
+        inc l
+        ld a,(hl)
+        or 0x80
+        ld (hl),a
+        inc d
+        djnz .p9
+        pop de
+        ret
+        ; room A shown (NZ): on Daedalus's plan, or walked with thread
+        .kn:
+        ld l,a
+        ld a,({&threaded})
+        or a
+        ret nz
+        ld a,l
+        ; room A walked with thread (NZ): came[] set
+        .kc:
+        ld hl,{&came}
+        add a,l
+        ld l,a
+        jr nc,.k0
+        inc h
+        .k0:
+        ld a,(hl)
+        or a
+        ret
+        ; room A's stone
+        .sn:
+        ld c,a
+        call .at
+        ld a,c
+        .m3:
+        sub 3
+        jr nc,.m3
+        add a,3
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        jp .g4
+        ; room A: something of interest (the owner's): a mark in its
+        ; stone's middle, 8 x 8, ink (the plaster's colour) on the stone
+        .mk:
+        ld c,a
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        and 0xF0
+        add a,20
+        ld d,a                  ; (its line 4)
+        ld hl,.mg
+        ld b,8
+        .m1:
+        push bc
+        ld c,(hl)
+        push hl
+        call .pa
+        ld a,c
+        rrca
+        rrca
+        rrca
+        rrca
+        ld b,a
+        and 0x0F
+        ld c,a
+        ld a,(hl)
+        and 0xF0
+        or c
+        ld (hl),a
+        inc l
+        ld a,b
+        and 0xF0
+        ld c,a
+        ld a,(hl)
+        and 0x0F
+        or c
+        ld (hl),a
+        pop hl
+        inc hl
+        inc d
+        pop bc
+        djnz .m1
+        ret
+        .mg:
+        db 0x18,0x18,0x7E,0xFF,0xFF,0x7E,0x18,0x18
+        ; HL the screen's byte at line D, column byte E (the screen at
+        ; 0x4000: bank 0's code at 0xC000, here)
+        .pa:
+        ld a,d
+        and 0xC0
+        rrca
+        rrca
+        rrca
+        or 0x40
+        ld h,a
+        ld a,d
+        and 7
+        or h
+        ld h,a
+        ld a,d
+        and 0x38
+        rlca
+        rlca
+        or e
+        ld l,a
+        ret
+        .sw:
+        ld a,({&room})
+        ld c,a
+        call .at
+        ld a,{h}
+        call .g4
+        ld a,({&room})
+        ld c,{P_HELM}
+        call .st
+        ei
+        jr .end
+        .at:
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        rrca
+        rrca
+        rrca
+        and 0x1E
+        add a,2
+        ld d,a
+        ret
+        .st:
+        push bc
+        ld c,a
+        call .at
+        call zx_cell
+        pop bc
+        ex de,hl
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        ld de,31
+        add hl,de
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        ret
+        .g4:
+        call .g2
+        inc d
+        dec e
+        dec e
+        .g2:
+        call .g1
+        .g1:
+        push af
+        push de
+        call zx_cell
+        pop bc
+        pop af
+        push af
+        push bc
+        call zx_glyph
+        pop de
+        pop af
+        inc e
+        inc a
+        ret
+        .end:
+
+# a captive met (mynos-4zav.67): their close-up (the owner's pictures,
+# 2026-12-17: a youth, a maiden; a quarter of the screen, kept in bank 3),
+# what became of them under it, and back where he stood
+# (the owner's: the mystery when they go home, the lament when they know
+# no way back)
+screen Youth picture "knossos/youth.png" cells data 3 bank 4:
+    enter:
+        if escaping: pass
+        elif cap_m == M_LOST_Y:
+            music lament_m
+        else:
+            music mystery_m
+        closeup(cap_m)
+    after 500 or fire after 25: closeup_end()
+screen Maiden picture "knossos/maiden.png" cells data 3 bank 4:
+    enter:
+        if escaping: pass
+        elif cap_m == M_LOST_M or cap_m == M_KEEP:
+            music lament_m
+        else:
+            music mystery_m
+        closeup(cap_m)
+    after 500 or fire after 25: closeup_end()
+
+# a captive's close-up over: back to the escape (its music kept, its clock
+# on from where it stopped), or to the labyrinth
+proc closeup_end() bank 4:
+    if escaping: go Escape
+    else: go Play
+
+# a hero's bones stepped on: their close-up (the owner's picture,
+# 2026-12-12: a quarter of the screen, kept in bank 1), "MY RESPECTS TO
+# YOU.", and back where he stood (Play: back_x, back_y)
+screen Bones picture "knossos/skeleton.png" cells data 3 music lament_m bank 4:
+    enter: closeup(bones_m())
+    after 500 or fire after 25: go Play
+
+# the victory: the owner's picture (Theseus out of the ruins, the
+# Minotaur's head raised, Ariadne running to him), kept in bank 0
+# the last life lost in the labyrinth (spikes, a pit): the owner's
+# picture (a hero's bones by a column, his crested helmet, his shield),
+# a quarter of the screen, kept in bank 1 (the room's pictures' and the
+# songs': room there; bank 0's for the labyrinth)
+screen Lost picture "knossos/lost.png" cells data 1 music death_m bank 4:
+    color light_red on black
+    text center 14, "MANY ENTERED..."
+    text center 16, "STILL NO ONE MADE IT OUT"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# the last life lost in the water (the owner's): the same picture, in the
+# water's colours (SEA: its cells' colours mapped as they are drawn, the
+# picture's own not shown a frame): black and white kept, the dark blues,
+# reds, magentas blue, the light greens, cyans, yellows cyan
+const SEA: rom u8[] = [0, 1, 1, 1, 5, 5, 5, 7] bank 0   # (bank 0: mapped as the Drowned screen draws its picture)
+# and a few bubbles rising over it, from the bones up through the dark
+# water (the owner's: a recolouring and a couple of bubbles; drawn over the
+# picture, as the sword's glint is): each its cell, its ring, cyan on black
+const RINGS: rom u8[] = [0x00, 0x18, 0x24, 0x42, 0x42, 0x24, 0x18, 0x00,
+                         0x00, 0x00, 0x18, 0x24, 0x24, 0x18, 0x00, 0x00,
+                         0x00, 0x00, 0x00, 0x10, 0x28, 0x10, 0x00, 0x00] bank 0
+const BUBS: rom u8[] = [4, 16, 0, 3, 15, 8, 2, 16, 8, 1, 15, 16, 0, 16, 16] bank 0   # row, column, ring (scattered over columns 15 and 16, the owner's)
+proc bubbles() bank 0:
+    asm:
+        push ix
+        ld ix,{&BUBS}
+        ld b,5
+        .b:
+        push bc
+        ld d,(ix+0)
+        ld e,(ix+1)
+        call zx_cell
+        ld a,0x45
+        ld (de),a
+        ld de,{&RINGS}
+        ld a,(ix+2)
+        add a,e
+        ld e,a
+        jr nc,.n
+        inc d
+        .n:
+        ld b,8
+        .l:
+        ld a,(de)
+        or (hl)
+        ld (hl),a
+        inc de
+        inc h
+        djnz .l
+        inc ix
+        inc ix
+        inc ix
+        pop bc
+        djnz .b
+        pop ix
+screen Drowned picture "knossos/lost.png" cells tint SEA data 1 music death_m bank 0:
+    enter: bubbles()
+    color cyan on black
+    asm:
+        ld hl,tt3
+        call txt_lines
+        jr tt3e
+        tt3:
+        db 9,14,"THE SEA KEEPS",0
+        db 6,16,"WHAT IS GIVEN TO IT",0
+        db 255
+        tt3e:
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
+    border black                            # (the escape's shaking stopped)
+    color light_yellow on black
+    text center 14, "THE MINOTAUR IS SLAIN"
+    color white on black
+    # the next labyrinth harder (mynos-1f64: 4 a win, 12 at most); the
+    # thirteen gone home before him (mynos-4zav.67), their bits counted;
+    # Theseus's way out; and all thirteen home, the owner's acknowledgement
+    # (no reward: all of them no goal)
+    asm:
+        ld hl,{&harder}
+        ld a,(hl)
+        cp 12
+        jr nc,.h
+        add a,4
+        ld (hl),a
+        .h:
+        ld hl,({&cap_freed})
+        xor a
+        ld b,16
+        .k:
+        add hl,hl
+        adc a,0
+        djnz .k
+        ld ({&cap_m}),a
+        ld hl,tt2
+        call txt_lines
+        ld a,({&cap_m})
+        cp 13                   ; all home: the acknowledgement under the story
+        jr nz,tt2e
+        ld hl,tt2a
+        call txt_lines
+        jr tt2e
+        tt2:
+        db 4,17,"THESEUS COMES OUT OF THE",0
+        db 1,18,"LABYRINTH BY ARIADNE'S THREAD",0
+        db 255
+        tt2a:
+        db 2,19,"NOT ONE WAS LEFT TO THE BULL",0
+        db 255
+        tt2e:
+    color light_yellow on black
+    # the rooms he walked into (the owner's: how much of the labyrinth he
+    # saw): seen_r's bits, set as each was entered (enter_room); the time
+    # it took (the speedrunner's, the owner's): the frames, 50 a second, the
+    # seconds 60 a minute (99 minutes at most); the numbers written into
+    # their lines as digits, the lines printed at once (bank 0 full)
+    asm:
+        ld hl,{&seen_r}
+        ld bc,16 * 256
+        .r:
+        ld a,(hl)
+        ld e,8
+        .r1:
+        add a,a
+        jr nc,.r2
+        inc c
+        .r2:
+        dec e
+        jr nz,.r1
+        inc hl
+        djnz .r
+        ld a,c
+        ld ({&rooms_n}),a
+        ld hl,({&t_lo})
+        ld a,({&t_hi})
+        ld b,a
+        ld de,0
+        .q:
+        ld a,l
+        sub 50
+        ld l,a
+        ld a,h
+        sbc a,0
+        ld h,a
+        ld a,b
+        sbc a,0
+        ld b,a
+        jr c,.qd
+        inc de
+        jr .q
+        .qd:
+        ex de,hl
+        ld c,0
+        .m:
+        ld de,60
+        or a
+        sbc hl,de
+        jr c,.md
+        inc c
+        jr nz,.m
+        dec c
+        .md:
+        add hl,de
+        ld a,l
+        ld ({&t_s}),a
+        ld a,c
+        cp 100
+        jr c,.m9
+        ld a,99
+        .m9:
+        ld ({&t_m}),a
+        ld hl,.tm
+        call .d2
+        ld a,({&t_s})
+        ld hl,.ts
+        call .d2
+        ld a,({&cap_m})
+        ld hl,.tc
+        call .d2
+        ld a,({&rooms_n})
+        ld hl,.tr
+        ld b,47                 ; (three digits: the hundreds, then .d2's)
+        .d3:
+        inc b
+        sub 100
+        jr nc,.d3
+        add a,100
+        ld (hl),b
+        inc hl
+        call .d2
+        ld hl,.tx
+        call txt_lines
+        jr .te
+        ; A (0 to 99) as two digits at HL
+        .d2:
+        ld b,47
+        .t1:
+        inc b
+        sub 10
+        jr nc,.t1
+        add a,58
+        ld (hl),b
+        inc hl
+        ld (hl),a
+        ret
+        .tx:
+        db 1,21
+        .tm:
+        db "00 MIN "
+        .ts:
+        db "00 SEC IN THE LABYRINTH",0
+        db 3,22
+        .tc:
+        db "00 OF THE THIRTEEN SAIL HOME",0
+        db 2,23
+        .tr:
+        db "000 OF THE 128 ROOMS EXPLORED",0
+        db 255
+        .te:
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+# dead in the escape (the time run out, or the last life lost): the
+# owner's picture (Ariadne weeping by the fallen palace), a quarter of the
+# screen, kept in bank 4 (bank 1 has the songs)
+screen Collapse picture "knossos/collapse.png" cells data 1 music death_m bank 4:
+    color light_red on black
+    text center 14, "THE BEAST IS SLAIN,"
+    text center 16, "BUT NO ONE WINS"
+    color white on black
+    after 1500 or fire after 50: go Title   # (the cue: 30 s)
+
+flow Title -> Play
