@@ -1585,13 +1585,21 @@ static long long stats_us(void);
 static void stats_eb(long long us, long long px);
 static void dcache_clean(const void * p, size_t n);
 static void lift_sync(void);
+static void video_sync(void);
 static int lift_busy, lift_again;
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
   long long st0 = stats_us();
+  /* (two buffers: a window lifted onto an Intel plane, or an element of
+     the Pis' whose content displayd composes into it (attach and damage:
+     Orpheus's controls; a program's own buffer has its own element and
+     leaves this one to its frame): drawn while the controller reads the
+     other; the Pi 400 2026-12-21: flicker where it was drawn under the
+     scan, worse with the screen shrunk) */
+  int dbl = (w->lifted && vl_has_lift()) || (!w->lifted && emode() && vl_has_shown() && !w->celem);
   if (!w->eb) return;
-  if (w->lifted && vl_has_lift() && !w->eb2) {      /* (its second buffer: lifted) */
+  if (dbl && !w->eb2) {                  /* (its second buffer) */
     int pages = (w->eb_s * w->eb_h * 4 + 4095) / 4096;
     if ((w->eb2 = dma_get_cached(pages, &w->eb2_blk, &w->eb2_phys))) {
       memcpy(w->eb2, w->eb, (size_t)w->eb_s * w->eb_h * 4);
@@ -1599,13 +1607,18 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
       w->ebp_set = 0;
     }
   }
-  if (w->lifted && w->eb2) {
+  if (dbl && w->eb2) {
     /* (into the buffer the plane does not show, once it has left it; with
        the rectangle drawn last, which that one lacks; then the two
        swapped and the plane told: switched at the next frame's start) */
     unsigned int * t; unsigned long tp; int tb;
     int ux0 = x0, uy0 = y0, ux1 = x1, uy1 = y1;
-    vl_lift_wait();
+    if (w->lifted) vl_lift_wait();
+    else {                               /* (the Pis: the list showing the other taken, a frame at most) */
+      unsigned int asked;
+      int t;
+      for (t = 0; t < 25 && vl_shown(&asked) != asked; t++) mynos_sleep(1000);
+    }
     if (w->ebp_set) {
       if (w->ebp_x0 < ux0) ux0 = w->ebp_x0;
       if (w->ebp_y0 < uy0) uy0 = w->ebp_y0;
@@ -1631,9 +1644,9 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     stats_eb(stats_us() - st0, (long long)(cx1 - cx0) * (cy1 - cy0));
   }
   cx0 = sx0; cy0 = sy0; cx1 = sx1; cy1 = sy1;
-  if (w->lifted && w->eb2) {             /* (the plane on the buffer just drawn) */
-    if (lift_busy) lift_again = 1;
-    else lift_sync();
+  if (dbl && w->eb2) {                   /* (the plane, or the element, on the buffer just drawn) */
+    if (w->lifted) { if (lift_busy) lift_again = 1; else lift_sync(); }
+    else video_sync();
   }
 }
 
@@ -1666,8 +1679,8 @@ static int eb_ready(struct window * w)
     w->eb_sig = 0;
   }
   if (sig != w->eb_sig) {
+    w->eb_sig = sig;                     /* (said before: eb_draw may come back here) */
     eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + ew, w->y - TITLE - 1 + eh, 1);
-    w->eb_sig = sig;
   }
   return 0;
 }
@@ -1883,9 +1896,13 @@ static void lift_sync(void)
   static int never, asked;
   int n = 0, i, k, took, ok, room, parts = 0;
   if (busy || never || !vl_has_lift()) return;
+  /* (busy all through: eb_ready and eb_draw below may come back here, a
+     lifted window drawn: the TravelMate 2026-12-21, displayd's stack
+     overflowed, lift_sync -> eb_ready -> eb_draw -> lift_sync ...) */
+  busy = 1;
   if (!asked) {                          /* (once: off here? then not asked again) */
     asked = 1;
-    if (vl_lift(NULL, 0) < 0) { never = 1; return; }
+    if (vl_lift(NULL, 0) < 0) { never = 1; busy = 0; return; }
   }
   ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
        !bat_open && resizing < 0 && igfx_cursor_live();
@@ -1968,7 +1985,6 @@ static void lift_sync(void)
     took = 0;
     lift_no_parts = 1;
   }
-  busy = 1;
   for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int now = 0, cnow = w == f;
@@ -2061,7 +2077,19 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
 /* the layers as the windows are now (after a compose): told to the
    controller when something changed */
 static void how_log(void);
+static int vs_busy, vs_again;
+static void video_sync_inner(void);
+/* (once at a time: drawing an element's other buffer comes back here,
+   from within: then once more after) */
 static void video_sync(void)
+{
+  if (vs_busy) { vs_again = 1; return; }
+  vs_busy = 1;
+  do { vs_again = 0; video_sync_inner(); } while (vs_again);
+  vs_busy = 0;
+}
+
+static void video_sync_inner(void)
 {
   int i, changed = 0;
   if (!vl_in_use()) return;               /* (a backend may only lift windows: mynos-7aji) */
