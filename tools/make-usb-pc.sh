@@ -14,6 +14,9 @@
 # starts the i386's in a VBE mode (its console and windows on it; an entry
 # keeps VGA's text), another the x86-64's in a VBE mode.
 # I386=0 leaves the i386's out.
+# ROUND=1 makes a stick that does a hardware round by itself at each boot
+# (tests/hwround/hwround.ml; ROUND_SWITCHES="igfxwindows ..." for
+# /home/user): build with tools/build-all.sh first.
 #
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
 #   dd if=tmp/mynos-pc.img of=/dev/sdX bs=4M conv=fsync   (the whole stick)
@@ -54,6 +57,20 @@ if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/r
 fi
 w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
+# a hardware round (mynos-eblt), ROUND=1: tests/hwround's program, its
+# page and viewer.byte in /home/user, /etc/autostart running the program
+# at boot: the stick does the round by itself; ROUND_SWITCHES, files for
+# /home/user (igfxwindows...) that the round wants from the first boot
+round=
+if [ "${ROUND:-0}" = 1 ]; then
+  for f in tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte; do
+    [ -f "$f" ] || { echo "make-usb-pc.sh: no $f: build first (tools/build-all.sh)" >&2; exit 1; }
+  done
+  round=yes
+  mkdir -p "$w/round"
+  printf '/home/user/hwround.byte\n' > "$w/round/autostart"
+  for s in ${ROUND_SWITCHES:-}; do : > "$w/round/$s"; done
+fi
 # Intel's Wi-Fi firmware for iwmd (mynos-gx3x.8: the Wireless-AC 3165's),
 # linux-firmware's, from this machine (IWLWIFI_FW, or /lib/firmware, as
 # it is or compressed), with its licence (Intel's: redistributed in binary
@@ -225,6 +242,11 @@ PY
   fi
   printf 'MyNOS %s for a PC (x86-64, UEFI or a BIOS; i386 for a BIOS PC of 32 bits). This partition is the MyNOS disk too, /mnt/disk0 (etc is /etc, home /home, var /var, local /usr/local).\r\n' '$version' > $w/README.TXT
   mcopy -i \$img $w/README.TXT ::/README.TXT
+  if [ -n '$round' ]; then
+    mcopy -i \$img $w/round/autostart ::/etc/autostart
+    mcopy -i \$img tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte ::/home/user/
+    for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
+  fi
   if [ -n '$iwlfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi
     mcopy -i \$img $w/iwlwifi-7265D-29.ucode $w/LICENCE.iwlwifi.txt ::/local/firmware/wifi/
