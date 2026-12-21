@@ -295,5 +295,5 @@ let () =
    with e -> log "stopped: %s" (Printexc.to_string e));
   log "done: press the power button";
   Mynos.sleep 12.;                  (* (hwinfo's next log.txt has it all) *)
-  ignore (session ());
+  close_viewer ();                  (* (the top bar no more REMOTE) *)
   done_window ()
