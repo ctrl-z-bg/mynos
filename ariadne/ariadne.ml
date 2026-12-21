@@ -3915,6 +3915,75 @@ let pinned_units (bp : Layout.page) (sp : Layout.page) =
          let b = List.fold_left (fun (x0, y0, x1, y1) (_, (a, b, c, d)) -> (min x0 a, min y0 b, max x1 c, max y1 d)) (ax0, ay0, ax1, ay1) m in
          merge ((its, b) :: others)) in
   merge all
+(* what the page paints after each fixed box and each sticky one (the
+   band's, so drawn under their layers when it should be over them,
+   mynos-b9xa.8): its items' bounds, by top (y0) with the lowest bottom
+   so far (a search stops above them); by the fixed box's index, the
+   sticky one's id. Groups moved alone (a translation) looked into, any
+   other one taken whole; the layers' elements (b9xa.4) left out *)
+type late = { lx0 : int array; ly0 : int array; lx1 : int array; ly1 : int array; lmax : int array }
+let pins_late_of : (Layout.page * (int, late) Hashtbl.t * (int, late) Hashtbl.t) option ref = ref None
+let moved_only (m : float array) = m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1.
+let pins_late (bp : Layout.page) =
+  match !pins_late_of with
+  | Some (q, f, s) when q == bp -> (f, s)
+  | _ ->
+    let fixed = Hashtbl.create 4 and sticky = Hashtbl.create 4 in
+    let opened = ref [] in
+    let start tbl key = let r = ref [] in opened := (tbl, key, r) :: !opened in
+    let leaf (x0, y0, x1, y1) =
+      if x1 > x0 && y1 > y0 then List.iter (fun (_, _, r) -> r := (x0, y0, x1, y1) :: !r) !opened in
+    let rec walk dx dy (it : Layout.item) = match it with
+      | Group { sticky = Some k; _ } -> start sticky k.Layout.kid
+      | Group { m; items; _ } when moved_only m ->
+        let dx = dx + int_of_float (Float.round m.(4)) and dy = dy + int_of_float (Float.round m.(5)) in
+        Array.iter (walk dx dy) items
+      | it -> let (x0, y0, x1, y1) = item_bounds it in leaf (x0 + dx, y0 + dy, x1 + dx, y1 + dy) in
+    let lay = layered bp in
+    Array.iteri (fun i it ->
+        if Array.mem i bp.Layout.pins.pitems then start fixed i
+        else if not (Array.mem i lay) then walk 0 0 it) bp.Layout.items;
+    List.iter (fun (tbl, key, r) ->
+        if !r <> [] then begin
+          let a = Array.of_list !r in
+          Array.sort (fun (_, y, _, _) (_, y', _, _) -> compare y y') a;
+          let lmax = Array.make (Array.length a) min_int in
+          Array.iteri (fun j (_, _, _, y1) -> lmax.(j) <- if j = 0 then y1 else max y1 lmax.(j - 1)) a;
+          Hashtbl.replace tbl key { lx0 = Array.map (fun (x, _, _, _) -> x) a; ly0 = Array.map (fun (_, y, _, _) -> y) a;
+                                    lx1 = Array.map (fun (_, _, x, _) -> x) a; ly1 = Array.map (fun (_, _, _, y) -> y) a; lmax }
+        end) !opened;
+    pins_late_of := Some (bp, fixed, sticky);
+    (fixed, sticky)
+(* something painted after a fixed or sticky box over it, as scrolled (sp),
+   within (vx0, vy0, vx1, vy1) of the page: the band can't show it (its
+   layer would cover what is over it) *)
+let late_over_pins (bp : Layout.page) (sp : Layout.page) (vx0, vy0, vx1, vy1) =
+  let fixed, sticky = pins_late bp in
+  if Hashtbl.length fixed = 0 && Hashtbl.length sticky = 0 then false
+  else begin
+    let hits l (x0, y0, x1, y1) =
+      let x0 = max x0 vx0 and y0 = max y0 vy0 and x1 = min x1 vx1 and y1 = min y1 vy1 in
+      x1 > x0 && y1 > y0 &&
+      (let rec bs lo hi = if lo >= hi then lo else (let mid = (lo + hi) / 2 in
+                                                     if l.ly0.(mid) < y1 then bs (mid + 1) hi else bs lo mid) in
+       let rec go j = j >= 0 && l.lmax.(j) > y0
+                      && ((l.ly1.(j) > y0 && l.lx0.(j) < x1 && x0 < l.lx1.(j)) || go (j - 1)) in
+       go (bs 0 (Array.length l.ly0) - 1)) in
+    Array.exists (fun i -> match Hashtbl.find_opt fixed i with
+        | Some l -> hits l (item_bounds sp.Layout.items.(i))
+        | None -> false) bp.Layout.pins.pitems
+    || (Hashtbl.length sticky > 0 &&
+        let rec walk dx dy (it : Layout.item) = match it with
+          | Group { sticky = Some k; _ } ->
+            (match Hashtbl.find_opt sticky k.Layout.kid with
+             | Some l -> let (x0, y0, x1, y1) = item_bounds it in hits l (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+             | None -> false)
+          | Group { m; items; _ } when moved_only m && Layout.has_sticky it ->
+            let dx = dx + int_of_float (Float.round m.(4)) and dy = dy + int_of_float (Float.round m.(5)) in
+            Array.exists (walk dx dy) items
+          | _ -> false in
+        Array.exists (fun i -> walk 0 0 sp.Layout.items.(i)) bp.Layout.sticks.pitems)
+  end
 (* rectangles that meet, as one *)
 let rec merge_rects = function
   | [] -> []
@@ -7102,7 +7171,8 @@ let window first =
             let pinned_area = List.fold_left (fun a (_, (_, _, w, h), _) -> a + w * h) 0 pins in
             match b with
             | None -> false
-            | Some b when pinned_area > iw * ih / 3 || List.length pins > 4 ->
+            | Some b when pinned_area > iw * ih / 3 || List.length pins > 4
+                           || (pins <> [] && late_over_pins bp page (-ox, py, iw - ox, py + ih)) ->
               if b.bshown then (band_hide (); page_painted := None; last_clean := false);
               false
             | Some b ->

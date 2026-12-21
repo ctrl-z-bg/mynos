@@ -903,9 +903,34 @@ proc m_turn_some(n: u8, upto: u8) bank 4:
 # for Theseus, from the left (the labryses he gathers make him strong),
 # five horns of consecration for Asterion, to the right, four cells of
 # clay between them; a fifth of it each (rounded up), gone as he weakens
+# a health's fifths shown, rounded up: (v * 5 + FULL - 1) // FULL, v 0 to
+# FULL (96): how many of 1, 20, 39, 58, 77 it reaches (in assembly: the
+# home full in Knossos)
+proc fifths(v: u8) -> u8:
+    asm:
+        ld a,{v}
+        ld c,1
+        ld b,0
+        .l:
+        cp c
+        jr c,.e
+        inc b
+        ld d,a
+        ld a,c
+        add a,19
+        ld c,a
+        ld a,b
+        cp 5
+        ld a,d
+        jr c,.l
+        .e:
+        ld a,b
+        ret
+    return 0
+
 proc bars():
-    let a: u8 = u8((u16(fighter.hp) * 5 + FULL - 1) // FULL)
-    let b: u8 = u8((u16(beast.hp) * 5 + FULL - 1) // FULL)
+    let a: u8 = fifths(fighter.hp)
+    let b: u8 = fifths(beast.hp)
     for h in 0 .. 5:
         let c: u8 = 4 + 2 * h
         vase_cell(c, 1, vase.labrys_l if h < a else vase.blank)

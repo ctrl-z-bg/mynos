@@ -57,6 +57,8 @@ int vl_has_lift(void) { return in_use && in_use->lift; }
 
 int vl_lift_opaque(void) { return in_use && in_use->lift_opaque; }
 
+void vl_lift_wait(void) { if (in_use && in_use->lift_wait) in_use->lift_wait(); }
+
 int vl_lift_room(void)
 {
   if (!in_use || !in_use->lift) return 0;
