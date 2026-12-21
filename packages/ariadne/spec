@@ -5,16 +5,19 @@
 # It uses MyNOS's services jsd (JavaScript), imaged (pictures), compd
 # (compression) and fontd (web fonts), which stay in the system.
 NAME=ariadne
-VERSION=0.16
+VERSION=0.17
 DESCRIPTION='Ariadne, the web browser: HTML, CSS (flexbox, grid, web fonts), JavaScript (QuickJS, in jsd), forms, downloads; ariadne URL opens a window, ariadne --dump URL prints a page'
 CATEGORY=internet
 LICENSE=MIT
 LIBRARIES=threads
-# (MyNOS 2.0.1's primitives: it draws pictures with Picture, after 1.0.1;
-# linked with this tree's, it would name two that 2.0.1 lacks and not start there)
-PRIMITIVES=2.0
-# (its native builds, of this tree's runtime: displayd's shared buffers and
-# layers, mynos-b9xa; the bytecode draws as before, its primitive not 2.0's)
+# (displayd's shared buffers and layers where the system has them, the
+# bytecode too: the page a layer, a scroll its offset; mynos-b9xa, as the
+# emulators' LAYERS, mynos-zkyj)
+LAYERS=1
+# (the runtime's capabilities, Display_buffers's: a MyNOS as new, 2.1;
+# a 2.0.1 runtime lacks them, so 2.0 keeps its older Ariadne)
+PRIMITIVES=tree
+# (its native builds, of this tree's runtime: the same two modules)
 NATIVE_LINKS="caps display_buffers"
 # (colours and SHA-1: a file for each word size, argb.mli; a pkg of
 # another word size than this bytecode's compiles the sources: mynos-nqm5)
