@@ -7,7 +7,8 @@
      long2.html, scrolled slowly then fast, as a person does;
    - windows of its own, with moving content, opened, dragged by their
      title bars, raised by clicks;
-   - viewer.byte (display/1's viewers, buffers, layers), if it is there;
+   - first, viewer.byte (display/1's viewers, buffers, layers), if it is
+     there, alone on the screen;
    - a video in Orpheus for some seconds, if the stick has both;
    - the screen dark, then a touch of the pointer: it comes back (the
      backlight with it);
@@ -216,15 +217,15 @@ let own_windows stage =
   describe (stage ^ ", windows moved and raised");
   Array.iter Display.destroy ws
 
+(* viewer.byte starts the session itself and ends it: run before gui's,
+   alone on the screen, as the tests run it (with gui's windows about,
+   its checks of what is where failed) *)
 let viewer_test () =
   if exists "/home/user/viewer.byte" then begin
-    close_viewer ();               (* (viewer.byte reads the screen itself) *)
     log "viewer.byte: started";
     let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/home/user/viewer.byte" |]) with
       | Mynos.Exited c -> c | _ -> -1 in
-    log "viewer.byte: ended (%d)" code;
-    (* it ends the session at its end: back *)
-    ignore (sh_spawn "gui")
+    log "viewer.byte: ended (%d): its checks are its lines \"viewer: ...\"" code
   end
 
 let video () =
@@ -268,13 +269,12 @@ let done_window () =
 
 let () =
   log "started (hwround, mynos-eblt)";
-  (* the session first, Ariadne while it opens *)
+  (try viewer_test () with e -> log "viewer.byte: %s" (Printexc.to_string e));
+  (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   install_ariadne ();
   (try
      stage "first session";
-     viewer_test ();
-     ignore (session ());
      video ();
      dark ();
      describe "after the dark";
