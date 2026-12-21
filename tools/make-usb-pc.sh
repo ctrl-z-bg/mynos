@@ -172,6 +172,20 @@ if [ -n "$i386" ]; then
              "i386, VGA's text only: no graphical session|text"; do
         cat >> "$w/grub.cfg" <<CFG
 menuentry "MyNOS $version (${e%%|*})" {
+    # an Intel 9xx's video BIOS lists no mode of a netbook's panel (the
+    # Aspire One's 945GSE: 800x600 at most for a 1024x600 panel): GRUB's
+    # 915resolution writes 1024x600 at 32 bits into its unused mode 5c,
+    # as Linux's users did. Only where the graphics are a 945GSE's
+    # (8086:27ae) or a 945GM's (8086:27a2): on another chipset it stops
+    # the boot (QEMU's, 12-21), so setpci asks first
+    unset gfx945
+    insmod setpci
+    setpci -d 8086:27ae -v gfx945 0.w
+    if [ -z "\$gfx945" ]; then setpci -d 8086:27a2 -v gfx945 0.w; fi
+    if [ -n "\$gfx945" ]; then
+        insmod 915resolution
+        915resolution -q 5c 1024 600 32
+    fi
     multiboot /boot/mynos/i386/kernel.elf
     module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
     module /boot/mynos/i386/registry registry $c_reg32
