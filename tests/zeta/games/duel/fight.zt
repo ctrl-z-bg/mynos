@@ -14,7 +14,8 @@
 # strike now: he staggers (OPEN), open where the parry left him (the fist
 # parried, low; the kick, high; the charge, the chest). SPACE in a
 # parry (held a little or long), or UP or DOWN just after SPACE: the high or
-# the low blow (the keys seldom go down in the same frame). The Minotaur
+# the low blow (the keys seldom go down in the same frame); in a parry,
+# SPACE with the other key held, that one's blow. The Minotaur
 # is a bull: he backs off and charges from afar (pawing the ground first,
 # a roar), the horns at the chest; Theseus within reach, the fist at the
 # head or the kick at the legs at times. Each attack shown first (its
@@ -335,10 +336,23 @@ actor Fighter bank 4:
             # SPACE in a parry: the blow at its height (UP or DOWN went down
             # before SPACE, a little or long: held to aim, as the manual
             # has it, SPACE with DOWN the lunge at the legs; the owner's: in
-            # its first 4 steps only, it was: the low blow hard to land)
+            # its first 4 steps only, it was: the low blow hard to land);
+            # the other key held, at that one's (the owner's, 2026-12-21:
+            # a parried kick leaves him open high, and DOWN, then UP and
+            # SPACE together, struck low, the parry not yet left: guarded)
             if pressed fire:
                 landed = false
                 let h: bool = st == S_PHIGH          # (the parry's height, the key let go or not)
+                # (UP or DOWN held, its height: the stick's bits, UP 0 and
+                # DOWN 1, as move.y reads them; in assembly: Knossos's bank
+                # 4 full, move.y twice some 70 bytes)
+                asm:
+                    ld a,(zt_in_cur)
+                    and 3
+                    jr z,.k
+                    and 1
+                    ld ({h}),a
+                    .k:
                 st = S_BLOW
                 if h:
                     blow = HIGH
@@ -348,8 +362,24 @@ actor Fighter bank 4:
                     play(T_LOW_A, T_LOW_N, 2, false)
                 return
             tick()
-            if st == S_PHIGH and move.y >= 0: ready()
-            elif st == S_PLOW and move.y <= 0: ready()
+            # (its key let go, the parry over: the high one without UP, the
+            # low one without DOWN alone, as move.y read it; in assembly,
+            # the stick's bits: Knossos's bank 4 full)
+            asm:
+                ld a,(zt_in_cur)
+                ld c,a
+                ld a,(f_Fighter_st)
+                cp {S_PHIGH}
+                jr nz,.pl
+                bit 0,c
+                ret nz
+                jp p_Fighter_ready
+                .pl:
+                ld a,c
+                and 3
+                cp 2
+                ret z
+                jp p_Fighter_ready
         elif st == S_HURT:
             tick()
             if ended:
