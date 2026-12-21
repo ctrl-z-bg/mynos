@@ -160,10 +160,16 @@ let network () =
       let c = Net.call (Net.connect ()) Net.Config in
       c.Net.address <> "" && c.Net.address <> "0.0.0.0"
     with _ -> false in
-  if wait_for "a network address" ~secs:60. up then log "the network: up"
+  if wait_for "a network address" ~secs:60. up then (log "the network: up"; true) else false
 
+(* Ariadne's package is for 64-bit MyNOS (x86-64, AArch64): on an i386
+   (the Aspire One, the N510) its steps are left out, and so they are
+   without a network (the Aspire One's card has no driver yet) *)
 let install_ariadne () =
-  if not (exists ariadne_bin) then network ();
+  if Sys.word_size = 32 then log "Ariadne: no package for a 32-bit MyNOS: its steps left out"
+  else if not (exists ariadne_bin) && not (network ()) then
+    log "Ariadne: not installed (no network): its steps left out"
+  else
   let rec go k =
     if exists ariadne_bin then log "Ariadne: installed"
     else if k = 0 then log "Ariadne: not installed (no network?): its steps left out"

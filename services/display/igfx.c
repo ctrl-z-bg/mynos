@@ -1125,6 +1125,19 @@ static void vid_init(int w, int h)
   unsigned int ctl = rd(PLANE_CTL(pipe)), k;
   int id;
   struct stat st;
+  {                                      /* (planes 2 to 4 left on by a displayd before, ended without
+                                            taking them back: on our GTT slots only, off) */
+    unsigned long long hi = (unsigned long long)(gtt_entries - 512) * 4096u;   /* (the GTT's 4 GB: 64 bits) */
+    unsigned long long lo = (unsigned long long)((gtt_entries - 512 - VID_SLOTS * VID_SLOT_PAGES - LIFT_SLOTS * LIFT_SLOT_PAGES - FLIP_PAGES - 512) & ~511u) * 4096u;
+    for (k = 1; k <= LIFT_PLANES; k++) {
+      unsigned int c = rd(PLANE_CTL(pipe) + PL(k)), sf = rd(PLANE_SURF(pipe) + PL(k)) & ~0xFFFu, l;
+      if (!(c & 0x80000000u) || sf < lo || sf >= hi) continue;
+      say("windows: plane %u left on by a displayd before (its surface %08x, one of ours): off\n", k + 1, sf);
+      wr(PLANE_CTL(pipe) + PL(k), 0); wr(PLANE_SURF(pipe) + PL(k), 0);
+      for (l = 0; l < 8; l++) wr(PLANE_WM(pipe, l) + PL(k), 0);
+      wr(PLANE_BUF_CFG(pipe) + PL(k), 0);
+    }
+  }
   vid_glk = device == 0x3184 || device == 0x3185;
   if (!vid_glk) {
     /* (Skylake's class, display version 9: windows on its spare planes,
@@ -1541,6 +1554,16 @@ static void g7v_init(int w, int h)
     char word[16] = "";
     if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
     if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
+  }
+  {                                      /* (a displayd before, ended without taking it back: the TravelMate 2026-12-21) */
+    unsigned int top = (gtt_entries - 1024 - VID_SLOTS * VID_SLOT_PAGES) & ~1023u, lo = (top - 2 * G7L_PAGES) & ~1023u;
+    unsigned long long sf = rd(SPRSURF(pipe)) & ~0xFFFu;
+    if ((rd(SPRCTL(pipe)) & 0x80000000u) && sf >= (unsigned long long)lo * 4096u &&
+        sf < (unsigned long long)(top + VID_SLOTS * VID_SLOT_PAGES) * 4096u) {
+      say("windows: the sprite left on by a displayd before (its surface %08llx, one of ours): off\n", sf);
+      wr(SPRCTL(pipe), 0); wr(SPRSURF(pipe), 0);
+      next_frame();
+    }
   }
   if (rd(SPRCTL(pipe)) & 0x80000000u) { say("video: the sprite in use: no video layers\n"); return; }
   if (!((wm0 >> 8) & 0x3F)) { say("video: no sprite watermark (WM0 %08x): no video layers\n", wm0); return; }
