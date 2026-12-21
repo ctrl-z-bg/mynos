@@ -8,8 +8,9 @@
 # south door the way out). The maze a walk from it: each room reached
 # once, from the last one by a door to a neighbour not reached yet, back
 # when there is none; then N walls more opened (loops: more than one
-# way). The Minotaur's chamber (lair) any room as far in as the farthest
-# of the four in the middle. Each room keeps a byte (cell): its east door (EAST) and its
+# way). The Minotaur's chamber (lair) any room at least as far in as the farthest
+# of the four in the middle, in the labyrinth's left half (the owner's,
+# 2026-12-19: the middle gave him away, the map shown). Each room keeps a byte (cell): its east door (EAST) and its
 # south one (SOUTH; the west and north doors its neighbours'); and (dist)
 # its distance in rooms from the Minotaur (the sound's hint, and the way
 # to him: the door to a nearer room; in cell's six low bits when the
@@ -106,7 +107,6 @@ var bones: bool = false                     # the room furnished last: a hero's 
 var fresco_room: u8[5]                      # the rooms with the fresco
 var scroll_room: u8[4]                      # each scroll's room
 const CAPTIVES = 13                         # the thirteen (mynos-4zav.67): 6 youths, 7 maidens
-const DEEPER = 6                            # his chamber that many rooms deeper than the middle four's farthest (the owner's)
 # harder after each win (the owner's, mynos-1f64): 4 a win, three wins at
 # most (12); 2 harder more crossroads, each a wall opened between rooms
 # one apart from the entrance (a new door joining rooms d and d + 1 makes
@@ -398,10 +398,44 @@ proc labyrinth() bank 0:
         inc h
         ret
         .nd:
-    # (d4: the farthest of the middle four, 55, 56, 71, 72; the rooms
-    # within 2 of it counted, one drawn: rand(n); lair_at, the tests',
-    # theirs, no chance drawn. In assembly: bank 0 full)
+    # his chamber (the owner's, 2026-12-19): any room of the left half
+    # (columns 0 to 7: bit 3 of its number clear) at least as deep as the
+    # farthest of the middle four (d4: 55, 56, 71, 72), and harder deeper,
+    # and DEEPEST at most (the escape's clock); one drawn: rand(n). None
+    # there (3 labyrinths in 65536): 2 shallower, again; none even so, the
+    # whole labyrinth from d4 again (rooms 1 deep always). lair_at, the
+    # tests', theirs, no chance drawn. In assembly: bank 0 full
     asm:
+        jr .go
+        ; the rooms that qualify counted (C), the Eth of them its number (A)
+        .scan:
+        ld hl,{&dist}
+        ld bc,128 * 256
+        .s1:
+        ld a,128
+        sub b
+        .mk:
+        and 8
+        jr nz,.s2
+        ld a,(hl)
+        cp d
+        jr c,.s2
+        cp {DEEPEST} + 1
+        jr nc,.s2
+        ld a,e
+        or a
+        jr z,.hit
+        dec e
+        inc c
+        .s2:
+        inc hl
+        djnz .s1
+        ret
+        .hit:
+        ld a,128
+        sub b
+        ret
+        .go:
         ld hl,{&dist} + 55
         ld a,(hl)
         inc hl
@@ -420,44 +454,32 @@ proc labyrinth() bank 0:
         jr nc,.m3
         ld a,(hl)
         .m3:
-        add a,{DEEPER}          ; (the owner's: deeper; the deepest room's distance less 2 at most)
-        ld hl,{&harder}         ; (and 4 a win; DEEPEST at most)
+        ld hl,{&harder}         ; (4 a win; DEEPEST at most)
         add a,(hl)
         cp {DEEPEST}
         jr c,.dk
         ld a,{DEEPEST}
         .dk:
-        ld d,a                  ; (D: d4 + DEEPER + harder)
-        ld hl,{&dist}
-        ld bc,128 * 256
-        .x1:
-        ld a,(hl)
-        cp {UNSEEN}
-        jr z,.x2
-        cp c
-        jr c,.x2
-        ld c,a
-        .x2:
-        inc hl
-        djnz .x1
+        ld d,a                  ; (D: the least depth)
+        ld (.rd+1),a
+        ld a,8
+        ld (.mk+1),a            ; (the left half: the scan's mask)
+        .cnt:
+        ld e,255
+        call .scan
         ld a,c
+        or a
+        jr nz,.some
+        ld a,d
         sub 2
-        cp d
-        jr nc,.x3
         ld d,a
-        .x3:
-        ld hl,{&dist}
-        ld bc,128 * 256
-        .c1:
-        ld a,(hl)
-        sub d
-        add a,2
-        cp 5
-        jr nc,.c2
-        inc c                   ; (C: how many)
-        .c2:
-        inc hl
-        djnz .c1
+        jr nc,.cnt
+        xor a                   ; (none: the whole labyrinth, from d4 again)
+        ld (.mk+1),a
+        .rd:
+        ld d,0
+        jr .cnt
+        .some:
         ld a,({&lair_at})
         cp 255
         jr nz,.set
@@ -468,24 +490,7 @@ proc labyrinth() bank 0:
         ld a,h
         pop de
         ld e,a                  ; (E: the one, from 0)
-        ld hl,{&dist}
-        ld c,0
-        .f1:
-        ld a,(hl)
-        sub d
-        add a,2
-        cp 5
-        jr nc,.f2
-        ld a,e
-        or a
-        jr z,.f3
-        dec e
-        .f2:
-        inc hl
-        inc c
-        jr .f1
-        .f3:
-        ld a,c
+        call .scan
         .set:
         ld ({&lair}),a
     search(lair)

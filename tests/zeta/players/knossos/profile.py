@@ -111,6 +111,7 @@ def main():
     out['duel'] = duel(p) if p.scene() == 'Fight' else p.scene()
     out['hp'] = pk('f_Fighter_hp')
     out['escape'] = escape(p) if p.scene() in ('Escape', 'Shaking') else p.scene()
+    if out['escape'] == 'Escaped': e.run(100, '-')   # (the last screen's figures: worked out after its picture)
     out['time'] = [pk('g_t_m'), pk('g_t_s')]
     out['frames'] = e.frame
     if rec:

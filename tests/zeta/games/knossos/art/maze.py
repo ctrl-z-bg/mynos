@@ -9,7 +9,6 @@ import sys
 N, NY, ENTRANCE, LABS = 16, 8, 127, 12      # (16 x 8: mynos-4zav.58; 8 x 8, 63, 8 before)
 NR = N * NY
 NLOCKS = 2 + 1
-DEEPER = 6                                   # (labyrinth.zt's: his chamber deeper)
 HARDER = 3                                   # (labyrinth.zt's harder: wins counted, at most; each 8 walls more opened, the chamber 4 deeper)
 DEEPEST = 42                                 # (labyrinth.zt's: his chamber's depth at most)
 FRESCOES = 5
@@ -101,8 +100,15 @@ class Maze:
         self.extra = 8 * wins - more
         d4 = max(dist[r] for r in MID)
         self.mid_far = max(MID, key=lambda r: dist[r])   # (the chamber before the chance)
-        t = min(d4 + DEEPER + 4 * wins, DEEPEST, max(x for x in dist if x != UNSEEN) - 2)   # (labyrinth.zt's: DEEPER, the owner's)
-        near = [r for r in range(NR) if dist[r] + 2 >= t and dist[r] <= t + 2]
+        # (labyrinth.zt's, the owner's 2026-12-19: the left half, at least d4
+        # deep (and 4 a win), DEEPEST at most; none: 2 shallower; none at
+        # all: the whole labyrinth, from d4 again)
+        lo0 = min(d4 + min(4 * wins, 12), DEEPEST); lo, mask = lo0, 8
+        while True:
+            near = [r for r in range(NR) if r & mask == 0 and lo <= dist[r] <= DEEPEST]
+            if near: break
+            if lo >= 2: lo -= 2
+            else: lo, mask = lo0, 0
         lair = lair_at if lair_at != 255 else near[g.randn(len(near), const=False)]
         self.lair = lair
         self.search(lair)

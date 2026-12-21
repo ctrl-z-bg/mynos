@@ -1030,22 +1030,46 @@
 # expect scene: Escaped
 # expect peek: g_harder 4
 # expect peek: g_t_s 9
+# scenario: homeall
+# The same escape's end, all thirteen freed (poked): the last screen's
+# acknowledgement (cap_m 13), NOT ONE WAS LEFT TO THE BULL.
+# frames: 736
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:127
+# poke: 300:g_cap_freed:255
+# poke: 300:g_cap_freed+1:31
+# input: 60:SPACE 66: 216:DOWN 546: 546:LEFT 676:
+# expect scene: Escaped
+# expect peek: g_cap_m 13
 # scenario: harder
 # Three wins (harder 12, poked): seed 1782's labyrinth with 24 crossroads
 # more, each between rooms one apart (no way shorter), his chamber deeper:
-# room 50 (no win: 81), as maze.py's Maze(1782, wins=3).
+# room 16, in the left half (no win: 83), as maze.py's Maze(1782, wins=3).
 # frames: 260
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_harder:12
 # input: 60:SPACE 66:
-# expect peek: g_lair 50
+# expect peek: g_lair 16
+# scenario: lairleft
+# His chamber by chance (the owner's, 2026-12-19): the left half, at least
+# as deep as the middle four's farthest: seed 1782's room 83 (column 3), as
+# maze.py's Maze(1782).
+# frames: 260
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# input: 60:SPACE 66:
+# expect peek: g_lair 83
 game "Knossos" for zx128 strings 0 loading "knossos/palace.png"
 
 use "duel"
 use "knossos"
 
 const DUEL_LOG = false                      # (the duel's blows not logged here: the room's)
+const DUEL_ALONE = false                    # (the scrolls always set: the duel-alone code left out, bank 4 full)
 
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's
@@ -4754,17 +4778,10 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
     color light_yellow on black
     text center 14, "THE MINOTAUR IS SLAIN"
     color white on black
-    asm:
-        ld hl,tt2
-        call txt_lines
-        jr tt2e
-        tt2:
-        db 4,17,"THESEUS COMES OUT OF THE",0
-        db 1,19,"LABYRINTH BY ARIADNE'S THREAD",0
-        db 255
-        tt2e:
-    # the thirteen gone home before him (mynos-4zav.67); and the next
-    # labyrinth harder (mynos-1f64: 4 a win, 12 at most)
+    # the next labyrinth harder (mynos-1f64: 4 a win, 12 at most); the
+    # thirteen gone home before him (mynos-4zav.67), their bits counted;
+    # Theseus's way out; and all thirteen home, the owner's acknowledgement
+    # (no reward: all of them no goal)
     asm:
         ld hl,{&harder}
         ld a,(hl)
@@ -4773,7 +4790,7 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         add a,4
         ld (hl),a
         .h:
-        ld hl,({&cap_freed})    ; (its bits counted: the thirteen's, gone home)
+        ld hl,({&cap_freed})
         xor a
         ld b,16
         .k:
@@ -4781,11 +4798,28 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         adc a,0
         djnz .k
         ld ({&cap_m}),a
+        ld hl,tt2
+        call txt_lines
+        ld a,({&cap_m})
+        cp 13                   ; all home: the acknowledgement under the story
+        jr nz,tt2e
+        ld hl,tt2a
+        call txt_lines
+        jr tt2e
+        tt2:
+        db 4,17,"THESEUS COMES OUT OF THE",0
+        db 1,18,"LABYRINTH BY ARIADNE'S THREAD",0
+        db 255
+        tt2a:
+        db 2,19,"NOT ONE WAS LEFT TO THE BULL",0
+        db 255
+        tt2e:
     color light_yellow on black
-    number 3, 22, cap_m digits 2
-    text 6, 22, "OF THE THIRTEEN SAIL HOME"
     # the rooms he walked into (the owner's: how much of the labyrinth he
-    # saw): seen_r's bits, set as each was entered (enter_room)
+    # saw): seen_r's bits, set as each was entered (enter_room); the time
+    # it took (the speedrunner's, the owner's): the frames, 50 a second, the
+    # seconds 60 a minute (99 minutes at most); the numbers written into
+    # their lines as digits, the lines printed at once (bank 0 full)
     asm:
         ld hl,{&seen_r}
         ld bc,16 * 256
@@ -4803,11 +4837,6 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         djnz .r
         ld a,c
         ld ({&rooms_n}),a
-    number 2, 23, rooms_n digits 3
-    text 6, 23, "OF THE 128 ROOMS EXPLORED"
-    # (the time it took: the speedrunner's, the owner's): the frames, 50 a
-    # second, the seconds 60 a minute (255 at most)
-    asm:
         ld hl,({&t_lo})
         ld a,({&t_hi})
         ld b,a
@@ -4846,39 +4875,52 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         ld a,99
         .m9:
         ld ({&t_m}),a
-        ld e,1                  ; ("MM MIN SS SEC IN THE LABYRINTH", row 21)
-        call .n2
+        ld hl,.tm
+        call .d2
         ld a,({&t_s})
-        ld e,8
-        call .n2
+        ld hl,.ts
+        call .d2
+        ld a,({&cap_m})
+        ld hl,.tc
+        call .d2
+        ld a,({&rooms_n})
+        ld hl,.tr
+        ld b,47                 ; (three digits: the hundreds, then .d2's)
+        .d3:
+        inc b
+        sub 100
+        jr nc,.d3
+        add a,100
+        ld (hl),b
+        inc hl
+        call .d2
         ld hl,.tx
         call txt_lines
         jr .te
-        ; A (0 to 99) as two digits at column E, row 21
-        .n2:
-        ld c,21
-        ld b,-1
+        ; A (0 to 99) as two digits at HL
+        .d2:
+        ld b,47
         .t1:
         inc b
         sub 10
         jr nc,.t1
-        add a,10
-        push af
-        ld a,b
-        add a,48
-        push af
-        di
-        call rt_txt_at
-        pop af
-        call rt_txt_putc
-        pop af
-        add a,48
-        call rt_txt_putc
-        ei
+        add a,58
+        ld (hl),b
+        inc hl
+        ld (hl),a
         ret
         .tx:
-        db 4,21,"MIN",0
-        db 11,21,"SEC IN THE LABYRINTH",0
+        db 1,21
+        .tm:
+        db "00 MIN "
+        .ts:
+        db "00 SEC IN THE LABYRINTH",0
+        db 3,22
+        .tc:
+        db "00 OF THE THIRTEEN SAIL HOME",0
+        db 2,23
+        .tr:
+        db "000 OF THE 128 ROOMS EXPLORED",0
         db 255
         .te:
     color white on black
