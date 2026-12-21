@@ -189,9 +189,10 @@ let install_ariadne () =
 let speed_url =
   "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/packages/ariadne-0.17-51eb84968426.tar"
 
-let speed () =
+let speed ?(what = "") () =
+  let what = if what = "" then "" else " (" ^ what ^ ")" in
   let up = try let c = Net.call (Net.connect ()) Net.Config in c.Net.address <> "" with _ -> false in
-  if not up then log "speed: no network: left out"
+  if not up then log "speed%s: no network: left out" what
   else begin
     let f = "/tmp/round-speed.bin" in
     let t0 = Mynos.uptime () in
@@ -200,9 +201,9 @@ let speed () =
     let size = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> -1 in
     (try Sys.remove f with Sys_error _ -> ());
     if code = 0 && size > 0 then
-      log "speed: %d bytes in %.1f s: %.2f MB/s (%.1f Mb/s)" size dt
+      log "speed%s: %d bytes in %.1f s: %.2f MB/s (%.1f Mb/s)" what size dt
         (float size /. dt /. 1e6) (float size *. 8. /. dt /. 1e6)
-    else log "speed: the fetch failed (%d, %d bytes in %.1f s)" code size dt
+    else log "speed%s: the fetch failed (%d, %d bytes in %.1f s)" what code size dt
   end
 
 let ariadne_pid = ref None
@@ -353,6 +354,32 @@ let step name f =
       ignore (sh_spawn "gui")
     end
 
+(* athd's refinements against its first way (mynos-u03m): on a machine
+   whose Wi-Fi is athd's, the speed measured again with /home/user/athlegacy
+   (athd: legacy rates, CCMP on the host; read at each join), the network
+   left and joined again (wifi off, wifi on) to take it, then the switch
+   taken away and the network joined again as before *)
+let athd_here () =
+  try List.exists (fun p -> p.Mynos.name = "athd") (Mynos.processes ()) with _ -> false
+
+let rejoin () =
+  ignore (sh_run "wifi off");
+  Mynos.sleep 2.;
+  ignore (sh_run "wifi on");
+  ignore (network ());
+  Mynos.sleep 5.
+
+let athd_ab () =
+  if athd_here () && not (exists "/home/user/athlegacy") then begin
+    log "A/B: athd as it was (athlegacy), the network joined again";
+    Out_channel.with_open_bin "/home/user/athlegacy" (fun _ -> ());
+    rejoin ();
+    speed ~what:"athlegacy" (); speed ~what:"athlegacy" ();
+    (try Sys.remove "/home/user/athlegacy" with Sys_error _ -> ());
+    log "A/B: athlegacy taken away, the network joined again";
+    rejoin ()
+  end
+
 let () =
   log "started (hwround, mynos-eblt)";
   step "viewer.byte" viewer_test;
@@ -360,6 +387,7 @@ let () =
   ignore (sh_spawn "gui");
   install_ariadne ();
   step "the network's speed" (fun () -> speed (); speed ());
+  step "athd: A/B" athd_ab;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the dark" (fun () -> dark (); describe "after the dark");
