@@ -3740,7 +3740,7 @@ let promise_note = ref ""
    screen, logged with how the page's box was drawn (mynos-b9xa.6) *)
 let frame_way = ref "window"
 (* (the band's code: when it began and ended, its videos' part's time, Mynos.uptime: a frame's split) *)
-let band_marks = [| 0.; 0.; 0. |]
+let band_marks = [| 0.; 0.; 0.; 0. |]
 let () =
   if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None then
     let n = ref 0 in
@@ -3749,7 +3749,10 @@ let () =
         let split = if band_marks.(1) >= t0 && band_marks.(1) <= t1 then
             Printf.sprintf "; to the band %.1f, the band %.1f (videos %.1f), then to shown %.1f ms"
               ((band_marks.(0) -. t0) *. 1000.) ((band_marks.(1) -. band_marks.(0)) *. 1000.)
-              (band_marks.(2) *. 1000.) ((t1 -. band_marks.(1)) *. 1000.) else "" in
+              (band_marks.(2) *. 1000.) ((t1 -. band_marks.(1)) *. 1000.)
+            ^ (if band_marks.(3) >= band_marks.(1) && band_marks.(3) <= t1 then
+                 Printf.sprintf " (entries sent at %.1f, answered %.1f later)" ((band_marks.(3) -. band_marks.(1)) *. 1000.) ((t1 -. band_marks.(3)) *. 1000.)
+               else "") else "" in
         if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way split !n);
         frame_way := "window")
 let () =
@@ -4136,7 +4139,7 @@ let bvideos_drop () =
   | old -> Mutex.protect Gui.present_lock (fun () ->
       Atomic.set bvideos [];
       List.iter (fun v -> Wlayer.drop v.bv_layer) old)
-let () = Gui.entries_hook := (fun () -> List.iter (fun v -> v.bv_cur <- v.bv_part) (Atomic.get bvideos))
+let () = Gui.entries_hook := (fun () -> band_marks.(3) <- Mynos.uptime (); List.iter (fun v -> v.bv_cur <- v.bv_part) (Atomic.get bvideos))
 let band_hide () =
   bvideos_drop ();
   match !band with
