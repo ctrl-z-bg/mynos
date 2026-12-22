@@ -124,6 +124,7 @@ system/ath5kd
 system/rt2860d
 services/net/netd
 tests/net/sockets
+tests/net/fdio
 tests/net/netd
 tests/net/ocamlrun
 tests/net/cacert.pem

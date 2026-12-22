@@ -76,13 +76,16 @@ let () =
   for _ = 1 to 400_000 do ignore (Sys.opaque_identity (ref 0)) done;
   let runs n = for i = 1 to n do
       ignore (Mynos.wait (if i mod 2 = 0 then run [| "0" |] else run_env big [| "0" |])) done in
-  (* (counted from after the first 20: this program's own pages, touched
-     for the first time, are not the children's) *)
-  let first = free () in
-  runs 20;
-  let before = free () in
+  (* (counted from after the first 60: a few pages are taken once, not at
+     each run: 3 to 5, as the programs' size has it. Then the lowest of
+     three counts against the lowest of the next three, 30 runs later: a
+     page lost every ten runs would show) *)
   runs 60;
-  let after = free () in
-  Printf.printf "spawn: 20 runs, then 60: free pages %d -> %d -> %d\n%!" first before after;
-  ok &&& check "runs give their memory back" (before - after <= 4);
+  let counts = List.init 6 (fun _ -> runs 10; free ()) in
+  Printf.printf "spawn: free pages after each 10 runs: %s\n%!"
+    (String.concat " " (List.map string_of_int counts));
+  let least l = List.fold_left min max_int l in
+  ok &&& check "runs give their memory back"
+    (least (List.filteri (fun i _ -> i < 3) counts)
+     - least (List.filteri (fun i _ -> i >= 3) counts) <= 2);
   print_endline (if !ok then "spawn: all checks passed" else "spawn: FAIL")

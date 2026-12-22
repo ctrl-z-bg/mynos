@@ -92,7 +92,27 @@ from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
 The emulator says so when you attach the DivIDE without it; the
 firmware is looked for each time the DivIDE is attached. Without the firmware the DivIDE is still there for a program that drives
 it itself, but it never maps itself in. Changes go straight to the
-image's file; disks are kept in `/home/user/roms/zx/disks`. Video: the picture's look,
+image's file; disks are kept in `/home/user/roms/zx/disks`.
+
+**The Spectranet.** Media, Spectranet (network) attaches it (or start
+the emulator with `--spectranet`); it takes the Interface 1 and the
+DivIDE off, as all three take RST 8. Its sockets are MyNOS's: a program
+on the Spectrum connects to and listens on the network as MyNOS does,
+and the card gets MyNOS's own address when its firmware asks by DHCP.
+Its firmware is yours, put in by its own installer as on the real card:
+build `installer.tap` from github.com/spectrumero/spectranet (make in
+its `installer` folder), open it from the Media menu (the emulator
+types `LOAD "" CODE`), then type `RANDOMIZE USR 27000`. The flash is
+kept in `/home/user/roms/zx/spectranet.flash`; the next reset starts
+the Spectranet (its banner, its address), and its BASIC commands work:
+`%connect #4,"host",port`, `PRINT #4;...`, `%close #4`. **F5** is the
+NMI button (`NMI` through emu/1): the Spectranet's own menu. After an
+install its settings are blank (an address of all ones); choose
+Configure network settings (A), then A and Y to use DHCP, and I to save:
+from the next reset it asks, and gets MyNOS's address. Not yet: its
+state in saved snapshots.
+
+Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows
 between the lines, light, medium or dark, and a little softness across),
 **Television: glowing scanlines** (the same, bright lines glowing over
@@ -114,9 +134,14 @@ display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
 its display controller): this version needs MyNOS 2.0.1+1020 or later.
 
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
-hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7
-8, 0 to fire), which Zeta's games read too; its D-pad or its first stick,
-buttons 1 and 3 fire, 2 and 4 the second button (M).
+hidpadd) is the joystick chosen in the Media menu (or with `--joystick
+KIND`), as some games are at odds with one or another: **Kempston** (the
+default; port 0x1F answers only with it), **cursor keys** (Protek, AGF:
+5 6 7 8, 0 to fire; `cursor`), **Sinclair 1** or **Sinclair 2** (the
+Interface 2's: keys 6-0, or 1-5; `sinclair1`, `sinclair2`), or **none**.
+Its D-pad or its first stick; buttons 1 and 3 fire, 2 and 4 the second
+button (M, Zeta's games' fire2). Zeta's games read the Kempston (and the
+cursor keys).
 
 **Sound.** The beeper, through the sound service when there is a sound
 card (Page Down turns it on); below 45 frames a second for a few seconds

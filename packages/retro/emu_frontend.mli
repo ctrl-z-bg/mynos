@@ -151,6 +151,11 @@ module type MACHINE = sig
       block played as a signal (the tape speed: Instant, or Fast and
       Normal) *)
 
+  val options : t -> (string * bool) list
+  val set_option : t -> int -> unit
+  (** Its choices in the Media menu that need no restart (a Spectrum's
+      joystick): their names, the one chosen; option n chosen. [] none. *)
+
   val interfaces : t -> (string * bool) list
   val set_interface : t -> int -> bool -> unit
   val interface_notice : t -> int -> string list

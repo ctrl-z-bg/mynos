@@ -48,6 +48,12 @@ emutest_gblink.byte: emutest_gblink.ml ../../packages/retro/emu_proto.mli ../../
 	cd el && $(OCAMLC) mynos.cma -o ../$@ emu_proto.mli emu_proto.ml emutest_gblink.ml
 	rm -rf el
 
+# the Spectranet (mynos-rpxa): its test (its installer the owner's, given by tools/run-tests.sh)
+emutest_snet.byte: emutest_snet.ml ../../packages/retro/emu_proto.mli ../../packages/retro/emu_proto.ml $(MYNOS)
+	rm -rf es && mkdir es && cp ../../packages/retro/emu_proto.mli ../../packages/retro/emu_proto.ml emutest_snet.ml es/
+	cd es && $(OCAMLC) -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o ../$@ emu_proto.mli emu_proto.ml emutest_snet.ml
+	rm -rf es
+
 msx.byte: $(MSX) $(MSX_SPEC) $(MYNOS)
 	rm -rf mx && mkdir mx && cp $(MSX) mx/
 	cd mx && $(OCAMLC) -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma \
@@ -59,7 +65,7 @@ emutest_msx.byte: emutest_msx.ml ../../packages/retro/emu_proto.mli ../../packag
 	cd em && $(OCAMLC) mynos.cma -o ../$@ emu_proto.mli emu_proto.ml emutest_msx.ml
 	rm -rf em
 
-emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte emutest_gblink.byte gblink/linktest.gb msx.byte emutest_msx.byte \
+emu.img: zxspectrum.byte emutest.byte emutest_snet.byte camlboy.byte emutest_gb.byte emutest_gblink.byte gblink/linktest.gb msx.byte emutest_msx.byte \
   ../../packages/zxspectrum/48.rom ../../packages/zxspectrum/if1-2.rom ../../third_party/glazx/glazx48.tap \
   ../../third_party/tobutobugirl/tobutobugirl.gb ../../third_party/cbios/cbios_main_msx1.rom \
   ../../third_party/cbios/cbios_logo_msx1.rom ../../third_party/westen/westen.rom \
@@ -69,7 +75,7 @@ emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte emutest_gblin
 	mkfs.fat -C -F 32 $@ 65536 >/dev/null
 	../../tools/disk-folders.sh $@
 	mmd -i $@ ::/home/user/zx ::/home/user/zx/games
-	mcopy -i $@ zxspectrum.byte emutest.byte ../../packages/zxspectrum/48.rom ../../packages/zxspectrum/if1-2.rom ::/home/user/zx/
+	mcopy -i $@ zxspectrum.byte emutest.byte emutest_snet.byte ../../packages/zxspectrum/48.rom ../../packages/zxspectrum/if1-2.rom ::/home/user/zx/
 	mcopy -i $@ ../../third_party/glazx/glazx48.tap ::/home/user/zx/games/glazx.tap
 	mmd -i $@ ::/home/user/gb ::/home/user/gb/games
 	mcopy -i $@ camlboy.byte emutest_gb.byte emutest_gblink.byte ::/home/user/gb/
@@ -84,4 +90,4 @@ emu.img: zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte emutest_gblin
 	mcopy -i $@ ../../third_party/westen/westen.rom ../msx/rom/vdp.rom ::/home/user/msx/games/
 
 clean:
-	rm -rf zx et cb eg el mx em zxspectrum.byte emutest.byte camlboy.byte emutest_gb.byte emutest_gblink.byte msx.byte emutest_msx.byte emu.img
+	rm -rf zx et es cb eg el mx em zxspectrum.byte emutest.byte emutest_snet.byte camlboy.byte emutest_gb.byte emutest_gblink.byte msx.byte emutest_msx.byte emu.img

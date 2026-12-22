@@ -359,8 +359,8 @@ static void log_video(struct session * s, const char * how)
 {
   if (s->vshown || s->vdropped)
     mynos_log("mediad: video %s %dx%d to %dx%d: %lld pictures shown, %lld dropped; decoded in %lld ms, "
-              "converted in %lld ms (%s)\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
-              s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how);
+              "converted in %lld ms (%s), by %s\n", s->vdec ? vdec_name(s->vdec) : vcodec_name(s->m.vcodec), s->m.vwidth, s->m.vheight, s->vw, s->vh,
+              s->vshown, s->vdropped, s->vdecode_us / 1000, s->vconvert_us / 1000, how, vcodec_converter());
   if (s->vl_clean_us)
     mynos_log("mediad: video %dx%d into a display layer: of the conversion, %lld ms cleaning the caches; %lld pictures shown where decoded\n",
               s->vl_pw, s->vl_ph, s->vl_clean_us / 1000, s->vp_direct);

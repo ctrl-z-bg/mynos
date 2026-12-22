@@ -68,6 +68,7 @@ void vcodec_buffers(const struct vbuf_ops * ops);
 void vdec_set_cookie(struct vdec * d, void * cookie);
 /* the codec's name */
 const char * vcodec_name(int codec);
+const char * vcodec_converter(void);   /* YUV to RGB's: "SSSE3, 16-bit", "AVX2", "NEON"... */
 /* a decoder's: its codec's, and whose (the VideoCore's) */
 const char * vdec_name(const struct vdec * d);
 
