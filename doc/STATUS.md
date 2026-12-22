@@ -5100,7 +5100,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   with network, sound and disks; Alpine Linux, FreeDOS, Tiny Core and
   MyNOS itself boot in it. libmynos gained eventfd, dup, pread, pwrite,
   readv, writev, fsync, ftruncate (longer only) and non-blocking connect
-  (`tests/net/fdio.c`). Not published yet.
+  (`tests/net/fdio.c`). Published 2026-12-22 (generation 2.1).
 - **2026-12-22** — Claude Opus 5.6 (`claude-opus-5-6`) the Claude profile's
   model, the owner's decision, in llm.env.example, the manual (chapter
   12) and doc/decisions/llm.md (a section on it): llmd unchanged (no
