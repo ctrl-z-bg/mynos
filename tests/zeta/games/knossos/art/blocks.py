@@ -104,6 +104,17 @@ def turned(r, y0, y1, rings=(), top=False):
                 out[py][px] = 'X'
     return out
 
+# a black outline on a column's left (the owner's, 2026-12-22: against the
+# lit wall behind, its left edge was lost): a pixel of paper before each
+# line's first ink, the wall behind hidden there
+def left_outline(g):
+    for row in g:
+        for px in range(1, 32):
+            if row[px] != '.':
+                if row[px - 1] == '.': row[px - 1] = '-'
+                break
+    return g
+
 # the shaft in two layers, wider as it rises: its foot (4.5 to 5.5), its
 # upper part (5.5 to 6.5); a layer is 12 lines, its axis from 20 up to 8
 def shaft(rbot, rtop): return turned(lambda y: rbot + (rtop - rbot) * (20 - y) / 12, 8, 20)
@@ -419,13 +430,13 @@ print(out('ashlar', ashlar))
 print(out('slab', floor(), True))
 print(SPIKES)
 print(out('larnax', larnax))
-print(out('column', shaft(4.5 * SLIM, 5.5 * SLIM), inset=5))   # 5.8 across
-print(out('capital', capital(), inset=4))              # its abacus 8 square
+print(out('column', left_outline(shaft(4.5 * SLIM, 5.5 * SLIM)), inset=5))   # 5.8 across
+print(out('capital', left_outline(capital()), inset=4))              # its abacus 8 square
 print(out('rubble', rubble()))
 print(out('thread_x', thread('x'), True))
 print(out('thread_y', thread('y'), True))
 print(out('thread_ne', thread_turn('ne'), True))    # 10: the ball's (gone: the thread turns in the middle)
-print(out('shaft', shaft(5.5 * SLIM, 6.5 * SLIM), inset=5))   # 6.9
+print(out('shaft', left_outline(shaft(5.5 * SLIM, 6.5 * SLIM)), inset=5))   # 6.9
 print(out('grass', grass(), True))
 print(out('thread_nw', thread_turn('nw'), True))    # 13: the hedge's, gone with the courtyard's edges
 print(out('maze', maze))

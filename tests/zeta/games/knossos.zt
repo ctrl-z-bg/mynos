@@ -1205,8 +1205,16 @@ screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
-# Theseus down in the duel (duel/fight.zt): his fall, and under it the
-# lives left him (the owner's), the vase's letters, as centred
+# the duel's hint (fight.zt's hint; the owner's, 2026-12-22): just over
+# their heads, till the fight's end, by txt_lines through a trampoline
+# mapping data bank 3, its lines there (the home full: HE'S BLOCKING... at
+# 8, 9; WHERE'S THE OPENING? at 6, 10)
+const HINT_L: rom u8[] = [8, 9, 72, 69, 39, 83, 32, 66, 76, 79, 67, 75, 73, 78, 71, 46, 46, 46, 0, 6, 10, 87, 72, 69, 82, 69, 39, 83, 32, 84, 72, 69, 32, 79, 80, 69, 78, 73, 78, 71, 63, 0, 255] data 3
+proc hint():
+    asm:
+        ld hl,t_HINT_L
+        jp txt_lines@3
+
 proc theseus_falls() bank 0:                  # (bank 0: the home full)
     asm:
         ld a,({&lives})
@@ -1300,6 +1308,24 @@ proc ch_tick() bank 0:
 # mapped, its lines drawn twice, the second a line lower, each byte ORed
 # with itself a pixel either way: the vase's incised lines closed, his
 # shade alone
+# the shade's frame copied into the home's zf_buf (the figures' buffer,
+# free while the card shows): its bank mapped from the home's code. From
+# shadow's own, in bank 0 at 0xC000, the mapping paged that code out: the
+# shade gone since it moved there (12-18; the owner's, 2026-12-22)
+proc shade_copy():
+    asm:
+        ld a,(rv_bank)
+        push af
+        ld a,(iy+0)
+        call zf_map
+        ld l,(iy+1)
+        ld h,(iy+2)
+        ld de,zf_buf
+        ld bc,1024
+        ldir
+        pop af
+        jp zf_map
+
 proc shadow() bank 0:                          # (bank 0: the home full)
     asm:
         ld hl,0x5800 + 11
@@ -1317,27 +1343,17 @@ proc shadow() bank 0:                          # (bank 0: the home full)
         add hl,bc
         pop bc
         djnz .row
-        ld a,(rv_bank)
-        push af
         ld a,{T_ALL} + {M_IDLE_A} + 1
         call zf_fe
         push hl
         pop iy
-        ld a,(iy+0)
-        call zf_map
+        call p_shade_copy       ; (its frame copied into the home)
         xor a
         call .pass
         ld a,1
-        call .pass
-        pop af
-        jp zf_map
+        jr .pass
         .pass:
-        ld l,(iy+1)
-        ld h,(iy+2)
-        ld e,(hl)
-        inc hl
-        ld d,(hl)
-        ex de,hl
+        ld hl,zf_buf + 2        ; (the frame's lines, after its copy's address)
         add a,(iy+9)
         ld e,a
         ld a,32                 ; centred in columns 11 to 20: (32 - its bytes a line) / 2
