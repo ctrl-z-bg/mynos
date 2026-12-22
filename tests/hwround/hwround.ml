@@ -17,7 +17,9 @@
      taken away after;
    - what the display says it shows (displayinfo's: the backend, each
      window and layer) at each stage;
-   - the network's speed: a 9.5 MB file fetched twice, timed.
+   - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
+     its refinements one by one;
+   - vncd, and sshd when the stick has authorized_keys (a way in).
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
@@ -38,6 +40,29 @@ let sh_spawn line =
 
 let sh_run line =
   match Mynos.wait (sh_spawn line) with
+  | Mynos.Exited c -> c
+  | _ -> -1
+
+(* the same within [secs]: past them the command is ended, its children
+   first (pkg's, fetch's: sh waits for them), and -2 returned. A network
+   that crawls (athd's refinements on the TravelMate, round 6) held the
+   round at the welcome window for good *)
+let sh_run_for secs line =
+  let pid = sh_spawn line in
+  let alive p = match Mynos.process_info p with Some i -> i.Mynos.alive | None -> false in
+  let until = Mynos.uptime () +. secs in
+  while alive pid && Mynos.uptime () < until do Mynos.sleep 0.5 done;
+  let timed_out = alive pid in
+  if timed_out then begin
+    let rec tree p =
+      List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
+        (try Mynos.processes () with _ -> []);
+      (try Mynos.kill p with _ -> ())
+    in
+    tree pid
+  end;
+  match Mynos.wait pid with
+  | _ when timed_out -> -2
   | Mynos.Exited c -> c
   | _ -> -1
 
@@ -176,7 +201,7 @@ let install_ariadne () =
     else if k = 0 then log "Ariadne: not installed (no network?): its steps left out"
     else begin
       log "Ariadne: pkg install ariadne (try %d)" (7 - k);
-      ignore (sh_run "pkg install ariadne");
+      if sh_run_for 300. "pkg install ariadne" = -2 then log "Ariadne: pkg install: not in 5 minutes, ended";
       if not (exists ariadne_bin) then Mynos.sleep 10.;
       go (k - 1)
     end
@@ -189,20 +214,24 @@ let install_ariadne () =
 let speed_url =
   "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/packages/ariadne-0.17-51eb84968426.tar"
 
-let speed ?(what = "") () =
+(* within [secs] (60): a fetch ended there says how far it got, which
+   is a speed too *)
+let speed ?(what = "") ?(secs = 60.) () =
   let what = if what = "" then "" else " (" ^ what ^ ")" in
   let up = try let c = Net.call (Net.connect ()) Net.Config in c.Net.address <> "" with _ -> false in
   if not up then log "speed%s: no network: left out" what
   else begin
     let f = "/tmp/round-speed.bin" in
     let t0 = Mynos.uptime () in
-    let code = sh_run (Printf.sprintf "fetch -o %s %s" f speed_url) in
+    let code = sh_run_for secs (Printf.sprintf "fetch -o %s %s" f speed_url) in
     let dt = Mynos.uptime () -. t0 in
     let size = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> -1 in
     (try Sys.remove f with Sys_error _ -> ());
-    if code = 0 && size > 0 then
-      log "speed%s: %d bytes in %.1f s: %.2f MB/s (%.1f Mb/s)" what size dt
-        (float size /. dt /. 1e6) (float size *. 8. /. dt /. 1e6)
+    let rate () = Printf.sprintf "%.2f MB/s (%.1f Mb/s)"
+        (float size /. dt /. 1e6) (float size *. 8. /. dt /. 1e6) in
+    if code = 0 && size > 0 then log "speed%s: %d bytes in %.1f s: %s" what size dt (rate ())
+    else if code = -2 && size > 0 then
+      log "speed%s: not done in %.0f s, %d bytes by then: %s" what secs size (rate ())
     else log "speed%s: the fetch failed (%d, %d bytes in %.1f s)" what code size dt
   end
 
@@ -354,11 +383,14 @@ let step name f =
       ignore (sh_spawn "gui")
     end
 
-(* athd's refinements against its first way (mynos-u03m): on a machine
-   whose Wi-Fi is athd's, the speed measured again with /home/user/athlegacy
-   (athd: legacy rates, CCMP on the host; read at each join), the network
-   left and joined again (wifi off, wifi on) to take it, then the switch
-   taken away and the network joined again as before *)
+(* athd's refinements, one by one (mynos-u03m): round 6 found the
+   TravelMate's network crawling with them all and fine with
+   /home/user/athlegacy (athd as it was: legacy rates, CCMP on the host).
+   On a machine whose Wi-Fi is athd's the round works with athlegacy
+   (Ariadne and nettools installed, the speed measured), then measures the
+   refinements all on, and each one taken away alone (athnoht, athnosgi,
+   athswccmp, athnoampdu: athd reads them at each join, wifi off and on),
+   each fetch within 45 s; at the end athlegacy again, which stays *)
 let athd_here () =
   try List.exists (fun p -> p.Mynos.name = "athd") (Mynos.processes ()) with _ -> false
 
@@ -369,15 +401,54 @@ let rejoin () =
   ignore (network ());
   Mynos.sleep 5.
 
-let athd_ab () =
-  if athd_here () && not (exists "/home/user/athlegacy") then begin
-    log "A/B: athd as it was (athlegacy), the network joined again";
-    Out_channel.with_open_bin "/home/user/athlegacy" (fun _ -> ());
-    rejoin ();
-    speed ~what:"athlegacy" (); speed ~what:"athlegacy" ();
-    (try Sys.remove "/home/user/athlegacy" with Sys_error _ -> ());
-    log "A/B: athlegacy taken away, the network joined again";
+let switches = [ "athlegacy"; "athnoht"; "athnosgi"; "athswccmp"; "athnoampdu" ]
+let set_switches on =
+  List.iter (fun s ->
+      let f = "/home/user/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) switches
+
+let athd_legacy () =
+  if athd_here () then begin
+    log "athd: athlegacy for the round's own downloads, the network joined again";
+    set_switches [ "athlegacy" ];
     rejoin ()
+  end
+
+let athd_each () =
+  if athd_here () then begin
+    List.iter (fun (what, on) ->
+        log "athd: %s, the network joined again" what;
+        set_switches on;
+        rejoin ();
+        speed ~what ~secs:45. ())
+      [ "all the refinements", [];
+        "athnoht", [ "athnoht" ]; "athnosgi", [ "athnosgi" ];
+        "athswccmp", [ "athswccmp" ]; "athnoampdu", [ "athnoampdu" ] ];
+    log "athd: athlegacy again (it stays), the network joined again";
+    set_switches [ "athlegacy" ];
+    rejoin ();
+    speed ~what:"athlegacy" ()
+  end
+
+(* a way in for the stick master (the owner's wish, round 6): vncd, and
+   sshd (package nettools) when the stick has /etc/secrets/ssh/
+   authorized_keys; the address logged *)
+let remote () =
+  ignore (sh_spawn "vncd");
+  if not (exists "/etc/secrets/ssh/authorized_keys") then log "ssh: no authorized_keys: no sshd"
+  else if not (network ()) then log "ssh: no network: no sshd"
+  else begin
+    if not (exists "/usr/local/bin/sshd") then begin
+      log "ssh: pkg install nettools";
+      if sh_run_for 180. "pkg install nettools" = -2 then log "ssh: pkg install nettools: not in 3 minutes, ended"
+    end;
+    if exists "/usr/local/bin/sshd" then begin
+      ignore (sh_run_for 20. "service on sshd");
+      ignore (sh_run_for 20. "service start sshd");
+      let addr = try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "?" in
+      log "ssh: sshd and vncd started, at %s" addr
+    end else log "ssh: no sshd (nettools not installed)"
   end
 
 let () =
@@ -385,9 +456,11 @@ let () =
   step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
+  step "athd: athlegacy" athd_legacy;
   install_ariadne ();
+  step "remote access" remote;
   step "the network's speed" (fun () -> speed (); speed ());
-  step "athd: A/B" athd_ab;
+  step "athd: each refinement" athd_each;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the dark" (fun () -> dark (); describe "after the dark");
