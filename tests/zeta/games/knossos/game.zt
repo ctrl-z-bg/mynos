@@ -1944,8 +1944,10 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         djnz .c0
         ret
         .e:
-    # (seed(base + 97 s); 2 + rand(2) columns, each at QUART[c & 3],
-    # QUART[c >> 2], c rand(16), 2 + rand(2) high: its foot, a shaft if 3,
+    # (seed(base + 97 s); 2 + rand(2) columns, each at 2 + 2 (c & 1),
+    # 2 + 2 (c >> 2 & 1), c rand(16), 2 + rand(2) high (cells 2 and 4
+    # only: a section swum into puts him in cell 1 or 5, and a column
+    # there held him till he drowned, the owner's, 2026-12-22): its foot, a shaft if 3,
     # its capital on top; straight into the room being built, zi_rbuf, x
     # + 7 y + 49 z. In assembly: bank 0 full; the same draws in the same
     # order)
@@ -2011,14 +2013,10 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         pop bc
         djnz .k
         jr .ce
-        .q:                     ; QUART[A]
-        ld hl,{&QUART}
-        add a,l
-        ld l,a
-        jr nc,.q0
-        inc h
-        .q0:
-        ld a,(hl)
+        .q:                     ; 2 + 2 (A & 1): a cell two in from the veils
+        and 1
+        add a,a
+        add a,2
         ret
         .ce:
     seed(ticks)
