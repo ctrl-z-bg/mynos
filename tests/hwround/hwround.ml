@@ -363,8 +363,10 @@ let done_window () =
     match Display.next_event ~timeout:5. win with
     | Display.Key ("y" | "Y") -> "yes: junk, flicker or a cut seen"
     | Display.Key ("n" | "N") -> "no: all clean"
-    | Display.Tick when k > 120 -> "no answer in 10 minutes"
-    | _ -> answer (k + 1)
+    | Display.Tick -> if k >= 120 then "no answer in 10 minutes" else answer (k + 1)
+    | _ -> answer k   (* (only the 5 s ticks count: the pointer's moves
+                         ran the 120 out in seconds on the TravelMate,
+                         round 7, the question gone before it was read) *)
   in
   log "[eyes] %s" (answer 0);
   (* the media session's (round 6, the TravelMate): a window leaving its
