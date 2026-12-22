@@ -1971,6 +1971,18 @@ static void lift_sync(void)
     if (eb_ready(w) < 0) break;
     cand[n++] = w;
   }
+  /* the windows leaving their planes drawn on the screen first, while
+     their planes still cover them: set down after the planes changed, the
+     screen showed what was under them meanwhile (the TravelMate's Welcome
+     window, junk at each focus change, the hardware round of 2026-12-22) */
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    int stays = 0;
+    if (!w->used || !w->shown) continue;
+    for (k = 0; k < n; k++) if (cand[k] == w) stays = 1;
+    if (w->lifted && !stays) { w->lifted = 0; compose_window(w); }
+    if (w->clifted && w != f) { w->clifted = 0; compose_window(w); }
+  }
   {                                      /* (the list bottom to top: the whole windows, then the content's parts) */
     struct vl_window all[8];
     for (k = 0; k < n; k++) {
