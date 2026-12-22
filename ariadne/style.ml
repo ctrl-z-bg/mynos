@@ -3715,21 +3715,29 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
       | Selector.Has _ -> ":has()" | _ -> ":?" in
     (if Array.length c = 0 then "(none)" else String.concat "" (List.map one c.(Array.length c - 1)))
     ^ (match r.pseudo with Some p -> "::" ^ p | None -> "") in
+  (* (a ::before's or ::after's rule: its originating element's key, "!"
+     before it: that element's style and its pseudo-elements' made again,
+     not rechecked, which compares its own alone. YouTube's search: a sheet
+     with .iv-drawer-close-button::after restyled the whole page, 0.36-0.43 s
+     on an A72, mynos-x90v) *)
   let subject_key (r : rule) =
     let c = r.sel.Selector.comps in
-    if r.pseudo <> None || Array.length c = 0 then None
+    if Array.length c = 0 then None
     else begin
       let comp = c.(Array.length c - 1) in
-      if List.exists (function Selector.Pseudo_element _ | Selector.Host _ -> true | _ -> false) comp then None
+      let pseudo = r.pseudo <> None || List.exists (function Selector.Pseudo_element _ -> true | _ -> false) comp in
+      if List.exists (function Selector.Host _ -> true | _ -> false) comp
+         || (pseudo && not (r.pseudo = Some "before" || r.pseudo = Some "after")) then None
       else
         (* (an id, else a class, else a type: the fewest elements) *)
         let find f = List.find_map f comp in
-        match find (function Selector.Id i -> Some ("i:" ^ i) | _ -> None) with
-        | Some k -> Some k
-        | None ->
-          match find (function Selector.Class k -> Some ("c:" ^ k) | _ -> None) with
+        let k = match find (function Selector.Id i -> Some ("i:" ^ i) | _ -> None) with
           | Some k -> Some k
-          | None -> find (function Selector.Type t -> Some ("t:" ^ t) | _ -> None)
+          | None ->
+            match find (function Selector.Class k -> Some ("c:" ^ k) | _ -> None) with
+            | Some k -> Some k
+            | None -> find (function Selector.Type t -> Some ("t:" ^ t) | _ -> None) in
+        if pseudo then Option.map (fun k -> "!" ^ k) k else k
     end in
   let rkey (r : rule) = (r.sel, r.decls, r.media, r.origin, r.pseudo) in
   (* @keyframes changed (a script inserted one; bsky.app's, with their
@@ -4978,16 +4986,19 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       let tg = Option.value (Hashtbl.find_opt targeted n.id) ~default:[] in
       active := (tg <> [], tg) :: !active;
       let all_targets = List.concat_map snd !active in
-      let is_target = all_targets <> [] && (
+      let is_target, remake = if all_targets = [] then (false, false) else begin
           let keys = ("t:" ^ String.lowercase_ascii (match n.kind with Element { name; _ } -> name | _ -> ""))
                      :: (match Dom.attr n "id" with Some i -> [ "i:" ^ i ] | None -> [])
                      @ List.map (fun c -> "c:" ^ c) (List.filter (fun c -> c <> "") (String.split_on_char ' ' (Option.value (Dom.attr n "class") ~default:"")))
                      (* (an attribute's name: a rule's subject [viewbox]) *)
                      @ List.map (fun (a : Dom.attr) -> "a:" ^ String.lowercase_ascii a.name) (Dom.attrs n) in
-          List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t k) keys) all_targets) in
+          (List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t k) keys) all_targets,
+           (* (a ::before's or ::after's rule names it: made again) *)
+           List.exists (fun t -> List.exists (fun k -> Hashtbl.mem t ("!" ^ k)) keys) all_targets)
+        end in
       (* an element :has() may restyle (or a change's targets): its own style again, compared *)
       let is_dirty =
-        is_dirty
+        is_dirty || remake
         || ((soft || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)))
             && (match prev with
                 | Some ((ps : styles), _, _) ->
