@@ -2627,3 +2627,19 @@ the last 20 s of frames go to wifid's log. On the Pi 500: no deauth in
 
 **Lesson.** A link that drops only when idle wants something sent, not
 something answered: look at what goes out, not only at what comes in.
+
+## 2026-12-22 — QEMU's guests had no DNS: a question about errors took the data
+
+**Symptom.** In a Linux guest under QEMU on MyNOS, TCP worked and every DNS
+question timed out.
+
+**Cause.** libslirp first asks a UDP socket for its queued errors, with
+`recvmsg(..., MSG_ERRQUEUE)`, then reads the datagram. libmynos ignored the
+flag and gave it the datagram: libslirp looked for an error in it, found
+none, and dropped it.
+
+**Fix.** `recvfrom` with `MSG_ERRQUEUE` answers EAGAIN: no errors are kept
+(`tests/net/sockets.c` checks that the data are still there after it).
+
+**Lesson.** A flag not known is refused or answered, never ignored: ignored,
+it turns one request into another.
