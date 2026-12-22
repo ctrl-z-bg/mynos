@@ -1681,7 +1681,9 @@ m8, m10 = marks(g8), marks(g10)
 assert m10 != m8, "a mark clicked: the timeline as it was"
 assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
-assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
+# (the row's blue, not one pixel of it: a letter may be there, the call's
+# text is indented by its depth)
+assert sum(1 for x in range(90, 990) if px(g9, x, 233) == 0x2D6CA2) > 600, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):

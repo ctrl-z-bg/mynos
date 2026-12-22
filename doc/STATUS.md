@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 ---
 
@@ -5156,5 +5156,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-22** — Whole suites on next with `posix`'s phases 0 to 2
   (db9e47cb): i386 passes but for Ariadne's two rotations (mynos-iury);
   x86-64 had five failures in sec_ipc and sec_ipc_pair, all passed when the
-  two lanes ran again: the tests' waits (JOURNAL-next), corrected, and the
-  lanes run once more.
+  two lanes ran again: the tests' waits (JOURNAL-next), corrected.
+- **2026-12-23** — The same, with the corrected tests: AArch64 passes whole
+  (491 checks; a first run beside other emulators had four failures, a key
+  typed before the prompt lost, mynos-8nx6, and three in the graphical
+  session); x86-64 passes whole but for one check of the graphical session,
+  the test's own (one pixel, JOURNAL-next), corrected and passed on that
+  run's screens; i386's lanes b and h pass.

@@ -2823,3 +2823,19 @@ console's log was not kept).
 
 **Lesson.** A wait for a pattern needs a pattern that cannot be there yet: a
 line used once, or a count taken before.
+
+## 2026-12-23 — A selected call, and a letter on the pixel
+
+**Symptom.** x86-64's whole suite, on a quiet machine: "gui: a session,
+windows of programs..." failed. The check run again on the kept screens
+(`KEEP=1`): "a call selected in the list".
+
+**Cause.** The call was selected. The check looked at one pixel of its row,
+and a letter was there: the call's text is indented by its depth, one step
+more in that recording.
+
+**Fix.** The row's blue pixels are counted. The failed run's 22 screens pass,
+AArch64's too; with the screen before the click in its place, it fails.
+
+**Lesson.** The screens a failed check looked at answer in a minute what
+another run of the suite would only have hidden.
