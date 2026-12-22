@@ -175,6 +175,7 @@ var flash: u8 = 0                        # steps of the border's flash (a blow's
 const VASE_SAG_MAX = 4
 const VASE_SAG: rom u8[] = [0, 0, 1, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 1, 1, 0, 0]
 var freeze: u8 = 0                       # a blow landed: both stand still these steps
+var wrong: u8 = 0                        # his strikes in a stagger at the wrong height (this Minotaur's other kinds' opening)
 var over: u16 = 0                        # steps since one fell
 var age: u16 = 0                         # the fight's steps
 var ai: u8 = 1                           # 0: the Minotaur only walks (a test's poke: g_ai)
@@ -456,6 +457,12 @@ actor Fighter bank 4:
         let cut: bool = counter and beast.st == S_WIND and blow != MID and blow + beast.blow == HIGH + LOW and beast.fi + 1 >= beast.wind
         if cut and DUEL_LOG: log "counter"
         if not cut and (beast.st != S_STUN or beast.open != blow):
+            # (in his stagger, the wrong height: the third time, a hint; the
+            # owner's, 2026-12-22: without the scrolls, a Minotaur of
+            # another kind seemed to block everything)
+            if beast.st == S_STUN:
+                wrong += 1
+                if wrong == 3: hint()
             if DUEL_LOG: log "m parry"
             sound thud priority 2
             if beast.st != S_STUN: beast.guard(blow)
@@ -1540,6 +1547,7 @@ scene Fight music duel_m bank 4:
         beast.ready()
         flash = 0
         freeze = CURTAIN + 8                 # (both still until it is open, and a moment: the owner's)
+        wrong = 0
         over = 0
         age = 0
         bars()
@@ -1564,6 +1572,10 @@ scene Fight music duel_m bank 4:
                 else: text 9, 6, "ASTERION FALLS"
                 if DUEL_LOG: log "over {}", fighter.hp
             if over == 150: fight_end(fighter.st != S_DOWN)
+
+# hint(): the game's (as theseus_falls): HE'S BLOCKING... WHERE'S THE
+# OPENING? just over their heads (rows 9, 10: the words at the fall's on
+# 6 and 8), till the fight's end
 
 # the fight's end: the fighters gone, the large sprites told the screen is
 # another's now, the colours the game's

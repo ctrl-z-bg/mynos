@@ -3,11 +3,12 @@
 # its four great jars (the palace's pithos), painted on the north wall as
 # the dancers are (a dark frame, the clay, the seal pressed in, twice its
 # size); a spiral shell on a stand; a scribe's clay tablet (an object);
-# the HUD's icons (a tile each): the tablet with each seal, clay red; the
-# honey, gold.
+# the HUD's: the tablet with each seal, the honey, the torch, the sword.
 # Writes its blocks (blocks.txt: the shell before the painted ones, after
 # the veils; the seals last, after the dancers),
-# its object (objects.txt: tablet) and knossos/seals.txt (tiles, 8 x 8):
+# its object (objects.txt: tablet), knossos/tablet.txt (the HUD's tablet:
+# its strips, its four seals, 20 tiles) and knossos/slot.txt (the honey,
+# the torch, the sword, four blanks: 15 tiles):
 #   python3 art/stores.py
 import os
 here = os.path.dirname(os.path.abspath(__file__)); kn = os.path.dirname(here)
@@ -104,44 +105,67 @@ TABLET = ["..XXXXXXXXXX..",
           "X-----------X.",
           "X--XX-X-X---X.",
           ".XXXXXXXXXXXX."]
-# the HUD's icons, one tile each (8 x 8): the tablet, a clay frame round
-# its seal at the jars' size; the honey, a small jar
-# the tablet, the HUD's (the owner's): a slab of dark red clay, its seal
-# cut in cyan, a pixel of clay round it (the tile's paper its most
-# frequent colour: D the clay, C the seal)
-TABLET_SEALS = [["......", "C....C", ".C..C.", "..CC..", ".C..C.", "C....C"],
-                ["CCCCCC", "C....C", "C.CC.C", "C.CC.C", "C....C", "CCCCCC"],
-                ["..CC..", ".CCCC.", "C.CC.C", "..CC..", "..CC..", "..CC.."],
-                ["C.CC.C", "C.CC.C", "CCCCCC", ".CCCC.", "..CC..", "..CC.."]]
-def icon_tablet(k):
-    g = [['D'] * 8 for _ in range(8)]
-    for y, r in enumerate(TABLET_SEALS[k]):
+# the HUD's slot beside Hermes's caduceus (the owner's, 2026-12-22: the
+# tablet larger and readable, a cell's gap from the caduceus, its corners
+# chipped): a page-shaped tablet of bright red clay, 16 x 24, half a cell
+# low (its top and bottom 4 lines in cells of their own, clay and black: the
+# chips; its middle 16 x 16 clay and the seal, cyan, 12 x 12, drawn at that
+# size); the honey, then Hecate's torch, in its middle 16 x 16 when the
+# tablet is spent; the sword (the bronze one under a hero's bones), 8 x 24,
+# a horned guard, where the tablet and the sword were (column 31, rows 6-8)
+SEALS12 = [["XX........XX", "XXX......XXX", ".XXX....XXX.", "..XXX..XXX..",   # two strokes crossed
+            "...XXXXXX...", "....XXXX....", "....XXXX....", "...XXXXXX...",
+            "..XXX..XXX..", ".XXX....XXX.", "XXX......XXX", "XX........XX"],
+           ["XXXXXXXXXXXX", "XXXXXXXXXXXX", "XX........XX", "XX........XX",   # a frame
+            "XX..XXXX..XX", "XX..XXXX..XX", "XX..XXXX..XX", "XX..XXXX..XX",
+            "XX........XX", "XX........XX", "XXXXXXXXXXXX", "XXXXXXXXXXXX"],
+           [".....XX.....", "....XXXX....", ".....XX.....", ".X...XX...X.",   # a sprig
+            ".XX..XX..XX.", "..XX.XX.XX..", "...XXXXXX...", ".X..XXXX..X.",
+            ".XX..XX..XX.", "..XX.XX.XX..", "...XXXXXX...", ".....XX....."],
+           ["XX...XX...XX", "XX...XX...XX", "XX...XX...XX", "XX...XX...XX",   # a trident
+            "XX...XX...XX", "XXX..XX..XXX", ".XXXXXXXXXX.", "..XXXXXXXX..",
+            ".....XX.....", ".....XX.....", ".....XX.....", ".....XX....."]]
+HONEY16 = ["................", ".....YYYYYY.....", "....Y......Y....", ".....YYYYYY.....",
+           "....YYYYYYYY....", "..YYYYYYYYYYYY..", ".YYYYYYYYYYYYYY.", ".YYYYYYYYYYYYYY.",
+           "YYYYYYYYYYYYYYYY", "YYYYYYYYYYYYYYYY", "YYYYYYYYYYYYYYYY", ".YYYYYYYYYYYYYY.",
+           ".YYYYYYYYYYYYYY.", "..YYYYYYYYYYYY..", "....YYYYYYYY....", "................"]
+TORCH16 = ["......R.........", ".....RR.........", ".....RRR..R.....", "....RRRR.RR.....",
+           "...RRRRRRRR.....", "...RRRRRRRRR....", "....RRRRRRR.....", ".....RRRRR......",
+           "....RRRRRRR.....", ".....RRRRR......", "......RRR.......", "......RRR.......",
+           "......RRR.......", "......RRR.......", "......RRR.......", ".....RRRRR......"]
+SWORD24 = ["...YY...", "...YY...", "..YYYY..", "..YYYY..", "..YYYY..", ".YYYYYY.",
+           ".YYYYYY.", ".YYYYYY.", ".YYYYYY.", "..YYYY..", "..YYYY..", "..YYYY..",
+           "..YYYY..", "..YYYY..", "Y..YY..Y", "YYYYYYYY", ".YYYYYY.", "...YY...",
+           "...YY...", "...YY...", "...YY...", "..YYYY..", "..YYYY..", "........"]
+def slab(k):            # the tablet, 16 x 24: D the clay, C the seal
+    g = [['D'] * 16 for _ in range(24)]
+    for y, x in [(0, 0), (0, 1), (1, 0), (0, 14), (0, 15), (1, 15),
+                 (23, 0), (23, 1), (22, 0), (23, 14), (23, 15), (22, 15)]: g[y][x] = '.'
+    for y, r in enumerate(SEALS12[k]):
         for x, ch in enumerate(r):
-            if ch == 'C': g[1 + y][1 + x] = 'C'
+            if ch == 'X': g[6 + y][2 + x] = 'C'
     return g
-def icon_honey(c='Y'):
-    rows = ["..YYYY..",
-            ".Y....Y.",
-            "..YYYY..",
-            ".YYYYYY.",
-            "YYYYYYYY",
-            "YYYYYYYY",
-            ".YYYYYY.",
-            "..YYYY.."]
-    return [list(r.replace('Y', c)) for r in rows]
-# the sword found under a hero's bones (mynos-4zav.72): a bronze blade,
-# point up, its hilt and pommel, one tile
-def icon_sword(c='Y'):
-    # (the owner's: bolder; diagonal, as an 8 x 8 sword reads: upright, a cross)
-    rows = ["......YY",
-            ".....YYY",
-            "....YYY.",
-            "Y..YYY..",
-            ".YYYY...",
-            "..YY....",
-            ".YY.Y...",
-            "YY......"]
-    return [list(r.replace('Y', c)) for r in rows]
+def cells(g, x, y):     # the 8 x 8 cell at (x, y) of a picture
+    return [''.join(g[y * 8 + r][x * 8:x * 8 + 8]) for r in range(8)]
+def slot_tiles():
+    """the slot's tiles, in the order game.zt counts them: the tablet's
+    top strip (left, right), its bottom strip (left, right); each seal's
+    middle (top left, top right, bottom left, bottom right); the honey's,
+    the torch's; the sword's three, top to bottom; four blanks. Each strip cell its 4
+    black lines and 4 of clay (the tablet half a cell low)"""
+    g = slab(0)
+    pad = [['.'] * 16 for _ in range(4)]
+    top = pad + [list(r) for r in g[:4]]            # (the cells' rows: 4 black, then the tablet's first 4)
+    bot = [list(r) for r in g[20:]] + pad
+    t = [cells(top, 0, 0), cells(top, 1, 0), cells(bot, 0, 0), cells(bot, 1, 0)]
+    for k in range(4):
+        m = slab(k)[4:20]
+        t += [cells(m, 0, 0), cells(m, 1, 0), cells(m, 0, 1), cells(m, 1, 1)]
+    for pic in (HONEY16, TORCH16):
+        t += [cells(pic, 0, 0), cells(pic, 1, 0), cells(pic, 0, 1), cells(pic, 1, 1)]
+    t += [SWORD24[0:8], SWORD24[8:16], SWORD24[16:24]]
+    t += [['.' * 8] * 8] * 4                        # (blanks: the slot empty, its strips gone with the tablet)
+    return t
 def main():
     shell = '\n'.join(['block shell inset 3'] + SHELL + ['', 'block altar_sea inset 1'] + sea_altar() + ['']) + '\n'
     seals = '\n'.join(sum([['block seal_%d face ashlar left' % k] + seal_panel(k) + [''] for k in range(4)], [])) + '\n'
@@ -174,7 +198,8 @@ def main():
     else:
         s = s.rstrip('\n') + '\n\n' + obj
     open(p, 'w').write(s)
-    icons = [icon_tablet(k) for k in range(4)] + [icon_honey(), icon_sword()]
-    with open(os.path.join(kn, 'seals.txt'), 'w') as f:
-        for y in range(8): f.write(' '.join(''.join(ic[y]) for ic in icons) + '\n')
+    t = slot_tiles()                    # (two sets, a data bank each: no bank had room for one)
+    for name, part in (('tablet.txt', t[:20]), ('slot.txt', t[20:])):
+        with open(os.path.join(kn, name), 'w') as f:
+            for y in range(8): f.write(' '.join(c[y] for c in part) + '\n')
 main()

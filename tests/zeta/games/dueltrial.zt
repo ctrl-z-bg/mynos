@@ -52,6 +52,11 @@ var t_axes: u8 = 0
 var t_sword: bool = false
 var t_athena: bool = false
 
+# the duel's hint (fight.zt's hint): just over their heads, till the end
+proc hint():
+    text 8, 9, "HE'S BLOCKING..."
+    text 6, 10, "WHERE'S THE OPENING?"
+
 proc theseus_falls():
     text 9, 6, "THESEUS FALLS"
 
