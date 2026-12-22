@@ -2667,3 +2667,25 @@ and a short effect whole).
 **Lesson.** A sound client is tried on a system silent since its start,
 and with sounds shorter than its buffer; the recording's length is
 measured, not only its pitch.
+
+## 2026-12-22 — A program's wild address was a kernel PANIC (64 bits)
+
+**Symptom.** A test program with a bug, on AArch64: "process 10 killed: invalid memory
+access at 0x40E86A3000000150", then at once "kernel page fault at
+0x4136384530349DB8" and a PANIC.
+
+**Diagnosis.** The kernel's own address, read as bytes, is text: `A68E04`,
+hexadecimal digits. Printing had written over the kernel's stack.
+
+**Cause.** `print_ulong` and `print_ulong_hex` (video.c) build the number
+in `char s[MAX_INT_LEN]`, 11 characters: right for 32 bits, where they come
+from; 64 bits need 20 digits, 16 in hexadecimal. Any address above 40 bits
+overran it, by a little most times, unnoticed.
+
+**Fix.** `MAX_INT_LEN` 24. tests/abi: a child touches two such addresses and
+ends with SIGSEGV. With the kernel of before, AArch64 is a PANIC; x86-64
+overran it too, with nothing to be seen in that build.
+
+**Lesson.** A port to 64 bits looks for buffers sized for 32-bit numbers
+too, not only for pointers kept in ints. An address in a crash that reads
+as text says who wrote it.
