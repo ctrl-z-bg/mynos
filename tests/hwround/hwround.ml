@@ -416,7 +416,7 @@ let step name f =
    /home/user/athlegacy (athd as it was: legacy rates, CCMP on the host).
    On a machine whose Wi-Fi is athd's the round works with athlegacy
    (Ariadne and nettools installed, the speed measured), then measures the
-   refinements all on, and some taken away alone (athnoampdu, athlegacytx,
+   refinements all on, and some taken away alone (athnoqos, athnoampdu,
    athnoht: athd reads them at each join, wifi off and on),
    each fetch within 45 s; at the end athlegacy again, which stays *)
 let athd_here () =
@@ -429,7 +429,7 @@ let rejoin () =
   ignore (network ());
   Mynos.sleep 5.
 
-let switches = [ "athlegacy"; "athnoht"; "athnosgi"; "athswccmp"; "athnoampdu"; "athlegacytx" ]
+let switches = [ "athlegacy"; "athnoht"; "athnosgi"; "athswccmp"; "athnoampdu"; "athlegacytx"; "athnoqos" ]
 let set_switches on =
   List.iter (fun s ->
       let f = "/home/user/" ^ s in
@@ -453,9 +453,11 @@ let athd_each () =
       (* round 7 found HT the cause (athnoht fine, the others not);
          then: HT with athd's A-MSDUs and resets, without the block ack
          sessions, and HT received but legacy rates sent *)
+      (* round 8: HT's reception failed with every variant; athd now
+         sends QoS data on HT links (athnoqos: plain data, as before) *)
       [ "all the refinements", [];
+        "athnoqos", [ "athnoqos" ];
         "athnoampdu", [ "athnoampdu" ];
-        "athlegacytx", [ "athlegacytx" ];
         "athnoht", [ "athnoht" ] ];
     log "athd: athlegacy again (it stays), the network joined again";
     set_switches [ "athlegacy" ];
