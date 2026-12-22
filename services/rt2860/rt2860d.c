@@ -70,14 +70,22 @@
  *      ../wifi/wpa.c), CCMP on the host (../iwm/ccmp.c: no key in the
  *      chip, WCID 0xff for every frame), netd's frames over wifi/1;
  *   4. the link said each 10 s (sta.c's line, then this driver's: the
- *      rings, the MAC's counters, the status FIFO).
+ *      rings, the MAC's counters, the status FIFO);
+ *   5. (the second round's: the link up, 8.9 and 12.6 Mb/s down at
+ *      legacy rates) 802.11n received: our HT Capabilities (MCS 0-7,
+ *      20 MHz, the short GI) in the probe and association requests, so
+ *      that the access point sends at HT rates; A-MSDUs taken apart,
+ *      block ack sessions declined (no A-MPDU, no reordering: sta.c);
+ *      what is sent stays legacy; the data received counted by PHY and
+ *      MCS in the link's lines. /home/user/rtlegacy takes it back.
  * Each step logged ("rt2860d: "), and into /var/hwinfo/<processor>/
  * rt2860.txt with the EEPROM's words, the BBP's and RF's registers after
  * the reset. Neither other people's networks' names and addresses nor
  * the card's own address are logged (its maker's part only). Without
  * such a card it ends at once (no device).
- * Next: the chip's keys (CCMP in the WCID table), HT rates, power save,
- * the interrupt.
+ * Next: block acks (A-MPDUs, the chip's BA and a reordering window), HT
+ * rates sent, the chip's keys (CCMP in the WCID table), power save, the
+ * interrupt.
  */
 
 #include <stdio.h>
@@ -195,6 +203,9 @@ static struct rt2860_softc * const sc = &softc;
    values where Linux's PCI ones are taken (the RT5390's RF defaults,
    R55/R59, the frequency offset by the MCU, WIV 0, no AUX_CTRL) */
 static int opt_obsd;
+/* rtlegacy: a legacy station as in the first round (no HT element: the
+   access point sends at 1 to 54 Mb/s) */
+static int opt_legacy;
 
 static int switch_on(const char * name)
 {
@@ -1985,6 +1996,10 @@ static void drain(void)
 /* ---- receiving (rt2860_rx_intr, polled) ---- */
 
 static unsigned rx_ok, rx_crc, rx_icv, rx_mic, rx_long, rx_dec, rx_noddone, ch_rxerr;
+/* the data frames received by their PHY (RXWI's): CCK, OFDM, HT (mixed
+   or greenfield) and its MCS, the short GI, 40 MHz; whether the access
+   point sends at HT rates */
+static unsigned rx_cck, rx_ofdm, rx_ht, rx_mcs[8], rx_sgi, rx_bw40, rx_mcs_hi;
 static int rx_most;
 
 /* an 802.11 header's length (for the chip's padding after it) */
@@ -2030,6 +2045,18 @@ static void rx_poll(int discard)
       pad = (flags & RT2860_RX_L2PAD) && hl && len > hl ? (4 - (hl & 3)) & 3 : 0;   /* Linux: L2PAD_SIZE */
       if (pad) { memmove(f + pad, f, (size_t)hl); f += pad; }
       rssi = rxwi->rssi[0] ? -12 - sc->rssi_2ghz[0] - sc->lna[0] - (int8_t)rxwi->rssi[0] : -256;
+      if ((f[0] & 0x0c) == 0x08) {
+        unsigned phy = rxwi->phy, mode = (phy & RT2860_PHY_MODE) >> 14, mcs = phy & RT2860_PHY_MCS;
+        if (mode == 0) rx_cck++;
+        else if (mode == 1) rx_ofdm++;
+        else {
+          rx_ht++;
+          if (mcs < 8) rx_mcs[mcs]++;
+          else rx_mcs_hi++;
+          if (phy & RT2860_PHY_SGI) rx_sgi++;
+          if (phy & RT2860_PHY_BW40) rx_bw40++;
+        }
+      }
       sta_rx(f, len, rssi);
     }
     d->sdl0 = RXBUF;                            /* (DDONE cleared: the chip's again) */
@@ -2148,9 +2175,37 @@ static void say_health(void)
       "MAC: %u FCS errors, %u PHY errors, %u false CCA, %u PLCP errors, %u duplicates, %u overflows; DMA coherence errors %u",
       rx_ok, rx_most, rx_crc + rx_icv + rx_mic + rx_long, rx_crc, rx_icv, rx_mic, rx_long, rx_dec, rx_noddone,
       cnt[0] & 0xffff, cnt[0] >> 16, cnt[1] & 0xffff, cnt[1] >> 16, cnt[2] & 0xffff, cnt[2] >> 16, st_coherent);
+  if (rx_cck + rx_ofdm + rx_ht)
+    say("link: chip: RX data by PHY: CCK %u, OFDM %u, HT %u (MCS 0-7: %u %u %u %u %u %u %u %u; above %u), short GI %u, 40 MHz %u",
+        rx_cck, rx_ofdm, rx_ht, rx_mcs[0], rx_mcs[1], rx_mcs[2], rx_mcs[3], rx_mcs[4], rx_mcs[5], rx_mcs[6], rx_mcs[7],
+        rx_mcs_hi, rx_sgi, rx_bw40);
+  rx_cck = rx_ofdm = rx_ht = rx_sgi = rx_bw40 = rx_mcs_hi = 0;
+  memset(rx_mcs, 0, sizeof rx_mcs);
   st_dma_done = st_status = st_nostatus = st_fallback = st_ring_full = st_fifo_unknown = 0;
   rx_ok = rx_crc = rx_icv = rx_mic = rx_long = rx_dec = rx_noddone = 0;
   rx_most = 0;
+}
+
+/* our HT Capabilities element (802.11n's, as Linux's rt2800lib gives a
+   1T1R RT5390 to mac80211, less greenfield and RX STBC): SM power save
+   off, the short GI at 20 MHz, 20 MHz only, A-MSDUs up to 3839 bytes;
+   A-MPDUs up to 64 KB, 4 us apart (said, though block acks are
+   declined); RX MCS 0-7 (one stream; MCS 0-15 for a 2R RT5392), the TX
+   set the same */
+static int ht_cap(uint8_t * e)
+{
+  uint16_t cap = 0x000c | 0x0020;              /* (SM power save disabled, SGI 20) */
+  if (opt_legacy) return 0;
+  memset(e, 0, 28);
+  e[0] = 45;
+  e[1] = 26;
+  e[2] = (uint8_t)cap;
+  e[3] = (uint8_t)(cap >> 8);
+  e[4] = 0x03 | 5 << 2;                        /* (64 KB, 4 us) */
+  e[5] = 0xff;                                 /* (MCS 0-7) */
+  if (sc->nrxchains > 1) e[6] = 0xff;          /* (MCS 8-15) */
+  e[5 + 12] = 0x01;                            /* (the TX MCS set defined: the RX one) */
+  return 28;
 }
 
 static const struct sta_radio radio = {
@@ -2165,6 +2220,7 @@ static const struct sta_radio radio = {
   .scan_channel_done = scan_channel_done,
   .say_health = say_health,
   .tick = NULL,
+  .ht_cap = ht_cap,
 };
 
 /* ---- main ---- */
@@ -2189,7 +2245,10 @@ int main(void)
   say("Ralink %04x (1814:%04x, subsystem %04x:%04x, revision %02x) at %02x:%02x.%x, interrupt line %u", pc.device,
       pc.device, pc.subvendor, pc.subdevice, pc.revision, pc.bus, pc.dev, pc.fn, pc.irq);
   opt_obsd = switch_on("rtobsd");
-  if (opt_obsd) say("switches in /home/user: rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)");
+  opt_legacy = switch_on("rtlegacy");
+  if (opt_obsd || opt_legacy)
+    say("switches in /home/user:%s%s", opt_obsd ? " rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)" : "",
+        opt_legacy ? " rtlegacy (no HT: legacy rates both ways, as the first round)" : "");
   if (wpci_setup(&pc, 0x10000) < 0) { say("stopped at PCI"); sta_log_close(); return 1; }
   wpci_diag(&pc, "after the setup");
 

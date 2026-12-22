@@ -239,6 +239,13 @@ static void rx_data(const uint8_t * f, int len, int rssi);
 
 /* the link's counters, said each 10 s (and reset) */
 static unsigned rx_frames, rx_mgmt, rx_tonetd, rx_undecrypted, rx_dropped, tx_ok, tx_fail, tx_unqueued;
+static unsigned rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined;
+
+/* 802.11n (the driver's ht_cap): our element, whether this link uses it,
+   whether the access point refused an association with it (the next
+   join without) */
+static uint8_t ht_elem[40];
+static int ht_len, ht_on, ht_refused;
 static unsigned tx_retries, tx_retried;
 
 void sta_rx(const uint8_t * f, int len, int rssi)
@@ -479,12 +486,13 @@ static int rate_elements(uint8_t * b)
 /* a probe request for the network's name, to its access point */
 static int send_probe(void)
 {
-  uint8_t h[24], b[64];
+  uint8_t h[24], b[112];
   int n = 0, l = (int)strlen(lk.ssid);
   hdr80211(h, 0x40, 0, lk.b.bssid, lk.b.bssid);
   b[n++] = 0; b[n++] = (uint8_t)l;
   memcpy(b + n, lk.ssid, (size_t)l); n += l;
   n += rate_elements(b + n);
+  if (ht_on) { memcpy(b + n, ht_elem, (size_t)ht_len); n += ht_len; }
   return tx_frame(h, 24, b, n, STA_TX_PROBE, mgmt_rate());
 }
 
@@ -510,6 +518,7 @@ static int send_assoc(void)
   memcpy(b + n, lk.ssid, strlen(lk.ssid)); n += (int)strlen(lk.ssid);
   n += rate_elements(b + n);
   if (rsn && rl > 0 && n + rl < (int)sizeof b - 16) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
+  if (ht_on && n + ht_len < (int)sizeof b - 16) { memcpy(b + n, ht_elem, (size_t)ht_len); n += ht_len; }
   if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
     static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
     memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
@@ -535,6 +544,19 @@ static void rx_join_mgmt(const uint8_t * f, int len)
     lk.assoc_status = f[26] | f[27] << 8;
     lk.aid = (uint16_t)((f[28] | f[29] << 8) & 0x3fff);
     lk.got_assoc = 1;
+  } else if (sub == 0xd0 && len >= 33 && !(f[1] & 0x40) && f[24] == 3 && f[25] == 0 && lk.state >= L_ASSOC) {
+    /* an ADDBA request (block ack, category 3, action 0): declined,
+       status 37, its dialog token, parameters and timeout said back (no
+       A-MPDU here: the access point sends single frames) */
+    uint8_t h[24], b[9];
+    hdr80211(h, 0xd0, 0, lk.b.bssid, lk.b.bssid);
+    b[0] = 3; b[1] = 1; b[2] = f[26];
+    b[3] = 37; b[4] = 0;
+    b[5] = f[27]; b[6] = f[28];
+    b[7] = f[29]; b[8] = f[30];
+    if (ba_declined++ < 3)
+      say("HT: the access point asked for a block ack session (TID %d): declined (no A-MPDU here)", (f[27] >> 2) & 15);
+    tx_frame(h, 24, b, 9, ba_declined <= 3 ? STA_TX_LOGGED : STA_TX_PROBE, mgmt_rate());
   } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
     int why = f[24] | f[25] << 8;
     say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", why);
@@ -614,10 +636,41 @@ static void eapol(const uint8_t * eth, int n)
 static int data_said, data_in;
 
 /* a data frame from the AP: decrypted, to Ethernet, to netd (EAPOL to wpa.c) */
+/* an MSDU (its LLC/SNAP header first) to Ethernet's, to netd (EAPOL to
+   wpa.c) */
+static unsigned rx_qfull;
+
+static void deliver(const uint8_t * da, const uint8_t * sa, const uint8_t * body, int bl)
+{
+  static uint8_t eth[QFRAME + 32];
+  int type;
+  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) { rx_dropped++; return; }
+  type = body[6] << 8 | body[7];
+  if (bl - 8 + 14 > (int)sizeof eth) { rx_dropped++; return; }
+  memcpy(eth, da, 6);
+  memcpy(eth + 6, sa, 6);
+  eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
+  memcpy(eth + 14, body + 8, (size_t)(bl - 8));
+  if (type == 0x888e) { eapol(eth, bl - 8 + 14); return; }
+  if (lk.state != L_RUN) return;
+  if (!data_in++) say("the first data frame from the network, to netd");
+  rx_tonetd++;
+  pthread_mutex_lock(&qlock);
+  if (rx_attached) {
+    if (fq_put(&rxq, eth, bl - 8 + 14) == 0) pthread_cond_signal(&rx_ready);
+    else rx_qfull++;
+  }
+  pthread_mutex_unlock(&qlock);
+}
+
+/* a data frame from the AP: decrypted, to Ethernet, to netd; an A-MSDU
+   (a QoS frame whose QoS control says so: an HT station must take
+   them) taken apart, each subframe its own DA, SA and length, padded to
+   4 bytes */
 static void rx_data(const uint8_t * f, int len, int rssi)
 {
-  static uint8_t plain[4096], eth[QFRAME + 32];
-  int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, type;
+  static uint8_t plain[4096];
+  int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, amsdu = qos && (f[24] & 0x80);
   const uint8_t * body;
   static int last_seq = -1;
   int seq = f[22] | f[23] << 8;
@@ -645,24 +698,27 @@ static void rx_data(const uint8_t * f, int len, int rssi)
       return;
     }
     body = plain;
-  } else if (lk.rsn && !(bl >= 8 && body[6] == 0x88 && body[7] == 0x8e)) {
+  } else if (lk.rsn && !(!amsdu && bl >= 8 && body[6] == 0x88 && body[7] == 0x8e)) {
     rx_dropped++;                              /* (unprotected on a WPA2 network: only EAPOL) */
     return;
   }
-  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) { rx_dropped++; return; }
-  type = body[6] << 8 | body[7];
-  if (bl - 8 + 14 > (int)sizeof eth) { rx_dropped++; return; }
-  memcpy(eth, f + 4, 6);                       /* DA: A1 */
-  memcpy(eth + 6, f + 16, 6);                  /* SA: A3 */
-  eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
-  memcpy(eth + 14, body + 8, (size_t)(bl - 8));
-  if (type == 0x888e) { eapol(eth, bl - 8 + 14); return; }
-  if (lk.state != L_RUN) return;
-  if (!data_in++) say("the first data frame from the network, to netd");
-  rx_tonetd++;
-  pthread_mutex_lock(&qlock);
-  if (rx_attached && fq_put(&rxq, eth, bl - 8 + 14) == 0) pthread_cond_signal(&rx_ready);
-  pthread_mutex_unlock(&qlock);
+  if (!amsdu) {
+    deliver(f + 4, f + 16, body, bl);          /* DA: A1, SA: A3 */
+    return;
+  }
+  {
+    int at = 0, n = 0;
+    rx_amsdu++;
+    while (at + 14 <= bl) {
+      int l = body[at + 12] << 8 | body[at + 13];
+      if (at + 14 + l > bl) { rx_amsdu_bad++; break; }
+      deliver(body + at, body + at + 6, body + at + 14, l);
+      n++;
+      at += 14 + l;
+      at = (at + 3) & ~3;
+    }
+    rx_amsdu_subs += (unsigned)n;
+  }
 }
 
 /* ---- joining and leaving ---- */
@@ -731,7 +787,17 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
   say("join: network %d, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u, %d rates (basic lowest %s)",
       found + 1, lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "",
-      lk.b.ht ? ", HT (legacy rates here)" : "", lk.b.bintval, lk.b.dtim_period, lk.b.nrates, rate_name(mgmt_rate()));
+      lk.b.ht ? ", HT" : "", lk.b.bintval, lk.b.dtim_period, lk.b.nrates, rate_name(mgmt_rate()));
+  /* 802.11n: our HT element if the driver gives one and the access
+     point is HT (not after it refused an association with it) */
+  ht_len = R->ht_cap ? R->ht_cap(ht_elem) : 0;
+  ht_on = lk.b.ht && ht_len > 0 && !ht_refused;
+  if (ht_on)
+    say("join: HT: ours in the probe and association requests (MCS 0-7 received, 20 MHz, short GI); "
+        "block acks declined, A-MSDUs taken; sent at legacy rates");
+  else
+    say("join: HT not used (%s): legacy rates both ways", !lk.b.ht ? "the access point is not HT" :
+        ht_refused ? "the last association with HT failed: this one without" : "the driver gives no HT element");
   if (lk.rsn) wpa_start(ssid, pass, sta_mac, lk.b.group);
   lk.rssi = lk.b.rssi;
   lk.aid = 0;
@@ -784,7 +850,8 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
     leave(1);
     snprintf(err, (size_t)errlen, lk.got_assoc ? "the access point refused the association (status %d)" :
              "no answer to the association", lk.assoc_status);
-    say("join: %s", err);
+    say("join: %s%s", err, ht_on ? " (with HT: the next try without)" : "");
+    if (ht_on) ht_refused = 1;
     return -1;
   }
   R->bssid(lk.b.bssid, lk.aid);
@@ -1097,8 +1164,12 @@ static void say_link(void)
         "RX %u frames: %u data to netd, %u management, %u undecrypted, %u dropped",
         lk.rssi, lk.b.channel, (now_us() - lk.up) / 1000000, rate_name(data_rate), tx_ok, tx_fail, tx_retried, tx_retries,
         tx_unqueued, rx_frames, rx_tonetd, rx_mgmt, rx_undecrypted, rx_dropped);
+    if (rx_amsdu || ba_declined || rx_qfull)
+      say("link: RX %u A-MSDUs (%u subframes, %u cut short), %u block ack requests declined so far, %u frames lost: netd's queue full",
+          rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined, rx_qfull);
     if (R->say_health) R->say_health();
   }
+  rx_amsdu = rx_amsdu_subs = rx_amsdu_bad = rx_qfull = 0;
   tx_ok = tx_fail = tx_retried = tx_retries = tx_unqueued = 0;
   rx_frames = rx_tonetd = rx_mgmt = rx_undecrypted = rx_dropped = 0;
   next = now_us() + 10000000LL;
