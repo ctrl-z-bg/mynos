@@ -739,6 +739,9 @@ let to_audio line n opts syms =
   | None -> audio_not := (n, line) :: !audio_not
 (* a tiles' tables in a bank (read by code of that bank, as a const's) *)
 let tile_tables : (string * int) list ref = ref []
+(* tiles … data N (the 128K's): a tile set's tables in data bank N, its
+   load through a trampoline that maps that bank (zt_tiles_load@N) *)
+let tile_data : (string * int) list ref = ref []
 let reserved_banks : int list ref = ref []             (* the banks the program names: no images there *)
 let group_banks : (string * int) list ref = ref []     (* a sprite group's bank (MegaROM) *)
 let bank_fill : (int * int) list ref = ref []
@@ -3106,7 +3109,13 @@ and stmt sc (st : Syntax.stmt) : st list =
                                              owner = ""; init = None; rom = List.map (fun b -> VInt b) l }, line);
         match Hashtbl.find globals n with GRom s, _ -> s | _ -> assert false in
       let p = rom "zpat" pats and a = rom "zattr" attrs in
-      [ SExpr (mk (Rt ("zt_tiles_load", [ "hl", mk (KStr p.label) U16; "de", mk (KStr a.label) U16;
+      (* (data N: the tables in that bank, loaded through its trampoline) *)
+      let load = match List.assoc_opt t !tile_data with
+        | Some b ->
+          List.iter (fun l -> if not (List.mem (b, l) !banked) then banked := (b, l) :: !banked) [ p.label; a.label ];
+          Printf.sprintf "zt_tiles_load@%d" b
+        | None -> "zt_tiles_load" in
+      [ SExpr (mk (Rt (load, [ "hl", mk (KStr p.label) U16; "de", mk (KStr a.label) U16;
                                           "c", mk (K ts.ts_base) U8; "b", mk (K (List.length attrs)) U8 ])) Void) ]
     end else
     let e x = { Syntax.e = x; at } in
@@ -5347,7 +5356,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; tile_data := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -6160,6 +6169,16 @@ let check (decls : Syntax.decl list) : game =
           | Some None -> err line "tiles … bank N"
           | None -> None in
         let opts = List.remove_assoc "bank" opts in
+        (* data N (the 128K's): its tables in data bank N, the home spared *)
+        (match List.assoc_opt "data" opts with
+         | Some (Some e) ->
+           let b = int_of line (eval [] e) in
+           if !build_target <> "zx128" then err line "tiles %s … data %d: the 128K's" n b;
+           if not (List.mem b [ 1; 3; 6 ]) then err line "tiles %s … data %d: the 128K's data banks are 1, 3, 6" n b;
+           tile_data := (n, b) :: !tile_data
+         | Some None -> err line "tiles … data N"
+         | None -> ());
+        let opts = List.remove_assoc "data" opts in
         (* shift T size (w, h) step s (a cells actor's smooth y, LIBRARY
            L22): T's frames of w x h tiles moved down 0, s, 2s … pixels,
            each w x (h + 1) tiles, the same tiles once; its table T.cells:
@@ -6226,7 +6245,18 @@ let check (decls : Syntax.decl list) : game =
                                   banked := (b, l) :: !banked; tile_tables := (l, b) :: !tile_tables) [ "pat"; "col"; "map" ]
          | None -> ());
         if List.mem_assoc "at" opts || shift <> None then tiles_at := n :: !tiles_at;
-        tilesets := (n, ts) :: !tilesets
+        tilesets := (n, ts) :: !tilesets;
+        (* data N: its tables now, in their bank (the isometric pictures
+           placed after, around them) *)
+        (match List.assoc_opt n !tile_data with
+         | Some b when String.starts_with ~prefix:"zx" !build_target ->
+           let pats, attrs = zx_tiles ts in
+           List.iter (fun (nm, l) ->
+               let g = n ^ "." ^ nm and label = Printf.sprintf "t_%s_%s" n nm in
+               Hashtbl.replace globals g (GRom { sname = g; label; sty = Rom (U8, List.length l); owner = ""; init = None;
+                                                 rom = List.map (fun v -> VInt v) l }, line);
+               banked := (b, label) :: !banked) [ "zpat", pats; "zattr", attrs ]
+         | _ -> ())
       | World w when w.wkind = "iso" -> iso_decls := (w, line) :: !iso_decls
       | World w -> world_decls := (w, line) :: !world_decls
       | Map w -> map_decls := (w, line) :: !map_decls

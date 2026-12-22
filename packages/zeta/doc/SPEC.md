@@ -769,6 +769,13 @@ font T [from "glyph space"] [chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"]
   page (2026-11-30), an ink and a paper a cell, `reduce` keeping the two
   most frequent colours of a cell and drawing the others as the ink (the
   logo of robotron.zt).
+- **Built** (2026-12-22): `tiles T = … data N` on the Spectrum 128K
+  (N one of the data banks 1, 3, 6): T's tables (its patterns and
+  attributes) kept in bank N, not the home, and `T.load()` through a
+  trampoline that maps that bank (`zt_tiles_load@N` in the assembly:
+  `tr_N_zt_tiles_load`, 19 bytes of the home once for each bank so
+  used). A game with banked procedures only, for now (the trampolines
+  are theirs). Knossos's HUD tablet and slot use it (its home full).
 - **`font`:** the tiles of T, starting from the one named, in the order
   of `chars`, act as the font for `text`, `banner`, HUD and `say` of the
   game, or of the scene if the `font` is in its body. Without `font` the

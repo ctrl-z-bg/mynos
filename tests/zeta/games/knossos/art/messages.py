@@ -18,7 +18,7 @@ MSGS = [
     ('M_AXES', [['ALL TWELVE AXES!', 'STRONG AS A BULL!']]),
     ('M_FRESCO', [['A FRESCO: YOUTHS LEAP OVER A CHARGING BULL']]),
     ('M_NEAR', [['THE WALLS SHAKE.', 'HE IS VERY NEAR.']]),
-    ('M_SHORT', [['THE SPOOL GROWS LIGHT']]),
+    ('M_SHORT', [['THE CLEW GROWS SMALL']]),
     ('M_SPENT', [['THE THREAD IS SPENT:', 'NO WAY BACK FROM HERE']]),
     ('M_PIT', [['YOU FALL INTO A PIT!']]),
     ('M_SPIKES', [['OUCH! SPIKES!']]),
@@ -28,7 +28,7 @@ MSGS = [
     ('M_LOUDER', [['...IS IT GETTING LOUDER?']]),
     ('M_SCROLL', [['AN ANCIENT SCROLL:', 'HOW THE BEAST FIGHTS']]),
     # the owner's (2026-12-11): Ariadne's, as he sets out
-    ('M_ARIADNE', [['THESEUS, MY HERO,', 'GO AND FIND YOUR WAY BACK TO ME!']], MAGENTA),
+    ('M_ARIADNE', [['THESEUS, MY HERO,', 'GO AND FIND YOUR WAY BACK TO ME!']]),               # (white as the rest: her magenta read poorly, the owner's 2026-12-22)
     # a room with a hero's bones
     ('M_BONES', [['MANY HAVE TRIED...', 'YET NO ONE SURVIVED.'],
                  ['WILL I END UP LIKE THIS?'],
@@ -89,10 +89,10 @@ MSGS = [
     ('M_EMPTY', [['EMPTY.'], ['ONLY DUST.'], ['NOTHING. GNAWED CLEAN.']]),
     ('M_HERMES', [['GUIDE OF TRAVELLERS,', 'SPEED MY WAY HOME']]),
     # the thirteen (mynos-4zav.67, the owner's): met while the thread
-    # lasts, home by it, their spool left; met without, they stay; one
+    # lasts, home by it, their clew left; met without, they stay; one
     # maiden with Ariadne's crown (mynos-4zav.69)
-    ('M_FREE_Y', [['A YOUTH OF ATHENS!', 'HOME BY YOUR THREAD, HE LEAVES YOU HIS SPOOL']]),
-    ('M_FREE_M', [['A MAIDEN OF ATHENS!', 'HOME BY YOUR THREAD, SHE LEAVES YOU HER SPOOL']]),
+    ('M_FREE_Y', [['A YOUTH OF ATHENS!', 'HOME BY YOUR THREAD, HE LEAVES YOU HIS CLEW']]),
+    ('M_FREE_M', [['A MAIDEN OF ATHENS!', 'HOME BY YOUR THREAD, SHE LEAVES YOU HER CLEW']]),
     ('M_CROWN', [["SHE GIVES YOU ARIADNE'S CROWN.", 'ITS STARS LIGHT THE DARK']]),
     ('M_LOST_Y', [['A YOUTH OF ATHENS.', 'WITHOUT A THREAD HE KNOWS NO WAY BACK']]),
     ('M_LOST_M', [['A MAIDEN OF ATHENS.', 'WITHOUT A THREAD SHE KNOWS NO WAY BACK']]),

@@ -382,7 +382,8 @@ and gen16 e =
 (* a runtime routine, its arguments in registers: the hard ones on the
    stack first, then the constants and variables (they touch A, or HL) *)
 and rt_call r args =
-  use r;
+  (* NAME@N: the routine called with data bank N mapped (a trampoline) *)
+  use (match String.index_opt r '@' with Some i -> String.sub r 0 i | None -> r);
   (* self kept in C (or loop counters in B, D, E): saved around the
      routine, so the method keeps its registers *)
   let keep = List.sort_uniq Stdlib.compare ((if !self_in_c <> None then [ "bc" ] else []) @ !protect) in
@@ -2041,7 +2042,14 @@ let build (g : game) =
                       @ (if g.sbank_b > 0 then [ "zhb_rowproc", g.sbank_b ] else []) in
   let tramps = Hashtbl.create 16 in
   let rewrite own text =
-    if not code_banks then text
+    if not code_banks then begin
+      if List.exists (fun l ->
+          let t = String.trim l in
+          let t = match String.index_opt t ';' with Some i -> String.sub t 0 i | None -> t in    (* (a comment's ;@scr is no bank) *)
+          String.starts_with ~prefix:"call " t && String.contains t '@')
+           (String.split_on_char '\n' text) then
+        fail "tiles … data N: in a game with banked procedures (bank N on its procs; not yet without)";
+      text end
     else
       String.split_on_char '\n' text |> List.map (fun line ->
           let t = String.trim line in
@@ -2057,7 +2065,14 @@ let build (g : game) =
               | Some i -> String.sub rest 0 (i + 1), String.sub rest (i + 1) (String.length rest - i - 1)
               | None -> "", rest in
             if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' || List.mem target direct then line
-            else begin
+            else if String.contains target '@' then begin
+              (* NAME@N (tiles … data N): NAME with data bank N mapped *)
+              let i = String.index target '@' in
+              let name = String.sub target 0 i and b = int_of_string (String.sub target (i + 1) (String.length target - i - 1)) in
+              let tr = Printf.sprintf "tr_%d_%s" b name in
+              Hashtbl.replace tramps tr (b, name);
+              Printf.sprintf "    %s %s%s%s" op cc tr comment
+            end else begin
               let tb = match List.assoc_opt target banked_labels with Some b -> b | None -> 0 in
               let home = if zx () then 0 else 1 in
               let via = if own = 0 then (if tb > 0 then Some tb else None)

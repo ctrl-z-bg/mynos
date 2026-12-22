@@ -1,7 +1,7 @@
 # icons.py: Knossos's HUD icons (mynos-4zav.18), 16 x 16 (block 16: four
 # tiles each), cut from the game's own pictures (objects.txt): the
 # labrys as it is (the axes found), Theseus's helmet and its crest, the
-# top of his picture (his lives); the spool (Ariadne's thread left) drawn
+# top of his picture (his lives); the clew (Ariadne's thread left) drawn
 # here, there being no picture of it. Ink: the pictures' ink; their
 # paper inside, and what is clear, the tiles' paper; each icon its colour.
 # knossos/icons.txt (tiles icons = txt ... block 16): python3 art/icons.py
@@ -26,30 +26,31 @@ def cut(rows, x0, y0, h=99):
         r = rows[y] if 0 <= y < len(rows) and y < y0 + h else ''
         out.append(''.join('K' if 0 <= x < len(r) and r[x] == 'X' else '.' for x in range(x0, x0 + 16)))
     return out
-# the spool: two flanges, the thread wound between them (symmetric about
-# the middle), its end leaving on the right and hanging down
-SPOOL = ["................",
-         "..KKKKKKKKKKKK..",
-         "...KKKKKKKKKK...",
-         "....KKKKKKKK....",
-         "....K......K....",
-         "....KKKKKKKKKKKK",
-         "....K......K...K",
-         "....KKKKKKKK...K",
-         "....K......K...K",
-         "....KKKKKKKK...K",
-         "...KKKKKKKKKK..K",
-         "..KKKKKKKKKKKK.K",
-         "...............K",
-         "...............K",
-         "..............K.",
-         ".............K.."]
+# Ariadne's clew (the owner's, 2026-12-22: a ball of thread, as the myth
+# and the vases have it, not a spool): wound, two windings bowed across it
+# and two bands round it, its end on the ground, waving away
+CLEW = [".....KKKKK......",
+        "...KKKKK.KKK....",
+        "..KKKKKK.KK.K...",
+        "..KKKK......K...",
+        ".KKK..K.KKK..K..",
+        ".K..KKK.KK.KKK..",
+        ".KKKKK.KKK.KKK..",
+        ".KKKK.KKK.KKKK..",
+        ".KKK.K......KK..",
+        "..K...K.KKKK....",
+        "....KK.KKKKKK...",
+        "...KK.KKKKKK....",
+        ".....KKKKK......",
+        ".........K..KK..",
+        "..........KK..KK",
+        "................"]
 ICONS = {'axe': cut(picture('labrys'), -2, -1),
-         'spool': SPOOL,
+         'clew': CLEW,
          'head': cut(picture('theseus'), 4, -1, 15)}       # (the helmet and its crest, not the shoulders)
-NAMES = ['axe', 'spool', 'head']
+NAMES = ['axe', 'clew', 'head']
 # each icon its own ink (the HUD's colours: knossos.zt's palette): the
-# labrys gold (Y), the spool red (R: Ariadne's thread), the helmet cyan (C)
-INK = {'axe': 'Y', 'spool': 'R', 'head': 'C'}
+# labrys gold (Y), the clew red (R: Ariadne's thread), the helmet cyan (C)
+INK = {'axe': 'Y', 'clew': 'R', 'head': 'C'}
 if __name__ == '__main__':
     print('\n'.join(' '.join(ICONS[n][r].replace('K', INK[n]) for n in NAMES) for r in range(16)))

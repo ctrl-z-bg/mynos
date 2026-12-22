@@ -14,7 +14,7 @@ tiles greek = txt "knossos/font.txt" palette {'K': white}
 # the HUD's icons, 16 x 16, cut from the game's own pictures (the labrys,
 # Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
 # thread, the lives
-tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16 at 172   # (pinned: placed after plan_a's 184-187 it landed at 188, under the scrolls' 184-231, loaded after it: the HUD's icons were a scroll's tiles)
+tiles icons = txt "knossos/icons.txt" names "axe clew head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16 at 172   # (pinned: placed after plan_a's 184-187 it landed at 188, under the scrolls' 184-231, loaded after it: the HUD's icons were a scroll's tiles)
 # the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
 # low, block low, strike high; 12 tiles each), past the font's (128-171)
 # and the icons' (172-183); the duel's vase after them (232-243)
@@ -1117,7 +1117,7 @@ proc hud() bank 4:
             text 21, 1, "AIR"
             air_hud()
         else:
-            icon(21, icons.spool)
+            icon(21, icons.clew)
             color light_red on black
             number 24, 1, spool digits 2
     # Hermes's caduceus (the idol held), 3 x 6 from row 3 left; Ariadne's
@@ -1216,58 +1216,106 @@ proc bones_m() -> u8 bank 0:
         djnz .l
     return M_SWORD
 
-# the tablet, its seal, till the honey is found; the honey till the shell
-# is threaded (top right, a row under the crown); the sword, under them
+# the HUD's tiles, as play and the escape begin (one place: bank 4 full)
+proc hud_tiles() bank 4:
+    icons.load()
+    tablet.load()
+    slot.load()
+    cadu.load()
+    crown.load()
+    scrolls.load()
+
+# the slot beside Hermes's caduceus (the owner's, 2026-12-22: larger,
+# readable, a cell from the caduceus), columns 4-5, rows 3-6: the tablet
+# with the honey's seal (16 x 24, half a cell low: its strips in rows 3 and
+# 6), till the honey is found; the honey till the shell is threaded;
+# Hecate's torch once the honey is hers; else blank. The bronze sword, 8 x
+# 24, column 31, rows 6-8. The slot's tiles from 137 (tablet.txt: the
+# strips 0-3, the seals' middles 4-19; slot.txt: the honey's 20-23, the
+# torch's 24-27, the sword's 28-30, blanks 31-34)
 proc seal_hud() bank 0:
-    if has_torch: torch_t.load()            # (Hecate's torch: its glyph over the honey's, the honey hers now)
-    let s0: u8 = seals.s0                   # (the seals' glyphs: s0 to s3, honey, sword, in that order)
-    # (its glyph, the torch's; else the honey's, not yet threaded; else
-    # the tablet's; else none. A row clear under the crown, the owner's:
-    # rows 6 and 8, a row clear between them too; the sword's at 8, a row
-    # clear under the tablet: the owner's. In assembly: bank 0 full)
     asm:
-        ld a,({s0})
-        add a,4                 ; (the honey's)
-        ld b,a
+        ld hl,31 * 256 + 31     ; H: the middle's first, L: the strips' (blanks)
         ld a,({&has_torch})
         or a
-        jr nz,.p
+        jr z,.h
+        ld h,24
+        jr .g
+        .h:
         ld a,({&has_honey})
         or a
         jr z,.t
         ld a,({&threaded})
         or a
-        jr z,.p
-        jr .n
+        jr nz,.g
+        ld h,20
+        jr .g
         .t:
         ld a,({&has_tablet})
         or a
-        jr z,.n
+        jr z,.g
         ld a,({&honey_k})
-        ld hl,{&s0}
-        add a,(hl)
-        ld b,a
-        jr .p
-        .n:
-        ld b,32                 ; (a space)
-        .p:
-        ld c,6
-        call .put
+        add a,a
+        add a,a
+        add a,4
+        ld h,a
+        ld l,0
+        .g:
+        ld a,137
+        add a,l
+        ld d,a
+        ld a,137
+        add a,h
+        ld e,a
+        ld c,3
+        ld a,d
+        call .pr
+        ld a,e
+        call .pr
+        ld a,e
+        add a,2
+        call .pr
+        ld a,d
+        add a,2
+        call .pr
         ld a,({&duel_sword})
         or a
         ret z
-        ld a,({s0})
-        add a,5                 ; (the sword's)
-        ld b,a
-        ld c,8
-        .put:
-        push bc
+        ld a,137 + 28
+        ld c,6
         ld e,31
+        call .pc
+        inc a
+        inc c
+        call .pc
+        inc a
+        inc c
+        jr .pc
+        ; tiles A, A + 1 at columns 4, 5 of row C; then C + 1
+        .pr:
+        push de
+        ld e,4
+        call .pc
+        inc a
+        inc e
+        call .pc
+        pop de
+        inc c
+        ret
+        ; tile A at column E, row C (A, BC, DE kept)
+        .pc:
+        push bc
+        push de
+        push af
         di
         call rt_txt_at
-        pop af                  ; (A: the glyph, B's)
+        pop af
+        push af
         call rt_txt_putc
         ei
+        pop af
+        pop de
+        pop bc
         ret
 
 proc air_hud() bank 0:
@@ -1598,10 +1646,10 @@ proc light(k: u8) bank 0:
         ld h,a
         ret
         ; each row's room: its columns [first, end) (the HUD's above, the
-        ; caduceus's and the crown's below it, the scrolls' and the
+        ; caduceus's and the slot's, the crown's and the sword's below it, the scrolls' and the
         ; message's at the bottom: none of the room's)
         .room:
-        db 11,21, 11,21, 0,32, 3,29, 3,29, 3,32, 3,32, 3,32, 3,32
+        db 11,21, 11,21, 0,32, 6,29, 6,29, 6,32, 6,31, 3,31, 3,31
         db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
         db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
         ; the light's sizes (lr 3 to 8): its rows' half widths w, from the
@@ -2155,16 +2203,12 @@ proc tune() bank 4:
 scene Play music keep bank 4:              # (its mix set again by the room, nearness)
     enter:
         tune()
-        icons.load()
-        seals.load()
-        cadu.load()
-        crown.load()
-        scrolls.load()
+        hud_tiles()
         if not hero.alive: spawn Hero()
         if back_x != 0: back_in()           # (back from a close-up)
         elif start_room == OUTSIDE:
             enter_room(OUTSIDE, 50, 50, 4)
-            say(M_ARIADNE)                  # (the owner's: hers, in her colour)
+            say(M_ARIADNE)                  # (hers; white as every message, the owner's 2026-12-22: her magenta read poorly)
         else: enter_room(start_room, 50, 82, 4)
     update:
         if diving: pose()
@@ -2824,11 +2868,7 @@ proc esc_clock() bank 0:
 
 scene Escape music keep bank 4:            # (its music begun at its start: a close-up leaves it on)
     enter:
-        icons.load()
-        seals.load()
-        cadu.load()
-        crown.load()
-        scrolls.load()
+        hud_tiles()
         last_t = ticks                      # (back from a close-up: its time not counted)
         if not hero.alive: spawn Hero()
         if back_x != 0:
@@ -3559,8 +3599,7 @@ const P_HELM = 0x69                         # Theseus's helmet: blue on it
 proc pmap(h: u8) bank 0:
     plan_a.load()                           # (its tiles here: bank 4 full)
     plan_b.load()
-    icons.load()
-    seals.load()
+    icons.load()                            # (Theseus's helmet; the slot's tiles not under the plans')
     asm:
         di
         ld b,0
