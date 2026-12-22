@@ -134,9 +134,14 @@ display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
 its display controller): this version needs MyNOS 2.0.1+1020 or later.
 
 **A game controller** (a USB joystick or pad: MyNOS's `gamepad` service,
-hidpadd): a Kempston joystick, and the keys of a cursor joystick (5 6 7
-8, 0 to fire), which Zeta's games read too; its D-pad or its first stick,
-buttons 1 and 3 fire, 2 and 4 the second button (M).
+hidpadd) is the joystick chosen in the Media menu (or with `--joystick
+KIND`), as some games are at odds with one or another: **Kempston** (the
+default; port 0x1F answers only with it), **cursor keys** (Protek, AGF:
+5 6 7 8, 0 to fire; `cursor`), **Sinclair 1** or **Sinclair 2** (the
+Interface 2's: keys 6-0, or 1-5; `sinclair1`, `sinclair2`), or **none**.
+Its D-pad or its first stick; buttons 1 and 3 fire, 2 and 4 the second
+button (M, Zeta's games' fire2). Zeta's games read the Kempston (and the
+cursor keys).
 
 **Sound.** The beeper, through the sound service when there is a sound
 card (Page Down turns it on); below 45 frames a second for a few seconds

@@ -189,8 +189,17 @@ val set_kempston : t -> int -> unit
 (** The Kempston joystick alone held so (right 1, left 2, down 4, up 8,
     fire 16), no key with it. *)
 
+type joystick = [ `None | `Kempston | `Cursor | `Sinclair1 | `Sinclair2 ]
+val joystick_kinds : joystick list
+val joysticks : t -> (string * bool) list
+val set_joystick : t -> joystick -> unit
+(** The joystick a game controller is ([set_pad]): none; a Kempston
+    interface (the default: port 0x1F answered only then); the cursor
+    keys (Protek, AGF: 5 6 7 8 and 0); the Interface 2's first (6-0) or
+    second (1-5) Sinclair joystick. [joysticks]: their names for the
+    Media menu, the one chosen. *)
+
 val set_pad : t -> dirs:int -> fire:bool -> fire2:bool -> unit
-(** A game controller held so ([dirs]: up 1, down 2, left 4, right 8): as a
-    Kempston joystick on port 0x1F, and as the keys of a cursor joystick (5
-    left, 6 down, 7 up, 8 right, 0 fire) and of Zeta's games (M the second
-    button). *)
+(** A game controller held so ([dirs]: up 1, down 2, left 4, right 8): as
+    the joystick chosen ([set_joystick]), its second button M (Zeta's
+    games' fire2) but with none. *)
