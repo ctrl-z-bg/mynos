@@ -25,18 +25,20 @@
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
 # scenario: rubble
-# R (rubble always), SPACE: the first labyrinth (its seed the ticks: 110)
-# has no passage caved in on the thread (laid along the shortest way in;
-# the caves chosen on it: made's esc_caves, as the escape's start), so
-# another is made (seed 267), and it has: room 76's south door, 108 the
-# room before its far side; the escape begun, the same chosen again
-# frames: 600
+# R (rubble always), SPACE: labyrinths made, each its seed the ticks,
+# till one has a passage caved in on the thread (laid along the shortest
+# way in; the caves chosen on it: made's esc_caves, as the escape's start):
+# the third, its room 84's door 1, 82 the room before its far side;
+# the escape begun, the same chosen again (the labyrinths as the ticks
+# fall: new_game's time changed them, 2026-12-22: 76, 4, 108 the second
+# before)
+# frames: 1000
 # input: 40:R 44: 120:SPACE 124:
 # expect scene: Escape
 # expect peek: g_escaping 1
-# expect peek: g_cave 76
-# expect peek: g_cave+1 4
-# expect peek: g_cave+2 108
+# expect peek: g_cave 84
+# expect peek: g_cave+1 1
+# expect peek: g_cave+2 82
 # scenario: backon
 # Seed 259's labyrinth (N, the same again, its seed poked: rubble on
 # room 21's south door), the escape begun in room 21 (poked), on the

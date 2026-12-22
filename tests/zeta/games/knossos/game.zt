@@ -137,6 +137,8 @@ var ey: u8 = 50
 const ROAM = 20                             # (the owner's, 2026-12-19: 27 was slack, the thread now managed; art/coverage.py: an explorer short of thread in about 1 game in 5, a speedrunner never; 14 before the gates' levers, mynos-4zav.49)
 var spool: u8 = 26
 var next_call: u16 = 0                      # (ticks) the Minotaur's next call, heard in the labyrinth
+var roar_s: u8 = 7                          # his call's loudness, 16ths lost a room (new_game's: 4 at the entrance)
+var roar_v: u8 = 0                          # (call's: this call's loudness)
 var ox: u8 = 50                             # where the hero was (Ariadne stops him)
 var oy: u8 = 50
 # Ariadne's thread: each room's door Theseus first came in by (1 west,
@@ -666,7 +668,35 @@ proc nearness() bank 4:
     if next_call - ticks > CALL + 200: next_call = ticks + 60
 
 proc call() bank 4:
-    sound roar priority 1 volume 15 - ((far() * 5) >> 4)   # (48 the faintest: 24 in the 64 rooms)
+    # (its loudness by roar_s, the slope new_game sets: 4 at the entrance
+    # in every labyrinth, 15 at his door, fading beyond; the courtyard none)
+    # (15 - (far() * roar_s) / 16, 0 at least. In assembly: bank 4 full)
+    asm:
+        call p_far
+        ld e,a
+        ld d,0
+        ld hl,0
+        ld a,({&roar_s})
+        ld b,a
+        inc b
+        jr .t
+        .m:
+        add hl,de
+        .t:
+        djnz .m
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,h
+        cp 16
+        jr c,.c
+        ld a,15
+        .c:
+        neg
+        add a,15
+        ld ({&roar_v}),a
+    sound roar priority 1 volume roar_v
     # now and then, while he is still faint (FAINT rooms away or more):
     # what is it? (the player made to listen)
     if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
@@ -1370,6 +1400,11 @@ proc new_game() bank 0:
     else: text center 22, "DAEDALUS IS AT WORK..."
     labyrinth()
     spool = dist[ENTRANCE] + 1 + ROAM
+    # his call's slope (call's): 11 of loudness spent from his door to the
+    # entrance, whatever its distance (the owner's, 2026-12-22: with the 128
+    # rooms the entrance nearer him than most, the first rooms heard him
+    # louder than the rest of the house, as if he were near at first)
+    roar_s = u8(u16(176) // u16(dist[ENTRANCE] + 1))
 
 # room r's light: its size; the room drawn in its colours
 # (zi_attr: black for a dark one); the light's tables (light)
