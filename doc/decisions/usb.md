@@ -320,7 +320,11 @@ time**.
   new number and all its interfaces are held: a driver sees its device
   unplugged (umsd's drive goes, its folder with it), devd starts none.
   When the borrower ends, or releases it, it gets another number, held by
-  nobody: plugged in again. No driver has a line for this.
+  nobody: plugged in again. Only umsd has lines for this: it keeps an
+  unplugged drive's requests waiting for 15 s, which a loan must not do
+  (the filesystem would go on with a FAT the guest has changed), so a lent
+  drive's requests fail at once, and it is served again 6 s after the loan
+  began at the earliest, its filesystem ended by then.
 - The device's configuration is set to none and set again on both
   occasions: what one left half done the other does not find.
 - **The borrower** may send any request to the device but SET_ADDRESS;

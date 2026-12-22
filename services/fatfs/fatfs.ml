@@ -74,7 +74,7 @@ let connected_named () =
   List.filter_map (fun s ->
       match Block.connect ~service:s () with
       | d -> Some (s, d)
-      | exception Mynos.Error _ -> None) (match only with Some d -> [ d ] | None -> disks)
+      | exception _ -> None) (match only with Some d -> [ d ] | None -> disks)
 
 let connected () = List.map snd (connected_named ())
 
@@ -116,7 +116,8 @@ let usb_may_come () =
   usb_here () || (try List.exists (fun p -> p.Mynos.name = "usbd") (Mynos.processes ()) with _ -> false)
 
 (* (waited for only where a USB drive may still come: without usbd, a FAT
-   disk is taken at once, labelled or not: the tests' disks, a QEMU's) *)
+   disk is taken at once, labelled or not: the tests' disks, a QEMU's; and
+   a drive asked for by name) *)
 let rec device ?(any = false) tries =
   let named = connected_named () in
   match List.find_opt (fun (_, d) -> has_fat d && label d = "MYNOS") named with
@@ -124,7 +125,7 @@ let rec device ?(any = false) tries =
   | None ->
     let fat = List.find_opt (fun (_, d) -> has_fat d) named in
     match fat with
-    | Some (s, d) when any || not (usb_may_come ()) -> taken := s; d
+    | Some (s, d) when any || only <> None || not (usb_may_come ()) -> taken := s; d
     | _ ->
       if tries > 0 then (Mynos.sleep 0.1; device ~any (tries - 1))
       else raise (Mynos.Error ("no disk", -1))
@@ -1074,7 +1075,8 @@ let watch_others () =
            && (match Hashtbl.find_opt started s with
                | Some t -> Mynos.uptime () -. t > 30. | None -> true)
            && (match Block.connect ~service:s () with
-               | d -> has_fat d | exception Mynos.Error _ -> false) then begin
+               | d -> has_fat d
+               | exception _ -> false) then begin   (* (gone: umsd's own error, not Mynos.Error) *)
           Hashtbl.replace started s (Mynos.uptime ());
           match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; s |] with
           | pid -> Mynos.log (Printf.sprintf "fatfs: %s, a FAT volume: fatfs-%s (pid %d) at /mnt/%s" s s pid s)
