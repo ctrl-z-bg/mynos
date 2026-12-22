@@ -87,6 +87,54 @@
 # expect scene: Chamber
 # expect peek: g_room 36
 # expect peek: f_Hero_wx 32
+# scenario: reached
+# The same way in, room 36 with thread (the start room's: came 4): the
+# thread reaches his door, the way back whole, not short (the owner's,
+# 2026-12-22: the clew spent next to his chamber, it was short)
+# frames: 480
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:36
+# input: 60:SPACE 66: 290:UP 350: 354:LEFT 460:
+# expect scene: Chamber
+# expect no peek: g_short 1
+# scenario: unreached
+# The same, room 36's thread taken away (came 0, poked: the clew spent
+# before it): short.
+# frames: 480
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:36
+# poke: 260:g_came+36:0
+# input: 60:SPACE 66: 290:UP 350: 354:LEFT 460:
+# expect scene: Chamber
+# expect peek: g_short 1
+# scenario: goback
+# The escape (from his chamber), room 36 entered by its west door, the
+# door its thread goes out by (came 1, poked): the thread only to the
+# room's middle, THE THREAD LEADS BACK (M_BACK, 93; the owner's,
+# 2026-12-22: the half thread read as a mistake)
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 240:g_came+36:1
+# input: 60:SPACE 66: 250:RIGHT 360:
+# expect peek: g_room 36
+# expect peek: g_msg 93
+# scenario: nogoback
+# The same, room 36 without thread: not that message.
+# frames: 380
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# input: 60:SPACE 66: 250:RIGHT 360:
+# expect peek: g_room 36
+# expect no peek: g_msg 93
 # scenario: escape
 # Straight to the escape (g_start_escape 1): from the Minotaur's room.
 # frames: 416
@@ -241,7 +289,8 @@
 # expect peek: g_dying 140
 # scenario: spool
 # The thread's last room's worth (g_spool poked to 1): spent on the
-# entrance, the room after it has none.
+# entrance, the room after it has none (short: only set at his chamber's
+# door, the owner's 2026-12-22: not yet).
 # frames: 848
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -249,7 +298,7 @@
 # poke: 264:g_spool:1
 # input: 60:SPACE 66: 90:UP 748:
 # expect peek: g_spool 0
-# expect peek: g_short 1
+# expect no peek: g_short 1
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: fresco

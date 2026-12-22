@@ -127,6 +127,10 @@ MSGS = [
     # from his side; with Athena's help, her thread round it
     ('M_RUBBLE', [['RUBBLES IN THE WAY!', 'MUST DETOUR!']]),
     ('M_ATHENA_WAY', [['RUBBLES!', 'ATHENA SHOWS THE WAY']]),
+    # the escape: a threaded room come into by its way-out door, the
+    # thread from it to her ball in the middle only (the owner's,
+    # 2026-12-22: it read as a mistake)
+    ('M_BACK', [['THE THREAD LEADS BACK']]),
 ]
 
 def lay(parts):
