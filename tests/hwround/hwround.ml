@@ -28,7 +28,9 @@
    drivers' own (igfx.txt): one stick, several machines, nothing to name
    by hand. At the end one question for the eyes (junk, flicker, a cut
    while things moved: Y or N), then the power button turns the machine
-   off (ACPI's, through acpid: a check of its own). *)
+   off (ACPI's, through acpid: a check of its own); with the switch
+   /home/user/roundauto, nothing to answer: the round turns the machine
+   off itself. *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("round: " ^ s ^ "\n")) fmt
 
@@ -555,6 +557,16 @@ let () =
     (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
     log "igfxflip: taken away (the next boot without it)"
   end;
-  log "done: the question, then the power button";
   close_viewer ();                  (* (the top bar no more REMOTE) *)
-  step "the question" done_window
+  if exists "/home/user/roundauto" then begin
+    (* the owner's (2026-12-22): a round with nothing to answer, which
+       turns the machine off by itself, as the menu's Shut down would *)
+    log "done: no questions (roundauto): the machine turned off by the round in 15 s";
+    Mynos.sleep 15.;                (* (hwinfo writes log.txt and round.txt every 10 s) *)
+    ignore (sh_run "shutdown");
+    Mynos.sleep 30.;
+    log "roundauto: shutdown came back: still on after 30 s"
+  end else begin
+    log "done: the question, then the power button";
+    step "the question" done_window
+  end
