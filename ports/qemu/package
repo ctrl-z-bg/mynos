@@ -1,0 +1,15 @@
+# QEMU's native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md): ports/qemu/build.sh ARCH first, for
+# each processor (64-bit only, as QEMU's hosts). The firmware is found
+# with -L.
+NAME=qemu
+VERSION=11.2.0
+DESCRIPTION='QEMU 11.2.0, a whole PC (32 or 64 bits) in a window: boots the disks and CDs of other systems, with VGA, sound and network; all emulated, so slower than the real machine; type qemu-system-x86_64 -cdrom FILE'
+CATEGORY=emulators
+LICENSE=GPL-2.0-only
+ARCHS='x86_64 aarch64'
+FILES='build/qemu-$ARCH/stage/bin/qemu-system-x86_64:bin/qemu-system-x86_64 build/qemu-$ARCH/stage/bin/qemu-img:bin/qemu-img build/qemu-$ARCH/stage/COPYING:COPYING'
+TREES='build/qemu-$ARCH/stage/bios:bios'
+BINARIES='qemu-system-x86_64:bin/qemu-system-x86_64:-L,/usr/local/pkg/qemu/bios qemu-img:bin/qemu-img'
+DOC=ports/qemu/README.md
+SOURCE='QEMU 11.2.0, and the sources of the firmware in bios (its roms folder: SeaBIOS, iPXE, the VGA BIOSes): https://download.qemu.org/qemu-11.2.0.tar.xz (sha256 baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5); GLib 2.82.5: https://download.gnome.org/sources/glib/2.82/glib-2.82.5.tar.xz (sha256 05c2031f9bdf6b5aba7a06ca84f0b4aced28b19bf1b50c6ab25cc675277cbc3f); pixman 0.44.2: https://cairographics.org/releases/pixman-0.44.2.tar.gz (sha256 6349061ce1a338ab6952b92194d1b0377472244208d47ff25bef86fc71973466); PCRE2 10.44: https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz (sha256 86b9cb0aa3bcb7994faa88018292bc704cdbb708e785f7c74352ff6ea7d3175b); libffi 3.4.6: https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz (sha256 b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e); zlib 1.3.1: https://zlib.net/fossils/zlib-1.3.1.tar.gz (sha256 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23); libslirp 4.9.1: https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.1/libslirp-v4.9.1.tar.gz (sha256 3970542143b7c11e6a09a4d2b50f30a133473c41f15ed0bdcc3b7a1c450d9a5c); MyNOS display, sound, patches and build: ports/qemu in MyNOS (https://github.com/ctrl-z-bg/mynos)'

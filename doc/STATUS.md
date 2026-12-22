@@ -5095,3 +5095,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-qe3k): the searches kept in tests/zeta/search (a beam search
   in native code over Msx.state, new in msx 2.8; README there).
   tests/zeta: adventure and archipelago all ok.
+- **2026-12-22** — QEMU 11.2.0 is a native package for the 64-bit MyNOS
+  (mynos-2hbb, `ports/qemu`, `doc/decisions/qemu.md`): a PC in a window,
+  with network, sound and disks; Alpine Linux, FreeDOS, Tiny Core and
+  MyNOS itself boot in it. libmynos gained eventfd, dup, pread, pwrite,
+  readv, writev, fsync, ftruncate (longer only) and non-blocking connect
+  (`tests/net/fdio.c`). Not published yet.

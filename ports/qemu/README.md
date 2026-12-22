@@ -1,0 +1,50 @@
+# QEMU
+
+QEMU 11.2.0 on MyNOS: a whole PC, 32 or 64 bits, in a window. It boots the
+disks and CDs of other systems: Linux, FreeDOS, MyNOS itself. For the
+64-bit MyNOS (x86-64 and AArch64).
+
+Everything is emulated, the processor too, so a guest is several times
+slower than the machine it runs on. A small Linux takes about 20 seconds to
+reach its prompt on a PC, two minutes on a Raspberry Pi 4.
+
+## Use
+
+In a Terminal of the graphical session:
+
+    qemu-system-x86_64 -m 256 -cdrom alpine.iso
+
+The window has the guest's screen. Ctrl+Alt+F: the whole screen, and back.
+Ctrl+Alt+2: QEMU's monitor (`info status`, `quit`...); Ctrl+Alt+1: the
+guest again. Closing the window switches the guest off, at once: shut it
+down from the inside first.
+
+A disk for it, 2 GB that take room only as they are written, and a start
+from the CD with that disk:
+
+    qemu-img create -f qcow2 disk.qcow2 2G
+    qemu-system-x86_64 -m 256 -drive file=disk.qcow2,if=virtio -cdrom alpine.iso -boot d
+
+Other options:
+
+- `-usb -device usb-tablet`: the guest's pointer follows yours exactly
+  (else they may drift apart), if the guest knows USB tablets.
+- `-smp 2`: two processors.
+- `-machine pc,pcspk-audiodev=a -audiodev mynos,id=a`: the PC speaker.
+- `-nic none`: no network. By default the guest has one, behind MyNOS's
+  address: it reaches the network, nothing reaches it.
+- `-nographic`: no window, the guest's serial port in the terminal
+  (Ctrl+A, then X, ends QEMU). It works over ssh too.
+
+## What it does not do
+
+- No virtualization by the processor (KVM): only emulation.
+- No microphone, no UEFI firmware (the PC's BIOS only).
+- An image file is not locked: do not start two guests on one disk.
+- `qemu-img resize --shrink`: a file cannot be made shorter in place.
+
+## Where it comes from
+
+QEMU (GPL 2) with GLib, pixman, PCRE2, libffi, zlib and libslirp, and
+MyNOS's display and sound: `ports/qemu` in MyNOS's sources, which say where
+the sources come from.
