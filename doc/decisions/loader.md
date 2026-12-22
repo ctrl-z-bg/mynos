@@ -1,6 +1,7 @@
 # Decision: a dynamic loader, outside the kernel
 
-- **Issues:** mynos-otuj.4 (posix.md, phase 3), mynos-otuj
+- **Issues:** mynos-otuj.4 (posix.md, phase 3), mynos-otuj; mynos-ga6n (who
+  a process is: open, not decided here)
 - **Date:** 2026-12-22
 - **Status:** proposed, nothing written; the owner decides
 
@@ -22,7 +23,9 @@ three architectures. Read again, there is a way that asks less of it.
 `/lib/ld-mynos`, small, static, loaded by the kernel as any other:
 
 1. libmynos's `mynos_spawn` reads the program anyway. If it has a
-   `PT_INTERP`, it starts `ld-mynos PROGRAM ARGUMENTS...` instead.
+   `PT_INTERP`, it gives the kernel `ld-mynos`'s image instead, with the
+   program's own arguments as they are; which file to load goes in a
+   variable of the environment, which `ld-mynos` takes away.
 2. `ld-mynos` maps the program's segments and those of `libc.mynos.2.so`
    (musl's loader is its libc) with `mmap`, through pagerd: one copy in
    memory for all.
@@ -75,6 +78,53 @@ again, one at a time.
 
 `libc.mynos.2.so` for the native generation 2: within a generation what it
 offers only grows. A program built for a later one says so when it starts.
+
+## Who a dynamic program is, to the system
+
+secretsd gives out secrets by a process's name (and its parent's), which is
+what its spawner declares. mynos-ga6n is open: what that identity should be
+is the owner's to decide, and not decided here. This is what the loader
+changes in it, and what it asks of any solution.
+
+**The name.** The kernel takes it from `argv[0]` (`trace_setName`), whatever
+the image. With the arguments passed as they are (1, above), a dynamic
+program is called what it would be if it were static: `ps`, the recorder and
+secretsd's rules see the program. This is a requirement, not a detail:
+`mynos_spawn` must never let `ld-mynos` be the name. Today, then, nothing is
+better or worse than before.
+
+**The image.** For the kernel all dynamic programs are one image,
+`ld-mynos`'s, as all OCaml's are `ocamlrun`'s. A static native program is
+the one kind whose image says what it is, and a program loses that when it
+becomes dynamic. So if the kernel comes to vouch for an image by its hash
+(ga6n's solution B), it will see `ld-mynos`, and will need the program's
+path besides, as for `ocamlrun`: given at the spawn, kept by the kernel,
+fixed for the process's life. A variable of the environment is not that: the
+kernel does not see it.
+
+**Which file is read, and by whom.** A static program is read by its
+spawner. `ld-mynos` opens the program itself, in the new process's
+namespace, as `ocamlrun` does: a path stands for what that namespace says it
+is (the fifth hole of ga6n's analysis), and the file may have changed since
+the spawner looked.
+
+**The libraries are the program's code too.** Whoever vouches for a program
+vouches for them:
+
+- where they are looked for. musl's loader obeys `LD_PRELOAD` and
+  `LD_LIBRARY_PATH`, which come from the spawner: with them, the right
+  program at the right path runs somebody else's code. `ld-mynos` takes both
+  out of the environment: libraries come from `/lib` (the RAM disk,
+  read-only) and from the program's own package. A developer's need for
+  them, if it comes, is a question for then;
+- who can write them. `libc.mynos.2.so` is on the RAM disk, where nobody
+  can. A package's libraries are as exposed as its programs are today (the
+  fourth hole), and 4 above, a library replaced while in use, is no more
+  than what may be done to a program's file now.
+
+**Until ga6n is decided**, the native programs that secretsd's rules name
+(`netd`, `wifid`) stay static, besides those of 5: the loader takes nothing
+away from what a solution could rely on.
 
 ## If pagerd stops
 
