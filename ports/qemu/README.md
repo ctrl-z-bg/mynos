@@ -33,7 +33,8 @@ Other options:
 - `-audiodev mynos,id=a -device AC97,audiodev=a`: a sound card (`-device
   sb16,audiodev=a` for DOS: port 220, IRQ 5, DMA 1 and 5, playing only). The
   AC97 records from MyNOS's microphone, which is on only meanwhile; without
-  one, or with another program recording, the guest hears silence.
+  one, or with another program recording, the guest hears silence. (Linux
+  starts with the card's capture muted: `amixer sset Capture 100% cap`.)
 - `-machine pc,pcspk-audiodev=a -audiodev mynos,id=a`: the PC speaker.
 - `-device qemu-xhci -device usb-host,hostport=1.2`: a real USB device for
   the guest: the one MyNOS's `usb` shows at that place (or `vendorid=0x...,

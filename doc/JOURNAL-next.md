@@ -2667,3 +2667,26 @@ and a short effect whole).
 **Lesson.** A sound client is tried on a system silent since its start,
 and with sounds shorter than its buffer; the recording's length is
 measured, not only its pitch.
+
+---
+
+## 2026-12-22 — A USB stick away for 15 s, and no stick mounted ever again
+
+**Symptom.** Trying usbd's loans (QEMU's guest given a real stick): the
+first time the stick's folder came back after the loan, the second time
+never, though umsd served the drive again.
+
+**Cause.** The system's fatfs looks every two seconds for drives to mount,
+in a domain of its own. `Block.connect` on a drive that is away fails with
+umsd's own error (`Ipc.Remote_error`, "the drive was removed"), and the
+loop caught only `Mynos.Error`: the domain ended, silently (nobody joins
+it), and with it the mounting of any stick until a restart. Any stick
+pulled at the wrong moment did the same. On the way: a stick was mounted
+only 30 s after it came, since the fatfs started for it by name still
+waited for a volume labelled MYNOS.
+
+**Fix.** Every exception there is "not now"; a drive asked for by name is
+taken at once.
+
+**Lesson.** A loop in a domain nobody joins must catch everything, or say
+that it ends.
