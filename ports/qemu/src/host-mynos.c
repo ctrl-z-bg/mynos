@@ -16,12 +16,14 @@
 #include "qapi/error.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
+#include "qemu/memalign.h"
 #include "qemu/module.h"
 #include "qemu/lockable.h"
 #include "qemu/thread.h"
 #include "qemu/timer.h"
 #include "qom/object.h"
 #include "migration/vmstate.h"
+#include "system/system.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/usb/usb.h"
 
@@ -590,8 +592,8 @@ static void handle_control(USBDevice *udev, USBPacket *p, int request, int value
             /* (usbd's side of the endpoint is made new too) */
             begin(&w, 9);
             wire_put_int(&w, s->id);
-            wire_put_int(&w, usb_ep_get_ifnum(udev, index & USB_DIR_IN ?
-                                              USB_TOKEN_IN : USB_TOKEN_OUT, ep));
+            wire_put_int(&w, usb_ep_get(udev, index & USB_DIR_IN ?
+                                        USB_TOKEN_IN : USB_TOKEN_OUT, ep)->ifnum);
             wire_put_int(&w, index & 0xff);
             if (!call_unit(s, &w, NULL, 0, why, sizeof(why))) {
                 p->status = USB_RET_STALL;
