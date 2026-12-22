@@ -4601,6 +4601,7 @@ let frame_marks : (string * float) list ref = ref []
 let mark name = if debug then frame_marks := (name, Unix.gettimeofday ()) :: !frame_marks
 
 (* a layout whose replayed boxes differ from the whole one (ARIADNE_LAYOUT_CHECK) *)
+let () = Layout.bound_clock := now
 let () = Layout.on_check_fail := fun m -> Mynos.log (Printf.sprintf "ariadne: layout check failed: %s\n" m)
 
 let () = if Sys.getenv_opt "ARIADNE_DUMP" <> None then Layout.keep_keys := true
@@ -8652,6 +8653,7 @@ incr frames_painted;
         (match Layout.take_window_profile () with
          | "" -> ()
          | p -> strace "layout parts: %s" p);
+        if Layout.bound_on then strace "bound: %s" (Layout.bound_take ());
         if Hashtbl.length paint_kinds > 0 then begin
           let l = Hashtbl.fold (fun k (c, t) acc -> (k, !c, !t) :: acc) paint_kinds [] in
           Hashtbl.reset paint_kinds;

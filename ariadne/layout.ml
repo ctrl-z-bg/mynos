@@ -2588,6 +2588,27 @@ let checking = Sys.getenv_opt "ARIADNE_LAYOUT_CHECK" <> None
    ARIADNE_KEEP_BOXES=0, the last layout's alone, for a comparison) *)
 let keep_boxes = Sys.getenv_opt "ARIADNE_KEEP_BOXES" <> Some "0"
 let on_check_fail : (string -> unit) ref = ref prerr_endline
+(* ARIADNE_BOUND (a measurement, mynos-x90v): what layout boundaries could
+   save at most. Each dirty box laid out timed (inclusive, and its dirty
+   boxes' within), its result compared with its last; a node dirty of its
+   own needs its box and those above it laid out, up to the first whose
+   result is the same: the other dirty boxes' own time is the ceiling *)
+let bound_on = Sys.getenv_opt "ARIADNE_BOUND" <> None
+let bound_clock : (unit -> float) ref = ref Sys.time
+let bound_nolbl = Sys.getenv_opt "ARIADNE_BOUND" = Some "nolbl"   (* the last baseline not compared *)
+let bound_was : (int, recorded) Hashtbl.t = Hashtbl.create 64
+let bound_own : (int, unit) Hashtbl.t = Hashtbl.create 64
+let bound_boxes : (int, float * float * bool) Hashtbl.t = Hashtbl.create 64
+let bound_stack : float ref list ref = ref []
+let bound_layouts = ref 0 and bound_total = ref 0. and bound_saved = ref 0. and bound_boxes_n = ref 0
+and bound_skippable = ref 0 and bound_chains = ref 0 and bound_rooted = ref 0 and bound_first = ref 0.
+let bound_take () =
+  let s = Printf.sprintf "%d incremental layouts %.0f ms (first box %.0f ms): dirty boxes %d, of them result the same above a change %d; ceiling %.0f ms; chains %d, to the root %d"
+      !bound_layouts (!bound_total *. 1000.) (!bound_first *. 1000.) !bound_boxes_n !bound_skippable (!bound_saved *. 1000.) !bound_chains !bound_rooted in
+  bound_layouts := 0; bound_total := 0.; bound_saved := 0.; bound_boxes_n := 0; bound_skippable := 0;
+  bound_chains := 0; bound_rooted := 0; bound_first := 0.;
+  s
+
 let take_stats () =
   let r = (!stats_real, !stats_dry, !stats_measures) in
   stats_real := 0; stats_dry := 0; stats_measures := 0; r
@@ -3301,12 +3322,25 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     Hashtbl.replace o.recorded_ n.id r;
     r.r_result
   | None ->
+    let bt = if bound_on && o.dry = 0 && not clean && o.dirty <> None then begin
+        bound_stack := ref 0. :: !bound_stack; !bound_clock () end else -1. in
     let abs0 = List.map (fun l -> List.length !l) o.abs in
     let fb0 = o.firstbl and lb0 = o.lastbl in
     o.firstbl <- -1; o.lastbl <- -1;
     let res = block_whole o ?force_w ?force_h ~valign ?legacy ~bfc n st ~x ~y ~cw ~depth in
     let rel b = if b < 0 then -1 else b - y in
     let res = { res with fbl = rel o.firstbl; lbl = rel o.lastbl } in
+    if bt >= 0. then begin
+      let incl = !bound_clock () -. bt in
+      let inner = match !bound_stack with a :: rest -> bound_stack := rest; !a | [] -> 0. in
+      (match !bound_stack with p :: _ -> p := !p +. incl | [] -> ());
+      let same = match Hashtbl.find_opt bound_was n.id with
+        | Some r -> r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign
+                    && r.r_cbh = cbh_in && r.r_legacy = legacy && r.r_own = own
+                    && (if bound_nolbl then { r.r_result with lbl = 0 } = { res with lbl = 0 } else r.r_result = res)
+        | None -> false in
+      Hashtbl.replace bound_boxes n.id (incl, inner, same)
+    end;
     o.firstbl <- fb0; o.lastbl <- lb0;
     merge_bl res;
     (* (nothing escaped: no positioned descendant for a box outside, no float) *)
@@ -5770,6 +5804,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
   (* (its source as the layout picks it: a srcset's, a picture's, the src;
      each source looked at once, for all the imgs that show it) *)
   let looked = Hashtbl.create 64 in
+  if bound_on then Hashtbl.reset bound_own;
   (* (the tree as it was, no web font since: an animation's frames; the
      nodes' shapes not looked at, nor the fonts of elements whose style is
      the same. Walking them took two thirds of this, on every layout) *)
@@ -5847,7 +5882,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
                 let found = ref false in
                 Nodes.flat_walk t ~enter:(fun x -> if Hashtbl.mem dirty x.id then found := true; not !found) ~leave:ignore;
                 !found in
-            if bad then (if prof_on then dirty_note "use"; up dirty u; again := true)
+            if bad then (if prof_on then dirty_note "use"; if bound_on then Hashtbl.replace bound_own u.id (); up dirty u; again := true)
           end) c.c_uses;
       if !again && k < 8 then pass (k + 1) in
     pass 0 in
@@ -5898,7 +5933,8 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
                                 && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
     let dirty = Hashtbl.create 64 in
     let look (n : Dom.node) =
-      if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
+      if (if bound_on then (let oc = own_clean prev n in if not oc then Hashtbl.replace bound_own n.id (); not (Hashtbl.mem dirty n.id) && not oc)
+          else not (Hashtbl.mem dirty n.id) && not (own_clean prev n)) then begin
         up dirty n;
         (* (its ::before's and ::after's boxes too: measured under their own
            ids, an inline-block's transform kept with its measure) *)
@@ -5929,7 +5965,8 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
                                 && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
     let dirty = Hashtbl.create 64 in
     let look (n : Dom.node) =
-      if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
+      if (if bound_on then (let oc = own_clean prev n in if not oc then Hashtbl.replace bound_own n.id (); not (Hashtbl.mem dirty n.id) && not oc)
+          else not (Hashtbl.mem dirty n.id) && not (own_clean prev n)) then begin
         up dirty n;
         (* (its ::before's and ::after's boxes too: measured under their own
            ids, an inline-block's transform kept with its measure) *)
@@ -5954,7 +5991,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
     (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look !fresh;
-    List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
+    List.iter (fun (p : Dom.node) -> if bound_on then Hashtbl.replace bound_own p.id (); up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
     List.iter look c.c_imgs;
     uses_pass dirty;
     forget dirty c;
@@ -6011,6 +6048,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
       if force && prof_on then dirty_note "shadow";
       if (not kids) && own && not force && prof_on then dirty_note "a child's";
       let ok = own && kids && not force in
+      if bound_on && (not own || force) then Hashtbl.replace bound_own n.id ();
       if not ok then begin
         Hashtbl.replace dirty n.id ();
         (match n.kind with
@@ -6041,6 +6079,13 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
      and lost its descendants': the next change within it had them all
      laid out anew (YouTube's ytd-app, 90 boxes a forced layout, 22 ms on
      AArch64; mynos-x90v). The nodes gone, theirs dropped at a walk of all *)
+  if bound_on then begin
+    Hashtbl.reset bound_was;
+    (match c.c_dirty with
+     | Some d -> Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_boxes id with
+         | Some r -> Hashtbl.replace bound_was id r | None -> ()) d
+     | None -> ())
+  end;
   (match c.c_dirty with
    | Some d -> Hashtbl.iter (fun id () -> Hashtbl.remove c.c_boxes id) d
    | None -> Hashtbl.reset c.c_boxes);
@@ -6127,6 +6172,7 @@ let phases : (string * float) list ref = ref []
 let layouts = Atomic.make 0
 let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scroll_of = fun _ -> (0, 0)) ~width ~height (styles : Style.styles) (doc : Dom.node) =
   Atomic.incr layouts;
+  let bound_t0 = if bound_on then (Hashtbl.reset bound_boxes; bound_stack := []; !bound_clock ()) else 0. in
   let ph_t = ref (!phase_clock ()) in phases := [];
   let ph n = let t = !phase_clock () in phases := (n, (t -. !ph_t) *. 1000.) :: !phases; ph_t := t in
   let fonts0 = Fonts.locked (fun () -> !Fonts.web_gen) in
@@ -6338,6 +6384,39 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
     frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None; zoomed = None; zoom_of = None } in
   ph "arrays";
+  (match cache with
+   | Some c when bound_on && c.c_dirty <> None ->
+     incr bound_layouts;
+     bound_total := !bound_total +. (!bound_clock () -. bound_t0);
+     (match Option.bind root (fun h -> Hashtbl.find_opt bound_boxes h.Dom.id) with
+      | Some (incl, _, _) -> bound_first := !bound_first +. incl | None -> ());
+     let need = Hashtbl.create 64 in
+     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with
+         | None -> ()
+         | Some n ->
+           incr bound_chains;
+           let rec go (x : Dom.node) =
+             let stop = match Hashtbl.find_opt bound_boxes x.id with
+               | Some (_, _, same) -> Hashtbl.replace need x.id (); same
+               | None -> false in
+             if not stop then match (match x.parent with Some p -> Some p | None -> x.host) with
+               | Some p -> go p
+               | None -> incr bound_rooted;
+                 if Sys.getenv_opt "BOUND_DEBUG" <> None && !bound_layouts <= 2 then begin
+                   let rec chain (y : Dom.node) acc =
+                     let tag = Printf.sprintf "%s#%s%s" (Dom.name y) (Option.value (Dom.attr y "id") ~default:"")
+                         (match Hashtbl.find_opt bound_boxes y.id with
+                          | Some (i, _, sm) -> Printf.sprintf "[%s %.1f was=%b]" (if sm then "same" else "differs") (i *. 1000.) (Hashtbl.mem bound_was y.id)
+                          | None -> "") in
+                     match y.parent with Some p -> chain p (tag :: acc) | None -> tag :: acc in
+                   prerr_endline ("rooted: " ^ String.concat " > " (chain n []))
+                 end in
+           go n) bound_own;
+     Hashtbl.iter (fun id (incl, inner, _) ->
+         incr bound_boxes_n;
+         if not (Hashtbl.mem need id) then begin
+           incr bound_skippable; bound_saved := !bound_saved +. (incl -. inner) end) bound_boxes
+   | _ -> ());
   (match cache with
    | Some c ->
      c.c_boxes <- o.recorded_;

@@ -49,15 +49,36 @@ let () =
       let found = ref None in
       Dom.iter (fun n -> if !found = None && Dom.attr n "id" = Some id then found := Some n) doc;
       match !found with Some n -> n | None -> failwith ("no element " ^ id)) (Sys.getenv_opt "BENCH_THRASH") in
+  let by_id id =
+    let found = ref None in
+    Dom.iter (fun n -> if !found = None && Dom.attr n "id" = Some id then found := Some n) doc;
+    match !found with Some n -> n | None -> failwith ("no element " ^ id) in
+  (* BENCH_SHOW=K: at frame i, the element rK+i-1 shown (its style
+     attribute taken away: a result added, as YouTube's lists grow);
+     BENCH_TEXT=ID: the element ID's text changed, the same length (a
+     counter). ARIADNE_BOUND: the ceiling of layout boundaries (mynos-x90v) *)
+  let show = Option.map int_of_string (Sys.getenv_opt "BENCH_SHOW") in
+  let text_el = Option.map by_id (Sys.getenv_opt "BENCH_TEXT") in
+  Layout.bound_clock := Unix.gettimeofday;
   for frame = 1 to frames do
     let roots = Hashtbl.create 4 in
-    (match thrash with
-     | Some n ->
+    let changed = Hashtbl.create 4 in
+    (match thrash, show, text_el with
+     | _, Some k, _ ->
+       let n = by_id (Printf.sprintf "r%d" (k + frame - 1)) in
+       Dom.set_attrs n (List.filter (fun (a : Dom.attr) -> a.name <> "style") (Dom.attrs n));
+       Hashtbl.replace roots n.Dom.id n
+     | _, _, Some n ->
+       List.iter Dom.remove (Dom.children n);
+       Dom.append n (Dom.text (Printf.sprintf "%d,%03d views" (1 + frame mod 9) (frame mod 1000)));
+       Hashtbl.replace changed n.Dom.id ();
+       Hashtbl.replace roots n.Dom.id n
+     | Some n, _, _ ->
        let others = List.filter (fun (a : Dom.attr) -> a.name <> "style") (Dom.attrs n) in
        Dom.set_attrs n (others @ [ { Dom.name = "style"; value = Printf.sprintf "width: %dpx" (100 + frame mod 50);
                                      ans = Dom.attr_ns_of_uri None } ]);
        Hashtbl.replace roots n.Dom.id n
-     | None ->
+     | None, None, None ->
        Unix.sleepf 0.05;
        List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc));
     let a = now () in
@@ -78,7 +99,6 @@ let () =
       Hashtbl.iter (fun k _ -> if not (Hashtbl.mem whole.Style.pseudos k) then incr pd) s.Style.pseudos;
       Printf.printf "style check: %d differ, %d missing, %d extra, %d pseudo-elements differ\n%!" !differ !missing !extra !pd
     end;
-    let changed = Hashtbl.create 4 in
     Hashtbl.iter (fun id _ -> Hashtbl.replace changed id ()) roots;
     ignore (Layout.layout ~cache ~changed ~width ~height s doc);
     let c = now () in
@@ -89,6 +109,7 @@ let () =
     tot_c := !tot_c +. ms a b; tot_l := !tot_l +. ms b c
   done;
   if style_profile then Printf.printf "the last cascade: %s\n" !Style.last_profile;
+  if Layout.bound_on then Printf.printf "bound: %s\n" (Layout.bound_take ());
   if Sys.getenv_opt "ARIADNE_DEBUG" <> None then Printf.printf "%s\n" (Layout.take_profile ());
   let mean x = x /. float frames in
   Printf.printf "mean of %d frames: cascade %.1f ms, layout %.1f ms (%s)\n" frames (mean !tot_c) (mean !tot_l)
