@@ -223,7 +223,8 @@ let speed ?(what = "") ?(secs = 60.) () =
   else begin
     let f = "/tmp/round-speed.bin" in
     let t0 = Mynos.uptime () in
-    let code = sh_run_for secs (Printf.sprintf "fetch -o %s %s" f speed_url) in
+    let out = "/tmp/round-fetch.txt" in
+    let code = sh_run_for secs (Printf.sprintf "fetch -o %s %s > %s 2>&1" f speed_url out) in
     let dt = Mynos.uptime () -. t0 in
     let size = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> -1 in
     (try Sys.remove f with Sys_error _ -> ());
@@ -232,13 +233,19 @@ let speed ?(what = "") ?(secs = 60.) () =
     if code = 0 && size > 0 then log "speed%s: %d bytes in %.1f s: %s" what size dt (rate ())
     else if code = -2 && size > 0 then
       log "speed%s: not done in %.0f s, %d bytes by then: %s" what secs size (rate ())
-    else log "speed%s: the fetch failed (%d, %d bytes in %.1f s)" what code size dt
+    else begin
+      (* what fetch said: the Aspire One's failed in 0.4 s, round 6 *)
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      log "speed%s: the fetch failed (%d, %d bytes in %.1f s): %s" what code size dt
+        (if said = "" then "(it said nothing)" else String.concat " / " (String.split_on_char '\n' said))
+    end;
+    (try Sys.remove out with Sys_error _ -> ())
   end
 
 let ariadne_pid = ref None
 
 let ariadne stage =
-  if exists ariadne_bin && exists "/home/user/long2.html" then begin
+  if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then begin
     let is_ariadne t = contains t "Ariadne" || contains t "long" in
     if not (titled is_ariadne) then begin
       ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
