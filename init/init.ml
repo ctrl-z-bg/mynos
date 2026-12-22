@@ -604,7 +604,7 @@ let settle_apart ?force name =
 let boot_packages () =
   let rec disk n =
     Sys.file_exists "/home/user" || (n > 0 && (Mynos.sleep 0.5; disk (n - 1))) in
-  if disk 30 then begin
+  let go () =
     List.iter (fun (s, why) -> log "%s: not started: %s" (describe s.entry) why) (refresh ());
     (* (the choices read again: a disk later than the first phase's wait) *)
     let c = read_choices_file () in
@@ -618,7 +618,15 @@ let boot_packages () =
       (locked (fun () ->
            List.filter_map (fun s ->
                if s.package <> "" && s.entry.provides <> "" then Some s.name else None) !services)
-       |> List.sort_uniq compare)
+       |> List.sort_uniq compare) in
+  (* (a disk later than 15 s: the packages' services once it comes, not
+     never: the Pi 500's card came late on 2026-12-21 and its sshd, a
+     package's and on in /etc/services, was not started: no way in until
+     its owner typed service start sshd at its keyboard, mynos-3hak) *)
+  if disk 30 then go ()
+  else begin
+    log "the disk is not there yet: the packages' services once it comes";
+    ignore (Domain.spawn (fun () -> if disk 240 then go ()))
   end
 
 (* ---- supervisor/1 (Supervisor): any process may ask, as for kill ---- *)
@@ -816,7 +824,15 @@ let apply_late () =
       let running = locked (fun () -> s.wanted <- false; s.pid <> 0) in
       log "%s: off at boot (/etc/services)%s" s.name
         (if running then ", stopped: the disk came late" else "");
-      if running then try stop s with Failure m -> log "%s" m) off
+      if running then try stop s with Failure m -> log "%s" m) off;
+  (* and what is on, not started as the defaults said: started now *)
+  let on = locked (fun () ->
+      List.filter (fun s -> s.package = "" && s.entry.phase = 2 && at_boot s && s.pid = 0 && not s.wanted)
+        !services) in
+  List.iter (fun s ->
+      log "%s: on at boot (/etc/services): started, the disk came late" s.name;
+      locked (fun () -> s.wanted <- true);
+      launch s) on
 
 let second_phase () =
   let later = locked (fun () -> List.filter (fun s -> s.entry.phase = 2) !services) in
