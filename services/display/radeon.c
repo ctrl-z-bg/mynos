@@ -30,8 +30,11 @@
  *    viewport, cursor, the display FIFO's watermarks; and whether the
  *    panel's own mode can be had: one CRTC on, its active area larger than
  *    the picture, the scaler on at the ratios that stretch the one into
- *    the other (a check that its registers are where we think), a linear
- *    32-bit surface, room in the video memory after it.
+ *    the other (a check that its registers are where we think): set by
+ *    hand in its ratio registers, or worked out by the scaler itself
+ *    (automatic mode, the X501U's firmware's: the ratio registers 0, its
+ *    ALU's ratios and source read back), a linear 32-bit surface, room in
+ *    the video memory after it.
  *  - radeon_up (a session's start): with all that still as found, the
  *    surface's pitch, size and the viewport made the panel's (its address
  *    the same: the firmware's framebuffer, larger), the scaler off, the
@@ -147,7 +150,8 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg);            /* libmyn
 #define SCL_CONTROL               0x6D10
 #define SCL_BYPASS_CONTROL        0x6D14
 #define SCL_MANUAL_REPLICATE_CONTROL 0x6D18
-#define SCL_AUTOMATIC_MODE_CONTROL 0x6D1C
+#define SCL_AUTOMATIC_MODE_CONTROL 0x6D1C  /* the ratios worked out by the scaler: V bit 0, H bit 16 */
+#define SCL_AUTO_RATIOS           0x00010001u
 #define SCL_HORZ_FILTER_CONTROL   0x6D28
 #define SCL_HORZ_FILTER_SCALE_RATIO 0x6D2C /* source / destination, 2.24 */
 #define SCL_HORZ_FILTER_INIT_RGB_LUMA 0x6D30
@@ -164,8 +168,8 @@ unsigned int pci_read32(int bus, int dev, int fn, int reg);            /* libmyn
 #define VIEWPORT_SIZE             0x6D74   /* w << 16 | h */
 #define EXT_OVERSCAN_LEFT_RIGHT   0x6D78
 #define EXT_OVERSCAN_TOP_BOTTOM   0x6D7C
-#define SCL_MODE_CHANGE_DET1      0x6D80
-#define SCL_MODE_CHANGE_DET2      0x6D84
+#define SCL_MODE_CHANGE_DET1      0x6D80   /* the scaler's ALU's H ratio, 0.19, in 27:7 */
+#define SCL_MODE_CHANGE_DET2      0x6D84   /* its V ratio, 0.19, in 20:0 */
 #define SCL_MODE_CHANGE_DET3      0x6D88   /* the scaler's source: w << 16 | h */
 
 /* the CRTC */
@@ -310,14 +314,15 @@ static void crtc_state(int c, const char * when)
       rd(PRIORITY_A_CNT + o), rd(PRIORITY_B_CNT + o));
   say("SCL%d: ENABLE %08x, TAP %08x, CONTROL %08x, BYPASS %08x, REPLICATE %08x, AUTO %08x; H filter %08x ratio %08x "
       "init %08x/%08x; V filter %08x ratio %08x init %08x; UPDATE %08x, SHARP %08x, ALU %08x; "
-      "DET1 %08x DET2 %08x, its source (DET3) %ux%u\n",
+      "DET1 %08x DET2 %08x (its ALU's ratios %05x %05x, 0.19), its source (DET3) %ux%u\n",
       c, rd(SCL_SCALER_ENABLE + o), rd(SCL_TAP_CONTROL + o), rd(SCL_CONTROL + o), rd(SCL_BYPASS_CONTROL + o),
       rd(SCL_MANUAL_REPLICATE_CONTROL + o), rd(SCL_AUTOMATIC_MODE_CONTROL + o),
       rd(SCL_HORZ_FILTER_CONTROL + o), rd(SCL_HORZ_FILTER_SCALE_RATIO + o),
       rd(SCL_HORZ_FILTER_INIT_RGB_LUMA + o), rd(SCL_HORZ_FILTER_INIT_CHROMA + o),
       rd(SCL_VERT_FILTER_CONTROL + o), rd(SCL_VERT_FILTER_SCALE_RATIO + o), rd(SCL_VERT_FILTER_INIT + o),
       rd(SCL_UPDATE + o), rd(SCL_F_SHARP_CONTROL + o), rd(SCL_ALU_CONTROL + o),
-      rd(SCL_MODE_CHANGE_DET1 + o), rd(SCL_MODE_CHANGE_DET2 + o), det3 >> 16, det3 & 0xFFFF);
+      rd(SCL_MODE_CHANGE_DET1 + o), rd(SCL_MODE_CHANGE_DET2 + o), (rd(SCL_MODE_CHANGE_DET1 + o) >> 7) & 0x1FFFFF,
+      rd(SCL_MODE_CHANGE_DET2 + o) & 0x1FFFFF, det3 >> 16, det3 & 0xFFFF);
   say("VIEWPORT%d: start %u,%u, size %ux%u; overscan left/right %08x, top/bottom %08x\n",
       c, vp >> 16, vp & 0xFFFF, vs >> 16, vs & 0xFFFF,
       rd(EXT_OVERSCAN_LEFT_RIGHT + o), rd(EXT_OVERSCAN_TOP_BOTTOM + o));
@@ -368,13 +373,13 @@ static unsigned int mark_scaled(unsigned int v)
   return (v & ~PRIORITY_MARK_MASK) | m;
 }
 
-/* the scaler's ratio register near source / destination in 2.24 (1%) */
-static int ratio_ok(unsigned int reg, unsigned int src, unsigned int dst, unsigned int * want)
+/* a ratio v near source / destination with frac fractional bits (1%):
+   the scaler's registers 2.24, its ALU's (automatic mode) 0.19 */
+static int ratio_ok(unsigned int v, unsigned int src, unsigned int dst, int frac, unsigned int * want)
 {
-  unsigned long long w = ((unsigned long long)src << 24) / dst;
-  unsigned int v = reg & 0x03FFFFFFu;
+  unsigned long long w = ((unsigned long long)src << frac) / dst;
   *want = (unsigned int)w;
-  return v + w / 100 >= w && v <= w + w / 100;
+  return v && v + w / 100 >= w && v <= w + w / 100;
 }
 
 /* the update locks of CRTC o: on (1), off (0) */
@@ -528,11 +533,36 @@ void radeon_probe(int fixed, int w, int h)
   if (!(rd(SCL_SCALER_ENABLE + o) & SCL_SCALE_EN))
     REFUSE("CRTC%d drives %ux%u, the picture %dx%d, but the scaler is off (SCL_SCALER_ENABLE %08x): centred? kept\n",
            pick, t.aw, t.ah, w, h, rd(SCL_SCALER_ENABLE + o));
-  if (!ratio_ok(rd(SCL_HORZ_FILTER_SCALE_RATIO + o), (unsigned)w, t.aw, &want_h) +
-      !ratio_ok(rd(SCL_VERT_FILTER_SCALE_RATIO + o), (unsigned)h, t.ah, &want_v))   /* (both: said) */
-    REFUSE("the scaler's ratios %08x %08x, not about %08x %08x (%dx%d to %ux%u): its registers may be elsewhere "
-           "on this chip: nothing done\n", rd(SCL_HORZ_FILTER_SCALE_RATIO + o), rd(SCL_VERT_FILTER_SCALE_RATIO + o),
-           want_h, want_v, w, h, t.aw, t.ah);
+  /* the scaler stretching the picture onto the panel: its ratios set by
+     hand (2.24, in its ratio registers), or worked out by itself
+     (automatic mode, SCL_AUTOMATIC_MODE_CONTROL's two bits: the ratio
+     registers stay 0, its ALU's own in SCL_MODE_CHANGE_DET1/2, 0.19, its
+     source in DET3: the X501U's firmware, 2026-12-22, DET1 02ffa000 =
+     0x5ff40 = 0.7496, 1024/1366) */
+  {
+    unsigned int hr = rd(SCL_HORZ_FILTER_SCALE_RATIO + o) & 0x03FFFFFFu, vr = rd(SCL_VERT_FILTER_SCALE_RATIO + o) & 0x03FFFFFFu;
+    unsigned int am = rd(SCL_AUTOMATIC_MODE_CONTROL + o), d3 = rd(SCL_MODE_CHANGE_DET3 + o);
+    unsigned int ah19 = (rd(SCL_MODE_CHANGE_DET1 + o) >> 7) & 0x1FFFFF, av19 = rd(SCL_MODE_CHANGE_DET2 + o) & 0x1FFFFF;
+    unsigned int want_ah, want_av;
+    int by_hand = ratio_ok(hr, (unsigned)w, t.aw, 24, &want_h) & ratio_ok(vr, (unsigned)h, t.ah, 24, &want_v);
+    int automatic = (am & SCL_AUTO_RATIOS) == SCL_AUTO_RATIOS && d3 == ((unsigned)w << 16 | (unsigned)h) &&
+                    (ratio_ok(ah19, (unsigned)w, t.aw, 19, &want_ah) & ratio_ok(av19, (unsigned)h, t.ah, 19, &want_av));
+    if (!by_hand && !automatic) {
+      ratio_ok(ah19, (unsigned)w, t.aw, 19, &want_ah);
+      ratio_ok(av19, (unsigned)h, t.ah, 19, &want_av);
+      REFUSE("the scaler's ratios neither set by hand (%08x %08x, 2.24, not about %08x %08x) nor its own (automatic "
+             "mode %08x, its ALU's %05x %05x, 0.19, not about %05x %05x, or its source %ux%u): %dx%d to %ux%u not "
+             "understood: nothing done\n", hr, vr, want_h, want_v, am, ah19, av19, want_ah, want_av,
+             d3 >> 16, d3 & 0xFFFF, w, h, t.aw, t.ah);
+    }
+    if (by_hand)
+      say("the scaler's ratios set by hand: %08x %08x (2.24), about %08x %08x: %dx%d to %ux%u\n",
+          hr, vr, want_h, want_v, w, h, t.aw, t.ah);
+    else
+      say("the scaler in automatic mode (SCL_AUTOMATIC_MODE_CONTROL %08x, its ratio registers %08x %08x): its ALU's "
+          "ratios %05x %05x (0.19), about %05x %05x, its source %ux%u: %dx%d to %ux%u\n",
+          am, hr, vr, ah19, av19, want_ah, want_av, d3 >> 16, d3 & 0xFFFF, w, h, t.aw, t.ah);
+  }
   if (rd(EXT_OVERSCAN_LEFT_RIGHT + o) || rd(EXT_OVERSCAN_TOP_BOTTOM + o))
     REFUSE("borders (overscan %08x %08x) around the scaled picture: kept\n",
            rd(EXT_OVERSCAN_LEFT_RIGHT + o), rd(EXT_OVERSCAN_TOP_BOTTOM + o));
@@ -558,11 +588,9 @@ void radeon_probe(int fixed, int w, int h)
   for (i = 0; i < (unsigned)NKEPT; i++) found_at_probe[i] = rd(kept[i].r + o);
   found_surface = rd(GRPH_PRIMARY_SURFACE_ADDRESS + o);
   found_control = rd(GRPH_CONTROL + o);
-  say("CRTC%d drives the panel at %ux%u (%ux%u total), the picture %dx%d scaled up to it (ratios %08x %08x): its own "
-      "mode at the session's start: the surface at %lx (video memory %llx), %u pixels a row, %lu bytes; the scaler "
-      "off; the cursor's image at +%lx\n",
-      pick, aw, ah, t.ht, t.vt, w, h, rd(SCL_HORZ_FILTER_SCALE_RATIO + o), rd(SCL_VERT_FILTER_SCALE_RATIO + o),
-      cpu, surf, npitch, nbytes, cur_at);
+  say("CRTC%d drives the panel at %ux%u (%ux%u total), the picture %dx%d scaled up to it: its own mode at the "
+      "session's start: the surface at %lx (video memory %llx), %u pixels a row, %lu bytes; the scaler off; the "
+      "cursor's image at +%lx\n", pick, aw, ah, t.ht, t.vt, w, h, cpu, surf, npitch, nbytes, cur_at);
   mynos_log("displayd: Radeon 1002:%04x: the panel's own mode %ux%u (the firmware's %dx%d scaled up): "
             "at the session's start (/home/user/noradeon: kept as it is)\n", device, aw, ah, w, h);
 #undef REFUSE
@@ -620,7 +648,7 @@ int radeon_up(unsigned long phys, unsigned long pitch, int fw, int fh, int * w, 
     case GRPH_PITCH: v = npitch; break;
     case GRPH_X_END: v = aw; break;
     case GRPH_Y_END: v = ah; break;
-    case DESKTOP_HEIGHT: v = ah; break;
+    case DESKTOP_HEIGHT: if (kept_was[i] && kept_was[i] != ah) v = ah; break;   /* (0 on the X501U: left) */
     case VIEWPORT_START: v = 0; break;
     case VIEWPORT_SIZE: v = aw << 16 | ((ah + 1) & ~1u); break;
     case SCL_F_SHARP_CONTROL: case SCL_BYPASS_CONTROL: case SCL_TAP_CONTROL:
