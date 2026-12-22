@@ -7,12 +7,14 @@
 
 type t
 
-val create : ?if1:string -> ?divide:(unit -> string) -> rom:string -> t
+val create : ?if1:string -> ?divide:(unit -> string) -> ?spectranet:((unit -> string) * (string -> unit)) -> rom:string -> unit -> t
 (** [rom]: a 48K's 16 KB, or a 128K's two ROMs, 32 KB (128-0 then 128-1);
     [~if1] an Interface 1's ROM (8 KB): the Interface and its Microdrives
     there to be put on; [~divide] the DivIDE's firmware (8 KB: ESXDOS; ""
     none, the DivIDE then never mapping itself), looked for each time the
-    DivIDE is attached. *)
+    DivIDE is attached; [~spectranet] its flash read (128 KB, "" none: the
+    card then not starting, its installer to be run) and kept (written by
+    its installer, once a second). *)
 
 val interfaces : t -> (string * bool) list
 val set_interface : t -> int -> bool -> unit
@@ -24,6 +26,11 @@ val interface_notice : t -> int -> string list
     off, the machine started again. Off at first: the Interface 1's ROM
     takes every RST 8, the DivIDE's the restarts and the tape's routine,
     which some games do not expect. *)
+
+val set_spectranet : t -> bool -> unit
+(** The Spectranet attached (its flash read again) or taken off (its flash
+    kept, its sockets closed); the Interface 1 and the DivIDE off (all three
+    take RST 8). The machine started again. *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t

@@ -1,0 +1,31 @@
+# Decision: QEMU on MyNOS
+
+- **Issue:** mynos-2hbb
+- **Date:** 2026-12-22
+- **Status:** asked for by the owner (2026-12-22); done, a native package
+  (`ports/qemu`).
+
+## The choices
+
+1. **QEMU 11.2.0, 64-bit hosts only** (x86-64, AArch64): the owner's word;
+   QEMU itself no longer supports 32-bit hosts.
+2. **TCG only, one target, `x86_64-softmmu`**: it runs 32-bit PCs too. No
+   KVM: the kernel has no hypervisor.
+3. **What was missing went into libmynos**, not into QEMU's patch, where
+   other programs can use it: eventfd, dup, pread/pwrite and their vectors,
+   readv/writev, fsync, ftruncate (longer only), fcntl on files,
+   non-blocking connect. No kernel change. An eventfd is of one process, a
+   counter and a condition variable; poll waits on it, and asks netd about
+   the sockets beside it every 1 to 8 ms.
+4. **MyNOS's own display and sound** (`ports/qemu/src`), on display/1 and
+   soundd's shared ring, rather than SDL: QEMU wants SDL 2, MyNOS has 1.2.
+5. **The patch to QEMU** only leaves out what MyNOS lacks: signalfd, epoll,
+   memfd, inotify, file locks; and starts coroutines without
+   sigaltstack or ucontext.
+6. **The network is libslirp**, with netd's DNS server: TCP and UDP through
+   MyNOS's sockets, no privileges, nothing to configure.
+
+## Left out
+
+Shrinking files (mynos-b6ij: fs/1 has no request for it), the microphone,
+UEFI, a guest's pointer without MyNOS's arrow over it.

@@ -886,7 +886,7 @@ static void thread_id_checks(void) {
         mynos_threadSelf() == (int)linux_syscall0(NR_gettid));
   tid_sem = mynos_initSem(0);
   pthread_create(&t, NULL, tid_thread, NULL);
-  while (!tid_seen) mynos_sleep(10000);
+  while (!tid_gettid) mynos_sleep(10000);   /* (the second it writes) */
   check("threadSelf: another thread's is its gettid",
         tid_seen == tid_gettid && tid_seen != getpid());
   if ((c = fork()) == 0) {

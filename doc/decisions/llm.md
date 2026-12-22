@@ -50,7 +50,7 @@ Several **profiles**, each a name (lower case in requests):
 ```
 LLM_DEFAULT=claude
 LLM_CLAUDE_API=anthropic          # anthropic | openai
-LLM_CLAUDE_MODEL=claude-opus-5-5
+LLM_CLAUDE_MODEL=claude-opus-5-6
 LLM_CLAUDE_KEY=sk-ant-...
 LLM_CLAUDE_URL=...                # optional: the API's base, with /v1
 LLM_CLAUDE_MAX_TOKENS=16000       # optional
@@ -345,6 +345,39 @@ than 64 KB llmd compacts its heap (`Gc.compact`), and gives the pages
 back: 2 780 pages during a picture of 1 MB, 590 a second after. A picture
 of 2 MB still does not fit the 48 MB test machine; the agent makes
 pictures smaller first (`Images.recode`, at most 1568 pixels a side).
+
+## Claude Opus 5.6 the default (2026-12-22)
+
+The owner's decision: from 2026-12-22 MyNOS's Claude profile is Claude
+Opus 5.6 (`claude-opus-5-6`), in `llm.env.example` and the manual;
+Claude Haiku 5.5 stays the small one. Same prices as Opus 5.5 (4 and 20
+dollars a million tokens, cache reads 0.2), the same 1M context and
+128K tokens out. The model is a line of `llm.env`, never in the code:
+each `llm.env` (the owner's, a disk's `/etc/secrets/llm.env`) changes
+`LLM_CLAUDE_MODEL` itself.
+
+`llmd` needed no change. What Opus 5.6 changes, checked against it:
+
+- **30-day data retention.** Opus 5.6 is refused (400) to an
+  organization with zero data retention; the owner's has the normal one.
+  Under ZDR, `claude-opus-5-5` is the model to keep.
+- **Schemas.** A structured output or a `strict` tool that never matches
+  its schema now ends with `stop_reason` `schema_enforcement_failed`.
+  `llmd` sends neither (`output_config` carries only `effort`, tools
+  have no `strict`); such a stop would come back as `Other`.
+- **Thinking blocks and the history.** Opus 5.6 refuses (400) a thinking
+  block sent back after an edit to `system`, the tools or an earlier
+  message, on every account. `llmd` returns the blocks it does not know
+  (thinking, empty ones included) as `Opaque` and sends them back
+  unchanged; an agent's loop (`Agent`) keeps its system prompt and tools
+  for the whole task and only appends to its messages. A program that
+  edits a conversation it sends again starts a new one instead.
+- **Effort.** Its default is `medium`, and its levels are not Opus
+  5.5's: the example sets `medium` explicitly. `FALLBACKS=default`
+  falls back to `claude-opus-5-5`, `claude-opus-5` or `claude-opus-4-8`.
+- **Not used by `llmd`:** fast mode, `computer_20251124`, more than 128K
+  tokens out, streaming (thinking summaries no longer stream as they are
+  written, and `llmd` does not stream).
 
 ## Not now
 

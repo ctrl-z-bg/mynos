@@ -24,9 +24,15 @@ ocamlrun disasm.byte | tail -1
 for f in ula beeper keyboard tape snapshot rzx spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
 cp ../../../packages/zeta/src/inflate.ml .
 cp ../../../packages/retro/png.ml ../../../packages/retro/ay8910.mli ../../../packages/retro/ay8910.ml ../m128.ml .
+# (its interfaces too: the Interface 1, the DivIDE, the Spectranet and its
+# W5100, Net a stand-in on the host, tests/zeta/net_host.ml: no network)
+cp ../../../packages/zxspectrum/if1.ml ../../../packages/zxspectrum/divide.ml ../../../packages/zxspectrum/spectranet.ml \
+  ../../../packages/retro/w5100.ml .
+cp ../../zeta/net_host.ml net.ml
 echo "type space = Cpu | Ram | Vram | Rom" > emu_proto.mli; cp emu_proto.mli emu_proto.ml
-ocamlc z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
-  keyboard.mli keyboard.ml tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
+ocamlc -I +unix -I +threads unix.cma threads.cma z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
+  keyboard.mli keyboard.ml if1.ml divide.ml net.ml w5100.ml spectranet.ml \
+  tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
 ocamlrun m128.byte /mynos
 if [ "${1:-}" = zex ]; then
   ocamlrun cpm.byte ../zexdoc.com > zexdoc.out 2>&1 &

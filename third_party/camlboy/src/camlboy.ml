@@ -14,6 +14,7 @@ module Make (Cartridge : Cartridge_intf.S) = struct
     gpu    : Gpu.t;
     joypad : Joypad.t;
     apu    : Apu.t;
+    serial : Serial_port.t;            (* MyNOS's: the link cable (mynos-wsnk) *)
   }
 
   let show t = Cpu.show t.cpu
@@ -83,15 +84,16 @@ module Make (Cartridge : Cartridge_intf.S) = struct
         ~start_addr:(of_int 0xFF80)
         ~end_addr:(of_int 0xFFFE)
     in
-    let serial_port = Serial_port.create
-        ~sb:(Mmap_register.create ~addr:(of_int 0xFF01) ~type_:`RW ())
-        ~sc:(Mmap_register.create ~addr:(of_int 0xFF02) ~type_:`RW ())
-        ~print_serial_port
-        ()
-    in
     let ic = Interrupt_controller.create
         ~ie_addr:(of_int 0xFFFF)
         ~if_addr:(of_int 0xFF0F)
+    in
+    let serial_port = Serial_port.create
+        ~sb:(Mmap_register.create ~addr:(of_int 0xFF01) ~type_:`RW ())
+        ~sc:(Mmap_register.create ~addr:(of_int 0xFF02) ~type_:`RW ())
+        ~ic
+        ~print_serial_port
+        ()
     in
     let tile_data = Tile_data.create
         ~start_addr:(of_int 0x8000)
@@ -169,17 +171,20 @@ module Make (Cartridge : Cartridge_intf.S) = struct
         ~ime:false
     in
     initialize_state ~bus ~registers ~lcd_stat;
-    { bus; regs = registers; cpu; timer; gpu; joypad; apu }
+    { bus; regs = registers; cpu; timer; gpu; joypad; apu; serial = serial_port }
 
   let run_instruction t =
     let mcycles = Cpu.run_instruction t.cpu in
     Timer.run t.timer ~mcycles;
+    Serial_port.run t.serial ~mcycles;
     Apu.run t.apu ~mcycles;
     Gpu.run t.gpu ~mcycles
 
   let audio_samples t = Apu.take_samples t.apu
 
   let set_audio t b = Apu.set_enabled t.apu b
+
+  let set_link t l = Serial_port.set_link t.serial l
 
   let registers t =
     List.map (fun (n, r) -> n, Uint16.to_int (Registers.read_rr t.regs r))

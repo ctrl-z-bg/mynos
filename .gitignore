@@ -121,6 +121,7 @@ system/athd
 system/ath5kd
 services/net/netd
 tests/net/sockets
+tests/net/fdio
 tests/net/netd
 tests/net/ocamlrun
 tests/net/cacert.pem

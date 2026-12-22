@@ -16,7 +16,7 @@ let () =
     List.iteri (fun i v -> Spectrum.poke m Emu_proto.Cpu (at + i) v) prog;
     Z80.set (Spectrum.z80 m) Z80.PC at;
     ignore (Spectrum.run_fast m) in
-  let m = Spectrum.create ~rom in
+  let m = Spectrum.create ~rom () in
   for _ = 1 to 100 do ignore (Spectrum.run_fast m) done;
   let text = Spectrum.screen_text m in
   let has w l = let n = String.length w in
@@ -34,7 +34,7 @@ let () =
           0x18; 0xFE ] 0x8000;
   let f = Filename.temp_file "m128" ".z80" in
   Spectrum.save_state m f;
-  let n = Spectrum.create ~rom in
+  let n = Spectrum.create ~rom () in
   let loaded = Spectrum.load n f in
   Sys.remove f;
   check ("loaded: " ^ loaded) (has "128K" loaded);
@@ -51,7 +51,7 @@ let () =
   check ("the banks: " ^ String.concat " " (List.map (Printf.sprintf "%02X") banks))
     (banks = List.init 8 (fun k -> 0x40 + k));
   (* bank 5 at 0xC000: 0x99 at 0xC010, 0x77 at 0x4020; bank 0 again *)
-  let m = Spectrum.create ~rom in
+  let m = Spectrum.create ~rom () in
   run m [ 0x3E; 0x15; 0x01; 0xFD; 0x7F; 0xED; 0x79; 0x3E; 0x99; 0x32; 0x10; 0xC0; 0x3E; 0x77; 0x32; 0x20; 0x40;
           0x3E; 0x10; 0x01; 0xFD; 0x7F; 0xED; 0x79; 0x18; 0xFE ] 0x8000;
   check "bank 5 in its two places"
@@ -59,7 +59,7 @@ let () =
   (* a tape: the same picture as on a 48K, 700 frames on *)
   let tape = Filename.concat root "third_party/glazx/glazx48.tap" in
   let title r =
-    let m = Spectrum.create ~rom:r in
+    let m = Spectrum.create ~rom:r () in
     ignore (Spectrum.load m tape);
     for _ = 1 to 700 do ignore (Spectrum.run_fast m) done;
     Spectrum.screen m in
@@ -83,7 +83,7 @@ let () =
   blocks 0;
   let tzx = Filename.temp_file "glazx" ".tzx" in
   Out_channel.with_open_bin tzx (fun oc -> Out_channel.output_string oc (Buffer.contents b));
-  let m = Spectrum.create ~rom:(rd "48.rom") in
+  let m = Spectrum.create ~rom:(rd "48.rom") () in
   ignore (Spectrum.load m tzx);
   let rec wait k = k < 14000 && (Spectrum.screen m = t48 || (ignore (Spectrum.run_fast m); wait (k + 1))) in
   let seen = wait 0 in

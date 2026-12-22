@@ -60,7 +60,7 @@ bring it in with `fetch -o` (chapter 9).
 | `LLM_<NAME>_TOOLS` | `yes` or `no`: the model calls tools (`yes` by default) |
 | `LLM_<NAME>_CONTEXT` | its context window, in tokens (for programs that ask; not said by default) |
 | `LLM_<NAME>_PRICE_IN`, `_PRICE_OUT` | the price of a million tokens in and out, in a currency of your choice (for programs that count costs) |
-| `LLM_<NAME>_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE` | the price of a million tokens in read from the provider's cache, and written to it (by default `_PRICE_IN`). `llmd` asks Anthropic's API to cache the prompt so far, for the next request of a conversation (a five-minute entry); for Claude Opus 5.5, for example, `4`, `20`, `0.2` and `5` dollars |
+| `LLM_<NAME>_PRICE_CACHE_READ`, `_PRICE_CACHE_WRITE` | the price of a million tokens in read from the provider's cache, and written to it (by default `_PRICE_IN`). `llmd` asks Anthropic's API to cache the prompt so far, for the next request of a conversation (a five-minute entry); for Claude Opus 5.6, for example, `4`, `20`, `0.2` and `5` dollars |
 | `LLM_<NAME>_DAY_TOKENS` | the most tokens (in and out) the profile may use a day, UTC; then its requests are refused (no limit by default) |
 | `LLM_<NAME>_DAY_COST` | the most it may cost a day, from its prices |
 | `LLM_DAY_COST` | the most all the profiles together may cost a day |
@@ -88,7 +88,7 @@ LLM_DEFAULT=claude
 
 ANTHROPIC_API_KEY=sk-ant-...
 LLM_CLAUDE_API=anthropic
-LLM_CLAUDE_MODEL=claude-opus-5-5
+LLM_CLAUDE_MODEL=claude-opus-5-6
 LLM_CLAUDE_KEY=${ANTHROPIC_API_KEY}
 LLM_CLAUDE_EFFORT=medium
 
@@ -115,7 +115,7 @@ llm -u
 
 ```
 mynos:/home/user$ llm -l
-claude (default)	anthropic	claude-opus-5-5
+claude (default)	anthropic	claude-opus-5-6
 local	openai	qwen3:8b
 ```
 
