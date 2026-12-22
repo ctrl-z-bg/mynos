@@ -64,7 +64,8 @@ Knossos, Theseus and the Minotaur on the 128K, comes built, in
 emulator or a real Spectrum 128: `knossos.tap`, loaded by the ROM (some 12
 minutes), and `knossos.tzx`, its own turbo loader drawing a labyrinth and
 Ariadne's thread as it loads (some 6 minutes); `knossos.pok` holds its
-cheats (the emulators' poke screen).
+cheats (the emulators' poke screen), and `knossos-manual.pdf` is its
+manual, the story to read before going in (the pdf package shows it).
 
 The examples are the tests' games (`/usr/local/pkg/zeta/examples`); the
 language is `/usr/local/pkg/zeta/doc/SPEC.md`, and
