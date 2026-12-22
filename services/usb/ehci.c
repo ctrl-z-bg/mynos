@@ -321,6 +321,10 @@ static int run(struct ehc * e, struct eqh * h, int n, int limit, int short_ends)
     mynos_sleep(1000);
   }
   async_stop(e);
+  if ((st = state(e, n, short_ends)) != 1) {         /* it ended as the list stopped: not lost */
+    async_go(e);
+    goto over;
+  }
   for (i = 0; i < n; i++) e->qtds[i].token &= ~TOK_ACTIVE;
   h->q->o.next = LINK_T;
   h->q->o.token &= TOK_DT;

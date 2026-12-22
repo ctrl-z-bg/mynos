@@ -249,9 +249,10 @@ static void ed_drop(struct ohc * o, struct oed * h)
 /* idle again: its head the parking TD, its toggle kept or anew */
 static void ed_reset(struct ohc * o, struct oed * h, int keep_toggle)
 {
-  unsigned int c = keep_toggle ? (h->e->head & ED_CARRY) : 0;
+  unsigned int c;
   h->e->ctl |= ED_SKIP;
   frames(o, 1);
+  c = keep_toggle ? (h->e->head & ED_CARRY) : 0;     /* (once it stopped: a packet may have ended meanwhile) */
   h->e->tail = (unsigned int)o->park_bus;
   h->e->head = (unsigned int)o->park_bus | c;
   barrier();
@@ -298,6 +299,8 @@ static int run(struct ohc * o, struct oed * h, int n, int limit, unsigned int fi
     if (now_us() - t0 < 3000) continue;
     if (ms++ >= limit) {
       ed_reset(o, h, 1);
+      k = (int)(o->tds[n - 1].ctl >> 28);
+      if (k != CC_NONE && k != 0xE) break;           /* (it ended as the list stopped: not lost) */
       return -1;
     }
     mynos_sleep(1000);
