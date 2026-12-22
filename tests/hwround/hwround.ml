@@ -367,6 +367,14 @@ let done_window () =
     | _ -> answer (k + 1)
   in
   log "[eyes] %s" (answer 0);
+  (* the media session's (round 6, the TravelMate): a window leaving its
+     plane showed the screen's stale pixels; displayinfo's picture cannot
+     see that, eyes only *)
+  say [ (true, "And one more.");
+        (false, "Did the Welcome window flash junk as other");
+        (false, "windows opened, closed or took the focus?");
+        (true, "Press Y (yes) or N (no).") ];
+  log "[eyes, Welcome window] %s" (answer 0);
   say [ (true, "Thank you: the round's log is being written..."); ];
   Mynos.sleep 12.;                  (* (hwinfo writes log.txt every 10 s) *)
   say [ (true, "The round is done.");
