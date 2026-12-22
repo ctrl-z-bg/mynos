@@ -1564,6 +1564,7 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
 static void rx_join_mgmt(const uint8_t * f, int len);
 static void rx_data(const uint8_t * f, int len, int rssi, int chip);
 static void rx_bar(const uint8_t * f, int len);
+static void tcp_seen(const uint8_t * p, int n, int in);
 static int rate_of_hw(u8 code);
 static const char * rate_name(int code, int sgi, char * b, int n);
 
@@ -1577,16 +1578,22 @@ static const char * rate_name(int code, int sgi, char * b, int n);
 #define RX_RATES (12 + 8)
 static unsigned rx_by_rate[RX_RATES], rx_sgi, rx_40, rx_count, rx_aggr, rx_sub;
 static long long rx_last;                       /* (a frame's arrival, any: the receiver alive) */
+static long long link_next, link_up;            /* (the link's next lines; when it came up) */
 static unsigned rx_qdrops;                      /* (frames netd's queue had no room for) */
 /* the link's data frames dropped, by why (the minute's), and the IPv4
    packets handed to netd checked (their header's checksum and length,
    TCP's and UDP's checksums): what the frame was, for the first bad ones */
-enum { D_NULL, D_OWN, D_OTHER, D_RETRY, D_SHORT, D_NOKEY, D_HOSTFAIL, D_CHIPSAID, D_CLEAR, D_LLC, D_LONG, D_EARLY, D_N };
+enum { D_NULL, D_OWN, D_OTHER, D_RETRY, D_SHORT, D_NOKEY, D_HOSTFAIL, D_CHIPSAID, D_CLEAR, D_LLC, D_LONG, D_EARLY, D_DUP, D_N };
+static unsigned rx_by_tid[17], rx_retrybit, rx_sess;   /* (unicast data by TID, 16 plain; the retry bit; through a session) */
+static u32 rx_seen[16][4096];                   /* (when each TID's sequence number last came, ms | 1) */
+
+static u32 now_ms(void) { return (u32)(athd_now_us() / 1000); }
 static unsigned rx_drop[D_N];
 static unsigned ip_ok, ip_badsum, ip_badlen, l4_bad;
-static struct { int rate, aggr, more, chip, hl, pad, datalen; } rx_cur;   /* (the frame being read) */
+static struct { int rate, aggr, more, chip, hl, pad, datalen, sn, tid, retry, fc0; u32 pn; } rx_cur;   /* (the frame being read) */
 static unsigned resets[4];                      /* (the chip's resets while joined, by why: link_reset) */
 static int rx_ht_said;
+static unsigned rx_where[4][RX_RATES];          /* (the rate read: single frames, an A-MPDU's first, middle, last subframes) */
 
 static void rx_rate_count(const struct ath_rx_status * rs)
 {
@@ -1594,6 +1601,11 @@ static void rx_rate_count(const struct ath_rx_status * rs)
   char rn[48];
   rx_count++;
   rx_aggr += rs->rs_isaggr != 0;
+  {                                             /* (the rate words by where the frame sat: which can be read) */
+    int k = !rs->rs_isaggr ? 0 : rs->rs_firstaggr ? 1 : rs->rs_moreaggr ? 2 : 3, r;
+    r = rs->rs_rate & 0x80 ? ((rs->rs_rate & 0x7f) > 7 ? -1 : 12 + (rs->rs_rate & 7)) : rate_of_hw(rs->rs_rate);
+    if (r >= 0) rx_where[k][r]++;
+  }
   if (rs->rs_moreaggr) { rx_sub++; return; }
   if (rs->rs_rate & 0x80) {
     if ((rs->rs_rate & 0x7f) > 7) return;
@@ -1751,7 +1763,8 @@ static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
 /* the switches, files of /home/user read at each join (as other drivers'
    are): athlegacy, stage 3's ways (legacy rates stepped, no HT, CCMP on
    the host); athnoht, no HT (the legacy rates under the rate control);
-   athnosgi, MCS rates without the short GI; athswccmp, CCMP on the host;
+   athnosgi, no short GI either way (our MCS rates without it, our HT
+   Capabilities not offering it); athswccmp, CCMP on the host;
    athnoampdu, the access point's block ack sessions declined;
    athlegacytx, HT received but our data sent at legacy rates; athnoqos,
    our data sent as plain data frames on an HT link too */
@@ -2454,7 +2467,7 @@ static int ht_cap_element(struct ath_hw *ah, uint8_t * b)
 {
   u16 cap = 0x000c | 1 << 8;                    /* (SM power save disabled; RX STBC, one stream) */
   int i, streams = 0;
-  if (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) cap |= HT_CAP_SGI_20;
+  if ((ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) && !opt_nosgi) cap |= HT_CAP_SGI_20;   /* (athnosgi: neither way) */
   if (ah->caps.hw_caps & ATH9K_HW_CAP_LDPC) cap |= 0x0001;
   for (i = 0; i < 3; i++) streams += (ah->rxchainmask >> i) & 1;
   memset(b, 0, 28);
@@ -2668,6 +2681,7 @@ static int send_eth(struct ath_hw *ah, const uint8_t * eth, int n, int kind)
   struct series s[4];
   int ns, keyix = ATH9K_TXKEYIX_INVALID, icv = 0;
   if (n < 14 || n > QFRAME) return -1;
+  if (kind == 0 && eth[12] == 0x08 && eth[13] == 0x00) tcp_seen(eth + 14, n - 14, 0);
   hdr80211(h, 0x08, 0x01, lk.b.bssid, eth);     /* ToDS: A1 the AP, A2 us, A3 the destination */
   if (kind == 0 && qos_tx) {                    /* (QoS data: TID 0, the normal ack policy) */
     h[0] = 0x88;
@@ -2870,6 +2884,107 @@ static void eapol(const uint8_t * eth, int n)
 
 static int data_said;
 
+/* ---- TCP as it passes athd (diagnostics for the HT rounds): each flow
+   (by its ports, no address), the segments coming (new bytes, bytes
+   again, after a gap) and ours going (ACKs moving on, repeated); the
+   first 40 segments each way after the link's first 15 s into ath.txt
+   with the 802.11 frame they came in ---- */
+
+#define NFLOW 8
+static struct tflow {
+  u16 lport, rport;
+  int used;
+  u32 max_end, last_ack, segs, newb, again, gaps, acks, ack_moved, ack_same, ackb, syn, fin, rst;
+} flows[NFLOW];
+static int tcp_dumped_in, tcp_dumped_out;
+
+static struct tflow * flow_of(u16 lport, u16 rport)
+{
+  int i, free = -1, least = 0;
+  for (i = 0; i < NFLOW; i++) {
+    if (flows[i].used && flows[i].lport == lport && flows[i].rport == rport) return &flows[i];
+    if (!flows[i].used && free < 0) free = i;
+    if (flows[i].segs + flows[i].acks < flows[least].segs + flows[least].acks) least = i;
+  }
+  if (free < 0) free = least;
+  memset(&flows[free], 0, sizeof flows[free]);
+  flows[free].used = 1;
+  flows[free].lport = lport;
+  flows[free].rport = rport;
+  return &flows[free];
+}
+
+/* an IPv4 packet, coming (in 1) or going: its TCP segment counted */
+static void tcp_seen(const uint8_t * p, int n, int in)
+{
+  int ihl, tot, doff, plen;
+  u32 seq, ack, end;
+  u16 sp, dp;
+  struct tflow * fl;
+  const uint8_t * t;
+  if (n < 40 || (p[0] >> 4) != 4 || p[9] != 6) return;
+  ihl = (p[0] & 15) * 4;
+  tot = p[2] << 8 | p[3];
+  if (tot > n || tot < ihl + 20) return;
+  t = p + ihl;
+  sp = (u16)(t[0] << 8 | t[1]);
+  dp = (u16)(t[2] << 8 | t[3]);
+  seq = (u32)t[4] << 24 | (u32)t[5] << 16 | (u32)t[6] << 8 | t[7];
+  ack = (u32)t[8] << 24 | (u32)t[9] << 16 | (u32)t[10] << 8 | t[11];
+  doff = (t[12] >> 4) * 4;
+  plen = tot - ihl - doff;
+  if (plen < 0) return;
+  fl = in ? flow_of(dp, sp) : flow_of(sp, dp);
+  if (t[13] & 0x02) fl->syn++;
+  if (t[13] & 0x01) fl->fin++;
+  if (t[13] & 0x04) fl->rst++;
+  if (in) {
+    if (plen) {
+      fl->segs++;
+      end = seq + (u32)plen;
+      if (fl->segs == 1) { fl->max_end = end; fl->newb += (u32)plen; }
+      else if ((int)(end - fl->max_end) > 0) {
+        if ((int)(seq - fl->max_end) > 0) fl->gaps++;
+        fl->newb += end - fl->max_end;
+        fl->max_end = end;
+      } else
+        fl->again++;
+    }
+  } else if (t[13] & 0x10) {
+    fl->acks++;
+    if (fl->acks > 1 && (int)(ack - fl->last_ack) > 0) { fl->ack_moved++; fl->ackb += ack - fl->last_ack; }
+    else if (fl->acks > 1 && ack == fl->last_ack && !plen) fl->ack_same++;
+    if (fl->acks == 1 || (int)(ack - fl->last_ack) > 0) fl->last_ack = ack;
+  }
+  if (lk.state == L_RUN && now_us() - link_up > 15000000LL && (in ? tcp_dumped_in : tcp_dumped_out) < 40 && (plen || !in)) {
+    if (in) tcp_dumped_in++; else tcp_dumped_out++;
+    if (in)
+      note("tcp in  %u>%u seq %u len %d ack %u fl %02x | 802.11 fc %02x seq %u tid %d retry %d PN %u rate %02x aggr %d more %d len %d chip %d",
+           sp, dp, seq, plen, ack, t[13], rx_cur.fc0, rx_cur.sn, rx_cur.tid, rx_cur.retry, rx_cur.pn, rx_cur.rate, rx_cur.aggr,
+           rx_cur.more, rx_cur.datalen, rx_cur.chip);
+    else
+      note("tcp out %u>%u seq %u len %d ack %u win %u fl %02x | %s", sp, dp, seq, plen, ack, (unsigned)(t[14] << 8 | t[15]),
+           t[13], qos_tx ? "QoS data, TID 0" : "plain data");
+  }
+}
+
+/* the flows' lines: the busiest four, then their counts again from 0 */
+static void say_flows(void)
+{
+  int i, k;
+  for (k = 0; k < 4; k++) {
+    struct tflow * b = NULL;
+    for (i = 0; i < NFLOW; i++)
+      if (flows[i].used && (flows[i].segs || flows[i].acks) && (!b || flows[i].segs + flows[i].acks > b->segs + b->acks))
+        b = &flows[i];
+    if (!b) break;
+    say("TCP %u<%u: in %u segments, %u KB new, %u again, %u after a gap; out %u ACKs, %u moving on (%u KB), %u repeated; SYN %u FIN %u RST %u",
+        b->lport, b->rport, b->segs, b->newb >> 10, b->again, b->gaps, b->acks, b->ack_moved, b->ackb >> 10, b->ack_same,
+        b->syn, b->fin, b->rst);
+    b->segs = b->newb = b->again = b->gaps = b->acks = b->ack_moved = b->ackb = b->ack_same = b->syn = b->fin = b->rst = 0;
+  }
+}
+
 /* the Internet checksum's sum, folded later */
 static u32 csum_add(u32 sum, const uint8_t * p, int n)
 {
@@ -2937,7 +3052,8 @@ static void rx_msdu(const uint8_t * da, const uint8_t * sa, const uint8_t * body
     else rx_drop[D_EARLY]++;
     return;
   }
-  if (sess) ba_rx(sess, sn, eth, bl - 8 + 14);
+  if (type == 0x0800) tcp_seen(eth + 14, bl - 8, 1);
+  if (sess) { rx_sess++; ba_rx(sess, sn, eth, bl - 8 + 14); }
   else deliver(eth, bl - 8 + 14);
 }
 
@@ -2956,9 +3072,21 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
   if (f[0] & 0x40) { rx_drop[D_NULL]++; return; }   /* (no data: a null frame) */
   if ((f[4] & 1) && !memcmp(f + 16, hw.common.macaddr, 6)) { rx_drop[D_OWN]++; return; }   /* (our own broadcast, sent back) */
   if (!(f[4] & 1)) {                           /* a retry of the last one: dropped */
+    int k = qos ? f[24] & 15 : 16;              /* (the TID; 16: plain data) */
     if (memcmp(f + 4, hw.common.macaddr, 6)) { rx_drop[D_OTHER]++; return; }
     if ((f[1] & 0x08) && seq == last_seq) { rx_drop[D_RETRY]++; return; }
     last_seq = seq;
+    rx_by_tid[k]++;
+    if (f[1] & 0x08) rx_retrybit++;
+    /* a frame sent again (its retry bit) whose TID and sequence number
+       came in the last 500 ms: the same frame again (802.11's duplicate
+       detection, by TID: an A-MPDU's subframes sent again are not the
+       last one's; 500 ms: 4096 numbers last longer at 70 Mb/s) */
+    if (k < 16 && (f[1] & 0x08) && rx_seen[k][seq >> 4] && (int)(now_ms() - rx_seen[k][seq >> 4]) < 500) {
+      rx_drop[D_DUP]++;
+      return;
+    }
+    if (k < 16) rx_seen[k][seq >> 4] = now_ms() | 1;
   }
   if (qos && (f[1] & 0x80)) hl += 4;           /* (an HT control field) */
   if (len < hl + 8) { rx_drop[D_SHORT]++; return; }
@@ -2980,6 +3108,11 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
     rx_cur.pad = 0;
   rx_cur.hl = hl;
   rx_cur.chip = chip;
+  rx_cur.sn = seq >> 4;
+  rx_cur.tid = qos ? f[24] & 15 : -1;
+  rx_cur.retry = (f[1] & 0x08) != 0;
+  rx_cur.fc0 = f[0];
+  rx_cur.pn = (f[1] & 0x40) && bl >= 8 ? (u32)body[0] | (u32)body[1] << 8 | (u32)body[4] << 16 | (u32)body[5] << 24 : 0;
   if (f[1] & 0x40) {                           /* protected: the pairwise key, or the group's */
     int group = f[4] & 1;
     const uint8_t * key = group ? lk.gtk : lk.tk;
@@ -3085,7 +3218,7 @@ static void choose_ht(struct ath_hw *ah)
   opt_noqos = switch_on("athnoqos");
   if (opt_legacy || opt_noht || opt_nosgi || opt_swccmp || opt_noampdu || opt_legacytx || opt_noqos)
     say("switches in /home/user:%s%s%s%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
-        opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI)" : "",
+        opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI, either way)" : "",
         opt_swccmp ? " athswccmp (CCMP on the host)" : "", opt_noampdu ? " athnoampdu (no A-MPDU received)" : "",
         opt_legacytx ? " athlegacytx (HT received, legacy rates sent)" : "", opt_noqos ? " athnoqos (no QoS data sent)" : "");
   ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1) && !ht_refused;
@@ -3117,7 +3250,6 @@ static void choose_ht(struct ath_hw *ah)
 /* the link said once a minute: its signal; the data frames sent (at the
    first try, retried, lost), the rates chosen; those received, by rate;
    where CCMP is done */
-static long long link_next, link_up;
 
 static void say_link(void)
 {
@@ -3158,6 +3290,27 @@ static void say_link(void)
       rx_drop[D_NULL], rx_drop[D_OWN], rx_drop[D_OTHER], rx_drop[D_RETRY], rx_drop[D_SHORT], rx_drop[D_NOKEY],
       rx_drop[D_HOSTFAIL], rx_drop[D_CHIPSAID], rx_drop[D_CLEAR], rx_drop[D_LLC], rx_drop[D_LONG], rx_drop[D_EARLY],
       ip_ok, ip_badsum, ip_badlen, l4_bad);
+  say("link: RX unicast data by TID: 0 %u, 5 %u, 6 %u, others %u, plain %u; %u with the retry bit, %u again within 0.5 s (dropped), %u through a session's window",
+      rx_by_tid[0], rx_by_tid[5], rx_by_tid[6],
+      rx_by_tid[1] + rx_by_tid[2] + rx_by_tid[3] + rx_by_tid[4] + rx_by_tid[7] + rx_by_tid[8] + rx_by_tid[9] + rx_by_tid[10] +
+      rx_by_tid[11] + rx_by_tid[12] + rx_by_tid[13] + rx_by_tid[14] + rx_by_tid[15],
+      rx_by_tid[16], rx_retrybit, rx_drop[D_DUP], rx_sess);
+  {
+    static const char * wh[4] = { "single frames", "A-MPDUs' first", "middle", "last" };
+    char t[4][40];
+    int w, r, m;
+    for (w = 0; w < 4; w++) {
+      unsigned tot = 0;
+      for (r = 0, m = -1; r < RX_RATES; r++) { tot += rx_where[w][r]; if (rx_where[w][r] && (m < 0 || rx_where[w][r] > rx_where[w][m])) m = r; }
+      if (m < 0) snprintf(t[w], sizeof t[w], "none");
+      else snprintf(t[w], sizeof t[w], "%u, most %s %u", tot, m >= 12 ? "MCS" : "legacy", m >= 12 ? m - 12 : rates[m].kbps / 1000);
+    }
+    say("link: RX rate words: %s: %s; %s: %s; %s: %s; %s: %s", wh[0], t[0], wh[1], t[1], wh[2], t[2], wh[3], t[3]);
+    memset(rx_where, 0, sizeof rx_where);
+  }
+  say_flows();
+  memset(rx_by_tid, 0, sizeof rx_by_tid);
+  rx_retrybit = rx_sess = 0;
   memset(rx_drop, 0, sizeof rx_drop);
   ip_ok = ip_badsum = ip_badlen = l4_bad = 0;
   isr = REG_READ(&hw, AR_ISR);                  /* (the causes latched since: written back, cleared) */
@@ -3244,6 +3397,12 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   rx_ht_said = addba_said = ip_said = data_said = 0;
   memset(rx_drop, 0, sizeof rx_drop);
   ip_ok = ip_badsum = ip_badlen = l4_bad = 0;
+  memset(rx_seen, 0, sizeof rx_seen);
+  memset(rx_by_tid, 0, sizeof rx_by_tid);
+  memset(rx_where, 0, sizeof rx_where);
+  memset(flows, 0, sizeof flows);
+  rx_retrybit = rx_sess = 0;
+  tcp_dumped_in = tcp_dumped_out = 0;
   if (radio_blocked(ah)) { lk.state = L_AUTH; leave(ah, 0); want("the radio is off (the Wi-Fi key, its RF kill switch)", err, errlen); return -1; }
   memcpy(ah->common.curbssid, lk.b.bssid, 6);
   ah->common.curaid = 0;
