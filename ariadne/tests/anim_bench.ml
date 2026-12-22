@@ -50,6 +50,14 @@ let () =
       let found = ref None in
       Dom.iter (fun n -> if !found = None && Dom.attr n "id" = Some id then found := Some n) doc;
       match !found with Some n -> n | None -> failwith ("no element " ^ id)) (Sys.getenv_opt "BENCH_THRASH") in
+  (* BENCH_CLASS=ID: at each frame, the class x90on put on the element ID
+     or taken away, through Dom_api (its dirt the restyle's, as a page's
+     script's): a rule's .x90on X, its subtree targeted (mynos-x90v) *)
+  let api = Dom_api.create doc in
+  let class_el = Option.map (fun id ->
+      let d = List.hd (Dom_api.call api "document" []) in
+      List.hd (Dom_api.call api "byId" [ d; id ])) (Sys.getenv_opt "BENCH_CLASS") in
+  ignore (Dom_api.take_dirt api);
   for frame = 1 to frames do
     let roots = Hashtbl.create 4 in
     (match thrash with
@@ -66,7 +74,15 @@ let () =
     let a = now () in
     (* (a style attribute's change: its element an own root, as the window's) *)
     let own = if thrash <> None then Some roots else None in
-    let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ?own ~width ~height sheets doc in
+    let s = match class_el with
+      | Some e ->
+        ignore (Dom_api.call api "setAttr" [ e; "class"; if frame mod 2 = 1 then "x90on" else "" ]);
+        (match Dom_api.take_dirt api with
+         | Some (r, checks, changes) ->
+           Hashtbl.iter (Hashtbl.replace roots) r;
+           Style.compute ~prev:(!styles, r, checks, changes) ~own:(Dom_api.taken_own api) ~width ~height sheets doc
+         | None -> Style.compute ~width ~height sheets doc)
+      | None -> Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ?own ~width ~height sheets doc in
     let b = now () in
     (* BENCH_STYLE_CHECK=1: the styles compared with a cascade of the whole *)
     if Sys.getenv_opt "BENCH_STYLE_CHECK" <> None then begin
