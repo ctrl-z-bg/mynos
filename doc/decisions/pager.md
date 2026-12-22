@@ -208,6 +208,21 @@ Waiting for the pager inside the kernel; swap for a page a process has
 written in a private mapping after it was shared (it stays in memory);
 coherence between `write` and a mapping.
 
+### What it costs now
+
+The same measure, the same day:
+
+| | before | now |
+|---|---|---|
+| the file, the first time | 3 to 4.7 ms | 1.7 to 3.2 ms (read 16 KB at a time) |
+| the same, kept already: a page | 17 to 25 us | 0.9 us |
+| the same, whole | 3 to 4.7 ms | 0.16 ms |
+| 8 programs at once | 25 to 41 ms | 2.4 to 9.3 ms (their start included) |
+| 8 programs' memory | 1450 to 1900 pages | 25 to 125 |
+
+pagerd stays as it is, in OCaml's bytecode: a trip to it, some 14 us, brings
+16 pages.
+
 ### As implemented (2026-12-22)
 
 - **Four small operations in the kernel**, not one: `share`; `seen` (whether

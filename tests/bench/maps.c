@@ -6,7 +6,9 @@
      fault       a page of the kernel's own, touched
      read        the file read whole, 16 KB at a time
      map         mmap and munmap, no page touched
-     touch       each page touched once, in order: for a page, and whole
+     first       each page touched once, in order, the first time (nothing
+                 kept): for a page, and whole
+     touch       the same, the median
      again       the same just after, the file mapped a second time
      together    1, 2, 4 and 8 processes that map and touch it at once:
                  until the last has done
@@ -151,7 +153,7 @@ static double together(const char * path, size_t size, int n, unsigned int * pag
   for (i = 0; i < n; i++) write(go[1], "g", 1);
   for (i = 0; i < n; i++) read(done[0], &c, 1);
   t = now() - t;
-  *pages = before - free_pages();
+  *pages = before > free_pages() ? before - free_pages() : 0;
   close(go[0]); close(go[1]); close(done[0]); close(done[1]); close(stay[0]); close(stay[1]);
   while (waitpid(-1, NULL, 0) > 0) ;
   return t;
@@ -188,6 +190,7 @@ int main(int argc, char ** argv)
       munmap(q, st.st_size);
     }
     printf("maps:   map and unmap: %.0f us\n", median(m));
+    printf("maps:   the first time: %.1f us a page, %.0f whole\n", t1[0] / n, t1[0]);
     printf("maps:   touch each page: %.1f us a page, %.0f whole\n", median(t1) / n, median(t1));
     printf("maps:   again, mapped twice: %.1f us a page, %.0f whole\n", median(t2) / n, median(t2));
     for (i = 1; i <= 8; i *= 2) {
