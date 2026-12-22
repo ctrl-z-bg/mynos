@@ -94,5 +94,20 @@ let () =
   ignore (until 4 (fun _ -> false));
   Thread.join server;
   ok (Printf.sprintf "PRINT #4;\"hello\": the server read %S" !got) (has !got "hello");
+  (* the NMI button (mynos-pzxg): the Spectranet's menu; a (Configure
+     network settings), a and y (Use DHCP? yes), i (save: its flash's
+     configuration written), e (exit); reset: DHCP asked (the W5100's line on the
+     console, tools/run-tests.sh's) *)
+  let before = read_flash () in
+  List.iter (fun k -> C.call c (E.Keys k); ignore (until 2 (fun _ -> false))) [ "NMI"; "A"; "A"; "Y"; "I" ];
+  let rec saved n = if read_flash () <> before || n = 0 then () else (ignore (until 1 (fun _ -> false)); saved (n - 1)) in
+  saved 20;
+  C.call c (E.Keys "E");
+  ignore (until 2 (fun _ -> false));
+  let after = read_flash () in
+  ok "NMI, its menu: DHCP on, saved in the flash" (String.length after = 131072 && after <> before);
+  C.call c E.Reset;
+  let t = until 60 (fun t -> has t "Sinclair Research") in
+  ok "reset: the firmware again, its address by DHCP" (shown "reset, DHCP" t (has t "Sinclair Research"));
   print_endline (if !all then "emu-snet: all checks passed" else "emu-snet: some checks FAILED");
   exit (if !all then 0 else 1)

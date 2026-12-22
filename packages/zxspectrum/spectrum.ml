@@ -314,7 +314,21 @@ let debug_output t = let s = Buffer.contents t.dbg in Buffer.clear t.dbg; s
 
 (* ---- keys: emu/1's, a group at a time, by frames ---- *)
 
-let press t key down = Keyboard.set t.kb key down
+(* the NMI button (mynos-pzxg): the Spectranet's, in with its NMI (its
+   menu) once till its RETN; without it, the Z80's NMI (the 48K ROM's
+   handler at 0x0066) *)
+let nmi t =
+  let s = t.snet in
+  if t.snet_on && s.Spectranet.enabled then begin
+    if not s.Spectranet.nmi_ff then begin
+      s.Spectranet.nmi_ff <- true;
+      if not s.Spectranet.paged then begin s.Spectranet.paged <- true; s.Spectranet.via_io <- false; low t; snet_rebus t end;
+      t.ft <- t.ft + Z80.nmi t.z
+    end
+  end else t.ft <- t.ft + Z80.nmi t.z
+
+let press t key down =
+  if key = Keyboard.Nmi then (if down then nmi t) else Keyboard.set t.kb key down
 
 let queue_keys t groups = List.iter (fun g -> Queue.push g t.keys_queue) groups
 
@@ -337,7 +351,7 @@ let keys_frame t =
     if t.key_gap > 0 then t.key_gap <- t.key_gap - 1
     else if not (Queue.is_empty t.keys_queue) then begin
       let keys, n = Queue.pop t.keys_queue in
-      List.iter (fun k -> Keyboard.set t.kq k true) keys;
+      List.iter (fun k -> if k = Keyboard.Nmi then nmi t else Keyboard.set t.kq k true) keys;
       t.key_now <- Some (keys, n)
     end
 

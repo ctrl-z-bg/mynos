@@ -105,8 +105,12 @@ its `installer` folder), open it from the Media menu (the emulator
 types `LOAD "" CODE`), then type `RANDOMIZE USR 27000`. The flash is
 kept in `/home/user/roms/zx/spectranet.flash`; the next reset starts
 the Spectranet (its banner, its address), and its BASIC commands work:
-`%connect #4,"host",port`, `PRINT #4;...`, `%close #4`. Not yet: its
-NMI button (the Spectranet's own menu), its state in saved snapshots.
+`%connect #4,"host",port`, `PRINT #4;...`, `%close #4`. **F5** is the
+NMI button (`NMI` through emu/1): the Spectranet's own menu. After an
+install its settings are blank (an address of all ones); choose
+Configure network settings (A), then A and Y to use DHCP, and I to save:
+from the next reset it asks, and gets MyNOS's address. Not yet: its
+state in saved snapshots.
 
 Video: the picture's look,
 **Crisp** (the pixels as they are), **Television: scanlines** (dark rows

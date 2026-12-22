@@ -16,7 +16,7 @@
    and it, Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
    Spectrum has (the double quote, the colon, the comma, the signs...)
    as SYMBOL SHIFT and its key; Backspace: DELETE (CAPS SHIFT and 0); the arrows:
-   CAPS SHIFT and 5-8. F2 the poke screen (GAME.pok beside the game: its
+   CAPS SHIFT and 5-8. F5 the NMI button (the Spectranet's menu). F2 the poke screen (GAME.pok beside the game: its
    cheats on and off), Page Up pauses, Page Down turns the sound on and
    off, Escape quits (P and M are the Spectrum's). *)
 
@@ -45,6 +45,7 @@ let keys_of s =
   | "\127" | "\b" -> cs (Digit 0)
   | "\027[D" -> cs (Digit 5) | "\027[B" -> cs (Digit 6)
   | "\027[A" -> cs (Digit 7) | "\027[C" -> cs (Digit 8)
+  | "\027[15~" -> Some [ Nmi ]                (* F5: the NMI button (the Spectranet's menu) *)
   | _ when String.length s = 1 ->
     let c = s.[0] in
     if c >= 'a' && c <= 'z' then Some [ Letter (Char.uppercase_ascii c) ]

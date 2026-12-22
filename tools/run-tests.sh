@@ -3898,6 +3898,8 @@ if [ -f tests/emu/emu.img ]; then
     if [ -f "$tmp/snet-tested" ]; then
         expect "emu-snet: installer: back to BASIC, 0 OK"
         expect "emu-snet: reset: the Spectranet's firmware, then BASIC"
+        expect "emu-snet: NMI, its menu: DHCP on, saved in the flash"
+        expect "w5100: DHCP: "
         expect "emu-snet: all checks passed"
     fi
     expect "emu-msx: break 0038, frames 3: the interrupt               ok"
