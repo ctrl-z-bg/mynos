@@ -1233,7 +1233,7 @@ proc bones_m() -> u8 bank 0:
         call zx_cell
         ld a,(de)
         and 0x38
-        or 0x46
+        or 0xC6                 ; (FLASH: the glint blinking, the owner's, 2026-12-22: no room for more in bank 4)
         ld (de),a
         ld de,{&STAR}
         ld b,8
