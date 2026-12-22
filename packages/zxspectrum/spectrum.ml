@@ -56,7 +56,15 @@ type rzx_rec = {
 type t = {
   mem : Bytes.t;
   z : Z80.t;
-  direct : Z80.bus;
+  mutable direct : Z80.bus;             (* the bus under the RZX's and the watchpoints': [plain], or [snet_bus] *)
+  plain : Z80.bus;
+  snet_bus : Z80.bus;                   (* reads through the Spectranet (its W5100, its flash's ID) while they show *)
+  mutable watch_f : (int -> bool -> bool) option;
+  snet : Spectranet.t;                  (* a Spectranet (mynos-rpxa) *)
+  snet_fw : unit -> string;             (* its flash, kept (none: "") *)
+  snet_keep : string -> unit;
+  mutable snet_on : bool;
+  mutable last_fe : int;                (* port 0xFE's last byte (the Spectranet's control port reads its border) *)
   ula : Ula.t;
   beeper : Beeper.t;
   kb : Keyboard.t;                      (* the window's keys *)
@@ -113,11 +121,21 @@ let beam t =
 (* what 0x0000-0x3FFF hold: the DivIDE's memory (mapped), the Interface
    1's ROM (its 8 KB twice), or the machine's ROM *)
 let low t =
-  if t.divide_on && Divide.mapped t.divide then Bytes.blit (Divide.page t.divide) 0 t.mem 0 0x4000
+  if t.snet_on && t.snet.Spectranet.paged then Spectranet.blit t.snet t.mem
+  else if t.divide_on && Divide.mapped t.divide then Bytes.blit (Divide.page t.divide) 0 t.mem 0 0x4000
   else match t.if1 with
     | Some i when i.If1.active ->
       Bytes.blit_string i.If1.rom 0 t.mem 0 8192; Bytes.blit_string i.If1.rom 0 t.mem 8192 8192
     | _ -> Bytes.blit_string t.roms.(if t.m128 then (t.port_7ffd lsr 4) land 1 else 0) 0 t.mem 0 16384
+
+(* the Spectranet's reads (its W5100, its flash's ID) through the bus
+   only while they show: [direct] the bus that reads through it, the RZX's
+   and the watchpoints' over it again (rebus, set_watch's); else the plain
+   one, a read the memory's byte as ever *)
+let rebus = ref (fun (_ : t) -> ())
+let snet_rebus t =
+  let want = if t.snet_on && Spectranet.live t.snet then t.snet_bus else t.plain in
+  if t.direct != want then begin t.direct <- want; !rebus t end
 
 (* port 0x7FFD: the bank at 0xC000 (the one that was there copied back),
    the screen, the ROM; locked once bit 5 is set *)
@@ -154,6 +172,7 @@ let make_bus t_ref alias mem =
   let wr a v =
     if a < 0x4000 then begin
       match !t_ref with
+      | Some t when t.snet_on && t.snet.Spectranet.paged -> Spectranet.write t.snet mem a v; snet_rebus t
       | Some t when t.divide_on && Divide.mapped t.divide ->
         if Divide.write t.divide a v then Bytes.unsafe_set mem a (Char.unsafe_chr v)
       | _ -> ()
@@ -180,6 +199,9 @@ let make_bus t_ref alias mem =
       lor (match t.tape with
            | Some tp when Tape.playing tp -> if Tape.level tp then 0x40 else 0   (* EAR: the tape's signal *)
            | _ -> if t.ear_out <> 0 then 0x40 else 0)
+    else if t.snet_on && port land 0xFF = 0x3B && port land 0xFC00 = 0 then
+      (match Spectranet.port_in t.snet ~border:t.last_fe ~p7ffd:(if t.m128 then t.port_7ffd else 0) port with
+       | Some v -> v | None -> 0xFF)
     else if port land 0xFF = 0x1F then t.kempston
     else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
       (match t.if1, port land 0xFF with
@@ -197,11 +219,14 @@ let make_bus t_ref alias mem =
     | None -> ()
     | Some t ->
     if port land 1 = 0 then begin
+      t.last_fe <- v;
       Ula.set_border t.ula ~tstate:t.ft (v land 7);
       t.ear_out <- v land 0x10;
       Beeper.level t.beeper ~tstate:t.ft (v land 0x10 <> 0)
     end
     else if port land 0xFF = 0x2F then Buffer.add_char t.dbg (Char.chr (v land 0xFF))
+    else if t.snet_on && port land 0xFF = 0x3B && port land 0xFC00 = 0 then
+      ignore (Spectranet.port_out t.snet port v ~remap:(fun () -> low t; snet_rebus t))
     else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
       (match t.if1, port land 0xFF with
        | Some i, 0xE7 -> If1.data_out i v
@@ -229,7 +254,7 @@ let font_of rom =
   Hashtbl.replace h (String.make 8 '\000') " ";
   h
 
-let create ?if1 ?(divide = fun () -> "") ~rom =
+let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ -> ()))) ~rom () =
   let m128 = String.length rom = 32768 in
   if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
   let roms = if m128 then [| String.sub rom 0 16384; String.sub rom 16384 16384 |] else [| rom |] in
@@ -238,7 +263,10 @@ let create ?if1 ?(divide = fun () -> "") ~rom =
   let t_ref = ref None in
   let alias = ref 0 in
   let direct = make_bus t_ref alias mem in
-  let t = { mem; z = Z80.create direct; direct; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
+  let snet = Spectranet.create () in
+  let snet_bus = { direct with Z80.read = (fun a -> Spectranet.read snet mem a) } in
+  let t = { mem; z = Z80.create direct; direct; plain = direct; snet_bus; watch_f = None; snet;
+            snet_fw = fst spectranet; snet_keep = snd spectranet; snet_on = false; last_fe = 0; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
             kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
             tape = None; instant = true; if1 = Option.map If1.create if1; if1_on = false;
@@ -272,7 +300,9 @@ let reset t =
   t.ft <- 0; t.int_taken <- false; t.tape <- None;
   Option.iter (fun i -> i.If1.active <- false) t.if1;
   t.divide.Divide.auto <- false; t.divide.Divide.control <- 0;
+  if t.snet_on then Spectranet.reset t.snet;
   low t;
+  snet_rebus t;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
   Keyboard.clear t.kq;
   Ula.invalidate t.ula
@@ -371,6 +401,11 @@ let rec_frame r =
    frame's, the interrupt at its start, its T-state 0) *)
 let end_frame t =
   (let mem, base = shown t in Ula.frame_done t.ula mem ~base ~flash:(flash t));
+  (* the Spectranet's flash written (its installer): kept, once a second *)
+  if t.snet.Spectranet.dirty && t.frame mod 50 = 0 then begin
+    t.snet.Spectranet.dirty <- false;
+    (try t.snet_keep (Bytes.to_string t.snet.Spectranet.flash) with _ -> ())
+  end;
   (match t.rzx with
    | Some p when p.active ->
      if p.inp < String.length p.rec_frames.(p.fi).ins then begin
@@ -423,6 +458,18 @@ let one t =
     if dv && pc land 0xFF00 = 0x3D00 && not t.divide.Divide.auto then begin
       t.divide.Divide.auto <- true; low t
     end;
+    (* the Spectranet: in at a fetch from 0x0008 or 0x3FF8-0x3FFF (its
+       firmware there); its NMI's RETN seen (ED 45 and its copies) *)
+    let sn = t.snet_on in
+    let retn =
+      sn && begin
+        let s = t.snet in
+        if s.Spectranet.enabled && (not s.Spectranet.paged) && (pc = 0x0008 || pc land 0xFFF8 = 0x3FF8) then begin
+          s.Spectranet.paged <- true; s.Spectranet.via_io <- false; low t; snet_rebus t
+        end;
+        s.Spectranet.nmi_ff && peek_b t pc = 0xED
+        && (match peek_b t ((pc + 1) land 0xFFFF) with 0x45 | 0x55 | 0x5D | 0x65 | 0x6D | 0x75 | 0x7D -> true | _ -> false)
+      end in
     (match t.tape with
      | Some tape when pc = 0x0556 && (not t.m128 || t.port_7ffd land 0x10 <> 0) && not if1_in
                       && not (t.divide_on && Divide.mapped t.divide) ->
@@ -431,6 +478,21 @@ let one t =
        else t.ft <- t.ft + Z80.step z
      | _ -> t.ft <- t.ft + Z80.step z);
     if pc = 0x0700 && (match t.if1 with Some i -> i.If1.active | None -> false) then if1_page t false;
+    (* the Spectranet: out after the instruction at 0x007C; its NMI after
+       the instruction at its trap (the CPU takes an NMI at an
+       instruction's end), once till its RETN *)
+    if sn then begin
+      let s = t.snet in
+      if retn then s.Spectranet.nmi_ff <- false;
+      if pc = 0x007C && s.Spectranet.paged then begin
+        s.Spectranet.paged <- false; s.Spectranet.via_io <- false; low t; snet_rebus t
+      end;
+      if s.Spectranet.enabled && s.Spectranet.trap_on && pc = s.Spectranet.trap && not s.Spectranet.nmi_ff then begin
+        s.Spectranet.nmi_ff <- true;
+        if not s.Spectranet.paged then begin s.Spectranet.paged <- true; low t; snet_rebus t end;
+        t.ft <- t.ft + Z80.nmi t.z
+      end
+    end;
     if dv then begin
       let d = t.divide in
       if (not d.Divide.auto) && (pc = 0x0000 || pc = 0x0008 || pc = 0x0038 || pc = 0x0066 || pc = 0x04C6 || pc = 0x0562) then begin
@@ -472,6 +534,7 @@ let step t =
 
 let set_watch t w =
   (* (over an RZX's bus while one plays or is recorded) *)
+  t.watch_f <- w;
   let base = base_bus t in
   match w with
   | None -> Z80.set_bus t.z base
@@ -480,6 +543,8 @@ let set_watch t w =
     Z80.set_bus t.z
       { d with Z80.read = (fun a -> if f a false then t.watch_hit <- a; d.Z80.read a);
                Z80.write = (fun a v -> if f a true then t.watch_hit <- a; d.Z80.write a v) }
+
+let () = rebus := (fun t -> set_watch t t.watch_f)
 
 (* ---- memory, screen, sound ---- *)
 
@@ -614,17 +679,27 @@ and load_file_data t name ext data =
     reset t;
     t.tape <- Some tape;
     (* the ROM ready (its tests of memory, its message), then LOAD ""; a
-       128K's menu: its first entry, the Tape Loader *)
-    queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else "J SS+P SS+P ENTER"));
+       128K's menu: its first entry, the Tape Loader. A .tap whose first
+       file is code (Bytes: the Spectranet's installer), LOAD "" CODE: LOAD
+       "" passes it by, looking for a program (its start the user's to
+       type: RANDOMIZE USR) *)
+    let code = ext = ".tap" && String.length data > 4 && data.[2] = '\000' && data.[3] = '\003' in
+    queue_keys t (([], 110) :: Keyboard.parse (if t.m128 then "ENTER" else if code then "J SS+P SS+P CS+SS I ENTER" else "J SS+P SS+P ENTER"));
     Printf.sprintf "tape %s, %d blocks" (name) (Tape.blocks tape)
   | e -> failwith ("not a .sna, .z80, .szx, .rzx, .tap or .tzx: " ^ e)
 
 (* the Interface 1 and the DivIDE: one or the other (both take RST 8, as
    on the real machines, where they clash): one attached, the other off *)
+let snet_keep_now t =
+  if t.snet.Spectranet.dirty then begin
+    t.snet.Spectranet.dirty <- false;
+    (try t.snet_keep (Bytes.to_string t.snet.Spectranet.flash) with _ -> ())
+  end
+
 let set_if1 t on =
   if t.if1 <> None && on <> t.if1_on then begin
     if not on then Option.iter If1.save_all t.if1;
-    if on then t.divide_on <- false;
+    if on then begin t.divide_on <- false; snet_keep_now t; t.snet_on <- false end;
     t.if1_on <- on; reset t
   end
 
@@ -635,17 +710,34 @@ let set_divide t on =
     if on then begin
       t.divide.Divide.firmware <- (try t.divide_fw () with _ -> "");
       if t.if1_on then Option.iter If1.save_all t.if1;
-      t.if1_on <- false
+      t.if1_on <- false;
+      snet_keep_now t; t.snet_on <- false
     end;
     t.divide_on <- on; reset t
   end
 
+(* the Spectranet attached (its flash read again: the installer's work
+   kept) or taken off (its flash kept, its sockets closed); the Interface 1
+   and the DivIDE off (all three take RST 8) *)
+let set_spectranet t on =
+  if on <> t.snet_on then begin
+    if on then begin
+      Spectranet.set_flash t.snet (try t.snet_fw () with _ -> "");
+      if t.if1_on then Option.iter If1.save_all t.if1;
+      t.if1_on <- false; t.divide_on <- false
+    end else begin
+      snet_keep_now t; W5100.reset t.snet.Spectranet.w; t.snet.Spectranet.paged <- false
+    end;
+    t.snet_on <- on; reset t
+  end
+
 (* the interfaces, by number: the Interface 1 (its ROM found), the DivIDE *)
-let interface_list t = (if t.if1 <> None then [ `If1 ] else []) @ [ `Divide ]
+let interface_list t = (if t.if1 <> None then [ `If1 ] else []) @ [ `Divide; `Spectranet ]
 let interfaces t =
   List.map (function
       | `If1 -> "Interface 1 (Microdrives)", t.if1_on
-      | `Divide -> "DivIDE (IDE disk)", t.divide_on)
+      | `Divide -> "DivIDE (IDE disk)", t.divide_on
+      | `Spectranet -> "Spectranet (network)", t.snet_on)
     (interface_list t)
 (* what to tell the user when interface n is attached: the DivIDE without
    its firmware, where to put it *)
@@ -660,12 +752,24 @@ let interface_notice t n =
       "";
       "The disk needs ESXDOS's BIN and SYS folders, as on a real DivIDE.";
       "Until then the DivIDE is attached but never maps itself in." ]
+  | Some `Spectranet when not (Spectranet.has_firmware t.snet) ->
+    [ "The Spectranet needs its firmware, not included with MyNOS.";
+      "";
+      "Build its installer from github.com/spectrumero/spectranet";
+      "(make in its installer folder: installer.tap), load it here";
+      "(Media, open installer.tap: LOAD \"\" CODE is typed), then";
+      "type RANDOMIZE USR 27000: it writes the firmware.";
+      "MyNOS keeps it in /home/user/roms/zx/spectranet.flash;";
+      "the next reset starts the Spectranet. Its sockets are MyNOS's.";
+      "";
+      "Until then the Spectranet is attached but does not start." ]
   | _ -> []
 
 let set_interface t n on =
   match List.nth_opt (interface_list t) n with
   | Some `If1 -> set_if1 t on
   | Some `Divide -> set_divide t on
+  | Some `Spectranet -> set_spectranet t on
   | None -> ()
 
 let load t file =

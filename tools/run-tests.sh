@@ -850,6 +850,15 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
         rm -f "$tmp/esxpart.img" "$tmp/esxdisk.img"
         : > "$tmp/esx-tested"           # (its checks expected below)
     fi
+    # the Spectranet's installer (mynos-rpxa; built from
+    # github.com/spectrumero/spectranet, its installer/installer.tap, in
+    # tmp/firmware/spectranet): emutest_snet.byte's
+    snet=tmp/firmware/spectranet/installer.tap
+    if [ -f "$snet" ]; then
+        mmd -i "$tmp/emu.img" ::/home/user/zx/fw 2>/dev/null || true
+        mcopy -i "$tmp/emu.img" "$snet" ::/home/user/zx/fw/
+        : > "$tmp/snet-tested"
+    fi
     : > "$tmp/logemu"
     # (NET: netd and its card, for the Game Boy's link cable over TCP)
     DISK=$tmp/emu.img MEM=256 NET=1 tools/run-qemu.sh "$ocamlrun" \
@@ -902,6 +911,22 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
         sleep 1; i=$((i + 1))
     done
     sleep 1        # (the prompt back)
+    # the Spectranet (mynos-rpxa), its installer given: a Spectrum with it
+    # (the newest zx<pid>), the installer run, the firmware booted, a TCP
+    # round trip from BASIC
+    if [ -f "$tmp/snet-tested" ]; then
+        n0=$(grep -ac 'zxspectrum: zx' "$tmp/logemu")
+        tools/type-keys.py "$tmp/mon-emu" '/home/user/zx/zxspectrum.byte --headless --spectranet &\n'
+        i=0
+        while [ $i -lt 60 ] && [ "$(grep -ac 'zxspectrum: zx' "$tmp/logemu")" -le $n0 ]; do sleep 1; i=$((i + 1)); done
+        sleep 1
+        tools/type-keys.py "$tmp/mon-emu" '/home/user/zx/emutest_snet.byte\n'
+        i=0
+        while [ $i -lt 900 ] && ! grep -aq 'emu-snet: all checks passed\|emu-snet: some checks FAILED\|PANIC' "$tmp/logemu"; do
+            sleep 1; i=$((i + 1))
+        done
+        sleep 1    # (the prompt back)
+    fi
     # the MSX: C-BIOS and the package's game, named as a user names it
     tools/type-keys.py "$tmp/mon-emu" '/home/user/msx/msx.byte --headless westen &\n'
     i=0
@@ -3870,6 +3895,11 @@ if [ -f tests/emu/emu.img ]; then
     expect "emu-gb: break 0040, frames 10: the VBlank interrupt        ok"
     expect "emu-gb: all checks passed"
     expect "emu-gblink: all checks passed"
+    if [ -f "$tmp/snet-tested" ]; then
+        expect "emu-snet: installer: back to BASIC, 0 OK"
+        expect "emu-snet: reset: the Spectranet's firmware, then BASIC"
+        expect "emu-snet: all checks passed"
+    fi
     expect "emu-msx: break 0038, frames 3: the interrupt               ok"
     expect "emu-msx: watch write FC9E (JIFFY), frames 3                ok"
     expect "emu-msx: state saved, 30 frames, loaded: JIFFY back        ok"

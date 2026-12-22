@@ -90,7 +90,20 @@ module Machine (P : sig val m128 : bool end) = struct
           && (try String.length (read_file (Filename.concat dir f)) = 8192 with _ -> false)) with
       | Some f -> read_file (Filename.concat dir f)
       | None -> "" in
-    Spectrum.create ?if1 ~divide ~rom:(String.concat "" roms)
+    (* the Spectranet's flash (mynos-rpxa): its firmware, the user's (its
+       installer.tap writes it), kept in /home/user/roms/zx *)
+    let snet_file = "/home/user/roms/zx/spectranet.flash" in
+    let snet_read () = try read_file snet_file with _ -> "" in
+    let snet_keep s =
+      (try Sys.mkdir "/home/user/roms" 0o755 with _ -> ());
+      (try Sys.mkdir "/home/user/roms/zx" 0o755 with _ -> ());
+      let tmp = snet_file ^ ".new" in
+      Out_channel.with_open_bin tmp (fun oc -> output_string oc s);
+      Sys.rename tmp snet_file in
+    let t = Spectrum.create ?if1 ~divide ~spectranet:(snet_read, snet_keep) ~rom:(String.concat "" roms) () in
+    (* --spectranet: the card attached from the start *)
+    if Array.mem "--spectranet" Sys.argv then Spectrum.set_spectranet t true;
+    t
 
   let machine _ = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum 48K"
   let rom_name _ = if P.m128 then "Sinclair 128K (Amstrad)" else "Sinclair 48K BASIC (Amstrad)"
@@ -158,7 +171,7 @@ module F128 = Emu_frontend.Make (Machine (struct let m128 = true end))
 (* zxspectrum and zx128 are scripts of one line that run this program
    (pkg's COMMANDS): their path comes first *)
 let () =
-  match List.tl (Array.to_list Sys.argv) with
+  match List.filter (( <> ) "--spectranet") (List.tl (Array.to_list Sys.argv)) with
   | script :: rest when String.contains script '/' && Filename.basename script = "zx128" -> F128.main ~args:rest ()
   | script :: rest when String.contains script '/' && Filename.basename script = "zxspectrum" ->
     (match rest with "--128" :: r -> F128.main ~args:r () | _ -> F48.main ~args:rest ())
