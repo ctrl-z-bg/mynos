@@ -1552,6 +1552,14 @@ let rec layout_at ?(snapping = true) l ~width ~height =
       List.iter (fun (id, _) -> Hashtbl.replace l.patched id ()) ps;
       (let z = page_zoom l in if z <> 1. then ignore (Layout.zoom z q));
       keep q;
+      (* (the boxes as they were, the groups' alpha and matrix alone
+         patched: the last layout's index of them stands for this one
+         (in_view_index: it was built anew at each step, an article's
+         23 000 items, ~45 ms a frame on a Pi 400: Wikipedia's lazy
+         pictures looked at against the view, images_tick)) *)
+      (match l.last, l.lazy_index with
+       | Some p, Some (r, idx) when r == p -> l.lazy_index <- Some (q, idx)
+       | _ -> ());
       l.last <- Some q;
       l.last_version <- tree_version l;
       l.relaid <- true;

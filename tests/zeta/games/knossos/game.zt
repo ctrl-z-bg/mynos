@@ -202,7 +202,7 @@ var plan_k: u8 = 0                          # the gate whose sign's close-up is 
 const LEV_X = 11
 const LEV_Y = 64
 const LEV_Z = 8
-var short: bool = false                     # the thread spent before his chamber
+var short: bool = false                     # the thread not reaching his chamber's door (set coming in)
 var left: u8 = SECONDS                      # the escape's seconds left
 var last_t: u16 = 0
 var st_on: u8[2]                            # the stones falling (slots 6, 7)
@@ -316,12 +316,15 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         came[r] = side
         if r != OUTSIDE:
             spool -= 1
-            if spool == 0:
-                if r != lair: short = true
-                set_msg(M_SPENT)
+            walked += 1                     # (a new room: dark_room's count)
+            if spool == 0: set_msg(M_SPENT)
             elif spool == 3:
                 set_msg(M_SHORT)
     if r == lair and not escaping:
+        # (the thread short if the room he came from has none: spent next
+        # to his door, the way back is whole, the owner's, 2026-12-22; it
+        # was short wherever the clew ran out but in his room)
+        short = came[room] == 0
         in_side = 0                         # (the escape begins in his room: no door come in by)
         hero.kill()
         chamber_in()                        # (the game's: Knossos's duel; the Escape Trial's none)
@@ -550,7 +553,7 @@ proc thread_laid(r: u8, side: u8) bank 4:
         or a
         jr z,.m
         cp c
-        jr z,.m
+        jr z,.bk
         ld (a_thread_to_d),a
         push af
         call p_thread_to
@@ -573,6 +576,13 @@ proc thread_laid(r: u8, side: u8) bank 4:
         ld a,(hl)
         ld (zi_rbuf + 24),a
         ret
+        .bk:                    ; (come in by the way-out door: the thread to the middle only, the way back where he came from, said: it read as a mistake, the owner's, 2026-12-22; enter_room's message after, msg set, none)
+        push bc
+        ld a,{M_BACK}
+        ld (a_say_k),a
+        call p_say
+        pop bc
+        jr .m
         .d:
         db 0
 
@@ -1372,7 +1382,7 @@ proc new_game() bank 0:
         .zl:
         dw {&axes},{&escaping},{&short},{&has_idol},{&has_crown},{&has_ring},{&has_tablet},{&has_honey}
         dw {&threaded},{&has_torch},{&duel_sword},{&ring_set},{&cap_freed},{&cap_freed}+1,{&cap_home},{&life_due}
-        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},{&ath_on},0
+        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},{&ath_on},{&walked},0
         .zd:
     asm:
         ld hl,(sys_frame)       ; (the game's time from now)
@@ -1410,14 +1420,19 @@ proc new_game() bank 0:
 # (zi_attr: black for a dark one); the light's tables (light)
 # (the escape's rooms dark as on the way in: the owner's, 2026-12-21, tried
 # in the Escape Trial first)
+# (the dark after the first 4 new rooms, wherever they are: the owner's,
+# 2026-12-22; it came by his distance against the entrance's, and the
+# 128 rooms' far branches, farther from him than the entrance, were lit
+# deep in the palace)
+var walked: u8 = 0                          # the new rooms walked into (enter_room's; the dark after 4)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and r != OUTSIDE:      # (Hecate's torch, magical: every room lit, the owner's)
-        let de: u8 = dist[ENTRANCE]
-        # (the owner's: the dark coming in gradually: the first dark rooms
-        # 8 across, near the lair 3; it was 6 at once after the lit ones;
-        # 9 drew no red ring, its ring past the tables)
-        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 6) // u16(de - 4))
+    if not has_torch and r != OUTSIDE and (walked > 4 or escaping):   # (Hecate's torch, magical: every room lit, the owner's)
+        # (the owner's: the dark coming in gradually: 8 across at the
+        # entrance's distance from him or farther, 3 at his door; 9 drew
+        # no red ring, its ring past the tables)
+        lr = 3 + u8((u16(dist[r]) * 5) // u16(dist[ENTRANCE]))
+        if lr > 8: lr = 8
     lcx = 255
     light(0)
     asm:
@@ -1938,8 +1953,10 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         djnz .c0
         ret
         .e:
-    # (seed(base + 97 s); 2 + rand(2) columns, each at QUART[c & 3],
-    # QUART[c >> 2], c rand(16), 2 + rand(2) high: its foot, a shaft if 3,
+    # (seed(base + 97 s); 2 + rand(2) columns, each at 2 + 2 (c & 1),
+    # 2 + 2 (c >> 2 & 1), c rand(16), 2 + rand(2) high (cells 2 and 4
+    # only: a section swum into puts him in cell 1 or 5, and a column
+    # there held him till he drowned, the owner's, 2026-12-22): its foot, a shaft if 3,
     # its capital on top; straight into the room being built, zi_rbuf, x
     # + 7 y + 49 z. In assembly: bank 0 full; the same draws in the same
     # order)
@@ -2005,14 +2022,10 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
         pop bc
         djnz .k
         jr .ce
-        .q:                     ; QUART[A]
-        ld hl,{&QUART}
-        add a,l
-        ld l,a
-        jr nc,.q0
-        inc h
-        .q0:
-        ld a,(hl)
+        .q:                     ; 2 + 2 (A & 1): a cell two in from the veils
+        and 1
+        add a,a
+        add a,2
         ret
         .ce:
     seed(ticks)
@@ -2232,7 +2245,7 @@ proc pose() bank 0:
 # (the owner's: not begun again, its pause before the melody); a new
 # game's from its start (the title's plain music forgets its place). In
 # bank 4, its caller's (the home full)
-proc tune() bank 4:
+proc tune():                                 # (home: bank 4 full, 2026-12-22)
     music resume labyrinth_m
 
 scene Play music keep bank 4:              # (its mix set again by the room, nearness)
