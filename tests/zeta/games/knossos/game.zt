@@ -14,7 +14,7 @@ tiles greek = txt "knossos/font.txt" palette {'K': white}
 # the HUD's icons, 16 x 16, cut from the game's own pictures (the labrys,
 # Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
 # thread, the lives
-tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16
+tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16 at 172   # (pinned: placed after plan_a's 184-187 it landed at 188, under the scrolls' 184-231, loaded after it: the HUD's icons were a scroll's tiles)
 # the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
 # low, block low, strike high; 12 tiles each), past the font's (128-171)
 # and the icons' (172-183); the duel's vase after them (232-243)
