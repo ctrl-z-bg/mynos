@@ -115,6 +115,20 @@
 # poke: 220:f_Beast_t:200
 # input: 60:RIGHT 220: 230:SPACE+UP 234:
 # expect log: m parry
+# scenario: hint
+# The same, his third strike at the wrong height in a stagger (two before
+# it, poked): HE'S BLOCKING... WHERE'S THE OPENING? just over their heads,
+# till the fight's end (the owner's, 2026-12-22: a Minotaur of another kind
+# than the player thought seemed to block everything)
+# frames: 500
+# poke: 30:g_ai:0
+# poke: 220:f_Beast_st:11
+# poke: 220:f_Beast_open:3
+# poke: 220:f_Beast_t:200
+# poke: 220:g_wrong:2
+# input: 60:RIGHT 220: 230:SPACE+UP 234:
+# expect log: m parry
+# expect peek: g_wrong 3
 # scenario: far
 # Out of reach, the thrust does not land.
 # frames: 300
@@ -157,6 +171,11 @@ font greek chars " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 controls:
     stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
     button fire = key SPACE, key 0, joy 1 a
+
+# the duel's hint (fight.zt's hint): just over their heads, till the end
+proc hint():
+    text 8, 9, "HE'S BLOCKING..."
+    text 6, 10, "WHERE'S THE OPENING?"
 
 proc theseus_falls():
     text 9, 6, "THESEUS FALLS"
