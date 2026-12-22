@@ -19,6 +19,8 @@ type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock
    writing, as long as a process that lives has a descriptor of that kind *)
 type pipe = {
   maker : int;
+  anonymous : string;                         (* pipe()'s: its name, which goes
+                                                 with its last descriptor; or "" *)
   mutable held : string list;                 (* the first to be read first *)
   mutable more : string list;                 (* then these, the last first *)
   mutable size : int;
@@ -82,7 +84,7 @@ let sweep () =
   List.iter (Hashtbl.remove descs) dead;
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
   let gone = Hashtbl.fold (fun n f l -> match f with
-      | Pipe p when not (alive p.maker) && not (used f) -> n :: l
+      | Pipe p when (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
       | _ -> l) files [] in
   List.iter (Hashtbl.remove files) gone;
   let pipe _ n yes = yes || (match n with Pipe _ -> true | _ -> false) in
@@ -117,7 +119,8 @@ let do_open me name flags =
         if flags land Fs.o_mkpipe <> 0 then begin
           sweep ();
           pipes := true;
-          Pipe { maker = me; held = []; more = []; size = 0; reads = []; writes = [] }
+          Pipe { maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
+                 held = []; more = []; size = 0; reads = []; writes = [] }
         end else File { data = Bytes.create 256; size = 0; locks = [] } in
       Hashtbl.replace files name f;
       Some f
@@ -222,12 +225,11 @@ let share me fd own =
     Hashtbl.replace descs n { d with last = ""; pos = if own then ref !(d.pos) else d.pos };
     n
 
-let take me fd =
+let take me fd pid =
   match Hashtbl.find_opt descs fd with
   | None -> Fs.fail Fs.not_open
   | Some d ->
-    if not (Fsguard.child_of me d.client) then Fs.fail Fs.denied;
-    Hashtbl.replace descs fd { d with client = me }
+    Hashtbl.replace descs fd { d with client = Fsguard.heir ~caller:me ~owner:d.client pid }
 
 (* what a read or a write would be answered at once *)
 let ready d = match d.node with
@@ -308,7 +310,12 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       let d = owned me fd in
       Hashtbl.remove descs fd;
       unlock me d;
-      (match d.node with Pipe p -> serve_pipe d.node p | _ -> ())
+      (match d.node with
+       | Pipe p ->
+         if p.anonymous <> "" && not (Hashtbl.fold (fun _ o yes -> yes || o.node == d.node) descs false)
+         then Hashtbl.remove files p.anonymous;
+         serve_pipe d.node p
+       | _ -> ())
     | Fs.Read (fd, max) ->
       let d = owned me fd in
       (match d.node with
@@ -383,7 +390,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
        | File f -> do_truncate d f size | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
-    | Fs.Take fd -> take me fd
+    | Fs.Take (fd, pid) -> take me fd pid
     | Fs.Lock (fd, how, bytes) ->
       let d = owned me fd in
       (match d.node with

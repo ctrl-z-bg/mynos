@@ -3,6 +3,7 @@
    ftruncate, files after a fork; its files in the directory given (/tmp;
    the suite's second time a FAT disk's). One line for each check; exits 0 if all
    passed. */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -13,8 +14,13 @@
 #include <pthread.h>
 #include <time.h>
 #include <sys/wait.h>
+#include <spawn.h>
 #include <sys/eventfd.h>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <stddef.h>
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <ucontext.h>
@@ -372,6 +378,295 @@ static void locks(void)
   close(a); close(b);
 }
 
+static int un(struct sockaddr_un * u, const char * path)
+{
+  memset(u, 0, sizeof *u);
+  u->sun_family = AF_UNIX;
+  strcpy(u->sun_path, path);
+  return offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1;
+}
+
+static int local_client(const char * path)
+{
+  struct sockaddr_un u;
+  int s = socket(AF_UNIX, SOCK_STREAM, 0), n = un(&u, path);
+  if (connect(s, (struct sockaddr *)&u, n) == 0) return s;
+  n = errno;
+  close(s);
+  errno = n;
+  return -1;
+}
+
+static void locals(void)
+{
+  int p[2], s, c, i, n, ok;
+  char b[64];
+  struct sockaddr_un u;
+  struct pollfd f;
+  struct ucred who;
+  socklen_t len;
+  pid_t pid;
+  static char big[5000];
+
+  check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, p) == 0);
+  check("  both ways", write(p[0], "there", 5) == 5 && write(p[1], "back", 4) == 4
+        && read(p[1], b, sizeof b) == 5 && read(p[0], b, sizeof b) == 4 && !memcmp(b, "back", 4));
+  f.fd = p[0]; f.events = POLLIN | POLLOUT;
+  check("  poll: room to write, nothing to read", poll(&f, 1, 0) == 1 && f.revents == POLLOUT);
+  check("  MSG_DONTWAIT: EAGAIN; MSG_PEEK", recv(p[0], b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN
+        && send(p[1], "peek", 4, 0) == 4 && recv(p[0], b, 2, MSG_PEEK) == 2
+        && recv(p[0], b, sizeof b, 0) == 4 && !memcmp(b, "peek", 4));
+  check("  shutdown: the end there, not here", shutdown(p[0], SHUT_WR) == 0 && read(p[1], b, 1) == 0
+        && write(p[1], "yes", 3) == 3 && read(p[0], b, sizeof b) == 3);
+  close(p[1]);
+  check("  the other closed: the end, POLLHUP", read(p[0], b, 1) == 0
+        && poll(&f, 1, 0) == 1 && (f.revents & POLLHUP));
+  close(p[0]);
+  socketpair(AF_UNIX, SOCK_STREAM, 0, p);
+  if ((pid = fork()) == 0) {
+    close(p[0]);
+    for (i = 0; (n = (int)read(p[1], big, sizeof big)) > 0; i += n) ;
+    write(p[1], &i, sizeof i);
+    _exit(0);
+  }
+  close(p[1]);
+  for (i = 0; i < 20; i++) write(p[0], big, sizeof big);
+  shutdown(p[0], SHUT_WR);
+  check("  with a child: 100000 bytes, its answer", read(p[0], &i, sizeof i) == sizeof i
+        && i == 100000 && status_of(pid) == 0);
+  close(p[0]);
+  check("socketpair of datagrams: each its own", socketpair(AF_UNIX, SOCK_DGRAM, 0, p) == 0
+        && send(p[0], "one", 3, 0) == 3 && send(p[0], "second", 6, 0) == 6
+        && recv(p[1], b, sizeof b, 0) == 3 && recv(p[1], b, 3, 0) == 3 && !memcmp(b, "sec", 3)
+        && recv(p[1], b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+  close(p[0]); close(p[1]);
+
+  /* a server and its clients */
+  check("AF_UNIX: nobody there: ENOENT", local_client("/tmp/px-sock") == -1 && errno == ENOENT);
+  s = socket(AF_UNIX, SOCK_STREAM, 0);
+  check("  bind, listen", bind(s, (struct sockaddr *)&u, un(&u, "/tmp/px-sock")) == 0
+        && listen(s, 5) == 0);
+  c = socket(AF_UNIX, SOCK_STREAM, 0);
+  check("  the name taken: EADDRINUSE", bind(c, (struct sockaddr *)&u, un(&u, "/tmp/px-sock")) == -1
+        && errno == EADDRINUSE);
+  close(c);
+  f.fd = s; f.events = POLLIN;
+  check("  poll: nobody yet", poll(&f, 1, 0) == 0);
+  c = local_client("/tmp/px-sock");         /* before accept, in one thread */
+  check("  connect returns before accept, and may write", c >= 0 && write(c, "early", 5) == 5);
+  check("  poll: one to accept", poll(&f, 1, 1000) == 1 && (f.revents & POLLIN));
+  f.fd = c;
+  check("  the client: nothing to read yet", poll(&f, 1, 0) == 0);
+  i = accept(s, NULL, NULL);
+  len = sizeof who;
+  check("  accept; what came early; an answer", i >= 0 && read(i, b, sizeof b) == 5
+        && write(i, "answer", 6) == 6 && read(c, b, sizeof b) == 6 && !memcmp(b, "answer", 6));
+  check("  SO_PEERCRED", getsockopt(c, SOL_SOCKET, SO_PEERCRED, &who, &len) == 0 && who.pid == getpid());
+  close(i);
+  check("  the server closes: the end", read(c, b, 1) == 0);
+  close(c);
+  if ((pid = fork()) == 0) {                /* a process for each */
+    for (i = 0; i < 5; i++) {
+      c = accept(s, NULL, NULL);
+      if (fork() == 0) { n = (int)read(c, b, sizeof b); write(c, b, n); _exit(0); }
+      close(c);
+    }
+    while (waitpid(-1, NULL, 0) > 0) ;
+    _exit(0);
+  }
+  close(s);
+  for (ok = 1, i = 0; i < 5; i++) {
+    c = local_client("/tmp/px-sock");
+    ok = ok && c >= 0 && write(c, "hello", 5) == 5 && read(c, b, sizeof b) == 5 && read(c, b, 1) == 0;
+    close(c);
+  }
+  check("  a server of a process for each connection", ok && status_of(pid) == 0);
+  check("  the server gone: refused, its name free", local_client("/tmp/px-sock") == -1
+        && (errno == ECONNREFUSED || errno == ENOENT)
+        && (s = socket(AF_UNIX, SOCK_STREAM, 0)) >= 0
+        && bind(s, (struct sockaddr *)&u, un(&u, "/tmp/px-sock")) == 0);
+  close(s);
+  s = socket(AF_UNIX, SOCK_STREAM, 0);
+  check("  a name outside /tmp", bind(s, (struct sockaddr *)&u, un(&u, "/run/px.sock")) == 0
+        && listen(s, 1) == 0 && (c = local_client("/run/px.sock")) >= 0);
+  close(c); close(s);
+  check("mkfifo", mkfifo("/tmp/px-fifo", 0600) == 0 && (pid = fork()) >= 0);
+  if (pid == 0) { i = open("/tmp/px-fifo", O_WRONLY); write(i, "fifo", 4); usleep(300000); _exit(0); }
+  usleep(100000);
+  i = open("/tmp/px-fifo", O_RDONLY);
+  check("  read by its name", i >= 0 && read(i, b, sizeof b) == 4 && status_of(pid) == 0);
+  close(i);
+  unlink("/tmp/px-fifo");
+  /* a parent that ends as soon as it has forked: the child keeps the pipe */
+  pipe(p);
+  if ((pid = fork()) == 0) {
+    if (fork() == 0) { usleep(200000); _exit(write(p[1], "alive", 5) == 5 ? 0 : 1); }
+    _exit(0);
+  }
+  close(p[1]);
+  status_of(pid);
+  check("a daemon: its parent ended at once, its pipe open", read(p[0], b, sizeof b) == 5
+        && read(p[0], b, 1) == 0);
+  close(p[0]);
+}
+
+static int add(int ep, int fd, uint32_t events)
+{
+  struct epoll_event e = { .events = events, .data.fd = fd };
+  return epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e);
+}
+
+static void waits(void)
+{
+  struct itimerspec it = { .it_value = { 0, 100000000 } }, left;
+  struct epoll_event e[4];
+  struct pollfd f;
+  uint64_t v = 0;
+  pthread_t t;
+  int tm = timerfd_create(CLOCK_MONOTONIC, 0), ep, p[2], q[2], n, i;
+  char b[16];
+  long t0 = ms_now();
+
+  check("timerfd", tm >= 0 && timerfd_settime(tm, 0, &it, NULL) == 0
+        && timerfd_gettime(tm, &left) == 0 && left.it_value.tv_nsec > 0 && left.it_value.tv_nsec <= 100000000);
+  f.fd = tm; f.events = POLLIN;
+  check("  poll: not yet, then after 100 ms", poll(&f, 1, 0) == 0 && poll(&f, 1, 3000) == 1
+        && ms_now() - t0 >= 99 && ms_now() - t0 < 1000 && read(tm, &v, 8) == 8 && v == 1);
+  it.it_value.tv_nsec = it.it_interval.tv_nsec = 20000000;
+  timerfd_settime(tm, 0, &it, NULL);
+  usleep(110000);
+  check("  every 20 ms: the ends counted", read(tm, &v, 8) == 8 && v >= 4 && read(tm, &v, 8) == 8 && v >= 1);
+  memset(&it, 0, sizeof it);
+  check("  stopped; O_NONBLOCK: EAGAIN", timerfd_settime(tm, 0, &it, NULL) == 0
+        && fcntl(tm, F_SETFL, O_NONBLOCK) == 0 && read(tm, &v, 8) == -1 && errno == EAGAIN);
+
+  ep = epoll_create1(0);
+  pipe2(p, O_NONBLOCK); pipe2(q, O_NONBLOCK);
+  check("epoll: add; twice: EEXIST; nothing yet", ep >= 0 && add(ep, p[0], EPOLLIN) == 0
+        && add(ep, p[0], EPOLLIN) == -1 && errno == EEXIST && add(ep, tm, EPOLLIN) == 0
+        && epoll_wait(ep, e, 4, 0) == 0);
+  write(p[1], "abc", 3);
+  check("  a pipe with something, as long as it has", epoll_wait(ep, e, 4, 1000) == 1
+        && e[0].data.fd == p[0] && e[0].events == EPOLLIN && epoll_wait(ep, e, 4, 0) == 1
+        && read(p[0], b, 8) == 3 && epoll_wait(ep, e, 4, 0) == 0);
+  it.it_value.tv_nsec = 50000000;
+  timerfd_settime(tm, 0, &it, NULL);
+  check("  a timer", epoll_wait(ep, e, 4, 2000) == 1 && e[0].data.fd == tm && read(tm, &v, 8) == 8);
+  wfd = p[1];
+  pthread_create(&t, NULL, late, NULL);
+  check("  another thread's write", epoll_wait(ep, e, 4, -1) == 1 && e[0].data.fd == p[0]);
+  pthread_join(t, NULL);
+  read(p[0], b, sizeof b);
+  add(ep, q[0], EPOLLIN | EPOLLET);
+  add(ep, q[1], EPOLLOUT | EPOLLET);
+  n = epoll_wait(ep, e, 4, 0);
+  check("  EPOLLET: room to write told once", n == 1 && e[0].data.fd == q[1] && epoll_wait(ep, e, 4, 0) == 0);
+  write(q[1], "xy", 2);
+  n = epoll_wait(ep, e, 4, 0);
+  check("  something to read told once, and again after the end of it", n == 1 && e[0].data.fd == q[0]
+        && epoll_wait(ep, e, 4, 0) == 0 && read(q[0], b, 1) == 1 && read(q[0], b, 8) == 1
+        && (i = write(q[1], "z", 1)) == 1 && epoll_wait(ep, e, 4, 0) == 1 && read(q[0], b, 8) == 1);
+  e[0].events = EPOLLIN | EPOLLONESHOT; e[0].data.fd = p[0];
+  epoll_ctl(ep, EPOLL_CTL_MOD, p[0], e);
+  write(p[1], "1", 1);
+  check("  EPOLLONESHOT", epoll_wait(ep, e, 4, 0) == 1 && epoll_wait(ep, e, 4, 0) == 0);
+  close(p[0]);
+  check("  a closed one forgotten", epoll_ctl(ep, EPOLL_CTL_DEL, p[0], e) == -1
+        && close(p[1]) == 0 && epoll_wait(ep, e, 4, 0) == 0);
+  close(q[0]); close(q[1]); close(tm); close(ep);
+}
+
+/* this program started again, as a small one of another's: argv[1] says */
+static int as_child(char ** argv)
+{
+  char b[256];
+  int n, i;
+  if (!strcmp(argv[1], "--loud")) {         /* 0 to 1, in capitals */
+    while ((n = (int)read(0, b, sizeof b)) > 0) {
+      for (i = 0; i < n; i++) if (b[i] >= 'a' && b[i] <= 'z') b[i] -= 32;
+      write(1, b, n);
+    }
+    return 4;
+  }
+  if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+  if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
+  return 99;
+}
+
+static int started(const posix_spawn_file_actions_t * fa, const char * how, const char * more, pid_t * pid)
+{
+  char * argv[] = { "posix", (char *)how, (char *)more, NULL };
+  return posix_spawn(pid, "/posix", fa, NULL, argv, NULL);
+}
+
+static int said(FILE * f, const char * what)
+{
+  char b[256];
+  size_t n = f ? fread(b, 1, sizeof b, f) : 0;
+  return n == strlen(what) && !memcmp(b, what, n);
+}
+
+static void spawns(void)
+{
+  posix_spawn_file_actions_t fa;
+  int p[2], q[2], n, i, a, saved, st;
+  char b[128];
+  pid_t pid;
+  FILE * f;
+  char * none[] = { "none", NULL };
+
+  pipe(p); pipe(q);
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, p[0], 0);
+  posix_spawn_file_actions_adddup2(&fa, q[1], 1);
+  posix_spawn_file_actions_addclose(&fa, p[1]);
+  check("posix_spawn", started(&fa, "--loud", NULL, &pid) == 0);
+  posix_spawn_file_actions_destroy(&fa);
+  close(p[0]); close(q[1]);
+  write(p[1], "make it loud", 12);          /* (before it has started, perhaps) */
+  close(p[1]);
+  for (i = 0; (n = (int)read(q[0], b + i, sizeof b - i)) > 0; i += n) ;
+  check("  pipes on its 0 and 1", i == 12 && !memcmp(b, "MAKE IT LOUD", 12) && status_of(pid) == 4);
+  close(q[0]);
+
+  a = file(F("b"));
+  write(a, "before ", 7);
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, a, 5);
+  check("  a file on its 5, ours not on its 6", started(&fa, "--five", NULL, &pid) == 0
+        && status_of(pid) == 5 && write(a, " after", 6) == 6 && holds(F("b"), "before five after"));
+  posix_spawn_file_actions_destroy(&fa);
+  close(a);
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 1, F("b"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  posix_spawn_file_actions_addchdir_np(&fa, "/tmp");
+  check("  a file opened for it, another directory", started(&fa, "--where", "here", &pid) == 0
+        && status_of(pid) == 0 && holds(F("b"), "/tmp here"));
+  posix_spawn_file_actions_destroy(&fa);
+  check("  no such program: ENOENT", posix_spawn(&pid, "/none", NULL, NULL, none, NULL) == ENOENT);
+
+  f = popen("echo one; echo two | cat", "r");
+  check("popen: a command's output, and its children's", said(f, "one\ntwo\n"));
+  check("  pclose: its status", f && pclose(f) == 0
+        && (f = popen("exit 3", "r")) && (st = pclose(f), WIFEXITED(st) && WEXITSTATUS(st) == 3));
+  snprintf(b, sizeof b, "cat > %s", F("b"));
+  f = popen(b, "w");
+  check("popen: a command's input", f && fputs("written to it\n", f) >= 0 && pclose(f) == 0
+        && holds(F("b"), "written to it\n"));
+  fflush(stdout);
+  saved = dup(1);
+  a = file(F("b"));
+  dup2(a, 1);
+  close(a);
+  printf("first ");
+  st = system("echo second");
+  printf("third");
+  fflush(stdout);
+  dup2(saved, 1);
+  close(saved);
+  check("system: its output where ours goes, in order", st == 0 && holds(F("b"), "first second\nthird"));
+}
+
 /* two contexts that take turns, their registers and rounding each its own */
 static ucontext_t uc_main, uc_a, uc_b, uc_over;
 static char stack_a[65536], stack_b[65536];
@@ -437,6 +732,7 @@ static void contexts(void)
 
 int main(int argc, char ** argv)
 {
+  if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
   names();
@@ -444,6 +740,9 @@ int main(int argc, char ** argv)
   files();
   locks();
   contexts();
+  locals();
+  spawns();
+  waits();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

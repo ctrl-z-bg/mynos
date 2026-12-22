@@ -15,7 +15,7 @@ type _ request =
   | Truncate : int * int -> unit request
   | Ready : int -> int request
   | Share : int * bool -> int request
-  | Take : int -> unit request
+  | Take : int * int -> unit request
   | Lock : int * int * (float * float) -> (int * int * (float * float)) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
@@ -54,6 +54,7 @@ let write_args = Wire.(pair fd (field "data" string))
 let seek_args = Wire.(triple fd (field "offset" int) (field "whence" int))
 let truncate_args = Wire.(pair fd (field "size" int))
 let share_args = Wire.(pair fd (field "own" bool))
+let take_args = Wire.(pair fd (field "pid" int))
 let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" float)))
 let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
@@ -96,8 +97,8 @@ module Protocol = struct
          pipe's other end." fd Wire.int;
       request 13 "share" "Another descriptor of the same open file: its position the \
                           same (for a child to take), or its own." share_args Wire.int;
-      request 14 "take" "A descriptor of the caller's parent becomes the caller's."
-        fd Wire.unit;
+      request 14 "take" "A descriptor of the caller's parent becomes the caller's (pid 0), or \
+                         the caller's its child's." take_args Wire.unit;
       request 15 "lock" "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, \
                          0 remove it; with 4 only ask; 8 the process's, not the open \
                          file's; 16 flock's). At once: pid 0, done; else what is in the \
@@ -123,7 +124,7 @@ module Protocol = struct
     | Truncate (d, n) -> case 11; Wire.write w truncate_args (d, n)
     | Ready d -> case 12; Wire.write w fd d
     | Share (d, o) -> case 13; Wire.write w share_args (d, o)
-    | Take d -> case 14; Wire.write w fd d
+    | Take (d, p) -> case 14; Wire.write w take_args (d, p)
     | Lock (d, h, b) -> case 15; Wire.write w lock_args (d, h, b)
 
   let read_request r =
@@ -142,7 +143,7 @@ module Protocol = struct
     | 11 -> let d, n = Wire.read r truncate_args in Request (Truncate (d, n))
     | 12 -> Request (Ready (Wire.read r fd))
     | 13 -> let d, o = Wire.read r share_args in Request (Share (d, o))
-    | 14 -> Request (Take (Wire.read r fd))
+    | 14 -> let d, p = Wire.read r take_args in Request (Take (d, p))
     | 15 -> let d, h, b = Wire.read r lock_args in Request (Lock (d, h, b))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 

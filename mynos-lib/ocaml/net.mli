@@ -101,6 +101,11 @@ type _ request =
       (** wg0 as [wg show] tells it; [""] when it is down *)
   | Wg_down : unit request
       (** wg0 taken down, its keys forgotten *)
+  | Take : int -> unit request
+      (** a socket of the caller's parent is the caller's too (a fork): closed
+          when each has closed it *)
+  | Has : int * int -> bool request
+      (** whether a process has this socket of ours too *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

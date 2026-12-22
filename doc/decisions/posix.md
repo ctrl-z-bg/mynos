@@ -91,14 +91,17 @@ fork libmynos asks the service for another descriptor of each open file,
 and the child, and only a child, takes it. The position is then the
 service's, one for both, as POSIX has it: libmynos stops keeping it (and
 the file's bytes) for those files, which are a little slower from then
-on; the others are as before. Neither process waits for the other, and a
-pipe never lacks its writer in between. Two things follow:
+on; the others are as before. A pipe never lacks its writer in between. Sockets go the same way (net/1's
+`take`): one may belong to several processes, and is closed when each has
+closed it. The parent's `fork` returns once the child has all of them: a
+daemon's parent, which ends at once, would leave descriptors nobody can
+take. Two things follow:
 
 - a program that ends closes its pipes itself (`_Exit`): tmpfs cannot see
   a process end, and a reader waited for ever. For one that is killed,
   tmpfs looks again ten times a second while somebody waits at a pipe;
-- a fork that fails leaves the child's descriptors open until the parent
-  ends.
+- a fork that fails is told from one that did not by looking for a new
+  child; what was made for it is closed.
 
 ### 8. Locks are the file service's, and never wait there
 
@@ -107,6 +110,29 @@ for `F_SETLKW`, up to every 50 ms. Simple, and a service never holds a
 request for long; in exchange there is no order among those who wait and
 no `EDEADLK`. Offsets are floats on the wire, whole up to 2^53: an `int`
 of the i386 has 31 bits, and SQLite locks bytes from 2^30.
+
+### 9. Local sockets are pipes
+
+An `AF_UNIX` socket is two of tmpfs's pipes; one that listens is a pipe
+with its name, in which who connects writes the name of its own two.
+`poll`, a fork and a program's end are then the pipes'. Not there:
+descriptors passed from a program to another (`SCM_RIGHTS`), datagram
+sockets with a name, the name seen as a file.
+
+### 10. A program started is given its descriptors
+
+`posix_spawn` (`popen`, `system`) stands for `fork` and `execve` in most
+programs. 0, 1, 2 and those its actions name are shared for the child, and
+given to it as soon as its pid is known; it has them before `main`. 0, 1
+and 2 go by name too, as `sh` does it: a program built before this, or one
+the child starts, opens them. No other descriptor goes to the child, as if
+all were `O_CLOEXEC`.
+
+### 11. epoll is poll
+
+`epoll_wait` gives its list to `poll`: for programs that have nothing else,
+not for speed. `EPOLLET` tells a descriptor again once a read or a write of
+it has gone short, which programs written for it go on until.
 
 ## The phases
 

@@ -192,7 +192,7 @@ extern char ** environ;
 
 /* the environment of a child: the caller's, with PWD set to our current
    directory (the child starts there) */
-static char ** child_env(char ** envp, char * pwd_var)
+static char ** child_env(char ** envp, char * pwd_var, const char * cwd)
 {
   int n = 0, i, k = 0;
   char ** env;
@@ -201,28 +201,34 @@ static char ** child_env(char ** envp, char * pwd_var)
   for (i = 0; envp && envp[i]; i++)
     if (strncmp(envp[i], "PWD=", 4)) env[k++] = envp[i];
   strcpy(pwd_var, "PWD=");
-  strncat(pwd_var, mynos_cwd(), 250);
+  strncat(pwd_var, cwd ? cwd : mynos_cwd(), 250);
   env[k++] = pwd_var;
   env[k] = NULL;
   return env;
 }
 
 static int spawn_file(const char * path, char ** argv, char ** envp,
-		      int privileges);
+		      int privileges, const char * cwd);
 
 int mynos_spawn(const char * path, char ** argv, char ** envp)
 {
-  return spawn_file(path, argv, envp, 0);
+  return spawn_file(path, argv, envp, 0, NULL);
 }
 
 int mynos_spawnPriv(const char * path, char ** argv, char ** envp,
 		    int privileges)
 {
-  return spawn_file(path, argv, envp, privileges);
+  return spawn_file(path, argv, envp, privileges, NULL);
+}
+
+/* the child starts in cwd (NULL: ours) */
+int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char * cwd)
+{
+  return spawn_file(path, argv, envp, 0, cwd);
 }
 
 static int spawn_file(const char * path, char ** argv, char ** envp,
-		      int privileges)
+		      int privileges, const char * cwd)
 {
   struct stat st;
   char * image;
@@ -262,32 +268,10 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
     return MYNOS_ERR_INVALID;
   }
   if (!envp) envp = environ;      /* by default, our own environment */
-  env = child_env(envp, pwd_var);
+  env = child_env(envp, pwd_var, cwd);
   pid = __mynos_syscall(30, (long)image, (long)done, (long)argv,
                         (long)(env ? env : envp), privileges);
   free(env);
   free(image);
   return pid;
-}
-
-/* system(3): MyNOS has no execve, so musl's (posix_spawn of /bin/sh) cannot
-   work; the command is run by MyNOS's shell (sh -c), as a child, and
-   waited for: its status as waitpid gives it, -1 if it did not start.
-   (OCaml's Sys.command; ocamlopt runs its assembler and linker so.) */
-#include <sys/wait.h>
-
-int system(const char * cmd)
-{
-  char * argv[5];
-  int pid, st;
-  if (!cmd) return 1;                   /* a shell there is */
-  argv[0] = "ocamlrun";
-  argv[1] = "/bin/sh.byte";
-  argv[2] = "-c";
-  argv[3] = (char *)cmd;
-  argv[4] = NULL;
-  pid = mynos_spawn("ocamlrun", argv, NULL);
-  if (pid < 0) return -1;
-  if (waitpid(pid, &st, 0) < 0) return -1;
-  return st;
 }

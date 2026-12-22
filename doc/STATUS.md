@@ -5119,3 +5119,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   kernel's 64-bit numbers no longer overrun their buffer (a wild address
   in a program was a PANIC). `tests/posix`, on tmpfs and a FAT disk, all
   checks passed on the three architectures. Not merged into `next`.
+- **2026-12-22** — Branch `posix`, more of phase 1 (mynos-otuj.2):
+  sockets kept by a fork's child (net/1 requests 22 and 23: a socket may
+  be several processes'), `socketpair` and `AF_UNIX`, `mkfifo`,
+  `posix_spawn`, `popen`, `system` on it, `epoll`, `timerfd`, `vfork`.
+  `tests/posix`: 116 checks on tmpfs and as many on a FAT disk, all passed
+  on the three architectures; `tests/net/forksock.c` for the sockets (lane
+  e). To do in phase 1: signals (mynos-uqn), `/dev/null` and the like,
+  `freopen`, `statvfs`.

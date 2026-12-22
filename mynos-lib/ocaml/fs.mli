@@ -35,9 +35,10 @@ type _ request =
       (** another descriptor of the same open file, the caller's: with the
           same position, the two moving it together (for a child to take),
           or ([true]) with one of its own *)
-  | Take : int -> unit request
-      (** a descriptor of the caller's parent becomes the caller's: what a
-          fork leaves the child. Services that keep no such thing answer
+  | Take : int * int -> unit request
+      (** fd, 0: a descriptor of the caller's parent becomes the caller's,
+          what a fork leaves the child; fd, pid: the caller's becomes its
+          child's, what a spawn gives it. Services that keep no such thing answer
           [invalid] to both: the child opens the file again *)
   | Lock : int * int * (float * float) -> (int * int * (float * float)) request
       (** fd, how ([lk_*]), the first and the last byte ([infinity]: to the

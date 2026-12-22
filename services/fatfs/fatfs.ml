@@ -1082,11 +1082,12 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         incr next_fd;
         Hashtbl.replace descs n { f with pos = if own then ref !(f.pos) else f.pos };
         n
-      | Fs.Take fd ->
+      | Fs.Take (fd, pid) ->
         (match Hashtbl.find_opt descs fd with
          | None -> raise (Status not_open)
-         | Some f when not (Fsguard.child_of me f.client) -> raise (Status denied)
-         | Some f -> Hashtbl.replace descs fd { f with client = me })
+         | Some f ->
+           let client = Fsguard.heir ~caller:me ~owner:f.client pid in
+           Hashtbl.replace descs fd { f with client })
       | Fs.Lock (fd, how, bytes) ->
         let d = owned (r ~fd ()) in
         let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in

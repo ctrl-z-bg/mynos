@@ -438,6 +438,10 @@ let () =
     (match Mynos.spawn "fdio" [| "fdio"; "/tmp/fdio.tmp" |] with
      | pid -> Mynos.wait pid = Mynos.Exited 0
      | exception e -> print_endline (error e); false);
+  ok &&& check "C sockets after a fork (tests/net/forksock.c)"
+    (match Mynos.spawn "forksock" [| "forksock" |] with
+     | pid -> Mynos.wait pid = Mynos.Exited 0
+     | exception e -> print_endline (error e); false);
   let agent args answers =
     match Mynos.spawn ~env:[| "MYNOS_STDIN=" ^ answers; "PATH=/" |] "ocamlrun"
             (Array.append [| "ocamlrun"; "agent.byte" |] args) with

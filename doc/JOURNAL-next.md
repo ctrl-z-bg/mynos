@@ -2736,3 +2736,18 @@ removes it, and looks at a hole made where it was.
 
 **Lesson.** "Zeros up to here" has three pieces: the old last cluster, the
 whole ones, the new last one.
+
+## 2026-12-22 — A write on a descriptor never opened went to the screen
+
+**Symptom.** tests/posix: a program started by `posix_spawn` writes on its
+descriptor 6, which nobody gave it, and gets 1, not an error; an `x` on the
+console.
+
+**Cause.** libmynos's numbers begin at 20. For 3 to 19 `write` went on to the
+kernel's own `write`, which puts on the screen whatever number it is given.
+
+**Fix.** 3 to 19 are EBADF in `write`, unless `dup2` gave them a file.
+`read` still reaches the kernel: its bytecode file is number 5.
+
+**Lesson.** The kernel's stand-ins of the first days answer more than they
+should; the library in front of them is where the numbers are known.

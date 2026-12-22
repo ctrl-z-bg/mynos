@@ -42,9 +42,34 @@ struct mynos_sock_ops {
               short * revents);
   /* F_GETFL, F_SETFL (O_NONBLOCK), F_GETFD, F_SETFD */
   int (*fcntl)(int fd, int cmd, long arg);
+  /* a fork: FORK_BEFORE in the parent; FORK_CHILD in the child, which takes
+     its parent's; FORK_TAKEN in the parent: whether the child, pid, has */
+  int (*fork)(int when, int pid);
+  /* an AF_UNIX socket: 1, and the pipes it is made of (-1: none); else 0 */
+  int (*local)(int fd, int * in, int * out);
 };
+#define FORK_BEFORE 0
+#define FORK_CHILD  1
+#define FORK_TAKEN  2
 
 extern const struct mynos_sock_ops * __mynos_sock_ops;
+
+/* what a fork does with the descriptors is set up (fileio.c): called when a
+   program makes its first file or socket */
+void __mynos_fork_ready(void);
+
+/* a pipe of tmpfs by its name (fileio.c), made if make: open's result; and
+   what a pipe's descriptor would be answered at once (FS_CAN_READ...) */
+int __mynos_pipe(const char * name, int flags, int make);
+int __mynos_pipe_ready(int fd);
+
+/* what a program started gets on its descriptors (posix_spawn.c). share: an
+   open file's descriptor made for it, into s, "SERVICE:FD:FLAGS" (flags:
+   open's, + "p" a pipe's), and its path; 0, 1 for a number that is the
+   console's, -1 not open. give: it is the child's; drop: no child */
+int __mynos_share_fd(int fd, char * s, int size, char * path, int plen);
+void __mynos_give_fd(const char * s, int pid);
+int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char * cwd);
 
 /* the eventfds' descriptors (event.c): after the sockets' */
 #define EVENT_FD_BASE (SOCK_FD_BASE + SOCK_FD_MAX)
@@ -61,6 +86,8 @@ struct mynos_event_ops {
      at, then a wait until it moves, or ms (negative: no limit) */
   unsigned int (*generation)(void);
   void (*wait)(unsigned int generation, long ms);
+  /* ms until it is ready by itself (a timerfd), or -1 */
+  long (*due)(int fd);
 };
 
 extern const struct mynos_event_ops * __mynos_event_ops;
@@ -75,6 +102,12 @@ extern const struct mynos_event_ops * __mynos_event_ops;
 #define FDS         (DUP_FD_BASE + DUP_FD_MAX)
 
 int __mynos_fd_named(int fd);
+
+/* for epoll's edges (event.c): POLLIN or POLLOUT set for what was opened
+   when a read or a write of it took or gave less than it was asked */
+extern unsigned char __mynos_drained[FDS];
+/* a number is closed (epoll forgets it); NULL without an epoll */
+extern void (*__mynos_on_close)(int fd);
 int __mynos_dup_of(int fd);
 
 #endif

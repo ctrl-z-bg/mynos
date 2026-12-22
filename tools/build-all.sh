@@ -92,7 +92,6 @@ make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
-make -C tests/posix
 make -C tests/vlayer
 make -C tests/sound
 make -C tests/camera
@@ -210,6 +209,7 @@ make -C services/vc
 make -C gui
 make -C graphics
 make -C tests/net
+make -C tests/posix
 make -C shell
 # (Ariadne on every processor: its 32-bit colours and words in the
 # representation of the word size of the compiler, ariadne/argb.mli;

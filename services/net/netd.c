@@ -426,6 +426,8 @@ struct dgram {
 struct sock {
   int state;
   int owner;                    /* the pid of the process that made it */
+  int * also;                   /* and those that took it, forked (Take) */
+  int nalso;
   int rx_caller;                /* who waits in Accept: the new socket's owner */
   struct altcp_pcb * pcb;       /* NULL once lwIP freed it (an error) */
   int tls;                      /* TLS over TCP (Connect_tls) */
@@ -465,6 +467,7 @@ static int alloc_sock(void) {
   int i;
   for (i = 0; i < MAXSOCK; i++)
     if (socks[i].state == S_FREE) {
+      free(socks[i].also);
       memset(&socks[i], 0, sizeof socks[i]);
       socks[i].rx_ch = socks[i].tx_ch = -1;
       socks[i].owner = current_caller;
@@ -478,12 +481,32 @@ static int alloc_sock(void) {
    process's */
 static const char * sock_error;
 
+static int owns(const struct sock * s, int pid) {
+  int i;
+  if (s->owner == pid) return 1;
+  for (i = 0; i < s->nalso; i++) if (s->also[i] == pid) return 1;
+  return 0;
+}
+
+/* pid has it no more: 1 if another process still has (the connections not
+   accepted yet are the listener's) */
+static int disown(struct sock * s, int pid) {
+  int i;
+  for (i = 0; i < s->nalso; i++)
+    if (s->also[i] == pid) { s->also[i] = s->also[--s->nalso]; return 1; }
+  if (s->owner != pid) return 1;
+  if (s->nalso == 0) return 0;
+  s->owner = s->also[--s->nalso];
+  for (i = 0; i < s->nbacklog; i++) socks[s->backlog[i]].owner = s->owner;
+  return 1;
+}
+
 static struct sock * get_sock(long long id, int caller) {
   if (id < 0 || id >= MAXSOCK || socks[id].state == S_FREE) {
     sock_error = "not a socket";
     return NULL;
   }
-  if (socks[id].owner != caller) {
+  if (!owns(&socks[id], caller)) {
     sock_error = "not your socket";
     return NULL;
   }
@@ -1228,8 +1251,39 @@ static void do_set_timeout(int ch, long long id, long long ms) {
 static void do_close(int ch, long long id) {
   struct sock * s = get_sock(id, current_caller);
   if (s == NULL) { reply_error(ch, sock_error); return; }
-  close_sock(s);
+  if (!disown(s, current_caller)) close_sock(s);
   reply_unit(ch);
+}
+
+/* a fork's child: its parent's socket is its too, until each closes it */
+static void do_take(int ch, long long id) {
+  static mynos_process_t ps[1000];
+  struct sock * s;
+  int i, n, * more;
+  if (id < 0 || id >= MAXSOCK || socks[id].state == S_FREE) { reply_error(ch, "not a socket"); return; }
+  s = &socks[id];
+  if (!owns(s, current_caller)) {
+    n = mynos_processes(ps, 1000);
+    for (i = 0; i < n && ps[i].pid != current_caller; i++) ;
+    if (i == n || !owns(s, ps[i].ppid)) { reply_error(ch, "not your socket"); return; }
+    if ((more = realloc(s->also, (s->nalso + 1) * sizeof *more)) == NULL) {
+      reply_error(ch, "out of memory");
+      return;
+    }
+    s->also = more;
+    s->also[s->nalso++] = current_caller;
+  }
+  reply_unit(ch);
+}
+
+static void do_has(int ch, long long id, long long pid) {
+  struct sock * s = get_sock(id, current_caller);
+  wire_writer w;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_bool(&w, owns(s, (int)pid));
+  send_reply(ch, &w);
 }
 
 /* the pcb given back to lwIP, the socket kept (its data still to read):
@@ -1287,6 +1341,12 @@ static void owner_checks_now(int now) {
   int i, j;
   if (!now && sys_now() - last < OWNER_CHECK) return;
   last = sys_now();
+  /* those that took one: gone, it is the others' */
+  for (i = 0; i < MAXSOCK; i++)
+    for (j = socks[i].state == S_FREE ? -1 : socks[i].nalso - 1; j >= 0; j--) {
+      int info = mynos_processInfo(socks[i].also[j]);
+      if (info < 0 || !(info & MYNOS_PROC_ALIVE)) disown(&socks[i], socks[i].also[j]);
+    }
   for (i = 0; i < MAXSOCK; i++) {
     int owner = socks[i].owner, info;
     if (socks[i].state == S_FREE || socks[i].owner < 0) continue;
@@ -1299,7 +1359,7 @@ static void owner_checks_now(int now) {
     for (j = i; j < MAXSOCK; j++)
       if (socks[j].state != S_FREE && socks[j].owner == owner) {
         /* a listener's backlog goes with it */
-        close_sock(&socks[j]);
+        if (!disown(&socks[j], owner)) close_sock(&socks[j]);
       }
   }
 }
@@ -1571,6 +1631,11 @@ static const wire_request_doc requests[] = {
     "it is down." },
   { 0, "wg_down", "U", "U",
     "Take wg0 down: its keys and sessions are forgotten." },
+  { 0, "take", "socket:I", "U",
+    "A socket of the caller's parent is the caller's too (a fork): it is "
+    "closed when each has closed it." },
+  { 1, "has", "(socket:I,pid:I)", "B",
+    "Whether a process has this socket of ours too." },
 };
 
 static void describe(int ch) {
@@ -1642,6 +1707,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 19: data = wire_get_string(&r, &n); END(); do_wg_up(ch, data, n); break;
   case 20: END(); do_wg_show(ch); break;
   case 21: END(); wg_down(); reply_unit(ch); break;
+  case 22: x = wire_get_int(&r); END(); do_take(ch, x); break;
+  case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

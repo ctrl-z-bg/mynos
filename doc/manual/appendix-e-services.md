@@ -336,7 +336,7 @@ without a leading slash; `""` is its root.
 | 11 | `truncate` | `(fd:I,size:I)`: the file that long, cut or longer (zeros) | `U` | |
 | 12 | `ready` | `fd:I` | `I`: 1 a read, 2 a write would be answered at once; 4: nobody at a pipe's other end | yes |
 | 13 | `share` | `(fd:I,own:B)` | `I`: another descriptor of the same open file, its position the same, or its own | |
-| 14 | `take` | `fd:I`: a descriptor of the caller's parent | `U`: it is the caller's | |
+| 14 | `take` | `(fd:I,pid:I)`: a descriptor of the caller's parent (pid 0), or the caller's | `U`: it is the caller's, or its child's (pid) | |
 | 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read). `whence`:

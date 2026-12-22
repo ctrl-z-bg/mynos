@@ -11,10 +11,10 @@
 */
 
 /*
- * remove and tmpfile: musl's make Linux's unlink and rmdir calls
- * themselves, which MyNOS's kernel does not have, whatever unlink libmynos
- * gives (tools/posix-gaps.py found them, mynos-otuj.2). These are over
- * fileio.c's functions.
+ * remove, tmpfile and vfork: musl's make Linux's calls themselves, which
+ * MyNOS's kernel does not have, whatever unlink libmynos gives
+ * (tools/posix-gaps.py found them, mynos-otuj.2). These are over fileio.c's
+ * functions, and fork.
  */
 
 #include <errno.h>
@@ -23,6 +23,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
+
+/* (the memory copied, not lent: a child may do more than POSIX lets it) */
+pid_t vfork(void)
+{
+  return fork();
+}
 
 int remove(const char * path)
 {

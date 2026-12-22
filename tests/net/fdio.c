@@ -138,7 +138,7 @@ int main(int argc, char ** argv)
   check("F_GETFL: O_RDWR", (fcntl(file, F_GETFL) & O_ACCMODE) == O_RDWR);
   {
     struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
-    check("no locks: EINVAL", fcntl(file, F_SETLK, &l) < 0 && errno == EINVAL);
+    check("a lock (tests/posix has the rest)", fcntl(file, F_SETLK, &l) == 0);
   }
   check("write, pwrite", write(file, "0123456789", 10) == 10 && pwrite(file, "ab", 2, 4) == 2);
   check("the position unmoved", lseek(file, 0, SEEK_CUR) == 10);

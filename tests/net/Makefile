@@ -23,6 +23,12 @@ sockets: sockets.c ../../mynos-lib/lib/libmynos.a
 		-L../../mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
 	$(STRIP) $@
 
+# sockets after a fork (mynos-otuj.2)
+forksock: forksock.c ../../mynos-lib/lib/libmynos.a
+	$(MYNOS_CC) -Wall -Os -I../../mynos-lib/include forksock.c -o $@ \
+		-L../../mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
+	$(STRIP) $@
+
 # descriptors beyond read and write: eventfd, pread... (mynos-2hbb)
 fdio: fdio.c ../../mynos-lib/lib/libmynos.a
 	$(MYNOS_CC) -Wall -Os -I../../mynos-lib/include fdio.c -o $@ \
@@ -76,7 +82,7 @@ ask-no.txt:
 	echo n > $@
 
 FILES = init.byte net_child.byte ocamlrun netd cacert.pem llmd.byte llm-test.env \
-	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets fdio approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte agents.byte
+	sh.byte ask-yes.txt ask-no.txt agent.byte tmpfs.byte sockets fdio forksock approvalsd.byte telegramd.byte fakebridge.byte agentd.byte boardd.byte agents.byte
 
 # (the system's folders for what the programs name by path: /bin/sh.byte,
 # /bin/mount.byte, /share/cacert.pem; mynos-ewyy.9)
@@ -87,4 +93,4 @@ ramdisk.dsk: $(FILES) ../../services/mount/mountd ../../system/fstab ../../syste
 	  etc/profiles/task=../../system/profiles/task >/dev/null
 
 clean:
-	rm -f *.cm[io] *.byte ocamlrun netd cacert.pem ramdisk.dsk ask-yes.txt ask-no.txt sockets fdio
+	rm -f *.cm[io] *.byte ocamlrun netd cacert.pem ramdisk.dsk ask-yes.txt ask-no.txt sockets fdio forksock

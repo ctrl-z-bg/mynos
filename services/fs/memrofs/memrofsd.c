@@ -172,8 +172,9 @@ static const wire_request_doc requests[] = {
   { 0, "share", "(fd:I,own:B)", "I",
     "Another descriptor of the same open file: its position the same (for a "
     "child to take), or its own." },
-  { 0, "take", "fd:I", "U",
-    "A descriptor of the caller's parent becomes the caller's." },
+  { 0, "take", "(fd:I,pid:I)", "U",
+    "A descriptor of the caller's parent becomes the caller's (pid 0), or the "
+    "caller's its child's." },
   { 0, "lock", "(fd:I,how:I,bytes:(first:F,last:F))", "(pid:I,how:I,bytes:(first:F,last:F))",
     "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, 0 remove "
     "it; with 4 only ask; 8 the process's, not the open file's; 16 flock's). At "
@@ -355,10 +356,14 @@ static void handle(int channel, int client, const char * msg, unsigned int len)
     return;
   case FS_TAKE:
     fd = wire_get_int(&r);
+    a = wire_get_int(&r);
     if (r.error) break;
     if (fd < 3 || fd >= MAXOPENFILES || !filedesc[fd].pid) { reply_error(channel, FS_NOT_OPEN); return; }
-    if (!child_of(client, filedesc[fd].pid)) { reply_error(channel, FS_DENIED); return; }
-    filedesc[fd].pid = client;
+    if ((a && filedesc[fd].pid != client) || !child_of(a ? (int)a : client, filedesc[fd].pid)) {
+      reply_error(channel, FS_DENIED);
+      return;
+    }
+    filedesc[fd].pid = a ? (int)a : client;
     reply_unit(channel);
     return;
   case FS_READY: {

@@ -70,8 +70,10 @@
 #define FS_SHARE  13   /* (fd:I,own:B) -> I: another descriptor of the same
                           open file, with the same position (for a child
                           to take), or with one of its own (pread)       */
-#define FS_TAKE   14   /* (fd:I): a descriptor of the caller's parent is
-                          the caller's from now on (fork)       -> U     */
+#define FS_TAKE   14   /* (fd:I,pid:I): pid 0: a descriptor of the
+                          caller's parent is the caller's from now on
+                          (fork); else the caller's is its child pid's
+                          (posix_spawn)                         -> U     */
 #define FS_LOCK   15   /* (fd:I,how:I,bytes:(first:F,last:F)) -> the same
                           but fd, a process: (pid:I,how:I,bytes:...). A
                           lock put, removed or asked about, at once: pid 0,

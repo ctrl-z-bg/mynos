@@ -1,0 +1,144 @@
+/* Sockets after a fork (mynos-otuj.2): a server of a process for each
+   connection, one of several that wait on one listening socket, a parent
+   that ends at once. Over 127.0.0.1; run by the network test (net_test.ml).
+   One line for each check; exits 0 if all passed. */
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <unistd.h>
+#include <signal.h>
+#include <time.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+static int failures;
+
+static void check(const char * what, int ok)
+{
+  printf("forksock: %-47s %s\n", what, ok ? "ok" : "FAIL");
+  fflush(stdout);
+  if (!ok) failures++;
+}
+
+static int listener(int port)
+{
+  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (bind(s, (struct sockaddr *)&a, sizeof a) < 0 || listen(s, 8) < 0) { close(s); return -1; }
+  return s;
+}
+
+static int dial(int port)
+{
+  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+  int s = socket(AF_INET, SOCK_STREAM, 0), i;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  for (i = 0; i < 50; i++) {
+    if (connect(s, (struct sockaddr *)&a, sizeof a) == 0) return s;
+    close(s);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    usleep(100000);
+  }
+  return -1;
+}
+
+/* a line sent, the answer until the end: 1 if it is what is expected */
+static int ask(int port, const char * line, const char * answer)
+{
+  char b[128];
+  int s = dial(port), n, k = 0;
+  if (s < 0) return 0;
+  write(s, line, strlen(line));
+  while (k < (int)sizeof b && (n = (int)read(s, b + k, sizeof b - k)) > 0) k += n;
+  close(s);
+  return k == (int)strlen(answer) && !memcmp(b, answer, k);
+}
+
+static int status_of(pid_t pid)
+{
+  int st = -1;
+  return waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+int main(void)
+{
+  int l, i, ok, p[2];
+  char b[64];
+  pid_t server, kids[3];
+
+  /* a process for each connection, its parent closing its own at once */
+  if ((server = fork()) == 0) {
+    if ((l = listener(5601)) < 0) _exit(1);
+    for (i = 0; i < 4; i++) {
+      int c = accept(l, NULL, NULL);
+      if (c < 0) _exit(2);
+      if (fork() == 0) {
+        int n;
+        close(l);
+        usleep(100000);                    /* (the parent has closed it) */
+        n = (int)read(c, b, sizeof b);
+        write(c, "you said ", 9);
+        write(c, b, n);
+        close(c);
+        _exit(0);
+      }
+      close(c);
+    }
+    close(l);
+    while (waitpid(-1, NULL, 0) > 0) ;
+    _exit(5);
+  }
+  for (ok = 1, i = 0; i < 4; i++) {
+    char want[32];
+    snprintf(b, sizeof b, "line %d", i);
+    snprintf(want, sizeof want, "you said line %d", i);
+    ok = ok && ask(5601, b, want);
+  }
+  check("a process for each connection", ok && status_of(server) == 5);
+
+  /* three processes wait on one listening socket */
+  l = listener(5602);
+  pipe(p);
+  for (i = 0; i < 3; i++)
+    if ((kids[i] = fork()) == 0) {
+      int c, done = 0;
+      close(p[0]);
+      while (done < 2) {
+        char who = 'a' + i;
+        int n;
+        if ((c = accept(l, NULL, NULL)) < 0) _exit(3);
+        n = (int)read(c, b, sizeof b);
+        write(c, b, n);
+        close(c);
+        write(p[1], &who, 1);
+        done++;
+      }
+      _exit(0);
+    }
+  close(l);
+  close(p[1]);
+  for (ok = 1, i = 0; i < 6; i++) ok = ok && ask(5602, "echo", "echo");
+  for (i = 0; i < 3; i++) ok = ok && status_of(kids[i]) == 0;
+  check("three processes on one listening socket", ok && read(p[0], b, sizeof b) > 0);
+  close(p[0]);
+  check("  closed by all of them: its port is free", (l = listener(5602)) >= 0);
+  close(l);
+
+  /* a daemon: the parent ends as soon as it has forked */
+  if ((server = fork()) == 0) {
+    if ((l = listener(5603)) < 0) _exit(1);
+    if (fork() != 0) _exit(0);
+    usleep(1500000);                       /* (netd has looked for the dead) */
+    i = accept(l, NULL, NULL);
+    write(i, "still here", 10);
+    close(i);
+    _exit(0);
+  }
+  check("a parent that ends at once: the child has the socket",
+        status_of(server) == 0 && ask(5603, "", "still here"));
+
+  printf(failures ? "forksock: SOME CHECKS FAILED\n" : "forksock: all checks passed\n");
+  return failures != 0;
+}
