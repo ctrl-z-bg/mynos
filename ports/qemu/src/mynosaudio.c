@@ -74,9 +74,7 @@ static int my_init_out(HWVoiceOut *hw, struct audsettings *as)
     /* a sixth of a second: soundd takes a block of 46 ms at a time */
     hw->samples = s.freq / 6;
     v->open = mynos_sound_ring_open(&v->ring, s.freq, hw->samples) == 0;
-    if (v->open) {
-        mynos_sound_ring_pause(&v->ring, 1);
-    } else {
+    if (!v->open) {
         warn_report("no sound: soundd does not answer");
         audio_rate_start(&v->rate);
     }
@@ -97,9 +95,9 @@ static void my_enable_out(HWVoiceOut *hw, bool enable)
 {
     MynosVoiceOut *v = (MynosVoiceOut *)hw;
 
-    if (v->open) {
-        mynos_sound_ring_pause(&v->ring, !enable);
-    } else if (enable) {
+    /* (a stream stopped is not paused: what its ring still holds, a sixth of
+       a second, is the sound's end, and is heard) */
+    if (!v->open && enable) {
         audio_rate_start(&v->rate);
     }
 }
