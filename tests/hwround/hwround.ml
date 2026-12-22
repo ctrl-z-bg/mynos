@@ -186,7 +186,18 @@ let network () =
       let c = Net.call (Net.connect ()) Net.Config in
       c.Net.address <> "" && c.Net.address <> "0.0.0.0"
     with _ -> false in
-  if wait_for "a network address" ~secs:60. up then (log "the network: up"; true) else false
+  if wait_for "a network address" ~secs:60. up then begin
+    log "the network: up";
+    (* the clock too: the Aspire One's CMOS battery is dead, its clock
+       starts in 2000 until timed's NTP sets it, and TLS refused every
+       certificate before (round 7: "validity starts in the future") *)
+    let set () = Mynos.time () > 1.75e9 in
+    if not (set ()) then begin
+      log "the clock: %.0f, not set yet: waiting for timed's NTP" (Mynos.time ());
+      if wait_for "the clock set" ~secs:60. set then log "the clock: set"
+    end;
+    true
+  end else false
 
 (* Ariadne's package is for 64-bit MyNOS (x86-64, AArch64): on an i386
    (the Aspire One, the N510) its steps are left out, and so they are
