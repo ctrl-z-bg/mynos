@@ -222,8 +222,14 @@ let do_write d (f : file) data =
   if d.append then d.pos <- f.size;
   let n = String.length data in
   let needed = d.pos + n in
+  (* a file is one string: on an i386 at most Sys.max_string_length
+     (16 MB), where doubling an 8 MB file raised Invalid_argument (fetch
+     died at 8 MB on the Aspire One, round 7): grown up to that, then
+     no space *)
+  if needed > Sys.max_string_length then Fs.fail Fs.no_space;
   if needed > Bytes.length f.data then begin
-    let bigger = Bytes.make (Stdlib.max needed (2 * Bytes.length f.data)) '\000' in
+    let bigger = Bytes.make (Stdlib.min Sys.max_string_length
+                               (Stdlib.max needed (2 * Bytes.length f.data))) '\000' in
     Bytes.blit f.data 0 bigger 0 f.size;
     f.data <- bigger
   end;
