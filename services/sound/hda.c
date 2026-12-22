@@ -393,7 +393,11 @@ static void intel_extras(void)
   }
 }
 
-static int find_controller(int * bus, int * dev, int * fn)
+/* the [skip]th HD Audio controller (0: the first): the ASUS X501U's
+   first is its Radeon's, HDMI only (codec 1002:aa01), its Realtek ALC270
+   on the second (the FCH's, 00:14.2): soundd took the first and stopped
+   there (2026-12-22) */
+static int find_controller(int skip, int * bus, int * dev, int * fn)
 {
   int b, d, f;
   for (b = 0; b < 256; b++)
@@ -401,7 +405,7 @@ static int find_controller(int * bus, int * dev, int * fn)
       for (f = 0; f < 8; f++) {
         unsigned int id = pci_read32(b, d, f, 0);
         if ((id & 0xFFFF) == 0xFFFF || id == 0) { if (f == 0) break; continue; }
-        if ((pci_read32(b, d, f, 8) >> 16) == 0x0403) { *bus = b; *dev = d; *fn = f; return 0; }
+        if ((pci_read32(b, d, f, 8) >> 16) == 0x0403 && skip-- == 0) { *bus = b; *dev = d; *fn = f; return 0; }
         if (f == 0 && !((pci_read32(b, d, 0, 12) >> 16) & 0x80)) break;
       }
   return -1;
@@ -409,10 +413,12 @@ static int find_controller(int * bus, int * dev, int * fn)
 
 int hda_open(char * what, int len)
 {
-  int bus, dev, fn, i, iss;
+  int bus, dev, fn, i, iss, k;
   unsigned long long bar;
   unsigned int cmd, *bdl, states;
-  if (find_controller(&bus, &dev, &fn) < 0) return 0;
+  for (k = 0; ; k++) {                          /* each controller until one has an analog codec */
+  if (k > 0) mynos_log("soundd: %s: the next HD Audio controller\n", what);
+  if (find_controller(k, &bus, &dev, &fn) < 0) return k ? -1 : 0;
   pbus = bus; pdev = dev; pfn = fn;
   cmd = pci_read32(bus, dev, fn, 4);
   pci_write32(bus, dev, fn, 4, (cmd & 0xFFFF) | 0x6 | 0x400);   /* memory, bus master; INTx off */
@@ -437,7 +443,7 @@ int hda_open(char * what, int len)
   bar &= ~0xFULL;
   if (bar != (unsigned long)bar || !(r = mynos_mapPhysical((unsigned long)bar, 4))) {
     snprintf(what, (size_t)len, "HD Audio at %02x:%02x.%x: its registers not mapped", bus, dev, fn);
-    return -1;
+    continue;
   }
   w32(0x08, r32(0x08) & ~1u);                   /* reset: CRST 0, then 1 */
   for (i = 0; i < 100 && (r32(0x08) & 1); i++) mynos_sleep(1000);
@@ -453,9 +459,8 @@ int hda_open(char * what, int len)
       cad = i;
       if (!setup_codec(what, len)) cad = -1;
     }
-  if (cad < 0) {
-    snprintf(what, (size_t)len, "HD Audio at %02x:%02x.%x: no analog codec with an output (codecs %04x)", bus, dev, fn, states);
-    return -1;
+  if (cad >= 0) break;
+  snprintf(what, (size_t)len, "HD Audio at %02x:%02x.%x: no analog codec with an output (codecs %04x)", bus, dev, fn, states);
   }
   /* the stream: our buffers and their list (128-byte aligned: a page's
      end), the descriptor reset, then set up and run */

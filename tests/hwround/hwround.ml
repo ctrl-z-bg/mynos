@@ -364,7 +364,11 @@ let video_whole () =
       read from;
       List.filter (fun l -> contains l "mediad: video ")
         (String.split_on_char '\n' (Buffer.contents b)) in
-    let ended () = List.exists (fun l -> contains l "pictures shown") (mediad_lines ()) in
+    (* its own end: "(ended)"; the 12-s video's line, "(closed)", comes
+       once mediad has closed that session, after this step started (the
+       ASUS X501U's, 2026-12-22: taken for this one's) *)
+    let ended () =
+      List.exists (fun l -> contains l "pictures shown" && contains l "(ended)") (mediad_lines ()) in
     let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
     let t0 = Mynos.uptime () in
     while not (ended ()) && Mynos.uptime () -. t0 < 80. do Mynos.sleep 1. done;
