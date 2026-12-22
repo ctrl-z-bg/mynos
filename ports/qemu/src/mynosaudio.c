@@ -43,13 +43,21 @@ static size_t my_free(HWVoiceOut *hw)
 static size_t my_write(HWVoiceOut *hw, void *buf, size_t len)
 {
     MynosVoiceOut *v = (MynosVoiceOut *)hw;
+    unsigned int n;
+    bool empty;
 
     if (!v->open) {
         return audio_rate_get_bytes(&v->rate, &hw->info, len);
     }
-    return (size_t)mynos_sound_ring_write(&v->ring, buf,
-                                          len / hw->info.bytes_per_frame) *
-           hw->info.bytes_per_frame;
+    /* soundd rests its card after a while of silence, and frames put in a
+       ring do not wake it: only a call does (sound/1's pause, off, with
+       frames there). An empty ring, so: written, then the call */
+    empty = mynos_sound_ring_held(&v->ring) == 0;
+    n = mynos_sound_ring_write(&v->ring, buf, len / hw->info.bytes_per_frame);
+    if (empty && n > 0) {
+        mynos_sound_ring_pause(&v->ring, 0);
+    }
+    return (size_t)n * hw->info.bytes_per_frame;
 }
 
 static int my_init_out(HWVoiceOut *hw, struct audsettings *as)
