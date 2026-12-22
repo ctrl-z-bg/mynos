@@ -29,7 +29,12 @@ it. `gui sizes` lists the usual sizes this machine holds. A width is a
 multiple of 8, from 800 x 600 up to what the video
 memory holds (QEMU's standard VGA has 16 MB: 1920 x 1080 fits; displayd
 tells its memory in the log). A size it cannot show is refused, and the
-session starts at 1024 x 768. Windows keep their sizes; the resizable
+session starts at 1024 x 768. On a Raspberry Pi, or a PC whose firmware
+gives its screen, the session starts at the screen's own size when none
+is kept, and a size kept larger than the screen gives way to it; if the
+firmware drives the screen at another mode than its own (a small panel
+given a TV mode: a squashed picture), `displayinfo` says so and
+`displayinfo mode` sets the screen's own from the next start. Windows keep their sizes; the resizable
 ones grow when maximized. The font stays 8 x 16 pixels, so a bigger
 screen shows more, not bigger.
 

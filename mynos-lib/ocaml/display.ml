@@ -73,6 +73,7 @@ type _ request =
   | How : int -> (string * string * string) list request
   | How_all : int -> ((int * string) * (string * string * string) list) list request
   | Backend : ((string * string list) * string list) request
+  | Output : ((int * int) * (string * (int * int) * int)) request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -115,6 +116,7 @@ let how_item = Wire.(triple (field "what" string) (field "how" string) (field "w
 let how_r = Wire.list how_item
 let how_all_r = Wire.(list (pair (pair window_f (field "title" string)) (field "items" (list how_item))))
 let backend_r = Wire.(pair (pair (field "name" string) (field "can" (list string))) (field "switches" (list string)))
+let output_r = Wire.(pair (field "driven" size_codec) (triple (field "name" string) (field "own" size_codec) (field "hz" int)))
 let layer_kernel_args = Wire.(pair (pair layer_f (field "axis" int)) (field "weights" (list int)))
 let kf_start = Wire.(pair (triple (field "x" int) (field "y" int) (field "opacity" int)) (field "flags" int))
 let kf_segment =
@@ -359,7 +361,10 @@ module Protocol = struct
         viewer_f how_all_r;
       request ~safe:true 51 "backend"
         "The display's backend: its name, what it does in hardware, and the switches in /home/user that change it."
-        Wire.unit backend_r ]
+        Wire.unit backend_r;
+      request ~safe:true 52 "output"
+        "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, perhaps distorted, picture."
+        Wire.unit output_r ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -419,6 +424,7 @@ module Protocol = struct
     | How i -> case 49; Wire.write w window_f i
     | How_all v -> case 50; Wire.write w viewer_f v
     | Backend -> case 51
+    | Output -> case 52
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -476,6 +482,7 @@ module Protocol = struct
     | 49 -> Request (How (Wire.read r window_f))
     | 50 -> Request (How_all (Wire.read r viewer_f))
     | 51 -> Request Backend
+    | 52 -> Request Output
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -531,6 +538,7 @@ module Protocol = struct
     | How _ -> how_r
     | How_all _ -> how_all_r
     | Backend -> backend_r
+    | Output -> output_r
 end
 
 module I = Ipc.Make (Protocol)
@@ -830,4 +838,12 @@ let backend ?display () =
   let d = match display with Some d -> d | None -> connect () in
   let (name, can), switches = call d Backend in
   name, can, switches
+
+type output = { driven : (int * int) option; name : string; own : (int * int) option; hz : int }
+
+let output ?display () =
+  let d = match display with Some d -> d | None -> connect () in
+  let known (w, h) = if w > 0 && h > 0 then Some (w, h) else None in
+  let driven, (name, own, hz) = call d Output in
+  { driven = known driven; name; own = known own; hz }
 let own_pointer v = snd (call v.vdisplay (Own_pointer v.vid))

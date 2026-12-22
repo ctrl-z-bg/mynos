@@ -2,7 +2,10 @@
 
      gui           start it, with a welcome window; back to the text
                    console when it ends (the MyNOS menu's Exit); at the
-                   size chosen last (/home/user/.display), or 1024x768
+                   size chosen last (/home/user/.display), or the
+                   screen's own (1024x768 where it is not known); a size
+                   chosen larger than the screen gives way to the
+                   screen's (mynos-1fj6)
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
@@ -15,12 +18,21 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: [ "stop" ] -> Display.call (Display.connect ()) Display.Stop
   | _ :: [ "sizes" ] ->
-    let saved = try String.trim (In_channel.with_open_bin "/home/user/.display" In_channel.input_all)
-      with Sys_error _ -> "1024x768" in
+    let d = Display.connect () in
+    let sizes = Display.call d Display.Sizes in
+    (* where gui starts: the size kept, if it fits the screen; else the
+       screen's own if it is one of them; else 1024x768 *)
+    let driven = try (Display.output ~display:d ()).Display.driven with _ -> None in
+    let kept = try Scanf.sscanf_opt (String.trim (In_channel.with_open_bin "/home/user/.display" In_channel.input_all))
+                     "%dx%d%!" (fun w h -> (w, h)) with Sys_error _ -> None in
+    let starts = match kept, driven with
+      | Some (w, h), Some (ow, oh) when w > ow || h > oh -> if List.mem (ow, oh) sizes then (ow, oh) else (1024, 768)
+      | Some s, _ -> s
+      | None, Some s when List.mem s sizes -> s
+      | None, _ -> (1024, 768) in
     List.iter (fun (w, h) ->
-        let s = Printf.sprintf "%dx%d" w h in
-        Printf.printf "%-10s%s\n" s (if s = saved then "  (gui starts so)" else ""))
-      (Display.call (Display.connect ()) Display.Sizes);
+        Printf.printf "%-10s%s\n" (Printf.sprintf "%dx%d" w h) (if (w, h) = starts then "  (gui starts so)" else ""))
+      sizes;
     print_endline "gui WxH starts at that size and keeps it; other sizes fit too \
                    (a width multiple of 8, from 800x600)"
   | _ :: [ "check" ] ->
@@ -53,13 +65,27 @@ let () =
        prerr_endline "gui: no display service (displayd: QEMU's standard VGA is needed)";
        exit 1
      | d ->
+       (* (a size saved larger than the screen as driven: shrunk by the
+          display, perhaps distorted; the screen's own size instead,
+          this time: mynos-1fj6) *)
+       let size = match size, args with
+         | Some (w, h), [] ->
+           (match (try (Display.output ~display:d ()).Display.driven with _ -> None) with
+            | Some (ow, oh) when w > ow || h > oh ->
+              Printf.eprintf "gui: %dx%d (the size chosen) is larger than the screen, %dx%d: %s\n%!" w h ow oh
+                (if ow >= 800 && oh >= 600 then "the screen's size this time"
+                 else "1024x768 this time (a session needs 800x600)");
+              None
+            | _ -> size)
+         | _ -> size in
        (match size with
-        | None | Some (1024, 768) -> start d
+        | None -> start d
+        | Some (1024, 768) when (try (Display.output ~display:d ()).Display.driven = None with _ -> true) -> start d
         | Some (w, h) ->
           (match Display.call d (Display.Start_at (w, h)) with
            | () -> ()
            | exception Ipc.Remote_error (_, m) ->
-             Printf.eprintf "gui: %dx%d: %s; 1024x768\n%!" w h m;
+             Printf.eprintf "gui: %dx%d: %s; the screen's own size, or 1024x768\n%!" w h m;
              start d));
        if keep then
          (try Out_channel.with_open_bin saved (fun oc ->

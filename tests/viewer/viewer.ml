@@ -323,6 +323,19 @@ let () =
             (g = 2000 && q = 100 && bl = 200 * 100 - 2100 && look 0xFFFF00 = 0 && look 0x00FFFF = 0);
           Display.layer_drop p;
           Display.layer_show l 0 ~ox:0 ~oy:60 ();
+          (* a place and an offset valid only together (the frame's
+             end), whatever their order: 70 rows from 30 in 120; the
+             place alone, from 60, is not (mynos-b9xa.9) *)
+          check "present: a layer's place and offset checked as the frame leaves them"
+            (match Display.present lw [ Display.Place_layer (l, 100, 20, 50, 70); Display.Show_layer (l, 0, 0, 30, None) ] with
+             | () -> true
+             | exception _ -> false);
+          check "present: a layer's offset out of its buffer, as the frame leaves it, refused"
+            (match Display.present lw [ Display.Show_layer (l, 0, 0, 60, None) ] with
+             | () -> false
+             | exception Ipc.Remote_error _ -> true
+             | exception _ -> false);
+          Display.present lw [ Display.Show_layer (l, 0, 0, 60, None); Display.Place_layer (l, 100, 20, 50, 40) ];
           Display.show lw 1 ~x:0 ~y:0 ~w:200 ~h:100);
        (* (mynos-glat) a big layer made and dropped three times: its
           memory given back each time, made again *)
@@ -335,6 +348,16 @@ let () =
           each said how it is shown (and why, where displayd composes) *)
        (let name, _, _ = Display.backend ~display:d () in
         check (Printf.sprintf "backend: named (%s)" name) (name <> ""));
+       (* output (mynos-1fj6): answered; a mode said is a size, the
+          screen's own with its refresh *)
+       (match Display.output ~display:d () with
+        | o ->
+          let ok = function None -> true | Some (w, h) -> w > 0 && h > 0 in
+          check (Printf.sprintf "output: answered (driven %s, own %s at %d Hz)"
+                   (match o.Display.driven with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?")
+                   (match o.own with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?") o.hz)
+            (ok o.driven && ok o.own && (o.own = None || o.hz >= 0))
+        | exception e -> check ("output: answered: " ^ Printexc.to_string e) false);
        (match Display.how lw with
         | (h : Display.how) :: ls ->
           check "how: the window first, how it is shown" (h.what = "window" && h.how <> "");

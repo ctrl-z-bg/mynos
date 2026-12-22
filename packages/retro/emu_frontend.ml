@@ -169,6 +169,29 @@ module Make (M : MACHINE) = struct
       with e ->
         Printf.eprintf "%s: %s: not a .pok (%s)\n%!" M.program f (Printexc.to_string e); [||]
 
+  (* ---- the manual: NAME-manual.pdf or NAME.pdf beside the game (the
+     owner's, 2026-12-22: zeta's Knossos has one), opened by the pdf
+     package from the Machine menu ---- *)
+
+  let manual_of game =
+    let base = Filename.remove_extension game in
+    List.find_opt Sys.file_exists [ base ^ "-manual.pdf"; base ^ ".pdf"; base ^ "-manual.PDF"; base ^ ".PDF" ]
+
+  (* the pdf package's program and the arguments before a file's, if it is
+     installed: its native code (pkg optimize), its bytecode, or a native
+     package's script "#!!PROGRAM ARGS" (as the Files window finds a
+     package's, gui/kinds.ml) *)
+  let pdf_reader () =
+    match List.find_opt Sys.file_exists [ "/usr/local/bin/pdf.opt"; "/usr/local/bin/pdf.byte" ] with
+    | Some p -> Some (p, [])
+    | None ->
+      match In_channel.with_open_bin "/usr/local/bin/pdf" In_channel.input_line with
+      | Some l when String.length l > 3 && String.sub l 0 3 = "#!!" ->
+        (match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim (String.sub l 3 (String.length l - 3)))) with
+         | program :: args when Sys.file_exists program -> Some (program, args)
+         | _ -> None)
+      | _ | exception Sys_error _ -> None
+
   (* ---- the emulator: the machine, its service, its breakpoints ---- *)
 
   type st = {
@@ -186,6 +209,7 @@ module Make (M : MACHINE) = struct
     mutable last_stop : Emu_proto.stop;
     mutable held : M.key list;          (* emu/1's hold *)
     mutable cheats : cheat array;
+    mutable manual : string option;     (* the game's manual, beside it *)
   }
 
   (* the cheats on, poked (after each frame); a bank's poke above 0xBFFF
@@ -374,7 +398,7 @@ module Make (M : MACHINE) = struct
       | Load f ->
         let what = M.load st.m f in
         st.loaded <- what;
-        st.cheats <- read_pok f;
+        st.cheats <- read_pok f; st.manual <- manual_of f;
         Tracer.mark (Printf.sprintf "%s: loaded %s" (Emu_service.name st.svc) what);
         ok what
       | Save_state f -> M.save_state st.m f; ok ()
@@ -434,10 +458,10 @@ module Make (M : MACHINE) = struct
                paused = false; loaded = ""; fps = 0.;
                breaks = []; next_id = 1; exec_map = Bytes.make 0x10000 '\000';
                watch_map = Bytes.make 0x10000 '\000'; waiters = []; key_waiters = [];
-               last_stop = Emu_proto.Running; held = []; cheats = [||] } in
+               last_stop = Emu_proto.Running; held = []; cheats = [||]; manual = None } in
     (match file with
      | Some f ->
-       (try let f = resolve f in st.loaded <- M.load m f; st.cheats <- read_pok f
+       (try let f = resolve f in st.loaded <- M.load m f; st.cheats <- read_pok f; st.manual <- manual_of f
         with Failure e | Sys_error e -> Printf.eprintf "%s: %s\n" M.program e; exit 1);
        Tracer.mark (Printf.sprintf "%s: loaded %s" (Emu_service.name st.svc) st.loaded)
      | None -> ());
@@ -684,7 +708,7 @@ module Make (M : MACHINE) = struct
     let open_file path = noticing @@ fun () ->
       match M.load st.m path with
       | what ->
-        st.loaded <- what; st.cheats <- read_pok path;
+        st.loaded <- what; st.cheats <- read_pok path; st.manual <- manual_of path;
         last_file := Filename.remove_extension (Filename.basename path);
         start := Mynos.uptime (); done_frames := 0; say ("loaded: " ^ what)
       | exception (Failure m | Sys_error m) -> say ("not loaded: " ^ m) in
@@ -874,17 +898,25 @@ module Make (M : MACHINE) = struct
                       (if Array.length st.cheats > 0 then "F2 pokes, " else "")) 0xB0BEC5);
          (* the bar, last: its menus over the rest *)
          let media_items = media () in
+         (* (the Machine menu's entries and what each does: the game's
+            manual's only when it has one) *)
+         let machine_items =
+           [ (if st.paused then "Resume           PgUp" else "Pause            PgUp"), do_pause;
+             (if !muted || !too_slow then "Sound on         PgDn" else "Sound off        PgDn"), do_sound;
+             "Pokes...         F2", (fun () -> menu := Some 0; audio ()) ]
+           @ (match st.manual with
+               | Some m ->
+                 [ "Manual...", (fun () ->
+                       match pdf_reader () with
+                       | Some (p, args) -> Gui.spawn ~args:(args @ [ m ]) p; say ("the manual: " ^ Filename.basename m)
+                       | None -> say "the manual needs the PDF reader: pkg install pdf") ]
+               | None -> [])
+           @ [ "-", ignore; "Quit             Esc", (fun () -> raise Gui.Quit) ] in
          (match Gui.menu_bar ui 1
-                  [ "Machine",
-                    [ (if st.paused then "Resume           PgUp" else "Pause            PgUp");
-                      (if !muted || !too_slow then "Sound on         PgDn" else "Sound off        PgDn");
-                      "Pokes...         F2"; "-"; "Quit             Esc" ];
+                  [ "Machine", List.map fst machine_items;
                     "Media", List.map fst media_items;
                     "Video", Retro_video.menu video ] with
-          | Some (0, 0) -> do_pause ()
-          | Some (0, 1) -> do_sound ()
-          | Some (0, 2) -> menu := Some 0; audio ()
-          | Some (0, 4) -> raise Gui.Quit
+          | Some (0, i) -> (snd (List.nth machine_items i)) ()
           | Some (1, i) -> (snd (List.nth media_items i)) ()
           | Some (2, i) ->
             (match Retro_video.chosen ~program:M.program video i with

@@ -14,7 +14,7 @@ tiles greek = txt "knossos/font.txt" palette {'K': white}
 # the HUD's icons, 16 x 16, cut from the game's own pictures (the labrys,
 # Theseus's helmet; the spool drawn: knossos/art/icons.py): the axes, the
 # thread, the lives
-tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16
+tiles icons = txt "knossos/icons.txt" names "axe spool head" palette {'Y': light_yellow, 'R': light_red, 'C': cyan} block 16 at 172   # (pinned: placed after plan_a's 184-187 it landed at 188, under the scrolls' 184-231, loaded after it: the HUD's icons were a scroll's tiles)
 # the four scrolls' pictures (knossos/art/scrolls.py: block high, strike
 # low, block low, strike high; 12 tiles each), past the font's (128-171)
 # and the icons' (172-183); the duel's vase after them (232-243)
@@ -148,14 +148,15 @@ var at_wall: bool = false                   # against the fresco or a sign (its 
 var has_idol: bool = false                  # Hermes's idol found (in its jar)
 var has_crown: bool = false                 # Ariadne's crown found: it shines, the dark rooms' light two steps wider (the owner's)
 # the dark (the owner's, 2026-12-17): a room deep in the labyrinth lit only
-# about Theseus's middle, a disc of lr cells (the room drawn as ever; its
-# cells outside the disc black on black; a ring one cell wide about it a
+# about Theseus's middle, an ellipse of size lr (3 to 8: light's .lt, 9 x
+# 7 cells to 17 x 13; the room drawn as ever; its cells outside it black
+# on black; a ring one cell wide about it a
 # chequer drawn over: zi_rect's redraws chequered again after), the
 # deeper the smaller (3 at the Minotaur's door); none in the first rooms,
 # nor with Ariadne's crown, nor in the escape (the roof coming apart lets
 # the light in); the screen's corners (the HUD's, the scrolls', the
 # message's) never: the room's only
-var lr: u8 = 0                              # the disc's radius, cells (0: all lit)
+var lr: u8 = 0                              # the light's size, 3 to 8 (0: all lit)
 var lcx: u8 = 255                           # the light's middle, its cell (255: none yet)
 var lcy: u8 = 0
 var lnx: u8 = 0                             # (its new middle: after lcx, lcy)
@@ -853,8 +854,23 @@ proc reveal_at(n: u8) -> bool bank 0:
 
 # its first n (shown again, a room drawn)
 proc reveal(n: u8) bank 0:
-    for i in 0 .. n:
-        if not reveal_at(i): return
+    # (each of the first n, till one past the last. In assembly: bank 0 full)
+    asm:
+        ld a,{n}
+        or a
+        ret z
+        ld b,a
+        ld c,0
+        .l:
+        ld a,c
+        ld (a_reveal_at_n),a
+        push bc
+        call p_reveal_at
+        pop bc
+        or a
+        ret z
+        inc c
+        djnz .l
 
 
 # a letter more each step; then its while; then gone
@@ -1307,12 +1323,13 @@ proc new_game() bank 0:
     labyrinth()
     spool = dist[ENTRANCE] + 1 + ROAM
 
-# room r's light: its disc's radius; the room drawn in its colours
+# room r's light: its size; the room drawn in its colours
 # (zi_attr: black for a dark one); the light's tables (light)
-var esc_dark: bool = false                  # the escape's rooms dark too (the Escape Trial's D: the owner's, to see what it adds; Knossos: lit)
+# (the escape's rooms dark as on the way in: the owner's, 2026-12-21, tried
+# in the Escape Trial first)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and (not escaping or esc_dark) and r != OUTSIDE:   # (Hecate's torch, magical: every room lit, the owner's)
+    if not has_torch and r != OUTSIDE:      # (Hecate's torch, magical: every room lit, the owner's)
         let de: u8 = dist[ENTRANCE]
         # (the owner's: the dark coming in gradually: the first dark rooms
         # 8 across, near the lair 3; it was 6 at once after the lit ones;
@@ -1347,30 +1364,53 @@ proc light(k: u8) bank 0:
         ld a,{k}
         or a
         jr nz,.post
-        ; the room's: each row's half widths, the disc's (.lh) and the
-        ; reach's (.lh + 10): a row dy from the middle, its cells within
+        ; the room's: each row's half widths, the light's (.lh, its size's
+        ; row of .lt) and the reach's (.lh + 10: the light one cell wider
+        ; all round, the red fringe never lost: a row's the one nearer the
+        ; middle's, one more): a row dy from the middle, its cells within
         ; w - 1 of the middle's column (0: none)
         ld a,({&lr})
-        inc a
-        ld (.rr),a
-        ld hl,.lh
-        ld c,0
-        .s1:
-        ld a,({&lr})
-        call .cnt
-        ld (hl),a
-        push hl
-        ld de,10
+        sub 3
+        cp 6
+        jr c,.t0
+        ld a,5
+        .t0:
+        ld e,a
+        add a,a
+        add a,a
+        add a,a
+        sub e
+        ld e,a
+        ld d,0
+        ld hl,.lt
         add hl,de
-        ld a,(.rr)
-        call .cnt
-        ld (hl),a
-        pop hl
+        ld de,.lh
+        ld bc,7
+        ldir
+        xor a
+        ld (de),a
+        inc de
+        ld (de),a
+        inc de
+        ld (de),a
+        inc de                  ; (DE: the reach's)
+        ld hl,.lh
+        ld a,(hl)
+        inc a
+        ld (.rr),a              ; (R: its widest, the middle row's)
+        ld (de),a
+        inc de
+        ld b,9
+        .s1:
+        ld a,(hl)
         inc hl
-        inc c
-        ld a,c
-        cp 10
-        jr c,.s1
+        or a
+        jr z,.s2
+        inc a
+        .s2:
+        ld (de),a
+        inc de
+        djnz .s1
         jp .out
         ; his middle: its cell (slot 4's drawn rectangle)
         .post:
@@ -1550,37 +1590,6 @@ proc light(k: u8) bank 0:
         .end:
         pop ix
         jp .out
-        ; A = a radius, C = a row's dy: A, its cells k with k² + dy² ≤ r²
-        ; (BC, HL kept)
-        .cnt:
-        push hl
-        push bc
-        ld hl,.sq
-        call .ix
-        ld b,(hl)
-        ld a,c
-        ld hl,.sq
-        call .ix
-        ld a,b
-        sub (hl)
-        ld c,0
-        jr c,.cz
-        ld b,a
-        ld hl,.sq
-        .cl:
-        ld a,b
-        cp (hl)
-        jr c,.cz
-        inc c
-        inc hl
-        ld a,c
-        cp 10
-        jr c,.cl
-        .cz:
-        ld a,c
-        pop bc
-        pop hl
-        ret
         .ix:
         add a,l
         ld l,a
@@ -1595,10 +1604,22 @@ proc light(k: u8) bank 0:
         db 11,21, 11,21, 0,32, 3,29, 3,29, 3,32, 3,32, 3,32, 3,32
         db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
         db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
-        .sq:
-        db 0, 1, 4, 9, 16, 25, 36, 49, 64, 81
+        ; the light's sizes (lr 3 to 8): its rows' half widths w, from the
+        ; middle row down (an ellipse 9 wide for 7 high: the room seen from
+        ; above at an angle, the owner's, 2026-12-21: wider than tall, the
+        ; width the measure, the height following it, 9 x 7 the smallest,
+        ; 17 x 13 the largest, its red fringe still in the room; each step
+        ; two more columns or rows): 9 x 7, 11 x 9, 13 x 9, 13 x 11,
+        ; 15 x 11, 17 x 13
+        .lt:
+        db 5,5,4,3,0,0,0
+        db 6,6,5,4,2,0,0
+        db 7,6,6,5,4,0,0
+        db 7,7,7,6,5,3,0
+        db 8,8,8,7,6,5,0
+        db 9,9,9,8,7,6,4
         .rr:
-        db 0                    ; R, the reach's radius: lr + 1
+        db 0                    ; R, the reach's widest: the box about the middles
         .yy:
         db 0
         .ye:

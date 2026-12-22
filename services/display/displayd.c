@@ -693,6 +693,7 @@ struct window {
   unsigned int * buf[2];
   unsigned long buf_phys[2];
   int buf_blk[2], nbuf, bufp, buf_shown;
+  int shows_n, shown_y0, shown_y1;      /* (its shows, the rows changed at the last: buf_clean) */
   /* the shown buffer the controller's element itself (no copy: celem),
      and a show's answer held until the controller shows it (show_ch, the
      commit show_seq; at the latest at show_until) */
@@ -1970,6 +1971,18 @@ static void lift_sync(void)
     if (eb_ready(w) < 0) break;
     cand[n++] = w;
   }
+  /* the windows leaving their planes drawn on the screen first, while
+     their planes still cover them: set down after the planes changed, the
+     screen showed what was under them meanwhile (the TravelMate's Welcome
+     window, junk at each focus change, the hardware round of 2026-12-22) */
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    int stays = 0;
+    if (!w->used || !w->shown) continue;
+    for (k = 0; k < n; k++) if (cand[k] == w) stays = 1;
+    if (w->lifted && !stays) { w->lifted = 0; compose_window(w); }
+    if (w->clifted && w != f) { w->clifted = 0; compose_window(w); }
+  }
   {                                      /* (the list bottom to top: the whole windows, then the content's parts) */
     struct vl_window all[8];
     for (k = 0; k < n; k++) {
@@ -2579,6 +2592,28 @@ static void dcache_clean(const void * p, size_t n)
 #else
   (void)p; (void)n;
 #endif
+}
+
+/* a window's buffer k shown, rows y to y + h changed: written back from
+   the caches, those rows and the last show's (two buffers: the one shown
+   now missed the last change too), all of it at a buffer's first shows.
+   All of it each time, 2.3 MB of Ariadne's on the Pi 400 at each of its
+   scroll frames (its scrollbar's rows shown with its band): the present
+   then reached the list late, mynos-b9xa.9, 2026-12-21 */
+static void buf_clean(struct window * w, int k, int y, int h)
+{
+  int y0 = y, y1 = y + h;
+  if (y0 < 0) y0 = 0;
+  if (y1 > w->h || h <= 0) { if (h <= 0) y0 = 0; y1 = w->h; }
+  if (w->shows_n < w->nbuf) { y0 = 0; y1 = w->h; }
+  else {
+    if (w->shown_y0 < y0) y0 = w->shown_y0;
+    if (w->shown_y1 > y1) y1 = w->shown_y1;
+  }
+  w->shows_n++;
+  if (h <= 0) { w->shown_y0 = 0; w->shown_y1 = w->h; }   /* (none said: all of it) */
+  else { w->shown_y0 = y < 0 ? 0 : y; w->shown_y1 = y + h > w->h ? w->h : y + h; }
+  if (y0 < y1) dcache_clean(w->buf[k] + (size_t)y0 * w->bufp, (size_t)(y1 - y0) * w->bufp * 4);
 }
 
 /* a layer let go: a show's answer held given, its buffers back to the pool */
@@ -4093,6 +4128,92 @@ static void spawn_program(const char * path, const char * arg)
 static void * keys_thread(void * arg);
 
 /* a size the video memory holds, past the text-mode memory kept: 0 if so */
+/* ---- the screen's own mode and the one it is driven at (mynos-1fj6).
+   The owner's 1024x600 panel on the Pi 400 (2026-12-21) was driven by
+   the firmware in a TV mode, 720x576, and the session at 1200x768 shrunk
+   into it: squashed. The screen's EDID (its first detailed timing: its
+   own mode) asked of the firmware on a Pi 4 (displayd has the io
+   privilege, programs have not); a Pi 5's displayd drives HDMI from the
+   EDID itself (own_mode); a PC's firmware's mode is its panel's */
+static struct {
+  int asked, w, h, hz;                 /* 0 x 0: not known */
+  char name[14];
+} edid;
+
+static void edid_ask(void)
+{
+#ifdef __aarch64__
+  unsigned int b[40];
+  const unsigned char * e = (const unsigned char *)&b[7];
+  int i, k;
+  if (edid.asked) return;
+  edid.asked = 1;
+  if (!pifb || (mynos_piDevices() & (MYNOS_PI_PCIE | MYNOS_PI_RP1)) != MYNOS_PI_PCIE) return;
+  memset(b, 0, sizeof b);
+  b[0] = sizeof b;
+  b[2] = 0x00030020;                   /* GET_EDID_BLOCK */
+  b[3] = 136;
+  b[4] = 4;
+  b[5] = 0;                            /* block 0 */
+  if (mynos_piFirmware(b, sizeof b) != 0 || !(b[4] & 0x80000000u) || b[6] != 0 ||
+      b[7] != 0xFFFFFF00u || b[8] != 0x00FFFFFFu) {
+    mynos_log("displayd: the screen's EDID: the firmware has none\n");
+    return;
+  }
+  for (k = 0; k < 4; k++) {
+    const unsigned char * d = e + 54 + 18 * k;
+    unsigned int clk = (unsigned)(d[0] | d[1] << 8) * 10000u;    /* Hz */
+    if (clk && !edid.w) {              /* (the first: the screen's own mode) */
+      int hb = d[3] | (d[4] & 15) << 8, vb = d[6] | (d[7] & 15) << 8;
+      edid.w = d[2] | (d[4] >> 4) << 8;
+      edid.h = d[5] | (d[7] >> 4) << 8;
+      if (edid.w + hb > 0 && edid.h + vb > 0)
+        edid.hz = (int)(((double)clk / ((double)(edid.w + hb) * (edid.h + vb))) + 0.5);
+    } else if (!clk && d[3] == 0xFC) {                           /* its name */
+      for (i = 0; i < 13 && d[5 + i] != '\n' && d[5 + i]; i++) edid.name[i] = (char)d[5 + i];
+      while (i > 0 && edid.name[i - 1] == ' ') i--;
+      edid.name[i] = 0;
+    }
+  }
+  mynos_log("displayd: the screen's EDID: %s, its own mode %dx%d at %d Hz\n",
+            edid.name[0] ? edid.name : "no name", edid.w, edid.h, edid.hz);
+#endif
+}
+
+/* the mode the screen is driven at: 0, or -1 if not known */
+static int output_mode(int * w, int * h)
+{
+#ifdef __aarch64__
+  if (own_screen || pifb_late) {
+    if (!own_mode.clock) return -1;
+    *w = own_mode.w; *h = own_mode.h;
+    return 0;
+  }
+  if (pifb && hvs5_output(w, h) == 0) return 0;
+#endif
+  if (pifb && pifb_fixed) { *w = W; *h = H; return 0; }
+  return -1;
+}
+
+/* the screen's own mode: 0, or -1 if not known */
+static int screen_own(int * w, int * h, int * hz)
+{
+#ifdef __aarch64__
+  if (own_screen || pifb_late) {
+    if (!own_mode.clock) return -1;
+    *w = own_mode.w; *h = own_mode.h;
+    *hz = (int)((double)own_mode.clock /
+                ((double)(own_mode.w + own_mode.hfp + own_mode.hsync + own_mode.hbp) *
+                 (own_mode.h + own_mode.vfp + own_mode.vsync + own_mode.vbp)) + 0.5);
+    return 0;
+  }
+#endif
+  edid_ask();
+  if (!edid.w || !edid.h) return -1;
+  *w = edid.w; *h = edid.h; *hz = edid.hz;
+  return 0;
+}
+
 static const char * size_refused(int w, int h)
 {
   unsigned long rows;
@@ -5257,6 +5378,10 @@ static const wire_request_doc requests[] = {
   { 1, "backend", "U", "((name:S,can:L<S>),switches:L<S>)",
     "The display's backend: its name, what it does in hardware, and the switches in /home/user that "
     "change it." },
+  { 1, "output", "U", "(driven:(width:I,height:I),(name:S,own:(width:I,height:I),hz:I))",
+    "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
+    "in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, "
+    "perhaps distorted, picture." },
 };
 
 static void describe(int ch)
@@ -5447,27 +5572,39 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     BAR_CHANGED();
     break;
   }
-  case 7:                                          /* start */
+  case 7: {                                        /* start */
+    int ow, oh;
     END();
-    start_session(1024, 768);
+    /* (the screen's size as driven, where known and possible: not
+       shrunk or enlarged by the controller; mynos-1fj6) */
+    if (!active && output_mode(&ow, &oh) == 0 && !size_refused(ow, oh)) start_session(ow, oh);
+    else start_session(1024, 768);
     if (!active && keys_running) reply_error(ch, "the last session has not ended yet: the console has its keys");
     else if (!active && pifb_late) reply_error(ch, "no screen: the Pi's firmware has none (was the display off at boot?)");
     else reply_unit(ch);
     break;
+  }
   case 14: {                                       /* sizes */
     static const int usual[][2] = {
       { 800, 600 }, { 1024, 768 }, { 1152, 864 }, { 1280, 720 }, { 1280, 800 },
       { 1280, 960 }, { 1280, 1024 }, { 1360, 768 }, { 1440, 900 }, { 1600, 900 },
       { 1600, 1200 }, { 1680, 1050 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 },
       { 2560, 1600 }, { 3840, 2160 } };
-    int k, n = 0;
+    int k, n = 0, ow, oh, extra = 0;
     wire_writer o;
     END();
     for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
       if (!size_refused(usual[k][0], usual[k][1])) n++;
+    /* (the screen's as driven, if not one of them: mynos-1fj6) */
+    if (output_mode(&ow, &oh) == 0 && !size_refused(ow, oh)) {
+      extra = 1;
+      for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
+        if (usual[k][0] == ow && usual[k][1] == oh) extra = 0;
+    }
     wire_writer_init(&o);
     wire_reply_ok(&o);
-    wire_put_int(&o, n);
+    wire_put_int(&o, n + extra);
+    if (extra) { wire_put_int(&o, ow); wire_put_int(&o, oh); }
     for (k = 0; k < (int)(sizeof usual / sizeof usual[0]); k++)
       if (!size_refused(usual[k][0], usual[k][1])) {
         wire_put_int(&o, usual[k][0]);
@@ -6052,7 +6189,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       memset(w->buf[k], 0xFF, (size_t)bp * w->h * 4);
     }
-    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1;
+    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1; w->shows_n = 0;
     wire_writer_init(&o);
     wire_reply_ok(&o);
     wire_put_int(&o, 2);
@@ -6074,7 +6211,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
        buffer the program's) */
     w->pix = w->buf[k]; w->ps = w->bufp; w->buf_shown = k;
     if (w->copy) copy_free(w);
-    if (vl_has_shown() || w->clifted) dcache_clean(w->buf[k], (size_t)w->bufp * w->h * 4);
+    if (vl_has_shown() || w->clifted) buf_clean(w, k, y, dh);
     if (w->clifted && w->shown) {        /* (its content on a plane: that plane on this buffer, mynos-tpsh) */
       reply_unit(ch);
       video_sync();
@@ -6244,8 +6381,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         break;
       }
       if ((emode() || w->lifted) && w->eb && w->eb_sig) {
+        int was_elem = l->elem;
         video_sync();
-        if (op == 41 && l->elem && l->n == 1) reply_unit(ch);   /* (one buffer: nothing to wait for, nothing to draw) */
+        if (op == 42 && was_elem && l->elem) ;  /* (an element moved: the controller's, nothing drawn) */
+        else if (op == 41 && l->elem && l->n == 1) reply_unit(ch);   /* (one buffer: nothing to wait for, nothing to draw) */
         else if (op == 41 && l->elem) {  /* (the answer once the controller shows it) */
           unsigned int asked;
           vl_shown(&asked);
@@ -6287,30 +6426,54 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->show_ch >= 0) { reply_error(ch, "present: the one before not answered yet"); return; }
     if (sk >= 0 && sk >= w->nbuf) { reply_error(ch, "present: no such buffer of the window"); return; }
     if (sk >= 0 && (sw <= 0 || sh <= 0)) { sx = 0; sy = 0; sw = w->w; sh = w->h; }
-    /* (all checked first: nothing applied if one is wrong) */
-    for (i = 0; i < n; i++) {
-      struct dlayer * l = NULL;
-      for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
-      if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
-      if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
-      if (e[i].kind == 0) {
-        if (e[i].k < 0 || e[i].k >= l->n) { reply_error(ch, "present: no such buffer of a layer"); return; }
-        if (e[i].ox < 0 || e[i].oy < 0 || e[i].ox + LVW(l) > l->bw || e[i].oy + LVH(l) > l->bh) {
-          reply_error(ch, "present: a layer's offset out of its buffer"); return;
+    /* (all checked first: nothing applied if one is wrong. Each layer as
+       the frame leaves it: its offset and place together, whatever their
+       order; the states between are never shown. Checked one entry at a
+       time against the layer before the frame, a video's layer at the
+       edge of Ariadne's band, its offset and size changing in one frame,
+       was refused in either order, and Ariadne drew its frames one call
+       at a time: two scans each, mynos-b9xa.9, 2026-12-21) */
+    {
+      struct { struct dlayer * l; int w, h, ox, oy, moved; } st[PRESENT_MAX];
+      int ns = 0, q;
+      for (i = 0; i < n; i++) {
+        struct dlayer * l = NULL;
+        for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
+        if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
+        if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
+        if (e[i].kind == 0) {
+          if (e[i].k < 0 || e[i].k >= l->n) { reply_error(ch, "present: no such buffer of a layer"); return; }
+        } else if (e[i].kind == 1) {
+          if (e[i].w < 0 || e[i].h < 0) { reply_error(ch, "present: a layer's place of a negative size"); return; }
+        } else { reply_error(ch, "present: an entry neither show (0) nor place (1)"); return; }
+        e[i].l = l;
+        for (q = 0; q < ns && st[q].l != l; q++) ;
+        if (q == ns) { st[q].l = l; st[q].w = l->w; st[q].h = l->h; st[q].ox = l->ox; st[q].oy = l->oy; st[q].moved = 0; ns++; }
+        if (e[i].kind == 0) { st[q].ox = e[i].ox; st[q].oy = e[i].oy; st[q].moved = 1; }
+        else { st[q].w = e[i].w; st[q].h = e[i].h; }
+      }
+      for (q = 0; q < ns; q++) {
+        struct dlayer * l = st[q].l;
+        int vw = l->vw ? l->vw : st[q].w, vh = l->vh ? l->vh : st[q].h;
+        if (st[q].ox < 0 || st[q].oy < 0 || st[q].ox + vw > l->bw || st[q].oy + vh > l->bh) {
+          reply_error(ch, st[q].moved ? "present: a layer's offset out of its buffer (as the frame leaves it)"
+                                      : "present: a layer's place larger than its buffer from its offset");
+          return;
         }
-      } else if (e[i].kind == 1) {
-        if (e[i].w < 0 || e[i].h < 0 || (!l->vw && l->ox + e[i].w > l->bw) || (!l->vh && l->oy + e[i].h > l->bh)) {
-          reply_error(ch, "present: a layer's place larger than its buffer from its offset"); return;
-        }
-      } else { reply_error(ch, "present: an entry neither show (0) nor place (1)"); return; }
-      e[i].l = l;
+      }
     }
     /* applied: each layer's state; the window's buffer; the rectangle
        they touched (the window's coordinates), where it was and is */
     for (i = 0; i < n; i++) {
       struct dlayer * l = e[i].l;
       int a0, b0, a1, b1, had = l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1);
-      int soft = e[i].kind == 1 || !l->elem;     /* (a place, or no element: displayd draws it) */
+      /* (no element: displayd draws it; an element placed is the
+         controller's to move: nothing drawn, unless it is no element
+         after the list (below). Every place was drawn, and each frame
+         of Ariadne's band moving its video's layer cost a draw, its wait
+         for the list shown and a list more: its present answered two
+         scans late, mynos-b9xa.9, 2026-12-21) */
+      int soft = !l->elem;
       if (had) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
       if (e[i].kind == 1) { l->x = e[i].x; l->y = e[i].y; l->w = e[i].w; l->h = e[i].h; }
       else {
@@ -6332,7 +6495,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (sk >= 0) {                       /* (the window's own: read where it is from now on) */
       w->pix = w->buf[sk]; w->ps = w->bufp; w->buf_shown = sk;
       if (w->copy) copy_free(w);
-      if (vl_has_shown() || w->clifted) dcache_clean(w->buf[sk], (size_t)w->bufp * w->h * 4);
+      if (vl_has_shown() || w->clifted) buf_clean(w, sk, sy, sh);
       if (!w->shown) {
         first = 1;
         w->shown = 1;
@@ -6350,6 +6513,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     kz = ZK(w);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();                      /* (one list, all of it) */
+      for (i = 0; i < n; i++)            /* (a layer no element now: drawn where it is) */
+        if (!e[i].l->elem && e[i].l->shown >= 0) {
+          int a0, b0, a1, b1;
+          if (layer_clip(e[i].l, w, &a0, &b0, &a1, &b1)) SGROW(a0, b0, a1, b1);
+        }
       if (shows_stalled) {               /* (shown again: no longer stalled?) */
         unsigned int asked, now = vl_shown(&asked);
         if (now == asked) shows_stalled = 0;
@@ -6533,6 +6701,20 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     send_reply(ch, &o);
     break;
   }
+  case 52: {                                       /* output (mynos-1fj6) */
+    int dw = 0, dh = 0, ow = 0, oh = 0, hz = 0;
+    wire_writer o;
+    END();
+    if (output_mode(&dw, &dh) < 0) dw = dh = 0;
+    if (screen_own(&ow, &oh, &hz) < 0) ow = oh = hz = 0;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, dw); wire_put_int(&o, dh);
+    wire_put_cstring(&o, edid.name);
+    wire_put_int(&o, ow); wire_put_int(&o, oh); wire_put_int(&o, hz);
+    send_reply(ch, &o);
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -6593,6 +6775,12 @@ int main(void)
     return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
   nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
+  if (pifb) {                   /* (the screen's own mode, said if it is driven at another: mynos-1fj6) */
+    int dw, dh, ow, oh, hz;
+    if (output_mode(&dw, &dh) == 0 && screen_own(&ow, &oh, &hz) == 0 && (dw != ow || dh != oh))
+      mynos_log("displayd: the screen is driven at %dx%d, its own mode is %dx%d at %d Hz: its picture "
+                "scaled by it (displayinfo mode: its own from the next start)\n", dw, dh, ow, oh, hz);
+  }
   back = malloc(W * H * 4);
   if (!back) {
     mynos_log("displayd: no memory\n");

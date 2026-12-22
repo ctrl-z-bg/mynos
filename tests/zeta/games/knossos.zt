@@ -76,12 +76,14 @@
 # Into his chamber from room 36 (its west door, the chamber's only one):
 # the chamber's card, "READY FOR THE FIGHT, OR NOT?"; the stick let go,
 # then pushed: not yet (the owner's), back in room 36 a step from the door.
-# frames: 520
+# (the keys a few frames longer than needed: the dark rooms' light, wider
+# since 2026-12-21, makes each step a little slower)
+# frames: 540
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:36
-# input: 60:SPACE 66: 290:UP 344: 348:LEFT 448: 480:RIGHT 486:
+# input: 60:SPACE 66: 290:UP 350: 354:LEFT 460: 492:RIGHT 498:
 # expect scene: Chamber
 # expect peek: g_room 36
 # expect peek: f_Hero_wx 32
@@ -1147,6 +1149,18 @@ cheat "The escape's clock stopped": left = 255
 cheat "Theseus swifter": swift = 5
 cheat "Straight to the escape (at the title)": start_escape = 1
 cheat "Start in room ... (at the title)": start_room = ask
+# the duel's and the escape's settings, as the trials set them (the
+# owner's, 2026-12-21): what the labyrinth would have given, held from the
+# start (chamber_in reads the scrolls, the kind and the axes; the escape's
+# start the idol)
+cheat "The duel: all four scrolls": scrolls_got = 15, wisdom = 4
+cheat "The duel: scrolls ... (bits 1, 2, 4, 8)": scrolls_got = ask
+cheat "The duel: the Minotaur's kind ... (0-3)": foe = ask
+cheat "The duel: the hero's sword": duel_sword = true
+cheat "Athena's help (the duel, the escape)": counter = true
+cheat "The escape: Hermes's idol set": idol_set = true
+cheat "Hecate's torch (every room lit)": has_torch = true
+cheat "Ariadne's crown (the light wider)": has_crown = true
 
 # the first screen: the loading screen's picture (game … loading: the
 # palace, Theseus at its gate, Ariadne's thread, the Minotaur deep in it)
