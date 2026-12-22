@@ -453,11 +453,11 @@ let remote () =
     end;
     if exists "/usr/local/bin/sshd" then begin
       let out = "/tmp/round-sshd.txt" in
-      ignore (sh_run_for 20. ("service on sshd > " ^ out ^ " 2>&1"));
+      ignore (sh_run_for 20. ("service on sshd > " ^ out ^ " 2>&1; service start sshd >> " ^ out ^ " 2>&1"));
       let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
       (try Sys.remove out with Sys_error _ -> ());
       let addr = try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "?" in
-      log "ssh: service on sshd, at %s: %s" addr (String.concat " / " (String.split_on_char '\n' said));
+      log "ssh: service on and start sshd, at %s: %s" addr (String.concat " / " (String.split_on_char '\n' said));
       Mynos.sleep 3.;
       ignore (sh_run_for 20. ("service log sshd > " ^ out ^ " 2>&1"));
       let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
