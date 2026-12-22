@@ -14,7 +14,8 @@
 # strike now: he staggers (OPEN), open where the parry left him (the fist
 # parried, low; the kick, high; the charge, the chest). SPACE in a
 # parry (held a little or long), or UP or DOWN just after SPACE: the high or
-# the low blow (the keys seldom go down in the same frame). The Minotaur
+# the low blow (the keys seldom go down in the same frame); in a parry,
+# SPACE with the other key held, that one's blow. The Minotaur
 # is a bull: he backs off and charges from afar (pawing the ground first,
 # a roar), the horns at the chest; Theseus within reach, the fist at the
 # head or the kick at the legs at times. Each attack shown first (its
@@ -134,14 +135,15 @@ var b_open: u8 = 45                      # the stagger after it parried (steps)
 # His wind-ups as without scrolls (TELLS, HOLDS' 0), whatever was found;
 # a blow's parry scroll widens Theseus's window, a share of the wind-up
 # counted back from the blow (never all of it, however quick he grows);
-# the stagger 18 steps, 6 more for each strike scroll held naming the
-# height he is open at (both naming it: 12 more); a parried charge's 21,
+# the stagger 18 steps, 4 more for each strike scroll held naming the
+# height he is open at (both naming it: 8 more); a parried charge's 21,
 # Theseus dazed by it 9 steps first (the owner's, 2026-12-20: windows 10
-# and 14 of a fist at full health, staggers 18, 24, 30)
+# and 14 of a fist at full health, staggers 18, 24, 30; 2026-12-21, with
+# scrolls a little easy: 10 and 12, 18, 22, 26)
 const PARRY_NO = 6                       # 3/8 of the wind-up, 1/2 - 1/8 (10 steps of a fist at full health)
-const PARRY_YES = 9                      # 9/16, 1/2 + 1/16 (14)
+const PARRY_YES = 8                      # 8/16, 1/2 (12; 9/16, 14, before: the owner's, 2026-12-21)
 const OPEN_BASE = 18
-const OPEN_MORE = 6
+const OPEN_MORE = 4                      # (6 before: the owner's, 2026-12-21)
 const CHARGE_OPEN = 21                   # (a parried charge: his stagger)
 const DAZE = 9                           # (and Theseus's, the blow taken on his shield: steps he cannot act; 12 left of the 21)
 var daze: u8 = 0
@@ -335,10 +337,23 @@ actor Fighter bank 4:
             # SPACE in a parry: the blow at its height (UP or DOWN went down
             # before SPACE, a little or long: held to aim, as the manual
             # has it, SPACE with DOWN the lunge at the legs; the owner's: in
-            # its first 4 steps only, it was: the low blow hard to land)
+            # its first 4 steps only, it was: the low blow hard to land);
+            # the other key held, at that one's (the owner's, 2026-12-21:
+            # a parried kick leaves him open high, and DOWN, then UP and
+            # SPACE together, struck low, the parry not yet left: guarded)
             if pressed fire:
                 landed = false
                 let h: bool = st == S_PHIGH          # (the parry's height, the key let go or not)
+                # (UP or DOWN held, its height: the stick's bits, UP 0 and
+                # DOWN 1, as move.y reads them; in assembly: Knossos's bank
+                # 4 full, move.y twice some 70 bytes)
+                asm:
+                    ld a,(zt_in_cur)
+                    and 3
+                    jr z,.k
+                    and 1
+                    ld ({h}),a
+                    .k:
                 st = S_BLOW
                 if h:
                     blow = HIGH
@@ -348,8 +363,24 @@ actor Fighter bank 4:
                     play(T_LOW_A, T_LOW_N, 2, false)
                 return
             tick()
-            if st == S_PHIGH and move.y >= 0: ready()
-            elif st == S_PLOW and move.y <= 0: ready()
+            # (its key let go, the parry over: the high one without UP, the
+            # low one without DOWN alone, as move.y read it; in assembly,
+            # the stick's bits: Knossos's bank 4 full)
+            asm:
+                ld a,(zt_in_cur)
+                ld c,a
+                ld a,(f_Fighter_st)
+                cp {S_PHIGH}
+                jr nz,.pl
+                bit 0,c
+                ret nz
+                jp p_Fighter_ready
+                .pl:
+                ld a,c
+                and 3
+                cp 2
+                ret z
+                jp p_Fighter_ready
         elif st == S_HURT:
             tick()
             if ended:
@@ -441,16 +472,14 @@ actor Fighter bank 4:
         if DUEL_LOG: log "t hit {}", n
         sound aargh priority 3
         jolt()
+        # (the blow that kills seen landing (the owner's, 2026-12-21): a
+        # hurt's first, both still KILL_T steps, then the fall: fall())
         if hp <= n:
             hp = 0
-            st = S_DOWN
-            play(T_DOWN_A, T_DOWN_N, 4, false)
-            beast.win()
-            over = 1
-        else:
-            hp -= n
-            st = S_HURT
-            play(T_HURT_A, T_HURT_N, 3, false)
+            freeze = KILL_T
+        else: hp -= n
+        st = S_HURT
+        play(T_HURT_A, T_HURT_N, 3, false)
         bars()
 
     proc win():
@@ -849,15 +878,25 @@ actor Beast bank 4:
         jolt()
         if hp <= n:
             hp = 0
-            st = S_DOWN
-            play(M_DOWN_A, M_DOWN_N, 4, false)
-            fighter.win()
-            over = 1
-        else:
-            hp -= n
-            st = S_HURT
-            play(M_HURT_A, M_HURT_N, 3, false)
+            freeze = KILL_T
+        else: hp -= n
+        st = S_HURT
+        play(M_HURT_A, M_HURT_N, 3, false)
         bars()
+
+# the blow that killed seen, both still: the one struck falls (his health
+# 0: a parry's cost never takes the last), the other wins
+const KILL_T = 12                        # (steps still, the blow on him: a hit's 4, three times)
+proc fall() bank 4:
+    if fighter.hp == 0:
+        fighter.st = S_DOWN
+        fighter.play(T_DOWN_A, T_DOWN_N, 4, false)
+        beast.win()
+    else:
+        beast.st = S_DOWN
+        beast.play(M_DOWN_A, M_DOWN_N, 4, false)
+        fighter.win()
+    over = 1
 
 # a blow landed: the border red a moment, both still
 proc jolt() bank 4:
@@ -1507,7 +1546,9 @@ scene Fight music duel_m bank 4:
         if DUEL_LOG: log "fight"
     update:
         age += 1
-        if freeze > 0: freeze -= 1
+        if freeze > 0:
+            freeze -= 1
+            if freeze == 0 and over == 0 and (fighter.hp == 0 or beast.hp == 0): fall()
         if age <= CURTAIN: curtain(u8(age))
         if age == CURTAIN + 1:
             text 7, 6, "THE CLASH BEGINS..." # (the owner's words; the texts under the key, over their heads; columns 7-25: none of the bright ones)

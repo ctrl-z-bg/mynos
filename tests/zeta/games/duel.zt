@@ -52,33 +52,33 @@
 # scenario: parryscroll
 # Knossos's scrolls (the owner's, 2026-12-20: they change Theseus, not
 # the beast): the fist's parry scroll held alone (scroll_bits 1, poked):
-# his fist (g_ai 2) comes with its window wide, 9/16 of his wind-up
-# (b_share: PARRY_YES), the stagger the base one (b_open 18: no strike
+# his fist (g_ai 2) comes with its window wide, half his wind-up
+# (b_share 8: PARRY_YES), the stagger the base one (b_open 18: no strike
 # scroll held).
 # frames: 400
 # poke: 30:g_ai:2
 # poke: 30:g_scroll_bits:1
-# expect peek: g_b_share 9
+# expect peek: g_b_share 8
 # expect peek: g_b_open 18
 # scenario: strikescroll
 # Its strike scroll alone (scroll_bits 2, open low after the fist): the
 # fist's window narrow (b_share 6: PARRY_NO), the stagger after a parried
-# fist 6 steps more (b_open 24).
+# fist 4 steps more (b_open 22).
 # frames: 400
 # poke: 30:g_ai:2
 # poke: 30:g_scroll_bits:2
 # expect peek: g_b_share 6
-# expect peek: g_b_open 24
+# expect peek: g_b_open 22
 # scenario: strikescrolls
 # Both strike scrolls naming the same height (scroll_bits 10; open low
-# after the fist and after the kick, open_kick poked LOW): their 6 steps
-# added, after a parried fist 30 (b_open).
+# after the fist and after the kick, open_kick poked LOW): their 4 steps
+# added, after a parried fist 26 (b_open).
 # frames: 400
 # poke: 30:g_ai:2
 # poke: 30:g_scroll_bits:10
 # poke: 30:g_open_kick:3
 # expect peek: g_b_share 6
-# expect peek: g_b_open 30
+# expect peek: g_b_open 26
 # scenario: athenacounter
 # Athena's teaching (counter, poked; Knossos's seventh captive home): his
 # fist only (g_ai 2); Theseus's low blow as he holds the fist's pose (202):

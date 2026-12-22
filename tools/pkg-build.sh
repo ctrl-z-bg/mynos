@@ -30,7 +30,9 @@
 # the window the Packages window starts, and its arguments; DOC, its
 # documentation (a file, kept as README.md); EXTRA, other files (its
 # licence, data), each at the package's top, or where SOURCE:PATH says
-# (third_party/glazx/glazx48.tap:games/glazx.tap); without a LICENSE
+# (third_party/glazx/glazx48.tap:games/glazx.tap); GENERATE, a script
+# (sh, from the tree's top) run first that makes files EXTRA names (zeta's
+# games built: packages/zeta/games.sh); without a LICENSE
 # among them, the text of LICENSE's (MIT: packages/LICENSE; GPL:
 # COPYING; CC-BY: doc/LICENSE) goes in as LICENSE; PRIMITIVES=tree, a
 # package that needs this tree's runtime primitives (linked against them,
@@ -104,7 +106,7 @@ entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA= LAYERS=
     COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
-    SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS=
+    SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS= GENERATE=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
         { echo "pkg-build: $NAME: MIN_MYNOS '$MIN_MYNOS' is not a version (2.0.2)" >&2; exit 1; }
@@ -131,6 +133,9 @@ for spec in packages/*/spec; do
     ws=$WORD_SIZE
     [ -n "$VARIANTS" ] && ws=$(ocamlc -config-var word_size)
     names_only=$(for f in $SOURCES; do basename "$f"; done | tr '\n' ' ')
+    if [ -n "$GENERATE" ]; then
+        sh "$GENERATE" || { echo "pkg-build: $NAME: $GENERATE failed" >&2; exit 1; }
+    fi
     for f in $EXTRA; do
         case $f in
             *:*) mkdir -p "$d/$(dirname "${f#*:}")"; cp "${f%%:*}" "$d/${f#*:}" ;;
