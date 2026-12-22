@@ -2,7 +2,7 @@
    its title screen, as PNG files *)
 let () =
   let read f = let ic = open_in_bin f in let s = really_input_string ic (in_channel_length ic) in close_in ic; s in
-  let s = Spectrum.create ~rom:(read Sys.argv.(1)) in
+  let s = Spectrum.create ~rom:(read Sys.argv.(1)) () in
   print_endline (Spectrum.load s Sys.argv.(2));
   let t0 = Unix.gettimeofday () in
   for i = 1 to 600 do

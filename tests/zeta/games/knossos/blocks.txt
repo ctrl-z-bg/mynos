@@ -1285,12 +1285,12 @@ block seal_0 face ashlar left
 ----------------
 -XXXXXXXXXXXXXX-
 -XX--XXXXXX--XX-
--XX--XXXXXX--XX-
+-XXX--XXXX--XXX-
 -XXXX--XX--XXXX-
+-XXXXX----XXXXX-
+-XXXXX----XXXXX-
 -XXXX--XX--XXXX-
--XXXX--XX--XXXX-
--XXXX--XX--XXXX-
--XX--XXXXXX--XX-
+-XXX--XXXX--XXX-
 -XX--XXXXXX--XX-
 -XXXXXXXXXXXXXX-
 ----------------

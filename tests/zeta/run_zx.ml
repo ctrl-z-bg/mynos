@@ -17,7 +17,17 @@ let () =
   (* MODEL=128: a 128K (its two ROMs); FILE "-": none loaded *)
   let rd n = In_channel.with_open_bin (Filename.concat root ("packages/zxspectrum/" ^ n)) In_channel.input_all in
   let rom = if Sys.getenv_opt "MODEL" = Some "128" then rd "128-0.rom" ^ rd "128-1.rom" else rd "48.rom" in
-  let m = Spectrum.create ~rom in
+  (* SNET=FILE: a Spectranet attached, its flash kept in FILE (mynos-rpxa;
+     no network here: its sockets fail) *)
+  let snet = Option.value (Sys.getenv_opt "SNET") ~default:"" in
+  let m : Spectrum.t =
+    if snet = "" then Spectrum.create ~rom ()
+    else begin
+      let rd () = try In_channel.with_open_bin snet In_channel.input_all with _ -> "" in
+      let keep s = Out_channel.with_open_bin snet (fun oc -> output_string oc s) in
+      let m = Spectrum.create ~spectranet:(rd, keep) ~rom () in
+      Spectrum.set_spectranet m true; m
+    end in
   if file <> "-" then print_endline ("loaded: " ^ Spectrum.load m file);
   let pairs v = List.filter_map (fun w ->
       match String.index_opt w ':' with

@@ -4,7 +4,7 @@ let () =
   let ic = open_in_bin Sys.argv.(1) in
   let rom = really_input_string ic 16384 in
   close_in ic;
-  let s = Spectrum.create ~rom in
+  let s = Spectrum.create ~rom () in
   let t0 = Unix.gettimeofday () in
   for _ = 1 to 150 do ignore (Spectrum.run_fast s) done;
   let dt = Unix.gettimeofday () -. t0 in

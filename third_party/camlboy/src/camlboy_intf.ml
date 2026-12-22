@@ -19,6 +19,9 @@ module type S = sig
 
   val set_audio : t -> bool -> unit
 
+  (** MyNOS's (mynos-wsnk): a link cable to another Game Boy, or none *)
+  val set_link : t -> Serial_port.link option -> unit
+
   (** MyNOS's (emu/1, packages/camlboy): the CPU's registers by name, its
       PC, and memory as the CPU sees it (a byte; 0..0xFFFF) *)
   val registers : t -> (string * int) list

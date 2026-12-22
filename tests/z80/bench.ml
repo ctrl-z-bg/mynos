@@ -3,7 +3,7 @@
    N frames, each run and its picture made *)
 let () =
   let read f = let ic = open_in_bin f in let s = really_input_string ic (in_channel_length ic) in close_in ic; s in
-  let s = Spectrum.create ~rom:(read Sys.argv.(1)) in
+  let s = Spectrum.create ~rom:(read Sys.argv.(1)) () in
   ignore (Spectrum.load s Sys.argv.(2));
   for _ = 1 to 600 do ignore (Spectrum.run_fast s) done;
   let n = int_of_string Sys.argv.(3) in
