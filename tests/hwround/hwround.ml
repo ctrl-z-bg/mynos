@@ -9,7 +9,8 @@
      title bars, raised by clicks;
    - first, viewer.byte (display/1's viewers, buffers, layers), if it is
      there, alone on the screen;
-   - a video in Orpheus for some seconds, if the stick has both;
+   - a video in Orpheus for some seconds, if the stick has both; then
+     the whole of it, with mediad's figures at its end;
    - the screen dark, then a touch of the pointer: it comes back (the
      backlight with it);
    - where the display has the switch igfxflip (Gemini Lake): the same
@@ -343,6 +344,38 @@ let video () =
     log "Orpheus: closed"
   end
 
+(* the whole minute of the same video (640x360 VP9), Orpheus in its
+   window, and mediad's own figures at its end: pictures shown, dropped,
+   the decoding's and the conversion's time (the media session's
+   mynos-048l: the N510's scalar converter took 23.8 s of the 60 on
+   2026-12-18, 276 of 1800 dropped) *)
+let video_whole () =
+  let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
+  if exists o && exists v then begin
+    log "Orpheus: the whole video (a minute), for mediad's figures";
+    let from = Mynos.log_position () in
+    let mediad_lines () =
+      let b = Buffer.create 4096 in
+      let rec read pos =
+        let s = try Mynos.log_read pos 16384 with _ -> "" in
+        if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+      read from;
+      List.filter (fun l -> contains l "mediad: video ")
+        (String.split_on_char '\n' (Buffer.contents b)) in
+    let ended () = List.exists (fun l -> contains l "pictures shown") (mediad_lines ()) in
+    let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+    let t0 = Mynos.uptime () in
+    while not (ended ()) && Mynos.uptime () -. t0 < 80. do Mynos.sleep 1. done;
+    let at_end = ended () in
+    (try Mynos.kill p with _ -> ());
+    ignore (Mynos.wait p);
+    if not at_end then Mynos.sleep 2.;
+    (match mediad_lines () with
+     | [] -> log "Orpheus: no figures from mediad in %.0f s" (Mynos.uptime () -. t0)
+     | ls -> List.iter (fun l -> log "Orpheus: %s" (String.trim l)) ls);
+    log "Orpheus: closed (%s)" (if at_end then "the video ended" else "not ended in 80 s")
+  end
+
 let dark () =
   log "the screen dark for 8 s";
   (try Display.call (disp ()) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
@@ -506,6 +539,7 @@ let () =
   step "athd: each refinement" athd_each;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
+  step "the whole video" video_whole;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in
