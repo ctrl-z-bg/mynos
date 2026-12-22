@@ -192,8 +192,12 @@ let key_press m ks =
   | 0xff57 ->
     if m.ctrl && m.alt then Some 0xE04F, Some ("\027[1;7F", "\027[1;7:3F")   (* the session ends *)
     else arrow 'F' (Some 0xE04F)
-  | k when k >= 0xffbe && k <= 0xffc7 -> Some (0x3B + k - 0xffbe), None     (* F1-F10 *)
-  | 0xffc8 -> Some 0x57, None | 0xffc9 -> Some 0x58, None                   (* F11, F12 *)
+  (* (F1-F12: their text too, the console's (consoled: ESC [ 11..24 ~,
+     xterm's numbers, 16 and 22 skipped): a window reading the keys as
+     text had none of them, Ariadne's F11) *)
+  | k when k >= 0xffbe && k <= 0xffc7 ->
+    Some (0x3B + k - 0xffbe), seq '~' [| 11; 12; 13; 14; 15; 17; 18; 19; 20; 21 |].(k - 0xffbe) '~'   (* F1-F10 *)
+  | 0xffc8 -> Some 0x57, seq '~' 23 '~' | 0xffc9 -> Some 0x58, seq '~' 24 '~'   (* F11, F12 *)
   | 0xffe1 -> Some 0x2A, None | 0xffe2 -> Some 0x36, None                   (* Shift *)
   | 0xffe3 -> Some 0x1D, None | 0xffe4 -> Some 0xE01D, None                 (* Control *)
   | 0xffe9 | 0xffe7 -> Some 0x38, None                                      (* Alt, Meta *)
