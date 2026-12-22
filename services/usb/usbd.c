@@ -1577,7 +1577,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     for (i = 0; d && i < MAXSTREAM; i++)
       if (streams[i].used && streams[i].d == d && streams[i].iface == n && !streams[i].fb_of) st = &streams[i];
     if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !st || st->shm ||
-        d->holder[n] != caller || packet < -1 || packet > st->max || (st->out && packet != -1)) {
+        holder(d, n) != caller || packet < -1 || packet > st->max || (st->out && packet != -1)) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or no endpoint ready for it");
       return;
@@ -1639,7 +1639,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     got = mynos_recv(ch, &m, 0, 2000);
     pthread_mutex_lock(&lock);
     d = device(id);
-    if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !d || d->holder[n] != caller || rp->used) {
+    if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !d || holder(d, n) != caller || rp->used) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or the device went");
       return;
