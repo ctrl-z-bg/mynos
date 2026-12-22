@@ -65,11 +65,16 @@ struct mynos_event_ops {
 
 extern const struct mynos_event_ops * __mynos_event_ops;
 
-/* the descriptors dup gives (fileio.c), and what one stands for (any
-   other: itself) */
+/* the descriptors dup gives (fileio.c), after the eventfds'; every number a
+   program may have is below FDS. __mynos_dup_of: what a number stands for,
+   itself unless dup or dup2 gave it another's (FDS, which nothing is: closed).
+   __mynos_fd_named: a number that stands for something else, or that is
+   closed while others stand for what it was: not to be given again */
 #define DUP_FD_BASE (EVENT_FD_BASE + EVENT_FD_MAX)
 #define DUP_FD_MAX  64
+#define FDS         (DUP_FD_BASE + DUP_FD_MAX)
 
+int __mynos_fd_named(int fd);
 int __mynos_dup_of(int fd);
 
 #endif

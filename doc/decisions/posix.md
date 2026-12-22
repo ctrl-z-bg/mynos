@@ -1,0 +1,129 @@
+# Decision: POSIX, a compatibility layer over the services
+
+- **Issues:** mynos-otuj (the epic), mynos-otuj.1-.4 (its phases);
+  mynos-uqn (signals)
+- **Date:** 2026-12-22
+- **Status:** the plan accepted by the owner (2026-12-22: "if this solves
+  everything, and the kernel needs few changes, let's do it"); work on the
+  branch `posix`, its merge into `next` the owner's to decide. The choices
+  below are proposed where they say so.
+
+## The question
+
+Programs of other systems (QEMU, NetSurf, DOSBox, ScummVM, jsd's V8) are
+ported to MyNOS through musl and libmynos. Each port finds what POSIX
+lacks and works around it. How much of POSIX should MyNOS have, where,
+and how should a fix reach programs already built?
+
+## Choices
+
+### 1. POSIX is libmynos's, over the services
+
+A POSIX function is a library function that asks a service over IPC, as
+address-space-regions.md already has it for memory. The kernel adds only
+what a library cannot do. **MyNOS's own programs use the services**, not
+this layer: a typed request says more than a file descriptor, and it is
+what the tracer, the agents and `describe` see.
+
+### 2. What the ports need, not all of POSIX
+
+Users and permissions (identity-and-permissions.md), pseudo-terminals,
+`ptrace`, System V's IPC and a full `/proc` are out. The measure is a list
+of programs: QEMU, NetSurf, DOSBox, ScummVM, joe, qemacs and V8 with fewer
+patches than today; then (proposed) busybox or coreutils, git, Python.
+
+### 3. Measured, not guessed: `tools/posix-gaps.py`
+
+The kernel says each missing call once in its log, but that finds only
+what a test happens to call: a whole suite on x86-64 (2026-12-13) shows
+one real gap, `fcntl`, since closed. The tool reads musl's `libc.a`
+instead and lists the functions whose Linux calls neither the kernel nor
+libmynos answers. It showed gaps nobody had listed: `remove` and
+`tmpfile` call `unlink` themselves, so they fail though libmynos has
+`unlink`.
+
+### 4. A section for each function, not a file for each function
+
+`fileio.c` is one object, and came whole into every C program. Splitting
+it was the plan; compiling libmynos with `-ffunction-sections
+-fdata-sections` and linking with `--gc-sections` (mynos.mk) does the same
+without moving code. The code of an empty `main`, in bytes:
+
+| | before | after |
+|---|---|---|
+| x86-64 | 90,662 | 61,942 |
+| AArch64 | 95,038 | 68,382 |
+
+What a program does not reach costs it nothing, so the layer can grow.
+`__mynos_linux_calls`, the generation's mark, stays: the link names it.
+
+### 5. One libc, musl's objects with libmynos's in their place
+
+Today musl is unchanged, and libmynos, first on the link's line, takes the
+place of its functions. In a shared `libc.so` that no longer works: its
+calls to itself are bound when it is built. So MyNOS's libc is built from
+musl's sources (1.2.5, the release's tarball, its checksum checked), and
+the objects that define what libmynos defines are left out for
+libmynos's: an overlay, not a fork.
+
+Tried on x86-64 (2026-12-22), the link only, not yet run: 84 of musl's
+1347 objects left out, no public symbol of musl's lost, 737 KB of code
+(musl's own: 655). Two things found:
+
+- `__init_tls` must be musl's loader's in the shared library (an empty
+  one there: the loader sets the TLS up itself), libmynos's in a static
+  program;
+- where musl's name is a weak alias (`malloc`, `fstat`), its object can
+  stay, or its inner name (`__fstat`) needs an alias to libmynos's.
+
+### 6. Static programs keep working
+
+The packages published are static and carry their own libmynos: nothing
+here changes the native calls or the protocols they use. `init`,
+`mountd`, `pagerd`, the file services and the disks' drivers stay static
+always, since the loader reads libraries through them.
+
+### 7. A fork's descriptors, without the kernel
+
+A descriptor belongs to the process that opened it, so a forked child
+could use none of its parent's. fs/1 gains `share` and `take`: before a
+fork libmynos asks the service for another descriptor of each open file,
+and the child, and only a child, takes it. The position is then the
+service's, one for both, as POSIX has it: libmynos stops keeping it (and
+the file's bytes) for those files, which are a little slower from then
+on; the others are as before. Neither process waits for the other, and a
+pipe never lacks its writer in between. Two things follow:
+
+- a program that ends closes its pipes itself (`_Exit`): tmpfs cannot see
+  a process end, and a reader waited for ever. For one that is killed,
+  tmpfs looks again ten times a second while somebody waits at a pipe;
+- a fork that fails leaves the child's descriptors open until the parent
+  ends.
+
+### 8. Locks are the file service's, and never wait there
+
+`lock` answers at once, done or what is in the way; libmynos asks again
+for `F_SETLKW`, up to every 50 ms. Simple, and a service never holds a
+request for long; in exchange there is no order among those who wait and
+no `EDEADLK`. Offsets are floats on the wire, whole up to 2^53: an `int`
+of the i386 has 31 bits, and SQLite locks bytes from 2^30.
+
+## The phases
+
+0. This decision, the measure, the sizes, the libc's overlay.
+1. In libmynos alone: `pipe`, `dup2`, file locks, `ftruncate` that
+   shortens, `/dev/null` and the like, `posix_spawn`, `ucontext`,
+   `AF_UNIX` and `socketpair`, `epoll`, `timerfd`; `remove`, `tmpfile`
+   and the `*at` functions, which the measure added. Signals' first phase
+   (signals.md), accepted by the owner on 2026-12-22: about a hundred
+   lines in the kernel.
+2. Memory shared between processes, through `pagerd`: a supply that shares
+   a frame, a cache of files' pages, a coherent `MAP_SHARED`, `shm_open`,
+   `memfd_create`. Little in the kernel.
+3. The dynamic loader, musl's: `PT_INTERP`, `AT_BASE` and
+   position-independent programs in the kernel, on the three
+   architectures; `dlopen`; a soname for each native generation.
+
+**Not decided here:** `execve`, synchronous signals, process groups. That
+is where the kernel's part stops being small: to the owner, when a
+program needs it.

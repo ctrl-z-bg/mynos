@@ -45,6 +45,7 @@
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
+#   tests/posix/posix                POSIX in libmynos (dup2, pipes...)
 #   tests/vlayer/vlayer              a video layer's path (display/1, mynos-lm9z.11)
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/camera/testcam             a test camera (camera/1), a package's service
@@ -91,6 +92,7 @@ make -C tests/bench
 make -C tests/fpu
 make -C tests/smp
 make -C tests/stdio
+make -C tests/posix
 make -C tests/vlayer
 make -C tests/sound
 make -C tests/camera

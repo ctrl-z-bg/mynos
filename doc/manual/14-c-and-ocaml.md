@@ -47,7 +47,9 @@ The OCaml runtime gets the same functions, so the standard library's
 |---|---|---|
 | The C library | strings, `malloc` (on `mmap`), `printf`, maths, `time`, `getenv` | musl, unchanged |
 | stdio | `fopen`, `fprintf`, `fgets`, `fseek`, `fclose`, `stdin`, `stdout` | musl, with its five I/O functions and `fopen` taken from `libmynos` (`mynos-lib/src/stdio.c`) |
-| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`) | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
+| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`); `ftruncate`, `remove`, `tmpfile` | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
+| Descriptors | `dup`, `dup2`, `dup3`, `pipe`, `pipe2`, `eventfd`, `poll`, `select`; locks: `fcntl` (`F_SETLK`, `F_OFD_SETLK`), `flock` | `libmynos`; pipes are tmpfs's, locks the file's service's (E.7) |
+| Contexts | `getcontext`, `setcontext`, `makecontext`, `swapcontext` | `libmynos` (`ucontext.c`) |
 | The terminal | `tcgetattr`, `tcsetattr`, the window size (`ioctl`) | `libmynos`'s `ioctl`, over the console service |
 | The network | BSD sockets: `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `getaddrinfo` (IPv4, TCP and UDP) | `libmynos` (`socket.c`), over the network service (below) |
 | Threads | `pthread_create`, mutexes, condition variables | musl, on the kernel's `clone` and `futex` (chapter 15) |
@@ -58,8 +60,10 @@ The OCaml runtime gets the same functions, so the standard library's
 | The log | `mynos_log(fmt, ...)`: a line on the log port (COM2) | `libmynos` |
 
 What is not there: `execve` (a program starts another with
-`mynos_spawn`), `pipe`, `dup`, signal handlers (none is ever called),
-and `freopen` and `tmpfile`, which still open with musl's own raw call.
+`mynos_spawn`), signal handlers (none is ever called), and `freopen`,
+which still opens with musl's own raw call. `tools/posix-gaps.py` lists
+musl's functions whose Linux calls MyNOS does not have
+(`doc/decisions/posix.md`).
 Appendix D.3 lists every Linux call the kernel answers.
 
 **Sockets** are `libmynos`'s too (`mynos-lib/src/socket.c`): each call

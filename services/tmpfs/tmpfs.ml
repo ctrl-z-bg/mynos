@@ -13,7 +13,7 @@
 let max_open = 1000
 
 (* a file: its contents are data[0 .. size) *)
-type file = { mutable data : Bytes.t; mutable size : int }
+type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t }
 
 (* a pipe: what it holds, in order, and who waits. Open for reading, or for
    writing, as long as a process that lives has a descriptor of that kind *)
@@ -38,7 +38,7 @@ type desc = {
   writable : bool;
   knows : bool;                    (* of pipes *)
   append : bool;
-  mutable pos : int;
+  pos : int ref;                   (* one for those a fork shares *)
   mutable last : string;           (* a pipe's: what its last read got *)
 }
 
@@ -118,7 +118,7 @@ let do_open me name flags =
           sweep ();
           pipes := true;
           Pipe { maker = me; held = []; more = []; size = 0; reads = []; writes = [] }
-        end else File { data = Bytes.create 256; size = 0 } in
+        end else File { data = Bytes.create 256; size = 0; locks = [] } in
       Hashtbl.replace files name f;
       Some f
     | None -> None in
@@ -129,7 +129,7 @@ let do_open me name flags =
     let knows = flags land Fs.o_pipe <> 0 in
     let fd = match node with Pipe _ when knows -> Fs.pipe_fd + fd | _ -> fd in
     Hashtbl.replace descs fd
-      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0; pos = 0; last = "" };
+      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0; pos = ref 0; last = "" };
     fd
 
 (* ---- pipes ---- *)
@@ -208,37 +208,94 @@ let pipe_seek p d offset whence =
   d.last <- "";
   0
 
+(* ---- what a fork leaves the child ----
+   A descriptor is its process's. Before a fork the parent makes another of
+   each (Share), which the child then takes: neither waits for the other,
+   and a pipe is never without its writer in between. *)
+
+let share me fd own =
+  let d = owned me fd in
+  match new_fd () with
+  | None -> Fs.fail Fs.too_many
+  | Some n ->
+    let n = if fd >= Fs.pipe_fd then Fs.pipe_fd + n else n in
+    Hashtbl.replace descs n { d with last = ""; pos = if own then ref !(d.pos) else d.pos };
+    n
+
+let take me fd =
+  match Hashtbl.find_opt descs fd with
+  | None -> Fs.fail Fs.not_open
+  | Some d ->
+    if not (Fsguard.child_of me d.client) then Fs.fail Fs.denied;
+    Hashtbl.replace descs fd { d with client = me }
+
+(* what a read or a write would be answered at once *)
+let ready d = match d.node with
+  | Pipe p when d.writable ->
+    if not (opened d.node false) then Fs.can_write + Fs.hung_up
+    else if p.size < Fs.pipe_max then Fs.can_write else 0
+  | Pipe p ->
+    let over = p.writes = [] && not (opened d.node true) in
+    (if p.size > 0 then Fs.can_read else 0) + (if over then Fs.hung_up else 0)
+  | File _ | Nowhere | Dir -> Fs.can_read + Fs.can_write
+
 (* ---- files ---- *)
 
 let do_read d (f : file) max =
-  let n = Stdlib.max 0 (min (min max Fs.io_max) (f.size - d.pos)) in
+  let n = Stdlib.max 0 (min (min max Fs.io_max) (f.size - !(d.pos))) in
   (* past the end (a seek there): nothing, as on a disk, not an exception *)
-  let s = if n = 0 then "" else Bytes.sub_string f.data d.pos n in
-  d.pos <- d.pos + n;
+  let s = if n = 0 then "" else Bytes.sub_string f.data !(d.pos) n in
+  d.pos := !(d.pos) + n;
   s
 
 let do_write d (f : file) data =
   if not d.writable then Fs.fail Fs.read_only;
-  if d.append then d.pos <- f.size;
+  if d.append then d.pos := f.size;
   let n = String.length data in
-  let needed = d.pos + n in
+  let needed = !(d.pos) + n in
   if needed > Bytes.length f.data then begin
     let bigger = Bytes.make (Stdlib.max needed (2 * Bytes.length f.data)) '\000' in
     Bytes.blit f.data 0 bigger 0 f.size;
     f.data <- bigger
   end;
-  if d.pos > f.size then Bytes.fill f.data f.size (d.pos - f.size) '\000';
-  Bytes.blit_string data 0 f.data d.pos n;
-  d.pos <- needed;
+  if !(d.pos) > f.size then Bytes.fill f.data f.size (!(d.pos) - f.size) '\000';
+  Bytes.blit_string data 0 f.data !(d.pos) n;
+  d.pos := needed;
   if needed > f.size then f.size <- needed;
   n
 
 let do_seek d (f : file) offset whence =
   let base = match whence with
-    | 0 -> 0 | 1 -> d.pos | 2 -> f.size | _ -> Fs.fail Fs.invalid in
+    | 0 -> 0 | 1 -> !(d.pos) | 2 -> f.size | _ -> Fs.fail Fs.invalid in
   if base + offset < 0 then Fs.fail Fs.invalid;
-  d.pos <- base + offset;
-  d.pos
+  d.pos := base + offset;
+  !(d.pos)
+
+let do_truncate d (f : file) size =
+  if not d.writable then Fs.fail Fs.read_only;
+  if size < 0 then Fs.fail Fs.invalid;
+  if size > f.size then begin
+    if size > Bytes.length f.data then begin
+      let bigger = Bytes.make size '\000' in
+      Bytes.blit f.data 0 bigger 0 f.size;
+      f.data <- bigger
+    end else Bytes.fill f.data f.size (size - f.size) '\000'
+  end else if size < Bytes.length f.data / 4 then f.data <- Bytes.sub f.data 0 (Stdlib.max size 256);
+  f.size <- size
+
+(* whether a lock's owner is still there: its process, or a descriptor of
+   its open file *)
+let lock_alive = function
+  | Fslock.Process p -> alive p
+  | Fslock.Opened pos -> Hashtbl.fold (fun _ d yes -> yes || (d.pos == pos && alive d.client)) descs false
+
+(* a descriptor closed: the process's locks on the file go (POSIX), and the
+   open file's with its last descriptor *)
+let unlock me d = match d.node with
+  | File f when f.locks <> [] ->
+    f.locks <- Fslock.drop f.locks (Fslock.Process me);
+    if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
+  | _ -> ()
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
@@ -250,6 +307,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Close fd ->
       let d = owned me fd in
       Hashtbl.remove descs fd;
+      unlock me d;
       (match d.node with Pipe p -> serve_pipe d.node p | _ -> ())
     | Fs.Read (fd, max) ->
       let d = owned me fd in
@@ -319,7 +377,52 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
           files 0 in
       let free = try (Mynos.stats ()).Mynos.free_pages * 4 with _ -> 0 in
       (used + free, free)
+    | Fs.Truncate (fd, size) ->
+      let d = owned me fd in
+      (match d.node with
+       | File f -> do_truncate d f size | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
+    | Fs.Ready fd -> ready (owned me fd)
+    | Fs.Share (fd, own) -> share me fd own
+    | Fs.Take fd -> take me fd
+    | Fs.Lock (fd, how, bytes) ->
+      let d = owned me fd in
+      (match d.node with
+       | File f ->
+         let locks, reply = Fslock.ask f.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
+         Option.iter (fun l -> f.locks <- l) locks;
+         reply
+       | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
   }
+
+(* a program killed says nothing to us: while some wait at a pipe, a
+   request to ourselves ten times a second, at which the pipes are looked
+   at again (a program that ends by itself closes its pipes: libmynos) *)
+let waited = ref false and look = ref false
+
+let ticker () =
+  let client = ref None in
+  while true do
+    Mynos.sleep 0.1;
+    if !waited then
+      try
+        look := true;
+        let c = match !client with
+          | Some c -> c
+          | None -> let c = Fs.connect "tmpfs" in client := Some c; c in
+        ignore (Fs.call c Fs.Space)
+      with _ -> client := None
+  done
+
+let look_again () =
+  if !look then begin
+    look := false;
+    let l = Hashtbl.fold (fun _ d l -> match d.node with
+        | Pipe p when (p.reads <> [] || p.writes <> []) && not (List.memq d.node l) -> d.node :: l
+        | _ -> l) descs [] in
+    List.iter (function Pipe p as n -> serve_pipe n p | _ -> ()) l
+  end;
+  waited := !pipes && Hashtbl.fold (fun _ d yes -> yes || match d.node with
+      | Pipe p -> p.reads <> [] || p.writes <> [] | _ -> false) descs false
 
 (* a pipe's reads and writes keep their channel until they are answered;
    the rest is answered at once *)
@@ -341,12 +444,13 @@ let request ch msg =
 let () =
   Mynos.log "tmpfs: service fs/1, as tmpfs";
   let port = Mynos.register "tmpfs" in
+  ignore (Thread.create ticker ());
   while true do
     match Mynos.listen port with
     | ch ->
       (* a client that connects and sends nothing must not stop us *)
       (match Mynos.recv ~timeout:1.0 ch with
-       | msg -> request ch msg
+       | msg -> request ch msg; look_again ()
        | exception Mynos.Error _ -> (try Mynos.free_channel ch with Mynos.Error _ -> ()))
     | exception Mynos.Error _ -> ()
   done

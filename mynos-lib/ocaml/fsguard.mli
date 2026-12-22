@@ -30,3 +30,7 @@ val confined : int -> service:string -> bool
 
 val clean : string -> string
 (** {!Mount.clean}. *)
+
+val child_of : int -> int -> bool
+(** [child_of pid parent]: whether [pid] is a child of [parent] (fs/1's
+    [Take]: only a parent's descriptors are taken). *)

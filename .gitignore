@@ -39,6 +39,9 @@ tests/regions/regions_test
 tests/lwip/ackheld
 tests/abi/abi
 tests/mounts/mounts
+tests/posix/posix
+tests/posix/ocamlrun
+tests/posix/vblkd
 tests/pkgnative/pkghello
 tests/pkgnative/pkg98/
 tests/pkgnative/*.cm[io]

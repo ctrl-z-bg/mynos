@@ -25,6 +25,25 @@ type _ request =
   | Rename : string * string -> unit request
   | Space : (int * int) request
       (** the file system's size and its space free, in KB *)
+  | Truncate : int * int -> unit request
+      (** fd, size: the file made that long, cut or longer (zeros); the
+          position stays *)
+  | Ready : int -> int request
+      (** what would be answered at once: {!can_read}, {!can_write},
+          {!hung_up} (poll) *)
+  | Share : int * bool -> int request
+      (** another descriptor of the same open file, the caller's: with the
+          same position, the two moving it together (for a child to take),
+          or ([true]) with one of its own *)
+  | Take : int -> unit request
+      (** a descriptor of the caller's parent becomes the caller's: what a
+          fork leaves the child. Services that keep no such thing answer
+          [invalid] to both: the child opens the file again *)
+  | Lock : int * int * (float * float) -> (int * int * (float * float)) request
+      (** fd, how ([lk_*]), the first and the last byte ([infinity]: to the
+          end): a lock put, removed or asked about, at once. The reply's pid
+          is 0 if it is done (or nothing is in the way), else it is what is:
+          its process (-1: an open file's), how, its bytes. See {!Fslock} *)
 
 (** Open flags *)
 
@@ -51,6 +70,19 @@ val o_pipe : int
 
 val o_mkpipe : int
 (** With [o_creat]: make a pipe, not a file. *)
+
+val lk_shared : int
+val lk_exclusive : int
+val lk_test : int
+val lk_process : int
+val lk_flock : int
+(** [Lock]'s how: shared or exclusive (neither: the lock removed); only
+    asked; the process's own, not the open file's; flock's. *)
+
+val can_read : int
+val can_write : int
+val hung_up : int
+(** What [Ready] answers, added up. [hung_up]: nobody at a pipe's other end. *)
 
 val pipe_fd : int
 val pipe_max : int

@@ -179,7 +179,7 @@ int eventfd(unsigned int count, int flags)
     pthread_condattr_destroy(&a);
     __mynos_event_ops = &ops;
   }
-  for (i = 0; i < EVENT_FD_MAX && events[i].used; i++) ;
+  for (i = 0; i < EVENT_FD_MAX && (events[i].used || __mynos_fd_named(EVENT_FD_BASE + i)); i++) ;
   if (i < EVENT_FD_MAX) {
     events[i].count = count;
     events[i].nonblock = (flags & EFD_NONBLOCK) != 0;

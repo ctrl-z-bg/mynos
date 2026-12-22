@@ -51,6 +51,11 @@ mount.cmi: mount.mli ipc.cmi
 	$(OCAMLC) -c mount.mli
 mount.cmo: mount.ml mount.cmi
 	$(OCAMLC) -c mount.ml
+fslock.cmi: fslock.mli fs.cmi
+	$(OCAMLC) -c fslock.mli
+fslock.cmo: fslock.ml fslock.cmi
+	$(OCAMLC) -c fslock.ml
+
 fsguard.cmi: fsguard.mli mount.cmi fs.cmi ipc.cmi
 	$(OCAMLC) -c fsguard.mli
 fsguard.cmo: fsguard.ml fsguard.cmi
@@ -307,7 +312,7 @@ tracing.cmi: tracing.mli ipc.cmi tracer.cmi
 tracing.cmo: tracing.ml tracing.cmi wire.cmi
 	$(OCAMLC) -c tracing.ml
 
-MODULES = mynos.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo mount.cmo fsguard.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo fs.cmo console.cmo registry.cmo mount.cmo fsguard.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

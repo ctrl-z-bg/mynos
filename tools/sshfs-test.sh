@@ -89,7 +89,7 @@ printf 'gone\n' > "$mnt/rm.txt"; rm "$mnt/rm.txt"
 check "rm" "[ ! -e '$mnt/rm.txt' ]"
 mkdir "$mnt/empty"; rmdir "$mnt/empty"
 check "rmdir" "[ ! -e '$mnt/empty' ]"
-check "a folder shows as a folder" "[ -d '$mnt/ssh' ]"
+check "a folder shows as a folder" "[ -d '$mnt/dir' ]"
 
 # again, from scratch: what is on MyNOS's disk, not in sshfs's cache
 fusermount -u "$mnt"

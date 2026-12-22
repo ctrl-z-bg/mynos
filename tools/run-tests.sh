@@ -304,6 +304,30 @@ if [ -f tests/mynos-ocaml/mynos_test.byte ]; then
 fi
 }
 
+sec_posix() {
+# POSIX in libmynos (mynos-otuj.2): init.byte from the RAM disk starts
+# mountd, tmpfs and fatfs, then runs tests/posix/posix on /tmp and on a
+# FAT disk, which fsck.fat must then find consistent
+if [ -f tests/posix/ramdisk.dsk ]; then
+    : > "$tmp/logpx"
+    cp tests/fat/fat16.img tests/posix/run-disk.img
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/posix/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logpx" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aq '^posix: ended with' "$tmp/logpx" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logpx" >> "$part"
+    fsck.fat -n tests/posix/run-disk.img >/dev/null 2>&1 && echo "posix: fsck ok" >> "$part"
+    rm -f tests/posix/run-disk.img
+fi
+}
+
 sec_files() {
 # fifth boot: no bytecode module; ocamlrun loads init.byte from the RAM disk
 # and it reads files through the standard library
@@ -3030,7 +3054,7 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_mounts; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg ;;
             d) timed sec_gui ;;
@@ -3110,6 +3134,11 @@ if [ -f tests/smp/heap ]; then
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"
+if [ -f tests/posix/ramdisk.dsk ]; then
+    expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
+    expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "posix: fsck ok"
+fi
 if [ -f tests/mounts/ramdisk.dsk ]; then
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
 fi

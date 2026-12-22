@@ -2689,3 +2689,50 @@ overran it too, with nothing to be seen in that build.
 **Lesson.** A port to 64 bits looks for buffers sized for 32-bit numbers
 too, not only for pointers kept in ints. An address in a crash that reads
 as text says who wrote it.
+
+## 2026-12-22 — A pipe's reader waited for ever, on the slowest machine only
+
+**Symptom.** tests/posix: a child that writes into a pipe and calls
+`_exit`; its parent reads until the end. Right on x86-64, stuck on AArch64.
+
+**Diagnosis.** tmpfs says a pipe is over when no living process has it open
+for writing, and it looks at that when a request comes. On x86-64 the child
+had ended before the parent's last read came; on AArch64 (emulated) the
+read was waiting already, and nothing came after it.
+
+**Fix.** `_Exit` (libmynos) closes the program's pipes; for a program
+killed, tmpfs sends itself a request ten times a second while somebody
+waits at a pipe.
+
+**Lesson.** A state that changes without a message (a process's end) needs
+someone to look. The slowest architecture finds the races the others win.
+
+## 2026-12-22 — AArch64: a context's function returned into getcontext
+
+**Symptom.** `makecontext`'s function ran well and, at its end, went to
+`getcontext` instead of the code that follows `uc_link`.
+
+**Cause.** That code's label was `.hidden` but not `.global`. For a local
+symbol the assembler names the section and an offset (`.text+0xc0`) in the
+GOT relocation, and the linker's GOT entry was `.text`'s, the offset lost:
+the first function of the section.
+
+**Fix.** The label global, and hidden.
+
+**Lesson.** In assembly used from C, a label C takes the address of is
+global (and hidden if private).
+
+## 2026-12-22 — fatfs: a hole in a file could show the disk's old bytes
+
+**Symptom.** None seen: found reading `write_file` while writing
+`truncate`.
+
+**Cause.** A write past the end of a file put zeros in the new clusters and
+in the cluster written, but not from the old end to the end of the file's
+last cluster, which kept what the disk had there.
+
+**Fix.** That piece is written with zeros first. tests/posix fills a file,
+removes it, and looks at a hole made where it was.
+
+**Lesson.** "Zeros up to here" has three pieces: the old last cluster, the
+whole ones, the new last one.

@@ -684,12 +684,13 @@ type file = {
   mutable first : int;
   mutable size : int;
   mutable clusters : int * int * int array;   (* first, FAT version, its clusters *)
+  mutable locks : Fslock.t;                   (* (while it is open: with the record) *)
 }
 
 type desc = {
   client : int;
   file : file;
-  mutable pos : int;
+  pos : int ref;            (* one for those a fork shares *)
   writable : bool;
   append : bool;
 }
@@ -769,7 +770,7 @@ let do_open r name =
     | Some e ->
       let f = match opened d e.slot with
         | Some f -> f
-        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]) } in
+        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = [] } in
       if writable && r.(3) land o_trunc <> 0 && (f.size > 0 || f.first <> 0) then begin
         free_chain f.first;
         flush_fat ();
@@ -780,9 +781,9 @@ let do_open r name =
       f
     | None when r.(3) land o_creat <> 0 ->
       let slot = add_entry d last 0x20 0 in
-      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]) }
+      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = [] }
     | None -> raise (Status not_found) in
-  let f = { client = r.(1); file; pos = 0; writable; append = r.(3) land o_append <> 0 } in
+  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0 } in
   let fd = !next_fd in
   incr next_fd;
   Hashtbl.replace descs fd f;
@@ -796,15 +797,15 @@ let owned r =
 
 (* n bytes of a file from pos *)
 let read_file f n =
-  let n = max 0 (min n (f.file.size - f.pos)) in
+  let n = max 0 (min n (f.file.size - !(f.pos))) in
   let cl = clusters_of f.file in
   let buf = Bytes.create n in
   let rec go done_ =
     if done_ < n then begin
-      let p = f.pos + done_ in
+      let p = !(f.pos) + done_ in
       let idx = p / cluster_bytes and o = p mod cluster_bytes in
       (* the clusters that follow each other on the disk, from idx: one read *)
-      let last = (f.pos + n - 1) / cluster_bytes in
+      let last = (!(f.pos) + n - 1) / cluster_bytes in
       let j = ref idx in
       while !j < last && cl.(!j + 1) = cl.(!j) + 1 do incr j done;
       let run = read_sectors (cluster_lba cl.(idx)) ((!j - idx + 1) * spc) in
@@ -813,7 +814,7 @@ let read_file f n =
       go (done_ + k)
     end in
   go 0;
-  f.pos <- f.pos + n;
+  f.pos := !(f.pos) + n;
   Bytes.to_string buf
 
 (* data into a file at pos. The chain is the open file's (clusters_of),
@@ -823,13 +824,18 @@ let read_file f n =
    of them only the sectors the data is in (a cluster rewritten whole
    wrote each 32 KB cluster twice, for writes of 16 KB, mynos-yd80); a
    sector written in part keeps what was there before *)
-let write_file d data =
+let rec write_file d data =
   let f = d.file in
-  if d.append then d.pos <- f.size;
+  if d.append then d.pos := f.size;
+  (* past the end, in a later cluster: zeros to the end of the last one,
+     which held what was on the disk there *)
+  if !(d.pos) / cluster_bytes > f.size / cluster_bytes && f.size mod cluster_bytes <> 0 then
+    ignore (write_file { d with pos = ref f.size; append = false }
+              (String.make (cluster_bytes - f.size mod cluster_bytes) '\000'));
   let n = String.length data in
   if n = 0 then 0
   else begin
-    let needed = (d.pos + n + cluster_bytes - 1) / cluster_bytes in
+    let needed = (!(d.pos) + n + cluster_bytes - 1) / cluster_bytes in
     let cl = clusters_of f in
     let old = Array.length cl in
     let cl =
@@ -847,9 +853,9 @@ let write_file d data =
       end in
     (* new clusters before the written range (after a seek past the end)
        hold zeros *)
-    for i = old to d.pos / cluster_bytes - 1 do zero_cluster cl.(i) done;
-    let last = (d.pos + n - 1) / cluster_bytes in
-    let idx = ref (d.pos / cluster_bytes) in
+    for i = old to !(d.pos) / cluster_bytes - 1 do zero_cluster cl.(i) done;
+    let last = (!(d.pos) + n - 1) / cluster_bytes in
+    let idx = ref (!(d.pos) / cluster_bytes) in
     while !idx <= last do
       (* the run of clusters that follow each other on the disk *)
       let j = ref !idx in
@@ -857,8 +863,8 @@ let write_file d data =
       (* the bytes written there: the data, and before it, in its first
          cluster, the zeros from the end of the file *)
       let run = !idx * cluster_bytes and run_end = (!j + 1) * cluster_bytes in
-      let lo = max run (if f.size < d.pos then max f.size (d.pos / cluster_bytes * cluster_bytes) else d.pos)
-      and hi = min run_end (d.pos + n) in
+      let lo = max run (if f.size < !(d.pos) then max f.size (!(d.pos) / cluster_bytes * cluster_bytes) else !(d.pos))
+      and hi = min run_end (!(d.pos) + n) in
       (* their sectors, whole: a sector written in part keeps what was
          there before (zeros past the end of the file) *)
       let a = lo / bps * bps and b = (hi + bps - 1) / bps * bps in
@@ -873,13 +879,13 @@ let write_file d data =
         end in
       if a < lo then keep a;
       if hi < b && (b - bps > a || a = lo) then keep (b - bps);
-      let p = max a d.pos and q = min b (d.pos + n) in
-      Bytes.blit_string data (p - d.pos) buf (p - a) (q - p);
+      let p = max a !(d.pos) and q = min b (!(d.pos) + n) in
+      Bytes.blit_string data (p - !(d.pos)) buf (p - a) (q - p);
       write_sectors (cluster_lba cl.(!idx) + (a - run) / bps) buf;
       idx := !j + 1
     done;
-    d.pos <- d.pos + n;
-    if d.pos > f.size then f.size <- d.pos;
+    d.pos := !(d.pos) + n;
+    if !(d.pos) > f.size then f.size <- !(d.pos);
     if not (List.memq f !pending) then pending := f :: !pending;
     if Mynos.uptime () -. !last_sync >= 1.0 then sync ();
     n
@@ -991,6 +997,39 @@ let secrets_guard (type a) caller (r : a Fs.request) =
   | Fs.Rename (a, b) -> secrets_check caller a; secrets_check caller b
   | _ -> ()
 
+(* the file that long: its clusters past the new end freed, or, longer, its
+   last byte written (write_file puts zeros before it) *)
+let truncate d size =
+  let f = d.file in
+  if size < 0 then raise (Status invalid);
+  if size > f.size then
+    ignore (write_file { d with pos = ref (size - 1); append = false } "\000")
+  else if size < f.size then begin
+    let cl = clusters_of f in
+    let keep = (size + cluster_bytes - 1) / cluster_bytes in
+    if keep < Array.length cl then begin
+      if keep = 0 then f.first <- 0 else set_fat cl.(keep - 1) eoc;
+      for i = keep to Array.length cl - 1 do set_fat cl.(i) 0 done;
+      f.clusters <- (-1, -1, [||])
+    end;
+    f.size <- size;
+    if not (List.memq f !pending) then pending := f :: !pending;
+    sync ()
+  end
+
+(* locks: as tmpfs's *)
+let lock_alive = function
+  | Fslock.Process p -> alive p
+  | Fslock.Opened pos -> Hashtbl.fold (fun _ d yes -> yes || (d.pos == pos && alive d.client)) descs false
+
+let close me fd d =
+  Hashtbl.remove descs fd;
+  let f = d.file in
+  if f.locks <> [] then begin
+    f.locks <- Fslock.drop f.locks (Fslock.Process me);
+    if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
+  end
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
@@ -1002,11 +1041,12 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     if only = None then secrets_guard caller q;
     try
       (match q with
-       | Fs.Read _ | Fs.Write _ | Fs.Seek _ -> ()
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
+       | Fs.Share _ | Fs.Take _ | Fs.Lock _ -> ()
        | _ -> if !pending <> [] || !dirty_list <> [] then sync ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
-      | Fs.Close fd -> ignore (owned (r ~fd ())); Hashtbl.remove descs fd
+      | Fs.Close fd -> close me fd (owned (r ~fd ()))
       | Fs.Read (fd, n) -> read_file (owned (r ~fd ())) (min n io_max)
       | Fs.Write (fd, data) ->
         let f = owned (r ~fd ()) in
@@ -1015,10 +1055,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Seek (fd, offset, whence) ->
         let f = owned (r ~fd ()) in
         let base = match whence with
-          | 0 -> 0 | 1 -> f.pos | 2 -> f.file.size | _ -> raise (Status invalid) in
+          | 0 -> 0 | 1 -> !(f.pos) | 2 -> f.file.size | _ -> raise (Status invalid) in
         if base + offset < 0 then raise (Status invalid);
-        f.pos <- base + offset;
-        f.pos
+        f.pos := base + offset;
+        !(f.pos)
       | Fs.List name ->
         List.map (fun e -> (e.name, if e.attr land attr_dir <> 0 then -1 else e.size))
           (entries (load (directory name)))
@@ -1031,6 +1071,27 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         let free = ref 0 in
         for c = 2 to clusters + 1 do if get_fat c = 0 then incr free done;
         (clusters * (cluster_bytes / 512) / 2, !free * (cluster_bytes / 512) / 2)
+      | Fs.Truncate (fd, size) ->
+        let f = owned (r ~fd ()) in
+        if not f.writable then raise (Status denied);
+        truncate f size
+      | Fs.Ready fd -> ignore (owned (r ~fd ())); Fs.can_read + Fs.can_write
+      | Fs.Share (fd, own) ->
+        let f = owned (r ~fd ()) in
+        let n = !next_fd in
+        incr next_fd;
+        Hashtbl.replace descs n { f with pos = if own then ref !(f.pos) else f.pos };
+        n
+      | Fs.Take fd ->
+        (match Hashtbl.find_opt descs fd with
+         | None -> raise (Status not_open)
+         | Some f when not (Fsguard.child_of me f.client) -> raise (Status denied)
+         | Some f -> Hashtbl.replace descs fd { f with client = me })
+      | Fs.Lock (fd, how, bytes) ->
+        let d = owned (r ~fd ()) in
+        let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
+        Option.iter (fun l -> d.file.locks <- l) locks;
+        reply
     with
     | Status st -> Fs.fail st
     | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid }

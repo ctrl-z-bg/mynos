@@ -2,8 +2,9 @@
 
 - **Issue:** mynos-uqn
 - **Date:** 2026-11-28
-- **Status:** proposed (an evaluation, as the owner asked: which
-  signals, how delivered, at what cost; nothing implemented)
+- **Status:** phase 1 (asynchronous signals as messages) accepted by the
+  owner on 2026-12-22, to be done on the branch `posix` (posix.md);
+  phase 2 (synchronous signals, in the kernel) still proposed
 
 ## The question
 

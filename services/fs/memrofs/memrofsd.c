@@ -39,6 +39,25 @@
 char * MAGIC = ".RAMDISK";
 
 filedescriptor_t filedesc[MAXOPENFILES];
+
+/* the open files' positions: one for the descriptors a fork shares (fs/1's
+   share), in use as long as one of them is */
+static struct { uint32_t pos; int users; } positions[MAXOPENFILES];
+
+static int new_place(uint32_t pos)
+{
+  int i;
+  for (i = 0; positions[i].users; i++) ;      /* (as many as descriptors) */
+  positions[i].pos = pos;
+  positions[i].users = 1;
+  return i;
+}
+
+static void close_file(filedescriptor_t * f)
+{
+  f->pid = 0;
+  positions[f->place].users--;
+}
 fileentry_t * filesystem;
 char *ramdisk;
 
@@ -145,6 +164,20 @@ static const wire_request_doc requests[] = {
   { 0, "rename", "(from:S,to:S)", "U", "Rename a file (one of the new name is replaced)." },
   { 1, "space", "U", "(size_kb:I,free_kb:I)",
     "The file system's size and the space free in it, in KB (a read-only one: none free)." },
+  { 0, "truncate", "(fd:I,size:I)", "U",
+    "Make an open file this long: cut, or longer with zeros." },
+  { 1, "ready", "fd:I", "I",
+    "What would be answered at once: 1 a read, 2 a write; 4: nobody at a pipe's "
+    "other end." },
+  { 0, "share", "(fd:I,own:B)", "I",
+    "Another descriptor of the same open file: its position the same (for a "
+    "child to take), or its own." },
+  { 0, "take", "fd:I", "U",
+    "A descriptor of the caller's parent becomes the caller's." },
+  { 0, "lock", "(fd:I,how:I,bytes:(first:F,last:F))", "(pid:I,how:I,bytes:(first:F,last:F))",
+    "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, 0 remove "
+    "it; with 4 only ask; 8 the process's, not the open file's; 16 flock's). At "
+    "once: pid 0, done; else what is in the way (tmpfs, fatfs)." },
 };
 
 static void describe(int channel)
@@ -178,14 +211,35 @@ static void memrofs_open(int channel, int client, const char * name, int flags)
   if (fd >= MAXOPENFILES) { reply_error(channel, FS_TOO_MANY); return; }
   filedesc[fd].pid = client;
   filedesc[fd].fileidx = idx;
-  filedesc[fd].pos = 0;
+  filedesc[fd].place = new_place(0);
   reply_int(channel, fd);
+}
+
+static void memrofs_share(int channel, filedescriptor_t * f, int own)
+{
+  int fd;
+  for (fd = 3; fd < MAXOPENFILES && filedesc[fd].pid; fd++) ;
+  if (fd >= MAXOPENFILES) { reply_error(channel, FS_TOO_MANY); return; }
+  filedesc[fd] = *f;
+  if (own) filedesc[fd].place = new_place(positions[f->place].pos);
+  else positions[f->place].users++;
+  reply_int(channel, fd);
+}
+
+/* whether pid is a child of parent */
+static int child_of(int pid, int parent)
+{
+  static mynos_process_t ps[1000];
+  int i, n = mynos_processes(ps, 1000);
+  for (i = 0; i < n; i++) if (ps[i].pid == pid) return ps[i].ppid == parent;
+  return 0;
 }
 
 static void memrofs_read(int channel, filedescriptor_t * f, int max)
 {
   fileentry_t * fe = &filesystem[f->fileidx];
-  int n = f->pos < fe->size ? fe->size - f->pos : 0;
+  uint32_t * pos = &positions[f->place].pos;
+  int n = *pos < fe->size ? fe->size - *pos : 0;
   wire_writer w;
   n = MIN(n, MIN(max, FS_IOMAX));
   if (n < 0) n = 0;
@@ -193,8 +247,8 @@ static void memrofs_read(int channel, filedescriptor_t * f, int max)
      would map its frames into the client, which may free them */
   wire_writer_init(&w);
   wire_reply_ok(&w);
-  wire_put_string(&w, ramdisk + (uint32_t)fe->start + f->pos, n);
-  f->pos += n;
+  wire_put_string(&w, ramdisk + (uint32_t)fe->start + *pos, n);
+  *pos += n;
   send_reply(channel, &w);
 }
 
@@ -203,13 +257,13 @@ static void memrofs_seek(int channel, filedescriptor_t * f, long long offset, lo
   long long pos;
   switch (whence) {
   case 0: pos = offset; break;
-  case 1: pos = (long long)f->pos + offset; break;
+  case 1: pos = (long long)positions[f->place].pos + offset; break;
   case 2: pos = (long long)filesystem[f->fileidx].size + offset; break;
   default: reply_error(channel, FS_INVALID); return;
   }
   if (pos < 0) { reply_error(channel, FS_INVALID); return; }
-  f->pos = (uint32_t)pos;
-  reply_int(channel, f->pos);
+  positions[f->place].pos = (uint32_t)pos;
+  reply_int(channel, pos);
 }
 
 /* a folder's entries: its files, and its folders once each */
@@ -279,7 +333,7 @@ static void handle(int channel, int client, const char * msg, unsigned int len)
     b = kind == FS_SEEK ? wire_get_int(&r) : 0;
     if (r.error) break;
     if ((f = owned((int)fd, client, &status)) == NULL) { reply_error(channel, status); return; }
-    if (kind == FS_CLOSE) { f->pid = 0; reply_unit(channel); }
+    if (kind == FS_CLOSE) { close_file(f); reply_unit(channel); }
     else if (kind == FS_READ) memrofs_read(channel, f, (int)a);
     else memrofs_seek(channel, f, a, b);
     return;
@@ -289,8 +343,35 @@ static void handle(int channel, int client, const char * msg, unsigned int len)
     memrofs_list(channel, name);
     return;
   case FS_WRITE: case FS_REMOVE: case FS_MKDIR: case FS_RMDIR: case FS_RENAME:
+  case FS_TRUNCATE:
     reply_error(channel, FS_READONLY);   /* read-only */
     return;
+  case FS_SHARE:
+    fd = wire_get_int(&r);
+    a = wire_get_bool(&r);
+    if (r.error) break;
+    if ((f = owned((int)fd, client, &status)) == NULL) { reply_error(channel, status); return; }
+    memrofs_share(channel, f, (int)a);
+    return;
+  case FS_TAKE:
+    fd = wire_get_int(&r);
+    if (r.error) break;
+    if (fd < 3 || fd >= MAXOPENFILES || !filedesc[fd].pid) { reply_error(channel, FS_NOT_OPEN); return; }
+    if (!child_of(client, filedesc[fd].pid)) { reply_error(channel, FS_DENIED); return; }
+    filedesc[fd].pid = client;
+    reply_unit(channel);
+    return;
+  case FS_READY: {
+    wire_writer w;
+    fd = wire_get_int(&r);
+    if (r.error) break;
+    if (owned((int)fd, client, &status) == NULL) { reply_error(channel, status); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, FS_CAN_READ);
+    send_reply(channel, &w);
+    return;
+  }
   case FS_SPACE: {                       /* its files' bytes; none free */
     wire_writer w;
     long long total = 0;

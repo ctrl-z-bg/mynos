@@ -37,7 +37,9 @@ the kernel, which loads them as a new process (appendix A.9).
 `fork` exists (appendix D.3), copying the caller copy-on-write (only its
 calling thread), but with
 no `execve` after it a forked child can only go on running the parent's
-program. It is useful for that and little else; `spawn` is the way to
+program. The child has its parent's open files and pipes, their
+positions one for both (E.7), not its sockets. It is useful for that and
+little else; `spawn` is the way to
 start a program.
 
 ## 15.2 Waiting for a program

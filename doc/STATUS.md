@@ -5107,3 +5107,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   schemas sent, thinking blocks sent back unchanged, agents' histories
   append-only); Opus 5.6 needs 30-day data retention. Each llm.env
   changes LLM_CLAUDE_MODEL itself.
+- **2026-12-22** — Branch `posix` (mynos-otuj, `doc/decisions/posix.md`),
+  phase 0 and part of phase 1. A C program takes from libmynos only the
+  functions it reaches (`--gc-sections`: an empty one's code 91 to 62 KB on
+  x86-64). `tools/posix-gaps.py` lists what of musl MyNOS cannot answer.
+  libmynos gained dup2 and dup3 on any number, pipe and pipe2 (with poll
+  and O_NONBLOCK), files and pipes that a fork's child keeps (one
+  position for both), ftruncate that cuts, file locks (F_SETLK,
+  F_OFD_SETLK, flock), getcontext and its kin, remove, tmpfile; fs/1
+  requests 11 to 15. fatfs: a hole past the end of a file is zeros. The
+  kernel's 64-bit numbers no longer overrun their buffer (a wild address
+  in a program was a PANIC). `tests/posix`, on tmpfs and a FAT disk, all
+  checks passed on the three architectures. Not merged into `next`.

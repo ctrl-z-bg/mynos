@@ -1,0 +1,30 @@
+(* POSIX in libmynos (mynos-otuj.2): init.byte on its RAM disk starts
+   mountd, tmpfs, and the disk's driver with fatfs, then runs
+   tests/posix/posix on /tmp and on the disk, and says how they ended. *)
+let rec wait_for path tries =
+  Sys.file_exists path || tries > 0 && (Mynos.sleep 0.1; wait_for path (tries - 1))
+
+let rec mounted n = match Mynos.lookup "mount" with
+  | _ -> ()
+  | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
+  | exception Mynos.Error _ -> ()
+
+let ocamlrun ?(io = false) prog = ignore (Mynos.spawn ~io "ocamlrun" [| "ocamlrun"; prog |])
+
+let run dir = match Mynos.wait (Mynos.spawn "posix" [| "posix"; dir |]) with
+  | Mynos.Exited n -> n
+  | _ -> 99
+
+let () =
+  ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
+  mounted 300;
+  ocamlrun "tmpfs.byte";
+  (* ata, or vblkd on AArch64: the other finds nothing and ends *)
+  ignore (Mynos.spawn ~io:true "vblkd" [| "vblkd" |]);
+  ocamlrun ~io:true "ata.byte";
+  ocamlrun "fatfs.byte";
+  ignore (wait_for "/tmp" 100);
+  let a = run "/tmp" in
+  let b = if wait_for "/home/user" 100 then run "/home/user" else 98 in
+  Mynos.sleep 1.5;                              (* the disk written *)
+  Printf.printf "posix: ended with %d %d\n%!" a b

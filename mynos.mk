@@ -19,3 +19,8 @@ MYNOS_LDFLAGS += -Wl,-u,__stdio_read -Wl,-u,__stdio_write \
 # memcpy and memmove from libmynos on x86 (mynos-lib/src/memcpy.c: SSE2,
 # AVX2), instead of the C library's
 MYNOS_LDFLAGS += -Wl,-u,memcpy -Wl,-u,memmove
+
+# what a program does not reach is left out: libmynos is compiled with a
+# section for each function (fileio.c came whole into every program,
+# mynos-otuj.1)
+MYNOS_LDFLAGS += -Wl,--gc-sections

@@ -265,15 +265,21 @@ static int s_owns(int fd)
          socks[fd - SOCK_FD_BASE].used == 1;
 }
 
-/* the socket of a descriptor, or NULL with errno set */
-static struct msock * sock_of(int fd)
+/* the socket a descriptor opened, or NULL with errno set: fileio.c gives
+   the ops this, what a number stands for already found */
+static struct msock * opened_sock(int fd)
 {
-  fd = __mynos_dup_of(fd);
   if (fd >= 0 && fd < SOCK_FD_BASE + SOCK_FD_MAX && fd >= SOCK_FD_BASE &&
       socks[fd - SOCK_FD_BASE].used == 1)
     return &socks[fd - SOCK_FD_BASE];
   errno = (fd >= 0 && fd < SOCK_FD_BASE) ? ENOTSOCK : EBADF;
   return NULL;
+}
+
+/* the socket a program's number stands for */
+static struct msock * sock_of(int fd)
+{
+  return opened_sock(__mynos_dup_of(fd));
 }
 
 static ssize_t s_read(int fd, void * buf, size_t count);
@@ -293,7 +299,7 @@ static int new_sock(int type, int id)
 {
   int i;
   pthread_mutex_lock(&lock);
-  for (i = 0; i < SOCK_FD_MAX && socks[i].used; i++) ;
+  for (i = 0; i < SOCK_FD_MAX && (socks[i].used || __mynos_fd_named(SOCK_FD_BASE + i)); i++) ;
   if (i < SOCK_FD_MAX) {
     memset(&socks[i], 0, sizeof socks[i]);
     socks[i].used = 1;
@@ -523,10 +529,9 @@ static ssize_t udp_send(struct msock * s, const char * buf, size_t len,
   return net_int(&w);
 }
 
-ssize_t sendto(int fd, const void * buf, size_t len, int flags,
-               const struct sockaddr * a, socklen_t alen)
+static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags,
+                       const struct sockaddr * a, socklen_t alen)
 {
-  struct msock * s = sock_of(fd);
   struct sockaddr_in to;
   if (s == NULL) return -1;
   if (s->type == SOCK_STREAM) {
@@ -544,6 +549,12 @@ ssize_t sendto(int fd, const void * buf, size_t len, int flags,
     return -1;
   }
   return udp_send(s, buf, len, &to);
+}
+
+ssize_t sendto(int fd, const void * buf, size_t len, int flags,
+               const struct sockaddr * a, socklen_t alen)
+{
+  return to_sock(sock_of(fd), buf, len, flags, a, alen);
 }
 
 ssize_t send(int fd, const void * buf, size_t len, int flags)
@@ -601,10 +612,9 @@ static ssize_t tcp_peek(struct msock * s, char * buf, size_t len)
   return len;
 }
 
-ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
-                 struct sockaddr * a, socklen_t * alen)
+static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
+                         struct sockaddr * a, socklen_t * alen)
 {
-  struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
   if (flags & MSG_ERRQUEUE) { errno = EAGAIN; return -1; }   /* none kept: not the data */
   if (s->type == SOCK_STREAM) {
@@ -653,6 +663,12 @@ ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
     if (make_sin(addr, (int)port, &from) == 0) put_sin(a, alen, &from);
     return n;
   }
+}
+
+ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
+                 struct sockaddr * a, socklen_t * alen)
+{
+  return from_sock(sock_of(fd), buf, len, flags, a, alen);
 }
 
 ssize_t recv(int fd, void * buf, size_t len, int flags)
@@ -704,17 +720,17 @@ ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 /* read, write and close on a socket (fileio.c) */
 static ssize_t s_read(int fd, void * buf, size_t count)
 {
-  return recvfrom(fd, buf, count, 0, NULL, NULL);
+  return from_sock(opened_sock(fd), buf, count, 0, NULL, NULL);
 }
 
 static ssize_t s_write(int fd, const void * buf, size_t count)
 {
-  return sendto(fd, buf, count, 0, NULL, 0);
+  return to_sock(opened_sock(fd), buf, count, 0, NULL, 0);
 }
 
 static int s_close(int fd)
 {
-  struct msock * s = sock_of(fd);
+  struct msock * s = opened_sock(fd);
   if (s == NULL) return -1;
   pthread_mutex_lock(&lock);
   if (s->connecting) {                    /* the connector's to free */
@@ -733,7 +749,7 @@ static int s_close(int fd)
 
 static int s_fstat(int fd, struct stat * st)
 {
-  if (sock_of(fd) == NULL) return -1;
+  if (opened_sock(fd) == NULL) return -1;
   memset(st, 0, sizeof *st);
   st->st_mode = S_IFSOCK | 0777;
   st->st_nlink = 1;
@@ -791,7 +807,7 @@ static int s_poll(const int * fds, const short * events, int n,
 
 static int s_fcntl(int fd, int cmd, long arg)
 {
-  struct msock * s = sock_of(fd);
+  struct msock * s = opened_sock(fd);
   if (s == NULL) return -1;
   switch (cmd) {
   case F_GETFL: return O_RDWR | (s->nonblock ? O_NONBLOCK : 0);

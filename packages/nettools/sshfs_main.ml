@@ -100,6 +100,11 @@ let serve c ~root ~name =
           | Fs.Rmdir p -> rmdir c (path p)
           | Fs.Rename (a, b) -> rename c (path a) (path b)
           | Fs.Space -> (0, 0)
+          | Fs.Truncate (fd, n) ->        (* fsetstat, the size alone (flag 1) *)
+            Sftp.check (Sftp.request c Sftp.op_fsetstat
+                          (Ssh_wire.str (file fd).h ^ Ssh_wire.u32 1 ^ Sftp.u64 n))
+          | Fs.Ready fd -> ignore (file fd); Fs.can_read + Fs.can_write
+          | Fs.Share _ | Fs.Take _ | Fs.Lock _ -> Fs.fail Fs.invalid
         with
         | Sftp.Error (code, msg) ->
           if msg = "the server closed the SFTP session" then gone ();
