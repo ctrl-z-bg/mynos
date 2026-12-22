@@ -305,6 +305,32 @@ Not here: the machine's own devices (PCI, a Pi's), whose drivers need
 the `io` privilege, which init gives at boot only; which of them to start
 is init's to know at boot (mynos-e35k.17).
 
+### 10. A device lent to a program, a person asked each time (mynos-n9y1)
+
+QEMU's guest may be given a real device, but QEMU is an ordinary program,
+and choice 3 lets only init's children claim. The owner, 2026-12-22, among
+asking each time, a command that lends, and no permission: **ask each
+time**.
+
+- **`borrow`**, for any program: a whole device. usbd itself puts the
+  question to approvalsd (`approvals/1`), in words of its own: which
+  program, which device, which driver uses it now. No answer in two
+  minutes, or the program gone meanwhile: no.
+- **To everybody else the device goes and comes back.** Lent, it gets a
+  new number and all its interfaces are held: a driver sees its device
+  unplugged (umsd's drive goes, its folder with it), devd starts none.
+  When the borrower ends, or releases it, it gets another number, held by
+  nobody: plugged in again. No driver has a line for this.
+- The device's configuration is set to none and set again on both
+  occasions: what one left half done the other does not find.
+- **The borrower** may send any request to the device but SET_ADDRESS;
+  the configuration and the settings go through `configure` and `setting`,
+  since the endpoints are usbd's.
+- **Not lent:** hubs, the keyboard and mouse usbd reads itself.
+- What this does not protect from: a program that answers its own
+  question (`approvals/1` takes an answer from any program). It stops
+  mistakes and surprises, as the agents' questions do, not an enemy.
+
 ## Order of work, and how each step is tested
 
 1. `usb/1` without streams, and `usb`, a command that lists the devices.
