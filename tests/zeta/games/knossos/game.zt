@@ -316,6 +316,7 @@ proc enter_room(r: u8, x: u8, y: u8, side: u8) bank 4:
         came[r] = side
         if r != OUTSIDE:
             spool -= 1
+            walked += 1                     # (a new room: dark_room's count)
             if spool == 0:
                 if r != lair: short = true
                 set_msg(M_SPENT)
@@ -1372,7 +1373,7 @@ proc new_game() bank 0:
         .zl:
         dw {&axes},{&escaping},{&short},{&has_idol},{&has_crown},{&has_ring},{&has_tablet},{&has_honey}
         dw {&threaded},{&has_torch},{&duel_sword},{&ring_set},{&cap_freed},{&cap_freed}+1,{&cap_home},{&life_due}
-        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},{&ath_on},0
+        dw {&at_cap},{&idol_set},{&msg},{&scrolls_got},{&wisdom},{&pulled},{&ath_on},{&walked},0
         .zd:
     asm:
         ld hl,(sys_frame)       ; (the game's time from now)
@@ -1410,14 +1411,19 @@ proc new_game() bank 0:
 # (zi_attr: black for a dark one); the light's tables (light)
 # (the escape's rooms dark as on the way in: the owner's, 2026-12-21, tried
 # in the Escape Trial first)
+# (the dark after the first 4 new rooms, wherever they are: the owner's,
+# 2026-12-22; it came by his distance against the entrance's, and the
+# 128 rooms' far branches, farther from him than the entrance, were lit
+# deep in the palace)
+var walked: u8 = 0                          # the new rooms walked into (enter_room's; the dark after 4)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and r != OUTSIDE:      # (Hecate's torch, magical: every room lit, the owner's)
-        let de: u8 = dist[ENTRANCE]
-        # (the owner's: the dark coming in gradually: the first dark rooms
-        # 8 across, near the lair 3; it was 6 at once after the lit ones;
-        # 9 drew no red ring, its ring past the tables)
-        if dist[r] + 4 < de: lr = 3 + u8((u16(dist[r]) * 6) // u16(de - 4))
+    if not has_torch and r != OUTSIDE and (walked > 4 or escaping):   # (Hecate's torch, magical: every room lit, the owner's)
+        # (the owner's: the dark coming in gradually: 8 across at the
+        # entrance's distance from him or farther, 3 at his door; 9 drew
+        # no red ring, its ring past the tables)
+        lr = 3 + u8((u16(dist[r]) * 5) // u16(dist[ENTRANCE]))
+        if lr > 8: lr = 8
     lcx = 255
     light(0)
     asm:

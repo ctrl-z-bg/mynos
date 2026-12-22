@@ -470,7 +470,7 @@
 # expect peek: g_lives 4
 # expect peek: g_msg 87
 # scenario: crown
-# Room 21 (seed 1782's), dark (a disc of light of 4): the maiden with
+# Room 21 (seed 1782's), dark after four rooms walked (poked: a disc of light of 4): the maiden with
 # Ariadne's crown (mynos-4zav.69). Met with thread: her close-up, "SHE
 # GIVES YOU ARIADNE'S CROWN"; back in the room, it is all lit (g_lr 0),
 # the crown's sign under the lives.
@@ -479,9 +479,10 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
+# poke: 150:g_walked:5
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
-# expect peek: g_lr 5
+# expect peek: g_lr 4
 # expect peek: g_has_crown 1
 # expect peek: g_lr 0
 # scenario: kept
@@ -493,6 +494,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
+# poke: 150:g_walked:5
 # poke: 280:g_spool:0
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
@@ -813,7 +815,7 @@
 # expect scene: Hecate
 # expect peek: g_msg 83
 # scenario: torchlight
-# Room 21, dark (its light 5 across: the crown scenario's), with Hecate's
+# Room 21, dark (four rooms walked, poked; its light 4: the crown scenario's), with Hecate's
 # torch (poked): magical, the dark blown away (the owner's): the room lit
 # whole, no disc (lr 0).
 # frames: 300
@@ -821,22 +823,24 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
+# poke: 150:g_walked:5
 # poke: 150:g_has_torch:1
 # input: 60:SPACE 66:
 # expect scene: Play
-# expect no peek: g_lr 5
+# expect no peek: g_lr 4
 # scenario: crownlight
 # Room 21, dark, with Ariadne's crown (poked): its stars, the light two
-# steps wider (the owner's): 7, not 5.
+# steps wider (the owner's): 6, not 4 (four rooms walked, poked).
 # frames: 300
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
+# poke: 150:g_walked:5
 # poke: 150:g_has_crown:1
 # input: 60:SPACE 66:
-# expect peek: g_lr 7
-# expect no peek: g_lr 5
+# expect peek: g_lr 6
+# expect no peek: g_lr 4
 # scenario: drowned
 # His last life lost in the water (lives and air poked to their last): the
 # drowning close-up, the lost picture in the water's colours (tint SEA),
