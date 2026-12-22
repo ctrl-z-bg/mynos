@@ -5,8 +5,8 @@
 - **Date:** 2026-12-22
 - **Status:** the plan accepted by the owner (2026-12-22: "if this solves
   everything, and the kernel needs few changes, let's do it"); work on the
-  branch `posix`, its merge into `next` the owner's to decide. The choices
-  below are proposed where they say so.
+  branch `posix`; phases 0 to 2 merged into `next` on 2026-12-22, by the
+  owner's word. The choices below are proposed where they say so.
 
 ## The question
 
@@ -146,9 +146,9 @@ it has gone short, which programs written for it go on until.
 2. Memory shared between processes, through `pagerd`: a supply that shares
    a frame, a cache of files' pages, a coherent `MAP_SHARED`, `shm_open`,
    `memfd_create`. Little in the kernel.
-3. The dynamic loader, musl's: `PT_INTERP`, `AT_BASE` and
-   position-independent programs in the kernel, on the three
-   architectures; `dlopen`; a soname for each native generation.
+3. The dynamic loader, musl's, started by a small program and not by the
+   kernel (loader.md, accepted 2026-12-22); `dlopen`; a soname for each
+   native generation.
 
 **Not decided here:** `execve`, synchronous signals, process groups. That
 is where the kernel's part stops being small: to the owner, when a

@@ -3,7 +3,8 @@
 - **Issues:** mynos-otuj.4 (posix.md, phase 3), mynos-otuj; mynos-ga6n (who
   a process is: open, not decided here)
 - **Date:** 2026-12-22
-- **Status:** proposed, nothing written; the owner decides
+- **Status:** accepted by the owner on 2026-12-22 (the loader outside the
+  kernel, 1 to 3; a file in use replaced in fatfs, 4a); nothing written yet
 
 ## The question
 
@@ -16,7 +17,7 @@ The plan had the kernel do what Linux's does: read `PT_INTERP`, load the
 interpreter beside the program, load position-independent programs, on
 three architectures. Read again, there is a way that asks less of it.
 
-## Proposed
+## Choices
 
 ### 1. The program that starts a dynamic program is a program
 
@@ -61,7 +62,7 @@ Three ways:
 - **a. fatfs lets go of the name and keeps the file** until who has it open
   closes it, as tmpfs does, and as Unix. Programs running go on with the old
   library, new ones get the new. If the machine stops meanwhile, clusters
-  are lost until `fsck`. *(proposed)*
+  are lost until `fsck`. *(chosen)*
 - b. pagerd reads a library whole when it is first mapped, and closes it: no
   change to fatfs, more memory, and only for libraries.
 - c. Each version of a library has its own name: the upgrade never replaces,
