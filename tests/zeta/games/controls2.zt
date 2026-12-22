@@ -1,0 +1,53 @@
+# controls2.zt: a controls: block's choices at run time (SPEC B4), as
+# Knossos's Sinclair joystick: sources read only while a variable is set
+# (if) or clear (unless), a latch (L sets alt, as Knossos's 9; the game
+# clears it, K here), M a second key for fire, fire2 read from nowhere
+# (none). W, an up while alt is set, is no up before L; RIGHT, a cursor,
+# none after it (bad keeps 0); after K the cursors again.
+# frames: 660
+# input: 300:RIGHT 310: 340:W 350: 380:L 390: 420:W 430: 460:RIGHT 470: 500:K 510: 540:RIGHT 550: 580:M 590:
+# expect screen: CONTROLS 2
+# expect log: move 1 0 phase 0
+# expect log: alt 1
+# expect log: move 0 -1 phase 1
+# expect log: alt 0
+# expect log: move 1 0 phase 2
+# expect log: fire
+# expect no peek: g_bad 1
+# expect no peek: g_bad 2
+
+game "Controls 2" for msx1, zx48
+
+var alt: bool = false
+
+controls:
+    stick move = cursors unless alt, keys "WSAD" if alt
+    button fire = key space, key m
+    button fire2 = none
+    button back = key k
+    latch alt = key l
+
+var mx: i8 = 0
+var my: i8 = 0
+var was: bool = false
+var phase: u8 = 0
+var bad: u8 = 0
+
+main:
+    screen tiles
+    text 10, 2, "CONTROLS 2"
+    loop:
+        wait frame
+        if alt != was:
+            was = alt
+            phase += 1
+            if alt: log "alt 1"
+            else: log "alt 0"
+        if pressed back: alt = false
+        if move.x != mx or move.y != my:
+            mx = move.x
+            my = move.y
+            log "move {} {} phase {}", mx, my, phase
+            if phase == 0 and my != 0: bad = 1
+            if phase == 1 and mx != 0: bad = 2
+        if pressed fire: log "fire"

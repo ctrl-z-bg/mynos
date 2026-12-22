@@ -13,12 +13,17 @@ type src =
   | Joy of int                     (* joystick n: its stick, or its button a (4), b (5) *)
   | Joy_button of int * int
 
+(* a source read only while a variable is set (if NAME: Some (NAME,
+   true)) or clear (unless NAME: Some (NAME, false)): a game's choice at
+   run time, as Knossos's Sinclair joystick (its keys the cursors') *)
+type gate = (string * bool) option
+
 type control = {
   name : string;
   stick : bool;                    (* a stick: four bits, up, down, left, right *)
   byte : int;
   bit : int;
-  srcs : src list;
+  srcs : (src * gate) list;
 }
 
 (* the defaults: their bits as the runtime's zt_input_poll reads them *)
@@ -27,16 +32,22 @@ let defaults = [ { name = "move"; stick = true; byte = 0; bit = 0; srcs = [] };
                  { name = "fire2"; stick = false; byte = 0; bit = 5; srcs = [] } ]
 
 (* the defaults' sources, for a `controls:` that does not declare them *)
-let default_srcs zx = function
-  | "move" -> if zx then [ Cursors; Keys [ "Q"; "A"; "O"; "P" ] ] else [ Cursors; Joy 1 ]
-  | "fire" -> if zx then [ Key "SPACE"; Key "0" ] else [ Key "SPACE"; Joy_button (1, 4) ]
-  | "fire2" -> if zx then [ Key "M" ] else [ Joy_button (1, 5) ]
-  | _ -> []
+let default_srcs zx name =
+  List.map (fun s -> s, None) (match name with
+      | "move" -> if zx then [ Cursors; Keys [ "Q"; "A"; "O"; "P" ] ] else [ Cursors; Joy 1 ]
+      | "fire" -> if zx then [ Key "SPACE"; Key "0" ] else [ Key "SPACE"; Joy_button (1, 4) ]
+      | "fire2" -> if zx then [ Key "M" ] else [ Joy_button (1, 5) ]
+      | _ -> [])
 
 let table = ref defaults
 let custom = ref false             (* a controls: block: the routine is ours *)
 
-let reset () = table := defaults; custom := false
+(* latch NAME = key K, …: a key that sets a variable (to true), read as
+   the controls are, never cleared by them (the game clears it): a choice
+   made by a press, as Knossos's Sinclair joystick (its up, 9) *)
+let latches : (string * string list) list ref = ref []
+
+let reset () = table := defaults; custom := false; latches := []
 
 let find name = List.find_opt (fun c -> c.name = name) !table
 
@@ -56,7 +67,9 @@ let check_key line k =
   k
 
 (* a line: stick NAME = SRC, … or button NAME = SRC, …; a source:
-   cursors | joy N [a | b] | keys "UDLR" | key K, each [on M] *)
+   cursors | joy N [a | b] | keys "UDLR" | key K, each [on M] [if NAME |
+   unless NAME]; or none (a default control read from nowhere: its bits
+   never set, its code none) *)
 let parse_line target (toks, line) =
   let stick, name, rest = match toks with
     | TName "stick" :: TName n :: TOp "=" :: rest -> true, n, rest
@@ -64,6 +77,7 @@ let parse_line target (toks, line) =
     | _ -> err line "controls: stick NAME = sources, or button NAME = sources" in
   let rec sources acc toks =
     let src, toks = match toks with
+      | [ TName "none" ] when acc = [] -> raise Exit
       | TName "cursors" :: r ->
         if not stick && not (String.starts_with ~prefix:"zx" target) then
           err line "button %s = cursors: the cursors are a stick's (a button's on the ZX only: 0)" name;
@@ -92,12 +106,16 @@ let parse_line target (toks, line) =
           err line "on %s: the machines are msx, msx1, msx2, zx, zx48, zx128" m;
         matches target m, r
       | r -> true, r in
-    let acc = if keep then src :: acc else acc in
+    let gate, toks = match toks with
+      | TName ("if" | "unless" as w) :: TName v :: r -> Some (v, w = "if"), r
+      | TName ("if" | "unless" as w) :: _ -> err line "%s: the name of a variable after it" w
+      | r -> None, r in
+    let acc = if keep then (src, gate) :: acc else acc in
     match toks with
     | [] -> List.rev acc
     | TOp "," :: r -> sources acc r
     | t :: _ -> err line "controls: %s: a comma between the sources" (show t) in
-  name, stick, sources [] rest, line
+  name, stick, (try sources [] rest with Exit -> []), line
 
 (* the block: move, fire and fire2 keep their bits (and their default
    sources if not declared); the other sticks take a byte's half from byte
@@ -106,6 +124,25 @@ let declare target (lines : (tok list * int) list) =
   if !custom then err (snd (List.hd lines)) "a second controls:";
   custom := true;
   let zx = String.starts_with ~prefix:"zx" target in
+  let latch_lines, lines = List.partition (function (TName "latch" :: _, _) -> true | _ -> false) lines in
+  latches := List.map (fun (toks, line) ->
+      match toks with
+      | TName "latch" :: TName v :: TOp "=" :: rest ->
+        let rec keys acc = function
+          | TName "key" :: (TName _ | TInt _ as k) :: r ->
+            let k = check_key line (String.uppercase_ascii (match k with TName k -> k | TInt d -> string_of_int d | _ -> assert false)) in
+            let keep, r = (match r with
+                | TName "on" :: TName m :: r -> matches target m, r
+                | r -> true, r) in
+            let acc = if keep then k :: acc else acc in
+            (match r with
+             | [] -> List.rev acc
+             | TOp "," :: r -> keys acc r
+             | t :: _ -> err line "controls: %s: a comma between the keys" (show t))
+          | t :: _ -> err line "latch %s: its sources are keys (key K), not %s" v (show t)
+          | [] -> err line "latch %s: its keys after the =" v in
+        v, keys [] rest
+      | _ -> err line "controls: latch NAME = key K, …") latch_lines;
   let decl = List.map (parse_line target) lines in
   let rec dup = function
     | (n, _, _, l) :: r -> if List.exists (fun (m, _, _, _) -> m = n) r then err l "%s is declared twice" n; dup r
@@ -163,13 +200,20 @@ let zx_key k =
    bit of it that a control takes, the input bit it sets *)
 type port = Row of int | Half of int | Stick of int | Kempston
 
+(* a latch's keys: (port, bit, variable) *)
+let latch_probes zx =
+  List.concat_map (fun (v, ks) ->
+      List.map (fun k ->
+          if zx then (let h, b = zx_key k in Half h, b, v) else (let r, b = msx_key k in Row r, b, v)) ks) !latches
+
 let probes zx =
   let ps = ref [] in
-  let add port b target = ps := (port, b, target) :: !ps in
+  let gate = ref None in
+  let add port b target = ps := (port, b, target, !gate) :: !ps in
   let key k target = if zx then (let h, b = zx_key k in add (Half h) b target) else (let r, b = msx_key k in add (Row r) b target) in
   List.iter (fun c ->
       let t i = c.byte * 8 + c.bit + i in
-      List.iter (function
+      List.iter (fun (src, g) -> gate := g; match src with
           | Key k -> key k (t 0)
           | Keys ks -> List.iteri (fun i k -> key k (t i)) ks
           | Cursors -> if c.stick then List.iteri (fun i k -> key k (t i)) [ "UP"; "DOWN"; "LEFT"; "RIGHT" ] else key "0" (t 0)
@@ -184,32 +228,79 @@ let probes zx =
   List.rev !ps
 
 (* the routine: the bytes to the last frame's, zeros, then each port read
-   once and its bits tested; [joy] says whether it calls rt_joy_port *)
+   once and its bits tested, those of a gated source after a test of its
+   variable (its ungated ones first; a variable's if and unless sources
+   of one port by one test); [joy] says whether it calls rt_joy_port. On
+   the Spectrum HL holds zt_in_cur throughout (no call clobbers it): a bit
+   of the first byte costs 6 bytes, not 9 *)
 let asm ~zx =
   let b = Buffer.create 2048 in
   let p fmt = Printf.bprintf b fmt in
   let n = bytes () in
   p "; the controls (SPEC §B4), read once a frame by wait frame\nzt_input_poll:\n";
-  p "    ld hl,zt_in_cur\n    ld de,zt_in_prev\n    ld bc,%d\n    ldir\n    xor a\n" n;
-  for i = 0 to n - 1 do p "    ld (zt_in_cur+%d),a\n" i done;
   let ps = probes zx in
-  let ports = List.sort_uniq compare (List.map (fun (port, _, _) -> port) ps) in
+  let ls = latch_probes zx in
+  let hl = zx in
+  if hl && n = 1 then p "    ld hl,zt_in_cur\n    ld a,(hl)\n    ld (zt_in_prev),a\n    ld (hl),0\n"
+  else begin
+    p "    ld hl,zt_in_cur\n    ld de,zt_in_prev\n    ld bc,%d\n    ldir\n    xor a\n" n;
+    for i = 0 to n - 1 do p "    ld (zt_in_cur+%d),a\n" i done;
+    if hl then p "    ld hl,zt_in_cur\n"
+  end;
+  let ports = List.sort_uniq compare (List.map (fun (port, _, _, _) -> port) ps @ List.map (fun (port, _, _) -> port) ls) in
   let k = ref 0 in
+  let label () = incr k; !k in
+  let probe bit target =
+    let l = label () in
+    if hl && target < 8 then p "    bit %d,e\n    jr z,.k%d\n    set %d,(hl)\n.k%d:\n" bit l target l
+    else if hl then begin
+      (* HL kept: stepped to the byte and back *)
+      let n = target / 8 in
+      p "    bit %d,e\n    jr z,.k%d\n" bit l;
+      for _ = 1 to n do p "    inc hl\n" done;
+      p "    set %d,(hl)\n" (target mod 8);
+      for _ = 1 to n do p "    dec hl\n" done;
+      p ".k%d:\n" l
+    end else p "    bit %d,e\n    jr z,.k%d\n    ld hl,zt_in_cur+%d\n    set %d,(hl)\n.k%d:\n" bit l (target / 8) (target mod 8) l in
   List.iter (fun port ->
-      let skip = incr k; !k in
+      let skip = label () in
       (match port with
        | Row r -> p "    in a,(PPI_ROW)\n    and 0xF0\n    or %d\n    out (PPI_ROW),a\n    in a,(PPI_KBD)\n    cpl\n" r
        | Half h -> p "    ld bc,0x%02XFE\n    in a,(c)\n    cpl\n" h
        | Stick s -> p "    ld a,%d\n    call rt_joy_port\n" s
        | Kempston ->
          (* no interface: the bus's 0xFF, its bits 5-7 set *)
-         p "    in a,(0x1F)\n    ld e,a\n    and 0xE0\n    jr nz,.k%d\n    ld a,e\n" skip);
-      p "    ld e,a\n";
-      List.iter (fun (q, bit, target) ->
+         p "    in a,(0x1F)\n    ld e,a\n    and 0xE0\n    jr nz,.k%d\n" skip);
+      if port <> Kempston then p "    ld e,a\n";
+      (* the latches first (a gated source after them reads the variable
+         as this frame's keys left it) *)
+      List.iter (fun (q, bit, v) ->
           if q = port then begin
-            incr k;
-            p "    bit %d,e\n    jr z,.k%d\n    ld hl,zt_in_cur+%d\n    set %d,(hl)\n.k%d:\n" bit !k (target / 8) (target mod 8) !k
-          end) ps;
+            let l = label () in
+            p "    bit %d,e\n    jr z,.k%d\n    ld a,1\n    ld (g_%s),a\n.k%d:\n" bit l v l
+          end) ls;
+      let mine = List.filter (fun (q, _, _, _) -> q = port) ps in
+      List.iter (fun (_, bit, target, g) -> if g = None then probe bit target) mine;
+      let vars = List.sort_uniq compare (List.filter_map (fun (_, _, _, g) -> Option.map fst g) mine) in
+      List.iter (fun v ->
+          let on = List.filter (fun (_, _, _, g) -> g = Some (v, true)) mine
+          and off = List.filter (fun (_, _, _, g) -> g = Some (v, false)) mine in
+          let e = label () in
+          p "    ld a,(g_%s)\n    or a\n" v;
+          (match on, off with
+           | _ :: _, _ :: _ ->
+             let u = label () in
+             p "    jr z,.k%d\n" u;
+             List.iter (fun (_, bit, target, _) -> probe bit target) on;
+             p "    jr .k%d\n.k%d:\n" e u;
+             List.iter (fun (_, bit, target, _) -> probe bit target) off
+           | _ :: _, [] ->
+             p "    jr z,.k%d\n" e;
+             List.iter (fun (_, bit, target, _) -> probe bit target) on
+           | [], _ ->
+             p "    jr nz,.k%d\n" e;
+             List.iter (fun (_, bit, target, _) -> probe bit target) off);
+          p ".k%d:\n" e) vars;
       if port = Kempston then p ".k%d:\n" skip) ports;
   p "    ret\n";
-  Buffer.contents b, List.exists (fun (q, _, _) -> match q with Stick _ -> true | _ -> false) ps
+  Buffer.contents b, List.exists (fun (q, _, _, _) -> match q with Stick _ -> true | _ -> false) ps

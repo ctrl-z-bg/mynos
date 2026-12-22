@@ -1150,7 +1150,17 @@ and QAOP, `fire` space and 0, `fire2` M). On the ZX `joy 1` is the
 Kempston (ignored when the port reads 0xFF bits 5-7, no interface) and
 `joy 2` the Sinclair, the keys 6 7 8 9 0: they are also the cursors, so
 a second stick on `joy 2` needs `on msx` (tests/zeta/games/controls.zt).
-A source may feed two controls (`key space` for `fire` and `lock`). Not
+A source may feed two controls (`key space` for `fire` and `lock`).
+**Choices at run time** (2026-12-22, Knossos's Sinclair joystick): a
+source followed by `if NAME` is read only while the variable `NAME` is
+set, by `unless NAME` only while it is clear (`stick move = cursors
+unless sinclair, joy 2 if sinclair`: on the ZX the Sinclair joystick's
+keys are the cursors' too); a line `latch NAME = key K, …` sets `NAME`
+(to true) when one of its keys is pressed, read with the controls, never
+cleared by them: the game clears it (a choice by a press, in play too;
+Knossos sets its `sinclair` from its title's menu instead, 1-4, the
+Spectrum's usual way). `button fire2 = none` (or any
+control): read from nowhere, no code (tests/zeta/games/controls2.zt). Not
 built: `pressed key f5`, the keys outside that list. The reading, once
 a frame, costs (from the instructions' times, not measured) about 55 T
 for each keyboard row or port read and 20 T for each bit tested, 40 when

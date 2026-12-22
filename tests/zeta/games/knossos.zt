@@ -61,6 +61,81 @@
 # expect peek: g_msg 1
 # expect peek: g_room 111
 # expect peek: g_ey 96
+# scenario: sinclair
+# The Sinclair joystick (a +2's own socket, keys 6-0): 3 on the title's
+# menu chooses it, its fire (0) starts, its up (9) walks north (as north).
+# frames: 816
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# input: 50:3 56: 60:0 66: 80:9 716:
+# expect peek: g_joy 2
+# expect peek: g_sinclair 1
+# expect peek: g_msg 1
+# expect peek: g_room 111
+# expect peek: g_ey 96
+# scenario: sinclairjamb
+# The jamb's way on the Sinclair joystick: right (7) a step, then up
+# (9), through the door (its 7 not the cursors' up).
+# frames: 816
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# input: 50:3 56: 60:0 66: 286:7 287: 316:9 816:
+# expect peek: g_room 111
+# expect peek: g_ey 96
+# scenario: sinclairnotyet
+# Not yet on the Sinclair joystick: up (9), left (6) into his chamber,
+# the card, right (7) back out.
+# frames: 540
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:36
+# input: 50:3 56: 60:0 66: 290:9 350: 354:6 460: 492:7 498:
+# expect scene: Chamber
+# expect peek: g_room 36
+# expect peek: f_Hero_wx 32
+# scenario: sinclairagain
+# The escape's end on the Sinclair joystick (down 8, left 6, fire 0),
+# then the Title: the choice kept; a game begun with fire (0, the
+# escape's cheat let go once the first began: a game starts some 160
+# frames after fire), the stick's up (9) walks north.
+# frames: 1720
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:127
+# poke: 300:g_start_escape:0
+# poke: 300:g_start_room:128
+# input: 50:3 56: 60:0 66: 216:8 546: 546:6 676: 756:0 760: 860:0 866: 1040:9 1676:
+# expect scene: Escaped
+# expect scene: Title
+# expect peek: g_room 111
+# expect peek: g_ey 96
+# scenario: menuback
+# 3 on the menu, then 1 (the keyboard): the cursor keys again, up (7)
+# walks north.
+# frames: 816
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# input: 40:3 44: 50:1 56: 60:SPACE 66: 80:UP 716:
+# expect peek: g_sinclair 1
+# expect peek: g_sinclair 0
+# expect peek: g_joy 0
+# expect peek: g_room 111
+# expect peek: g_ey 96
+# scenario: mfire
+# M fires as SPACE (the owner's: many Spectrum games' fire): it starts.
+# frames: 816
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# input: 60:M 66: 80:UP 716:
+# expect peek: g_room 111
+# expect peek: g_ey 96
 # scenario: minotaur
 # Into the Minotaur's room: the duel (duel/fight.zt), Theseus as strong as
 # the axes he found.
@@ -1189,8 +1264,13 @@ use "duel"
 use "knossos"
 
 controls:
-    stick move = cursors, keys "QAOP", joy 1      # the Kempston joystick too
-    button fire = key SPACE, key 0, joy 1 a
+    # (the Kempston joystick too; the Sinclair one when the title's menu
+    # chose it (menu_key), its keys the cursors'; M fires as SPACE, as on
+    # many Spectrum games (the owner's); the second button none: Knossos
+    # has none)
+    stick move = cursors unless sinclair, keys "QAOP", joy 1, joy 2 if sinclair
+    button fire = key SPACE, key M, key 0, joy 1 a
+    button fire2 = none
 
 # the cheats (mynos-4zav.31): the emulator's poke screen (F2) lists them
 # from knossos.pok, written beside the image; each held while it is on
@@ -1223,23 +1303,96 @@ proc title_text() bank 0:
     music volume 12 channel 1               # the tune as at the entrance (nearness; channel 2 in credits())
     color light_yellow on black
     text center 13, "KNOSSOS"
-    color white on black
+    menu_show()
     asm:
-        ld hl,tt1
+        ld b,1                              ; (color cyan on black, 2 bytes less)
+        ld a,7
+        call zt_color
+        ld hl,ttk                           ; (a table as the menu's, beside it: 10 bytes less than a text center)
         call txt_lines
-        jp tt1e
-        tt1:
-        db 1,15,"FIND THE MINOTAUR AT ITS HEART",0
-        db 0,16,"THE DOUBLE AXES MAKE YOU STRONG",0
-        db 0,17,"THE SPIKES AND PITS TAKE A LIFE",0
-        db 3,18,"SCROLLS TELL HOW TO FIGHT",0
-        db 255
-        tt1e:
-    color cyan on black
-    text center 20, "SPACE JUMPS AND FIGHTS"
     credits()
 
-# the credits, bottom right, white (as PRESS SPACE after them) (in bank
+# the controls' menu (the owner's, 2026-12-22: the Spectrum's usual
+# choice, where the title's four lines were; their words the manual's
+# too): 1 to 4 on the title, the chosen line bright yellow, the others
+# gray, kept from game to game. Only 3, the Sinclair joystick (the +2,
+# +2A and +3's own sockets, keys 6-0: the cursor keys' too), changes
+# what the controls read (sinclair: controls:); the keyboard, the
+# Kempston and the cursor keys are read whatever the choice
+var joy: u8 = 0                             # the line chosen, 0-3
+var sinclair: bool = false                  # 3 chosen (controls:'s if, unless)
+proc menu_show() bank 0:
+    asm:
+        ld b,1                              ; (color gray on black)
+        ld a,14
+        call zt_color
+        ld hl,mn
+        call txt_lines
+        ld b,1                              ; (color light_yellow on black: the chosen line, as KNOSSOS)
+        ld a,11
+        call zt_color
+        ld a,({&joy})                       ; the chosen line, found in mn, printed again
+        ld hl,mn
+        or a
+        jr z,.p
+        ld b,a
+        .s:
+        inc hl
+        inc hl
+        .z:
+        ld a,(hl)
+        inc hl
+        or a
+        jr nz,.z
+        djnz .s
+        .p:
+        di
+        ld a,(hl)
+        inc hl
+        ld (rv_txtx),a
+        ld a,(hl)
+        inc hl
+        ld (rv_txty),a
+        call rt_txt_puts
+        ei
+        ret
+        mn:
+        db 11,15,"1 KEYBOARD",0
+        db 11,16,"2 KEMPSTON",0
+        db 11,17,"3 SINCLAIR",0
+        db 11,18,"4 CURSOR",0
+        db 255
+        ttk:                                ; (the title's, cyan)
+        db 5,20,"FIRE JUMPS AND FIGHTS",0
+        db 255
+
+# the menu's keys, each frame of the title: 1-4 (the half-row 1 2 3 4 5,
+# bits 0-3), the lowest held; a choice other than the shown one shown
+proc menu_key() bank 0:
+    asm:
+        ld a,0xF7
+        in a,(0xFE)
+        cpl
+        and 15
+        ret z
+        ld c,0xFF
+        .b:
+        inc c
+        rrca
+        jr nc,.b
+        ld hl,{&joy}
+        ld a,c
+        cp (hl)
+        ret z
+        ld (hl),a
+        xor 2                               ; (3: 1, true; else 0)
+        sub 1
+        sbc a,a
+        neg
+        ld ({&sinclair}),a
+    menu_show()
+
+# the credits, bottom right, white (as PRESS FIRE after them) (in bank
 # 0, with the title screens that call it, since the messages' text went to
 # bank 1; the font: capitals)
 proc credits() bank 0:
@@ -1252,7 +1405,8 @@ proc credits() bank 0:
 # drawn as it begins) and after each game
 screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
     title_text()
-    blink 10, 22, "PRESS SPACE" every 8
+    blink 11, 22, "PRESS FIRE" every 8
+    every 1: menu_key()
     on fire:
         new_game()
         if start_escape != 0: go Escape
@@ -1311,7 +1465,7 @@ screen Chamber:
     color white on black
     text center 21, "READY FOR THE FIGHT, OR NOT?"
     color cyan on black
-    text center 23, "SPACE: FIGHT   STICK: NOT YET"
+    text center 23, "FIRE: FIGHT   STICK: NOT YET"
     color white on black
     ch_free = false
     on fire: go Fight
