@@ -2623,7 +2623,7 @@ var t_lo: u16 = 0
 var t_hi: u8 = 0
 var t_s: u8 = 0
 var t_m: u8 = 0                             # (255 at most)
-proc gate_tick():                              # (in the home: bank 4 full; the time first)
+proc gate_tick() bank 4:                       # (the time first; bank 4 since 2026-12-22, its room back: the home's bytes for the chamber's shade)
     asm:
         ld hl,(sys_frame)
         ld de,({&t_last})
@@ -2645,7 +2645,7 @@ proc gate_tick():                              # (in the home: bank 4 full; the 
         ret nz
         ld hl,t_ratchet
         ld bc,0x0202
-        jp tr_0_za_rt_sfx_play
+        jp za_rt_sfx_play
 
 proc step() -> bool bank 4:
     gate_tick()
