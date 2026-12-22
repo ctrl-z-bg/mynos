@@ -68,6 +68,11 @@ type _ request =
   | Alloc : int -> int request                 (** pages: the first page's number *)
   | Sync : int -> unit request                 (** a mapping's first page *)
   | Budget : int -> unit request
+  | Shared_memory : int -> int request
+      (** pages: memory of zeros that a fork leaves to both processes, one
+          for the two (C's MAP_SHARED | MAP_ANONYMOUS) *)
+  | Forked : unit request
+      (** the caller is a fork's child: its parent's mappings are its too *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

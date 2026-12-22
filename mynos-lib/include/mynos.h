@@ -241,6 +241,10 @@ int mynos_setTime(unsigned int sec, unsigned int nsec);
 #define MYNOS_PAGER_QUERY    4
 #define MYNOS_PAGER_EVICT    5
 #define MYNOS_PAGER_COPY     6
+#define MYNOS_PAGER_SHARE    7
+#define MYNOS_PAGER_SEEN     8
+#define MYNOS_PAGER_REVOKE   9
+#define MYNOS_PAGER_REFS     10
 /* a page a process waits for */
 typedef struct {
   int pid;
@@ -268,6 +272,24 @@ int mynos_pagerQuery(int pid, void * addr);
 int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int writable);
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
+
+/* pages that stay ours and that others map too (a cache of files' pages):
+   ours at src[i] (page numbers) mapped in pid at page + i, for each of n
+   whose entry waits for us; shared: writable by all as their region is,
+   else copied at a process's first write. How many, or an error */
+#define MYNOS_PAGER_SHARE_MAX 32
+typedef struct {
+  int pid;
+  unsigned int page, n, shared;
+  unsigned int src[MYNOS_PAGER_SHARE_MAX];
+} mynos_pager_share_t;
+int mynos_pagerShare(const mynos_pager_share_t * s);
+/* whether pid maps at addr our page at src, used it, wrote it since we
+   last asked (1, 2, 4), or 0; revoke: the same, and its entry waits for us
+   again, with token; refs: how many map our page, we among them */
+int mynos_pagerSeen(int pid, void * addr, void * src);
+int mynos_pagerRevoke(int pid, void * addr, void * src, unsigned int token);
+int mynos_pagerRefs(void * src);
 
 /* REGIONS: the process's memory, a range of pages at a time (native 43;
    doc/manual/appendix-b-memory.md, B.5). A range reserved has its

@@ -175,3 +175,19 @@ int mynos_pagerCopy(int pid, void * addr, void * dst) {
   return __mynos_syscall(37, MYNOS_PAGER_COPY, pid, (long)addr, (long)dst, 0);
 }
 
+int mynos_pagerShare(const mynos_pager_share_t * s) {
+  return __mynos_syscall(37, MYNOS_PAGER_SHARE, (long)s, 0, 0, 0);
+}
+
+int mynos_pagerSeen(int pid, void * addr, void * src) {
+  return __mynos_syscall(37, MYNOS_PAGER_SEEN, pid, (long)addr, (long)src, 0);
+}
+
+int mynos_pagerRevoke(int pid, void * addr, void * src, unsigned int token) {
+  return __mynos_syscall(37, MYNOS_PAGER_REVOKE, pid, (long)addr, (long)src, (long)token);
+}
+
+int mynos_pagerRefs(void * src) {
+  return __mynos_syscall(37, MYNOS_PAGER_REFS, (long)src, 0, 0, 0);
+}
+

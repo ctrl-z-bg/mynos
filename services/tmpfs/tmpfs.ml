@@ -13,7 +13,12 @@
 let max_open = 1000
 
 (* a file: its contents are data[0 .. size) *)
-type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t }
+type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t;
+              mutable id : int; mutable version : int }   (* identity's; 0: not asked yet *)
+
+let numbers = ref 0
+let new_number () = incr numbers; !numbers
+let touched f = if f.id <> 0 then f.version <- new_number ()
 
 (* a pipe: what it holds, in order, and who waits. Open for reading, or for
    writing, as long as a process that lives has a descriptor of that kind *)
@@ -110,7 +115,7 @@ let do_open me name flags =
     | Some _ when flags land Fs.o_creat <> 0 && flags land Fs.o_excl <> 0 ->
       Fs.fail Fs.exists
     | Some (File f as n) ->
-      if writable && flags land Fs.o_trunc <> 0 then f.size <- 0;
+      if writable && flags land Fs.o_trunc <> 0 then (f.size <- 0; touched f);
       Some n
     | Some p -> Some p
     | None when flags land Fs.o_creat <> 0 ->
@@ -121,7 +126,7 @@ let do_open me name flags =
           pipes := true;
           Pipe { maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
                  held = []; more = []; size = 0; reads = []; writes = [] }
-        end else File { data = Bytes.create 256; size = 0; locks = [] } in
+        end else File { data = Bytes.create 256; size = 0; locks = []; id = 0; version = 0 } in
       Hashtbl.replace files name f;
       Some f
     | None -> None in
@@ -264,6 +269,7 @@ let do_write d (f : file) data =
   Bytes.blit_string data 0 f.data !(d.pos) n;
   d.pos := needed;
   if needed > f.size then f.size <- needed;
+  touched f;
   n
 
 let do_seek d (f : file) offset whence =
@@ -283,7 +289,8 @@ let do_truncate d (f : file) size =
       f.data <- bigger
     end else Bytes.fill f.data f.size (size - f.size) '\000'
   end else if size < Bytes.length f.data / 4 then f.data <- Bytes.sub f.data 0 (Stdlib.max size 256);
-  f.size <- size
+  f.size <- size;
+  touched f
 
 (* whether a lock's owner is still there: its process, or a descriptor of
    its open file *)
@@ -391,6 +398,12 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
+    | Fs.Identity fd ->
+      (match (owned me fd).node with
+       | File f ->
+         if f.id = 0 then (f.id <- new_number (); f.version <- new_number ());
+         (f.id, f.version)
+       | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
     | Fs.Lock (fd, how, bytes) ->
       let d = owned me fd in
       (match d.node with

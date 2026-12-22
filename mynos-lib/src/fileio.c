@@ -35,6 +35,7 @@
  * directly.
  */
 
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
@@ -850,6 +851,7 @@ static struct {
   int pipe;                     /* tmpfs's: no position, nothing kept */
   int dev;                      /* one of /dev's, answered here: DEV_... */
   int nonblock;                 /* a pipe's O_NONBLOCK */
+  int temporary;                /* memfd_create's: its name goes at its close */
   int given;                    /* before a fork: the child's descriptor (below) */
   int shared;                   /* since a fork: the position is the service's,
                                    one for both; nothing kept here */
@@ -1506,6 +1508,7 @@ int fcntl(int fd, int cmd, ...)
 
 static void (*exit_hook)(void);
 static void close_pipes(void);
+static void mappings_forked(void);
 static int fs_share(int slot, int fd, int own);
 static int sync_pos(int slot);
 
@@ -1984,8 +1987,10 @@ static void child_forked(void)
   /* (locks another thread of the parent held: nobody here gives them back) */
   blocks_lock = dups_lock = mtab_lock = fresh;
   for (i = 0; i < FD_MAX; i++) rw_lock[i] = fresh;
+  mappings_forked();
   for (i = 0; i < FD_MAX; i++) {
     if (!files[i].used || files[i].dev) continue;
+    files[i].temporary = 0;                   /* (the parent takes its name away) */
     files[i].apart = -1;                      /* the parent's */
     if (files[i].given >= 0) {
       if (fs_take(i, files[i].given) >= 0) files[i].fd = files[i].given;
@@ -2053,6 +2058,8 @@ static int close_opened(int fd)
     memset(&files[slot], 0, sizeof files[slot]);
     return 0;
   }
+  if (files[slot].temporary && files[slot].path) unlink(files[slot].path);
+  files[slot].temporary = 0;
   files[slot].used = 0;
   free(files[slot].path);
   files[slot].path = NULL;
@@ -2730,6 +2737,26 @@ int __mynos_space(const char * path, int fd, long long kb[2], int * ro)
   return 0;
 }
 
+/* which file an open one is (fs/1's identity), for who keeps its contents:
+   its service's name, the file, its version; -1 if the service does not say */
+int __mynos_identity(int fd, char * service, int size, long long id[2])
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int slot = file_slot(std_fd(fd));
+  if (slot < 0 || files[slot].dev || files[slot].pipe) { errno = EINVAL; return -1; }
+  fs_start(&w, FS_IDENTITY);
+  wire_put_int(&w, files[slot].fd);
+  if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
+  id[0] = wire_get_int(&r);
+  id[1] = wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  snprintf(service, size, "%s", fservices[files[slot].service].name);
+  return 0;
+}
+
 int stat(const char * path, struct stat * st)
 {
   {
@@ -3001,6 +3028,85 @@ static int pager_map_of(const void * a)
   return -1;
 }
 
+/* MAP_SHARED | MAP_ANONYMOUS: memory a fork leaves to both, pagerd's */
+static void * shared_memory(size_t len)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int i;
+  long page;
+  for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
+  if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 6);                               /* shared_memory */
+  wire_put_int(&w, (len + 4095) / 4096);
+  if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
+  page = wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return MAP_FAILED; }
+  pmaps[i].at = (char *)((unsigned long)page << 12);
+  pmaps[i].len = len;
+  pmaps[i].page = page;
+  __mynos_fork_ready();
+  return pmaps[i].at;
+}
+
+/* a fork's child: pagerd told that its parent's mappings are its too (what
+   is there already it has from the fork; the rest is asked for) */
+static void mappings_forked(void)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int i;
+  for (i = 0; i < PAGER_MAPS && pmaps[i].at == NULL; i++) ;
+  if (i == PAGER_MAPS) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 7);                               /* forked */
+  if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
+}
+
+/* memory with a descriptor, without a name for others: a file of tmpfs, its
+   name gone when it is closed here (who has mapped it keeps it) */
+int memfd_create(const char * name, unsigned flags)
+{
+  static unsigned int made;
+  char path[80];
+  int fd;
+  (void)name;
+  if (flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING)) { errno = EINVAL; return -1; }
+  snprintf(path, sizeof path, "/tmp/.memfd-%d-%u", (int)getpid(),
+           __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
+  if ((fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600)) >= 0) files[fd - FD_BASE].temporary = 1;
+  return fd;
+}
+
+/* POSIX's shared memory: a file of tmpfs, /tmp/.shm-NAME */
+static int shm_name(const char * name, char * path, int size)
+{
+  while (*name == '/') name++;
+  if (!*name || strchr(name, '/') || snprintf(path, size, "/tmp/.shm-%s", name) >= size) {
+    errno = EINVAL;
+    return -1;
+  }
+  return 0;
+}
+
+int shm_open(const char * name, int flags, mode_t mode)
+{
+  char path[256];
+  return shm_name(name, path, sizeof path) < 0 ? -1 : open(path, flags, mode);
+}
+
+int shm_unlink(const char * name)
+{
+  char path[256];
+  return shm_name(name, path, sizeof path) < 0 ? -1 : unlink(path);
+}
+
 void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
 {
   wire_writer w;
@@ -3008,6 +3114,11 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   mynos_msg_t * msg;
   int slot, i, mode;
   long page, length;
+  if ((flags & MAP_ANONYMOUS) && (flags & MAP_SHARED) && (flags & MAP_TYPE) != MAP_PRIVATE && len) {
+    void * p = shared_memory(len);
+    /* (no pagerd: a process's alone, as it was) */
+    if (p != MAP_FAILED) return p;
+  }
   if ((flags & MAP_ANONYMOUS) || fd < 0) return __mmap(addr, len, prot, flags, fd, off);
   if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
   if (files[slot].dev == DEV_ZERO) return __mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
@@ -3032,6 +3143,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   pmaps[i].at = (char *)((unsigned long)page << 12);
   pmaps[i].len = len;
   pmaps[i].page = page;
+  __mynos_fork_ready();
   return pmaps[i].at;
 }
 

@@ -80,6 +80,12 @@
                           done; else what is in the way (pid -1: an open
                           file's, not a process's). last: infinity, to the
                           end. tmpfs, fatfs                              */
+#define FS_IDENTITY 16 /* (fd:I) -> (file:I,version:I): which file it is,
+                          and a number that is another after each write,
+                          truncation or emptying. Neither is used again
+                          while the service runs (one started again counts
+                          anew). A service that does not answer it: its
+                          files are not to be kept once closed            */
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1

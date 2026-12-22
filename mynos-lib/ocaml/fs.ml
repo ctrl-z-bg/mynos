@@ -17,6 +17,7 @@ type _ request =
   | Share : int * bool -> int request
   | Take : int * int -> unit request
   | Lock : int * int * (float * float) -> (int * int * (float * float)) request
+  | Identity : int -> (int * int) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64
@@ -55,6 +56,7 @@ let seek_args = Wire.(triple fd (field "offset" int) (field "whence" int))
 let truncate_args = Wire.(pair fd (field "size" int))
 let share_args = Wire.(pair fd (field "own" bool))
 let take_args = Wire.(pair fd (field "pid" int))
+let identity = Wire.(pair (field "file" int) (field "version" int))
 let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" float)))
 let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
@@ -102,7 +104,11 @@ module Protocol = struct
       request 15 "lock" "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, \
                          0 remove it; with 4 only ask; 8 the process's, not the open \
                          file's; 16 flock's). At once: pid 0, done; else what is in the \
-                         way (tmpfs, fatfs)." lock_args lock_reply ]
+                         way (tmpfs, fatfs)." lock_args lock_reply;
+      request ~safe:true 16 "identity"
+        "Which file an open one is, and its version, another after each write: \
+         neither number is used again while the service runs. For who keeps a \
+         file's contents (pagerd)." fd identity ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -126,6 +132,7 @@ module Protocol = struct
     | Share (d, o) -> case 13; Wire.write w share_args (d, o)
     | Take (d, p) -> case 14; Wire.write w take_args (d, p)
     | Lock (d, h, b) -> case 15; Wire.write w lock_args (d, h, b)
+    | Identity d -> case 16; Wire.write w fd d
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -145,6 +152,7 @@ module Protocol = struct
     | 13 -> let d, o = Wire.read r share_args in Request (Share (d, o))
     | 14 -> let d, p = Wire.read r take_args in Request (Take (d, p))
     | 15 -> let d, h, b = Wire.read r lock_args in Request (Lock (d, h, b))
+    | 16 -> Request (Identity (Wire.read r fd))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -164,6 +172,7 @@ module Protocol = struct
     | Share _ -> Wire.int
     | Take _ -> Wire.unit
     | Lock _ -> lock_reply
+    | Identity _ -> identity
 end
 
 module I = Ipc.Make (Protocol)

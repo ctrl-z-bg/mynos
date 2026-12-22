@@ -165,7 +165,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Space -> Fs.call c Fs.Space
     | Fs.Truncate (fd, n) -> owned caller fd; Fs.call c (Fs.Truncate (fd, n))
     | Fs.Ready fd -> owned caller fd; Fs.call c (Fs.Ready fd)
-    | Fs.Share _ | Fs.Take _ | Fs.Lock _ -> Fs.fail Fs.invalid }
+    | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> Fs.fail Fs.invalid }
 
 let () =
   log "service fs/1 as secrets: /etc/secrets";

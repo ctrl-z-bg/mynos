@@ -338,6 +338,7 @@ without a leading slash; `""` is its root.
 | 13 | `share` | `(fd:I,own:B)` | `I`: another descriptor of the same open file, its position the same, or its own | |
 | 14 | `take` | `(fd:I,pid:I)`: a descriptor of the caller's parent (pid 0), or the caller's | `U`: it is the caller's, or its child's (pid) | |
 | 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
+| 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read). `whence`:
 0 from the start, 1 from the position, 2 from the end. A descriptor of

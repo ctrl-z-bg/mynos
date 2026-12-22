@@ -113,8 +113,8 @@ mapping when its program ends without `sync` or `unmap`.
 
 ## Pages shared between processes (2026-12-22, mynos-otuj.3)
 
-- **Status:** the owner's mandate of 2026-12-22 (posix.md, phase 2); the
-  choices below as designed, before the code
+- **Status:** the owner's mandate of 2026-12-22 (posix.md, phase 2);
+  implemented the same day on the branch `posix`, what changed at the end
 
 ### What it costs today
 
@@ -152,9 +152,23 @@ mark that it is shared, from the IPC that lends pages.
 
 A page kept is right only while the file is as it was. MyNOS's files have
 no dates, and a package upgraded has a new file under an old name. So the
-file service says it (a request more in fs/1): a number for the file, and
-one that changes at each write to it. pagerd asks at each `map`; a changed
-file is a new object in the cache, and who had mapped the old one keeps it.
+file service says it, in fs/1's request 16, `identity`: (file, version) of
+an open file.
+
+- **Neither number is used again while the service runs.** The file's is not
+  its place on the disk (a directory entry freed is taken by the next file):
+  it is given when the service first opens the file, from a counter, and
+  forgotten with the file (removed, renamed over). The version comes from
+  one counter too, and is a new one after each write, truncation or opening
+  with `o_trunc`.
+- A service that ends and is started again counts anew: the two numbers are
+  good only with the service's pid, which pagerd keeps beside them.
+- **A service that does not answer it** (an older one, a package's: `invalid`,
+  or an unknown request) means "not to be kept": each mapping has pages of
+  its own, as before this. Never "unchanged".
+
+pagerd asks at each `map`; a changed file is a new object in the cache, and
+who had mapped the old one keeps it.
 What `write` puts in a file already mapped is not seen by those mappings:
 a difference from Linux, as today.
 
@@ -194,3 +208,28 @@ Waiting for the pager inside the kernel; swap for a page a process has
 written in a private mapping after it was shared (it stays in memory);
 coherence between `write` and a mapping.
 
+### As implemented (2026-12-22)
+
+- **Four small operations in the kernel**, not one: `share`; `seen` (whether
+  a process maps this frame, used it, wrote it); `revoke`; `refs` (how many
+  map it). About 110 lines, all in `mem/pager.c`, the three architectures
+  alike.
+- **A file open is not a file kept.** fatfs neither removes nor replaces a
+  file that is open. pagerd closes a file with its last mapping and keeps
+  its pages; mapped again, the file says by its identity whether they are
+  still its own. While it is mapped, it cannot be replaced: a library in use
+  would hold up a package's upgrade (to settle with the loader, phase 3).
+- **A private mapping's page first used by a write** is given away at once,
+  as before, and may go to the swap; one read first and written later is
+  copied by the kernel, and stays in memory.
+- **A file mapped shared twice is one object**, whatever its version, as
+  long as somebody has it mapped: `shm_open`'s memory would come apart at a
+  `write` on its descriptor.
+- **A process that ended may have written** any page it mapped shared: those
+  are written to the file, so that a mapping without `msync` loses nothing
+  while another process still has the file mapped, or at pagerd's next
+  round.
+- **F was not needed.** libmynos copies what it sends and receives, in the
+  process, where a page not there yet is an ordinary fault.
+- Shared memory without a file is not taken back: it counts in the budget,
+  and stays.

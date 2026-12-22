@@ -179,6 +179,10 @@ static const wire_request_doc requests[] = {
     "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, 0 remove "
     "it; with 4 only ask; 8 the process's, not the open file's; 16 flock's). At "
     "once: pid 0, done; else what is in the way (tmpfs, fatfs)." },
+  { 1, "identity", "fd:I", "(file:I,version:I)",
+    "Which file an open one is, and its version, another after each write: "
+    "neither number is used again while the service runs. For who keeps a "
+    "file's contents (pagerd)." },
 };
 
 static void describe(int channel)
@@ -366,6 +370,18 @@ static void handle(int channel, int client, const char * msg, unsigned int len)
     filedesc[fd].pid = a ? (int)a : client;
     reply_unit(channel);
     return;
+  case FS_IDENTITY: {                    /* (its files never change) */
+    wire_writer w;
+    fd = wire_get_int(&r);
+    if (r.error) break;
+    if ((f = owned((int)fd, client, &status)) == NULL) { reply_error(channel, status); return; }
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_int(&w, f->fileidx + 1);
+    wire_put_int(&w, 1);
+    send_reply(channel, &w);
+    return;
+  }
   case FS_READY: {
     wire_writer w;
     fd = wire_get_int(&r);

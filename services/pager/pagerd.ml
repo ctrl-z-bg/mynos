@@ -1,32 +1,37 @@
 (* pagerd: the external pager (mynos-vzp; appendix B.14), registered as
    "pager" (protocol pager/1, module Pager). It provides the pages of
    regions of other processes' memory: files mapped (read-only, shared or
-   private) and memory of its own (alloc), each page when it is first
-   touched. init starts it as a driver: becoming the pager needs the io
-   privilege.
+   private), memory of its own (alloc) and memory a fork leaves to both
+   (shared_memory), each page when it is first touched. init starts it as a
+   driver: becoming the pager needs the io privilege.
 
-   It keeps at most a budget of its pages in memory, all regions
-   together. Past it, a page is taken back (Pager.evict), chosen by the
-   clock: the pages in the order they were given, a page used since the
-   last look gets a second chance. A page taken back goes where it can be
-   read again: memory of alloc and a private mapping's changed pages to
-   the swap (/var/swap, slots of 4 KB), a shared mapping's changed pages
-   to their file; a page as the file has it, nowhere.
+   Files' pages, and shared memory's, are kept here once (Cache), and
+   mapped by all who map the file: a program that touches one gets those
+   after it too, if they are here. In a private mapping the kernel copies a
+   page at the first write to it, and the copy is the process's alone.
+   alloc's pages, and a private mapping's whose first use is a write, are
+   given away (Pager.supply): one process's each.
+
+   At most a budget of pages in memory, all together. Past it one is taken
+   back, chosen by the clock: a page used since the last look gets a second
+   chance. One given away goes to the swap if it was written (/var/swap,
+   slots of 4 KB); one of a file is read again from there, a shared
+   mapping's written first. Shared memory stays.
 
    Two threads: the service (map, alloc, sync, unmap, stats, budget) and
    the pages. A page is named by its token: each region has a range of
-   them, so a child that fork copied a region into is answered too. A
-   region lasts until its owner unmaps it or ends. *)
+   them, and a fork's child has its parent's (Forked). A region lasts until
+   each who has it unmaps it or ends. *)
 
 type mode = Pager.mode
 
 type kind =
-  | File of { fd : Unix.file_descr; path : string; offset : int; length : int; mode : mode }
-  | Anon
+  | Own                                     (* alloc's *)
+  | Kept of { o : Cache.obj; first : int; mode : mode }   (* first: its first page's place in it *)
 
 type region = {
-  owner : int;
-  page : int;               (* its first page in the owner *)
+  mutable owners : int list;
+  page : int;               (* its first page in each *)
   token : int;              (* its first token *)
   pages : int;
   kind : kind;
@@ -35,11 +40,11 @@ type region = {
 let lock = Mutex.create ()
 let regions : region list ref = ref []
 
-(* the pages in memory, in the clock's order: (pid, page, token) *)
+(* the pages given away, in the clock's order: (pid, page, token) *)
 let ring : (int * int * int) Queue.t = Queue.create ()
 let budget = ref 2048
 let given = ref 0 and refused = ref 0
-let swapped_out = ref 0 and swapped_in = ref 0 and written = ref 0
+let swapped_out = ref 0 and swapped_in = ref 0
 
 (* ---- tokens: 2^20 of them, in ranges (start, count), first fit ---- *)
 
@@ -114,144 +119,196 @@ let forget_swap token =
 let region_of token =
   List.find_opt (fun r -> token >= r.token && token < r.token + r.pages) !regions
 
-let writable r = match r.kind with Anon -> true | File f -> f.mode <> Pager.Read_only
+let writable r = match r.kind with Own -> true | Kept k -> k.mode <> Pager.Read_only
 
-(* a file's page: where it starts in the file, and how many bytes of it
-   the mapping has *)
-let file_span r token =
-  match r.kind with
-  | File f ->
-    let pos = f.offset + (token - r.token) * 4096 in
-    (pos, max 0 (min 4096 (f.offset + f.length - pos)))
-  | Anon -> (0, 0)
-
-(* a shared mapping's page, written back to its file *)
-let write_back r token data =
-  match r.kind with
-  | File { fd; mode = Pager.Shared; _ } ->
-    let pos, n = file_span r token in
-    if n > 0 then (write_at fd pos (String.sub data 0 n); incr written)
-  | _ -> ()
-
-(* the clock: the next page to take back, out of memory *)
-let rec evict_one () =
+(* the clock of the pages given away: the next one taken back; false if
+   there was none to take *)
+let rec evict_own tries =
+  tries > 0 &&
   match Queue.take_opt ring with
-  | None -> ()
+  | None -> false
   | Some (pid, page, token) ->
     let q = try Pager.query ~pid ~page with Mynos.Error _ -> 0 in
-    if q = 0 then evict_one ()                 (* gone (unmapped, ended, shared by fork) *)
+    if q = 0 then true                         (* gone (unmapped, ended, shared by fork) *)
     else if q land 2 <> 0 then begin           (* used: a second chance *)
       Queue.add (pid, page, token) ring;
-      evict_one ()
+      evict_own (tries - 1)
     end else
       match region_of token with
-      | None -> ()
+      | None -> true
       | Some r ->
         (match Pager.evict ~pid ~page ~token ~writable:(writable r) with
-         | data ->
-           (* to the swap only if changed since it was last there (a page
-              never written reads as zeros, or as the file has it) *)
-           (match r.kind with
-            | Anon -> if q land 4 <> 0 then to_swap token data
-            | File { mode = Pager.Private; _ } -> if q land 4 <> 0 then to_swap token data
-            | File { mode = Pager.Shared; _ } -> if q land 4 <> 0 then write_back r token data
-            | File _ -> ())
-         | exception Mynos.Error _ -> ())
+         (* to the swap only if changed since it was last there (a page
+            never written reads as zeros, or as the file has it) *)
+         | data -> if q land 4 <> 0 then to_swap token data
+         | exception Mynos.Error _ -> ());
+        true
+
+let resident () = Queue.length ring + !Cache.count
 
 let make_room () =
-  while Queue.length ring >= !budget && not (Queue.is_empty ring) do evict_one () done
+  let rec go () =
+    if resident () >= !budget then begin
+      let own = 2 * Queue.length ring + 1 in
+      let went = if !Cache.count > Queue.length ring then Cache.evict_one () || evict_own own
+        else evict_own own || Cache.evict_one () in
+      if went then go ()                       (* (none can go: past the budget, then) *)
+    end in
+  go ()
 
-(* a region gone: its pages out of the clock, its swap slots free *)
-let drop_region r =
-  regions := List.filter (fun x -> x != r) !regions;
-  (match r.kind with File f -> (try Unix.close f.fd with _ -> ()) | Anon -> ());
-  let keep = Queue.create () in
-  Queue.iter (fun ((_, _, t) as e) -> if t < r.token || t >= r.token + r.pages then Queue.add e keep) ring;
-  Queue.clear ring;
-  Queue.transfer keep ring;
-  for t = r.token to r.token + r.pages - 1 do forget_swap t done;
-  give_back r.token r.pages
+(* pid's part in a kept region's pages: no more *)
+let forget_maps r pid =
+  match r.kind with
+  | Own -> ()
+  | Kept { o; first; mode } ->
+    for i = 0 to r.pages - 1 do
+      match Hashtbl.find_opt o.Cache.pages (first + i) with
+      | Some p when List.exists (fun (q, _, t) -> q = pid && t = r.token + i) p.Cache.maps ->
+        p.maps <- List.filter (fun (q, _, t) -> not (q = pid && t = r.token + i)) p.maps;
+        (* (its processors' marks went with it: taken as written) *)
+        if mode = Pager.Shared then p.dirty <- true
+      | _ -> ()
+    done
+
+(* a region one of its owners less; with the last, its pages out of the
+   clock, its swap slots free *)
+let leave_region r pid =
+  forget_maps r pid;
+  r.owners <- List.filter (( <> ) pid) r.owners;
+  (match r.kind with
+   | Kept { o; mode = Pager.Shared; _ } -> (try Cache.sync o with _ -> ())
+   | _ -> ());
+  if r.owners = [] then begin
+    regions := List.filter (fun x -> x != r) !regions;
+    (match r.kind with Kept { o; _ } -> Cache.leave o | Own -> ());
+    let keep = Queue.create () in
+    Queue.iter (fun ((_, _, t) as e) -> if t < r.token || t >= r.token + r.pages then Queue.add e keep) ring;
+    Queue.clear ring;
+    Queue.transfer keep ring;
+    for t = r.token to r.token + r.pages - 1 do forget_swap t done;
+    give_back r.token r.pages
+  end
 
 (* the regions of processes that have ended *)
 let forget_dead () =
   let alive = List.map (fun p -> p.Mynos.p_pid) (Mynos.processes ()) in
-  List.iter (fun r -> if not (List.mem r.owner alive) then drop_region r) !regions
+  List.iter (fun r ->
+      List.iter (fun pid -> if not (List.mem pid alive) then leave_region r pid) r.owners) !regions
 
 let new_region (caller : Ipc.caller) pages kind =
   forget_dead ();
   match take pages with
   | None -> failwith "too many pages mapped"
   | Some token ->
-    let w = match kind with Anon -> true | File f -> f.mode <> Pager.Read_only in
-    match Pager.region ~pid:caller.pid ~pages ~token ~writable:w with
-    | page ->
-      regions := { owner = caller.pid; page; token; pages; kind } :: !regions;
-      page
+    let r = { owners = [ caller.pid ]; page = 0; token; pages; kind } in
+    match Pager.region ~pid:caller.pid ~pages ~token ~writable:(writable r) with
+    | page -> regions := { r with page } :: !regions; page
     | exception e -> give_back token pages; raise e
 
 (* ---- the service ---- *)
 
 let map caller path offset length mode =
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
-  let flags = if mode = Pager.Shared then [ Unix.O_RDWR ] else [ Unix.O_RDONLY ] in
-  let fd = try Unix.openfile path flags 0 with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
-  let size = (Unix.fstat fd).Unix.st_size in
-  let length = if length <= 0 then size - offset else min length (size - offset) in
-  if length <= 0 then (Unix.close fd; failwith "nothing to map there");
-  let pages = (length + 4095) / 4096 in
   Mutex.protect lock (fun () ->
-      match new_region caller pages (File { fd; path; offset; length; mode }) with
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+        with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      let size = Cache.size o in
+      let length = if length <= 0 then size - offset else min length (size - offset) in
+      if length <= 0 then (Cache.leave o; failwith "nothing to map there");
+      match new_region caller ((length + 4095) / 4096) (Kept { o; first = offset / 4096; mode }) with
       | page -> (page, length)
-      | exception e -> Unix.close fd; raise e)
+      | exception e -> Cache.leave o; raise e)
+
+let shared_memory caller pages =
+  if pages <= 0 then failwith "no pages";
+  Mutex.protect lock (fun () ->
+      new_region caller pages (Kept { o = Cache.memory (); first = 0; mode = Pager.Shared }))
+
+(* a fork's child: its parent's regions, and what the parent maps of them *)
+let forked (caller : Ipc.caller) =
+  match List.find_opt (fun p -> p.Mynos.p_pid = caller.pid) (Mynos.processes ()) with
+  | None -> ()
+  | Some { Mynos.parent; _ } ->
+    Mutex.protect lock (fun () ->
+        List.iter (fun r ->
+            if List.mem parent r.owners && not (List.mem caller.pid r.owners) then begin
+              r.owners <- caller.pid :: r.owners;
+              match r.kind with
+              | Own -> ()
+              | Kept { o; first; _ } ->
+                for i = 0 to r.pages - 1 do
+                  match Hashtbl.find_opt o.Cache.pages (first + i) with
+                  | Some p ->
+                    List.iter (fun (q, page, t) ->
+                        if q = parent && t = r.token + i then p.Cache.maps <- (caller.pid, page, t) :: p.maps) p.maps
+                  | None -> ()
+                done
+            end) !regions)
 
 let find_region (caller : Ipc.caller) page =
-  match List.find_opt (fun r -> r.owner = caller.pid && r.page = page) !regions with
+  match List.find_opt (fun r -> r.page = page && List.mem caller.pid r.owners) !regions with
   | Some r -> r
   | None -> failwith "no such mapping"
 
-(* a region's pages in memory that its owner changed: written back *)
-let sync_region r =
-  match r.kind with
-  | File { mode = Pager.Shared; _ } ->
-    Queue.iter (fun (pid, page, token) ->
-        if pid = r.owner && token >= r.token && token < r.token + r.pages then
-          let q = try Pager.query ~pid ~page with Mynos.Error _ -> 0 in
-          if q land 4 <> 0 then
-            (try write_back r token (Pager.copy ~pid ~page) with Mynos.Error _ -> ())) ring
+let sync_region r = match r.kind with
+  | Kept { o; mode = Pager.Shared; _ } -> Cache.sync o
   | _ -> ()
 
-let unmap caller page =
-  Mutex.protect lock (fun () ->
-      let r = find_region caller page in
-      sync_region r;
-      drop_region r)
+let unmap (caller : Ipc.caller) page =
+  Mutex.protect lock (fun () -> leave_region (find_region caller page) caller.pid)
 
 (* ---- the pages ---- *)
 
-let page_for r token =
-  match r.kind with
-  | Anon -> (match from_swap token with Some d -> Some d | None -> Some "")
-  | File { fd; mode; _ } ->
-    match (if mode = Pager.Private then from_swap token else None) with
-    | Some d -> Some d
-    | None ->
-      let pos, n = file_span r token in
-      (try Some (read_at fd pos n) with _ -> None)
+(* given away: this process's alone *)
+let give (f : Pager.fault) data =
+  match Pager.supply f data with
+  | () -> incr given; Queue.add (f.pid, f.page, f.token) ring
+  | exception Mynos.Error _ -> ()              (* that process has ended meanwhile *)
+
+let most = 16                                  (* pages mapped at one fault *)
+
+(* kept here: mapped, with those after it that are here too *)
+let lend (f : Pager.fault) r (o : Cache.obj) place mode =
+  if not (Hashtbl.mem o.pages place) then Cache.load o place;
+  let last = f.token - r.token + most in
+  let rec run i acc =
+    if i >= most || f.token - r.token + i >= min r.pages last then List.rev acc
+    else match Hashtbl.find_opt o.pages (place + i) with
+      | Some p -> run (i + 1) (p :: acc)
+      | None -> List.rev acc in
+  let ps = run 0 [] in
+  match Cache.share f.pid f.page (Array.of_list (List.map (fun p -> p.Cache.src) ps)) (mode = Pager.Shared) with
+  | n ->
+    given := !given + n;
+    List.iteri (fun i (p : Cache.page) ->
+        let m = (f.pid, f.page + i, f.token + i) in
+        if not (List.mem m p.maps) then p.maps <- m :: p.maps) ps
+  | exception Mynos.Error _ -> ()
+
+let refuse f = (try Pager.refuse f with Mynos.Error _ -> ()); incr refused
 
 let serve_pages sem =
   while true do
     let f = Pager.wait sem in
     Mutex.protect lock (fun () ->
         match region_of f.Pager.token with
-        | None -> (try Pager.refuse f with Mynos.Error _ -> ()); incr refused
+        | None -> refuse f
         | Some r ->
           make_room ();
-          match page_for r f.token with
-          | Some d ->
-            (match Pager.supply f d with
-             | () -> incr given; Queue.add (f.pid, f.page, f.token) ring
-             | exception Mynos.Error _ -> ())       (* that process has ended meanwhile *)
-          | None -> (try Pager.refuse f with Mynos.Error _ -> ()); incr refused)
+          let swapped = if Hashtbl.mem in_swap f.token then from_swap f.token else None in
+          match r.kind, swapped with
+          | _, Some d -> give f d
+          | Own, None -> give f ""
+          | Kept { o; first; mode }, None ->
+            let place = first + f.token - r.token in
+            (try
+               if mode = Pager.Private && f.write then begin
+                 (* its first use a write: a page of its own at once *)
+                 if not (Hashtbl.mem o.Cache.pages place) then Cache.load o place;
+                 let v = Cache.bytes_at (Hashtbl.find o.Cache.pages place).Cache.src 1 in
+                 give f (String.init 4096 (fun i -> Char.unsafe_chr (Bigarray.Array1.unsafe_get v i)))
+               end else lend f r o place mode
+             with _ -> refuse f))
   done
 
 let () =
@@ -263,12 +320,15 @@ let () =
           | Pager.Map (path, offset, length, mode) -> map caller path offset length mode
           | Pager.Alloc pages ->
             if pages <= 0 then failwith "no pages";
-            Mutex.protect lock (fun () -> new_region caller pages Anon)
+            Mutex.protect lock (fun () -> new_region caller pages Own)
+          | Pager.Shared_memory pages -> shared_memory caller pages
+          | Pager.Forked -> forked caller
           | Pager.Sync page -> Mutex.protect lock (fun () -> sync_region (find_region caller page))
           | Pager.Unmap page -> unmap caller page
           | Pager.Budget n -> Mutex.protect lock (fun () -> budget := max 4 n; make_room ())
           | Pager.Stats ->
             Mutex.protect lock (fun () ->
+                forget_dead ();
                 { Pager.regions = List.length !regions; given = !given; refused = !refused;
-                  resident = Queue.length ring; budget = !budget;
-                  swapped_out = !swapped_out; swapped_in = !swapped_in; written = !written }) }
+                  resident = resident (); budget = !budget;
+                  swapped_out = !swapped_out; swapped_in = !swapped_in; written = !Cache.written }) }

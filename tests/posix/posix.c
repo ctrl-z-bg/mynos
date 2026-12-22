@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <ucontext.h>
+#include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <utime.h>
 #include <limits.h>
@@ -617,6 +618,99 @@ static void others(void)
   chdir("/");
 }
 
+/* memory shared between processes, through pagerd */
+static void shared(void)
+{
+  static char z[3 * 4096];
+  char * p, * q, b[16];
+  int fd, i, ok;
+  pid_t pid;
+  volatile int * v;
+
+  /* a file's pages, one for all who map it */
+  fd = file(F("a"));
+  memset(z, 'f', sizeof z);
+  write(fd, z, sizeof z);
+  p = mmap(NULL, sizeof z, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if ((pid = fork()) == 0) {
+    q = mmap(NULL, sizeof z, PROT_READ | PROT_WRITE, MAP_SHARED, open(F("a"), O_RDWR), 0);
+    if (q == MAP_FAILED || q[5000] != 'f') _exit(1);
+    q[5000] = 'C';
+    p[9000] = 'P';                          /* (its parent's mapping, by the fork) */
+    _exit(0);
+  }
+  check("MAP_SHARED: another's mapping, a child's writes seen", p != MAP_FAILED && status_of(pid) == 0
+        && p[5000] == 'C' && p[9000] == 'P' && p[0] == 'f');
+  p[1] = 'M';
+  check("  msync: in the file", msync(p, sizeof z, MS_SYNC) == 0 && pread(fd, b, 2, 0) == 2 && b[1] == 'M'
+        && pread(fd, b, 1, 5000) == 1 && b[0] == 'C' && pread(fd, b, 1, 9000) == 1 && b[0] == 'P');
+  munmap(p, sizeof z);
+  close(fd);
+  /* private: a page copied at the first write, the others' as it was */
+  fd = open(F("a"), O_RDWR);
+  p = mmap(NULL, sizeof z, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+  q = mmap(NULL, sizeof z, PROT_READ, MAP_PRIVATE, fd, 0);
+  ok = p[1] == 'M' && q[1] == 'M';
+  p[1] = 'x';
+  p[8192] = 'y';                            /* (never read before) */
+  check("MAP_PRIVATE: read, then written; written at once", ok && p[1] == 'x' && q[1] == 'M' && p[2] == 'f'
+        && p[8192] == 'y' && p[8193] == 'f' && q[8192] == 'f'
+        && pread(fd, b, 1, 1) == 1 && b[0] == 'M');
+  munmap(p, sizeof z); munmap(q, sizeof z);
+  /* the file changed and mapped again: as it is now, not as it was kept */
+  pwrite(fd, "NEW", 3, 0);
+  p = mmap(NULL, sizeof z, PROT_READ, MAP_PRIVATE, fd, 0);
+  check("a file written, mapped again: as it is", !memcmp(p, "NEWf", 4));
+  munmap(p, sizeof z);
+  close(fd);
+  remove(F("a"));
+  fd = file(F("a"));
+  write(fd, "another", 7);
+  p = mmap(NULL, 7, PROT_READ, MAP_PRIVATE, fd, 0);
+  check("  another file under its name", !memcmp(p, "another", 7));
+  munmap(p, 7);
+  check("  closed and unmapped: it can be removed", close(fd) == 0 && remove(F("a")) == 0);
+
+  v = mmap(NULL, 5 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  v[0] = 1;                                 /* (there at the fork; v[2048] not) */
+  if ((pid = fork()) == 0) {
+    v[0]++;
+    v[2048] = 77;
+    while (v[4096] != 5) usleep(1000);
+    if (fork() == 0) { v[3] = 33; _exit(0); }
+    waitpid(-1, NULL, 0);
+    _exit(3);
+  }
+  while (v[2048] != 77) usleep(1000);
+  v[4096] = 5;
+  check("MAP_SHARED | MAP_ANONYMOUS: one for the family", status_of(pid) == 3 && v[0] == 2 && v[3] == 33);
+  munmap((void *)v, 5 * 4096);
+
+  shm_unlink("/px-shm");
+  fd = shm_open("/px-shm", O_RDWR | O_CREAT | O_EXCL, 0600);
+  ftruncate(fd, 8192);
+  v = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  if ((pid = fork()) == 0) {
+    int g = shm_open("/px-shm", O_RDWR, 0);
+    volatile int * u = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, g, 0);
+    u[1500] = 15;
+    while (u[1] != 9) usleep(1000);
+    _exit(4);
+  }
+  for (i = 0; i < 3000 && v[1500] != 15; i++) usleep(1000);
+  v[1] = 9;
+  check("shm_open, by its name in two processes", fd >= 0 && v[1500] == 15 && status_of(pid) == 4
+        && shm_unlink("/px-shm") == 0 && shm_open("/px-shm", O_RDWR, 0) == -1 && errno == ENOENT);
+  munmap((void *)v, 8192); close(fd);
+  fd = memfd_create("px", 0);
+  ftruncate(fd, 4096);
+  v = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  close(fd);
+  if ((pid = fork()) == 0) { v[7] = 70; _exit(0); }
+  check("memfd_create, closed, still mapped", status_of(pid) == 0 && v[7] == 70);
+  munmap((void *)v, 4096);
+}
+
 static volatile sig_atomic_t came, whose, chld;
 static void on(int sig) { came = sig; }
 static void on_info(int sig, siginfo_t * si, void * uc) { came = sig; whose = si->si_pid; (void)uc; }
@@ -914,6 +1008,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  shared();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

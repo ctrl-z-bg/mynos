@@ -18,6 +18,8 @@ type _ request =
   | Alloc : int -> int request
   | Sync : int -> unit request
   | Budget : int -> unit request
+  | Shared_memory : int -> int request
+  | Forked : unit request
 
 let mode_wire =
   Wire.conv (function Read_only -> 0 | Shared -> 1 | Private -> 2)
@@ -60,7 +62,13 @@ module Protocol = struct
       request 4 "sync" "A shared mapping's changes written to its file now."
         Wire.(field "page" int) Wire.unit;
       request 5 "budget" "At most so many pages in memory (at least 4)."
-        Wire.(field "pages" int) Wire.unit ]
+        Wire.(field "pages" int) Wire.unit;
+      request 6 "shared_memory"
+        "Memory of so many pages, zeros, that a fork leaves to both, one for the two: \
+         the first page's number." Wire.(field "pages" int) Wire.int;
+      request 7 "forked"
+        "The caller is a fork's child: its parent's mappings are its too."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -73,6 +81,8 @@ module Protocol = struct
     | Alloc n -> Wire.write w Wire.int 3; Wire.write w Wire.int n
     | Sync p -> Wire.write w Wire.int 4; Wire.write w Wire.int p
     | Budget n -> Wire.write w Wire.int 5; Wire.write w Wire.int n
+    | Shared_memory n -> Wire.write w Wire.int 6; Wire.write w Wire.int n
+    | Forked -> Wire.write w Wire.int 7
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let p = Wire.read r Wire.string in let o = Wire.read r Wire.int in
@@ -82,6 +92,8 @@ module Protocol = struct
     | 3 -> Request (Alloc (Wire.read r Wire.int))
     | 4 -> Request (Sync (Wire.read r Wire.int))
     | 5 -> Request (Budget (Wire.read r Wire.int))
+    | 6 -> Request (Shared_memory (Wire.read r Wire.int))
+    | 7 -> Request Forked
     | n -> raise (Wire.Error (Printf.sprintf "pager: unknown request %d" n))
   let reply : type a. a request -> a Wire.t = function
     | Map _ -> map_reply
@@ -90,6 +102,8 @@ module Protocol = struct
     | Alloc _ -> Wire.int
     | Sync _ -> Wire.unit
     | Budget _ -> Wire.unit
+    | Shared_memory _ -> Wire.int
+    | Forked -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

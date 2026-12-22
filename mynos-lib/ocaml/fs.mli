@@ -45,6 +45,12 @@ type _ request =
           end): a lock put, removed or asked about, at once. The reply's pid
           is 0 if it is done (or nothing is in the way), else it is what is:
           its process (-1: an open file's), how, its bytes. See {!Fslock} *)
+  | Identity : int -> (int * int) request
+      (** which file an open one is, and its version: a number that is another
+          after each write, truncation or emptying. Neither is used again
+          while the service runs; one started again counts anew. A service
+          that answers [invalid] (or knows no such request): what is read of
+          its files is not to be kept *)
 
 (** Open flags *)
 

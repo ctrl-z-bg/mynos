@@ -23,7 +23,9 @@ let () =
   ignore (Mynos.spawn ~io:true "vblkd" [| "vblkd" |]);
   ocamlrun ~io:true "ata.byte";
   ocamlrun "fatfs.byte";
+  ocamlrun ~io:true "pagerd.byte";
   ignore (wait_for "/tmp" 100);
+  ignore (try Mynos.lookup "pager" with Mynos.Error _ -> Mynos.sleep 1.; 0);
   let a = run "/tmp" in
   let b = if wait_for "/home/user" 100 then run "/home/user" else 98 in
   Mynos.sleep 1.5;                              (* the disk written *)

@@ -5146,3 +5146,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `truncate`, the `*at` functions, `readlink` (so musl's `realpath`
   works), `chmod`, `chown` and `utime` that do nothing. `tests/posix`: 145
   checks, on tmpfs and a FAT disk, on the three architectures.
+- **2026-12-22** — Branch `posix`, phase 2 (mynos-otuj.3,
+  `doc/decisions/pager.md`): files' pages kept once in pagerd and mapped by
+  all who map the file; `MAP_SHARED` seen by every process, `MAP_SHARED |
+  MAP_ANONYMOUS` across a fork, `shm_open`, `memfd_create`; fs/1's request
+  16, a file's identity and version. The kernel's pager has four operations
+  more. `tests/posix`: 154 checks, on tmpfs and a FAT disk, on the three
+  architectures. The suites have not run on it yet.

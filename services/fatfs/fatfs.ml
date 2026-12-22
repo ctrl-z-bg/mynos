@@ -729,6 +729,24 @@ let opened d slot =
   f
 let is_open d slot = opened d slot <> None
 
+(* identity's numbers, by the place of a file's entry, for the files somebody
+   asked about: forgotten with the entry, never given again *)
+type ident = { id : int; mutable version : int }
+let idents : (dir * int, ident) Hashtbl.t = Hashtbl.create 16
+let numbers = ref 0
+let new_number () = incr numbers; !numbers
+let ident_of f =
+  match Hashtbl.find_opt idents (f.fdir, f.fslot) with
+  | Some i -> i
+  | None ->
+    let i = { id = new_number (); version = new_number () } in
+    Hashtbl.replace idents (f.fdir, f.fslot) i; i
+let touched f =
+  match Hashtbl.find_opt idents (f.fdir, f.fslot) with
+  | Some i -> i.version <- new_number ()
+  | None -> ()
+let forget_ident d slot = Hashtbl.remove idents (d, slot)
+
 (* write back the first cluster, size and time of an open file's entry *)
 let update_entry (f : file) =
   let l = load f.fdir in
@@ -777,6 +795,7 @@ let do_open r name =
         flush_fat ();
         f.first <- 0;
         f.size <- 0;
+        touched f;
         update_entry f
       end;
       f
@@ -887,6 +906,7 @@ let rec write_file d data =
     done;
     d.pos := !(d.pos) + n;
     if !(d.pos) > f.size then f.size <- !(d.pos);
+    touched f;
     if not (List.memq f !pending) then pending := f :: !pending;
     if Mynos.uptime () -. !last_sync >= 1.0 then sync ();
     n
@@ -925,6 +945,7 @@ let remove name ~want_dir =
     if dir && entries (load (entry_dir e)) <> [] then raise (Status not_empty);
     if is_open d e.slot then raise (Status denied);
     delete_entry d e;
+    forget_ident d e.slot;
     free_chain e.first;
     flush_fat ()
 
@@ -964,6 +985,9 @@ let do_rename name target =
       let e = match List.find_opt (fun x -> x.slot = e.slot) (entries (load d)) with
         | Some e -> e | None -> raise (Status not_found) in
       delete_entry d e;
+      (* (the file at its new place is taken for another: read again) *)
+      forget_ident d e.slot;
+      forget_ident d2 slot;
       (* a directory moved elsewhere: its ".." names the new parent *)
       if moving_dir && d <> d2 then begin
         let l = load (Chain e.first) in
@@ -1014,6 +1038,7 @@ let truncate d size =
       f.clusters <- (-1, -1, [||])
     end;
     f.size <- size;
+    touched f;
     if not (List.memq f !pending) then pending := f :: !pending;
     sync ()
   end
@@ -1043,7 +1068,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     try
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
-       | Fs.Share _ | Fs.Take _ | Fs.Lock _ -> ()
+       | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> ()
        | _ -> if !pending <> [] || !dirty_list <> [] then sync ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
@@ -1089,6 +1114,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
          | Some f ->
            let client = Fsguard.heir ~caller:me ~owner:f.client pid in
            Hashtbl.replace descs fd { f with client })
+      | Fs.Identity fd ->
+        let i = ident_of (owned (r ~fd ())).file in
+        (i.id, i.version)
       | Fs.Lock (fd, how, bytes) ->
         let d = owned (r ~fd ()) in
         let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
