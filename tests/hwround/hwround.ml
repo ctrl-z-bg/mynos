@@ -452,8 +452,8 @@ let step name f =
    /home/user/athlegacy (athd as it was: legacy rates, CCMP on the host).
    On a machine whose Wi-Fi is athd's the round works with athlegacy
    (Ariadne and nettools installed, the speed measured), then measures the
-   refinements all on, and some taken away alone (athnoqos, athnoampdu,
-   athnoht: athd reads them at each join, wifi off and on),
+   refinements all on, and some taken away alone (athnoqos, athnosgi,
+   athnoampdu: athd reads them at each join, wifi off and on),
    each fetch within 45 s; at the end athlegacy again, which stays *)
 let athd_here () =
   try List.exists (fun p -> p.Mynos.name = "athd") (Mynos.processes ()) with _ -> false
@@ -493,8 +493,8 @@ let athd_each () =
          sends QoS data on HT links (athnoqos: plain data, as before) *)
       [ "all the refinements", [];
         "athnoqos", [ "athnoqos" ];
-        "athnoampdu", [ "athnoampdu" ];
-        "athnoht", [ "athnoht" ] ];
+        "athnosgi", [ "athnosgi" ];
+        "athnoampdu", [ "athnoampdu" ] ];
     log "athd: athlegacy again (it stays), the network joined again";
     set_switches [ "athlegacy" ];
     rejoin ();
