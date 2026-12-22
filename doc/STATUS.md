@@ -5136,3 +5136,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   within a second ends it; a terminal window sends SIGWINCH. `tests/posix`:
   137 checks, on tmpfs and a FAT disk, all passed on the three
   architectures.
+- **2026-12-22** — Branch `posix`: the library's part of phase 1 is
+  complete (mynos-otuj.2): `/dev/null` and its kin, `freopen`, `statvfs`,
+  `truncate`, the `*at` functions, `readlink` (so musl's `realpath`
+  works), `chmod`, `chown` and `utime` that do nothing. `tests/posix`: 145
+  checks, on tmpfs and a FAT disk, on the three architectures.

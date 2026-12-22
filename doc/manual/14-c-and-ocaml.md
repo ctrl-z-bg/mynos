@@ -64,8 +64,12 @@ The OCaml runtime gets the same functions, so the standard library's
 
 What is not there: `execve` (a program starts another with
 `mynos_spawn` or `posix_spawn`), handlers for `SIGSEGV` and the other
-signals of the processor (never called), and `freopen`,
-which still opens with musl's own raw call. `tools/posix-gaps.py` lists
+signals of the processor (never called), a directory as a descriptor
+(`openat` and its kin know `AT_FDCWD` and whole paths). MyNOS's files have
+no links, owners, permissions nor dates to set: `chmod`, `chown` and
+`utime` do nothing. `/dev` has `null`, `zero`, `full`, `random`,
+`urandom`, `tty`, `stdin`, `stdout`, `stderr` and `fd/N`, for programs
+that open them: no directory shows them. `tools/posix-gaps.py` lists
 musl's functions whose Linux calls MyNOS does not have
 (`doc/decisions/posix.md`).
 Appendix D.3 lists every Linux call the kernel answers.

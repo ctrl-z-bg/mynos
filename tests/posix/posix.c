@@ -24,6 +24,9 @@
 #include <sys/stat.h>
 #include <sys/file.h>
 #include <ucontext.h>
+#include <sys/statvfs.h>
+#include <utime.h>
+#include <limits.h>
 #include <fenv.h>
 #include <signal.h>
 #include <sys/signalfd.h>
@@ -579,6 +582,41 @@ static void waits(void)
   close(q[0]); close(q[1]); close(tm); close(ep);
 }
 
+static void others(void)
+{
+  struct stat st;
+  struct statvfs v;
+  char b[PATH_MAX], c[16];
+  int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
+  FILE * f;
+  check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0
+        && fstat(n, &st) == 0 && S_ISCHR(st.st_mode) && stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode));
+  check("  /dev/urandom, /dev/full", read(r, b, 16) == 16 && read(r, c, 16) == 16 && memcmp(b, c, 16)
+        && (a = open("/dev/full", O_WRONLY)) >= 0 && write(a, "x", 1) == -1 && errno == ENOSPC && close(a) == 0);
+  check("  /dev/tty, /dev/fd/N", (t = open("/dev/tty", O_RDWR)) >= 0 && isatty(t) && close(t) == 0
+        && (snprintf(b, sizeof b, "/dev/fd/%d", z), t = open(b, O_RDONLY)) >= 0 && read(t, b, 4) == 4 && close(t) == 0);
+  close(n); close(z); close(r);
+  close(file(F("a")));
+  check("truncate; statvfs", truncate(F("a"), 1000) == 0 && stat(F("a"), &st) == 0 && st.st_size == 1000
+        && statvfs(F("a"), &v) == 0 && v.f_blocks > 0 && v.f_bfree > 0 && v.f_bfree <= v.f_blocks);
+  check("realpath", chdir(dir) == 0 && realpath("./px-a", b) && !strcmp(b, F("a"))
+        && realpath("px-none", b) == NULL && errno == ENOENT);
+  check("openat, fstatat, unlinkat here", (a = openat(AT_FDCWD, "px-c", O_RDWR | O_CREAT, 0644)) >= 0
+        && fstatat(AT_FDCWD, "px-c", &st, 0) == 0 && close(a) == 0 && unlinkat(AT_FDCWD, "px-c", 0) == 0
+        && fstatat(AT_FDCWD, "px-c", &st, 0) == -1 && errno == ENOENT);
+  check("chmod, utime: nothing, if it is there", chmod(F("a"), 0600) == 0 && utime(F("a"), NULL) == 0
+        && chmod(F("none"), 0600) == -1 && errno == ENOENT && umask(077) == 022 && umask(022) == 077);
+  fflush(stdout);
+  saved = dup(1);
+  f = freopen(F("b"), "w", stdout);
+  printf("reopened");
+  fflush(stdout);
+  dup2(saved, 1);
+  close(saved);
+  check("freopen of stdout", f == stdout && holds(F("b"), "reopened"));
+  chdir("/");
+}
+
 static volatile sig_atomic_t came, whose, chld;
 static void on(int sig) { came = sig; }
 static void on_info(int sig, siginfo_t * si, void * uc) { came = sig; whose = si->si_pid; (void)uc; }
@@ -874,6 +912,7 @@ int main(int argc, char ** argv)
   locals();
   spawns();
   waits();
+  others();
   signals();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);

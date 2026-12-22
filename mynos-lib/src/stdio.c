@@ -223,3 +223,26 @@ int isatty(int fd)
   return ioctl(fd, TIOCGWINSZ, &wsz) == 0;
 }
 
+/* freopen: musl's makes Linux's fcntl and dup3 calls itself. The new file
+   takes the old one's number, so that 1 stays stdout's; with no name the
+   mode alone would change, which it does not here */
+FILE * freopen(const char * restrict name, const char * restrict mode, FILE * restrict f)
+{
+  struct mynos_file * o = (struct mynos_file *)f, * n;
+  FILE * g;
+  fflush(f);
+  if (!name) return f;
+  if ((g = fopen(name, mode)) == NULL) { fclose(f); return NULL; }
+  n = (struct mynos_file *)g;
+  flockfile(f);
+  if (dup2(n->fd, o->fd) < 0) { funlockfile(f); fclose(g); fclose(f); return NULL; }
+  o->flags = (o->flags & 1) | (n->flags & ~(unsigned)1);      /* (1: static, never freed) */
+  o->read = n->read;
+  o->write = n->write;
+  o->seek = n->seek;
+  o->close = n->close;
+  o->rpos = o->rend = o->wpos = o->wend = o->wbase = NULL;
+  funlockfile(f);
+  fclose(g);
+  return f;
+}
