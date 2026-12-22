@@ -357,9 +357,10 @@ sec_ariadne() {
 # RAM disk is the program make -C ariadne test runs on the host. Its own
 # limit, 40 s, waited for until its last line: on x86_64 its checks took
 # 13.9 s on an idle machine (2026-12-10), more under the lanes, past
-# WAIT's 15
+# WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
+# boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=64 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
@@ -760,7 +761,10 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     done
     sleep 3
     tools/type-keys.py "$tmp/mon-ohci" 'X=ok; echo ohcikeys-$X\n'; sleep 3
-    tools/type-keys.py "$tmp/mon-ohci" 'cat /mnt/usb0/home/user/hello.txt; echo ohci-stick-read-$?\n'; sleep 4
+    tools/type-keys.py "$tmp/mon-ohci" 'cat /mnt/usb0/home/user/hello.txt; echo ohci-stick-read-$?\n'
+    # (typed key by key: on a loaded machine 4 s were not enough)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq '^ohci-stick-read-' "$tmp/logohci"; do sleep 1; i=$((i + 1)); done
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ohci" >/dev/null || true
     wait $qemu || true
     cat "$tmp/logohci" >> "$part"

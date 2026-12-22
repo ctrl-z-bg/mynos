@@ -10,10 +10,39 @@ bench: bench.o ../../mynos-lib/lib/libmynos.a
 	$(CC) bench.o -o bench $(LDFLAGS)
 
 clean:
-	rm -f *~ *.o bench ramdisk.dsk
+	rm -f *~ *.o *.cm[io] *.byte bench maps ramdisk.dsk maps.dsk lib.so ocamlrun vblkd
 
 # a RAM disk with bench itself, for its spawn's measure (run as a module
 # beside it: tools/run-qemu.sh services/registry/registry
 # services/fs/memrofs/memrofsd "tests/bench/bench /bench" tests/bench/ramdisk.dsk)
 ramdisk.dsk: bench
 	../../services/fs/memrofs/tool/createDisk bench >/dev/null
+
+# files mapped (mynos-otuj.3), in a boot of its own: made and run by
+# tools/bench-maps.sh, not by all
+STRIP ?= strip
+OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml
+SERVICES = ../../services/tmpfs/tmpfs.byte ../../services/ata/ata.byte \
+	../../services/fatfs/fatfs.byte ../../services/pager/pagerd.byte
+
+maps: maps.o ../../mynos-lib/lib/libmynos.a
+	$(CC) maps.o -o maps $(LDFLAGS)
+
+init.byte: mapsinit.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	$(OCAMLC) mynos.cma -o $@ mapsinit.ml
+
+ocamlrun: ../../mynos-runtime/ocamlrun
+	$(STRIP) -o $@ $<
+
+vblkd: ../../services/virtio/vblkd
+	$(STRIP) -o $@ $<
+
+# (as large as musl's libc.so with libmynos in it: 740 KB)
+lib.so:
+	LC_ALL=C awk 'BEGIN { for (i = 0; i < 757760; i++) printf "%c", 1 + i % 120 }' > $@
+
+maps.dsk: init.byte ocamlrun maps vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps vblkd lib.so $(SERVICES) \
+	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
+	mv ramdisk.dsk $@
+	$(MAKE) ramdisk.dsk

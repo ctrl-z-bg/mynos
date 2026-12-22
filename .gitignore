@@ -46,6 +46,10 @@ tests/pkgnative/pkghello
 tests/pkgnative/pkg98/
 tests/pkgnative/*.cm[io]
 tests/bench/bench
+tests/bench/maps
+tests/bench/ocamlrun
+tests/bench/vblkd
+tests/bench/lib.so
 tests/stress/stress
 build/
 mynos-runtime/ocamlrun
