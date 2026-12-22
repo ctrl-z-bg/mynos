@@ -230,7 +230,12 @@ let sources () =
      Dom.iter (fun n -> match Style.get s1 n, Style.get s2 n with
          | Some x, Some y -> (try if x <> y then ok := false with Invalid_argument _ -> ())
          | None, None -> ()
-         | _ -> ok := false) doc;
+         | _ -> ok := false;
+         (* (and their ::before's and ::after's) *)
+         List.iter (fun w -> match Style.pseudo s1 n w, Style.pseudo s2 n w with
+             | Some (x, tx), Some (y, ty) -> (try if x <> y || tx <> ty then ok := false with Invalid_argument _ -> ())
+             | None, None -> ()
+             | _ -> ok := false) [ "before"; "after" ]) doc;
      !ok in
    let restyled ?(memo = false) css =
      let parse x = Style.number (Style.parse_sheet_unnumbered ~memo x) in
@@ -251,7 +256,10 @@ let sources () =
        "a rule by id, by type", base ^ " #x{color:blue} i{color:blue}", Some true;
        "a rule matching none", base ^ " .zz{color:blue}", Some true;
        "@keyframes none runs", base ^ " @keyframes spin{from{opacity:0}to{opacity:1}}", Some true;
-       "a ::before rule: all", base ^ " p::before{content:'-'}", None;
+       (* (its element's style and its pseudo-elements' made again) *)
+       "a ::before rule", base ^ " p::before{content:'-'}", Some true;
+       "an ::after rule by class", base ^ " .c::after{content:'+';color:blue}", Some true;
+       "a ::before rule for any element: all", base ^ " *::before{content:'-'}", None;
        "a rule for any element: all", base ^ " *{color:blue}", None ];
    (* a sheet added or taken out (a <link> arrived, a <style> a script
       added), another kept, one edited at the same time *)
@@ -275,6 +283,7 @@ let sources () =
        "one added first", [ base ], [ other; base ], Some true;
        "one taken out", [ other; base ], [ base ], Some true;
        "one added, another edited", [ base; ".c{color:blue}" ], [ base; ".c{color:red}"; other ], Some true;
+       "one with an ::after rule taken out", [ base; ".c::after{content:'+'}" ], [ base ], Some true;
        "one added for any element: all", [ base ], [ base; "*{color:blue}" ], None;
        "reordered: all", [ base; other ], [ other; base ], None ]);
   (* a colour transition from a transparent one: its alpha from 0 (not
