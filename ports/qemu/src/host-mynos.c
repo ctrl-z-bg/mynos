@@ -45,6 +45,8 @@ typedef struct Request {
     int type, req, value, index;        /* a control request's */
     int ep;                     /* a bulk one's endpoint address */
     int iface;
+    bool storage;               /* a drive's: always answered */
+    int mps;                    /* its endpoint's packets */
     uint8_t *buf, *cbuf;
     int len, done;
     int status;
@@ -64,7 +66,7 @@ struct USBHostDevice {
     int port;                   /* usbd's */
     int id;                     /* the device's number, 0: none */
     int iface;                  /* its first interface: control requests name one */
-    bool storage;               /* a drive: its transfers waited for longer */
+    uint32_t storage;           /* the interfaces that are drives, a bit each */
     bool used;                  /* since its last configuration */
     uint8_t *cfg;
     int cfg_len;
@@ -185,7 +187,10 @@ static bool step(USBHostDevice *s, Request *q)
         q->status = USB_RET_SUCCESS;
         return true;
     }
-    n = MIN(q->len - q->done, BULK_MAX);
+    /* (a read whose time ends loses the packets that had come, on every
+       controller of usbd's: one packet at a time but from drives, so that
+       either it came or nothing did) */
+    n = MIN(q->len - q->done, q->in && !q->storage ? q->mps : BULK_MAX);
     begin(&w, 8);
     wire_put_int(&w, s->id);
     wire_put_int(&w, q->iface);
@@ -194,10 +199,10 @@ static bool step(USBHostDevice *s, Request *q)
     wire_put_int(&w, n);
     /* (usbd serves nobody else meanwhile: a device that may have nothing
        to say, an adapter, is asked for a moment at a time) */
-    wire_put_int(&w, s->storage || !q->in ? 5000 : 10);
+    wire_put_int(&w, q->storage || !q->in ? 5000 : 10);
     m = call(s, &w, &r, NULL, 0, why, sizeof(why));
     if (!m) {
-        if (q->in && !s->storage && strstr(why, "timed out")) {
+        if (q->in && !q->storage && strstr(why, "timed out")) {
             return false;
         }
         q->status = status_of(why);
@@ -226,6 +231,7 @@ static void *worker(void *opaque)
     while (!s->quit) {
         Request *q = QTAILQ_FIRST(&s->todo);
         bool done;
+        int before;
 
         if (!q) {
             qemu_cond_wait(&s->cond, &s->lock);
@@ -239,8 +245,9 @@ static void *worker(void *opaque)
         }
         s->now = q;
         qemu_mutex_unlock(&s->lock);
+        before = q->done;
         done = step(s, q);
-        if (!done) {
+        if (!done && q->done == before) {
             g_usleep(2000);     /* (usbd's other callers' turn) */
         }
         qemu_mutex_lock(&s->lock);
@@ -479,7 +486,7 @@ static bool endpoints(USBHostDevice *s, bool rings)
     mynos_freeMsg(&m);
 
     usb_ep_reset(udev);
-    s->storage = false;
+    s->storage = 0;
     for (i = 0; i + 2 <= s->cfg_len && s->cfg[i] >= 2 &&
                 i + s->cfg[i] <= s->cfg_len; i += s->cfg[i]) {
         uint8_t *d = s->cfg + i;
@@ -496,7 +503,7 @@ static bool endpoints(USBHostDevice *s, bool rings)
                 n++;
             }
             if (d[5] == USB_CLASS_MASS_STORAGE) {
-                s->storage = true;
+                s->storage |= 1u << (iface & 31);
             }
         } else if (d[1] == USB_DT_ENDPOINT && d[0] >= 7 && iface >= 0 &&
                    iface < USB_MAX_INTERFACES && (d[2] & 15) &&
@@ -653,6 +660,8 @@ static void handle_data(USBDevice *udev, USBPacket *p)
         q->in = in;
         q->ep = ep;
         q->iface = p->ep->ifnum;
+        q->storage = s->storage >> (q->iface & 31) & 1;
+        q->mps = MAX(p->ep->max_packet_size, 1);
         q->len = usb_packet_size(p);
         q->buf = g_malloc0(q->len + 1);
         if (!in) {
