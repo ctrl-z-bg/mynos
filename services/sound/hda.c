@@ -438,6 +438,18 @@ int hda_open(char * what, int len)
     pci_write8(bus, dev, fn, 0x4C, (was & 0xFE) | 0x01);
     mynos_log("soundd: NVIDIA HD Audio: snooped (4C-4F %08x, now %08x)\n", was, pci_read32(bus, dev, fn, 0x4C));
   }
+  /* ATI's and AMD's southbridges (SB450/SB600's 1002:437b, 4383; every
+     AMD's, as the ASUS X501U's Hudson 1022:780d) likewise, as Linux's
+     AZX_SNOOP_TYPE_ATI: 0x42's bits 0-2, snoop (bit 1) alone. Without it
+     the X501U's ALC270 stuttered. (Not the Radeon's HDMI controllers) */
+  {
+    unsigned int id = pci_read32(bus, dev, fn, 0);
+    if ((id & 0xFFFF) == 0x1022 || id == 0x437b1002 || id == 0x43831002) {
+      unsigned int was = pci_read32(bus, dev, fn, 0x40);
+      pci_write8(bus, dev, fn, 0x42, ((was >> 16) & 0xF8) | 0x02);
+      mynos_log("soundd: AMD HD Audio: snooped (40-43 %08x, now %08x)\n", was, pci_read32(bus, dev, fn, 0x40));
+    }
+  }
   bar = pci_read32(bus, dev, fn, 0x10);
   if ((bar & 6) == 4) bar |= (unsigned long long)pci_read32(bus, dev, fn, 0x14) << 32;
   bar &= ~0xFULL;
