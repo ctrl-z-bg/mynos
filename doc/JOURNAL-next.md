@@ -2643,3 +2643,27 @@ none, and dropped it.
 
 **Lesson.** A flag not known is refused or answered, never ignored: ignored,
 it turns one request into another.
+
+## 2026-12-22 — QEMU's sound cards stood still on a quiet MyNOS
+
+**Symptom.** In QEMU on MyNOS (`ports/qemu`), Linux found the AC97 but
+`aplay` ended with "Input/output error"; a Sound Blaster 16's DMA never
+moved. Not a sample reached soundd's card. The PC speaker had played.
+
+**Diagnosis.** The host's own QEMU played the same guest well: the fault
+was in MyNOS's part, `mynosaudio.c`. Both cards failed only on a MyNOS
+where nothing had played for a while.
+
+**Cause.** soundd rests its card after 20 s of silence, and frames put in
+a shared ring do not wake it: sound/1's `wait` or `pause` (off) does, if
+the ring holds frames already. The backend took the pause off first, then
+wrote. The speaker's test had found the card still awake.
+
+**Fix.** The first frames written in an empty ring are followed by the
+call. The ring is no longer paused when the guest's card stops, either:
+it held the sound's last sixth of a second (88 ms of 12 s were missing,
+and a short effect whole).
+
+**Lesson.** A sound client is tried on a system silent since its start,
+and with sounds shorter than its buffer; the recording's length is
+measured, not only its pitch.

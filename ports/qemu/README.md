@@ -30,6 +30,9 @@ Other options:
 - `-usb -device usb-tablet`: the guest's pointer follows yours exactly
   (else they may drift apart), if the guest knows USB tablets.
 - `-smp 2`: two processors.
+- `-audiodev mynos,id=a -device AC97,audiodev=a`: a sound card (`-device
+  sb16,audiodev=a` for DOS: port 220, IRQ 5, DMA 1 and 5). Playing only: QEMU
+  says it cannot open `ac97.pi` and `ac97.mc`, the card's inputs.
 - `-machine pc,pcspk-audiodev=a -audiodev mynos,id=a`: the PC speaker.
 - `-nic none`: no network. By default the guest has one, behind MyNOS's
   address: it reaches the network, nothing reaches it.
