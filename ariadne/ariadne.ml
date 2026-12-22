@@ -3699,6 +3699,9 @@ let last_pointer_move = ref 0.
 let last_pointer_at = ref (-1, -1)
 (* the window fullscreen (a page's element is: the Fullscreen API) *)
 let full_on = ref false
+(* (the user's full screen: F11 on and off, Escape off; a small screen's
+   page the whole of it, Gmail's Compose on a 1024 x 600 panel) *)
+let user_full = ref false
 let video_bar_h ~h = min h 36
 let video_controls_shown node =
   (media_state node).m_paused || now () -. !last_pointer_move < 3.
@@ -4830,10 +4833,18 @@ let window first =
   (* pages loaded, each for the tab that asked (its load's number) *)
   let arrived : (int * loaded) list ref = ref [] in
   let loads = ref 0 in
-  (* the page's width in the window's first size (900, as below): the
-     first page is laid out once, at the width it is shown *)
-  let page_width = ref (900 - 8 - 14) in
-  let page_height = ref (640 - 28 - 44 - 24) in
+  (* the window's first size: 900 x 640, or less on a smaller screen
+     (the owner's 1024 x 600 panel: a 640 high window, its foot off the
+     screen, the status line and a page's docked windows, Gmail's
+     Compose, out of sight); room left for the top bar and the title *)
+  let win_w, win_h =
+    match (try let d = Display.connect () in Some (Display.call d Display.Info) with _ -> None) with
+    | Some (sw, sh) when sw > 0 && sh > 0 -> (max 400 (min 900 (sw - 16)), max 300 (min 640 (sh - 56)))
+    | _ -> (900, 640) in
+  (* the page's width in the window's first size: the first page is laid
+     out once, at the width it is shown *)
+  let page_width = ref (win_w - 8 - 14) in
+  let page_height = ref (win_h - 28 - 44 - 24) in
   let tab_count = ref 0 in    (* the view's (vh), as last drawn *)
   let new_tab () = { tab_id = (incr tab_count; !tab_count); shown = load "about:start"; address = ""; loading = None; back = []; forward = [];
                      want_scroll = None; arrival_scroll = None; fetching = Loader.new_progress (); hover = None; focus = None; popup = None; bubble = None; scroll = 0; hscroll = 0; sel = None; find = None; find_cur = 0;
@@ -5137,7 +5148,7 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted 900 640 st0 @@ guarded (fun ui _ ->
+  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -5420,9 +5431,13 @@ let window first =
          element (the Fullscreen API's): the window's, the page all of it,
          no tabs, bar or status line (their clicks and keys held from
          them); Escape leaves it (the page's fully exited) *)
+      if List.mem "\027[23~" ui.Gui.keys then begin
+        ui.Gui.keys <- List.filter (fun k -> k <> "\027[23~") ui.Gui.keys;
+        user_full := not !user_full
+      end;
       let full =
         if not locked then !full_on
-        else
+        else !user_full ||
           let doc = (!cur).shown.doc in
           let rec root (x : Dom.node) = match x.parent with Some p -> root p | None -> x in
           Hashtbl.fold (fun _ n acc -> acc || root n == doc) Nodes.fullscreen false in
@@ -5431,7 +5446,9 @@ let window first =
         (try Display.fullscreen ui.Gui.window full with Ipc.Remote_error _ | Mynos.Error _ -> ());
         if full then ui.Gui.field <- 0
       end;
-      if full && List.mem "\027" ui.Gui.keys then begin
+      (* (Escape: a page's full screen left; the user's, F11's, the page
+         keeps it, as browsers do: Gmail's Compose closed by it) *)
+      if full && not !user_full && List.mem "\027" ui.Gui.keys then begin
         ui.Gui.keys <- List.filter (fun k -> k <> "\027") ui.Gui.keys;
         match (!cur).shown.session with
         | Some s -> Scripts.fullscreen_exit s
