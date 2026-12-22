@@ -11,7 +11,8 @@
    BENCH_THRASH=ID: at each frame, instead, the element ID's width set
    (its style attribute) and the page laid out again, as a script's
    style write then offsetWidth does (tests/thrash-page.html: bench.html's
-   2000 rows and box; mynos-3a9g.89). ARIADNE_DEBUG: layout's own parts. *)
+   2000 rows and box; mynos-3a9g.89); BENCH_THRASH_VAR=--NAME: that
+   custom property set instead (YouTube's player, mynos-x90v). ARIADNE_DEBUG: layout's own parts. *)
 
 let now = Unix.gettimeofday
 let ms a b = (b -. a) *. 1000.
@@ -49,19 +50,39 @@ let () =
       let found = ref None in
       Dom.iter (fun n -> if !found = None && Dom.attr n "id" = Some id then found := Some n) doc;
       match !found with Some n -> n | None -> failwith ("no element " ^ id)) (Sys.getenv_opt "BENCH_THRASH") in
+  (* BENCH_CLASS=ID: at each frame, the class x90on put on the element ID
+     or taken away, through Dom_api (its dirt the restyle's, as a page's
+     script's): a rule's .x90on X, its subtree targeted (mynos-x90v) *)
+  let api = Dom_api.create doc in
+  let class_el = Option.map (fun id ->
+      let d = List.hd (Dom_api.call api "document" []) in
+      List.hd (Dom_api.call api "byId" [ d; id ])) (Sys.getenv_opt "BENCH_CLASS") in
+  ignore (Dom_api.take_dirt api);
   for frame = 1 to frames do
     let roots = Hashtbl.create 4 in
     (match thrash with
      | Some n ->
        let others = List.filter (fun (a : Dom.attr) -> a.name <> "style") (Dom.attrs n) in
-       Dom.set_attrs n (others @ [ { Dom.name = "style"; value = Printf.sprintf "width: %dpx" (100 + frame mod 50);
+       Dom.set_attrs n (others @ [ { Dom.name = "style"; value = (match Sys.getenv_opt "BENCH_THRASH_VAR" with
+                                         | Some v -> Printf.sprintf "%s: %dpx" v (100 + frame mod 50)
+                                         | None -> Printf.sprintf "width: %dpx" (100 + frame mod 50));
                                      ans = Dom.attr_ns_of_uri None } ]);
        Hashtbl.replace roots n.Dom.id n
      | None ->
        Unix.sleepf 0.05;
        List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc));
     let a = now () in
-    let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ~width ~height sheets doc in
+    (* (a style attribute's change: its element an own root, as the window's) *)
+    let own = if thrash <> None then Some roots else None in
+    let s = match class_el with
+      | Some e ->
+        ignore (Dom_api.call api "setAttr" [ e; "class"; if frame mod 2 = 1 then "x90on" else "" ]);
+        (match Dom_api.take_dirt api with
+         | Some (r, checks, changes) ->
+           Hashtbl.iter (Hashtbl.replace roots) r;
+           Style.compute ~prev:(!styles, r, checks, changes) ~own:(Dom_api.taken_own api) ~width ~height sheets doc
+         | None -> Style.compute ~width ~height sheets doc)
+      | None -> Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ?own ~width ~height sheets doc in
     let b = now () in
     (* BENCH_STYLE_CHECK=1: the styles compared with a cascade of the whole *)
     if Sys.getenv_opt "BENCH_STYLE_CHECK" <> None then begin

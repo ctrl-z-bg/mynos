@@ -82,6 +82,8 @@ module type MACHINE = sig
       block played as a signal (the tape speed: Instant, or Fast and
       Normal) *)
 
+  val options : t -> (string * bool) list
+  val set_option : t -> int -> unit
   val interfaces : t -> (string * bool) list
   val set_interface : t -> int -> bool -> unit
   val interface_notice : t -> int -> string list
@@ -745,6 +747,11 @@ module Make (M : MACHINE) = struct
                    M.rzx_stop st.m; recording := false
                  end);
              "Play recording...", (fun () -> pick 9 "A recording (RZX)" (Filename.concat roms "recordings") (fun n -> ext_of n = ".rzx")) ])
+      (* its options (a Spectrum's joystick): one chosen, no restart *)
+      @ (match M.options st.m with
+          | [] -> []
+          | l -> ("-", ignore) :: List.mapi (fun n (name, on) ->
+              mark on name, (fun () -> M.set_option st.m n; say name)) l)
       (* the interfaces (a Spectrum's Interface 1 and DivIDE: mynos-sae0,
          mynos-dlo6), then the drives of those attached, their media in
          /home/user/roms/NAME/DIR *)
