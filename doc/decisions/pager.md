@@ -110,3 +110,87 @@ memory still comes from the kernel's `mmap`.
 No swap for the kernel's memory, no pages given before they are asked
 for, no fault waiting inside a system call, no write-back of a shared
 mapping when its program ends without `sync` or `unmap`.
+
+## Pages shared between processes (2026-12-22, mynos-otuj.3)
+
+- **Status:** the owner's mandate of 2026-12-22 (posix.md, phase 2); the
+  choices below as designed, before the code
+
+### What it costs today
+
+`tools/bench-maps.sh`, x86-64 under KVM, a file of 740 KB (a `libc.so` with
+libmynos in it: 185 pages) on the RAM disk, tmpfs and the FAT disk:
+
+| | |
+|---|---|
+| a page of the kernel's own, touched | 0.8 us |
+| a page from pagerd | 17 to 25 us |
+| the file, by one program | 3 to 4.7 ms |
+| the same, the file mapped already | the same |
+| 8 programs at once | 25 to 41 ms |
+| 8 programs' memory | 1450 to 1900 pages |
+
+Each mapping reads the file again and has frames of its own: nothing is
+shared, neither time nor memory.
+
+### A. pagerd keeps the pages, the processes map them
+
+pagerd has a cache: for each file mapped, its pages in frames of pagerd's
+own. A fault is answered by mapping the cache's frame in the process, not by
+moving one there. The kernel gains one operation, `share`: a frame of the
+pager's mapped in a process that waits for it, or that would, several
+consecutive pages in a call (the ones after the page asked for, if the cache
+has them: a library is read in order, and most of a fault's cost is going
+to pagerd and back). A frame already has a count of its uses, and a page a
+mark that it is shared, from the IPC that lends pages.
+
+- Read-only, and `MAP_PRIVATE`: mapped copy-on-write. The first write gives
+  the process a page of its own, as after a fork: the kernel does that now.
+- `MAP_SHARED`: mapped with its protection; all see one frame.
+
+### B. Which file it is: a version from the file service
+
+A page kept is right only while the file is as it was. MyNOS's files have
+no dates, and a package upgraded has a new file under an old name. So the
+file service says it (a request more in fs/1): a number for the file, and
+one that changes at each write to it. pagerd asks at each `map`; a changed
+file is a new object in the cache, and who had mapped the old one keeps it.
+What `write` puts in a file already mapped is not seen by those mappings:
+a difference from Linux, as today.
+
+### C. Taking a page back
+
+The clock goes over the cache's pages. One is given up when no process has
+used it since the last look: `revoke` makes the entry of each process that
+maps it the pager's again (it checks that the entry still has that frame: a
+copy made by a write stays the process's). If more count the frame than
+pagerd knows, the page is left where it is.
+
+### D. After a fork
+
+The child has its parent's entries: those present are shared already
+(`arch_space_fork` leaves a shared page as it is), the others have the same
+tokens. What pagerd does not know is that the child exists: libmynos's
+handler tells it (`Forked`), while the parent waits, as for the descriptors
+(posix.md, 7), and pagerd writes the child down as another user of each
+region. So a region lives as long as one of them does, and `MAP_SHARED |
+MAP_ANONYMOUS` is memory shared by a family of processes: a region without a
+file, whose pages are supplied as any other's.
+
+### E. shm_open and memfd_create
+
+Files of tmpfs, mapped shared: `shm_open` one of `/tmp/.shm-NAME`,
+`memfd_create` one without a name.
+
+### F. A system call on a page not there yet
+
+It fails today (5, above). libmynos touches the pages of a buffer that lies
+in a mapping before it hands them to the kernel: `read`, `write`, `send`,
+`recv` and their kin. Only in programs that have mapped something.
+
+### Left out
+
+Waiting for the pager inside the kernel; swap for a page a process has
+written in a private mapping after it was shared (it stays in memory);
+coherence between `write` and a mapping.
+
