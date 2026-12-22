@@ -5107,3 +5107,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   schemas sent, thinking blocks sent back unchanged, agents' histories
   append-only); Opus 5.6 needs 30-day data retention. Each llm.env
   changes LLM_CLAUDE_MODEL itself.
+- **2026-12-22** — Kernel, 64 bits: the numbers it prints have room for
+  64 bits (video.c's MAX_INT_LEN 11 -> 24): a program touching a
+  16-digit address made it overrun its stack while saying so, a PANIC
+  on AArch64. Found on branch posix (mynos-otuj), checked by tests/abi
+  (lane a). i386, and so v1.x, never had it.

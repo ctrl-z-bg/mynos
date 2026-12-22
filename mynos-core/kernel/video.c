@@ -51,7 +51,7 @@ static void update_cursor(uint32_t row, uint32_t col)
 #define ZERO 48
 
 /* to convert a number to a string */
-#define MAX_INT_LEN 11
+#define MAX_INT_LEN 24     /* 64 bits: 20 digits (16 in hexadecimal), and the 0 */
 
 
 /* Kernel messages (printk) are written to the log port and, while this is
