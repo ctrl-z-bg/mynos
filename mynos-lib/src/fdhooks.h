@@ -14,7 +14,8 @@
  * Descriptors that are not files (fileio.c): the sockets (socket.c) set
  * __mynos_sock_ops when a program makes its first one, and read, write,
  * close, lseek, fstat, poll, fcntl and ioctl pass their descriptors to it.
- * A program that makes no socket does not link socket.c.
+ * A program that makes no socket does not link socket.c. The eventfds
+ * (event.c) the same way: __mynos_event_ops.
  */
 
 #ifndef __MYNOS_FDHOOKS_H__
@@ -26,7 +27,7 @@
 /* the sockets' descriptors: after the files' (fileio.c: FD_BASE 20,
    FD_MAX 256) */
 #define SOCK_FD_BASE 276
-#define SOCK_FD_MAX  32
+#define SOCK_FD_MAX  64                   /* (netd polls as many at once) */
 
 struct mynos_sock_ops {
   int (*owns)(int fd);
@@ -44,5 +45,31 @@ struct mynos_sock_ops {
 };
 
 extern const struct mynos_sock_ops * __mynos_sock_ops;
+
+/* the eventfds' descriptors (event.c): after the sockets' */
+#define EVENT_FD_BASE (SOCK_FD_BASE + SOCK_FD_MAX)
+#define EVENT_FD_MAX  256
+
+struct mynos_event_ops {
+  int (*owns)(int fd);
+  ssize_t (*read)(int fd, void * buf, size_t count);
+  ssize_t (*write)(int fd, const void * buf, size_t count);
+  int (*close)(int fd);
+  int (*fcntl)(int fd, int cmd, long arg);
+  short (*ready)(int fd);                 /* its poll events now */
+  /* poll's wait: the generation read before the descriptors are looked
+     at, then a wait until it moves, or ms (negative: no limit) */
+  unsigned int (*generation)(void);
+  void (*wait)(unsigned int generation, long ms);
+};
+
+extern const struct mynos_event_ops * __mynos_event_ops;
+
+/* the descriptors dup gives (fileio.c), and what one stands for (any
+   other: itself) */
+#define DUP_FD_BASE (EVENT_FD_BASE + EVENT_FD_MAX)
+#define DUP_FD_MAX  64
+
+int __mynos_dup_of(int fd);
 
 #endif

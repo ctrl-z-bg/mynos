@@ -175,12 +175,49 @@ int main(void)
   check("a refused connection: ECONNREFUSED", r < 0 && e == ECONNREFUSED);
   close(s);
 
+  /* a connect that does not wait (mynos-2hbb): poll says when, SO_ERROR how */
+  {
+    struct pollfd p;
+    socklen_t len = sizeof e;
+    int k;
+    for (k = 0; k < 2; k++) {
+      s = socket(AF_INET, SOCK_STREAM, 0);
+      fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+      a = addr("10.0.2.2", k ? 47002 : 47001);
+      r = connect(s, (struct sockaddr *)&a, sizeof a);
+      check(k ? "one to nobody: EINPROGRESS" : "a non-blocking connect: EINPROGRESS", r < 0 && errno == EINPROGRESS);
+      p.fd = s; p.events = POLLOUT;
+      r = poll(&p, 1, 5000);
+      e = -1;
+      getsockopt(s, SOL_SOCKET, SO_ERROR, &e, &len);
+      check(k ? "refused: SO_ERROR says so" : "connected: writable, no error",
+            r == 1 && (p.revents & POLLOUT) && e == (k ? ECONNREFUSED : 0));
+      if (k == 0) {
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL) & ~O_NONBLOCK);
+        r = write(s, "later\n", 6) == 6 ? read_all(s, buf, sizeof buf) : -1;
+        check("and it talks", r == 6 && !strcmp(buf, "LATER\n"));
+      }
+      close(s);
+    }
+    s = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    a = addr("10.0.2.2", 47001);
+    connect(s, (struct sockaddr *)&a, sizeof a);
+    check("closed while connecting", close(s) == 0);
+  }
+
   /* UDP: a datagram to the host and its answer */
   s = socket(AF_INET, SOCK_DGRAM, 0);
   tv.tv_sec = 3; tv.tv_usec = 0;
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
   a = addr("10.0.2.2", 47053);
   r = sendto(s, "hello udp", 9, 0, (struct sockaddr *)&a, sizeof a);
+  {
+    struct pollfd p;
+    p.fd = s; p.events = POLLIN;
+    check("UDP: poll", poll(&p, 1, 3000) == 1 && p.revents == POLLIN);
+    check("MSG_ERRQUEUE: no error, the data left",
+          recv(s, buf, sizeof buf, MSG_ERRQUEUE) < 0 && errno == EAGAIN);
+  }
   {
     struct sockaddr_in from;
     socklen_t len = sizeof from;

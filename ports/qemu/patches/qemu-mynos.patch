@@ -1,0 +1,446 @@
+diff -ru a/audio/audio.c b/audio/audio.c
+--- a/audio/audio.c	2026-12-22 13:24:11.088836279 +0100
++++ b/audio/audio.c	2026-12-22 13:51:32.342603567 +0100
+@@ -19,6 +19,9 @@
+     "dbus",
+ #endif
+     "spice",
++#ifdef CONFIG_MYNOS
++    "mynos",
++#endif
+     CONFIG_AUDIO_DRIVERS
+     "none",
+     NULL
+@@ -186,6 +189,9 @@
+         break
+ 
+         CASE(NONE, none, );
++#ifdef CONFIG_MYNOS
++        CASE(MYNOS, mynos, );
++#endif
+ #ifdef CONFIG_AUDIO_ALSA
+         CASE(ALSA, alsa, Alsa);
+ #endif
+@@ -316,6 +322,10 @@
+     case AUDIODEV_DRIVER_SPICE:
+         return dev->u.spice.out;
+ #endif
++#ifdef CONFIG_MYNOS
++    case AUDIODEV_DRIVER_MYNOS:
++        return dev->u.mynos.out;
++#endif
+     case AUDIODEV_DRIVER_WAV:
+         return dev->u.wav.out;
+ 
+@@ -375,6 +385,10 @@
+     case AUDIODEV_DRIVER_SPICE:
+         return dev->u.spice.in;
+ #endif
++#ifdef CONFIG_MYNOS
++    case AUDIODEV_DRIVER_MYNOS:
++        return dev->u.mynos.in;
++#endif
+     case AUDIODEV_DRIVER_WAV:
+         return dev->u.wav.in;
+ 
+diff -ru a/audio/audio_template.h b/audio/audio_template.h
+--- a/audio/audio_template.h	2026-12-22 13:24:11.089039844 +0100
++++ b/audio/audio_template.h	2026-12-22 13:51:32.342707810 +0100
+@@ -386,6 +386,10 @@
+     case AUDIODEV_DRIVER_SPICE:
+         return dev->u.spice.TYPE;
+ #endif
++#ifdef CONFIG_MYNOS
++    case AUDIODEV_DRIVER_MYNOS:
++        return dev->u.mynos.TYPE;
++#endif
+     case AUDIODEV_DRIVER_WAV:
+         return dev->u.wav.TYPE;
+ 
+diff -ru a/audio/meson.build b/audio/meson.build
+--- a/audio/meson.build	2026-12-22 13:24:11.088633570 +0100
++++ b/audio/meson.build	2026-12-22 13:51:32.342129567 +0100
+@@ -18,6 +18,7 @@
+   ['alsa', alsa, files('alsaaudio.c')],
+   ['coreaudio', coreaudio, files('coreaudio.m')],
+   ['dsound', dsound, files('dsoundaudio.c', 'audio_win_int.c')],
++  ['mynos', mynos, files('mynosaudio.c')],
+   ['oss', oss, files('ossaudio.c')],
+   ['pa', pulse, files('paaudio.c')],
+   ['sdl', sdl, files('sdlaudio.c')],
+diff -ru a/block/file-posix.c b/block/file-posix.c
+--- a/block/file-posix.c	2026-12-22 13:51:32.018646950 +0100
++++ b/block/file-posix.c	2026-12-22 13:51:32.348459743 +0100
+@@ -3030,7 +3030,10 @@
+     }
+ 
+     /* Create file */
+-    fd = qemu_create(file_opts->filename, O_RDWR | O_BINARY, 0644, errp);
++    /* (MyNOS: ftruncate makes no file shorter, O_TRUNC does) */
++    fd = qemu_create(file_opts->filename,
++                     O_RDWR | O_BINARY | (IS_ENABLED(CONFIG_MYNOS) ? O_TRUNC : 0),
++                     0644, errp);
+     if (fd < 0) {
+         result = -errno;
+         goto out;
+diff -ru a/meson.build b/meson.build
+--- a/meson.build	2026-12-22 13:24:11.089249244 +0100
++++ b/meson.build	2026-12-22 13:51:32.346654910 +0100
+@@ -502,13 +502,17 @@
+ # On Windows the only valid backend is the Windows specific one.
+ # For POSIX prefer ucontext, but it's not always possible. The fallback
+ # is sigcontext.
++mynos = not_found
++if cc.has_header('mynos_registry.h')
++  mynos = declare_dependency()
++endif
+ supported_backends = []
+ if host_os == 'windows'
+   supported_backends += ['windows']
+ elif host_os == 'emscripten'
+   supported_backends += ['wasm']
+ else
+-  if host_os != 'darwin' and cc.links(ucontext_probe)
++  if mynos.found() or (host_os != 'darwin' and cc.links(ucontext_probe))
+     supported_backends += ['ucontext']
+   endif
+   supported_backends += ['sigaltstack']
+@@ -2488,6 +2492,7 @@
+ config_host_data.set('CONFIG_RELOCATABLE', get_option('relocatable'))
+ config_host_data.set('CONFIG_SAFESTACK', get_option('safe_stack'))
+ config_host_data.set('CONFIG_SDL', sdl.found())
++config_host_data.set('CONFIG_MYNOS', mynos.found())
+ config_host_data.set('CONFIG_SDL_IMAGE', sdl_image.found())
+ config_host_data.set('CONFIG_SECCOMP', seccomp.found())
+ if seccomp.found()
+@@ -2678,12 +2683,12 @@
+   inotify = cc.find_library('inotify')
+   have_inotify_init1 = inotify.found()
+ endif
+-config_host_data.set('CONFIG_INOTIFY1', have_inotify_init1)
++config_host_data.set('CONFIG_INOTIFY1', have_inotify_init1 and not mynos.found())
+ 
+ # has_header_symbol
+ config_host_data.set('CONFIG_BLKZONED',
+                      cc.has_header_symbol('linux/blkzoned.h', 'BLKOPENZONE'))
+-config_host_data.set('CONFIG_EPOLL', host_os == 'linux')
++config_host_data.set('CONFIG_EPOLL', host_os == 'linux' and not mynos.found())
+ config_host_data.set('CONFIG_FALLOCATE_PUNCH_HOLE',
+                      cc.has_header_symbol('linux/falloc.h', 'FALLOC_FL_PUNCH_HOLE') and
+                      cc.has_header_symbol('linux/falloc.h', 'FALLOC_FL_KEEP_SIZE'))
+@@ -2806,7 +2811,7 @@
+ config_host_data.set('CONFIG_MADVISE', has_madvise)
+ config_host_data.set('HAVE_MADVISE_WITHOUT_PROTOTYPE', missing_madvise_proto)
+ 
+-config_host_data.set('CONFIG_MEMFD', cc.links(osdep_prefix + '''
++config_host_data.set('CONFIG_MEMFD', not mynos.found() and cc.links(osdep_prefix + '''
+   #include <sys/mman.h>
+   int main(void) { return memfd_create("foo", MFD_ALLOW_SEALING); }'''))
+ config_host_data.set('CONFIG_OPEN_BY_HANDLE', cc.links(osdep_prefix + '''
+@@ -2906,7 +2911,7 @@
+     CPU_FREE(cpuset);
+     return 0;
+   }''', dependencies: threads))
+-config_host_data.set('CONFIG_SIGNALFD', cc.links(osdep_prefix + '''
++config_host_data.set('CONFIG_SIGNALFD', not mynos.found() and cc.links(osdep_prefix + '''
+   #include <sys/signalfd.h>
+   int main(void) { return signalfd(-1, NULL, SFD_CLOEXEC); }'''))
+ 
+diff -ru a/qapi/audio.json b/qapi/audio.json
+--- a/qapi/audio.json	2026-12-22 13:24:11.088029959 +0100
++++ b/qapi/audio.json	2026-12-22 13:51:32.341956691 +0100
+@@ -447,6 +447,8 @@
+ #
+ # @jack: JACK audio backend (since 5.1)
+ #
++# @mynos: MyNOS's sound service
++#
+ # Since: 4.0
+ ##
+ { 'enum': 'AudiodevDriver',
+@@ -456,6 +458,7 @@
+             { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
+             { 'name': 'dsound', 'if': 'CONFIG_AUDIO_DSOUND' },
+             { 'name': 'jack', 'if': 'CONFIG_AUDIO_JACK' },
++            { 'name': 'mynos', 'if': 'CONFIG_MYNOS' },
+             { 'name': 'oss', 'if': 'CONFIG_AUDIO_OSS' },
+             { 'name': 'pa', 'if': 'CONFIG_AUDIO_PA' },
+             { 'name': 'pipewire', 'if': 'CONFIG_AUDIO_PIPEWIRE' },
+@@ -495,6 +498,8 @@
+                    'if': 'CONFIG_AUDIO_DSOUND' },
+     'jack':      { 'type': 'AudiodevJackOptions',
+                    'if': 'CONFIG_AUDIO_JACK' },
++    'mynos':     { 'type': 'AudiodevGenericOptions',
++                   'if': 'CONFIG_MYNOS' },
+     'oss':       { 'type': 'AudiodevOssOptions',
+                    'if': 'CONFIG_AUDIO_OSS' },
+     'pa':        { 'type': 'AudiodevPaOptions',
+diff -ru a/qapi/ui.json b/qapi/ui.json
+--- a/qapi/ui.json	2026-12-22 13:24:11.087306851 +0100
++++ b/qapi/ui.json	2026-12-22 13:51:32.341720274 +0100
+@@ -1461,6 +1461,8 @@
+ #
+ # @dbus: Start a D-Bus service for the display.  (Since 7.0)
+ #
++# @mynos: A window of MyNOS's graphical session.
++#
+ # Since: 2.12
+ ##
+ { 'enum'    : 'DisplayType',
+@@ -1473,7 +1475,8 @@
+     { 'name': 'curses', 'if': 'CONFIG_CURSES' },
+     { 'name': 'cocoa', 'if': 'CONFIG_COCOA' },
+     { 'name': 'spice-app', 'if': 'CONFIG_SPICE' },
+-    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' }
++    { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
++    { 'name': 'mynos', 'if': 'CONFIG_MYNOS' }
+   ]
+ }
+ 
+diff -ru a/qemu-options.hx b/qemu-options.hx
+--- a/qemu-options.hx	2026-12-22 13:24:11.090630141 +0100
++++ b/qemu-options.hx	2026-12-22 13:51:32.350007318 +0100
+@@ -2247,6 +2247,9 @@
+ DEFHEADING(Display options:)
+ 
+ DEF("display", HAS_ARG, QEMU_OPTION_display,
++#if defined(CONFIG_MYNOS)
++    "-display mynos[,full-screen=on|off][,window-close=on|off]\n"
++#endif
+ #if defined(CONFIG_SPICE)
+     "-display spice-app[,gl=on|off]\n"
+ #endif
+diff -ru a/system/vl.c b/system/vl.c
+--- a/system/vl.c	2026-12-22 13:24:11.090278227 +0100
++++ b/system/vl.c	2026-12-22 13:51:32.349267942 +0100
+@@ -2045,7 +2045,13 @@
+     const bool use_gtk = false;
+ #endif
+ 
+-    if (dpy.has_window_close && !use_gtk && !use_sdl) {
++#if defined(CONFIG_MYNOS)
++    const bool use_mynos = (dpy.type == DISPLAY_TYPE_MYNOS);
++#else
++    const bool use_mynos = false;
++#endif
++
++    if (dpy.has_window_close && !use_gtk && !use_sdl && !use_mynos) {
+         error_report("window-close is only valid for GTK and SDL, "
+                      "ignoring option");
+     }
+diff -ru a/tcg/region.c b/tcg/region.c
+--- a/tcg/region.c	2026-12-22 13:24:11.089998737 +0100
++++ b/tcg/region.c	2026-12-22 13:51:32.348925597 +0100
+@@ -499,6 +499,11 @@
+  */
+ #define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (1 * GiB)
+ #endif
++#ifdef CONFIG_MYNOS
++/* the machine's memory is the guest's first: -accel tcg,tb-size=N for more */
++#undef DEFAULT_CODE_GEN_BUFFER_SIZE_1
++#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (64 * MiB)
++#endif
+ 
+ #define DEFAULT_CODE_GEN_BUFFER_SIZE \
+   (DEFAULT_CODE_GEN_BUFFER_SIZE_1 < MAX_CODE_GEN_BUFFER_SIZE \
+diff -ru a/ui/console.c b/ui/console.c
+--- a/ui/console.c	2026-12-22 13:24:11.088428863 +0100
++++ b/ui/console.c	2026-12-22 13:51:32.342287815 +0100
+@@ -1400,6 +1400,9 @@
+ bool qemu_display_find_default(DisplayOptions *opts)
+ {
+     static DisplayType prio[] = {
++#if defined(CONFIG_MYNOS)
++        DISPLAY_TYPE_MYNOS,
++#endif
+ #if defined(CONFIG_GTK)
+         DISPLAY_TYPE_GTK,
+ #endif
+diff -ru a/ui/meson.build b/ui/meson.build
+--- a/ui/meson.build	2026-12-22 13:24:11.088246976 +0100
++++ b/ui/meson.build	2026-12-22 13:51:32.342055005 +0100
+@@ -53,6 +53,9 @@
+   build_by_default: false)
+ ui = declare_dependency(objects: libui.extract_all_objects(recursive: false), dependencies: [pixman])
+ system_ss.add(png)
++if mynos.found()
++  system_ss.add(files('mynos.c'))
++endif
+ system_ss.add(files(
+   'input-barrier.c',
+   'input.c',
+diff -ru a/ui/qemu-pixman.c b/ui/qemu-pixman.c
+--- a/ui/qemu-pixman.c	2026-12-22 13:45:43.894258813 +0100
++++ b/ui/qemu-pixman.c	2026-12-22 13:51:32.348756873 +0100
+@@ -7,6 +7,7 @@
+ #include "qapi/error.h"
+ #include "ui/console.h"
+ #include "qemu/memfd.h"
++#include "qemu/memalign.h"
+ #include "standard-headers/drm/drm_fourcc.h"
+ #include "trace.h"
+ 
+@@ -276,7 +277,11 @@
+                             qemu_pixman_shareable *handle,
+                             Error **errp)
+ {
+-#ifdef WIN32
++#ifdef CONFIG_MYNOS
++    /* (no files as shared memory, and nobody to share it with) */
++    *handle = SHAREABLE_NONE;
++    return qemu_memalign(qemu_real_host_page_size(), size);
++#elif defined(WIN32)
+     return qemu_win32_map_alloc(size, handle, errp);
+ #else
+     return qemu_memfd_alloc(name, size, 0, handle, errp);
+@@ -287,7 +292,9 @@
+ qemu_pixman_shareable_free(qemu_pixman_shareable handle,
+                            void *ptr, size_t size)
+ {
+-#ifdef WIN32
++#ifdef CONFIG_MYNOS
++    qemu_vfree(ptr);
++#elif defined(WIN32)
+     Error *err = NULL;
+ 
+     qemu_win32_map_free(ptr, handle, &err);
+diff -ru a/util/coroutine-ucontext.c b/util/coroutine-ucontext.c
+--- a/util/coroutine-ucontext.c	2026-12-22 13:24:11.089722300 +0100
++++ b/util/coroutine-ucontext.c	2026-12-22 13:51:32.347775950 +0100
+@@ -145,6 +145,30 @@
+ #endif
+ }
+ 
++#ifdef CONFIG_MYNOS
++/* musl has no getcontext, makecontext, swapcontext. Only this is wanted of
++   them: a function begun on another stack (it comes back by siglongjmp) */
++static void __attribute__((noreturn, noinline))
++start_on_stack(void *stack, size_t size, void (*f)(int, int), int i0, int i1)
++{
++    uintptr_t top = ((uintptr_t)stack + size) & ~(uintptr_t)15;
++#if defined(__x86_64__)
++    register long a0 asm("rdi") = i0;
++    register long a1 asm("rsi") = i1;
++    asm volatile("mov %0, %%rsp; call *%1; ud2"
++                 : : "r"(top), "r"(f), "r"(a0), "r"(a1) : "memory");
++#elif defined(__aarch64__)
++    register long a0 asm("x0") = i0;
++    register long a1 asm("x1") = i1;
++    asm volatile("mov sp, %0; br %1"
++                 : : "r"(top), "r"(f), "r"(a0), "r"(a1) : "memory");
++#else
++#error MyNOS: x86-64 and AArch64 only
++#endif
++    __builtin_unreachable();
++}
++#endif
++
+ static void coroutine_trampoline(int i0, int i1)
+ {
+     union cc_arg arg;
+@@ -180,7 +204,9 @@
+ Coroutine *qemu_coroutine_new(void)
+ {
+     CoroutineUContext *co;
++#ifndef CONFIG_MYNOS
+     ucontext_t old_uc, uc;
++#endif
+     sigjmp_buf old_env;
+     union cc_arg arg = {0};
+     void *fake_stack_save = NULL;
+@@ -193,9 +219,11 @@
+      * everything else.
+      */
+ 
++#ifndef CONFIG_MYNOS
+     if (getcontext(&uc) == -1) {
+         abort();
+     }
++#endif
+ 
+     co = g_malloc0(sizeof(*co));
+     co->stack_size = COROUTINE_STACK_SIZE;
+@@ -206,10 +234,12 @@
+ #endif
+     co->base.entry_arg = &old_env; /* stash away our jmp_buf */
+ 
++#ifndef CONFIG_MYNOS
+     uc.uc_link = &old_uc;
+     uc.uc_stack.ss_sp = co->stack;
+     uc.uc_stack.ss_size = co->stack_size;
+     uc.uc_stack.ss_flags = 0;
++#endif
+ 
+ #ifdef CONFIG_VALGRIND_H
+     co->valgrind_stack_id =
+@@ -219,8 +249,10 @@
+     arg.p = co;
+ 
+     on_new_fiber(co);
++#ifndef CONFIG_MYNOS
+     makecontext(&uc, (void (*)(void))coroutine_trampoline,
+                 2, arg.i[0], arg.i[1]);
++#endif
+ 
+     /* swapcontext() in, siglongjmp() back out */
+     if (!sigsetjmp(old_env, 0)) {
+@@ -243,7 +275,12 @@
+         __safestack_unsafe_stack_ptr = usp;
+ #endif
+ 
++#ifdef CONFIG_MYNOS
++        start_on_stack(co->stack, co->stack_size, coroutine_trampoline,
++                       arg.i[0], arg.i[1]);
++#else
+         swapcontext(&old_uc, &uc);
++#endif
+     }
+ 
+     finish_switch_fiber(fake_stack_save);
+diff -ru a/util/main-loop.c b/util/main-loop.c
+--- a/util/main-loop.c	2026-12-22 13:24:11.089544081 +0100
++++ b/util/main-loop.c	2026-12-22 13:51:32.347583363 +0100
+@@ -108,6 +108,11 @@
+      */
+     pthread_sigmask(SIG_BLOCK, &set, NULL);
+ 
++#ifdef CONFIG_MYNOS
++    /* no signalfd, and none of these signals comes */
++    return 0;
++#endif
++
+     sigdelset(&set, SIG_IPI);
+     sigfd = qemu_signalfd(&set);
+     if (sigfd == -1) {
+diff -ru a/util/osdep.c b/util/osdep.c
+--- a/util/osdep.c	2026-12-22 13:42:54.491238668 +0100
++++ b/util/osdep.c	2026-12-22 13:51:32.347921047 +0100
+@@ -192,7 +192,7 @@
+ static void qemu_probe_lock_ops(void)
+ {
+     if (fcntl_op_setlk == -1) {
+-#ifdef F_OFD_SETLK
++#if defined(F_OFD_SETLK) && !defined(CONFIG_MYNOS)      /* (no file locks) */
+         int fd;
+         int ret;
+         struct flock fl = {
+@@ -246,6 +246,9 @@
+         .l_len    = len,
+         .l_type   = fl_type,
+     };
++#ifdef CONFIG_MYNOS
++    return 0;                   /* no file locks */
++#endif
+     qemu_probe_lock_ops();
+     ret = RETRY_ON_EINTR(fcntl(fd, fcntl_op_setlk, &fl));
+     return ret == -1 ? -errno : 0;
+@@ -270,6 +273,9 @@
+         .l_len    = len,
+         .l_type   = exclusive ? F_WRLCK : F_RDLCK,
+     };
++#ifdef CONFIG_MYNOS
++    return 0;
++#endif
+     qemu_probe_lock_ops();
+     ret = fcntl(fd, fcntl_op_getlk, &fl);
+     if (ret == -1) {

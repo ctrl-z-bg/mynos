@@ -434,6 +434,10 @@ let () =
      not contain: tools/run-tests.sh looks for them. *)
   ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "tmpfs.byte" |]);
   Mynos.sleep 0.5;
+  ok &&& check "C descriptors: eventfd, pread, pwrite (tests/net/fdio.c)"
+    (match Mynos.spawn "fdio" [| "fdio"; "/tmp/fdio.tmp" |] with
+     | pid -> Mynos.wait pid = Mynos.Exited 0
+     | exception e -> print_endline (error e); false);
   let agent args answers =
     match Mynos.spawn ~env:[| "MYNOS_STDIN=" ^ answers; "PATH=/" |] "ocamlrun"
             (Array.append [| "ocamlrun"; "agent.byte" |] args) with

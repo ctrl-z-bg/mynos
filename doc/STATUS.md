@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-17
+Last updated: 2026-12-22
 
 ---
 
@@ -5095,3 +5095,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-qe3k): the searches kept in tests/zeta/search (a beam search
   in native code over Msx.state, new in msx 2.8; README there).
   tests/zeta: adventure and archipelago all ok.
+- **2026-12-22** — QEMU 11.2.0 is a native package for the 64-bit MyNOS
+  (mynos-2hbb, `ports/qemu`, `doc/decisions/qemu.md`): a PC in a window,
+  with network, sound and disks; Alpine Linux, FreeDOS, Tiny Core and
+  MyNOS itself boot in it. libmynos gained eventfd, dup, pread, pwrite,
+  readv, writev, fsync, ftruncate (longer only) and non-blocking connect
+  (`tests/net/fdio.c`). Published 2026-12-22 (generation 2.1).
+- **2026-12-22** — Claude Opus 5.6 (`claude-opus-5-6`) the Claude profile's
+  model, the owner's decision, in llm.env.example, the manual (chapter
+  12) and doc/decisions/llm.md (a section on it): llmd unchanged (no
+  schemas sent, thinking blocks sent back unchanged, agents' histories
+  append-only); Opus 5.6 needs 30-day data retention. Each llm.env
+  changes LLM_CLAUDE_MODEL itself.

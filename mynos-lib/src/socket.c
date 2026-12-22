@@ -72,7 +72,7 @@ enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
 #define MAXSEND  32768          /* our most per Send */
 
 struct msock {
-  int used;
+  int used;                     /* 1; 2: closed while connecting (connector's) */
   int type;                     /* SOCK_STREAM or SOCK_DGRAM */
   int id;                       /* netd's socket, -1 for none yet */
   int port;                     /* bound to (0: none) */
@@ -85,6 +85,8 @@ struct msock {
   char * peeked;                /* bytes MSG_PEEK read, still to be read */
   size_t npeeked;
   int nonblock;                 /* O_NONBLOCK */
+  int connecting;               /* a non-blocking connect under way */
+  int error;                    /* how it ended (SO_ERROR) */
 };
 
 static struct msock socks[SOCK_FD_MAX];
@@ -260,14 +262,15 @@ static int make_sin(const char * dotted, int port, struct sockaddr_in * sin)
 static int s_owns(int fd)
 {
   return fd >= SOCK_FD_BASE && fd < SOCK_FD_BASE + SOCK_FD_MAX &&
-         socks[fd - SOCK_FD_BASE].used;
+         socks[fd - SOCK_FD_BASE].used == 1;
 }
 
 /* the socket of a descriptor, or NULL with errno set */
 static struct msock * sock_of(int fd)
 {
+  fd = __mynos_dup_of(fd);
   if (fd >= 0 && fd < SOCK_FD_BASE + SOCK_FD_MAX && fd >= SOCK_FD_BASE &&
-      socks[fd - SOCK_FD_BASE].used)
+      socks[fd - SOCK_FD_BASE].used == 1)
     return &socks[fd - SOCK_FD_BASE];
   errno = (fd >= 0 && fd < SOCK_FD_BASE) ? ENOTSOCK : EBADF;
   return NULL;
@@ -403,12 +406,65 @@ int accept(int fd, struct sockaddr * a, socklen_t * len)
   return accept4(fd, a, len, 0);
 }
 
+/* A non-blocking connect: a thread of its own waits for netd's answer;
+   poll says POLLOUT once it is there, getsockopt(SO_ERROR) which */
+struct connection { struct msock * s; struct sockaddr_in to; };
+
+static long long tcp_connect(const struct sockaddr_in * to)
+{
+  char dotted[INET_ADDRSTRLEN];
+  wire_writer w;
+  inet_ntop(AF_INET, &to->sin_addr, dotted, sizeof dotted);
+  net_start(&w, N_CONNECT);
+  wire_put_cstring(&w, dotted);
+  wire_put_int(&w, ntohs(to->sin_port));
+  return net_int(&w);
+}
+
+static void * connector(void * arg)
+{
+  struct connection c = *(struct connection *)arg;
+  long long id;
+  int closed;
+  free(arg);
+  id = tcp_connect(&c.to);
+  pthread_mutex_lock(&lock);
+  if ((closed = c.s->used == 2)) c.s->used = 0;
+  else {
+    if (id >= 0) { c.s->id = (int)id; c.s->has_peer = 1; c.s->peer = c.to; }
+    else c.s->error = errno;
+    __atomic_store_n(&c.s->connecting, 0, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&lock);
+  if (closed && id >= 0) net_close((int)id);
+  return NULL;
+}
+
+static int connect_later(struct msock * s, const struct sockaddr_in * to)
+{
+  struct connection * c = malloc(sizeof *c);
+  pthread_attr_t a;
+  pthread_t t;
+  int e;
+  if (c == NULL) { errno = ENOMEM; return -1; }
+  c->s = s;
+  c->to = *to;
+  s->connecting = 1;
+  s->error = 0;
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&a, 65536);
+  e = pthread_create(&t, &a, connector, c);
+  pthread_attr_destroy(&a);
+  if (e) { s->connecting = 0; free(c); errno = EAGAIN; return -1; }
+  errno = EINPROGRESS;
+  return -1;
+}
+
 int connect(int fd, const struct sockaddr * a, socklen_t len)
 {
   struct msock * s = sock_of(fd);
   struct sockaddr_in sin;
-  wire_writer w;
-  char dotted[INET_ADDRSTRLEN];
   if (s == NULL) return -1;
   if (s->type == SOCK_DGRAM && a && len >= sizeof(sa_family_t) &&
       a->sa_family == AF_UNSPEC) {
@@ -422,12 +478,10 @@ int connect(int fd, const struct sockaddr * a, socklen_t len)
     return 0;
   }
   if (s->listening) { errno = EINVAL; return -1; }
+  if (s->connecting) { errno = EALREADY; return -1; }
   if (s->id >= 0) { errno = EISCONN; return -1; }
-  inet_ntop(AF_INET, &sin.sin_addr, dotted, sizeof dotted);
-  net_start(&w, N_CONNECT);
-  wire_put_cstring(&w, dotted);
-  wire_put_int(&w, ntohs(sin.sin_port));
-  if (adopt(s, net_int(&w)) < 0) return -1;
+  if (s->nonblock) return connect_later(s, &sin);
+  if (adopt(s, tcp_connect(&sin)) < 0) return -1;
   s->peer = sin;
   s->has_peer = 1;
   return 0;
@@ -552,6 +606,7 @@ ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
 {
   struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
+  if (flags & MSG_ERRQUEUE) { errno = EAGAIN; return -1; }   /* none kept: not the data */
   if (s->type == SOCK_STREAM) {
     size_t done = 0;
     ssize_t n;
@@ -661,6 +716,13 @@ static int s_close(int fd)
 {
   struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
+  pthread_mutex_lock(&lock);
+  if (s->connecting) {                    /* the connector's to free */
+    s->used = 2;
+    pthread_mutex_unlock(&lock);
+    return 0;
+  }
+  pthread_mutex_unlock(&lock);
   if (s->id >= 0) net_close(s->id);
   free(s->peeked);
   pthread_mutex_lock(&lock);
@@ -687,12 +749,16 @@ static int s_poll(const int * fds, const short * events, int n,
   int ids[SOCK_FD_MAX * 2], want[SOCK_FD_MAX * 2], which[SOCK_FD_MAX * 2];
   int flags[SOCK_FD_MAX * 2];
   short mask;
-  int i, k = 0, count = 0;
+  int i, k = 0, count = 0, connecting = 0;
   for (i = 0; i < n; i++) {
     struct msock * s = s_owns(fds[i]) ? &socks[fds[i] - SOCK_FD_BASE] : NULL;
     mask = events[i] | POLLHUP | POLLERR | POLLNVAL;
     revents[i] = 0;
     if (s == NULL) revents[i] = POLLNVAL;
+    else if (__atomic_load_n(&s->connecting, __ATOMIC_ACQUIRE)) {  /* (fileio.c's poll looks again) */
+      if (timeout_ms < 0 || timeout_ms > 5) timeout_ms = 5;
+      connecting = 1;
+    }
     else if (s->npeeked || s->rd_shut) revents[i] = POLLIN | POLLRDNORM;
     else if (s->id < 0)                   /* not connected, or unbound UDP */
       revents[i] = s->type == SOCK_DGRAM ? POLLOUT | POLLWRNORM : POLLOUT | POLLHUP;
@@ -719,6 +785,7 @@ static int s_poll(const int * fds, const short * events, int n,
       if (e) count++;
     }
   }
+  else if (connecting && !count && timeout_ms > 0) mynos_sleep(timeout_ms * 1000);
   return count;
 }
 
@@ -808,7 +875,8 @@ int getsockopt(int fd, int level, int name, void * v, socklen_t * len)
     errno = ENOPROTOOPT;
     return -1;
   }
-  i = name == SO_TYPE ? s->type : 0;
+  i = name == SO_TYPE ? s->type : s->error;
+  if (name == SO_ERROR) s->error = 0;
   memcpy(v, &i, sizeof i);
   *len = sizeof i;
   return 0;

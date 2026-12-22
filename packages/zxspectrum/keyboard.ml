@@ -5,6 +5,7 @@ type key =
   | Caps_shift | Symbol_shift | Enter | Space
   | Digit of int
   | Letter of char
+  | Nmi                                 (* not a key: the NMI button (the machine's, Spectrum.press) *)
 
 type t = int array                      (* the 8 half-rows *)
 
@@ -23,7 +24,7 @@ let half_rows = [|
 (* a key's name, as parse reads it *)
 let name = function
   | Caps_shift -> "CS" | Symbol_shift -> "SS" | Enter -> "ENTER" | Space -> "SPACE"
-  | Digit n -> string_of_int n | Letter c -> String.make 1 c
+  | Digit n -> string_of_int n | Letter c -> String.make 1 c | Nmi -> "NMI"
 
 let where key =
   let rec find r =
@@ -37,6 +38,7 @@ let where key =
 let create () = Array.make 8 0
 
 let set t key down =
+  if key <> Nmi then
   let r, c = where key in
   t.(r) <- (if down then t.(r) lor (1 lsl c) else t.(r) land lnot (1 lsl c))
 
@@ -49,12 +51,13 @@ let read t high =
   done;
   (lnot !v) land 0x1F
 
-let names = "A-Z 0-9 ENTER SPACE CS SS"
+let names = "A-Z 0-9 ENTER SPACE CS SS NMI"
 
 let key_of_name s =
   match String.uppercase_ascii s with
   | "ENTER" -> Enter | "SPACE" -> Space
   | "CS" | "CAPS" -> Caps_shift | "SS" | "SYM" | "SYMBOL" -> Symbol_shift
+  | "NMI" -> Nmi
   | n when String.length n = 1 && n.[0] >= 'A' && n.[0] <= 'Z' -> Letter n.[0]
   | n when String.length n = 1 && n.[0] >= '0' && n.[0] <= '9' -> Digit (Char.code n.[0] - 48)
   | _ -> failwith ("no key " ^ s ^ " (" ^ names ^ ")")

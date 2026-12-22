@@ -335,9 +335,14 @@ void igfx_cursor_hide(void)
    the alpha in PLANE_COLOR_CTL. The pictures' pages put in the GTT below
    the cursor's, saved and given back.
 
-   Gemini Lake only for now (the BMAX Y11): Kaby Lake's class also needs
-   its NV12 clock gating workaround and SAGV off; Skylake and Apollo Lake
-   have no NV12. Refused (nothing done) with frame buffer compression or
+   Gemini Lake on by default (the BMAX Y11). Kaby Lake's class (display
+   version 9 with NV12: Kaby, Coffee, Whiskey, Comet, Amber Lake; UHD
+   620/630: mynos-ea1p) with "on" in /home/user/igfxvideo, untested yet:
+   its colour conversion and alpha in PLANE_CTL (no PLANE_COLOR_CTL), the
+   NV12 clock gating workaround (#0827: CLKGATE_DIS_PSL's DUPS1/DUPS2),
+   SAGV off through the pcode while a video shows (level 0 watermarks
+   only). Skylake and Apollo Lake have no NV12 (i915's
+   skl_plane_has_planar). Refused (nothing done) with frame buffer compression or
    panel self refresh on, a tiled screen, plane 2 in use, or no scaler
    free. Checked as the cursor is: two frames after the switch, plane 1's
    live surface the picture's, plane 2's the screen's, no underrun nor
@@ -369,6 +374,7 @@ void igfx_cursor_hide(void)
 #include "vlayer.h"
 
 static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
+static int vid_v9;                                 /* (Kaby Lake's class: display version 9) */
 /* (PROBE, the Y11's underrun: /home/user/igfxvideo's first word: "desktop",
    only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
    desktop's own picture through the scaler at the video's rectangle;
@@ -393,7 +399,7 @@ static unsigned int sv_bottom, sv_imr;
 static void vid_read_plane(unsigned int d, typeof(sv1) * s)
 {
   int l;
-  s->ctl = rd(PLANE_CTL(pipe) + d); s->color = rd(PLANE_COLOR_CTL(pipe) + d);
+  s->ctl = rd(PLANE_CTL(pipe) + d); s->color = vid_v9 ? 0 : rd(PLANE_COLOR_CTL(pipe) + d);
   s->stride = rd(PLANE_STRIDE(pipe) + d); s->pos = rd(PLANE_POS(pipe) + d); s->size = rd(PLANE_SIZE(pipe) + d);
   s->offset = rd(PLANE_OFFSET(pipe) + d); s->surf = rd(PLANE_SURF(pipe) + d);
   s->aux = rd(PLANE_AUX_DIST(pipe) + d); s->auxo = rd(PLANE_AUX_OFFSET(pipe) + d);
@@ -412,9 +418,61 @@ static void vid_write_plane(unsigned int d, const typeof(sv1) * s)
   wr(PLANE_STRIDE(pipe) + d, s->stride); wr(PLANE_POS(pipe) + d, s->pos); wr(PLANE_SIZE(pipe) + d, s->size);
   wr(PLANE_KEYVAL(pipe) + d, s->kv); wr(PLANE_KEYMSK(pipe) + d, s->km); wr(PLANE_KEYMAX(pipe) + d, s->kx);
   wr(PLANE_OFFSET(pipe) + d, s->offset); wr(PLANE_AUX_DIST(pipe) + d, s->aux); wr(PLANE_AUX_OFFSET(pipe) + d, s->auxo);
-  wr(PLANE_COLOR_CTL(pipe) + d, s->color);
+  if (!vid_v9) wr(PLANE_COLOR_CTL(pipe) + d, s->color);
   wr(PLANE_CTL(pipe) + d, s->ctl);
   wr(PLANE_SURF(pipe) + d, s->surf);
+}
+
+/* ---- display version 9 (Kaby Lake's class) ---- */
+
+/* the pcode's mailbox (i915's snb_pcode_rw): 0, or -1 (busy, no answer) */
+#define PCODE_MAILBOX  0x138124
+#define PCODE_DATA     0x138128
+#define PCODE_DATA1    0x13812C
+#define PCODE_READY    0x80000000u
+#define PCODE_SAGV     0x21                         /* GEN9_PCODE_SAGV_CONTROL */
+static int pcode_write(unsigned int mbox, unsigned int val, unsigned int * out)
+{
+  int t;
+  if (rd(PCODE_MAILBOX) & PCODE_READY) return -1;
+  wr(PCODE_DATA, val); wr(PCODE_DATA1, 0);
+  wr(PCODE_MAILBOX, PCODE_READY | mbox);
+  for (t = 0; t < 50 && (rd(PCODE_MAILBOX) & PCODE_READY); t++) mynos_sleep(100);
+  if (rd(PCODE_MAILBOX) & PCODE_READY) return -1;
+  if (out) *out = rd(PCODE_DATA);
+  return 0;
+}
+
+/* SAGV off (GEN9_SAGV_DISABLE, until it says GEN9_SAGV_IS_DISABLED; i915's
+   skl_pcode_request, 1 ms) or on again (GEN9_SAGV_ENABLE). Off while a
+   video shows: its plane's watermarks are level 0 only, the memory's
+   frequency change would starve it. 0, or -1 */
+static int vid_sagv_off;
+static int sagv(int off)
+{
+  unsigned int v = 0;
+  int t;
+  if (!off) {
+    if (!vid_sagv_off) return 0;
+    vid_sagv_off = 0;
+    return pcode_write(PCODE_SAGV, 3, NULL);
+  }
+  for (t = 0; t < 10; t++) {
+    if (pcode_write(PCODE_SAGV, 0, &v) == 0 && (v & 1)) { vid_sagv_off = 1; return 0; }
+    mynos_sleep(100);
+  }
+  say("video: SAGV not turned off (the pcode answered %08x)\n", v);
+  return -1;
+}
+
+/* the NV12 clock gating workaround (#0827: Gen9, while NV12 planes show) */
+#define CLKGATE_DIS_PSL(p)  (0x46520 + (p) * 4)
+#define DUPS_GATING_DIS     (1u << 15 | 1u << 19)
+static unsigned int sv_clkgate;
+static void wa0827(int on)
+{
+  if (on) { sv_clkgate = rd(CLKGATE_DIS_PSL(pipe)); wr(CLKGATE_DIS_PSL(pipe), sv_clkgate | DUPS_GATING_DIS); }
+  else wr(CLKGATE_DIS_PSL(pipe), sv_clkgate);
 }
 
 /* a scaler's phase (skl_scaler_calc_phase) */
@@ -468,9 +526,15 @@ static void vid_program(unsigned int y)
   wr(PLANE_OFFSET(pipe), (unsigned)vl.sy << 16 | (unsigned)vl.sx);
   wr(PLANE_AUX_DIST(pipe), (unsigned)(p->plane[1] - p->plane[0]) | (unsigned)p->pitch[1] / 64);
   wr(PLANE_AUX_OFFSET(pipe), (unsigned)(vl.sy / 2) << 16 | (unsigned)(vl.sx / 2));
-  wr(PLANE_COLOR_CTL(pipe), (sv1.color & (1u << 30 | 1u << 23)) | 1u << 13 /* its gamma off */ | csc |
-                            (p->colours >= 3 ? 1u << 28 : 0) /* full range */);
-  wr(PLANE_CTL(pipe), 0x80000000u | 1u << 24);    /* on, NV12, linear */
+  if (vid_v9)                                      /* (version 9: all of it in PLANE_CTL) */
+    wr(PLANE_CTL(pipe), 0x80000000u | 1u << 24 /* on, NV12, linear */ | (sv1.ctl & (1u << 30 | 1u << 23)) |
+                        1u << 13 /* its gamma off */ | ((p->colours % 3) == 0 ? 0 : 1u << 18) /* BT.709 */ |
+                        (p->colours >= 3 ? 1u << 14 : 0) /* full range: no range correction */);
+  else {
+    wr(PLANE_COLOR_CTL(pipe), (sv1.color & (1u << 30 | 1u << 23)) | 1u << 13 /* its gamma off */ | csc |
+                              (p->colours >= 3 ? 1u << 28 : 0) /* full range */);
+    wr(PLANE_CTL(pipe), 0x80000000u | 1u << 24);  /* on, NV12, linear */
+  }
   wr(PLANE_SURF(pipe), y);
   vid_cur_surf = y;
 }
@@ -520,6 +584,7 @@ static void vid_off(const char * why)
   wr(BOTTOM_COLOR(pipe), sv_bottom);
   next_frame();
   next_frame();
+  if (vid_v9) { wa0827(0); sagv(0); }              /* (the NV12 plane gone: as before) */
   for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) vid_gtt[k] = vid_gtt_saved[k];
   (void)vid_gtt[0];
   wr(GFX_FLSH_CNTL, 1);
@@ -545,14 +610,25 @@ static int vid_try(int mode, unsigned int y)
   sv_imr = rd(DE_PIPE_IMR(pipe));
   wr(DE_PIPE_IMR(pipe), sv_imr & ~(UNDERRUN | FAULT_P1 | FAULT_P2));
   wr(DE_PIPE_IIR(pipe), UNDERRUN | FAULT_P1 | FAULT_P2);
+  if (vid_v9 && sagv(1) < 0) {                     /* (version 9: SAGV off, NV12's clock gating) */
+    wr(DE_PIPE_IMR(pipe), sv_imr);
+    mynos_log("displayd: Intel's SAGV not turned off: no video layers\n");
+    vid_ok = 0;
+    vl_use(NULL);
+    return -1;
+  }
+  if (vid_v9) wa0827(1);
   next_frame();                                    /* (early in a frame: all in this one) */
   vid_ddb();
   /* plane 2: the desktop, as plane 1 showed it, its alpha straight */
   wr(P2(PLANE_STRIDE(pipe)), sv1.stride); wr(P2(PLANE_POS(pipe)), sv1.pos); wr(P2(PLANE_SIZE(pipe)), sv1.size);
   wr(P2(PLANE_KEYVAL(pipe)), 0); wr(P2(PLANE_KEYMSK(pipe)), 0); wr(P2(PLANE_KEYMAX(pipe)), 0xFF000000u);
   wr(P2(PLANE_OFFSET(pipe)), sv1.offset); wr(P2(PLANE_AUX_DIST(pipe)), 0); wr(P2(PLANE_AUX_OFFSET(pipe)), 0);
-  wr(P2(PLANE_COLOR_CTL(pipe)), (sv1.color & ~0x30u) | 3u << 4);
-  wr(P2(PLANE_CTL(pipe)), sv1.ctl);
+  if (vid_v9) wr(P2(PLANE_CTL(pipe)), (sv1.ctl & ~0x30u) | 3u << 4);   /* (version 9: its alpha in PLANE_CTL) */
+  else {
+    wr(P2(PLANE_COLOR_CTL(pipe)), (sv1.color & ~0x30u) | 3u << 4);
+    wr(P2(PLANE_CTL(pipe)), sv1.ctl);
+  }
   wr(P2(PLANE_SURF(pipe)), sv1.surf);
   wr(BOTTOM_COLOR(pipe), sv_bottom & 0xC0000000u);  /* black under them */
   if (mode == 1) {                                 /* (PROBE: plane 1 off) */
@@ -575,8 +651,8 @@ static int vid_try(int mode, unsigned int y)
     wr(PLANE_SIZE(pipe), (unsigned)(vl.dh - 1) << 16 | (unsigned)(vl.dw - 1));
     wr(PLANE_OFFSET(pipe), (unsigned)vl.dy << 16 | (unsigned)vl.dx);
     wr(PLANE_AUX_DIST(pipe), 0); wr(PLANE_AUX_OFFSET(pipe), 0);
-    wr(PLANE_COLOR_CTL(pipe), sv1.color & ~0x30u);
-    wr(PLANE_CTL(pipe), sv1.ctl);
+    if (!vid_v9) wr(PLANE_COLOR_CTL(pipe), sv1.color & ~0x30u);
+    wr(PLANE_CTL(pipe), vid_v9 ? sv1.ctl & ~0x30u : sv1.ctl);
     wr(PLANE_SURF(pipe), sv1.surf);
     y = sv1.surf & ~0xFFFu;
   } else
@@ -1139,7 +1215,16 @@ static void vid_init(int w, int h)
     }
   }
   vid_glk = device == 0x3184 || device == 0x3185;
-  if (!vid_glk) {
+  /* (Kaby Lake's class: with "on" in /home/user/igfxvideo, untested yet:
+     not Skylake (19xx) nor Apollo Lake (lp), which have no NV12) */
+  if (!vid_glk && !lp && (device & 0xFF00) != 0x1900 && stat("/home/user/igfxvideo", &st) == 0) {
+    FILE * f = fopen("/home/user/igfxvideo", "r");
+    char word[16] = "";
+    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+    vid_v9 = !strcmp(word, "on");
+    if (vid_v9) say("video: Kaby Lake's class (%04x), \"on\" in /home/user/igfxvideo: video layers tried (untested)\n", device);
+  }
+  if (!vid_glk && !vid_v9) {
     /* (Skylake's class, display version 9: windows on its spare planes,
        no video layers yet: mynos-7aji, mynos-ea1p) */
     say("video: not a Gemini Lake: no video layers (yet)\n");
@@ -1178,8 +1263,8 @@ static void vid_init(int w, int h)
   if (!vid_gtt) { say("video: the GTT's entries not mapped: no video layers\n"); return; }
   for (k = 0; k < VID_SLOTS * VID_SLOT_PAGES; k++) vid_gtt_saved[k] = vid_gtt[k];
   for (k = 0; k < VID_SLOTS; k++) slot[k].gtt = (vid_gtt_first + k * VID_SLOT_PAGES) * 4096u;
-  say("video: Gemini Lake, scaler %d, the GTT's entries %u-%u (were %016lx...): video layers ready\n",
-      vid_scaler, vid_gtt_first, vid_gtt_first + VID_SLOTS * VID_SLOT_PAGES - 1, vid_gtt_saved[0]);
+  say("video: %s, scaler %d, the GTT's entries %u-%u (were %016lx...): video layers ready\n",
+      vid_v9 ? "Kaby Lake's class" : "Gemini Lake", vid_scaler, vid_gtt_first, vid_gtt_first + VID_SLOTS * VID_SLOT_PAGES - 1, vid_gtt_saved[0]);
   /* (the display's clock, CDCLK_CTL, and the pipe's: a downscaled plane
      needs the clock above its scale times the pixel rate: Linux raises it,
      MyNOS does not yet) */
@@ -1187,7 +1272,9 @@ static void vid_init(int w, int h)
       rd(0x46000), rd(0x46070), rd(0x46074), rd(0x6F000), rd(0x6F004), rd(0x6F00C), rd(0x6F010));
   vid_w = w; vid_h = h;
   vid_ok = 1;
-  /* the windows' slots below the video's */
+  /* the windows' slots below the video's (version 9: two planes, their
+     alpha in PLANE_CTL, as without video layers) */
+  if (vid_v9) { lift_planes = pipe == 2 ? 1 : 2; lift_alpha_ctl = 1; }
   lift_init(vid_gtt_first);
   vl_use(igfx_ops = &vid_ops);
 }

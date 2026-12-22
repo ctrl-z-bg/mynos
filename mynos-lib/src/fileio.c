@@ -51,6 +51,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <termios.h>
 #include <mynos.h>
 #include <mynos_console.h>
@@ -65,6 +66,10 @@
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
 #define SOCKET(fd) (__mynos_sock_ops && __mynos_sock_ops->owns(fd))
+
+/* the eventfds' (event.c), once a program has made one */
+const struct mynos_event_ops * __mynos_event_ops;
+#define EVENT(fd) (__mynos_event_ops && __mynos_event_ops->owns(fd))
 
 /* a descriptor of ours (a file's or a socket's) that is not open: the
    kernel would take it for its own file, or write it on the screen */
@@ -432,6 +437,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
   va_start(ap, req);
   arg = va_arg(ap, void *);
   va_end(ap);
+  fd = __mynos_dup_of(fd);
   if (SOCKET(fd) && (req == FIONBIO || req == FIONREAD)) {
     if (req == FIONREAD) { *(int *)arg = 0; return 0; }   /* not known */
     {
@@ -818,6 +824,7 @@ static struct {
   char * path;
   int track;                    /* not appending: pos, spos, the cache */
   int ro;                       /* read only: the blocks below */
+  int oflags;                   /* open's: the access, O_APPEND (fcntl) */
   int mro;                      /* on a mount read only (stat's modes) */
   int pipe;                     /* tmpfs's: no position, nothing kept */
   long long pos, spos, coff;
@@ -839,6 +846,12 @@ static struct block {
 static unsigned long block_clock;
 static int blocks_ready;
 static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;   /* (a process's threads) */
+
+/* the other files' positions and cached blocks, one lock each: threads
+   read and write one file at once with pread and pwrite (QEMU's disk
+   images). (All zero: unlocked, as PTHREAD_MUTEX_INITIALIZER.) */
+static pthread_mutex_t rw_lock[FD_MAX];
+#define FILE_LOCK(slot) (files[slot].ro ? &blocks_lock : &rw_lock[slot])
 
 static int file_slot(int fd)
 {
@@ -1021,9 +1034,64 @@ static void redir_init(void)
   if (any) atexit(redir_close);
 }
 
+/* dup, F_DUPFD: a descriptor that stands for another, its position and
+   flags the same. What it stands for stays open until the last of them is
+   closed */
+static struct { int used, fd, last; } dups[DUP_FD_MAX];   /* last: fd itself was closed */
+static int ndups;                        /* how many in use */
+static pthread_mutex_t dups_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int __mynos_dup_of(int fd)
+{
+  if (fd < DUP_FD_BASE || fd >= DUP_FD_BASE + DUP_FD_MAX || !dups[fd - DUP_FD_BASE].used)
+    return fd;
+  return dups[fd - DUP_FD_BASE].fd;
+}
+
+int dup(int fd)
+{
+  int i;
+  if (fcntl(fd, F_GETFL) < 0) return -1;      /* not open: EBADF */
+  pthread_mutex_lock(&dups_lock);
+  for (i = 0; i < DUP_FD_MAX && dups[i].used; i++) ;
+  if (i < DUP_FD_MAX) {
+    int k, last = 0;
+    fd = __mynos_dup_of(fd);
+    for (k = 0; k < DUP_FD_MAX; k++) if (dups[k].used && dups[k].fd == fd) last = dups[k].last;
+    dups[i].fd = fd;
+    dups[i].last = last;
+    dups[i].used = 1;
+    ndups++;
+  }
+  pthread_mutex_unlock(&dups_lock);
+  if (i == DUP_FD_MAX) { errno = EMFILE; return -1; }
+  return DUP_FD_BASE + i;
+}
+
+/* close's part: the descriptor to close now, or -1 (others stand for it) */
+static int dup_close(int fd)
+{
+  int i, of, others = 0;
+  if (ndups == 0) return fd;
+  pthread_mutex_lock(&dups_lock);
+  of = __mynos_dup_of(fd);
+  if (of != fd) {
+    int last = dups[fd - DUP_FD_BASE].last;
+    dups[fd - DUP_FD_BASE].used = 0;
+    ndups--;
+    for (i = 0; i < DUP_FD_MAX; i++) others |= dups[i].used && dups[i].fd == of;
+    if (!last) others = 1;                    /* (it is open itself) */
+  } else
+    for (i = 0; i < DUP_FD_MAX; i++)
+      if (dups[i].used && dups[i].fd == fd) dups[i].last = others = 1;
+  pthread_mutex_unlock(&dups_lock);
+  return others ? -1 : of;
+}
+
 /* fd, or the file standing for it when it is a redirected 0, 1 or 2 */
 static int std_fd(int fd)
 {
+  fd = __mynos_dup_of(fd);
   if (fd < 0 || fd > 2) return fd;
   redir_init();
   return redirected[fd] >= 0 ? redirected[fd] : fd;
@@ -1053,15 +1121,21 @@ static int console_ready(void)
 /* Files, stdout and stderr are always ready, as on Linux; the console
    when a Read would answer at once; sockets when netd says so (its Poll
    waits for them). With the console and sockets together, netd is asked
-   to wait at most POLL_SLICE_MS, then the console again. */
+   to wait at most POLL_SLICE_MS, then the console again. With eventfds
+   (event.c) the wait is theirs, so that another thread's write ends it at
+   once; the sockets with them are then asked in turn, 1 ms after the
+   first look, then 2, 4... up to EVENT_SLICE_MS. */
+#define EVENT_SLICE_MS 8
 int poll(struct pollfd * fds, nfds_t nfds, int timeout)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
   int sfd[POLL_MAX], sidx[POLL_MAX];
   short sev[POLL_MAX], srev[POLL_MAX];
+  long slice = 1;
   if (nfds > POLL_MAX) { errno = EINVAL; return -1; }
   for (;;) {
-    int count = 0, nsock = 0, console = 0, i;
+    int count = 0, nsock = 0, console = 0, event = 0, i;
+    unsigned int gen = __mynos_event_ops ? __mynos_event_ops->generation() : 0;
     long left = timeout < 0 ? -1 : timeout == 0 ? 0 : deadline - now_ms();
     if (left < -1) left = 0;
     for (i = 0; i < (int)nfds; i++) {
@@ -1076,7 +1150,10 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
         sidx[nsock++] = i;
         continue;
       }
-      if (f == 0 && service_port(console_name(), &console_cache) >= 0) {
+      if (EVENT(f)) {
+        event = 1;
+        ev = __mynos_event_ops->ready(f);
+      } else if (f == 0 && service_port(console_name(), &console_cache) >= 0) {
         console = 1;
         if ((fds[i].events & (POLLIN | POLLRDNORM)) && console_ready())
           ev = POLLIN | POLLRDNORM;
@@ -1088,7 +1165,7 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
       if (fds[i].revents) count++;
     }
     if (nsock) {
-      long wait = count ? 0 : console ? (left < 0 || left > POLL_SLICE_MS
+      long wait = count || event ? 0 : console ? (left < 0 || left > POLL_SLICE_MS
                                          ? POLL_SLICE_MS : left) : left;
       if (__mynos_sock_ops->poll(sfd, sev, nsock, (int)wait, srev) < 0) return -1;
       for (i = 0; i < nsock; i++) {
@@ -1098,7 +1175,13 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
     }
     if (count || timeout == 0 || (timeout > 0 && now_ms() >= deadline))
       return count;
-    if (!nsock) {                       /* the console, or nothing: wait */
+    if (event) {
+      long nap = timeout < 0 ? -1 : deadline - now_ms();
+      if (nsock && (nap < 0 || nap > slice)) nap = slice;
+      if (console && (nap < 0 || nap > POLL_SLICE_MS)) nap = POLL_SLICE_MS;
+      if (slice < EVENT_SLICE_MS) slice *= 2;
+      __mynos_event_ops->wait(gen, timeout > 0 && nap < 0 ? 0 : nap);
+    } else if (!nsock) {                /* the console, or nothing: wait */
       long nap = POLL_SLICE_MS;
       if (timeout > 0 && deadline - now_ms() < nap) nap = deadline - now_ms();
       if (!console && timeout > 0) nap = deadline - now_ms();
@@ -1163,8 +1246,12 @@ int pselect(int n, fd_set * rd, fd_set * wr, fd_set * ex,
                    ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1);
 }
 
-/* fcntl: a socket's flags here (O_NONBLOCK); the rest to the kernel, as
-   musl's would (which has no fcntl: -ENOSYS) */
+/* fcntl: a socket's or an eventfd's flags here (O_NONBLOCK). A file's and
+   the console's: the access they were opened with; what is set, taken and
+   without effect (a file never waits; poll says when the console has
+   something; no descriptor goes to another program). Locks: EINVAL, as a
+   file that has none gives. The rest to the kernel, which has no fcntl:
+   -ENOSYS */
 int fcntl(int fd, int cmd, ...)
 {
   va_list ap;
@@ -1172,7 +1259,23 @@ int fcntl(int fd, int cmd, ...)
   va_start(ap, cmd);
   arg = va_arg(ap, long);
   va_end(ap);
+  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) return dup(fd);
+  fd = __mynos_dup_of(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->fcntl(fd, cmd, arg);
+  if (EVENT(fd)) return __mynos_event_ops->fcntl(fd, cmd, arg);
+  {
+    int slot = file_slot(std_fd(fd));
+    if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
+    if (slot >= 0 || (fd >= 0 && fd <= 2))
+      switch (cmd) {
+      case F_GETFL: return slot < 0 ? O_RDWR : files[slot].oflags;
+      case F_GETFD: case F_SETFD: case F_SETFL: return 0;
+      case F_GETLK: case F_SETLK: case F_SETLKW:       /* no locks on these */
+      case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW:
+        errno = EINVAL;
+        return -1;
+      }
+  }
   if (cmd == F_SETFL) arg |= O_LARGEFILE;
   return result(sys3(NR_fcntl, fd, cmd, arg));
 }
@@ -1244,6 +1347,7 @@ int open(const char * path, int flags, ...)
   files[slot].pipe = fd >= FS_PIPE_FD;
   files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+  files[slot].oflags = flags & (O_ACCMODE | O_APPEND);
   files[slot].mro = ro;
   files[slot].pos = files[slot].spos = files[slot].coff = 0;
   files[slot].clen = 0;
@@ -1261,12 +1365,16 @@ int close(int fd)
 {
   int slot;
 
+  if (fd < 0) { errno = EBADF; return -1; }
+  if ((fd = dup_close(fd)) < 0) return 0;     /* others stand for it */
+
   if (fd >= 0 && fd <= 2 && std_fd(fd) != fd) {
     int f = redirected[fd];
     redirected[fd] = -1;
     return close(f);
   }
   if (SOCKET(fd)) return __mynos_sock_ops->close(fd);
+  if (EVENT(fd)) return __mynos_event_ops->close(fd);
   slot = file_slot(fd);
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
@@ -1419,6 +1527,7 @@ ssize_t read(int fd, void * buf, size_t count)
 
   fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->read(fd, buf, count);
+  if (EVENT(fd)) return __mynos_event_ops->read(fd, buf, count);
   if (fd == 0 && service_port(console_name(), &console_cache) >= 0)
     return console_read(console_cache.port, buf, count);
   slot = file_slot(fd);
@@ -1432,7 +1541,13 @@ ssize_t read(int fd, void * buf, size_t count)
     pthread_mutex_unlock(&blocks_lock);
     return r;
   }
-  if (files[slot].track) return tracked_read(slot, buf, count);
+  if (files[slot].track) {
+    ssize_t r;
+    pthread_mutex_lock(&rw_lock[slot]);
+    r = tracked_read(slot, buf, count);
+    pthread_mutex_unlock(&rw_lock[slot]);
+    return r;
+  }
   if (files[slot].pipe) return count ? fs_read(slot, buf, count) : 0;   /* what there is */
   /* like a Linux regular file: all that was asked, unless the file ends */
   while (done < count) {
@@ -1454,13 +1569,35 @@ static ssize_t fs_write(int slot, const char * buf, size_t count)
   return fs_simple(files[slot].service, &w, 1);
 }
 
-ssize_t write(int fd, const void * buf, size_t count)
+/* count bytes at the file's position; std: it stands for fd 0-2 */
+static ssize_t file_write(int slot, const char * buf, size_t count, int std)
 {
   size_t done = 0;
+  if (files[slot].track) {
+    files[slot].clen = 0;               /* the cached block forgotten */
+    if (sync_pos(slot) < 0) return -1;
+  }
+  while (done < count) {
+    ssize_t n = fs_write(slot, buf + done, count - done);
+    /* its output goes to a pipe nobody reads (yes | head -1): the program
+       ends, as SIGPIPE ends it elsewhere */
+    if (n < 0 && errno == EPIPE && std) _exit(128 + 13);
+    if (n < 0) break;
+    if (n == 0) break;
+    done += n;
+  }
+  if (files[slot].track) files[slot].pos = files[slot].spos += done;
+  if (done == 0 && count) return -1;
+  return done;
+}
+
+ssize_t write(int fd, const void * buf, size_t count)
+{
   int slot, std = fd >= 0 && fd <= 2;
 
   fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->write(fd, buf, count);
+  if (EVENT(fd)) return __mynos_event_ops->write(fd, buf, count);
   slot = file_slot(fd);
 
   if (slot < 0 && (fd == 1 || fd == 2) && console_owns_output() &&
@@ -1476,21 +1613,165 @@ ssize_t write(int fd, const void * buf, size_t count)
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
   if (files[slot].track) {
-    files[slot].clen = 0;               /* the cached block forgotten */
-    if (sync_pos(slot) < 0) return -1;
+    ssize_t r;
+    pthread_mutex_lock(FILE_LOCK(slot));
+    r = file_write(slot, buf, count, std);
+    pthread_mutex_unlock(FILE_LOCK(slot));
+    return r;
   }
-  while (done < count) {
-    ssize_t n = fs_write(slot, (const char *)buf + done, count - done);
-    /* its output goes to a pipe nobody reads (yes | head -1): the program
-       ends, as SIGPIPE ends it elsewhere */
-    if (n < 0 && errno == EPIPE && std) _exit(128 + 13);
-    if (n < 0) break;
-    if (n == 0) break;
-    done += n;
+  return file_write(slot, buf, count, std);
+}
+
+/* ---- at a place of the file, its position unmoved: threads may read and
+   write one file at once ---- */
+
+/* one buffer at off: count, less at the file's end, or -1 */
+static ssize_t file_at(int fd, char * buf, size_t count, off_t off, int writing)
+{
+  int slot = file_slot(fd = std_fd(fd));
+  long long pos;
+  ssize_t r;
+  if (slot < 0) { errno = SOCKET(fd) || EVENT(fd) || (fd >= 0 && fd <= 2) ? ESPIPE : EBADF; return -1; }
+  if (off < 0) { errno = EINVAL; return -1; }
+  if (files[slot].pipe) { errno = ESPIPE; return -1; }
+  if (writing ? files[slot].ro : (files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EBADF; return -1; }
+  if (!files[slot].track) {               /* appending: its position is the service's */
+    if (writing) return file_write(slot, buf, count, 0);      /* (at the end, as Linux) */
+    errno = EINVAL;
+    return -1;
   }
-  if (files[slot].track) files[slot].pos = files[slot].spos += done;
-  if (done == 0 && count) return -1;
+  pthread_mutex_lock(FILE_LOCK(slot));
+  pos = files[slot].pos;
+  files[slot].pos = off;
+  r = writing ? file_write(slot, buf, count, 0)
+    : files[slot].ro ? blocks_read(slot, buf, count) : tracked_read(slot, buf, count);
+  files[slot].pos = pos;
+  pthread_mutex_unlock(FILE_LOCK(slot));
+  return r;
+}
+
+ssize_t pread(int fd, void * buf, size_t count, off_t off)
+{
+  return file_at(fd, buf, count, off, 0);
+}
+
+ssize_t pwrite(int fd, const void * buf, size_t count, off_t off)
+{
+  return file_at(fd, (char *)buf, count, off, 1);
+}
+
+/* readv: a buffer after the other, while each comes full. The next is read
+   only from a file: from the console, a socket or a pipe it could wait,
+   with something already read */
+ssize_t readv(int fd, const struct iovec * v, int n)
+{
+  size_t done = 0;
+  int i, slot = file_slot(std_fd(fd));
+  if (n < 0 || n > 1024) { errno = EINVAL; return -1; }
+  for (i = 0; i < n; i++) {
+    ssize_t r;
+    if (v[i].iov_len == 0) continue;
+    r = read(fd, v[i].iov_base, v[i].iov_len);
+    if (r < 0) return done ? (ssize_t)done : -1;
+    done += r;
+    if ((size_t)r < v[i].iov_len || slot < 0 || files[slot].pipe) break;
+  }
   return done;
+}
+
+ssize_t writev(int fd, const struct iovec * v, int n)
+{
+  size_t done = 0;
+  int i;
+  if (n < 0 || n > 1024) { errno = EINVAL; return -1; }
+  for (i = 0; i < n; i++) {
+    ssize_t r;
+    if (v[i].iov_len == 0) continue;
+    r = write(fd, v[i].iov_base, v[i].iov_len);
+    if (r < 0) return done ? (ssize_t)done : -1;
+    done += r;
+    if ((size_t)r < v[i].iov_len) break;
+  }
+  return done;
+}
+
+static ssize_t vector_at(int fd, const struct iovec * v, int n, off_t off, int writing)
+{
+  size_t done = 0;
+  int i;
+  if (n < 0 || n > 1024) { errno = EINVAL; return -1; }
+  for (i = 0; i < n; i++) {
+    ssize_t r;
+    if (v[i].iov_len == 0) continue;
+    r = file_at(fd, v[i].iov_base, v[i].iov_len, off + done, writing);
+    if (r < 0) return done ? (ssize_t)done : -1;
+    done += r;
+    if ((size_t)r < v[i].iov_len) break;
+  }
+  return done;
+}
+
+ssize_t preadv(int fd, const struct iovec * v, int n, off_t off)
+{
+  return vector_at(fd, v, n, off, 0);
+}
+
+ssize_t pwritev(int fd, const struct iovec * v, int n, off_t off)
+{
+  return vector_at(fd, v, n, off, 1);
+}
+
+/* fsync, fdatasync: what was written, on the disk. The data are there
+   already (fatfs writes them at once); the FAT and the file's entry go
+   before fatfs answers any request but a read, a write or a seek: its
+   root listed, as its own ticker does */
+int fsync(int fd)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int slot = file_slot(fd = std_fd(fd));
+  if (slot < 0) { errno = fd >= 0 && fd <= 2 ? EINVAL : EBADF; return -1; }
+  if (files[slot].ro || files[slot].pipe) return 0;
+  fs_start(&w, FS_LIST);
+  wire_put_cstring(&w, "");
+  if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+int fdatasync(int fd)
+{
+  return fsync(fd);
+}
+
+/* a file's size, its position here unmoved (another thread may read it) */
+static long long file_size(int slot)
+{
+  wire_writer w;
+  long long end;
+  pthread_mutex_lock(FILE_LOCK(slot));
+  fs_start(&w, FS_SEEK);
+  wire_put_int(&w, files[slot].fd);
+  wire_put_int(&w, 0);
+  wire_put_int(&w, SEEK_END);
+  if ((end = fs_simple(files[slot].service, &w, 1)) >= 0) files[slot].spos = end;
+  pthread_mutex_unlock(FILE_LOCK(slot));
+  return end;
+}
+
+/* ftruncate: a file made longer (its last byte written: the service fills
+   what is before it with zeros). fs/1 cannot make one shorter: EINVAL */
+int ftruncate(int fd, off_t size)
+{
+  int slot = file_slot(fd = std_fd(fd));
+  long long end;
+  if (slot < 0) { errno = EBADF; return -1; }
+  if (size < 0 || files[slot].ro || !files[slot].track) { errno = EINVAL; return -1; }
+  if ((end = file_size(slot)) < 0) return -1;
+  if (end == size) return 0;
+  if (end > size) { errno = EINVAL; return -1; }
+  return pwrite(fd, "", 1, size - 1) == 1 ? 0 : -1;
 }
 
 off_t lseek(int fd, off_t offset, int whence)
@@ -1499,17 +1780,26 @@ off_t lseek(int fd, off_t offset, int whence)
   int slot;
 
   fd = std_fd(fd);
-  if (SOCKET(fd)) { errno = ESPIPE; return -1; }
+  if (SOCKET(fd) || EVENT(fd)) { errno = ESPIPE; return -1; }
   slot = file_slot(fd);
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_lseek, fd, (long)offset, whence));
   if (files[slot].pipe) { errno = ESPIPE; return -1; }
   if (files[slot].track && (whence == SEEK_SET || whence == SEEK_CUR)) {
-    long long p = whence == SEEK_SET ? offset : files[slot].pos + offset;
+    long long p;
+    pthread_mutex_lock(FILE_LOCK(slot));
+    p = whence == SEEK_SET ? offset : files[slot].pos + offset;
+    if (p >= 0) files[slot].pos = p;    /* the service told before a read or a write */
+    pthread_mutex_unlock(FILE_LOCK(slot));
     if (p < 0) { errno = EINVAL; return -1; }
-    return files[slot].pos = p;         /* the service told before a read or a write */
+    return p;
   }
+  if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END) {
+    errno = EINVAL;                       /* (no SEEK_DATA, SEEK_HOLE) */
+    return -1;
+  }
+  if (files[slot].track) pthread_mutex_lock(FILE_LOCK(slot));
   fs_start(&w, FS_SEEK);
   wire_put_int(&w, files[slot].fd);
   wire_put_int(&w, offset);
@@ -1517,6 +1807,7 @@ off_t lseek(int fd, off_t offset, int whence)
   {
     long long r = fs_simple(files[slot].service, &w, 1);
     if (r >= 0 && files[slot].track) files[slot].pos = files[slot].spos = r;
+    if (files[slot].track) pthread_mutex_unlock(FILE_LOCK(slot));
     return r;
   }
 }
@@ -1623,10 +1914,14 @@ int fstat(int fd, struct stat * st)
       st->st_blksize = 4096;
       return 0;
     }
-    cur = lseek(fd, 0, SEEK_CUR);
-    size = lseek(fd, 0, SEEK_END);
-    if (cur < 0 || size < 0) return -1;
-    lseek(fd, cur, SEEK_SET);
+    if (files[slot].track) {
+      if ((size = file_size(slot)) < 0) return -1;
+    } else {
+      cur = lseek(fd, 0, SEEK_CUR);
+      size = lseek(fd, 0, SEEK_END);
+      if (cur < 0 || size < 0) return -1;
+      lseek(fd, cur, SEEK_SET);
+    }
     st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
     st->st_nlink = 1;
     st->st_size = size;
