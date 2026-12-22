@@ -71,6 +71,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
 #include "nvdisp.h"
+#include "radeon.h"
 #include "hvs6.h"
 #include "hvs5.h"
 #include "vlayer.h"
@@ -368,22 +369,29 @@ static int pifb_present(void) { return mynos_piScreen(2, 0, 0, NULL) == 0; }
 
 static int pifb16;                       /* a Pi 5's firmware's: 16 bits a pixel */
 static int pifb_stride;                  /* its rows' length, in pixels */
+static int pifb_size(int * w, int * h);
 static int pifb_mode(void)
 {
   unsigned long out[3];
-  if (mynos_piScreen(0, W, H, out) != 0) return -1;
+  int kw = W, kh = H;
+  /* (a Radeon showing the panel's own mode: the kernel's screen is still
+     the firmware's size; the surface radeon_up made instead) */
+  if (radeon_native() && pifb_size(&kw, &kh) != 0) { kw = W; kh = H; }
+  if (mynos_piScreen(0, kw, kh, out) != 0) { radeon_down(); return -1; }
+  if (radeon_native()) radeon_surface(out);
   pifb16 = out[2] == (unsigned long)W * 2; /* (a Pi 5's, RGB565: converted at the copy) */
   /* 32 bits a pixel, its rows maybe padded (a PC's firmware's: the
      TravelMate's GOP, 5504 bytes a row for 1366 pixels) */
   if (!pifb16 && (out[2] < (unsigned long)W * 4 || out[2] % 4 || out[2] > (unsigned long)W * 4 + 65536)) {
     mynos_log("displayd: the firmware's framebuffer has rows of %lu bytes for %d pixels: not drawn\n", out[2], W);
+    radeon_down();
     mynos_piScreen(1, 0, 0, NULL);
     return -1;
   }
   pifb_stride = pifb16 ? W : (int)(out[2] / 4);
   if (out[0] != pifb_phys || out[1] > pifb_bytes || !pifb_map) {
     void * m = mynos_mapFramebuffer(out[0], (out[1] + 4095) / 4096);
-    if (!m) { mynos_piScreen(1, 0, 0, NULL); return -1; }
+    if (!m) { radeon_down(); mynos_piScreen(1, 0, 0, NULL); return -1; }
     pifb_map = m;
     pifb_phys = out[0];
     pifb_bytes = out[1];
@@ -391,7 +399,7 @@ static int pifb_mode(void)
   return 0;
 }
 
-static void pifb_off(void) { mynos_piScreen(1, 0, 0, NULL); }
+static void pifb_off(void) { radeon_down(); mynos_piScreen(1, 0, 0, NULL); }
 
 /* the screen's own size, if it is fixed (a PC's firmware's): 0 */
 static int pifb_size(int * w, int * h)
@@ -1910,7 +1918,7 @@ static void lift_sync(void)
     if (vl_lift(NULL, 0) < 0) { never = 1; busy = 0; return; }
   }
   ok = active && !(fullscreen >= 0 && win[fullscreen].used) && !menu_open && !volume_open && !net_open &&
-       !bat_open && resizing < 0 && igfx_cursor_live();
+       !bat_open && resizing < 0 && (igfx_cursor_live() || radeon_cursor_live());
   for (i = 0; ok && i < VL_LAYERS; i++) if (vls[i].used) ok = 0;
   room = ok ? vl_lift_room() : 0;
   if (room > 8) room = 8;
@@ -3331,7 +3339,8 @@ static void draw_pointer(void)
   int r, c, k0 = pointer_kind();
   drawn_shape = k0;
   igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's) */
-  if (igfx_cursor_live()) return;      /* (the hardware's is the pointer) */
+  radeon_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH); /* (a Radeon's) */
+  if (igfx_cursor_live() || radeon_cursor_live()) return;      /* (the hardware's is the pointer) */
   for (r = 0; r < PH; r++)
     for (c = 0; c < PW; c++) {
       char k = pointer_shapes[k0][r][c];
@@ -3423,6 +3432,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
     igfx_cursor_hide();                  /* (its own pointer, if any) */
+    radeon_cursor_hide();
     full_geometry(w, &k, &ox, &oy);
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
@@ -3584,7 +3594,7 @@ static void set_dark(int on)
 {
   if (!active || on == screen_dark) return;
   screen_dark = on;
-  if (on) igfx_cursor_hide();
+  if (on) { igfx_cursor_hide(); radeon_cursor_hide(); }
   igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
   igfx_backlight_dark(on);               /* (a laptop's panel dark too) */
   if (on && vl_ready()) {               /* (black, opaque: no layer shows through) */
@@ -4266,10 +4276,23 @@ static void start_session(int w, int h)
     }
     w = fw = own_mode.w; h = fh = own_mode.h;
     vram = (unsigned long)fw * fh * 4;
-  } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
+  } else if (pifb_fixed) {                     /* the firmware's mode, whatever was asked */
+    int fw, fh;
+    unsigned long o[3];
+    w = W; h = H;
+    if (pifb_size(&fw, &fh) == 0) {
+      w = fw; h = fh;
+      /* or the panel's own, a Radeon's controller made to show it
+         (radeon.c: the firmware's picture was scaled up to it) */
+      if (radeon_session() && mynos_piScreen(0, fw, fh, o) == 0 && radeon_up(o[0], o[2], fw, fh, &w, &h, o) < 0) {
+        w = fw; h = fh;
+      }
+      vram = (unsigned long)w * h * 4;
+    }
+  }
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
-    if (!b) return;
+    if (!b) { if (radeon_native()) pifb_off(); return; }
     back = b;
     W = w; H = h;
   }
@@ -4364,6 +4387,7 @@ static void end_session(void)
   active = 0;
   viewers_all();
   igfx_cursor_hide();
+  radeon_cursor_hide();
   for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
   wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
   dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
@@ -4682,10 +4706,11 @@ static void pointer_to(int x, int y, int buttons)
     was_inside = inside;
   }
   if (menu_open) compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
-  if (igfx_cursor_live()) {            /* a move: the cursor's register, no redraw */
+  if (igfx_cursor_live() || radeon_cursor_live()) {   /* a move: the cursor's register, no redraw */
     int k0 = pointer_kind();
     drawn_shape = k0;
     igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
+    radeon_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
     return;
   }
   compose(ox - PHX, oy, ox - PHX + PW, oy + PH);
@@ -6683,7 +6708,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 51: {                                       /* backend */
     static const char * const switches[] = {
       "/home/user/nowinplanes", "/home/user/hvs5noscale", "/home/user/igfxwindows", "/home/user/igfxflip",
-      "/home/user/igfxvideo", NULL };
+      "/home/user/igfxvideo", "/home/user/noradeon", "/home/user/radeoncursor", NULL };
     const char * can[12];
     char lift[64];
     int nc = 0, i, ns = 0;
@@ -6700,6 +6725,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (vl_has_shown()) can[nc++] = "shows answered once the display shows them";
     if (vl_has_capture()) can[nc++] = "the screen captured as shown (viewers)";
     if (igfx_flipping()) can[nc++] = "the screen in two buffers, flipped (tear-free)";
+    if (radeon_native()) can[nc++] = "the screen's own mode (its controller's scaler off: mynos-6hp8)";
     if (vl_has_lift() && vl_lift_opaque()) can[nc++] = "planes without alpha (opaque content only)";
     wire_writer_init(&o);
     wire_reply_ok(&o);
@@ -6787,6 +6813,7 @@ int main(void)
     return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
   nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
+  radeon_probe(pifb_fixed, W, H);   /* (an AMD's: the panel's own mode at the session's start, mynos-6hp8) */
   if (pifb) {                   /* (the screen's own mode, said if it is driven at another: mynos-1fj6) */
     int dw, dh, ow, oh, hz;
     if (output_mode(&dw, &dh) == 0 && screen_own(&ow, &oh, &hz) == 0 && (dw != ow || dh != oh))

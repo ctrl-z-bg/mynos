@@ -647,6 +647,20 @@ panel or outline is open, a window has the whole screen, a video plays
 Skylake-class PCs (mynos-7aji), layers and buffers on planes
 (mynos-tpsh), the Pi 3 (mynos-0j5b).
 
+**A Radeon's panel at its own mode (2026-12-22, mynos-6hp8; not yet
+seen on the machine).** The ASUS X501U's UEFI firmware gives 1024x768
+on its 1366x768 panel: its display controller (AMD's DCE 4.1, Palm)
+drives the panel at the panel's timing and its scaler stretches the
+picture. No mode set is needed for the panel's own mode: at a session's
+start `radeon.c` makes the surface the panel's size at the same place
+(the firmware's framebuffer, larger), the scaler off, and displayd's
+session that size; at its end the firmware's setup comes back, for the
+kernel's console. Only when the firmware left exactly that (one CRTC,
+the scaler at the ratios between the two sizes, a linear surface), each
+register written logged and checked a frame on, else undone. Programs
+see a screen of another size, nothing more: `display/1` unchanged. A
+real mode set (another timing: PLLs, encoders, AtomBIOS) is left out.
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards
