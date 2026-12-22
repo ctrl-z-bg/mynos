@@ -1897,6 +1897,7 @@ static void lift_sync(void)
   struct vl_window ws[8];
   struct window * cand[8];
   struct window * f = NULL;
+  char drawn[MAXWIN] = { 0 };          /* (drawn before the planes changed) */
   static int never, asked;
   int n = 0, i, k, took, ok, room, parts = 0;
   if (busy || never || !vl_has_lift()) return;
@@ -1983,6 +1984,17 @@ static void lift_sync(void)
     if (w->lifted && !stays) { w->lifted = 0; compose_window(w); }
     if (w->clifted && w != f) { w->clifted = 0; compose_window(w); }
   }
+  /* and those coming onto planes drawn into their buffers first: the
+     planes then show them whole from the start (drawn after, a window
+     opening on the TravelMate showed what its buffer held before, the
+     hardware round of 2026-12-22) */
+  for (k = 0; k < n; k++) {
+    struct window * w = cand[k];
+    if (!w->lifted) {
+      eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
+      drawn[w - win] = 1;
+    }
+  }
   {                                      /* (the list bottom to top: the whole windows, then the content's parts) */
     struct vl_window all[8];
     for (k = 0; k < n; k++) {
@@ -2009,7 +2021,7 @@ static void lift_sync(void)
       w->lifted = now;
       /* (lifted: its buffer drawn whole, it may be old; the screen
          composed without it, or, set down, with it) */
-      if (now) eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
+      if (now && !drawn[i]) eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
       if (w->shown) compose_window(w);
     } else w->lifted = now;
     if (w->used && w->clifted != cnow) {
