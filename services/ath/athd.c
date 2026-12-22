@@ -88,7 +88,7 @@
  *   8. A-MSDUs received (an HT station must take them); the access
  *      point's BARs moving the order window; the chip reset joined, as
  *      ath9k resets it, on a TX hang, a receiver quiet for 1 s or the
- *      AR9485's PLL work-around; the receiver read while TX waits for
+ *      PLL work-around (the AR9340's and AR9330's); the receiver read while TX waits for
  *      room; the link's health said each 10 s in its first minute;
  *   9. on an HT link, data sent as QoS data (TID 0, the header padded
  *      in the buffer as ath_tx_prepare pads it), as an HT station
@@ -1509,7 +1509,7 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
       rsn = 1;
       if (l >= 6 && v[2] == 0x00 && v[3] == 0x0f && v[4] == 0xac) group = v[5];
       akms(v, l, 2, rsn_oui, &psk, &eap, &sae);
-    } else if (t == 221 && l >= 7 && !memcmp(v, wpa_oui, 3) && v[3] == 2 && v[4] == 0) wmm = 1;
+    } else if (t == 221 && l >= 7 && !memcmp(v, wpa_oui, 3) && v[3] == 2 && v[4] <= 1) wmm = 1;   /* (WMM's information or parameter element: beacons carry the latter) */
     else if (t == 221 && l >= 8 && !memcmp(v, wpa_oui, 3) && v[3] == 1) { wpa = 1; akms(v + 4, l - 4, 2, wpa_oui, &psk, &eap, &sae); }
   }
   if (rsn) {
@@ -2536,7 +2536,8 @@ static int send_assoc(struct ath_hw *ah)
   n += rate_elements(b + n);
   if (rsn && rl > 0 && n + rl < (int)sizeof b - 48) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
   if (ht_on) n += ht_cap_element(ah, b + n);
-  if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
+  if (lk.b.wmm && ht_on) {                     /* WMM's information element, QoS info 0: an HT station is a QoS one
+                                                   (a legacy link as stage 3's, without: its data plain both ways) */
     static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
     memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
   }
@@ -3221,8 +3222,9 @@ static void choose_ht(struct ath_hw *ah)
         opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI, either way)" : "",
         opt_swccmp ? " athswccmp (CCMP on the host)" : "", opt_noampdu ? " athnoampdu (no A-MPDU received)" : "",
         opt_legacytx ? " athlegacytx (HT received, legacy rates sent)" : "", opt_noqos ? " athnoqos (no QoS data sent)" : "");
-  ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1) && !ht_refused;
-  qos_tx = ht_on && lk.b.wmm && !opt_noqos;    /* (an HT station is a QoS one: mac80211 sends QoS data to a QoS AP) */
+  ht_on = lk.b.ht && (ah->caps.hw_caps & ATH9K_HW_CAP_HT) && !opt_legacy && !opt_noht && (lk.b.ht_mcs[0] & 1) && !ht_refused &&
+          lk.b.wmm;                             /* (HT needs QoS: no WMM, no HT) */
+  qos_tx = ht_on && !opt_noqos;                /* (an HT station is a QoS one: mac80211 sends QoS data to a QoS AP) */
   sgi_on = ht_on && (lk.b.ht_cap & HT_CAP_SGI_20) && (ah->caps.hw_caps & ATH9K_HW_CAP_SGI_20) && !opt_nosgi;
   if (lk.b.ht) {
     say_ht_cap(a, sizeof a, lk.b.ht_cap);
@@ -3244,7 +3246,8 @@ static void choose_ht(struct ath_hw *ah)
   } else
     say("HT: not used (%s): legacy rates", opt_legacy ? "athlegacy" : opt_noht ? "athnoht" : !lk.b.ht ? "the access point is not HT" :
         ht_refused ? "the last association with HT failed: this one without" :
-        !(ah->caps.hw_caps & ATH9K_HW_CAP_HT) ? "the chip is not HT" : "the access point's MCS 0 missing");
+        !(ah->caps.hw_caps & ATH9K_HW_CAP_HT) ? "the chip is not HT" : !lk.b.wmm ? "the access point has no WMM: HT needs QoS" :
+        "the access point's MCS 0 missing");
 }
 
 /* the link said once a minute: its signal; the data frames sent (at the
@@ -3752,8 +3755,9 @@ static void send_queued(struct ath_hw *ah)
   }
 }
 
-/* hw.c's ar9003_get_pll_sqsum_dvc: the baseband PLL's measure (the
-   AR9485's PLL work-around, link.c's ath_hw_pll_work) */
+/* hw.c's ar9003_get_pll_sqsum_dvc: the baseband PLL's measure (the PLL
+   work-around, link.c's ath_hw_pll_work: the AR9340's and AR9330's, as
+   main.c's ath_restart_work runs it; not the AR9485's) */
 static u32 ar9003_get_pll_sqsum_dvc(struct ath_hw *ah)
 {
 	int i = 0;
@@ -3813,14 +3817,14 @@ static void link_reset(struct ath_hw *ah, int why)
 
 /* the chip's health, joined: a TX hang (tx_poll's), the receiver quiet
    for 1 s (beacons come each 100 ms: link.c's ath_hw_rx_inactive_check
-   for the AR9485's), the PLL's measure each 100 ms (link.c's
-   ath_hw_pll_rx_hang_check): a reset */
+   for the AR9485's), the PLL's measure each 100 ms on the AR9340 and
+   AR9330 (link.c's ath_hw_pll_rx_hang_check): a reset */
 static void watch_chip(struct ath_hw *ah)
 {
   static long long next_pll;
   static int pll_high;
   if (!want_reset && now_us() - rx_last > 1000000LL) want_reset = 2;
-  if (!want_reset && AR_SREV_9485(ah) && now_us() >= next_pll) {
+  if (!want_reset && (AR_SREV_9340(ah) || AR_SREV_9330(ah)) && now_us() >= next_pll) {   /* (main.c's ath_restart_work: not the AR9485's) */
     u32 sq = ar9003_get_pll_sqsum_dvc(ah);
     next_pll = now_us() + 100000;
     if (sq >= 0x40000) {
@@ -3929,7 +3933,7 @@ int main(void)
     struct timespec t;
     int busy = 0;
     if (lk.state != L_IDLE && hw.power_mode == ATH9K_PM_AWAKE) {
-      busy = rx_poll(&hw) > 0;
+      busy = rx_poll(&hw) >= 32;               /* (the FIFO a quarter used: no sleep; else 1 ms, the CPU left to netd) */
       tx_poll(&hw);
       send_queued(&hw);
       watch_link(&hw);
