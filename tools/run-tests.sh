@@ -1374,7 +1374,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    # (320 MB: with 256 the i386's session came down to 4 MB free, and now
+    # and then the kernel ended the largest program, 2026-12-22)
+    NET=1 DISK=$gdisk MEM=320 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg" \
