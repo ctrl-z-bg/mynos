@@ -2,8 +2,8 @@
 # try it as the Duel Trial tries the duel). Set what the way in would have
 # left (the thread laid along the shortest way in or none, Hermes's idol on
 # his altar, the captives still waiting, the lives, a new labyrinth or the
-# same again; the rooms dark as on the way in or not, Knossos's escape lit,
-# and a light: Hecate's torch or Ariadne's crown; Athena's help; a
+# same again; a light: Hecate's torch or Ariadne's crown, in the rooms
+# dark as on the way in; Athena's help; a
 # labyrinth with a passage caved in, always), SPACE: the escape
 # from the Minotaur's chamber, the palace falling; its end, whichever, back
 # here, the same set. Knossos's own code (knossos/game.zt and the rest of
@@ -25,41 +25,46 @@
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
 # scenario: rubble
-# R (rubble always), SPACE: the first labyrinth (its seed the ticks: 109)
+# R (rubble always), SPACE: the first labyrinth (its seed the ticks: 110)
 # has no passage caved in on the thread (laid along the shortest way in;
 # the caves chosen on it: made's esc_caves, as the escape's start), so
-# another is made (seed 259), and it has: room 21's south door, 53 the
+# another is made (seed 267), and it has: room 76's south door, 108 the
 # room before its far side; the escape begun, the same chosen again
 # frames: 600
 # input: 40:R 44: 120:SPACE 124:
 # expect scene: Escape
 # expect peek: g_escaping 1
-# expect peek: g_cave 21
+# expect peek: g_cave 76
 # expect peek: g_cave+1 4
-# expect peek: g_cave+2 53
+# expect peek: g_cave+2 108
 # scenario: backon
-# R's labyrinth (seed 259), the escape begun in room 21 (poked), on the
+# Seed 259's labyrinth (N, the same again, its seed poked: rubble on
+# room 21's south door), the escape begun in room 21 (poked), on the
 # thread (it leaves by the east door, 2), Athena's help on and her door
 # there poked the thread's: back on it, her help over (the owner's,
 # 2026-12-21: her spear had gone on to Ariadne), no spear (its picture
 # would be 2: east)
 # frames: 520
+# poke: 30:g_base:3
+# poke: 30:g_base+1:1
 # poke: 100:g_start_escape:1
 # poke: 100:g_start_room:21
-# poke: 420:g_ath_on:1
-# poke: 420:g_md+21:2
-# input: 40:R 44: 120:SPACE 124:
+# poke: 275:g_ath_on:1
+# poke: 275:g_md+21:2
+# input: 40:N 44: 120:SPACE 124:
 # expect peek: g_room 21
 # expect no peek: g_sp_k 2
 # scenario: offthread
 # The same, her door poked west (1), not the thread's: her spear (its
 # picture 1, spear_nw), her help on
 # frames: 520
+# poke: 30:g_base:3
+# poke: 30:g_base+1:1
 # poke: 100:g_start_escape:1
 # poke: 100:g_start_room:21
-# poke: 420:g_ath_on:1
-# poke: 420:g_md+21:1
-# input: 40:R 44: 120:SPACE 124:
+# poke: 275:g_ath_on:1
+# poke: 275:g_md+21:1
+# input: 40:N 44: 120:SPACE 124:
 # expect peek: g_room 21
 # expect peek: g_sp_k 1
 game "Escape Trial" for zx128 strings 0
@@ -74,7 +79,6 @@ controls:
     button k_caps = key c
     button k_lives = key v
     button k_new = key n
-    button k_dark = key d
     button k_light = key l
     button k_athena = key h
     button k_cave = key r
@@ -108,7 +112,6 @@ var t_idol: bool = false                    # Hermes's idol on his altar: quicke
 var t_caps: u8 = 13                         # the captives still waiting (the others home)
 var t_lives: u8 = 3
 var t_same: bool = false                    # the same labyrinth again (else a new one)
-var t_dark: bool = false                    # the escape's rooms dark (Knossos's: lit)
 var t_light: u8 = 0                         # 0 none, 1 Hecate's torch, 2 Ariadne's crown
 var t_athena: bool = false                  # Athena's help (seven captives home): her thread round the rubble
 var t_cave: bool = false                    # a new labyrinth made again till one has a passage caved in (the owner's, 2026-12-21: some 4 in 10 have none)
@@ -126,12 +129,11 @@ proc show():
     number 30, 11, t_lives digits 1
     if t_same: text 25, 13, "  SAME"
     else: text 25, 13, "   NEW"
-    yes_no(15, t_dark)
-    if t_light == 0: text 22, 17, "    NONE"
-    elif t_light == 1: text 22, 17, "   TORCH"
-    else: text 22, 17, "   CROWN"
-    yes_no(19, t_athena)
-    yes_no(21, t_cave)
+    if t_light == 0: text 22, 15, "    NONE"
+    elif t_light == 1: text 22, 15, "   TORCH"
+    else: text 22, 15, "   CROWN"
+    yes_no(17, t_athena)
+    yes_no(19, t_cave)
 
 # the thread as the way in would have left it: each room of the shortest
 # way first entered by its door toward the entrance (came[]), the
@@ -164,11 +166,10 @@ scene Title:
         text 1, 9, "C  CAPTIVES WAITING"
         text 1, 11, "V  LIVES"
         text 1, 13, "N  THE LABYRINTH"
-        text 1, 15, "D  THE ROOMS DARK"
-        text 1, 17, "L  A LIGHT"
-        text 1, 19, "H  ATHENA'S HELP"
-        text 1, 21, "R  RUBBLE ALWAYS"
-        text 9, 23, "SPACE: ESCAPE"
+        text 1, 15, "L  A LIGHT"
+        text 1, 17, "H  ATHENA'S HELP"
+        text 1, 19, "R  RUBBLE ALWAYS"
+        text 9, 22, "SPACE: ESCAPE"
         show()
     update:
         let c: bool = true
@@ -177,7 +178,6 @@ scene Title:
         elif pressed k_caps: t_caps = 13 if t_caps == 0 else t_caps - 1
         elif pressed k_lives: t_lives = 1 if t_lives == 9 else t_lives + 1
         elif pressed k_new: t_same = not t_same
-        elif pressed k_dark: t_dark = not t_dark
         elif pressed k_light: t_light = 0 if t_light == 2 else t_light + 1
         elif pressed k_athena: t_athena = not t_athena
         elif pressed k_cave: t_cave = not t_cave
@@ -194,7 +194,6 @@ scene Title:
             while t_cave and not t_same and cave[0] == 255: made()
             lives = t_lives
             idol_set = t_idol
-            esc_dark = t_dark
             counter = t_athena
             has_torch = t_light == 1
             has_crown = t_light == 2

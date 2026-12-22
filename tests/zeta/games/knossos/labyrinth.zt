@@ -1981,7 +1981,7 @@ proc athena() bank 0:
         ld ({&ath_on}),a
         ret
 
-# in the escape (and his light there, dark: the Escape Trial's D), Theseus
+# in the escape (and his light there: its rooms dark as on the way in), Theseus
 # on the ground over a cracked slab (msg_tick's, each frame before step): CRACK_T steps in one place, it gives way (the
 # pit: step's fall at once); another cracked slab, the count from nothing
 proc crack() bank 0:
@@ -1990,13 +1990,9 @@ proc crack() bank 0:
         ld a,({&escaping})
         or a
         ret z
-        ld a,({&esc_dark})      ; (dark, the Escape Trial's D: his light as on the way in, light(1); after the frame's redraws)
-        or a
-        jr z,.nd
-        ld a,1
+        ld a,1                  ; (the rooms dark: his light as on the way in, light(1), after the frame's redraws)
         ld (a_light_k),a
         call p_light
-        .nd:
         ld a,(f_Hero_wz)
         or a
         ret nz

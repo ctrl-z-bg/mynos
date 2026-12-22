@@ -77,6 +77,9 @@ end
 
 (* ---- the display list ---- *)
 
+(* a group's layer tag when it is none (the elements' ids, a pseudo-element's negative, are tags) *)
+let no_layer = min_int
+
 type item =
   | Fill of { x : int; y : int; w : int; h : int; color : Argb.t }
   | Text of { x : int; y : int; s : string; color : Argb.t; font : Fonts.font }
@@ -470,6 +473,9 @@ let max_depth = 150
    so a translucent box's descendants are each drawn translucent (not as
    one group, which browsers composite first) *)
 let op_of (st : Style.t) = max 0 (min 255 (int_of_float (Float.round (st.opacity *. 255.))))
+(* a layer's element's own opacity, its group's alpha (its descendants'
+   paint without it: Style) *)
+let own_op (st : Style.t) = max 0 (min 255 (int_of_float (Float.round (st.own_opacity *. 255.))))
 let with_op o it =
   if o.op >= 255 then it
   else
@@ -507,6 +513,9 @@ let rec unop a it =
     | Bg b -> Bg { b with op = dv b.op }
     | Gradient g -> Gradient { g with op = dv g.op }
     | Round r -> Round { r with color = div r.color; sides = Option.map (Array.map (fun c -> if Argb.is_none c then c else div c)) r.sides }
+    (* (a layer's group: its alpha its element's own opacity, its items
+       painted as its ancestors' say: theirs scaled) *)
+    | Group g when g.layer <> no_layer -> Group { g with items = Array.map (unop a) g.items; mask = Option.map (Array.map (unop a)) g.mask }
     | Group g when g.alpha < 255 -> Group { g with alpha = dv g.alpha }
     | Group g -> Group { g with items = Array.map (unop a) g.items; mask = Option.map (Array.map (unop a)) g.mask }
     | Control _ | Frame _ -> it
@@ -557,7 +566,7 @@ let clipped o it =
               transformed, which the window draws straight within the
               clip) *)
            else Some (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx = t.x; gy = top; gw = w; gh = bot - top;
-                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None; alpha = 255; layer = -1 })
+                              clip = Some (x0, y0, x1, y1); round = None; sticky = None; mask = None; alpha = 255; layer = no_layer })
          else None
        | Group _ -> Some it
        | Round r ->
@@ -1083,13 +1092,19 @@ let rec zcompare a b = match a, b with
    another: there the group's look differs from each item translucent on
    its own, which is what was drawn before, and stays where nothing
    overlaps: the same pixels, cheaper) *)
-let opacity_group ?(layer = -1) ?(tx = 0) ?(ty = 0) o m a =
+(* the layers' elements as last laid out: their border box (relative
+   positioning in), whether a clip was around them, whether transformed
+   (their group a transform's): patch_layers' *)
+let layer_boxes : (int, int * int * int * int * bool * bool) Hashtbl.t = Hashtbl.create 16
+let layer_boxes_lock = Mutex.create ()
+
+let opacity_group ?(layer = no_layer) ?(tx = 0) ?(ty = 0) o m a =
   let n = Buf.length o.items_ in
-  if o.dry = 0 && (a < 255 || layer >= 0) && n - m.mi >= (if layer >= 0 then 1 else 2) then begin
+  if o.dry = 0 && (a < 255 || layer <> no_layer) && n - m.mi >= (if layer <> no_layer then 1 else 2) then begin
     let boxes = Array.init (n - m.mi) (fun i -> item_box (Buf.get o.items_ (m.mi + i))) in
     let k = Array.length boxes in
     let overlap =
-      layer >= 0 || k > 300 ||
+      layer <> no_layer || k > 300 ||
       (let found = ref false in
        for i = 0 to k - 1 do
          let (x, y, w, h) = boxes.(i) in
@@ -1104,7 +1119,7 @@ let opacity_group ?(layer = -1) ?(tx = 0) ?(ty = 0) o m a =
       let subs = Array.init (n - m.mi) (fun i -> (Buf.get o.zkeys_ (m.mi + i), Buf.get o.okeys_ (m.mi + i), Buf.get o.items_ (m.mi + i))) in
       let okey0 = Array.fold_left (fun k (_, ok, _) -> if compare_okeys ok k < 0 then ok else k) (Buf.get o.okeys_ m.mi) subs in
       Array.stable_sort (fun (a, oa, _) (b, ob, _) -> let c = zcompare a b in if c <> 0 then c else compare_okeys oa ob) subs;
-      let items = Array.map (fun (_, _, it) -> unop a it) subs in
+      let items = Array.map (fun (_, _, it) -> if layer <> no_layer then it else unop a it) subs in
       let x0, y0, x1, y1 = Array.fold_left (fun (a, b, c, d) it ->
           let x, y, w, h = item_box it in
           if w <= 0 || h <= 0 then (a, b, c, d) else (min a x, min b y, max c (x + w), max d (y + h)))
@@ -1141,7 +1156,7 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
     Buf.truncate o.zkeys_ m.mi;
     Buf.truncate o.okeys_ m.mi;
     if x1 > x0 && y1 > y0 then begin
-      Buf.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None; alpha = 255; layer = -1 });
+      Buf.add_last o.items_ (Group { m = full; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0; clip; round = None; sticky = None; mask = None; alpha = 255; layer = no_layer });
       Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
     end
   end;
@@ -1178,6 +1193,66 @@ let group o m (st : Style.t) ~bx ~by ~bw ~bh ~clip =
 
 (* a box's radii, resolved (a percentage: of its width, its height) and
    scaled down together where adjacent ones would overlap; None: square *)
+(* ---- an animation's step that changes only opacity and transform: the
+   layers' groups patched in the last layout, nothing laid out again
+   (Wikipedia's pulsating dot, its ::before scaled and faded forever, cost
+   a layout of the whole article, 0.9 s on a Pi 400, each time) ---- *)
+
+(* a layer's element's matrix for its style, at its place as laid out:
+   whether its group is a transform's, and the matrix *)
+let layer_matrix (st : Style.t) (bx, by, bw, bh, clipped) =
+  let tf = transforms st in
+  if tf <> [] && (not (only_translations st) || clipped) then begin
+    let mat = tf_matrix tf ~bw ~bh in
+    let ox = float (bx + px (fst st.torigin) ~of_:bw) and oy = float (by + px (snd st.torigin) ~of_:bh) in
+    (true, mat_mul (mat_mul (mat_translate ox oy) mat) (mat_translate (-. ox) (-. oy)))
+  end else begin
+    let dx, dy = List.fold_left (fun (dx, dy) f -> match f with
+        | Style.Tf_translate (tx, ty) -> (dx + px tx ~of_:bw, dy + px ty ~of_:bh)
+        | _ -> (dx, dy)) (0, 0) tf in
+    (false, [| 1.; 0.; 0.; 1.; float dx; float dy |])
+  end
+
+(* the page with the groups of these layers' elements (id, new style) as
+   their styles say: alpha their own opacity, the matrix their transform;
+   None where a layout is needed (one not found as a layer in the page, its
+   transform now of another kind) *)
+let patch_why = ref ""
+let patch_layers (p : page) (styles : (int * Style.t) list) =
+  let exception No in
+  let no why = patch_why := why; raise No in
+  let wanted = Mutex.protect layer_boxes_lock (fun () ->
+      List.map (fun (id, st) -> (id, (st, Hashtbl.find_opt layer_boxes id))) styles) in
+  let found = Hashtbl.create 4 in
+  let rec patch (it : item) : item = match it with
+    | Group g when g.layer <> no_layer && List.mem_assoc g.layer wanted ->
+      (match List.assoc g.layer wanted with
+       | st, Some (bx, by, bw, bh, clipped, was) ->
+         Hashtbl.replace found g.layer ();
+         let transformed, m = layer_matrix st (bx, by, bw, bh, clipped) in
+         if transformed <> was then no "the transform's kind";
+         let alpha = own_op st in
+         if transformed then
+           (match g.items with
+            | [| Group inner |] when inner.layer = no_layer ->
+              (* (its bounds the transformed box's, as opacity_group found them) *)
+              let it' = Group { inner with m } in
+              let gx, gy, gw, gh = item_box it' in
+              Group { g with alpha; items = [| it' |]; gx; gy; gw; gh }
+            | _ -> no "not one transform group")
+         else Group { g with alpha; m }
+       | _, None -> no "no box")
+    | Group g ->
+      let items = Array.map patch g.items in
+      if Array.for_all2 ( == ) items g.items then it else Group { g with items }
+    | it -> it in
+  match Array.map patch p.items with
+  | items ->
+    if List.for_all (fun (id, _) -> Hashtbl.mem found id) styles
+    then Some { p with items; shifted = None; zoomed = None }
+    else (patch_why := Printf.sprintf "not found: %s" (String.concat "," (List.filter_map (fun (id, _) -> if Hashtbl.mem found id then None else Some (string_of_int id)) styles)); None)
+  | exception No -> None
+
 let radii_of (st : Style.t) ~w ~h =
   match st.radii with
   | None -> None
@@ -1229,7 +1304,7 @@ let rr_cover rr px py =
 (* an item cut to a rounded box: a group of it, untransformed *)
 let rounded it rr =
   let gx, gy, gw, gh = item_box it in
-  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = -1 }
+  Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = [| it |]; gx; gy; gw; gh; clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = no_layer }
 
 (* a stacking context's end (CSS 2.1 Appendix E: it is atomic): what it
    emitted since [m], in its own painting order (zkeys, then tree order),
@@ -1360,7 +1435,7 @@ let round_group ?key o m rr =
           (max_int, max_int, min_int, min_int) items in
       if x1 > x0 && y1 > y0 then begin
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = -1 });
+                                            clip = None; round = Some rr; sticky = None; mask = None; alpha = 255; layer = no_layer });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ key
       end in
     let count = Array.length subs in
@@ -1389,7 +1464,7 @@ let sticky_group o m (k : sticky) =
        box sticks: what a script reads of it, an observer's sentinel) *)
     let empty okey items =
       Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = k.kx; gy = k.ky; gw = 0; gh = 0;
-                                     clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = -1 });
+                                     clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = no_layer });
       Buf.add_last o.okeys_ okey; Buf.add_last o.zkeys_ o.zkey in
     if m.mi >= n then empty (o.oprefix @ [ o.oseq ]) [||]
     else begin
@@ -1406,7 +1481,7 @@ let sticky_group o m (k : sticky) =
     Buf.truncate o.okeys_ m.mi;
       if x1 > x0 && y1 > y0 then begin
         Buf.add_last o.items_ (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items; gx = x0; gy = y0; gw = x1 - x0; gh = y1 - y0;
-                                            clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = -1 });
+                                            clip = None; round = None; sticky = Some k; mask = None; alpha = 255; layer = no_layer });
         Buf.add_last o.okeys_ okey0; Buf.add_last o.zkeys_ o.zkey
       end else empty okey0 items
     end;
@@ -3664,7 +3739,7 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
       List.iter (fun i -> set_slot o i (Fill { x = 0; y = 0; w = 0; h = 0; color = Argb.transparent })) slots;
       set_slot o (List.hd slots)
         (Group { m = [| 1.; 0.; 0.; 1.; 0.; 0. |]; items = Array.of_list bgs; gx = bx; gy = y; gw = bw; gh = h;
-                 clip = o.clip; round = None; sticky = None; mask = Some (Buf.to_array texts); alpha = 255; layer = -1 })
+                 clip = o.clip; round = None; sticky = None; mask = Some (Buf.to_array texts); alpha = 255; layer = no_layer })
     end
   end;
   (* a border-image draws the border instead *)
@@ -3737,14 +3812,18 @@ and block_whole o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (s
     if layered then (translate ~items:false o start dx dy; ltx := dx; lty := dy)
     else translate o start dx dy
   end;
-  (* (its border box: the percentages of the display's plan of its animation) *)
+  (* (its border box: the percentages of the display's plan of its
+     animation; its place, for its group patched, patch_layers) *)
   if st.anim_layer && o.dry = 0 then Style.note_box n.id (float bw) (float h);
+  if layered then
+    Mutex.protect layer_boxes_lock (fun () ->
+        Hashtbl.replace layer_boxes n.id (bx + rdx, y + rdy, bw, h, clip_out <> None, transformed));
   (* translucent: its content one group, blended at once, where it overlaps *)
   (* (a layer's element: its items one group too, tagged with its id; its
      opacity and translation the group's, the layer's) *)
   if (st.own_opacity < 1. || layered) && o.dry = 0 then
     keeping_marks ~at:o.zkey o start.mi (fun () ->
-        opacity_group ~layer:(if layered then n.id else -1) ~tx:!ltx ~ty:!lty o start (op_of st));
+        opacity_group ~layer:(if layered then n.id else no_layer) ~tx:!ltx ~ty:!lty o start (if layered then own_op st else op_of st));
   (* sticky: grouped, to stick as the page scrolls *)
   if st.position = Sticky && o.dry = 0 then begin
     let parent = Nodes.parent_element n in
@@ -6020,7 +6099,7 @@ let dump ?(deep = false) p =
         Printf.bprintf b "group %d,%d %dx%d matrix(%s) %d items%s%s%s\n" gx gy gw gh
           (String.concat "," (Array.to_list (Array.map (Printf.sprintf "%.3g") m))) (Array.length items_)
           (match round with Some rr -> Printf.sprintf " round %d,%d %dx%d" rr.rx rr.ry rr.rw rr.rh | None -> "")
-          (if alpha < 255 then Printf.sprintf " alpha %d" alpha else "") (if layer >= 0 then " layer" else "");
+          (if alpha < 255 then Printf.sprintf " alpha %d" alpha else "") (if layer <> no_layer then " layer" else "");
         if deep then begin
           let saved = !ind in
           ind := saved ^ "  "; items items_; ind := saved

@@ -55,7 +55,12 @@ F2 or Escape goes back to the game. A cheat that is on is held: poked
 again after each frame, so a counter it fills stays full. A poke into a
 128K's paged bank (above 0xBFFF) is left out.
 
-**The menu bar and the picture.** Machine: pause, the sound, the pokes,
+**The manual.** A game's manual beside it (`GAME-manual.pdf` or
+`GAME.pdf`: zeta's Knossos has one) adds Manual... to the Machine menu,
+which opens it in the PDF reader (the pdf package; without it, the menu
+says to install it). The MSX and CAMLBOY do the same.
+
+**The menu bar and the picture.** Machine: pause, the sound, the pokes, the manual if any,
 quit (each with its key). Media: Open... a tape (.tap, .tzx), a snapshot
 (.z80, .sna) or a recording (.rzx), from `/home/user/roms/zx` on; the
 tape played, stopped, rewound, its block shown in the status line; its
