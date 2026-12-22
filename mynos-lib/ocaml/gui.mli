@@ -275,6 +275,25 @@ val add_entry : Display.present_entry -> unit
     window's own show, in one {!Display.present} (one wait, switched
     together); a displayd without it: each on its own. *)
 
+val entries_hook : (unit -> unit) ref
+(** Called as a frame's entries are sent, under [present_lock]: another
+    domain that shows the same layers (Ariadne's videos, mynos-b9xa.9)
+    uses their new places and offsets from then on. *)
+
+val entries_seen : ((int * (int * int * int * int) option) option -> Display.present_entry list -> unit) ref
+(** A measure: called with each present's window show (its buffer and
+    rectangle) and its entries, as sent, under [present_lock]. *)
+
+val present_called : (float * float) ref
+(** A measure: the last present's call (its window show and entries, as
+    one present or one by one), when it was sent and when it returned
+    ({!Mynos.uptime}). *)
+
+val present_fell_back : (string -> unit) ref
+(** A measure: called when a present is refused, with why; its entries
+    are then sent one by one, for that frame only (presents stop only
+    where displayd has none). *)
+
 val forget_layer : Display.layer -> unit
 (** The layer's entries of this frame taken back (it is dropped). *)
 
