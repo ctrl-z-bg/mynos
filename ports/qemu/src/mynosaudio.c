@@ -10,6 +10,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "qemu/audio.h"
+#include "qemu/lockable.h"
 #include "qemu/thread.h"
 #include "qemu/error-report.h"
 #include "qom/object.h"
