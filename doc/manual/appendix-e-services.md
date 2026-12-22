@@ -766,6 +766,10 @@ drivers of their own kind, ordinary processes without privilege, which
 ask usbd for them through its service `usb` (protocol usb/1:
 `doc/decisions/usb.md`); the command `usb` lists the devices and who
 drives each.
+A program that is no driver may borrow a whole device (QEMU, for its
+guest): usbd asks the user each time, through approvals/1; to the rest of
+the system the device is then unplugged, and plugged in again when the
+program ends.
 
 **devd** (the USB devices' drivers) starts each of those drivers when a
 device it drives is plugged in, and stops it 30 s after the last one

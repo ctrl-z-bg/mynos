@@ -2668,6 +2668,55 @@ and a short effect whole).
 and with sounds shorter than its buffer; the recording's length is
 measured, not only its pitch.
 
+---
+
+## 2026-12-22 — A USB stick away for 15 s, and no stick mounted ever again
+
+**Symptom.** Trying usbd's loans (QEMU's guest given a real stick): the
+first time the stick's folder came back after the loan, the second time
+never, though umsd served the drive again.
+
+**Cause.** The system's fatfs looks every two seconds for drives to mount,
+in a domain of its own. `Block.connect` on a drive that is away fails with
+umsd's own error (`Ipc.Remote_error`, "the drive was removed"), and the
+loop caught only `Mynos.Error`: the domain ended, silently (nobody joins
+it), and with it the mounting of any stick until a restart. Any stick
+pulled at the wrong moment did the same. On the way: a stick was mounted
+only 30 s after it came, since the fatfs started for it by name still
+waited for a volume labelled MYNOS.
+
+**Fix.** Every exception there is "not now"; a drive asked for by name is
+taken at once.
+
+**Lesson.** A loop in a domain nobody joins must catch everything, or say
+that it ends.
+
+---
+
+## 2026-12-22 — usbd lost packets that came as a read was given up
+
+**Symptom.** A serial adapter lent to QEMU's guest: of 20000 lines sent
+to it, some were missing, on xHCI, the more the shorter the reads' time.
+
+**Cause.** A bulk read whose time is over is taken back: the endpoint
+stopped, the read's TRB skipped. A packet that came just then has its
+event before the stop command's; `wait_command` handed it to
+`other_event`, which knows streams and reports only and dropped it. The
+wait for it afterwards, meant for this very case, found nothing. The
+wait itself slept a last millisecond without a look after it. OHCI and
+EHCI did not look at all once their lists had stopped.
+
+**Fix.** The event of the transfer being given up is kept; a last look
+after the last sleep, and after the lists stop. A longer read's first
+packets, whole, are returned too (xHCI's "Stopped" event says how many
+bytes did not come).
+
+**Lesson.** Drives always answer: only a device that is silent and then
+speaks tries the time-out's path. A test that sends one line says little;
+20000 numbered lines, with pauses, say which are missing.
+
+---
+
 ## 2026-12-22 — A program's wild address was a kernel PANIC (64 bits)
 
 **Symptom.** A test program with a bug, on AArch64: "process 10 killed: invalid memory

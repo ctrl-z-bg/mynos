@@ -31,9 +31,17 @@ Other options:
   (else they may drift apart), if the guest knows USB tablets.
 - `-smp 2`: two processors.
 - `-audiodev mynos,id=a -device AC97,audiodev=a`: a sound card (`-device
-  sb16,audiodev=a` for DOS: port 220, IRQ 5, DMA 1 and 5). Playing only: QEMU
-  says it cannot open `ac97.pi` and `ac97.mc`, the card's inputs.
+  sb16,audiodev=a` for DOS: port 220, IRQ 5, DMA 1 and 5, playing only). The
+  AC97 records from MyNOS's microphone, which is on only meanwhile; without
+  one, or with another program recording, the guest hears silence. (Linux
+  starts with the card's capture muted: `amixer sset Capture 100% cap`.)
 - `-machine pc,pcspk-audiodev=a -audiodev mynos,id=a`: the PC speaker.
+- `-device qemu-xhci -device usb-host,hostport=1.2`: a real USB device for
+  the guest: the one MyNOS's `usb` shows at that place (or `vendorid=0x...,
+  productid=0x...`). MyNOS asks you first, in the Approvals window or with
+  `approve` in another terminal. To MyNOS it is then unplugged (a stick's
+  folder goes) until QEMU ends. Not for microphones, speakers and cameras,
+  nor for the keyboard and mouse MyNOS uses. MyNOS after 2026-12-22.
 - `-nic none`: no network. By default the guest has one, behind MyNOS's
   address: it reaches the network, nothing reaches it.
 - `-nographic`: no window, the guest's serial port in the terminal
@@ -42,7 +50,7 @@ Other options:
 ## What it does not do
 
 - No virtualization by the processor (KVM): only emulation.
-- No microphone, no UEFI firmware (the PC's BIOS only).
+- No UEFI firmware (the PC's BIOS only).
 - An image file is not locked: do not start two guests on one disk.
 - `qemu-img resize --shrink`: a file cannot be made shorter in place.
 

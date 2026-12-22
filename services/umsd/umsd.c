@@ -36,6 +36,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <time.h>
+#include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 
@@ -49,6 +51,8 @@ struct unit;
 struct drive {
   int id, iface, in, out;           /* the device at usbd, its interface, endpoints */
   int gone;                         /* unplugged (or reset): requests wait for it a while */
+  int lent;                         /* gone since usbd lent it to a program: requests fail at once */
+  time_t since;                     /* when */
   int vendor, product;              /* to know it again when it comes back */
   struct unit * units[MAXLUN];      /* its media served */
   unsigned int tag;
@@ -317,15 +321,23 @@ static int prepare(struct drive * d, int lun, unsigned long long * sectors, char
 
 static int transfer_once(struct unit * u, int write, unsigned long long lba, int count, unsigned char * data);
 
+static time_t uptime(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
+}
+
 /* a drive gone for a moment (a reset: a Pi 400's USB power dips when a
    hub is plugged in): waited for, 15 s at most; whether it is back. A
-   failure that is not yet known as gone is given a second to be */
+   failure that is not yet known as gone is given a second to be. Not a
+   lent one */
 static int wait_back(struct drive * d, int failed)
 {
   int i;
   for (i = 0; failed && i < 30 && !d->gone; i++) mynos_sleep(100000);
   if (!d->gone) return !failed;
-  for (i = 0; i < 150 && d->gone; i++) mynos_sleep(100000);
+  for (i = 0; i < 150 && d->gone && !d->lent; i++) mynos_sleep(100000);
   return !d->gone;
 }
 
@@ -541,7 +553,11 @@ static void * drive_thread(void * arg)
 /* a drive that went and came back (the same maker, product and name):
    its new number at usbd, its interface claimed again, each of its media
    ready again and the same size; then its services carry on. A different
-   medium (another card in the reader) is not served under the old name */
+   medium (another card in the reader) is not served under the old name.
+   One that was lent (usbd's borrow) may have been written meanwhile: it is
+   back only once its filesystem has seen it gone (fatfs looks every two
+   seconds, and is sure after 1.5 more) and ended, its FAT in memory with it */
+#define LOAN 6
 static void * revive_thread(void * arg)
 {
   struct drive * d = arg;
@@ -551,7 +567,9 @@ static void * revive_thread(void * arg)
   const char * c;
   unsigned int n;
   char why[80], what[40];
-  int lun, st, ok = 1;
+  int lun, st, ok = 1, id = d->id;
+  while (d->lent && d->id == id && uptime() - d->since < LOAN) mynos_sleep(100000);
+  if (d->id != id) return NULL;                    /* (went again meanwhile) */
   pthread_mutex_lock(&d->lock);
   begin(&w, 2);                                    /* configuration */
   wire_put_int(&w, d->id);
@@ -570,6 +588,7 @@ static void * revive_thread(void * arg)
     if (prepare(d, lun, &sectors, what, sizeof what) != 0 || sectors != d->units[lun]->sectors) ok = 0;
   }
   if (!ok) d->gone = 1;
+  else d->lent = 0;
   pthread_mutex_unlock(&d->lock);
   mynos_log("umsd: %s: %s\n", d->name, ok ? "back: its media served again" : "back, but not the same medium: not served");
   return NULL;
@@ -578,7 +597,7 @@ static void * revive_thread(void * arg)
 /* a device new to us: a thread for each storage interface (class 8, SCSI
    commands 6, Bulk-Only 0x50); one that is a drive gone before, the same
    drive back */
-static void look(int id, const char * name, int iface, int vendor, int product)
+static void look(int id, const char * name, int iface, int vendor, int product, int holder)
 {
   struct drive * d;
   pthread_t t;
@@ -588,10 +607,17 @@ static void look(int id, const char * name, int iface, int vendor, int product)
     if (d->gone && d->vendor == vendor && d->product == product && !strcmp(d->name, *name ? name : "a USB drive")) {
       d->id = id;
       d->iface = iface;
+      if (holder) {                                /* another's now: lent */
+        d->since = uptime();
+        d->lent = 1;
+        mynos_log("umsd: %s: lent to process %d\n", d->name, holder);
+        return;
+      }
       if (pthread_create(&t, NULL, revive_thread, d) == 0) pthread_detach(t);
       return;
     }
   }
+  if (holder) return;                              /* (free again, it has another number) */
   d = calloc(1, sizeof *d);
   if (!d) return;
   d->id = id;
@@ -616,13 +642,13 @@ int main(void)
     wire_writer w;
     wire_reader r;
     mynos_msg_t * m;
-    struct { int id, iface, vendor, product; char name[64]; } devs[32];
+    struct { int id, iface, vendor, product, holder; char name[64]; } devs[32];
     begin(&w, 0);                                  /* devices */
     if (call(&w, &r, &m, NULL) < 0) return 1;      /* usbd ended */
     changes = (int)wire_get_int(&r);
     n = (int)wire_get_int(&r);
     for (i = 0; i < n && !r.error; i++) {
-      int ifs, id = (int)wire_get_int(&r), storage = -1, vendor, product;
+      int ifs, id = (int)wire_get_int(&r), storage = -1, held = 0, vendor, product;
       char text[64];
       unsigned int len;
       const char * s;
@@ -637,11 +663,12 @@ int main(void)
       for (k = 0; k < ifs && !r.error; k++) {
         int num = (int)wire_get_int(&r), cls = (int)wire_get_int(&r),
             sub = (int)wire_get_int(&r), proto = (int)wire_get_int(&r);
-        wire_get_int(&r);                          /* holder */
-        if (cls == 8 && sub == 6 && proto == 0x50 && storage < 0) storage = num;
+        int by = (int)wire_get_int(&r);            /* its holder */
+        if (cls == 8 && sub == 6 && proto == 0x50 && storage < 0) { storage = num; held = by; }
       }
       if (i < 32) {
         devs[i].id = id; devs[i].iface = storage; devs[i].vendor = vendor; devs[i].product = product;
+        devs[i].holder = held > 0 && held != getpid() ? held : 0;
         strcpy(devs[i].name, text);
       }
     }
@@ -660,7 +687,7 @@ int main(void)
     /* the new ones (usbd's numbers only grow) */
     for (i = 0, k = newest; i < n; i++) {
       if (devs[i].id > newest && devs[i].iface >= 0)
-        look(devs[i].id, devs[i].name, devs[i].iface, devs[i].vendor, devs[i].product);
+        look(devs[i].id, devs[i].name, devs[i].iface, devs[i].vendor, devs[i].product, devs[i].holder);
       if (devs[i].id > k) k = devs[i].id;
     }
     newest = k;

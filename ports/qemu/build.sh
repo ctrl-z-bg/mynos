@@ -57,8 +57,9 @@ unpack glib-2.82.5.tar.xz glib
 unpack pixman-0.44.2.tar.gz pixman
 unpack libslirp-4.9.1.tar.gz libslirp libslirp-mynos.patch
 unpack qemu-11.2.0.tar.xz qemu qemu-mynos.patch
-# MyNOS's display and sound (files of their own: a change is built again)
+# MyNOS's display, sound and USB (files of their own: a change is built again)
 cmp -s ports/qemu/src/mynos.c $w/qemu/ui/mynos.c || cp ports/qemu/src/mynos.c $w/qemu/ui/
+cmp -s ports/qemu/src/host-mynos.c $w/qemu/hw/usb/host-mynos.c || cp ports/qemu/src/host-mynos.c $w/qemu/hw/usb/
 cmp -s ports/qemu/src/mynosaudio.c $w/qemu/audio/mynosaudio.c || cp ports/qemu/src/mynosaudio.c $w/qemu/audio/
 
 tools/in-container.sh dosbox sh ports/qemu/inside.sh "$arch" "$tree"

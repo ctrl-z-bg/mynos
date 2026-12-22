@@ -25,7 +25,13 @@
 6. **The network is libslirp**, with netd's DNS server: TCP and UDP through
    MyNOS's sockets, no privileges, nothing to configure.
 
+7. **A real USB device** is borrowed from usbd (`host-mynos.c`, QEMU's
+   `usb-host`), a person asked each time: `usb.md`, choice 10. Control,
+   bulk and interrupt IN endpoints; not isochronous ones (sound, cameras),
+   nor interrupt OUT.
+8. **The microphone** is a recording of soundd's, begun when the guest
+   records and ended with it: what MyNOS says of who listens is true.
+
 ## Left out
 
-Shrinking files (mynos-b6ij: fs/1 has no request for it), the microphone,
-UEFI, a guest's pointer without MyNOS's arrow over it.
+Shrinking files (mynos-b6ij: fs/1 has no request for it), UEFI, a guest's pointer without MyNOS's arrow over it.

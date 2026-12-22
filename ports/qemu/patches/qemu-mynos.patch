@@ -83,6 +83,21 @@ diff -ru a/block/file-posix.c b/block/file-posix.c
      if (fd < 0) {
          result = -errno;
          goto out;
+diff -ru a/hw/usb/meson.build b/hw/usb/meson.build
+--- a/hw/usb/meson.build
++++ b/hw/usb/meson.build
+@@ -90,6 +90,11 @@
+   hw_usb_modules += {'host': usbhost_ss}
+ endif
+ 
++# MyNOS's usbd lends its devices (usb/1)
++if mynos.found()
++  system_ss.add(when: 'CONFIG_USB', if_true: files('host-mynos.c'))
++endif
++
+ system_ss.add(when: ['CONFIG_USB', 'CONFIG_XEN_BUS', libusb], if_true: files('xen-usb.c'))
+ 
+ modules += { 'hw-usb': hw_usb_modules }
 diff -ru a/meson.build b/meson.build
 --- a/meson.build	2026-12-22 13:24:11.089249244 +0100
 +++ b/meson.build	2026-12-22 13:51:32.346654910 +0100

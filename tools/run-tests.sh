@@ -399,8 +399,10 @@ sec_spawn() {
 # sixth boot: init.byte starts other programs from the RAM disk (about a
 # hundred and thirty, one after the other; some with thousands of arguments,
 # mynos-h71q), until it says how it went
+# (x86-64: 102 s by itself, 2026-12-22; 120 were not enough beside the
+# other lanes)
 if [ -f tests/spawn/ramdisk.dsk ]; then
-    timeout $((120 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    timeout $((200 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/spawn/ramdisk.dsk \
         -- -display none -serial null -serial "file:$log6" \
@@ -725,6 +727,43 @@ PY
         raspi4_disk=yes
     cat "$tmp/logpi4" >> "$part"
     rm -f tests/fat/run-raspi4.img
+fi
+}
+
+sec_ohci() {
+# OHCI (mynos-gnfg): EHCI's companion on AMD's chipsets and older PCs (the
+# ASUS X501U's). QEMU's ICH9 EHCI with a pci-ohci as its companion: a USB
+# 1.1 keyboard and mouse on EHCI's ports, handed by EHCI to OHCI, which
+# drives them (a line typed on that keyboard); a USB stick on another OHCI
+# of its own (bulk transfers): mounted at /mnt/usb0, a file read
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/logohci"
+    cp tests/fat/fat16.img "$tmp/ohcidisk.img"
+    cp tests/fat/fat16.img "$tmp/ohcistick.img"
+    DISK=$tmp/ohcidisk.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logohci" \
+           -monitor "unix:$tmp/mon-ohci,server,nowait" \
+           -device ich9-usb-ehci1,id=ehci \
+           -device pci-ohci,id=ohci,masterbus=ehci.0,firstport=0,num-ports=6 \
+           -device usb-kbd,usb_version=1,bus=ehci.0,port=1 \
+           -device usb-mouse,usb_version=1,bus=ehci.0,port=2 \
+           -device pci-ohci,id=ohci2 \
+           -drive "if=none,id=ostick,file=$tmp/ohcistick.img,format=raw" \
+           -device usb-storage,bus=ohci2.0,port=1,drive=ostick &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'fatfs: fatfs-usb0 mounted' "$tmp/logohci" &&
+                               grep -aq 'mynos:/' "$tmp/logohci"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 3
+    tools/type-keys.py "$tmp/mon-ohci" 'X=ok; echo ohcikeys-$X\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-ohci" 'cat /mnt/usb0/home/user/hello.txt; echo ohci-stick-read-$?\n'; sleep 4
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ohci" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logohci" >> "$part"
 fi
 }
 
@@ -3056,7 +3095,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -3900,6 +3939,14 @@ if [ -n "$raspi" ]; then
     expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
     else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
+fi
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-gnfg)
+    expect "usbd: port 1.1: a full-speed device, handed to the companion"
+    expect "usbd: port 2-1: a keyboard"
+    expect "usbd: port 2-2: a mouse"
+    expect "ohcikeys-ok"
+    expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
+    expect "ohci-stick-read-0"
 fi
 if [ -f tests/emu/emu.img ]; then
     expect "zxspectrum: zx"
