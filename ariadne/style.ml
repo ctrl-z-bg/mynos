@@ -310,12 +310,30 @@ let equal_but_custom (a : t) (b : t) =
    them (YouTube's root 1600), and an element declaring one more has a map
    of its own, which compared whole was a restyle's rechecks' time (0.4 ms
    each) *)
+(* (two maps made apart, compared whole: the pairs found so, equal or
+   not, the last 64, not compared whole again. A custom property set in
+   an element's style attribute, YouTube's player's: every element below
+   it had its map, its parent's, compared whole with the one before, the
+   same two maps each time, found different at the last of 1600; its
+   ~600 elements' rechecks 1.2-2 ms each on a Pi 4) *)
+let custom_lock = Mutex.create ()
+let custom_pairs : (cv list Smap.t * cv list Smap.t * bool) list ref = ref []
+let custom_equal x y =
+  x == y
+  || (match Mutex.protect custom_lock (fun () ->
+      List.find_map (fun (a, b, r) -> if a == x && b == y then Some r else None) !custom_pairs) with
+     | Some r -> r
+     | None ->
+       let r = try Smap.equal ( = ) x y with Invalid_argument _ -> false in
+       Mutex.protect custom_lock (fun () -> custom_pairs := (x, y, r) :: List.filteri (fun i _ -> i < 63) !custom_pairs);
+       r)
+
 let equal (a : t) (b : t) =
   a == b
   || (equal_but_custom a b
       && (a.custom == b.custom
           || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
-          || (try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)))
+          || custom_equal a.custom b.custom))
 
 let copy s = { s with margin = Array.copy s.margin; padding = Array.copy s.padding;
                       border_width = Array.copy s.border_width; border_style = Array.copy s.border_style;
@@ -3627,18 +3645,15 @@ let mpc_hits = Atomic.make 0 and mpc_misses = Atomic.make 0
 (* (at most so many entries, then all dropped; a bucket's at most 8, the
    oldest dropped) *)
 let mpc_max = 4096
-(* (two parents' custom properties, maps made apart that are equal: the
-   pairs found so, the last 64, not compared whole again; Gmail's Material
-   components declare dozens each, compared at most of the cache's hits) *)
-let mpc_maps : (cv list Smap.t * cv list Smap.t) list ref = ref []
+(* (two parents' custom properties, maps made apart: custom_equal's
+   pairs, not compared whole again; Gmail's Material components declare
+   dozens each, compared at most of the cache's hits) *)
 let mpc_equal (a : t) (b : t) =
   a == b
   || (equal_but_custom a b
       && (a.custom == b.custom
           || (a.custom_from == b.custom_from && (try a.custom_own = b.custom_own with Invalid_argument _ -> false))
-          || Mutex.protect mpc_lock (fun () -> List.exists (fun (x, y) -> x == a.custom && y == b.custom) !mpc_maps)
-          || ((try Smap.equal ( = ) a.custom b.custom with Invalid_argument _ -> false)
-              && (Mutex.protect mpc_lock (fun () -> mpc_maps := (a.custom, b.custom) :: List.filteri (fun i _ -> i < 63) !mpc_maps); true))))
+          || custom_equal a.custom b.custom))
 
 (* the sheets' :has()s (Selector.has_uses) *)
 (* and the tables a restyle looks them up in, made once for these sheets
@@ -4953,6 +4968,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   let stack = ref stack0 and marks = ref marks0 and dirty_depth = ref depth0 and hard_depth = ref hard0 and active = ref active0 in
   let kept_n = ref 0 and computed_n = ref 0 and groups = ref [] and forked = ref None and skipped = ref None in
   let touched = ref [] in
+  (* (a recheck's style, found changed: the element's, not made again) *)
+  let fresh_for = ref None in
   let enter (n : Dom.node) =
     match n.kind with
     | Element _ when skip && !dirty_depth = 0 && not (Hashtbl.mem hot n.id)
@@ -5026,6 +5043,21 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                      if in_closed_details n then fresh.display <- None_;
                      visited_colours ~filter ~ix:nix ~sd ~rules n fresh parent ~is_root;
                      let r = not (same_style old fresh) in
+                     (* (changed, and nothing the element's own cascade
+                        would add: no animation, no transition, no state of
+                        either under its id, no script's: its style that
+                        one. YouTube's player, a custom property set in its
+                        style attribute: its ~600 elements below each
+                        rechecked, changed, then made again) *)
+                     if r && fresh.a_names = []
+                        && (fresh.t_props = [] || (List.for_all (fun d -> d <= 0.) fresh.t_durs
+                                                   && List.for_all (fun d -> d <= 0.) fresh.t_delays))
+                        && (!anim_state_n = 0 && !script_n = 0
+                            || Mutex.protect anim_lock (fun () ->
+                                not (Hashtbl.mem anim_starts n.id || Hashtbl.mem trans_seen n.id
+                                     || Hashtbl.mem trans_running n.id || Hashtbl.mem running n.id
+                                     || Hashtbl.mem script_anims n.id)))
+                     then fresh_for := Some (n, fresh);
                      (* (shown or hidden now: its subtree's animations to
                         start or end, all of it made again) *)
                      if soft && (old.display = None_) <> (fresh.display = None_) then shown := true;
@@ -5082,14 +5114,18 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       let parent = List.hd !stack in
       let prof = !profiling in
       let q0 = if prof then !prof_clock () else 0. in
-      let sd = scoped_decls n and nix = index_for n in
-      let rules = matched_rules ~filter nix n in
-      let decls = sd @ decls_of nix n rules in
-      let q1 = if prof then !prof_clock () else 0. in
-      let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
-      let s = cascade ~node:n ~is_root parent decls in
-      if in_closed_details n then s.display <- None_;
-      visited_colours ~filter ~ix:nix ~sd ~rules n s parent ~is_root;
+      let s, decls, q1 = match !fresh_for with
+        | Some (f, s) when f == n -> fresh_for := None; (s, [], q0)
+        | _ ->
+          let sd = scoped_decls n and nix = index_for n in
+          let rules = matched_rules ~filter nix n in
+          let decls = sd @ decls_of nix n rules in
+          let q1 = if prof then !prof_clock () else 0. in
+          let is_root = match n.parent with Some { kind = Document _; _ } -> true | _ -> false in
+          let s = cascade ~node:n ~is_root parent decls in
+          if in_closed_details n then s.display <- None_;
+          visited_colours ~filter ~ix:nix ~sd ~rules n s parent ~is_root;
+          (s, decls, q1) in
       (* (in the top layer, a fullscreen element: blockified, contents a
          block's; CSS Position 4) *)
       if s.display = Contents && Nodes.is_fullscreen n then s.display <- Block;

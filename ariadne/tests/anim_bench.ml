@@ -11,7 +11,8 @@
    BENCH_THRASH=ID: at each frame, instead, the element ID's width set
    (its style attribute) and the page laid out again, as a script's
    style write then offsetWidth does (tests/thrash-page.html: bench.html's
-   2000 rows and box; mynos-3a9g.89). ARIADNE_DEBUG: layout's own parts. *)
+   2000 rows and box; mynos-3a9g.89); BENCH_THRASH_VAR=--NAME: that
+   custom property set instead (YouTube's player, mynos-x90v). ARIADNE_DEBUG: layout's own parts. *)
 
 let now = Unix.gettimeofday
 let ms a b = (b -. a) *. 1000.
@@ -54,14 +55,18 @@ let () =
     (match thrash with
      | Some n ->
        let others = List.filter (fun (a : Dom.attr) -> a.name <> "style") (Dom.attrs n) in
-       Dom.set_attrs n (others @ [ { Dom.name = "style"; value = Printf.sprintf "width: %dpx" (100 + frame mod 50);
+       Dom.set_attrs n (others @ [ { Dom.name = "style"; value = (match Sys.getenv_opt "BENCH_THRASH_VAR" with
+                                         | Some v -> Printf.sprintf "%s: %dpx" v (100 + frame mod 50)
+                                         | None -> Printf.sprintf "width: %dpx" (100 + frame mod 50));
                                      ans = Dom.attr_ns_of_uri None } ]);
        Hashtbl.replace roots n.Dom.id n
      | None ->
        Unix.sleepf 0.05;
        List.iter (fun (n : Dom.node) -> Hashtbl.replace roots n.id n) (Style.running_animations doc));
     let a = now () in
-    let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ~width ~height sheets doc in
+    (* (a style attribute's change: its element an own root, as the window's) *)
+    let own = if thrash <> None then Some roots else None in
+    let s = Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ?own ~width ~height sheets doc in
     let b = now () in
     (* BENCH_STYLE_CHECK=1: the styles compared with a cascade of the whole *)
     if Sys.getenv_opt "BENCH_STYLE_CHECK" <> None then begin

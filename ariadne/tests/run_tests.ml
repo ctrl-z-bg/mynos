@@ -373,7 +373,15 @@ let sources () =
      [ ([ ("style", "margin-top:5px") ], 20); ([ ("style", "margin-bottom:5px") ], 20) ];
    run "a rule reads it, any element below" ("[style*=top] > *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ];
    run "a rule reads it, its own" ("[style*=top]{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 2) ];
-   run "a rule reads it, a sibling" ("[style*=top] + *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ]);
+   run "a rule reads it, a sibling" ("[style*=top] + *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ];
+   (* (a custom property in it, read below: each element below changed,
+      the recheck's style its own, the maps compared once; one with a
+      transition made again, mynos-x90v) *)
+   run "a custom property read below" ("p{padding:var(--x,1px)} b{margin:var(--zz,2px)} " ^ sheet)
+     [ ([ ("style", "--x:3px") ], 20); ([ ("style", "--x:4px") ], 20); ([ ("style", "--x:4px;--zz:5px") ], 20);
+       ([ ("style", "--x:4px;--zz:6px") ], 20); ([ ("style", "--x:4px;--zz:6px") ], 20); ([ ("style", "") ], 20) ];
+   run "a custom property read below, a transition there" ("i{transition:padding 1s;padding:var(--x)} p{padding:var(--x,1px)} " ^ sheet)
+     [ ([ ("style", "--x:3px") ], 20); ([ ("style", "--x:4px") ], 20) ]);
   (* children appended one by one to a parent whose children are rechecked
      already (from the second on, each itself alone: 10000 appended to one
      parent walked all its children each time, mynos-t0dw), one moved within
