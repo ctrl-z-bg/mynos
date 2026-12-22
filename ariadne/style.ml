@@ -3003,7 +3003,7 @@ let element_slots (n : Dom.node) =
   | Some (nm, i, c, slots) when c == cls && nm == name && i = id -> slots
   | _ ->
     let slots = filter_slots (filter_keys n) in
-    if Hashtbl.length memo >= 200_000 then Hashtbl.reset memo;
+    if Hashtbl.length memo >= 65_536 then Hashtbl.reset memo;
     Hashtbl.replace memo n.id (name, id, cls, slots);
     slots
 
