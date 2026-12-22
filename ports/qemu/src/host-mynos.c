@@ -781,7 +781,8 @@ static void host_realize(USBDevice *udev, Error **errp)
     wire_put_int(&w, id);
     m = call(s, &w, &r, NULL, 0, why, sizeof(why));
     if (!m) {
-        error_setg(errp, "%s: %s", name, why);
+        error_setg(errp, "%s: %s", name, strcmp(why, "unknown request") ? why :
+                   "this MyNOS lends no USB devices yet: a newer one does");
         return;
     }
     s->id = wire_get_int(&r);
