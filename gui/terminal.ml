@@ -350,15 +350,27 @@ let give ~newline =
   if newline then Buffer.add_char input '\n';
   line := ""; cur := 0
 
+let last_int = ref (0, 0.)              (* the last Ctrl-C a program handled *)
+
 let key k =
   if (k = "\003" || k = "\026") && !isig && !foreground > 0 then begin
     (* Ctrl-C, Ctrl-Z: the program sh waits for, and all it started, end or
        stop *)
     let pid = !foreground in
-    foreground := 0;
+    (* a program that handles SIGINT goes on, its reads ended (EINTR), and is
+       still the one in front; a second Ctrl-C within a second ends it *)
+    let own = k = "\003" && Mynos.process_flags pid land 0x800 <> 0 in
+    let again = own && fst !last_int = pid && Mynos.uptime () -. snd !last_int < 1. in
+    if own then last_int := (pid, Mynos.uptime ());
+    if not own || again then foreground := 0;
     output (if k = "\003" then "^C\r\n" else "^Z\r\n");
     line := ""; cur := 0; Buffer.clear input;
-    if k = "\003" then (try Jobs.interrupt pid with Mynos.Error _ -> ())
+    if k = "\003" then begin
+      if own && not again then
+        pending := List.filter (fun p ->
+            not (p.caller = pid && (sent p.chn (Console.error_reply "interrupted"); true))) !pending;
+      try if again then Jobs.kill pid else Jobs.interrupt pid with Mynos.Error _ -> ()
+    end
     else begin
       stopped := (pid, (!canon, !echo, !isig, !vmin, !vtime))
                  :: List.filter (fun (p, _) -> p <> pid && Mynos.process_info p <> None) !stopped;
@@ -552,6 +564,8 @@ let () =
        | Display.Resize (nw, nh) ->
          (* the grid that fits, and the window at its exact size *)
          resize ((nw - 2 * margin - bar_w) / cw) ((nh - 2 * margin) / ch);
+         (* the program in front, and all it started, told (SIGWINCH) *)
+         if !foreground > 0 then (try Jobs.resized !foreground with Mynos.Error _ -> ());
          (match Display.resize (current ()) (!cols * cw + 2 * margin + bar_w) (height ()) with
           | w' ->
             window := Some w';

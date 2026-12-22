@@ -857,6 +857,9 @@ static void key_typed(unsigned int c)
 
 /* keys from the keyboard and the serial port, one at a time */
 static int input_lock;
+static int reader = 0;               /* whose read is served (take_input), */
+static volatile int interrupted = 0; /* and must end: Ctrl-C, which it handles */
+static long long mono_ms(void);
 static int looking_back = 0;         /* the screen shows the scrollback */
 
 static void input(unsigned int c)
@@ -870,15 +873,23 @@ static void input(unsigned int c)
     /* Ctrl-C, Ctrl-Z: the program the shell waits for, and all it started
        (a script's programs), end or stop; what was typed for it is
        dropped. Everything here first: its shell goes on at once */
-    int pid = foreground;
-    foreground = 0;
+    int pid = foreground, own = c == 0x03 && (proc_flags(pid) & MYNOS_PROC_SIGINT);
+    /* a program that handles SIGINT goes on (its read ends, EINTR), still
+       the one in front; a second Ctrl-C within a second ends it whatever
+       it does with the first */
+    static int last_pid;
+    static long long last_ms;
+    int again = own && pid == last_pid && mono_ms() - last_ms < 1000;
+    if (own) { last_pid = pid; last_ms = mono_ms(); }
+    if (!own || again) foreground = 0;
     raw_write(c == 0x03 ? "^C\n" : "^Z\n", 3);
     line_len = cur = 0;
     mynos_P(lock);
     queue_len = 0;
     mynos_V(lock);
     if (c == 0x1A) keep_mode(pid);
-    mynos_signalTree(pid, c == 0x03 ? SIGINT : SIGSTOP);
+    if (own && !again && reader == pid) interrupted = pid;
+    mynos_signalTree(pid, c != 0x03 ? SIGSTOP : again ? SIGKILL : SIGINT);
     mynos_V(available);                /* a read it was waiting in ends, or is put aside */
   } else
     key_typed(c);
@@ -1221,13 +1232,15 @@ static void * serial_thread(void * arg)
    (Ctrl-C kills it), the read is given up, and the next line is not
    swallowed by a dead reader; if it is stopped (Ctrl-Z), the read is put
    aside until it goes on */
-static int reader = 0;
 #define READER_GONE (-1)
 #define READER_STOPPED (-2)
 /* a read of the program that has the raw mode (mode_owner: displayd for a
    session, kilo) waits while another program's is served: that one is put
    aside (mynos-tp8e) */
 #define READER_ASIDE (-3)
+/* its program handles the Ctrl-C that has just been typed: the read ends,
+   an error (interrupted) that libmynos makes EINTR */
+#define READER_INTERRUPTED (-4)
 static volatile int owner_waits = 0;
 
 static int reader_state(int pid)
@@ -1241,6 +1254,7 @@ static int reader_state(int pid)
 /* the read being served: go on (0), or why not */
 static int serving_state(void)
 {
+  if (reader && interrupted == reader) return READER_INTERRUPTED;
   return owner_waits ? READER_ASIDE : reader_state(reader);
 }
 
@@ -1430,6 +1444,13 @@ static void * reader_thread(void * arg)
         : take_input(rbuf, p->len, p->timeout_ms);
     reader = 0;
     if (n == READER_ASIDE) { requeue_first(p); continue; }
+    if (n == READER_INTERRUPTED) {
+      interrupted = 0;
+      wire_writer_init(&w);
+      wire_reply_error(&w, "interrupted");
+      if (!w.error) mynos_send(p->channel, w.buf, w.len, 0);
+      wire_writer_free(&w);
+    }
     if (!canon && p->caller == mode_owner) owner_read_ms = mono_ms();
     if (n == READER_STOPPED) {
       p->held = 1;

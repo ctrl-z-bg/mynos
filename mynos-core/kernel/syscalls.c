@@ -157,7 +157,8 @@ int _mynos_syscall_processInfo(pid_t pid) {
   process_descriptor_t * p = proc(pid);
   if (p == NULL) return MYNOS_ERR_INVALID;
   return (int)(p->privileges & 0xFF) | (p->isAlive ? MYNOS_PROC_ALIVE : 0) |
-    (p->isAlive && p->stopped ? MYNOS_PROC_STOPPED : 0);
+    (p->isAlive && p->stopped ? MYNOS_PROC_STOPPED : 0) |
+    (p->isAlive && ((p->sigHandled | p->sigIgnored) & (1u << SIGINT)) ? MYNOS_PROC_SIGINT : 0);
 }
 
 /* log (31): write a message of a program to the kernel log (the log port,

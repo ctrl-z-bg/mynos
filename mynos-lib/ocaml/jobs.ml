@@ -12,6 +12,7 @@ let interrupt pid = signal_raw pid sigint true
 let kill pid = signal_raw pid sigkill true
 let stop pid = signal_raw pid sigstop true
 let continue pid = signal_raw pid sigcont true
+let resized pid = signal_raw pid 28 true
 
 let wait pid =
   let s = wait_raw pid in

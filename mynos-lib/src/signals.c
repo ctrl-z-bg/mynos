@@ -1,0 +1,754 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
+*/
+
+/*
+ * Signals (doc/decisions/signals.md, phase 1): those that come from outside
+ * the program. The kernel keeps, for each process, which it handles and
+ * which wait (native 48); all the rest is here.
+ *
+ * A handler runs in a thread of its own, the signal thread, made with the
+ * first handler, while the program's go on: not in the middle of one of
+ * them, as POSIX has it. So a handler may call what it likes, and shares
+ * data with the program as threads do; it must not longjmp out. raise, and
+ * kill of oneself, run it in the caller. A wait in poll, select, epoll or
+ * nanosleep, and a read of the console that Ctrl-C ends, return EINTR once
+ * a handler has run; other calls go on.
+ *
+ * Signals blocked (sigprocmask) are held: the main thread's mask is the
+ * process's, the others keep theirs for themselves only. sigwait and
+ * signalfd take what is held.
+ *
+ * What the processor finds (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) ends
+ * the program whatever its handler: phase 2. Process groups there are not:
+ * kill(-pid) is for pid and all it started.
+ */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/signalfd.h>
+#include <sys/time.h>
+#include <mynos.h>
+#include "fdhooks.h"
+#include "syscall.h"
+
+#define NSIG_ 32
+#define BIT(s) (1u << (s))
+#define SYNC (BIT(SIGSEGV) | BIT(SIGFPE) | BIT(SIGILL) | BIT(SIGBUS) | BIT(SIGTRAP))
+#define NEVER (BIT(SIGKILL) | BIT(SIGSTOP))
+
+static struct sigaction acts[NSIG_];
+static uint32_t handlers, ignored;      /* which have a handler, SIG_IGN */
+static uint32_t blocked, held;          /* the process's mask; come meanwhile */
+static int from[NSIG_], code[NSIG_];    /* the held ones' */
+static union sigval value[NSIG_];
+static __thread uint32_t own_mask;      /* a thread's, but the main one's */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;   /* held, or a handler run */
+static uint32_t told_handled, told_ignored;
+static int started, sem = -1;
+
+static uint32_t of_set(const sigset_t * s)
+{
+  uint32_t m = 0;
+  int i;
+  for (i = 1; i < NSIG_; i++) if (sigismember(s, i) == 1) m |= BIT(i);
+  return m & ~NEVER;
+}
+
+static void to_set(uint32_t m, sigset_t * s)
+{
+  int i;
+  sigemptyset(s);
+  for (i = 1; i < NSIG_; i++) if (m & BIT(i)) sigaddset(s, i);
+}
+
+/* the kernel told which are ours: those with a handler, and those blocked
+   (they must wait, not end us) (the lock held) */
+static void tell(void)
+{
+  uint32_t h = (handlers | blocked) & ~SYNC, i = ignored & ~blocked & ~SYNC;
+  if (h == told_handled && i == told_ignored) return;
+  if (sem < 0 && h) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
+  told_handled = h;
+  told_ignored = i;
+  __mynos_syscall(48, 1, (long)h, (long)i, 0, 0);
+}
+
+/* a signal's handler, or its default, in the calling thread */
+static void act(int sig, int pid, int how, union sigval v)
+{
+  struct sigaction a;
+  int e = errno;
+  pthread_mutex_lock(&lock);
+  a = acts[sig];
+  if ((handlers & BIT(sig)) && (a.sa_flags & SA_RESETHAND)) {
+    memset(&acts[sig], 0, sizeof acts[sig]);
+    handlers &= ~BIT(sig);
+    tell();
+  }
+  pthread_mutex_unlock(&lock);
+  if (a.sa_handler == SIG_IGN) return;
+  if (a.sa_handler == SIG_DFL) {
+    /* the kernel's: not ours for a moment, if it was only blocked */
+    if (sig == SIGCHLD || sig == SIGWINCH || sig == SIGURG || sig == SIGCONT) return;
+    __mynos_syscall(48, 1, (long)(told_handled & ~BIT(sig)), (long)told_ignored, 0, 0);
+    mynos_signal(getpid(), sig);
+    __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: not oneself) */
+    return;
+  }
+  if (a.sa_flags & SA_SIGINFO) {
+    siginfo_t si;
+    ucontext_t uc;
+    memset(&si, 0, sizeof si);
+    memset(&uc, 0, sizeof uc);
+    si.si_signo = sig;
+    si.si_code = how;
+    si.si_pid = pid;
+    si.si_value = v;
+    a.sa_sigaction(sig, &si, &uc);
+  } else a.sa_handler(sig);
+  pthread_mutex_lock(&lock);
+  __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
+  pthread_cond_broadcast(&changed);
+  pthread_mutex_unlock(&lock);
+  if (__mynos_event_ops) __mynos_events_moved();        /* (poll's wait) */
+  errno = e;
+}
+
+/* one that has come: held if it is blocked, else done with */
+static void arrive(int sig, int pid, int how, union sigval v)
+{
+  int keep;
+  pthread_mutex_lock(&lock);
+  if ((keep = (blocked & BIT(sig)) != 0)) {
+    held |= BIT(sig);
+    from[sig] = pid;
+    code[sig] = how;
+    value[sig] = v;
+    pthread_cond_broadcast(&changed);
+  }
+  pthread_mutex_unlock(&lock);
+  if (!keep) act(sig, pid, how, v);
+  else if (__mynos_event_ops) __mynos_events_moved();   /* (a signalfd's) */
+}
+
+/* those that wait in the kernel, taken */
+static void take_all(void)
+{
+  union sigval none = { 0 };
+  int sig, pid = 0;
+  while ((sig = (int)__mynos_syscall(48, 2, (long)&pid, 0, 0, 0)) > 0) arrive(sig, pid, SI_USER, none);
+}
+
+static void * signal_thread(void * arg)
+{
+  for (;;) { mynos_P(sem); take_all(); }
+  return arg;
+}
+
+static void forked(void);
+
+/* the signal thread, there from the first handler (or wait) on */
+static void start(void)
+{
+  static int fork_told;
+  pthread_attr_t a;
+  pthread_t t;
+  int go;
+  pthread_mutex_lock(&lock);
+  if (sem < 0) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
+  go = !started && sem >= 0;
+  if (go) started = 1;
+  __mynos_signals_on = 1;
+  if (!fork_told) { fork_told = 1; pthread_atfork(NULL, NULL, forked); }
+  pthread_mutex_unlock(&lock);
+  if (!go) return;
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&a, 256 * 1024);
+  if (pthread_create(&t, &a, signal_thread, NULL) != 0) started = 0;
+  pthread_attr_destroy(&a);
+}
+
+/* a fork's child: the handlers are its too, the thread is not, nor what
+   was held */
+static void forked(void)
+{
+  static const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+  static const pthread_cond_t none = PTHREAD_COND_INITIALIZER;
+  int again = started;
+  lock = fresh;
+  changed = none;
+  held = told_handled = told_ignored = 0;
+  sem = -1;
+  started = 0;
+  tell();
+  if (again && handlers) start();
+}
+
+/* ---- dispositions ---- */
+
+int sigaction(int sig, const struct sigaction * restrict a, struct sigaction * restrict old)
+{
+  if (sig < 1 || sig >= _NSIG || (sig >= 32 && sig <= 34)) { errno = EINVAL; return -1; }
+  if (sig >= NSIG_) {                     /* real-time ones: none is ever sent */
+    if (old) memset(old, 0, sizeof *old);
+    return 0;
+  }
+  if (a && (BIT(sig) & NEVER)) { errno = EINVAL; return -1; }
+  if (a && a->sa_handler != SIG_DFL && a->sa_handler != SIG_IGN && !(BIT(sig) & SYNC)) start();
+  pthread_mutex_lock(&lock);
+  if (old) *old = acts[sig];
+  if (a) {
+    acts[sig] = *a;
+    handlers &= ~BIT(sig);
+    ignored &= ~BIT(sig);
+    if (a->sa_handler == SIG_IGN) { ignored |= BIT(sig); held &= ~BIT(sig); }
+    else if (a->sa_handler != SIG_DFL) handlers |= BIT(sig);
+    tell();
+  }
+  pthread_mutex_unlock(&lock);
+  return 0;
+}
+
+void (*signal(int sig, void (*f)(int)))(int)
+{
+  struct sigaction a, old;
+  memset(&a, 0, sizeof a);
+  a.sa_handler = f;
+  a.sa_flags = SA_RESTART;
+  return sigaction(sig, &a, &old) < 0 ? SIG_ERR : old.sa_handler;
+}
+
+/* ---- masks ---- */
+
+/* what was held and is blocked no more, done with */
+static void release(void)
+{
+  int sig;
+  take_all();
+  for (sig = 1; sig < NSIG_; sig++) {
+    int pid, how, go;
+    union sigval v;
+    pthread_mutex_lock(&lock);
+    if ((go = (held & ~blocked & BIT(sig)) != 0)) held &= ~BIT(sig);
+    pid = from[sig]; how = code[sig]; v = value[sig];
+    pthread_mutex_unlock(&lock);
+    if (go) act(sig, pid, how, v);
+  }
+}
+
+int pthread_sigmask(int how, const sigset_t * restrict set, sigset_t * restrict old)
+{
+  int main = gettid() == getpid();
+  uint32_t * mask = main ? &blocked : &own_mask, m = set ? of_set(set) : 0, was;
+  if (set && how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) return EINVAL;
+  pthread_mutex_lock(&lock);
+  was = *mask;
+  if (set) *mask = how == SIG_BLOCK ? was | m : how == SIG_UNBLOCK ? was & ~m : m;
+  if (main && *mask != was) tell();
+  m = *mask;
+  pthread_mutex_unlock(&lock);
+  if (old) to_set(was, old);
+  if (main && (was & ~m)) release();
+  return 0;
+}
+
+int sigprocmask(int how, const sigset_t * restrict set, sigset_t * restrict old)
+{
+  int e = pthread_sigmask(how, set, old);
+  if (e) { errno = e; return -1; }
+  return 0;
+}
+
+int sigpending(sigset_t * set)
+{
+  take_all();
+  pthread_mutex_lock(&lock);
+  to_set(held, set);
+  pthread_mutex_unlock(&lock);
+  return 0;
+}
+
+/* ---- waiting ---- */
+
+/* until a handler has run */
+static int wait_run(unsigned int run)
+{
+  pthread_mutex_lock(&lock);
+  while (__mynos_signals_run == run) pthread_cond_wait(&changed, &lock);
+  pthread_mutex_unlock(&lock);
+  errno = EINTR;
+  return -1;
+}
+
+int pause(void)
+{
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  start();
+  return wait_run(run);
+}
+
+int sigsuspend(const sigset_t * set)
+{
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  sigset_t old;
+  start();
+  pthread_sigmask(SIG_SETMASK, set, &old);
+  wait_run(run);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  errno = EINTR;
+  return -1;
+}
+
+/* one of the held ones of m, taken: its number, 0 if there is none */
+static int take_held(uint32_t m, siginfo_t * si)
+{
+  int sig;
+  for (sig = 1; sig < NSIG_ && !(held & m & BIT(sig)); sig++) ;
+  if (sig == NSIG_) return 0;
+  held &= ~BIT(sig);
+  if (si) {
+    memset(si, 0, sizeof *si);
+    si->si_signo = sig;
+    si->si_code = code[sig];
+    si->si_pid = from[sig];
+    si->si_value = value[sig];
+  }
+  return sig;
+}
+
+/* (a signal waited for and not blocked is not held: blocked here) */
+int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
+                 const struct timespec * restrict timeout)
+{
+  uint32_t m = of_set(set), was;
+  struct timespec end;
+  int sig, late = 0;
+  if (timeout) {
+    clock_gettime(CLOCK_REALTIME, &end);
+    end.tv_sec += timeout->tv_sec;
+    if ((end.tv_nsec += timeout->tv_nsec) >= 1000000000) { end.tv_nsec -= 1000000000; end.tv_sec++; }
+  }
+  start();
+  pthread_mutex_lock(&lock);
+  was = blocked;
+  blocked |= m;
+  tell();
+  while (!(sig = take_held(m, si)) && !late)
+    if (!timeout) pthread_cond_wait(&changed, &lock);
+    else late = pthread_cond_timedwait(&changed, &lock, &end) != 0;
+  if (blocked == (was | m)) blocked = was;
+  tell();
+  pthread_mutex_unlock(&lock);
+  if (sig) return sig;
+  errno = EAGAIN;
+  return -1;
+}
+
+int sigwaitinfo(const sigset_t * restrict set, siginfo_t * restrict si)
+{
+  return sigtimedwait(set, si, NULL);
+}
+
+int sigwait(const sigset_t * restrict set, int * restrict sig)
+{
+  int s = sigtimedwait(set, NULL, NULL);
+  if (s < 0) return errno;
+  *sig = s;
+  return 0;
+}
+
+/* nanosleep, which a handler ends (sleep and usleep are over it) */
+int nanosleep(const struct timespec * t, struct timespec * left)
+{
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  struct timespec now, end;
+  if (!__mynos_signals_on) return clock_nanosleep(CLOCK_REALTIME, 0, t, left) ? -1 : 0;
+  if (t->tv_nsec < 0 || t->tv_nsec >= 1000000000 || t->tv_sec < 0) { errno = EINVAL; return -1; }
+  clock_gettime(CLOCK_MONOTONIC, &end);
+  end.tv_sec += t->tv_sec;
+  if ((end.tv_nsec += t->tv_nsec) >= 1000000000) { end.tv_nsec -= 1000000000; end.tv_sec++; }
+  for (;;) {
+    long long ns;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    ns = (end.tv_sec - now.tv_sec) * 1000000000LL + end.tv_nsec - now.tv_nsec;
+    if (ns <= 0) return 0;
+    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) {
+      if (left) { left->tv_sec = ns / 1000000000; left->tv_nsec = ns % 1000000000; }
+      errno = EINTR;
+      return -1;
+    }
+    mynos_sleep(ns > 20000000 ? 20000 : (int)((ns + 999) / 1000));
+  }
+}
+
+/* ---- sending ---- */
+
+static int sent(int r)
+{
+  if (r >= 0) return 0;
+  errno = r == MYNOS_ERR_DENY ? EPERM : ESRCH;
+  return -1;
+}
+
+/* to oneself: a handler runs before it returns */
+static int to_self(int sig, int how, union sigval v)
+{
+  if (BIT(sig) & NEVER) return sent(mynos_signal(getpid(), sig));
+  if ((BIT(sig) & SYNC) && acts[sig].sa_handler == SIG_DFL) return sent(mynos_signal(getpid(), sig));
+  arrive(sig, getpid(), how, v);
+  return 0;
+}
+
+int kill(pid_t pid, int sig)
+{
+  union sigval none = { 0 };
+  if (sig < 0 || sig >= _NSIG) { errno = EINVAL; return -1; }
+  if (sig == 0) {
+    int f = mynos_processInfo(pid < 0 ? -pid : pid ? pid : getpid());
+    if (f >= 0 && (f & MYNOS_PROC_ALIVE)) return 0;
+    errno = ESRCH;
+    return -1;
+  }
+  if (sig >= NSIG_) { errno = EINVAL; return -1; }
+  if (pid == 0 || pid == getpid()) return to_self(sig, SI_USER, none);
+  if (pid == -1) { errno = EPERM; return -1; }
+  return sent(pid < 0 ? mynos_signalTree(-pid, sig) : mynos_signal(pid, sig));
+}
+
+int raise(int sig)
+{
+  return kill(getpid(), sig);
+}
+
+int sigqueue(pid_t pid, int sig, const union sigval v)
+{
+  if (pid == getpid() && sig > 0 && sig < NSIG_) return to_self(sig, SI_QUEUE, v);
+  return kill(pid, sig);                  /* (the value does not go to another) */
+}
+
+/* to a thread: its process's, whose signal thread runs the handler; musl's
+   pthread_cancel (signal 33) has none to run: ESRCH, and the thread goes on */
+int pthread_kill(pthread_t t, int sig)
+{
+  if (sig == 0) return 0;
+  if (sig < 0 || sig >= _NSIG) return EINVAL;
+  if (sig >= NSIG_) return ESRCH;
+  if (pthread_equal(t, pthread_self())) return raise(sig) < 0 ? errno : 0;
+  if (!(handlers & BIT(sig)) && !(blocked & BIT(sig)) && !(ignored & BIT(sig)))
+    return mynos_signal(getpid(), sig) < 0 ? EINVAL : 0;
+  {
+    int r = mynos_signal(getpid(), sig);
+    return r < 0 ? ESRCH : 0;
+  }
+}
+
+/* ---- signalfd ---- */
+
+struct sfd { uint32_t mask; };
+
+static short sfd_ready(void * of)
+{
+  short ev;
+  pthread_mutex_lock(&lock);
+  ev = held & ((struct sfd *)of)->mask ? 0x041 : 0;     /* POLLIN | POLLRDNORM */
+  pthread_mutex_unlock(&lock);
+  return ev;
+}
+
+static ssize_t sfd_read(void * of, void * buf, size_t n)
+{
+  size_t k = 0;
+  if (n < sizeof(struct signalfd_siginfo)) { errno = EINVAL; return -1; }
+  pthread_mutex_lock(&lock);
+  while (n - k >= sizeof(struct signalfd_siginfo)) {
+    struct signalfd_siginfo s;
+    siginfo_t si;
+    if (!take_held(((struct sfd *)of)->mask, &si)) break;
+    memset(&s, 0, sizeof s);
+    s.ssi_signo = si.si_signo;
+    s.ssi_code = si.si_code;
+    s.ssi_pid = si.si_pid;
+    s.ssi_int = si.si_value.sival_int;
+    s.ssi_ptr = (uintptr_t)si.si_value.sival_ptr;
+    memcpy((char *)buf + k, &s, sizeof s);
+    k += sizeof s;
+  }
+  pthread_mutex_unlock(&lock);
+  if (k) return k;
+  errno = EAGAIN;
+  return -1;
+}
+
+static const struct mynos_source sfd_source = { sfd_ready, sfd_read, free };
+
+int signalfd(int fd, const sigset_t * set, int flags)
+{
+  struct sfd * s;
+  if (flags & ~(SFD_NONBLOCK | SFD_CLOEXEC)) { errno = EINVAL; return -1; }
+  if (fd != -1) {
+    if ((s = __mynos_source_of(fd, &sfd_source)) == NULL) return -1;
+    s->mask = of_set(set);
+    return fd;
+  }
+  if ((s = malloc(sizeof *s)) == NULL) return -1;
+  s->mask = of_set(set);
+  start();
+  if ((fd = __mynos_source_fd(&sfd_source, s, (flags & SFD_NONBLOCK) != 0)) < 0) free(s);
+  return fd;
+}
+
+/* ---- timers: alarm, setitimer (ITIMER_REAL), timer_create ----
+   one thread, made with the first, sleeps until the next one ends */
+
+#define TIMERS 33                       /* 0: alarm's and setitimer's */
+
+static struct timer {
+  int used, clock, notify, sig, over;
+  union sigval value;
+  void (*call)(union sigval);
+  long long end, every;                 /* ns, on the clock; end 0: not set */
+} timers[TIMERS] = { { .used = 1, .clock = CLOCK_MONOTONIC, .sig = SIGALRM } };
+static pthread_mutex_t timers_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t timers_changed;
+static int timers_started;
+
+static long long ns_of(int clock)
+{
+  struct timespec t;
+  clock_gettime(clock, &t);
+  return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+struct ended { void (*call)(union sigval); union sigval value; };
+
+static void * call_it(void * arg)
+{
+  struct ended e = *(struct ended *)arg;
+  free(arg);
+  e.call(e.value);
+  return NULL;
+}
+
+static void * timer_thread(void * arg)
+{
+  pthread_mutex_lock(&timers_lock);
+  for (;;) {
+    long long next = -1;
+    int i;
+    for (i = 0; i < TIMERS; i++) {
+      struct timer * t = &timers[i], was;
+      long long left;
+      if (!t->used || !t->end) continue;
+      if ((left = t->end - ns_of(t->clock)) > 0) {
+        if (next < 0 || left < next) next = left;
+        continue;
+      }
+      t->over = 0;
+      if (t->every) {
+        t->over = (int)(-left / t->every);
+        t->end += (t->over + 1LL) * t->every;
+        next = 0;
+      } else t->end = 0;
+      was = *t;
+      pthread_mutex_unlock(&timers_lock);
+      if (was.notify == SIGEV_SIGNAL) arrive(was.sig, getpid(), i ? SI_TIMER : SI_KERNEL, was.value);
+      else if (was.notify == SIGEV_THREAD) {
+        struct ended * e = malloc(sizeof *e);
+        pthread_t th;
+        if (e) {
+          e->call = was.call;
+          e->value = was.value;
+          if (pthread_create(&th, NULL, call_it, e) == 0) pthread_detach(th); else free(e);
+        }
+      }
+      pthread_mutex_lock(&timers_lock);
+    }
+    if (next < 0) pthread_cond_wait(&timers_changed, &timers_lock);
+    else if (next > 0) {
+      struct timespec t;
+      long long end = ns_of(CLOCK_MONOTONIC) + next;
+      t.tv_sec = end / 1000000000;
+      t.tv_nsec = end % 1000000000;
+      pthread_cond_timedwait(&timers_changed, &timers_lock, &t);
+    }
+  }
+  return arg;
+}
+
+/* POSIX: a fork's child has none of its parent's timers */
+static void timers_forked(void)
+{
+  static const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+  int i;
+  timers_lock = fresh;
+  timers_started = 0;
+  timers[0].end = 0;
+  for (i = 1; i < TIMERS; i++) timers[i].used = 0;
+}
+
+static void timers_start(void)          /* (timers_lock held) */
+{
+  static int fork_told;
+  pthread_condattr_t c;
+  pthread_attr_t a;
+  pthread_t t;
+  if (timers_started) { pthread_cond_signal(&timers_changed); return; }
+  timers_started = 1;
+  if (!fork_told) { fork_told = 1; pthread_atfork(NULL, NULL, timers_forked); }
+  pthread_condattr_init(&c);
+  pthread_condattr_setclock(&c, CLOCK_MONOTONIC);
+  pthread_cond_init(&timers_changed, &c);
+  pthread_attr_init(&a);
+  pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&a, 256 * 1024);
+  if (pthread_create(&t, &a, timer_thread, NULL) != 0) timers_started = 0;
+}
+
+static void timer_state(const struct timer * t, struct itimerspec * o)
+{
+  long long left = t->end ? t->end - ns_of(t->clock) : 0;
+  if (t->end && left <= 0) left = 1;
+  o->it_value.tv_sec = left / 1000000000;
+  o->it_value.tv_nsec = left % 1000000000;
+  o->it_interval.tv_sec = t->every / 1000000000;
+  o->it_interval.tv_nsec = t->every % 1000000000;
+}
+
+static int set_timer(int i, int flags, const struct itimerspec * v, struct itimerspec * old)
+{
+  long long first = v->it_value.tv_sec * 1000000000LL + v->it_value.tv_nsec;
+  struct timer * t = &timers[i];
+  if (v->it_value.tv_sec < 0 || v->it_value.tv_nsec < 0 || v->it_value.tv_nsec >= 1000000000 ||
+      v->it_interval.tv_sec < 0 || v->it_interval.tv_nsec < 0 || v->it_interval.tv_nsec >= 1000000000) {
+    errno = EINVAL;
+    return -1;
+  }
+  pthread_mutex_lock(&timers_lock);
+  if (!t->used) { pthread_mutex_unlock(&timers_lock); errno = EINVAL; return -1; }
+  if (old) timer_state(t, old);
+  t->every = v->it_interval.tv_sec * 1000000000LL + v->it_interval.tv_nsec;
+  t->end = !first ? 0 : flags & TIMER_ABSTIME ? first : ns_of(t->clock) + first;
+  if (t->end || timers_started) timers_start();
+  pthread_mutex_unlock(&timers_lock);
+  return 0;
+}
+
+int setitimer(int which, const struct itimerval * restrict v, struct itimerval * restrict old)
+{
+  struct itimerspec n, o;
+  if (which != ITIMER_REAL) { errno = EINVAL; return -1; }      /* (no processor time's) */
+  n.it_value.tv_sec = v->it_value.tv_sec;
+  n.it_value.tv_nsec = v->it_value.tv_usec * 1000;
+  n.it_interval.tv_sec = v->it_interval.tv_sec;
+  n.it_interval.tv_nsec = v->it_interval.tv_usec * 1000;
+  if (set_timer(0, 0, &n, &o) < 0) return -1;
+  if (old) {
+    old->it_value.tv_sec = o.it_value.tv_sec;
+    old->it_value.tv_usec = o.it_value.tv_nsec / 1000;
+    old->it_interval.tv_sec = o.it_interval.tv_sec;
+    old->it_interval.tv_usec = o.it_interval.tv_nsec / 1000;
+  }
+  return 0;
+}
+
+int getitimer(int which, struct itimerval * v)
+{
+  struct itimerspec o;
+  if (which != ITIMER_REAL) { errno = EINVAL; return -1; }
+  pthread_mutex_lock(&timers_lock);
+  timer_state(&timers[0], &o);
+  pthread_mutex_unlock(&timers_lock);
+  v->it_value.tv_sec = o.it_value.tv_sec;
+  v->it_value.tv_usec = o.it_value.tv_nsec / 1000;
+  v->it_interval.tv_sec = o.it_interval.tv_sec;
+  v->it_interval.tv_usec = o.it_interval.tv_nsec / 1000;
+  return 0;
+}
+
+unsigned int alarm(unsigned int seconds)
+{
+  struct itimerval v = { .it_value.tv_sec = seconds }, old = { 0 };
+  setitimer(ITIMER_REAL, &v, &old);
+  return old.it_value.tv_sec + (old.it_value.tv_usec != 0);
+}
+
+int timer_create(clockid_t clock, struct sigevent * restrict e, timer_t * restrict id)
+{
+  int i;
+  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC && clock != CLOCK_BOOTTIME) { errno = EINVAL; return -1; }
+  if (e && e->sigev_notify == SIGEV_SIGNAL && (e->sigev_signo < 1 || e->sigev_signo >= NSIG_)) { errno = EINVAL; return -1; }
+  pthread_mutex_lock(&timers_lock);
+  for (i = 1; i < TIMERS && timers[i].used; i++) ;
+  if (i < TIMERS) {
+    struct timer * t = &timers[i];
+    memset(t, 0, sizeof *t);
+    t->used = 1;
+    t->clock = clock == CLOCK_REALTIME ? clock : CLOCK_MONOTONIC;
+    t->notify = e ? e->sigev_notify : SIGEV_SIGNAL;
+    t->sig = e ? e->sigev_signo : SIGALRM;
+    if (e) { t->value = e->sigev_value; t->call = e->sigev_notify_function; }
+    else t->value.sival_int = i;
+  }
+  pthread_mutex_unlock(&timers_lock);
+  if (i == TIMERS) { errno = EAGAIN; return -1; }
+  *id = (timer_t)(intptr_t)i;
+  return 0;
+}
+
+static int timer_number(timer_t id)
+{
+  intptr_t i = (intptr_t)id;
+  if (i < 1 || i >= TIMERS || !timers[i].used) { errno = EINVAL; return -1; }
+  return (int)i;
+}
+
+int timer_settime(timer_t id, int flags, const struct itimerspec * restrict v,
+                  struct itimerspec * restrict old)
+{
+  int i = timer_number(id);
+  return i < 0 ? -1 : set_timer(i, flags, v, old);
+}
+
+int timer_gettime(timer_t id, struct itimerspec * v)
+{
+  int i = timer_number(id);
+  if (i < 0) return -1;
+  pthread_mutex_lock(&timers_lock);
+  timer_state(&timers[i], v);
+  pthread_mutex_unlock(&timers_lock);
+  return 0;
+}
+
+int timer_getoverrun(timer_t id)
+{
+  int i = timer_number(id);
+  return i < 0 ? -1 : timers[i].over;
+}
+
+int timer_delete(timer_t id)
+{
+  int i = timer_number(id);
+  if (i < 0) return -1;
+  pthread_mutex_lock(&timers_lock);
+  timers[i].used = 0;
+  pthread_mutex_unlock(&timers_lock);
+  return 0;
+}

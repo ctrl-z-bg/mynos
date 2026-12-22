@@ -25,6 +25,9 @@
 #include <sys/file.h>
 #include <ucontext.h>
 #include <fenv.h>
+#include <signal.h>
+#include <sys/signalfd.h>
+#include <sys/time.h>
 #include <mynos.h>
 
 static int failures;
@@ -576,6 +579,134 @@ static void waits(void)
   close(q[0]); close(q[1]); close(tm); close(ep);
 }
 
+static volatile sig_atomic_t came, whose, chld;
+static void on(int sig) { came = sig; }
+static void on_info(int sig, siginfo_t * si, void * uc) { came = sig; whose = si->si_pid; (void)uc; }
+static void on_child(int sig) { (void)sig; chld++; }
+static volatile int called;
+static void on_timer(union sigval v) { called = v.sival_int; }
+
+static int arrived(int sig)               /* within a second */
+{
+  int i;
+  for (i = 0; i < 100 && came != sig; i++) mynos_sleep(10000);
+  i = came == sig;
+  came = 0;
+  return i;
+}
+
+static void signals(void)
+{
+  struct sigaction a, old;
+  struct itimerval it = { { 0, 0 }, { 0, 100000 } };
+  struct timespec ts = { 5, 0 }, left;
+  struct sigevent ev;
+  struct itimerspec is = { { 0, 0 }, { 0, 50000000 } };
+  struct signalfd_siginfo si;
+  struct pollfd f;
+  sigset_t set, was;
+  timer_t t;
+  int p[2], st, sig, fd, n;
+  char b[8];
+  long t0;
+  pid_t pid;
+
+  memset(&a, 0, sizeof a);
+  a.sa_sigaction = on_info; a.sa_flags = SA_SIGINFO;
+  check("signals: sigaction", sigaction(SIGUSR1, &a, NULL) == 0 && sigaction(SIGUSR1, NULL, &old) == 0
+        && old.sa_sigaction == on_info && sigaction(SIGKILL, &a, NULL) == -1 && errno == EINVAL);
+  came = 0;
+  check("  raise: the handler has run when it returns", raise(SIGUSR1) == 0 && came == SIGUSR1);
+  came = 0;
+  if ((pid = fork()) == 0) _exit(kill(getppid(), SIGUSR1) == 0 ? 0 : 1);
+  check("  from another process, which one", arrived(SIGUSR1) && whose == pid && status_of(pid) == 0);
+  check("  signal gives the old one", signal(SIGUSR2, on) == SIG_DFL && signal(SIGUSR2, on) == on);
+  check("  kill 0: alive, or ESRCH", kill(getpid(), 0) == 0 && kill(pid, 0) == -1 && errno == ESRCH);
+
+  /* to a child: the default, a handler, ignored */
+  if ((pid = fork()) == 0) { signal(SIGUSR2, SIG_DFL); for (;;) pause(); }
+  usleep(100000);
+  kill(pid, SIGWINCH);
+  check("  a child without a handler: ended by it", kill(pid, SIGUSR2) == 0
+        && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR2);
+  pipe(p);
+  if ((pid = fork()) == 0) {
+    signal(SIGTERM, on); signal(SIGHUP, SIG_IGN);
+    write(p[1], "r", 1);
+    came = 0;
+    while (came != SIGTERM) pause();
+    write(p[1], "t", 1);
+    _exit(6);
+  }
+  read(p[0], b, 1);
+  kill(pid, SIGHUP);
+  usleep(50000);
+  kill(pid, SIGTERM);
+  check("  one that handles SIGTERM, ignores SIGHUP: its own end", read(p[0], b, 1) == 1 && *b == 't'
+        && status_of(pid) == 6);
+  if ((pid = fork()) == 0) { signal(SIGTERM, on); for (;;) pause(); }
+  usleep(100000);
+  check("  SIGKILL is never handled", kill(pid, SIGKILL) == 0 && waitpid(pid, &st, 0) == pid
+        && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+  if ((pid = fork()) == 0) { for (;;) usleep(10000); }
+  usleep(50000);
+  check("  SIGSTOP, SIGCONT", kill(pid, SIGSTOP) == 0 && waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st)
+        && kill(pid, SIGCONT) == 0 && kill(pid, SIGTERM) == 0 && waitpid(pid, &st, 0) == pid
+        && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
+  signal(SIGCHLD, on_child);
+  chld = 0;
+  if ((pid = fork()) == 0) _exit(0);
+  for (n = 0; n < 100 && !chld; n++) mynos_sleep(10000);
+  check("  SIGCHLD", chld == 1 && status_of(pid) == 0);
+  signal(SIGCHLD, SIG_DFL);
+
+  /* blocked, waited for */
+  sigemptyset(&set); sigaddset(&set, SIGUSR1); sigaddset(&set, SIGTERM);
+  sigprocmask(SIG_BLOCK, &set, &was);
+  came = 0;
+  raise(SIGUSR1);
+  kill(getpid(), SIGTERM);                  /* (no handler: it would end us) */
+  check("  blocked: held", came == 0 && sigpending(&old.sa_mask) == 0
+        && sigismember(&old.sa_mask, SIGUSR1) == 1 && sigismember(&old.sa_mask, SIGTERM) == 1);
+  sigemptyset(&set); sigaddset(&set, SIGTERM);
+  check("  sigwait takes one", sigwait(&set, &sig) == 0 && sig == SIGTERM);
+  ts.tv_sec = 0; ts.tv_nsec = 50000000;
+  check("  sigtimedwait: none, EAGAIN", sigtimedwait(&set, NULL, &ts) == -1 && errno == EAGAIN);
+  sigprocmask(SIG_SETMASK, &was, NULL);
+  check("  unblocked: the other's handler", came == SIGUSR1);
+  sigprocmask(SIG_BLOCK, &set, NULL);
+  fd = signalfd(-1, &set, SFD_NONBLOCK);
+  f.fd = fd; f.events = POLLIN;
+  check("  signalfd: nothing", fd >= 0 && poll(&f, 1, 0) == 0 && read(fd, &si, sizeof si) == -1 && errno == EAGAIN);
+  if ((pid = fork()) == 0) { usleep(100000); _exit(kill(getppid(), SIGTERM) != 0); }
+  check("  poll waits for one, read tells it", poll(&f, 1, 3000) == 1 && read(fd, &si, sizeof si) == sizeof si
+        && si.ssi_signo == SIGTERM && si.ssi_pid == (uint32_t)pid && status_of(pid) == 0);
+  close(fd);
+  sigprocmask(SIG_SETMASK, &was, NULL);
+
+  /* waits that a handler ends; timers */
+  signal(SIGALRM, on);
+  came = 0;
+  t0 = ms_now();
+  setitimer(ITIMER_REAL, &it, NULL);
+  ts.tv_sec = 5; ts.tv_nsec = 0;
+  check("  setitimer; nanosleep ends: EINTR", nanosleep(&ts, &left) == -1 && errno == EINTR && came == SIGALRM
+        && left.tv_sec == 4 && ms_now() - t0 >= 99 && ms_now() - t0 < 1500);
+  setitimer(ITIMER_REAL, &it, NULL);
+  pipe(p);
+  f.fd = p[0];
+  check("  poll: EINTR", poll(&f, 1, 5000) == -1 && errno == EINTR);
+  close(p[0]); close(p[1]);
+  check("  alarm: what was left", alarm(10) == 0 && alarm(0) == 10);
+  memset(&ev, 0, sizeof ev);
+  ev.sigev_notify = SIGEV_THREAD; ev.sigev_notify_function = on_timer; ev.sigev_value.sival_int = 77;
+  check("  timer_create, SIGEV_THREAD", timer_create(CLOCK_MONOTONIC, &ev, &t) == 0
+        && timer_settime(t, 0, &is, NULL) == 0);
+  for (n = 0; n < 100 && !called; n++) mynos_sleep(10000);
+  check("  its function called", called == 77 && timer_delete(t) == 0);
+  signal(SIGALRM, SIG_DFL); signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
+}
+
 /* this program started again, as a small one of another's: argv[1] says */
 static int as_child(char ** argv)
 {
@@ -743,6 +874,7 @@ int main(int argc, char ** argv)
   locals();
   spawns();
   waits();
+  signals();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

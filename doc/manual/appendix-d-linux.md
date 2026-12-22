@@ -521,25 +521,35 @@ under the round robin of appendix A.5. On x86-64 they run in parallel on
 up to four processors (appendix A.4); the kernel stays one call at a
 time (a big lock).
 
-## D.8 Signals without delivery
+## D.8 Signals
 
-MyNOS does not deliver signals. No handler set with `sigaction` ever
-runs, and the process mask means nothing. But runtimes set them up as
-they start (the OCaml 5 runtime calls all three), so `rt_sigaction`,
-`rt_sigprocmask` and `sigaltstack` succeed and change nothing.
+The kernel has no signals for Linux's calls: `rt_sigaction`,
+`rt_sigprocmask` and `sigaltstack` succeed and change nothing (runtimes
+make them as they start), and `kill` and `tkill` work only on oneself: the
+process ends as the signal's default action would.
 
-The one signal that works is the one a process sends itself to die.
-`abort()` and `raise()` in musl send a signal to the calling thread with
-`tkill`; the kernel then ends the process as the signal's default action
-would, writes `process N killed by signal S` to the log, and gives the
-parent the status of a process ended by that signal. A signal to another
-process gets `-EPERM`.
+Signals are `libmynos`'s (`mynos-lib/src/signals.c`, since December 2026),
+over two native calls. `signal` (46) sends one, 1 to 31. `signals` (48) is
+for who handles them: a process says which it handles and which it ignores,
+gets a semaphore, and a thread of its own waits there, as a driver waits
+for its IRQ; the kernel sets a bit and does a `V`, and the thread asks which
+signal came and from whom. For the others the kernel does what the signal
+does by default (15.3).
 
-What Unix does with signals, MyNOS does with messages. Ctrl-C is the
-console service killing the foreground program with the native `kill`
-(call 34, appendix A.9), as `sh` names that program to the console; a
-service learns that a client went away when its channel breaks
-(appendix C).
+A handler set with `sigaction` or `signal` runs in that thread, while the
+program's others go on: not in the middle of one of them, as on Linux. It
+may call any function, shares data with the program as threads do, and must
+not `longjmp` out. `raise`, and `kill` of oneself, run it in the caller.
+What waits in `poll`, `select`, `epoll_wait` or `nanosleep` gets `EINTR`
+once a handler has run, and so does a read of the console that Ctrl-C ends;
+other calls go on. The process's mask is its main thread's. `sigwait`,
+`sigtimedwait` and `signalfd` take the signals that are blocked; `alarm`,
+`setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
+
+Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
+`SIGBUS`), which end the program whatever its handler; process groups
+(`kill(-pid)` is for a process and all it started); `pthread_cancel`.
+A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits
 

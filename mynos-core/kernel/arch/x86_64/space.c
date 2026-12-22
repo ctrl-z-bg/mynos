@@ -317,6 +317,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   desc->faultsAlloc = desc->faultsCow = 0;
   kbzero(desc->childWaiting, sizeof desc->childWaiting);
   desc->stopped = desc->stopTold = 0;
+  initSignals(desc);
   desc->reaped = 0;
   desc->childSem = __OS_sem_allocateSemaphore(0);
   desc->deadThreads = NULL;

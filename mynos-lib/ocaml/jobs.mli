@@ -1,7 +1,7 @@
 (** A shell's jobs (mynos-zmy8): programs ended, stopped and continued with
-    all they started, as Ctrl-C, Ctrl-Z and [fg] do. MyNOS has no signals
-    that a program handles; these are the default actions of Unix's (system
-    call 46). A module of its own, not in {!Mynos}: its C primitives came
+    all they started, as Ctrl-C, Ctrl-Z and [fg] do: Unix's signals, which a
+    program may handle (libmynos's signals.c), else their default actions
+    (system call 46). A module of its own, not in {!Mynos}: its C primitives came
     after MyNOS 1.0.1 (see {!Thread_info}). Link it only in the system's own
     programs. *)
 
@@ -14,7 +14,8 @@ val wait : int -> state
     each time. *)
 
 val interrupt : int -> unit
-(** End a process and all it started, as Ctrl-C ([Signaled 2]). These four
+(** End a process and all it started, as Ctrl-C ([Signaled 2]), but those
+    that handle SIGINT, which do as they please. These five
     raise {!Mynos.Error} as {!Mynos.kill} does, for the process named. *)
 
 val kill : int -> unit
@@ -25,6 +26,10 @@ val stop : int -> unit
     {!continue}. What is sent to them meanwhile waits. *)
 
 val continue : int -> unit
+
+val resized : int -> unit
+(** Its terminal's size has changed (SIGWINCH): nothing, but for a program
+    that handles it. *)
 
 val signal : int -> int -> unit
 (** One process only, by the signal's number: {!sigint}, {!sigterm} and

@@ -49,6 +49,7 @@ The OCaml runtime gets the same functions, so the standard library's
 | stdio | `fopen`, `fprintf`, `fgets`, `fseek`, `fclose`, `stdin`, `stdout` | musl, with its five I/O functions and `fopen` taken from `libmynos` (`mynos-lib/src/stdio.c`) |
 | Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`); `ftruncate`, `remove`, `tmpfile` | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
 | Descriptors | `dup`, `dup2`, `dup3`, `pipe`, `pipe2`, `eventfd`, `poll`, `select`; locks: `fcntl` (`F_SETLK`, `F_OFD_SETLK`), `flock` | `libmynos`; pipes are tmpfs's, locks the file's service's (E.7) |
+| Signals | `sigaction`, `signal`, `sigprocmask`, `kill`, `raise`, `sigwait`, `signalfd`, `pause`, `alarm`, `setitimer`, `timer_create` | `libmynos` (`signals.c`; D.8) |
 | Waiting | `epoll` (over `poll`: no faster), `timerfd` | `libmynos` (`event.c`) |
 | Local sockets | `socketpair`, `AF_UNIX` (`SOCK_STREAM`, `SOCK_SEQPACKET`), `mkfifo` | `libmynos` (`socket.c`), over tmpfs's pipes |
 | Contexts | `getcontext`, `setcontext`, `makecontext`, `swapcontext` | `libmynos` (`ucontext.c`) |
@@ -62,7 +63,8 @@ The OCaml runtime gets the same functions, so the standard library's
 | The log | `mynos_log(fmt, ...)`: a line on the log port (COM2) | `libmynos` |
 
 What is not there: `execve` (a program starts another with
-`mynos_spawn` or `posix_spawn`), signal handlers (none is ever called), and `freopen`,
+`mynos_spawn` or `posix_spawn`), handlers for `SIGSEGV` and the other
+signals of the processor (never called), and `freopen`,
 which still opens with musl's own raw call. `tools/posix-gaps.py` lists
 musl's functions whose Linux calls MyNOS does not have
 (`doc/decisions/posix.md`).

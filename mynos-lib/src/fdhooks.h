@@ -69,6 +69,24 @@ int __mynos_pipe_ready(int fd);
    console's, -1 not open. give: it is the child's; drop: no child */
 int __mynos_share_fd(int fd, char * s, int size, char * path, int plen);
 void __mynos_give_fd(const char * s, int pid);
+/* signals (signals.c). on: the program has a handler for one; run: how many
+   times one has run: what waits in the library looks whether it moved, and
+   ends its wait with EINTR */
+extern int __mynos_signals_on;
+extern unsigned int __mynos_signals_run;
+
+/* a descriptor of another file's (signalfd), kept with the eventfds:
+   poll's events now; a read, -1 with EAGAIN if it would wait; moved: poll
+   and the reads look again */
+struct mynos_source {
+  short (*ready)(void * of);
+  ssize_t (*read)(void * of, void * buf, size_t n);
+  void (*close)(void * of);
+};
+int __mynos_source_fd(const struct mynos_source * s, void * of, int nonblock);
+void * __mynos_source_of(int fd, const struct mynos_source * s);
+void __mynos_events_moved(void);
+
 int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char * cwd);
 
 /* the eventfds' descriptors (event.c): after the sockets' */

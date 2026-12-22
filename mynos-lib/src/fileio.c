@@ -281,7 +281,13 @@ static int console_request(int port, wire_writer * w, wire_reader * r, mynos_msg
   wire_writer_free(w);
   if (ret < 0) return -1;
   wire_reader_init(r, (*msg)->start, (*msg)->size);
-  if (wire_get_int(r) != 0 || r->error) { mynos_freeMsg(msg); return -1; }
+  if (wire_get_int(r) != 0 || r->error) {
+    unsigned int n;
+    const char * m = wire_get_string(r, &n);
+    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR : EIO;
+    mynos_freeMsg(msg);
+    return -1;
+  }
   return 0;
 }
 
@@ -319,13 +325,22 @@ static ssize_t console_read(int port, void * buf, size_t count)
   wire_reader r;
   mynos_msg_t * msg;
   const char * data;
-  unsigned int n;
+  unsigned int n, run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
 
   console_start(&w, CONSOLE_READ);
   wire_put_int(&w, count);
   /* a console that has gone (its terminal closed): the end of the input,
      as a hang-up is in Unix, so that programs reading it end */
-  if (console_request(port, &w, &r, &msg) < 0) return 0;
+  if (console_request(port, &w, &r, &msg) < 0) {
+    int i;
+    if (errno != EINTR) return 0;
+    /* Ctrl-C, which we handle: the handler first (its thread's, a moment
+       after), as a signal that ends a read has it run */
+    for (i = 0; i < 200 && __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) == run; i++)
+      mynos_sleep(1000);
+    errno = EINTR;
+    return -1;
+  }
   data = wire_get_string(&r, &n);
   if (r.error) n = 0;
   if (n > count) n = count;
@@ -1054,6 +1069,8 @@ static void redir_init(void)
    it opened still another number's) */
 static short stands[FDS];
 unsigned char __mynos_drained[FDS];
+int __mynos_signals_on;
+unsigned int __mynos_signals_run;
 void (*__mynos_on_close)(int fd);
 
 /* what a read or a write of count did (epoll's edges) */
@@ -1198,12 +1215,14 @@ static int console_ready(void)
    once; the sockets with them are then asked in turn, 1 ms after the
    first look, then 2, 4... up to EVENT_SLICE_MS; tmpfs's pipes too. */
 #define EVENT_SLICE_MS 8
+#define SIGNAL_SLICE_MS 50                /* with handlers: whether one has run */
 int poll(struct pollfd * fds, nfds_t nfds, int timeout)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
   int sfd[POLL_MAX], sidx[POLL_MAX];
   short sev[POLL_MAX], srev[POLL_MAX];
   long slice = 1;
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
   if (nfds > POLL_MAX) { errno = EINVAL; return -1; }
   for (;;) {
     int count = 0, nsock = 0, console = 0, event = 0, pipes = 0, i;
@@ -1261,6 +1280,7 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
       long most = pipes ? slice : POLL_SLICE_MS;
       long wait = count || event ? 0 : console || pipes ? (left < 0 || left > most
                                          ? most : left) : left;
+      if (__mynos_signals_on && (wait < 0 || wait > SIGNAL_SLICE_MS)) wait = SIGNAL_SLICE_MS;
       if (__mynos_sock_ops->poll(sfd, sev, nsock, (int)wait, srev) < 0) return -1;
       for (i = 0; i < nsock; i++) {
         fds[sidx[i]].revents = srev[i];
@@ -1269,17 +1289,20 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
     }
     if (count || timeout == 0 || (timeout > 0 && now_ms() >= deadline))
       return count;
+    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
     if (event) {
       long nap = timeout < 0 ? -1 : deadline - now_ms();
       if ((nsock || pipes) && (nap < 0 || nap > slice)) nap = slice;
       if (console && (nap < 0 || nap > POLL_SLICE_MS)) nap = POLL_SLICE_MS;
       if (due >= 0 && (nap < 0 || nap > due)) nap = due;
+      if (__mynos_signals_on && (nap < 0 || nap > SIGNAL_SLICE_MS)) nap = SIGNAL_SLICE_MS;
       if (slice < EVENT_SLICE_MS) slice *= 2;
       __mynos_event_ops->wait(gen, timeout > 0 && nap < 0 ? 0 : nap);
     } else if (!nsock) {                /* the console, or nothing: wait */
       long nap = pipes ? slice : POLL_SLICE_MS;
       if (timeout > 0 && deadline - now_ms() < nap) nap = deadline - now_ms();
       if (!console && !pipes && timeout > 0) nap = deadline - now_ms();
+      if (__mynos_signals_on && nap > SIGNAL_SLICE_MS) nap = SIGNAL_SLICE_MS;
       if (nap > 0) mynos_sleep(nap * 1000);
     }
     if (pipes && !event && slice < EVENT_SLICE_MS) slice *= 2;

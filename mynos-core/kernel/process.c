@@ -142,9 +142,12 @@ static process_descriptor_t * zombies = NULL;
 
 /* a process ended, or stopped: its parent's threads that wait (wait4) look
    again */
+static int postSignal(process_descriptor_t * p, int sig, pid_t from);
+
 static void tellParent(process_descriptor_t * self) {
   process_descriptor_t * parent = proc(self->ppid);
   if (self->ppid != 0 && parent && parent->isAlive) {
+    postSignal(parent, SIGCHLD, self->pid);
     /* every thread of the parent that waits, not one: woken alone, a
        thread waiting for another child went back to sleep with the
        wakeup, and the one waiting for this child slept on (JOURNAL
@@ -263,20 +266,80 @@ int _mynos_syscall_kill(pid_t pid) {
   return _mynos_syscall_signal(pid, SIGKILL);
 }
 
-/* signal (46): what a signal does to a process that does not handle it (no
-   program of MyNOS handles one: doc/decisions/signals.md). SIGINT, SIGTERM
-   and SIGKILL end it, each with its status; SIGSTOP and SIGTSTP stop it:
-   none of its threads runs until SIGCONT. kill's rules; only another
-   process is stopped, not oneself. Which processes to stop together (a
-   program and those it started) is the caller's business (libmynos). */
+/* ---- signals (doc/decisions/signals.md) ----
+   A process that handles some says which (signals, native 48) and has a
+   thread wait for them on a semaphore, as a driver waits for its IRQ and
+   the pager for a fault: a signal sent is a bit and a V, nothing is
+   allocated, and the thread then asks which (one of each kind waits at
+   most, as POSIX's). What a handler is, and when it runs, is libmynos's. */
+
+void initSignals(process_descriptor_t * p) {
+  p->sigHandled = p->sigIgnored = p->sigPending = 0;
+  p->sigSem = -1;                 /* (freed with the process's semaphores) */
+}
+
+/* a signal for a process that handles it: 1 if it does (or ignores it) */
+static int postSignal(process_descriptor_t * p, int sig, pid_t from) {
+  uint32_t bit = 1u << sig;
+  if (p->sigIgnored & bit) return 1;
+  if (!(p->sigHandled & bit) || p->sigSem < 0) return 0;
+  p->sigFrom[sig] = from;
+  if (!(p->sigPending & bit)) {
+    p->sigPending |= bit;
+    __OS_sem_V(p->sigSem);
+  }
+  return 1;
+}
+
+/* signals (48), the caller's own. 0: the semaphore its signal thread waits
+   on. 1: the signals it handles, and those it ignores (never SIGKILL and
+   SIGSTOP). 2: the next one that waits, its sender's pid in *a; 0: none */
+int _mynos_syscall_signals(uint32_t op, long a, long b) {
+  process_descriptor_t * p = processTable[currProcess];
+  int sig;
+  switch (op) {
+  case 0:
+    if (p->sigSem < 0) {
+      if ((p->sigSem = __OS_sem_allocateSemaphore(0)) < 0) return MYNOS_ERR_FULL;
+      __OS_sem_setOwner(p->sigSem, CURRPID);
+    }
+    return p->sigSem;
+  case 1:
+    p->sigHandled = (uint32_t)a & ~(1u | 1u << SIGKILL | 1u << SIGSTOP);
+    p->sigIgnored = (uint32_t)b & ~(1u | 1u << SIGKILL | 1u << SIGSTOP);
+    p->sigPending &= p->sigHandled;
+    return 0;
+  case 2:
+    for (sig = 1; sig < NSIGNALS && !(p->sigPending & (1u << sig)); sig++) ;
+    if (sig == NSIGNALS) return 0;
+    if (a && copy_to_user((void *)a, &p->sigFrom[sig], sizeof p->sigFrom[sig]) < 0)
+      return MYNOS_ERR_INVALID;
+    p->sigPending &= ~(1u << sig);
+    return sig;
+  }
+  return MYNOS_ERR_INVALID;
+}
+
+/* signal (46): a signal to a process, which handles it (above), or ignores
+   it, or has done what it does by default: SIGCHLD, SIGURG and SIGWINCH
+   nothing; SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU stop it, none of its
+   threads runs until SIGCONT; the others end it, each with its status.
+   kill's rules; only another process is stopped, not oneself. Which
+   processes to stop together (a program and those it started) is the
+   caller's business (libmynos). */
 int _mynos_syscall_signal(pid_t pid, int sig) {
   process_descriptor_t * p = proc(pid);
   process_descriptor_t * self = processTable[currProcess];
   if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
   if (PSLOT(pid) == 0 || pid == 1) return MYNOS_ERR_DENY;
   if (p->privileges & ~self->privileges) return MYNOS_ERR_DENY;
+  if (sig < 1 || sig >= NSIGNALS) return MYNOS_ERR_INVALID;
+  /* (stopped, it takes what is sent once it goes on) */
+  if (sig != SIGCONT && postSignal(p, sig, CURRPID)) return 0;
   switch (sig) {
-  case SIGSTOP: case SIGTSTP:
+  case SIGCHLD: case SIGURG: case SIGWINCH:
+    return 0;
+  case SIGSTOP: case SIGTSTP: case SIGTTIN: case SIGTTOU:
     if (p == self) return MYNOS_ERR_INVALID;
     if (p->stopped) return 0;
     p->stopped = sig;
@@ -286,14 +349,12 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
     tellParent(p);
     return 0;
   case SIGCONT:
-    if (!p->stopped) return 0;
-    p->stopped = 0;
-    arch_smp_kick();              /* its ready threads: a processor that idles */
+    if (p->stopped) {
+      p->stopped = 0;
+      arch_smp_kick();            /* its ready threads: a processor that idles */
+    }
+    postSignal(p, sig, CURRPID);
     return 0;
-  case SIGINT: case SIGTERM: case SIGKILL:
-    break;
-  default:
-    return MYNOS_ERR_INVALID;
   }
   printk("process ");
   print_int(pid);

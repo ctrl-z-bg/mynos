@@ -48,7 +48,9 @@
 static struct event {
   int used, nonblock, semaphore;
   uint64_t count;
-  enum { COUNTER, TIMER, EPOLL } kind;
+  enum { COUNTER, TIMER, EPOLL, SOURCE } kind;
+  const struct mynos_source * source;
+  void * of;
   int clock;                    /* a timer's: when it ends (ns; 0: not set), */
   int64_t end, every;           /* then how often (0: once); count: the ends
                                    not read yet are found from the time */
@@ -115,6 +117,16 @@ static ssize_t e_read(int fd, void * buf, size_t n)
   uint64_t v;
   int err = 0;
   if (n < sizeof v) { errno = EINVAL; return -1; }
+  if (events[fd - EVENT_FD_BASE].kind == SOURCE) {
+    const struct mynos_source * s = events[fd - EVENT_FD_BASE].source;
+    void * of = events[fd - EVENT_FD_BASE].of;
+    for (;;) {
+      unsigned int g = __mynos_event_ops->generation();
+      ssize_t r = s->read(of, buf, n);
+      if (r >= 0 || errno != EAGAIN || events[fd - EVENT_FD_BASE].nonblock) return r;
+      __mynos_event_ops->wait(g, -1);
+    }
+  }
   pthread_mutex_lock(&lock);
   while ((e = event_of(fd)) != NULL && (timer_look(e), e->count == 0) && !e->nonblock) {
     long ms = timer_ms(e);
@@ -171,6 +183,8 @@ static int e_close(int fd)
 {
   pthread_mutex_lock(&lock);
   events[fd - EVENT_FD_BASE].used = 0;
+  if (events[fd - EVENT_FD_BASE].kind == SOURCE)
+    events[fd - EVENT_FD_BASE].source->close(events[fd - EVENT_FD_BASE].of);
   if (events[fd - EVENT_FD_BASE].epoll) {
     free(events[fd - EVENT_FD_BASE].epoll->items);
     free(events[fd - EVENT_FD_BASE].epoll);
@@ -197,6 +211,8 @@ static short e_ready(int fd)
 {
   struct event * e;
   short ev;
+  if (events[fd - EVENT_FD_BASE].kind == SOURCE)
+    return events[fd - EVENT_FD_BASE].source->ready(events[fd - EVENT_FD_BASE].of);
   pthread_mutex_lock(&lock);
   if ((e = event_of(fd)) != NULL) timer_look(e);
   ev = e == NULL || e->kind == EPOLL ? POLLNVAL :
@@ -247,6 +263,8 @@ static const struct mynos_event_ops ops = {
   e_owns, e_read, e_write, e_close, e_fcntl, e_ready, e_generation, e_wait, e_due
 };
 
+static struct event * of_kind(int fd, int kind);
+
 static int new_event(int kind, unsigned int count, int nonblock, int semaphore, int clock,
                      struct epoll * ep)
 {
@@ -274,6 +292,34 @@ static int new_event(int kind, unsigned int count, int nonblock, int semaphore, 
   pthread_mutex_unlock(&lock);
   if (i == EVENT_FD_MAX) { errno = EMFILE; return -1; }
   return EVENT_FD_BASE + i;
+}
+
+int __mynos_source_fd(const struct mynos_source * s, void * of, int nonblock)
+{
+  int fd = new_event(SOURCE, 0, nonblock, 0, 0, NULL);
+  if (fd < 0) return -1;
+  events[fd - EVENT_FD_BASE].of = of;
+  events[fd - EVENT_FD_BASE].source = s;
+  return fd;
+}
+
+void * __mynos_source_of(int fd, const struct mynos_source * s)
+{
+  struct event * e;
+  void * of;
+  pthread_mutex_lock(&lock);
+  e = of_kind(fd, SOURCE);
+  of = e && e->source == s ? e->of : NULL;
+  pthread_mutex_unlock(&lock);
+  if (!of) errno = EINVAL;
+  return of;
+}
+
+void __mynos_events_moved(void)
+{
+  pthread_mutex_lock(&lock);
+  moved();
+  pthread_mutex_unlock(&lock);
 }
 
 int eventfd(unsigned int count, int flags)

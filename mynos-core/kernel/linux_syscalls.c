@@ -602,6 +602,7 @@ int _linux_syscall_fork() {
   kbzero(processTable[PSLOT(new_pid)]->childWaiting,
 	 sizeof processTable[PSLOT(new_pid)]->childWaiting);
   processTable[PSLOT(new_pid)]->stopped = 0;
+  initSignals(processTable[PSLOT(new_pid)]);  /* (its signal thread is not copied) */
   processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);

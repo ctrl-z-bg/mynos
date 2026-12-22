@@ -5127,3 +5127,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   on the three architectures; `tests/net/forksock.c` for the sockets (lane
   e). To do in phase 1: signals (mynos-uqn), `/dev/null` and the like,
   `freopen`, `statvfs`.
+- **2026-12-22** — Branch `posix`: signals, phase 1 (mynos-uqn,
+  `doc/decisions/signals.md`, "As implemented"): `sigaction` and `signal`,
+  masks, `kill` between programs, `sigwait`, `signalfd`, `alarm`,
+  `setitimer`, `timer_create`; handlers run in a thread of the program's
+  (libmynos's `signals.c`), the kernel tells it by a semaphore (native call
+  48). Ctrl-C is SIGINT: a program that handles it goes on, a second one
+  within a second ends it; a terminal window sends SIGWINCH. `tests/posix`:
+  137 checks, on tmpfs and a FAT disk, all passed on the three
+  architectures.

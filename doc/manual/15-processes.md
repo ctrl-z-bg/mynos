@@ -79,10 +79,12 @@ can end a driver). Only the process named ends; its children go on. A
 whole tree is ended by walking `Mynos.processes ()`, as a terminal
 window does when it closes (`gui/terminal.ml`).
 
-`mynos_signal(pid, sig)` (module `Jobs` in OCaml) does what a signal does
-to a program that does not handle it: `SIGINT`, `SIGTERM` and `SIGKILL`
-end it, each with its status; `SIGSTOP` stops it, none of its threads runs
-until `SIGCONT`. What is sent to a stopped process waits, and whoever
+`mynos_signal(pid, sig)` (module `Jobs` in OCaml) sends a signal. A program
+may handle it (`sigaction`, `Sys.signal`: D.8) or ignore it; one that does
+neither gets its default action: `SIGCHLD`, `SIGURG` and `SIGWINCH` do
+nothing, `SIGSTOP` and `SIGTSTP` stop it, none of its threads runs until
+`SIGCONT`, and the others end it, each with its status. `SIGKILL` and
+`SIGSTOP` are never handled. What is sent to a stopped process waits, and whoever
 waits for its answer waits too. `mynos_signalTree` (`Jobs.interrupt`,
 `Jobs.stop`, `Jobs.continue`) does it to a process and all it started: a
 shell's job. A parent learns that a child stopped with `waitpid`'s

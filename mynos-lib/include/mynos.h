@@ -47,6 +47,7 @@
 #define MYNOS_PROC_ALIVE 0x100
 #define MYNOS_PROC_BYTECODE 0x200   /* processes(): an OCaml program, on ocamlrun */
 #define MYNOS_PROC_STOPPED 0x400    /* stopped (mynos_signal) */
+#define MYNOS_PROC_SIGINT 0x800     /* handles SIGINT, or ignores it (signals.c) */
 
 // under this size (byte) the message is copied if not shared
 // (copied twice, to be honest)
@@ -174,9 +175,11 @@ int mynos_isSibling(int pid);
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
 int mynos_kill(int pid);
-/* what a signal does to a process that does not handle it (native 46):
-   SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
-   stop it until SIGCONT (18); kill's rules; 0 or an error */
+/* a signal, 1 to 31, to a process (native 46): it handles it, if it has a
+   handler (sigaction: signals.c), or ignores it; else what it does by
+   default: SIGCHLD, SIGURG, SIGWINCH nothing, SIGSTOP and SIGTSTP (19, 20)
+   stop it until SIGCONT (18), the others end it. SIGKILL and SIGSTOP are
+   never handled. kill's rules; 0 or an error */
 int mynos_signal(int pid, int sig);
 /* namespaces (native 47; mynos-ewyy.1, doc/decisions/filesystem.md): a
    process's namespace is a number, its parent's at spawn and fork, and
