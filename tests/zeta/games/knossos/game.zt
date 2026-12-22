@@ -3682,7 +3682,7 @@ proc pmap(h: u8) bank 0:
         djnz .cp
         ld a,({&duel_sword})    ; the sword's bones, not found yet: a sword (the owner's)
         or a
-        jp nz,.sw
+        jp nz,.ln               ; (found: on to the doors; .sw, the helmet after them, left the doors out: the owner's, 2026-12-22)
         ld a,({&sword_room})
         call .mk
         ; the doors: a line from a room's stone to the next's (east: two
