@@ -25,12 +25,41 @@
 #define PAGE 4096
 #define RUNS 5
 
-static double now(void)
+/* the processor's counter, its rate measured against the clock (which goes
+   by milliseconds) */
+static unsigned long long counter(void)
+{
+#if defined(__aarch64__)
+  unsigned long long v;
+  __asm__ volatile ("isb; mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+#else
+  unsigned int lo, hi;
+  __asm__ volatile ("lfence; rdtsc" : "=a"(lo), "=d"(hi));
+  return (unsigned long long)hi << 32 | lo;
+#endif
+}
+
+static double rate;                       /* counts in a microsecond */
+
+static double clock_us(void)
 {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
 }
+
+static void calibrate(void)
+{
+  double t0 = clock_us(), t;
+  unsigned long long c;
+  while ((t = clock_us()) == t0) ;
+  c = counter();
+  while (clock_us() - t < 200000) ;
+  rate = (counter() - c) / 200000.0;
+}
+
+static double now(void) { return counter() / rate; }
 
 static int by_value(const void * a, const void * b)
 {
@@ -131,6 +160,7 @@ static double together(const char * path, size_t size, int n, unsigned int * pag
 int main(int argc, char ** argv)
 {
   int a, i;
+  calibrate();
   printf("maps: fault, the kernel's: %.2f us\n", faults());
   for (a = 1; a < argc; a++) {
     struct stat st;
