@@ -16,7 +16,9 @@
     hda.txt    each HD Audio controller's codecs: their widgets and pins
                (mynos-gx3x.13: the sound's driver)
     log.txt    the kernel's and the services' messages, 30 s after boot,
-               then again every 10 s while the machine runs
+               then again every 10 s while the machine runs (its last
+               64 KB: the kernel's)
+    round.txt  hwround's lines ("round: ..."), all of them since boot
 
   Without /var/hwinfo it does nothing: write the folder on a stick to
   have its machine described. Run again: hwinfo DIR (a driver's
@@ -464,6 +466,44 @@ static void klog(void)
   if (ok) rename(from_path, to_path);
 }
 
+/* round.txt: the round's own lines ("round: ..."), every one since boot.
+   The kernel keeps its last 64 KB only, and athd's link lines every 10 s
+   filled them: the TravelMate's round 9 (2026-12-22) lost its speeds
+   from log.txt. Read every 10 s from where the last read stopped, they
+   are all there; a new boot writes it anew. */
+static void round_lines(void)
+{
+  static unsigned int from;
+  static int written;
+  static char buf[65536];
+  unsigned int total = (unsigned int)mynos_klog(0, NULL, 0);
+  unsigned int oldest = total > sizeof buf ? total - sizeof buf : 0;
+  FILE * f = NULL;
+  int n, lost = 0;
+  if (from < oldest) { from = oldest; lost = written; }
+  while ((n = mynos_klog(from, buf, sizeof buf)) > 0) {
+    int i = 0, end = n, last;
+    while (end > 0 && buf[end - 1] != '\n') end--;
+    if (end == 0) break;                        /* a line not ended yet */
+    for (last = 0; i < end; i++) {
+      if (buf[i] != '\n') continue;
+      if (i - last >= 7 && !memcmp(buf + last, "round: ", 7)) {
+        if (!f) {
+          char path[256];
+          snprintf(path, sizeof path, "%s/round.txt", dir);
+          if (!(f = fopen(path, written ? "a" : "w"))) return;
+          if (lost) fputs("round: (lines lost here: the kernel's log went round)\n", f);
+          written = 1;
+        }
+        fwrite(buf + last, 1, i + 1 - last, f);
+      }
+      last = i + 1;
+    }
+    from += end;
+  }
+  if (f) fclose(f);
+}
+
 int main(int argc, char ** argv)
 {
   struct stat st;
@@ -488,14 +528,17 @@ int main(int argc, char ** argv)
   acpi();
   disks();
   klog();                                       /* now, and */
+  round_lines();
   if (argc == 1) sleep(30);                     /* the boot's messages, all */
   klog();
+  round_lines();
   printf("hwinfo: done\n");
   /* then every 10 s while the machine runs: the last messages before a
      freeze on the disk (the Y11 froze, 12-15: its log stopped at 30 s) */
   while (argc == 1) {
     sleep(10);
     klog();
+    round_lines();
   }
   return 0;
 }

@@ -22,7 +22,8 @@
    - vncd, and sshd (nettools) for the keys the stick has (a way in).
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
-   writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
+   writes into /var/hwinfo/MACHINE/log.txt every 10 s (all of them
+   into round.txt: log.txt keeps the last 64 KB only), beside the
    drivers' own (igfx.txt): one stick, several machines, nothing to name
    by hand. At the end one question for the eyes (junk, flicker, a cut
    while things moved: Y or N), then the power button turns the machine
