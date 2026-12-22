@@ -553,7 +553,14 @@ message. The card is a virtio one if there is one (`vnet.c`, over
 offered, a transmit queue of 16, a shared PCI line), else a Raspberry
 Pi 4's or 400's GENET (`genet.c`: the UniMAC, its PHY by MDIO, a
 receive and a transmit ring of 256 frames, the board's MAC address from
-the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1**
+the firmware), else a PC's Realtek RTL8111/8168 (`rtl8168.c`: PCI
+`10ec:8168`, `8161`, `8136`, polled, a receive ring of 128 frames and a
+transmit ring of 64; the chip's version from its XID, the RTL8168E-VL's
+own settings as Linux's r8169 makes them; what one boot saw in
+`/var/hwinfo/<processor>/rtl8168.txt`), else an NE2000 (`ne2k.c`, port
+`0x300`, IRQ 9). On a PC with a Wi-Fi the RTL8168 is taken if its link
+comes in 4 s, else later when a cable is plugged in while the Wi-Fi is
+not connected. Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
 
 | Case | Request | Arguments | Reply | Safe |
@@ -573,7 +580,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
-| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
@@ -586,7 +593,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
   and `connect_tls` (its handshake included) after 20 s.
 - *An address first.* DHCP; after 5 s without an answer, QEMU's user
   network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3), but on a
-  Pi's GENET, a real network, DHCP goes on trying. Requests wait
+  Pi's GENET or a PC's RTL8168, a real network, DHCP goes on trying. Requests wait
   in the queue until there is an address.
 - *Sockets have owners*: at most 64 (32 TCP or TLS connections);
   another process's gets `not your
