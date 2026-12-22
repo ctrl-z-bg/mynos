@@ -1845,26 +1845,36 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # profile): its project read and written, /etc/secrets not there; and
     # fs/1 spoken to fatfs directly, past the mount table (fsdirect):
     # fatfs's own check refuses the same (Fsguard); unconfined, allowed
-    ck() { tools/type-keys.py "$tmp/mon-ipc" "$1"; sleep $((2 * slow)); }
-    ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt\n'
+    # (each command waited for, by a line of its own after it, and each
+    # approval typed once approvalsd says that it is asked: with fixed
+    # sleeps a loaded machine lost lines, x86-64's whole suite, 2026-12-22)
+    ipcsays() { i=0; while [ $i -lt $(($1 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqE "$2"; do sleep 1; i=$((i + 1)); done; }
+    ckn=0
+    ck() { ckn=$((ckn + 1)); tools/type-keys.py "$tmp/mon-ipc" "$1; echo ck-$ckn\\n"; ipcsays 30 "(^|[$] )ck-$ckn\$"; }
+    # N YES|NO DONE COMMAND: the command in the background, its request N
+    # answered, then DONE waited for
+    asked() {
+        tools/type-keys.py "$tmp/mon-ipc" "{ $4; } &\\n"
+        ipcsays 30 "approvalsd: $1: .* asks: "
+        tools/type-keys.py "$tmp/mon-ipc" "approve $1 $2\\n"
+        ipcsays 30 "(^|[$] )$3\$"; sleep $((2 * slow))
+    }
+    ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt'
     # a confined read of a secret asks a person (secretsd, mynos-ewyy.7):
     # yes, then no
-    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
-    ck 'approve 1 y\n'; sleep $((2 * slow))
-    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
-    ck 'approve 2 n\n'; sleep $((2 * slow))
+    asked 1 y sec-0 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
+    asked 2 n sec-1 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
     # a folder asked for from the fence, given on a yes (the guide
     # agent-fence.md, step 2)
-    ck '{ ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh; } &\n'
-    ck 'approve 3 y\n'; sleep $((3 * slow))
-    ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte\n'
-    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done\n'
+    asked 3 y 'fence-[0-9]+' 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh'
+    ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
@@ -1892,12 +1902,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh; } &\n'
-    sleep $((3 * slow)); tools/type-keys.py "$tmp/mon-ipc" 'approve 4 y\n'
-    i=0
-    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'fencenet-done'; do
-        sleep 1; i=$((i + 1))
-    done
+    asked 4 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -2239,7 +2244,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /home/user/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /etc/ipc/name}\\n"
         upto b 240 "^recording: /home/user/$1\\.trace"
-        tk b "trace measure /home/user/$1.trace\\n"; upto b 60 "^balance: .*|^between the machines: .*"
+        # (its end by a line of its own: an earlier bench's "balance:"
+        # was enough for upto, and the next command was typed into this one)
+        tk b "trace measure /home/user/$1.trace; echo measured-$1\\n"; upto b 60 "^measured-$1\$"
         sleep $((2 * slow))
     }
     bench d delegate; bench c contract; bench n model @/home/user/plan.txt
@@ -2257,14 +2264,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tk b "trace -m a -o /home/user/f.trace agentbench.byte board [read_file] /etc/ipc/name\\n"
     new_task 'agentd: task [0-9]+, for board #'; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/f\.trace'
-    tk b 'trace measure /home/user/f.trace\n'; upto b 60 '^balance: '; sleep $((2 * slow))
+    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; sleep $((2 * slow))
     # and while it runs a part delegated
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
     tk b "trace -m a -o /home/user/g.trace agentbench.byte -m here,a delegate [read_file] /etc/ipc/name\\n"
     new_task 'agentd: task [0-9]+, for b '; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/g\.trace'
-    tk b 'trace measure /home/user/g.trace\n'; upto b 60 '^balance: |^between the machines: '; sleep $((2 * slow))
+    tk b 'trace measure /home/user/g.trace; echo measured-g\n'; upto b 60 '^measured-g$'; sleep $((2 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/home/user/whotest.byte serve &\n'; sleep 2

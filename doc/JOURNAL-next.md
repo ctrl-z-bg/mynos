@@ -2800,3 +2800,26 @@ kernel's own `write`, which puts on the screen whatever number it is given.
 
 **Lesson.** The kernel's stand-ins of the first days answer more than they
 should; the library in front of them is where the numbers are known.
+
+## 2026-12-22 — A test's wait was over before it began
+
+**Symptom.** x86-64's whole suite, after phases 0 to 2 of `posix` came in:
+five checks failed (sec_ipc's `fence-0`, "Long names work." and the refusal
+of `home/user/proj/../../../etc/secrets/x`; sec_ipc_pair's two on the bench
+where A's agent falls). The two lanes run again passed all five.
+
+**Cause.** In sec_ipc_pair, `upto` looks for a line anywhere in the console's
+log. The benches waited for `trace measure`'s last lines ("balance:"), which
+the first bench had already left there: from the second on nothing was waited
+for but 2 s, and the next command was typed into the one still running. In
+the failed run the fifth bench never started, and the test waited 320 s for
+it. In sec_ipc the commands and the answers to approvals were typed after
+fixed sleeps: probably an answer came before its question (not proved: that
+console's log was not kept).
+
+**Fix.** `trace measure` is followed by a line of its own for each bench
+(`measured-d`...); in sec_ipc each command is waited for in the same way, and
+`approve N` is typed when approvalsd's log says that N is asked.
+
+**Lesson.** A wait for a pattern needs a pattern that cannot be there yet: a
+line used once, or a count taken before.

@@ -5153,3 +5153,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   16, a file's identity and version. The kernel's pager has four operations
   more. `tests/posix`: 154 checks, on tmpfs and a FAT disk, on the three
   architectures. The suites have not run on it yet.
+- **2026-12-22** — Whole suites on next with `posix`'s phases 0 to 2
+  (db9e47cb): i386 passes but for Ariadne's two rotations (mynos-iury);
+  x86-64 had five failures in sec_ipc and sec_ipc_pair, all passed when the
+  two lanes ran again: the tests' waits (JOURNAL-next), corrected, and the
+  lanes run once more.
