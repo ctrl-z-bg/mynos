@@ -35,3 +35,20 @@ small changes to CAMLBOY's files make room for it: `cpu.ml`/`cpu.mli`
 give the PC, SP, HALT and IME; `camlboy.ml` keeps the bus and the
 registers in its record; `camlboy_intf.ml` adds `registers`, `pc`,
 `peek`, `poke`.
+
+## The serial port and the link cable: MyNOS's (2026-12-22, mynos-wsnk)
+
+CAMLBOY's `serial_port.ml` kept SB and SC and nothing else: a transfer
+never ended, its interrupt never came. MyNOS's `serial_port.ml`/`.mli`
+do the DMG's transfer: SC 0x81 (the internal clock) takes eight bits at
+8192 Hz (1024 machine cycles), then SB holds the byte that came in
+(0xFF with no cable), SC's bit 7 clears and the serial interrupt is
+requested; SC 0x80 (the external clock) waits for the other Game Boy's
+clock, answered whenever it comes ([receive], called by the cable's
+thread: the shift register runs on the cable's clock whatever the CPU
+does). A cable is a [link]: [exchange] (our clock: our byte out, theirs
+back) and [set_receiver]. Small changes elsewhere: `camlboy.ml` creates
+the interrupt controller before the port, passes it, keeps the port in
+its record and runs it with the CPU's cycles; `camlboy_intf.ml` adds
+`set_link`. The cable itself is MyNOS's `packages/camlboy/gblink.ml`
+(over TCP, through netd).

@@ -544,12 +544,25 @@ let frame_entries : Display.present_entry list ref = ref []
 let entries_failed = ref false
 let present_ok = ref true
 let add_entry e = frame_entries := e :: !frame_entries
+(* called as a frame's entries are sent, under present_lock: what another
+   domain shows of the same layers (Ariadne's videos' pictures, mynos-b9xa.9)
+   follows their places and offsets from then on *)
+let entries_hook : (unit -> unit) ref = ref (fun () -> ())
 let forget_layer (l : Display.layer) =
   frame_entries := List.filter (fun (e : Display.present_entry) -> match e with
       | Show_layer (x, _, _, _, _) | Place_layer (x, _, _, _, _) -> x.Display.layer_id <> l.Display.layer_id) !frame_entries
+(* (a measure: each present's window show and entries, as sent) *)
+let entries_seen : ((int * (int * int * int * int) option) option -> Display.present_entry list -> unit) ref =
+  ref (fun _ _ -> ())
+(* (a measure: the last present's call, sent and returned, Mynos.uptime) *)
+let present_called = ref (0., 0.)
+(* (a measure: a present refused, why; then its entries sent one by one) *)
+let present_fell_back : (string -> unit) ref = ref (fun _ -> ())
 let flush_entries ?show (window : Display.window) =
+  !entries_hook ();
   let es = List.rev !frame_entries in
   frame_entries := [];
+  !entries_seen show es;
   let separately () =
     (match show with
      | Some (k, r) ->
@@ -562,15 +575,19 @@ let flush_entries ?show (window : Display.window) =
           | Show_layer (l, k, ox, oy, None) -> Display.layer_show l k ~ox ~oy ()
           | Place_layer (l, x, y, w, h) -> Display.layer_place l ~x ~y ~w ~h
         with Ipc.Remote_error _ | Mynos.Error _ -> entries_failed := true) es in
+  let t0 = Mynos.uptime () in
+  Fun.protect ~finally:(fun () -> present_called := (t0, Mynos.uptime ())) @@ fun () ->
   if es = [] then separately ()
   else if !present_ok then
     (try Display.present ?show window es with
      | (Ipc.Remote_error _ | Mynos.Error _) as e ->
+       !present_fell_back (Printexc.to_string e);
        separately ();
        (* (a displayd without request 47: one by one from now on; one
           that refused this present, an entry wrong against the layers as
-          they were, only this one: giving up presents for good made every
-          later frame wait for each entry, two scans and more, mynos-b9xa.9) *)
+          they were (it checks them all first), only this one: giving up
+          presents for good made every later frame wait for each entry,
+          two scans and more, mynos-b9xa.9) *)
        (match e with
         | Ipc.Remote_error (_, m) when m = "unknown request" -> present_ok := false
         | _ -> ()))
@@ -606,7 +623,7 @@ let rec present (window : Display.window) (g : Gfx.t) last =
             Gfx.blit g 0 y prev 0 y w n) changed;
         !present_hook window);
   List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
-  if !frame_entries <> [] then flush_entries window;
+  if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
   changed <> []
 
 (* the bands of 16 rows where [g] differs from [prev] (the same size), as

@@ -59,10 +59,25 @@ def sea_altar():
             if c == 'X': g[19 + k][8 + i] = '-'
     return [''.join(r) for r in g]
 
+# the crossed strokes drawn at the panel's size (the owner's, 2026-12-22:
+# doubled from 5 x 4 its halves never met, a cleft, not the tablet's X)
+PANEL_X = ["XX......XX",
+           ".XX....XX.",
+           "..XX..XX..",
+           "...XXXX...",
+           "...XXXX...",
+           "..XX..XX..",
+           ".XX....XX.",
+           "XX......XX"]
 def seal_panel(k):
     g = [['-'] * 16 for _ in range(12)]
     for y in range(1, 11):
         for x in range(1, 15): g[y][x] = 'X'
+    if k == 0:
+        for y, r in enumerate(PANEL_X):
+            for x, c in enumerate(r):
+                if c == 'X': g[2 + y][3 + x] = '-'
+        return [''.join(r) for r in g]
     for y, r in enumerate(SEALS[k]):
         for x, c in enumerate(r):
             if c == 'X':
@@ -129,10 +144,11 @@ HONEY16 = ["................", ".....YYYYYY.....", "....Y......Y....", ".....YYY
            "....YYYYYYYY....", "..YYYYYYYYYYYY..", ".YYYYYYYYYYYYYY.", ".YYYYYYYYYYYYYY.",
            "YYYYYYYYYYYYYYYY", "YYYYYYYYYYYYYYYY", "YYYYYYYYYYYYYYYY", ".YYYYYYYYYYYYYY.",
            ".YYYYYYYYYYYYYY.", "..YYYYYYYYYYYY..", "....YYYYYYYY....", "................"]
+# (its cup and handle bronze, the flame red: the owner's, 2026-12-22)
 TORCH16 = ["......R.........", ".....RR.........", ".....RRR..R.....", "....RRRR.RR.....",
            "...RRRRRRRR.....", "...RRRRRRRRR....", "....RRRRRRR.....", ".....RRRRR......",
-           "....RRRRRRR.....", ".....RRRRR......", "......RRR.......", "......RRR.......",
-           "......RRR.......", "......RRR.......", "......RRR.......", ".....RRRRR......"]
+           "....YYYYYYY.....", ".....YYYYY......", "......YYY.......", "......YYY.......",
+           "......YYY.......", "......YYY.......", "......YYY.......", ".....YYYYY......"]
 SWORD24 = ["...YY...", "...YY...", "..YYYY..", "..YYYY..", "..YYYY..", ".YYYYYY.",
            ".YYYYYY.", ".YYYYYY.", ".YYYYYY.", "..YYYY..", "..YYYY..", "..YYYY..",
            "..YYYY..", "..YYYY..", "Y..YY..Y", "YYYYYYYY", ".YYYYYY.", "...YY...",

@@ -98,15 +98,19 @@ let () =
      as the MSX's and the Spectrum's front end writes them *)
   let rec record_of = function "--record" :: f :: _ -> Some f | _ :: r -> record_of r | [] -> None in
   let record = record_of args in
+  (* --link-listen PORT, --link-connect HOST[:PORT] (mynos-wsnk): the link
+     cable, from the start (the Game Boy menu's too) *)
+  let rec opt_of k = function x :: v :: _ when x = k -> Some v | _ :: r -> opt_of k r | [] -> None in
+  let link_listen_arg = opt_of "--link-listen" args and link_connect_arg = opt_of "--link-connect" args in
   let rec others = function
-    | "--record" :: _ :: r -> others r
+    | ("--record" | "--link-listen" | "--link-connect") :: _ :: r -> others r
     | ("--headless" | "--lcd") :: r -> others r
     | a :: r -> a :: others r
     | [] -> [] in
   let rom = match others args with
     | r :: _ -> resolve r
     | [] ->
-      Printf.eprintf "usage: camlboy [--headless] [--lcd] [--record FILE] ROM.gb (or a game of the package's: %s)\n"
+      Printf.eprintf "usage: camlboy [--headless] [--lcd] [--record FILE] [--link-listen PORT | --link-connect HOST[:PORT]] ROM.gb (or a game of the package's: %s)\n"
         (String.concat ", " (games ()));
       exit 2 in
   let rom_bytes = match Read_rom_file.f rom with
@@ -116,6 +120,36 @@ let () =
   let module C = Camlboy.Make (val cartridge) in
   let gb = ref (C.create_with_rom ~rom_bytes ~print_serial_port:false) in
   let svc = Emu_service.start "camlboy" in
+  (* the link cable (Gblink, mynos-wsnk): plugged once its partner is
+     there (the waiting and the connecting in threads of their own: the
+     game runs on); its state in the status line *)
+  let link = ref None and link_note = ref "" in
+  let plug l what =
+    link := Some l; link_note := "link: " ^ what; C.set_link !gb (Some (Gblink.serial_link l)) in
+  let unplug () =
+    Option.iter Gblink.close !link; link := None; link_note := ""; C.set_link !gb None in
+  let link_listen port =
+    unplug ();
+    link_note := Printf.sprintf "link: waiting on port %d" port;
+    ignore (Thread.create (fun () ->
+        (try
+           let a = (Net.call (Net.connect ()) Net.Config).Net.address in
+           if !link = None then link_note := Printf.sprintf "link: waiting on %s:%d" a port
+         with _ -> ());
+        try let l, a = Gblink.listen ~port () in plug l ("to " ^ a)
+        with e -> link_note := "link: " ^ Printexc.to_string e) ()) in
+  let link_connect spec =
+    unplug ();
+    let host, port = match String.index_opt spec ':' with
+      | Some i -> String.sub spec 0 i, (try int_of_string (String.sub spec (i + 1) (String.length spec - i - 1)) with _ -> Gblink.port_default)
+      | None -> spec, Gblink.port_default in
+    link_note := "link: connecting to " ^ spec;
+    ignore (Thread.create (fun () ->
+        try plug (Gblink.connect ~port host) ("to " ^ spec)
+        with e -> link_note := "link: no partner at " ^ spec ^ " (" ^ Printexc.to_string e ^ ")") ()) in
+  Option.iter (fun p -> link_listen (try int_of_string p with _ -> Gblink.port_default)) link_listen_arg;
+  Option.iter link_connect link_connect_arg;
+  let asking = ref None in                  (* the partner's address being typed *)
   let name = Emu_service.name svc in
   let last_fb = ref None in                  (* the last frame, for screenshots *)
   let frame_no = ref 0 in
@@ -357,7 +391,9 @@ let () =
      on it, this one gone: its emulator is made for one cartridge's
      kind), and a reset *)
   let picking = ref false in
-  let reset_gb () = gb := C.create_with_rom ~rom_bytes ~print_serial_port:false; down := []; apply_buttons () in
+  let reset_gb () =
+    gb := C.create_with_rom ~rom_bytes ~print_serial_port:false; down := []; apply_buttons ();
+    Option.iter (fun l -> C.set_link !gb (Some (Gblink.serial_link l))) !link in
   let note = ref (match fit_note with Some w -> w, Mynos.uptime () +. 6. | None -> "", 0.) in
   let do_pause () =
     if !paused then paused := false else pause ();
@@ -375,7 +411,7 @@ let () =
        end;
        (* (a menu of the bar open: the keys are its; the settings open in
           the status line: theirs) *)
-       let bar_open = Gui.menu_bar_open 1 || !picking in
+       let bar_open = Gui.menu_bar_open 1 || !picking || !asking <> None in
        if not bar_open then
          List.iter (fun k ->
              match !vsel, k with
@@ -444,20 +480,39 @@ let () =
                   | Some r -> Retro_video.line video ~size_now:scale !r
                   | None when snd !note > now -> fst !note
                   | None ->
-                    Printf.sprintf "%s%.0f fps%s  %s  arrows X Z Enter Space; P, M, F4, Esc"
+                    Printf.sprintf "%s%.0f fps%s  %s  %s"
                       (if !paused then "paused  " else "") !fps
                       (if stream = None then "" else if !too_slow then ", no sound (slow)"
-                       else if !muted then ", sound off" else ", sound") name) 0xB0BEC5);
+                       else if !muted then ", sound off" else ", sound") name
+                      (if !link_note <> "" then !link_note else "arrows X Z Enter Space; P, M, F4, Esc")) 0xB0BEC5);
+       (* the partner's address, typed in the status line (Enter: connect;
+          Escape: not) *)
+       (match !asking with
+        | Some v ->
+          Gfx.fill ui.Gui.g 0 (bar + gb_h * scale) width 24 0x2B2F33;
+          ignore (Gfx.text ui.Gui.g 6 (bar + gb_h * scale + 4) "Partner (host or host:port):" 0xB0BEC5);
+          ui.Gui.field <- 9;
+          let v = Gui.text_field ui 9 220 (bar + gb_h * scale + 1) (width - 226) v in
+          if List.exists (fun k -> k = "\r" || k = "\n") ui.Gui.keys then begin
+            asking := None; ui.Gui.field <- -1; if String.trim v <> "" then link_connect (String.trim v) end
+          else if List.mem "\027" ui.Gui.keys then begin asking := None; ui.Gui.field <- -1 end
+          else asking := Some v
+        | None -> ());
        (* the bar, last: its menus over the rest *)
        (match Gui.menu_bar ui 1
                 [ "Game Boy",
                   [ (if !paused then "Resume      P" else "Pause       P");
-                    (if !muted then "Sound on    M" else "Sound off   M"); "-"; "Quit        Esc" ];
+                    (if !muted then "Sound on    M" else "Sound off   M"); "-";
+                    "Link cable: wait for a partner"; "Link cable: connect to...";
+                    "Link cable: unplug"; "-"; "Quit        Esc" ];
                   "Media", [ "Open cartridge..."; "-"; "Reset" ];
                   "Video", Retro_video.menu video ] with
         | Some (0, 0) -> do_pause ()
         | Some (0, 1) -> do_sound ()
-        | Some (0, 3) -> raise Gui.Quit
+        | Some (0, 3) -> link_listen Gblink.port_default
+        | Some (0, 4) -> asking := Some ""
+        | Some (0, 5) -> unplug (); note := ("link cable unplugged", now +. 4.)
+        | Some (0, 7) -> raise Gui.Quit
         | Some (1, 0) ->
           let dir = "/home/user/roms/gb" in
           (try if not (Sys.file_exists dir) then Sys.mkdir dir 0o755 with _ -> ());
