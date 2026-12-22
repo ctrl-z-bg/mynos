@@ -277,15 +277,17 @@ own, which is not kept.
   130
 ```
 
-MyNOS has no signals that a program can handle. `sh` tells the console
-which program it is waiting for; on Ctrl-C the console ends that program
-and all it started (a script and the program it runs, every command of a
+`sh` tells the console which program it is waiting for; on Ctrl-C the
+console interrupts that program and all it started, which ends them (a script and the program it runs, every command of a
 pipe), and drops what had been typed for it. What followed on the line
 (`trace -s 30; ls`) does not run. If the program had changed the screen
 (colours, a hidden cursor, a full screen of its own), `sh` puts it back.
 
-Ctrl-C **ends the OCaml toplevel as a whole**, with everything defined in
-it. The editors `edit` and `kilo` take Ctrl-C and Ctrl-Z as ordinary
+A program may do something else on Ctrl-C (it handles the signal, `SIGINT`:
+appendix D.8). **The OCaml toplevel** ends the phrase that is running, or
+the line being typed, says `Interrupted.` and stays, with everything
+defined in it. A second Ctrl-C within a second ends such a program all the
+same. The editors `edit` and `kilo` take Ctrl-C and Ctrl-Z as ordinary
 keys: they end with Ctrl-Q, and nothing is lost by a stray Ctrl-C.
 
 **Ctrl-Z** stops the program instead: it stays in memory as it is, and

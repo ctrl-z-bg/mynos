@@ -1086,7 +1086,11 @@ if [ -f system/ramdisk.dsk ]; then
     jk 'bg\n'; sleep $((2 * slow)); mark behind
     jk 'fg\n'; sleep $slow; jk '{ctrl-c}'; sleep $slow; jk 'echo st-$?\n'; mark ended
     jk 'ocaml\n'; upto_j 'Enter #help'; sleep $((2 * slow)); jk '{ctrl-z}'; mark top
-    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'; jk '#quit;;\n'; mark quit
+    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'
+    # Ctrl-C there: the phrase that runs ends, the toplevel stays (SIGINT,
+    # which it handles, mynos-uqn)
+    jk 'while true do () done;;\n'; sleep $((2 * slow)); jk '{ctrl-c}'; upto_j '^Interrupted'
+    jk '7 * 8;;\n'; upto_j 'int = 56'; jk '#quit;;\n'; mark quit
     jk 'echo /tmp/t > /tmp/s\n'; jk 'echo echo script-went-on >> /tmp/s\n'
     jk 'sh /tmp/s\n'; sleep $((3 * slow)); jk '{ctrl-z}'; mark script; sleep 1; mark script2
     jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-c}'; mark end
@@ -1106,6 +1110,7 @@ assert ticks(between("again", "behind")), "bg"
 assert "\nst-130\n" in between("behind", "ended"), "Ctrl-C's status"
 assert ticks(between("ended", "top")) == [], "Ctrl-C"
 assert "int = 42" in between("top", "quit"), "the toplevel, continued"
+assert "\nInterrupted." in between("top", "quit") and "int = 56" in between("top", "quit"), "Ctrl-C in the toplevel"
 assert ticks(between("quit", "script")) and ticks(between("script", "script2")) == [], "a script stopped"
 assert ticks(between("script2", "end")) and "\nscript-went-on" not in s, "a script ended"
 PY
@@ -1555,7 +1560,9 @@ PY
     # the Agents window (the menu's sixteenth item, mynos-hhmr.13): no
     # agentd in this session, it says so, its measures and buttons drawn
     click 20 10; sleep 1; click 40 369
-    waitpx 20 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57'; sleep 2
+    # (its button too: the lesson's System window, under it, has a title and
+    # a header at the same places, and was taken for it, mynos-otuj.2)
+    waitpx 30 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57 and px(850, 104) == 0x2D6CA2'; sleep 2
     mon "screendump $tmp/gui22.ppm"
     click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /home/user/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /home/user\n'; sleep 3
@@ -3026,6 +3033,9 @@ s7_misc() {
     # the time from the network (timed): the clock set a day ahead by the
     # host's NTP server, its forged answers not taken; at boot on AArch64 (a
     # Pi has no clock), elsewhere now, as asked
+    # (init starts it late: on AArch64, all the lanes at once, sh was asked
+    # before it was there)
+    waitfor "init: started timed.byte" 60; sleep 1
     shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)

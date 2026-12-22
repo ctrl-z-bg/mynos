@@ -51,9 +51,9 @@ Things to know:
   move, Backspace and Delete, and Up and Down for the phrases typed
   before, kept in `/home/user/.history` across restarts.
 - **To leave**, type `#quit;;` or press Ctrl-D: you are back in `sh`.
-- **Ctrl-C ends the whole toplevel**, not only the phrase that is
-  running, and what you defined is lost; `sh`'s prompt comes back
-  (6.10).
+- **Ctrl-C ends the phrase that is running**, or the line being typed:
+  `Interrupted.`, and what you defined is still there. Twice within a
+  second, it ends the toplevel; `sh`'s prompt comes back (6.10).
 - **A script**: `#use "/tmp/a.ml";;` runs the phrases of a file, and
   `ocaml < FILE` runs a file of phrases from `sh` (7.7).
 
