@@ -1741,7 +1741,8 @@ static void * listener(void * arg) {
    3165), 1; an Atheros AR9003 (athd's, mynos-u03m: the AR9485 and the
    others ath9k's pci.c lists), 2; an Atheros AR5212-family PCI Express
    one (ath5kd's, mynos-4gob: the AR5007EG, 168c:001c, and the AR2417), 3;
-   its frames over IPC as wifid's on a Pi */
+   a Ralink RT5390 or RT3290 (rt2860d's, mynos-9a4o: the ASUS X501U's),
+   4; its frames over IPC as wifid's on a Pi */
 static int pc_wifi_card(void) {
 #if defined(__x86_64__) || defined(__i386__)
   int bus, dev, fn;
@@ -1754,6 +1755,9 @@ static int pc_wifi_card(void) {
         if ((id & 0xFFFF) == 0x168C && ((id >> 16) == 0x0030 || (id >> 16) == 0x0032 || (id >> 16) == 0x0033 ||
                                         (id >> 16) == 0x0034 || (id >> 16) == 0x0036 || (id >> 16) == 0x0037)) return 2;
         if ((id & 0xFFFF) == 0x168C && ((id >> 16) == 0x001c || (id >> 16) == 0x001d)) return 3;
+        if ((id & 0xFFFF) == 0x1814 && ((id >> 16) == 0x5390 || (id >> 16) == 0x5392 || (id >> 16) == 0x539a ||
+                                        (id >> 16) == 0x539b || (id >> 16) == 0x539f || (id >> 16) == 0x5360 ||
+                                        (id >> 16) == 0x5362 || (id >> 16) == 0x3290)) return 4;
         if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;
       }
 #endif
@@ -1785,9 +1789,11 @@ int main(void) {
     mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
   } else if (registered && wifi_init(mac, 90, card_wake) == 0) {
-    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's, athd's or ath5kd's) */
-    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:%02x:%02x:%02x\n", pc_wifi == 3 ? "ath5kd" : pc_wifi == 2 ? "athd" : pc_wifi ? "iwmd" : "wifid",
-              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's, athd's, ath5kd's or rt2860d's) */
+    /* (the address by its maker's part only: the drivers' logging rule,
+       a hardware round's log goes onto the stick) */
+    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:xx:xx:xx\n", pc_wifi == 4 ? "rt2860d" : pc_wifi == 3 ? "ath5kd" : pc_wifi == 2 ? "athd" : pc_wifi ? "iwmd" : "wifid",
+              mac[0], mac[1], mac[2]);
   } else if (ne2k_init(NE2K_IOBASE, mac) < 0) {
     /* a USB Ethernet adapter (ucdcd, its frames over IPC as wifid's: a
        PC without a card of its own, mynos-gx3x.3): if there is USB (usbd
