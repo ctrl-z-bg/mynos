@@ -5050,6 +5050,13 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
          kept if the same; not one animated, its kept style that of a time) *)
       let soft = !hard_depth = 0 && (root_kind = 1 || (root_kind = 0 && !dirty_depth > 0)) in
       let shown = ref false in
+      (* (a change's target, its style found changed: below it, as below an
+         own root, an element whose style comes out the same keeps its
+         subtree's; those the change's rules may match there are targets
+         themselves. YouTube's: a class put on an element, each result's
+         renderer targeted, a changed one's ~25 elements below all made
+         again) *)
+      let target_changed = ref false in
       let is_dirty = root_kind = 2 || (root_kind = 1 && not soft) in
       (* a targeted subtree: its elements of the rules' subjects' keys *)
       let above = match !active with (_, a) :: _ -> a | [] -> [] in
@@ -5121,7 +5128,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                      then fresh_for := Some (n, fresh);
                      (* (shown or hidden now: its subtree's animations to
                         start or end, all of it made again) *)
-                     if soft && (old.display = None_) <> (fresh.display = None_) then shown := true;
+                     if (old.display = None_) <> (fresh.display = None_) then shown := true;
+                     if r && not soft && is_target && not (Hashtbl.mem recheck n.id) then target_changed := true;
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
                        let ra = Obj.repr old and rb = Obj.repr fresh in
@@ -5144,7 +5152,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         end
         else if is_dirty then begin
           incr dirty_depth;
-          let hard = not soft || !shown in if hard then incr hard_depth; (1, hard)
+          let hard = not (soft || (!target_changed && not remake)) || !shown in if hard then incr hard_depth; (1, hard)
         end
         else (0, false) in
       marks := mark :: !marks;
