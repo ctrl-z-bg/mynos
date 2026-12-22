@@ -19,7 +19,7 @@
      window and layer) at each stage;
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one;
-   - vncd, and sshd when the stick has authorized_keys (a way in).
+   - vncd, and sshd (nettools) for the keys the stick has (a way in).
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
@@ -439,22 +439,30 @@ let athd_each () =
   end
 
 (* a way in for the stick master (the owner's wish, round 6): vncd, and
-   sshd (package nettools) when the stick has /etc/secrets/ssh/
-   authorized_keys; the address logged *)
+   sshd (package nettools), which lets in the keys of the stick's
+   /etc/secrets/ssh/authorized_keys (secretsd shows them to nettools, not
+   to the round: none there, sshd says so and does not start); the
+   address logged *)
 let remote () =
   ignore (sh_spawn "vncd");
-  if not (exists "/etc/secrets/ssh/authorized_keys") then log "ssh: no authorized_keys: no sshd"
-  else if not (network ()) then log "ssh: no network: no sshd"
+  if not (network ()) then log "ssh: no network: no sshd"
   else begin
     if not (exists "/usr/local/bin/sshd") then begin
       log "ssh: pkg install nettools";
       if sh_run_for 180. "pkg install nettools" = -2 then log "ssh: pkg install nettools: not in 3 minutes, ended"
     end;
     if exists "/usr/local/bin/sshd" then begin
-      ignore (sh_run_for 20. "service on sshd");
-      ignore (sh_run_for 20. "service start sshd");
+      let out = "/tmp/round-sshd.txt" in
+      ignore (sh_run_for 20. ("service on sshd > " ^ out ^ " 2>&1"));
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      (try Sys.remove out with Sys_error _ -> ());
       let addr = try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "?" in
-      log "ssh: sshd and vncd started, at %s" addr
+      log "ssh: service on sshd, at %s: %s" addr (String.concat " / " (String.split_on_char '\n' said));
+      Mynos.sleep 3.;
+      ignore (sh_run_for 20. ("service log sshd > " ^ out ^ " 2>&1"));
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      (try Sys.remove out with Sys_error _ -> ());
+      log "ssh: sshd's log: %s" (String.concat " / " (String.split_on_char '\n' said))
     end else log "ssh: no sshd (nettools not installed)"
   end
 
