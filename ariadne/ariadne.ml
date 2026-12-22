@@ -3829,12 +3829,23 @@ let promise_note = ref ""
 (* ARIADNE_FRAME_TIMES: each frame that had the wheel, its time to the
    screen, logged with how the page's box was drawn (mynos-b9xa.6) *)
 let frame_way = ref "window"
+(* (the band's code: when it began and ended, its videos' part's time, Mynos.uptime: a frame's split) *)
+let band_marks = [| 0.; 0.; 0.; 0. |]
 let () =
   if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None then
     let n = ref 0 in
     Gui.frame_hook := Some (fun wheeled t0 t1 ->
         incr n;
-        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way !n);
+        let split = if band_marks.(1) >= t0 && band_marks.(1) <= t1 then
+            Printf.sprintf "; to the band %.1f, the band %.1f (videos %.1f), then to shown %.1f ms"
+              ((band_marks.(0) -. t0) *. 1000.) ((band_marks.(1) -. band_marks.(0)) *. 1000.)
+              (band_marks.(2) *. 1000.) ((t1 -. band_marks.(1)) *. 1000.)
+            ^ (if band_marks.(3) >= band_marks.(1) && band_marks.(3) <= t1 then
+                 Printf.sprintf " (entries sent at %.1f, answered %.1f later; the call %.1f ms, back %.1f before the frame's end)"
+                   ((band_marks.(3) -. band_marks.(1)) *. 1000.) ((t1 -. band_marks.(3)) *. 1000.)
+                   ((snd !Gui.present_called -. fst !Gui.present_called) *. 1000.) ((t1 -. snd !Gui.present_called) *. 1000.)
+               else "") else "" in
+        if wheeled then Mynos.log (Printf.sprintf "ariadne: wheel frame %.1f ms (%s%s) frames %d\n" ((t1 -. t0) *. 1000.) !frame_way split !n);
         frame_way := "window")
 let () =
   if Sys.getenv_opt "ARIADNE_PROMISE_CHECK" <> None then
@@ -3907,17 +3918,12 @@ let rec has_window_items (items : Layout.item array) =
       | Image { src; _ } -> String.starts_with ~prefix:"video:" src
       | Group { items; _ } -> has_window_items items
       | _ -> false) items
-let band_checked : (Layout.page * bool) option ref = ref None
-let band_paintable (p : Layout.page) =
-  match !band_checked with
-  | Some (q, ok) when q == p -> ok
-  | _ ->
-    let ok = not (has_window_items p.Layout.items) in
-    band_checked := Some (p, ok); ok
 (* the elements of a layer of their own (mynos-b9xa.4: will-change), the
    page's own items: tagged groups (Layout.Group.layer) at its top level
    that nothing painted after them overlaps (a layer lies over the band:
    what the page paints over the element would go under it), by index *)
+(* (a group only moved: a translation) *)
+let moved_only (m : float array) = m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1.
 let layered_of : (Layout.page * int array) option ref = ref None
 let layered (bp : Layout.page) =
   match !layered_of with
@@ -3935,6 +3941,61 @@ let layered (bp : Layout.page) =
         | Layout.Group { layer; _ } -> layer <> Layout.no_layer && not (Array.mem i bp.Layout.pins.pitems) && not (late_over i)
         | _ -> false) (List.init n Fun.id)) in
     layered_of := Some (bp, a); a
+(* a page's videos for the band (mynos-b9xa.9): each (its id, its box in
+   the page), those it paints straight (at the top level, or in groups
+   only moved); None if one is not (through a transform, in a fixed or
+   sticky box, a layer's element: the window draws them) *)
+let band_videos_of : (Layout.page * (int * (int * int * int * int)) list option) option ref = ref None
+let band_videos (bp : Layout.page) =
+  match !band_videos_of with
+  | Some (q, v) when q == bp -> v
+  | _ ->
+    let exception No in
+    let acc = ref [] in
+    let vid src = let rest = String.sub src 6 (String.length src - 6) in
+      int_of_string_opt (match String.index_opt rest '\n' with Some i -> String.sub rest 0 i | None -> rest) in
+    let rec walk ~ok dx dy (it : Layout.item) = match it with
+      | Image { x; y; w; h; src; _ } when String.starts_with ~prefix:"video:" src ->
+        (match ok, vid src with
+         | true, Some id when w > 0 && h > 0 -> acc := (id, (x + dx, y + dy, w, h)) :: !acc
+         | true, Some _ -> ()
+         | _ -> raise No)
+      | Group { m; items; sticky; _ } ->
+        let ok = ok && sticky = None && moved_only m in
+        let dx = dx + int_of_float (Float.round m.(4)) and dy = dy + int_of_float (Float.round m.(5)) in
+        Array.iter (walk ~ok dx dy) items
+      | _ -> () in
+    let lay = layered bp in
+    let v = match Array.iteri (fun i it ->
+        walk ~ok:(not (Array.mem i bp.Layout.pins.pitems || Array.mem i lay)) 0 0 it) bp.Layout.items with
+      | () -> Some (List.rev !acc)
+      | exception No -> None in
+    band_videos_of := Some (bp, v); v
+(* the display controller shows videos itself (a Pi 5's video layers,
+   mynos-lm9z.11.4: under the window's pixels, which the band would
+   cover): a page with videos left to the window, as before. A displayd
+   that does not say (older than its backend request, mynos-e704) may have
+   them: the same *)
+let hw_video_layers = lazy (
+  Sys.getenv_opt "ARIADNE_VIDEO_LAYER" <> Some "0"
+  && (match Display.backend () with
+      | (_, can, _) -> List.mem "video layers" can
+      | exception _ -> true))
+(* ARIADNE_BAND_VIDEOS=0: a page with videos left to the window, as
+   before (A/B) *)
+let band_videos_wanted = Sys.getenv_opt "ARIADNE_BAND_VIDEOS" <> Some "0"
+(* (a page whose videos' layers displayd refused: left to the window) *)
+let bvideos_refused : Layout.page option ref = ref None
+let band_checked : (Layout.page * bool) option ref = ref None
+let band_paintable (p : Layout.page) =
+  match !band_checked with
+  | Some (q, ok) when q == p -> ok
+  | _ ->
+    let bp = Option.value p.Layout.base ~default:p in
+    let ok = not (has_window_items p.Layout.items)
+             || (video_domain && band_videos_wanted && band_videos bp <> None && not (Lazy.force hw_video_layers)
+                 && (match !bvideos_refused with Some q -> q != bp | None -> true)) in
+    band_checked := Some (p, ok); ok
 (* the band's items: the page's but its fixed boxes and sticky ones (their
    layers' instead) *)
 let band_items_of : (Layout.page * Layout.item array) option ref = ref None
@@ -4013,7 +4074,6 @@ let pinned_units (bp : Layout.page) (sp : Layout.page) =
    other one taken whole; the layers' elements (b9xa.4) left out *)
 type late = { lx0 : int array; ly0 : int array; lx1 : int array; ly1 : int array; lmax : int array }
 let pins_late_of : (Layout.page * (int, late) Hashtbl.t * (int, late) Hashtbl.t) option ref = ref None
-let moved_only (m : float array) = m.(0) = 1. && m.(1) = 0. && m.(2) = 0. && m.(3) = 1.
 let pins_late (bp : Layout.page) =
   match !pins_late_of with
   | Some (q, f, s) when q == bp -> (f, s)
@@ -4150,11 +4210,55 @@ let alpha_from (bk : Gfx.t) (wh : Gfx.t) (t : Gfx.t) w h =
       Bigarray.Array1.unsafe_set tp (y * ts + x) px
     done
   done
+(* ---- the band's videos (mynos-b9xa.9): each video of a page in the band
+   a layer of its own over it (under the fixed and sticky boxes' layers,
+   made after them), its whole box: the page painted there with the box
+   black (bv_lb) and white (bv_lwh), the video domain composing each
+   picture into the layer's one buffer and showing it, as it does in the
+   window's pixels; a scroll the layer moved and its offset changed (the
+   part in view), nothing painted. bv_part: the part shown as the window's
+   loop last set it (the buffer's x, y, w, h; 0 wide: hidden); bv_cur: as
+   displayd has it, the frame's entries sent (Gui.entries_hook), which the
+   domain's shows use. Made, dropped, composed under Gui.present_lock ---- *)
+type bvideo = { bv_id : int; bv_layer : Display.layer; bv_ring : Gfx.t; bv_box : int * int * int * int;
+                bv_lb : Gfx.t; bv_lwh : Gfx.t; mutable bv_seq : int;
+                mutable bv_part : int * int * int * int; mutable bv_cur : int * int * int * int;
+                mutable bv_shown : bool }
+let bvideos : bvideo list Atomic.t = Atomic.make []
+(* every video in the band's rows in a layer of its own, the domain showing
+   its pictures: the window neither ticks for them nor draws again (it
+   ticked every 20 ms, 50 frames a second for nothing, 0.7 points of a
+   Pi 400 while a video played at rest) *)
+let bvd_covering = ref false
+let bvideos_drop () =
+  bvd_covering := false;
+  match Atomic.get bvideos with
+  | [] -> ()
+  | old -> Mutex.protect Gui.present_lock (fun () ->
+      Atomic.set bvideos [];
+      List.iter (fun v -> Wlayer.drop v.bv_layer) old)
+let () = Gui.entries_hook := (fun () -> band_marks.(3) <- Mynos.uptime (); List.iter (fun v -> v.bv_cur <- v.bv_part) (Atomic.get bvideos))
+(* ARIADNE_ENTRIES: each present's window show and layer entries, and each
+   layer_show of the video domain, on stderr with the time (ms) and the
+   thread: what displayd is sent (a measure, mynos-b9xa.9) *)
+let entries_trace = Sys.getenv_opt "ARIADNE_ENTRIES" <> None
+let () = if Sys.getenv_opt "ARIADNE_FRAME_TIMES" <> None || entries_trace then
+    Gui.present_fell_back := (fun why -> Mynos.log (Printf.sprintf "ariadne: a present refused (%s): its entries one by one\n" why))
+let rect_s = function Some (x, y, w, h) -> Printf.sprintf "%d,%d %dx%d" x y w h | None -> "none"
+let () =
+  if entries_trace then
+    Gui.entries_seen := (fun show es ->
+        Printf.eprintf "entries %.1f: show %s%s\n%!" (Mynos.uptime () *. 1000.)
+          (match show with Some (k, r) -> Printf.sprintf "buffer %d rect %s" k (rect_s r) | None -> "none")
+          (String.concat "" (List.map (fun (e : Display.present_entry) -> match e with
+               | Show_layer (l, k, ox, oy, ch) -> Printf.sprintf "; Show_layer %d k %d off %d,%d changed %s" l.Display.layer_id k ox oy (rect_s ch)
+               | Place_layer (l, x, y, w, h) -> Printf.sprintf "; Place_layer %d %d,%d %dx%d" l.Display.layer_id x y w h) es)))
 let band_hide () =
+  bvideos_drop ();
   match !band with
   | Some b when b.bshown -> b.bshown <- false; ignore (Wlayer.place b.bl ~x:0 ~y:0 ~w:0 ~h:0); pins_hide ()
   | _ -> ()
-let band_drop () = pins_drop (); Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
+let band_drop () = pins_drop (); bvideos_drop (); Option.iter (fun b -> Wlayer.drop b.bl) !band; band := None
 (* the window's top of the page when the band's frames' lives last ran;
    None after a frame painted otherwise (the band's frames then all drawn
    again) *)
@@ -4204,6 +4308,53 @@ let compose_layer (win : Display.window) l =
     l.seq <- seq;
     Some (l.lx, l.ly, l.lw, l.lh)
   end else None
+(* a band's video (mynos-b9xa.9): the picture mediad shows now composed
+   into its layer's buffer, all of its box (the page's paintings start at
+   its top left; a scroll then shows another part, nothing composed),
+   shown with the part in view as the window's loop last sent it; under
+   Gui.present_lock *)
+(* ARIADNE_VD_TIMES: the video domain's pictures timed, the window's
+   and the band's: waiting for the lock, composing, showing; logged every
+   100 (a measure, mynos-b9xa.9) *)
+let vd_times = Sys.getenv_opt "ARIADNE_VD_TIMES" <> None
+let vd_acc = Array.make 4 0.   (* (wait, compose, show, pictures) *)
+let vd_note what f =
+  if not vd_times then f ()
+  else begin
+    let t = Unix.gettimeofday () in
+    let r = f () in
+    let i = match what with `Wait -> 0 | `Compose -> 1 | `Show -> 2 in
+    vd_acc.(i) <- vd_acc.(i) +. (Unix.gettimeofday () -. t); r
+  end
+let vd_count way =
+  if vd_times then begin
+    vd_acc.(3) <- vd_acc.(3) +. 1.;
+    if vd_acc.(3) >= 100. then begin
+      Mynos.log (Printf.sprintf "ariadne: video domain (%s), 100 pictures: lock waited %.0f ms, composing %.0f ms, showing %.0f ms\n"
+                   way (vd_acc.(0) *. 1000.) (vd_acc.(1) *. 1000.) (vd_acc.(2) *. 1000.));
+      Array.fill vd_acc 0 4 0.
+    end
+  end
+let compose_bvideo v =
+  let seq, slot = Media_element.shown v.bv_ring in
+  let (px, py, pw, _) = v.bv_cur in
+  if pw > 0 && seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+    let (_, _, bw, bh) = v.bv_box in
+    vd_note `Compose (fun () ->
+        video_compose v.bv_layer.Display.layer_buffers.(0) 0 0 v.bv_lb v.bv_lwh v.bv_ring 0
+          (Media.vring_rows bw + slot * bh) bw bh);
+    vd_count "band";
+    v.bv_seq <- seq;
+    Atomic.incr video_shown_by_domain;
+    (* (all of it told: displayd writes back what changed, the parts out
+       of view too, which a scroll shows next) *)
+    if entries_trace then
+      Printf.eprintf "domain %.1f: layer_show %d k 0 off %d,%d changed 0,0 %dx%d\n%!" (Mynos.uptime () *. 1000.)
+        v.bv_layer.Display.layer_id px py bw bh;
+    vd_note `Show (fun () ->
+        try Display.layer_show v.bv_layer 0 ~ox:px ~oy:py ~x:0 ~y:0 ~w:bw ~h:bh ()
+        with Ipc.Remote_error _ | Mynos.Error _ -> ())
+  end
 (* every video the last painting drew has its layers: the domain shows
    their pictures, a new one paints nothing in the window's loop *)
 let vd_covering = ref false
@@ -4222,13 +4373,26 @@ let start_video_domain () =
                (* (into what displayd shows: the window's pixels, or the
                   buffer of its own shown now, told under the lock, which
                   the frames' show takes too: mynos-b9xa.2) *)
-               Mutex.protect Gui.present_lock (fun () ->
+               vd_note `Wait (fun () -> Mutex.lock Gui.present_lock);
+               Fun.protect ~finally:(fun () -> Mutex.unlock Gui.present_lock) (fun () ->
                    List.iter (fun (x, y, w, h) ->
                        Atomic.incr video_shown_by_domain;
-                       try Gui.present_damage win ~x ~y ~w ~h with Ipc.Remote_error _ | Mynos.Error _ -> ())
-                     (List.filter_map (compose_layer win) fresh))
+                       vd_count "window";
+                       vd_note `Show (fun () ->
+                           try Gui.present_damage win ~x ~y ~w ~h with Ipc.Remote_error _ | Mynos.Error _ -> ()))
+                     (List.filter_map (fun l -> vd_note `Compose (fun () -> compose_layer win l)) fresh))
              end
            | None -> ());
+          (* (the band's videos: in their layers) *)
+          let fresh = List.filter (fun v -> let (_, _, pw, _) = v.bv_cur in
+                                    pw > 0 && fst (Media_element.shown v.bv_ring) <> v.bv_seq) (Atomic.get bvideos) in
+          if fresh <> [] then begin
+            vd_note `Wait (fun () -> Mutex.lock Gui.present_lock);
+            Fun.protect ~finally:(fun () -> Mutex.unlock Gui.present_lock) (fun () ->
+                (* (those still the band's: one dropped meanwhile is gone) *)
+                let now = Atomic.get bvideos in
+                List.iter (fun v -> if List.memq v now then compose_bvideo v) fresh)
+          end;
           Mynos.sleep 0.004;
           loop () in
         try loop () with e -> Mynos.log (Printf.sprintf "ariadne: the video domain stopped: %s\n" (Printexc.to_string e))))
@@ -5492,7 +5656,7 @@ let window first =
       (* (with the lock: a layout behind restyles, refresh) *)
       if locked then anim_tick st.shown ~left:(unzoom z st.hscroll) ~top:(unzoom z !offset) ~view_h:(unzoom z box_h);
       (* (a video playing: its pictures drawn as mediad shows them) *)
-      Gui.set_tick (if Media_element.videos_playing () && not !vd_covering then Some 0.02
+      Gui.set_tick (if Media_element.videos_playing () && not !vd_covering && not !bvd_covering then Some 0.02
                     else if animating st.shown then Some (show_pace ())
                     else match Style.next_turn st.shown.doc with
                       | Some t -> Some (Float.max 0.004 (t -. !Style.clock ()))
@@ -7151,7 +7315,7 @@ let window first =
                     :: Obj.repr (focus_key st.focus) :: frames in
           (* (the videos' pictures apart: a new one alone, only their boxes
              painted again, over the page kept) *)
-          let key = Obj.repr (if !vd_covering then 0 else Media_element.video_seq ()) :: key in
+          let key = Obj.repr (if !vd_covering || !bvd_covering then 0 else Media_element.video_seq ()) :: key in
           (* (a focused field's caret and text: in the key (focus_key), its box
              painted again when they change (controls_damage). It was a whole
              painting at each frame while a field had the focus: Gmail's
@@ -7223,6 +7387,7 @@ let window first =
             if !band <> None then (band_drop (); band_refused := Some (iw, ih); page_painted := None; last_clean := false)
           end;
           let band_frame () =
+            band_marks.(0) <- Mynos.uptime (); band_marks.(2) <- 0.;
             let win = ui.Gui.window in
             let rows = min (3 * ih) (Wlayer.max_rows iw - 1) in
             let b = match !band with
@@ -7269,9 +7434,10 @@ let window first =
               let ph = bp.Layout.height in
               let fits base = py >= base && (py + ih <= base + b.bbh || base + b.bbh >= ph) in
               let new_base () = max 0 (min (py - (b.bbh - ih) / 2) (max 0 (ph - b.bbh))) in
-              (* (the keys alike but for the page (1), the scroll (2) and, damage
-                 telling what they changed, the tree's version (12) and the
-                 focused control (14)) *)
+              (* (the keys alike but for the videos' pictures (0: their
+                 layers show them, mynos-b9xa.9), the page (1), the scroll
+                 (2) and, damage telling what they changed, the tree's
+                 version (12) and the focused control (14)) *)
               (* (the frames' parts of the key apart: their damage below) *)
               let alike skip a c =
                 let rec go i a c = match a, c with
@@ -7339,10 +7505,10 @@ let window first =
                     Hashtbl.fold (fun id (x0, y0, x1, y1, _, _, _, _, _, _, _) acc ->
                         if Hashtbl.mem frames_prepared id then acc else at t0 (x0, y0, x1, y1) :: acc) before changed
                 end in
-              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == bp | None -> false) && alike [ 1; 2 ] b.bkey key
+              let unchanged = b.bvalid.(b.bk) && (match b.bpage with Some p -> p == bp | None -> false) && alike [ 0; 1; 2 ] b.bkey key
                               && fdamage = [] in
               let damage = match b.bpage with
-                | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 1; 2; 12; 14 ] b.bkey key ->
+                | Some old when b.bvalid.(b.bk) && fits b.bbase && alike [ 0; 1; 2; 12; 14 ] b.bkey key ->
                   (match band_damage old bp,
                          controls_damage ~refocused:(List.nth b.bkey 14 != List.nth key 14) ~focus:st.focus ~doc:l.doc page.items with
                    | Some r, Some c ->
@@ -7356,6 +7522,18 @@ let window first =
                      if area <= b.bbw * b.bbh / 4 then Some rs else None
                    | _ -> None)
                 | _ -> None in
+              (* (a box of the page the band paints anew now: its video's
+                 layer painted anew too, mynos-b9xa.9) *)
+              let stale_box =
+                if unchanged && fits b.bbase then (fun _ -> false)
+                else match damage with
+                  | Some rs ->
+                    let base = b.bbase in
+                    (fun (x, y, w, h) -> List.exists (fun (rx, ry, rw, rh) ->
+                         rx < x + ox + w && x + ox < rx + rw && ry < y - base + h && y - base < ry + rh) rs)
+                  | None ->
+                    if (match b.bpage with Some p -> p == bp | None -> false) && alike [ 0; 1; 2 ] b.bkey key && fdamage = []
+                    then (fun _ -> false) else (fun _ -> true) in
               let shown = ref true in
               if unchanged && fits b.bbase then begin
                 (* a scroll alone: the offset *)
@@ -7391,6 +7569,99 @@ let window first =
                 controls_kept := !controls_drawn; focus_kept := st.focus;
                 paint_time := !paint_time +. (now () -. tp0)
               end;
+              (* the page's videos (mynos-b9xa.9): each in the band's rows
+                 a layer over it, made (the page painted in its box black,
+                 white, and as it is) when new or when the band painted
+                 over it, placed at its part in view; the domain shows
+                 their pictures. Refused: the page left to the window *)
+              videos_drawn := []; video_rects := [];
+              let tv0 = Mynos.uptime () in
+              (match band_videos bp with
+               | None | Some [] -> bvideos_drop ()
+               | Some vs ->
+                 if Atomic.get vlayers <> [] then (Atomic.set vlayers []; Gui.present_whole ());
+                 let old = Atomic.get bvideos in
+                 let made = ref [] and failed = ref false in
+                 let vs = List.filter (fun (_, (_, y, _, h)) -> y + h > b.bbase && y < b.bbase + b.bbh) vs in
+                 let next = List.filter_map (fun (vid, ((bx, by, bw, bh) as box)) ->
+                     match Option.bind (Dom_api.video_res vid) (fun res -> Media_element.video_ring res ~w:bw ~h:bh) with
+                     | None -> None    (* (no pictures yet: the band shows what it painted) *)
+                     | Some ring ->
+                       match List.find_opt (fun v -> v.bv_id = vid && v.bv_ring == ring && v.bv_box = box) old with
+                       | Some v when not (stale_box box) -> Some v
+                       | _ when !failed || bh > Wlayer.max_rows bw -> failed := true; None
+                       | _ ->
+                         match Wlayer.make ~count:1 win ~x:0 ~y:0 ~w:0 ~h:0 ~bw ~bh with
+                         | Some vl when Array.length vl.Display.layer_buffers = 1 ->
+                           let surf fill =
+                             let sf = Gfx.create bw bh in
+                             video_fill := fill;
+                             frame_mode := `Draw;
+                             Fun.protect ~finally:(fun () -> video_fill := None; frame_mode := `All) (fun () ->
+                                 Gfx.without_clip (fun () -> Gfx.with_clip 0 0 bw bh (fun () ->
+                                     Gfx.fill sf 0 0 bw bh page.background;
+                                     paint_items ~target:sf ~items:(band_items bp) l bp ~ox:(-bx) ~oy:(-by) ~vy0:0 ~vy1:bh ~depth:0)));
+                             sf in
+                           let lb = surf (Some 0x000000) and lwh = surf (Some 0xFFFFFF) and own = surf None in
+                           Gfx.without_clip (fun () -> Gfx.blit own 0 0 vl.Display.layer_buffers.(0) 0 0 bw bh);
+                           let v = { bv_id = vid; bv_layer = vl; bv_ring = ring; bv_box = box; bv_lb = lb; bv_lwh = lwh;
+                                     bv_seq = -1; bv_part = (0, 0, 0, 0); bv_cur = (0, 0, 0, 0); bv_shown = false } in
+                           made := v :: !made;
+                           Some v
+                         | Some vl -> Wlayer.drop vl; failed := true; None
+                         | None -> failed := true; None) vs in
+                 videos_drawn := []; video_rects := [];
+                 if !failed then begin
+                   if debug then trace "band: a video's layer refused: the page left to the window";
+                   List.iter (fun v -> Wlayer.drop v.bv_layer) !made;
+                   bvideos_drop ();
+                   bvideos_refused := Some bp; band_checked := None;
+                   shown := false
+                 end else begin
+                   bvd_covering := next <> [] && List.length next = List.length vs;
+                   let dropped = List.filter (fun v -> not (List.memq v next)) old in
+                   if dropped <> [] || !made <> [] then
+                     Mutex.protect Gui.present_lock (fun () ->
+                         Atomic.set bvideos next;
+                         List.iter (fun v -> Wlayer.drop v.bv_layer) dropped);
+                   (* (the fixed and sticky boxes' layers made again, over them) *)
+                   if !made <> [] then pins_drop ();
+                   List.iter (fun v ->
+                       let (bx, by, bw, bh) = v.bv_box in
+                       let sx = bx + ox and sy = by - py in
+                       let ax = max 0 sx and ay = max 0 sy and cx = min iw (sx + bw) and cy = min ih (sy + bh) in
+                       let part = if cx > ax && cy > ay then (ax - sx, ay - sy, cx - ax, cy - ay) else (0, 0, 0, 0) in
+                       let (_, _, pw, _) = part and (_, _, w0, _) = v.bv_part in
+                       if not (pw = 0 && w0 = 0) && (part <> v.bv_part || not v.bv_shown) then begin
+                         let (px, py', pw, ph) = part and (ox0, oy0, _, _) = v.bv_part in
+                         (* (displayd checks each entry in turn: its rectangle
+                            from its offset within its buffer. A new offset:
+                            hidden, shown from it, then placed, in the same
+                            present; else a part growing upwards, placed
+                            before its offset changed, ran past the buffer and
+                            was refused, which left the band) *)
+                         let moved = pw > 0 && (not v.bv_shown || (px, py') <> (ox0, oy0)) in
+                         let (_, _, w0, h0) = v.bv_part in
+                         let show () =
+                           (* (the first: all of it told, written back) *)
+                           if v.bv_shown then ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ())
+                           else (ignore (Wlayer.show v.bv_layer 0 ~ox:px ~oy:py' ~x:0 ~y:0 ~w:bw ~h:bh ()); v.bv_shown <- true) in
+                         let place () = ignore (Wlayer.place v.bv_layer ~x:(box_x + 1 + ax) ~y:(box_y + 1 + ay) ~w:pw ~h:ph) in
+                         let fits ox oy w h = ox + w <= bw && oy + h <= bh in
+                         if not moved then place ()
+                         else if fits ox0 oy0 pw ph then (place (); show ())       (* (placed from the old offset, then moved) *)
+                         else if fits px py' w0 h0 then (show (); place ())        (* (moved with the old size, then placed) *)
+                         else begin
+                           ignore (Wlayer.place v.bv_layer ~x:0 ~y:0 ~w:0 ~h:0); show (); place ()
+                         end;
+                         v.bv_part <- (if pw > 0 then part else (ox0, oy0, 0, 0))
+                       end) next;
+                   if debug && (!made <> [] || dropped <> []) then
+                     trace "band: %d videos' layers (%d made)%s" (List.length next) (List.length !made)
+                       (String.concat "" (List.map (fun v -> let (x, y, w, h) = v.bv_box in Printf.sprintf " [#%d %d,%d %dx%d]" v.bv_id x y w h) next));
+                   if next <> [] then start_video_domain ()
+                 end);
+              band_marks.(2) <- Mynos.uptime () -. tv0;
               (* the fixed and sticky boxes: layers of their own pixels
                  (alpha), over the band; painted again only when the page
                  changes or their clip does, moved as sticky ones move;
@@ -7523,7 +7794,7 @@ let window first =
                   (if unchanged && fits b.bbase then "the offset" else match damage with
                     | Some [] -> "nothing" | Some rs -> Printf.sprintf "%d rectangles" (List.length rs) | None -> "whole")
                   (List.length pins) !shown;
-              b.boy <- py; b.bshown <- true;
+              b.boy <- py; b.bshown <- true; band_marks.(1) <- Mynos.uptime ();
               (* (the box in the window under the layer: left as it is, and
                  promised so to Gui, which compares none of it; its kept
                  painting no longer the page's) *)
