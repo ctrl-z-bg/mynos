@@ -1523,6 +1523,24 @@ static void rgb_simd(const struct vpicture * pic, unsigned int * out, int w, int
 }
 #endif
 
+/* the converter rgb_rows uses, named (mediad's end line: which one a
+   round's machine ran, the N510's 2026-12-22) */
+const char * vcodec_converter(void)
+{
+#if CONV_SSE2
+  int fast, avx2, ssse3;
+  if (!(has_sse2() && simd_cap() > 0)) return "C";
+  fast = simd_cap() == 3 || (simd_cap() == 9 && !has_avx2());
+  avx2 = !fast && simd_cap() > 2 && has_avx2();
+  ssse3 = !avx2 && simd_cap() > 1 && has_ssse3();
+  return avx2 ? "AVX2" : fast ? (ssse3 ? "SSSE3, 16-bit" : "SSE2, 16-bit") : ssse3 ? "SSSE3" : "SSE2";
+#elif CONV_NEON
+  return "NEON";
+#else
+  return "C";
+#endif
+}
+
 /* the rows j0 to j1 (excluded) of the picture converted to w x h */
 static void rgb_rows(const struct vpicture * pic, unsigned int * out, int w, int h, int pitch, int j0, int j1)
 {

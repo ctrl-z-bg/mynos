@@ -53,6 +53,9 @@ type rzx_rec = {
   rins : Buffer.t;
 }
 
+(* the joystick a game controller is (set_joystick) *)
+type joystick = [ `None | `Kempston | `Cursor | `Sinclair1 | `Sinclair2 ]
+
 type t = {
   mem : Bytes.t;
   z : Z80.t;
@@ -71,6 +74,7 @@ type t = {
   kq : Keyboard.t;                      (* emu/1's, from [keys_queue] *)
   kp : Keyboard.t;                      (* a game controller's keys (set_pad) *)
   mutable kempston : int;               (* its Kempston bits: right 1, left 2, down 4, up 8, fire 16 *)
+  mutable joy : joystick;               (* the joystick a controller is (set_joystick) *)
   keys_queue : (Keyboard.key list * int) Queue.t;
   mutable key_now : (Keyboard.key list * int) option;   (* held, frames left *)
   mutable key_gap : int;                (* frames let go after a group *)
@@ -202,7 +206,7 @@ let make_bus t_ref alias mem =
     else if t.snet_on && port land 0xFF = 0x3B && port land 0xFC00 = 0 then
       (match Spectranet.port_in t.snet ~border:t.last_fe ~p7ffd:(if t.m128 then t.port_7ffd else 0) port with
        | Some v -> v | None -> 0xFF)
-    else if port land 0xFF = 0x1F then t.kempston
+    else if port land 0xFF = 0x1F && t.joy = `Kempston then t.kempston
     else if t.if1_on && (port land 0xFF = 0xE7 || port land 0xFF = 0xEF || port land 0xFF = 0xF7) then
       (match t.if1, port land 0xFF with
        | Some i, 0xE7 -> If1.data_in i
@@ -267,7 +271,7 @@ let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ 
   let snet_bus = { direct with Z80.read = (fun a -> Spectranet.read snet mem a) } in
   let t = { mem; z = Z80.create direct; direct; plain = direct; snet_bus; watch_f = None; snet;
             snet_fw = fst spectranet; snet_keep = snd spectranet; snet_on = false; last_fe = 0; ula = Ula.create ~m128 (); beeper = Beeper.create ~clock:(if m128 then 3546900 else 3500000) ();
-            kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; keys_queue = Queue.create ();
+            kb = Keyboard.create (); kq = Keyboard.create (); kp = Keyboard.create (); kempston = 0; joy = `Kempston; keys_queue = Queue.create ();
             key_now = None; key_gap = 0; ft = 0; int_taken = false; frame = 0; ear_out = 0;
             tape = None; instant = true; if1 = Option.map If1.create if1; if1_on = false;
             divide = Divide.create ""; divide_fw = divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
@@ -314,7 +318,21 @@ let debug_output t = let s = Buffer.contents t.dbg in Buffer.clear t.dbg; s
 
 (* ---- keys: emu/1's, a group at a time, by frames ---- *)
 
-let press t key down = Keyboard.set t.kb key down
+(* the NMI button (mynos-pzxg): the Spectranet's, in with its NMI (its
+   menu) once till its RETN; without it, the Z80's NMI (the 48K ROM's
+   handler at 0x0066) *)
+let nmi t =
+  let s = t.snet in
+  if t.snet_on && s.Spectranet.enabled then begin
+    if not s.Spectranet.nmi_ff then begin
+      s.Spectranet.nmi_ff <- true;
+      if not s.Spectranet.paged then begin s.Spectranet.paged <- true; s.Spectranet.via_io <- false; low t; snet_rebus t end;
+      t.ft <- t.ft + Z80.nmi t.z
+    end
+  end else t.ft <- t.ft + Z80.nmi t.z
+
+let press t key down =
+  if key = Keyboard.Nmi then (if down then nmi t) else Keyboard.set t.kb key down
 
 let queue_keys t groups = List.iter (fun g -> Queue.push g t.keys_queue) groups
 
@@ -337,7 +355,7 @@ let keys_frame t =
     if t.key_gap > 0 then t.key_gap <- t.key_gap - 1
     else if not (Queue.is_empty t.keys_queue) then begin
       let keys, n = Queue.pop t.keys_queue in
-      List.iter (fun k -> Keyboard.set t.kq k true) keys;
+      List.iter (fun k -> if k = Keyboard.Nmi then nmi t else Keyboard.set t.kq k true) keys;
       t.key_now <- Some (keys, n)
     end
 
@@ -941,14 +959,29 @@ let set_kempston t v = t.kempston <- v land 0x1F
 (* a game controller: as a Kempston joystick (port 0x1F), and as the keys
    of a cursor joystick and Zeta's games (5 left, 6 down, 7 up, 8 right, 0
    fire; M the second button) *)
+(* the joystick a game controller is (the owner's, 2026-12-22: some games
+   are at odds with one or another): none; a Kempston interface (port
+   0x1F: answered only then); the cursor keys (Protek, AGF: 5 6 7 8, 0
+   fire); the Interface 2's (Sinclair) first (6 left, 7 right, 8 down, 9
+   up, 0 fire) or second (1 left, 2 right, 3 down, 4 up, 5 fire). Its
+   second button M, but with none. *)
+let joystick_kinds : joystick list = [ `None; `Kempston; `Cursor; `Sinclair1; `Sinclair2 ]
+let joystick_name = function
+  | `None -> "Joystick: none" | `Kempston -> "Joystick: Kempston" | `Cursor -> "Joystick: cursor keys (Protek, AGF)"
+  | `Sinclair1 -> "Joystick: Sinclair 1 (Interface 2: 6-0)" | `Sinclair2 -> "Joystick: Sinclair 2 (Interface 2: 1-5)"
+let joysticks t = List.map (fun k -> joystick_name k, k = t.joy) joystick_kinds
+let set_joystick t k = Keyboard.clear t.kp; t.kempston <- 0; t.joy <- k
+
 let set_pad t ~dirs ~fire ~fire2 =
   let up = dirs land 1 <> 0 and down = dirs land 2 <> 0 and left = dirs land 4 <> 0
   and right = dirs land 8 <> 0 in
-  t.kempston <- (if right then 1 else 0) lor (if left then 2 else 0) lor (if down then 4 else 0)
-                lor (if up then 8 else 0) lor (if fire then 16 else 0);
-  Keyboard.set t.kp (Keyboard.Digit 7) up;
-  Keyboard.set t.kp (Keyboard.Digit 6) down;
-  Keyboard.set t.kp (Keyboard.Digit 5) left;
-  Keyboard.set t.kp (Keyboard.Digit 8) right;
-  Keyboard.set t.kp (Keyboard.Digit 0) fire;
-  Keyboard.set t.kp (Keyboard.Letter 'M') fire2
+  let keys l = List.iter (fun (k, on) -> Keyboard.set t.kp (Keyboard.Digit k) on) l in
+  (match t.joy with
+   | `None -> ()
+   | `Kempston ->
+     t.kempston <- (if right then 1 else 0) lor (if left then 2 else 0) lor (if down then 4 else 0)
+                   lor (if up then 8 else 0) lor (if fire then 16 else 0)
+   | `Cursor -> keys [ 5, left; 6, down; 7, up; 8, right; 0, fire ]
+   | `Sinclair1 -> keys [ 6, left; 7, right; 8, down; 9, up; 0, fire ]
+   | `Sinclair2 -> keys [ 1, left; 2, right; 3, down; 4, up; 5, fire ]);
+  if t.joy <> `None then Keyboard.set t.kp (Keyboard.Letter 'M') fire2

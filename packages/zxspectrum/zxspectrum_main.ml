@@ -16,7 +16,7 @@
    and it, Ctrl and a letter: SYMBOL SHIFT and it; the punctuation the
    Spectrum has (the double quote, the colon, the comma, the signs...)
    as SYMBOL SHIFT and its key; Backspace: DELETE (CAPS SHIFT and 0); the arrows:
-   CAPS SHIFT and 5-8. F2 the poke screen (GAME.pok beside the game: its
+   CAPS SHIFT and 5-8. F5 the NMI button (the Spectranet's menu). F2 the poke screen (GAME.pok beside the game: its
    cheats on and off), Page Up pauses, Page Down turns the sound on and
    off, Escape quits (P and M are the Spectrum's). *)
 
@@ -45,6 +45,7 @@ let keys_of s =
   | "\127" | "\b" -> cs (Digit 0)
   | "\027[D" -> cs (Digit 5) | "\027[B" -> cs (Digit 6)
   | "\027[A" -> cs (Digit 7) | "\027[C" -> cs (Digit 8)
+  | "\027[15~" -> Some [ Nmi ]                (* F5: the NMI button (the Spectranet's menu) *)
   | _ when String.length s = 1 ->
     let c = s.[0] in
     if c >= 'a' && c <= 'z' then Some [ Letter (Char.uppercase_ascii c) ]
@@ -101,8 +102,16 @@ module Machine (P : sig val m128 : bool end) = struct
       Out_channel.with_open_bin tmp (fun oc -> output_string oc s);
       Sys.rename tmp snet_file in
     let t = Spectrum.create ?if1 ~divide ~spectranet:(snet_read, snet_keep) ~rom:(String.concat "" roms) () in
-    (* --spectranet: the card attached from the start *)
+    (* --spectranet: the card attached from the start; --joystick KIND *)
     if Array.mem "--spectranet" Sys.argv then Spectrum.set_spectranet t true;
+    (let rec joy = function
+       | "--joystick" :: k :: _ ->
+         (match List.assoc_opt k [ "none", `None; "kempston", `Kempston; "cursor", `Cursor; "protek", `Cursor;
+                                   "sinclair", `Sinclair1; "sinclair1", `Sinclair1; "sinclair2", `Sinclair2 ] with
+          | Some j -> Spectrum.set_joystick t j
+          | None -> prerr_endline "zxspectrum: --joystick none, kempston, cursor, sinclair1 or sinclair2")
+       | _ :: r -> joy r | [] -> () in
+     joy (Array.to_list Sys.argv));
     t
 
   let machine _ = if P.m128 then "ZX Spectrum 128K" else "ZX Spectrum 48K"
@@ -153,6 +162,8 @@ module Machine (P : sig val m128 : bool end) = struct
   let tape = Spectrum.tape_control
   let tape_status = Spectrum.tape_status
   let set_instant = Spectrum.set_instant
+  let options = Spectrum.joysticks
+  let set_option t n = Spectrum.set_joystick t (List.nth Spectrum.joystick_kinds n)
   let interfaces = Spectrum.interfaces
   let set_interface = Spectrum.set_interface
   let interface_notice = Spectrum.interface_notice
@@ -171,7 +182,12 @@ module F128 = Emu_frontend.Make (Machine (struct let m128 = true end))
 (* zxspectrum and zx128 are scripts of one line that run this program
    (pkg's COMMANDS): their path comes first *)
 let () =
-  match List.filter (( <> ) "--spectranet") (List.tl (Array.to_list Sys.argv)) with
+  let rec plain = function
+    | "--spectranet" :: r -> plain r
+    | "--joystick" :: _ :: r -> plain r
+    | a :: r -> a :: plain r
+    | [] -> [] in
+  match plain (List.tl (Array.to_list Sys.argv)) with
   | script :: rest when String.contains script '/' && Filename.basename script = "zx128" -> F128.main ~args:rest ()
   | script :: rest when String.contains script '/' && Filename.basename script = "zxspectrum" ->
     (match rest with "--128" :: r -> F128.main ~args:r () | _ -> F48.main ~args:rest ())
