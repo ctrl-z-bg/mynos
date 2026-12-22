@@ -198,8 +198,9 @@ static bool step(USBHostDevice *s, Request *q)
     wire_put_string(&w, (char *)q->buf + q->done, q->in ? 0 : n);
     wire_put_int(&w, n);
     /* (usbd serves nobody else meanwhile: a device that may have nothing
-       to say, an adapter, is asked for a moment at a time) */
-    wire_put_int(&w, q->storage || !q->in ? 5000 : 10);
+       to say, an adapter, is asked for a moment at a time: its reads must
+       hold up neither what the guest sends nor MyNOS's other devices) */
+    wire_put_int(&w, q->storage || !q->in ? 5000 : 1);
     m = call(s, &w, &r, NULL, 0, why, sizeof(why));
     if (!m) {
         if (q->in && !q->storage && strstr(why, "timed out")) {
@@ -247,10 +248,11 @@ static void *worker(void *opaque)
         qemu_mutex_unlock(&s->lock);
         before = q->done;
         done = step(s, q);
-        if (!done && q->done == before) {
-            g_usleep(2000);     /* (usbd's other callers' turn) */
-        }
         qemu_mutex_lock(&s->lock);
+        if (!done && q->done == before && QTAILQ_EMPTY(&s->todo) && !s->quit) {
+            /* usbd's other callers' turn, unless the guest sends something */
+            qemu_cond_timedwait(&s->cond, &s->lock, 3);
+        }
         s->now = NULL;
         if (done) {
             QTAILQ_INSERT_TAIL(&s->finished, q, next);
