@@ -358,50 +358,63 @@ static ssize_t console_read(int port, void * buf, size_t count)
 static struct termios tio;
 static int tio_ready = 0;
 
+void __mynos_console_termios(struct termios * t)
+{
+  memset(t, 0, sizeof *t);
+  t->c_iflag = ICRNL;
+  t->c_oflag = OPOST | ONLCR;
+  t->c_cflag = CS8 | CREAD;
+  t->c_lflag = ICANON | ECHO | ECHOE | ISIG | IEXTEN;
+  t->c_cc[VMIN] = 1;
+  t->c_cc[VTIME] = 0;
+  t->c_cc[VEOF] = 4;
+  t->c_cc[VERASE] = 127;
+  t->c_cc[VINTR] = 3;
+}
+
 static void tio_init(void)
 {
   if (tio_ready) return;
   tio_ready = 1;
-  memset(&tio, 0, sizeof(tio));
-  tio.c_iflag = ICRNL;
-  tio.c_oflag = OPOST | ONLCR;
-  tio.c_cflag = CS8 | CREAD;
-  tio.c_lflag = ICANON | ECHO | ECHOE | ISIG | IEXTEN;
-  tio.c_cc[VMIN] = 1;
-  tio.c_cc[VTIME] = 0;
-  tio.c_cc[VEOF] = 4;
-  tio.c_cc[VERASE] = 127;
-  tio.c_cc[VINTR] = 3;
+  __mynos_console_termios(&tio);
 }
 
 /* key releases asked for (mynos_consoleKeyReleases), scan codes
    (mynos_consoleKeyScancodes): raw mode only */
 static int key_releases = 0, key_scancodes = 0;
 
-/* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
-   character, and for raw reads VMIN and VTIME; -1 without a console */
-/* output as written (termios without OPOST or ONLCR): CONSOLE_RAWOUT */
-static int raw_output = 0;
+/* set a console's mode: line editing and echo, Ctrl-C an interrupt or a
+   character, for raw reads VMIN and VTIME, and output as written (termios
+   without OPOST or ONLCR: Emacs, curses); -1 without a console. keys: ours,
+   with the keys asked for above */
+static int port_mode(int port, const struct termios * t, int keys)
+{
+  wire_writer w;
+  int canon = (t->c_lflag & ICANON) != 0;
+  console_start(&w, CONSOLE_MODE);
+  wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (t->c_lflag & ECHO ? CONSOLE_ECHO : 0)
+               | (t->c_lflag & ISIG ? 0 : CONSOLE_NOSIG)
+               | (!canon && keys && key_releases ? CONSOLE_RELEASES : 0)
+               | (!canon && keys && key_scancodes ? CONSOLE_SCANCODES : 0)
+               | (!(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR) ? CONSOLE_RAWOUT : 0));
+  wire_put_int(&w, t->c_cc[VMIN]);
+  wire_put_int(&w, t->c_cc[VTIME]);
+  return console_simple(port, &w);
+}
 
 static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
 {
-  wire_writer w;
+  struct termios t;
   if (service_port(console_name(), &console_cache) < 0) return -1;
-  console_start(&w, CONSOLE_MODE);
-  wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
-               | (isig ? 0 : CONSOLE_NOSIG)
-               | (!canon && key_releases ? CONSOLE_RELEASES : 0)
-               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0)
-               | (raw_output ? CONSOLE_RAWOUT : 0));
-  wire_put_int(&w, vmin);
-  wire_put_int(&w, vtime);
-  if (console_simple(console_cache.port, &w) < 0) return -1;
   tio_init();
-  if (canon) tio.c_lflag |= ICANON; else tio.c_lflag &= ~ICANON;
-  if (echo) tio.c_lflag |= ECHO; else tio.c_lflag &= ~ECHO;
-  if (isig) tio.c_lflag |= ISIG; else tio.c_lflag &= ~ISIG;
-  tio.c_cc[VMIN] = vmin;
-  tio.c_cc[VTIME] = vtime;
+  t = tio;
+  if (canon) t.c_lflag |= ICANON; else t.c_lflag &= ~ICANON;
+  if (echo) t.c_lflag |= ECHO; else t.c_lflag &= ~ECHO;
+  if (isig) t.c_lflag |= ISIG; else t.c_lflag &= ~ISIG;
+  t.c_cc[VMIN] = vmin;
+  t.c_cc[VTIME] = vtime;
+  if (port_mode(console_cache.port, &t, 1) < 0) return -1;
+  tio = t;
   return 0;
 }
 
@@ -448,8 +461,58 @@ int mynos_consoleForeground(int pid)
   return console_simple(console_cache.port, &w);
 }
 
+/* a terminal request to the console at port, whose settings are *t; -1 with
+   ENOTTY: not one of those answered here */
+static int port_ioctl(int port, struct termios * t, int req, void * arg, int keys)
+{
+  switch (req) {
+  case TCGETS:
+    memcpy(arg, t, sizeof *t);
+    return 0;
+  case TCSETS: case TCSETSW: case TCSETSF:
+    if (port_mode(port, arg, keys) < 0) { errno = EIO; return -1; }
+    *t = *(const struct termios *)arg;
+    return 0;
+  case TIOCGWINSZ: {
+    /* the console's size: a terminal window's changes */
+    struct winsize * w = arg;
+    wire_writer ww;
+    wire_reader rr;
+    mynos_msg_t * msg;
+    memset(w, 0, sizeof(*w));
+    w->ws_row = CONSOLE_ROWS;
+    w->ws_col = CONSOLE_COLS;
+    console_start(&ww, CONSOLE_SIZE);
+    if (console_request(port, &ww, &rr, &msg) == 0) {
+      int c = wire_get_int(&rr), rw = wire_get_int(&rr);
+      if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
+      mynos_freeMsg(&msg);
+    }
+    return 0;
+  }
+  }
+  errno = ENOTTY;
+  return -1;
+}
+
+int __mynos_console_ioctl(int port, struct termios * t, int req, void * arg)
+{
+  return port_ioctl(port, t, req, arg, 0);
+}
+
+void __mynos_console_is(const char * name, const struct termios * t)
+{
+  setenv("MYNOS_CONSOLE", name, 1);
+  console_cache.port = -2;
+  tio_init();
+  tio = *t;
+}
+
+ssize_t __mynos_console_read(int port, void * buf, size_t n) { return console_read(port, buf, n); }
+ssize_t __mynos_console_write(int port, const void * buf, size_t n) { return console_write(port, buf, n); }
+
 /* ioctl: the terminal requests on fds 0-2 (tcgetattr, tcsetattr, the
-   window size), the rest to the kernel */
+   window size) and on a pseudo-terminal, the rest to the kernel */
 #define IOCTL_REQ int             /* as musl declares ioctl */
 
 static int std_of(int of);
@@ -471,48 +534,17 @@ int ioctl(int fd, IOCTL_REQ req, ...)
                                                      : fl & ~O_NONBLOCK);
     }
   }
+  if (EVENT(fd)) return __mynos_event_ops->ioctl(fd, req, arg);
   if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {   /* redirected to a file */
     errno = ENOTTY;
     return -1;
   }
   if (fd >= 0 && fd <= 2 && service_port(console_name(), &console_cache) >= 0) {
-    switch (req) {
-    case TCGETS:
-      tio_init();
-      memcpy(arg, &tio, sizeof(tio));
-      return 0;
-    case TCSETS: case TCSETSW: case TCSETSF: {
-      const struct termios * t = arg;
-      /* a program that writes LF as a move down only (Emacs, curses): the
-         terminal told (CONSOLE_RAWOUT), as a tty's ONLCR would be off */
-      raw_output = !(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR);
-      if (console_mode((t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0,
-		       (t->c_lflag & ISIG) != 0, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
-	errno = EIO;
-	return -1;
-      }
-      tio_init();
-      tio = *t;
-      return 0;
-    }
-    case TIOCGWINSZ: {
-      /* the console's size: a terminal window's changes */
-      struct winsize * w = arg;
-      wire_writer ww;
-      wire_reader rr;
-      mynos_msg_t * msg;
-      memset(w, 0, sizeof(*w));
-      w->ws_row = CONSOLE_ROWS;
-      w->ws_col = CONSOLE_COLS;
-      console_start(&ww, CONSOLE_SIZE);
-      if (console_request(console_cache.port, &ww, &rr, &msg) == 0) {
-        int c = wire_get_int(&rr), rw = wire_get_int(&rr);
-        if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
-        mynos_freeMsg(&msg);
-      }
-      return 0;
-    }
-    }
+    int r;
+    tio_init();
+    r = port_ioctl(console_cache.port, &tio, req, arg, 1);
+    if (r == 0 || errno != ENOTTY) return r;
+    if (req == TIOCSCTTY) return 0;               /* (it is) */
   }
   return result(sys3(NR_ioctl, fd, req, (long)arg));
 }
@@ -1202,14 +1234,14 @@ static long long fs_seek(int slot, int fd, long long off, int whence);
 
 /* whether a Read of the console would answer at once; a console that
    cannot say (an older one) is taken as ready: the read waits then */
-static int console_ready(void)
+int __mynos_console_ready(int port)
 {
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
   int ready;
   console_start(&w, CONSOLE_READY);
-  if (console_request(console_cache.port, &w, &r, &msg) < 0) return 1;
+  if (console_request(port, &w, &r, &msg) < 0) return 1;
   ready = wire_get_bool(&r);
   if (r.error) ready = 1;
   mynos_freeMsg(&msg);
@@ -1270,9 +1302,10 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
         event = 1;
         ev = __mynos_event_ops->ready(f);
         if (d >= 0 && (due < 0 || d < due)) due = d;
+        if (__mynos_pts_name(f)) console = 1;
       } else if (f == 0 && service_port(console_name(), &console_cache) >= 0) {
         console = 1;
-        if ((fds[i].events & (POLLIN | POLLRDNORM)) && console_ready())
+        if ((fds[i].events & (POLLIN | POLLRDNORM)) && __mynos_console_ready(console_cache.port))
           ev = POLLIN | POLLRDNORM;
       } else if (f >= FD_BASE && file_slot(f) < 0)
         ev = POLLNVAL;
@@ -1491,7 +1524,8 @@ int fcntl(int fd, int cmd, ...)
     if ((fd = dup(fd)) >= 0) __mynos_cloexec[fd] = cmd == F_DUPFD_CLOEXEC;
     return fd;
   }
-  if ((cmd == F_GETFD || cmd == F_SETFD) && fd >= 0 && fd < FDS && !EVENT(__mynos_dup_of(fd))) {
+  if ((cmd == F_GETFD || cmd == F_SETFD) && fd >= 0 && fd < FDS &&
+      (!EVENT(__mynos_dup_of(fd)) || __mynos_pts_name(__mynos_dup_of(fd)))) {
     if (fcntl(fd, F_GETFL) < 0) return -1;
     if (cmd == F_SETFD) __mynos_cloexec[fd] = (arg & FD_CLOEXEC) != 0;
     return cmd == F_GETFD && __mynos_cloexec[fd] ? FD_CLOEXEC : 0;
@@ -1618,6 +1652,7 @@ int open(const char * path, int flags, ...)
   }
   {
     int fd, n, dev = device(path, &n);
+    if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
     if (dev) {
       if ((fd = open_device(dev, n, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
       return fd;
@@ -2034,6 +2069,12 @@ int __mynos_exec_fds(struct mynos_exec * x)
     if (SOCKET(of)) {
       if (of != n) p += sprintf(p, "%d=@%d,", n, of);
       if (n <= 2) std_path(x, n, "/tmp/.null");       /* (one from before) */
+      continue;
+    }
+    if (__mynos_pts_name(of)) {         /* its console; other numbers: that one */
+      if (n <= 2) x->console = __mynos_pts_name(of);
+      else for (i = 0; i <= 2; i++)
+        if (LIVE(i) && __mynos_dup_of(i) == of) { p += sprintf(p, "%d=@%d,", n, i); break; }
       continue;
     }
     if (EVENT(of)) {                    /* (in this program's memory) */
@@ -2879,7 +2920,7 @@ int fstat(int fd, struct stat * st)
   if (SOCKET(fd)) return __mynos_sock_ops->fstat(fd, st);
   slot = file_slot(fd);
   memset(st, 0, sizeof(*st));
-  if (slot < 0 && fd >= 0 && fd <= 2) {
+  if ((slot < 0 && fd >= 0 && fd <= 2) || __mynos_pts_name(fd)) {
     /* the console: a terminal, a character device (the kernel's fstat64
        knows only its bytecode file's descriptor) */
     st->st_mode = S_IFCHR | 0620;

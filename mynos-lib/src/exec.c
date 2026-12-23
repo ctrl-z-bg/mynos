@@ -51,8 +51,8 @@ int execve(const char * path, char * const argv[], char * const envp[])
 {
   static char * const none[] = { NULL };
   struct mynos_exec x;
-  char ** av, ** ev, * prog;
-  int argc = 0, envc = 0, i, k = 0, e;
+  char ** av, ** ev, * prog, console[96];
+  int argc = 0, envc = 0, i, k = 0, own, e;
   if (!path || !*path) { errno = path ? ENOENT : EFAULT; return -1; }
   if (!argv) argv = none;
   if (!envp) envp = none;
@@ -72,8 +72,10 @@ int execve(const char * path, char * const argv[], char * const envp[])
   if ((e = __mynos_command(prog, PATH_MAX, av, 0))) { if (e == EISDIR) e = EACCES; goto out; }
 
   if (__mynos_exec_fds(&x) < 0) { e = errno; goto out; }
-  for (i = 0; i < envc; i++) if (!ours(envp[i])) ev[k++] = envp[i];
-  if ((ev[k] = __mynos_console_for(envp))) k++;
+  own = __mynos_console_for(envp, x.console, console, sizeof console);
+  for (i = 0; i < envc; i++)
+    if (!ours(envp[i]) && !(own && !strncmp(envp[i], "MYNOS_CONSOLE=", 14))) ev[k++] = envp[i];
+  if (console[0]) ev[k++] = console;
   for (i = 0; i < 3; i++) if (x.std[i]) ev[k++] = x.std[i];
   if (x.fds) ev[k++] = x.fds;
   /* (a program without sockets of its own passes on those it was told of) */

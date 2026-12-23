@@ -41,13 +41,16 @@
 
 extern char ** environ;
 
-char * __mynos_console_for(char * const envp[])
+int __mynos_console_for(char * const envp[], const char * tty, char * s, int size)
 {
   static const char var[] = "MYNOS_CONSOLE=";
   int i;
-  for (i = 0; envp[i]; i++) if (!strncmp(envp[i], var, sizeof var - 1)) return NULL;
-  for (i = 0; environ && environ[i]; i++) if (!strncmp(environ[i], var, sizeof var - 1)) return environ[i];
-  return NULL;
+  if (!tty && __mynos_tty[0]) tty = __mynos_tty;
+  if (tty) { snprintf(s, size, "%s%s", var, tty); return 1; }
+  s[0] = 0;
+  for (i = 0; envp[i]; i++) if (!strncmp(envp[i], var, sizeof var - 1)) return 0;
+  if ((tty = getenv("MYNOS_CONSOLE")) && *tty) snprintf(s, size, "%s%s", var, tty);
+  return 0;
 }
 const char * mynos_cwd(void);
 
@@ -178,8 +181,9 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   static const char * const vars[3] = { "MYNOS_STDIN", "MYNOS_STDOUT", "MYNOS_STDERR" };
   struct given * g = calloc(GIVEN, sizeof *g);
   char ** av = NULL, ** ev = NULL, * std[3] = { 0 }, * fds = NULL, * dir = malloc(PATH_MAX);
-  char prog[512];
-  int n = 3, i, k, e = 0, pid = -1, argc = 0, envc = 0;
+  char prog[512], console[96];
+  const char * tty = NULL;
+  int n = 3, i, k, e = 0, pid = -1, argc = 0, envc = 0, own;
   if (!envp) envp = environ;
   while (argv && argv[argc]) argc++;
   while (envp[envc]) envc++;
@@ -199,6 +203,11 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   k = sprintf(fds, "MYNOS_FDS=");
   for (i = 0; i < n; i++) {
     int r = 1;
+    const char * pts = g[i].from >= 0 ? __mynos_pts_name(__mynos_dup_of(g[i].from)) : NULL;
+    if (pts) {                          /* (its console, on 0, 1 or 2) */
+      if (g[i].fd <= 2) tty = pts;
+      continue;
+    }
     if (g[i].from >= 0) r = __mynos_share_fd(g[i].from, g[i].what, sizeof g[i].what, g[i].path, sizeof g[i].path);
     if (r < 0) { e = EBADF; goto out; }
     if (g[i].from < 0) strcpy(g[i].path, "/tmp/.null");
@@ -206,18 +215,23 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
     if (g[i].fd <= 2 && g[i].path[0] &&
         asprintf(&std[g[i].fd], "%s=%s%s", vars[g[i].fd], g[i].fd ? ">>" : "", g[i].path) < 0) std[g[i].fd] = NULL;
   }
+  own = __mynos_console_for(envp, tty, console, sizeof console);
   for (i = k = 0; i < envc; i++) {
     int j;
     for (j = 0; j < 3 && (strncmp(envp[i], vars[j], strlen(vars[j])) || envp[i][strlen(vars[j])] != '='); j++) ;
-    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10)) ev[k++] = envp[i];
+    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10) && !(own && !strncmp(envp[i], "MYNOS_CONSOLE=", 14)))
+      ev[k++] = envp[i];
   }
-  if ((ev[k] = __mynos_console_for(envp))) k++;
+  if (console[0]) ev[k++] = console;
   for (i = 0; i < 3; i++) if (std[i]) ev[k++] = std[i];
   if (strcmp(fds, "MYNOS_FDS=")) ev[k++] = fds;
 
   pid = __mynos_spawn_in(prog, av, ev, dir);
   if (pid < 0) e = pid == MYNOS_ERR_INVALID ? ENOENT : pid == MYNOS_ERR_DENY ? EACCES : EAGAIN;
-  else if (res) *res = pid;
+  else {
+    if (tty && __mynos_pts_child) __mynos_pts_child(tty, pid);
+    if (res) *res = pid;
+  }
 out:
   if (g)
     for (i = 0; i < GIVEN; i++) {

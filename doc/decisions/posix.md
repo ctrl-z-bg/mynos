@@ -27,8 +27,9 @@ what the tracer, the agents and `describe` see.
 
 ### 2. What the ports need, not all of POSIX
 
-Users and permissions (identity-and-permissions.md), pseudo-terminals,
-`ptrace`, System V's IPC and a full `/proc` are out. The measure is a list
+Users and permissions (identity-and-permissions.md), `ptrace`, System V's
+IPC and a full `/proc` are out (pseudo-terminals were, until 2026-12-23:
+pty.md). The measure is a list
 of programs: QEMU, NetSurf, DOSBox, ScummVM, joe, qemacs and V8 with fewer
 patches than today; then (proposed) busybox or coreutils, git, Python.
 

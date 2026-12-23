@@ -3052,3 +3052,27 @@ the libc, after libmynos had been read, and its `execve` in the libc as well.
 **Fix.** libmynos has the whole family, in one file.
 
 **Lesson.** To replace a libc's function is to replace those that call it.
+
+## 2026-12-23 — Pseudo-terminals, and a terminal closed that was still there
+
+`openpty`, `forkpty` and the rest (mynos-67e9; `doc/decisions/pty.md`): a
+thread of the program serves the console protocol that a Terminal window
+serves, so nothing was added outside libmynos.
+
+Looking at it found a fault of `execve`'s, and of `posix_spawn`'s from
+before: a program given an environment of its own lost `MYNOS_CONSOLE`, and
+wrote to the system's console from inside a window. The console is passed on
+as a descriptor is, whatever the environment says.
+
+**Symptom.** A program after `forkpty` and `execv` had no terminal, though
+the same program through `posix_spawn` had it. Its 0, 1 and 2 were
+`/tmp/.null`.
+
+**Cause.** `forkpty`'s child puts the slave on 0, 1 and 2 and closes the
+number it had. What a number opened is looked for by that first number
+(`__mynos_dup_of`), and the function that answers "whose descriptor is it"
+asked again what the number stood for: closed.
+
+**Lesson.** A number and what it opened are two things (posix.md): a function
+takes the one or the other, and its name says which
+(`__mynos_source_of`, `__mynos_source_opened`).

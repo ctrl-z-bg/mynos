@@ -5206,3 +5206,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a process becomes another program, its pid, children and descriptors kept,
   close-on-exec honoured, on the three architectures; the native call `exec`
   (49). Not kept: eventfds and epolls, the mask of blocked signals.
+- **2026-12-23** — POSIX pseudo-terminals (mynos-67e9;
+  `doc/decisions/pty.md`): `openpty`, `forkpty`, `posix_openpt`, `ptsname`,
+  `login_tty`, `ttyname`; `/dev/pts/N` is a console service, `ptsN`, that the
+  program with the master serves. libmynos only.

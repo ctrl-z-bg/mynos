@@ -395,6 +395,12 @@ that program's reads, modes and foreground to that service instead of
 Children inherit the variable, so everything started from that shell
 reads and writes the window. A program needs to do nothing for this.
 
+A C program does it with POSIX's functions: `openpty`, `forkpty`, or
+`posix_openpt` and `ptsname` (`doc/decisions/pty.md`). libmynos then serves
+the console, `ptsN`, in a thread of the program, and any program opens it as
+`/dev/pts/N`. What the terminal's programs write is read from the master;
+once they have all ended, the read fails with `EIO`.
+
 Any program can be a console in the same way, for a child of its own: a
 test harness, a window, a log. It serves console/1 under a name, keeps
 reads that cannot be answered yet (chapter 17.7), and starts the child

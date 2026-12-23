@@ -484,7 +484,7 @@ static short sfd_ready(void * of)
   return ev;
 }
 
-static ssize_t sfd_read(void * of, void * buf, size_t n)
+static ssize_t sfd_read(void * of, void * buf, size_t n, int nonblock)
 {
   size_t k = 0;
   if (n < sizeof(struct signalfd_siginfo)) { errno = EINVAL; return -1; }
@@ -508,7 +508,7 @@ static ssize_t sfd_read(void * of, void * buf, size_t n)
   return -1;
 }
 
-static const struct mynos_source sfd_source = { sfd_ready, sfd_read, free };
+static const struct mynos_source sfd_source = { sfd_ready, sfd_read, free, NULL, NULL };
 
 int signalfd(int fd, const sigset_t * set, int flags)
 {
