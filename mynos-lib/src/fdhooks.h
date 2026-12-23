@@ -194,6 +194,10 @@ extern const struct mynos_event_ops * __mynos_event_ops;
 
 int __mynos_number(int of);
 
+/* signals.c and faults.c */
+struct sigaction;
+void __mynos_faults_handled(int any);
+
 /* for epoll's edges (event.c): POLLIN or POLLOUT set for what was opened
    when a read or a write of it took or gave less than it was asked */
 extern unsigned char __mynos_drained[FDS];

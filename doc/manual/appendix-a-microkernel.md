@@ -116,7 +116,7 @@ not reloaded, and only QEMU's numbers worked.
 
 | Vector | Handler |
 |---|---|
-| 0–16 | processor exceptions. One raised in user mode ends the program, as a fatal signal would on Unix (its status says SIGSEGV), with a line on the log port; one raised in the kernel stops the system. 14, the page fault, first tries to resolve it: copy-on-write, pages allocated on first use, faults inside `copy_from_user`/`copy_to_user`, the external pager's pages (appendix B). 7 only clears the TS flag. |
+| 0–16 | processor exceptions. One raised in user mode is handed to the program if it asked (native call 51, `fault.c`), or ends it, as a fatal signal would on Unix (its status says SIGSEGV), with a line on the log port; one raised in the kernel stops the system. 14, the page fault, first tries to resolve it: copy-on-write, pages allocated on first use, faults inside `copy_from_user`/`copy_to_user`, the external pager's pages (appendix B). 7 only clears the TS flag. |
 | `0x20`–`0x2F` | the 16 IRQ lines. IRQ 0, the timer, runs the scheduler; the others wake the drivers that registered them (A.7). |
 | `0x80` | Linux system calls, callable from ring 3 (appendix D) |
 | `0x90` | MyNOS system calls, callable from ring 3 (A.8) |
@@ -341,6 +341,7 @@ The native calls:
 | 48 | `signals`: those the caller handles, ignores, has waiting | D |
 | 49 | `exec`: the caller becomes another program: prepare, become, drop; how many times a process has, count (`doc/decisions/exec.md`) | A.9 |
 | 50 | `group`: a process's group and session, two numbers, read or set; the kernel sends them nothing (`doc/decisions/groups.md`) | A.9 |
+| 51 | `faults`: the address where the process's threads go on after a fault of their own, a record of the registers in the first argument; another stack for the calling thread's records; a record's registers put back. The kernel knows no signal numbers (`doc/decisions/signals.md`, `kernel/fault.c`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |

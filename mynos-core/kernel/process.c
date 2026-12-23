@@ -370,6 +370,7 @@ static int execBecome(process_descriptor_t * self) {
   self->execs = self->execs == 0x7fffffff ? 1 : self->execs + 1;
   kbzero(self->childWaiting, sizeof self->childWaiting);
   self->sigHandled = self->sigPending = 0;
+  self->faultEntry = 0;
   self->sigSem = -1;
   TRACE(TRACE_SPAWN, self->ppid, pid, -1, 0, 0, self->name, kstrlen(self->name));
 
@@ -415,6 +416,7 @@ int _mynos_syscall_kill(pid_t pid) {
 
 void initSignals(process_descriptor_t * p) {
   p->sigHandled = p->sigIgnored = p->sigPending = 0;
+  p->faultEntry = 0;
   p->sigSem = -1;                 /* (freed with the process's semaphores) */
 }
 

@@ -71,6 +71,10 @@ typedef struct {
      (native call 42), "" if none (mynos-85zk.5) */
   uint32_t cpuTicks;
   char name[16];
+
+  /* its stack for the faults handed to the program, and its size (0: its
+     own; fault.c) */
+  vaddr_t faultStack, faultStackSize;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

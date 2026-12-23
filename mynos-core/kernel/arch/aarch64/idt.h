@@ -18,6 +18,9 @@
 #ifndef __IDT_H__
 #define __IDT_H__
 
+#include "global.h"
+#include "kutils.h"
+
 struct frame {
   uint64_t x[31];                       /* x0-x30: 0..240 */
   uint64_t sp;                          /* 248: SP_EL0, the process's stack */
@@ -26,6 +29,27 @@ struct frame {
   uint64_t esr, far;                    /* 272, 280 */
   uint64_t vector, pad;                 /* 288: the vector table's entry */
 };
+
+/* faults handed to the program (fault.c): there, the record in x0; and a
+   record's registers put back, of the flags N, Z, C and V */
+#define FRAME_RED_ZONE 0
+#define FRAME_SP(f) ((f)->sp)
+#define FRAME_PC(f) ((f)->pc)
+#define FRAME_RESULT(f) ((f)->x[0])
+#define FRAME_USER_FLAGS 0xF0000000UL
+static inline void arch_fault_enter(struct frame * f, uint64_t entry, uint64_t sp)
+{
+  f->pc = entry;
+  f->sp = f->x[0] = sp;
+  f->pstate &= FRAME_USER_FLAGS;               /* (no step, no branch's mark) */
+}
+static inline void arch_fault_resume(struct frame * f, const struct frame * r)
+{
+  uint64_t vector = f->vector;
+  kmemcpy(f, r, sizeof *f);
+  f->vector = vector;                          /* (arm_trap looks at it) */
+  f->pstate = r->pstate & FRAME_USER_FLAGS;
+}
 
 /* an interrupt's handler, called from the GIC's dispatch (the kernel
    entered already, by entry.S) */

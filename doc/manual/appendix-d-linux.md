@@ -567,8 +567,14 @@ other calls go on. The process's mask is its main thread's. `sigwait`,
 `sigtimedwait` and `signalfd` take the signals that are blocked; `alarm`,
 `setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
 
-Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
-`SIGBUS`), which end the program whatever its handler; `pthread_cancel`.
+What a thread does wrong (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`,
+`SIGTRAP`) runs its handler there and then, in that thread, with Linux's
+`siginfo_t` and `ucontext_t`: it may change the registers, or `siglongjmp`
+out (`mynos-lib/src/faults.c`, over native call 51, which hands the program
+a record of the registers). After a `sigaltstack` these handlers run on that
+stack, SA_ONSTACK or not. A fault within the handler ends the program.
+
+Not there: `pthread_cancel`.
 A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits

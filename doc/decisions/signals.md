@@ -256,3 +256,27 @@ handler; no handler: 139 as today.
 
 **Then:** OCaml native's Stack_overflow; V8's trap handler, measured on a
 WebAssembly-heavy page with and without.
+
+### As implemented
+
+- The kernel's: `kernel/fault.c`, the same for the three architectures;
+  each gives in its `idt.h` where the frame has the stack pointer, how a
+  thread enters the program's address and which flags a program may set. The
+  i386's exceptions leave a frame now, as its page faults did.
+- *resume* refuses a program counter outside the programs' addresses.
+  libmynos then takes the address away and faults: the program ends.
+- `int3` can be used by a program (SIGTRAP).
+- libmynos's: `mynos-lib/src/faults.c`. **With a `sigaltstack` the five
+  handlers run there, SA_ONSTACK or not**: the kernel has one place for a
+  thread's records, and does not know which signal a fault will be.
+- The signal, and `sa_mask`, are blocked in the thread while its handler
+  runs, as Linux has it: that is what ends a program whose handler faults.
+  `siglongjmp` puts the mask back, through libmynos (musl's made Linux's
+  call, which MyNOS ignores: no mask ever came back before).
+- The floating point registers: XSAVE's area on x86 (AVX's too) where the
+  system has it, FXSAVE's elsewhere; on AArch64 the 32 Q registers in Linux's
+  `fpsimd_context`. On the i386 `uc_mcontext.fpregs` is NULL: they are kept,
+  not told.
+- `kill` and `raise` of the five work as before: they are not faults.
+- Still the program's end: a page its pager could not read (Linux's SIGBUS
+  for a file's error).

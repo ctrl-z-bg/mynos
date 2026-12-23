@@ -3150,3 +3150,18 @@ table between them (posix.md, 12).
 **Lesson.** One of our own checks asked for the wrong thing ("its number is
 not given while the file is open"): written from what the code did, not from
 the standard.
+
+## 2026-12-23 — The mask that siglongjmp never put back
+
+**Symptom.** None yet: found while writing the handlers for `SIGSEGV`
+(mynos-tlvd). A handler that jumped out would have left its signal blocked,
+and the second fault would have ended the program.
+
+**Cause.** musl's `siglongjmp` restores the mask with Linux's call, which
+MyNOS accepts and ignores; the mask is libmynos's.
+
+**Fix.** libmynos has `__sigsetjmp_tail`, musl's own hook for it.
+
+**Lesson.** Telling "the handler jumped out" from the stack pointer was my
+first way: a guess, wrong for a deeper fault. The mask is the standard's
+answer, and looking for how it comes back showed that it did not.
