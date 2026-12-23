@@ -2956,6 +2956,29 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
       unsigned int * d = tpx(x0, y);
       int yi[4], yw[4], ny = !kern ? 0 : l->has_kern[1] ? layer_taps(l, 1, ly, l->h, vh, yi, yw)
                                                          : layer_taps_plain(l, ly, l->h, vh, yi, yw);
+      /* (unscaled, unzoomed, its opacity full: the row as it is, no
+         division nor branch a pixel. The ASUS X501U composed Ariadne's
+         scrolling band 20 times slower than it copied the same rows into
+         the screen: 6.7 s of 10 s, mynos-6hp8, 2026-12-23. The same
+         pixels as below) */
+      if (!kern && k == 1 && vw == l->w && vh == l->h && l->op >= 255) {
+        const unsigned int * s = src + (x0 - ox - l->x);
+        int nx = x1 - x0, i;
+        if (!l->alpha)
+          for (i = 0; i < nx; i++) d[i] = (s[i] & 0xFFFFFFu) | tgt_a;
+        else
+          for (i = 0; i < nx; i++) {
+            unsigned int p = s[i], a = p >> 24;
+            if (a == 255) d[i] = (p & 0xFFFFFFu) | tgt_a;
+            else if (a && d[i] != HOLE && d[i] != WHOLE) {
+              unsigned int q = d[i], r = ((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255,
+                           g = ((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)) / 255,
+                           b = ((p & 255) * a + (q & 255) * (255 - a)) / 255;
+              d[i] = r << 16 | g << 8 | b | tgt_a;
+            }
+          }
+        continue;
+      }
       for (x = x0; x < x1; x++, d++) {
         int lx = (x - ox) / k - l->x;
         unsigned int p, a;
