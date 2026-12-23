@@ -280,3 +280,16 @@ WebAssembly-heavy page with and without.
 - `kill` and `raise` of the five work as before: they are not faults.
 - Still the program's end: a page its pager could not read (Linux's SIGBUS
   for a file's error).
+
+### Who used it first (2026-12-23, x86-64)
+
+- **OCaml native** (5.5.2): `Stack_overflow` caught, three times in a row in
+  the main program, in a fiber, in a domain; a wild access still ends the
+  program.
+- **V8 13.6's trap handler**, unchanged, in its shell `d8` linked with this
+  libmynos: accesses out of bounds are WebAssembly traps. Five rounds with it
+  and five without, in turns, in one boot (QEMU with KVM, the best of 9 runs
+  each): a sieve of 10 million bytes 19-20 ms against 24-25, a product of two
+  400 x 400 matrices 53 against 69-71. A trap costs more, 4.5-5 us against
+  2.5-3 (the kernel is in it), and is rare. These are loops made of memory
+  accesses: what a page gains is to be measured in jsd-v8 (mynos-86ws).
