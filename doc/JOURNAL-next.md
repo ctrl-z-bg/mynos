@@ -3150,3 +3150,25 @@ table between them (posix.md, 12).
 **Lesson.** One of our own checks asked for the wrong thing ("its number is
 not given while the file is open"): written from what the code did, not from
 the standard.
+
+## 2026-12-23 — Through pagerd, a confined program had any file
+
+**Symptom.** None: found by asking, while designing how `write` and mappings
+of a file could be one thing (mynos-pfix), who checks that a program may
+have the file it asks pagerd to map. Tried: under `ns -p task`, opening
+`/home/user/private.txt` is refused, and `Pager.map_file` gave its bytes and
+wrote them (mynos-ih0t).
+
+**Cause.** The file services hold a confined caller to what its namespace
+shows (Fsguard). pagerd opens the file itself, by its path: the caller they
+see is pagerd. Only `/etc/secrets` was safe, which fatfs gives to secretsd
+alone.
+
+**Fix.** pagerd asks Fsguard for its own caller before it opens. Fsguard kept
+one answer for each namespace, enough for a service that asks about itself;
+now one for each namespace and service. In a fence, a path under `/tmp` is
+refused by pagerd: it is another file there.
+
+**Lesson.** A service that opens something for others is asked with its own
+rights: it must check its caller's (the confused deputy). Each new one that
+takes a path is to be looked at for this.

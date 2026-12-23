@@ -235,7 +235,19 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
 
 (* ---- the service ---- *)
 
+(* the file is opened here, by us: what its service checks is our right to
+   it, not the caller's. A confined program (an agent's task) had any file of
+   the system's so, to read and to write (mynos-ih0t). What it asks for is
+   held to what its namespace shows, as if it had opened it itself; mountd
+   not answering, refused *)
+let permit (caller : Ipc.caller) path mode =
+  if Fsguard.confined caller.pid ~service:"" then begin
+    let service, name, _ = Mount.call (Mount.Resolve path) in
+    Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))
+  end
+
 let map caller path offset length mode =
+  permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   Mutex.protect lock (fun () ->
       let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
@@ -248,6 +260,7 @@ let map caller path offset length mode =
       | exception e -> Cache.leave o; raise e)
 
 let map_at caller (path, offset, length) (mode, exec, at) =
+  permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->
