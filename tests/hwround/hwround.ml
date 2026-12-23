@@ -652,7 +652,10 @@ let () =
      session's start: the session again), then without it again *)
   let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
       List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
-  if radeon && exists "/home/user/displaytimes" then begin
+  (* (parked by the media session after round 15: the engine never
+     fetched, and the display's updates stayed stuck after it; only with
+     /home/user/roundradeondma) *)
+  if radeon && exists "/home/user/displaytimes" && exists "/home/user/roundradeondma" then begin
     log "radeondma: on, a second session";
     Out_channel.with_open_bin "/home/user/radeondma" (fun _ -> ());
     close_viewer ();
