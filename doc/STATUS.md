@@ -5214,3 +5214,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   system's through pagerd, which opens what it maps with its own rights:
   pagerd now holds its caller to what its namespace shows, as the file
   services do (mynos-ih0t). Lane b asks for it (`tests/mounts/fsmap.ml`).
+- **2026-12-23** — SQLite 3.55.0 as released (`ports/sqlite`, mynos-sj4f; no
+  package), a trial of the POSIX layer, and what it found, corrected in
+  libmynos and the services: `stat` dropped a process's locks; a read could
+  give old bytes; a mapped file made longer; threads and the table of open
+  files; an I/O error for the eleventh request waiting at a service; a
+  service not found for 2 s (JOURNAL-next). Directories open to read,
+  `openat` and its kin from them. On i386 its tests that write more than 8 MB
+  in one file of `/tmp` fail: mynos-wwiw.
+- **2026-12-23** — A file written and mapped is one file (mynos-pfix;
+  `doc/decisions/pager.md`): while processes share it in their memory pagerd
+  reads and writes it for all, of a descriptor lent by who has it open
+  (fs/1's `lend` and `lent`, pager/1's 9 to 13). A program built before does
+  not take part. No kernel change.
