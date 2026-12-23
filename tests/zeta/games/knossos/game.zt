@@ -1456,10 +1456,34 @@ proc new_game() bank 0:
 # 2026-12-22; it came by his distance against the entrance's, and the
 # 128 rooms' far branches, farther from him than the entrance, were lit
 # deep in the palace)
+# Those first four lit all the game long, the escape's too (the owner's,
+# 2026-12-23: the light consistent): each marked as it is entered (bit 2
+# of its mark_r, cleared as a game begins: no table of its own)
 var walked: u8 = 0                          # the new rooms walked into (enter_room's; the dark after 4)
+var lit4: u8 = 0                            # (dark_room's: r one of the first four, NZ)
 proc dark_room(r: u8) bank 4:
     lr = 0
-    if not has_torch and r != OUTSIDE and (walked > 4 or escaping):   # (Hecate's torch, magical: every room lit, the owner's)
+    asm:
+        ld a,(a_dark_room_r)
+        or a
+        jp m,.e2                ; (the courtyard, 128: past mark_r, and lit)
+        ld e,a
+        ld d,0
+        ld hl,{&mark_r}
+        add hl,de
+        ld a,({&escaping})
+        or a
+        jr nz,.e
+        ld a,({&walked})
+        cp 5
+        jr nc,.e
+        set 2,(hl)
+        .e:
+        ld a,(hl)
+        and 4
+        ld ({&lit4}),a
+        .e2:
+    if not has_torch and r != OUTSIDE and lit4 == 0:   # (Hecate's torch, magical: every room lit, the owner's)
         # (the owner's: the dark coming in gradually: 8 across at the
         # entrance's distance from him or farther, 3 at his door; 9 drew
         # no red ring, its ring past the tables)
@@ -1878,7 +1902,7 @@ var has_honey: bool = false                 # the honey taken from its jar
 var threaded: bool = false                  # Daedalus's shell threaded: his spool's thread Theseus's
 var has_torch: bool = false                 # Hecate's torch (mynos-4zav.72): the honey given her, every room lit (magical: the owner's)
 var ring_set: bool = false                  # set on the pool room's altar: Poseidon marks where the captives wait on his map
-var mark_r: u8[128]                         # his map's marks (mynos-4zav.73): bit 0 a freed captive told of it, bit 1 dealt with
+var mark_r: u8[128]                         # his map's marks (mynos-4zav.73): bit 0 a freed captive told of it, bit 1 dealt with; bit 2 one of the first four rooms (dark_room's: lit)
 proc dive() bank 0:
     diving = true
     # the owner's tune for the water, at its own mix (the labyrinth's
@@ -3735,6 +3759,7 @@ proc pmap(h: u8) bank 0:
         ld hl,{&mark_r}
         add hl,de
         ld a,(hl)
+        and 3                   ; (bit 2: one of the first four rooms, lit)
         cp 1
         jr nz,.tr
         pop af
