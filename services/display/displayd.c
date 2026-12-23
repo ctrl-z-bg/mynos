@@ -641,6 +641,9 @@ struct event {
 
 struct window {
   int used, id, owner, shown;
+  /* (shown: drawn once and on the current workspace; drawn: the program
+     has drawn it once; desk: its workspace, mynos-3ko8) */
+  int drawn, desk;
   int x, y, w, h;                      /* the content, on screen */
   char title[64];
   unsigned int * pix;                  /* the program's buffer, shared */
@@ -828,6 +831,13 @@ static void tell_ended(int ch)
 /* a window that has the whole screen (fullscreen): no desktop, no top
    bar, no frame, no pointer; it gets the keys and the mouse. -1: none */
 static int fullscreen = -1;
+/* workspaces (mynos-3ko8, as GNOME's): each window on one of ndesks, the
+   current one's windows shown; each workspace its own window on the
+   whole screen (fullscreen is the current one's) and its focus */
+#define MAXDESKS 8
+static int ndesks = 4, cur_desk = 0;
+static int desk_fs[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static int desk_focus[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 
 static long now_ms(void)
 {
@@ -891,6 +901,7 @@ static const struct menu_item menu[] = {
   { "Approvals", "/bin/approvals.byte" },
   { "Agents", "/bin/agents.byte" },
   { "Clipboard", "/bin/copied.byte" },
+  { "Settings", "/bin/settings.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Reboot", "/bin/shutdown.byte", "-r" },
@@ -940,7 +951,9 @@ static unsigned int under[PH][PW];
 static int drawn_shape;
 
 /* the top bar's tabs: the shown windows, in the order they were made */
-#define TABS_X 96
+#define DESKS_X 96
+#define DESKS_W (ndesks > 1 ? ndesks * 18 + 8 : 0)   /* the workspaces' numbers */
+#define TABS_X (DESKS_X + DESKS_W)
 /* the volume (soundd's), left of the clock, when there is sound */
 #define VOL_W 64
 #define VOL_X (W - 8 * 8 - 24 - VOL_W)
@@ -1265,6 +1278,15 @@ static void draw_desktop(void)
   fill(0, TOP - 1, W, TOP, 0x000000);
   fill(8, 6, 12, 18, C_ACCENT);
   text(18, 4, "MyNOS", 10, C_BAR_TEXT, 1);
+  if (ndesks > 1) {                    /* the workspaces' numbers, the current lit */
+    int k;
+    for (k = 0; k < ndesks; k++) {
+      char d[2] = { (char)('1' + k), 0 };
+      int x0 = DESKS_X + k * 18;
+      if (k == cur_desk) fill(x0, 3, x0 + 16, TOP - 4, C_TITLE_ON);
+      text(x0 + 4, 4, d, 1, k == cur_desk ? 0xFFFFFF : C_BAR_TEXT, k == cur_desk);
+    }
+  }
   {                                    /* a tab for each window */
     int slots[MAXWIN], n = tabs(slots), k;
     for (k = 0; k < n; k++) {
@@ -2948,6 +2970,41 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
       unsigned int * d = tpx(x0, y);
       int yi[4], yw[4], ny = !kern ? 0 : l->has_kern[1] ? layer_taps(l, 1, ly, l->h, vh, yi, yw)
                                                          : layer_taps_plain(l, ly, l->h, vh, yi, yw);
+      /* (unscaled, unzoomed, its opacity full: the row as it is, no
+         division nor branch a pixel. The ASUS X501U composed Ariadne's
+         scrolling band 20 times slower than it copied the same rows into
+         the screen: 6.7 s of 10 s, mynos-6hp8, 2026-12-23. The same
+         pixels as below) */
+      if (!kern && k == 1 && vw == l->w && vh == l->h && l->op >= 255) {
+        const unsigned int * s = src + (x0 - ox - l->x);
+        int nx = x1 - x0, i;
+        if (!l->alpha)
+          for (i = 0; i < nx; i++) d[i] = (s[i] & 0xFFFFFFu) | tgt_a;
+        else
+          /* (runs of transparent pixels skipped eight at a time; x / 255
+             as (x + 1 + (x >> 8)) >> 8, the same for every x up to 255 x
+             255: a layer mostly clear, Ariadne's pins over its page,
+             cost most of a frame's composing) */
+#define DIV255(x) (((x) + 1 + ((x) >> 8)) >> 8)
+          for (i = 0; i < nx; ) {
+            unsigned int p, a;
+            if (i + 8 <= nx && !((s[i] | s[i + 1] | s[i + 2] | s[i + 3] | s[i + 4] | s[i + 5] | s[i + 6] | s[i + 7]) >> 24)) {
+              i += 8;
+              continue;
+            }
+            p = s[i]; a = p >> 24;
+            if (a == 255) d[i] = (p & 0xFFFFFFu) | tgt_a;
+            else if (a && d[i] != HOLE && d[i] != WHOLE) {
+              unsigned int q = d[i], r = DIV255((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)),
+                           g = DIV255((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)),
+                           b = DIV255((p & 255) * a + (q & 255) * (255 - a));
+              d[i] = r << 16 | g << 8 | b | tgt_a;
+            }
+            i++;
+          }
+#undef DIV255
+        continue;
+      }
       for (x = x0; x < x1; x++, d++) {
         int lx = (x - ox) / k - l->x;
         unsigned int p, a;
@@ -3408,15 +3465,41 @@ static void compose(int x0, int y0, int x1, int y1)
   stats_say();
 }
 
+/* (with /home/user/displaytimes, read at the first frame: the time
+   composing into back and copying into the screen, every 10 s in the
+   log: where a frame's time goes, before a GPU's copy engine takes the
+   copy; the ASUS X501U's, mynos-6hp8) */
+static int dtimes = -1;
+static long long dt_compose, dt_copy, dt_bytes, dt_since;
+static int dt_frames;
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+static void dtimes_say(long long t)
+{
+  if (!dt_since) { dt_since = t; return; }
+  if (t - dt_since < 10000000LL) return;
+  if (dt_frames)
+    mynos_log("displayd: times (%lld s): %d frames, composing %lld ms, copying into the screen %lld ms (%lld KB)\n",
+              (t - dt_since) / 1000000LL, dt_frames, dt_compose / 1000, dt_copy / 1000, dt_bytes / 1024);
+  dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
+}
+
 static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
+  long long t0 = 0, t1 = 0;
   if (!active) return;
   if (x0 < 0) x0 = 0;
   if (y0 < 0) y0 = 0;
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
+  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; }
+  if (dtimes) t0 = now_us();
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
   if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
@@ -3509,6 +3592,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (bat_open) draw_bat_panel();
   draw_pointer();
   }
+  if (dtimes) t1 = now_us();
   {
   /* (a PC's Intel screen in two buffers, igfx_flip: this frame into the
      one not shown, with the rectangle of the frame before, which it
@@ -3564,6 +3648,12 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     for (y = cy0; y < cy1; y++) dcache_clean(dst + y * FBW + cx0, (size_t)(cx1 - cx0) * 4);
     igfx_flip_commit();
   }
+  if (dtimes) {
+    long long t2 = now_us();
+    dt_compose += t1 - t0; dt_copy += t2 - t1; dt_frames++;
+    dt_bytes += (long long)(cx1 - cx0) * (cy1 - cy0) * 4;
+    dtimes_say(t2);
+  }
   }
   viewers_damage(x0, y0, x1, y1);
   video_sync();
@@ -3607,6 +3697,7 @@ static void input_seen(void)
 
 static void compose_window(struct window * w)
 {
+  if (w->drawn && !w->shown) return;   /* (on another workspace) */
   compose(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
 }
 
@@ -3615,6 +3706,7 @@ static void compose_window(struct window * w)
 static void compose_content(struct window * w, int x, int y, int cw, int chh)
 {
   int k = ZK(w), ox = w->x, oy = w->y;
+  if (w->drawn && !w->shown) return;   /* (on another workspace) */
   if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
   compose(ox + x * k, oy + y * k, ox + (x + cw) * k, oy + (y + chh) * k);
 }
@@ -3952,6 +4044,8 @@ static int release_text(const unsigned char * s, int n, char * text);
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
 static void cycle_focus(int back);
+static int desk_switch(int n);
+static int desk_move(int slot, int n);
 static void spawn_program(const char * path, const char * arg);
 static void volume_key(int k);
 static int deliver_key(const unsigned char * k, int len)
@@ -3995,6 +4089,20 @@ static int deliver_key(const unsigned char * k, int len)
   if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
       igfx_backlight(k[5] == 'A' ? 1 : -1) >= 0)
     return 0;
+  /* Ctrl-Alt-Left, Right (ESC [ 1 ; 7 D, C): the workspace before, after;
+     with Shift (; 8) the focused window taken along (mynos-3ko8); their
+     releases (: 3) nothing */
+  if (len == 6 && (!memcmp(k, "\033[1;7D", 6) || !memcmp(k, "\033[1;7C", 6))) {
+    desk_switch(cur_desk + (k[5] == 'C' ? 1 : -1));
+    return 0;
+  }
+  if (len == 6 && (!memcmp(k, "\033[1;8D", 6) || !memcmp(k, "\033[1;8C", 6))) {
+    if (focus >= 0) desk_move(focus, cur_desk + (k[5] == 'C' ? 1 : -1));
+    else desk_switch(cur_desk + (k[5] == 'C' ? 1 : -1));
+    return 0;
+  }
+  if (len == 8 && k[2] == '1' && k[3] == ';' && (k[4] == '7' || k[4] == '8') && !memcmp(k + 5, ":3", 2) &&
+      (k[7] == 'C' || k[7] == 'D')) return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -4038,6 +4146,7 @@ static void set_focus(int slot)
 {
   int old = focus;
   if (slot == focus) return;
+  if (slot >= 0 && win[slot].drawn && !win[slot].shown) return;   /* (on another workspace) */
   focus = slot;                        /* first: the old one is drawn without */
   if (old >= 0 && win[old].used) {
     post_kind(&win[old], EV_FOCUS, 0);
@@ -4076,6 +4185,75 @@ static void cycle_focus(int back)
   if (win[down].used && win[down].shown) compose_window(&win[down]);   /* now under the others */
 }
 
+/* workspace n the current one (mynos-3ko8): its windows shown, the
+   others' not (their programs go on, answered as covered windows are),
+   its window on the whole screen and its focus back. 0, or -1: no such */
+static int desk_switch(int n)
+{
+  int i, f;
+  if (n < 0 || n >= ndesks) return -1;
+  if (n == cur_desk) return 0;
+  desk_fs[cur_desk] = fullscreen;
+  desk_focus[cur_desk] = focus;
+  cur_desk = n;
+  fullscreen = desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n ? desk_fs[n] : -1;
+  for (i = 0; i < MAXWIN; i++) if (win[i].used) win[i].shown = win[i].drawn && win[i].desk == n;
+  dragging = resizing = closing = -1;
+  menu_open = volume_open = net_open = 0;
+  if (bat_open == 1) bat_open = 0;
+  f = desk_focus[n];
+  if (fullscreen >= 0) f = fullscreen;
+  if (f < 0 || !win[f].used || !win[f].shown)
+    for (f = -1, i = norder - 1; i >= 0 && f < 0; i--) if (win[order[i]].used && win[order[i]].shown) f = order[i];
+  if (focus >= 0 && win[focus].used) post_kind(&win[focus], EV_FOCUS, 0);
+  focus = -1;
+  if (f >= 0) set_focus(f);
+  compose(0, 0, W, H);
+  BAR_CHANGED();
+  return 0;
+}
+
+/* a window to workspace n, the current one following it (as GNOME's
+   Shift+Ctrl+Alt+arrows); with the whole screen, it keeps it there
+   unless that workspace has one. 0, or -1 */
+static int desk_move(int slot, int n)
+{
+  struct window * w = &win[slot];
+  if (n < 0 || n >= ndesks || !w->used) return -1;
+  if (w->desk == n) return 0;
+  if (fullscreen == slot) {
+    if (desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n) return -1;
+    fullscreen = -1;
+    desk_fs[n] = slot;
+  } else
+    for (int k = 0; k < MAXDESKS; k++) if (desk_fs[k] == slot) desk_fs[k] = -1;
+  if (focus == slot) focus = -1;
+  w->desk = n;
+  w->shown = 0;
+  desk_focus[n] = slot;
+  return desk_switch(n);
+}
+
+/* the number of workspaces (1 to MAXDESKS): the windows on those gone to
+   the last one left (their whole screen given up there if it has one) */
+static int desk_count(int n)
+{
+  int i;
+  if (n < 1 || n > MAXDESKS) return -1;
+  if (cur_desk >= n) desk_switch(n - 1);
+  for (i = 0; i < MAXWIN; i++)
+    if (win[i].used && win[i].desk >= n) {
+      for (int k = n; k < MAXDESKS; k++) if (desk_fs[k] == i) { desk_fs[k] = -1; if (desk_fs[n - 1] < 0) desk_fs[n - 1] = i; }
+      win[i].desk = n - 1;
+      win[i].shown = win[i].drawn && win[i].desk == cur_desk;
+    }
+  for (i = n; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
+  ndesks = n;
+  compose(0, 0, W, H);
+  BAR_CHANGED();
+  return 0;
+}
+
 static void remove_window(int slot)
 {
   struct window * w = &win[slot];
@@ -4098,9 +4276,14 @@ static void remove_window(int slot)
   eb_free(w);
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
+  for (i = 0; i < MAXDESKS; i++) {
+    if (desk_fs[i] == slot) desk_fs[i] = -1;
+    if (desk_focus[i] == slot) desk_focus[i] = -1;
+  }
   if (focus == slot) {
     focus = -1;
-    if (norder > 0) set_focus(order[norder - 1]);
+    for (i = norder - 1; i >= 0; i--)
+      if (win[order[i]].used && (win[order[i]].shown || !win[order[i]].drawn)) { set_focus(order[i]); break; }
   }
   if (dragging == slot) dragging = -1;
   if (closing == slot) closing = -1;
@@ -4232,51 +4415,47 @@ static const char * size_refused(int w, int h)
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
   rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
+  /* (a Pi 4's framebuffer larger than the output driven: the firmware
+     does not shrink it, it shows its top left (2026-12-23); as gui's
+     start gives way to the screen's own, mynos-1fj6. Where the size is
+     the screen's whatever is asked (a fixed framebuffer, a Pi 5's), no
+     need) */
+#ifdef __aarch64__
+  if (pifb && !pifb_fixed && !pifb_late && !own_screen) {
+    int ow, oh;
+    if (hvs5_output(&ow, &oh) == 0 && (w > ow || h > oh)) return "larger than the output driven";
+  }
+#endif
   return NULL;
 }
 
-static void start_session(int w, int h)
+/* the screen at w x h: back, the backend's mode, the controller's lists
+   and planes (a session's start; set_size's, its windows kept,
+   mynos-scmz.1): 0, or -1 (said in the log) */
+static int screen_make(int w, int h)
 {
-  pthread_t t;
   unsigned int * b;
-  int waits = 0;
-  if (active) return;
-  /* the previous session's keys' thread, still giving the console back
-     (within 0.1 s: active is 0, it sees it at its next read): waited
-     for, so that one thread reads the console, and its keys_running and
-     ended stay the old session's (next's review). Not for ever: this is
-     the thread every request waits for (mynos-tp8e) */
-  while (keys_running) {
-    if (++waits > 300) {
-      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
-      return;
-    }
-    pthread_mutex_unlock(&lock);
-    usleep(10000);
-    pthread_mutex_lock(&lock);
-  }
-  if (active) return;
   if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
     int fw, fh;
     /* (the display asked again if it did not answer at boot: its mode
        before the session's size is taken) */
     if (own_up(1) < 0) {
       mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
-      return;
+      return -1;
     }
     w = fw = own_mode.w; h = fh = own_mode.h;
     vram = (unsigned long)fw * fh * 4;
   } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
-    if (!b) return;
+    if (!b) return -1;
     back = b;
     W = w; H = h;
   }
   if (vgpu) {
     if (vgpu_mode() < 0) {
       mynos_log("displayd: the virtio GPU refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = gpu_fb;
     FBW = W;
@@ -4287,7 +4466,7 @@ static void start_session(int w, int h)
     unsigned long out[3];
     if (mynos_piScreen(0, W, H, out) != 0 || own_up(0) < 0) {
       mynos_log("displayd: no screen of displayd's own\n");
-      return;
+      return -1;
     }
     pifb16 = 0;
     /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
@@ -4298,7 +4477,7 @@ static void start_session(int w, int h)
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the firmware's framebuffer refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = pifb_map;
     FBW = pifb_stride;
@@ -4330,6 +4509,30 @@ static void start_session(int w, int h)
       wplanes = 0; wplanes_session = 0;
     }
   }
+  return 0;
+}
+
+static void start_session(int w, int h)
+{
+  pthread_t t;
+  int waits = 0;
+  if (active) return;
+  /* the previous session's keys' thread, still giving the console back
+     (within 0.1 s: active is 0, it sees it at its next read): waited
+     for, so that one thread reads the console, and its keys_running and
+     ended stay the old session's (next's review). Not for ever: this is
+     the thread every request waits for (mynos-tp8e) */
+  while (keys_running) {
+    if (++waits > 300) {
+      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
+      return;
+    }
+    pthread_mutex_unlock(&lock);
+    usleep(10000);
+    pthread_mutex_lock(&lock);
+  }
+  if (active) return;
+  if (screen_make(w, h) < 0) return;
   active = 1;
   screen_dark = 0;
   last_input = now_s();
@@ -4353,18 +4556,13 @@ static void idle_answer(int idle)
   idle_waiter = -1;
 }
 
-static void end_session(void)
+/* the screen given back (a session's end; set_size's, before it is made
+   again): the controller's lists and planes, the backend's mode */
+static void screen_unmake(const char * why)
 {
   int i;
-  if (!active) return;
-  for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
-  fullscreen = -1;
-  if (screen_dark) set_dark(0);
-  idle_answer(0);
-  active = 0;
-  viewers_all();
   igfx_cursor_hide();
-  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, why);
   wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
   dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
   vl_release();
@@ -4372,6 +4570,21 @@ static void end_session(void)
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
   else if (pifb) pifb_off();
   else mode_text();
+}
+
+static void end_session(void)
+{
+  int i;
+  if (!active) return;
+  for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
+  fullscreen = -1;
+  cur_desk = 0; ndesks = 4;            /* (the next session's: gui sets Settings' number) */
+  for (i = 0; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
+  if (screen_dark) set_dark(0);
+  idle_answer(0);
+  active = 0;
+  viewers_all();
+  screen_unmake("the session's end");
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -4420,6 +4633,53 @@ static void toggle_maximize(struct window * w)
   }
   compose(ox - 1, oy - TITLE - 1, ox + SW(w) + 5, oy + SH(w) + 5);
   compose_window(w);
+}
+
+/* the screen's size changed while the session runs (display/1's
+   set_size, mynos-scmz.1: the Settings window's): the screen given back
+   and made again at w x h, the windows kept: moved inside it, the
+   maximized and the fullscreen one resized to it (their programs told,
+   as by their maximize); viewers told (a new size). Not where the
+   firmware or the output's mode fixes the size (a PC's firmware's
+   screen, a Pi 5's): said. A video's layer is let go (its picture then
+   drawn by its window). NULL, or why not (the size before kept) */
+static const char * set_size(int nw, int nh)
+{
+  const char * why;
+  int ow = W, oh = H, i;
+  if (!active) return "no graphical session";
+  if (nw == W && nh == H) return NULL;
+  if (pifb_fixed || pifb_late || own_screen) return "this screen's size is its firmware's or its output's own: not changed here";
+  if ((why = size_refused(nw, nh))) return why;
+  if (screen_dark) set_dark(0);
+  mynos_log("displayd: the screen's size %dx%d -> %dx%d\n", ow, oh, nw, nh);
+  screen_unmake("the screen's size changed");
+  if (screen_make(nw, nh) < 0) {
+    why = "the display refused it: the size before kept";
+    if (screen_make(ow, oh) < 0) {
+      mynos_log("displayd: the screen not made again at %dx%d either: the session ended\n", ow, oh);
+      end_session();
+      return "the display refused it, and the size before too: the session ended";
+    }
+  } else why = NULL;
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    if (!w->used) continue;
+    if (fullscreen == i) post_resize(w, W, H);
+    else if (w->maximized) {
+      w->x = 1; w->y = TOP + TITLE + 1;
+      post_resize(w, (W - 2) / ZK(w), (H - TOP - TITLE - 2) / ZK(w));
+    } else {
+      if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
+      if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+  }
+  BAR_CHANGED();
+  compose(0, 0, W, H);
+  viewers_all();
+  return why;
 }
 
 /* the zoom: k (1 to ZOOM_MAX); 0: the next one, round from the largest
@@ -4620,6 +4880,9 @@ static void pointer_to(int x, int y, int buttons)
     } else if (y < TOP && x < 80) {
       menu_open = 1;
       compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
+    } else if (y < TOP && x >= DESKS_X && x < DESKS_X + DESKS_W) {   /* a workspace's number */
+      desk_switch((x - DESKS_X) / 18);
+      return;
     } else if (y < TOP) {                          /* a window's tab */
       int slots[MAXWIN], n = tabs(slots), k;
       for (k = 0; k < n; k++) {
@@ -5394,6 +5657,17 @@ static const wire_request_doc requests[] = {
     "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
     "in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, "
     "perhaps distorted, picture." },
+  { 0, "set_size", "(width:I,height:I)", "U",
+    "The screen's size changed while the session runs, its windows kept (moved inside it; a max"
+    "imized or fullscreen window resized to it, its program told). From 800x600, a width multip"
+    "le of 8, within the video memory; refused where the firmware or the output's mode fixes the size." },
+  { 1, "workspaces", "U", "(current:I,count:I)",
+    "The workspaces: the current one (from 0) and how many there are. Each window is on one; the c"
+    "urrent one's are shown, the others' programs go on as covered windows'." },
+  { 0, "set_workspace", "workspace:I", "U",
+    "Workspace n (from 0) the current one: its windows shown, its focus back." },
+  { 0, "set_workspaces", "count:I", "U",
+    "How many workspaces (1 to 8); the windows on those gone moved to the last one left." },
 };
 
 static void describe(int ch)
@@ -5481,6 +5755,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
     strcpy(w->title, title);
     w->waiting = -1;
+    w->desk = cur_desk; w->drawn = 0;
     order[norder++] = i;
     reply_int(ch, w->id);
     break;
@@ -5506,12 +5781,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->pix = (unsigned int *)m->start;
     w->ps = w->w;
     take_copy(w);
-    w->shown = 1;
+    w->drawn = 1; w->shown = w->desk == cur_desk;
     BAR_CHANGED();
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
        it, would take them unseen */
-    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     appear(w);
     compose_window(w);
     break;
@@ -5858,6 +6133,24 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     slot = (int)(w - win);
+    if (w->drawn && !w->shown) {                   /* (on another workspace: its own) */
+      int * fs = &desk_fs[w->desk];
+      if (on && *fs != slot) {
+        if (*fs >= 0 && win[*fs].used && win[*fs].desk == w->desk) { reply_error(ch, "another window has the whole screen"); return; }
+        w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
+        *fs = slot;
+        w->x = 0; w->y = 0;
+        w->fit = w->zoom > 1;
+        if (!w->fit) post_resize(w, W, H);
+      } else if (!on && *fs == slot) {
+        *fs = -1;
+        w->x = w->fx; w->y = w->fy;
+        if (!w->fit) post_resize(w, w->fw, w->fh);
+        w->fit = 0;
+      }
+      reply_unit(ch);
+      break;
+    }
     if (on && fullscreen != slot) {
       if (fullscreen >= 0) { reply_error(ch, "another window has the whole screen"); return; }
       w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
@@ -5904,10 +6197,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     memset(w->copy, 0xFF, (size_t)w->cs * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
-    w->shown = 1;
+    w->drawn = 1; w->shown = w->desk == cur_desk;
     BAR_CHANGED();
     reply_unit(ch);
-    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     appear(w);
     compose_window(w);
     break;
@@ -6229,10 +6522,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       video_sync();
       break;
     }
-    if (!w->shown) {                     /* (its first: as attach) */
-      w->shown = 1;
+    if (!w->drawn) {                     /* (its first: as attach) */
+      w->drawn = 1; w->shown = w->desk == cur_desk;
       BAR_CHANGED();
-      if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+      if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
       reply_unit(ch);
       appear(w);
       compose_window(w);
@@ -6711,6 +7004,33 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, ns);
     for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
     send_reply(ch, &o);
+    break;
+  }
+  case 54: {                                       /* workspaces (mynos-3ko8) */
+    wire_writer o;
+    END();
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, cur_desk);
+    wire_put_int(&o, ndesks);
+    send_reply(ch, &o);
+    break;
+  }
+  case 55: case 56: {                              /* set_workspace, set_workspaces */
+    int n = wire_get_int(&r);
+    END();
+    if (!active) { reply_error(ch, "no session"); break; }
+    if ((kind == 55 ? desk_switch(n) : desk_count(n)) < 0)
+      reply_error(ch, kind == 55 ? "no such workspace" : "from 1 to 8 workspaces");
+    else reply_unit(ch);
+    break;
+  }
+  case 53: {                                       /* set_size (mynos-scmz.1) */
+    int ww = wire_get_int(&r), hh = wire_get_int(&r);
+    const char * why;
+    END();
+    if ((why = set_size(ww, hh))) reply_error(ch, why);
+    else reply_unit(ch);
     break;
   }
   case 52: {                                       /* output (mynos-1fj6) */

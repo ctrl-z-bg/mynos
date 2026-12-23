@@ -358,6 +358,40 @@ let () =
                    (match o.own with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?") o.hz)
             (ok o.driven && ok o.own && (o.own = None || o.hz >= 0))
         | exception e -> check ("output: answered: " ^ Printexc.to_string e) false);
+       (* set_size (mynos-scmz.1): the screen 800x600 while the session
+          runs, its window kept, then its size before again; refused, with
+          the reason, where the firmware fixes the size (a Pi 5's) *)
+       (let w0, h0 = Display.screen_size d in
+        match Display.set_size ~display:d 800 600 with
+        | () ->
+          let w1, h1 = Display.screen_size d in
+          let kept = (try Display.how lw <> [] with _ -> false) in
+          let back = (try Display.set_size ~display:d w0 h0; Display.screen_size d = (w0, h0) with _ -> false) in
+          check (Printf.sprintf "set_size: %dx%d to 800x600 (%dx%d), the window kept, back (%b)" w0 h0 w1 h1 back)
+            ((w1, h1) = (800, 600) && kept && back)
+        | exception Ipc.Remote_error (_, m) ->
+          check (Printf.sprintf "set_size: refused where the size is fixed (%s)" m)
+            (Display.screen_size d = (w0, h0) && (String.length m > 0)));
+       (* workspaces (mynos-3ko8): on another one, this window's layer
+          gone from the screen; back, there again; a workspace that is
+          not there refused; their number changed and back *)
+       (match Display.workspaces ~display:d () with
+        | (c0, n0) ->
+          let other = if c0 = 0 then 1 else 0 in
+          let seen0 = look 0x00FFFF in
+          Display.set_workspace ~display:d other;
+          let away = look 0x00FFFF and now = fst (Display.workspaces ~display:d ()) in
+          Display.set_workspace ~display:d c0;
+          let back = look 0x00FFFF in
+          let refused = (match Display.set_workspace ~display:d 99 with () -> false | exception Ipc.Remote_error _ -> true) in
+          Display.set_workspaces ~display:d 2;
+          let two = snd (Display.workspaces ~display:d ()) in
+          Display.set_workspaces ~display:d n0;
+          check (Printf.sprintf "workspaces: %d of %d; on %d the window hidden (%d -> %d pixels), back (%d), 99 refused (%b), 2 of them (%d)"
+                   c0 n0 now seen0 away back refused two)
+            (n0 >= 2 && now = other && seen0 > 0 && away = 0 && back = seen0 && refused && two = 2
+             && Display.workspaces ~display:d () = (c0, n0))
+        | exception e -> check ("workspaces: answered: " ^ Printexc.to_string e) false);
        (match Display.how lw with
         | (h : Display.how) :: ls ->
           check "how: the window first, how it is shown" (h.what = "window" && h.how <> "");

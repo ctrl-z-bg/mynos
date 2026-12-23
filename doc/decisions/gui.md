@@ -647,9 +647,63 @@ panel or outline is open, a window has the whole screen, a video plays
 Skylake-class PCs (mynos-7aji), layers and buffers on planes
 (mynos-tpsh), the Pi 3 (mynos-0j5b).
 
+## Settings (2026-12-23, the owner's choices)
+
+A Settings window in the MyNOS menu, where what is now typed in a
+terminal or put in `/home/user` by hand is set:
+
+- **The resolution, changed live**: the screen's size changed while the
+  session runs, its windows kept (moved inside the new size, told of it;
+  maximized ones resized). displayd re-makes its screen on each backend
+  (the firmware's framebuffer and a Radeon's panel, a Pi 4's and 5's,
+  Intel's planes and flip buffers, virtio-gpu, the PC's Bochs VGA); a
+  request in `display/1`, hardware-neutral. The sizes offered: `sizes`'
+  list with the screen's own (its EDID's) first. Not a monitor's mode:
+  where the firmware sets the output's (a Pi 4's `config.txt`), that is
+  the next item.
+- **The screen's own mode**: the mode the output is driven at and the
+  screen's own, as `displayinfo` says; where they differ, the button that
+  `displayinfo mode` is (a Pi's `config.txt`, used from the next start).
+- **The screensaver's times**: when the Labyrinth starts and the screen
+  goes dark (`screensaver M N`).
+- **The display backend's switches**: the `/home/user` switch files
+  (`igfxwindows`, `igfxvideo`, `hvs5noscale`, `radeoncursor`...) as
+  toggles, each said what it does, as `displayinfo` lists them.
+- **The others, linked**: Wi-Fi, Services and the sound, their existing
+  windows opened from it.
+
+The owner asked for it on 2026-12-23, after a new monitor on the Pi 400
+kept the old panel's forced mode and saved size: with the screen's own
+mode shown and the size changed live, a new monitor is a click.
+
+## Workspaces (2026-12-23, the owner's wish; mynos-3ko8)
+
+As GNOME's: several workspaces, each window on one, the current one's
+windows shown. Four by default, from 1 to 8 in Settings (kept in
+/home/user/.workspaces; gui applies it at the session's start).
+
+- In displayd, all of it: each window has its workspace, and `shown`
+  means drawn once and on the current one (`drawn`: drawn once). So
+  composing, the controller's elements and planes, the bar's tabs,
+  clicks and Alt+Tab follow the current workspace without a word of
+  their own.
+- Programs change nothing. A window on another workspace is answered as
+  a covered one is (its show at once); its program goes on.
+- Each workspace has its own window on the whole screen and its own
+  focus, given back when it is current again.
+- Ctrl+Alt+Left, Right: the workspace before, after (Up and Down are the
+  backlight, PgUp and PgDn the zoom). With Shift, the focused window is
+  taken along, as GNOME does. The bar shows the numbers, the current one
+  lit, and a click on one makes it current.
+- display/1: workspaces (the current one, how many), set_workspace,
+  set_workspaces (the windows on those gone moved to the last one left).
+- Not now: an overview with the workspaces' live pictures (GNOME's
+  Activities), and workspaces that come and go as windows are put on
+  them.
+
 ## Not now
 
-- Several screens, other resolutions chosen by the user, other cards
+- Several screens, other cards
   (virtio-gpu, real hardware).
 - Transparency, animations, window decorations drawn by programs.
 - Copy and paste between windows (the host's: `SERIAL=1`, see

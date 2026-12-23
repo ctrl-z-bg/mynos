@@ -9,7 +9,8 @@
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
-     gui sizes     the sizes this machine's video memory holds
+     gui sizes     the sizes this machine's video memory holds (on a
+                   Pi 4, up to the output driven)
      gui stop      end it (from another program)
      gui check     compare displayd's description of its protocol with
                    display.ml's (the tests) *)
@@ -91,6 +92,11 @@ let () =
          (try Out_channel.with_open_bin saved (fun oc ->
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
+       (* the workspaces chosen in Settings (mynos-3ko8): 4 when none *)
+       (match Scanf.sscanf_opt (String.trim (In_channel.with_open_bin "/home/user/.workspaces" In_channel.input_all)) "%d%!" Fun.id with
+        | Some n -> (try Display.set_workspaces ~display:d n
+                     with Ipc.Remote_error (_, m) -> Printf.eprintf "gui: %d workspaces: %s\n%!" n m)
+        | None | exception Sys_error _ -> ());
        Gui.spawn "/bin/welcome.byte";
        Gui.spawn ~args:[ "watch" ] "/bin/screensaver.byte";
        Display.call d Display.Wait_session;
