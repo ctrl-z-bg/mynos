@@ -58,6 +58,7 @@ let () =
       let d = List.hd (Dom_api.call api "document" []) in
       List.hd (Dom_api.call api "byId" [ d; id ])) (Sys.getenv_opt "BENCH_CLASS") in
   ignore (Dom_api.take_dirt api);
+  let sphase_tot = Hashtbl.create 16 and sphase_names = ref [] and kept_tot = ref 0 and computed_tot = ref 0 in
   for frame = 1 to frames do
     let roots = Hashtbl.create 4 in
     (match thrash with
@@ -84,6 +85,11 @@ let () =
          | None -> Style.compute ~width ~height sheets doc)
       | None -> Style.compute ~prev:(!styles, roots, Hashtbl.create 1, Hashtbl.create 1) ?own ~width ~height sheets doc in
     let b = now () in
+    (* (the cascade's phases, and its counts) *)
+    List.iter (fun (n, t) ->
+        if not (Hashtbl.mem sphase_tot n) then sphase_names := n :: !sphase_names;
+        Hashtbl.replace sphase_tot n (t +. Option.value (Hashtbl.find_opt sphase_tot n) ~default:0.)) !Style.phases;
+    kept_tot := !kept_tot + fst !Style.last_counts; computed_tot := !computed_tot + snd !Style.last_counts;
     (* BENCH_STYLE_CHECK=1: the styles compared with a cascade of the whole *)
     if Sys.getenv_opt "BENCH_STYLE_CHECK" <> None then begin
       let whole = Style.compute ~width ~height sheets doc in
@@ -113,4 +119,7 @@ let () =
   if Sys.getenv_opt "ARIADNE_DEBUG" <> None then Printf.printf "%s\n" (Layout.take_profile ());
   let mean x = x /. float frames in
   Printf.printf "mean of %d frames: cascade %.1f ms, layout %.1f ms (%s)\n" frames (mean !tot_c) (mean !tot_l)
-    (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.1f" n (mean (Hashtbl.find phase_tot n))) !phase_names))
+    (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.1f" n (mean (Hashtbl.find phase_tot n))) !phase_names));
+  Printf.printf "cascade's phases: %s; per frame %d kept, %d computed\n"
+    (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.2f" n (mean (Hashtbl.find sphase_tot n))) !sphase_names))
+    (!kept_tot / frames) (!computed_tot / frames)

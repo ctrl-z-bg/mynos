@@ -3211,8 +3211,14 @@ let indexes ~width ~height sheets =
     (* the features the rules read, and where (Selector.features) *)
     List.iter (fun (sh : sheet) -> List.iter (fun (r : rule) ->
         (* (the subject's keys: one of them it needs, Selector.compound_keys) *)
-        let subj = match Selector.index_keys r.sel with [] -> None | ks -> Some (List.map Selector.key_name ks) in
+        (* (a ::before's or ::after's rule: "!" before them, its element
+           made again with them; rechecked, its own style the same, its
+           ::before was not made, as sheet_targets' keys) *)
+        let bang = match r.pseudo with Some ("before" | "after") -> "!" | _ -> "" in
+        let subj = match Selector.index_keys r.sel with [] -> None | ks -> Some (List.map (fun k -> bang ^ Selector.key_name k) ks) in
         Selector.features r.sel (fun k w ->
+            (* (16: the element's own, its ::before or ::after made again) *)
+            let w = if bang <> "" && w land 1 <> 0 then w lor 16 else w in
             let f = match Hashtbl.find_opt feats k with
               | Some f -> f
               | None -> let f = { where = 0; targets = Some (Hashtbl.create 4) } in Hashtbl.replace feats k f; f in
@@ -3534,6 +3540,15 @@ let tsplit_of (t : (string, unit) Hashtbl.t) =
       if i < 0 then other := true
       else Hashtbl.replace (if r then remake else keys).(i) (String.sub k 2 (String.length k - 2)) ()) t;
   { ts_table = t; ts_keys = keys; ts_remake = remake; ts_other = !other }
+(* an element of one of [tb]'s keys (by its own names) *)
+(* (a name lower case already, an HTML element's: itself, not a copy) *)
+let lower_name s = if String.exists (fun c -> c >= 'A' && c <= 'Z') s then String.lowercase_ascii s else s
+let ts_hit (tb : (string, unit) Hashtbl.t array) (n : Dom.node) =
+  (Hashtbl.length tb.(0) > 0 && Hashtbl.mem tb.(0) (lower_name (Dom.name n)))
+  || (Hashtbl.length tb.(1) > 0 && (match Dom.attr n "id" with Some i -> Hashtbl.mem tb.(1) i | None -> false))
+  || (Hashtbl.length tb.(2) > 0 && List.exists (Hashtbl.mem tb.(2)) (Dom.classes n))
+  (* (an attribute's name: a rule's subject [viewbox]) *)
+  || (Hashtbl.length tb.(3) > 0 && List.exists (fun (a : Dom.attr) -> Hashtbl.mem tb.(3) (String.lowercase_ascii a.name)) (Dom.attrs n))
 
 (* a part of a cascade's walk, for a worker domain: sibling subtrees and
    the walk's state where they are *)
@@ -3947,6 +3962,10 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   let has = prev <> None && sheets_use_has sheets in
   ph "has";
   let recheck : (int, Dom.node) Hashtbl.t = Hashtbl.create 64 in
+  (* (elements whose own key a ::before's or ::after's rule reads changed:
+     made again, their pseudo-elements with them; below, as below an own
+     root, those of the same style keep their subtrees') *)
+  let remake_own : (int, unit) Hashtbl.t = Hashtbl.create 4 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
   (* (each table split once, at the first element it targets: the walk's
@@ -4058,6 +4077,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                   | None -> ()
                   | Some f ->
                     if f.where land 1 <> 0 then Hashtbl.replace recheck e.id e;
+                    if f.where land 16 <> 0 then (Hashtbl.replace recheck e.id e; Hashtbl.replace remake_own e.id ());
                     (* its subtree, later siblings': those the rules' subjects
                        may be (all, if a subject may be any element) *)
                     let target = target_in roots f.targets in
@@ -4252,8 +4272,24 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       if not (Hashtbl.mem hot n.id) then (Hashtbl.replace hot n.id (); Option.iter mark n.parent) in
     (match prev with Some (_, roots, _) -> Hashtbl.iter (fun _ n -> mark n) roots | None -> ());
     Hashtbl.iter (fun _ n -> mark n) recheck;
-    Hashtbl.iter (fun _ n -> mark n) targeted_nodes
+    Hashtbl.iter (fun _ n -> mark n) targeted_nodes;
+    (* (a targeted subtree's elements of its keys, found first: the walk
+       enters them and their ancestors alone, the rest kept as it was. A
+       class put on Gmail's or YouTube's app: its thousands of elements
+       entered, each looked up, for the few its rules' subjects; a
+       Compose's forced restyles 5-8 ms each on a Pi 400, 1-3 elements
+       changed) *)
+    Hashtbl.iter (fun id tg -> match Hashtbl.find_opt targeted_nodes id with
+        | Some x ->
+          List.iter (fun t ->
+              let ts = tsplit_for t in
+              if not ts.ts_other then
+                Dom.iter (fun (e : Dom.node) -> match e.kind with
+                    | Element _ when not (Hashtbl.mem hot e.id) && (ts_hit ts.ts_keys e || ts_hit ts.ts_remake e) -> mark e
+                    | _ -> ()) x) tg
+        | None -> ()) targeted
   end;
+  ph "scan";
   let table, pseudos = match prev with
     | Some ((ps : styles), _, _) when skip -> (Hashtbl.copy ps.table, Hashtbl.copy ps.pseudos)
     | _ -> (table, pseudos) in
@@ -5025,7 +5061,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   let enter (n : Dom.node) =
     match n.kind with
     | Element _ when skip && !dirty_depth = 0 && not (Hashtbl.mem hot n.id)
-                     && (match !active with (_, a) :: _ -> a = [] | [] -> true) ->
+                     && (match !active with (_, a) :: _ -> List.for_all (fun ts -> not ts.ts_other) a | [] -> true) ->
       (* (its subtree as it was: its styles in the copied table) *)
       skipped := Some n;
       false
@@ -5066,12 +5102,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       active := (all_targets != above, all_targets) :: !active;
       let is_target, remake = if all_targets = [] then (false, false) else begin
           (* (its names, each looked up in its kind's table) *)
-          let has (tb : (string, unit) Hashtbl.t array) =
-            (Hashtbl.length tb.(0) > 0 && Hashtbl.mem tb.(0) (String.lowercase_ascii (Dom.name n)))
-            || (Hashtbl.length tb.(1) > 0 && (match Dom.attr n "id" with Some i -> Hashtbl.mem tb.(1) i | None -> false))
-            || (Hashtbl.length tb.(2) > 0 && List.exists (Hashtbl.mem tb.(2)) (Dom.classes n))
-            (* (an attribute's name: a rule's subject [viewbox]) *)
-            || (Hashtbl.length tb.(3) > 0 && List.exists (fun (a : Dom.attr) -> Hashtbl.mem tb.(3) (String.lowercase_ascii a.name)) (Dom.attrs n)) in
+          let has tb = ts_hit tb n in
           let keys = lazy (("t:" ^ String.lowercase_ascii (Dom.name n))
                            :: (match Dom.attr n "id" with Some i -> [ "i:" ^ i ] | None -> [])
                            @ List.map (fun c -> "c:" ^ c) (Dom.classes n)
@@ -5082,8 +5113,9 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                                   || (ts.ts_other && List.exists (fun k -> Hashtbl.mem ts.ts_table ("!" ^ k)) (Lazy.force keys))) all_targets)
         end in
       (* an element :has() may restyle (or a change's targets): its own style again, compared *)
+      let own_remake = Hashtbl.length remake_own > 0 && Hashtbl.mem remake_own n.id in
       let is_dirty =
-        is_dirty || remake
+        is_dirty || remake || own_remake
         || ((soft || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)))
             && (match prev with
                 | Some ((ps : styles), _, _) ->
@@ -5152,7 +5184,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         end
         else if is_dirty then begin
           incr dirty_depth;
-          let hard = not (soft || (!target_changed && not remake)) || !shown in if hard then incr hard_depth; (1, hard)
+          let hard = not (soft || ((!target_changed || own_remake) && not remake)) || !shown in if hard then incr hard_depth; (1, hard)
         end
         else (0, false) in
       marks := mark :: !marks;
