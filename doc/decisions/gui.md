@@ -710,6 +710,31 @@ The owner asked for it on 2026-12-23, after a new monitor on the Pi 400
 kept the old panel's forced mode and saved size: with the screen's own
 mode shown and the size changed live, a new monitor is a click.
 
+## Workspaces (2026-12-23, the owner's wish; mynos-3ko8)
+
+As GNOME's: several workspaces, each window on one, the current one's
+windows shown. Four by default, from 1 to 8 in Settings (kept in
+/home/user/.workspaces; gui applies it at the session's start).
+
+- In displayd, all of it: each window has its workspace, and `shown`
+  means drawn once and on the current one (`drawn`: drawn once). So
+  composing, the controller's elements and planes, the bar's tabs,
+  clicks and Alt+Tab follow the current workspace without a word of
+  their own.
+- Programs change nothing. A window on another workspace is answered as
+  a covered one is (its show at once); its program goes on.
+- Each workspace has its own window on the whole screen and its own
+  focus, given back when it is current again.
+- Ctrl+Alt+Left, Right: the workspace before, after (Up and Down are the
+  backlight, PgUp and PgDn the zoom). With Shift, the focused window is
+  taken along, as GNOME does. The bar shows the numbers, the current one
+  lit, and a click on one makes it current.
+- display/1: workspaces (the current one, how many), set_workspace,
+  set_workspaces (the windows on those gone moved to the last one left).
+- Not now: an overview with the workspaces' live pictures (GNOME's
+  Activities), and workspaces that come and go as windows are put on
+  them.
+
 ## Not now
 
 - Several screens, other cards

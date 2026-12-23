@@ -42,3 +42,24 @@ val sigcont : int
 val sigstop : int
 
 val is_stopped : int -> bool
+
+(** {2 Process groups} (doc/decisions/groups.md): numbers the kernel keeps, for
+    the programs that ask (a Unix shell); the system's own shell has no need. *)
+
+val group : int -> int
+(** A process's group (0: the caller's); 1 the system's; negative: no such process. *)
+
+val session : int -> int
+
+val set_group : int -> int -> bool
+(** [set_group pid g]: the caller's, or a child's ([g] 0: a group of its own). *)
+
+val in_front : foreground:int -> int -> bool
+(** For a console: whether a process may read when [foreground] (a pid, [-N] for
+    group N, 0) is in front: only a group keeps the others from it. *)
+
+val has_group : session:int -> int -> bool
+(** Whether a group is there, in that session. *)
+
+val signal_group : int -> int -> unit
+(** A signal to all in a group; nothing if it is gone. *)

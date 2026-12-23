@@ -21,6 +21,7 @@
 #include "process.h"
 #include "sched.h"
 #include "mem/mem.h"
+#include "fault.h"
 
 static void (*handlers[256])(void);
 
@@ -106,7 +107,7 @@ static void page_fault(struct frame * f, int user)
     return;
   }
   /* a jump to nothing (a null function pointer): where it came from */
-  if (user && f->pc < 0x1000) {
+  if (user && f->pc < 0x1000 && !processTable[currProcess]->faultEntry) {
     printk("process ");
     print_ulong(CURRPID);
     printk(": a jump to ");
@@ -135,6 +136,12 @@ static void page_fault(struct frame * f, int user)
 
 static void process_fault(struct frame * f, const char * what)
 {
+  uint32_t ec = f->esr >> 26;
+  /* (0x2C floating point; 0x3C BRK, 0x30 to 0x35 the debugger's; 0x22 and
+     0x26 the program counter's and the stack pointer's alignment) */
+  if (fault_hand(f, ec == 0x2C ? FAULT_ARITHMETIC : ec == 0x3C || (ec >= 0x30 && ec <= 0x35) ? FAULT_TRAP :
+                 ec == 0x22 || ec == 0x26 || ec == EC_DABT_LOW ? FAULT_ALIGNMENT : FAULT_INSTRUCTION,
+                 ec, f->esr, ec == EC_DABT_LOW || ec == 0x22 ? f->far : 0)) return;
   printk("process ");
   print_ulong(CURRPID);
   printk(" killed: ");

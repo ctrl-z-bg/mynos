@@ -186,7 +186,8 @@ let console () =
       | Console.Keymap _ -> Console.layout_us
       | Console.Foreground _ -> ()
       | Console.Size -> (80, 25)
-      | Console.Ready -> true }
+      | Console.Ready -> true
+      | Console.Front -> 0 }
 
 (* ---- the files, every second, once /var/log is there ---- *)
 

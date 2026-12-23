@@ -176,8 +176,18 @@ static int alive(int pid)
   return f >= 0 && (f & MYNOS_PROC_ALIVE);
 }
 
+/* whether a process may read: there is no group in front, or it is in it (or
+   in the system's, which nobody put in one) */
+static int in_front(struct pty * t, int pid)
+{
+  int g;
+  if (t->foreground >= 0 || pid <= 0) return 1;
+  g = mynos_group(MYNOS_GROUP_OF, pid, 0);
+  return g < 0 || g == MYNOS_GROUP_SYSTEM || g == -t->foreground;
+}
+
 /* the reads that wait, given what there is; one of a program that has ended
-   takes nothing, one of a program stopped waits */
+   takes nothing, one of a program stopped, or not in front, waits */
 static void serve_reads(struct pty * t)
 {
   long long now = ms_now();
@@ -185,7 +195,7 @@ static void serve_reads(struct pty * t)
   for (i = 0; i < t->nreads; i++) {
     struct read r = t->reads[i];
     if (!t->open || (r.caller > 0 && !alive(r.caller))) answer_bytes(r.ch, "", 0);
-    else if (r.caller > 0 && stopped(r.caller)) t->reads[k++] = r;
+    else if (r.caller > 0 && (stopped(r.caller) || !in_front(t, r.caller))) t->reads[k++] = r;
     else if (t->in.n) {
       size_t n = t->in.n < (size_t)r.max ? t->in.n : (size_t)r.max;
       char * e;
@@ -257,14 +267,31 @@ static void client(struct pty * t, int pid)
 /* Ctrl-C, Ctrl-Z: to the program in the foreground and all it started */
 static void interrupt(struct pty * t)
 {
+  int f = t->foreground, i, k = 0;
   t->len = t->in.n = 0;
   output(t, "^C\n", 3);
+  /* a read of one in front that handles SIGINT ends: EINTR */
+  for (i = 0; i < t->nreads; i++) {
+    struct read r = t->reads[i];
+    int flags = r.caller > 0 ? mynos_processInfo(r.caller) : 0;
+    if (flags > 0 && (flags & MYNOS_PROC_SIGINT) &&
+        (f > 0 ? r.caller == f : mynos_group(MYNOS_GROUP_OF, r.caller, 0) == -f))
+      answer_error(r.ch, "interrupted");
+    else t->reads[k++] = r;
+  }
+  t->nreads = k;
   mynos_signalTree(t->foreground, SIGINT);
 }
 
 static void stop(struct pty * t)
 {
   int pid = t->foreground, i;
+  if (pid < 0) {                        /* a group: its shell sees to the rest */
+    t->len = t->in.n = 0;
+    output(t, "^Z\n", 3);
+    mynos_signalTree(pid, SIGTSTP);
+    return;
+  }
   mynos_signalTree(pid, SIGTSTP);
   if (!stopped(pid)) return;
   t->len = t->in.n = 0;
@@ -286,8 +313,9 @@ static void keys(struct pty * t, const char * s, size_t n)
     raw = !(t->mode.bits & CONSOLE_CANON);
     echo = t->mode.bits & CONSOLE_ECHO;
     isig = !(t->mode.bits & CONSOLE_NOSIG);
-    if (isig && c == 3 && t->foreground > 0) interrupt(t);
-    else if (isig && c == 26 && t->foreground > 0 && t->foreground != t->leader) stop(t);
+    if (isig && c == 3 && t->foreground) interrupt(t);
+    else if (isig && c == 28 && t->foreground < 0) mynos_signalTree(t->foreground, SIGQUIT);
+    else if (isig && c == 26 && t->foreground && t->foreground != t->leader) stop(t);
     else if (raw) {
       put(&t->in, &c, 1);
       if (echo && (unsigned char)c >= ' ') output(t, &c, 1);
@@ -350,6 +378,8 @@ static void request(struct pty * t, int ch, wire_reader * r)
     q->caller = caller;
     q->end = !(t->mode.bits & CONSOLE_CANON) && t->mode.vmin == 0 ? ms_now() + t->mode.vtime * 100 : 0;
     t->nreads++;
+    /* from behind: stopped, its read goes on when it is in front (fg) */
+    if (!in_front(t, caller)) mynos_signalTree(-mynos_group(MYNOS_GROUP_OF, caller, 0), SIGTTIN);
     serve_reads(t);
     return;
   }
@@ -382,6 +412,17 @@ static void request(struct pty * t, int ch, wire_reader * r)
   case CONSOLE_FOREGROUND: {
     int pid = wire_get_int(r), i;
     if (r->error) break;
+    if (pid < 0) {                      /* a group of the caller's session */
+      static mynos_process_t ps[256];
+      int n = mynos_processes(ps, 256), s = mynos_group(MYNOS_SESSION_OF, caller, 0);
+      for (i = 0; i < n && !(mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) == -pid &&
+                             mynos_group(MYNOS_SESSION_OF, ps[i].pid, 0) == s); i++) ;
+      if (i == n || pid == -MYNOS_GROUP_SYSTEM) { answer_error(ch, "no such group"); return; }
+      t->foreground = pid;
+      answer_unit(ch);
+      serve_reads(t);
+      return;
+    }
     if (pid == caller && !t->leader) t->leader = pid;
     if (pid == 0 || pid == caller || parent_of(pid) == caller) {
       t->foreground = pid;
@@ -398,6 +439,11 @@ static void request(struct pty * t, int ch, wire_reader * r)
     start_ok(&w);
     wire_put_int(&w, t->cols);
     wire_put_int(&w, t->rows);
+    answer(ch, &w);
+    return;
+  case CONSOLE_FRONT:
+    start_ok(&w);
+    wire_put_int(&w, t->foreground);
     answer(ch, &w);
     return;
   case CONSOLE_READY:

@@ -8,6 +8,7 @@ type _ request =
   | Foreground : int -> unit request
   | Size : (int * int) request
   | Ready : bool request
+  | Front : int request
 
 let canon = 1 and echo = 2 and nosig = 4 and rawout = 32
 let layout_us = 0 and layout_it = 1
@@ -36,13 +37,19 @@ module Protocol = struct
       request 3 "write" "Output, to the screen." Wire.(field "data" string) Wire.unit;
       request 4 "foreground"
         "The program the caller waits for (one of its children; 0: none): Ctrl-C \
-         ends it and all it started, Ctrl-Z stops them; a stopped one goes on."
+         ends it and all it started, Ctrl-Z stops them; a stopped one goes on. -N: \
+         process group N of its session, in front until another is named; the \
+         reads of a group behind it wait, and it is stopped (SIGTTIN)."
         Wire.(field "pid" int) Wire.unit;
       request ~safe:true 5 "size" "The screen: its columns and rows (a terminal window's, as it is now)."
         Wire.unit Wire.(pair (field "cols" int) (field "rows" int));
       request ~safe:true 6 "ready"
         "Whether a read would answer at once: input, or its end, is waiting."
-        Wire.unit Wire.bool ]
+        Wire.unit Wire.bool;
+      request ~safe:true 7 "front"
+        "Who is in front, as foreground was told: a program's pid, -N for process \
+         group N, 0 for nobody."
+        Wire.unit Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -57,6 +64,7 @@ module Protocol = struct
     | Foreground p -> case 4; Wire.write w Wire.int p
     | Size -> case 5
     | Ready -> case 6
+    | Front -> case 7
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -67,6 +75,7 @@ module Protocol = struct
     | 4 -> Request (Foreground (Wire.read r Wire.int))
     | 5 -> Request Size
     | 6 -> Request Ready
+    | 7 -> Request Front
     | n -> raise (Wire.Error (Printf.sprintf "console: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -77,6 +86,7 @@ module Protocol = struct
     | Foreground _ -> Wire.unit
     | Size -> Wire.(pair (field "cols" int) (field "rows" int))
     | Ready -> Wire.bool
+    | Front -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

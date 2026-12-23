@@ -649,6 +649,9 @@ struct event {
 
 struct window {
   int used, id, owner, shown;
+  /* (shown: drawn once and on the current workspace; drawn: the program
+     has drawn it once; desk: its workspace, mynos-3ko8) */
+  int drawn, desk;
   int x, y, w, h;                      /* the content, on screen */
   char title[64];
   unsigned int * pix;                  /* the program's buffer, shared */
@@ -836,6 +839,13 @@ static void tell_ended(int ch)
 /* a window that has the whole screen (fullscreen): no desktop, no top
    bar, no frame, no pointer; it gets the keys and the mouse. -1: none */
 static int fullscreen = -1;
+/* workspaces (mynos-3ko8, as GNOME's): each window on one of ndesks, the
+   current one's windows shown; each workspace its own window on the
+   whole screen (fullscreen is the current one's) and its focus */
+#define MAXDESKS 8
+static int ndesks = 4, cur_desk = 0;
+static int desk_fs[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static int desk_focus[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
 
 static long now_ms(void)
 {
@@ -949,7 +959,9 @@ static unsigned int under[PH][PW];
 static int drawn_shape;
 
 /* the top bar's tabs: the shown windows, in the order they were made */
-#define TABS_X 96
+#define DESKS_X 96
+#define DESKS_W (ndesks > 1 ? ndesks * 18 + 8 : 0)   /* the workspaces' numbers */
+#define TABS_X (DESKS_X + DESKS_W)
 /* the volume (soundd's), left of the clock, when there is sound */
 #define VOL_W 64
 #define VOL_X (W - 8 * 8 - 24 - VOL_W)
@@ -1274,6 +1286,15 @@ static void draw_desktop(void)
   fill(0, TOP - 1, W, TOP, 0x000000);
   fill(8, 6, 12, 18, C_ACCENT);
   text(18, 4, "MyNOS", 10, C_BAR_TEXT, 1);
+  if (ndesks > 1) {                    /* the workspaces' numbers, the current lit */
+    int k;
+    for (k = 0; k < ndesks; k++) {
+      char d[2] = { (char)('1' + k), 0 };
+      int x0 = DESKS_X + k * 18;
+      if (k == cur_desk) fill(x0, 3, x0 + 16, TOP - 4, C_TITLE_ON);
+      text(x0 + 4, 4, d, 1, k == cur_desk ? 0xFFFFFF : C_BAR_TEXT, k == cur_desk);
+    }
+  }
   {                                    /* a tab for each window */
     int slots[MAXWIN], n = tabs(slots), k;
     for (k = 0; k < n; k++) {
@@ -3719,6 +3740,7 @@ static void input_seen(void)
 
 static void compose_window(struct window * w)
 {
+  if (w->drawn && !w->shown) return;   /* (on another workspace) */
   compose(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
 }
 
@@ -3727,6 +3749,7 @@ static void compose_window(struct window * w)
 static void compose_content(struct window * w, int x, int y, int cw, int chh)
 {
   int k = ZK(w), ox = w->x, oy = w->y;
+  if (w->drawn && !w->shown) return;   /* (on another workspace) */
   if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
   compose(ox + x * k, oy + y * k, ox + (x + cw) * k, oy + (y + chh) * k);
 }
@@ -4064,6 +4087,8 @@ static int release_text(const unsigned char * s, int n, char * text);
    session ended (Ctrl-Alt-End), 2: no window has the focus */
 static void set_zoom(struct window * w, int k);
 static void cycle_focus(int back);
+static int desk_switch(int n);
+static int desk_move(int slot, int n);
 static void spawn_program(const char * path, const char * arg);
 static void volume_key(int k);
 static int deliver_key(const unsigned char * k, int len)
@@ -4107,6 +4132,20 @@ static int deliver_key(const unsigned char * k, int len)
   if (len == 6 && (!memcmp(k, "\033[1;7A", 6) || !memcmp(k, "\033[1;7B", 6)) &&
       igfx_backlight(k[5] == 'A' ? 1 : -1) >= 0)
     return 0;
+  /* Ctrl-Alt-Left, Right (ESC [ 1 ; 7 D, C): the workspace before, after;
+     with Shift (; 8) the focused window taken along (mynos-3ko8); their
+     releases (: 3) nothing */
+  if (len == 6 && (!memcmp(k, "\033[1;7D", 6) || !memcmp(k, "\033[1;7C", 6))) {
+    desk_switch(cur_desk + (k[5] == 'C' ? 1 : -1));
+    return 0;
+  }
+  if (len == 6 && (!memcmp(k, "\033[1;8D", 6) || !memcmp(k, "\033[1;8C", 6))) {
+    if (focus >= 0) desk_move(focus, cur_desk + (k[5] == 'C' ? 1 : -1));
+    else desk_switch(cur_desk + (k[5] == 'C' ? 1 : -1));
+    return 0;
+  }
+  if (len == 8 && k[2] == '1' && k[3] == ';' && (k[4] == '7' || k[4] == '8') && !memcmp(k + 5, ":3", 2) &&
+      (k[7] == 'C' || k[7] == 'D')) return 0;
   if (focus < 0) return 2;
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
@@ -4150,6 +4189,7 @@ static void set_focus(int slot)
 {
   int old = focus;
   if (slot == focus) return;
+  if (slot >= 0 && win[slot].drawn && !win[slot].shown) return;   /* (on another workspace) */
   focus = slot;                        /* first: the old one is drawn without */
   if (old >= 0 && win[old].used) {
     post_kind(&win[old], EV_FOCUS, 0);
@@ -4188,6 +4228,75 @@ static void cycle_focus(int back)
   if (win[down].used && win[down].shown) compose_window(&win[down]);   /* now under the others */
 }
 
+/* workspace n the current one (mynos-3ko8): its windows shown, the
+   others' not (their programs go on, answered as covered windows are),
+   its window on the whole screen and its focus back. 0, or -1: no such */
+static int desk_switch(int n)
+{
+  int i, f;
+  if (n < 0 || n >= ndesks) return -1;
+  if (n == cur_desk) return 0;
+  desk_fs[cur_desk] = fullscreen;
+  desk_focus[cur_desk] = focus;
+  cur_desk = n;
+  fullscreen = desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n ? desk_fs[n] : -1;
+  for (i = 0; i < MAXWIN; i++) if (win[i].used) win[i].shown = win[i].drawn && win[i].desk == n;
+  dragging = resizing = closing = -1;
+  menu_open = volume_open = net_open = 0;
+  if (bat_open == 1) bat_open = 0;
+  f = desk_focus[n];
+  if (fullscreen >= 0) f = fullscreen;
+  if (f < 0 || !win[f].used || !win[f].shown)
+    for (f = -1, i = norder - 1; i >= 0 && f < 0; i--) if (win[order[i]].used && win[order[i]].shown) f = order[i];
+  if (focus >= 0 && win[focus].used) post_kind(&win[focus], EV_FOCUS, 0);
+  focus = -1;
+  if (f >= 0) set_focus(f);
+  compose(0, 0, W, H);
+  BAR_CHANGED();
+  return 0;
+}
+
+/* a window to workspace n, the current one following it (as GNOME's
+   Shift+Ctrl+Alt+arrows); with the whole screen, it keeps it there
+   unless that workspace has one. 0, or -1 */
+static int desk_move(int slot, int n)
+{
+  struct window * w = &win[slot];
+  if (n < 0 || n >= ndesks || !w->used) return -1;
+  if (w->desk == n) return 0;
+  if (fullscreen == slot) {
+    if (desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n) return -1;
+    fullscreen = -1;
+    desk_fs[n] = slot;
+  } else
+    for (int k = 0; k < MAXDESKS; k++) if (desk_fs[k] == slot) desk_fs[k] = -1;
+  if (focus == slot) focus = -1;
+  w->desk = n;
+  w->shown = 0;
+  desk_focus[n] = slot;
+  return desk_switch(n);
+}
+
+/* the number of workspaces (1 to MAXDESKS): the windows on those gone to
+   the last one left (their whole screen given up there if it has one) */
+static int desk_count(int n)
+{
+  int i;
+  if (n < 1 || n > MAXDESKS) return -1;
+  if (cur_desk >= n) desk_switch(n - 1);
+  for (i = 0; i < MAXWIN; i++)
+    if (win[i].used && win[i].desk >= n) {
+      for (int k = n; k < MAXDESKS; k++) if (desk_fs[k] == i) { desk_fs[k] = -1; if (desk_fs[n - 1] < 0) desk_fs[n - 1] = i; }
+      win[i].desk = n - 1;
+      win[i].shown = win[i].drawn && win[i].desk == cur_desk;
+    }
+  for (i = n; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
+  ndesks = n;
+  compose(0, 0, W, H);
+  BAR_CHANGED();
+  return 0;
+}
+
 static void remove_window(int slot)
 {
   struct window * w = &win[slot];
@@ -4210,9 +4319,14 @@ static void remove_window(int slot)
   eb_free(w);
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
+  for (i = 0; i < MAXDESKS; i++) {
+    if (desk_fs[i] == slot) desk_fs[i] = -1;
+    if (desk_focus[i] == slot) desk_focus[i] = -1;
+  }
   if (focus == slot) {
     focus = -1;
-    if (norder > 0) set_focus(order[norder - 1]);
+    for (i = norder - 1; i >= 0; i--)
+      if (win[order[i]].used && (win[order[i]].shown || !win[order[i]].drawn)) { set_focus(order[i]); break; }
   }
   if (dragging == slot) dragging = -1;
   if (closing == slot) closing = -1;
@@ -4344,6 +4458,17 @@ static const char * size_refused(int w, int h)
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
   rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
+  /* (a Pi 4's framebuffer larger than the output driven: the firmware
+     does not shrink it, it shows its top left (2026-12-23); as gui's
+     start gives way to the screen's own, mynos-1fj6. Where the size is
+     the screen's whatever is asked (a fixed framebuffer, a Pi 5's), no
+     need) */
+#ifdef __aarch64__
+  if (pifb && !pifb_fixed && !pifb_late && !own_screen) {
+    int ow, oh;
+    if (hvs5_output(&ow, &oh) == 0 && (w > ow || h > oh)) return "larger than the output driven";
+  }
+#endif
   return NULL;
 }
 
@@ -4530,6 +4655,8 @@ static void end_session(void)
   if (!active) return;
   for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   fullscreen = -1;
+  cur_desk = 0; ndesks = 4;            /* (the next session's: gui sets Settings' number) */
+  for (i = 0; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
   if (screen_dark) set_dark(0);
   idle_answer(0);
   active = 0;
@@ -4830,6 +4957,9 @@ static void pointer_to(int x, int y, int buttons)
     } else if (y < TOP && x < 80) {
       menu_open = 1;
       compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
+    } else if (y < TOP && x >= DESKS_X && x < DESKS_X + DESKS_W) {   /* a workspace's number */
+      desk_switch((x - DESKS_X) / 18);
+      return;
     } else if (y < TOP) {                          /* a window's tab */
       int slots[MAXWIN], n = tabs(slots), k;
       for (k = 0; k < n; k++) {
@@ -5609,6 +5739,13 @@ static const wire_request_doc requests[] = {
     "The screen's size changed while the session runs, its windows kept (moved inside it; a max"
     "imized or fullscreen window resized to it, its program told). From 800x600, a width multip"
     "le of 8, within the video memory; refused where the firmware or the output's mode fixes the size." },
+  { 1, "workspaces", "U", "(current:I,count:I)",
+    "The workspaces: the current one (from 0) and how many there are. Each window is on one; the c"
+    "urrent one's are shown, the others' programs go on as covered windows'." },
+  { 0, "set_workspace", "workspace:I", "U",
+    "Workspace n (from 0) the current one: its windows shown, its focus back." },
+  { 0, "set_workspaces", "count:I", "U",
+    "How many workspaces (1 to 8); the windows on those gone moved to the last one left." },
 };
 
 static void describe(int ch)
@@ -5696,6 +5833,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
     strcpy(w->title, title);
     w->waiting = -1;
+    w->desk = cur_desk; w->drawn = 0;
     order[norder++] = i;
     reply_int(ch, w->id);
     break;
@@ -5721,12 +5859,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->pix = (unsigned int *)m->start;
     w->ps = w->w;
     take_copy(w);
-    w->shown = 1;
+    w->drawn = 1; w->shown = w->desk == cur_desk;
     BAR_CHANGED();
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
        it, would take them unseen */
-    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     appear(w);
     compose_window(w);
     break;
@@ -6073,6 +6211,24 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     slot = (int)(w - win);
+    if (w->drawn && !w->shown) {                   /* (on another workspace: its own) */
+      int * fs = &desk_fs[w->desk];
+      if (on && *fs != slot) {
+        if (*fs >= 0 && win[*fs].used && win[*fs].desk == w->desk) { reply_error(ch, "another window has the whole screen"); return; }
+        w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
+        *fs = slot;
+        w->x = 0; w->y = 0;
+        w->fit = w->zoom > 1;
+        if (!w->fit) post_resize(w, W, H);
+      } else if (!on && *fs == slot) {
+        *fs = -1;
+        w->x = w->fx; w->y = w->fy;
+        if (!w->fit) post_resize(w, w->fw, w->fh);
+        w->fit = 0;
+      }
+      reply_unit(ch);
+      break;
+    }
     if (on && fullscreen != slot) {
       if (fullscreen >= 0) { reply_error(ch, "another window has the whole screen"); return; }
       w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
@@ -6119,10 +6275,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     memset(w->copy, 0xFF, (size_t)w->cs * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
-    w->shown = 1;
+    w->drawn = 1; w->shown = w->desk == cur_desk;
     BAR_CHANGED();
     reply_unit(ch);
-    if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+    if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     appear(w);
     compose_window(w);
     break;
@@ -6444,10 +6600,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       video_sync();
       break;
     }
-    if (!w->shown) {                     /* (its first: as attach) */
-      w->shown = 1;
+    if (!w->drawn) {                     /* (its first: as attach) */
+      w->drawn = 1; w->shown = w->desk == cur_desk;
       BAR_CHANGED();
-      if (fullscreen < 0 || !win[fullscreen].used) set_focus(w - win);
+      if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
       reply_unit(ch);
       appear(w);
       compose_window(w);
@@ -6927,6 +7083,25 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, ns);
     for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
     send_reply(ch, &o);
+    break;
+  }
+  case 54: {                                       /* workspaces (mynos-3ko8) */
+    wire_writer o;
+    END();
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, cur_desk);
+    wire_put_int(&o, ndesks);
+    send_reply(ch, &o);
+    break;
+  }
+  case 55: case 56: {                              /* set_workspace, set_workspaces */
+    int n = wire_get_int(&r);
+    END();
+    if (!active) { reply_error(ch, "no session"); break; }
+    if ((kind == 55 ? desk_switch(n) : desk_count(n)) < 0)
+      reply_error(ch, kind == 55 ? "no such workspace" : "from 1 to 8 workspaces");
+    else reply_unit(ch);
     break;
   }
   case 53: {                                       /* set_size (mynos-scmz.1) */

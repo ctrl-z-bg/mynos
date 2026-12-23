@@ -123,7 +123,7 @@ The kernel answers the 49 call numbers below. Every other number gets
 | 1 | `exit` | ends the calling thread; with the process's last thread, the process (D.7) |
 | 252 | `exit_group` | ends the process, with the status for its parent; a non-zero status is written to the log |
 | 2 | `fork` | a copy of the process, its memory shared copy-on-write; the child has one thread, a copy of the caller (as POSIX says); `-ENOMEM`, with what it took freed, when memory runs out |
-| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
+| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1: any; 0: any of the caller's process group; -N: any of group N) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
 | 7 | `waitpid` | the same as `wait4` |
 | 20 | `getpid` | the pid (appendix A.4) |
 | 122 | `uname` | `MyNOS`, `mynos`, the version (`1.0`, appendix A.2), `#1`, `i386` |
@@ -255,11 +255,13 @@ to the kernel:
   (against PWD)              /home/user/PATH  → "fatfs"  ── fs/1 ──►  fatfs (OCaml)
                              anything else → "memrofs" ─ fs/1 ─►  memrofs (C)
                              no memrofs   → int 0x80, open (5): module 1
-  descriptor 20 + slot  ◄──  the service's own descriptor kept in a table
+  name 1024 + slot      ◄──  the service's own descriptor kept in a table
 ```
 
-- **Files** get descriptors from 20 up (`FD_BASE`), 64 at most
-  (`FD_MAX`), sockets from 84; one of these not open gives `EBADF`.
+- **Descriptors** are the lowest numbers free, up to 1023, whatever is
+  opened; a table says what each stands for. **Files** have names of
+  libmynos's own from 1024 up (`FD_BASE`), 253 at most
+  (`FD_MAX`), then the sockets. A number not open gives `EBADF`.
   `libmynos` keeps, for each, the service and the service's
   own descriptor. A `read` loops until it has everything asked for, as a
   regular file on Linux does: the OCaml runtime reads whole bytecode
@@ -555,16 +557,24 @@ does by default (15.3).
 A handler set with `sigaction` or `signal` runs in that thread, while the
 program's others go on: not in the middle of one of them, as on Linux. It
 may call any function, shares data with the program as threads do, and must
-not `longjmp` out. `raise`, and `kill` of oneself, run it in the caller.
+not `longjmp` out. But while the main thread waits (in `poll`, `select`,
+`epoll_wait`, `nanosleep`, `pause`, or in a read of the console that Ctrl-C
+ends) it runs the handler itself, and there the handler may jump out, as a
+shell's does at its prompt. `raise`, and `kill` of oneself, run it in the caller.
 What waits in `poll`, `select`, `epoll_wait` or `nanosleep` gets `EINTR`
 once a handler has run, and so does a read of the console that Ctrl-C ends;
 other calls go on. The process's mask is its main thread's. `sigwait`,
 `sigtimedwait` and `signalfd` take the signals that are blocked; `alarm`,
 `setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
 
-Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
-`SIGBUS`), which end the program whatever its handler; process groups
-(`kill(-pid)` is for a process and all it started); `pthread_cancel`.
+What a thread does wrong (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`,
+`SIGTRAP`) runs its handler there and then, in that thread, with Linux's
+`siginfo_t` and `ucontext_t`: it may change the registers, or `siglongjmp`
+out (`mynos-lib/src/faults.c`, over native call 51, which hands the program
+a record of the registers). After a `sigaltstack` these handlers run on that
+stack, SA_ONSTACK or not. A fault within the handler ends the program.
+
+Not there: `pthread_cancel`.
 A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits

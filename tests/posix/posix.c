@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <fenv.h>
 #include <dirent.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
@@ -38,6 +39,8 @@
 #include <termios.h>
 #include <utmp.h>
 #include <mynos.h>
+
+static int job_shell(void);
 
 static int failures;
 static const char * dir = "/tmp";
@@ -85,7 +88,7 @@ static void dups(void)
   check("close of the first leaves the second", close(a) == 0 && write(b, "!", 1) == 1);
   check("  the first is closed", write(a, "x", 1) == -1 && errno == EBADF && close(a) == -1);
   d = file(F("c"));
-  check("  its number is not given while the file is open", d >= 0 && d != a);
+  check("  its number is free, the file still the second's", d == a && write(b, "?", 1) == 1);
   check("  the last close closes the file", close(b) == 0 && write(b, "x", 1) == -1 && errno == EBADF);
   close(d);
   a = file(F("a"));
@@ -123,6 +126,71 @@ static void dups(void)
   check("dup2 on an eventfd's number", dup2(a, e) == e && write(d, &v, 8) == 8
         && (v = 0, read(d, &v, 8) == 8) && v == 3);
   close(e); close(d); close(a);
+}
+
+/* every kind takes the lowest number free */
+static void numbers(void)
+{
+  int f[12], n = 0, i, first, ok = 1, p[2], m, saved, st;
+  char b[32];
+  struct sockaddr_un u = { AF_UNIX, "/tmp/numbers" };
+  fd_set r;
+  pid_t pid;
+  first = dup(0); close(first);
+  f[n++] = open("/dev/null", O_RDONLY);
+  f[n++] = socket(AF_INET, SOCK_DGRAM, 0);
+  f[n++] = eventfd(1, 0);
+  pipe(f + n); n += 2;
+  f[n++] = file(F("n"));
+  socketpair(AF_UNIX, SOCK_STREAM, 0, f + n); n += 2;
+  f[n++] = posix_openpt(O_RDWR);
+  f[n++] = epoll_create1(0);
+  f[n++] = dup(f[1]);
+  for (i = 0; i < n; i++) ok = ok && f[i] == first + i;
+  check("numbers: the lowest free, whatever is opened", ok);
+  close(f[3]); close(f[1]);
+  check("  one closed is given again", (i = file(F("m"))) == f[1] && (m = socket(AF_UNIX, SOCK_STREAM, 0)) == f[3]);
+  check("  F_DUPFD: from a number on", (i = fcntl(f[5], F_DUPFD, 40)) == 40 && fcntl(f[5], F_DUPFD, 40) == 41
+        && close(40) == 0 && close(41) == 0 && fcntl(f[5], F_DUPFD, 5000) == -1 && errno == EINVAL);
+  check("  one of libmynos's names is none of ours", (errno = 0, write(f[n - 1] + 1, "x", 1)) == -1 && errno == EBADF);
+  FD_ZERO(&r); FD_SET(f[2], &r);
+  check("  select on an eventfd", select(f[2] + 1, &r, NULL, NULL, NULL) == 1 && FD_ISSET(f[2], &r));
+  /* the pair's own pipes are not ours to close */
+  if ((pid = fork()) == 0) {
+    for (i = 3; i < 700; i++) if (i != f[6]) close(i);
+    _exit(write(f[6], "still", 5) == 5 && read(f[6], b, 9) == 3 && dup(f[6]) == 3 ? 7 : 1);
+  }
+  write(f[7], "yes", 3);
+  check("  all but a socket closed, in a fork: it works", read(f[7], b, 9) == 5 && waitpid(pid, &st, 0) == pid
+        && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  unlink(u.sun_path);
+  check("  accept's", bind(m, (void *)&u, sizeof u) == 0 && listen(m, 2) == 0
+        && (i = socket(AF_UNIX, SOCK_STREAM, 0)) >= 0 && connect(i, (void *)&u, sizeof u) == 0
+        && (p[0] = accept(m, NULL, NULL)) == i + 1 && close(p[0]) == 0 && close(i) == 0);
+  for (i = 0; i < n; i++) close(f[i]);
+  check("  all closed: the first again", (i = dup(0)) == first && close(i) == 0);
+  for (i = 0; i < 400; i++) if ((p[0] = eventfd(0, 0)) != first || close(p[0])) break;
+  check("  400 times", i == 400);
+  for (n = 0; (i = dup(0)) >= 0; n++) ;
+  check("  as many as there are, then EMFILE", errno == EMFILE && n == 1024 - first);
+  for (i = first; i < 1024; i++) close(i);
+
+  /* 0 to 2: closed is closed, and the next opened takes it */
+  file(F("o")); close(first);
+  fflush(stdout);
+  saved = dup(1);
+  close(1);
+  ok = write(1, "lost", 4) == -1 && errno == EBADF;
+  i = open(F("o"), O_WRONLY);
+  if (i == 1) { printf("to it\n"); fflush(stdout); }
+  dup2(saved, 1); close(saved);
+  check("numbers: 1 closed, a file opened: it is 1", ok && i == 1 && holds(F("o"), "to it\n"));
+  if ((pid = fork()) == 0) {
+    close(0);
+    pipe(p);
+    _exit(p[0] == 0 && p[1] == first && write(p[1], "a", 1) == 1 && read(0, b, 1) == 1 ? 7 : 1);
+  }
+  check("  and 0, a pipe's", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
 }
 
 static void names(void)
@@ -635,6 +703,62 @@ static void others(void)
 }
 
 /* memory shared between processes, through pagerd */
+/* process groups and sessions (doc/decisions/groups.md) */
+static int wait_byte(int fd) { char c = 0; return read(fd, &c, 1) == 1 ? c : -1; }
+
+static void groups(void)
+{
+  int p[2], q[2], st, i;
+  pid_t a, b, pid, old = getpgrp();
+  check("groups: ours is our parent's", old > 0 && old == getpgid(0) && getsid(0) > 0 && getpgid(getpid()) == old);
+  check("groups: the system's takes no signal", old != 1 || (killpg(1, SIGTERM) == -1 && errno == EPERM));
+  check("groups: of nobody: ESRCH", getpgid(999999) == -1 && errno == ESRCH && kill(-999999, 0) == -1 && errno == ESRCH);
+  /* a job of two, a child of the first's too, which outlives its parent */
+  pipe(p); pipe(q);
+  if ((a = fork()) == 0) {
+    setpgid(0, 0);
+    if ((pid = fork()) == 0) {
+      if (fork() == 0) { write(p[1], getpgrp() == getppid() ? "x" : "o", 1); for (;;) sleep(10); }
+      _exit(0);
+    }
+    waitpid(pid, NULL, 0);
+    write(p[1], "a", 1);
+    for (;;) sleep(10);
+  }
+  check("groups: a child's set by its parent", setpgid(a, a) == 0 && getpgid(a) == a && getpgrp() == old);
+  wait_byte(p[0]); wait_byte(p[0]);
+  if ((b = fork()) == 0) { for (;;) sleep(10); }
+  check("groups: a second one in it", setpgid(b, a) == 0 && getpgid(b) == a && kill(-a, 0) == 0);
+  check("groups: into one that is not there: EPERM", setpgid(b, 999999) == -1 && errno == EPERM);
+  check("groups: waitpid of one with none ended", waitpid(-a, &st, WNOHANG) == 0 && waitpid(-999999, &st, WNOHANG) == -1 && errno == ECHILD);
+  check("groups: stopped together", kill(-a, SIGSTOP) == 0 && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st)
+        && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st));
+  kill(-a, SIGCONT);
+  check("groups: ended together, whose parent had ended too", killpg(a, SIGTERM) == 0
+        && waitpid(-a, &st, 0) > 0 && WTERMSIG(st) == SIGTERM && waitpid(-a, &st, 0) > 0
+        && waitpid(-a, &st, 0) == -1 && errno == ECHILD);
+  for (i = 0; i < 100 && kill(-a, 0) == 0; i++) usleep(20000);
+  check("groups:   none left", kill(-a, 0) == -1 && errno == ESRCH);
+  close(p[0]); close(p[1]); close(q[0]); close(q[1]);
+  if ((pid = fork()) == 0) {
+    int ok = setsid() == getpid() && getsid(0) == getpid() && getpgrp() == getpid();
+    ok = ok && setsid() == -1 && errno == EPERM && setpgid(0, 0) == -1 && errno == EPERM;
+    if (fork() == 0) _exit(getsid(0) == getppid() ? 0 : 1);
+    wait(&st);
+    _exit(ok && st == 0 ? 7 : 1);
+  }
+  check("groups: a session of its own, its child's too", status_of(pid) == 7);
+  {
+    posix_spawnattr_t at;
+    char * av[] = { "posix", "--group", NULL };
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+    check("groups: posix_spawn's", posix_spawn(&pid, "/posix", NULL, &at, av, environ) == 0
+          && getpgid(pid) == pid && status_of(pid) == 0);
+  }
+}
+
 /* the files of memfd_create in /tmp: n within three seconds */
 static int memfds(int n)
 {
@@ -816,6 +940,288 @@ static int arrived(int sig)               /* within a second */
   return i;
 }
 
+/* a handler that sets its timer again */
+static volatile int again_n;
+static void again(int sig)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 5000 } };
+  if (++again_n < 20) setitimer(ITIMER_REAL, &it, NULL);
+}
+
+/* a handler that jumps out of a wait, as a shell's at its prompt */
+static sigjmp_buf out_of;
+static void jump(int sig) { siglongjmp(out_of, sig); }
+
+static void jumps(void)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 20000 } };
+  struct timespec ts = { 5, 0 };
+  struct sigaction a, old;
+  static volatile int i, how, n;
+  static int p[2];
+  static struct pollfd f;
+  long long t0 = ms_now();
+  memset(&a, 0, sizeof a);
+  a.sa_handler = jump;
+  sigaction(SIGALRM, &a, &old);
+  pipe(p);
+  f.fd = p[0]; f.events = POLLIN;
+  n = 0;
+  for (how = 0; how < 3; how++)
+    for (i = 0; i < 10; i++)
+      if (sigsetjmp(out_of, 1) == 0) {
+        setitimer(ITIMER_REAL, &it, NULL);
+        if (how == 0) nanosleep(&ts, NULL);
+        else if (how == 1) poll(&f, 1, 5000);
+        else pause();
+      } else n++;
+  check("  a handler that jumps out of nanosleep, poll, pause", n == 30);
+  if (n != 30) fprintf(stderr, "posix: (%d of 30)\n", n);
+  check("    each soon", ms_now() - t0 < 6000);
+  close(p[0]); close(p[1]);
+  a.sa_handler = again;
+  sigaction(SIGALRM, &a, NULL);
+  setitimer(ITIMER_REAL, &it, NULL);
+  for (i = 0; i < 100 && again_n < 20; i++) { ts.tv_sec = 0; ts.tv_nsec = 30000000; nanosleep(&ts, NULL); }
+  check("  a handler that sets its timer again, 20 times", again_n == 20);
+  sigaction(SIGALRM, &old, NULL);
+}
+
+/* ---- what a thread does wrong, handled ---- */
+
+static char * page;
+static volatile int faults, fault_code;
+static void * volatile fault_at;
+static sigjmp_buf out;
+
+static void give(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  mprotect(page, 4096, PROT_READ | PROT_WRITE);
+}
+static void leave_it(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  siglongjmp(out, sig);
+}
+/* the instruction passed over: its length is known (below) */
+#if defined(__x86_64__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_RIP] += (n)
+#elif defined(__i386__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_EIP] += (n)
+#else
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.pc += (n)
+#endif
+static volatile int pass_by;
+static void pass(int sig, siginfo_t * si, void * u) { faults++; fault_code = si->si_code; PASS(u, pass_by); }
+
+static void on_fault(int sig, void (*f)(int, siginfo_t *, void *), int flags)
+{
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  if (f) { a.sa_sigaction = f; a.sa_flags = SA_SIGINFO | flags; }
+  sigaction(sig, &a, NULL);
+}
+
+/* every register the same after a fault: r[] written, a fault, read back */
+static int registers(void)
+{
+#if defined(__x86_64__)
+  uint64_t in[14], got[14], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 14; i++) in[i] = 0x0123456789ABCDEFull * (i + 3);
+  mprotect(page, 4096, PROT_NONE);
+  {
+  void * a = in, * c = got, * d = x, * S = y, * D = page;
+  __asm__ volatile (
+    "pushq %%rbp\n pushq %1\n pushq %3\n"
+    "movups (%2), %%xmm3\n movups 16(%2), %%xmm14\n"
+    "movq %4, %%rbp\n movq %0, %%rax\n"
+    "movq 0(%%rax), %%rbx\n movq 8(%%rax), %%rcx\n movq 16(%%rax), %%rdx\n movq 24(%%rax), %%rsi\n"
+    "movq 40(%%rax), %%r8\n movq 48(%%rax), %%r9\n movq 56(%%rax), %%r10\n movq 64(%%rax), %%r11\n"
+    "movq 72(%%rax), %%r12\n movq 80(%%rax), %%r13\n movq 88(%%rax), %%r14\n movq 96(%%rax), %%r15\n"
+    "movq 32(%%rax), %%rdi\n movq 104(%%rax), %%rax\n"
+    "stc\n movb $7, (%%rbp)\n jnc 1f\n"       /* the fault; the flags too */
+    "pushq %%rax\n movq 16(%%rsp), %%rax\n"
+    "movq %%rbx, 0(%%rax)\n movq %%rcx, 8(%%rax)\n movq %%rdx, 16(%%rax)\n movq %%rsi, 24(%%rax)\n"
+    "movq %%rdi, 32(%%rax)\n movq %%r8, 40(%%rax)\n movq %%r9, 48(%%rax)\n movq %%r10, 56(%%rax)\n"
+    "movq %%r11, 64(%%rax)\n movq %%r12, 72(%%rax)\n movq %%r13, 80(%%rax)\n movq %%r14, 88(%%rax)\n"
+    "movq %%r15, 96(%%rax)\n popq %%rbx\n movq %%rbx, 104(%%rax)\n"
+    "1: popq %%rax\n movups %%xmm3, (%%rax)\n movups %%xmm14, 16(%%rax)\n popq %%rax\n popq %%rbp\n"
+    : "+a"(a), "+c"(c), "+d"(d), "+S"(S), "+D"(D) :
+    : "rbx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "xmm3", "xmm14", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#elif defined(__aarch64__)
+  uint64_t in[26], got[26], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 26; i++) in[i] = 0x0123456789ABCDEFull * (i + 3), got[i] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  {
+    register uint64_t * a __asm__("x0") = in, * b __asm__("x1") = got, * c __asm__("x2") = x, * d __asm__("x3") = y;
+    register char * p __asm__("x4") = page;
+    __asm__ volatile (
+      "stp x29, x30, [sp, #-32]!\n str x18, [sp, #16]\n"
+      "ldp q3, q17, [x2]\n"
+      "ldp x5, x6, [x0]\n ldp x7, x8, [x0, #16]\n ldp x9, x10, [x0, #32]\n ldp x11, x12, [x0, #48]\n"
+      "ldp x13, x14, [x0, #64]\n ldp x15, x16, [x0, #80]\n ldp x17, x18, [x0, #96]\n ldp x19, x20, [x0, #112]\n"
+      "ldp x21, x22, [x0, #128]\n ldp x23, x24, [x0, #144]\n ldp x25, x26, [x0, #160]\n ldp x27, x28, [x0, #176]\n"
+      "ldp x29, x30, [x0, #192]\n"
+      "cmp x0, x0\n strb w0, [x4]\n b.ne 1f\n"
+      "stp x5, x6, [x1]\n stp x7, x8, [x1, #16]\n stp x9, x10, [x1, #32]\n stp x11, x12, [x1, #48]\n"
+      "stp x13, x14, [x1, #64]\n stp x15, x16, [x1, #80]\n stp x17, x18, [x1, #96]\n stp x19, x20, [x1, #112]\n"
+      "stp x21, x22, [x1, #128]\n stp x23, x24, [x1, #144]\n stp x25, x26, [x1, #160]\n stp x27, x28, [x1, #176]\n"
+      "stp x29, x30, [x1, #192]\n"
+      "1: stp q3, q17, [x3]\n ldr x18, [sp, #16]\n ldp x29, x30, [sp], #32\n"
+      : "+r"(a), "+r"(b), "+r"(c), "+r"(d), "+r"(p) :
+      : "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20",
+        "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "v3", "v17", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#else
+  static uint32_t in[7], got[7];
+  static double half[2] = { 0.5, 0 };         /* there, and back */
+  int i;
+  for (i = 0; i < 7; i++) in[i] = 0x01234567u * (i + 3), got[i] = 0;
+  in[6] = (uint32_t)page;
+  half[1] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  __asm__ volatile (
+    "pushal\n pushl %%ecx\n fldl (%%edx)\n"
+    "movl 0(%%eax), %%ebx\n movl 4(%%eax), %%ecx\n movl 8(%%eax), %%edx\n movl 12(%%eax), %%esi\n"
+    "movl 16(%%eax), %%edi\n movl 24(%%eax), %%ebp\n movl 20(%%eax), %%eax\n"
+    "stc\n movb $7, (%%ebp)\n jnc 1f\n"
+    "pushl %%eax\n movl 4(%%esp), %%eax\n"
+    "movl %%ebx, 0(%%eax)\n movl %%ecx, 4(%%eax)\n movl %%edx, 8(%%eax)\n movl %%esi, 12(%%eax)\n"
+    "movl %%edi, 16(%%eax)\n movl %%ebp, 24(%%eax)\n popl %%ebx\n movl %%ebx, 20(%%eax)\n"
+    "1: popl %%eax\n popal\n fstpl 8(%%edx)\n"
+    : : "a"(in), "c"(got), "d"(half) : "memory", "cc");
+  return !memcmp(in, got, sizeof in) && half[1] == 0.5;
+#endif
+}
+
+static volatile int depth;
+static char * volatile nowhere = (char *)8;
+static __attribute__((noinline)) int deeper(int n)
+{
+  volatile char room[1024];
+  room[n & 1023] = (char)n;
+  depth = n;
+  return deeper(n + 1) + room[n & 511];
+}
+
+static __thread sigjmp_buf * own_out;
+static void * thread_faults(void * arg)
+{
+  sigjmp_buf j;
+  long * ok = arg;
+  volatile int i;
+  own_out = &j;
+  for (i = 0; i < 200; i++) if (sigsetjmp(j, 1) == 0) *(volatile char *)(nowhere + 8 * i) = 1; else ++*ok;
+  return NULL;
+}
+static void own(int sig, siginfo_t * si, void * u) { siglongjmp(*own_out, 1); }
+
+static void again_wrong(int sig, siginfo_t * si, void * u) { *(volatile char *)nowhere = 1; }
+static void unhandled(int sig) { _exit(9); }
+
+static int child_ends(int kind)
+{
+  int st;
+  pid_t pid;
+  fflush(stdout);
+  if ((pid = fork()) == 0) {
+    if (kind == 0) on_fault(SIGSEGV, NULL, 0);
+    if (kind == 1) on_fault(SIGSEGV, again_wrong, 0);
+    if (kind == 2) signal(SIGSEGV, SIG_IGN);
+    if (kind == 3) {
+      sigset_t s;
+      sigemptyset(&s); sigaddset(&s, SIGSEGV);
+      signal(SIGSEGV, unhandled);
+      sigprocmask(SIG_BLOCK, &s, NULL);
+    }
+    if (kind == 4) signal(SIGSEGV, unhandled);
+    *(volatile char *)nowhere = 1;
+    _exit(1);
+  }
+  waitpid(pid, &st, 0);
+  return WIFSIGNALED(st) ? 100 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+static void wrong(void)
+{
+  static char other[65536];
+  stack_t s, was;
+  pthread_t t[4];
+  long ok[4] = { 0 };
+  volatile int i;
+  page = mmap(NULL, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  on_fault(SIGSEGV, give, 0);
+  *(volatile char *)(page + 5) = 'x';
+  if (fault_code != SEGV_ACCERR || fault_at != page + 5)
+    printf("posix: faults: code %d at %p, not at %p\n", fault_code, fault_at, page + 5);
+  check("faults: a page given at its use, the write goes on", faults == 1 && page[5] == 'x'
+        && fault_at == page + 5 && fault_code == SEGV_ACCERR);
+  check("  every register as it was", registers() && faults == 2);
+  for (i = 0; i < 1000; i++) { mprotect(page, 4096, PROT_READ); *(volatile char *)(page + i) = 1; }
+  check("  a thousand, on a page read only", faults == 1002);
+  on_fault(SIGSEGV, leave_it, 0);
+  for (faults = i = 0; i < 100; i++) if (sigsetjmp(out, 1) == 0) *(volatile char *)64 = 1;
+  check("  a handler that jumps out, 100 times", faults == 100 && fault_at == (void *)64 && fault_code == SEGV_MAPERR);
+  {
+    sigset_t m;
+    sigprocmask(SIG_BLOCK, NULL, &m);
+    check("  and the mask is back", !sigismember(&m, SIGSEGV));
+  }
+  if (sigsetjmp(out, 1) == 0) ((void (*)(void))16)();
+  check("  a jump to nothing", faults == 101 && fault_at == (void *)16);
+  faults = 0;
+#if defined(__x86_64__) || defined(__i386__)
+  pass_by = 2;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile ("ud2");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  pass_by = 0;
+  __asm__ volatile ("int3");
+  check("  SIGTRAP: int3", faults == 2);
+  on_fault(SIGFPE, pass, 0);
+  pass_by = 2;
+  __asm__ volatile ("xorl %%ecx, %%ecx\n movl $1, %%eax\n cltd\n .byte 0xF7, 0xF9" : : : "eax", "ecx", "edx");
+  check("  SIGFPE: a division by zero", faults == 3 && fault_code == FPE_INTDIV);
+#else
+  pass_by = 4;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile (".inst 0");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  __asm__ volatile ("brk #1");
+  check("  SIGTRAP: brk", faults == 2);
+#endif
+  s.ss_sp = other; s.ss_size = sizeof other; s.ss_flags = 0;
+  check("  sigaltstack", sigaltstack(&s, &was) == 0 && (was.ss_flags & SS_DISABLE)
+        && sigaltstack(NULL, &was) == 0 && was.ss_sp == other && was.ss_flags == 0);
+  on_fault(SIGSEGV, leave_it, SA_ONSTACK);
+  for (faults = i = 0; i < 3; i++) if (sigsetjmp(out, 1) == 0) deeper(0);
+  check("  the stack's overflow, handled on another, 3 times", faults == 3 && depth > 1000);
+  s.ss_flags = SS_DISABLE;
+  sigaltstack(&s, NULL);
+  on_fault(SIGSEGV, own, 0);
+  for (i = 0; i < 4; i++) pthread_create(&t[i], NULL, thread_faults, &ok[i]);
+  for (i = 0; i < 4; i++) pthread_join(t[i], NULL);
+  check("  four threads at once, 200 each", ok[0] == 200 && ok[1] == 200 && ok[2] == 200 && ok[3] == 200);
+  check("  no handler: the program ends", child_ends(0) == 100 + SIGSEGV);
+  check("  a fault in the handler: it ends", child_ends(1) == 100 + SIGSEGV);
+  check("  ignored, blocked: it ends", child_ends(2) == 100 + SIGSEGV && child_ends(3) == 100 + SIGSEGV);
+  check("  a fork's child has the handler", child_ends(4) == 9);
+  on_fault(SIGSEGV, NULL, 0); on_fault(SIGILL, NULL, 0); on_fault(SIGTRAP, NULL, 0); on_fault(SIGFPE, NULL, 0);
+  munmap(page, 8192);
+}
+
 static void signals(void)
 {
   struct sigaction a, old;
@@ -918,6 +1324,7 @@ static void signals(void)
   f.fd = p[0];
   check("  poll: EINTR", poll(&f, 1, 5000) == -1 && errno == EINTR);
   close(p[0]); close(p[1]);
+  jumps();
   check("  alarm: what was left", alarm(10) == 0 && alarm(0) == 10);
   memset(&ev, 0, sizeof ev);
   ev.sigev_notify = SIGEV_THREAD; ev.sigev_notify_function = on_timer; ev.sigev_value.sival_int = 77;
@@ -949,6 +1356,23 @@ static int on_a_tty(const char * what, char ** argv)
     return 7;
   }
   if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
+  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as JOE looks for them */
+    struct termios t;
+    int tty = open("/dev/tty", O_RDWR);
+    tcgetattr(0, &t); cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
+    if (fcntl(0, F_GETFL) & O_NONBLOCK) return 2;
+    if (fcntl(tty, F_SETFL, O_NONBLOCK) < 0 || !(fcntl(0, F_GETFL) & O_NONBLOCK)) return 3;
+    if (read(0, b, 1) != -1 || errno != EAGAIN) return 4;
+    write(1, "ready", 5);
+    for (i = 0; (n = read(0, b, 1)) == -1 && errno == EAGAIN && i < 500; i++) usleep(10000);
+    if (n != 1 || b[0] != 'k') return 5;
+    if ((i = fork()) == 0) { execl("/posix", "posix", "--x-ttywaits", (char *)NULL); _exit(1); }
+    { int st; if (waitpid(i, &st, 0) != i || !WIFEXITED(st) || WEXITSTATUS(st) != 7) return 6; }
+    if (fcntl(0, F_SETFL, 0) < 0 || (fcntl(0, F_GETFL) & O_NONBLOCK)) return 8;
+    write(1, "again", 5);
+    return read(0, b, 1) == 1 && b[0] == 'l' ? 7 : 9;   /* (waits) */
+  }
+  if (!strcmp(what, "waits")) return fcntl(0, F_GETFL) & O_NONBLOCK ? 1 : 7;
   if (!strcmp(what, "much")) { memset(b, 'y', 100); for (i = 0; i < 3000; i++) if (write(1, b, 100) != 100) return 5; return 7; }
   if (!strcmp(what, "opens")) {         /* another's, by its path */
     i = open(argv[2], O_RDWR);
@@ -1026,7 +1450,12 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+  if (!strcmp(argv[1], "--x-shell")) return job_shell();   /* (at the end) */
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
+  if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
+    for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
+    return getpgrp() != getpid();
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1331,6 +1760,19 @@ static void ptys(void)
   close(m);
   check("  the master closed: its read ends", SEVEN(pid));
 
+  av[1] = "--x-ttynowait";
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+  hear(m, b, sizeof b, "ready", 5000);
+  usleep(50000);
+  write(m, "k", 1);
+  hear(m, b, sizeof b, "again", 5000);
+  usleep(100000);
+  write(m, "l", 1);
+  waitpid(pid, &st, 0);
+  check("  O_NONBLOCK on it: EAGAIN, a key, not kept by an exec; then it waits again", WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  if (WIFEXITED(st) && WEXITSTATUS(st) != 7) fprintf(stderr, "posix: (nowait: %d)\n", WEXITSTATUS(st));
+  close(m);
+
   av[1] = "--x-ttymuch";
   if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
   for (total = 0; (n = read(m, b, sizeof b)) > 0; total += n) if (total < 8192) usleep(20000);
@@ -1351,6 +1793,26 @@ static void ptys(void)
   st = status_of(pid);
   check("  Ctrl-D: the end of its input", st == 3);
   close(m);
+
+  {
+    static const char * const typed[] = { "hello\r", "\032", "\003", "\003", "\003", "ab\003", "\003" };
+    char q[8];
+    av[1] = "--x-shell";
+    if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+    for (n = 0; n < 7; n++) {
+      snprintf(q, sizeof q, "key %d?", n + 1);
+      hear(m, b, sizeof b, q, 8000);
+      fputs(b, stderr);
+      usleep(200000);
+      write(m, typed[n], strlen(typed[n]));
+    }
+    hear(m, b, sizeof b, "shell: ended", 8000);
+    fputs(b, stderr);
+    fputs("\n", stderr);
+    if (!strstr(b, "shell: ended")) kill(pid, SIGKILL);
+    check("  a shell's job control in one", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(m);
+  }
 
   if ((pid = forkpty(&m, NULL, NULL, &w)) == 0) { execl("/bin/sh", "sh", (char *)NULL); _exit(1); }
   usleep(500000);
@@ -1487,11 +1949,74 @@ static void nameless(void)
   check("  held by a child when the machine stops", pid > 0 && (tmpfs() || v1.f_bfree < v0.f_bfree));
 }
 
+/* --x-shell: what a Unix shell does with its terminal, whichever it is: the
+   keys are typed by who started it, each after its question (in ptys here,
+   on the text console in tools/run-tests.sh) */
+static void caught(int sig) { (void)sig; }
+
+static int job(int kids, int reads)     /* in a group of its own, behind */
+{
+  int pid = fork();
+  char b[64];
+  if (pid) { setpgid(pid, pid); return pid; }
+  setpgid(0, 0);
+  if (reads) { int n = read(0, b, sizeof b); _exit(n == 6 && !memcmp(b, "hello\n", 6) ? 7 : 1); }
+  if (kids) fork();
+  for (;;) sleep(10);
+}
+
+static int job_shell(void)
+{
+  int me, a, st, bad = 0;
+  char b[64];
+  struct sigaction sa;
+#define STEP(WHAT, OK) do { int ok_ = (OK); if (!ok_) bad = 1; printf("shell: %-36s %s\n", WHAT, ok_ ? "ok" : "FAIL"); fflush(stdout); } while (0)
+#define ASK(N) do { printf("key %d?\n", N); fflush(stdout); } while (0)
+#define FRONT(G) (tcsetpgrp(0, G) == 0 && tcgetpgrp(0) == (G))
+  setpgid(0, 0);
+  me = getpgrp();
+  STEP("itself in front", me == getpid() && FRONT(me));
+  STEP("a group that is not there", tcsetpgrp(0, 9999) == -1 && errno == EPERM && tcgetpgrp(0) == me);
+  a = job(0, 1);
+  STEP("one behind reads: SIGTTIN", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTTIN);
+  STEP("  in front", FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(1);                               /* hello */
+  STEP("  its read has the line", waitpid(a, &st, 0) == a && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  a = job(1, 0);
+  STEP("two in a group, in front", FRONT(a));
+  usleep(200000);
+  ASK(2);                               /* Ctrl-Z */
+  STEP("  Ctrl-Z stops them", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTSTP);
+  STEP("  itself again, and they once more", FRONT(me) && FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(3);                               /* Ctrl-C */
+  STEP("  Ctrl-C ends them", waitpid(a, &st, 0) == a && WIFSIGNALED(st) && WTERMSIG(st) == SIGINT);
+  for (st = 0; st < 40 && killpg(a, 0) == 0; st++) usleep(50000);
+  STEP("  both", killpg(a, 0) == -1 && errno == ESRCH && FRONT(me));
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = caught;
+  sigaction(SIGINT, &sa, NULL);
+  ASK(4);                               /* Ctrl-C */
+  st = read(0, b, sizeof b);
+  STEP("Ctrl-C at its own prompt: EINTR", st == -1 && errno == EINTR);
+  {
+    static volatile int k;
+    for (k = 5; k <= 7; k++) {          /* as dash does: back to its loop */
+      sa.sa_handler = jump;
+      sigaction(SIGINT, &sa, NULL);
+      if (sigsetjmp(out_of, 1) == 0) { ASK(k); st = read(0, b, sizeof b); STEP("  its handler jumps out", 0); }
+    }
+    STEP("  its handler jumps out, three times", k == 8);
+  }
+  printf("shell: ended %s\n", bad ? "badly" : "well");
+  return bad;
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
+  numbers();
   names();
   pipes();
   files();
@@ -1504,6 +2029,8 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  wrong();
+  groups();
   shared();
   memfds_left();
   nameless();

@@ -70,7 +70,7 @@ enum { FDOP_CLOSE = 1, FDOP_DUP2, FDOP_OPEN, FDOP_CHDIR, FDOP_FCHDIR };
 struct given {
   int fd;                               /* the child's number */
   int from;                             /* ours; -1: closed */
-  int opened;                           /* any number's, by an action: ours to close */
+  int opened;                           /* any number's, by an action, + 1: ours to close */
   char what[96], path[256];
 };
 
@@ -121,7 +121,7 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
       /* (closed at the end: another number may have it too) */
       for (s = g; s < g + GIVEN && s->opened; s++) ;
       if (s == g + GIVEN) { close(i); return EMFILE; }
-      s->opened = i;
+      s->opened = i + 1;
       break;
     case FDOP_CHDIR:
       in_dir(dir, op->path, path, sizeof path);
@@ -191,7 +191,7 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   ev = calloc(envc + 6, sizeof *ev);
   fds = malloc(GIVEN * 112 + 16);
   if (!g || !av || !ev || !dir || !fds) { e = ENOMEM; goto out; }
-  for (i = 0; i < 3; i++) g[i].fd = g[i].from = i;
+  for (i = 0; i < 3; i++) { g[i].fd = i; g[i].from = fcntl(i, F_GETFL) < 0 ? -1 : i; }
   strcpy(dir, mynos_cwd());
   if ((e = act(fa, g, &n, dir))) goto out;
   if (strchr(path, '/')) in_dir(dir, path, prog, sizeof prog);
@@ -236,7 +236,7 @@ out:
   if (g)
     for (i = 0; i < GIVEN; i++) {
       if (g[i].what[0]) __mynos_give_fd(g[i].what, pid < 0 ? -1 : pid);
-      if (g[i].opened) close(g[i].opened);
+      if (g[i].opened) close(g[i].opened - 1);
     }
   for (i = 0; i < 3; i++) free(std[i]);
   /* (av's few strings of an interpreter's line stay) */
@@ -244,12 +244,24 @@ out:
   return e;
 }
 
+/* the child's group, given once it is there: what it starts before that, in
+   its first moments, has ours (a shell that starts jobs says it itself too) */
+static void in_group(pid_t pid, const posix_spawnattr_t * attr)
+{
+  if (!attr) return;
+  if (attr->__flags & POSIX_SPAWN_SETPGROUP)
+    mynos_group(MYNOS_GROUP_SET, pid, attr->__pgrp);
+}
+
 int posix_spawn(pid_t * restrict res, const char * restrict path,
                 const posix_spawn_file_actions_t * fa, const posix_spawnattr_t * restrict attr,
                 char * const argv[restrict], char * const envp[restrict])
 {
-  (void)attr;
-  return spawn(res, path, fa, argv, envp);
+  pid_t pid;
+  int e = spawn(&pid, path, fa, argv, envp);
+  if (!e) in_group(pid, attr);
+  if (!e && res) *res = pid;
+  return e;
 }
 
 int posix_spawnp(pid_t * restrict res, const char * restrict file,

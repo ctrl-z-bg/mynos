@@ -3100,3 +3100,107 @@ first drawing is 18 times slower at 1920x1080 and its memory there twice.
 
 **Lesson.** Taking a name away frees nothing while somebody holds the file:
 look for who does, dead ones too.
+
+## 2026-12-23 — Process groups: two numbers in the kernel
+
+**What.** `setpgid`, `setsid`, `killpg`, `tcsetpgrp` and `waitpid` of a group
+(mynos-tlvd, part 3; doc/decisions/groups.md). The kernel keeps a group and
+a session per process and has no policy: libmynos signals a group, the
+console knows which one is in front. dash 0.5.12, not a line changed, has its
+job control.
+
+**Symptom, on the way.** On the text console a job brought in front (`fg`)
+never had its line, though in a pseudo-terminal it had. **Cause.** The shell
+puts it in front, then continues it; the console looked at its held reads
+only when it was put in front, and it was still stopped. **Fix.** They are
+looked at until it goes on.
+
+**Lesson.** The same protocol served in four places is four things to test:
+the check now runs in a pseudo-terminal and on the text console.
+
+## 2026-12-23 — Ctrl-C at a Unix shell's prompt; an alarm that never came
+
+**Symptom.** dash died at Ctrl-C at its own prompt (mynos-84sp). With that
+mended, a program that set its timer again soon after an alarm waited
+forever.
+
+**Cause.** A handler ran in the signal thread, and dash's jumps out of it
+(`longjmp`), into another thread's stack. The second is older: the timers'
+thread, having delivered an alarm, went on to the timers after it, and slept
+without seeing that the one just delivered was set again.
+
+**Fix.** The main thread runs the handler itself while it waits
+(signals.md, the last section). The timers' thread looks at all of them
+again after each delivery.
+
+**Lesson.** What a lock was let go for must be looked at again when it is
+taken: the window was small, and a slower delivery made it plain.
+
+## 2026-12-23 — Descriptors by the lowest number free
+
+**Symptom.** QEmacs's shell window stayed empty (mynos-5brs): its table of
+handlers has 256 entries, and libmynos's pseudo-terminal was number 340.
+
+**Cause.** Each kind had a range of its own; POSIX gives the lowest number
+free. 0 to 2 also came back as the console's once closed.
+
+**Fix.** Numbers for the program, names from 1024 up for libmynos, `dup`'s
+table between them (posix.md, 12).
+
+**Lesson.** One of our own checks asked for the wrong thing ("its number is
+not given while the file is open"): written from what the code did, not from
+the standard.
+
+## 2026-12-23 — Through pagerd, a confined program had any file
+
+**Symptom.** None: found by asking, while designing how `write` and mappings
+of a file could be one thing (mynos-pfix), who checks that a program may
+have the file it asks pagerd to map. Tried: under `ns -p task`, opening
+`/home/user/private.txt` is refused, and `Pager.map_file` gave its bytes and
+wrote them (mynos-ih0t).
+
+**Cause.** The file services hold a confined caller to what its namespace
+shows (Fsguard). pagerd opens the file itself, by its path: the caller they
+see is pagerd. Only `/etc/secrets` was safe, which fatfs gives to secretsd
+alone.
+
+**Fix.** pagerd asks Fsguard for its own caller before it opens. Fsguard kept
+one answer for each namespace, enough for a service that asks about itself;
+now one for each namespace and service. In a fence, a path under `/tmp` is
+refused by pagerd: it is another file there.
+
+**Lesson.** A service that opens something for others is asked with its own
+rights: it must check its caller's (the confused deputy). Each new one that
+takes a path is to be looked at for this.
+
+## 2026-12-23 — The mask that siglongjmp never put back
+
+**Symptom.** None yet: found while writing the handlers for `SIGSEGV`
+(mynos-tlvd). A handler that jumped out would have left its signal blocked,
+and the second fault would have ended the program.
+
+**Cause.** musl's `siglongjmp` restores the mask with Linux's call, which
+MyNOS accepts and ignores; the mask is libmynos's.
+
+**Fix.** libmynos has `__sigsetjmp_tail`, musl's own hook for it.
+
+**Lesson.** Telling "the handler jumped out" from the stack pointer was my
+first way: a guess, wrong for a deeper fault. The mask is the standard's
+answer, and looking for how it comes back showed that it did not.
+
+## 2026-12-23 — `O_NONBLOCK` taken, and not done
+
+**Symptom.** JOE, unpatched, never drew: it looks for a key typed ahead with
+a non-blocking read of the terminal, and the read waited. Its port asked
+`poll` instead (2026-12-09). Found again going through the ports for
+workarounds of calls MyNOS has gained since (mynos-ecor).
+
+**Cause.** `fcntl(F_SETFL)` on the console answered 0 and did nothing.
+
+**Fix.** The console has the flag, one for 0, 1, 2 and `/dev/tty`, as they
+are one terminal. Unlike on Linux it ends with the program: one that is
+started, or takes its place, does not find it set.
+
+**Lesson.** A call that succeeds without doing its work is worse than one
+that fails: the port was patched and the gap stayed unseen. What libmynos
+takes and ignores should be said where it does so, and on a list.
