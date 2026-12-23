@@ -341,6 +341,7 @@ static int fw_w, fw_h;                        /* the firmware's picture */
 static unsigned int aw, ah;                   /* the panel's (the CRTC's active area) */
 static unsigned int npitch;                   /* the new pitch, pixels */
 static unsigned long long fb_start;           /* the video memory's window */
+static unsigned long long fb_end, vram_size;  /* its end, the video memory's size */
 static unsigned long long surf;               /* the surface's address in it */
 static unsigned long bar0, cpu;               /* the aperture; the surface, as the processor sees it */
 static unsigned long nbytes;                  /* the new picture's */
@@ -426,7 +427,6 @@ void radeon_probe(int fixed, int w, int h)
   unsigned int id = 0, cmd, b[6], i, fbloc, hdp, memsz, vga[2];
   unsigned long mm;
   unsigned int o, ctl, want_h = 0, want_v = 0;
-  unsigned long long fb_end, vram_size;
   struct timing t;
 
   for (bus = 0; bus < 8 && !id; bus++)
@@ -718,6 +718,7 @@ void radeon_surface(unsigned long * out)
 void radeon_down(void)
 {
   if (!native) return;
+  radeon_dma_down();
   radeon_cursor_hide();
   if (cur_set) {                                /* (the cursor's registers as found) */
     unsigned int o = crtc_off[cand];
@@ -727,6 +728,330 @@ void radeon_down(void)
     cur_set = 0;
   }
   give_back("the session's end");
+}
+
+/* ---- the async DMA engine (mynos-6hp8, with /home/user/radeondma) ----
+
+   The GPU's copy engine copies displayd's composed rows into the screen,
+   in place of the processor's memcpy through the aperture. From Linux's
+   radeon (evergreen.c's evergreen_pcie_gart_enable and _tlb_flush,
+   r600_dma.c's r600_dma_resume, evergreen_dma.c's packets; evergreend.h
+   and r600d.h's registers): the GART (the GPU's VM context 0: a page
+   table in video memory, after the cursor's image) maps, after the video
+   memory's window, the ring (64 KB), a fence page, a dummy page and
+   displayd's back buffer (one physical piece, from displayd); the memory
+   controller kept as the firmware set it. Linear copies only on Palm (L2L
+   partial is Cayman's): a packet a row. Every register the engine and
+   the GART had saved first and given back at the session's end. */
+
+#define VM_L2_CNTL                0x1400
+#define VM_L2_CNTL2               0x1404
+#define VM_L2_CNTL3               0x1408
+#define VM_CONTEXT0_CNTL          0x1410
+#define VM_CONTEXT1_CNTL          0x1414
+#define VM_CONTEXT0_REQUEST_RESPONSE 0x1470
+#define VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR 0x1518
+#define VM_CONTEXT0_PAGE_TABLE_BASE_ADDR 0x153C
+#define VM_CONTEXT0_PAGE_TABLE_START_ADDR 0x155C
+#define VM_CONTEXT0_PAGE_TABLE_END_ADDR 0x157C
+#define MC_VM_AGP_TOP             0x2028
+#define MC_VM_AGP_BOT             0x202C
+#define MC_VM_SYSTEM_APERTURE_LOW_ADDR 0x2034
+#define MC_VM_SYSTEM_APERTURE_HIGH_ADDR 0x2038
+#define MC_VM_MB_L1_TLB0_CNTL     0x2234
+#define FUS_MC_VM_MD_L1_TLB0_CNTL 0x265C   /* (Fusion's: Palm, Sumo) */
+#define HDP_MEM_COHERENCY_FLUSH_CNTL 0x5480
+#define SRBM_STATUS2              0x0EC4
+#define DMA_RB_CNTL               0xD000
+#define DMA_RB_BASE               0xD004
+#define DMA_RB_RPTR               0xD008
+#define DMA_RB_WPTR               0xD00C
+#define DMA_RB_RPTR_ADDR_HI       0xD01C
+#define DMA_RB_RPTR_ADDR_LO       0xD020
+#define DMA_IB_CNTL               0xD024
+#define DMA_CNTL                  0xD02C
+#define DMA_STATUS_REG            0xD034
+#define DMA_SEM_INCOMPLETE_TIMER_CNTL 0xD044
+#define DMA_SEM_WAIT_FAIL_TIMER_CNTL 0xD048
+#define DMA_MODE                  0xD0BC
+#define DMA_PACKET(cmd, sub, n)   ((unsigned)((cmd) & 0xF) << 28 | (unsigned)((sub) & 0xFF) << 20 | (unsigned)((n) & 0xFFFFF))
+#define DMA_PACKET_WRITE          0x2
+#define DMA_PACKET_COPY           0x3
+#define DMA_PACKET_FENCE          0x6
+#define DMA_PACKET_SRBM_WRITE     0x9
+#define DMA_PACKET_NOP            0xF
+#define PTE_FLAGS                 (1u << 0 | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 6)   /* valid, system, snooped, readable, writeable */
+#define GTT_SIZE                  (8ul << 20)          /* the GART's window: 2048 pages */
+#define RING_DW                   16384               /* the ring: 64 KB */
+#define SYS_PAGES                 (RING_DW * 4 / 4096 + 2)   /* the ring, the fence page, the dummy page */
+
+static int dma_on;                                  /* the engine copies the frames */
+static unsigned long long gtt_start, pt_gpu;        /* the GART's window; its page table, in the video memory */
+static volatile unsigned long long * pt;            /* the page table, mapped (through the aperture) */
+static volatile unsigned int * ring;                /* the ring, the fence page after it (system memory) */
+static volatile unsigned int * fence;
+static unsigned long sys_bus;                       /* their physical address */
+static unsigned int wptr, seq;                      /* the ring's write pointer (dwords), the last fence asked */
+static unsigned long long back_gtt;                 /* displayd's back buffer, in the GART's window */
+static int bw, bh, sfbw;                            /* its size; the screen's rows, in pixels */
+static const struct { const char * name; unsigned int r; } dma_regs[] = {
+  { "VM_L2_CNTL", VM_L2_CNTL }, { "VM_L2_CNTL2", VM_L2_CNTL2 }, { "VM_L2_CNTL3", VM_L2_CNTL3 },
+  { "FUS_MC_VM_MD_L1_TLB0_CNTL", FUS_MC_VM_MD_L1_TLB0_CNTL }, { "FUS_MC_VM_MD_L1_TLB1_CNTL", FUS_MC_VM_MD_L1_TLB0_CNTL + 4 },
+  { "FUS_MC_VM_MD_L1_TLB2_CNTL", FUS_MC_VM_MD_L1_TLB0_CNTL + 8 },
+  { "MC_VM_MB_L1_TLB0_CNTL", MC_VM_MB_L1_TLB0_CNTL }, { "MC_VM_MB_L1_TLB1_CNTL", MC_VM_MB_L1_TLB0_CNTL + 4 },
+  { "MC_VM_MB_L1_TLB2_CNTL", MC_VM_MB_L1_TLB0_CNTL + 8 }, { "MC_VM_MB_L1_TLB3_CNTL", MC_VM_MB_L1_TLB0_CNTL + 12 },
+  { "VM_CONTEXT0_PAGE_TABLE_START_ADDR", VM_CONTEXT0_PAGE_TABLE_START_ADDR },
+  { "VM_CONTEXT0_PAGE_TABLE_END_ADDR", VM_CONTEXT0_PAGE_TABLE_END_ADDR },
+  { "VM_CONTEXT0_PAGE_TABLE_BASE_ADDR", VM_CONTEXT0_PAGE_TABLE_BASE_ADDR },
+  { "VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR", VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR },
+  { "VM_CONTEXT0_CNTL", VM_CONTEXT0_CNTL }, { "VM_CONTEXT1_CNTL", VM_CONTEXT1_CNTL },
+  { "DMA_RB_CNTL", DMA_RB_CNTL }, { "DMA_RB_BASE", DMA_RB_BASE }, { "DMA_RB_RPTR_ADDR_HI", DMA_RB_RPTR_ADDR_HI },
+  { "DMA_RB_RPTR_ADDR_LO", DMA_RB_RPTR_ADDR_LO }, { "DMA_IB_CNTL", DMA_IB_CNTL }, { "DMA_CNTL", DMA_CNTL },
+  { "DMA_MODE", DMA_MODE } };
+#define NDMA ((int)(sizeof dma_regs / sizeof dma_regs[0]))
+static unsigned int dma_was[NDMA];
+static int dma_saved;
+
+int radeon_dma_wanted(void)
+{
+  struct stat st;
+  return native && stat("/home/user/radeondma", &st) == 0;
+}
+
+int radeon_dma_live(void) { return dma_on; }
+
+/* written through the aperture or into the ring: seen by the GPU (the
+   host data path flushed, as Linux's r600_mmio_hdp_flush) */
+static void hdp_flush(void)
+{
+  __sync_synchronize();
+  mmio[HDP_MEM_COHERENCY_FLUSH_CNTL / 4] = 1;
+  (void)rd(HDP_MEM_COHERENCY_FLUSH_CNTL);
+}
+
+/* the GART's TLB flushed (evergreen_pcie_gart_tlb_flush): 0, or -1 */
+static int tlb_flush(void)
+{
+  int i;
+  hdp_flush();
+  mmio[VM_CONTEXT0_REQUEST_RESPONSE / 4] = 1;        /* REQUEST_TYPE(1) */
+  for (i = 0; i < 1000; i++) {
+    unsigned int t = (rd(VM_CONTEXT0_REQUEST_RESPONSE) & 0xF0) >> 4;
+    if (t == 2) return -1;
+    if (t) return 0;
+    mynos_sleep(1);
+  }
+  return -1;
+}
+
+static void put(unsigned int v) { ring[wptr % RING_DW] = v; wptr++; }
+
+/* the ring's new dwords handed to the engine (DMA_RB_WPTR in bytes) */
+static void kick(void)
+{
+  __sync_synchronize();
+  mmio[DMA_RB_WPTR / 4] = (wptr % RING_DW) << 2 & 0x3FFFC;
+}
+
+/* the fence asked after what is in the ring (FENCE: its value written to
+   the fence page once all before it is done; the HDP flushed after) */
+static void fence_emit(void)
+{
+  unsigned long long f = gtt_start + (unsigned long long)RING_DW * 4;
+  seq++;
+  put(DMA_PACKET(DMA_PACKET_FENCE, 0, 0));
+  put((unsigned int)(f & 0xFFFFFFFCu));
+  put((unsigned int)(f >> 32) & 0xFF);
+  put(seq);
+  put(DMA_PACKET(DMA_PACKET_SRBM_WRITE, 0, 0));
+  put(0xFu << 16 | HDP_MEM_COHERENCY_FLUSH_CNTL >> 2);
+  put(1);
+}
+
+/* the last fence reached, within ms: 0, or -1 */
+static int fence_wait(int ms)
+{
+  int i;
+  for (i = 0; i < ms * 20 && *fence != seq; i++) {
+    if (i < 200) continue;                            /* (a short spin first) */
+    mynos_sleep(50);
+  }
+  return *fence == seq ? 0 : -1;
+}
+
+static void dma_state(const char * when)
+{
+  say("dma %s: DMA_STATUS_REG %08x, DMA_RB_CNTL %08x, RPTR %08x, WPTR %08x, SRBM_STATUS2 %08x, "
+      "VM_CONTEXT0_CNTL %08x, the fence %08x (asked %08x)\n", when, rd(DMA_STATUS_REG), rd(DMA_RB_CNTL),
+      rd(DMA_RB_RPTR), rd(DMA_RB_WPTR), rd(SRBM_STATUS2), rd(VM_CONTEXT0_CNTL), fence ? *fence : 0, seq);
+}
+
+/* the engine stopped, the registers given back as found */
+void radeon_dma_down(void)
+{
+  int i;
+  if (!dma_saved) return;
+  dma_on = 0;
+  if (fence) fence_wait(100);
+  mmio[DMA_RB_CNTL / 4] = rd(DMA_RB_CNTL) & ~1u;
+  say("dma: stopped; its registers and the GART's back as found:\n");
+  for (i = NDMA - 1; i >= 0; i--) wr(dma_regs[i].name, dma_regs[i].r, dma_was[i]);
+  tlb_flush();
+  dma_saved = 0;
+}
+
+/* displayd's back buffer (back_phys, back_bytes: one physical piece; w x
+   h pixels, its rows w apart), the screen's rows fbw pixels apart: the
+   GART and the engine set up, tested. 0, or -1 (all given back, displayd
+   copies as before) */
+int radeon_dma_up(unsigned long back_phys, unsigned long back_bytes, int w, int h, int fbw)
+{
+  unsigned long off_pt = ((cur_at + 64 * 64 * 4) + 0xFFFFul) & ~0xFFFFul, back_pages = (back_bytes + 4095) / 4096;
+  unsigned long npt = GTT_SIZE / 4096, i;
+  unsigned int tmp, agp_top, agp_bot;
+  unsigned long long lo, hi;
+  if (!radeon_dma_wanted() || dma_on) return dma_on ? 0 : -1;
+  say("dma: /home/user/radeondma: the copy into the screen by the GPU's DMA engine (back %lx, %lu bytes, %dx%d; "
+      "the screen's rows %d pixels)\n", back_phys, back_bytes, w, h, fbw);
+#define DREFUSE(...) do { say("dma: " __VA_ARGS__); mynos_log("displayd: Radeon: no DMA engine: see radeon.txt\n"); \
+                          radeon_dma_down(); return -1; } while (0)
+  if (back_pages + SYS_PAGES > npt) DREFUSE("the back buffer (%lu pages) larger than the GART's window\n", back_pages);
+  if (surf - fb_start + off_pt + npt * 8 > vram_size)
+    DREFUSE("no room for the page table after the cursor (at +%lx of the surface, %lu bytes)\n", off_pt, npt * 8);
+  /* the GART's window after the video memory's (radeon_gtt_location), clear of
+     the system aperture and of AGP's */
+  gtt_start = (fb_end + 1 + 0xFFFFFFull) & ~0xFFFFFFull;
+  lo = (unsigned long long)rd(MC_VM_SYSTEM_APERTURE_LOW_ADDR) << 12;
+  hi = (unsigned long long)rd(MC_VM_SYSTEM_APERTURE_HIGH_ADDR) << 12 | 0xFFF;
+  agp_top = rd(MC_VM_AGP_TOP); agp_bot = rd(MC_VM_AGP_BOT);
+  say("dma: the video memory %llx-%llx, the system aperture %llx-%llx, AGP %08x-%08x; the GART's window %llx-%llx\n",
+      fb_start, fb_end, lo, hi, agp_bot, agp_top, gtt_start, gtt_start + GTT_SIZE - 1);
+  if (gtt_start + GTT_SIZE > (1ull << 40)) DREFUSE("the GART's window past 40 bits\n");
+  if (!(gtt_start + GTT_SIZE <= lo || gtt_start > hi)) DREFUSE("the GART's window in the system aperture\n");
+  if (agp_top >= agp_bot && agp_bot < 0x0FFFFFFFu &&
+      !(gtt_start + GTT_SIZE <= (unsigned long long)agp_bot << 22 || gtt_start > ((unsigned long long)agp_top << 22 | 0x3FFFFF)))
+    DREFUSE("the GART's window in AGP's\n");
+  /* the ring, the fence page, the dummy page (system memory) */
+  if (!ring) {
+    ring = mynos_dmaAlloc(SYS_PAGES, &sys_bus);
+    if (!ring) DREFUSE("no memory for the ring\n");
+    fence = ring + RING_DW;
+  }
+  if (!pt) {
+    pt = mynos_mapFramebuffer(cpu + off_pt, (int)(npt * 8 / 4096));
+    if (!pt) DREFUSE("the page table's video memory (%lx) not mapped\n", cpu + off_pt);
+  }
+  pt_gpu = surf + off_pt;
+  /* every register saved */
+  for (i = 0; i < (unsigned long)NDMA; i++) dma_was[i] = rd(dma_regs[i].r);
+  dma_saved = 1;
+  say("dma: as found:");
+  for (i = 0; i < (unsigned long)NDMA; i++) say(" %s %08x%s", dma_regs[i].name, dma_was[i], i + 1 == (unsigned long)NDMA ? "\n" : ";");
+  if (dma_was[16] & 1) say("dma: the engine was on (DMA_RB_CNTL %08x): stopped first\n", dma_was[16]);
+  mmio[DMA_RB_CNTL / 4] = dma_was[16] & ~1u;
+  /* the page table: the system pages, then the back buffer; the rest the dummy page */
+  for (i = 0; i < npt; i++) {
+    unsigned long long a;
+    if (i < SYS_PAGES) a = sys_bus + i * 4096ul;
+    else if (i >= 16 + SYS_PAGES && i - 16 - SYS_PAGES < back_pages) a = back_phys + (i - 16 - SYS_PAGES) * 4096ul;
+    else a = sys_bus + (SYS_PAGES - 1) * 4096ul;
+    pt[i] = (a & ~0xFFFull) | PTE_FLAGS;
+  }
+  back_gtt = gtt_start + (16ull + SYS_PAGES) * 4096;
+  /* the GART on (evergreen_pcie_gart_enable, Fusion's L1 TLBs) */
+  wr("VM_L2_CNTL", VM_L2_CNTL, 1u << 0 | 1u << 1 | 1u << 9 | 7u << 14);
+  wr("VM_L2_CNTL2", VM_L2_CNTL2, 0);
+  wr("VM_L2_CNTL3", VM_L2_CNTL3, 0u << 0 | 2u << 6);
+  tmp = 1u << 0 | 1u << 1 | 3u << 3 | 0u << 5 | 5u << 15 | 5u << 18;
+  for (i = 0; i < 3; i++) wr(dma_regs[3 + i].name, FUS_MC_VM_MD_L1_TLB0_CNTL + 4 * (unsigned)i, tmp);
+  for (i = 0; i < 4; i++) wr(dma_regs[6 + i].name, MC_VM_MB_L1_TLB0_CNTL + 4 * (unsigned)i, tmp);
+  wr("VM_CONTEXT0_PAGE_TABLE_START_ADDR", VM_CONTEXT0_PAGE_TABLE_START_ADDR, (unsigned int)(gtt_start >> 12));
+  wr("VM_CONTEXT0_PAGE_TABLE_END_ADDR", VM_CONTEXT0_PAGE_TABLE_END_ADDR, (unsigned int)((gtt_start + GTT_SIZE - 1) >> 12));
+  wr("VM_CONTEXT0_PAGE_TABLE_BASE_ADDR", VM_CONTEXT0_PAGE_TABLE_BASE_ADDR, (unsigned int)(pt_gpu >> 12));
+  wr("VM_CONTEXT0_CNTL", VM_CONTEXT0_CNTL, 1u << 0 | 0u << 1 | 1u << 4);
+  wr("VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR", VM_CONTEXT0_PROTECTION_FAULT_DEFAULT_ADDR,
+     (unsigned int)((sys_bus + (SYS_PAGES - 1) * 4096ul) >> 12));
+  wr("VM_CONTEXT1_CNTL", VM_CONTEXT1_CNTL, 0);
+  if (tlb_flush() < 0) DREFUSE("the GART's TLB not flushed (VM_CONTEXT0_REQUEST_RESPONSE %08x)\n", rd(VM_CONTEXT0_REQUEST_RESPONSE));
+  /* the engine (r600_dma_resume): its ring at the GART's start */
+  memset((void *)ring, 0, RING_DW * 4);
+  *fence = 0; seq = 0; wptr = 0;
+  wr("DMA_SEM_INCOMPLETE_TIMER_CNTL", DMA_SEM_INCOMPLETE_TIMER_CNTL, 0);
+  wr("DMA_SEM_WAIT_FAIL_TIMER_CNTL", DMA_SEM_WAIT_FAIL_TIMER_CNTL, 0);
+  wr("DMA_RB_CNTL", DMA_RB_CNTL, 14u << 1);           /* (log2 of 16384 dwords) */
+  wr("DMA_RB_RPTR", DMA_RB_RPTR, 0);
+  wr("DMA_RB_WPTR", DMA_RB_WPTR, 0);
+  wr("DMA_RB_RPTR_ADDR_HI", DMA_RB_RPTR_ADDR_HI, (unsigned int)((gtt_start + RING_DW * 4 + 64) >> 32) & 0xFF);
+  wr("DMA_RB_RPTR_ADDR_LO", DMA_RB_RPTR_ADDR_LO, (unsigned int)(gtt_start + RING_DW * 4 + 64) & 0xFFFFFFFCu);
+  wr("DMA_RB_BASE", DMA_RB_BASE, (unsigned int)(gtt_start >> 8));
+  wr("DMA_IB_CNTL", DMA_IB_CNTL, 1);
+  wr("DMA_CNTL", DMA_CNTL, rd(DMA_CNTL) & ~(1u << 28));
+  wr("DMA_MODE", DMA_MODE, 1);
+  wr("DMA_RB_WPTR", DMA_RB_WPTR, 0);
+  wr("DMA_RB_CNTL", DMA_RB_CNTL, 14u << 1 | 1u);
+  /* tested: a write into the fence page (r600_dma_ring_test), then a copy of the
+     back buffer's first row into the dummy page and back, compared */
+  put(DMA_PACKET(DMA_PACKET_WRITE, 0, 1));
+  put((unsigned int)(gtt_start + RING_DW * 4) & 0xFFFFFFFCu);
+  put((unsigned int)((gtt_start + RING_DW * 4) >> 32) & 0xFF);
+  put(0xDEADBEEFu);
+  kick();
+  for (i = 0; i < 2000 && *fence != 0xDEADBEEFu; i++) mynos_sleep(50);
+  if (*fence != 0xDEADBEEFu) { dma_state("its first write not done in 100 ms"); DREFUSE("the ring test failed\n"); }
+  say("dma: the ring test done (the fence page reads %08x)\n", *fence);
+  *fence = 0;
+  bw = w; bh = h; sfbw = fbw;
+  dma_on = 1;
+  {                                                   /* (a copy test: 256 bytes of the back buffer, to the screen's last row, back) */
+    unsigned long long dst = surf + ((unsigned long long)(h - 1) * (unsigned)fbw) * 4;
+    put(DMA_PACKET(DMA_PACKET_COPY, 0, 64));
+    put((unsigned int)dst & 0xFFFFFFFCu);
+    put((unsigned int)back_gtt & 0xFFFFFFFCu);
+    put((unsigned int)(dst >> 32) & 0xFF);
+    put((unsigned int)(back_gtt >> 32) & 0xFF);
+    fence_emit();
+    kick();
+    if (fence_wait(100) < 0) { dma_state("the copy test not done in 100 ms"); dma_on = 0; DREFUSE("the copy test failed\n"); }
+  }
+  dma_state("up");
+  mynos_log("displayd: Radeon: the screen's copies by the GPU's DMA engine (GART %llx, 8 MB)\n", gtt_start);
+  return 0;
+#undef DREFUSE
+}
+
+/* the rows y0..y1, columns x0..x1 of the back buffer into the screen, a
+   packet a row, then a fence (radeon_dma_wait waits for it): 0, or -1
+   (the engine given up: displayd copies) */
+int radeon_dma_copy(int x0, int y0, int x1, int y1)
+{
+  int y;
+  unsigned int n = (unsigned)(x1 - x0);
+  if (!dma_on || x0 >= x1 || y0 >= y1 || x1 > bw || y1 > bh) return -1;
+  if ((unsigned)(y1 - y0) * 5 + 16 > RING_DW) return -1;
+  for (y = y0; y < y1; y++) {
+    unsigned long long src = back_gtt + ((unsigned long long)y * (unsigned)bw + (unsigned)x0) * 4;
+    unsigned long long dst = surf + ((unsigned long long)y * (unsigned)sfbw + (unsigned)x0) * 4;
+    put(DMA_PACKET(DMA_PACKET_COPY, 0, n));
+    put((unsigned int)dst & 0xFFFFFFFCu);
+    put((unsigned int)src & 0xFFFFFFFCu);
+    put((unsigned int)(dst >> 32) & 0xFF);
+    put((unsigned int)(src >> 32) & 0xFF);
+  }
+  fence_emit();
+  kick();
+  return 0;
+}
+
+/* the copies asked done (before the back buffer is drawn in again); 1 s
+   at most, else the engine given up */
+void radeon_dma_wait(void)
+{
+  if (!dma_on || *fence == seq) return;
+  if (fence_wait(1000) < 0) {
+    dma_state("a frame's copies not done in 1 s: the engine given up");
+    mynos_log("displayd: Radeon: the DMA engine stalled: copies by the processor again (radeon.txt)\n");
+    dma_on = 0;
+  }
 }
 
 /* ---- the cursor ---- */
@@ -819,5 +1144,12 @@ void radeon_cursor(int x, int y, int kind, const char * const * rows, int pw, in
 { (void)x; (void)y; (void)kind; (void)rows; (void)pw; (void)ph; }
 void radeon_cursor_hide(void) { }
 int radeon_cursor_live(void) { return 0; }
+int radeon_dma_wanted(void) { return 0; }
+int radeon_dma_up(unsigned long back_phys, unsigned long back_bytes, int w, int h, int fbw)
+{ (void)back_phys; (void)back_bytes; (void)w; (void)h; (void)fbw; return -1; }
+int radeon_dma_live(void) { return 0; }
+int radeon_dma_copy(int x0, int y0, int x1, int y1) { (void)x0; (void)y0; (void)x1; (void)y1; return -1; }
+void radeon_dma_wait(void) { }
+void radeon_dma_down(void) { }
 
 #endif
