@@ -382,6 +382,77 @@ let video_whole () =
     log "Orpheus: closed (%s)" (if at_end then "the video ended" else "not ended in 80 s")
   end
 
+(* where displayd's frame time goes (the media session's, mynos-6hp8:
+   before a GPU's copy engine takes the copy into the screen): with
+   /home/user/displaytimes displayd logs every 10 s its frames, the time
+   composing and the time copying into the screen. For 30 s each: a
+   window dragged about, the video playing, a page scrolled; then 11 s
+   still and the pointer nudged, so the stage's last lines come out (they
+   come with a frame), each "displayd: times" line in round.txt under
+   its stage's name *)
+let display_times () =
+  if exists "/home/user/displaytimes" then begin
+    let lines_since from =
+      let b = Buffer.create 4096 in
+      let rec read pos =
+        let s = try Mynos.log_read pos 16384 with _ -> "" in
+        if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+      read from;
+      List.filter (fun l -> contains l "displayd: times")
+        (String.split_on_char '\n' (Buffer.contents b)) in
+    let w, h = size () in
+    let measured name f =
+      let from = Mynos.log_position () in
+      let t0 = Mynos.uptime () in
+      (try f () with e -> log "[times: %s] stopped: %s" name (Printexc.to_string e));
+      let secs = Mynos.uptime () -. t0 in
+      Mynos.sleep 11.;
+      pointer (w / 2) (h / 2) 0; pointer (w / 2 + 10) (h / 2 + 10) 0;
+      Mynos.sleep 1.;
+      match lines_since from with
+      | [] -> log "[times: %s] %.0f s: no \"displayd: times\" lines" name secs
+      | ls -> List.iter (fun l -> log "[times: %s] %s" name (String.trim l)) ls in
+    log "displaytimes: displayd's frame times, three stages of 30 s";
+    measured "a window dragged" (fun () ->
+        let win = Display.window ~display:(disp ()) ~title:"Round times" 400 260 in
+        Gfx.fill win.Display.pixels 0 0 400 260 0x7A2EA0;
+        ignore (Gfx.text win.Display.pixels 10 10 "dragged about" 0xFFFFFF);
+        Display.damage win;
+        Display.move win 80 120;
+        Mynos.sleep 1.;
+        let t0 = Mynos.uptime () in
+        let k = ref 0 in
+        while Mynos.uptime () -. t0 < 30. do
+          (match find 0x7A2EA0 with
+           | Some (x, y, _, _) ->
+             let tx = x + 150 and ty = y - 11 in
+             let dx = if !k land 1 = 0 then 1 else -1 in
+             drag (tx, ty) (max 20 (min (w - 260) (tx + dx * (w / 3))), max 20 (min (h - 280) (ty + dx * (h / 4))))
+           | None -> Mynos.sleep 1.);
+          incr k
+        done;
+        Display.destroy win);
+    let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
+    if exists o && exists v then
+      measured "the video" (fun () ->
+          let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+          Mynos.sleep 30.;
+          (try Mynos.kill p with _ -> ());
+          ignore (Mynos.wait p));
+    if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then
+      measured "a page scrolled" (fun () ->
+          let is_ariadne t = contains t "Ariadne" || contains t "long" in
+          if not (titled is_ariadne) then begin
+            ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
+            if wait_for "Ariadne's window" (fun () -> titled is_ariadne) then Mynos.sleep 6.
+          end;
+          let t0 = Mynos.uptime () in
+          while Mynos.uptime () -. t0 < 30. do
+            for _ = 1 to 20 do pointer ~wheel:(-1) (w / 2) (h / 2) 0; Mynos.sleep 0.05 done;
+            for _ = 1 to 20 do pointer ~wheel:1 (w / 2) (h / 2) 0; Mynos.sleep 0.05 done
+          done)
+  end
+
 let dark () =
   log "the screen dark for 8 s";
   (try Display.call (disp ()) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
@@ -545,6 +616,7 @@ let () =
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the whole video" video_whole;
+  step "displayd's frame times" display_times;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in
