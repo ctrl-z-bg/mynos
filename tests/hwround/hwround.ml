@@ -647,30 +647,34 @@ let () =
   step "the video" video;
   step "the whole video" video_whole;
   step "displayd's frame times" (fun () -> display_times ());
-  (* the media session's: the same with the Radeon's DMA engine copying
-     the frames into the screen (/home/user/radeondma, read at a
-     session's start: the session again), then without it again *)
+  (* the media session's: displayd's frame times again in a second
+     session with a switch file (read at a session's start), then a
+     session without it: /home/user/dmaback (displayd's back buffer in
+     DMA memory: the ASUS's drag 5x faster with it, round 15), and the
+     Radeon's DMA engine (/home/user/radeondma: parked after round 15,
+     the engine never fetched and the display's updates stayed stuck;
+     only with /home/user/roundradeondma) *)
+  let again_with sw =
+    log "%s: on, a second session" sw;
+    Out_channel.with_open_bin ("/home/user/" ^ sw) (fun _ -> ());
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step ("the session, " ^ sw) (fun () -> ignore (session ()); describe sw);
+    step ("displayd's frame times, " ^ sw) (fun () -> display_times ~label:sw ());
+    (try Sys.remove ("/home/user/" ^ sw) with Sys_error _ -> ());
+    log "%s: taken away, the session again" sw;
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step ("the session, after " ^ sw) (fun () -> ignore (session ()); describe ("after " ^ sw)) in
   let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
       List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
-  (* (parked by the media session after round 15: the engine never
-     fetched, and the display's updates stayed stuck after it; only with
-     /home/user/roundradeondma) *)
-  if radeon && exists "/home/user/displaytimes" && exists "/home/user/roundradeondma" then begin
-    log "radeondma: on, a second session";
-    Out_channel.with_open_bin "/home/user/radeondma" (fun _ -> ());
-    close_viewer ();
-    (try Display.call (disp ()) Display.Stop with _ -> ());
-    Mynos.sleep 3.;
-    ignore (sh_spawn "gui");
-    step "the session, radeondma" (fun () -> ignore (session ()); describe "radeondma");
-    step "displayd's frame times, radeondma" (fun () -> display_times ~label:"radeondma" ());
-    (try Sys.remove "/home/user/radeondma" with Sys_error _ -> ());
-    log "radeondma: taken away, the session again";
-    close_viewer ();
-    (try Display.call (disp ()) Display.Stop with _ -> ());
-    Mynos.sleep 3.;
-    ignore (sh_spawn "gui");
-    step "the session, after radeondma" (fun () -> ignore (session ()); describe "after radeondma")
+  if exists "/home/user/displaytimes" then begin
+    again_with "dmaback";
+    if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
   end;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
