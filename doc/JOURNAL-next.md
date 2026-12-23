@@ -3327,3 +3327,20 @@ system. next without it fails the same with 252 MB, and this passes with
 
 **Lesson.** Before looking for a leak, move the limit on the version that
 works: it said in a minute what the memory of each process did not.
+
+## 2026-12-23 — `O_NONBLOCK` taken, and not done
+
+**Symptom.** JOE, unpatched, never drew: it looks for a key typed ahead with
+a non-blocking read of the terminal, and the read waited. Its port asked
+`poll` instead (2026-12-09). Found again going through the ports for
+workarounds of calls MyNOS has gained since (mynos-ecor).
+
+**Cause.** `fcntl(F_SETFL)` on the console answered 0 and did nothing.
+
+**Fix.** The console has the flag, one for 0, 1, 2 and `/dev/tty`, as they
+are one terminal. Unlike on Linux it ends with the program: one that is
+started, or takes its place, does not find it set.
+
+**Lesson.** A call that succeeds without doing its work is worse than one
+that fails: the port was patched and the gap stayed unseen. What libmynos
+takes and ignores should be said where it does so, and on a list.

@@ -18,9 +18,11 @@ stage=$w/stage
 export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib STRIP=$t-strip
 # as MyNOS's programs (mynos.mk): static, at 0x40000000, libmynos's
 # stdio in place of musl's
+# (readlink: musl's realpath asks for it after libmynos has been searched,
+# and would get musl's, a call MyNOS has not)
 ldflags="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none \
  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek \
- -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
+ -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls -Wl,-u,readlink"
 mynos_libs="-L$tree/mynos-lib/lib -lmynos"
 mynos_inc="-I$tree/mynos-lib/include"
 mkdir -p $stage
@@ -59,11 +61,6 @@ if [ ! -f $db/Makefile ]; then
      LDFLAGS="$ldflags" LIBS="$mynos_libs" >/tmp/dosbox-configure.log 2>&1) ||
     { tail -30 /tmp/dosbox-configure.log; exit 1; }
   grep -e 'checking for SDL' -e 'dynamic' -e 'core' /tmp/dosbox-configure.log | tail -8
-fi
-# no nice levels on MyNOS: no setpriority (Linux's call 141, which the
-# kernel lacks: a message on the console each time DOSBox started)
-if grep -q '^#define C_SET_PRIORITY 1' $db/config.h; then
-  sed -i 's|^#define C_SET_PRIORITY 1|/* MyNOS: no setpriority */|' $db/config.h
 fi
 # linked again every time: libSDL.a and libmynos may have changed, which its
 # make does not know

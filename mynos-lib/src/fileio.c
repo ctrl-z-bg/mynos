@@ -1601,10 +1601,14 @@ int flock(int fd, int op)
   return -1;                              /* (EWOULDBLOCK is EAGAIN) */
 }
 
-/* fcntl: a socket's or an eventfd's flags here (O_NONBLOCK). A file's and
-   the console's: the access they were opened with; what is set, taken and
-   without effect (a file never waits; poll says when the console has
-   something). Close-on-exec: each number's own. A file's locks: its
+/* the console's O_NONBLOCK: one for 0, 1, 2 and /dev/tty, the same terminal
+   (as on Linux). This process's, and its fork's: a program started, or one
+   that takes its place, reads a console that waits */
+static int console_nonblock;
+
+/* fcntl: a socket's or an eventfd's flags here (O_NONBLOCK), a pipe's and
+   the console's. A file's: the access it was opened with; what is set,
+   taken and without effect (a file never waits). Close-on-exec: each number's own. A file's locks: its
    service's (below). The rest to the kernel, which has no fcntl:
    -ENOSYS */
 int fcntl(int fd, int cmd, ...)
@@ -1633,9 +1637,11 @@ int fcntl(int fd, int cmd, ...)
     }
     if (slot >= 0 || (fd >= 0 && fd <= 2))
       switch (cmd) {
-      case F_GETFL: return slot < 0 ? O_RDWR
+      case F_GETFL: return slot < 0 ? O_RDWR | (console_nonblock ? O_NONBLOCK : 0)
           : files[slot].oflags | (files[slot].pipe && files[slot].nonblock ? O_NONBLOCK : 0);
-      case F_SETFL: return 0;
+      case F_SETFL:
+        if (slot < 0) console_nonblock = (arg & O_NONBLOCK) != 0;
+        return 0;
       case F_GETLK: case F_SETLK: case F_SETLKW:
       case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW:
         if (slot >= 0 && !files[slot].pipe && !files[slot].dev) return record_lock(slot, cmd, (struct flock *)arg);
@@ -2709,8 +2715,10 @@ static ssize_t read_of(int fd, void * buf, size_t count)
 
   if (SOCKET(fd)) return __mynos_sock_ops->read(fd, buf, count);
   if (EVENT(fd)) return __mynos_event_ops->read(fd, buf, count);
-  if (fd == 0 && service_port(console_name(), &console_cache) >= 0)
+  if (fd == 0 && service_port(console_name(), &console_cache) >= 0) {
+    if (count && console_nonblock && !__mynos_console_ready(console_cache.port)) { errno = EAGAIN; return -1; }
     return console_read(console_cache.port, buf, count);
+  }
   slot = file_slot(fd);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_read, fd, (long)buf, count));

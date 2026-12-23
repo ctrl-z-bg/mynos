@@ -83,7 +83,9 @@ UDP; OCaml's `Unix` sockets reach the same code. `poll` and `select`
 wait on sockets (`net/1`'s `Poll`, which netd answers when one is
 ready), the console (console/1's `Ready`) and files (always ready);
 `O_NONBLOCK` makes a call that would wait fail with `EAGAIN`, but
-`connect` still waits. `shutdown(SHUT_WR)` is a half close: the peer
+`connect` still waits. On the console it is one flag for descriptors 0, 1
+and 2 and `/dev/tty`, and a program started does not get it.
+`shutdown(SHUT_WR)` is a half close: the peer
 gets the end after the data sent, and reads go on until its own end. No
 TLS (`Connect_tls` is not a socket call). After `fork` the child has its
 parent's sockets too (net/1's `Take`): one is closed when each has closed

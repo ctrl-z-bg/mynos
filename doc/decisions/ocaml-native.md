@@ -33,9 +33,10 @@
   window and `ps` would call it C. They need another way to know the
   language (a note in the ELF, or a list).
 - **Signals.** The native runtime detects a stack overflow with a
-  SIGSEGV handler on an alternate stack; MyNOS has no signals: a native
-  program's stack overflow is a crash, not the exception `Stack_overflow`
-  that bytecode raises.
+  SIGSEGV handler on an alternate stack; MyNOS had no signals then: a
+  native program's stack overflow was a crash. Since 2026-12-23 it has
+  them (doc/decisions/signals.md), and it is the exception
+  `Stack_overflow`, as in bytecode.
 - **Fibers' stacks.** OCaml 5's effects allocate fiber stacks with
   `mmap`, and guard pages with `mprotect`: MyNOS's `mprotect` accepts and
   does nothing, so a fiber that overflows writes into the next mapping.
