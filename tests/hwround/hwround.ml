@@ -390,7 +390,7 @@ let video_whole () =
    still and the pointer nudged, so the stage's last lines come out (they
    come with a frame), each "displayd: times" line in round.txt under
    its stage's name *)
-let display_times () =
+let display_times ?(label = "") () =
   if exists "/home/user/displaytimes" then begin
     let lines_since from =
       let b = Buffer.create 4096 in
@@ -402,6 +402,7 @@ let display_times () =
         (String.split_on_char '\n' (Buffer.contents b)) in
     let w, h = size () in
     let measured name f =
+      let name = if label = "" then name else label ^ ", " ^ name in
       let from = Mynos.log_position () in
       let t0 = Mynos.uptime () in
       (try f () with e -> log "[times: %s] stopped: %s" name (Printexc.to_string e));
@@ -412,7 +413,7 @@ let display_times () =
       match lines_since from with
       | [] -> log "[times: %s] %.0f s: no \"displayd: times\" lines" name secs
       | ls -> List.iter (fun l -> log "[times: %s] %s" name (String.trim l)) ls in
-    log "displaytimes: displayd's frame times, three stages of 30 s";
+    log "displaytimes: displayd's frame times, three stages of 30 s%s" (if label = "" then "" else " (" ^ label ^ ")");
     measured "a window dragged" (fun () ->
         let win = Display.window ~display:(disp ()) ~title:"Round times" 400 260 in
         Gfx.fill win.Display.pixels 0 0 400 260 0x7A2EA0;
@@ -645,7 +646,29 @@ let () =
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the whole video" video_whole;
-  step "displayd's frame times" display_times;
+  step "displayd's frame times" (fun () -> display_times ());
+  (* the media session's: the same with the Radeon's DMA engine copying
+     the frames into the screen (/home/user/radeondma, read at a
+     session's start: the session again), then without it again *)
+  let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
+      List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
+  if radeon && exists "/home/user/displaytimes" then begin
+    log "radeondma: on, a second session";
+    Out_channel.with_open_bin "/home/user/radeondma" (fun _ -> ());
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step "the session, radeondma" (fun () -> ignore (session ()); describe "radeondma");
+    step "displayd's frame times, radeondma" (fun () -> display_times ~label:"radeondma" ());
+    (try Sys.remove "/home/user/radeondma" with Sys_error _ -> ());
+    log "radeondma: taken away, the session again";
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step "the session, after radeondma" (fun () -> ignore (session ()); describe "after radeondma")
+  end;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in
