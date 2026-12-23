@@ -429,7 +429,7 @@ let display_times ?(label = "") () =
       match lines_since from with
       | [] -> log "[times: %s] %.0f s: no \"displayd: times\" lines" name secs
       | ls -> List.iter (fun l -> log "[times: %s] %s" name (String.trim l)) ls in
-    log "displaytimes: displayd's frame times, three stages of 30 s%s" (if label = "" then "" else " (" ^ label ^ ")");
+    log "displaytimes: displayd's frame times, four stages of 30 s%s" (if label = "" then "" else " (" ^ label ^ ")");
     (* the drag's cost depends on what is under it (round 15 and the
        QEMU checks: over Ariadne's alpha layers 5x what it is over the
        desktop): measured both ways, the same in every session *)
@@ -708,8 +708,12 @@ let () =
   let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
       List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
   if exists "/home/user/displaytimes" then begin
-    again_with "backmalloc";       (* (malloc's back, unaligned: the media session's 17c6be7d aligns it) *)
-    again_with "dmaback";
+    (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
+       only with /home/user/roundbacks) *)
+    if exists "/home/user/roundbacks" then begin
+      again_with "backmalloc";
+      again_with "dmaback"
+    end;
     if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
   end;
   step "the dark" (fun () -> dark (); describe "after the dark");
