@@ -1388,8 +1388,11 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
         printf 'http://10.0.2.2:47102/\n' > tests/fat/run-gui.url
-        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url"
-        rm -f tests/fat/run-gui.env tests/fat/run-gui.url
+        # (one workspace: no numbers in the bar, the tabs where the clicks
+        # below expect them; the workspaces are the viewer's, mynos-3ko8)
+        printf '1\n' > tests/fat/run-gui.ws
+        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url && mcopy -o -i $gdisk tests/fat/run-gui.ws ::/home/user/.workspaces"
+        rm -f tests/fat/run-gui.env tests/fat/run-gui.url tests/fat/run-gui.ws
     fi
     tools/net-peer.py llm 47091 & llmg_pid=$!
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
