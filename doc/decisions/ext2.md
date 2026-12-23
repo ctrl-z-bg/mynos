@@ -70,6 +70,22 @@ Why not inside the service, which would be one request:
   pagerd maps what the program has open, so nothing changes there; its old
   requests, by path, get the same treatment as any program's.
 
+**`..` after a link** is taken by text, as MyNOS takes every path today
+(`clean_path`, `Mount.clean`): `a/link/..` is `a`, not the folder above
+where the link leads, as on Unix. The mount table and Fsguard look at the
+clean path, and the service must be asked for the same one they saw: walked
+step by step it would be a path that nobody has checked. A shell's `cd ..`
+does the same, and Plan 9 chose it for all. A `..` inside the link's own
+text starts from the folder the link is in, whose path has no link left in
+it: there the two ways agree.
+
+**Programs built before** (a package, static, with its older libmynos) do
+not know the error `link` and do not follow: to them it is an error like
+any that is not in their list, `EINVAL`. A link on the way of a path they
+use is a file they cannot open, until they are built again; no wrong file
+is opened. The system makes no links of its own, so that who does not make
+any meets none. A check asks with the request an old program sends.
+
 `lstat`, `readlink`, `unlink`, `rename` look at the link itself; `open`
 follows it, and makes the file it names if asked to create.
 
