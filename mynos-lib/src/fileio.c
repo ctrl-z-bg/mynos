@@ -1502,6 +1502,10 @@ int fcntl(int fd, int cmd, ...)
       case F_GETLK: case F_SETLK: case F_SETLKW:
       case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW:
         if (slot >= 0 && !files[slot].pipe && !files[slot].dev) return record_lock(slot, cmd, (struct flock *)arg);
+        if (slot >= 0 && files[slot].dev) {            /* given, and in nobody's way: QEMU asks */
+          if (cmd == F_GETLK || cmd == F_OFD_GETLK) ((struct flock *)arg)->l_type = F_UNLCK;
+          return 0;                                    /* /dev/null whether there are locks */
+        }
         errno = EINVAL;                                /* no locks on these */
         return -1;
       }

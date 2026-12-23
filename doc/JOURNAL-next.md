@@ -2909,3 +2909,49 @@ the kernel maps only where the token is the expected one
 
 **Lesson.** Work done ahead must be checked against what is there when it
 arrives, not when it was asked for.
+
+## 2026-12-23 — QEMU did not lock its disks, and said nothing
+
+**Symptom.** QEMU without its workarounds for missing calls (mynos-og8d),
+on a libmynos whose file locks pass their tests: two guests still started
+on one disk image, and qemu-img resized it under a running guest.
+
+**Cause.** QEMU asks whether there are locks (`F_OFD_GETLK`) of a
+descriptor of /dev/null. libmynos answered EINVAL, as for a pipe; QEMU
+then leaves its images unlocked, silently.
+
+**Fix.** A lock on a file of /dev is given and stands in nobody's way
+(Linux gives them too). Now the second guest and qemu-img are refused, and
+the lock is free after an end in order and after a kill -9.
+
+**Also found.** memfd_create leaves its file in /tmp, in memory, when the
+program ends without closing it (mynos-wqxt: QEMU's screen keeps its own
+memory until then). sshd kills a program right after SIGINT (mynos-mirw).
+GitLab now serves libslirp's archive packed with bzip2, the same files:
+the build knows both hashes. The new QEMU makes no images on a MyNOS whose
+file services do not know fs/1's lock.
+
+**Lesson.** A program asks what the system can do in its own way: a layer
+that passes its own tests is proved only by the program it is for, and by
+looking at what the feature is for (is the second guest refused?), not at
+whether it starts.
+
+## 2026-12-23 — The new QEMU opened no disk on the MyNOS of the day before
+
+**Symptom.** Before the publication of the package's revision 2, tried on
+a MyNOS from before fs/1's lock (483a5d10): `qemu-img create`, and every
+start with a disk or a CD, ended with "Failed to lock byte 100: Invalid
+argument". The published revision 1 ran there.
+
+**Cause.** QEMU asks `/dev/null` whether there are file locks, and that is
+answered by libmynos, which is inside the program; the locks are the file
+service's, which is the system's, and an older one refuses the request.
+`min_mynos` does not help: pkg takes every build of generation 2.1 for 2.1.
+
+**Fix.** In QEMU's patch: a lock refused with EINVAL (the file's service
+has none) is passed over, as in revision 1.
+
+**Lesson.** A static program brings its libmynos, not its services: what
+the library says it can do is not yet what the system can. Try a package
+on the oldest MyNOS its index serves, with what it is for (here a guest
+from a CD), not only one command.

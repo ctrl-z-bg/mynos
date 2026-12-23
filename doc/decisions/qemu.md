@@ -19,9 +19,14 @@
    the sockets beside it every 1 to 8 ms.
 4. **MyNOS's own display and sound** (`ports/qemu/src`), on display/1 and
    soundd's shared ring, rather than SDL: QEMU wants SDL 2, MyNOS has 1.2.
-5. **The patch to QEMU** only leaves out what MyNOS lacks: signalfd, epoll,
-   memfd, inotify, file locks; and starts coroutines without
-   sigaltstack or ucontext.
+5. **The patch to QEMU** only leaves out what MyNOS lacks: inotify, and a
+   memfd for the screen (its file would stay in /tmp when QEMU ends, and
+   nobody shares it). Since 2026-12-23 ucontext, signalfd, epoll, file
+   locks (two guests on one disk are refused) and truncation are
+   libmynos's (posix.md, mynos-og8d): on a MyNOS whose file
+   services do not know fs/1's lock (index 2.1 serves those too, and pkg
+   cannot tell them apart) the patch lets QEMU go on without locks; without
+   its truncate, making an image shorter is refused.
 6. **The network is libslirp**, with netd's DNS server: TCP and UDP through
    MyNOS's sockets, no privileges, nothing to configure.
 
@@ -34,4 +39,4 @@
 
 ## Left out
 
-Shrinking files (mynos-b6ij: fs/1 has no request for it), UEFI, a guest's pointer without MyNOS's arrow over it.
+UEFI, a guest's pointer without MyNOS's arrow over it.

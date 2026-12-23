@@ -6,7 +6,7 @@ disks and CDs of other systems: Linux, FreeDOS, MyNOS itself. For the
 
 Everything is emulated, the processor too, so a guest is several times
 slower than the machine it runs on. A small Linux takes about 20 seconds to
-reach its prompt on a PC, two minutes on a Raspberry Pi 4.
+reach its prompt on a PC, four minutes on a Raspberry Pi 4.
 
 ## Use
 
@@ -24,6 +24,12 @@ from the CD with that disk:
 
     qemu-img create -f qcow2 disk.qcow2 2G
     qemu-system-x86_64 -m 256 -drive file=disk.qcow2,if=virtio -cdrom alpine.iso -boot d
+
+A disk is locked while a guest has it: a second guest, or `qemu-img`, is
+refused (`qemu-img info -U` looks at it all the same). `qemu-img resize
+--shrink` makes it smaller. (On a MyNOS from before 2026-12-22 neither:
+there, never start two guests on one disk, and remove an old image before
+you create a smaller one with its name.)
 
 Other options:
 
@@ -46,13 +52,13 @@ Other options:
   address: it reaches the network, nothing reaches it.
 - `-nographic`: no window, the guest's serial port in the terminal
   (Ctrl+A, then X, ends QEMU). It works over ssh too.
+- Without a window or a serial port in the terminal, Ctrl+C, or `kill`,
+  ends QEMU in order.
 
 ## What it does not do
 
 - No virtualization by the processor (KVM): only emulation.
 - No UEFI firmware (the PC's BIOS only).
-- An image file is not locked: do not start two guests on one disk.
-- `qemu-img resize --shrink`: a file cannot be made shorter in place.
 
 ## Where it comes from
 
