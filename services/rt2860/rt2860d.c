@@ -209,7 +209,8 @@ static struct rt2860_softc * const sc = &softc;
 
 /* the switches in /home/user (read at the start): rtobsd, OpenBSD's
    values where Linux's PCI ones are taken (the RT5390's RF defaults,
-   R55/R59, the frequency offset by the MCU, WIV 0, no AUX_CTRL) */
+   R55/R59, the frequency offset by the MCU, WIV 0, no AUX_CTRL; a block
+   ack session's WCID entry at the AID with one TID's bit) */
 static int opt_obsd;
 /* 802.11n, read at each join (wifi off and on: another try in the same
    boot): legacy by default, as the first round (no HT element: the
@@ -219,6 +220,9 @@ static int opt_obsd;
    accepted (A-MPDUs, the chip's block acks, sta.c's reordering window);
    rtlegacy, legacy whatever the others say */
 static int opt_legacy, opt_ht, opt_ba;
+/* the block ack session's WCID entry (ba below): its TIDs, its WCID (0: none) */
+static uint32_t ba_mask;
+static int ba_wcid;
 
 static int switch_on(const char * name)
 {
@@ -2013,6 +2017,9 @@ static unsigned rx_ok, rx_crc, rx_icv, rx_mic, rx_long, rx_dec, rx_noddone, ch_r
    or greenfield) and its MCS, the short GI, 40 MHz; whether the access
    point sends at HT rates */
 static unsigned rx_cck, rx_ofdm, rx_ht, rx_mcs[8], rx_sgi, rx_bw40, rx_mcs_hi, rx_ampdu;
+/* the data frames' WCID (RXWI's: which entry the chip matched their
+   sender to; 0xff none) */
+static unsigned rx_wcid_ba, rx_wcid_none, rx_wcid_other;
 static int rx_most;
 
 /* an 802.11 header's length (for the chip's padding after it) */
@@ -2070,6 +2077,9 @@ static void rx_poll(int discard)
           if (phy & RT2860_PHY_BW40) rx_bw40++;
         }
         if (flags & RT2860_RX_AMPDU) rx_ampdu++;
+        if (rxwi->wcid == 0xff) rx_wcid_none++;
+        else if (ba_wcid && rxwi->wcid == ba_wcid) rx_wcid_ba++;
+        else rx_wcid_other++;
       }
       sta_rx(f, len, rssi);
     }
@@ -2193,6 +2203,9 @@ static void say_health(void)
     say("link: chip: RX data by PHY: CCK %u, OFDM %u, HT %u (MCS 0-7: %u %u %u %u %u %u %u %u; above %u), short GI %u, 40 MHz %u, in A-MPDUs %u",
         rx_cck, rx_ofdm, rx_ht, rx_mcs[0], rx_mcs[1], rx_mcs[2], rx_mcs[3], rx_mcs[4], rx_mcs[5], rx_mcs[6], rx_mcs[7],
         rx_mcs_hi, rx_sgi, rx_bw40, rx_ampdu);
+  if (ba_wcid || rx_wcid_ba || rx_wcid_other)
+    say("link: chip: RX data by WCID: the access point's entry (%d) %u, none %u, others %u", ba_wcid, rx_wcid_ba, rx_wcid_none, rx_wcid_other);
+  rx_wcid_ba = rx_wcid_none = rx_wcid_other = 0;
   rx_cck = rx_ofdm = rx_ht = rx_sgi = rx_bw40 = rx_mcs_hi = rx_ampdu = 0;
   memset(rx_mcs, 0, sizeof rx_mcs);
   st_dma_done = st_status = st_nostatus = st_fallback = st_ring_full = st_fifo_unknown = 0;
@@ -2228,17 +2241,21 @@ static int ht_cap(uint8_t * e, int * ba)
   return 28;
 }
 
-/* a block ack session (rt2860_ampdu_rx_start and _stop): the access
-   point in the RX WCID table (rt2860_newassoc's entry, its WCID our AID
-   as OpenBSD has it), the session's TID in its BA mask: the chip answers
-   its A-MPDUs and BARs with block acks */
-static uint32_t ba_mask;
-static int ba_wcid;
+/* a block ack session: the access point in the RX WCID table, as
+   Linux's rt2800 has it (rt2800_sta_add and rt2800_config_wcid): at
+   WCID 33, its first station's (WCID 0 to 32 are the shared keys'), the
+   entry's last two bytes 0xff (the BA mask of every TID: the chip
+   answers its A-MPDUs and BARs with block acks, "the hw will BlockAck
+   incoming AMPDUs without further setup"). OpenBSD's rt2860 (no 11n)
+   put it at the AID with one TID's bit: the third round's RT5390 sent
+   no block ack there (every A-MPDU retried down to MCS 0). With
+   rtobsd, OpenBSD's way. The entry cleared when no session is left */
+#define BA_WCID 33
 
 static void ba(const uint8_t * ta, int aid, int tid, int on)
 {
-  int w = aid & 0xff;
-  if (w == 0 || w == 0xff) w = 1;
+  int w = opt_obsd ? ((aid & 0xff) == 0 || (aid & 0xff) == 0xff ? 1 : aid & 0xff) : BA_WCID;
+  uint32_t hi;
   if (ba_wcid && ba_wcid != w) {
     RAL_SET_REGION_4(sc, RT2860_WCID_ENTRY(ba_wcid), 0, 2);
     ba_mask = 0;
@@ -2249,11 +2266,14 @@ static void ba(const uint8_t * ta, int aid, int tid, int on)
     RAL_SET_REGION_4(sc, RT2860_WCID_ENTRY(w), 0, 2);
     ba_wcid = 0;
   } else {
+    hi = opt_obsd ? ba_mask << 16 : 0xffffu << 16;
     RAL_WRITE(sc, RT2860_WCID_ENTRY(w), (uint32_t)ta[0] | (uint32_t)ta[1] << 8 | (uint32_t)ta[2] << 16 | (uint32_t)ta[3] << 24);
-    RAL_WRITE(sc, RT2860_WCID_ENTRY(w) + 4, (uint32_t)ta[4] | (uint32_t)ta[5] << 8 | ba_mask << 16);
+    RAL_WRITE(sc, RT2860_WCID_ENTRY(w) + 4, (uint32_t)ta[4] | (uint32_t)ta[5] << 8 | hi);
+    RAL_WRITE(sc, RT2860_WCID_ATTR(w), 0);       /* (rt2800_config_wcid_attr_bssidx: BSS 0; no key) */
     ba_wcid = w;
   }
-  note("block ack: TID %d %s, WCID %d's BA mask %04x", tid, on ? "on" : "off", w, ba_mask);
+  say("block ack: TID %d %s; the access point at WCID %d, its entry's BA bytes %04x (%s)", tid, on ? "on" : "off", w,
+      ba_mask ? (unsigned)(ral_read(RT2860_WCID_ENTRY(w) + 4) >> 16) : 0u, opt_obsd ? "OpenBSD's: the AID, one TID" : "Linux's: WCID 33, every TID");
 }
 
 static const struct sta_radio radio = {

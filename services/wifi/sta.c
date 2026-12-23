@@ -270,6 +270,14 @@ static unsigned ba_accepted, ba_ended, ba_inorder, ba_held, ba_old, ba_dup, ba_h
    frames 20 ms apart or less) and those that began within 50 ms of its
    block ack request */
 static unsigned d_short, d_nokey, d_clear, d_llc, d_long, d_retrybit, d_copies, d_gaps;
+/* the unicast data by TID (16: not QoS), those of a TID with a session,
+   the BARs from the access point; after a session begins, its first
+   frames said (their header's flags, never an address) */
+static unsigned d_by_tid[17], d_in_session, d_bars_all;
+static int said_after_ba;
+/* the sequence numbers seen lately, by TID (not through a window): a
+   retried frame whose number is among the last 64 is a copy, dropped */
+static struct { int base; uint64_t seen; } hist[17];
 static unsigned stalls, stalls_addba;
 static long long stall_us, last_data_t, last_gap, last_addba_t;
 static int last_seq_tid[17] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
@@ -589,6 +597,7 @@ static void addba_request(const uint8_t * f)
     r->size = size;
     r->on = 1;
     R->ba(lk.b.bssid, lk.aid, tid, 1);
+    said_after_ba = 1;
     b[3] = 0; b[4] = 0;
     b[5] = (uint8_t)rp; b[6] = (uint8_t)(rp >> 8);
     if (ba_accepted++ < 3)
@@ -853,11 +862,36 @@ static void rx_bar(const uint8_t * f, int len)
 {
   int ctl, tid;
   if (len < 20 || lk.state < L_ASSOC || memcmp(f + 4, sta_mac, 6) || memcmp(f + 10, lk.b.bssid, 6)) return;
+  d_bars_all++;
   ctl = f[16] | f[17] << 8;
   tid = ctl >> 12;
   if (tid >= 8 || !ro[tid].on) return;
   ba_bars++;
   ro_advance(&ro[tid], (f[18] | f[19] << 8) >> 4);
+}
+
+/* whether seq was seen lately on this TID (and now it is); a first try
+   far behind (the access point's numbers started again) starts the
+   history again */
+static int seen_lately(int tid, int seq, int retried)
+{
+  int d = (seq - hist[tid].base) & 0xfff;
+  if (d < 64) {
+    if (hist[tid].seen >> d & 1) return 1;
+    hist[tid].seen |= 1ULL << d;
+    return 0;
+  }
+  if (d < 2048) {                               /* ahead: the history moved so seq is its last */
+    int shift = d - 63;
+    hist[tid].seen = shift >= 64 ? 0 : hist[tid].seen >> shift;
+    hist[tid].base = (hist[tid].base + shift) & 0xfff;
+    hist[tid].seen |= 1ULL << 63;
+    return 0;
+  }
+  if (retried) return 1;                        /* (behind it: older than 64 numbers, a copy) */
+  hist[tid].base = (seq - 63) & 0xfff;
+  hist[tid].seen = 1ULL << 63;
+  return 0;
 }
 
 /* a data frame from the AP: decrypted, to Ethernet, to netd; a session's
@@ -884,13 +918,24 @@ static void rx_data(const uint8_t * f, int len, int rssi)
     if (last_data_t) last_gap = t - last_data_t;
     last_data_t = t;
     if (f[1] & 0x08) d_retrybit++;
+    d_by_tid[tid]++;
+    if (ba) d_in_session++;
+    if (said_after_ba && said_after_ba < 4) {
+      said_after_ba++;
+      say("HT: a data frame after the session began: %s, TID %d, QoS control %02x%02x, sequence %d, %s%s", qos ? "QoS" : "not QoS",
+          tid & 15, qos ? f[25] : 0, qos ? f[24] : 0, seq, f[1] & 0x08 ? "retried" : "first try",
+          ba ? ", through its window" : ", not through a window (its TID has no session)");
+    }
     if (last_seq_tid[tid] >= 0) {
       int d = (seq - last_seq_tid[tid]) & 0xfff;
-      if (d == 0 && !ba) { d_copies++; return; }       /* a retry of the last one: dropped (a session's window drops its own) */
       if (d > 1 && d < 256) d_gaps += (unsigned)(d - 1);
       if (d < 2048) last_seq_tid[tid] = seq;
-    } else
+    } else {
       last_seq_tid[tid] = seq;
+      hist[tid].base = (seq - 63) & 0xfff;
+      hist[tid].seen = 0;
+    }
+    if (!ba && seen_lately(tid, seq, f[1] & 0x08) && (f[1] & 0x08)) { d_copies++; return; }   /* a copy: dropped (a window drops its own) */
   }
   if (qos && (f[1] & 0x80)) hl += 4;           /* (an HT control field) */
   if (len < hl + 8) { d_short++; rx_dropped++; return; }
@@ -998,6 +1043,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   }
   last_data_t = last_gap = last_addba_t = 0;
   memset(last_seq_tid, 0xff, sizeof last_seq_tid);
+  said_after_ba = 0;
   if (ht_on)
     say("join: HT: ours in the probe and association requests (MCS 0-7 received, 20 MHz, short GI); "
         "block ack sessions %s, A-MSDUs taken; sent at legacy rates",
@@ -1377,15 +1423,21 @@ static void say_link(void)
     if (rx_amsdu || ba_declined || ba_accepted || rx_qfull)
       say("link: RX %u A-MSDUs (%u subframes, %u cut short); block ack requests so far: %u declined, %u accepted, %u ended; %u frames lost: netd's queue full",
           rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined, ba_accepted, ba_ended, rx_qfull);
+    say("link: RX unicast data by TID: 0 %u, 1 %u, 2 %u, 3 %u, 4 %u, 5 %u, 6 %u, 7 %u, not QoS %u; %u of a TID with a session; BARs %u",
+        d_by_tid[0], d_by_tid[1], d_by_tid[2], d_by_tid[3], d_by_tid[4], d_by_tid[5], d_by_tid[6], d_by_tid[7], d_by_tid[16],
+        d_in_session, d_bars_all);
     if (ba_ok)
-      say("link: reordering: %u in order, %u held, %u behind the window, %u copies, %u holes given up (%u after 100 ms), %u BARs",
-          ba_inorder, ba_held, ba_old, ba_dup, ba_holes, ba_late, ba_bars);
+      say("link: reordering: %u in order, %u held, %u behind the window, %u copies, %u holes given up (%u after 100 ms), %u BARs; sessions on: %s%s%s%s",
+          ba_inorder, ba_held, ba_old, ba_dup, ba_holes, ba_late, ba_bars, ro[0].on ? "TID 0 " : "", ro[3].on ? "TID 3 " : "",
+          ro[5].on || ro[6].on ? "TID 5/6 " : "", ro[0].on || ro[3].on || ro[5].on || ro[6].on ? "" : "none");
     if (R->say_health) R->say_health();
   }
   rx_amsdu = rx_amsdu_subs = rx_amsdu_bad = rx_qfull = 0;
   d_short = d_nokey = d_clear = d_llc = d_long = d_retrybit = d_copies = d_gaps = stalls = stalls_addba = 0;
   stall_us = 0;
   ba_inorder = ba_held = ba_old = ba_dup = ba_holes = ba_late = ba_bars = 0;
+  memset(d_by_tid, 0, sizeof d_by_tid);
+  d_in_session = d_bars_all = 0;
   tx_ok = tx_fail = tx_retried = tx_retries = tx_unqueued = 0;
   rx_frames = rx_tonetd = rx_mgmt = rx_undecrypted = rx_dropped = 0;
   next = now_us() + 10000000LL;
