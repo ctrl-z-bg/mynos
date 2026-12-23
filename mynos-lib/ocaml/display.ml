@@ -75,6 +75,9 @@ type _ request =
   | Backend : ((string * string list) * string list) request
   | Output : ((int * int) * (string * (int * int) * int)) request
   | Set_size : int * int -> unit request
+  | Workspaces : (int * int) request
+  | Set_workspace : int -> unit request
+  | Set_workspaces : int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -118,6 +121,7 @@ let how_r = Wire.list how_item
 let how_all_r = Wire.(list (pair (pair window_f (field "title" string)) (field "items" (list how_item))))
 let backend_r = Wire.(pair (pair (field "name" string) (field "can" (list string))) (field "switches" (list string)))
 let output_r = Wire.(pair (field "driven" size_codec) (triple (field "name" string) (field "own" size_codec) (field "hz" int)))
+let workspaces_r = Wire.(pair (field "current" int) (field "count" int))
 let layer_kernel_args = Wire.(pair (pair layer_f (field "axis" int)) (field "weights" (list int)))
 let kf_start = Wire.(pair (triple (field "x" int) (field "y" int) (field "opacity" int)) (field "flags" int))
 let kf_segment =
@@ -368,7 +372,16 @@ module Protocol = struct
         Wire.unit output_r;
       request 53 "set_size"
         "The screen's size changed while the session runs, its windows kept (moved inside it; a maximized or fullscreen window resized to it, its program told). From 800x600, a width multiple of 8, within the video memory; refused where the firmware or the output's mode fixes the size."
-        Wire.(pair (field "width" int) (field "height" int)) Wire.unit ]
+        Wire.(pair (field "width" int) (field "height" int)) Wire.unit;
+      request ~safe:true 54 "workspaces"
+        "The workspaces: the current one (from 0) and how many there are. Each window is on one; the current one's are shown, the others' programs go on as covered windows'."
+        Wire.unit workspaces_r;
+      request 55 "set_workspace"
+        "Workspace n (from 0) the current one: its windows shown, its focus back."
+        Wire.(field "workspace" int) Wire.unit;
+      request 56 "set_workspaces"
+        "How many workspaces (1 to 8); the windows on those gone moved to the last one left."
+        Wire.(field "count" int) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -430,6 +443,9 @@ module Protocol = struct
     | Backend -> case 51
     | Output -> case 52
     | Set_size (x, y) -> case 53; Wire.write w Wire.(pair (field "width" int) (field "height" int)) (x, y)
+    | Workspaces -> case 54
+    | Set_workspace n -> case 55; Wire.write w Wire.(field "workspace" int) n
+    | Set_workspaces n -> case 56; Wire.write w Wire.(field "count" int) n
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -489,6 +505,9 @@ module Protocol = struct
     | 51 -> Request Backend
     | 52 -> Request Output
     | 53 -> let x, y = Wire.read r Wire.(pair (field "width" int) (field "height" int)) in Request (Set_size (x, y))
+    | 54 -> Request Workspaces
+    | 55 -> Request (Set_workspace (Wire.read r Wire.(field "workspace" int)))
+    | 56 -> Request (Set_workspaces (Wire.read r Wire.(field "count" int)))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -546,6 +565,9 @@ module Protocol = struct
     | Backend -> backend_r
     | Output -> output_r
     | Set_size _ -> Wire.unit
+    | Workspaces -> workspaces_r
+    | Set_workspace _ -> Wire.unit
+    | Set_workspaces _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -857,4 +879,16 @@ let output ?display () =
 let set_size ?display w h =
   let d = match display with Some d -> d | None -> connect () in
   call d (Set_size (w, h))
+
+let workspaces ?display () =
+  let d = match display with Some d -> d | None -> connect () in
+  call d Workspaces
+
+let set_workspace ?display n =
+  let d = match display with Some d -> d | None -> connect () in
+  call d (Set_workspace n)
+
+let set_workspaces ?display n =
+  let d = match display with Some d -> d | None -> connect () in
+  call d (Set_workspaces n)
 let own_pointer v = snd (call v.vdisplay (Own_pointer v.vid))

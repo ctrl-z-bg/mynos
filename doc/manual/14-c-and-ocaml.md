@@ -63,8 +63,8 @@ The OCaml runtime gets the same functions, so the standard library's
 | The log | `mynos_log(fmt, ...)`: a line on the log port (COM2) | `libmynos` |
 
 `execve` and its kin are there (15.1), though `posix_spawn` costs less.
-What is not there: handlers for `SIGSEGV` and the other
-signals of the processor (never called), a directory as a descriptor
+So are handlers for `SIGSEGV` and the other
+signals of the processor, with `sigaltstack` (D.8). What is not there: a directory as a descriptor
 (`openat` and its kin know `AT_FDCWD` and whole paths). MyNOS's files have
 no links, owners, permissions nor dates to set: `chmod`, `chown` and
 `utime` do nothing. `/dev` has `null`, `zero`, `full`, `random`,

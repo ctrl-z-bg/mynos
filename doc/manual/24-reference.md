@@ -403,6 +403,7 @@ type _ request =
   | Write : string -> unit request
   | Foreground : int -> unit request
   | Size : (int * int) request                | Ready : bool request
+  | Front : int request
 val canon : int   val echo : int   val nosig : int
 val layout_us : int   val layout_it : int
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request

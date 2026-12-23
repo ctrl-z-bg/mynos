@@ -621,6 +621,12 @@ CAMLprim value caml_mynos_signal(value pid, value sig, value tree)
   return Val_unit;
 }
 
+/* a process's group and session (native 50): a number, negative an error */
+CAMLprim value caml_mynos_group(value op, value pid, value group)
+{
+  return Val_int(mynos_group(Int_val(op), Int_val(pid), Int_val(group)));
+}
+
 /* as caml_mynos_wait, a child's stop told too (WUNTRACED) */
 CAMLprim value caml_mynos_wait_job(value pid)
 {

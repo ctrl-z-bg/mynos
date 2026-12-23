@@ -5210,3 +5210,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `doc/decisions/pty.md`): `openpty`, `forkpty`, `posix_openpt`, `ptsname`,
   `login_tty`, `ttyname`; `/dev/pts/N` is a console service, `ptsN`, that the
   program with the master serves. libmynos only.
+- **2026-12-23** — A confined program (an agent's task) had any file of the
+  system's through pagerd, which opens what it maps with its own rights:
+  pagerd now holds its caller to what its namespace shows, as the file
+  services do (mynos-ih0t). Lane b asks for it (`tests/mounts/fsmap.ml`).

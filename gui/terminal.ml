@@ -172,8 +172,12 @@ let set_canon on =
 (* give waiting reads what there is (under the lock) *)
 let serve_reads () =
   let now = Mynos.uptime () in
-  pending := List.filter (fun { chn; max; deadline; held; _ } ->
-      if held then true
+  (* a group put in front is continued after that: its reads go on then *)
+  if !foreground < 0 then
+    List.iter (fun p -> if p.held && Jobs.in_front ~foreground:!foreground p.caller
+                           && not (Jobs.is_stopped p.caller) then p.held <- false) !pending;
+  pending := List.filter (fun { chn; max; deadline; held; caller } ->
+      if held || not (Jobs.in_front ~foreground:!foreground caller) then true
       else if Buffer.length input > 0 then begin
         let n = min max (Buffer.length input) in
         let s = Buffer.sub input 0 n in
@@ -203,6 +207,9 @@ let handle chn msg =
           let caller = try Mynos.channel_peer chn with Mynos.Error _ -> 0 in
           pending := !pending @ [ { chn; max = max 1 len; deadline; caller;
                                     held = Jobs.is_stopped caller } ];
+          (* from behind the group in front: stopped, till it is there (fg) *)
+          if not (Jobs.in_front ~foreground:!foreground caller) then
+            Jobs.signal_group (Jobs.group caller) 21;
           serve_reads ()
         | Console.Mode (mode, vm, vt) as r ->
           set_canon (mode land Console.canon <> 0); echo := mode land Console.echo <> 0;
@@ -212,6 +219,15 @@ let handle chn msg =
           if !canon then (line := ""; cur := 0);
           ok r ()
         | Console.Keymap _ as r -> ok r Console.layout_us
+        | Console.Foreground pid as r when pid < 0 ->            (* a group: tcsetpgrp *)
+          let caller = try Mynos.channel_peer chn with Mynos.Error _ -> -1 in
+          if Jobs.has_group ~session:(Jobs.session caller) (- pid) then begin
+            foreground := pid;
+            List.iter (fun p -> if p.held && not (Jobs.is_stopped p.caller) then p.held <- false)
+              !pending;
+            ok r ();
+            serve_reads ()
+          end else reply chn (Console.error_reply "no such group")
         | Console.Foreground pid as r ->
           let caller = try Mynos.channel_peer chn with Mynos.Error _ -> -1 in
           let child = List.exists (fun (p : Mynos.process) ->
@@ -238,7 +254,8 @@ let handle chn msg =
           ok r ();
           render ()
         | Console.Size as r -> ok r (!cols, !rows)
-        | Console.Ready as r -> ok r (Buffer.length input > 0 || !eof))
+        | Console.Ready as r -> ok r (Buffer.length input > 0 || !eof)
+        | Console.Front as r -> ok r !foreground)
 
 let serve port =
   while true do
@@ -364,6 +381,17 @@ let give ~newline =
 let last_int = ref (0, 0.)              (* the last Ctrl-C a program handled *)
 
 let key k =
+  if (k = "\003" || k = "\026" || k = "\028") && !isig && !foreground < 0 then begin
+    (* a group: it stays in front, and its shell does the rest *)
+    if k <> "\028" then output (if k = "\003" then "^C\r\n" else "^Z\r\n");
+    line := ""; cur := 0; Buffer.clear input;
+    (* a read of one that handles SIGINT ends: EINTR *)
+    if k = "\003" then
+      pending := List.filter (fun p ->
+          not (Jobs.group p.caller = - !foreground && Mynos.process_flags p.caller land 0x800 <> 0
+               && (sent p.chn (Console.error_reply "interrupted"); true))) !pending;
+    Jobs.signal_group (- !foreground) (match k with "\003" -> 2 | "\026" -> 20 | _ -> 3)
+  end else
   if (k = "\003" || k = "\026") && !isig && !foreground > 0 then begin
     (* Ctrl-C, Ctrl-Z: the program sh waits for, and all it started, end or
        stop *)
@@ -576,7 +604,7 @@ let () =
          (* the grid that fits, and the window at its exact size *)
          resize ((nw - 2 * margin - bar_w) / cw) ((nh - 2 * margin) / ch);
          (* the program in front, and all it started, told (SIGWINCH) *)
-         if !foreground > 0 then (try Jobs.resized !foreground with Mynos.Error _ -> ());
+         if !foreground <> 0 then (try Jobs.resized !foreground with Mynos.Error _ -> ());
          (match Display.resize (current ()) (!cols * cw + 2 * margin + bar_w) (height ()) with
           | w' ->
             window := Some w';

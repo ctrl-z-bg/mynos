@@ -21,6 +21,9 @@
 #ifndef __IDT_H__
 #define __IDT_H__
 
+#include "global.h"
+#include "kutils.h"
+
 #define ISR_WRAPPER(NAME) \
   void NAME##_ISR();\
   __asm__ (".pushsection .text\n" \
@@ -48,28 +51,46 @@
 ".popsection\n");
 
 void set_vector(void *handler, unsigned char interrupt, unsigned short control_major);
+
+/* what an exception leaves on the thread's kernel stack, and the call that
+   puts a program's registers back (entry.c) */
+struct frame {
+  uint32_t edi, esi, ebp, esp0, ebx, edx, ecx, eax;     /* pushal's */
+  uint32_t error;
+  uint32_t eip, cs, eflags, esp, ss;                    /* the processor's */
+};
+
+/* faults handed to the program (fault.c): there, the record in eax; and a
+   record's registers put back, of the flags what a program may set */
+#define FRAME_RED_ZONE 0
+#define FRAME_SP(f) ((f)->esp)
+#define FRAME_PC(f) ((f)->eip)
+#define FRAME_RESULT(f) ((f)->eax)
+#define FRAME_USER_FLAGS 0x240DD5
+static inline void arch_fault_enter(struct frame * f, uint32_t entry, uint32_t sp)
+{
+  f->eip = entry;
+  f->esp = f->eax = sp;
+  f->eflags &= ~0x500;                         /* DF, TF */
+}
+static inline void arch_fault_resume(struct frame * f, const struct frame * r)
+{
+  uint32_t cs = f->cs, ss = f->ss, flags = f->eflags;
+  kmemcpy(f, r, sizeof *f);
+  f->cs = cs;
+  f->ss = ss;
+  f->eflags = (flags & ~FRAME_USER_FLAGS) | (r->eflags & FRAME_USER_FLAGS);
+}
 void init_idt();
 
 void int_null();
 
-void _int0(uint32_t cs);
-void _int1(uint32_t cs);
 void _int2();
-void _int3(uint32_t cs);
-void _int4(uint32_t cs);
-void _int5(uint32_t cs);
-void _int6(uint32_t cs);
 void _int7();
 void _int8();
 void _int9();
-void _int10(uint32_t eip, uint32_t cs);
-void _int11(uint32_t eip, uint32_t cs);
-void _int12(uint32_t eip, uint32_t cs);
-void _int13(uint32_t eip, uint32_t cs);
 void _int14(uint32_t addr, uint32_t errcode);
 extern void _page_fault_handler(vaddr_t addr, uint32_t errcode, unsigned long * frame);
 void _int15();
-void _int16(uint32_t cs);
-void _int19(uint32_t cs);
 
 #endif

@@ -222,7 +222,7 @@ That `Unix` links does not mean that all of it works. A `Unix` function
 works when musl's function and the kernel's calls behind it exist:
 `Unix.gettimeofday`, `Unix.sleepf`, files, pipes, `Unix.fork` and
 `Unix.execve` through `libmynos`. Those whose
-system calls MyNOS lacks (`Unix.setsid`) fail with
+system calls MyNOS lacks (`Unix.chroot`) fail with
 `Unix_error (ENOSYS, …)`. Sockets work: `Unix.socket`, `connect`,
 `getaddrinfo` and the rest reach `libmynos`'s (14.2), over the network
 service; module `Net` speaks to it directly, with TLS.

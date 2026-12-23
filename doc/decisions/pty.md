@@ -49,9 +49,9 @@ SIGHUP when it is closed.
   master from its end.
 - After `fork` the child has the slaves, not the masters: their threads are
   the parent's. A master is not kept over `execve`.
-- `setsid` answers yes and does nothing, until there are sessions
-  (mynos-tlvd). `tcsetpgrp` is not answered: the program in the foreground is
-  the one started in the terminal, or the one MyNOS's shell says.
+- The program in the foreground is the one started in the terminal, the one
+  MyNOS's shell says, or the group a Unix shell does (`tcsetpgrp`,
+  groups.md, 2026-12-23).
 - `TIOCSWINSZ` is the master's; on a slave, only in the master's program.
 - The settings of a program just started are a new terminal's in
   `tcgetattr`, though the terminal has those last set.

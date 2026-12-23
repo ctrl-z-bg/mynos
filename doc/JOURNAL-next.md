@@ -1227,7 +1227,6 @@ stays in the code the next machine runs. And an option that is never
 checked end to end may never have worked: the first try of a new one
 found an old one broken.
 
-
 ## 2026-11-29 — A thread switch three times slower than 1.0.1's, and a wake-up deferred by one tick
 
 **Symptom.** bench 1.1 compared across the architectures (QEMU with KVM,
@@ -2408,7 +2407,6 @@ guess at the board: read its source before believing either. Whether the
 SDHOST holds on a real card (its timings, the FIFO's thresholds) only the
 Zero will say.
 
-
 ## 2026-12-10 — usbd apart from its xHCI, and a Pi 3's DWC2 under it
 
 **Symptom.** None: a Zero 2 W's (and a Pi 3's) USB is a Synopsys DWC2, and
@@ -3191,6 +3189,56 @@ had looked for fatfs a moment before it registered.
 
 **Fix.** 50 ms.
 
+## 2026-12-23 — Process groups: two numbers in the kernel
+
+**What.** `setpgid`, `setsid`, `killpg`, `tcsetpgrp` and `waitpid` of a group
+(mynos-tlvd, part 3; doc/decisions/groups.md). The kernel keeps a group and
+a session per process and has no policy: libmynos signals a group, the
+console knows which one is in front. dash 0.5.12, not a line changed, has its
+job control.
+
+**Symptom, on the way.** On the text console a job brought in front (`fg`)
+never had its line, though in a pseudo-terminal it had. **Cause.** The shell
+puts it in front, then continues it; the console looked at its held reads
+only when it was put in front, and it was still stopped. **Fix.** They are
+looked at until it goes on.
+
+**Lesson.** The same protocol served in four places is four things to test:
+the check now runs in a pseudo-terminal and on the text console.
+
+## 2026-12-23 — Ctrl-C at a Unix shell's prompt; an alarm that never came
+
+**Symptom.** dash died at Ctrl-C at its own prompt (mynos-84sp). With that
+mended, a program that set its timer again soon after an alarm waited
+forever.
+
+**Cause.** A handler ran in the signal thread, and dash's jumps out of it
+(`longjmp`), into another thread's stack. The second is older: the timers'
+thread, having delivered an alarm, went on to the timers after it, and slept
+without seeing that the one just delivered was set again.
+
+**Fix.** The main thread runs the handler itself while it waits
+(signals.md, the last section). The timers' thread looks at all of them
+again after each delivery.
+
+**Lesson.** What a lock was let go for must be looked at again when it is
+taken: the window was small, and a slower delivery made it plain.
+
+## 2026-12-23 — Descriptors by the lowest number free
+
+**Symptom.** QEmacs's shell window stayed empty (mynos-5brs): its table of
+handlers has 256 entries, and libmynos's pseudo-terminal was number 340.
+
+**Cause.** Each kind had a range of its own; POSIX gives the lowest number
+free. 0 to 2 also came back as the console's once closed.
+
+**Fix.** Numbers for the program, names from 1024 up for libmynos, `dup`'s
+table between them (posix.md, 12).
+
+**Lesson.** One of our own checks asked for the wrong thing ("its number is
+not given while the file is open"): written from what the code did, not from
+the standard.
+
 ## 2026-12-23 — Through pagerd, a confined program had any file
 
 **Symptom.** None: found by asking, while designing how `write` and mappings
@@ -3212,3 +3260,18 @@ refused by pagerd: it is another file there.
 **Lesson.** A service that opens something for others is asked with its own
 rights: it must check its caller's (the confused deputy). Each new one that
 takes a path is to be looked at for this.
+
+## 2026-12-23 — The mask that siglongjmp never put back
+
+**Symptom.** None yet: found while writing the handlers for `SIGSEGV`
+(mynos-tlvd). A handler that jumped out would have left its signal blocked,
+and the second fault would have ended the program.
+
+**Cause.** musl's `siglongjmp` restores the mask with Linux's call, which
+MyNOS accepts and ignores; the mask is libmynos's.
+
+**Fix.** libmynos has `__sigsetjmp_tail`, musl's own hook for it.
+
+**Lesson.** Telling "the handler jumped out" from the stack pointer was my
+first way: a guess, wrong for a deeper fault. The mask is the standard's
+answer, and looking for how it comes back showed that it did not.

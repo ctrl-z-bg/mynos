@@ -38,11 +38,19 @@
                                 waits for (0: none) -> U. Ctrl-C ends it
                                 and all it started, Ctrl-Z stops them,
                                 unless the mode has CONSOLE_NOSIG. One that
-                                is stopped goes on, with the mode it had   */
+                                is stopped goes on, with the mode it had.
+                                -N: process group N, of the caller's
+                                session (tcsetpgrp, groups.md): the keys'
+                                signals are its processes', and it stays
+                                in front; the terminal of one behind it
+                                waits, stopped (SIGTTIN)                   */
 #define CONSOLE_SIZE       5 /* () -> (cols:I,rows:I): the screen's size (a
                                 terminal window's, as it is now)           */
 #define CONSOLE_READY      6 /* () -> B: a Read would answer at once (input,
                                 or its end, is waiting): poll and select   */
+#define CONSOLE_FRONT      7 /* () -> I: who is in front, as Foreground was
+                                told: a pid, -N for group N, 0 nobody
+                                (tcgetpgrp)                                */
 #define CONSOLE_LAYOUT_US 0
 #define CONSOLE_LAYOUT_IT 1
 

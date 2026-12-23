@@ -268,6 +268,8 @@ let handle c chn msg =
          after := Some (fun () -> write c data; reply chn (Console.reply r ()))
        | Console.Size as r -> ok r c.size
        | Console.Ready as r -> ok r (Buffer.length c.input > 0 || c.eof || c.closed)
+       (* (no groups: their primitive would keep it from an older MyNOS) *)
+       | Console.Front as r -> ok r c.foreground
      with e -> Mutex.unlock c.lock; raise e);
     Mutex.unlock c.lock;
     Option.iter (fun f -> f ()) !after

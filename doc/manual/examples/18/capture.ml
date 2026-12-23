@@ -23,7 +23,8 @@ let serve port lines =
          | Console.Keymap _ -> ok r Console.layout_us
          | Console.Foreground _ -> ok r ()
          | Console.Size -> ok r (80, 25)
-         | Console.Ready -> ok r true)                  (* the end, at once *)
+         | Console.Ready -> ok r true                   (* the end, at once *)
+         | Console.Front -> ok r 0)
   done
 
 let () =
