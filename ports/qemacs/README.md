@@ -36,7 +36,8 @@ the program: its plugins need dynamic loading, which MyNOS has not).
 `qe` saves with `C-x C-s`, quits with `C-x C-c`; `F1` or `C-h` for help.
 Checked 2026-12-09 on x86-64: OCaml, C and Zeta highlighted, a line typed
 and saved, another file opened.
-Revision 8 checked 2026-12-23 on the three architectures (next
-72d38e30; AArch64 on QEMU's virt, its console on the serial port): `M-! echo from-sh; ls /`, `M-x compile`, `M-x shell` with
-commands typed and `exit`, then `C-x C-c`; on MyNOS's console (no
-`TERM`), and on i386 with the Terminal window's `TERM=xterm-256color`.
+Revision 8 checked 2026-12-23 (next 72d38e30) on the three architectures
+(AArch64 on QEMU's virt, its console on the serial port): `M-! echo
+from-sh; ls /`, `M-x shell` with commands typed and `exit`, then `C-x
+C-c`, on MyNOS's console (no `TERM`); on i386 also `M-x compile`, and all
+of it again with the Terminal window's `TERM=xterm-256color`.
