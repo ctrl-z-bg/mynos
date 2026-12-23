@@ -390,6 +390,22 @@ let video_whole () =
    still and the pointer nudged, so the stage's last lines come out (they
    come with a frame), each "displayd: times" line in round.txt under
    its stage's name *)
+(* the kernel's log from a position: its lines with this text *)
+let log_lines_from from text =
+  let b = Buffer.create 4096 in
+  let rec read pos =
+    let s = try Mynos.log_read pos 16384 with _ -> "" in
+    if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+  read from;
+  List.filter (fun l -> contains l text) (String.split_on_char '\n' (Buffer.contents b))
+
+(* the media session's (mynos-6hp8): the memory types as the firmware left
+   them (the kernel's boot lines, before the 64 KB log goes round) and
+   displayd's memory bench (with displaytimes), into round.txt *)
+let memory_lines () =
+  List.iter (fun l -> log "memory: %s" (String.trim l))
+    (log_lines_from 0 "Memory types:" @ log_lines_from 0 "displayd: memory:")
+
 let display_times ?(label = "") () =
   if exists "/home/user/displaytimes" then begin
     let lines_since from =
@@ -634,6 +650,7 @@ let remote () =
 
 let () =
   log "started (hwround, mynos-eblt)";
+  step "the memory types" memory_lines;
   step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
@@ -647,6 +664,8 @@ let () =
   step "the video" video;
   step "the whole video" video_whole;
   step "displayd's frame times" (fun () -> display_times ());
+  step "displayd's memory bench" (fun () ->
+      List.iter (fun l -> log "memory: %s" (String.trim l)) (log_lines_from 0 "displayd: memory:"));
   (* the media session's: displayd's frame times again in a second
      session with a switch file (read at a session's start), then a
      session without it: /home/user/dmaback (displayd's back buffer in
