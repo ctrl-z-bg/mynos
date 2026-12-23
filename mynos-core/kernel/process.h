@@ -95,6 +95,7 @@ typedef struct {
      mountd gives, its mount table there; the parent's, at spawn and fork.
      0: the system's */
   uint32_t ns;
+  pid_t group, session;       /* (native 50, doc/decisions/groups.md) */
   uint32_t bytecode;          /* started as ocamlrun: an OCaml program */
   /* CPU time: the timer ticks that found this process running (getrusage,
      times, the CPU-time clocks) */
@@ -196,6 +197,7 @@ int _mynos_syscall_signal(pid_t pid, int sig);
 int _mynos_syscall_signals(uint32_t op, long a, long b);
 void initSignals(process_descriptor_t * p);
 int _mynos_syscall_namespace(int op, int a, int b);
+int _mynos_syscall_group(int op, int pid, int group);
 int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
 			char ** argv, char ** envp);
 int allocPid(void);

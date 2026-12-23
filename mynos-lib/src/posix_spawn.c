@@ -244,12 +244,24 @@ out:
   return e;
 }
 
+/* the child's group, given once it is there: what it starts before that, in
+   its first moments, has ours (a shell that starts jobs says it itself too) */
+static void in_group(pid_t pid, const posix_spawnattr_t * attr)
+{
+  if (!attr) return;
+  if (attr->__flags & POSIX_SPAWN_SETPGROUP)
+    mynos_group(MYNOS_GROUP_SET, pid, attr->__pgrp);
+}
+
 int posix_spawn(pid_t * restrict res, const char * restrict path,
                 const posix_spawn_file_actions_t * fa, const posix_spawnattr_t * restrict attr,
                 char * const argv[restrict], char * const envp[restrict])
 {
-  (void)attr;
-  return spawn(res, path, fa, argv, envp);
+  pid_t pid;
+  int e = spawn(&pid, path, fa, argv, envp);
+  if (!e) in_group(pid, attr);
+  if (!e && res) *res = pid;
+  return e;
 }
 
 int posix_spawnp(pid_t * restrict res, const char * restrict file,

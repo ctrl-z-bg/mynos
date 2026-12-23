@@ -130,13 +130,6 @@ const char * __mynos_pts_name(int of)
   return s ? s->name : NULL;
 }
 
-/* a session's leader, the terminal its own. There are no sessions yet
-   (mynos-tlvd): setsid says yes */
-pid_t setsid(void)
-{
-  return getpid();
-}
-
 int login_tty(int fd)
 {
   int i;

@@ -433,15 +433,38 @@ int kill(pid_t pid, int sig)
   union sigval none = { 0 };
   if (sig < 0 || sig >= _NSIG) { errno = EINVAL; return -1; }
   if (sig == 0) {
-    int f = mynos_processInfo(pid < 0 ? -pid : pid ? pid : getpid());
+    int f;
+    if (pid < -1) {                     /* a group: whether it has any */
+      mynos_process_t ps[256];
+      int n = mynos_processes(ps, 256), i;
+      for (i = 0; i < n; i++) if (mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) == -pid) return 0;
+      errno = ESRCH;
+      return -1;
+    }
+    f = mynos_processInfo(pid > 0 ? pid : getpid());
     if (f >= 0 && (f & MYNOS_PROC_ALIVE)) return 0;
     errno = ESRCH;
     return -1;
   }
   if (sig >= NSIG_) { errno = EINVAL; return -1; }
-  if (pid == 0 || pid == getpid()) return to_self(sig, SI_USER, none);
+  if (pid == getpid()) return to_self(sig, SI_USER, none);
   if (pid == -1) { errno = EPERM; return -1; }
-  return sent(pid < 0 ? mynos_signalTree(-pid, sig) : mynos_signal(pid, sig));
+  if (pid > 0) return sent(mynos_signal(pid, sig));
+  /* a group: ours last, as a program signals itself. One never put in a
+     group is alone (its group is the system's: groups.md, 4) */
+  if (pid == 0 && getpgrp() == MYNOS_GROUP_SYSTEM) return to_self(sig, SI_USER, none);
+  {
+    mynos_process_t ps[256];
+    int g = pid ? -pid : getpgrp(), n = mynos_processes(ps, 256), i, us = 0, some = 0, r = MYNOS_ERR_INVALID;
+    if (g == MYNOS_GROUP_SYSTEM) { errno = EPERM; return -1; }
+    for (i = 0; i < n; i++) {
+      if (mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) != g) continue;
+      if (ps[i].pid == getpid()) { us = 1; continue; }
+      if ((r = mynos_signal(ps[i].pid, sig)) >= 0) some = 1;
+    }
+    if (us) return to_self(sig, SI_USER, none);
+    return some ? 0 : sent(r);
+  }
 }
 
 int raise(int sig)

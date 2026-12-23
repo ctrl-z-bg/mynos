@@ -635,6 +635,62 @@ static void others(void)
 }
 
 /* memory shared between processes, through pagerd */
+/* process groups and sessions (doc/decisions/groups.md) */
+static int wait_byte(int fd) { char c = 0; return read(fd, &c, 1) == 1 ? c : -1; }
+
+static void groups(void)
+{
+  int p[2], q[2], st, i;
+  pid_t a, b, pid, old = getpgrp();
+  check("groups: ours is our parent's", old > 0 && old == getpgid(0) && getsid(0) > 0 && getpgid(getpid()) == old);
+  check("groups: the system's takes no signal", old != 1 || (killpg(1, SIGTERM) == -1 && errno == EPERM));
+  check("groups: of nobody: ESRCH", getpgid(999999) == -1 && errno == ESRCH && kill(-999999, 0) == -1 && errno == ESRCH);
+  /* a job of two, a child of the first's too, which outlives its parent */
+  pipe(p); pipe(q);
+  if ((a = fork()) == 0) {
+    setpgid(0, 0);
+    if ((pid = fork()) == 0) {
+      if (fork() == 0) { write(p[1], getpgrp() == getppid() ? "x" : "o", 1); for (;;) sleep(10); }
+      _exit(0);
+    }
+    waitpid(pid, NULL, 0);
+    write(p[1], "a", 1);
+    for (;;) sleep(10);
+  }
+  check("groups: a child's set by its parent", setpgid(a, a) == 0 && getpgid(a) == a && getpgrp() == old);
+  wait_byte(p[0]); wait_byte(p[0]);
+  if ((b = fork()) == 0) { for (;;) sleep(10); }
+  check("groups: a second one in it", setpgid(b, a) == 0 && getpgid(b) == a && kill(-a, 0) == 0);
+  check("groups: into one that is not there: EPERM", setpgid(b, 999999) == -1 && errno == EPERM);
+  check("groups: waitpid of one with none ended", waitpid(-a, &st, WNOHANG) == 0 && waitpid(-999999, &st, WNOHANG) == -1 && errno == ECHILD);
+  check("groups: stopped together", kill(-a, SIGSTOP) == 0 && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st)
+        && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st));
+  kill(-a, SIGCONT);
+  check("groups: ended together, whose parent had ended too", killpg(a, SIGTERM) == 0
+        && waitpid(-a, &st, 0) > 0 && WTERMSIG(st) == SIGTERM && waitpid(-a, &st, 0) > 0
+        && waitpid(-a, &st, 0) == -1 && errno == ECHILD);
+  for (i = 0; i < 100 && kill(-a, 0) == 0; i++) usleep(20000);
+  check("groups:   none left", kill(-a, 0) == -1 && errno == ESRCH);
+  close(p[0]); close(p[1]); close(q[0]); close(q[1]);
+  if ((pid = fork()) == 0) {
+    int ok = setsid() == getpid() && getsid(0) == getpid() && getpgrp() == getpid();
+    ok = ok && setsid() == -1 && errno == EPERM && setpgid(0, 0) == -1 && errno == EPERM;
+    if (fork() == 0) _exit(getsid(0) == getppid() ? 0 : 1);
+    wait(&st);
+    _exit(ok && st == 0 ? 7 : 1);
+  }
+  check("groups: a session of its own, its child's too", status_of(pid) == 7);
+  {
+    posix_spawnattr_t at;
+    char * av[] = { "posix", "--group", NULL };
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+    check("groups: posix_spawn's", posix_spawn(&pid, "/posix", NULL, &at, av, environ) == 0
+          && getpgid(pid) == pid && status_of(pid) == 0);
+  }
+}
+
 /* the files of memfd_create in /tmp: n within three seconds */
 static int memfds(int n)
 {
@@ -1027,6 +1083,10 @@ static int as_child(char ** argv)
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
+  if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
+    for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
+    return getpgrp() != getpid();
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1504,6 +1564,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  groups();
   shared();
   memfds_left();
   nameless();
