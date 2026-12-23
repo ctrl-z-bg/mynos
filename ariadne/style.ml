@@ -2963,6 +2963,11 @@ type styles = {
      layout's look for what changed: theirs alone, Layout.prepare_cache);
      None: not known (made whole, or too many) *)
   touched : (int * Dom.node list) option;
+  (* (the same for the styles before those, a few back, newest first: each
+     its number and the elements computed since it; a layout two restyles
+     behind finds its own (Gmail's Compose: a walk of all its nodes, ~45 ms
+     on a Pi 400, three times a Compose)) *)
+  touched_back : (int * Dom.node list) list;
   (* (the elements styled by the last walk of the whole tree: the table
      grows past them by the elements removed since, which a walk of the
      changes alone does not see) *)
@@ -2970,6 +2975,12 @@ type styles = {
   vgen : int;                                         (* Nodes.visited_gen's when computed *)
 }
 let styles_gen = Atomic.make 0
+(* the elements computed again since the styles numbered [gen] (the
+   others the same objects), if known *)
+let touched_since (st : styles) gen =
+  match st.touched with
+  | Some (g, l) when g = gen -> Some l
+  | _ -> List.assoc_opt gen st.touched_back
 
 let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
 
@@ -5421,13 +5432,20 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       !p_recheck_n (!p_recheck_t *. 1000.) (!p_pseudo_t *. 1000.)
       ((!prof_clock () -. p_t0) *. 1000.) ((Gc.minor_words () -. p_w0) /. 1000.) (!p_recheck_w /. 1000.);
   ph "end";
+  let touched_back = match prev with
+    | Some ((ps : styles), _, _) when !computed_n <= 2000 ->
+      (* (each older one's: its list and this restyle's, while short) *)
+      let older = (match ps.touched with Some x -> [ x ] | None -> []) @ ps.touched_back in
+      List.filteri (fun i _ -> i < 6)
+        (List.filter_map (fun (g, l) -> if List.length l + !computed_n <= 2000 then Some (g, List.rev_append !touched l) else None) older)
+    | _ -> [] in
   let touched = match prev with
     | Some ((ps : styles), _, _) when !computed_n <= 2000 -> Some (ps.gen, !touched)
     | _ -> None in
   let full_n = match prev with
     | Some ((ps : styles), _, _) when skip -> ps.full_n
     | _ -> Hashtbl.length table in
-  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; full_n; vgen }
+  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; touched_back; full_n; vgen }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 

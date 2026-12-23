@@ -5189,3 +5189,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   first run beside x86-64's (mynos-qyz8), which passed when lane c ran
   again alone. Phase 4 (`execve`, synchronous signals, process groups) is
   Alessandro's: mynos-tlvd.
+- **2026-12-23** — `next` into `main` at 4d39ce3f, by the owner's decision.
+  Keys typed ahead reach the shell (mynos-8nx6): a line begun while a program
+  runs was kept by the console and cleared at the next prompt; now consoled,
+  the Terminal window and sshd hand it on when raw mode begins
+  (doc/decisions/console.md). Three checks of it: the shell's section, the
+  Terminal window's, `tools/pkg-ssh-test.sh`. nettools (sshd) to be published
+  again. The three builds, and every lane on the three architectures, in
+  halves: what failed (the i386 and x86-64 ran beside 19 emulators left
+  behind by another project) passed when its lane ran again. Not explained:
+  one Pi 3 session that did not end, once (mynos-6rmr). A check of
+  the graphical section was wrong and is corrected (a closed window). The
+  test container on the owner's PC was older than its recipe, without ssh:
+  the pkg-over-SSH check was passed over there without a word; built again.

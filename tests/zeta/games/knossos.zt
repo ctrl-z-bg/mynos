@@ -601,7 +601,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 150:g_walked:5
+# poke: 150:g_walked:4
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
 # expect peek: g_lr 4
@@ -616,7 +616,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 150:g_walked:5
+# poke: 150:g_walked:4
 # poke: 280:g_spool:0
 # input: 60:SPACE 66: 290:UP 340: 410:SPACE 416:
 # expect scene: Maiden
@@ -945,11 +945,46 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 150:g_walked:5
+# poke: 150:g_walked:4
 # poke: 150:g_has_torch:1
 # input: 60:SPACE 66:
 # expect scene: Play
 # expect no peek: g_lr 4
+# scenario: litfirst
+# The first room walked into (21, no rooms poked): one of the first four,
+# marked (mark_r bit 2), lit: no disc of light (the owner's, 2026-12-23).
+# frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:21
+# input: 60:SPACE 66:
+# expect peek: g_mark_r+21 4
+# expect no peek: g_lr 3
+# expect no peek: g_lr 4
+# expect no peek: g_lr 5
+# expect no peek: g_lr 6
+# expect no peek: g_lr 7
+# expect no peek: g_lr 8
+# scenario: litescape
+# The escape in room 127, one of the four first walked on the way in (its
+# mark poked): lit there too, the light consistent (the owner's,
+# 2026-12-23); not marked again (the escape marks none).
+# frames: 300
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_escape:1
+# poke: 30:g_start_room:127
+# poke: 150:g_mark_r+127:4
+# input: 60:SPACE 66:
+# expect peek: g_mark_r+127 4
+# expect no peek: g_lr 3
+# expect no peek: g_lr 4
+# expect no peek: g_lr 5
+# expect no peek: g_lr 6
+# expect no peek: g_lr 7
+# expect no peek: g_lr 8
 # scenario: crownlight
 # Room 21, dark, with Ariadne's crown (poked): its stars, the light two
 # steps wider (the owner's): 6, not 4 (four rooms walked, poked).
@@ -958,7 +993,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:21
-# poke: 150:g_walked:5
+# poke: 150:g_walked:4
 # poke: 150:g_has_crown:1
 # input: 60:SPACE 66:
 # expect peek: g_lr 6

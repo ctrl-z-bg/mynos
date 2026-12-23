@@ -5895,7 +5895,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
      each of radio24's layouts, 400 a minute (mynos-3a9g.89) *)
   | Some prev, Some changed_ids when c.c_size = (width, height) && tree_same && fonts_same
                                 && c.c_nodes_at = mutations && Hashtbl.length Nodes.shadows = 0
-                                && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
+                                && (styles == prev || Style.touched_since styles prev.gen <> None) ->
     let dirty = Hashtbl.create 64 in
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
@@ -5908,7 +5908,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
          | Some st when st.display <> None_ -> ()
          | _ -> Nodes.flat_walk n ~enter:(fun x -> Hashtbl.replace dirty x.id (); true) ~leave:ignore)
       end in
-    (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
+    (match Style.touched_since styles prev.gen with Some l when styles != prev -> List.iter look l | _ -> ());
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look c.c_imgs;
     uses_pass dirty;
@@ -5926,7 +5926,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
   | Some prev, Some changed_ids when tracked && not tree_same && c.c_size = (width, height) && fonts_same
                                 && c.c_nodes_at = c.c_mutations && Hashtbl.length Nodes.shadows = 0
                                 && c.c_added <= Hashtbl.length c.c_nodes / 4 && lost_gen = c.c_lost_gen
-                                && (styles == prev || (match styles.touched with Some (g, _) -> g = prev.gen | None -> false)) ->
+                                && (styles == prev || Style.touched_since styles prev.gen <> None) ->
     let dirty = Hashtbl.create 64 in
     let look (n : Dom.node) =
       if not (Hashtbl.mem dirty n.id) && not (own_clean prev n) then begin
@@ -5951,7 +5951,7 @@ let prepare_cache ?(tracked = false) c ~image ~width ~height (styles : Style.sty
             else if (match x.kind with Dom.Element _ -> Dom.name x = "use" | _ -> false) then c.c_uses <- x :: c.c_uses;
             Hashtbl.replace c.c_shapes x.id (shape x);
             true)) !fresh;
-    (match styles.touched with Some (_, l) when styles != prev -> List.iter look l | _ -> ());
+    (match Style.touched_since styles prev.gen with Some l when styles != prev -> List.iter look l | _ -> ());
     Hashtbl.iter (fun id () -> match Hashtbl.find_opt c.c_nodes id with Some n -> look n | None -> ()) changed_ids;
     List.iter look !fresh;
     List.iter (fun (p : Dom.node) -> up dirty p; Hashtbl.replace c.c_shapes p.id (shape p)) lost;
@@ -6919,8 +6919,8 @@ let anchor_suppressed (was : Style.styles) (now : Style.styles) (n : Dom.node) =
       | Some a -> a != b && out a <> out b
       | None -> false in
     path (match n.kind with Dom.Text _ -> Option.value (Nodes.flat_parent n) ~default:n | _ -> n)
-    || (match now.touched with
-        | Some (g, nodes) when g = was.gen ->
+    || (match Style.touched_since now was.gen with
+        | Some nodes ->
           List.exists (fun (x : Dom.node) -> match Style.get now x with Some b -> moved x.id b | None -> false) nodes
         | _ ->
           try Hashtbl.iter (fun id b -> if moved id b then raise Exit) now.table; false with Exit -> true)

@@ -212,6 +212,17 @@ let keys c s =
   done;
   serve_reads c
 
+(* a change of mode (under the lock). To raw mode, what was typed of a line
+   not ended yet is input, as on a Unix terminal: a command typed while a
+   program runs is found by the shell's editor at its next prompt
+   (mynos-8nx6). A line typed unseen (a password) is not handed on *)
+let set_canon c on =
+  if not on && c.canon then begin
+    if c.echo then Buffer.add_string c.input c.line;
+    c.line <- ""
+  end;
+  c.canon <- on
+
 let handle c chn msg =
   match Console.decode msg with
   | Error answer -> reply chn answer
@@ -229,7 +240,7 @@ let handle c chn msg =
          c.pending <- c.pending @ [ { chn; max = max 1 len; deadline; caller; held = false } ];
          serve_reads c
        | Console.Mode (mode, vm, vt) as r ->
-         c.canon <- mode land Console.canon <> 0; c.echo <- mode land Console.echo <> 0;
+         set_canon c (mode land Console.canon <> 0); c.echo <- mode land Console.echo <> 0;
          c.isig <- mode land Console.nosig = 0;
          c.vmin <- vm; c.vtime <- vt;
          if c.canon then c.line <- "";
@@ -244,7 +255,7 @@ let handle c chn msg =
          if child then begin
            (match List.assoc_opt pid c.stopped with
             | Some (canon, echo, vmin, vtime) ->
-              c.canon <- canon; c.echo <- echo; c.vmin <- vmin; c.vtime <- vtime;
+              set_canon c canon; c.echo <- echo; c.vmin <- vmin; c.vtime <- vtime;
               c.stopped <- List.remove_assoc pid c.stopped
             | None -> ());
            let t = tree pid in

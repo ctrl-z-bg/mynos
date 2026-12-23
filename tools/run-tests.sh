@@ -1470,6 +1470,10 @@ PY
     tools/type-keys.py "$tmp/mon-g" '/home/user/greeter.byte\n'; sleep 5
     mon "sendkey ctrl-c"; sleep 2
     tools/type-keys.py "$tmp/mon-g" 'echo ctrlc-$? > /tmp/ctrlc.txt\n'; sleep 3
+    # a line begun while a program runs, ended at sh's next prompt (mynos-8nx6)
+    tools/type-keys.py "$tmp/mon-g" 'sleep 4\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-g" 'echo ahead-$X >> /tmp/term.txt'; sleep 5
+    tools/type-keys.py "$tmp/mon-g" '\n'; sleep 1
     # selecting with the mouse (mynos-b3k): a double click on a word of
     # the cleared screen's first row copies it, a right click pastes it
     tools/type-keys.py "$tmp/mon-g" 'clear; echo pick-ok\n'; sleep 3
@@ -1725,7 +1729,10 @@ assert count(g12, 0xF1F2F3, 132, 140, 1010, 400) > 300, "a process that ended, a
 assert count(g13, 0xF29B38, 128, 136, 1014, 240, 1) > 100, "a new process, outlined"
 # the close box acts on release, on it
 assert count(g14, 0xFFFFFF, 274, 276, 474, 506) > 4000, "a slip off the close box: still open"
-assert count(g15, 0xFFFFFF, 274, 276, 474, 506) < 1000, "a click on it: closed"
+# (its title bar gone; not its white, which the label of the replayed call
+# may have there)
+assert count(g14, 0x2D6CA2, 270, 246, 470, 263) > 300, "the clock's title bar"
+assert count(g15, 0x2D6CA2, 270, 246, 470, 263) == 0, "a click on it: closed"
 # the top bar's tabs: the agent window's, focused, and its window in front
 assert px(g16, 518, 19) == 0x2D6CA2, "the agent window's tab, focused"
 assert px(g16, 500, 172) == 0x2D6CA2, "the agent window, in front again"
@@ -2770,6 +2777,11 @@ s7_shell() {
     tools/type-keys.py "$mon7" 'echo restarted\n'
     sleep 2
     step 7.2-console-keys
+    # a line begun while a program runs, ended at the next prompt: the
+    # shell has it whole (mynos-8nx6)
+    tools/type-keys.py "$mon7" 'sleep 4\n'; sleep 1
+    tools/type-keys.py "$mon7" 'echo typed ahead'; sleep 5
+    tools/type-keys.py "$mon7" '\n'; sleep 1
     # the Italian layout (and AltGr), typed characters as UTF-8
     tools/type-keys.py "$mon7" 'keymap it\n'; sleep 1
     tools/type-keys.py "$mon7" 'echo caff{bracket_left} perch{shift-bracket_left} a{alt_r-semicolon}b{ctrl-alt-semicolon}\n'
@@ -3580,6 +3592,7 @@ if [ -f system/ramdisk.dsk ]; then
     fi
     if pkgssh_ok; then                                # pkg over SSH (lane k)
         expect "pkgssh: ok   sshd answers"
+        expect "pkgssh: ok   a line begun while a program runs reaches sh"
         expect "pkgssh: ok   pkg install nettools through ssh: its files written before the restarts"
         expect "pkgssh: ok   sshd answers after it (restarted at the end)"
         expect "pkgssh: ok   nettools whole: installed, its program and sshd's .rc"
@@ -3912,6 +3925,7 @@ PY
     expect "gui: the graphical session ended"
     expect "text-ok"
     expect "term-ok"
+    expect "ahead-ok"           # typed in the Terminal window while a program ran
     expect "sel-pick-ok"                              # a word selected, pasted
     expect "agentwin-ok"        # the agent window: the command allowed by its button ran
     expect "dal-seriale"
@@ -3930,6 +3944,11 @@ PY
         echo "ok    init restarts sh after exit"
     else
         echo "FAIL  init restarts sh after exit"; fail=1
+    fi
+    if grep -aqx -- 'typed ahead' "$log7"; then
+        echo "ok    console: a line begun while a program runs reaches sh"
+    else
+        echo "FAIL  console: a line begun while a program runs reaches sh"; fail=1
     fi
 fi
 if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then

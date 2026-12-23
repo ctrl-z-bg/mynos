@@ -176,13 +176,15 @@ static void keep_mode(int pid)
   vtime = releases = scancodes = 0;
 }
 
-static void give_mode(int pid)
+static void set_canon(int on);
+
+static void give_mode(int pid)         /* under input_lock */
 {
   int i;
   for (i = 0; i < 16; i++) {
     struct stopped_job * j = &stopped_jobs[i];
     if (j->pid != pid) continue;
-    canon = j->canon; echo = j->echo; isig = j->isig;
+    set_canon(j->canon); echo = j->echo; isig = j->isig;
     vmin = j->vmin; vtime = j->vtime;
     releases = j->releases; scancodes = j->scancodes;
     mode_owner = j->mode_owner;
@@ -861,6 +863,21 @@ static int reader = 0;               /* whose read is served (take_input), */
 static volatile int interrupted = 0; /* and must end: Ctrl-C, which it handles */
 static long long mono_ms(void);
 static int looking_back = 0;         /* the screen shows the scrollback */
+
+/* a change of mode (under input_lock: no key comes meanwhile). To raw mode,
+   what was typed of a line not ended yet is input, as on a Unix terminal:
+   a command typed while a program runs is found by the shell's editor at
+   its next prompt (it stayed here, and the next line mode cleared it:
+   mynos-8nx6). A line typed unseen (a password) is not handed on */
+static void set_canon(int on)
+{
+  if (!on && canon) {
+    if (echo && line_len > 0) queue_input(line, line_len, 0);
+    line_len = cur = 0;
+    hist_pos = hist_count;
+  }
+  canon = on;
+}
 
 static void input(unsigned int c)
 {
@@ -1728,22 +1745,26 @@ int main()
     } else if (kind == CONSOLE_FOREGROUND) {
       if (a1 == 0) foreground = 0;
       else if (child_of(a1, caller)) {
+        mynos_P(input_lock);
         give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
+        mynos_V(input_lock);
         foreground = a1;
         mynos_signalTree(a1, SIGCONT);
         release_reads();
       }
       wire_reply_ok(&w);
     } else if (kind == CONSOLE_MODE) {
-      canon = (a1 & CONSOLE_CANON) != 0;
+      mynos_P(input_lock);
+      set_canon((a1 & CONSOLE_CANON) != 0);
       echo = (a1 & CONSOLE_ECHO) != 0;
+      if (canon) line_len = cur = 0;
       isig = !(a1 & CONSOLE_NOSIG);
       releases = !canon && (a1 & CONSOLE_RELEASES) != 0;
       scancodes = !canon && (a1 & CONSOLE_SCANCODES) != 0;
       vmin = a2;
       vtime = a3;
       mode_owner = caller;
-      if (canon) line_len = cur = 0;
+      mynos_V(input_lock);
       wire_reply_ok(&w);
     } else {                     /* CONSOLE_WRITE: to the screen */
       if (dlen) write(1, data, dlen);
