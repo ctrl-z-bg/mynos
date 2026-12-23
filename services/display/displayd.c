@@ -4301,6 +4301,17 @@ static const char * size_refused(int w, int h)
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
   rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
+  /* (a Pi 4's framebuffer larger than the output driven: the firmware
+     does not shrink it, it shows its top left (2026-12-23); as gui's
+     start gives way to the screen's own, mynos-1fj6. Where the size is
+     the screen's whatever is asked (a fixed framebuffer, a Pi 5's), no
+     need) */
+#ifdef __aarch64__
+  if (pifb && !pifb_fixed && !pifb_late && !own_screen) {
+    int ow, oh;
+    if (hvs5_output(&ow, &oh) == 0 && (w > ow || h > oh)) return "larger than the output driven";
+  }
+#endif
   return NULL;
 }
 
