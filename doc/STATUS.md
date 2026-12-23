@@ -5227,3 +5227,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   reads and writes it for all, of a descriptor lent by who has it open
   (fs/1's `lend` and `lent`, pager/1's 9 to 13). A program built before does
   not take part. No kernel change.
+- **2026-12-23** — The two entries above into `next`, by the owner's decision
+  (mynos-sj4f, mynos-pfix). The whole suite: AArch64 491 checks, none
+  failed; i386 and x86-64 whole, then the lanes of the corrections again
+  until each check had passed; after merging the console's `O_NONBLOCK`,
+  the three builds and lanes a and b. Found on `next` and still open: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq).
