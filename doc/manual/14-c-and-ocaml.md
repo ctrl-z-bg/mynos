@@ -63,8 +63,8 @@ The OCaml runtime gets the same functions, so the standard library's
 | The log | `mynos_log(fmt, ...)`: a line on the log port (COM2) | `libmynos` |
 
 `execve` and its kin are there (15.1), though `posix_spawn` costs less.
-What is not there: handlers for `SIGSEGV` and the other
-signals of the processor (never called), a directory as a descriptor
+So are handlers for `SIGSEGV` and the other
+signals of the processor, with `sigaltstack` (D.8). What is not there: a directory as a descriptor
 (`openat` and its kin know `AT_FDCWD` and whole paths). MyNOS's files have
 no links, owners, permissions nor dates to set: `chmod`, `chown` and
 `utime` do nothing. `/dev` has `null`, `zero`, `full`, `random`,
@@ -83,7 +83,9 @@ UDP; OCaml's `Unix` sockets reach the same code. `poll` and `select`
 wait on sockets (`net/1`'s `Poll`, which netd answers when one is
 ready), the console (console/1's `Ready`) and files (always ready);
 `O_NONBLOCK` makes a call that would wait fail with `EAGAIN`, but
-`connect` still waits. `shutdown(SHUT_WR)` is a half close: the peer
+`connect` still waits. On the console it is one flag for descriptors 0, 1
+and 2 and `/dev/tty`, and a program started does not get it.
+`shutdown(SHUT_WR)` is a half close: the peer
 gets the end after the data sent, and reads go on until its own end. No
 TLS (`Connect_tls` is not a socket call). After `fork` the child has its
 parent's sockets too (net/1's `Take`): one is closed when each has closed

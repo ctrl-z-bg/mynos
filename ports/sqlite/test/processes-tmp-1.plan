@@ -1,0 +1,4 @@
+# needs: mptester sources/mptest/config01.test sources/mptest/config02.test sources/mptest/crash01.test sources/mptest/crash02.subtest sources/mptest/multiwrite01.test
+cd /tmp
+/sq/mptester m1.db /t/crash01.test --journalmode wal
+/sq/mptester m2.db /t/crash01.test --journalmode delete

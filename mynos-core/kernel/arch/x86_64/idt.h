@@ -16,6 +16,9 @@
 #ifndef __IDT_H__
 #define __IDT_H__
 
+#include "global.h"
+#include "kutils.h"
+
 /* what an entry into the kernel leaves on its stack, from rsp upwards */
 struct frame {
   uint64_t r15, r14, r13, r12, r11, r10, r9, r8;
@@ -23,6 +26,29 @@ struct frame {
   uint64_t vector, error;
   uint64_t rip, cs, rflags, rsp, ss;           /* the processor's */
 };
+
+/* faults handed to the program (fault.c): the bytes under its stack pointer
+   that are its own; there, the record in rdi; and a record's registers put
+   back, of the flags what a program may set */
+#define FRAME_RED_ZONE 128
+#define FRAME_SP(f) ((f)->rsp)
+#define FRAME_PC(f) ((f)->rip)
+#define FRAME_RESULT(f) ((f)->rax)
+#define FRAME_USER_FLAGS 0x240DD5UL
+static inline void arch_fault_enter(struct frame * f, uint64_t entry, uint64_t sp)
+{
+  f->rip = entry;
+  f->rsp = f->rdi = sp;
+  f->rflags &= ~0x500UL;                       /* DF, TF */
+}
+static inline void arch_fault_resume(struct frame * f, const struct frame * r)
+{
+  uint64_t cs = f->cs, ss = f->ss, flags = f->rflags;
+  kmemcpy(f, r, sizeof *f);
+  f->cs = cs;
+  f->ss = ss;
+  f->rflags = (flags & ~FRAME_USER_FLAGS) | (r->rflags & FRAME_USER_FLAGS);
+}
 
 /* a handler of an external interrupt, called from a stub NAME_TRAP that
    saves the registers (as the i386's TRAP_WRAPPER) */

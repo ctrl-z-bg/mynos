@@ -2445,11 +2445,14 @@ let () = frame_window_ref := frame_window
    changed, its new size given, the contexts of those in the page's agent
    returned (the prelude runs their resize steps and their media queries'
    report now, as the same rendering update does); another agent's, its
-   resize steps by its own thread *)
+   resize steps by its own thread. The page's last layout, not a new one:
+   a layout forced in each animation frame of a page with frames cost up
+   to 90 ms there (Gmail's Compose); a change by this frame's scripts is
+   seen at the next one *)
 let frame_views l (ss : Scripts.session) () =
   if Hashtbl.length l.frames = 0 then []
   else begin
-    let page, _ = ss.Scripts.layout () in
+    let page = match l.last with Some p -> p | None -> fst (ss.Scripts.layout ()) in
     Hashtbl.fold (fun _ f acc ->
         match Mutex.protect frames_lock (fun () -> f.child) with
         | Some { session = Some cs; _ } when not cs.Scripts.closed ->

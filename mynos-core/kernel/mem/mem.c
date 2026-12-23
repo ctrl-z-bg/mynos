@@ -26,6 +26,7 @@
 #include "process.h"
 #include "sched.h"
 #include "physicalmem.h"
+#include "fault.h"
 
 byte_t * __memory_bitmap;
 uint32_t __memory_bitmap_size;
@@ -759,7 +760,15 @@ uint32_t mem_faultsAlloc, mem_faultsCow;
    process's memory the process ends; anywhere else the kernel stops */
 static void deniedAccess(vaddr_t addr, uint32_t errcode, unsigned long * frame, pte_t * pte)
 {
-  if (errcode & FAULT_USER) __mem_userSegfault(addr);
+  if (errcode & FAULT_USER) {
+    unsigned long ip = fault_ip;         /* (the record's pages may come at a fault) */
+    int there = addr >= USER_AREA_START && addr < USER_AREA_END &&
+      rg_find(&processTable[currProcess]->regions, (uint32_t)(addr >> 12)) != NULL;
+    if (fault_hand((struct frame *)frame, there ? FAULT_NOT_ALLOWED : FAULT_NOTHING_THERE,
+                   14, errcode, addr)) return;
+    fault_ip = ip;
+    __mem_userSegfault(addr);
+  }
   if (pte && (errcode & (FAULT_PRESENT | FAULT_WRITE)) == (FAULT_PRESENT | FAULT_WRITE)) {
     /* the kernel wrote on a read-only page */
     printk("kernel write to a read-only page at ");

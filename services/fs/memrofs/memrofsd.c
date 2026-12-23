@@ -183,6 +183,15 @@ static const wire_request_doc requests[] = {
     "Which file an open one is, and its version, another after each write: "
     "neither number is used again while the service runs. For who keeps a "
     "file's contents (pagerd)." },
+  { 0, "lend", "fd:I", "I",
+    "Another descriptor of the open file, the pager's (pagerd): for it to "
+    "map the file, or read and write it, as the caller may." },
+  { 0, "lent", "(fd:I,hold:B)", "(pid:I,writable:B)",
+    "The pager's: who lent it this descriptor (0: nobody, it opened it), "
+    "and whether it may write. With hold, while it is open the file is "
+    "mapped by who shares it: who opened it with flag 256 gets the error "
+    "mapped from a read, a write or a truncation, and asks the pager for "
+    "it." },
 };
 
 static void describe(int channel)

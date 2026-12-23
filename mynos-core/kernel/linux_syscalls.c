@@ -605,6 +605,7 @@ int _linux_syscall_fork() {
   processTable[PSLOT(new_pid)]->stopped = 0;
   processTable[PSLOT(new_pid)]->execPid = 0;  /* (execs: the parent's) */
   initSignals(processTable[PSLOT(new_pid)]);  /* (its signal thread is not copied) */
+  processTable[PSLOT(new_pid)]->faultEntry = processTable[currProcess]->faultEntry;
   processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);

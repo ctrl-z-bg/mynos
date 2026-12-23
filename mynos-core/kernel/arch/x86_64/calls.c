@@ -108,6 +108,7 @@ static long native_fillStats(long p) { __OS_fillStats((void *)p); return 0; }
    MYNOS_ERR_INVALID past the last. The kernel copies them, user space
    reads them (mynos-gx3x.1) */
 #include "clock.h"
+#include "fault.h"
 static long native_acpi(long i, long buf, long max)
 {
   const uint8_t * t;
@@ -139,6 +140,12 @@ static long native_fb(long op, long w, long h, long out)
 #define NCALLS 512
 struct call { call_t f; int wide; };
 
+static long native_faults(long op, long a, long b)
+{
+  extern struct frame * current_frame;
+  return fault_call(current_frame, op, a, b);
+}
+
 static const struct call natives[NCALLS] = {
   [3] = { C(__OS_ipc_send) }, [4] = { C(__OS_ipc_recv) }, [5] = { C(__OS_ipc_freeChannel) },
   [6] = { C(__OS_sem_userP) }, [7] = { C(__OS_sem_userTryP) }, [8] = { C(__OS_sem_userV) },
@@ -160,6 +167,7 @@ static const struct call natives[NCALLS] = {
   [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
   [47] = { C(_mynos_syscall_namespace) }, [48] = { C(_mynos_syscall_signals) },
   [49] = { C(_mynos_syscall_exec) }, [50] = { C(_mynos_syscall_group) },
+  [51] = { C(native_faults), 1 },
   [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
   [103] = { C(_mynos_syscall_pciConfig) }, [104] = { C(native_fb) }, [107] = { C(native_acpi) },
   [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },

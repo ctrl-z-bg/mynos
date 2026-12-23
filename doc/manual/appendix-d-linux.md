@@ -255,15 +255,25 @@ to the kernel:
   (against PWD)              /home/user/PATH  → "fatfs"  ── fs/1 ──►  fatfs (OCaml)
                              anything else → "memrofs" ─ fs/1 ─►  memrofs (C)
                              no memrofs   → int 0x80, open (5): module 1
-  descriptor 20 + slot  ◄──  the service's own descriptor kept in a table
+  name 1024 + slot      ◄──  the service's own descriptor kept in a table
 ```
 
-- **Files** get descriptors from 20 up (`FD_BASE`), 64 at most
-  (`FD_MAX`), sockets from 84; one of these not open gives `EBADF`.
+- **Descriptors** are the lowest numbers free, up to 1023, whatever is
+  opened; a table says what each stands for. **Files** have names of
+  libmynos's own from 1024 up (`FD_BASE`), 253 at most
+  (`FD_MAX`), then the sockets. A number not open gives `EBADF`.
   `libmynos` keeps, for each, the service and the service's
   own descriptor. A `read` loops until it has everything asked for, as a
   regular file on Linux does: the OCaml runtime reads whole bytecode
-  sections in one call and calls a short read a truncated file.
+  sections in one call and calls a short read a truncated file. A file
+  open only to read is read in blocks of 16 KB, which are kept; before one
+  is given again the service is asked whether the file has changed, so a
+  read sees every write that was finished before it, whoever made it.
+- **Directories** are opened to read only (`O_DIRECTORY` or not): the
+  descriptor stands for a path, for `fsync`, `fstat`, `fchdir`,
+  `fdopendir` and the calls that start from a directory (`openat`,
+  `fstatat`, `renameat`, `unlinkat` and their kin). It is not passed to a
+  program started by this one.
 - **Standard input** (descriptor 0) is read from the console service
   (`console`, or the one named by `MYNOS_CONSOLE` in a terminal window).
 - **Standard output and error** go to the kernel's `write` (D.3), which
@@ -277,7 +287,8 @@ to the kernel:
 
 Services are found by name in the registry and the port is cached; a
 service that ends (init restarts it, with a new port) is looked up again
-at the next request.
+at the next request, one that is not there every 50 ms. A request to a
+service with ten waiting already waits its turn (C.2).
 
 **stdio** needs one more step. musl's `FILE` functions do their I/O
 through five internal functions that call the kernel directly, not
@@ -555,15 +566,24 @@ does by default (15.3).
 A handler set with `sigaction` or `signal` runs in that thread, while the
 program's others go on: not in the middle of one of them, as on Linux. It
 may call any function, shares data with the program as threads do, and must
-not `longjmp` out. `raise`, and `kill` of oneself, run it in the caller.
+not `longjmp` out. But while the main thread waits (in `poll`, `select`,
+`epoll_wait`, `nanosleep`, `pause`, or in a read of the console that Ctrl-C
+ends) it runs the handler itself, and there the handler may jump out, as a
+shell's does at its prompt. `raise`, and `kill` of oneself, run it in the caller.
 What waits in `poll`, `select`, `epoll_wait` or `nanosleep` gets `EINTR`
 once a handler has run, and so does a read of the console that Ctrl-C ends;
 other calls go on. The process's mask is its main thread's. `sigwait`,
 `sigtimedwait` and `signalfd` take the signals that are blocked; `alarm`,
 `setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
 
-Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
-`SIGBUS`), which end the program whatever its handler; `pthread_cancel`.
+What a thread does wrong (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`,
+`SIGTRAP`) runs its handler there and then, in that thread, with Linux's
+`siginfo_t` and `ucontext_t`: it may change the registers, or `siglongjmp`
+out (`mynos-lib/src/faults.c`, over native call 51, which hands the program
+a record of the registers). After a `sigaltstack` these handlers run on that
+stack, SA_ONSTACK or not. A fault within the handler ends the program.
+
+Not there: `pthread_cancel`.
 A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits

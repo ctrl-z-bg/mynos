@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <fenv.h>
 #include <dirent.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
@@ -87,7 +88,7 @@ static void dups(void)
   check("close of the first leaves the second", close(a) == 0 && write(b, "!", 1) == 1);
   check("  the first is closed", write(a, "x", 1) == -1 && errno == EBADF && close(a) == -1);
   d = file(F("c"));
-  check("  its number is not given while the file is open", d >= 0 && d != a);
+  check("  its number is free, the file still the second's", d == a && write(b, "?", 1) == 1);
   check("  the last close closes the file", close(b) == 0 && write(b, "x", 1) == -1 && errno == EBADF);
   close(d);
   a = file(F("a"));
@@ -125,6 +126,71 @@ static void dups(void)
   check("dup2 on an eventfd's number", dup2(a, e) == e && write(d, &v, 8) == 8
         && (v = 0, read(d, &v, 8) == 8) && v == 3);
   close(e); close(d); close(a);
+}
+
+/* every kind takes the lowest number free */
+static void numbers(void)
+{
+  int f[12], n = 0, i, first, ok = 1, p[2], m, saved, st;
+  char b[32];
+  struct sockaddr_un u = { AF_UNIX, "/tmp/numbers" };
+  fd_set r;
+  pid_t pid;
+  first = dup(0); close(first);
+  f[n++] = open("/dev/null", O_RDONLY);
+  f[n++] = socket(AF_INET, SOCK_DGRAM, 0);
+  f[n++] = eventfd(1, 0);
+  pipe(f + n); n += 2;
+  f[n++] = file(F("n"));
+  socketpair(AF_UNIX, SOCK_STREAM, 0, f + n); n += 2;
+  f[n++] = posix_openpt(O_RDWR);
+  f[n++] = epoll_create1(0);
+  f[n++] = dup(f[1]);
+  for (i = 0; i < n; i++) ok = ok && f[i] == first + i;
+  check("numbers: the lowest free, whatever is opened", ok);
+  close(f[3]); close(f[1]);
+  check("  one closed is given again", (i = file(F("m"))) == f[1] && (m = socket(AF_UNIX, SOCK_STREAM, 0)) == f[3]);
+  check("  F_DUPFD: from a number on", (i = fcntl(f[5], F_DUPFD, 40)) == 40 && fcntl(f[5], F_DUPFD, 40) == 41
+        && close(40) == 0 && close(41) == 0 && fcntl(f[5], F_DUPFD, 5000) == -1 && errno == EINVAL);
+  check("  one of libmynos's names is none of ours", (errno = 0, write(f[n - 1] + 1, "x", 1)) == -1 && errno == EBADF);
+  FD_ZERO(&r); FD_SET(f[2], &r);
+  check("  select on an eventfd", select(f[2] + 1, &r, NULL, NULL, NULL) == 1 && FD_ISSET(f[2], &r));
+  /* the pair's own pipes are not ours to close */
+  if ((pid = fork()) == 0) {
+    for (i = 3; i < 700; i++) if (i != f[6]) close(i);
+    _exit(write(f[6], "still", 5) == 5 && read(f[6], b, 9) == 3 && dup(f[6]) == 3 ? 7 : 1);
+  }
+  write(f[7], "yes", 3);
+  check("  all but a socket closed, in a fork: it works", read(f[7], b, 9) == 5 && waitpid(pid, &st, 0) == pid
+        && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  unlink(u.sun_path);
+  check("  accept's", bind(m, (void *)&u, sizeof u) == 0 && listen(m, 2) == 0
+        && (i = socket(AF_UNIX, SOCK_STREAM, 0)) >= 0 && connect(i, (void *)&u, sizeof u) == 0
+        && (p[0] = accept(m, NULL, NULL)) == i + 1 && close(p[0]) == 0 && close(i) == 0);
+  for (i = 0; i < n; i++) close(f[i]);
+  check("  all closed: the first again", (i = dup(0)) == first && close(i) == 0);
+  for (i = 0; i < 400; i++) if ((p[0] = eventfd(0, 0)) != first || close(p[0])) break;
+  check("  400 times", i == 400);
+  for (n = 0; (i = dup(0)) >= 0; n++) ;
+  check("  as many as there are, then EMFILE", errno == EMFILE && n == 1024 - first);
+  for (i = first; i < 1024; i++) close(i);
+
+  /* 0 to 2: closed is closed, and the next opened takes it */
+  file(F("o")); close(first);
+  fflush(stdout);
+  saved = dup(1);
+  close(1);
+  ok = write(1, "lost", 4) == -1 && errno == EBADF;
+  i = open(F("o"), O_WRONLY);
+  if (i == 1) { printf("to it\n"); fflush(stdout); }
+  dup2(saved, 1); close(saved);
+  check("numbers: 1 closed, a file opened: it is 1", ok && i == 1 && holds(F("o"), "to it\n"));
+  if ((pid = fork()) == 0) {
+    close(0);
+    pipe(p);
+    _exit(p[0] == 0 && p[1] == first && write(p[1], "a", 1) == 1 && read(0, b, 1) == 1 ? 7 : 1);
+  }
+  check("  and 0, a pipe's", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
 }
 
 static void names(void)
@@ -345,9 +411,164 @@ static int all_free(int fd) { return lk(fd, F_SETLK, F_WRLCK, 0, 0); }
 static int ofd_taken(int fd) { return lk(fd, F_OFD_SETLK, F_WRLCK, 100, 1) == EAGAIN ? 0 : 1; }
 static int flocked(int fd) { return flock(fd, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK ? 0 : 1; }
 
+/* a directory, open: SQLite syncs it after a file is removed */
+static void directories(void)
+{
+  struct stat st;
+  struct dirent * e;
+  DIR * d;
+  char was[512], b[4];
+  int dir, fd, n = 0;
+  mkdir(F("dir"), 0755);
+  dir = open(F("dir"), O_RDONLY | O_DIRECTORY);
+  check("a directory: open, fstat, fsync", dir >= 0 && fstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && fsync(dir) == 0);
+  check("  not to write, not to read", open(F("dir"), O_RDWR) == -1 && errno == EISDIR && read(dir, b, 1) == -1 && errno == EISDIR);
+  check("  openat, fstatat, renameat in it", (fd = openat(dir, "one", O_RDWR | O_CREAT, 0600)) >= 0 && write(fd, "1", 1) == 1
+        && close(fd) == 0 && fstatat(dir, "one", &st, 0) == 0 && st.st_size == 1 && renameat(dir, "one", dir, "two") == 0
+        && faccessat(dir, "one", F_OK, 0) == -1 && errno == ENOENT);
+  getcwd(was, sizeof was);
+  check("  fchdir", fchdir(dir) == 0 && access("two", F_OK) == 0 && chdir(was) == 0);
+  check("  O_DIRECTORY on a file, a file as a directory: ENOTDIR", openat(dir, "two", O_RDONLY | O_DIRECTORY) == -1 && errno == ENOTDIR
+        && (fd = openat(dir, "two", O_RDONLY)) >= 0 && openat(fd, "x", O_RDONLY) == -1 && errno == ENOTDIR && close(fd) == 0);
+  d = fdopendir(dir);
+  while (d && (e = readdir(d))) n += !strcmp(e->d_name, "two");
+  check("  fdopendir", d && n == 1 && closedir(d) == 0);
+  dir = open(F("dir"), O_RDONLY);
+  check("  unlinkat, and it is empty", unlinkat(dir, "two", 0) == 0 && close(dir) == 0 && rmdir(F("dir")) == 0);
+  check("  one that is not there: ENOENT", open(F("dir"), O_RDONLY) == -1 && errno == ENOENT);
+}
+
+/* a file mapped and written at once: one thing (mynos-pfix). Another process
+   writes with write and in a mapping of its own, told by a pipe when */
+static void one_file(void)
+{
+  char b[16] = "", c;
+  int fd = file(F("one")), ro, ap, go[2], done[2], i;
+  volatile char * p, * q;
+  struct stat st;
+  pid_t pid;
+  for (i = 0; i < 3; i++) { char z[4096]; memset(z, 'a' + i, sizeof z); write(fd, z, sizeof z); }
+  if (pipe(go) || pipe(done)) return check("one file: pipes", 0);
+  if ((pid = fork()) == 0) {
+    int f = open(F("one"), O_RDWR);
+    volatile char * m;
+    read(go[0], &c, 1);
+    pwrite(f, "child", 5, 100);                   /* seen in the parent's mapping */
+    write(done[1], "1", 1); read(go[0], &c, 1);
+    m = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (m == MAP_FAILED || m[4096 + 7] != 'P') _exit(1);
+    m[8192 + 9] = 'M';                            /* seen by the parent's read */
+    if (pread(f, b, 1, 4096 + 7) != 1 || b[0] != 'P') _exit(2);
+    write(done[1], "2", 1); read(go[0], &c, 1);
+    _exit(0);
+  }
+  close(fd);
+  fd = open(F("one"), O_RDWR);
+  ro = open(F("one"), O_RDONLY);
+  ap = open(F("one"), O_WRONLY | O_APPEND);
+  pread(ro, b, 5, 100);                           /* (a block kept) */
+  p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  q = mmap(NULL, 3 * 4096, PROT_READ, MAP_SHARED, ro, 0);
+  check("one file: mapped to write, and to read", p != MAP_FAILED && q != MAP_FAILED && p[100] == 'a' && q[100] == 'a' && q[8192] == 'c');
+  pwrite(fd, "own", 3, 50);
+  check("  written with write, seen in both", p[50] == 'o' && q[52] == 'n');
+  p[60] = 'Z';
+  check("  written in the mapping, seen by a read at once", pread(ro, b, 2, 60) == 2 && b[0] == 'Z' && b[1] == 'a'
+        && lseek(fd, 59, SEEK_SET) == 59 && read(fd, b, 3) == 3 && !memcmp(b, "aZa", 3) && lseek(fd, 0, SEEK_CUR) == 62);
+  write(go[1], "g", 1); read(done[0], &c, 1);
+  check("  another process writes: seen", !memcmp((char *)p + 100, "child", 5) && pread(ro, b, 5, 100) == 5 && !memcmp(b, "child", 5));
+  p[4096 + 7] = 'P';
+  write(go[1], "g", 1); read(done[0], &c, 1);
+  check("  another process's mapping: seen, both ways", p[8192 + 9] == 'M' && pread(ro, b, 1, 8192 + 9) == 1 && b[0] == 'M');
+  write(go[1], "g", 1);
+  check("  the other ended well", status_of(pid) == 0);
+  check("  across two pages", pwrite(fd, "0123456789", 10, 4091) == 10 && !memcmp((char *)p + 4091, "0123456789", 10)
+        && pread(ro, b, 10, 4091) == 10 && !memcmp(b, "0123456789", 10));
+  check("  at its end, O_APPEND", write(ap, "tail", 4) == 4 && fstat(fd, &st) == 0 && st.st_size == 3 * 4096 + 4
+        && pread(ro, b, 8, 3 * 4096) == 4 && !memcmp(b, "tail", 4));
+  check("  cut", ftruncate(fd, 5000) == 0 && fstat(ro, &st) == 0 && st.st_size == 5000 && pread(ro, b, 8, 4996) == 4
+        && ftruncate(fd, 3 * 4096) == 0 && pread(ro, b, 1, 8192 + 9) == 1 && b[0] == 0 && p[8192 + 9] == 0 && p[4096] == '5');
+  i = open(F("one"), O_RDWR | O_TRUNC);
+  check("  emptied by an open", i >= 0 && fstat(fd, &st) == 0 && st.st_size == 0 && pwrite(i, "new", 3, 0) == 3 && p[0] == 'n' && p[50] == 0);
+  close(i);
+  check("  a file open to read is not mapped to write: EACCES", mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED
+        && errno == EACCES);
+  p[1] = 'E';
+  munmap((void *)p, 3 * 4096); munmap((void *)q, 3 * 4096);
+  check("  mapped no more: the file has all", pread(ro, b, 3, 0) == 3 && !memcmp(b, "nEw", 3) && pwrite(fd, "X", 1, 0) == 1
+        && pread(ro, b, 3, 0) == 3 && !memcmp(b, "XEw", 3));
+  close(fd); close(ro); close(ap); close(go[0]); close(go[1]); close(done[0]); close(done[1]);
+}
+
+/* threads that open, write, read again and close files of their own, at once:
+   more than the requests that can wait at a service (10) */
+#define OPENERS 24
+static void * opener(void * name)
+{
+  char b[64];
+  int i, fd;
+  for (i = 0; i < 40; i++) {
+    int n = snprintf(b, sizeof b, "%s %d", (char *)name, i);
+    if ((fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600)) < 0) return "open";
+    if (write(fd, b, n + 1) != n + 1) return "write";
+    memset(b, 0, sizeof b);
+    if (pread(fd, b, sizeof b, 0) != n + 1 || strncmp(b, name, strlen(name)) || atoi(b + strlen(name)) != i) return "read";
+    if (close(fd)) return "close";
+  }
+  return NULL;
+}
+
+static void open_at_once(void)
+{
+  static char names[OPENERS][100];
+  pthread_t t[OPENERS];
+  void * r, * bad = NULL;
+  int i;
+  for (i = 0; i < OPENERS; i++) {
+    snprintf(names[i], sizeof names[i], "%s-%d", F("th"), i);
+    pthread_create(&t[i], NULL, opener, names[i]);
+  }
+  for (i = 0; i < OPENERS; i++) { pthread_join(t[i], &r); if (r) { bad = r; printf("posix: thread %d: %s\n", i, (char *)r); } unlink(names[i]); }
+  check("open and close: 24 threads at once", !bad);
+}
+
+/* what another writes is seen by who has the file open, and has read there.
+   (The other starts first: a file open across a fork keeps nothing here) */
+static void seen(void)
+{
+  int fd = file(F("seen")), ro, rw, go[2], done[2];
+  char b[8] = "";
+  pid_t pid;
+  pwrite(fd, "old", 3, 100);
+  close(fd);
+  if (pipe(go) || pipe(done)) return check("read: pipes", 0);
+  if ((pid = fork()) == 0) {
+    if (read(go[0], b, 1) != 1) _exit(1);
+    fd = open(F("seen"), O_RDWR);
+    if (pwrite(fd, "new", 3, 100) != 3 || pwrite(fd, "end", 3, 5000) != 3) _exit(2);
+    write(done[1], "d", 1);
+    _exit(0);
+  }
+  fd = open(F("seen"), O_RDWR);
+  ro = open(F("seen"), O_RDONLY);
+  rw = open(F("seen"), O_RDWR);
+  check("read: before another writes", pread(ro, b, 3, 100) == 3 && !memcmp(b, "old", 3)
+        && lseek(rw, 100, SEEK_SET) == 100 && read(rw, b, 3) == 3 && !memcmp(b, "old", 3)
+        && pread(ro, b, 3, 5000) == 0);
+  check("  another process writes", write(go[1], "g", 1) == 1 && read(done[0], b, 1) == 1);
+  check("  seen, open to write", lseek(rw, 100, SEEK_SET) == 100 && read(rw, b, 3) == 3 && !memcmp(b, "new", 3));
+  check("  seen, open to read", pread(ro, b, 3, 100) == 3 && !memcmp(b, "new", 3));
+  check("  and the file longer", pread(ro, b, 3, 5000) == 3 && !memcmp(b, "end", 3));
+  check("  the process itself, through another open", pwrite(fd, "own", 3, 100) == 3
+        && pread(ro, b, 3, 100) == 3 && !memcmp(b, "own", 3));
+  check("  the other ended well", status_of(pid) == 0);
+  close(fd); close(ro); close(rw); close(go[0]); close(go[1]); close(done[0]); close(done[1]);
+}
+
 static void locks(void)
 {
   struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  struct stat st;
   int a = file(F("a")), b, c;
   pid_t pid;
   long t0;
@@ -366,6 +587,12 @@ static void locks(void)
   c = open(F("a"), O_RDONLY);
   check("  writing on a file open to read: EBADF", lk(c, F_SETLK, F_WRLCK, 0, 1) == EBADF);
   close(c);
+  /* (they are the library's opens, not the program's: SQLite's databases
+     were corrupted) */
+  check("  stat, access and truncate of its path leave them", lk(a, F_SETLK, F_WRLCK, 0, 0) == 0
+        && stat(F("a"), &st) == 0 && access(F("a"), R_OK | W_OK) == 0 && truncate(F("a"), st.st_size) == 0
+        && in_child(all_free, F("a")) == EAGAIN);
+  lk(a, F_SETLK, F_UNLCK, 0, 0);
   /* waited for */
   if ((pid = fork()) == 0) {
     b = open(F("a"), O_RDWR);
@@ -793,6 +1020,28 @@ static void shared(void)
         && pread(fd, b, 1, 5000) == 1 && b[0] == 'C' && pread(fd, b, 1, 9000) == 1 && b[0] == 'P');
   munmap(p, sizeof z);
   close(fd);
+  /* a file made longer while it is mapped, and mapped further: SQLite's */
+  fd = file(F("a"));
+  write(fd, z, 5000);
+  p = mmap(NULL, 4 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  ok = p != MAP_FAILED && p[4999] == 'f' && p[5001] == 0;
+  p[4998] = 'L';
+  pwrite(fd, "tail", 4, 6000);
+  pwrite(fd, "", 1, 4 * 4096 - 1);
+  q = mmap(NULL, 2 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 2 * 4096);
+  check("MAP_SHARED: a file made longer, its new part mapped", ok && q != MAP_FAILED && (memset(q, 'n', 2 * 4096), q[8191] == 'n'));
+  check("  seen in the first mapping, past its old end", p[3 * 4096] == 'n' && !memcmp(p + 6000, "tail", 4));
+  check("  and in the file, nothing lost", msync(p, 4 * 4096, MS_SYNC) == 0 && msync(q, 2 * 4096, MS_SYNC) == 0
+        && pread(fd, b, 4, 6000) == 4 && !memcmp(b, "tail", 4) && pread(fd, b, 1, 4998) == 1 && b[0] == 'L'
+        && pread(fd, b, 1, 4 * 4096 - 1) == 1 && b[0] == 'n');
+  munmap(p, 4 * 4096); munmap(q, 2 * 4096);
+  close(fd);
+  fd = file(F("a"));
+  memset(z, 'f', sizeof z);
+  write(fd, z, sizeof z);
+  pwrite(fd, "M", 1, 1);
+  close(fd);
+  one_file();
   /* private: a page copied at the first write, the others' as it was */
   fd = open(F("a"), O_RDWR);
   p = mmap(NULL, sizeof z, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
@@ -872,6 +1121,288 @@ static int arrived(int sig)               /* within a second */
   i = came == sig;
   came = 0;
   return i;
+}
+
+/* a handler that sets its timer again */
+static volatile int again_n;
+static void again(int sig)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 5000 } };
+  if (++again_n < 20) setitimer(ITIMER_REAL, &it, NULL);
+}
+
+/* a handler that jumps out of a wait, as a shell's at its prompt */
+static sigjmp_buf out_of;
+static void jump(int sig) { siglongjmp(out_of, sig); }
+
+static void jumps(void)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 20000 } };
+  struct timespec ts = { 5, 0 };
+  struct sigaction a, old;
+  static volatile int i, how, n;
+  static int p[2];
+  static struct pollfd f;
+  long long t0 = ms_now();
+  memset(&a, 0, sizeof a);
+  a.sa_handler = jump;
+  sigaction(SIGALRM, &a, &old);
+  pipe(p);
+  f.fd = p[0]; f.events = POLLIN;
+  n = 0;
+  for (how = 0; how < 3; how++)
+    for (i = 0; i < 10; i++)
+      if (sigsetjmp(out_of, 1) == 0) {
+        setitimer(ITIMER_REAL, &it, NULL);
+        if (how == 0) nanosleep(&ts, NULL);
+        else if (how == 1) poll(&f, 1, 5000);
+        else pause();
+      } else n++;
+  check("  a handler that jumps out of nanosleep, poll, pause", n == 30);
+  if (n != 30) fprintf(stderr, "posix: (%d of 30)\n", n);
+  check("    each soon", ms_now() - t0 < 6000);
+  close(p[0]); close(p[1]);
+  a.sa_handler = again;
+  sigaction(SIGALRM, &a, NULL);
+  setitimer(ITIMER_REAL, &it, NULL);
+  for (i = 0; i < 100 && again_n < 20; i++) { ts.tv_sec = 0; ts.tv_nsec = 30000000; nanosleep(&ts, NULL); }
+  check("  a handler that sets its timer again, 20 times", again_n == 20);
+  sigaction(SIGALRM, &old, NULL);
+}
+
+/* ---- what a thread does wrong, handled ---- */
+
+static char * page;
+static volatile int faults, fault_code;
+static void * volatile fault_at;
+static sigjmp_buf out;
+
+static void give(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  mprotect(page, 4096, PROT_READ | PROT_WRITE);
+}
+static void leave_it(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  siglongjmp(out, sig);
+}
+/* the instruction passed over: its length is known (below) */
+#if defined(__x86_64__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_RIP] += (n)
+#elif defined(__i386__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_EIP] += (n)
+#else
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.pc += (n)
+#endif
+static volatile int pass_by;
+static void pass(int sig, siginfo_t * si, void * u) { faults++; fault_code = si->si_code; PASS(u, pass_by); }
+
+static void on_fault(int sig, void (*f)(int, siginfo_t *, void *), int flags)
+{
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  if (f) { a.sa_sigaction = f; a.sa_flags = SA_SIGINFO | flags; }
+  sigaction(sig, &a, NULL);
+}
+
+/* every register the same after a fault: r[] written, a fault, read back */
+static int registers(void)
+{
+#if defined(__x86_64__)
+  uint64_t in[14], got[14], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 14; i++) in[i] = 0x0123456789ABCDEFull * (i + 3);
+  mprotect(page, 4096, PROT_NONE);
+  {
+  void * a = in, * c = got, * d = x, * S = y, * D = page;
+  __asm__ volatile (
+    "pushq %%rbp\n pushq %1\n pushq %3\n"
+    "movups (%2), %%xmm3\n movups 16(%2), %%xmm14\n"
+    "movq %4, %%rbp\n movq %0, %%rax\n"
+    "movq 0(%%rax), %%rbx\n movq 8(%%rax), %%rcx\n movq 16(%%rax), %%rdx\n movq 24(%%rax), %%rsi\n"
+    "movq 40(%%rax), %%r8\n movq 48(%%rax), %%r9\n movq 56(%%rax), %%r10\n movq 64(%%rax), %%r11\n"
+    "movq 72(%%rax), %%r12\n movq 80(%%rax), %%r13\n movq 88(%%rax), %%r14\n movq 96(%%rax), %%r15\n"
+    "movq 32(%%rax), %%rdi\n movq 104(%%rax), %%rax\n"
+    "stc\n movb $7, (%%rbp)\n jnc 1f\n"       /* the fault; the flags too */
+    "pushq %%rax\n movq 16(%%rsp), %%rax\n"
+    "movq %%rbx, 0(%%rax)\n movq %%rcx, 8(%%rax)\n movq %%rdx, 16(%%rax)\n movq %%rsi, 24(%%rax)\n"
+    "movq %%rdi, 32(%%rax)\n movq %%r8, 40(%%rax)\n movq %%r9, 48(%%rax)\n movq %%r10, 56(%%rax)\n"
+    "movq %%r11, 64(%%rax)\n movq %%r12, 72(%%rax)\n movq %%r13, 80(%%rax)\n movq %%r14, 88(%%rax)\n"
+    "movq %%r15, 96(%%rax)\n popq %%rbx\n movq %%rbx, 104(%%rax)\n"
+    "1: popq %%rax\n movups %%xmm3, (%%rax)\n movups %%xmm14, 16(%%rax)\n popq %%rax\n popq %%rbp\n"
+    : "+a"(a), "+c"(c), "+d"(d), "+S"(S), "+D"(D) :
+    : "rbx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "xmm3", "xmm14", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#elif defined(__aarch64__)
+  uint64_t in[26], got[26], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 26; i++) in[i] = 0x0123456789ABCDEFull * (i + 3), got[i] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  {
+    register uint64_t * a __asm__("x0") = in, * b __asm__("x1") = got, * c __asm__("x2") = x, * d __asm__("x3") = y;
+    register char * p __asm__("x4") = page;
+    __asm__ volatile (
+      "stp x29, x30, [sp, #-32]!\n str x18, [sp, #16]\n"
+      "ldp q3, q17, [x2]\n"
+      "ldp x5, x6, [x0]\n ldp x7, x8, [x0, #16]\n ldp x9, x10, [x0, #32]\n ldp x11, x12, [x0, #48]\n"
+      "ldp x13, x14, [x0, #64]\n ldp x15, x16, [x0, #80]\n ldp x17, x18, [x0, #96]\n ldp x19, x20, [x0, #112]\n"
+      "ldp x21, x22, [x0, #128]\n ldp x23, x24, [x0, #144]\n ldp x25, x26, [x0, #160]\n ldp x27, x28, [x0, #176]\n"
+      "ldp x29, x30, [x0, #192]\n"
+      "cmp x0, x0\n strb w0, [x4]\n b.ne 1f\n"
+      "stp x5, x6, [x1]\n stp x7, x8, [x1, #16]\n stp x9, x10, [x1, #32]\n stp x11, x12, [x1, #48]\n"
+      "stp x13, x14, [x1, #64]\n stp x15, x16, [x1, #80]\n stp x17, x18, [x1, #96]\n stp x19, x20, [x1, #112]\n"
+      "stp x21, x22, [x1, #128]\n stp x23, x24, [x1, #144]\n stp x25, x26, [x1, #160]\n stp x27, x28, [x1, #176]\n"
+      "stp x29, x30, [x1, #192]\n"
+      "1: stp q3, q17, [x3]\n ldr x18, [sp, #16]\n ldp x29, x30, [sp], #32\n"
+      : "+r"(a), "+r"(b), "+r"(c), "+r"(d), "+r"(p) :
+      : "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20",
+        "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "v3", "v17", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#else
+  static uint32_t in[7], got[7];
+  static double half[2] = { 0.5, 0 };         /* there, and back */
+  int i;
+  for (i = 0; i < 7; i++) in[i] = 0x01234567u * (i + 3), got[i] = 0;
+  in[6] = (uint32_t)page;
+  half[1] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  __asm__ volatile (
+    "pushal\n pushl %%ecx\n fldl (%%edx)\n"
+    "movl 0(%%eax), %%ebx\n movl 4(%%eax), %%ecx\n movl 8(%%eax), %%edx\n movl 12(%%eax), %%esi\n"
+    "movl 16(%%eax), %%edi\n movl 24(%%eax), %%ebp\n movl 20(%%eax), %%eax\n"
+    "stc\n movb $7, (%%ebp)\n jnc 1f\n"
+    "pushl %%eax\n movl 4(%%esp), %%eax\n"
+    "movl %%ebx, 0(%%eax)\n movl %%ecx, 4(%%eax)\n movl %%edx, 8(%%eax)\n movl %%esi, 12(%%eax)\n"
+    "movl %%edi, 16(%%eax)\n movl %%ebp, 24(%%eax)\n popl %%ebx\n movl %%ebx, 20(%%eax)\n"
+    "1: popl %%eax\n popal\n fstpl 8(%%edx)\n"
+    : : "a"(in), "c"(got), "d"(half) : "memory", "cc");
+  return !memcmp(in, got, sizeof in) && half[1] == 0.5;
+#endif
+}
+
+static volatile int depth;
+static char * volatile nowhere = (char *)8;
+static __attribute__((noinline)) int deeper(int n)
+{
+  volatile char room[1024];
+  room[n & 1023] = (char)n;
+  depth = n;
+  return deeper(n + 1) + room[n & 511];
+}
+
+static __thread sigjmp_buf * own_out;
+static void * thread_faults(void * arg)
+{
+  sigjmp_buf j;
+  long * ok = arg;
+  volatile int i;
+  own_out = &j;
+  for (i = 0; i < 200; i++) if (sigsetjmp(j, 1) == 0) *(volatile char *)(nowhere + 8 * i) = 1; else ++*ok;
+  return NULL;
+}
+static void own(int sig, siginfo_t * si, void * u) { siglongjmp(*own_out, 1); }
+
+static void again_wrong(int sig, siginfo_t * si, void * u) { *(volatile char *)nowhere = 1; }
+static void unhandled(int sig) { _exit(9); }
+
+static int child_ends(int kind)
+{
+  int st;
+  pid_t pid;
+  fflush(stdout);
+  if ((pid = fork()) == 0) {
+    if (kind == 0) on_fault(SIGSEGV, NULL, 0);
+    if (kind == 1) on_fault(SIGSEGV, again_wrong, 0);
+    if (kind == 2) signal(SIGSEGV, SIG_IGN);
+    if (kind == 3) {
+      sigset_t s;
+      sigemptyset(&s); sigaddset(&s, SIGSEGV);
+      signal(SIGSEGV, unhandled);
+      sigprocmask(SIG_BLOCK, &s, NULL);
+    }
+    if (kind == 4) signal(SIGSEGV, unhandled);
+    *(volatile char *)nowhere = 1;
+    _exit(1);
+  }
+  waitpid(pid, &st, 0);
+  return WIFSIGNALED(st) ? 100 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+static void wrong(void)
+{
+  static char other[65536];
+  stack_t s, was;
+  pthread_t t[4];
+  long ok[4] = { 0 };
+  volatile int i;
+  page = mmap(NULL, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  on_fault(SIGSEGV, give, 0);
+  *(volatile char *)(page + 5) = 'x';
+  if (fault_code != SEGV_ACCERR || fault_at != page + 5)
+    printf("posix: faults: code %d at %p, not at %p\n", fault_code, fault_at, page + 5);
+  check("faults: a page given at its use, the write goes on", faults == 1 && page[5] == 'x'
+        && fault_at == page + 5 && fault_code == SEGV_ACCERR);
+  check("  every register as it was", registers() && faults == 2);
+  for (i = 0; i < 1000; i++) { mprotect(page, 4096, PROT_READ); *(volatile char *)(page + i) = 1; }
+  check("  a thousand, on a page read only", faults == 1002);
+  on_fault(SIGSEGV, leave_it, 0);
+  for (faults = i = 0; i < 100; i++) if (sigsetjmp(out, 1) == 0) *(volatile char *)64 = 1;
+  check("  a handler that jumps out, 100 times", faults == 100 && fault_at == (void *)64 && fault_code == SEGV_MAPERR);
+  {
+    sigset_t m;
+    sigprocmask(SIG_BLOCK, NULL, &m);
+    check("  and the mask is back", !sigismember(&m, SIGSEGV));
+  }
+  if (sigsetjmp(out, 1) == 0) ((void (*)(void))16)();
+  check("  a jump to nothing", faults == 101 && fault_at == (void *)16);
+  faults = 0;
+#if defined(__x86_64__) || defined(__i386__)
+  pass_by = 2;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile ("ud2");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  pass_by = 0;
+  __asm__ volatile ("int3");
+  check("  SIGTRAP: int3", faults == 2);
+  on_fault(SIGFPE, pass, 0);
+  pass_by = 2;
+  __asm__ volatile ("xorl %%ecx, %%ecx\n movl $1, %%eax\n cltd\n .byte 0xF7, 0xF9" : : : "eax", "ecx", "edx");
+  check("  SIGFPE: a division by zero", faults == 3 && fault_code == FPE_INTDIV);
+#else
+  pass_by = 4;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile (".inst 0");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  __asm__ volatile ("brk #1");
+  check("  SIGTRAP: brk", faults == 2);
+#endif
+  s.ss_sp = other; s.ss_size = sizeof other; s.ss_flags = 0;
+  check("  sigaltstack", sigaltstack(&s, &was) == 0 && (was.ss_flags & SS_DISABLE)
+        && sigaltstack(NULL, &was) == 0 && was.ss_sp == other && was.ss_flags == 0);
+  on_fault(SIGSEGV, leave_it, SA_ONSTACK);
+  for (faults = i = 0; i < 3; i++) if (sigsetjmp(out, 1) == 0) deeper(0);
+  check("  the stack's overflow, handled on another, 3 times", faults == 3 && depth > 1000);
+  s.ss_flags = SS_DISABLE;
+  sigaltstack(&s, NULL);
+  on_fault(SIGSEGV, own, 0);
+  for (i = 0; i < 4; i++) pthread_create(&t[i], NULL, thread_faults, &ok[i]);
+  for (i = 0; i < 4; i++) pthread_join(t[i], NULL);
+  check("  four threads at once, 200 each", ok[0] == 200 && ok[1] == 200 && ok[2] == 200 && ok[3] == 200);
+  check("  no handler: the program ends", child_ends(0) == 100 + SIGSEGV);
+  check("  a fault in the handler: it ends", child_ends(1) == 100 + SIGSEGV);
+  check("  ignored, blocked: it ends", child_ends(2) == 100 + SIGSEGV && child_ends(3) == 100 + SIGSEGV);
+  check("  a fork's child has the handler", child_ends(4) == 9);
+  on_fault(SIGSEGV, NULL, 0); on_fault(SIGILL, NULL, 0); on_fault(SIGTRAP, NULL, 0); on_fault(SIGFPE, NULL, 0);
+  munmap(page, 8192);
 }
 
 static void signals(void)
@@ -976,6 +1507,7 @@ static void signals(void)
   f.fd = p[0];
   check("  poll: EINTR", poll(&f, 1, 5000) == -1 && errno == EINTR);
   close(p[0]); close(p[1]);
+  jumps();
   check("  alarm: what was left", alarm(10) == 0 && alarm(0) == 10);
   memset(&ev, 0, sizeof ev);
   ev.sigev_notify = SIGEV_THREAD; ev.sigev_notify_function = on_timer; ev.sigev_value.sival_int = 77;
@@ -1007,6 +1539,23 @@ static int on_a_tty(const char * what, char ** argv)
     return 7;
   }
   if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
+  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as JOE looks for them */
+    struct termios t;
+    int tty = open("/dev/tty", O_RDWR);
+    tcgetattr(0, &t); cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
+    if (fcntl(0, F_GETFL) & O_NONBLOCK) return 2;
+    if (fcntl(tty, F_SETFL, O_NONBLOCK) < 0 || !(fcntl(0, F_GETFL) & O_NONBLOCK)) return 3;
+    if (read(0, b, 1) != -1 || errno != EAGAIN) return 4;
+    write(1, "ready", 5);
+    for (i = 0; (n = read(0, b, 1)) == -1 && errno == EAGAIN && i < 500; i++) usleep(10000);
+    if (n != 1 || b[0] != 'k') return 5;
+    if ((i = fork()) == 0) { execl("/posix", "posix", "--x-ttywaits", (char *)NULL); _exit(1); }
+    { int st; if (waitpid(i, &st, 0) != i || !WIFEXITED(st) || WEXITSTATUS(st) != 7) return 6; }
+    if (fcntl(0, F_SETFL, 0) < 0 || (fcntl(0, F_GETFL) & O_NONBLOCK)) return 8;
+    write(1, "again", 5);
+    return read(0, b, 1) == 1 && b[0] == 'l' ? 7 : 9;   /* (waits) */
+  }
+  if (!strcmp(what, "waits")) return fcntl(0, F_GETFL) & O_NONBLOCK ? 1 : 7;
   if (!strcmp(what, "much")) { memset(b, 'y', 100); for (i = 0; i < 3000; i++) if (write(1, b, 100) != 100) return 5; return 7; }
   if (!strcmp(what, "opens")) {         /* another's, by its path */
     i = open(argv[2], O_RDWR);
@@ -1394,6 +1943,19 @@ static void ptys(void)
   close(m);
   check("  the master closed: its read ends", SEVEN(pid));
 
+  av[1] = "--x-ttynowait";
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+  hear(m, b, sizeof b, "ready", 5000);
+  usleep(50000);
+  write(m, "k", 1);
+  hear(m, b, sizeof b, "again", 5000);
+  usleep(100000);
+  write(m, "l", 1);
+  waitpid(pid, &st, 0);
+  check("  O_NONBLOCK on it: EAGAIN, a key, not kept by an exec; then it waits again", WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  if (WIFEXITED(st) && WEXITSTATUS(st) != 7) fprintf(stderr, "posix: (nowait: %d)\n", WEXITSTATUS(st));
+  close(m);
+
   av[1] = "--x-ttymuch";
   if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
   for (total = 0; (n = read(m, b, sizeof b)) > 0; total += n) if (total < 8192) usleep(20000);
@@ -1416,11 +1978,11 @@ static void ptys(void)
   close(m);
 
   {
-    static const char * const typed[] = { "hello\r", "\032", "\003", "\003" };
+    static const char * const typed[] = { "hello\r", "\032", "\003", "\003", "\003", "ab\003", "\003" };
     char q[8];
     av[1] = "--x-shell";
     if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
-    for (n = 0; n < 4; n++) {
+    for (n = 0; n < 7; n++) {
       snprintf(q, sizeof q, "key %d?", n + 1);
       hear(m, b, sizeof b, q, 8000);
       fputs(b, stderr);
@@ -1619,6 +2181,15 @@ static int job_shell(void)
   ASK(4);                               /* Ctrl-C */
   st = read(0, b, sizeof b);
   STEP("Ctrl-C at its own prompt: EINTR", st == -1 && errno == EINTR);
+  {
+    static volatile int k;
+    for (k = 5; k <= 7; k++) {          /* as dash does: back to its loop */
+      sa.sa_handler = jump;
+      sigaction(SIGINT, &sa, NULL);
+      if (sigsetjmp(out_of, 1) == 0) { ASK(k); st = read(0, b, sizeof b); STEP("  its handler jumps out", 0); }
+    }
+    STEP("  its handler jumps out, three times", k == 8);
+  }
   printf("shell: ended %s\n", bad ? "badly" : "well");
   return bad;
 }
@@ -1628,9 +2199,13 @@ int main(int argc, char ** argv)
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
+  numbers();
   names();
   pipes();
   files();
+  seen();
+  open_at_once();
+  directories();
   locks();
   contexts();
   locals();
@@ -1640,6 +2215,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  wrong();
   groups();
   shared();
   memfds_left();

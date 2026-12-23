@@ -25,9 +25,14 @@
  * behind a head ED that is skipped, or in the periodic chain that every
  * frame of the HCCA's table points to (each interrupt endpoint looked at
  * every millisecond: a mouse's moves, a keyboard's keys, a hub's changes).
- * An idle ED's head and tail both a parking TD never filled; a transfer:
- * its TDs chained to that parking TD, the ED's head set to the first, its
- * toggle carry (the head's C bit) kept. Low-speed devices: their EDs' S
+ * An ED's queue ends in an empty TD of its own, where its tail points; idle,
+ * its head too. A transfer: that TD filled as its first, the others chained
+ * to it, the last to the ED's other empty TD, then the tail moved there. The
+ * tail is the driver's, the head the controller's, which writes it back
+ * when it likes (QEMU's every frame, an idle ED's too): the driver writes
+ * the head, with its toggle carry (the C bit), only of an ED skipped or
+ * halted (4.6; a head written on a live ED was now and then overwritten,
+ * and its transfer never ran: mynos-qapq). Low-speed devices: their EDs' S
  * bit (the controller sends the preamble). A bulk transfer: TDs of a page
  * each (a TD may cross one page only), a short IN packet ending it as the
  * underrun that halts the ED (buffer rounding only on the last TD), the
@@ -46,7 +51,8 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);
 #define MAXO   4                       /* controllers */
 #define NED    64                      /* endpoint descriptors, each controller's */
 #define NINTR  16                      /* interrupt endpoints */
-#define NTD    24                      /* the waited-for transfers' TDs (the last: parking) */
+#define NTD    24                      /* the waited-for transfers' TDs but the first (the last: the
+                                          list heads', never filled) */
 #define PARK   (NTD - 1)
 
 /* the registers (OHCI 1.0a, 7) */
@@ -95,6 +101,7 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);
 struct ed { volatile unsigned int ctl, tail, head, next; };
 struct td { volatile unsigned int ctl, cbp, next, be; };
 _Static_assert(sizeof(struct ed) == 16 && sizeof(struct td) == 16, "OHCI's 16-byte descriptors");
+_Static_assert((NTD + 2 * NED) * sizeof(struct td) <= PAGE, "the TDs, a page");
 
 #define ED_SKIP   (1u << 14)
 #define ED_LOW    (1u << 13)
@@ -115,9 +122,11 @@ struct oed {
   int used, addr, ep, mps, periodic, low;
   struct ed * e;
   unsigned long bus;
-  /* an interrupt endpoint's own TD and buffer, its transfer queued */
-  struct td * t;
-  unsigned long t_bus;
+  /* its own two TDs: own[cur] the empty one its tail points to, the next
+     transfer's first; t the last transfer's first */
+  struct td * own, * t;
+  int cur;
+  /* an interrupt endpoint's buffer, its transfer queued */
   unsigned char * buf;
   unsigned long buf_bus;
   int len, busy;
@@ -132,7 +141,8 @@ struct ohc {
   unsigned long mem_bus;
   volatile unsigned int * hcca;        /* 32 interrupt table entries, the frame, the done head */
   struct ed * ctl_head, * bulk_head, * intr_head;
-  struct td * tds;                     /* the waited-for transfers': NTD, the last parking */
+  struct td * tds;                     /* the waited-for transfers': NTD, the last parking; then
+                                          each ED's own two */
   unsigned long tds_bus, park_bus;
   unsigned char * ctl, * bulk;         /* a page; 64 KB */
   unsigned long ctl_bus, bulk_bus;
@@ -159,7 +169,7 @@ static long now_us(void)
 }
 
 /* the memory: the HCCA and the three head EDs (a page), the EDs (a page),
-   the TDs (a page: the waited-for ones, then the interrupt endpoints'),
+   the TDs (a page: the waited-for ones, then each ED's own two),
    control's page, the interrupt buffers (a page: NINTR x 64 bytes), bulk's
    64 KB */
 #define P_HCCA  0
@@ -180,6 +190,15 @@ static void frames(struct ohc * o, int n)
 }
 
 /* ---- the EDs ---- */
+
+/* its empty TD, where its queue ends */
+#define TAILBUS(o, h) ((unsigned int)BUSOF(o, (h)->own + (h)->cur))
+
+/* its queue ended: all run, or halted */
+static int ended(struct oed * h, unsigned int head)
+{
+  return (head & ED_HALTED) || (head & ~0xFu) == h->e->tail;
+}
 
 static struct oed * ed_of(struct ohc * o, int addr, int ep, int mps, int low, int periodic)
 {
@@ -205,18 +224,18 @@ static struct oed * ed_of(struct ohc * o, int addr, int ep, int mps, int low, in
   h->e->ctl = (unsigned int)addr | (unsigned int)(ep & 0xF) << 7 |
               (ep == 0 ? 0u : (ep & 0x80) ? (unsigned)DP_IN << 11 : (unsigned)DP_OUT << 11) |
               (low ? ED_LOW : 0) | (unsigned int)mps << 16;
-  h->e->tail = (unsigned int)o->park_bus;
-  h->e->head = (unsigned int)o->park_bus;
+  h->own = o->tds + NTD + 2 * i;
+  h->t = h->own;
+  h->e->tail = TAILBUS(o, h);
+  h->e->head = TAILBUS(o, h);
   if (periodic) {
-    for (k = 0; k < NINTR; k++) {                    /* its TD and buffer */
+    for (k = 0; k < NINTR; k++) {                    /* its buffer */
       int taken = 0, j;
       for (j = 0; j < NED; j++) if (j != i && o->eds[j].used && o->eds[j].periodic &&
-                                    o->eds[j].t == o->tds + NTD + k) taken = 1;
+                                    o->eds[j].buf == o->mem + P_IBUF * PAGE + (size_t)k * IBUF) taken = 1;
       if (!taken) break;
     }
     if (k == NINTR) { h->used = 0; return NULL; }
-    h->t = o->tds + NTD + k;
-    h->t_bus = BUSOF(o, h->t);
     h->buf = o->mem + P_IBUF * PAGE + (size_t)k * IBUF;
     h->buf_bus = BUSOF(o, h->buf);
     head = o->intr_head;
@@ -246,32 +265,47 @@ static void ed_drop(struct ohc * o, struct oed * h)
   h->used = 0;
 }
 
-/* idle again: its head the parking TD, its toggle kept or anew */
+/* idle again: its head its empty TD (the ED skipped meanwhile: the
+   controller's word is the driver's then), its toggle kept or anew */
 static void ed_reset(struct ohc * o, struct oed * h, int keep_toggle)
 {
   unsigned int c;
   h->e->ctl |= ED_SKIP;
   frames(o, 1);
   c = keep_toggle ? (h->e->head & ED_CARRY) : 0;     /* (once it stopped: a packet may have ended meanwhile) */
-  h->e->tail = (unsigned int)o->park_bus;
-  h->e->head = (unsigned int)o->park_bus | c;
+  h->e->tail = TAILBUS(o, h);
+  h->e->head = TAILBUS(o, h) | c;
   barrier();
   h->e->ctl &= ~ED_SKIP;
 }
 
 /* ---- transfers waited for ---- */
 
-static void td_fill(struct ohc * o, int k, unsigned int next, int r, int dp, int t, unsigned long b, int len)
+/* a transfer's TD k: its first the ED's empty one, the others tds[k] */
+#define TDK(o, h, k) ((k) ? &(o)->tds[k] : (h)->t)
+
+/* TD k of a transfer on h, last or not. The first is where the tail points:
+   nothing is run until run() moves it */
+static void td_fill(struct ohc * o, struct oed * h, int k, int last, int r, int dp, int t, unsigned long b, int len)
 {
-  struct td * d = &o->tds[k];
+  struct td * d;
+  if (k == 0) h->t = h->own + h->cur;
+  d = TDK(o, h, k);
   d->cbp = len ? (unsigned int)b : 0;
   d->be = len ? (unsigned int)(b + (unsigned long)len - 1) : 0;
-  d->next = next;
+  d->next = (unsigned int)BUSOF(o, last ? h->own + !h->cur : &o->tds[k + 1]);
   barrier();
   d->ctl = TDCTL(r, dp, t);
 }
 
-#define TDBUS(o, k) ((unsigned int)((o)->tds_bus + (unsigned long)(k) * sizeof(struct td)))
+/* the TDs filled queued: the tail to the other empty TD */
+static void queue(struct ohc * o, struct oed * h)
+{
+  h->cur = !h->cur;
+  barrier();
+  h->e->tail = TAILBUS(o, h);
+  barrier();
+}
 
 /* the condition codes as usbhc.h's: done (a short packet too), stalled, an error */
 static int code(unsigned int cc)
@@ -280,33 +314,27 @@ static int code(unsigned int cc)
   return cc == CC_STALL ? USB_STALLED : 4;
 }
 
-/* tds[0..n) on the ED (the last's next the parking TD), the list told:
+/* the n TDs filled run on the ED, the list told:
    USB_DONE, another code, or -1 (no answer in limit ms: taken back) */
 static int run(struct ohc * o, struct oed * h, int n, int limit, unsigned int fill)
 {
   long t0 = now_us();
   int ms, k;
-  unsigned int c = h->e->head & ED_CARRY;
-  barrier();
-  h->e->tail = (unsigned int)o->park_bus;
-  h->e->head = TDBUS(o, 0) | c;
-  barrier();
+  queue(o, h);
   R(o, CMDSTATUS) = fill;
   for (ms = 0; ; ) {
-    unsigned int hd = h->e->head;
-    if (hd & ED_HALTED) break;
-    if ((hd & ~0xFu) == o->park_bus) break;
+    if (ended(h, h->e->head)) break;
     if (now_us() - t0 < 3000) continue;
     if (ms++ >= limit) {
       ed_reset(o, h, 1);
-      k = (int)(o->tds[n - 1].ctl >> 28);
+      k = (int)(TDK(o, h, n - 1)->ctl >> 28);
       if (k != CC_NONE && k != 0xE) break;           /* (it ended as the list stopped: not lost) */
       return -1;
     }
     mynos_sleep(1000);
   }
   for (k = 0; k < n; k++) {                         /* the first that did not end right */
-    unsigned int cc = o->tds[k].ctl >> 28;
+    unsigned int cc = TDK(o, h, k)->ctl >> 28;
     if (cc == CC_NONE || cc == 0xE) break;
     if (cc != 0) {
       if (h->e->head & ED_HALTED) ed_reset(o, h, cc != CC_STALL);
@@ -318,9 +346,9 @@ static int run(struct ohc * o, struct oed * h, int n, int limit, unsigned int fi
 }
 
 /* a TD's bytes that went (len asked): its CBP 0 when all of it */
-static int td_got(struct ohc * o, int k, unsigned long b, int len)
+static int td_got(struct ohc * o, struct oed * h, int k, unsigned long b, int len)
 {
-  unsigned int cc = o->tds[k].ctl >> 28, cbp = o->tds[k].cbp;
+  unsigned int cc = TDK(o, h, k)->ctl >> 28, cbp = TDK(o, h, k)->cbp;
   if (cc == CC_NONE || cc == 0xE) return 0;
   if (!len || !cbp) return len;
   return (int)(cbp - (unsigned int)b);
@@ -338,13 +366,13 @@ static int control_at(struct ohc * o, int addr, int mps, int low, int type, int 
   setup[4] = (unsigned char)index; setup[5] = (unsigned char)(index >> 8);
   setup[6] = (unsigned char)length; setup[7] = (unsigned char)(length >> 8);
   if (length && !in) memcpy(o->ctl, buf, length);
-  td_fill(o, n, TDBUS(o, n + 1), 0, DP_SETUP, 2, o->ctl_bus + PAGE - 8, 8); n++;
-  if (length) { td_fill(o, n, TDBUS(o, n + 1), 1, in ? DP_IN : DP_OUT, 3, o->ctl_bus, length); n++; }
-  td_fill(o, n, (unsigned int)o->park_bus, 0, (in && length) ? DP_OUT : DP_IN, 3, 0, 0); n++;
+  td_fill(o, h, n, 0, 0, DP_SETUP, 2, o->ctl_bus + PAGE - 8, 8); n++;
+  if (length) { td_fill(o, h, n, 0, 1, in ? DP_IN : DP_OUT, 3, o->ctl_bus, length); n++; }
+  td_fill(o, h, n, 1, 0, (in && length) ? DP_OUT : DP_IN, 3, 0, 0); n++;
   st = run(o, h, n, 2000, CS_CLF);
   if (st != USB_DONE) return -1;
   if (!length) return 0;
-  length = td_got(o, 1, o->ctl_bus, length);
+  length = td_got(o, h, 1, o->ctl_bus, length);
   if (in) memcpy(buf, o->ctl, length);
   return length;
 }
@@ -456,19 +484,12 @@ static int intr(struct dev * d, int addr, int len)
 {
   struct oed * h = find_ed(d, addr, 1);
   struct ohc * o = O(d->hc);
-  unsigned int c;
   if (!h || h->busy) return -1;
   if (len < 1 || len > h->mps || len > IBUF) len = h->mps > IBUF ? IBUF : h->mps;
   h->len = len;
   h->busy = 1;
-  h->t->cbp = (unsigned int)h->buf_bus;
-  h->t->be = (unsigned int)(h->buf_bus + (unsigned long)len - 1);
-  h->t->next = (unsigned int)o->park_bus;
-  barrier();
-  h->t->ctl = TDCTL(1, DP_IN, 0);
-  c = h->e->head & ED_CARRY;
-  barrier();
-  h->e->head = (unsigned int)h->t_bus | c;
+  td_fill(o, h, 0, 1, 1, DP_IN, 0, h->buf_bus, len);
+  queue(o, h);
   return 0;
 }
 
@@ -483,7 +504,7 @@ static void events(struct usb_hc * hc)
     int got;
     if (!h->used || !h->periodic || !h->busy || !h->d) continue;
     hd = h->e->head;
-    if (!(hd & ED_HALTED) && (hd & ~0xFu) != o->park_bus) continue;
+    if (!ended(h, hd)) continue;
     cc = h->t->ctl >> 28;
     if (cc == CC_NONE || cc == 0xE) continue;
     cbp = h->t->cbp;
@@ -511,13 +532,13 @@ static int bulk(struct dev * d, int addr, const unsigned char * ep, int burst,
   nt = len ? (len + PAGE - 1) / PAGE : 1;
   for (k = 0; k < nt; k++) {                         /* (a page each; a short IN packet halts it but on the last) */
     int l = len - k * PAGE > PAGE ? PAGE : len - k * PAGE;
-    td_fill(o, k, k == nt - 1 ? (unsigned int)o->park_bus : TDBUS(o, k + 1), k == nt - 1 || !in,
+    td_fill(o, h, k, k == nt - 1, k == nt - 1 || !in,
             in ? DP_IN : DP_OUT, 0, o->bulk_bus + (unsigned long)k * PAGE, l);
   }
   st = run(o, h, nt, limit, CS_BLF);
   if (st == USB_DONE) {
     for (k = 0; k < nt; k++) {
-      int l = len - k * PAGE > PAGE ? PAGE : len - k * PAGE, got = td_got(o, k, o->bulk_bus + (unsigned long)k * PAGE, l);
+      int l = len - k * PAGE > PAGE ? PAGE : len - k * PAGE, got = td_got(o, h, k, o->bulk_bus + (unsigned long)k * PAGE, l);
       done += got;
       if (got < l) break;
     }

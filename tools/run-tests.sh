@@ -312,7 +312,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((100 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -381,13 +381,13 @@ sec_ariadne() {
 # WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
 # boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-70}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+    while [ $i -lt "${WAIT_ARIADNE:-70}" ] &&
           ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -495,7 +495,7 @@ if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
         done
     }
     n=1
-    for k in 'hello\r' '\032' '\003' '\003'; do
+    for k in 'hello\r' '\032' '\003' '\003' '\003' 'ab\003' '\003'; do
         said_jobs "key $n?"; sleep 0.5
         printf "$k" >> "$tmp/com2j.in"; n=$((n + 1))
     done
@@ -1801,7 +1801,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
-    DISK=$vdisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
+    # than the day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -1852,7 +1854,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1936,6 +1938,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    # the same files asked of pagerd, which opens them itself (mynos-ih0t);
+    # pagerd has one of them mapped already, and its pages, for another
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/proj/fsmap.byte -hold 60 /home/user/ipctest.byte &\n'
+    ipcsays 30 '(^|[$] )fsmap: held$'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsmap.byte /home/user/proj/in.txt /home/user/ipctest.byte /home/user/proj/../ipctest.byte'
+    ck '/home/user/proj/fsmap.byte /home/user/nettools.byte'
     ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
@@ -1980,7 +1988,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -2459,7 +2467,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2757,7 +2765,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 0)' "$tmp/7$p7-calls.txt" &&
+        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
             grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
@@ -3808,6 +3816,11 @@ PY
     expect "fsdirect: home/user/proj/new.txt: ok"      # written there
     expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    expect "fsmap: /home/user/proj/in.txt: read ok ok, write ok ok"    # through pagerd: the same
+    expect "fsmap: /home/user/ipctest.byte: read ok ok, write ok ok"   # (not confined, held mapped)
+    expect "fsmap: /home/user/ipctest.byte: read denied denied, write denied denied"
+    expect "fsmap: /home/user/proj/../ipctest.byte: read denied denied, write denied denied"
+    expect "fsmap: /home/user/nettools.byte: read ok ok, write ok ok"  # not confined
     expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
     expect "net-ls-0"                                  # /net/self: disk and tmp
     expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)

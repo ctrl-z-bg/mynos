@@ -135,6 +135,25 @@ all were `O_CLOEXEC` (`execve` keeps those that are not: exec.md).
 not for speed. `EPOLLET` tells a descriptor again once a read or a write of
 it has gone short, which programs written for it go on until.
 
+### 12. A program's numbers are not libmynos's
+
+libmynos gave each kind its own range (files from 20, sockets from 276,
+eventfds and terminals from 340). POSIX asks for the lowest number free,
+and programs count on it: a table of 256 (QEmacs), `close(0)` and then an
+`open` that is 0. Since 2026-12-23 (mynos-5brs) there are two things:
+
+- **numbers**, the program's: 0 to 1023 (`FD_SETSIZE`), the lowest one free
+  each time, whatever is opened; closed, one is free at once, 0 to 2 too;
+- **names**, libmynos's: from 1024 up, by kind, never told to a program. A
+  table, `dup`'s of before, says what each number stands for.
+
+The calls take a name as itself, so libmynos may use them on its own: a
+local socket's two pipes, and the files 0 to 2 are redirected to, have a
+name and no number. A program that closes all it does not know (`closefrom`)
+no longer closes them. `execve` names them to the next program
+(`MYNOS_FDS`) before the numbers. `RLIMIT_NOFILE` still says 253, the files
+open at once.
+
 ## The phases
 
 0. This decision, the measure, the sizes, the libc's overlay.
@@ -155,4 +174,4 @@ it has gone short, which programs written for it go on until.
 is where the kernel's part stops being small. By the owner's decision
 (2026-12-23) it is Alessandro's: mynos-tlvd. A real program asked for
 `execve` (loader.md, "A program not ours"), done since: exec.md; process
-groups too: groups.md. None has yet for synchronous signals.
+groups too: groups.md; for synchronous signals, signals.md's last part.

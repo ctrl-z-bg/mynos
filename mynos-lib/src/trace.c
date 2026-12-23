@@ -97,8 +97,13 @@ int mynos_faults(int pid, unsigned int out[2]) {
 }
 
 /* the external pager (native 37) */
+/* the pager itself: its reads and writes of files are not sent to the pager */
+int __mynos_is_pager;
+
 int mynos_pagerRegister(void) {
-  return __mynos_syscall(37, MYNOS_PAGER_REGISTER, 0, 0, 0, 0);
+  int r = __mynos_syscall(37, MYNOS_PAGER_REGISTER, 0, 0, 0, 0);
+  if (r >= 0) __mynos_is_pager = 1;
+  return r;
 }
 
 void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int writable) {
