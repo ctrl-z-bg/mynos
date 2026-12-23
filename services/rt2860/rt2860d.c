@@ -91,7 +91,11 @@
  *      parameter element read (sta.c looked for its information element
  *      only, as athd did before its round 11), WMM's element in an HT
  *      association, QoS data sent on an HT link (the header padded to
- *      4 bytes in the TX buffer), no HT without WMM.
+ *      4 bytes in the TX buffer), no HT without WMM;
+ *   8. (round 18: rtba at 12.6 Mb/s, the access point's MCS spread over
+ *      1 to 7 at -45 dBm) the receiver's gain as Linux's rt2800 sets it:
+ *      the EEPROM's LNA gain, BBP66 raised by 0x10 above -80 dBm each
+ *      second (rt2800_link_tuner); rtnotune restores rounds 12-18's.
  * Each step logged ("rt2860d: "), and into /var/hwinfo/<processor>/
  * rt2860.txt with the EEPROM's words, the BBP's and RF's registers after
  * the reset. Neither other people's networks' names and addresses nor
@@ -226,6 +230,11 @@ static int opt_obsd;
    accepted (A-MPDUs, the chip's block acks, sta.c's reordering window);
    rtlegacy, legacy whatever the others say */
 static int opt_legacy, opt_ht, opt_ba;
+/* rtnotune: the receiver's gain as rounds 12 to 18 had it (OpenBSD's: the
+   LNA gain taken as 10, BBP66 fixed); without it, Linux's rt2800 way:
+   the EEPROM's LNA gain, BBP66 raised by 0x10 while the signal is better
+   than -80 dBm (rt2800_link_tuner) */
+static int opt_notune;
 /* the block ack session's WCID entry (ba below): its TIDs, its WCID (0: none) */
 static uint32_t ba_mask;
 static int ba_wcid;
@@ -1281,6 +1290,10 @@ rt2860_read_eeprom(struct rt2860_softc *sc)
     sc->lna[0] = RT3090_DEF_LNA;
   else				/* channel group 0 */
     sc->lna[0] = (uint8_t)(val & 0xff);
+  /* Linux: the EEPROM's LNA gain (rt2800_init_eeprom's lna_gain, for
+     BBP62-64, BBP66 and the RSSI), unless rtnotune */
+  if (!opt_notune && sc->lna_eeprom != 0 && sc->lna_eeprom != 0xff)
+    sc->lna[0] = (uint8_t)sc->lna_eeprom;
   sc->lna[1] = (uint8_t)(val >> 8);		/* channel group 1 */
 
   /* fix broken RSSI offset entries */
@@ -2030,6 +2043,8 @@ static unsigned rx_cck, rx_ofdm, rx_ht, rx_mcs[8], rx_sgi, rx_bw40, rx_mcs_hi, r
 /* the data frames' WCID (RXWI's: which entry the chip matched their
    sender to; 0xff none) */
 static unsigned rx_wcid_ba, rx_wcid_none, rx_wcid_other;
+/* the data frames' signal, averaged (dBm x 16), for the link tuner */
+static int rssi_avg16 = -256 * 16;
 static int rx_most;
 
 /* an 802.11 header's length (for the chip's padding after it) */
@@ -2087,6 +2102,7 @@ static void rx_poll(int discard)
           if (phy & RT2860_PHY_BW40) rx_bw40++;
         }
         if (flags & RT2860_RX_AMPDU) rx_ampdu++;
+        if (rssi > -256) rssi_avg16 = rssi_avg16 <= -256 * 16 ? rssi * 16 : rssi_avg16 + rssi - rssi_avg16 / 16;
         if (rxwi->wcid == 0xff) rx_wcid_none++;
         else if (ba_wcid && rxwi->wcid == ba_wcid) rx_wcid_ba++;
         else rx_wcid_other++;
@@ -2143,6 +2159,27 @@ static void read_counters(void)
 
 static int tunes;
 
+/* rt2800_link_tuner, each second on the network's channel: BBP66 (the
+   VGC) the default, 0x1c + 2 x the LNA gain, raised by 0x10 while the
+   data's signal is better than -80 dBm (rt2800_get_default_vgc and the
+   tuner's "default" case, the RT5390's); rtnotune: left as the reset
+   left it */
+static int vgc_cur = -1, vgc_changes;
+static long long vgc_next;
+
+static void link_tuner(void)
+{
+  int vgc;
+  if (opt_notune || now_us() < vgc_next) return;
+  vgc_next = now_us() + 1000000;
+  vgc = 0x1c + 2 * sc->lna[0];
+  if (rssi_avg16 > -80 * 16) vgc += 0x10;
+  if (vgc == vgc_cur) return;
+  rt2860_mcu_bbp_write(sc, 66, (uint8_t)vgc);
+  if (vgc_changes++ < 6) say("link tuner: BBP66 %02x -> %02x (the signal %d dBm)", vgc_cur, vgc, rssi_avg16 / 16);
+  vgc_cur = vgc;
+}
+
 static int tune(int ch, int first)
 {
   long long t0 = now_us();
@@ -2159,6 +2196,8 @@ static int tune(int ch, int first)
   if ((mac & (RT2860_MAC_RX_EN | RT2860_MAC_TX_EN)) != (RT2860_MAC_RX_EN | RT2860_MAC_TX_EN))
     RAL_WRITE(sc, RT2860_MAC_SYS_CTRL, mac | RT2860_MAC_RX_EN | RT2860_MAC_TX_EN);
   rx_poll(1);                                   /* (the frames of the channel before: dropped) */
+  vgc_cur = 0x1c + 2 * sc->lna[0];              /* (rt2860_select_chan_group's AGC: rt2800_reset_tuner's) */
+  rssi_avg16 = -256 * 16;
   read_counters();
   ch_rxerr = 0;
   if (tunes++ == 0) {
@@ -2213,6 +2252,8 @@ static void say_health(void)
     say("link: chip: RX data by PHY: CCK %u, OFDM %u, HT %u (MCS 0-7: %u %u %u %u %u %u %u %u; above %u), short GI %u, 40 MHz %u, in A-MPDUs %u",
         rx_cck, rx_ofdm, rx_ht, rx_mcs[0], rx_mcs[1], rx_mcs[2], rx_mcs[3], rx_mcs[4], rx_mcs[5], rx_mcs[6], rx_mcs[7],
         rx_mcs_hi, rx_sgi, rx_bw40, rx_ampdu);
+  say("link: chip: RX signal %d dBm (the data's average), BBP66 %02x (%s), LNA gain %d", rssi_avg16 > -256 * 16 ? rssi_avg16 / 16 : 0,
+      vgc_cur, opt_notune ? "fixed: rtnotune" : "Linux's link tuner", sc->lna[0]);
   if (ba_wcid || rx_wcid_ba || rx_wcid_other)
     say("link: chip: RX data by WCID: the access point's entry (%d) %u, none %u, others %u", ba_wcid, rx_wcid_ba, rx_wcid_none, rx_wcid_other);
   rx_wcid_ba = rx_wcid_none = rx_wcid_other = 0;
@@ -2297,7 +2338,7 @@ static const struct sta_radio radio = {
   .radio_blocked = NULL,                        /* (the switch said at the start, not obeyed: OpenBSD's "notyet") */
   .scan_channel_done = scan_channel_done,
   .say_health = say_health,
-  .tick = NULL,
+  .tick = link_tuner,
   .ht_cap = ht_cap,
   .ba = ba,
 };
@@ -2324,7 +2365,10 @@ int main(void)
   say("Ralink %04x (1814:%04x, subsystem %04x:%04x, revision %02x) at %02x:%02x.%x, interrupt line %u", pc.device,
       pc.device, pc.subvendor, pc.subdevice, pc.revision, pc.bus, pc.dev, pc.fn, pc.irq);
   opt_obsd = switch_on("rtobsd");
-  if (opt_obsd) say("switches in /home/user: rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)");
+  opt_notune = switch_on("rtnotune");
+  if (opt_obsd || opt_notune)
+    say("switches in /home/user:%s%s", opt_obsd ? " rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)" : "",
+        opt_notune ? " rtnotune (the receiver's gain fixed, OpenBSD's LNA gain: rounds 12-18)" : "");
   if (wpci_setup(&pc, 0x10000) < 0) { say("stopped at PCI"); sta_log_close(); return 1; }
   wpci_diag(&pc, "after the setup");
 
