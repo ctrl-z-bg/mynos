@@ -1,0 +1,3 @@
+# needs: readcost
+/sq/readcost /tmp/x
+/sq/readcost /home/user/x

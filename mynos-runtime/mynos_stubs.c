@@ -276,6 +276,12 @@ CAMLprim value caml_mynos_process_info(value pid)
   return Val_int(mynos_processInfo(Int_val(pid)));
 }
 
+/* the times a process became another program (execve), or an error code */
+CAMLprim value caml_mynos_execs(value pid)
+{
+  return Val_int(mynos_execs(Int_val(pid)));
+}
+
 /* env: None, the child gets ours; Some array, exactly that one (even
    empty). privs: MYNOS_PRIV_* (a bool until mynos-ewyy.1: true was 1,
    MYNOS_PRIV_IO, as it is now) */
@@ -615,6 +621,12 @@ CAMLprim value caml_mynos_signal(value pid, value sig, value tree)
   return Val_unit;
 }
 
+/* a process's group and session (native 50): a number, negative an error */
+CAMLprim value caml_mynos_group(value op, value pid, value group)
+{
+  return Val_int(mynos_group(Int_val(op), Int_val(pid), Int_val(group)));
+}
+
 /* as caml_mynos_wait, a child's stop told too (WUNTRACED) */
 CAMLprim value caml_mynos_wait_job(value pid)
 {
@@ -862,6 +874,36 @@ CAMLprim value caml_mynos_cache_share(value pid, value page, value token, value 
 CAMLprim value caml_mynos_cache_copy(value src)
 {
   return caml_alloc_initialized_string(4096, AT(src));
+}
+
+/* data's n bytes from off, in our page src from at on */
+CAMLprim value caml_mynos_cache_blit(value data, value off, value src, value at, value n)
+{
+  memcpy((char *)AT(src) + Long_val(at), String_val(data) + Long_val(off), Long_val(n));
+  return Val_unit;
+}
+
+/* files lent to the pager (fs/1's lend and lent; mynos-lib/src/fileio.c) */
+int __mynos_adopt(const char * service, int fd);
+int __mynos_lent(int fd, int hold, int * writable);
+
+CAMLprim value caml_mynos_cache_adopt(value service, value n, value unused)
+{
+  int fd = __mynos_adopt(String_val(service), Int_val(n));
+  (void)unused;
+  if (fd < 0) caml_failwith("too_many");
+  return Val_int(fd);
+}
+
+CAMLprim value caml_mynos_cache_lent(value fd, value hold)
+{
+  value t;
+  int writable = 0, pid = __mynos_lent(Int_val(fd), Bool_val(hold), &writable);
+  if (pid < 0) caml_failwith("denied");
+  t = caml_alloc_tuple(2);
+  Field(t, 0) = Val_int(pid);
+  Field(t, 1) = Val_bool(writable);
+  return t;
 }
 
 CAMLprim value caml_mynos_cache_seen(value pid, value page, value src)

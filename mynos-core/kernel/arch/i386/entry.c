@@ -106,6 +106,12 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_namespace\n"\
 	 "   cmpl $48, %eax\n"\
 	 "   je .mynos_signals\n"\
+	 "   cmpl $49, %eax\n"\
+	 "   je .mynos_exec\n"\
+	 "   cmpl $50, %eax\n"\
+	 "   je .mynos_group\n"\
+	 "   cmpl $51, %eax\n"\
+	 "   je .mynos_ownFaults\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -263,6 +269,34 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ebx\n"
 	 "   call _mynos_syscall_spawn\n"\
 	 "   addl $20, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_exec:\n"\
+	 "   pushl %edi\n"\
+	 "   pushl %esi\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_exec\n"\
+	 "   addl $20, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 /* it may put all the registers back: a frame of them (idt.h) */\
+	 ".mynos_ownFaults:\n"\
+	 "   movl $0, 4(%esp)\n"  /* (edx's place: the error; both unchanged) */\
+	 "   addl $4, %esp\n"\
+	 "   pushal\n"\
+	 "   movl %esp, %eax\n"\
+	 "   pushl %eax\n"\
+	 "   call i386_faults\n"\
+	 "   addl $4, %esp\n"\
+	 "   popal\n"\
+	 "   addl $4, %esp\n"\
+	 "   iret\n"\
+	 ".mynos_group:\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_group\n"\
+	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_kill:\n"\
 	 "   pushl %ebx\n"\

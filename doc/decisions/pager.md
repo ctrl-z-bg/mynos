@@ -196,6 +196,14 @@ file, whose pages are supplied as any other's.
 Files of tmpfs, mapped shared: `shm_open` one of `/tmp/.shm-NAME`,
 `memfd_create` one without a name.
 
+A memfd's file (`/tmp/.memfd-...`) goes with its last descriptor, however
+its programs ended (mynos-wqxt, 2026-12-23). tmpfs does it, as for a
+`pipe`'s: pagerd has a descriptor while the file is mapped, so it stays till
+then, and pagerd keeps none of its pages after. Nobody tells a service that
+a program was killed: tmpfs looks once a second while there are such files
+(`tmpfile`'s too), pagerd while files are mapped shared, whose last writes
+so reach them within a second as well.
+
 ### F. A system call on a page not there yet
 
 It fails today (5, above). libmynos touches the pages of a buffer that lies
@@ -206,7 +214,7 @@ in a mapping before it hands them to the kernel: `read`, `write`, `send`,
 
 Waiting for the pager inside the kernel; swap for a page a process has
 written in a private mapping after it was shared (it stays in memory);
-coherence between `write` and a mapping.
+coherence between `write` and a mapping (done since: below).
 
 ### What it costs now
 
@@ -249,3 +257,60 @@ pagerd stays as it is, in OCaml's bytecode: a trip to it, some 14 us, brings
   process, where a page not there yet is an ordinary fault.
 - Shared memory without a file is not taken back: it counts in the budget,
   and stays.
+
+## One file, written and mapped (2026-12-23, mynos-pfix)
+
+- **Status:** the owner's go of 2026-12-23; written on branch `sqlite`
+
+### The question
+
+A file mapped shared had its pages in pagerd, and `write` went to the file's
+service: who had it mapped did not see what the others wrote, and a `read`
+did not see what was written in the mapping until `msync`. On Linux one
+cache serves both. SQLite's memory-mapped reads (`PRAGMA mmap_size`) need
+it: with several processes its databases were corrupted.
+
+### The choice
+
+**While processes share a file in their memory, pagerd reads and writes it
+for all**: the pages are there, and one lock orders everything.
+
+1. pagerd tells the file's service that it holds the file (fs/1's `lent`,
+   18, with *hold*), for as long as its descriptor is open.
+2. The service answers a read, a write, a truncation or a question about the
+   version of that file with the error `mapped`. Only to who understands it
+   (open flag 256): a program built before goes on as it did.
+3. libmynos then asks pagerd (pager/1's `read_at`, `write_at`, `cut`). A
+   write goes in the file first and then in the pages that are here; a read
+   takes the pages that are here, the rest from the file.
+4. When nobody shares it any more pagerd says `not_found`, and libmynos goes
+   back to the service.
+
+The other ways, and why not. *The service tells pagerd of each write*: each
+waits for the other, and a page written back by the clock in between puts
+old bytes over the new. *pagerd asks the version now and then*: a window in
+which the data are wrong.
+
+A file that is not mapped pays nothing: no request more, no byte.
+
+### With whose rights
+
+pagerd opened the file to map by its path, with its own rights. A program
+now **lends** it the file it has open (fs/1's `lend`, 17): a descriptor of
+pagerd's, which may do what the program's may. pagerd asks the service who
+lent it, so that nobody uses a number lent by another. So a file open only
+to read cannot be mapped to write (`EACCES`, as POSIX has it), and inside a
+fence the file mapped is the one the program sees (its `/tmp` is not the
+system's). The requests with a path stay for programs built before, held to
+the caller's namespace (mynos-ih0t).
+
+### What it does not do
+
+- A native program built before this has the old libmynos in it: its writes
+  are seen when the file is next mapped, not at once.
+- A program that speaks fs/1 to the service by itself, without flag 256.
+- Files whose service does not tell versions (sshfs): as before.
+- `MAP_PRIVATE`: POSIX does not say whether another's write is seen.
+- A read or a write of a shared position (after a fork) by two processes at
+  once, on a mapped file: position and bytes are two steps there.
+

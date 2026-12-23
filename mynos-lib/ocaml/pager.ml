@@ -11,6 +11,8 @@ type stats = {
   swapped_out : int; swapped_in : int; written : int;
 }
 
+type lent = string * int
+
 type _ request =
   | Map : string * int * int * mode -> (int * int) request
   | Unmap : int -> unit request
@@ -21,6 +23,11 @@ type _ request =
   | Shared_memory : int -> int request
   | Forked : unit request
   | Map_at : (string * int * int) * (mode * bool * int) -> int request
+  | Map_lent : (lent * string) * (int * int) * (mode * bool * int) -> int request
+  | Read_at : lent * int * int -> string request
+  | Write_at : lent * int * string -> int request
+  | Cut : lent * int -> unit request
+  | Give_back : lent -> unit request
 
 let mode_wire =
   Wire.conv (function Read_only -> 0 | Shared -> 1 | Private -> 2)
@@ -40,6 +47,13 @@ let stats_wire =
 let map_at_args =
   Wire.(pair (triple (field "path" string) (field "offset" int) (field "length" int))
           (triple (field "mode" mode_wire) (field "exec" bool) (field "page" int)))
+let lent = Wire.(field "lent" (pair (field "service" string) (field "fd" int)))
+let map_lent_args =
+  Wire.(triple (pair lent (field "path" string)) (pair (field "offset" int) (field "length" int))
+          (triple (field "mode" mode_wire) (field "exec" bool) (field "page" int)))
+let read_at_args = Wire.(triple lent (field "offset" int) (field "max" int))
+let write_at_args = Wire.(triple lent (field "offset" int) (field "data" string))
+let cut_args = Wire.(pair lent (field "size" int))
 let map_reply = Wire.(pair (field "page" int) (field "length" int))
 
 module Protocol = struct
@@ -77,7 +91,20 @@ module Protocol = struct
         "As map, but length bytes whatever the file has (a page past its end ends the \
          program that touches it), executable or not, from this page of the caller's \
          memory on, which must be free (0: anywhere): the first page's number."
-        map_at_args Wire.(field "page" int) ]
+        map_at_args Wire.(field "page" int);
+      request 9 "map_lent"
+        "As map_at, of a file the caller has open and has lent (fs/1's lend: the service \
+         and the descriptor): with its rights, not ours. The path is for messages only."
+        map_lent_args Wire.(field "page" int);
+      request ~safe:true 10 "read_at"
+        "Up to max bytes (16384 at most) of a lent file that is mapped, as the processes \
+         that share it in their memory have it now. not_found: nobody maps it any more, \
+         ask its service." read_at_args Wire.string;
+      request 11 "write_at"
+        "Write data in a lent file that is mapped, and in its mapped pages (offset -1: at \
+         its end): where the data ends." write_at_args Wire.(field "end" int);
+      request 12 "cut" "Make a lent file that is mapped this long." cut_args Wire.unit;
+      request 13 "give_back" "A lent descriptor closed." lent Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -93,6 +120,11 @@ module Protocol = struct
     | Shared_memory n -> Wire.write w Wire.int 6; Wire.write w Wire.int n
     | Forked -> Wire.write w Wire.int 7
     | Map_at (f, h) -> Wire.write w Wire.int 8; Wire.write w map_at_args (f, h)
+    | Map_lent (f, p, h) -> Wire.write w Wire.int 9; Wire.write w map_lent_args (f, p, h)
+    | Read_at (l, o, n) -> Wire.write w Wire.int 10; Wire.write w read_at_args (l, o, n)
+    | Write_at (l, o, d) -> Wire.write w Wire.int 11; Wire.write w write_at_args (l, o, d)
+    | Cut (l, n) -> Wire.write w Wire.int 12; Wire.write w cut_args (l, n)
+    | Give_back l -> Wire.write w Wire.int 13; Wire.write w lent l
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let p = Wire.read r Wire.string in let o = Wire.read r Wire.int in
@@ -105,6 +137,11 @@ module Protocol = struct
     | 6 -> Request (Shared_memory (Wire.read r Wire.int))
     | 7 -> Request Forked
     | 8 -> let f, h = Wire.read r map_at_args in Request (Map_at (f, h))
+    | 9 -> let f, p, h = Wire.read r map_lent_args in Request (Map_lent (f, p, h))
+    | 10 -> let l, o, n = Wire.read r read_at_args in Request (Read_at (l, o, n))
+    | 11 -> let l, o, d = Wire.read r write_at_args in Request (Write_at (l, o, d))
+    | 12 -> let l, n = Wire.read r cut_args in Request (Cut (l, n))
+    | 13 -> Request (Give_back (Wire.read r lent))
     | n -> raise (Wire.Error (Printf.sprintf "pager: unknown request %d" n))
   let reply : type a. a request -> a Wire.t = function
     | Map _ -> map_reply
@@ -116,6 +153,11 @@ module Protocol = struct
     | Shared_memory _ -> Wire.int
     | Forked -> Wire.unit
     | Map_at _ -> Wire.(field "page" int)
+    | Map_lent _ -> Wire.(field "page" int)
+    | Read_at _ -> Wire.string
+    | Write_at _ -> Wire.(field "end" int)
+    | Cut _ -> Wire.unit
+    | Give_back _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

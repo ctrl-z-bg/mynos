@@ -69,14 +69,25 @@ let init_pid =
   | Some p -> p.parent
   | None -> -1
 
-(* a caller: its name, its parent's pid and name *)
+(* the times a process has become another program (execve) *)
+external execs : int -> int = "caml_mynos_execs"
+
+(* a caller: its name, its parent's pid and name. A program that became this
+   one (execve) chose its name itself and kept its parent: it is not one its
+   parent started, and none it starts is a known program's child; so neither
+   has a parent here, and only the rules that name none are for them. Asked
+   after the names: one that changes meanwhile is found out *)
 let who pid =
   let ps = Mynos.processes () in
   let find p = List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps in
   match find pid with
   | None -> ("", -1, "")
+  | Some me when execs pid <> 0 -> (me.name, -2, "")
   | Some me ->
-    (me.name, me.parent, match find me.parent with Some p -> p.name | None -> "")
+    (match find me.parent with
+     | Some p when execs p.p_pid <> 0 -> (me.name, -2, "")
+     | Some p -> (me.name, me.parent, p.name)
+     | None -> (me.name, me.parent, ""))
 
 let allowed_by rule (name, ppid, pname) =
   match String.index_opt rule '@' with
@@ -165,7 +176,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Space -> Fs.call c Fs.Space
     | Fs.Truncate (fd, n) -> owned caller fd; Fs.call c (Fs.Truncate (fd, n))
     | Fs.Ready fd -> owned caller fd; Fs.call c (Fs.Ready fd)
-    | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> Fs.fail Fs.invalid }
+    | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+    | Fs.Lend _ | Fs.Lent _ -> Fs.fail Fs.invalid }
 
 let () =
   log "service fs/1 as secrets: /etc/secrets";

@@ -1,0 +1,5 @@
+# needs: speedtest1
+/sq/speedtest1 --size 10 --verify /tmp/s1.db
+/sq/speedtest1 --size 10 --journal wal --verify /tmp/s2.db
+/sq/speedtest1 --size 5 --journal delete /home/user/s3.db
+/sq/speedtest1 --size 5 --journal wal /home/user/s4.db

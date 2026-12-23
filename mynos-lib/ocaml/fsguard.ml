@@ -9,17 +9,18 @@ let clean = Mount.clean
 
 let ask_view pid service = Mount.call (Mount.View (pid, service))
 
-(* namespace -> (generation, confined, its folders) *)
-let cache : (int, int * bool * (string * bool * bool) list) Hashtbl.t = Hashtbl.create 8
+(* namespace, service -> (generation, confined, its folders there). (The
+   service too: pagerd asks for the files of all) *)
+let cache : (int * string, int * bool * (string * bool * bool) list) Hashtbl.t = Hashtbl.create 8
 let lock = Mutex.create ()
 
 let seen pid service ns =
   let gen = generation ns in
-  match Mutex.protect lock (fun () -> Hashtbl.find_opt cache ns) with
+  match Mutex.protect lock (fun () -> Hashtbl.find_opt cache (ns, service)) with
   | Some (g, c, l) when g = gen -> (c, l)
   | _ ->
     let c, l = try ask_view pid service with _ -> (true, []) in
-    Mutex.protect lock (fun () -> Hashtbl.replace cache ns (gen, c, l));
+    Mutex.protect lock (fun () -> Hashtbl.replace cache (ns, service) (gen, c, l));
     (c, l)
 
 let inside root name = root = "" || name = root || String.starts_with ~prefix:(root ^ "/") name
@@ -68,3 +69,19 @@ let heir ~caller ~owner pid =
   let who = if pid = 0 then caller else pid in
   if (pid <> 0 && owner <> caller) || not (child_of who owner) then Fs.fail Fs.denied;
   who
+
+let the_pager = ref (-1)
+let lives pid = match Mynos.process_info pid with
+  | Some { Mynos.alive; _ } -> alive | None -> false | exception Mynos.Error _ -> false
+
+let pager () =
+  if !the_pager < 0 || not (lives !the_pager) then
+    the_pager := (match List.find_opt (fun (n, _, _) -> n = "pager") (Mynos.registered ()) with
+        | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1);
+  !the_pager
+
+type held = { mutable times : int; mutable by : int }
+let not_held () = { times = 0; by = -1 }
+let hold h pid = if h.by <> pid then (h.by <- pid; h.times <- 0); h.times <- h.times + 1
+let let_go h pid = if h.by = pid && h.times > 0 then h.times <- h.times - 1
+let held h = h.times > 0 && (lives h.by || (h.times <- 0; false))

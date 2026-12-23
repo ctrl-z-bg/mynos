@@ -171,32 +171,102 @@ let forget_maps r pid =
     done
 
 (* a region one of its owners less; with the last, its pages out of the
-   clock, its swap slots free *)
+   clock, its swap slots free (this one's out of the clock at once: another
+   region may be at the same pages of it next) *)
 let leave_region r pid =
   forget_maps r pid;
   r.owners <- List.filter (( <> ) pid) r.owners;
   (match r.kind with
    | Kept { o; mode = Pager.Shared; _ } -> (try Cache.sync o with _ -> ())
    | _ -> ());
-  if r.owners = [] then begin
+  let last = r.owners = [] in
+  let keep = Queue.create () in
+  Queue.iter (fun ((p, _, t) as e) ->
+      if t < r.token || t >= r.token + r.pages || not (last || p = pid) then Queue.add e keep) ring;
+  Queue.clear ring;
+  Queue.transfer keep ring;
+  if last then begin
     regions := List.filter (fun x -> x != r) !regions;
     (match r.kind with Kept { o; _ } -> Cache.leave o | Own -> ());
-    let keep = Queue.create () in
-    Queue.iter (fun ((_, _, t) as e) -> if t < r.token || t >= r.token + r.pages then Queue.add e keep) ring;
-    Queue.clear ring;
-    Queue.transfer keep ring;
     for t = r.token to r.token + r.pages - 1 do forget_swap t done;
     give_back r.token r.pages
   end
 
-(* the regions of processes that have ended *)
+(* the times a process has become another program (execve); < 0: no more *)
+external times : int -> int = "caml_mynos_execs"
+
+(* the regions' owners, each with that number when its first was made *)
+let programs : (int, int) Hashtbl.t = Hashtbl.create 16
+let owner pid = if not (Hashtbl.mem programs pid) then Hashtbl.replace programs pid (times pid)
+
+(* ---- files lent (fs/1's lend): what a program has open, given to us to
+   map, and to read and write while processes share it in their memory ---- *)
+
+type loan = { fd : Unix.file_descr; borrower_of : int; may_write : bool; mutable obj : Cache.obj option }
+
+let loans : (Pager.lent, loan) Hashtbl.t = Hashtbl.create 16
+
+(* ours by the service's word, and lent by this caller: a number another
+   program was given is not this one's *)
+let adopt (caller : Ipc.caller) (service, n) =
+  let fd = Cache.adopt service n true in
+  match Cache.lent fd false with
+  | who, may_write when who = caller.pid -> fd, may_write
+  | _ -> Unix.close fd; Fs.fail Fs.denied
+  | exception e -> (try Unix.close fd with _ -> ()); raise e
+
+let forget_loan l =
+  match Hashtbl.find_opt loans l with
+  | Some loan -> Hashtbl.remove loans l; (try Unix.close loan.fd with _ -> ())
+  | None -> ()
+
+let loan (caller : Ipc.caller) l =
+  match Hashtbl.find_opt loans l with
+  | Some loan when loan.borrower_of = caller.pid -> loan
+  | Some _ -> Fs.fail Fs.denied
+  | None ->
+    let fd, may_write = adopt caller l in
+    let loan = { fd; borrower_of = caller.pid; may_write; obj = None } in
+    Hashtbl.replace loans l loan;
+    owner caller.pid;
+    loan
+
+(* the mapped file a loan is of; not_found: nobody shares it any more *)
+let mapped loan =
+  match loan.obj with
+  | Some o when o.Cache.held && o.users > 0 -> o
+  | _ ->
+    loan.obj <- Cache.live (Cache.key_of loan.fd);
+    match loan.obj with Some o -> o | None -> Fs.fail Fs.not_found
+
+let on_loan caller l f = Mutex.protect lock (fun () -> let loan = loan caller l in f loan (mapped loan))
+
+(* the regions of processes that have ended, or whose program has: another
+   has the pid now (doc/decisions/exec.md), and none of them. Before any new
+   region: a program's old ones are gone before it has one of its own *)
 let forget_dead () =
-  let alive = List.map (fun p -> p.Mynos.p_pid) (Mynos.processes ()) in
-  List.iter (fun r ->
-      List.iter (fun pid -> if not (List.mem pid alive) then leave_region r pid) r.owners) !regions
+  let gone = Hashtbl.fold (fun pid n l -> if n >= 0 && times pid = n then l else pid :: l) programs [] in
+  List.iter (fun pid ->
+      List.iter (fun r -> if List.mem pid r.owners then leave_region r pid) !regions;
+      List.iter forget_loan (Hashtbl.fold (fun l x acc -> if x.borrower_of = pid then l :: acc else acc) loans []);
+      Hashtbl.remove programs pid) gone
+
+(* a killed program's files, mapped shared: what it wrote goes to them, and
+   they are closed, within a second, not when somebody next maps something
+   (a memfd's memory goes only then) *)
+let look_for_dead () =
+  let shared r = match r.kind with
+    | Kept { o = { Cache.source = Cache.File _; _ }; mode = Pager.Shared; _ } -> true
+    | _ -> false in
+  while true do
+    Mynos.sleep 1.;
+    if List.exists shared !regions then
+      Mutex.protect lock (fun () -> try forget_dead () with _ -> ())
+  done
 
 let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
   forget_dead ();
+  owner caller.pid;
   match take pages with
   | None -> failwith "too many pages mapped"
   | Some token ->
@@ -208,10 +278,22 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
 
 (* ---- the service ---- *)
 
+(* the file is opened here, by us: what its service checks is our right to
+   it, not the caller's. A confined program (an agent's task) had any file of
+   the system's so, to read and to write (mynos-ih0t). What it asks for is
+   held to what its namespace shows, as if it had opened it itself; mountd
+   not answering, refused *)
+let permit (caller : Ipc.caller) path mode =
+  if Fsguard.confined caller.pid ~service:"" then begin
+    let service, name, _ = Mount.call (Mount.Resolve path) in
+    Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))
+  end
+
 let map caller path offset length mode =
+  permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
         with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
       let size = Cache.size o in
       let length = if length <= 0 then size - offset else min length (size - offset) in
@@ -221,11 +303,24 @@ let map caller path offset length mode =
       | exception e -> Cache.leave o; raise e)
 
 let map_at caller (path, offset, length) (mode, exec, at) =
+  permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
         with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      match new_region ~exec ~at caller ((length + 4095) / 4096)
+              (Kept { o; first = offset / 4096; mode }) with
+      | page -> page
+      | exception e -> Cache.leave o; raise e)
+
+let map_lent caller (l, path) (offset, length) (mode, exec, at) =
+  if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
+  if length <= 0 || at < 0 then failwith "nothing to map there";
+  Mutex.protect lock (fun () ->
+      let fd, may_write = adopt caller l in
+      if mode = Pager.Shared && not may_write then (Unix.close fd; Fs.fail Fs.denied);
+      let o = Cache.of_fd path fd ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private) in
       match new_region ~exec ~at caller ((length + 4095) / 4096)
               (Kept { o; first = offset / 4096; mode }) with
       | page -> page
@@ -242,6 +337,8 @@ let forked (caller : Ipc.caller) =
   | None -> ()
   | Some { Mynos.parent; _ } ->
     Mutex.protect lock (fun () ->
+        forget_dead ();
+        owner caller.pid;
         List.iter (fun r ->
             if List.mem parent r.owners && not (List.mem caller.pid r.owners) then begin
               r.owners <- caller.pid :: r.owners;
@@ -325,6 +422,7 @@ let serve_pages sem =
 let () =
   let sem = Pager.register () in
   ignore (Thread.create serve_pages sem);
+  ignore (Thread.create look_for_dead ());
   Pager.serve "pager"
     { Pager.handle = fun (type a) caller (r : a Pager.request) : a ->
           match r with
@@ -335,6 +433,22 @@ let () =
           | Pager.Shared_memory pages -> shared_memory caller pages
           | Pager.Forked -> forked caller
           | Pager.Map_at (f, how) -> map_at caller f how
+          | Pager.Map_lent (f, part, how) -> map_lent caller f part how
+          | Pager.Read_at (l, pos, most) ->
+            if pos < 0 || most < 0 then Fs.fail Fs.invalid;
+            on_loan caller l (fun loan o -> Cache.read_at o loan.fd pos (min most Fs.io_max))
+          | Pager.Write_at (l, pos, data) ->
+            on_loan caller l (fun loan o ->
+                if not loan.may_write then Fs.fail Fs.denied;
+                Cache.write_at o loan.fd pos data)
+          | Pager.Cut (l, size) ->
+            on_loan caller l (fun loan o ->
+                if not loan.may_write then Fs.fail Fs.denied;
+                Cache.cut o loan.fd size)
+          | Pager.Give_back l ->
+            Mutex.protect lock (fun () -> match Hashtbl.find_opt loans l with
+                | Some loan when loan.borrower_of = caller.pid -> forget_loan l
+                | _ -> ())
           | Pager.Sync page -> Mutex.protect lock (fun () -> sync_region (find_region caller page))
           | Pager.Unmap page -> unmap caller page
           | Pager.Budget n -> Mutex.protect lock (fun () -> budget := max 4 n; make_room ())

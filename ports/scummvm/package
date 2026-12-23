@@ -5,6 +5,9 @@
 # datadir: try.sh's place)
 NAME=scummvm
 VERSION=2026.4.0
+# (revision 1: a small mode enlarged by the display, a layer, where MyNOS
+# has them, by SDL's driver elsewhere; the zoom kept at a change of mode)
+REVISION=1
 DESCRIPTION='ScummVM 2026.4.0: the adventure games of LucasArts, Revolution, Sierra... with the game files you have (Beneath a Steel Sky, Flight of the Amazon Queen, Lure of the Temptress are free); type scummvm'
 CATEGORY=emulators
 LICENSE=GPL-3.0-or-later

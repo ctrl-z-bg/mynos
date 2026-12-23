@@ -254,7 +254,7 @@ diff -ru a/ui/qemu-pixman.c b/ui/qemu-pixman.c
  {
 -#ifdef WIN32
 +#ifdef CONFIG_MYNOS
-+    /* (shared with nobody; a memfd's file outlives us in /tmp) */
++    /* (shared with nobody: a memfd would take its room twice, through pagerd) */
 +    *handle = SHAREABLE_NONE;
 +    return qemu_memalign(qemu_real_host_page_size(), size);
 +#elif defined(WIN32)

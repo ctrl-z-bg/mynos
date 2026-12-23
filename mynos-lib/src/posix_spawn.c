@@ -11,8 +11,8 @@
 */
 
 /*
- * posix_spawn, posix_spawnp, popen, pclose, system: musl's need execve,
- * which MyNOS has not. A program is started by mynos_spawn, and given its
+ * posix_spawn, posix_spawnp, popen, pclose, system: musl's fork (vfork)
+ * and execve; nothing is copied here. A program is started by mynos_spawn, and given its
  * descriptors one by one (fileio.c's __mynos_share_fd): 0, 1 and 2 as they
  * are here, and those the file actions name. No other goes to it: every
  * descriptor is as if O_CLOEXEC.
@@ -40,6 +40,18 @@
 #include "fdhooks.h"
 
 extern char ** environ;
+
+int __mynos_console_for(char * const envp[], const char * tty, char * s, int size)
+{
+  static const char var[] = "MYNOS_CONSOLE=";
+  int i;
+  if (!tty && __mynos_tty[0]) tty = __mynos_tty;
+  if (tty) { snprintf(s, size, "%s%s", var, tty); return 1; }
+  s[0] = 0;
+  for (i = 0; envp[i]; i++) if (!strncmp(envp[i], var, sizeof var - 1)) return 0;
+  if ((tty = getenv("MYNOS_CONSOLE")) && *tty) snprintf(s, size, "%s%s", var, tty);
+  return 0;
+}
 const char * mynos_cwd(void);
 
 /* musl 1.2.5's file actions (src/process/fdop.h, MIT licence): a list, the
@@ -58,7 +70,7 @@ enum { FDOP_CLOSE = 1, FDOP_DUP2, FDOP_OPEN, FDOP_CHDIR, FDOP_FCHDIR };
 struct given {
   int fd;                               /* the child's number */
   int from;                             /* ours; -1: closed */
-  int opened;                           /* any number's, by an action: ours to close */
+  int opened;                           /* any number's, by an action, + 1: ours to close */
   char what[96], path[256];
 };
 
@@ -109,7 +121,7 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
       /* (closed at the end: another number may have it too) */
       for (s = g; s < g + GIVEN && s->opened; s++) ;
       if (s == g + GIVEN) { close(i); return EMFILE; }
-      s->opened = i;
+      s->opened = i + 1;
       break;
     case FDOP_CHDIR:
       in_dir(dir, op->path, path, sizeof path);
@@ -124,7 +136,7 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
 }
 
 /* how to run path: the program for mynos_spawn, and argv; 0 or errno */
-static int command(char * path, int size, char ** argv, int depth)
+int __mynos_command(char * path, int size, char ** argv, int depth)
 {
   char line[256], * p, * arg;
   int fd, n, k, i;
@@ -160,7 +172,7 @@ static int command(char * path, int size, char ** argv, int depth)
   /* (an interpreter of another system's path: ours of that name) */
   if (access(p, F_OK) < 0 && strcmp(p, "/bin/sh") && strrchr(p, '/')) p = strrchr(p, '/') + 1;
   snprintf(path, size, "%s", p);
-  return command(path, size, argv, depth + 1);
+  return __mynos_command(path, size, argv, depth + 1);
 }
 
 static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_t * fa,
@@ -169,27 +181,33 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   static const char * const vars[3] = { "MYNOS_STDIN", "MYNOS_STDOUT", "MYNOS_STDERR" };
   struct given * g = calloc(GIVEN, sizeof *g);
   char ** av = NULL, ** ev = NULL, * std[3] = { 0 }, * fds = NULL, * dir = malloc(PATH_MAX);
-  char prog[512];
-  int n = 3, i, k, e = 0, pid = -1, argc = 0, envc = 0;
+  char prog[512], console[96];
+  const char * tty = NULL;
+  int n = 3, i, k, e = 0, pid = -1, argc = 0, envc = 0, own;
   if (!envp) envp = environ;
   while (argv && argv[argc]) argc++;
   while (envp[envc]) envc++;
   av = calloc(argc + 1 + 3 * ARGS, sizeof *av);
-  ev = calloc(envc + 5, sizeof *ev);
+  ev = calloc(envc + 6, sizeof *ev);
   fds = malloc(GIVEN * 112 + 16);
   if (!g || !av || !ev || !dir || !fds) { e = ENOMEM; goto out; }
-  for (i = 0; i < 3; i++) g[i].fd = g[i].from = i;
+  for (i = 0; i < 3; i++) { g[i].fd = i; g[i].from = fcntl(i, F_GETFL) < 0 ? -1 : i; }
   strcpy(dir, mynos_cwd());
   if ((e = act(fa, g, &n, dir))) goto out;
   if (strchr(path, '/')) in_dir(dir, path, prog, sizeof prog);
   else snprintf(prog, sizeof prog, "%s", path);
   for (i = 0; i < argc; i++) av[i] = argv[i];
-  if ((e = command(prog, sizeof prog, av, 0))) goto out;
+  if ((e = __mynos_command(prog, sizeof prog, av, 0))) goto out;
 
   /* the descriptors */
   k = sprintf(fds, "MYNOS_FDS=");
   for (i = 0; i < n; i++) {
     int r = 1;
+    const char * pts = g[i].from >= 0 ? __mynos_pts_name(__mynos_dup_of(g[i].from)) : NULL;
+    if (pts) {                          /* (its console, on 0, 1 or 2) */
+      if (g[i].fd <= 2) tty = pts;
+      continue;
+    }
     if (g[i].from >= 0) r = __mynos_share_fd(g[i].from, g[i].what, sizeof g[i].what, g[i].path, sizeof g[i].path);
     if (r < 0) { e = EBADF; goto out; }
     if (g[i].from < 0) strcpy(g[i].path, "/tmp/.null");
@@ -197,22 +215,28 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
     if (g[i].fd <= 2 && g[i].path[0] &&
         asprintf(&std[g[i].fd], "%s=%s%s", vars[g[i].fd], g[i].fd ? ">>" : "", g[i].path) < 0) std[g[i].fd] = NULL;
   }
+  own = __mynos_console_for(envp, tty, console, sizeof console);
   for (i = k = 0; i < envc; i++) {
     int j;
     for (j = 0; j < 3 && (strncmp(envp[i], vars[j], strlen(vars[j])) || envp[i][strlen(vars[j])] != '='); j++) ;
-    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10)) ev[k++] = envp[i];
+    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10) && !(own && !strncmp(envp[i], "MYNOS_CONSOLE=", 14)))
+      ev[k++] = envp[i];
   }
+  if (console[0]) ev[k++] = console;
   for (i = 0; i < 3; i++) if (std[i]) ev[k++] = std[i];
   if (strcmp(fds, "MYNOS_FDS=")) ev[k++] = fds;
 
   pid = __mynos_spawn_in(prog, av, ev, dir);
   if (pid < 0) e = pid == MYNOS_ERR_INVALID ? ENOENT : pid == MYNOS_ERR_DENY ? EACCES : EAGAIN;
-  else if (res) *res = pid;
+  else {
+    if (tty && __mynos_pts_child) __mynos_pts_child(tty, pid);
+    if (res) *res = pid;
+  }
 out:
   if (g)
     for (i = 0; i < GIVEN; i++) {
       if (g[i].what[0]) __mynos_give_fd(g[i].what, pid < 0 ? -1 : pid);
-      if (g[i].opened) close(g[i].opened);
+      if (g[i].opened) close(g[i].opened - 1);
     }
   for (i = 0; i < 3; i++) free(std[i]);
   /* (av's few strings of an interpreter's line stay) */
@@ -220,12 +244,24 @@ out:
   return e;
 }
 
+/* the child's group, given once it is there: what it starts before that, in
+   its first moments, has ours (a shell that starts jobs says it itself too) */
+static void in_group(pid_t pid, const posix_spawnattr_t * attr)
+{
+  if (!attr) return;
+  if (attr->__flags & POSIX_SPAWN_SETPGROUP)
+    mynos_group(MYNOS_GROUP_SET, pid, attr->__pgrp);
+}
+
 int posix_spawn(pid_t * restrict res, const char * restrict path,
                 const posix_spawn_file_actions_t * fa, const posix_spawnattr_t * restrict attr,
                 char * const argv[restrict], char * const envp[restrict])
 {
-  (void)attr;
-  return spawn(res, path, fa, argv, envp);
+  pid_t pid;
+  int e = spawn(&pid, path, fa, argv, envp);
+  if (!e) in_group(pid, attr);
+  if (!e && res) *res = pid;
+  return e;
 }
 
 int posix_spawnp(pid_t * restrict res, const char * restrict file,

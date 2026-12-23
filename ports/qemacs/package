@@ -4,7 +4,7 @@
 NAME=qemacs
 VERSION=6.5.2
 REVISION=8
-DESCRIPTION="QEmacs, Quick Emacs, in the Terminal window: Emacs's keys, buffers and windows, M-x, macros, search and replace, a directory browser; syntax highlighting for some 55 languages (OCaml, C, Python, sh, Makefiles...) and Zeta; type qe FILE"
+DESCRIPTION="QEmacs, Quick Emacs, in the Terminal window: Emacs's keys, buffers and windows, M-x, macros, search and replace, a directory browser; M-! and M-x compile run commands, M-x shell gives the shell in a buffer; syntax highlighting for some 55 languages (OCaml, C, Python, sh, Makefiles...) and Zeta; type qe FILE"
 CATEGORY=productivity
 LICENSE=MIT
 ARCHS='i386 x86_64 aarch64'

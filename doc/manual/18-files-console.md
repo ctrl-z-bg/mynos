@@ -246,6 +246,7 @@ graphical session. It serves console/1 (`mynos-lib/ocaml/console.mli`,
 | 4 | `Foreground pid` | `unit` |
 | 5 | `Size` | `(cols, rows)`: a terminal window's own |
 | 6 | `Ready` | a `Read` would answer at once (`poll`) |
+| 7 | `Front` | who is in front: a pid, -N for group N, 0 nobody |
 
 **Line mode** (`canon`, the default) edits the line in the service:
 Left and Right, Home and End, Backspace and Delete, Ctrl-D for the end of
@@ -385,6 +386,13 @@ the cursor and the alternate screen after a program that was killed.
 > program can make, and a handler is a thread of the program's. Who may be
 > interrupted, and by whom, is decided in a few lines of a service.
 
+A Unix shell names a process group instead (`setpgid`, then `tcsetpgrp`,
+which sends `Foreground (-group)`). The group stays in front until another
+is named: Ctrl-C, Ctrl-Z and Ctrl-\ send its programs `SIGINT`, `SIGTSTP`
+and `SIGQUIT`, and the shell, whose `waitpid` returns, takes the terminal
+back. A program behind it that reads is stopped (`SIGTTIN`), and its read
+goes on when its group is in front. `Front` (`tcgetpgrp`) says who is.
+
 ## 18.8 A terminal window is a console
 
 A terminal window of the graphical session (`gui/terminal.ml`) is a
@@ -394,6 +402,12 @@ that program's reads, modes and foreground to that service instead of
 `console`, and its output on descriptors 1 and 2 as `Write` requests.
 Children inherit the variable, so everything started from that shell
 reads and writes the window. A program needs to do nothing for this.
+
+A C program does it with POSIX's functions: `openpty`, `forkpty`, or
+`posix_openpt` and `ptsname` (`doc/decisions/pty.md`). libmynos then serves
+the console, `ptsN`, in a thread of the program, and any program opens it as
+`/dev/pts/N`. What the terminal's programs write is read from the master;
+once they have all ended, the read fails with `EIO`.
 
 Any program can be a console in the same way, for a child of its own: a
 test harness, a window, a log. It serves console/1 under a name, keeps
@@ -427,7 +441,8 @@ let serve port lines =
          | Console.Keymap _ -> ok r Console.layout_us
          | Console.Foreground _ -> ok r ()
          | Console.Size -> ok r (80, 25)
-         | Console.Ready -> ok r true)                  (* the end, at once *)
+         | Console.Ready -> ok r true                   (* the end, at once *)
+         | Console.Front -> ok r 0)
   done
 
 let () =

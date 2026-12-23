@@ -59,6 +59,32 @@ static double start_cost(const char * path)
   return t[7];
 }
 
+/* execve, n times over: a dynamic program and a static one in turn, each
+   with a file mapped, its pages read and written; 33 at the end */
+static int again(int n, const char * me)
+{
+  const char * next = n & 1 ? "/plain" : "/dyn/dyn";
+  char left[12], pid[12], * argv[] = { (char *)next, "again", left, pid, NULL };
+  int fd = open("/lib/libc.mynos.2.so", O_RDONLY), i;
+  char * m = mmap(NULL, 64 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0), b[4];
+  if (me && atoi(me) != getpid()) return 35;
+  if (m == MAP_FAILED) return 36;
+  for (i = 0; i < 64; i++) {
+    if (pread(fd, b, 4, i * 4096L) != 4 || memcmp(m + i * 4096, b, 4)) return 37;
+    if (i & 1) m[i * 4096] ^= 0x55;
+  }
+  for (i = 1; i < 64; i += 2)
+    if (pread(fd, b, 1, i * 4096L) != 1 || m[i * 4096] != (b[0] ^ 0x55)) return 38;
+  close(fd);
+  if (n == 0) return 33;
+  sprintf(left, "%d", n - 1);
+  sprintf(pid, "%d", getpid());
+  execv(next, argv);
+  printf("dyn: (%d left: %s: %s)\n", n, next, strerror(errno));
+  fflush(stdout);
+  return 39;
+}
+
 #ifndef PLAIN
 extern int greet_ready;
 
@@ -95,6 +121,7 @@ int main(int argc, char ** argv)
   int fd, st, p[2], pid;
   if (argc > 1 && !strcmp(argv[1], "quit")) return 3;
   if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
+  if (argc > 3 && !strcmp(argv[1], "again")) return again(atoi(argv[2]), argv[3]);
 
   check("it runs, by its own name", argc == 1 && strstr(argv[0], "dyn") != NULL);
   check("a library's constructor ran", greet_ready == 1);
@@ -164,6 +191,10 @@ int main(int argc, char ** argv)
     t0 = now(); for (i = 0; i < 64; i += 4) m[i * 4096] = 1; t1 = now();
     printf("dyn: 16 pages written %.2f ms\n", t1 - t0);
     munmap(m, 64 * 4096); close(fd);
+    if ((i = fork()) == 0) _exit(again(40, NULL));
+    waitpid(i, &st, 0);
+    check("execve: static and dynamic in turn, 40 times", WIFEXITED(st) && WEXITSTATUS(st) == 33);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 33) printf("dyn: (its status: %x)\n", st);
     double plain = start_cost("/plain"), dyn = start_cost(argv[0]);
     printf("dyn: a start, with its end: static %.2f ms, dynamic %.2f ms\n", plain, dyn);
     check("started 15 times", plain > 0 && dyn > 0);
@@ -172,5 +203,6 @@ int main(int argc, char ** argv)
   return failed != 0;
 }
 #else
-int main(int argc, char ** argv) { (void)start_cost; (void)check; return argc > 1 && !strcmp(argv[1], "quit") ? 3 : child(argc, argv); }
+int main(int argc, char ** argv) { (void)start_cost; (void)check; return argc > 1 && !strcmp(argv[1], "quit") ? 3 :
+    argc > 3 && !strcmp(argv[1], "again") ? again(atoi(argv[2]), argv[3]) : child(argc, argv); }
 #endif

@@ -6,8 +6,9 @@ NAME=qemu
 VERSION=11.2.0
 # (revision 2: locks and shorter images where MyNOS's file services have
 # them, next since 2026-12-22; on an older one as revision 1, but an image
-# made over a longer file is refused: remove the file first)
-REVISION=2
+# made over a longer file is refused: remove the file first; revision 3:
+# -serial pty and its kin, a libmynos of 2026-12-23)
+REVISION=3
 DESCRIPTION='QEMU 11.2.0, a whole PC (32 or 64 bits) in a window: boots the disks and CDs of other systems, with VGA, sound and microphone, network, and real USB devices lent to it (a newer MyNOS); all emulated, so slower than the real machine; type qemu-system-x86_64 -cdrom FILE'
 CATEGORY=emulators
 LICENSE=GPL-2.0-only

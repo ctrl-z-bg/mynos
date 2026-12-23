@@ -37,7 +37,7 @@ MSGS = [
     ('M_KNOWLEDGE', [['KNOWLEDGE IS POWER']]),
     # now and then, exploring, nothing else said
     ('M_ROAM', [['EVERY TURN TAKES ME FURTHER FROM THE SUN.'],
-                ['THE SILENCE IS UNNATURAL...'],
+                ['WHO BUILT ALL THIS?'],                          # (the owner's, 2026-12-23: not the silence, read as a sign of him; packed as many bytes as it: nothing in bank 1 moved)
                 ['WHAT HORRORS LIE AHEAD?'],
                 ['EVEN THE GODS SEEM FAR AWAY.'],
                 ['I MUST NOT LOSE MY WAY.'],

@@ -86,6 +86,11 @@
                           while the service runs (one started again counts
                           anew). A service that does not answer it: its
                           files are not to be kept once closed            */
+#define FS_LEND     17 /* (fd:I) -> I: another descriptor of the open file,
+                          the pager's, to map it or read and write it for us */
+#define FS_LENT     18 /* the pager's: (fd:I,hold:B) -> (pid:I,writable:B):
+                          who lent it; hold: the file is mapped (FS_MAPPED)
+                          while it is open. tmpfs, fatfs */
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1
@@ -106,6 +111,8 @@
 #define FS_O_EXCL   16   /* with FS_O_CREAT: fail (exists) if it is there */
 #define FS_O_PIPE   32   /* tmpfs: the caller knows pipes (below) */
 #define FS_O_MKPIPE 64   /* tmpfs, with FS_O_CREAT: make a pipe, not a file */
+#define FS_O_LOOK  128   /* the library's, for a moment: its close leaves the process's locks */
+#define FS_O_MAPPED 256  /* the caller understands "mapped" (FS_MAPPED) */
 /* A pipe (tmpfs): what is written waits there until it is read, by whoever
    reads; a Read waits for some (and answers "" once nobody has it open for
    writing), a Write while it holds FS_PIPE_MAX (and fails, broken_pipe,
@@ -131,10 +138,12 @@
 #define FS_EXISTS    10
 #define FS_NOT_DIR   11
 #define FS_BROKEN_PIPE 12 /* writing on a pipe nobody reads */
+#define FS_MAPPED    13   /* shared in processes' memory: ask the pager (FS_O_MAPPED) */
 
 #define FS_ERROR_NAMES { "ok", "not_found", "too_many", "denied", "not_open", \
                          "invalid", "read_only", "no_space", "is_dir",        \
-                         "not_empty", "exists", "not_dir", "broken_pipe" }
-#define FS_NERRORS 13
+                         "not_empty", "exists", "not_dir", "broken_pipe",     \
+                         "mapped" }
+#define FS_NERRORS 14
 
 #endif

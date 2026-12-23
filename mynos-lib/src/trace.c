@@ -59,6 +59,19 @@ int mynos_namespace(int op, int a, int b) {
 int mynos_signalTree(int pid, int sig) {
   mynos_process_t ps[256];
   int tree[256], n = 1, k, i, r, np = mynos_processes(ps, 256);
+  if (pid < 0) {
+    int self = 0, me = getpid();
+    if (pid == -MYNOS_GROUP_SYSTEM) return MYNOS_ERR_DENY;
+    r = MYNOS_ERR_INVALID;
+    for (i = 0; i < np; i++) {
+      if (mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) != -pid) continue;
+      if (ps[i].pid == me) { self = 1; continue; }
+      k = mynos_signal(ps[i].pid, sig);
+      if (r != 0) r = k;
+    }
+    if (self) r = mynos_signal(me, sig);         /* (it may end us) */
+    return r;
+  }
   tree[0] = pid;
   for (k = 0; k < n; k++)
     for (i = 0; i < np && n < 256; i++)
@@ -84,8 +97,13 @@ int mynos_faults(int pid, unsigned int out[2]) {
 }
 
 /* the external pager (native 37) */
+/* the pager itself: its reads and writes of files are not sent to the pager */
+int __mynos_is_pager;
+
 int mynos_pagerRegister(void) {
-  return __mynos_syscall(37, MYNOS_PAGER_REGISTER, 0, 0, 0, 0);
+  int r = __mynos_syscall(37, MYNOS_PAGER_REGISTER, 0, 0, 0, 0);
+  if (r >= 0) __mynos_is_pager = 1;
+  return r;
 }
 
 void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int writable) {

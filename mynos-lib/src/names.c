@@ -25,6 +25,7 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -74,9 +75,11 @@ FILE * tmpfile(void)
   return NULL;
 }
 
+int __mynos_open_look(const char * path, int flags);      /* fileio.c */
+
 int truncate(const char * path, off_t size)
 {
-  int fd = open(path, O_WRONLY), r, e;
+  int fd = __mynos_open_look(path, O_WRONLY), r, e;
   if (fd < 0) return -1;
   r = ftruncate(fd, size);
   e = errno;
@@ -161,67 +164,93 @@ ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 int symlink(const char * to, const char * path) { (void)to; (void)path; errno = EPERM; return -1; }
 int link(const char * from, const char * to) { (void)from; (void)to; errno = EPERM; return -1; }
 
-/* ---- from a directory: the current one's, or a whole path ---- */
+/* ---- from a directory: the current one's, one that is open, or a whole
+   path ---- */
 
-static int here(int dir, const char * path)
+const char * __mynos_dir_path(int fd);                   /* fileio.c */
+
+/* the path to use: path itself, or made in buf; NULL (errno) */
+static const char * from(int dir, const char * path, char buf[PATH_MAX])
 {
-  if (dir == AT_FDCWD || path[0] == '/') return 1;
-  errno = opened(dir) < 0 ? EBADF : ENOTDIR;
-  return 0;
+  const char * d;
+  if (dir == AT_FDCWD || path[0] == '/') return path;
+  if (!(d = __mynos_dir_path(dir))) return NULL;
+  if (!path[0]) { errno = ENOENT; return NULL; }
+  if (snprintf(buf, PATH_MAX, "%s/%s", d[1] ? d : "", path) >= PATH_MAX) { errno = ENAMETOOLONG; return NULL; }
+  return buf;
 }
 
 int openat(int dir, const char * path, int flags, ...)
 {
   int mode = 0;
+  char buf[PATH_MAX];
   if (flags & O_CREAT) {
     va_list ap;
     va_start(ap, flags);
     mode = va_arg(ap, int);
     va_end(ap);
   }
-  return here(dir, path) ? open(path, flags, mode) : -1;
+  return (path = from(dir, path, buf)) ? open(path, flags, mode) : -1;
 }
 
 int fstatat(int dir, const char * restrict path, struct stat * restrict st, int flags)
 {
+  char buf[PATH_MAX];
+  const char * p;
   if (!path[0] && (flags & AT_EMPTY_PATH)) return fstat(dir, st);
-  return here(dir, path) ? stat(path, st) : -1;
+  return (p = from(dir, path, buf)) ? stat(p, st) : -1;
 }
 
 int unlinkat(int dir, const char * path, int flags)
 {
-  return !here(dir, path) ? -1 : flags & AT_REMOVEDIR ? rmdir(path) : unlink(path);
+  char buf[PATH_MAX];
+  return !(path = from(dir, path, buf)) ? -1 : flags & AT_REMOVEDIR ? rmdir(path) : unlink(path);
 }
 
-int mkdirat(int dir, const char * path, mode_t m) { return here(dir, path) ? mkdir(path, m) : -1; }
-
-int renameat(int a, const char * from, int b, const char * to)
+int mkdirat(int dir, const char * path, mode_t m)
 {
-  return here(a, from) && here(b, to) ? rename(from, to) : -1;
+  char buf[PATH_MAX];
+  return (path = from(dir, path, buf)) ? mkdir(path, m) : -1;
+}
+
+int renameat(int a, const char * old, int b, const char * new)
+{
+  char one[PATH_MAX], two[PATH_MAX];
+  return (old = from(a, old, one)) && (new = from(b, new, two)) ? rename(old, new) : -1;
 }
 
 int faccessat(int dir, const char * path, int how, int flags)
 {
+  char buf[PATH_MAX];
   (void)flags;
-  return here(dir, path) ? access(path, how) : -1;
+  return (path = from(dir, path, buf)) ? access(path, how) : -1;
 }
 
-int fchmodat(int dir, const char * path, mode_t m, int flags) { (void)flags; return here(dir, path) ? chmod(path, m) : -1; }
+int fchmodat(int dir, const char * path, mode_t m, int flags)
+{
+  char buf[PATH_MAX];
+  (void)flags;
+  return (path = from(dir, path, buf)) ? chmod(path, m) : -1;
+}
 
 int fchownat(int dir, const char * path, uid_t u, gid_t g, int flags)
 {
+  char buf[PATH_MAX];
   (void)flags;
-  return here(dir, path) ? chown(path, u, g) : -1;
+  return (path = from(dir, path, buf)) ? chown(path, u, g) : -1;
 }
 
 int utimensat(int dir, const char * path, const struct timespec t[2], int flags)
 {
+  char buf[PATH_MAX];
   (void)t; (void)flags;
   if (!path) return opened(dir);
-  return here(dir, path) ? there(path) : -1;
+  return (path = from(dir, path, buf)) ? there(path) : -1;
 }
 
 ssize_t readlinkat(int dir, const char * restrict path, char * restrict buf, size_t n)
 {
-  return here(dir, path) ? readlink(path, buf, n) : -1;
+  char whole[PATH_MAX];
+  const char * p = from(dir, path, whole);
+  return p ? readlink(p, buf, n) : -1;
 }

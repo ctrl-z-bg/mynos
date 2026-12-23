@@ -21,6 +21,7 @@
 #include "process.h"
 #include "sched.h"
 #include "mem/mem.h"
+#include "fault.h"
 
 struct gate {
   uint16_t off_low, selector;
@@ -64,7 +65,7 @@ void init_idt(void)
   for (i = 32; i < 256; i++)
     set_vector(int_null, i, D_INT + D_PRESENT);
   for (i = 0; i < 32; i++)
-    set_vector(exception_stubs[i], i, D_INT + D_PRESENT);
+    set_vector(exception_stubs[i], i, D_INT + D_PRESENT + (i == 3 ? D_DPL3 : 0));   /* (int3) */
   /* MyNOS's native calls: reachable from user mode */
   set_vector(native_call_entry, 0x90, D_INT + D_PRESENT + D_DPL3);
   idtr.limit = sizeof idt - 1;
@@ -98,6 +99,9 @@ void x86_trap(struct frame * f)
     smp_interrupt(f->vector);
     return;
   }
+  /* (its process ended by another processor, or another program's by now,
+     while it came in: this thread goes no further, as AArch64's arm_trap) */
+  if ((f->cs & 3) == 3) smp_leave_if_dead();
   if (f->vector == 14) {
     __asm__ volatile ("movq %%cr2, %0" : "=r"(cr2));
     _page_fault_handler(cr2, f->error, (unsigned long *)f);
@@ -107,7 +111,11 @@ void x86_trap(struct frame * f)
     __asm__ volatile ("clts");
     return;
   }
-  if ((f->cs & 3) == 3) {              /* a process's fault: it ends */
+  if ((f->cs & 3) == 3) {              /* a process's fault: its own business, */
+    int v = f->vector;                 /* or it ends */
+    if (fault_hand(f, v == 0 || v == 16 || v == 19 ? FAULT_ARITHMETIC : v == 1 || v == 3 ? FAULT_TRAP :
+                   v == 6 ? FAULT_INSTRUCTION : v == 17 ? FAULT_ALIGNMENT : FAULT_PROTECTION,
+                   v, f->error, 0)) return;
     printk("process ");
     print_ulong(CURRPID);
     printk(" killed: ");

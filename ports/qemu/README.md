@@ -52,6 +52,9 @@ Other options:
   address: it reaches the network, nothing reaches it.
 - `-nographic`: no window, the guest's serial port in the terminal
   (Ctrl+A, then X, ends QEMU). It works over ssh too.
+- `-serial pty`, `-monitor pty`: the guest's serial port, or the monitor, on
+  a terminal of its own, `/dev/pts/0` or the next free one: QEMU says which
+  as it starts. A program that is given that path reads and writes there.
 - Without a window or a serial port in the terminal, Ctrl+C, or `kill`,
   ends QEMU in order.
 

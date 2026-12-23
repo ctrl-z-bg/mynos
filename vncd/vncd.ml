@@ -168,7 +168,10 @@ let key_press m ks =
   let text cp = Some (utf8 cp, Printf.sprintf "\027[%d;1:3u" cp) in
   let ctl c = Some (String.make 1 (Char.chr c), Printf.sprintf "\027[%d;1:3u" c) in
   let arrow final sc =
-    sc, (if m.shift && String.contains "ABCDHF" final then seq ~shifted:true final 1 final
+    sc, (if m.ctrl && m.alt && String.contains "ABCD" final then   (* Ctrl+Alt (+Shift): 7 (8), displayd's workspaces *)
+           let k = if m.shift then 8 else 7 in
+           Some (Printf.sprintf "\027[1;%d%c" k final, Printf.sprintf "\027[1;%d:3%c" k final)
+         else if m.shift && String.contains "ABCDHF" final then seq ~shifted:true final 1 final
          else if m.ctrl && not m.alt then        (* Ctrl-Left...: as xterm, the modifier 5 *)
            Some (Printf.sprintf "\027[1;5%c" final, Printf.sprintf "\027[1;5:3%c" final)
          else seq final 1 final) in
@@ -192,8 +195,12 @@ let key_press m ks =
   | 0xff57 ->
     if m.ctrl && m.alt then Some 0xE04F, Some ("\027[1;7F", "\027[1;7:3F")   (* the session ends *)
     else arrow 'F' (Some 0xE04F)
-  | k when k >= 0xffbe && k <= 0xffc7 -> Some (0x3B + k - 0xffbe), None     (* F1-F10 *)
-  | 0xffc8 -> Some 0x57, None | 0xffc9 -> Some 0x58, None                   (* F11, F12 *)
+  (* (F1-F12: their text too, the console's (consoled: ESC [ 11..24 ~,
+     xterm's numbers, 16 and 22 skipped): a window reading the keys as
+     text had none of them, Ariadne's F11) *)
+  | k when k >= 0xffbe && k <= 0xffc7 ->
+    Some (0x3B + k - 0xffbe), seq '~' [| 11; 12; 13; 14; 15; 17; 18; 19; 20; 21 |].(k - 0xffbe) '~'   (* F1-F10 *)
+  | 0xffc8 -> Some 0x57, seq '~' 23 '~' | 0xffc9 -> Some 0x58, seq '~' 24 '~'   (* F11, F12 *)
   | 0xffe1 -> Some 0x2A, None | 0xffe2 -> Some 0x36, None                   (* Shift *)
   | 0xffe3 -> Some 0x1D, None | 0xffe4 -> Some 0xE01D, None                 (* Control *)
   | 0xffe9 | 0xffe7 -> Some 0x38, None                                      (* Alt, Meta *)

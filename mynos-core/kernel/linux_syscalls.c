@@ -322,8 +322,8 @@ void _linux_syscall_exit(int status) {
 
 /*
  * waitpid (7) and wait4 (114, what musl uses): wait for a child to end and
- * collect its status. pid > 0 waits for that child, -1 (or 0: there are no
- * process groups) for any. The options are WNOHANG, and WUNTRACED: a child
+ * collect its status. pid > 0 waits for that child, -1 for any, 0 for
+ * one of our group, -N for one of group N. The options are WNOHANG, and WUNTRACED: a child
  * stopped (signal, native 46) answers too, once each time, and stays a
  * child; rusage is not filled.
  */
@@ -340,6 +340,7 @@ int _linux_syscall_wait4(int pid, int * status, int options, void * rusage) {
       process_descriptor_t * p = processTable[i];
       if (!p || p->ppid != CURRPID || p->reaped) continue;
       if (pid > 0 && p->pid != pid) continue;
+      if (pid == 0 ? p->group != self->group : pid < -1 && p->group != -pid) continue;
       children++;
       if (!p->isAlive) {
 	/* after waiting: copied, the memory may be gone (another thread) */
@@ -602,7 +603,9 @@ int _linux_syscall_fork() {
   kbzero(processTable[PSLOT(new_pid)]->childWaiting,
 	 sizeof processTable[PSLOT(new_pid)]->childWaiting);
   processTable[PSLOT(new_pid)]->stopped = 0;
+  processTable[PSLOT(new_pid)]->execPid = 0;  /* (execs: the parent's) */
   initSignals(processTable[PSLOT(new_pid)]);  /* (its signal thread is not copied) */
+  processTable[PSLOT(new_pid)]->faultEntry = processTable[currProcess]->faultEntry;
   processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);

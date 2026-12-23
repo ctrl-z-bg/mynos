@@ -190,8 +190,8 @@ It runs its examples, two of which are modules in C that it loads with
 `dlopen` (`fib.so`, `point.so`), and five of its test files. Static and
 dynamic behave alike. Of `test_std.js`'s twelve parts ten pass; the others:
 
-- `test_os_exec`: `fork` then `execve`, which MyNOS has not (posix.md, not
-  decided). `popen` and `posix_spawn` work.
+- `test_os_exec`: `fork` then `execve`, which MyNOS had not then (it has
+  since: exec.md). `popen` and `posix_spawn` work.
 - `test_os`: `readdir` without `.` and `..` (POSIX allows it); it would then
   ask for a file's time set with `utimes`, and for symbolic links.
 

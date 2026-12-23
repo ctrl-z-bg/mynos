@@ -20,8 +20,11 @@
 4. **MyNOS's own display and sound** (`ports/qemu/src`), on display/1 and
    soundd's shared ring, rather than SDL: QEMU wants SDL 2, MyNOS has 1.2.
 5. **The patch to QEMU** only leaves out what MyNOS lacks: inotify, and a
-   memfd for the screen (its file would stay in /tmp when QEMU ends, and
-   nobody shares it). Since 2026-12-23 ucontext, signalfd, epoll, file
+   memfd for the screen, which nobody shares: ordinary memory instead. (Not
+   for want of a memfd, since 2026-12-23: measured in an emulated x86-64,
+   the first drawing of 1920x1080 took 379 ms through pagerd and 21 ms in
+   ordinary memory, the next ones 2.1 and 2.0; and its 8 MB would be there
+   twice, in tmpfs and in pagerd, whose budget for all is 8 MB.) Since 2026-12-23 ucontext, signalfd, epoll, file
    locks (two guests on one disk are refused) and truncation are
    libmynos's (posix.md, mynos-og8d): on a MyNOS whose file
    services do not know fs/1's lock (index 2.1 serves those too, and pkg

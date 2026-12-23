@@ -13,6 +13,19 @@ fixed) and builds the terminal version (no X11, HTML, PNG, plugins) with
 MyNOS's own compilers (musl-gcc in the dev containers), linked with
 libmynos, as JOE (ports/joe). Nothing of MyNOS's changed for it.
 
+Its commands that run programs work since revision 8, on libmynos's
+`execve` and pseudo-terminals (doc/decisions/exec.md, pty.md): `M-!`
+runs a command and shows its output, `M-x compile` (`C-x C-e`) and
+`make` (`C-x m`) theirs, `M-x shell` gives MyNOS's shell in a buffer
+(`C-o` toggles between its input and moving in the buffer). QEmacs's own
+code, unchanged: `fork`, `setsid`, `posix_openpt`, `ptsname`, the
+terminal's path opened, `execv` of `$SHELL` or `/bin/sh`. Two upstream
+bugs patched (`patches/`): its shell mode read `TERM` without asking
+whether it is set (MyNOS's console sets none: the commands crashed), and
+it kept its descriptors' callbacks in a table of 256, while libmynos
+numbers a terminal's master from 340 (mynos-5brs: `M-x shell` got
+nothing).
+
 `files/zeta.c` is MyNOS's own: Zeta's mode, from its lexer
 (packages/zeta/src/syntax.ml) and SPEC: comments, strings, characters,
 numbers, and the words: control, the commands and the vocabulary
@@ -23,3 +36,8 @@ the program: its plugins need dynamic loading, which MyNOS has not).
 `qe` saves with `C-x C-s`, quits with `C-x C-c`; `F1` or `C-h` for help.
 Checked 2026-12-09 on x86-64: OCaml, C and Zeta highlighted, a line typed
 and saved, another file opened.
+Revision 8 checked 2026-12-23 (next 72d38e30) on the three architectures
+(AArch64 on QEMU's virt, its console on the serial port): `M-! echo
+from-sh; ls /`, `M-x shell` with commands typed and `exit`, then `C-x
+C-c`, on MyNOS's console (no `TERM`); on i386 also `M-x compile`, and all
+of it again with the Terminal window's `TERM=xterm-256color`.

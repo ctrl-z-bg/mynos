@@ -60,6 +60,9 @@ val stats : unit -> stats
 
 (** {2 The protocol} *)
 
+type lent = string * int
+(** A file lent to the pager: its service, the descriptor there ({!Fs.Lend}). *)
+
 type _ request =
   | Map : string * int * int * mode -> (int * int) request
       (** path, offset, length (0: to the end), mode: the first page's number, the length *)
@@ -77,6 +80,16 @@ type _ request =
       (** (path, offset, length), (mode, executable, page): as [Map], but as
           long as asked whatever the file has, from this page of the caller's
           memory on, which must be free (0: anywhere): C's mmap *)
+  | Map_lent : (lent * string) * (int * int) * (mode * bool * int) -> int request
+      (** ((file, its path for messages), (offset, length), as [Map_at]'s): of
+          a file the caller has open *)
+  | Read_at : lent * int * int -> string request
+      (** offset, most: of a file that is mapped by who shares it, as they have
+          it; the error {!Fs.not_found}: it is not any more *)
+  | Write_at : lent * int * string -> int request
+      (** offset (-1: the end), data: in the file and in the mapped pages; where it ends *)
+  | Cut : lent * int -> unit request           (** its size *)
+  | Give_back : lent -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

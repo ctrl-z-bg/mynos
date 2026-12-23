@@ -337,7 +337,7 @@ interrupt gate) decides by the entry of the faulting address:
   what the page's protection forbids (no access, a fetch from a page
   never executed, a write on a read-only page),
   page table missing, or entry neither reserved nor copy-on-write
-      ├─ fault in user mode ──────────────► the process ends (SIGSEGV)
+      ├─ fault in user mode ──────────────► the program's own (A.9, 51), or its end (SIGSEGV)
       ├─ fault at copy_user's instruction ─► the copy returns -1 (B.10)
       ├─ kernel, on a user address ───────► the process ends
       └─ kernel, on a kernel address ─────► kernel panic

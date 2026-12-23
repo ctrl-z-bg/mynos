@@ -64,6 +64,15 @@ void initProcessTable() {
 static uint32_t generation[MAXPROCESSES];
 
 /* a new pid: a free slot (taken in a cycle), with its generation */
+/* a pid that a group or a session still has as its name is not free: its
+   slot gets the next one */
+static int namesGroup(int pid) {
+  uint32_t i;
+  for (i = 1; i < numProcess; i++)
+    if (processTable[i] && (processTable[i]->group == pid || processTable[i]->session == pid)) return 1;
+  return 0;
+}
+
 int allocPid(void) {
   static uint32_t last = 0;
   uint32_t i, p;
@@ -72,6 +81,8 @@ int allocPid(void) {
     if (processTable[p] == NULL) {
       last = p;
       if (p >= numProcess) numProcess = p + 1;
+      while (namesGroup(p + MAXPROCESSES * generation[p]))
+	generation[p] = (generation[p] + 1) % PID_GENERATIONS;
       return p + MAXPROCESSES * generation[p];
     }
   }
@@ -87,8 +98,8 @@ int allocPid(void) {
  * process read: mynos_spawn). user: argv and envp are a process's, not the
  * kernel's (initstack.h). Returns its pid, or a MYNOS_ERR_* code.
  */
-int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
-		  pid_t ppid, uint32_t privileges, int user) {
+static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
+		       pid_t ppid, uint32_t privileges, int user) {
   /* the first two arguments, for the name: the kernel's own copies (one
      process is made at a time, under the big lock) */
   static char first[2][256];
@@ -115,6 +126,8 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   {                                    /* the parent's namespace */
     process_descriptor_t * parent = proc(ppid);
     desc->ns = parent ? parent->ns : 0;
+    desc->group = parent && parent->group ? parent->group : 1;
+    desc->session = parent && parent->session ? parent->session : 1;
   }
   trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
@@ -131,8 +144,19 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   }
   desc->tss->pid = pid;
   desc->tss->tid = pid;
+  desc->execPid = 0;
+  desc->execs = 0;
   processTable[PSLOT(pid)] = desc;
-  TRACE(TRACE_SPAWN, ppid, pid, -1, 0, 0, desc->name, kstrlen(desc->name));
+  return pid;
+}
+
+int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
+		  pid_t ppid, uint32_t privileges, int user) {
+  int pid = makeProcess(elf, len, argv, envp, ppid, privileges, user);
+  if (pid >= 0) {
+    char * name = processTable[PSLOT(pid)]->name;
+    TRACE(TRACE_SPAWN, ppid, pid, -1, 0, 0, name, kstrlen(name));
+  }
   return pid;
 }
 
@@ -166,25 +190,20 @@ static void tellParent(process_descriptor_t * self) {
 }
 
 /*
- * Ends a process: the current one (killProcess), or another (kill, native
- * call 34). It releases only what other processes can see (IPC,
- * semaphores), takes its threads out of every queue (ready, timers,
- * semaphores: on one processor, a process that is not the current one has
- * all its threads in some queue, as the other threads of a process that
- * calls exit do) and queues the process: its memory is freed by
- * reapZombies, from another process, after the next switch. The
- * descriptor stays until the parent collects the status (wait4), or goes
- * at once if nobody can.
+ * What a process's program had that others can see, given back: its
+ * threads out of every queue (ready, timers, semaphores: on one processor,
+ * a process that is not the current one has all its threads in some queue,
+ * as the other threads of a process that calls exit do), its ports,
+ * channels, semaphores, IRQs. For its end, and for exec. Its descriptor
+ * and its memory stay.
  */
-static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
+static void releaseProgram(process_descriptor_t * self) {
   uint32_t saved;
   tss_t * tss;
   process_queue_t * q;
   int port, channel;
   int i, n;
 
-  TRACE(TRACE_EXIT, self->pid, -1, -1, 0, status, NULL, 0);
-  self->isAlive = 0;
   arch_smp_kick_process(self->pid);  /* its threads on other processors: off them */
   numThreads -= self->numThreads;
   numProcesses--;
@@ -233,6 +252,39 @@ static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
   __OS_sem_freeProcessSemaphores(self->pid);
   __OS_irq_processEnded(self->pid);
   __pager_processEnded(self->pid);
+}
+
+/* its memory freed later, from elsewhere (reapZombies) */
+static void queueZombie(process_descriptor_t * p, paddr_t pgdir) {
+  p->pgdirPhys = pgdir;
+  p->memFreed = 0;
+  p->nextZombie = zombies;
+  zombies = p;
+}
+
+/* the process an exec made ready and did not become: it never ran */
+static void dropPrepared(process_descriptor_t * self) {
+  process_descriptor_t * p = self->execPid ? proc(self->execPid) : NULL;
+  self->execPid = 0;
+  if (p == NULL) return;
+  releaseProgram(p);
+  queueZombie(p, THREAD_SPACE(p->tss));
+}
+
+/*
+ * Ends a process: the current one (killProcess), or another (kill, native
+ * call 34). It releases only what other processes can see (above) and
+ * queues the process: its memory is freed by reapZombies, from another
+ * process, after the next switch. The descriptor stays until the parent
+ * collects the status (wait4), or goes at once if nobody can.
+ */
+static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
+  int i;
+
+  TRACE(TRACE_EXIT, self->pid, -1, -1, 0, status, NULL, 0);
+  self->isAlive = 0;
+  dropPrepared(self);
+  releaseProgram(self);
 
   /* the children become orphans: nobody will wait for them */
   for (i = 1; i < (int)numProcess; i++) {
@@ -248,10 +300,99 @@ static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
   tellParent(self);
 
   /* the memory: later, from elsewhere */
-  self->pgdirPhys = pgdir;
-  self->memFreed = 0;
-  self->nextZombie = zombies;
-  zombies = self;
+  queueZombie(self, pgdir);
+}
+
+/*
+ * exec (49): the caller becomes another program (doc/decisions/exec.md).
+ * In two steps, so that a program that cannot be loaded leaves the caller
+ * as it was, and so that between the two, when nothing can fail any more,
+ * the caller closes what the new program is not to have.
+ *   MYNOS_EXEC_PREPARE elf len argv envp: a process made of the image, as
+ *     spawn's; it does not run, nobody sees it. 0 or an error
+ *   MYNOS_EXEC_BECOME: its program the caller's, from its start: does not
+ *     return
+ *   MYNOS_EXEC_DROP: none of it
+ *   MYNOS_EXEC_COUNT pid: how many times that process has become another
+ *     program, for who knows processes by their pid; an error if there is
+ *     none
+ * The two processes exchange what is a program's: threads, memory. The
+ * caller keeps its pid, parent, children, namespace, privileges, time and
+ * the signals it ignores; what its old program had of the kernel's
+ * (threads, channels, ports, semaphores, IRQs) goes as at a process's end,
+ * and its memory with the other pid, which nobody has known.
+ */
+static int execPrepare(process_descriptor_t * self, uint32_t * elf, uint32_t len,
+		       char ** argv, char ** envp) {
+  process_descriptor_t * p;
+  int pid;
+  if (self->execPid) return MYNOS_ERR_BUSY;      /* another thread's */
+  if (!__mem_userArea(elf, len)) return MYNOS_ERR_INVALID;
+  pid = makeProcess(elf, len, argv, envp, CURRPID, self->privileges, 1);
+  if (pid < 0) return pid;
+  p = proc(pid);
+  readyQueueExtractThread(p->tss);
+  p->isAlive = 0;
+  p->ppid = 0;
+  self->execPid = pid;
+  return 0;
+}
+
+static int execBecome(process_descriptor_t * self) {
+  process_descriptor_t * p = self->execPid ? proc(self->execPid) : NULL;
+  paddr_t pgdir = THREAD_SPACE(currThread);
+  pid_t pid = self->pid, other;
+  uint32_t i;
+  tss_t * t;
+  if (p == NULL) return MYNOS_ERR_INVALID;
+  other = p->pid;
+  self->execPid = 0;
+  releaseProgram(self);
+
+  /* the old program's threads, on this processor and on others: the other
+     pid's from now on, one that has ended (smp_leave_if_dead) */
+  for (t = self->tss; t; t = t->next) t->pid = other;
+  for (i = 0; i < ncpus; i++)
+    if (cpus[i].process == PSLOT(pid)) cpus[i].process = PSLOT(other);
+
+#define EXCHANGE(TYPE, F) { TYPE was = self->F; self->F = p->F; p->F = was; }
+  EXCHANGE(tss_t *, tss);
+  EXCHANGE(uint32_t, numThreads);
+  EXCHANGE(tss_t *, deadThreads);
+  EXCHANGE(processData_t *, processData);
+  EXCHANGE(rgmap_t, regions);
+  EXCHANGE(void *, ptsMirror);
+  EXCHANGE(int, childSem);             /* (the old one's is freed) */
+#undef EXCHANGE
+  self->tss->pid = self->tss->tid = pid;
+  kmemcpy(self->name, p->name, sizeof self->name);
+  self->bytecode = p->bytecode;
+  self->execs = self->execs == 0x7fffffff ? 1 : self->execs + 1;
+  kbzero(self->childWaiting, sizeof self->childWaiting);
+  self->sigHandled = self->sigPending = 0;
+  self->faultEntry = 0;
+  self->sigSem = -1;
+  TRACE(TRACE_SPAWN, self->ppid, pid, -1, 0, 0, self->name, kstrlen(self->name));
+
+  queueZombie(p, pgdir);
+  readyQueueInsert(self->tss);
+  sched();                             /* never returns: its thread is p's */
+  return 0;
+}
+
+int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
+			char ** argv, char ** envp) {
+  process_descriptor_t * self = processTable[currProcess];
+  switch (op) {
+  case MYNOS_EXEC_PREPARE: return execPrepare(self, elf, len, argv, envp);
+  case MYNOS_EXEC_BECOME:  return execBecome(self);
+  case MYNOS_EXEC_DROP:    dropPrepared(self); return 0;
+  case MYNOS_EXEC_COUNT: {
+    process_descriptor_t * p = proc((pid_t)(long)elf);
+    return p && p->isAlive ? (int)p->execs : MYNOS_ERR_INVALID;
+  }
+  }
+  return MYNOS_ERR_INVALID;
 }
 
 void killProcess(int status) {
@@ -275,6 +416,7 @@ int _mynos_syscall_kill(pid_t pid) {
 
 void initSignals(process_descriptor_t * p) {
   p->sigHandled = p->sigIgnored = p->sigPending = 0;
+  p->faultEntry = 0;
   p->sigSem = -1;                 /* (freed with the process's semaphores) */
 }
 
@@ -293,7 +435,8 @@ static int postSignal(process_descriptor_t * p, int sig, pid_t from) {
 
 /* signals (48), the caller's own. 0: the semaphore its signal thread waits
    on. 1: the signals it handles, and those it ignores (never SIGKILL and
-   SIGSTOP). 2: the next one that waits, its sender's pid in *a; 0: none */
+   SIGSTOP). 2: the next one that waits, its sender's pid in *a; 0: none.
+   3: those it ignores (a program started by exec: its process's before) */
 int _mynos_syscall_signals(uint32_t op, long a, long b) {
   process_descriptor_t * p = processTable[currProcess];
   int sig;
@@ -316,6 +459,8 @@ int _mynos_syscall_signals(uint32_t op, long a, long b) {
       return MYNOS_ERR_INVALID;
     p->sigPending &= ~(1u << sig);
     return sig;
+  case 3:
+    return (int)(p->sigIgnored & 0x7fffffff);
   }
   return MYNOS_ERR_INVALID;
 }
@@ -449,6 +594,44 @@ void reapZombies(void) {
 	!proc(z->ppid)->isAlive)
       freeProcessDescriptor(z->pid);
   }
+}
+
+/* group (50, doc/decisions/groups.md): a process's group and its session
+   are numbers, its parent's at spawn and fork, kept by exec. Whom a group's
+   signal reaches, and which one a terminal has in front, is not for here.
+     MYNOS_GROUP_OF pid (0: the caller)    its group
+     MYNOS_SESSION_OF pid                  its session
+     MYNOS_GROUP_SET pid group (0: pid)    ours or a child's, to one of our
+                                           session, or to a new one, its own
+     MYNOS_SESSION_NEW                     the caller leads a new session,
+                                           and a group in it */
+int _mynos_syscall_group(int op, int pid, int group) {
+  process_descriptor_t * self = processTable[currProcess];
+  process_descriptor_t * p = pid == 0 ? self : proc(pid);
+  uint32_t i;
+  if (p == NULL || (!p->isAlive && op != MYNOS_GROUP_OF)) return MYNOS_ERR_INVALID;
+  switch (op) {
+  case MYNOS_GROUP_OF: return p->group;
+  case MYNOS_SESSION_OF: return p->session;
+  case MYNOS_GROUP_SET:
+    if (group < 0 || (p != self && p->ppid != self->pid)) return MYNOS_ERR_INVALID;
+    if (p->session != self->session || p->session == p->pid) return MYNOS_ERR_DENY;
+    if (group == 0) group = p->pid;
+    if (group != p->pid) {
+      for (i = 1; i < numProcess; i++) {
+	process_descriptor_t * q = processTable[i];
+	if (q && q->group == group && q->session == self->session) break;
+      }
+      if (i == numProcess) return MYNOS_ERR_DENY;
+    }
+    p->group = group;
+    return 0;
+  case MYNOS_SESSION_NEW:
+    for (i = 1; i < numProcess; i++)       /* (not a group's leader) */
+      if (processTable[i] && processTable[i]->group == self->pid) return MYNOS_ERR_DENY;
+    return self->group = self->session = self->pid;
+  }
+  return MYNOS_ERR_INVALID;
 }
 
 /* namespace (47, mynos-ewyy.1, doc/decisions/filesystem.md): a process's

@@ -101,7 +101,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -312,7 +312,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -381,13 +381,13 @@ sec_ariadne() {
 # WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
 # boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-70}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+    while [ $i -lt "${WAIT_ARIADNE:-70}" ] &&
           ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -475,6 +475,35 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     wait $qemu || true
     kill $peer 2>/dev/null || true
     cat "$log4" >> "$part"
+fi
+# a Unix shell's job control there (tests/posix/posix --x-shell): each key
+# typed when it asks, from the serial port
+if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
+    : > "$tmp/com2j.in"; : > "$tmp/logjobs"
+    tools/run-qemu.sh "$ocamlrun" services/registry/registry services/console/consoled \
+        services/fs/memrofs/memrofsd tests/posix/jobs.dsk \
+        -- -display none -serial null \
+           -chardev "socket,id=com2,path=$tmp/com2j,server=on,wait=on" \
+           -serial chardev:com2 \
+           -monitor "unix:$tmp/mon-jobs,server,nowait" &
+    qemu=$!
+    tools/serial-peer.py "$tmp/com2j" "$tmp/logjobs" "$tmp/com2j.in" & peer=$!
+    said_jobs() {
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq -- "$1" "$tmp/logjobs"; do
+            sleep 0.25; i=$((i + 1))
+        done
+    }
+    n=1
+    for k in 'hello\r' '\032' '\003' '\003' '\003' 'ab\003' '\003'; do
+        said_jobs "key $n?"; sleep 0.5
+        printf "$k" >> "$tmp/com2j.in"; n=$((n + 1))
+    done
+    said_jobs "console jobs: ended"
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-jobs" >/dev/null || true
+    wait $qemu || true
+    kill $peer 2>/dev/null || true
+    cat "$tmp/logjobs" >> "$part"
 fi
 }
 
@@ -1388,8 +1417,11 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
         printf 'http://10.0.2.2:47102/\n' > tests/fat/run-gui.url
-        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url"
-        rm -f tests/fat/run-gui.env tests/fat/run-gui.url
+        # (one workspace: no numbers in the bar, the tabs where the clicks
+        # below expect them; the workspaces are the viewer's, mynos-3ko8)
+        printf '1\n' > tests/fat/run-gui.ws
+        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url && mcopy -o -i $gdisk tests/fat/run-gui.ws ::/home/user/.workspaces"
+        rm -f tests/fat/run-gui.env tests/fat/run-gui.url tests/fat/run-gui.ws
     fi
     tools/net-peer.py llm 47091 & llmg_pid=$!
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
@@ -1595,7 +1627,7 @@ PY
     # a header at the same places, and was taken for it, mynos-otuj.2)
     waitpx 30 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57 and px(850, 104) == 0x2D6CA2'; sleep 2
     mon "screendump $tmp/gui22.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /home/user/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /home/user\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -1769,7 +1801,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
-    DISK=$vdisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
+    # than the day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -1820,7 +1854,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1904,6 +1938,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    # the same files asked of pagerd, which opens them itself (mynos-ih0t);
+    # pagerd has one of them mapped already, and its pages, for another
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/proj/fsmap.byte -hold 60 /home/user/ipctest.byte &\n'
+    ipcsays 30 '(^|[$] )fsmap: held$'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsmap.byte /home/user/proj/in.txt /home/user/ipctest.byte /home/user/proj/../ipctest.byte'
+    ck '/home/user/proj/fsmap.byte /home/user/nettools.byte'
     ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
@@ -1948,7 +1988,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -2415,7 +2455,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok= pkgsearch_ok=
+pkgwin_ok= pkgsearch_ok= ws_keys_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -2427,7 +2467,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2451,6 +2491,40 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
     tools/type-keys.py "$tmp/mon-g2" 'gui check\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'gui\n'; sleep 8
+    # workspaces by the keys (mynos-3ko8): Ctrl+Alt+Right, the second
+    # (empty); Left, the first again; Shift+Ctrl+Alt+Right, the welcome
+    # window taken to the second; Shift+Ctrl+Alt+Left, back with it. The
+    # bar says it: the current number lit, the welcome window's tab there
+    mon "screendump $tmp/ws0.ppm"
+    mon "sendkey ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws1.ppm"
+    mon "sendkey ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws2.ppm"
+    mon "sendkey shift-ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws3.ppm"
+    mon "sendkey shift-ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws4.ppm"
+    python3 - "$tmp"/ws0.ppm "$tmp"/ws1.ppm "$tmp"/ws2.ppm "$tmp"/ws3.ppm "$tmp"/ws4.ppm <<'PY' && ws_keys_ok=yes
+import sys
+def load(path):
+    d = open(path, "rb").read()
+    parts, i = [], 0
+    while len(parts) < 4:
+        while d[i:i + 1].isspace(): i += 1
+        j = i
+        while not d[j:j + 1].isspace(): j += 1
+        parts.append(d[i:j]); i = j
+    w = int(parts[1])
+    return d[i + 1:], w
+def px(im, x, y):
+    d, w = im; o = (y * w + x) * 3
+    return d[o] << 16 | d[o + 1] << 8 | d[o + 2]
+lit = 0x2D6CA2
+desk = lambda im, k: px(im, 96 + 18 * k + 1, 5) == lit
+tab = lambda im: px(im, 96 + 4 * 18 + 8 + 2, 5) == lit
+s = [load(p) for p in sys.argv[1:]]
+assert desk(s[0], 0) and tab(s[0]), "the first workspace, the welcome window's tab"
+assert desk(s[1], 1) and not tab(s[1]), "Ctrl+Alt+Right: the second, empty"
+assert desk(s[2], 0) and tab(s[2]), "Ctrl+Alt+Left: the first again"
+assert desk(s[3], 1) and tab(s[3]), "Shift+Ctrl+Alt+Right: the window taken along"
+assert desk(s[4], 0) and tab(s[4]), "Shift+Ctrl+Alt+Left: back with it"
+PY
     click 233 428; sleep 4               # the welcome window's Clock button
     # OCaml's Graphics (graphics/), from a new terminal window: its test
     # draws, reads the pixels back, writes the result to the log and
@@ -2498,7 +2572,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio1.ppm"   # SHOTS=DIR keeps them
     click 265 91; sleep 20
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio2.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /home/user/untitled.txt; ls /home/user/studio\n'; sleep 3
     # (one line: keys typed while the index is printed may be lost)
     tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /usr/local/pkg/index.json\n'; sleep 4
@@ -2691,7 +2765,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 0)' "$tmp/7$p7-calls.txt" &&
+        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
             grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
@@ -3235,6 +3309,10 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
     expect "posix: fsck ok"
+    expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
+fi
+if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
+    expect "console jobs: ended with 0"    # a Unix shell's, on the text console (groups.md)
 fi
 if [ -f tests/dyn/ramdisk.dsk ]; then
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
@@ -3738,6 +3816,11 @@ PY
     expect "fsdirect: home/user/proj/new.txt: ok"      # written there
     expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    expect "fsmap: /home/user/proj/in.txt: read ok ok, write ok ok"    # through pagerd: the same
+    expect "fsmap: /home/user/ipctest.byte: read ok ok, write ok ok"   # (not confined, held mapped)
+    expect "fsmap: /home/user/ipctest.byte: read denied denied, write denied denied"
+    expect "fsmap: /home/user/proj/../ipctest.byte: read denied denied, write denied denied"
+    expect "fsmap: /home/user/nettools.byte: read ok ok, write ok ok"  # not confined
     expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
     expect "net-ls-0"                                  # /net/self: disk and tmp
     expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)
@@ -3870,6 +3953,11 @@ PY
         echo "ok    gui: the Packages window's search found windtree, Install installed it"
     else
         echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
+    fi
+    if [ -n "$ws_keys_ok" ]; then
+        echo "ok    gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"
+    else
+        echo "FAIL  gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"

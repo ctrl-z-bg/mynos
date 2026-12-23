@@ -1,0 +1,7 @@
+# needs: threadtest3
+cd /tmp
+/sq/threadtest3 create_drop_index_1
+/sq/threadtest3 lookaside1
+/sq/threadtest3 vacuum1
+/sq/threadtest3 stress1
+/sq/threadtest3 shared1
