@@ -439,4 +439,28 @@ void __init_tls(size_t * aux)
   /* (the thread pointer: always fatal if not set) */
   if (__init_tp(__copy_tls(mem)) < 0) __builtin_trap();
 }
+#else
+
+/* musl's loader, giving a library's thread-local data to the threads that
+   run already (dlopen), writes their new tables, asks every processor for a
+   barrier, then puts each table's address in its thread. Without Linux's
+   membarrier musl interrupts each thread with a signal of its own, which
+   ended the program here. The barrier of who writes is enough: a thread
+   reaches a table only through the address written after it, and none of
+   our processors reads through an address before having read it. */
+int __membarrier(int cmd, int flags)
+{
+  (void)cmd; (void)flags;
+  __sync_synchronize();
+  return 0;
+}
+/* (__membarrier_init: the empty one of musl's pthread_create.c) */
+
+/* the public one is Linux's, for every thread: not here */
+int membarrier(int cmd, int flags)
+{
+  (void)cmd; (void)flags;
+  errno = ENOSYS;
+  return -1;
+}
 #endif

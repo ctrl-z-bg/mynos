@@ -22,13 +22,17 @@ esac
 cc="${cross}gcc $m"
 
 # musl as it is
-if [ ! -f "$out/musl/lib/libc.so" ]; then
+if [ ! -f "$out/musl/lib/libc.so" ] || [ "$0" -nt "$out/musl/lib/libc.so" ]; then
     rm -rf "$out/musl"; mkdir "$out/musl"
     tar xzf "$tarball" -C "$out/musl" --strip-components=1
     # (its loader's one memory call made straight to the kernel, which has
     # none of Linux's: a library's relocated data, read-only again)
     grep -q '__syscall(SYS_mprotect, laddr(p, p->relro_start),' "$out/musl/ldso/dynlink.c"
     sed -i 's/__syscall(SYS_mprotect, laddr(p, p->relro_start),/mprotect(laddr(p, p->relro_start),/' "$out/musl/ldso/dynlink.c"
+    # (__getauxval, which musl hides: AArch64's libgcc calls it from every
+    # library with an atomic operation in it)
+    grep -q '^hidden unsigned long __getauxval' "$out/musl/src/include/sys/auxv.h"
+    sed -i 's/^hidden unsigned long __getauxval/unsigned long __getauxval/' "$out/musl/src/include/sys/auxv.h"
     (cd "$out/musl" && CC="$cc" CROSS_COMPILE=$cross ./configure --target=$target --prefix="$out" \
         --includedir="$out/include" >/dev/null && make -j"$(nproc)" lib/libc.so lib/Scrt1.o lib/crti.o lib/crtn.o >/dev/null &&
         make install-headers >/dev/null)

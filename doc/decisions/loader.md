@@ -153,9 +153,13 @@ have not touched. init starts pagerd again, but its regions are gone. So
   the environment, and jumps.
 - `loader/build-libc.sh`: the shared libc is musl's own objects, but those
   that define what libmynos defines (some 150 of 1350), with libmynos
-  built position-independent. musl's sources are `third_party/musl`; one
-  line of them is changed (`dynlink.c` calls `mprotect`, not the system
-  call).
+  built position-independent. musl's sources are `third_party/musl`; two
+  lines of them are changed (`dynlink.c` calls `mprotect`, not the system
+  call; `__getauxval` is not hidden: AArch64's libgcc wants it from any
+  library that has an atomic operation).
+- a library with thread-local data, loaded while other threads run: musl
+  asks for Linux's `membarrier`, or signals each thread, which ended the
+  program. libmynos gives the loader a barrier of its own (`linux.c`).
 - `mynos-dynamic.mk`: the flags for a dynamic program and for a library.
 - Both files are in the RAM disk's `/lib` (0.9 MB).
 - pager/1's request 8, `map_at`: a mapping at an address, writable,
@@ -177,3 +181,19 @@ have not touched. init starts pagerd again, but its regions are gone. So
 too.) Not measured on a Raspberry Pi. The emulated figures are QEMU's more
 than MyNOS's: it translates code the first time it runs, page by page, and
 each process has its own copy (JOURNAL-next, 2026-12-23).
+
+**A program not ours** (2026-12-23): QuickJS-ng 0.18.0's own `qjs`, its
+sources as released, built static and dynamic (`qjs` 55 KB on a
+`libqjs.so.0` of 1.2 MB, for 1.4 MB static), on the three architectures.
+It runs its examples, two of which are modules in C that it loads with
+`dlopen` (`fib.so`, `point.so`), and five of its test files. Static and
+dynamic behave alike. Of `test_std.js`'s twelve parts ten pass; the others:
+
+- `test_os_exec`: `fork` then `execve`, which MyNOS has not (posix.md, not
+  decided). `popen` and `posix_spawn` work.
+- `test_os`: `readdir` without `.` and `..` (POSIX allows it); it would then
+  ask for a file's time set with `utimes`, and for symbolic links.
+
+It found what tests/dyn had not: `__getauxval`, without which no library
+with an atomic operation links on AArch64, and, looking at a message it
+printed, the threads above. Both are in tests/dyn now.

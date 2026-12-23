@@ -61,7 +61,21 @@ static double start_cost(const char * path)
 
 #ifndef PLAIN
 extern int greet_ready;
+
+/* a thread that runs while a library with thread-local data is loaded, then
+   calls into it */
+static int (* volatile more_calls)(void);
+static volatile int up, leave;
+static void * waiting(void * arg)
+{
+  int n = 0;
+  up = 1;
+  while (!more_calls && !leave) usleep(1000);
+  if (more_calls) { more_calls(); n = more_calls(); }
+  return (void *)(long)n;
+}
 extern __thread int greet_count;
+extern int greet_calls;
 int greet(const char *, char *, int);
 
 static void * thread(void * a)
@@ -85,13 +99,20 @@ int main(int argc, char ** argv)
   check("it runs, by its own name", argc == 1 && strstr(argv[0], "dyn") != NULL);
   check("a library's constructor ran", greet_ready == 1);
   check("a call into it, and its view of our data", greet("you", b, sizeof b) == 12 && !strcmp(b, "hello you 42"));
+  check("its atomic operations", greet_calls == 1);
   check("thread-local data, ours and its", mine == 7 && greet_count == 6);
   check("a thread, with its own", pthread_create(&t, NULL, thread, NULL) == 0 && pthread_join(t, &r) == 0 && r != NULL && mine == 7);
   { char * m = malloc(3 << 20); check("malloc", m != NULL); if (m) { memset(m, 1, 3 << 20); free(m); } }
 
+  up = pthread_create(&t, NULL, waiting, NULL) != 0;
+  while (!up) usleep(1000);
   h = dlopen("libmore.so", RTLD_NOW);
   if (!h) printf("dyn: %s\n", dlerror());
   { int (*f)(int) = h ? (int (*)(int))dlsym(h, "more") : NULL; if (f && f(20) != 41) printf("dyn: more(20) is %d\n", f(20)); check("dlopen, dlsym", f && f(20) == 41); }
+  { int (*c)(void) = h ? (int (*)(void))dlsym(h, "more_calls") : NULL;
+    int first = c ? c() : 0;
+    more_calls = c; leave = 1;
+    check("its thread-local data, in a thread older than it", pthread_join(t, &r) == 0 && first == 101 && (long)r == 102); }
   check("dlclose", h && dlclose(h) == 0);
   check("dlopen of what is not there", dlopen("libnothing.so", RTLD_NOW) == NULL && dlerror() != NULL);
 

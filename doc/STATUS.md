@@ -5176,3 +5176,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   quiet one, the lanes with the others pass (keys typed ahead and lost,
   mynos-8nx6, were most of them). One was the test's own, corrected: it
   asked for the day after the one on which the suite ended, not began.
+  Tried with a program not ours, QuickJS-ng's `qjs` as released, its
+  library shared and its C modules loaded with `dlopen`: it runs on the
+  three architectures, and found two defects, corrected (`__getauxval`
+  hidden on AArch64; a library with thread-local data loaded while threads
+  run). What it still misses is `execve`, symbolic links, files' times.

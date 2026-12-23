@@ -2875,6 +2875,24 @@ file's there, the same by name and by descriptor (tests/posix checks it).
 
 **Lesson.** A field left at 0 is an answer: "the same file", here.
 
+## 2026-12-23 — A plugin loaded, and the program killed by signal 34
+
+**Symptom.** None: "Linux syscall 324 (membarrier) not implemented", once at
+each dynamic program's start, everything working. A test written because of
+it (`dlopen` of a library with thread-local data while another thread runs)
+ended the program with signal 34, on the three architectures.
+
+**Cause.** musl wants every processor to see the threads' new tables before
+it hands them out. Without `membarrier` it sends each thread a signal of its
+own, by Linux's `tkill`, which here ends the process.
+
+**Fix.** `__membarrier` in libmynos, for the shared libc: a barrier of who
+writes, enough where a thread reaches the table only through an address
+written after it.
+
+**Lesson.** "Not implemented", and all goes well, is worth reading in the
+caller's source: what it does instead may be waiting for a second thread.
+
 ## 2026-12-23 — pagerd's next pages, in somebody else's place
 
 **Symptom.** With a file mapped over a part of another mapping (what a

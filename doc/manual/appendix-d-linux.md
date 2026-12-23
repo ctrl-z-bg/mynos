@@ -52,6 +52,20 @@ runtime and the programs of MyNOS have asked for.
 > interface is kept for what only a kernel can do: memory, threads,
 > time, the end of a process.
 
+**Dynamic programs.** Since December 2026 a program may also be linked to
+shared libraries, and load others while it runs (`dlopen`). The kernel does
+not know it: when a program asks for an interpreter (`PT_INTERP`),
+libmynos's `mynos_spawn` starts `/lib/ld-mynos` in its place, a small static
+program that maps it and the C library, `/lib/libc.mynos.2.so` (musl with
+libmynos in it), and passes the control to musl's loader. Their code is in
+memory once, however many programs run, kept by `pagerd`. Such a program is
+position-independent and needs `/lib` and `pagerd` to start, so the services
+that come before them, and what is needed to repair a system, stay static;
+so are all of MyNOS's own programs today. `mynos-dynamic.mk` gives the flags,
+`tests/dyn/Makefile` is an example, `doc/decisions/loader.md` says why.
+Libraries are looked for in `/lib` and where the program says (`-rpath`,
+`$ORIGIN`: its own folder); `LD_LIBRARY_PATH` and `LD_PRELOAD` are ignored.
+
 ## D.2 How a call is dispatched
 
 A program loads the call's number into EAX and its arguments into EBX,
@@ -555,16 +569,17 @@ A program linked with an older `libmynos` handles none, as before.
 
 - The calls are a subset, and some are partial: `mmap` gives anonymous
   memory only (libmynos maps a file through the external pager, B.14;
-  a static binary of another libc cannot), the i386 runs any readable page, the signal calls are accepted
-  without effect, `kill` reaches only oneself. The CPU time is
+  a static binary of another libc cannot), the i386 runs any readable page. The CPU time is
   sampled at each tick, not measured, and is all user time.
   The gaps are collected in mynos-51c.
-- There is no `execve`, `brk`, `readv`, `pipe`, `dup`, `select` or socket
-  call: `-ENOSYS`. OCaml's `Unix` functions built on `execve`, `pipe` or
-  `dup` fail with `ENOSYS` (appendix F). Sockets, `select`, `poll` and a socket's
-  `fcntl` are `libmynos`'s (14.2), before the kernel is asked.
-- `freopen` and `tmpfile` still open with musl's raw `open`; `libmynos`
-  replaces `fopen` only (D.4).
+- There is no `execve`, by any road: a program that forks and executes
+  fails there; `posix_spawn`, `popen` and `system` work. Pipes, `dup2`,
+  sockets, `select`, `poll`, `epoll`, file locks and signals between
+  programs are `libmynos`'s (14.2), before the kernel is asked: the kernel
+  itself answers `-ENOSYS` to a program of another libc.
+- No symbolic links; a file's times cannot be set (`utimes` answers well and
+  does nothing); `readdir` does not give `.` and `..`.
+- `pthread_cancel` fails (`ESRCH`).
 - The kernel's own file calls ignore their path: on a system without
   file services every `open` and `stat` finds module 1.
 - The arguments and the environment take 256 KB at most, together.
