@@ -255,11 +255,13 @@ to the kernel:
   (against PWD)              /home/user/PATH  → "fatfs"  ── fs/1 ──►  fatfs (OCaml)
                              anything else → "memrofs" ─ fs/1 ─►  memrofs (C)
                              no memrofs   → int 0x80, open (5): module 1
-  descriptor 20 + slot  ◄──  the service's own descriptor kept in a table
+  name 1024 + slot      ◄──  the service's own descriptor kept in a table
 ```
 
-- **Files** get descriptors from 20 up (`FD_BASE`), 64 at most
-  (`FD_MAX`), sockets from 84; one of these not open gives `EBADF`.
+- **Descriptors** are the lowest numbers free, up to 1023, whatever is
+  opened; a table says what each stands for. **Files** have names of
+  libmynos's own from 1024 up (`FD_BASE`), 253 at most
+  (`FD_MAX`), then the sockets. A number not open gives `EBADF`.
   `libmynos` keeps, for each, the service and the service's
   own descriptor. A `read` loops until it has everything asked for, as a
   regular file on Linux does: the OCaml runtime reads whole bytecode

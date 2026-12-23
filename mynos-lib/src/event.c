@@ -299,7 +299,7 @@ static int new_event(int kind, unsigned int count, int nonblock, int semaphore, 
     pthread_atfork(before_fork, parent_forked, child_forked);
     __mynos_event_ops = &ops;
   }
-  for (i = 0; i < EVENT_FD_MAX && (events[i].used || __mynos_fd_named(EVENT_FD_BASE + i)); i++) ;
+  for (i = 0; i < EVENT_FD_MAX && events[i].used; i++) ;
   if (i < EVENT_FD_MAX) {
     memset(&events[i], 0, sizeof events[i]);
     events[i].kind = kind;
@@ -317,11 +317,12 @@ static int new_event(int kind, unsigned int count, int nonblock, int semaphore, 
 
 int __mynos_source_fd(const struct mynos_source * s, void * of, int nonblock)
 {
-  int fd = new_event(SOURCE, 0, nonblock, 0, 0, NULL);
-  if (fd < 0) return -1;
+  int fd = new_event(COUNTER, 0, nonblock, 0, 0, NULL), n = __mynos_number(fd);
+  if (n < 0) return -1;                 /* (of still the caller's) */
   events[fd - EVENT_FD_BASE].of = of;
   events[fd - EVENT_FD_BASE].source = s;
-  return fd;
+  events[fd - EVENT_FD_BASE].kind = SOURCE;
+  return n;
 }
 
 void * __mynos_source_of(int fd, const struct mynos_source * s)
@@ -352,7 +353,7 @@ void __mynos_events_moved(void)
 int eventfd(unsigned int count, int flags)
 {
   if (flags & ~(EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC)) { errno = EINVAL; return -1; }
-  return new_event(COUNTER, count, (flags & EFD_NONBLOCK) != 0, (flags & EFD_SEMAPHORE) != 0, 0, NULL);
+  return __mynos_number(new_event(COUNTER, count, (flags & EFD_NONBLOCK) != 0, (flags & EFD_SEMAPHORE) != 0, 0, NULL));
 }
 
 /* ---- timerfd ---- */
@@ -361,8 +362,8 @@ int timerfd_create(int clock, int flags)
 {
   if ((clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC && clock != CLOCK_BOOTTIME) ||
       (flags & ~(TFD_NONBLOCK | TFD_CLOEXEC))) { errno = EINVAL; return -1; }
-  return new_event(TIMER, 0, (flags & TFD_NONBLOCK) != 0, 0,
-                   clock == CLOCK_REALTIME ? clock : CLOCK_MONOTONIC, NULL);
+  return __mynos_number(new_event(TIMER, 0, (flags & TFD_NONBLOCK) != 0, 0,
+                                  clock == CLOCK_REALTIME ? clock : CLOCK_MONOTONIC, NULL));
 }
 
 /* a program's number: what it opened, if it is of this kind (the lock held) */
@@ -445,7 +446,7 @@ int epoll_create1(int flags)
   if ((p = calloc(1, sizeof *p)) == NULL) return -1;
   __mynos_on_close = forget;
   if ((fd = new_event(EPOLL, 0, 0, 0, 0, p)) < 0) free(p);
-  return fd;
+  return __mynos_number(fd);
 }
 
 int epoll_create(int size)

@@ -88,7 +88,7 @@ static void dups(void)
   check("close of the first leaves the second", close(a) == 0 && write(b, "!", 1) == 1);
   check("  the first is closed", write(a, "x", 1) == -1 && errno == EBADF && close(a) == -1);
   d = file(F("c"));
-  check("  its number is not given while the file is open", d >= 0 && d != a);
+  check("  its number is free, the file still the second's", d == a && write(b, "?", 1) == 1);
   check("  the last close closes the file", close(b) == 0 && write(b, "x", 1) == -1 && errno == EBADF);
   close(d);
   a = file(F("a"));
@@ -126,6 +126,71 @@ static void dups(void)
   check("dup2 on an eventfd's number", dup2(a, e) == e && write(d, &v, 8) == 8
         && (v = 0, read(d, &v, 8) == 8) && v == 3);
   close(e); close(d); close(a);
+}
+
+/* every kind takes the lowest number free */
+static void numbers(void)
+{
+  int f[12], n = 0, i, first, ok = 1, p[2], m, saved, st;
+  char b[32];
+  struct sockaddr_un u = { AF_UNIX, "/tmp/numbers" };
+  fd_set r;
+  pid_t pid;
+  first = dup(0); close(first);
+  f[n++] = open("/dev/null", O_RDONLY);
+  f[n++] = socket(AF_INET, SOCK_DGRAM, 0);
+  f[n++] = eventfd(1, 0);
+  pipe(f + n); n += 2;
+  f[n++] = file(F("n"));
+  socketpair(AF_UNIX, SOCK_STREAM, 0, f + n); n += 2;
+  f[n++] = posix_openpt(O_RDWR);
+  f[n++] = epoll_create1(0);
+  f[n++] = dup(f[1]);
+  for (i = 0; i < n; i++) ok = ok && f[i] == first + i;
+  check("numbers: the lowest free, whatever is opened", ok);
+  close(f[3]); close(f[1]);
+  check("  one closed is given again", (i = file(F("m"))) == f[1] && (m = socket(AF_UNIX, SOCK_STREAM, 0)) == f[3]);
+  check("  F_DUPFD: from a number on", (i = fcntl(f[5], F_DUPFD, 40)) == 40 && fcntl(f[5], F_DUPFD, 40) == 41
+        && close(40) == 0 && close(41) == 0 && fcntl(f[5], F_DUPFD, 5000) == -1 && errno == EINVAL);
+  check("  one of libmynos's names is none of ours", (errno = 0, write(f[n - 1] + 1, "x", 1)) == -1 && errno == EBADF);
+  FD_ZERO(&r); FD_SET(f[2], &r);
+  check("  select on an eventfd", select(f[2] + 1, &r, NULL, NULL, NULL) == 1 && FD_ISSET(f[2], &r));
+  /* the pair's own pipes are not ours to close */
+  if ((pid = fork()) == 0) {
+    for (i = 3; i < 700; i++) if (i != f[6]) close(i);
+    _exit(write(f[6], "still", 5) == 5 && read(f[6], b, 9) == 3 && dup(f[6]) == 3 ? 7 : 1);
+  }
+  write(f[7], "yes", 3);
+  check("  all but a socket closed, in a fork: it works", read(f[7], b, 9) == 5 && waitpid(pid, &st, 0) == pid
+        && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  unlink(u.sun_path);
+  check("  accept's", bind(m, (void *)&u, sizeof u) == 0 && listen(m, 2) == 0
+        && (i = socket(AF_UNIX, SOCK_STREAM, 0)) >= 0 && connect(i, (void *)&u, sizeof u) == 0
+        && (p[0] = accept(m, NULL, NULL)) == i + 1 && close(p[0]) == 0 && close(i) == 0);
+  for (i = 0; i < n; i++) close(f[i]);
+  check("  all closed: the first again", (i = dup(0)) == first && close(i) == 0);
+  for (i = 0; i < 400; i++) if ((p[0] = eventfd(0, 0)) != first || close(p[0])) break;
+  check("  400 times", i == 400);
+  for (n = 0; (i = dup(0)) >= 0; n++) ;
+  check("  as many as there are, then EMFILE", errno == EMFILE && n == 1024 - first);
+  for (i = first; i < 1024; i++) close(i);
+
+  /* 0 to 2: closed is closed, and the next opened takes it */
+  file(F("o")); close(first);
+  fflush(stdout);
+  saved = dup(1);
+  close(1);
+  ok = write(1, "lost", 4) == -1 && errno == EBADF;
+  i = open(F("o"), O_WRONLY);
+  if (i == 1) { printf("to it\n"); fflush(stdout); }
+  dup2(saved, 1); close(saved);
+  check("numbers: 1 closed, a file opened: it is 1", ok && i == 1 && holds(F("o"), "to it\n"));
+  if ((pid = fork()) == 0) {
+    close(0);
+    pipe(p);
+    _exit(p[0] == 0 && p[1] == first && write(p[1], "a", 1) == 1 && read(0, b, 1) == 1 ? 7 : 1);
+  }
+  check("  and 0, a pipe's", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
 }
 
 static void names(void)
@@ -1686,6 +1751,7 @@ int main(int argc, char ** argv)
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
+  numbers();
   names();
   pipes();
   files();

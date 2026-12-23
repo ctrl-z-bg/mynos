@@ -19,7 +19,7 @@
  * and pass the rest to the kernel:
  *   - standard input (fd 0) is read from the console service;
  *   - files live on the file services (protocol: mynos_fs.h) and get
- *     descriptors from FD_BASE up. Which service has a path, and the path
+ *     names from FD_BASE up (fdhooks.h). Which service has a path, and the path
  *     inside it, the mount table of the process's namespace says: mountd
  *     keeps it (mount/1, mynos_mount.h; mynos-ewyy.1,
  *     doc/decisions/filesystem.md), a copy is kept here and read again
@@ -64,9 +64,6 @@
 #include <mynos_wire.h>
 #include <stdint.h>
 #include "fdhooks.h"
-
-#define FD_BASE 20
-#define FD_MAX  256                /* 3 of them kept for 0-2's redirections */
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -1093,7 +1090,7 @@ static int redir_ready = 0;
    its error (GNU ld, which keeps its inputs open, mynos-ejb8) */
 static int redir_opening = 0;
 
-int open(const char * path, int flags, ...);
+static int open_named(const char * path, int flags, int mode);
 
 int close(int fd);
 
@@ -1105,7 +1102,7 @@ static void redir_close(void)
      buffered (all of it but the first line, in a file) */
   fflush(NULL);
   for (i = 0; i < 3; i++)
-    if (redirected[i] >= 0) { close(redirected[i]); redirected[i] = -1; }
+    if (redirected[i] >= 0) { if (redirected[i] > 2) close(redirected[i]); redirected[i] = -1; }
 }
 
 static void redir_init(void)
@@ -1123,9 +1120,9 @@ static void redir_init(void)
     if (append) v += 2;
     redir_opening = 1;
     if (i == 0)
-      redirected[0] = open(v, O_RDONLY);
+      redirected[0] = open_named(v, O_RDONLY, 0);
     else
-      redirected[i] = open(v, O_WRONLY | O_CREAT |
+      redirected[i] = open_named(v, O_WRONLY | O_CREAT |
 			   (append ? O_APPEND : O_TRUNC), 0644);
     redir_opening = 0;
     if (i > 0 && redirected[i] >= 0 && !append) {
@@ -1142,13 +1139,13 @@ static void redir_init(void)
   if (any) atexit(redir_close);
 }
 
-/* dup, dup2, F_DUPFD. A number and what it opened are two things: a number
-   stands for itself, until dup2 gives it another's file (1 for a log's), or
-   it is one of dup's. What was opened stays open until no number stands for
-   it: after s = dup(1), dup2(f, 1), the 1 of before is s's, and dup2(s, 1)
-   brings it back. stands[fd]: 0 itself, n + 1 what n opened, -1 closed (what
-   it opened still another number's) */
-static short stands[FDS];
+/* A program's number and what was opened are two things: a number stands for
+   what it was given for (open, socket, pipe...), or for what dup or dup2
+   gave it of another's. What was opened stays open until no number stands
+   for it. stands[n]: n + 1 what it is, by its name (fdhooks.h; one of 0-2,
+   the console's or its redirection; one below FD_BASE, a file the kernel
+   opened); 0 nothing, but 0-2 themselves; -1 one of 0-2 closed */
+static short stands[NUMBERS];
 unsigned char __mynos_drained[FDS];
 unsigned char __mynos_cloexec[FDS];
 int __mynos_signals_on;
@@ -1167,34 +1164,26 @@ static pthread_mutex_t dups_lock = PTHREAD_MUTEX_INITIALIZER;
 int __mynos_dup_of(int fd)
 {
   int s;
-  if (fd < 0 || fd >= FDS || !(s = stands[fd])) return fd;
-  return s > 0 ? s - 1 : FDS;
+  if (fd < 0) return fd;
+  if (fd >= NUMBERS) return fd < FDS ? fd : FDS;
+  s = stands[fd];
+  return s > 0 ? s - 1 : s == 0 && fd <= 2 ? fd : FDS;
 }
 
-int __mynos_fd_named(int fd)
-{
-  return stands[fd] != 0;
-}
-
-/* a number other than fd that stands for what of opened */
-static int stood_for(int of, int fd)
+/* whether a number stands for what has this name */
+static int stood_for(int of)
 {
   int i;
-  for (i = 0; i < FDS; i++)
-    if (i != fd && (stands[i] == of + 1 || (i == of && !stands[i]))) return 1;
+  for (i = 0; i < NUMBERS; i++) if (__mynos_dup_of(i) == of) return 1;
   return 0;
 }
 
-/* fd stands for nothing any more: what to close now, or -1 (others stand
-   for it) */
+/* a number closed: what to close now, or -1 (others stand for it) */
 static int unname(int fd)
 {
-  int of = __mynos_dup_of(fd), others;
-  if (fd >= FDS || of >= FDS) return FDS;
-  others = stood_for(of, fd);
-  stands[fd] = stood_for(fd, fd) ? -1 : 0;
-  if (!others && stands[of] < 0) stands[of] = 0;    /* (its number free again) */
-  return others ? -1 : of;
+  int of = __mynos_dup_of(fd);
+  if (fd < NUMBERS) stands[fd] = fd <= 2 ? -1 : 0;
+  return of < FDS && stood_for(of) ? -1 : of;
 }
 
 static int dup_close(int fd)
@@ -1206,32 +1195,58 @@ static int dup_close(int fd)
   return of;
 }
 
-int dup(int fd)
+/* the lowest number free, from one on, stands for of (dups_lock held) */
+static int number_from(int from, int of, int cloexec)
 {
-  int i, of;
-  if (fcntl(fd, F_GETFL) < 0) return -1;      /* not open: EBADF */
-  pthread_mutex_lock(&dups_lock);
-  of = __mynos_dup_of(fd);
-  for (i = DUP_FD_BASE; i < FDS && stands[i]; i++) ;
-  if (i < FDS) { stands[i] = of + 1; __mynos_cloexec[i] = 0; }
-  pthread_mutex_unlock(&dups_lock);
-  if (i == FDS) { errno = EMFILE; return -1; }
-  return i;
+  int n;
+  for (n = from; n < NUMBERS && __mynos_dup_of(n) != FDS; n++) ;
+  if (n == NUMBERS) { errno = EMFILE; return -1; }
+  __mynos_cloexec[n] = cloexec;
+  stands[n] = of + 1;
+  return n;
 }
 
 static int close_opened(int fd);
 
+int __mynos_number(int of)
+{
+  int n, e;
+  if (of < 0) return of;
+  pthread_mutex_lock(&dups_lock);
+  n = number_from(0, of, __mynos_cloexec[of]);
+  __mynos_cloexec[of] = 0;
+  pthread_mutex_unlock(&dups_lock);
+  if (n < 0) { e = errno; close_opened(of); errno = e; }
+  return n;
+}
+
+static int dup_from(int from, int fd, int cloexec)
+{
+  int n;
+  if (fcntl(fd, F_GETFL) < 0) return -1;      /* not open: EBADF */
+  if (from < 0 || from >= NUMBERS) { errno = EINVAL; return -1; }
+  pthread_mutex_lock(&dups_lock);
+  n = number_from(from, __mynos_dup_of(fd), cloexec);
+  pthread_mutex_unlock(&dups_lock);
+  return n;
+}
+
+int dup(int fd)
+{
+  return dup_from(0, fd, 0);
+}
+
 int dup2(int fd, int to)
 {
   int of, was = -1;
-  if (to < 0 || to >= FDS) { errno = EBADF; return -1; }
+  if (to < 0 || to >= NUMBERS) { errno = EBADF; return -1; }
   if (fcntl(fd, F_GETFL) < 0) return -1;
   if (fd == to) return to;
   pthread_mutex_lock(&dups_lock);
   of = __mynos_dup_of(fd);
   if (of != __mynos_dup_of(to)) {
     was = unname(to);
-    stands[to] = of == to ? 0 : of + 1;
+    stands[to] = of + 1;
   }
   __mynos_cloexec[to] = 0;
   pthread_mutex_unlock(&dups_lock);
@@ -1573,10 +1588,7 @@ int fcntl(int fd, int cmd, ...)
   va_start(ap, cmd);
   arg = va_arg(ap, long);
   va_end(ap);
-  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
-    if ((fd = dup(fd)) >= 0) __mynos_cloexec[fd] = cmd == F_DUPFD_CLOEXEC;
-    return fd;
-  }
+  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) return dup_from((int)arg, fd, cmd == F_DUPFD_CLOEXEC);
   if ((cmd == F_GETFD || cmd == F_SETFD) && fd >= 0 && fd < FDS &&
       (!EVENT(__mynos_dup_of(fd)) || __mynos_pts_name(__mynos_dup_of(fd)))) {
     if (fcntl(fd, F_GETFL) < 0) return -1;
@@ -1662,10 +1674,9 @@ static int device(const char * path, int * n)
 
 static int free_slot(void);
 
-static int open_device(int dev, int n, const char * path, int flags)
+static int open_device(int dev, const char * path, int flags)
 {
   int slot;
-  if (dev == DEV_NUMBER) return dup(n);
   if ((slot = free_slot()) < 0) { errno = EMFILE; return -1; }
   memset(&files[slot], 0, sizeof files[slot]);
   files[slot].dev = dev;
@@ -1705,30 +1716,40 @@ int open(const char * path, int flags, ...)
   }
   {
     int fd, n, dev = device(path, &n);
+    if (dev == DEV_NUMBER) return dup_from(0, n, (flags & O_CLOEXEC) != 0);
     if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
-    if (dev) {
-      if ((fd = open_device(dev, n, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
-      return fd;
-    }
-    fd = open_file(path, flags, mode, 0);
-    /* a pipe with a name (mkfifo): until its other end is open too, as on
-       Linux. Not a redirection's: who made it may have finished already */
-    if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
-      long nap = 1;
-      int can;
-      while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
-        mynos_sleep(nap * 1000);
-        if (nap < 16) nap *= 2;
-      }
-    }
+    return __mynos_number(open_named(path, flags, mode));
+  }
+}
+
+/* a file or one of /dev's, its name (a redirection's: no number of the
+   program's; /dev/stderr and the like are one of 0-2) */
+static int open_named(const char * path, int flags, int mode)
+{
+  int fd, n, dev = device(path, &n);
+  if (dev == DEV_NUMBER) { if (n <= 2) return n; errno = ENOENT; return -1; }
+  if (dev) {
+    if ((fd = open_device(dev, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
     return fd;
   }
+  fd = open_file(path, flags, mode, 0);
+  /* a pipe with a name (mkfifo): until its other end is open too, as on
+     Linux. Not a redirection's: who made it may have finished already */
+  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
+    long nap = 1;
+    int can;
+    while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
+      mynos_sleep(nap * 1000);
+      if (nap < 16) nap *= 2;
+    }
+  }
+  return fd;
 }
 
 static int free_slot(void)
 {
   int slot, limit = redir_opening ? FD_MAX : FD_MAX - 3;
-  for (slot = 0; slot < limit && (files[slot].used || __mynos_fd_named(FD_BASE + slot)); slot++)
+  for (slot = 0; slot < limit && files[slot].used; slot++)
     ;
   return slot == limit ? -1 : slot;
 }
@@ -1863,6 +1884,17 @@ _Noreturn void _Exit(int status)
    till then a program started can open it, and those it starts */
 int pipe2(int p[2], int flags)
 {
+  int o[2], e;
+  if (__mynos_pipes(o, flags) < 0) return -1;
+  if ((o[0] = __mynos_number(o[0])) < 0) { e = errno; close(o[1]); errno = e; return -1; }
+  if ((o[1] = __mynos_number(o[1])) < 0) { e = errno; close(o[0]); errno = e; return -1; }
+  p[0] = o[0];
+  p[1] = o[1];
+  return 0;
+}
+
+int __mynos_pipes(int p[2], int flags)
+{
   static unsigned int made;
   char name[64];
   int i, r, w, more = flags & (O_NONBLOCK | O_CLOEXEC), e;
@@ -1950,7 +1982,7 @@ static int fs_take(int slot, int fd)
    program from before execve passes over (no ":"),
      NUMBER=@N       NUMBER stands for what N opened: the console's (0, 1, 2),
                      a socket's (socket.c)
-     NUMBER=@-       a number closed (0, 1, 2; a socket's others stand for)
+     NUMBER=@-       a number closed (0, 1, 2)
      NUMBER=@DEV.FLAGS.d  one of /dev's, answered here */
 
 int __mynos_share_fd(int fd, char * s, int size, char * path, int plen)
@@ -1991,26 +2023,22 @@ void __mynos_give_fd(const char * s, int pid)
   fs_simple(sv, &w, 0);
 }
 
-/* a place for what number stands for: its own, if it is a file's and free;
-   else the last free one, out of the way of the others' */
+/* a place for what a number, or a name of the program before (a socket's
+   pipe: they come first), stands for: the name's own, a number's any */
 static int given_slot(int number)
 {
   int slot = number - FD_BASE;
   if (slot < 0 || slot >= FD_MAX || files[slot].used)
-    for (slot = FD_MAX - 1; slot >= 0 && files[slot].used; slot--) ;
-  if (slot >= 0) memset(&files[slot], 0, sizeof files[slot]);
+    for (slot = 0; slot < FD_MAX && files[slot].used; slot++) ;
+  if (slot == FD_MAX) return -1;
+  memset(&files[slot], 0, sizeof files[slot]);
   return slot;
 }
 
 static void given_number(int number, int slot)
 {
-  int fd = FD_BASE + slot;
-  if (number <= 2) redirected[number] = fd;
-  else if (number == fd) stands[fd] = 0;
-  else {
-    stands[number] = fd + 1;
-    if (!stands[fd]) stands[fd] = -1;    /* (not a number of the program's) */
-  }
+  if (number <= 2) redirected[number] = FD_BASE + slot;
+  else if (number < NUMBERS) stands[number] = FD_BASE + slot + 1;
   __mynos_fork_ready();
 }
 
@@ -2030,10 +2058,11 @@ __attribute__((constructor)) static void take_given(void)
     if (*end != '=' || number < 0 || number >= FDS) continue;
     name = end + 1;
     if (*name == '@') {
-      if (name[1] == '-') { stands[number] = -1; continue; }
+      if (number >= NUMBERS) continue;
+      if (name[1] == '-') { if (number <= 2) stands[number] = -1; continue; }
       fd = strtol(name + 1, &end, 10);
       if (*end != '.') {
-        if (fd >= 0 && fd < FDS) stands[number] = fd == number ? 0 : fd + 1;
+        if (fd >= 0 && fd < FDS) stands[number] = fd + 1;
         continue;
       }
       flags = strtol(end + 1, &end, 10);
@@ -2100,29 +2129,34 @@ static void std_path(struct mynos_exec * x, int n, const char * path)
 int __mynos_exec_fds(struct mynos_exec * x)
 {
   static const char var[] = "MYNOS_FDS=";
-  unsigned char keep[FDS] = { 0 }, seen[FD_MAX] = { 0 };
+  unsigned char keep[FDS] = { 0 }, named[FDS + 1] = { 0 }, seen[FD_MAX] = { 0 };
   char * p;
-  int n, i;
+  int n, i, k;
   memset(x, 0, sizeof *x);
   redir_init();
   if ((x->fds = malloc(sizeof var + FDS * 80)) == NULL ||
       (x->more = malloc(FDS * sizeof *x->more)) == NULL) { errno = ENOMEM; return -1; }
   p = strcpy(x->fds, var) + strlen(var);
-#define LIVE(n) (stands[n] >= 0 && !__mynos_cloexec[n])
+  /* a number, or what has none: a socket's pipes */
+#define LIVE(n) (!__mynos_cloexec[n] && __mynos_dup_of(n) < FDS && ((n) < NUMBERS || (file_slot(n) >= 0 && !named[n])))
   /* the sockets some number keeps; theirs are told first (the pipes an
      AF_UNIX one is made of go or stay with it) */
-  for (n = 0; n < FDS; n++) if (LIVE(n)) keep[__mynos_dup_of(n)] = 1;
+  for (n = 0; n < NUMBERS; n++) {
+    named[__mynos_dup_of(n)] = 1;
+    if (LIVE(n)) keep[__mynos_dup_of(n)] = 1;
+  }
   if (__mynos_sock_ops && __mynos_sock_ops->exec(keep + SOCK_FD_BASE, &x->socks) < 0) return -1;
-  for (n = 0; n < FDS; n++) {
+  for (k = 0; k < FDS; k++) {           /* (the names first: given_slot) */
     int of, slot;
+    n = (k + NUMBERS) % FDS;
     if (!LIVE(n)) {
       if (n <= 2) std_path(x, n, "/tmp/.null");
-      if (n <= 2 || (SOCKET(n) && keep[n])) p += sprintf(p, "%d=@-,", n);
+      if (n <= 2) p += sprintf(p, "%d=@-,", n);
       continue;
     }
     of = __mynos_dup_of(n);
     if (SOCKET(of)) {
-      if (of != n) p += sprintf(p, "%d=@%d,", n, of);
+      p += sprintf(p, "%d=@%d,", n, of);
       if (n <= 2) std_path(x, n, "/tmp/.null");       /* (one from before) */
       continue;
     }
@@ -2194,7 +2228,7 @@ void __mynos_exec_close(void)
   int n;
   for (n = 0; n < FDS; n++) {
     int of;
-    if (!__mynos_cloexec[n] || stands[n] < 0) continue;
+    if (!__mynos_cloexec[n] || __mynos_dup_of(n) == FDS) continue;
     of = std_of(__mynos_dup_of(n));
     if (SOCKET(of) || file_slot(of) >= 0) close(n);
     __mynos_cloexec[n] = 0;
@@ -2355,7 +2389,7 @@ static int close_opened(int fd)
   if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {
     int f = redirected[fd];
     redirected[fd] = -1;
-    return close(f);
+    return f > 2 ? close(f) : 0;
   }
   if (SOCKET(fd)) return __mynos_sock_ops->close(fd);
   if (EVENT(fd)) return __mynos_event_ops->close(fd);
@@ -3445,7 +3479,7 @@ int memfd_create(const char * name, unsigned flags)
   snprintf(path, sizeof path, "/tmp/.memfd-%d-%u", (int)getpid(),
            __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
   if ((fd = open(path, O_RDWR | O_CREAT | O_EXCL | (flags & MFD_CLOEXEC ? O_CLOEXEC : 0), 0600)) >= 0) {
-    files[fd - FD_BASE].temporary = 1;
+    files[file_slot(__mynos_dup_of(fd))].temporary = 1;
     exit_hook = close_pipes;
   }
   return fd;
