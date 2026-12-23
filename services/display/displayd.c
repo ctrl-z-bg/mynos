@@ -3417,15 +3417,41 @@ static void compose(int x0, int y0, int x1, int y1)
   stats_say();
 }
 
+/* (with /home/user/displaytimes, read at the first frame: the time
+   composing into back and copying into the screen, every 10 s in the
+   log: where a frame's time goes, before a GPU's copy engine takes the
+   copy; the ASUS X501U's, mynos-6hp8) */
+static int dtimes = -1;
+static long long dt_compose, dt_copy, dt_bytes, dt_since;
+static int dt_frames;
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+static void dtimes_say(long long t)
+{
+  if (!dt_since) { dt_since = t; return; }
+  if (t - dt_since < 10000000LL) return;
+  if (dt_frames)
+    mynos_log("displayd: times (%lld s): %d frames, composing %lld ms, copying into the screen %lld ms (%lld KB)\n",
+              (t - dt_since) / 1000000LL, dt_frames, dt_compose / 1000, dt_copy / 1000, dt_bytes / 1024);
+  dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
+}
+
 static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
+  long long t0 = 0, t1 = 0;
   if (!active) return;
   if (x0 < 0) x0 = 0;
   if (y0 < 0) y0 = 0;
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
+  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; }
+  if (dtimes) t0 = now_us();
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
   if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
@@ -3519,6 +3545,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (bat_open) draw_bat_panel();
   draw_pointer();
   }
+  if (dtimes) t1 = now_us();
   {
   /* (a PC's Intel screen in two buffers, igfx_flip: this frame into the
      one not shown, with the rectangle of the frame before, which it
@@ -3573,6 +3600,12 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (ft) {                              /* (written back from the caches, then flipped) */
     for (y = cy0; y < cy1; y++) dcache_clean(dst + y * FBW + cx0, (size_t)(cx1 - cx0) * 4);
     igfx_flip_commit();
+  }
+  if (dtimes) {
+    long long t2 = now_us();
+    dt_compose += t1 - t0; dt_copy += t2 - t1; dt_frames++;
+    dt_bytes += (long long)(cx1 - cx0) * (cy1 - cy0) * 4;
+    dtimes_say(t2);
   }
   }
   viewers_damage(x0, y0, x1, y1);
