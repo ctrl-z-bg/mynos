@@ -2955,3 +2955,25 @@ has none) is passed over, as in revision 1.
 the library says it can do is not yet what the system can. Try a package
 on the oldest MyNOS its index serves, with what it is for (here a guest
 from a CD), not only one command.
+
+## 2026-12-23 — vncd closed the connection in the middle of a full screen (mynos-qyz8)
+
+**Symptom.** On the i386, now and then, `tests/vnc/rfbtest.py` read the
+connection's end in the middle of a raw full screen. Alone it passed.
+
+**Cause.** The guest's 256 MB ended and the system closed vncd (Cesare's
+session found it). A full screen, 3 MB raw, was asked of displayd whole,
+then put whole in a `Buffer`, which doubles as it grows, and copied out of
+it; several such strings wait for the collector at once. Measured: 56 MB
+for vncd, under 4 MB free in all.
+
+**Fix.** The screen is asked for and sent in bands of 128 rows, a raw one
+under one rectangle's header, in Tight a rectangle each band; changes
+leave in pieces too. 17 to 20 MB. In Tight a full screen takes 0.22 s
+against 0.20 (bands of 64 rows: 0.23, 14 MB; of 256: 0.21, 27 MB).
+
+**Lesson.** A message sent in pieces is open while it goes: what it was
+begun with must hold until its end. The client may change its pixel format
+halfway (now read once a message; rfbtest asks it), another thread's
+message must wait (the lock held throughout), and the screen may change
+size (a band it no longer has is black, not an exception).
