@@ -1624,7 +1624,7 @@ PY
     # a header at the same places, and was taken for it, mynos-otuj.2)
     waitpx 30 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57 and px(850, 104) == 0x2D6CA2'; sleep 2
     mon "screendump $tmp/gui22.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /home/user/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /home/user\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -2527,7 +2527,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio1.ppm"   # SHOTS=DIR keeps them
     click 265 91; sleep 20
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio2.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /home/user/untitled.txt; ls /home/user/studio\n'; sleep 3
     # (one line: keys typed while the index is printed may be lost)
     tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /usr/local/pkg/index.json\n'; sleep 4

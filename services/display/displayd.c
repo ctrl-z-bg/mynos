@@ -891,6 +891,7 @@ static const struct menu_item menu[] = {
   { "Approvals", "/bin/approvals.byte" },
   { "Agents", "/bin/agents.byte" },
   { "Clipboard", "/bin/copied.byte" },
+  { "Settings", "/bin/settings.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Reboot", "/bin/shutdown.byte", "-r" },
@@ -2948,6 +2949,41 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
       unsigned int * d = tpx(x0, y);
       int yi[4], yw[4], ny = !kern ? 0 : l->has_kern[1] ? layer_taps(l, 1, ly, l->h, vh, yi, yw)
                                                          : layer_taps_plain(l, ly, l->h, vh, yi, yw);
+      /* (unscaled, unzoomed, its opacity full: the row as it is, no
+         division nor branch a pixel. The ASUS X501U composed Ariadne's
+         scrolling band 20 times slower than it copied the same rows into
+         the screen: 6.7 s of 10 s, mynos-6hp8, 2026-12-23. The same
+         pixels as below) */
+      if (!kern && k == 1 && vw == l->w && vh == l->h && l->op >= 255) {
+        const unsigned int * s = src + (x0 - ox - l->x);
+        int nx = x1 - x0, i;
+        if (!l->alpha)
+          for (i = 0; i < nx; i++) d[i] = (s[i] & 0xFFFFFFu) | tgt_a;
+        else
+          /* (runs of transparent pixels skipped eight at a time; x / 255
+             as (x + 1 + (x >> 8)) >> 8, the same for every x up to 255 x
+             255: a layer mostly clear, Ariadne's pins over its page,
+             cost most of a frame's composing) */
+#define DIV255(x) (((x) + 1 + ((x) >> 8)) >> 8)
+          for (i = 0; i < nx; ) {
+            unsigned int p, a;
+            if (i + 8 <= nx && !((s[i] | s[i + 1] | s[i + 2] | s[i + 3] | s[i + 4] | s[i + 5] | s[i + 6] | s[i + 7]) >> 24)) {
+              i += 8;
+              continue;
+            }
+            p = s[i]; a = p >> 24;
+            if (a == 255) d[i] = (p & 0xFFFFFFu) | tgt_a;
+            else if (a && d[i] != HOLE && d[i] != WHOLE) {
+              unsigned int q = d[i], r = DIV255((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)),
+                           g = DIV255((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)),
+                           b = DIV255((p & 255) * a + (q & 255) * (255 - a));
+              d[i] = r << 16 | g << 8 | b | tgt_a;
+            }
+            i++;
+          }
+#undef DIV255
+        continue;
+      }
       for (x = x0; x < x1; x++, d++) {
         int lx = (x - ox) / k - l->x;
         unsigned int p, a;
@@ -3408,15 +3444,41 @@ static void compose(int x0, int y0, int x1, int y1)
   stats_say();
 }
 
+/* (with /home/user/displaytimes, read at the first frame: the time
+   composing into back and copying into the screen, every 10 s in the
+   log: where a frame's time goes, before a GPU's copy engine takes the
+   copy; the ASUS X501U's, mynos-6hp8) */
+static int dtimes = -1;
+static long long dt_compose, dt_copy, dt_bytes, dt_since;
+static int dt_frames;
+static long long now_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000LL + t.tv_nsec / 1000;
+}
+static void dtimes_say(long long t)
+{
+  if (!dt_since) { dt_since = t; return; }
+  if (t - dt_since < 10000000LL) return;
+  if (dt_frames)
+    mynos_log("displayd: times (%lld s): %d frames, composing %lld ms, copying into the screen %lld ms (%lld KB)\n",
+              (t - dt_since) / 1000000LL, dt_frames, dt_compose / 1000, dt_copy / 1000, dt_bytes / 1024);
+  dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
+}
+
 static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
+  long long t0 = 0, t1 = 0;
   if (!active) return;
   if (x0 < 0) x0 = 0;
   if (y0 < 0) y0 = 0;
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
+  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; }
+  if (dtimes) t0 = now_us();
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
   if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
@@ -3509,6 +3571,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (bat_open) draw_bat_panel();
   draw_pointer();
   }
+  if (dtimes) t1 = now_us();
   {
   /* (a PC's Intel screen in two buffers, igfx_flip: this frame into the
      one not shown, with the rectangle of the frame before, which it
@@ -3563,6 +3626,12 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (ft) {                              /* (written back from the caches, then flipped) */
     for (y = cy0; y < cy1; y++) dcache_clean(dst + y * FBW + cx0, (size_t)(cx1 - cx0) * 4);
     igfx_flip_commit();
+  }
+  if (dtimes) {
+    long long t2 = now_us();
+    dt_compose += t1 - t0; dt_copy += t2 - t1; dt_frames++;
+    dt_bytes += (long long)(cx1 - cx0) * (cy1 - cy0) * 4;
+    dtimes_say(t2);
   }
   }
   viewers_damage(x0, y0, x1, y1);
@@ -4235,48 +4304,33 @@ static const char * size_refused(int w, int h)
   return NULL;
 }
 
-static void start_session(int w, int h)
+/* the screen at w x h: back, the backend's mode, the controller's lists
+   and planes (a session's start; set_size's, its windows kept,
+   mynos-scmz.1): 0, or -1 (said in the log) */
+static int screen_make(int w, int h)
 {
-  pthread_t t;
   unsigned int * b;
-  int waits = 0;
-  if (active) return;
-  /* the previous session's keys' thread, still giving the console back
-     (within 0.1 s: active is 0, it sees it at its next read): waited
-     for, so that one thread reads the console, and its keys_running and
-     ended stay the old session's (next's review). Not for ever: this is
-     the thread every request waits for (mynos-tp8e) */
-  while (keys_running) {
-    if (++waits > 300) {
-      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
-      return;
-    }
-    pthread_mutex_unlock(&lock);
-    usleep(10000);
-    pthread_mutex_lock(&lock);
-  }
-  if (active) return;
   if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
     int fw, fh;
     /* (the display asked again if it did not answer at boot: its mode
        before the session's size is taken) */
     if (own_up(1) < 0) {
       mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
-      return;
+      return -1;
     }
     w = fw = own_mode.w; h = fh = own_mode.h;
     vram = (unsigned long)fw * fh * 4;
   } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
-    if (!b) return;
+    if (!b) return -1;
     back = b;
     W = w; H = h;
   }
   if (vgpu) {
     if (vgpu_mode() < 0) {
       mynos_log("displayd: the virtio GPU refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = gpu_fb;
     FBW = W;
@@ -4287,7 +4341,7 @@ static void start_session(int w, int h)
     unsigned long out[3];
     if (mynos_piScreen(0, W, H, out) != 0 || own_up(0) < 0) {
       mynos_log("displayd: no screen of displayd's own\n");
-      return;
+      return -1;
     }
     pifb16 = 0;
     /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
@@ -4298,7 +4352,7 @@ static void start_session(int w, int h)
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the firmware's framebuffer refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = pifb_map;
     FBW = pifb_stride;
@@ -4330,6 +4384,30 @@ static void start_session(int w, int h)
       wplanes = 0; wplanes_session = 0;
     }
   }
+  return 0;
+}
+
+static void start_session(int w, int h)
+{
+  pthread_t t;
+  int waits = 0;
+  if (active) return;
+  /* the previous session's keys' thread, still giving the console back
+     (within 0.1 s: active is 0, it sees it at its next read): waited
+     for, so that one thread reads the console, and its keys_running and
+     ended stay the old session's (next's review). Not for ever: this is
+     the thread every request waits for (mynos-tp8e) */
+  while (keys_running) {
+    if (++waits > 300) {
+      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
+      return;
+    }
+    pthread_mutex_unlock(&lock);
+    usleep(10000);
+    pthread_mutex_lock(&lock);
+  }
+  if (active) return;
+  if (screen_make(w, h) < 0) return;
   active = 1;
   screen_dark = 0;
   last_input = now_s();
@@ -4353,6 +4431,22 @@ static void idle_answer(int idle)
   idle_waiter = -1;
 }
 
+/* the screen given back (a session's end; set_size's, before it is made
+   again): the controller's lists and planes, the backend's mode */
+static void screen_unmake(const char * why)
+{
+  int i;
+  igfx_cursor_hide();
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, why);
+  wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
+  dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
+  vl_release();
+  if (vgpu) vgpu_off();
+  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
+  else if (pifb) pifb_off();
+  else mode_text();
+}
+
 static void end_session(void)
 {
   int i;
@@ -4363,15 +4457,7 @@ static void end_session(void)
   idle_answer(0);
   active = 0;
   viewers_all();
-  igfx_cursor_hide();
-  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
-  wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
-  dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
-  vl_release();
-  if (vgpu) vgpu_off();
-  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
-  else if (pifb) pifb_off();
-  else mode_text();
+  screen_unmake("the session's end");
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -4420,6 +4506,53 @@ static void toggle_maximize(struct window * w)
   }
   compose(ox - 1, oy - TITLE - 1, ox + SW(w) + 5, oy + SH(w) + 5);
   compose_window(w);
+}
+
+/* the screen's size changed while the session runs (display/1's
+   set_size, mynos-scmz.1: the Settings window's): the screen given back
+   and made again at w x h, the windows kept: moved inside it, the
+   maximized and the fullscreen one resized to it (their programs told,
+   as by their maximize); viewers told (a new size). Not where the
+   firmware or the output's mode fixes the size (a PC's firmware's
+   screen, a Pi 5's): said. A video's layer is let go (its picture then
+   drawn by its window). NULL, or why not (the size before kept) */
+static const char * set_size(int nw, int nh)
+{
+  const char * why;
+  int ow = W, oh = H, i;
+  if (!active) return "no graphical session";
+  if (nw == W && nh == H) return NULL;
+  if (pifb_fixed || pifb_late || own_screen) return "this screen's size is its firmware's or its output's own: not changed here";
+  if ((why = size_refused(nw, nh))) return why;
+  if (screen_dark) set_dark(0);
+  mynos_log("displayd: the screen's size %dx%d -> %dx%d\n", ow, oh, nw, nh);
+  screen_unmake("the screen's size changed");
+  if (screen_make(nw, nh) < 0) {
+    why = "the display refused it: the size before kept";
+    if (screen_make(ow, oh) < 0) {
+      mynos_log("displayd: the screen not made again at %dx%d either: the session ended\n", ow, oh);
+      end_session();
+      return "the display refused it, and the size before too: the session ended";
+    }
+  } else why = NULL;
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    if (!w->used) continue;
+    if (fullscreen == i) post_resize(w, W, H);
+    else if (w->maximized) {
+      w->x = 1; w->y = TOP + TITLE + 1;
+      post_resize(w, (W - 2) / ZK(w), (H - TOP - TITLE - 2) / ZK(w));
+    } else {
+      if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
+      if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+  }
+  BAR_CHANGED();
+  compose(0, 0, W, H);
+  viewers_all();
+  return why;
 }
 
 /* the zoom: k (1 to ZOOM_MAX); 0: the next one, round from the largest
@@ -5394,6 +5527,10 @@ static const wire_request_doc requests[] = {
     "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
     "in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, "
     "perhaps distorted, picture." },
+  { 0, "set_size", "(width:I,height:I)", "U",
+    "The screen's size changed while the session runs, its windows kept (moved inside it; a max"
+    "imized or fullscreen window resized to it, its program told). From 800x600, a width multip"
+    "le of 8, within the video memory; refused where the firmware or the output's mode fixes the size." },
 };
 
 static void describe(int ch)
@@ -6711,6 +6848,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, ns);
     for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
     send_reply(ch, &o);
+    break;
+  }
+  case 53: {                                       /* set_size (mynos-scmz.1) */
+    int ww = wire_get_int(&r), hh = wire_get_int(&r);
+    const char * why;
+    END();
+    if ((why = set_size(ww, hh))) reply_error(ch, why);
+    else reply_unit(ch);
     break;
   }
   case 52: {                                       /* output (mynos-1fj6) */
