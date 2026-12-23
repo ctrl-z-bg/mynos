@@ -647,9 +647,38 @@ panel or outline is open, a window has the whole screen, a video plays
 Skylake-class PCs (mynos-7aji), layers and buffers on planes
 (mynos-tpsh), the Pi 3 (mynos-0j5b).
 
+## Settings (2026-12-23, the owner's choices)
+
+A Settings window in the MyNOS menu, where what is now typed in a
+terminal or put in `/home/user` by hand is set:
+
+- **The resolution, changed live**: the screen's size changed while the
+  session runs, its windows kept (moved inside the new size, told of it;
+  maximized ones resized). displayd re-makes its screen on each backend
+  (the firmware's framebuffer and a Radeon's panel, a Pi 4's and 5's,
+  Intel's planes and flip buffers, virtio-gpu, the PC's Bochs VGA); a
+  request in `display/1`, hardware-neutral. The sizes offered: `sizes`'
+  list with the screen's own (its EDID's) first. Not a monitor's mode:
+  where the firmware sets the output's (a Pi 4's `config.txt`), that is
+  the next item.
+- **The screen's own mode**: the mode the output is driven at and the
+  screen's own, as `displayinfo` says; where they differ, the button that
+  `displayinfo mode` is (a Pi's `config.txt`, used from the next start).
+- **The screensaver's times**: when the Labyrinth starts and the screen
+  goes dark (`screensaver M N`).
+- **The display backend's switches**: the `/home/user` switch files
+  (`igfxwindows`, `igfxvideo`, `hvs5noscale`, `radeoncursor`...) as
+  toggles, each said what it does, as `displayinfo` lists them.
+- **The others, linked**: Wi-Fi, Services and the sound, their existing
+  windows opened from it.
+
+The owner asked for it on 2026-12-23, after a new monitor on the Pi 400
+kept the old panel's forced mode and saved size: with the screen's own
+mode shown and the size changed live, a new monitor is a click.
+
 ## Not now
 
-- Several screens, other resolutions chosen by the user, other cards
+- Several screens, other cards
   (virtio-gpu, real hardware).
 - Transparency, animations, window decorations drawn by programs.
 - Copy and paste between windows (the host's: `SERIAL=1`, see
