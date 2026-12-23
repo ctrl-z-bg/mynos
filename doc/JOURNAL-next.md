@@ -3368,3 +3368,30 @@ directory, which could be 0 and go on for ever.
 
 **Lesson.** A file system is a parser of what strangers wrote: a USB stick
 is data from outside.
+
+## 2026-12-23 — A USB keyboard behind OHCI stopped for good
+
+**Symptom.** On i386 under KVM, in some boots (2 of 8, then 4 of 10) a USB
+1.1 keyboard typed on without pause stopped half way through a line, and no
+key came any more. The rest of the system went on (mynos-qapq).
+
+**Diagnosis.** A usbd that logged an endpoint waiting for a transfer the
+controller did not have: each boot that stopped, and none of the others,
+had the endpoint's head back on its empty TD and the transfer's TD never
+accessed.
+
+**Cause.** `ohci.c` queued a transfer by writing the endpoint descriptor's
+head. On a live endpoint that word is the controller's: QEMU reads it and
+writes it back every frame, an idle endpoint's too. A head written between
+the two was lost, and usbd waited for ever. The control and bulk transfers
+were queued in the same way; there the lost one would have been taken for a
+short one that ended well (from the code: not seen happen).
+
+**Fix.** As the specification says: each endpoint has an empty TD of its own
+at the end of its queue, a transfer fills it, and only the tail, which is
+the driver's, is moved. The head is written only on an endpoint skipped or
+halted. Twenty boots, 790 lines typed, none lost.
+
+**Lesson.** In memory shared with a device each word has one writer. A write
+that works a thousand times a minute proves little: ask who else writes
+there, and when.

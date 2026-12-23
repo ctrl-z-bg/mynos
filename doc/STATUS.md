@@ -5240,3 +5240,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   e2fsprogs now). `fatfs`'s cache of sectors is a module of its own,
   `Sectors`. A path inside a service may have 1023 characters. FAT stays the
   system's disk; writing is step 2.
+  the three builds and lanes a and b. Found on `next`: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq, corrected
+  below).
+- **2026-12-23** — A USB keyboard behind OHCI no longer stops (mynos-qapq):
+  usbd's `ohci.c` queues a transfer by moving the queue's tail, not its head,
+  which the controller writes back.

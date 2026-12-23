@@ -146,6 +146,26 @@ let open_ones () =
   if read "another" <> "new" then fail "a file put in another's place: not there";
   Sys.remove (real "another")
 
+(* the disk filled: the error, what was written before it, and room again once
+   the file is gone *)
+let full () =
+  let p = real "all of it" in
+  let fd = Unix.openfile p [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+  let b = Bytes.make 16384 'f' and n = ref 0 in
+  (match while true do n := !n + Unix.write fd b 0 16384 done with
+   | () -> ()
+   | exception Unix.Unix_error (Unix.ENOSPC, _, _) -> ()
+   | exception e -> fail "a full disk: %s" (Printexc.to_string e));
+  (match Sys.mkdir (real "no room") 0o755 with
+   | () -> fail "a folder made on a full disk"
+   | exception Sys_error _ -> ());
+  if (Unix.fstat fd).Unix.st_size <> !n then fail "a full disk: %d bytes in the file, %d were written" (Unix.fstat fd).Unix.st_size !n;
+  Unix.close fd;
+  Sys.remove p;
+  Sys.mkdir (real "room") 0o755;
+  Sys.rmdir (real "room");
+  !n
+
 let start name =
   let pid = ocamlrun [ "ext2fs.byte"; name ] in
   let mounted () = match Mount.call Mount.List with
@@ -174,6 +194,8 @@ let () =
           if i mod 400 = 0 then compare_all ()
         done;
         open_ones ();
+        let n = full () in
+        say "ops: the disk filled with %d KB more, and room again" (n / 1024);
         compare_all ()
       with e -> fail "%s" (Printexc.to_string e));
      Mynos.sleep 4.;                              (* the disk says that it is clean *)

@@ -174,4 +174,4 @@ open at once.
 is where the kernel's part stops being small. By the owner's decision
 (2026-12-23) it is Alessandro's: mynos-tlvd. A real program asked for
 `execve` (loader.md, "A program not ours"), done since: exec.md; process
-groups too: groups.md. None has yet for synchronous signals.
+groups too: groups.md; for synchronous signals, signals.md's last part.

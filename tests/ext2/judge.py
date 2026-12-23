@@ -94,7 +94,9 @@ def one(k):
         code2, _ = run("e2fsck", "-fn", name)
         there = found(name, t + "/x")
         wrong = [(p, there.get(p), v) for p, v in promised(k).items() if there.get(p) != v]
-        serious = re.findall(r"(?i)multiply-claimed|illegal|deleted/unused|unattached|invalid|corrupt|bad ", text)
+        # (an inode without a name yet, or any more, goes to lost+found or is
+        # cleared: what a cut in the middle of a creation or a removal leaves)
+        serious = re.findall(r"(?i)multiply-claimed|illegal|deleted/unused|invalid|corrupt|bad ", text)
         return k, code, code2, wrong, len(promised(k)), sorted(set(serious)), text
 
 rnd = random.Random(1)

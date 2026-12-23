@@ -4,8 +4,9 @@
 - **Date:** 2026-11-28
 - **Status:** phase 1 (asynchronous signals as messages) accepted by the
   owner on 2026-12-22 and implemented the same day on the branch `posix`
-  (posix.md), with the changes at the end; phase 2 (synchronous signals, in
-  the kernel) still proposed
+  (posix.md), with the changes at the end; phase 2 replaced by the design at
+  the end ("Synchronous signals"), approved by the owner on 2026-12-23 and
+  implemented the same day
 
 ## The question
 

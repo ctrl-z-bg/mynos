@@ -511,8 +511,8 @@ these functions at link time and turns them into fs/1 requests:
   fd 20 in the program (libmynos's descriptors run from 20 to 83)
 ```
 
-- A path inside a service is at most 255 characters (`FS_NAMEMAX`, 256
-  with the final 0; 63 until December 2026). The RAM disk's names keep
+- A path inside a service is at most 1023 characters (`FS_NAMEMAX`, 1024
+  with the final 0; 255 until 24 December 2026). The RAM disk's names keep
   their 63 (`FILENAMEMAXLEN`, the format of its entries).
 - `read` and `write` go by requests of at most 16,384 bytes; `read`
   loops until it has all it asked for or the file ends, as on Linux.
