@@ -105,6 +105,9 @@ type _ request =
   | Backend : ((string * string list) * string list) request
   | Output : ((int * int) * (string * (int * int) * int)) request
   | Set_size : int * int -> unit request
+  | Workspaces : (int * int) request
+  | Set_workspace : int -> unit request
+  | Set_workspaces : int -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -362,6 +365,18 @@ val set_size : ?display:t -> int -> int -> unit
     windows kept (mynos-scmz.1). [Ipc.Remote_error] with the reason where
     it cannot be: a size the display refuses (the size before kept), a
     screen whose size its firmware or output fixes. *)
+
+val workspaces : ?display:t -> unit -> int * int
+(** The workspaces (mynos-3ko8): the current one (from 0) and how many
+    there are. *)
+
+val set_workspace : ?display:t -> int -> unit
+(** [set_workspace n]: workspace [n] (from 0) the current one: its windows
+    shown, the others' programs going on as covered windows'. *)
+
+val set_workspaces : ?display:t -> int -> unit
+(** [set_workspaces n]: [n] workspaces (1 to 8); the windows on those gone
+    moved to the last one left. *)
 
 val own_pointer : viewer -> string list
 (** The viewer draws the pointer itself (a VNC client's cursor): its

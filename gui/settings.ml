@@ -7,6 +7,8 @@
      and its own (its EDID's), and where they differ on a Pi, its own
      written into the card's config.txt for the next start (displayinfo
      mode).
+   - Workspaces: how many (display/1's set_workspaces, at once), kept
+     for the next sessions (/home/user/.workspaces; gui applies it).
    - Screensaver: when the Labyrinth starts and when the screen goes dark
      (/home/user/.screensaver, as screensaver X Y), or off.
    - The display's backend: its switch files in /home/user, each with
@@ -16,12 +18,14 @@
 
 let display_file = "/home/user/.display"
 let saver_file = "/home/user/.screensaver"
+let desks_file = "/home/user/.workspaces"
 
 type st = {
   mutable sizes : (int * int) list;
   mutable size : int * int;
   mutable out : Display.output option;
   mutable saver : (float * float) option;           (* None: off *)
+  mutable desks : int * int;                         (* the current workspace, how many *)
   mutable message : string;
   mutable looked : float;                            (* when the display was last asked *)
 }
@@ -62,13 +66,14 @@ let look d st =
   st.sizes <- (try Display.call d Display.Sizes with _ -> []);
   st.size <- (try Display.screen_size d with _ -> (0, 0));
   st.out <- (try Some (Display.output ~display:d ()) with _ -> None);
+  st.desks <- (try Display.workspaces ~display:d () with _ -> (0, 0));
   st.looked <- Mynos.time ()
 
 let size_text (w, h) = Printf.sprintf "%dx%d" w h
 
 let () =
   let d = Display.connect () in
-  let st = { sizes = []; size = (0, 0); out = None; saver = saver_read (); message = ""; looked = 0. } in
+  let st = { sizes = []; size = (0, 0); out = None; saver = saver_read (); desks = (0, 0); message = ""; looked = 0. } in
   look d st;
   Gui.run ~title:"Settings" ~tick:2.0 ~resizable:(560, 520) 640 640 () (fun ui () ->
       if Mynos.time () -. st.looked > 2. then look d st;
@@ -124,6 +129,23 @@ let () =
           end) sizes;
       y := !y + ((List.length sizes + 2) / 3) * 26 + 12;
       (* the screensaver *)
+      (match st.desks with
+       | (_, 0) -> ()
+       | (c, n) ->
+         section "Workspaces";
+         Gui.label ui 16 !y (Printf.sprintf "%d (now the %d%s): Ctrl+Alt+Left, Right; with Shift, the window along" n (c + 1)
+                               (match c + 1 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th"));
+         let set n' =
+           (match Display.set_workspaces ~display:d n' with
+            | () -> (try Out_channel.with_open_bin desks_file (fun oc -> Printf.fprintf oc "%d\n" n') with Sys_error _ -> ());
+              st.message <- ""
+            | exception e -> st.message <- "Workspaces: " ^ reason e);
+           look d st in
+         y := !y + 26;
+         if Gui.button ~h:22 ui 16 (!y - 3) 30 "-" && n > 1 then set (n - 1);
+         if Gui.button ~h:22 ui 50 (!y - 3) 30 "+" && n < 8 then set (n + 1);
+         Gui.label ~colour:Gui.muted ui 92 !y "from 1 to 8, kept for the next sessions";
+         y := !y + 34);
       section "Screensaver";
       (match st.saver with
        | None ->
@@ -157,8 +179,8 @@ let () =
              with Sys_error _ -> ());
             st.message <- Printf.sprintf "%s %s: at the next session's start" f (if on then "off" else "on")
           end;
-          ignore (Gui.paragraph ~colour:(if on then Gui.foreground else Gui.muted) ui 74 !y (w - 90) (f ^ ": " ^ what));
-          y := !y + 26) switches;
+          let used = Gui.paragraph ~colour:(if on then Gui.foreground else Gui.muted) ui 74 !y (w - 90) (f ^ ": " ^ what) in
+          y := !y + max 26 (used + 8)) switches;
       y := !y + 8;
       (* the others *)
       section "Elsewhere";
