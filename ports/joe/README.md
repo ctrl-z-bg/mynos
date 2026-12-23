@@ -11,8 +11,11 @@ its links, etc/joe (the rc files), share/joe (syntax, colours, charmaps).
 patches/mynos.patch, two things, neither MyNOS-specific in spirit:
 - main.c: stdin is a constant in musl: freopen, not stdin = fopen;
 - tty.c: without /dev/tty the terminal is stdin and stdout; typeahead
-  is checked with poll(0), not with a non-blocking read (MyNOS's console
-  has no O_NONBLOCK reads: without it JOE never drew);
+  is checked with poll(0), not with a non-blocking read. Both only for
+  the MyNOS releases the package runs on (2.0.0 and later): since
+  2026-12-23 libmynos has /dev/tty and the console's O_NONBLOCK, and
+  tty.c's part can go when the package asks for a release with them
+  (mynos-ecor);
 - main.c: --as=NAME first, the name it goes by (jmacs, jstar, jpico):
   a package's commands all run bin/joe, not links to it.
 

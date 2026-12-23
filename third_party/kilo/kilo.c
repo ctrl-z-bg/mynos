@@ -805,40 +805,25 @@ int editorOpen(char *filename) {
     E.filename = malloc(fnlen);
     memcpy(E.filename,filename,fnlen);
 
-    /* MyNOS: read the file with open/read (musl's stdio reads through
-     * system calls that MyNOS's file services do not see). */
-    (void)fp;
-    int fd = open(filename,O_RDONLY);
-    if (fd == -1) {
+    fp = fopen(filename,"r");
+    if (!fp) {
         if (errno != ENOENT) {
             perror("Opening file");
             exit(1);
         }
         return 1;
     }
-    char *data = NULL;
-    size_t len = 0, cap = 0;
-    for (;;) {
-        if (len == cap) {
-            cap = cap ? cap * 2 : 4096;
-            data = realloc(data,cap);
-        }
-        ssize_t n = read(fd,data+len,cap-len);
-        if (n <= 0) break;
-        len += n;
+
+    char *line = NULL;
+    size_t linecap = 0;
+    ssize_t linelen;
+    while((linelen = getline(&line,&linecap,fp)) != -1) {
+        if (linelen && (line[linelen-1] == '\n' || line[linelen-1] == '\r'))
+            line[--linelen] = '\0';
+        editorInsertRow(E.numrows,line,linelen);
     }
-    close(fd);
-    size_t start = 0, i;
-    for (i = 0; i <= len; i++) {
-        if (i == len || data[i] == '\n') {
-            if (i == len && i == start) break;      /* no last line */
-            size_t linelen = i - start;
-            if (linelen && data[start+linelen-1] == '\r') linelen--;
-            editorInsertRow(E.numrows,data+start,linelen);
-            start = i + 1;
-        }
-    }
-    free(data);
+    free(line);
+    fclose(fp);
     E.dirty = 0;
     return 0;
 }
@@ -847,10 +832,12 @@ int editorOpen(char *filename) {
 int editorSave(void) {
     int len;
     char *buf = editorRowsToString(&len);
-    /* MyNOS: O_TRUNC instead of ftruncate, which MyNOS's file services
-     * do not have. */
-    int fd = open(E.filename,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    int fd = open(E.filename,O_RDWR|O_CREAT,0644);
     if (fd == -1) goto writeerr;
+
+    /* Use truncate + a single write(2) call in order to make saving
+     * a bit safer, under the limits of what we can do in a small editor. */
+    if (ftruncate(fd,len) == -1) goto writeerr;
     if (write(fd,buf,len) != len) goto writeerr;
 
     close(fd);

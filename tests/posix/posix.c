@@ -1356,6 +1356,23 @@ static int on_a_tty(const char * what, char ** argv)
     return 7;
   }
   if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
+  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as JOE looks for them */
+    struct termios t;
+    int tty = open("/dev/tty", O_RDWR);
+    tcgetattr(0, &t); cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
+    if (fcntl(0, F_GETFL) & O_NONBLOCK) return 2;
+    if (fcntl(tty, F_SETFL, O_NONBLOCK) < 0 || !(fcntl(0, F_GETFL) & O_NONBLOCK)) return 3;
+    if (read(0, b, 1) != -1 || errno != EAGAIN) return 4;
+    write(1, "ready", 5);
+    for (i = 0; (n = read(0, b, 1)) == -1 && errno == EAGAIN && i < 500; i++) usleep(10000);
+    if (n != 1 || b[0] != 'k') return 5;
+    if ((i = fork()) == 0) { execl("/posix", "posix", "--x-ttywaits", (char *)NULL); _exit(1); }
+    { int st; if (waitpid(i, &st, 0) != i || !WIFEXITED(st) || WEXITSTATUS(st) != 7) return 6; }
+    if (fcntl(0, F_SETFL, 0) < 0 || (fcntl(0, F_GETFL) & O_NONBLOCK)) return 8;
+    write(1, "again", 5);
+    return read(0, b, 1) == 1 && b[0] == 'l' ? 7 : 9;   /* (waits) */
+  }
+  if (!strcmp(what, "waits")) return fcntl(0, F_GETFL) & O_NONBLOCK ? 1 : 7;
   if (!strcmp(what, "much")) { memset(b, 'y', 100); for (i = 0; i < 3000; i++) if (write(1, b, 100) != 100) return 5; return 7; }
   if (!strcmp(what, "opens")) {         /* another's, by its path */
     i = open(argv[2], O_RDWR);
@@ -1742,6 +1759,19 @@ static void ptys(void)
   hear(m, b, sizeof b, "ready", 5000);
   close(m);
   check("  the master closed: its read ends", SEVEN(pid));
+
+  av[1] = "--x-ttynowait";
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+  hear(m, b, sizeof b, "ready", 5000);
+  usleep(50000);
+  write(m, "k", 1);
+  hear(m, b, sizeof b, "again", 5000);
+  usleep(100000);
+  write(m, "l", 1);
+  waitpid(pid, &st, 0);
+  check("  O_NONBLOCK on it: EAGAIN, a key, not kept by an exec; then it waits again", WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  if (WIFEXITED(st) && WEXITSTATUS(st) != 7) fprintf(stderr, "posix: (nowait: %d)\n", WEXITSTATUS(st));
+  close(m);
 
   av[1] = "--x-ttymuch";
   if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
