@@ -29,6 +29,12 @@ def found(image, folder):
     out.pop("lost+found", None)
     return out
 
+def serious_in(text):
+    """what e2fsck repairs and must never find after us. (A block in use that
+    its bitmap says free, "+": it is repaired too, but a disk used so gives
+    the block to another file)"""
+    return re.findall(r"(?i)multiply-claimed|illegal|deleted/unused|invalid|corrupt|bad |bitmap differences:.*\+", text)
+
 def say(what, ok, more=""):
     print("ext2: %s %s" % (what, "ok" if ok else "FAIL " + more))
     return ok
@@ -51,15 +57,22 @@ if sys.argv[1] == "write":
         "%d differ: %s" % (len(differ), "; ".join("%s: %s, not %s" % (p, there.get(p), model.get(p)) for p in differ[:4])))
     sys.exit()
 
+if sys.argv[1] == "left":               # a disk left with a file open and without a name
+    code, text = run("e2fsck", "-fy", sys.argv[2])
+    code2, _ = run("e2fsck", "-fn", sys.argv[2])
+    say("posix: only blocks and counts to repair:", code <= 1 and code2 == 0 and not serious_in(text), "\n" + text[:1500])
+    sys.exit()
+
 image, disk = sys.argv[2:4]
 points = int(sys.argv[4]) if len(sys.argv) > 4 else 200
 base = open(image, "rb").read()
 log = open(disk, "rb").read()
 writes, events, at = [], [], 0          # events: (after how many writes, kind, ...)
 while True:
-    line = log[at * 512:(at + 1) * 512].split(b"\n")[0].decode()
+    end = log.index(b"\n", at * 512)
+    line = log[at * 512:end].decode()
     w = line.split(" ", 3)
-    at += 1
+    at = end // 512 + 1                 # (a long path: more than a sector)
     if w[0] == "WRITE":
         n = int(w[2])
         writes.append((int(w[1]), log[at * 512:(at + n) * 512]))
@@ -73,31 +86,37 @@ touched = {}
 for e in events:
     if e[1] == "TOUCH": touched.setdefault(e[2], []).append(e[3])
 
-def promised(k):
-    """what must be there after k writes"""
+def promised(k, torn):
+    """what must be there after k writes (torn: and a part of the next, whose
+    operation has begun then)"""
     p = {}
     for e in events:
         if e[0] > k: break
-        if e[1] == "BEGIN" and (e[0] < k or k == len(writes)):
+        if e[1] == "BEGIN" and (e[0] < k or torn or k == len(writes)):
             for x in touched.get(e[2], []): p.pop(x, None)
         elif e[1] == "SAFE": p[e[4]] = ("D",) if e[2] == "dir" else ("F", int(e[2]), e[3])
         elif e[1] == "GONE": p[e[4]] = None
     return p
 
 def one(k):
+    # (half of the cuts are inside a write of several sectors, which go in
+    # order: some of them are there)
+    torn = writes[k][1] if k < len(writes) and k % 2 else b""
     with tempfile.TemporaryDirectory() as t:
         b = bytearray(base)
         for lba, data in writes[:k]: b[lba * 512:lba * 512 + len(data)] = data
+        n = random.Random(k).randrange(len(torn) // 512) * 512 if torn else 0
+        if n: b[writes[k][0] * 512:writes[k][0] * 512 + n] = torn[:n]
         name = t + "/image"
         open(name, "wb").write(b)
         code, text = run("e2fsck", "-fy", name)
         code2, _ = run("e2fsck", "-fn", name)
         there = found(name, t + "/x")
-        wrong = [(p, there.get(p), v) for p, v in promised(k).items() if there.get(p) != v]
+        wrong = [(p, there.get(p), v) for p, v in promised(k, n > 0).items() if there.get(p) != v]
         # (an inode without a name yet, or any more, goes to lost+found or is
         # cleared: what a cut in the middle of a creation or a removal leaves)
-        serious = re.findall(r"(?i)multiply-claimed|illegal|deleted/unused|invalid|corrupt|bad ", text)
-        return k, code, code2, wrong, len(promised(k)), sorted(set(serious)), text
+        serious = serious_in(text)
+        return k, code, code2, wrong, len(promised(k, n > 0)), sorted(set(serious)), text
 
 rnd = random.Random(1)
 ks = sorted(rnd.sample(range(len(writes) + 1), min(points, len(writes) + 1)))

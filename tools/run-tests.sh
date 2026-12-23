@@ -229,16 +229,17 @@ fi
 sec_ext2() {
 # ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
 # MyNOS and compared with the folder; disks to refuse, a USB stick, images
-# broken at random. Each a boot (tests/ext2/run.sh), three at once
+# broken at random; written, judged by e2fsck and debugfs, and as they were
+# after any of the writes (a machine that stops). Each a boot (tests/ext2/run.sh), three at once
 if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk" "2k refuse stick" "4k broken0"; do
-            ( for i in $p; do LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
+        for p in "1k disk posix" "2k refuse stick cuts2" "4k broken0 write1"; do
+            ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3334,7 +3335,15 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: ext4 refused: ok"
     expect "ext2: journal refused: ok"
     expect "ext2: a USB stick at /mnt/usb0 by itself, a file read: ok"
-    expect "ext2: written: refused, read only: ok"
+    expect "ext2: the stick written, and left clean: ok"
+    expect "ext2: a disk not left clean read, and not written: ok"
+    expect "ext2: posix: all checks passed"
+    expect "ext2: posix: only blocks and counts to repair: ok"
+    expect "ext2: written, e2fsck finds nothing wrong: ok"
+    expect "things read back by Linux's tools as they should be: ok"
+    expect "ext2: cuts: every disk repaired by e2fsck: ok"
+    expect "ext2: cuts: nothing lost of what was written: ok"
+    expect "ext2: cuts: only blocks and counts to repair: ok"
     expect "0 ended, 0 without an answer: ok"                        # images broken at random
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"

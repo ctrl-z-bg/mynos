@@ -1,4 +1,5 @@
 (* The ext2 writer's test (mynos-8byl.2): init.byte of its boots.
+     posix DRIVER DEVICE   tests/posix on the machine's disk
      write SEED OPERATIONS DRIVER DEVICE  operations at random on the machine's
         disk, with a model of them in memory; then what the model has, one
         line each, for the host to compare with what Linux's tools find
@@ -152,7 +153,7 @@ let full () =
   let p = real "all of it" in
   let fd = Unix.openfile p [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
   let b = Bytes.make 16384 'f' and n = ref 0 in
-  (match while true do n := !n + Unix.write fd b 0 16384 done with
+  (match while true do n := !n + Unix.single_write fd b 0 16384 done with
    | () -> ()
    | exception Unix.Unix_error (Unix.ENOSPC, _, _) -> ()
    | exception e -> fail "a full disk: %s" (Printexc.to_string e));
@@ -249,5 +250,13 @@ let () =
      Mynos.sleep 1.;
      say "ops: %d operations, %d KB of writes put down, in %.1f s: %s" (int_of_string n) (!at / 2) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
+   | [ "posix"; d; dev ] ->                       (* tests/posix's program there *)
+     driver d dev;
+     ignore (ocamlrun ~io:true [ "pagerd.byte" ]);
+     ignore (wait_for (service "pager") 200);
+     ignore (start dev);
+     let how = Mynos.wait (Mynos.spawn "posix" [| "posix"; !top |]) in
+     Mynos.sleep 4.;
+     say "ops: tests/posix there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
    | _ -> say "ops: FAIL no such plan");
   say "ops: ended"

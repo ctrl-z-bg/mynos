@@ -3395,3 +3395,32 @@ halted. Twenty boots, 790 lines typed, none lost.
 **Lesson.** In memory shared with a device each word has one writer. A write
 that works a thousand times a minute proves little: ask who else writes
 there, and when.
+
+## 2026-12-24 — ext2, written: how to know that a cut loses nothing
+
+**The question.** ext2 has no journal: a machine that stops in the middle of
+a write leaves a disk to repair. What can be promised is that `e2fsck`
+repairs it and that nothing a program had been told was written is lost. It
+depends on the order of the writes, and an order wrong by one shows once in
+a thousand cuts.
+
+**The test.** Not a machine stopped now and then: every write put down, in
+order, on a second disk, by the block service the test itself is
+(`tests/ext2/ops.ml`), with, between them, what must be there from then on.
+The host makes the disk as it was after any of them, or in the middle of one
+(`tests/ext2/judge.py`), runs `e2fsck` and reads the files back. Some
+thousands of cuts, a few tenths of a second each.
+
+**What it found, and what it did not.** The writer passed from the first run;
+the judge did not. With the order broken on purpose (inodes before bitmaps)
+it still said "ok": `e2fsck` marks such a block in use and goes on, and to it
+that is a repair as another. For us it is the one thing that must not be: a
+disk used so gives the block to a second file. Now it is looked for by name,
+and the broken order fails in 87 cuts of 600.
+
+**A leak.** tests/posix's own program, run there, found blocks never given
+back: a file removed while a child had it, the child ended, and at the last
+close its descriptor still counted. Only those of programs that live count.
+
+**Lesson.** A test that has never failed has not been tested: break the thing
+it guards and look.

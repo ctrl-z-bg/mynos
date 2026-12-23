@@ -18,7 +18,7 @@ let serve_image name (image : Bytes.t ref) =
           match r with
           | Block.Info -> Bytes.length !image / 512
           | Block.Read (lba, n) -> Bytes.sub_string !image (lba * 512) (n * 512)
-          | Block.Write _ -> failwith "read only"
+          | Block.Write (lba, s) -> Bytes.blit_string s 0 !image (lba * 512) (String.length s)
           | Block.Flush -> () }) ());
   ignore (wait_for (service name) 100)
 
@@ -67,7 +67,12 @@ let () =
     | _, false -> say "ext2: %s: not mounted" name
     | _, true ->
       (match walk (fun l -> say "ext2 %s: %s" name l) ("/mnt/" ^ name) "" with
-       | () -> say "ext2: %s: read in %.1f s" name (Mynos.uptime () -. t)
+       | () ->
+         say "ext2: %s: read in %.1f s" name (Mynos.uptime () -. t);
+         if name = "dirty" then
+           (match Out_channel.with_open_bin "/mnt/dirty/b" (fun oc -> output_string oc "b") with
+            | () -> say "ext2: dirty: written"
+            | exception Sys_error e -> say "ext2: dirty: not written: %s" e)
        | exception e -> say "ext2: %s: FAIL %s" name (Printexc.to_string e)) in
   List.iter (fun what ->
       match String.split_on_char ':' what with
@@ -103,6 +108,15 @@ let () =
             (* (a loop of directories can be deep: some hundred things) *)
             let n = ref 0 in
             (try walk (fun _ -> incr n; if !n > 300 then raise Exit) ("/mnt/" ^ dev) "" with _ -> ());
+            (* and written: some of it may be refused, and none may end it *)
+            for i = 0 to 5 do
+              let p = Printf.sprintf "/mnt/%s/new%d" dev i in
+              (try Out_channel.with_open_bin p (fun oc -> output_string oc (String.make (i * 9000) 'n')) with Sys_error _ -> ());
+              (try if i land 1 = 0 then Sys.remove p else Sys.rename p (p ^ "x") with Sys_error _ -> ());
+              (try Sys.mkdir (p ^ "d") 0o755 with Sys_error _ -> ())
+            done;
+            Array.iter (fun n -> try Sys.remove (Printf.sprintf "/mnt/%s/sub/%s" dev n) with Sys_error _ -> ())
+              (try Sys.readdir (Printf.sprintf "/mnt/%s/sub" dev) with Sys_error _ -> [||]);
             let answered = ref false in
             ignore (Thread.create (fun () -> (try ignore (Sys.readdir ("/mnt/" ^ dev)) with Sys_error _ -> ()); answered := true) ());
             if not (wait_for (fun () -> !answered) 200) then (incr stuck; say "ext2: seed %d: FAIL no answer" seed);

@@ -1,7 +1,8 @@
 #!/bin/sh
 # mkimage.sh: the images of the ext2 test (e2fsprogs: mke2fs -d makes one from
 # a folder; e2fsck judges it): 1k, 2k, 4k (their folders by mktree.py), old
-# (revision 0), and two to refuse: ext4 (extents), journal (one to replay)
+# (revision 0), dirty (not left clean), and two to
+# refuse: ext4 (extents), journal (one to replay)
 set -eu
 cd "$(dirname "$0")"
 PATH=$PATH:/usr/sbin:/sbin
@@ -20,6 +21,8 @@ mkdir -p tree-small; printf 'small\n' > tree-small/a.txt
 mkdir -p tree-mix/sub/deeper; for i in 1 2 3 4 5 6 7 8 9; do head -c ${i}0000 tree-1k/big.bin > tree-mix/sub/f$i; echo 'words on a stick' > tree-mix/sub/deeper/h$i; done
 make_ mix tree-mix 1500 -t ext2 -b 1024 -N 64
 make_ old tree-small 1024 -E revision=0 -t ext2 -b 1024
+make_ dirty tree-small 1024 -t ext2 -b 1024
+debugfs -w -R "set_super_value state 0" dirty.img > /dev/null 2>&1
 make_ ext4 tree-small 4096 -t ext4 -b 1024
 make_ journal tree-small 4096 -t ext3 -b 1024
 # (the bit that says that the journal is to be replayed: incompat, 0x4)

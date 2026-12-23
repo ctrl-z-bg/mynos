@@ -197,7 +197,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
-| `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1, read only |
+| `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -470,27 +470,43 @@ code 0, and there is no `/home/user`.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
 
-### ext2 drives, read only
+### ext2 drives
 
 `ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
 file system of a block service as `ext2-DEVICE` and mounts it at
-`/mnt/DEVICE`, read only. The disk's `fatfs` starts one for a USB drive or a
-second card with such a volume (the whole drive, or its first Linux
-partition), as it does for FAT.
+`/mnt/DEVICE`. The disk's `fatfs` starts one for a USB drive or a second
+card with such a volume (the whole drive, or its first Linux partition), as
+it does for FAT.
 
-It reads disks of revision 0 and 1, blocks of 1, 2 and 4 KB, files with
-holes, directories with an index. A disk with a feature it does not know of
-those a reader must know (ext4's extents, a journal to replay) is refused,
-and the log says which. A number that makes no sense fails the request that
-met it (`invalid`, and a line in the log), not the service. Symbolic links
-are listed and not followed yet; dates, owners and permissions are not told
-(mynos-8byl.3). On i386 a file of 1 GB or more cannot be opened: an OCaml
-integer has 31 bits there.
+It reads and writes disks of revision 0 and 1, blocks of 1, 2 and 4 KB,
+files with holes. A disk with a feature it does not know, of those a reader
+must know (ext4's extents, a journal to replay), is refused, and the log
+says which. It is mounted read only if the feature matters to a writer
+only, or if it was not left clean: `e2fsck` on a Linux machine puts it right
+(MyNOS has none yet, mynos-8byl.4). A number on the disk that makes no
+sense fails the request that met it (`invalid`, and a line in the log), not
+the service.
+
+**When what is written is on the disk.** A file's data at once; names and new
+files at once; a file's new size and blocks within a second, and before any
+request but a read, a write or a seek (`fsync` too). The writes are in such
+an order that a machine that stops between any two of them leaves blocks
+marked in use and nobody's, and wrong counts, which `e2fsck` puts right:
+never one block in two files. Two seconds after the last write the disk says
+that it is clean: a stick pulled out then can be written again here; pulled
+out before, it is read only until `e2fsck`.
+
+Not yet (mynos-8byl.3): symbolic links are listed, renamed and removed, not
+followed; dates, owners and permissions are kept as they are on the disk and
+not told; new files belong to root, 0644. The index of a large directory
+(`dir_index`) is dropped when the directory changes. On i386 a file has less
+than 1 GB: an OCaml integer has 31 bits there.
 
 It shares `fatfs`'s cache of sectors (`mynos-lib/ocaml/sectors.ml`), one
-each. In a directory of 700 files it opens and reads a small one in 0.9 ms the first
-time and 0.2 after, where `fatfs` takes 8 (KVM, 2026-12-24); a large file
-goes as fast as the disk in both.
+each. Beside `fatfs` (KVM, the ATA driver, 2026-12-24): a large file as fast
+as the disk in both; a small file of a directory of 700 opened and read in
+0.9 ms the first time and 0.2 after, against 8; a small file made in 17 ms
+against 18, renamed in 6 against 81, removed in 9 against 29.
 
 ## E.10 How a program reaches files
 

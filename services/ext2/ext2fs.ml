@@ -170,7 +170,22 @@ let in_use = ref false                      (* what the superblock says on the d
 
 let write_blocks b data =
   if b <= first_data_block || b > blocks_count - Bytes.length data / block_size then broken "block %d, written out of the disk" b;
-  Sectors.write sectors (b * sectors_per_block) data
+  (* only the sectors that are others than the disk's: a bit of a bitmap, an
+     entry of a directory are one of a block's eight *)
+  let lba = b * sectors_per_block and n = Bytes.length data / Block.sector in
+  let old = Sectors.read sectors lba n in
+  let same k = let at = k * Block.sector in
+    let rec go i = i = 64 || (Bytes.get_int64_ne data (at + 8 * i) = Bytes.get_int64_ne old (at + 8 * i) && go (i + 1)) in go 0 in
+  let rec go k =
+    if k < n then
+      if same k then go (k + 1)
+      else begin
+        let rec upto e = if e < n && not (same e) then upto (e + 1) else e in
+        let e = upto (k + 1) in
+        Sectors.write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
+        go e
+      end in
+  go 0
 
 let write_super () =
   set_u32 sb 12 !free_blocks;
@@ -757,12 +772,19 @@ let add_name d name f =
           let used = if ino = 0 then 0 else room n in
           if len - used < need then None
           else begin
-            if used > 0 then set_u16 b (i + 4) used;
             put_entry b (i + used) (len - used) f name;
-            Some (at, b)
+            (* (the entry before is made shorter last: until then nothing
+               leads to the new one. Both may be in one sector) *)
+            if used > 0 then begin
+              if (i + 4) / Block.sector <> (i + used) / Block.sector
+              || (i + used + need - 1) / Block.sector <> (i + 4) / Block.sector then write_blocks at b;
+              set_u16 b (i + 4) used
+            end;
+            write_blocks at b;
+            Some ()
           end)) in
   (match put with
-   | Some (at, b) -> write_blocks at b
+   | Some () -> ()
    | None ->
      let at, _ = block_for d (d.size / block_size) in
      let b = Bytes.make block_size '\000' in
@@ -938,7 +960,8 @@ let close me fd d =
     if not d.look then d.file.locks <- Fslock.drop d.file.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then d.file.locks <- Fslock.drop d.file.locks (Fslock.Opened d.pos)
   end;
-  if !nameless <> [] then drop_nameless ()
+  (* (sweep: a child that ended had them too) *)
+  if !nameless <> [] then sweep ()
 
 (* a file that processes share in their memory: the pager reads and writes it
    for who knows (doc/decisions/pager.md) *)
@@ -1026,6 +1049,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         !(d.pos)
       | Fs.List name -> if me = self then tick (); list name
       | Fs.Space ->
+        if !nameless <> [] then sweep ();
         let kb n = n * (block_size / 1024) in
         (kb blocks_count, if writable then kb !free_blocks else 0)
       | Fs.Ready fd ->
