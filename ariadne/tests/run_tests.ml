@@ -414,6 +414,8 @@ let sources () =
      [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20) ];
    run "an attribute, its own value, one below inherits" ("[data-k]{margin-left:3px} " ^ sheet)
      [ ([ ("data-k", "a") ], 4); ([ ("data-k", "") ], 4) ];
+   run "a class shows a hidden subtree, subjects in it" ("section{display:none} .deep section{display:block} .deep section i{padding:3px} " ^ sheet)
+     [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20); ([ ("class", "deep") ], 20) ];
    run "a class, subjects by type and class" (".on li{padding:5px} .on .k{margin-top:2px} " ^ sheet) (on "on");
    run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
    run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)

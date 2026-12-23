@@ -4309,6 +4309,13 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
     let scan_tables (e : Dom.node) = match Hashtbl.find_opt targeted e.id with
       | Some tg -> List.filter (fun ts -> not ts.ts_other) (List.map tsplit_for tg)
       | None -> [] in
+    (* (not below an element hidden at the last cascade, or not styled
+       then: the walk does not go there either, it is made whole when shown.
+       YouTube's hidden pages kept in its document: 1 s of scans in a
+       search's restyles on an A72, 0.75 s of walk saved) *)
+    let shown_before (e : Dom.node) = match prev with
+      | Some ((ps : styles), _, _) -> (match Hashtbl.find_opt ps.table e.id with Some st -> st.display <> None_ | None -> false)
+      | None -> true in
     Hashtbl.iter (fun id (x : Dom.node) ->
         if Hashtbl.mem targeted id && not (under_targeted x) then begin
           let tables = ref [ (-1, []) ] in
@@ -4320,8 +4327,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                   if here != above then tables := (e.id, here) :: !tables;
                   if (match here with [] -> false | _ -> true) && not (Hashtbl.mem hot e.id)
                      && List.exists (fun ts -> ts_hit ts.ts_keys e || ts_hit ts.ts_remake e) here then mark e;
-                  true
-                | _ -> true)
+                  shown_before e
+                | _ -> false)
             ~leave:(fun (e : Dom.node) -> match !tables with
                 | (i, _) :: rest when i = e.id -> tables := rest
                 | _ -> ())
