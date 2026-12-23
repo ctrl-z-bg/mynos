@@ -340,6 +340,7 @@ static int flocked(int fd) { return flock(fd, LOCK_EX | LOCK_NB) == -1 && errno 
 
 static void locks(void)
 {
+  struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
   int a = file(F("a")), b, c;
   pid_t pid;
   long t0;
@@ -383,6 +384,10 @@ static void locks(void)
         && (a = open(F("a"), O_RDWR)) >= 0 && flock(a, LOCK_SH | LOCK_NB) == -1
         && flock(b, LOCK_UN) == 0 && flock(a, LOCK_SH | LOCK_NB) == 0);
   close(a); close(b);
+  a = open("/dev/null", O_RDWR);          /* (QEMU asks it whether there are locks) */
+  check("locks: on /dev/null, given and nobody's", lk(a, F_OFD_SETLK, F_WRLCK, 0, 0) == 0
+        && fcntl(a, F_OFD_GETLK, &l) == 0 && l.l_type == F_UNLCK);
+  close(a);
 }
 
 static int un(struct sockaddr_un * u, const char * path)

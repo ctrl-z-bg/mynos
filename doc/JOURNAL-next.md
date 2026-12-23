@@ -2839,3 +2839,29 @@ AArch64's too; with the screen before the click in its place, it fails.
 
 **Lesson.** The screens a failed check looked at answer in a minute what
 another run of the suite would only have hidden.
+
+## 2026-12-23 — QEMU did not lock its disks, and said nothing
+
+**Symptom.** QEMU without its workarounds for missing calls (mynos-og8d),
+on a libmynos whose file locks pass their tests: two guests still started
+on one disk image, and qemu-img resized it under a running guest.
+
+**Cause.** QEMU asks whether there are locks (`F_OFD_GETLK`) of a
+descriptor of /dev/null. libmynos answered EINVAL, as for a pipe; QEMU
+then leaves its images unlocked, silently.
+
+**Fix.** A lock on a file of /dev is given and stands in nobody's way
+(Linux gives them too). Now the second guest and qemu-img are refused, and
+the lock is free after an end in order and after a kill -9.
+
+**Also found.** memfd_create leaves its file in /tmp, in memory, when the
+program ends without closing it (mynos-wqxt: QEMU's screen keeps its own
+memory until then). sshd kills a program right after SIGINT (mynos-mirw).
+GitLab now serves libslirp's archive packed with bzip2, the same files:
+the build knows both hashes. The new QEMU makes no images on a MyNOS whose
+file services do not know fs/1's lock.
+
+**Lesson.** A program asks what the system can do in its own way: a layer
+that passes its own tests is proved only by the program it is for, and by
+looking at what the feature is for (is the second guest refused?), not at
+whether it starts.
