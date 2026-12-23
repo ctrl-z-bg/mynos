@@ -4335,7 +4335,9 @@ static void start_session(int w, int h)
     static unsigned long dback_bus;
     static size_t dback_bytes;
     size_t need = (size_t)w * h * 4;
-    if (radeon_native() && radeon_dma_wanted() && (dback_bytes >= need ||
+    struct stat dst;
+    int dmaback = stat("/home/user/dmaback", &dst) == 0;   /* (a test: back in DMA memory on any machine) */
+    if (((radeon_native() && radeon_dma_wanted()) || dmaback) && (dback_bytes >= need ||
         ((dback = mynos_dmaAlloc((int)((need + 4095) / 4096), &dback_bus)) && (dback_bytes = need)))) {
       back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
       W = w; H = h;
