@@ -235,6 +235,7 @@ static int opt_legacy, opt_ht, opt_ba;
    the EEPROM's LNA gain, BBP66 raised by 0x10 while the signal is better
    than -80 dBm (rt2800_link_tuner) */
 static int opt_notune;
+static uint8_t lna_obsd;                       /* OpenBSD's LNA gain, rtnotune's */
 /* the block ack session's WCID entry (ba below): its TIDs, its WCID (0: none) */
 static uint32_t ba_mask;
 static int ba_wcid;
@@ -1292,6 +1293,7 @@ rt2860_read_eeprom(struct rt2860_softc *sc)
     sc->lna[0] = (uint8_t)(val & 0xff);
   /* Linux: the EEPROM's LNA gain (rt2800_init_eeprom's lna_gain, for
      BBP62-64, BBP66 and the RSSI), unless rtnotune */
+  lna_obsd = sc->lna[0];
   if (!opt_notune && sc->lna_eeprom != 0 && sc->lna_eeprom != 0xff)
     sc->lna[0] = (uint8_t)sc->lna_eeprom;
   sc->lna[1] = (uint8_t)(val >> 8);		/* channel group 1 */
@@ -2276,8 +2278,13 @@ static int ht_cap(uint8_t * e, int * ba)
   opt_legacy = switch_on("rtlegacy");
   opt_ht = switch_on("rtht");
   opt_ba = switch_on("rtba");
-  say("switches in /home/user at this join:%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
-      opt_legacy ? " (legacy)" : opt_ba ? " (HT, block acks accepted)" : opt_ht ? " (HT, block acks declined)" : " none (legacy: the default)");
+  /* rtnotune read again too: the gain goes to BBP66 at the join's
+     channel set (rt2860_select_chan_group), after this */
+  opt_notune = switch_on("rtnotune");
+  sc->lna[0] = !opt_notune && sc->lna_eeprom != 0 && sc->lna_eeprom != 0xff ? (uint8_t)sc->lna_eeprom : lna_obsd;
+  say("switches in /home/user at this join:%s%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
+      opt_notune ? " rtnotune" : "",
+      opt_legacy ? " (legacy)" : opt_ba ? " (HT, block acks accepted)" : opt_ht ? " (HT, block acks declined)" : opt_notune ? " (legacy: the default)" : " none (legacy: the default)");
   *ba = opt_ba;
   if (opt_legacy || !(opt_ht || opt_ba)) return 0;
   memset(e, 0, 28);
