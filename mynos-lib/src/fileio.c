@@ -1866,6 +1866,10 @@ static int open_file(const char * path, int flags, int mode, int f)
      stay as they were, as the recorder shows them) */
   if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
   if (!is_memrofs(s) && !__mynos_is_pager) f |= FS_O_MAPPED;
+  /* another machine's (NAME/service): these two are between this one's
+     programs, services and pager; there an open to read is 0 and no more
+     (an ipcd that exports read-only refuses the rest) */
+  if (strchr(fservices[s].name, '/')) f &= ~(FS_O_MAPPED | FS_O_LOOK);
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
@@ -2438,7 +2442,8 @@ static void child_forked(void)
       fs_start(&w, FS_OPEN);
       wire_put_cstring(&w, name);
       wire_put_int(&w, ((files[i].oflags & O_ACCMODE) != O_RDONLY ? FS_O_WRITE : 0) |
-                       (files[i].oflags & O_APPEND ? FS_O_APPEND : 0) | FS_O_MAPPED);
+                       (files[i].oflags & O_APPEND ? FS_O_APPEND : 0) |
+                       (strchr(fservices[s].name, '/') ? 0 : FS_O_MAPPED));
       if ((fd = fs_simple(s, &w, 1)) < 0) continue;
       files[i].service = s;
       files[i].fd = (int)fd;
@@ -3888,10 +3893,10 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   {
     /* lent, a descriptor for this mapping alone (pagerd's then): what we may
        do with the file, in whatever namespace. A service that lends nothing
-       (the RAM disk, an older one): by its path */
+       (the RAM disk, an older one), or of another machine: by its path */
     wire_writer l;
     long long n = -1;
-    if (!is_memrofs(files[slot].service)) {
+    if (!is_memrofs(files[slot].service) && !strchr(fservices[files[slot].service].name, '/')) {
       fs_start(&l, FS_LEND);
       wire_put_int(&l, files[slot].fd);
       n = fs_simple(files[slot].service, &l, 1);

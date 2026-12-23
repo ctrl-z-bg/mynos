@@ -3295,3 +3295,35 @@ read could be mapped to write.
 
 **Lesson.** "Left out" was right while nothing needed it. The first real
 database did.
+
+## 2026-12-23 — A new flag went to another machine
+
+**Symptom.** With the two new open flags (128, `stat`'s look; 256, `mapped`), a
+trusted machine's exported disk no longer came at `/net/NAME`, and an import
+could not be read: two checks of the suite, on i386 and x86-64.
+
+**Cause.** ipcd, exporting a file service read-only, lets pass an `open` whose
+flags are 0 and refuses any other as "for writing". The new flags say
+something else, but an older MyNOS at the other end could never know.
+
+**Fix.** The two flags are between a program, the services and the pager of
+one machine: libmynos does not send them to a service of another
+(`NAME/service`), nor lends its files to the pager here.
+
+**Lesson.** A protocol that crosses machines has readers of every age: what
+is added to a request must be left out where it means nothing.
+
+## 2026-12-23 — Two megabytes too many for a test
+
+**Symptom.** On i386 the viewer's test was killed, "out of memory", and
+Studio's program did not run; both passed the day before.
+
+**Cause.** Not a leak: these boots have 256 MB, nearly all in use, and
+libmynos's new code is some 9 KB in each native program, 2 MB in the whole
+system. next without it fails the same with 252 MB, and this passes with
+260.
+
+**Fix.** 288 MB for the two boots.
+
+**Lesson.** Before looking for a leak, move the limit on the version that
+works: it said in a minute what the memory of each process did not.

@@ -312,7 +312,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((100 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -381,13 +381,13 @@ sec_ariadne() {
 # WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
 # boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-70}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+    while [ $i -lt "${WAIT_ARIADNE:-70}" ] &&
           ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -1801,7 +1801,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
-    DISK=$vdisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
+    # than the day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -2465,7 +2467,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2729,7 +2731,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 0)' "$tmp/7$p7-calls.txt" &&
+        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
             grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \

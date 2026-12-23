@@ -26,3 +26,8 @@ SQLite's memory-mapped I/O (`PRAGMA mmap_size`, off unless a program asks)
 corrupted databases used by several processes until `write` and the
 mappings of a file were made one thing (mynos-pfix, doc/decisions/pager.md);
 `kill-mapped` and `mptest`'s two `config` scripts use it.
+
+On an emulated machine without KVM `processes-*-1` and `-3` (`crash01`,
+`config02`) often end with "database is locked": six processes ask for the
+lock every 10 ms and fill the file service, and the waits run out. The same
+on x86-64 without KVM as on AArch64; no database was ever wrong.

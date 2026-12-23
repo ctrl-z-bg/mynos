@@ -79,7 +79,8 @@ module Protocol = struct
   let requests = Ipc.[
       request 0 "open"
         "Open a file: its descriptor. flags: 1 write, 2 create, 4 truncate, 8 \
-         append (0: read), 128 only for a moment: its close leaves the process's locks; \
+         append (0: read), 128 only for a moment: its close leaves the process's locks, \
+         256 the caller understands mapped (17, 18); \
          tmpfs: 32 the caller knows pipes, 64 with 2, make one." open_args Wire.int;
       request ~safe:true 1 "close" "Close a descriptor." fd Wire.unit;
       request ~safe:true 2 "read" "Up to max bytes (16384 at most) from the position: \
