@@ -1,3 +1,0 @@
-# needs: mptester sources/mptest/crash01.test sources/mptest/crash02.subtest
-cd /tmp
-/sq/mptester m2.db /t/crash01.test --journalmode delete

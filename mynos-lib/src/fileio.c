@@ -942,6 +942,9 @@ static struct {
                                    its own (pread, the size), or -1 */
   long long pos, spos;
   int lent;                     /* 1 + its descriptor lent to the pager, or 0 */
+  int routed;                   /* mapped, when last seen: the pager is asked first */
+  int astray;                   /* the service has another position than spos:
+                                   the pager read or wrote, told where by us */
   long long version;            /* the file's (fs/1's identity) when its blocks
                                    were kept; -1: the service does not say */
   int asked;                    /* (it was asked) */
@@ -1905,7 +1908,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   files[slot].mro = ro;
   files[slot].pos = files[slot].spos = 0;
   files[slot].version = -1;
-  files[slot].asked = files[slot].lent = 0;
+  files[slot].asked = files[slot].lent = files[slot].routed = files[slot].astray = 0;
   if (path[0] == '/') files[slot].path = strdup(path);
   else {
     char cwd[CWD_MAX];
@@ -2422,7 +2425,7 @@ static void child_forked(void)
     if (!files[i].used || files[i].dev) continue;
     files[i].temporary = 0;                   /* (two have it: tmpfs takes its name away) */
     files[i].apart = -1;                      /* the parent's */
-    files[i].lent = 0;                        /* (so is that) */
+    files[i].lent = files[i].routed = files[i].astray = 0;       /* (so is that) */
     if (files[i].given >= 0) {
       if (fs_take(i, files[i].given) >= 0) files[i].fd = files[i].given;
       files[i].given = -1;
@@ -2517,13 +2520,16 @@ static int close_opened(int fd)
 static ssize_t fs_read_direct(int slot, int fd, char * buf, size_t count);
 static ssize_t fs_write_direct(int slot, int fd, const char * buf, size_t count);
 static ssize_t by_pager(int slot, int fd, char * buf, size_t count, int writing);
+static int by_pager_first(int slot, int fd, char * buf, size_t count, int writing, ssize_t * n);
 static int cut_by_pager(int slot, long long size);
+static ssize_t tracked_read(int slot, char * buf, size_t count);
 
 /* one Read request: up to FS_IOMAX bytes */
 static ssize_t fs_read_from(int slot, int fd, char * buf, size_t count)
 {
   ssize_t n;
   int tries = 0;
+  if (by_pager_first(slot, fd, buf, count, 0, &n)) return n;
   while ((n = fs_read_direct(slot, fd, buf, count)) < 0 && errno == ESTALE)
     if ((n = by_pager(slot, fd, buf, count, 0)) >= 0 || errno != EAGAIN || ++tries == 100) break;
   return n;
@@ -2559,13 +2565,24 @@ static int sync_pos(int slot)
 {
   wire_writer w;
   long long r;
-  if (files[slot].spos == files[slot].pos) return 0;
+  if (files[slot].spos == files[slot].pos && !files[slot].astray) return 0;
   fs_start(&w, FS_SEEK);
   wire_put_int(&w, files[slot].fd);
   wire_put_int(&w, files[slot].pos);
   wire_put_int(&w, SEEK_SET);
   if ((r = fs_simple(files[slot].service, &w, 1)) < 0) return -1;
   files[slot].spos = r;
+  files[slot].astray = 0;
+  return 0;
+}
+
+/* before a read or a write at our position: the service told it, or, for a
+   file that is mapped, nobody (the pager is told with the request) */
+static int here(int slot)
+{
+  if (!files[slot].routed) return sync_pos(slot);
+  files[slot].spos = files[slot].pos;
+  files[slot].astray = 1;
   return 0;
 }
 
@@ -2590,7 +2607,7 @@ static struct block * file_block(int slot, long long idx)
   if (!blocks[victim].data && !(blocks[victim].data = malloc(FS_IOMAX))) return NULL;
   blocks[victim].slot = -1;
   files[slot].pos = idx * FS_IOMAX;     /* (the caller's put back after) */
-  if (sync_pos(slot) < 0) return NULL;
+  if (here(slot) < 0) return NULL;
   if ((n = fs_read(slot, blocks[victim].data, FS_IOMAX)) < 0) return NULL;
   files[slot].spos += n;
   blocks[victim].slot = slot;
@@ -2612,6 +2629,7 @@ static void blocks_checked(int slot)
   /* (mapped by who shares it: written there without the service's knowing) */
   int said = file_identity(slot, id) == 0, elsewhere = !said && errno == ESTALE;
   if (!said) id[1] = -1;
+  if (elsewhere) files[slot].routed = 1;
   if (files[slot].asked && (elsewhere || id[1] != files[slot].version)) forget_blocks(slot);
   files[slot].version = id[1];
   files[slot].asked = 1;
@@ -2629,6 +2647,7 @@ static ssize_t blocks_read(int slot, char * buf, size_t count)
 {
   size_t done = 0;
   int checked = 0;
+  if (files[slot].routed) return tracked_read(slot, buf, count);      /* nothing kept */
   while (done < count) {
     long long pos = files[slot].pos, idx = pos / FS_IOMAX;
     int off = (int)(pos - idx * FS_IOMAX), n;
@@ -2650,7 +2669,7 @@ static ssize_t blocks_read(int slot, char * buf, size_t count)
 static ssize_t tracked_read(int slot, char * buf, size_t count)
 {
   size_t done = 0;
-  if (sync_pos(slot) < 0) return -1;
+  if (here(slot) < 0) return -1;
   while (done < count) {
     ssize_t n = fs_read(slot, buf + done, count - done);
     if (n < 0) return done ? (ssize_t)done : -1;
@@ -2726,6 +2745,7 @@ static ssize_t fs_write_to(int slot, int fd, const char * buf, size_t count)
 {
   ssize_t n;
   int tries = 0;
+  if (by_pager_first(slot, fd, (char *)buf, count, 1, &n)) return n;
   while ((n = fs_write_direct(slot, fd, buf, count)) < 0 && errno == ESTALE)
     if ((n = by_pager(slot, fd, (char *)buf, count, 1)) >= 0 || errno != EAGAIN || ++tries == 100) break;
   return n;
@@ -2767,7 +2787,7 @@ static int apart(int slot)
 static ssize_t file_write(int slot, const char * buf, size_t count, int std)
 {
   size_t done = 0;
-  if (files[slot].track && sync_pos(slot) < 0) return -1;
+  if (files[slot].track && here(slot) < 0) return -1;
   while (done < count) {
     ssize_t n;
     if (files[slot].pipe && files[slot].nonblock && !pipe_ready(slot)) { errno = EAGAIN; break; }
@@ -2777,9 +2797,10 @@ static ssize_t file_write(int slot, const char * buf, size_t count, int std)
     if (n < 0 && errno == EPIPE && std) _exit(128 + 13);
     if (n < 0) break;
     if (n == 0) break;
+    if (files[slot].track) files[slot].spos += n;
     done += n;
   }
-  if (files[slot].track) files[slot].pos = files[slot].spos += done;
+  if (files[slot].track) files[slot].pos = files[slot].spos;
   if (done == 0 && count) return -1;
   return done;
 }
@@ -2971,7 +2992,7 @@ static long long file_size(int slot)
   pthread_mutex_lock(FILE_LOCK(slot));
   fd = files[slot].shared ? apart(slot) : files[slot].fd;
   end = fd < 0 ? -1 : fs_seek(slot, fd, 0, SEEK_END);
-  if (end >= 0 && files[slot].track) files[slot].spos = end;
+  if (end >= 0 && files[slot].track) { files[slot].spos = end; files[slot].astray = 0; }
   pthread_mutex_unlock(FILE_LOCK(slot));
   return end;
 }
@@ -3035,7 +3056,7 @@ off_t lseek(int fd, off_t offset, int whence)
   wire_put_int(&w, whence);
   {
     long long r = fs_simple(files[slot].service, &w, 1);
-    if (r >= 0 && files[slot].track) files[slot].pos = files[slot].spos = r;
+    if (r >= 0 && files[slot].track) { files[slot].pos = files[slot].spos = r; files[slot].astray = 0; }
     if (files[slot].track) pthread_mutex_unlock(FILE_LOCK(slot));
     return r;
   }
@@ -3595,7 +3616,7 @@ static void give_back(int slot)
   mynos_msg_t * msg;
   int e = errno;
   lent_start(&w, 13, slot, files[slot].lent - 1);
-  files[slot].lent = 0;
+  files[slot].lent = files[slot].routed = 0;
   if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
   errno = e;
 }
@@ -3604,6 +3625,7 @@ static void give_back(int slot)
    (not mapped any more; another pagerd, that has been lent nothing) */
 static int not_by_pager(int slot)
 {
+  files[slot].routed = 0;
   if (errno == EINVAL || errno == EBADF || errno == EIO || errno == ENODEV) { files[slot].lent = 0; mynos_sleep(1000); errno = EAGAIN; }
   else if (errno == ENOENT) errno = EAGAIN;
   return -1;
@@ -3615,7 +3637,10 @@ static ssize_t by_pager(int slot, int fd, char * buf, size_t count, int writing)
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  long long off = append ? -1 : fs_seek(slot, fd, 0, SEEK_CUR);
+  /* (our position is ours to say; one the service has, after a fork or of
+     pread's there, is asked of it) */
+  const int ours = files[slot].track && fd == files[slot].fd;
+  long long off = append ? -1 : ours ? files[slot].spos : fs_seek(slot, fd, 0, SEEK_CUR);
   int n = lend(slot);
   if (n < 0 || (!append && off < 0)) return not_by_pager(slot);
   if (count > FS_IOMAX) count = FS_IOMAX;
@@ -3632,8 +3657,19 @@ static ssize_t by_pager(int slot, int fd, char * buf, size_t count, int writing)
   }
   mynos_freeMsg(&msg);
   if (r.error) { errno = EIO; return -1; }
-  if (!append && count && fs_seek(slot, fd, off + count, SEEK_SET) < 0) return -1;
+  if (ours) files[slot].routed = files[slot].astray = 1;
+  else if (!append && count && fs_seek(slot, fd, off + count, SEEK_SET) < 0) return -1;
   return count;
+}
+
+/* a file that was mapped when last seen: the pager at once. 0: no more, the
+   service, told where we are */
+static int by_pager_first(int slot, int fd, char * buf, size_t count, int writing, ssize_t * n)
+{
+  if (!files[slot].routed || !files[slot].track || fd != files[slot].fd) return 0;
+  if ((*n = by_pager(slot, fd, buf, count, writing)) >= 0 || errno != EAGAIN) return 1;
+  if (files[slot].astray && fs_seek(slot, fd, files[slot].spos, SEEK_SET) >= 0) files[slot].astray = 0;
+  return 0;
 }
 
 static int cut_by_pager(int slot, long long size)
@@ -3671,6 +3707,7 @@ int __mynos_adopt(const char * service, int fd)
   files[slot].dev = DEV_NONE;
   files[slot].pipe = files[slot].nonblock = files[slot].shared = files[slot].ro = files[slot].mro = 0;
   files[slot].temporary = files[slot].serial = files[slot].lent = files[slot].asked = 0;
+  files[slot].routed = files[slot].astray = 0;
   files[slot].given = files[slot].apart = -1;
   files[slot].oflags = O_RDWR;
   files[slot].track = 1;

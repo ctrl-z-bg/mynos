@@ -8,7 +8,7 @@
 #        is memory, and some logs grow long there; ATA=1: the PC's old disk,
 #        some fifteen times slower, for which SQLite's own tests, with their
 #        waits of 10 s, are too hasty)
-# The logs: build/sqlite-ARCH/test/PART.log
+# The logs: build/sqlite-test-ARCH/PART.log
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -16,14 +16,14 @@ arch=$1; shift
 case $arch in i386) tree=$root; image=dev ;; *) tree=$root/build/$arch/tree; image=dev-$arch ;; esac
 [ $# -gt 0 ] || set -- $(cd ports/sqlite/test && ls *.plan | sed 's/\.plan$//')
 w=build/sqlite-$arch
-t=$w/test
+t=build/sqlite-test-$arch
 mkdir -p $t
 [ $arch = aarch64 ] && strip=aarch64-linux-gnu-strip || strip=strip
 rel=${tree#$root}; rel=.$rel
 tools/in-container.sh $image sh -euc "
   T=/mynos/$rel
   cp ports/sqlite/test/init.ml $t/init.ml
-  ocamlc -use-prims \$T/mynos-runtime/primitives -I \$T/mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o $t/init.byte $t/init.ml
+  ocamlc -use-prims \$T/mynos-runtime/primitives -I \$T/mynos-lib/ocaml -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $t/init.byte $t/init.ml
   $strip -o $t/ocamlrun \$T/mynos-runtime/ocamlrun
   $strip -o $t/vblkd \$T/services/virtio/vblkd" > $t/make.log 2>&1 || { cat $t/make.log; exit 1; }
 S=build/sqlite-src/sqlite-src-3550000

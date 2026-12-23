@@ -80,6 +80,12 @@ let key_of fd =
     List.find_map (fun (n, _, pid) -> if n = service then Some (pid, file, version) else None)
       (Mynos.registered ())
 
+(* o's file, written by us just now: another version of the same file of the
+   same service (nobody else is asked) *)
+let version_of o fd = match o.key with
+  | Some (pid, _, _) -> (match identity fd with Some (_, file, version) -> Some (pid, file, version) | None -> None)
+  | None -> None
+
 let forget_key o = match o.key with
   | Some k when (match Hashtbl.find_opt objects k with Some x -> x == o | None -> false) ->
     Hashtbl.remove objects k
@@ -169,7 +175,7 @@ let write_back o place p =
     p.dirty <- false;
     incr written;
     (* the file is another version by our own hand: the one we have *)
-    rename o (key_of fd)
+    rename o (version_of o fd)
   | _ -> ()
 
 (* what the processors know of a page's uses: whether it was used since the
@@ -328,13 +334,13 @@ let write_at o fd pos data =
       pages (at + m)
     end in
   pages pos;
-  rename o (key_of fd);
+  rename o (version_of o fd);
   pos + n
 
 let cut o fd size =
   Unix.ftruncate fd size;
   look_size o;
-  rename o (key_of fd)
+  rename o (version_of o fd)
 
 let memory () = { key = None; source = Memory; pages = Hashtbl.create 16; users = 1; held = false }
 
