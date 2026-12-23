@@ -4234,12 +4234,18 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
              if u.h_where land 8 <> 0 then
                (match x.parent with Some p -> target_in roots u.h_targets p | None -> own_out x; Hashtbl.replace roots x.id x)
            end in
+         (* (the uses on any element, of them those this change may flip,
+            once for all its anchors: Gmail's, tried at each ancestor and
+            earlier sibling, were 98% of its tries, 83% of them not
+            flipped) *)
+         let any_up = List.filter (fun i -> flipped.(i)) any_anchor in
+         let any_sib = List.filter (fun i -> uses_a.(i).Selector.h_sib) any_up in
          let add ~ancestor (x : Dom.node) d =
            incr n_added;
            match x.kind with
            | Dom.Element _ ->
              List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
-             List.iter (try_use ~ancestor x d) any_anchor
+             List.iter (try_use ~ancestor x d) (if ancestor then any_up else any_sib)
            | _ -> () in
          let rec before (x : Dom.node option) d = match x with
            | Some x -> add ~ancestor:false x d; before x.prev d
