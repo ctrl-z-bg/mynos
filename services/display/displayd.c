@@ -5354,7 +5354,10 @@ static void * keys_thread(void * arg)
         break;
       }
       waits = 0;
-      if (deliver_key(buf + i, len)) break;
+      /* (only the session's end stops the keys read: with no window
+         focused, a key's scan codes came first and the Ctrl+Alt+Left
+         after them was lost, on an empty workspace, mynos-3ko8) */
+      if (deliver_key(buf + i, len) == 1) break;
       i += len;
     }
     pthread_mutex_unlock(&lock);
@@ -6082,7 +6085,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     while (i < kn) {
       int len = key_length(k + i, kn - i);
-      if (deliver_key(k + i, len)) break;
+      if (deliver_key(k + i, len) == 1) break;
       i += len;
     }
     break;
