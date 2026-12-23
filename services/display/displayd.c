@@ -3440,6 +3440,37 @@ static void dtimes_say(long long t)
   dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
 }
 
+/* (with /home/user/displaytimes, at a session's start: 4 MB of ordinary
+   memory and 4 MB of DMA memory written and read, timed: the ASUS X501U
+   composed 5 times faster into a back buffer of DMA memory) */
+static void mem_bench(void)
+{
+  static unsigned int * m, * d;
+  static unsigned long dbus;
+  const size_t n = 4u << 20;
+  unsigned int * bufs[2];
+  const char * names[2] = { "ordinary (malloc)", "DMA (dmaAlloc)" };
+  int k, rep;
+  if (!m) m = malloc(n);
+  if (!d) d = mynos_dmaAlloc((int)(n / 4096), &dbus);
+  bufs[0] = m; bufs[1] = d;
+  for (k = 0; k < 2; k++) {
+    long long t0, tw, tr;
+    volatile unsigned int sum = 0;
+    size_t i;
+    if (!bufs[k]) { mynos_log("displayd: memory: %s: none\n", names[k]); continue; }
+    memset(bufs[k], 0, n);                         /* (its pages there) */
+    t0 = now_us();
+    for (rep = 0; rep < 32; rep++) memset(bufs[k], rep, n);
+    tw = now_us() - t0;
+    t0 = now_us();
+    for (rep = 0; rep < 32; rep++) { unsigned int s2 = 0; for (i = 0; i < n / 4; i += 8) s2 += bufs[k][i]; sum += s2; }
+    tr = now_us() - t0;
+    mynos_log("displayd: memory: %s at %p: written %lld MB/s, read %lld MB/s\n", names[k], (void *)bufs[k],
+              tw ? 128LL * 1000000 / tw : 0, tr ? 128LL * 1000000 / tr : 0);
+  }
+}
+
 static void compose_inner(int x0, int y0, int x1, int y1)
 {
   int i, y;
@@ -3450,7 +3481,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
-  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; }
+  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; if (dtimes) mem_bench(); }
   if (dtimes) t0 = now_us();
   radeon_dma_wait();                     /* (back read by a Radeon's DMA engine: its last copies done first) */
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
