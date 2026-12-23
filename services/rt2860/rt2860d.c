@@ -85,7 +85,13 @@
  *      them to the hardware; sta.c's reordering window, as mac80211's);
  *      read at each join. The data's drops by why, the access point's
  *      retries and sequence gaps, the link's pauses (and those after a
- *      block ack request) in the link's lines.
+ *      block ack request) in the link's lines;
+ *   7. (rounds 15 and 16: rtba's A-MPDUs never block-acked, every frame
+ *      plain data) the access point at WCID 33 as Linux has it; WMM's
+ *      parameter element read (sta.c looked for its information element
+ *      only, as athd did before its round 11), WMM's element in an HT
+ *      association, QoS data sent on an HT link (the header padded to
+ *      4 bytes in the TX buffer), no HT without WMM.
  * Each step logged ("rt2860d: "), and into /var/hwinfo/<processor>/
  * rt2860.txt with the EEPROM's words, the BBP's and RF's registers after
  * the reset. Neither other people's networks' names and addresses nor
@@ -1955,11 +1961,11 @@ static int tx(uint8_t * hdr, int hdrlen, const uint8_t * body, int blen, int kin
 {
   struct rt2860_txwi * txwi;
   volatile struct rt2860_txd * d;
-  int len = hdrlen + blen, ridx, p, k, mcast = hdr[4] & 1;
+  int len = hdrlen + blen, ridx, p, k, mcast = hdr[4] & 1, pad = (4 - (hdrlen & 3)) & 3;
   long long end = now_us() + 50000;
   uint8_t mcs;
   uint32_t pa;
-  if (!running || len > TXBUF - (int)sizeof *txwi || len > 0xfff) return -1;
+  if (!running || len + pad > TXBUF - (int)sizeof *txwi || len > 0xfff) return -1;
   tx_reap();
   while (txqueued >= RT2860_TX_RING_COUNT - 2 && now_us() < end) { mynos_sleep(500); tx_reap(); }
   if (txqueued >= RT2860_TX_RING_COUNT - 2) { st_ring_full++; return -1; }
@@ -1978,8 +1984,12 @@ static int tx(uint8_t * hdr, int hdrlen, const uint8_t * body, int blen, int kin
   txwi->xflags = mcast ? 0 : RT2860_TX_ACK;
   txwi->wcid = 0xff;
   txwi->len = (uint16_t)(len | p << RT2860_TX_PID_SHIFT);
+  /* the header padded to 4 bytes (a QoS data frame's 26: Linux's
+     REQUIRE_L2PAD, rt2x00queue_insert_l2pad), the TXWI's length the
+     frame's without it */
   memcpy(txwi + 1, hdr, (size_t)hdrlen);
-  memcpy((uint8_t *)(txwi + 1) + hdrlen, body, (size_t)blen);
+  memset((uint8_t *)(txwi + 1) + hdrlen, 0, (size_t)pad);
+  memcpy((uint8_t *)(txwi + 1) + hdrlen + pad, body, (size_t)blen);
 
   pids[p].used = 1;
   pids[p].kind = kind;
@@ -1991,7 +2001,7 @@ static int tx(uint8_t * hdr, int hdrlen, const uint8_t * body, int blen, int kin
   d = &txd[TXQ][txcur];
   d->sdp0 = pa;
   d->sdp1 = pa + (uint32_t)sizeof *txwi;
-  d->sdl1 = (uint16_t)(len | RT2860_TX_LS1);
+  d->sdl1 = (uint16_t)((len + pad) | RT2860_TX_LS1);
   d->flags = (uint8_t)(RT2860_TX_QSEL_EDCA | (opt_obsd ? 0 : RT2860_TX_WIV));   /* Linux: WIV, the chip adds no IV */
   __sync_synchronize();
   d->sdl0 = (uint16_t)sizeof *txwi;             /* (DDONE cleared last) */

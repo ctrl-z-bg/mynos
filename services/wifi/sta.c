@@ -189,7 +189,7 @@ static void rx_beacon(const uint8_t * f, int len, int rssi)
       rsn = 1;
       if (l >= 6 && v[2] == 0x00 && v[3] == 0x0f && v[4] == 0xac) group = v[5];
       akms(v, l, 2, rsn_oui, &psk, &eap, &sae);
-    } else if (t == 221 && l >= 7 && !memcmp(v, wpa_oui, 3) && v[3] == 2 && v[4] == 0) wmm = 1;
+    } else if (t == 221 && l >= 7 && !memcmp(v, wpa_oui, 3) && v[3] == 2 && v[4] <= 1) wmm = 1;   /* (WMM's information or parameter element: beacons carry the latter) */
     else if (t == 221 && l >= 8 && !memcmp(v, wpa_oui, 3) && v[3] == 1) { wpa = 1; akms(v + 4, l - 4, 2, wpa_oui, &psk, &eap, &sae); }
   }
   if (rsn) {
@@ -556,7 +556,8 @@ static int send_assoc(void)
   n += rate_elements(b + n);
   if (rsn && rl > 0 && n + rl < (int)sizeof b - 16) { memcpy(b + n, rsn, (size_t)rl); n += rl; }
   if (ht_on && n + ht_len < (int)sizeof b - 16) { memcpy(b + n, ht_elem, (size_t)ht_len); n += ht_len; }
-  if (lk.b.wmm) {                              /* WMM's information element: QoS info 0 */
+  if (lk.b.wmm && ht_on) {                     /* WMM's information element, QoS info 0: an HT station is a QoS one
+                                                   (a legacy link stays as the first rounds': no WMM, plain data) */
     static const uint8_t wmm[] = { 221, 7, 0x00, 0x50, 0xf2, 2, 0, 1, 0 };
     memcpy(b + n, wmm, sizeof wmm); n += (int)sizeof wmm;
   }
@@ -679,18 +680,24 @@ static int fq_get(struct fq * q, unsigned char * d)
    STA_TX_LOGGED: EAPOL, logged */
 static int send_eth(const uint8_t * eth, int n, int kind)
 {
-  uint8_t h[24], body[QFRAME + 16], out[QFRAME + 32];
-  int bl;
+  uint8_t h[26], body[QFRAME + 16], out[QFRAME + 32];
+  int bl, hl = 24;
   if (n < 14 || n > QFRAME) return -1;
   hdr80211(h, 0x08, 0x01, lk.b.bssid, eth);     /* ToDS: A1 the AP, A2 us, A3 the destination */
+  if (ht_on) {                                  /* an HT link's: QoS data, TID 0, a normal ack (mac80211 sends a QoS AP QoS data) */
+    h[0] = 0x88;
+    h[24] = 0;
+    h[25] = 0;
+    hl = 26;
+  }
   memcpy(body, "\xaa\xaa\x03\x00\x00\x00", 6);
   memcpy(body + 6, eth + 12, (size_t)(n - 12));
   bl = 6 + n - 12;
-  if (!lk.have_ptk) return tx_frame(h, 24, body, bl, kind, mgmt_rate());
+  if (!lk.have_ptk) return tx_frame(h, hl, body, bl, kind, mgmt_rate());
   h[1] |= 0x40;                                /* protected */
-  bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, 24, body, bl, out);
+  bl = ccmp_encrypt(lk.tk, ++lk.tx_pn, 0, h, hl, body, bl, out);
   if (bl < 0) return -1;
-  return tx_frame(h, 24, out, bl, kind, kind ? mgmt_rate() : data_rate);
+  return tx_frame(h, hl, out, bl, kind, kind ? mgmt_rate() : data_rate);
 }
 
 static void eapol(const uint8_t * eth, int n)
@@ -1038,19 +1045,20 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   {
     int ba = 0;
     ht_len = R->ht_cap ? R->ht_cap(ht_elem, &ba) : 0;
-    ht_on = lk.b.ht && ht_len > 0 && !ht_refused;
+    ht_on = lk.b.ht && lk.b.wmm && ht_len > 0 && !ht_refused;   /* (HT needs QoS: no WMM, no HT) */
     ba_ok = ht_on && ba && R->ba;
   }
   last_data_t = last_gap = last_addba_t = 0;
   memset(last_seq_tid, 0xff, sizeof last_seq_tid);
   said_after_ba = 0;
   if (ht_on)
-    say("join: HT: ours in the probe and association requests (MCS 0-7 received, 20 MHz, short GI); "
-        "block ack sessions %s, A-MSDUs taken; sent at legacy rates",
+    say("join: HT: ours in the probe and association requests (MCS 0-7 received, 20 MHz, short GI), WMM's element too "
+        "(a QoS station: QoS data sent, TID 0); block ack sessions %s, A-MSDUs taken; sent at legacy rates",
         ba_ok ? "accepted (A-MPDUs: the chip's block acks, our reordering window)" : "declined (single frames)");
   else
     say("join: HT not used (%s): legacy rates both ways", !lk.b.ht ? "the access point is not HT" :
-        ht_refused ? "the last association with HT failed: this one without" : "the driver's default, or its switch");
+        ht_len <= 0 ? "the driver's default, or its switch" : !lk.b.wmm ? "the access point has no WMM: HT needs QoS" :
+        "the last association with HT failed: this one without");
   if (lk.rsn) wpa_start(ssid, pass, sta_mac, lk.b.group);
   lk.rssi = lk.b.rssi;
   lk.aid = 0;
