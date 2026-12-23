@@ -14,7 +14,8 @@ let max_open = 1000
 
 (* a file: its contents are data[0 .. size) *)
 type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t;
-              mutable id : int; mutable version : int }   (* identity's; 0: not asked yet *)
+              mutable id : int; mutable version : int;    (* identity's; 0: not asked yet *)
+              unnamed : bool }    (* memfd_create's, tmpfile's: it goes with its last descriptor *)
 
 let numbers = ref 0
 let new_number () = incr numbers; !numbers
@@ -55,6 +56,12 @@ let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
 let () = Hashtbl.replace files ".null" Nowhere
 let pipes = ref false                        (* there may be some: look *)
+let unnamed = ref false                      (* and of these files *)
+
+(* libmynos's names for files that nobody else is to open by name (pagerd
+   does, to map them, and has a descriptor as long as they are mapped) *)
+let is_unnamed n =
+  String.starts_with ~prefix:".memfd-" n || String.starts_with ~prefix:".tmpfile-" n
 
 (* the directory of a path, "" the first one *)
 let parent n = match String.rindex_opt n '/' with Some i -> String.sub n 0 i | None -> ""
@@ -90,10 +97,13 @@ let sweep () =
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
   let gone = Hashtbl.fold (fun n f l -> match f with
       | Pipe p when (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
+      | File { unnamed = true; _ } when is_unnamed n && not (used f) -> n :: l
       | _ -> l) files [] in
   List.iter (Hashtbl.remove files) gone;
   let pipe _ n yes = yes || (match n with Pipe _ -> true | _ -> false) in
-  pipes := Hashtbl.fold pipe files false || Hashtbl.fold (fun k d -> pipe k d.node) descs false
+  pipes := Hashtbl.fold pipe files false || Hashtbl.fold (fun k d -> pipe k d.node) descs false;
+  unnamed := Hashtbl.fold (fun _ d yes ->
+      yes || match d.node with File f -> f.unnamed | _ -> false) descs false
 
 let new_fd () =
   let rec find n tries =
@@ -126,7 +136,11 @@ let do_open me name flags =
           pipes := true;
           Pipe { maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
                  held = []; more = []; size = 0; reads = []; writes = [] }
-        end else File { data = Bytes.create 256; size = 0; locks = []; id = 0; version = 0 } in
+        end else begin
+          if is_unnamed name then unnamed := true;
+          File { data = Bytes.create 256; size = 0; locks = []; id = 0; version = 0;
+                 unnamed = is_unnamed name }
+        end in
       Hashtbl.replace files name f;
       Some f
     | None -> None in
@@ -322,6 +336,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          if p.anonymous <> "" && not (Hashtbl.fold (fun _ o yes -> yes || o.node == d.node) descs false)
          then Hashtbl.remove files p.anonymous;
          serve_pipe d.node p
+       | File { unnamed = true; _ } -> sweep ()
        | _ -> ())
     | Fs.Read (fd, max) ->
       let d = owned me fd in
@@ -416,14 +431,17 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
 
 (* a program killed says nothing to us: while some wait at a pipe, a
    request to ourselves ten times a second, at which the pipes are looked
-   at again (a program that ends by itself closes its pipes: libmynos) *)
-let waited = ref false and look = ref false
+   at again (a program that ends by itself closes its pipes: libmynos). While there
+   are files without a name, one a second: a killed program's go *)
+let waited = ref false and look = ref false and due = ref false
 
 let ticker () =
-  let client = ref None in
+  let client = ref None and ticks = ref 0 in
   while true do
     Mynos.sleep 0.1;
-    if !waited then
+    incr ticks;
+    if !unnamed && !ticks mod 10 = 0 then due := true;
+    if !waited || !due then
       try
         look := true;
         let c = match !client with
@@ -434,6 +452,7 @@ let ticker () =
   done
 
 let look_again () =
+  if !due then (due := false; sweep ());
   if !look then begin
     look := false;
     let l = Hashtbl.fold (fun _ d l -> match d.node with

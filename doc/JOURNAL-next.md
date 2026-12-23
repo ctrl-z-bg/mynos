@@ -3076,3 +3076,27 @@ asked again what the number stood for: closed.
 **Lesson.** A number and what it opened are two things (posix.md): a function
 takes the one or the other, and its name says which
 (`__mynos_source_of`, `__mynos_source_opened`).
+
+## 2026-12-23 — A memfd's memory, kept when its program ended
+
+**Symptom.** Each run of a program that ended with a `memfd_create`
+descriptor open left its file in `/tmp`, 3 to 4 MB for QEMU's screen, until
+MyNOS restarted (mynos-wqxt).
+
+**Cause.** Three, one behind the other. Only `close` in libmynos took the name
+away. tmpfs kept a dead program's descriptors, and with them the file's
+bytes, until its table was nearly full: `tmpfile`'s, without a name at once,
+stayed too. And pagerd left a dead program's regions, and its descriptor of
+the file, until somebody next mapped something.
+
+**Fix.** tmpfs drops such a file with its last descriptor and looks once a
+second, only while there are any, for programs that are gone; pagerd the same
+while files are mapped shared. A memfd that a child or a program started has
+too keeps its name until the last one closes it: the parent's `close` took it
+from them before.
+
+**Not done.** QEMU's screen stays in ordinary memory: measured, a memfd's
+first drawing is 18 times slower at 1920x1080 and its memory there twice.
+
+**Lesson.** Taking a name away frees nothing while somebody holds the file:
+look for who does, dead ones too.

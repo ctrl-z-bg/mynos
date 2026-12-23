@@ -216,12 +216,18 @@ let sync o =
       ignore (look o p);
       if p.dirty then write_back o place p) (Hashtbl.copy o.pages)
 
+(* memfd_create's file: gone with its last descriptor, ours may be that *)
+let unnamed o = match o.source with
+  | File f -> String.starts_with ~prefix:"/tmp/.memfd-" f.path
+  | Memory -> false
+
 (* a region of it less. The last: the file closed (fatfs neither removes nor
    replaces one that is open), its pages kept for the next who maps it, if
    its service tells one version from another *)
 let leave o =
   o.users <- o.users - 1;
   if o.users = 0 then begin
+    if unnamed o then (forget_key o; o.key <- None);
     (match o.source with
      | File f -> Option.iter (fun fd -> try Unix.close fd with _ -> ()) f.fd; f.fd <- None; f.writable <- false
      | Memory -> ());
