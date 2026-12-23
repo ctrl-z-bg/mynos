@@ -47,12 +47,19 @@ cpu='$arch'
 endian='little'
 X
 
+# libmynos before the C library wherever that is linked: a libc.a of ours,
+# found first, a linker script that names both
+echo "GROUP ( $tree/mynos-lib/lib/libmynos.a $($t-gcc -print-file-name=libc.a) )" > $deps/mynos/libc.a
+# (libslirp's test programs are linked with it too, without the probes of the
+# other libraries finding calls that only libmynos has)
+sed "s|c_link_args=.*|c_link_args=['-L$deps/mynos','-static']|" $deps/cross.ini > $deps/cross-mynos.ini
+
 # ---- the libraries: static, into deps ----
 autotools() { cd $w/$1 && shift && "$@" && make -j$jobs && make install; }
 zlib() { cd $w/zlib && CC=$t-gcc AR=$t-ar RANLIB=$t-ranlib ./configure --static --prefix=$deps && make -j$jobs install; }
 mesonlib() {
     cd $w/$1 && shift &&
-    meson setup _b $([ -d _b ] && echo --wipe) -Dprefer_static=true --cross-file $deps/cross.ini --prefix=$deps --libdir=lib \
+    meson setup _b $([ -d _b ] && echo --wipe) -Dprefer_static=true --cross-file ${CROSS:-$deps/cross.ini} --prefix=$deps --libdir=lib \
         --default-library=static --buildtype=release "$@" && ninja -j$jobs -C _b install
 }
 [ -f $deps/lib/libz.a ] || run zlib zlib
@@ -64,12 +71,9 @@ mesonlib() {
 # (GLib names libatomic, whose shared library meson then takes: the static)
 sed -i "s|[^ ]*libatomic\.so|-latomic|; s|-latomic|$($t-gcc -print-file-name=libatomic.a)|" $deps/lib/pkgconfig/glib-2.0.pc
 [ -f $deps/lib/libpixman-1.a ] || run pixman mesonlib pixman -Dtests=disabled -Ddemos=disabled
-[ -f $deps/lib/libslirp.a ] || run libslirp mesonlib libslirp
+[ -f $deps/lib/libslirp.a ] || CROSS=$deps/cross-mynos.ini run libslirp mesonlib libslirp
 
 # ---- QEMU ----
-# libmynos before the C library wherever that is linked: a libc.a of ours,
-# found first, a linker script that names both
-echo "GROUP ( $tree/mynos-lib/lib/libmynos.a $($t-gcc -print-file-name=libc.a) )" > $deps/mynos/libc.a
 # as MyNOS's programs (mynos.mk): static, at 0x40000000, libmynos's stdio
 # in place of musl's
 ldflags="-L$deps/mynos -static -no-pie -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none \
