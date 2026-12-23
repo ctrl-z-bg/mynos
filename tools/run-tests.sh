@@ -101,7 +101,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -2447,7 +2447,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok= pkgsearch_ok=
+pkgwin_ok= pkgsearch_ok= ws_keys_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -2483,6 +2483,40 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
     tools/type-keys.py "$tmp/mon-g2" 'gui check\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'gui\n'; sleep 8
+    # workspaces by the keys (mynos-3ko8): Ctrl+Alt+Right, the second
+    # (empty); Left, the first again; Shift+Ctrl+Alt+Right, the welcome
+    # window taken to the second; Shift+Ctrl+Alt+Left, back with it. The
+    # bar says it: the current number lit, the welcome window's tab there
+    mon "screendump $tmp/ws0.ppm"
+    mon "sendkey ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws1.ppm"
+    mon "sendkey ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws2.ppm"
+    mon "sendkey shift-ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws3.ppm"
+    mon "sendkey shift-ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws4.ppm"
+    python3 - "$tmp"/ws0.ppm "$tmp"/ws1.ppm "$tmp"/ws2.ppm "$tmp"/ws3.ppm "$tmp"/ws4.ppm <<'PY' && ws_keys_ok=yes
+import sys
+def load(path):
+    d = open(path, "rb").read()
+    parts, i = [], 0
+    while len(parts) < 4:
+        while d[i:i + 1].isspace(): i += 1
+        j = i
+        while not d[j:j + 1].isspace(): j += 1
+        parts.append(d[i:j]); i = j
+    w = int(parts[1])
+    return d[i + 1:], w
+def px(im, x, y):
+    d, w = im; o = (y * w + x) * 3
+    return d[o] << 16 | d[o + 1] << 8 | d[o + 2]
+lit = 0x2D6CA2
+desk = lambda im, k: px(im, 96 + 18 * k + 1, 5) == lit
+tab = lambda im: px(im, 96 + 4 * 18 + 8 + 2, 5) == lit
+s = [load(p) for p in sys.argv[1:]]
+assert desk(s[0], 0) and tab(s[0]), "the first workspace, the welcome window's tab"
+assert desk(s[1], 1) and not tab(s[1]), "Ctrl+Alt+Right: the second, empty"
+assert desk(s[2], 0) and tab(s[2]), "Ctrl+Alt+Left: the first again"
+assert desk(s[3], 1) and tab(s[3]), "Shift+Ctrl+Alt+Right: the window taken along"
+assert desk(s[4], 0) and tab(s[4]), "Shift+Ctrl+Alt+Left: back with it"
+PY
     click 233 428; sleep 4               # the welcome window's Clock button
     # OCaml's Graphics (graphics/), from a new terminal window: its test
     # draws, reads the pixels back, writes the result to the log and
@@ -3906,6 +3940,11 @@ PY
         echo "ok    gui: the Packages window's search found windtree, Install installed it"
     else
         echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
+    fi
+    if [ -n "$ws_keys_ok" ]; then
+        echo "ok    gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"
+    else
+        echo "FAIL  gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"
