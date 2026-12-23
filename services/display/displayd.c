@@ -4303,48 +4303,33 @@ static const char * size_refused(int w, int h)
   return NULL;
 }
 
-static void start_session(int w, int h)
+/* the screen at w x h: back, the backend's mode, the controller's lists
+   and planes (a session's start; set_size's, its windows kept,
+   mynos-scmz.1): 0, or -1 (said in the log) */
+static int screen_make(int w, int h)
 {
-  pthread_t t;
   unsigned int * b;
-  int waits = 0;
-  if (active) return;
-  /* the previous session's keys' thread, still giving the console back
-     (within 0.1 s: active is 0, it sees it at its next read): waited
-     for, so that one thread reads the console, and its keys_running and
-     ended stay the old session's (next's review). Not for ever: this is
-     the thread every request waits for (mynos-tp8e) */
-  while (keys_running) {
-    if (++waits > 300) {
-      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
-      return;
-    }
-    pthread_mutex_unlock(&lock);
-    usleep(10000);
-    pthread_mutex_lock(&lock);
-  }
-  if (active) return;
   if (pifb_late) {                      /* a Pi 5's screen, if there is one now */
     int fw, fh;
     /* (the display asked again if it did not answer at boot: its mode
        before the session's size is taken) */
     if (own_up(1) < 0) {
       mynos_log("displayd: still no screen from the Pi's firmware, none of displayd's own\n");
-      return;
+      return -1;
     }
     w = fw = own_mode.w; h = fh = own_mode.h;
     vram = (unsigned long)fw * fh * 4;
   } else if (pifb_fixed) { w = W; h = H; }     /* the firmware's mode, whatever was asked */
   if (w != W || h != H || !back) {
     b = realloc(back, (size_t)w * h * 4);
-    if (!b) return;
+    if (!b) return -1;
     back = b;
     W = w; H = h;
   }
   if (vgpu) {
     if (vgpu_mode() < 0) {
       mynos_log("displayd: the virtio GPU refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = gpu_fb;
     FBW = W;
@@ -4355,7 +4340,7 @@ static void start_session(int w, int h)
     unsigned long out[3];
     if (mynos_piScreen(0, W, H, out) != 0 || own_up(0) < 0) {
       mynos_log("displayd: no screen of displayd's own\n");
-      return;
+      return -1;
     }
     pifb16 = 0;
     /* (as the firmware's at 32 bits: its pixels' alpha opaque, the
@@ -4366,7 +4351,7 @@ static void start_session(int w, int h)
   } else if (pifb) {
     if (pifb_mode() < 0) {
       mynos_log("displayd: the firmware's framebuffer refused %dx%d\n", W, H);
-      return;
+      return -1;
     }
     fb = pifb_map;
     FBW = pifb_stride;
@@ -4398,6 +4383,30 @@ static void start_session(int w, int h)
       wplanes = 0; wplanes_session = 0;
     }
   }
+  return 0;
+}
+
+static void start_session(int w, int h)
+{
+  pthread_t t;
+  int waits = 0;
+  if (active) return;
+  /* the previous session's keys' thread, still giving the console back
+     (within 0.1 s: active is 0, it sees it at its next read): waited
+     for, so that one thread reads the console, and its keys_running and
+     ended stay the old session's (next's review). Not for ever: this is
+     the thread every request waits for (mynos-tp8e) */
+  while (keys_running) {
+    if (++waits > 300) {
+      mynos_log("displayd: the last session's keys not given back by the console: no new session\n");
+      return;
+    }
+    pthread_mutex_unlock(&lock);
+    usleep(10000);
+    pthread_mutex_lock(&lock);
+  }
+  if (active) return;
+  if (screen_make(w, h) < 0) return;
   active = 1;
   screen_dark = 0;
   last_input = now_s();
@@ -4421,6 +4430,22 @@ static void idle_answer(int idle)
   idle_waiter = -1;
 }
 
+/* the screen given back (a session's end; set_size's, before it is made
+   again): the controller's lists and planes, the backend's mode */
+static void screen_unmake(const char * why)
+{
+  int i;
+  igfx_cursor_hide();
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, why);
+  wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
+  dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
+  vl_release();
+  if (vgpu) vgpu_off();
+  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
+  else if (pifb) pifb_off();
+  else mode_text();
+}
+
 static void end_session(void)
 {
   int i;
@@ -4431,15 +4456,7 @@ static void end_session(void)
   idle_answer(0);
   active = 0;
   viewers_all();
-  igfx_cursor_hide();
-  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the session's end");
-  wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
-  dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
-  vl_release();
-  if (vgpu) vgpu_off();
-  else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
-  else if (pifb) pifb_off();
-  else mode_text();
+  screen_unmake("the session's end");
   for (i = 0; i < nwaiters; i++) tell_ended(waiters[i]);
   nwaiters = 0;
 }
@@ -4488,6 +4505,53 @@ static void toggle_maximize(struct window * w)
   }
   compose(ox - 1, oy - TITLE - 1, ox + SW(w) + 5, oy + SH(w) + 5);
   compose_window(w);
+}
+
+/* the screen's size changed while the session runs (display/1's
+   set_size, mynos-scmz.1: the Settings window's): the screen given back
+   and made again at w x h, the windows kept: moved inside it, the
+   maximized and the fullscreen one resized to it (their programs told,
+   as by their maximize); viewers told (a new size). Not where the
+   firmware or the output's mode fixes the size (a PC's firmware's
+   screen, a Pi 5's): said. A video's layer is let go (its picture then
+   drawn by its window). NULL, or why not (the size before kept) */
+static const char * set_size(int nw, int nh)
+{
+  const char * why;
+  int ow = W, oh = H, i;
+  if (!active) return "no graphical session";
+  if (nw == W && nh == H) return NULL;
+  if (pifb_fixed || pifb_late || own_screen) return "this screen's size is its firmware's or its output's own: not changed here";
+  if ((why = size_refused(nw, nh))) return why;
+  if (screen_dark) set_dark(0);
+  mynos_log("displayd: the screen's size %dx%d -> %dx%d\n", ow, oh, nw, nh);
+  screen_unmake("the screen's size changed");
+  if (screen_make(nw, nh) < 0) {
+    why = "the display refused it: the size before kept";
+    if (screen_make(ow, oh) < 0) {
+      mynos_log("displayd: the screen not made again at %dx%d either: the session ended\n", ow, oh);
+      end_session();
+      return "the display refused it, and the size before too: the session ended";
+    }
+  } else why = NULL;
+  for (i = 0; i < MAXWIN; i++) {
+    struct window * w = &win[i];
+    if (!w->used) continue;
+    if (fullscreen == i) post_resize(w, W, H);
+    else if (w->maximized) {
+      w->x = 1; w->y = TOP + TITLE + 1;
+      post_resize(w, (W - 2) / ZK(w), (H - TOP - TITLE - 2) / ZK(w));
+    } else {
+      if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
+      if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
+      if (w->x < 1) w->x = 1;
+      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    }
+  }
+  BAR_CHANGED();
+  compose(0, 0, W, H);
+  viewers_all();
+  return why;
 }
 
 /* the zoom: k (1 to ZOOM_MAX); 0: the next one, round from the largest
@@ -5462,6 +5526,10 @@ static const wire_request_doc requests[] = {
     "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
     "in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, "
     "perhaps distorted, picture." },
+  { 0, "set_size", "(width:I,height:I)", "U",
+    "The screen's size changed while the session runs, its windows kept (moved inside it; a max"
+    "imized or fullscreen window resized to it, its program told). From 800x600, a width multip"
+    "le of 8, within the video memory; refused where the firmware or the output's mode fixes the size." },
 };
 
 static void describe(int ch)
@@ -6779,6 +6847,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, ns);
     for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
     send_reply(ch, &o);
+    break;
+  }
+  case 53: {                                       /* set_size (mynos-scmz.1) */
+    int ww = wire_get_int(&r), hh = wire_get_int(&r);
+    const char * why;
+    END();
+    if ((why = set_size(ww, hh))) reply_error(ch, why);
+    else reply_unit(ch);
     break;
   }
   case 52: {                                       /* output (mynos-1fj6) */
