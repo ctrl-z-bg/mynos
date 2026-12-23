@@ -62,14 +62,13 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: sinclair
-# The Sinclair joystick (a +2's own socket, keys 6-0): 3 on the title's
+# The Sinclair joystick (a +2's own socket, keys 6-0): 2 on the title's
 # menu chooses it, its fire (0) starts, its up (9) walks north (as north).
 # frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 50:3 56: 60:0 66: 80:9 716:
-# expect peek: g_joy 2
+# input: 50:2 56: 60:0 66: 80:9 716:
 # expect peek: g_sinclair 1
 # expect peek: g_msg 1
 # expect peek: g_room 111
@@ -81,7 +80,7 @@
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 50:3 56: 60:0 66: 286:7 287: 316:9 816:
+# input: 50:2 56: 60:0 66: 286:7 287: 316:9 816:
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: sinclairnotyet
@@ -92,7 +91,7 @@
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
 # poke: 30:g_start_room:36
-# input: 50:3 56: 60:0 66: 290:9 350: 354:6 460: 492:7 498:
+# input: 50:2 56: 60:0 66: 290:9 350: 354:6 460: 492:7 498:
 # expect scene: Chamber
 # expect peek: g_room 36
 # expect peek: f_Hero_wx 32
@@ -109,22 +108,21 @@
 # poke: 30:g_start_room:127
 # poke: 300:g_start_escape:0
 # poke: 300:g_start_room:128
-# input: 50:3 56: 60:0 66: 216:8 546: 546:6 676: 756:0 760: 860:0 866: 1040:9 1676:
+# input: 50:2 56: 60:0 66: 216:8 546: 546:6 676: 756:0 760: 860:0 866: 1040:9 1676:
 # expect scene: Escaped
 # expect scene: Title
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: menuback
-# 3 on the menu, then 1 (the keyboard): the cursor keys again, up (7)
+# 2 on the menu, then 1 (the keyboard): the cursor keys again, up (7)
 # walks north.
 # frames: 816
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
 # poke: 30:g_lair_at:35
-# input: 40:3 44: 50:1 56: 60:SPACE 66: 80:UP 716:
+# input: 40:2 44: 50:1 56: 60:SPACE 66: 80:UP 716:
 # expect peek: g_sinclair 1
 # expect peek: g_sinclair 0
-# expect peek: g_joy 0
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: mfire
@@ -1313,14 +1311,12 @@ proc title_text() bank 0:
     credits()
 
 # the controls' menu (the owner's, 2026-12-22: the Spectrum's usual
-# choice, where the title's four lines were; their words the manual's
-# too): 1 to 4 on the title, the chosen line bright yellow, the others
-# gray, kept from game to game. Only 3, the Sinclair joystick (the +2,
-# +2A and +3's own sockets, keys 6-0: the cursor keys' too), changes
-# what the controls read (sinclair: controls:); the keyboard, the
-# Kempston and the cursor keys are read whatever the choice
-var joy: u8 = 0                             # the line chosen, 0-3
-var sinclair: bool = false                  # 3 chosen (controls:'s if, unless)
+# choice, under the title's line; the manual's words too): 1 or 2 on the
+# title, the chosen line bright yellow, the other gray, kept from game to
+# game. 2, the Sinclair joystick (the +2, +2A and +3's own sockets, keys
+# 6-0: the cursor keys' too), changes what the controls read (sinclair:
+# controls:); the keyboard and the Kempston are read whatever the choice
+var sinclair: bool = false                  # 2 chosen (controls:'s if, unless; the line shown, 0-1)
 proc menu_show() bank 0:
     asm:
         ld b,1                              ; (color gray on black)
@@ -1331,7 +1327,7 @@ proc menu_show() bank 0:
         ld b,1                              ; (color light_yellow on black: the chosen line, as KNOSSOS)
         ld a,11
         call zt_color
-        ld a,({&joy})                       ; the chosen line, found in mn, printed again
+        ld a,({&sinclair})                  ; the chosen line, found in mn, printed again
         ld hl,mn
         or a
         jr z,.p
@@ -1357,39 +1353,28 @@ proc menu_show() bank 0:
         ei
         ret
         mn:
-        db 11,15,"1 KEYBOARD",0
-        db 11,16,"2 KEMPSTON",0
-        db 11,17,"3 SINCLAIR",0
-        db 11,18,"4 CURSOR",0
+        db 4,18,"1 KEYS, KEMPSTON, CURSOR",0
+        db 4,19,"2 SINCLAIR",0
         db 255
-        ttk:                                ; (the title's, cyan)
-        db 5,20,"FIRE JUMPS AND FIGHTS",0
+        ttk:                                ; (the title's line, cyan; the owner's, 2026-12-23: the old first of four)
+        db 1,16,"FIND THE MINOTAUR AT ITS HEART",0
         db 255
 
-# the menu's keys, each frame of the title: 1-4 (the half-row 1 2 3 4 5,
-# bits 0-3), the lowest held; a choice other than the shown one shown
+# the menu's keys, each frame of the title: 1 or 2 (the half-row 1 2 3
+# 4 5, bits 0-1), 1 if both; a choice other than the shown one shown
 proc menu_key() bank 0:
     asm:
         ld a,0xF7
         in a,(0xFE)
         cpl
-        and 15
+        and 3
         ret z
-        ld c,0xFF
-        .b:
-        inc c
-        rrca
-        jr nc,.b
-        ld hl,{&joy}
-        ld a,c
+        xor 1                               ; (1: 0; 2: 1; both: 0)
+        and 1
+        ld hl,{&sinclair}
         cp (hl)
         ret z
         ld (hl),a
-        xor 2                               ; (3: 1, true; else 0)
-        sub 1
-        sbc a,a
-        neg
-        ld ({&sinclair}),a
     menu_show()
 
 # the credits, bottom right, white (as PRESS FIRE after them) (in bank
