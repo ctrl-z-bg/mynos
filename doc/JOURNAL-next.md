@@ -2955,3 +2955,44 @@ has none) is passed over, as in revision 1.
 the library says it can do is not yet what the system can. Try a package
 on the oldest MyNOS its index serves, with what it is for (here a guest
 from a CD), not only one command.
+
+## 2026-12-23 — Keys typed while a program ran never reached the shell
+
+**Symptom.** In the suites, now and then, `sh: kg: command not found` for a
+typed `pkg`, `ocml` for `ocaml`, a whole command gone: three runs in two days,
+on loaded machines, one of them with 17 checks failed after it. The missing
+letters were on the screen, in the output of the program before.
+
+**Cause.** While a program runs the console is in line mode: consoled keeps
+the line being typed in a buffer of its own and hands it on at Enter. sh's
+prompt then turns raw mode on, to edit the line itself. A line ended by then
+was in the input queue and reached sh; one not ended stayed in the buffer, and
+the next change to line mode cleared it. The load only made it likelier that
+the program was still running when the next command was typed. The Terminal
+window and sshd, which serve the same protocol, had copied the same omission.
+
+**Fix.** A change to raw mode hands the unended line on as input, as a Unix
+terminal does; not one typed with the echo off. The mode is changed under the
+lock the keyboard's thread holds for each key. The shell's section types a line
+in two halves, the first while `sleep` runs.
+
+**Lesson.** A key that is echoed has been taken by somebody: ask who has it.
+Two modes with a buffer each need a rule for what is left in one when the other
+begins.
+
+## 2026-12-23 — A closed clock, and a label where it had been
+
+**Symptom.** "gui: a session, windows of programs..." failed on x86-64:
+"a click on it: closed", the clock's window. On the screen kept (`SHOTS`) the
+clock was closed.
+
+**Cause.** The check counted the white pixels where the clock had been. The
+System window under it replays a recording made in the same run: this time the
+step shown had a call with a long label, white, just there.
+
+**Fix.** The clock's title bar is looked for, blue before and gone after. The
+corrected check passes on both architectures' screens, and fails with the
+screen before the click in the place of the one after.
+
+**Lesson.** As with the letter on the pixel (above): a check of a window looks
+for what only that window draws.

@@ -158,6 +158,17 @@ let reply ch s = ignore (sent ch s)
 
 let read_reply s = Console.reply (Console.Read 0) s
 
+(* a change of mode (under the lock). To raw mode, what was typed of a line
+   not ended yet is input, as on a Unix terminal: a command typed while a
+   program runs is found by the shell's editor at its next prompt
+   (mynos-8nx6). A line typed unseen (a password) is not handed on *)
+let set_canon on =
+  if not on && !canon then begin
+    if !echo then Buffer.add_string input !line;
+    line := ""; cur := 0
+  end;
+  canon := on
+
 (* give waiting reads what there is (under the lock) *)
 let serve_reads () =
   let now = Mynos.uptime () in
@@ -194,7 +205,7 @@ let handle chn msg =
                                     held = Jobs.is_stopped caller } ];
           serve_reads ()
         | Console.Mode (mode, vm, vt) as r ->
-          canon := mode land Console.canon <> 0; echo := mode land Console.echo <> 0;
+          set_canon (mode land Console.canon <> 0); echo := mode land Console.echo <> 0;
           isig := mode land Console.nosig = 0;
           Vt.onlcr := mode land Console.rawout = 0;
           vmin := vm; vtime := vt;
@@ -212,7 +223,7 @@ let handle chn msg =
             (* stopped by Ctrl-Z: it goes on (fg), in the mode it had *)
             (match List.assoc_opt pid !stopped with
              | Some (c, e, i, vm, vt) ->
-               canon := c; echo := e; isig := i; vmin := vm; vtime := vt;
+               set_canon c; echo := e; isig := i; vmin := vm; vtime := vt;
                stopped := List.remove_assoc pid !stopped
              | None -> ());
             (try Jobs.continue pid with Mynos.Error _ -> ());

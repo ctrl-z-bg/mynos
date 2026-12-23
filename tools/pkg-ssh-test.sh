@@ -77,6 +77,16 @@ upto 120 'pkg: nettools [0-9.]+ installed'
 check "pkg install nettools (the console)" "seen 'pkg: nettools [0-9.]+ installed'"
 check "sshd answers" "answers 60"
 
+# typing ahead (mynos-8nx6): in a session with a terminal, a line begun while
+# a program runs and ended at the next prompt reaches sh whole
+{ sleep 8; printf 'sleep 5\r'; sleep 2; printf 'echo typed-$((40 + 2))'; sleep 8
+  printf '\r'; sleep 3; printf 'exit\r'; sleep 2; } |
+    timeout 60 ssh -tt -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
+        user@127.0.0.1 > "$tmp/ahead.txt" 2>&1 || true
+check "a line begun while a program runs reaches sh (ssh with a terminal)" \
+    "tr -d '\r' < '$tmp/ahead.txt' | grep -aqx 'typed-42'"
+
 # the same package again, through a session of its sshd
 sshc 'pkg install nettools; echo pkg-done-$((1 + 1))' 180 > "$tmp/session.txt" 2>&1 || true
 tr -d '\r' < "$tmp/session.txt" | sed 's/^/pkgssh: (session) /'

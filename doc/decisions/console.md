@@ -96,6 +96,11 @@ driver sends SIGINT to the foreground program:
   in a Terminal window ended `gui`, the program the text console's sh
   waited for).
 - At sh's own prompt, Ctrl-C clears the line.
+- Typing ahead (2026-12-23, mynos-8nx6): when a program, or sh at its
+  prompt, turns line mode off, what was typed of a line not ended yet
+  becomes its input, as on a Unix terminal. A line typed with the echo
+  off (a password) is dropped instead. So in consoled, the Terminal
+  window and sshd.
 - Key releases (2026-11-21, mynos-ap3): in raw mode with
   `CONSOLE_RELEASES`, consoled follows each key with its release, as
   kitty's keyboard protocol reports one (`ESC [ code ; 1:3 u`, or the
