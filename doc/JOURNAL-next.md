@@ -2865,3 +2865,23 @@ file services do not know fs/1's lock.
 that passes its own tests is proved only by the program it is for, and by
 looking at what the feature is for (is the second guest refused?), not at
 whether it starts.
+
+## 2026-12-23 — The new QEMU opened no disk on the MyNOS of the day before
+
+**Symptom.** Before the publication of the package's revision 2, tried on
+a MyNOS from before fs/1's lock (483a5d10): `qemu-img create`, and every
+start with a disk or a CD, ended with "Failed to lock byte 100: Invalid
+argument". The published revision 1 ran there.
+
+**Cause.** QEMU asks `/dev/null` whether there are file locks, and that is
+answered by libmynos, which is inside the program; the locks are the file
+service's, which is the system's, and an older one refuses the request.
+`min_mynos` does not help: pkg takes every build of generation 2.1 for 2.1.
+
+**Fix.** In QEMU's patch: a lock refused with EINVAL (the file's service
+has none) is passed over, as in revision 1.
+
+**Lesson.** A static program brings its libmynos, not its services: what
+the library says it can do is not yet what the system can. Try a package
+on the oldest MyNOS its index serves, with what it is for (here a guest
+from a CD), not only one command.

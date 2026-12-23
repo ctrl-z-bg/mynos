@@ -23,9 +23,10 @@
    memfd for the screen (its file would stay in /tmp when QEMU ends, and
    nobody shares it). Since 2026-12-23 ucontext, signalfd, epoll, file
    locks (two guests on one disk are refused) and truncation are
-   libmynos's (posix.md, mynos-og8d): such a QEMU needs a MyNOS whose
-   file services know fs/1's lock and truncate; on an older one it makes
-   no images.
+   libmynos's (posix.md, mynos-og8d): on a MyNOS whose file
+   services do not know fs/1's lock (index 2.1 serves those too, and pkg
+   cannot tell them apart) the patch lets QEMU go on without locks; without
+   its truncate, making an image shorter is refused.
 6. **The network is libslirp**, with netd's DNS server: TCP and UDP through
    MyNOS's sockets, no privileges, nothing to configure.
 

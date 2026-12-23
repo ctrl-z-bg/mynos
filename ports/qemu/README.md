@@ -27,7 +27,9 @@ from the CD with that disk:
 
 A disk is locked while a guest has it: a second guest, or `qemu-img`, is
 refused (`qemu-img info -U` looks at it all the same). `qemu-img resize
---shrink` makes it smaller.
+--shrink` makes it smaller. (On a MyNOS from before 2026-12-22 neither:
+there, never start two guests on one disk, and remove an old image before
+you create a smaller one with its name.)
 
 Other options:
 
