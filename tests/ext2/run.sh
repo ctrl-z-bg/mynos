@@ -6,6 +6,10 @@
 #   disk           the 4k image through the machine's disk driver
 #   refuse         old (revision 0: read), ext4 and journal (refused)
 #   stick          the mix image on a USB stick, in the whole system
+#   write[N]       operations at random on the machine's disk (blocks of 1, 2
+#                  or 4 KB by N), judged by e2fsck and debugfs (judge.py)
+#   cuts[N]        the disk as it was after any of its writes: a machine that
+#                  stops there (judge.py)
 #   broken[N]      forty images broken at random, from the N-th hundred
 # ARCH, KVM: as tools/run-qemu.sh; OUT: where the log goes (else removed)
 set -eu
@@ -17,15 +21,24 @@ case $part in
     disk) images=; disk=$out/disk.img; cp $t/4k.img "$disk"
           if [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; then plan=disk:vblk0:vblkd; else plan=disk:ata0:ata; fi ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
+    write*|cuts*)
+        n=${part#write}; n=${n#cuts}; n=${n:-1}; bs=$((1024 << (n % 3)))
+        dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
+        first=ops.byte images=; disk=$out/disk.img; PATH=$PATH:/usr/sbin:/sbin
+        case $part in
+            write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M; plan="write $n ${OPS:-1200} $drv $dev" ;;
+            cuts*) mke2fs -q -F -t ext2 -b $bs "$out/work.img" 12M; truncate -s 400M "$disk"; plan="cuts $n ${OPS:-300} $drv $dev"
+                   work="img/work=$out/work.img" ;;
+        esac ;;
     refuse) plan="image:old image:ext4 image:journal" images="old ext4 journal" ;;
     broken*) plan="broken:mix:${part#broken}00:40" images=mix ;;
     *) echo "run.sh: no part $part" >&2; exit 2 ;;
 esac
 echo "$plan" > "$out/plan"
 root=$PWD
-( cd "$out" && "$root/services/fs/memrofs/tool/createDisk" init.byte="$root/$t/init.byte" ocamlrun="$root/$t/ocamlrun" \
+( cd "$out" && "$root/services/fs/memrofs/tool/createDisk" init.byte="$root/$t/${first:-init.byte}" ocamlrun="$root/$t/ocamlrun" \
     vblkd="$root/$t/vblkd" ata.byte="$root/services/ata/ata.byte" ext2fs.byte="$root/services/ext2/ext2fs.byte" \
-    mountd="$root/services/mount/mountd" etc/fstab="$root/$t/fstab" plan \
+    mountd="$root/services/mount/mountd" etc/fstab="$root/$t/fstab" tmpfs.byte="$root/services/tmpfs/tmpfs.byte" plan ${work:-} \
     $(for i in $images; do echo "img/$i=$root/$t/$i.img"; done) > /dev/null )
 log=$out/log; : > "$log"
 [ -n "$disk" ] && export DISK="$disk"
@@ -48,12 +61,12 @@ else
 MEM=${MEM:-256} timeout "${LIMIT:-240}" tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd "$out/ramdisk.dsk" \
     -- -display none -serial null -serial "file:$log" > "$out/qemu" 2>&1 & q=$!
-while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
+while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|^ops: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
 fi
 kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
 [ -n "${OUT:-}" ] && cp "$log" "$OUT"
 say() { echo "ext2: $1 $2"; }
-grep -aq '^ext2: ended' "$log" || say "$part: the boot came to its end" FAIL
+grep -aq '^ext2: ended\|^ops: ended' "$log" || say "$part: the boot came to its end" FAIL
 case $part in
     1k|2k|4k|disk)
         name=$part k=$part; [ $part = disk ] && { name=$(echo $plan | cut -d: -f2); k=4k; }
@@ -65,6 +78,10 @@ case $part in
         tr -d '\r' < "$log" > "$out/said"
         grep -aqx 'words on a stick' "$out/said" && grep -aqx 'f9' "$out/said" && say "a USB stick at /mnt/usb0 by itself, a file read:" ok || say "a USB stick at /mnt/usb0 by itself, a file read:" FAIL
         grep -aiq 'read.only' "$out/said" && say "written: refused, read only:" ok || say "written: refused, read only:" FAIL ;;
+    write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12
+        tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" ;;
+    cuts*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: cuts: /' | head -n 12
+        $t/judge.py cuts "$out/work.img" "$disk" ${POINTS:-200} ;;
     refuse)
         grep -aq '^ext2 old: F a.txt 6 ' "$log" && say "a disk of revision 0 read:" ok || say "a disk of revision 0 read:" FAIL
         for i in ext4 journal; do

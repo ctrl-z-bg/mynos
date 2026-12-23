@@ -5,10 +5,13 @@ STRIP ?= strip
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink
 MYNOS = ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 
-all: init.byte ocamlrun vblkd
+all: init.byte ops.byte ocamlrun vblkd
 
 init.byte: walk.ml $(MYNOS)
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ walk.ml
+
+ops.byte: ops.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ ops.ml
 
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
