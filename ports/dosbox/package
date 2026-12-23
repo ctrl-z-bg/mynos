@@ -3,6 +3,9 @@
 # for each processor
 NAME=dosbox
 VERSION=0.74-3
+# (revision 1: a small mode enlarged by the display, a layer, where MyNOS
+# has them, by SDL's driver elsewhere; the zoom kept at a change of mode)
+REVISION=1
 DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is /home/user/dos; type dosbox'
 CATEGORY=emulators
 LICENSE=GPL-2.0-or-later
