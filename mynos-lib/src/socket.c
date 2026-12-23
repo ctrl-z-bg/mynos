@@ -345,12 +345,12 @@ static const struct mynos_sock_ops ops = {
   s_local, s_exec
 };
 
-/* a free descriptor with its socket, or -1 */
+/* a new socket's name (its number: __mynos_number), or -1 */
 static int new_sock(int type, int id)
 {
   int i;
   pthread_mutex_lock(&lock);
-  for (i = 0; i < SOCK_FD_MAX && (socks[i].used || __mynos_fd_named(SOCK_FD_BASE + i)); i++) ;
+  for (i = 0; i < SOCK_FD_MAX && socks[i].used; i++) ;
   if (i < SOCK_FD_MAX) {
     memset(&socks[i], 0, sizeof socks[i]);
     socks[i].used = 1;
@@ -660,9 +660,9 @@ int socketpair(int domain, int type, int protocol, int fd[2])
   if (protocol) { errno = EPROTONOSUPPORT; return -1; }
   if ((a = new_local()) == NULL) return -1;
   if ((b = new_local()) == NULL) { free(a); return -1; }
-  if (pipe(p) == 0) {
+  if (__mynos_pipes(p, 0) == 0) {
     a->in = p[0]; b->out = p[1];
-    if (pipe(q) == 0) { b->in = q[0]; a->out = q[1]; }
+    if (__mynos_pipes(q, 0) == 0) { b->in = q[0]; a->out = q[1]; }
   }
   a->pid = b->pid = getpid();
   fd[0] = fd[1] = -1;
@@ -677,6 +677,8 @@ int socketpair(int domain, int type, int protocol, int fd[2])
     if (type & SOCK_NONBLOCK) local_nonblock(&socks[fd[i] - SOCK_FD_BASE], 1);
     __mynos_cloexec[fd[i]] = (type & SOCK_CLOEXEC) != 0;
   }
+  if ((fd[0] = __mynos_number(fd[0])) < 0) { close(fd[1]); errno = EMFILE; return -1; }
+  if ((fd[1] = __mynos_number(fd[1])) < 0) { close(fd[0]); errno = EMFILE; return -1; }
   return 0;
 }
 
@@ -692,7 +694,7 @@ int socket(int domain, int type, int protocol)
     socks[fd - SOCK_FD_BASE].local = l;
     socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
     __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
-    return fd;
+    return __mynos_number(fd);
   }
   if (domain != AF_INET) { errno = EAFNOSUPPORT; return -1; }
   if (t != SOCK_STREAM && t != SOCK_DGRAM) { errno = ESOCKTNOSUPPORT; return -1; }
@@ -705,7 +707,7 @@ int socket(int domain, int type, int protocol)
     socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
     __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
   }
-  return fd;
+  return __mynos_number(fd);
 }
 
 /* the netd socket is new: the timeout asked before applies to it */
@@ -775,7 +777,7 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   int nfd;
   if (s == NULL) return -1;
   if (!s->listening) { errno = EINVAL; return -1; }
-  if (s->local) return (int)went(fd, local_accept(s, a, len, flags), 0, POLLIN);
+  if (s->local) return __mynos_number((int)went(fd, local_accept(s, a, len, flags), 0, POLLIN));
   if (s->nonblock && would_wait(s->id, P_IN)) return (int)went(fd, -1, 0, POLLIN);
   net_start(&w, N_ACCEPT);
   wire_put_int(&w, s->id);
@@ -794,7 +796,7 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   __mynos_cloexec[nfd] = (flags & SOCK_CLOEXEC) != 0;
   s->has_peer = make_sin(addr, (int)port, &s->peer) == 0;
   if (s->has_peer) put_sin(a, len, &s->peer);
-  return nfd;
+  return __mynos_number(nfd);
 }
 
 int accept(int fd, struct sockaddr * a, socklen_t * len)

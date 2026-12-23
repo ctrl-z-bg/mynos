@@ -3135,3 +3135,18 @@ again after each delivery.
 
 **Lesson.** What a lock was let go for must be looked at again when it is
 taken: the window was small, and a slower delivery made it plain.
+
+## 2026-12-23 — Descriptors by the lowest number free
+
+**Symptom.** QEmacs's shell window stayed empty (mynos-5brs): its table of
+handlers has 256 entries, and libmynos's pseudo-terminal was number 340.
+
+**Cause.** Each kind had a range of its own; POSIX gives the lowest number
+free. 0 to 2 also came back as the console's once closed.
+
+**Fix.** Numbers for the program, names from 1024 up for libmynos, `dup`'s
+table between them (posix.md, 12).
+
+**Lesson.** One of our own checks asked for the wrong thing ("its number is
+not given while the file is open"): written from what the code did, not from
+the standard.

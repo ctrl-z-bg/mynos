@@ -24,9 +24,13 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
-/* the sockets' descriptors: after the files' (fileio.c: FD_BASE 20,
-   FD_MAX 256) */
-#define SOCK_FD_BASE 276
+/* a program's descriptors are numbers below NUMBERS (select's FD_SETSIZE);
+   the names of what libmynos opened begin there (__mynos_dup_of, below):
+   the files' first, then the sockets' */
+#define NUMBERS      1024
+#define FD_BASE      NUMBERS
+#define FD_MAX       256                  /* 3 of them kept for 0-2's redirections */
+#define SOCK_FD_BASE (FD_BASE + FD_MAX)
 #define SOCK_FD_MAX  64                   /* (netd polls as many at once) */
 
 struct mynos_sock_ops {
@@ -61,9 +65,11 @@ extern const struct mynos_sock_ops * __mynos_sock_ops;
    program makes its first file or socket */
 void __mynos_fork_ready(void);
 
-/* a pipe of tmpfs by its name (fileio.c), made if make: open's result; and
+/* a pipe of tmpfs by its name (fileio.c), made if make, and one without:
+   not numbers of the program's (a socket's own); and
    what a pipe's descriptor would be answered at once (FS_CAN_READ...) */
 int __mynos_pipe(const char * name, int flags, int make);
+int __mynos_pipes(int p[2], int flags);
 int __mynos_pipe_ready(int fd);
 
 /* what a program started gets on its descriptors (posix_spawn.c). share: an
@@ -155,7 +161,7 @@ int __mynos_become(const char * path, char ** argv, char ** envp, void (*last)(v
 
 int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char * cwd);
 
-/* the eventfds' descriptors (event.c): after the sockets' */
+/* the eventfds' names (event.c): after the sockets' */
 #define EVENT_FD_BASE (SOCK_FD_BASE + SOCK_FD_MAX)
 #define EVENT_FD_MAX  256
 
@@ -177,16 +183,16 @@ struct mynos_event_ops {
 
 extern const struct mynos_event_ops * __mynos_event_ops;
 
-/* the descriptors dup gives (fileio.c), after the eventfds'; every number a
-   program may have is below FDS. __mynos_dup_of: what a number stands for,
-   itself unless dup or dup2 gave it another's (FDS, which nothing is: closed).
-   __mynos_fd_named: a number that stands for something else, or that is
-   closed while others stand for what it was: not to be given again */
-#define DUP_FD_BASE (EVENT_FD_BASE + EVENT_FD_MAX)
-#define DUP_FD_MAX  64
-#define FDS         (DUP_FD_BASE + DUP_FD_MAX)
+/* A program's numbers are below NUMBERS, each the lowest one free when it was
+   given. What libmynos opened has a name of its own, by its kind, from
+   NUMBERS up to FDS: a file's, a socket's, an eventfd's. __mynos_dup_of: what
+   a number stands for (FDS, which nothing is: closed); a name is itself, so
+   the calls take libmynos's own names too. __mynos_number: a number for what
+   was opened (what it has of O_CLOEXEC goes to the number); none left: it is
+   closed, -1 */
+#define FDS (EVENT_FD_BASE + EVENT_FD_MAX)
 
-int __mynos_fd_named(int fd);
+int __mynos_number(int of);
 
 /* for epoll's edges (event.c): POLLIN or POLLOUT set for what was opened
    when a read or a write of it took or gave less than it was asked */
