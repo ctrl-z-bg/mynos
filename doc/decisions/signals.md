@@ -138,7 +138,7 @@ Stack_overflow (and debuggers, later).
 
 **Not proposed:** asynchronous delivery into an arbitrary thread
 (POSIX's frame hijack for async signals), process groups and sessions
-(job control came without them, 2026-12-07: native call 46 does the
+(they came on 2026-12-23, outside the signals: groups.md; job control came without them, 2026-12-07: native call 46 does the
 default actions of SIGINT, SIGTERM, SIGKILL, SIGSTOP and SIGCONT, and a
 job is a process and its descendants; console.md, 4), real-time signal
 queues, per-thread masks with delivery to the unmasked thread. Each

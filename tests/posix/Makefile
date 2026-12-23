@@ -10,7 +10,7 @@ DRIVERS = ../../services/ata/ata.byte ../../services/fatfs/fatfs.byte ../../serv
 	../../services/pager/pagerd.byte ../../services/secrets/secretsd.byte
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml
 
-all: posix ramdisk.dsk
+all: posix ramdisk.dsk jobs.dsk
 
 posix: posix.o ../../mynos-lib/lib/libmynos.a
 	$(CC) posix.o -o posix $(LDFLAGS)
@@ -29,5 +29,15 @@ ramdisk.dsk: init.byte ocamlrun posix vblkd ../../sh/sh.byte $(DRIVERS) ../../se
 	  bin/sh.byte=../../sh/sh.byte \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
+# job control on the text console: posix --x-shell, its keys typed
+# (tools/run-tests.sh, sec_console)
+jobs.byte: jobs.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	$(OCAMLC) mynos.cma -o $@ jobs.ml
+
+jobs.dsk: jobs.byte ocamlrun posix
+	rm -rf jobs.d; mkdir jobs.d
+	cd jobs.d; ../../../services/fs/memrofs/tool/createDisk init.byte=../jobs.byte ../ocamlrun ../posix >/dev/null
+	mv jobs.d/ramdisk.dsk $@; rmdir jobs.d
+
 clean:
-	rm -f *~ *.o *.cm[io] *.byte posix ocamlrun vblkd ramdisk.dsk run-*.img
+	rm -f *~ *.o *.cm[io] *.byte posix ocamlrun vblkd ramdisk.dsk jobs.dsk run-*.img

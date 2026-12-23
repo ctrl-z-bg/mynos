@@ -39,6 +39,8 @@
 #include <utmp.h>
 #include <mynos.h>
 
+static int job_shell(void);
+
 static int failures;
 static const char * dir = "/tmp";
 
@@ -1082,6 +1084,7 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+  if (!strcmp(argv[1], "--x-shell")) return job_shell();   /* (at the end) */
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
   if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
     for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
@@ -1412,6 +1415,26 @@ static void ptys(void)
   check("  Ctrl-D: the end of its input", st == 3);
   close(m);
 
+  {
+    static const char * const typed[] = { "hello\r", "\032", "\003", "\003" };
+    char q[8];
+    av[1] = "--x-shell";
+    if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+    for (n = 0; n < 4; n++) {
+      snprintf(q, sizeof q, "key %d?", n + 1);
+      hear(m, b, sizeof b, q, 8000);
+      fputs(b, stderr);
+      usleep(200000);
+      write(m, typed[n], strlen(typed[n]));
+    }
+    hear(m, b, sizeof b, "shell: ended", 8000);
+    fputs(b, stderr);
+    fputs("\n", stderr);
+    if (!strstr(b, "shell: ended")) kill(pid, SIGKILL);
+    check("  a shell's job control in one", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(m);
+  }
+
   if ((pid = forkpty(&m, NULL, NULL, &w)) == 0) { execl("/bin/sh", "sh", (char *)NULL); _exit(1); }
   usleep(500000);
   write(m, "echo $((40 + 2))-tty\r", 21);
@@ -1545,6 +1568,59 @@ static void nameless(void)
   if ((pid = fork()) == 0) { sleep(30); _exit(has(a, 'k', 32 * 4096) ? 0 : 1); }
   close(a);
   check("  held by a child when the machine stops", pid > 0 && (tmpfs() || v1.f_bfree < v0.f_bfree));
+}
+
+/* --x-shell: what a Unix shell does with its terminal, whichever it is: the
+   keys are typed by who started it, each after its question (in ptys here,
+   on the text console in tools/run-tests.sh) */
+static void caught(int sig) { (void)sig; }
+
+static int job(int kids, int reads)     /* in a group of its own, behind */
+{
+  int pid = fork();
+  char b[64];
+  if (pid) { setpgid(pid, pid); return pid; }
+  setpgid(0, 0);
+  if (reads) { int n = read(0, b, sizeof b); _exit(n == 6 && !memcmp(b, "hello\n", 6) ? 7 : 1); }
+  if (kids) fork();
+  for (;;) sleep(10);
+}
+
+static int job_shell(void)
+{
+  int me, a, st, bad = 0;
+  char b[64];
+  struct sigaction sa;
+#define STEP(WHAT, OK) do { int ok_ = (OK); if (!ok_) bad = 1; printf("shell: %-36s %s\n", WHAT, ok_ ? "ok" : "FAIL"); fflush(stdout); } while (0)
+#define ASK(N) do { printf("key %d?\n", N); fflush(stdout); } while (0)
+#define FRONT(G) (tcsetpgrp(0, G) == 0 && tcgetpgrp(0) == (G))
+  setpgid(0, 0);
+  me = getpgrp();
+  STEP("itself in front", me == getpid() && FRONT(me));
+  STEP("a group that is not there", tcsetpgrp(0, 9999) == -1 && errno == EPERM && tcgetpgrp(0) == me);
+  a = job(0, 1);
+  STEP("one behind reads: SIGTTIN", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTTIN);
+  STEP("  in front", FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(1);                               /* hello */
+  STEP("  its read has the line", waitpid(a, &st, 0) == a && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  a = job(1, 0);
+  STEP("two in a group, in front", FRONT(a));
+  usleep(200000);
+  ASK(2);                               /* Ctrl-Z */
+  STEP("  Ctrl-Z stops them", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTSTP);
+  STEP("  itself again, and they once more", FRONT(me) && FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(3);                               /* Ctrl-C */
+  STEP("  Ctrl-C ends them", waitpid(a, &st, 0) == a && WIFSIGNALED(st) && WTERMSIG(st) == SIGINT);
+  for (st = 0; st < 40 && killpg(a, 0) == 0; st++) usleep(50000);
+  STEP("  both", killpg(a, 0) == -1 && errno == ESRCH && FRONT(me));
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = caught;
+  sigaction(SIGINT, &sa, NULL);
+  ASK(4);                               /* Ctrl-C */
+  st = read(0, b, sizeof b);
+  STEP("Ctrl-C at its own prompt: EINTR", st == -1 && errno == EINTR);
+  printf("shell: ended %s\n", bad ? "badly" : "well");
+  return bad;
 }
 
 int main(int argc, char ** argv)

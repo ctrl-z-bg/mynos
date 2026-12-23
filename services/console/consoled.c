@@ -886,7 +886,20 @@ static void input(unsigned int c)
     raw_write("\033[?0v", 5);
     looking_back = 0;
   }
-  if ((c == 0x03 || c == 0x1A) && isig && foreground > 0) {
+  if ((c == 0x03 || c == 0x1A || c == 0x1C) && isig && foreground < 0) {
+    /* a process group (tcsetpgrp): it stays in front, its shell does the
+       rest; a read of one that handles SIGINT ends (EINTR) */
+    int group = -foreground, pid = reader;
+    if (c != 0x1C) raw_write(c == 0x03 ? "^C\n" : "^Z\n", 3);
+    line_len = cur = 0;
+    mynos_P(lock);
+    queue_len = 0;
+    mynos_V(lock);
+    if (c == 0x03 && pid > 0 && mynos_group(MYNOS_GROUP_OF, pid, 0) == group &&
+        (proc_flags(pid) & MYNOS_PROC_SIGINT)) interrupted = pid;
+    mynos_signalTree(-group, c == 0x03 ? SIGINT : c == 0x1A ? SIGTSTP : SIGQUIT);
+    mynos_V(available);
+  } else if ((c == 0x03 || c == 0x1A) && isig && foreground > 0) {
     /* Ctrl-C, Ctrl-Z: the program the shell waits for, and all it started
        (a script's programs), end or stop; what was typed for it is
        dropped. Everything here first: its shell goes on at once */
@@ -911,6 +924,28 @@ static void input(unsigned int c)
   } else
     key_typed(c);
   mynos_V(input_lock);
+}
+
+/* whether a process may read: not one behind the group in front (the
+   system's group, nobody put there, always) */
+static int in_front(int pid)
+{
+  int f = foreground, g;
+  if (f >= 0 || pid <= 0) return 1;
+  g = mynos_group(MYNOS_GROUP_OF, pid, 0);
+  return g <= MYNOS_GROUP_SYSTEM || g == -f;
+}
+
+/* a group a caller may put in front: there is one, in its session */
+static int group_of_session(int group, int caller)
+{
+  static mynos_process_t ps[256];      /* (the main thread's) */
+  int n = mynos_processes(ps, 256), s = mynos_group(MYNOS_SESSION_OF, caller, 0), i;
+  if (group <= MYNOS_GROUP_SYSTEM) return 0;
+  for (i = 0; i < n; i++)
+    if (mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) == group &&
+        mynos_group(MYNOS_SESSION_OF, ps[i].pid, 0) == s) return 1;
+  return 0;
 }
 
 /* a pid a caller may name as its foreground program: its child */
@@ -1191,7 +1226,8 @@ static void * serial_thread(void * arg)
       unsigned char b = inportb(COM2);
       if (!canon) {                    /* raw: as the terminal sends them */
 	char ch = (char)b;
-	if ((b == 0x03 || b == 0x1A) && isig && foreground > 0) {   /* Ctrl-C, Ctrl-Z */
+	if (isig && (foreground > 0 ? b == 0x03 || b == 0x1A       /* Ctrl-C, Ctrl-Z */
+		     : foreground < 0 && (b == 0x03 || b == 0x1A || b == 0x1C))) {
 	  input(b);
 	  continue;
 	}
@@ -1265,7 +1301,8 @@ static int reader_state(int pid)
   int f;
   if (pid <= 0) return 0;
   f = proc_flags(pid);
-  return !(f & MYNOS_PROC_ALIVE) ? READER_GONE : f & MYNOS_PROC_STOPPED ? READER_STOPPED : 0;
+  return !(f & MYNOS_PROC_ALIVE) ? READER_GONE
+         : (f & MYNOS_PROC_STOPPED) || !in_front(pid) ? READER_STOPPED : 0;
 }
 
 /* the read being served: go on (0), or why not */
@@ -1400,19 +1437,28 @@ static void requeue_first(struct pending_read * p)
 
 /* the next read to serve, taken out, its program the reader (NULL: none
    but the held ones; or, *later set, others' while the raw mode's program
-   is between two reads of its own); those of programs that ended while
-   stopped go */
+   is between two reads of its own, or one waits for its program, put in
+   front, to be continued: tcsetpgrp comes before the SIGCONT); those of
+   programs that ended while stopped go */
 static struct pending_read * next_read(int * later)
 {
   struct pending_read ** pp = &reads_head, * p, * found = NULL, * pick = NULL;
   *later = 0;
   mynos_P(reads_lock);
+  if (foreground < 0)
+    for (p = reads_head; p; p = p->next)
+      if (p->held && in_front(p->caller)) {
+        int state = reader_state(p->caller);
+        if (state == 0) { p->held = 0; mynos_V(reads_waiting); }
+        else if (state == READER_STOPPED) *later = 20;
+      }
   for (p = reads_head; p && !pick; p = p->next)
     if (!canon && !p->held && p->caller == mode_owner) pick = p;
   if (!pick) {
     for (p = reads_head; p && !pick; p = p->next)
       if (!p->held) pick = p;
     if (pick && owner_reading()) { pick = NULL; *later = 1; }
+    if (pick) *later = 0;
   }
   while ((p = *pp) != NULL) {
     int gone = p->held && reader_state(p->caller) == READER_GONE;
@@ -1451,8 +1497,8 @@ static void * reader_thread(void * arg)
     int n, later;
     mynos_P(reads_waiting);
     if ((p = next_read(&later)) == NULL) {
-      if (later) {                     /* looked at again in a millisecond */
-        mynos_sleep(1000);
+      if (later) {                     /* looked at again in so many ms */
+        mynos_sleep(later * 1000);
         mynos_V(reads_waiting);
       }
       continue;
@@ -1504,11 +1550,16 @@ static const wire_request_doc requests[] = {
   { 0, "write", "data:S", "U", "Output, to the screen." },
   { 0, "foreground", "pid:I", "U",
     "The program the caller waits for (one of its children; 0: none): Ctrl-C ends "
-    "it and all it started, Ctrl-Z stops them; a stopped one goes on." },
+    "it and all it started, Ctrl-Z stops them; a stopped one goes on. -N: "
+    "process group N of its session, in front until another is named; the "
+    "reads of a group behind it wait, and it is stopped (SIGTTIN)." },
   { 1, "size", "U", "(cols:I,rows:I)",
     "The screen: its columns and rows (a terminal window's, as it is now)." },
   { 1, "ready", "U", "B",
     "Whether a read would answer at once: input, or its end, is waiting." },
+  { 1, "front", "U", "I",
+    "Who is in front, as foreground was told: a program's pid, -N for process "
+    "group N, 0 for nobody." },
 };
 
 static void describe(wire_writer * w)
@@ -1686,8 +1737,8 @@ int main()
       if (kind == CONSOLE_WRITE) data = wire_get_string(&r, &dlen);
       else if (kind == CONSOLE_MODE) {
         a1 = wire_get_int(&r); a2 = wire_get_int(&r); a3 = wire_get_int(&r);
-      } else if (kind != CONSOLE_SIZE && kind != CONSOLE_READY) a1 = wire_get_int(&r);
-      if (r.error || !wire_at_end(&r) || kind < CONSOLE_READ || kind > CONSOLE_READY)
+      } else if (kind != CONSOLE_SIZE && kind != CONSOLE_READY && kind != CONSOLE_FRONT) a1 = wire_get_int(&r);
+      if (r.error || !wire_at_end(&r) || kind < CONSOLE_READ || kind > CONSOLE_FRONT)
         kind = -1;
     }
     if (kind < 0) {
@@ -1714,7 +1765,9 @@ int main()
           p->len = len;
           p->timeout_ms = (!canon && caller == mode_owner && vmin == 0 && vtime > 0)
                           ? vtime * 100 : 0;
-          p->held = 0;
+          p->held = !in_front(caller);
+          /* from behind: stopped, its read goes on when it is in front (fg) */
+          if (p->held) mynos_signalTree(-mynos_group(MYNOS_GROUP_OF, caller, 0), SIGTTIN);
           queue_read(p);
           wire_writer_free(&w);
           mynos_freeMsg(&msg);
@@ -1742,9 +1795,20 @@ int main()
       mynos_V(lock);
       wire_reply_ok(&w);
       wire_put_bool(&w, ready);
+    } else if (kind == CONSOLE_FRONT) {
+      wire_reply_ok(&w);
+      wire_put_int(&w, foreground);
     } else if (kind == CONSOLE_FOREGROUND) {
-      if (a1 == 0) foreground = 0;
-      else if (child_of(a1, caller)) {
+      if (a1 < 0 && !group_of_session(-a1, caller)) {
+        wire_reply_error(&w, "no such group");
+        goto reply;
+      }
+      if (a1 <= 0) {
+        foreground = a1;
+        release_reads();
+        mynos_V(reads_waiting);  /* (one still stopped: next_read) */
+        mynos_V(available);      /* a read being served: is it in front still? */
+      } else if (child_of(a1, caller)) {
         mynos_P(input_lock);
         give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
         mynos_V(input_lock);

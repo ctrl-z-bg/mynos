@@ -47,8 +47,9 @@ again. One that ignores SIGTTIN waits, where Linux says EIO.
 
 What nobody put in a group is in the first one, 1, init's. A signal to it is
 refused by libmynos: `kill(0, ...)` in such a program would reach the whole
-system. MyNOS's shell gives each job a group of its own, for the programs
-that ask; its own job control stays as it is.
+system. MyNOS's shell makes no groups: it could number a job only after the
+program has started, which might have asked already, and a Unix shell makes
+its own. Its job control stays as it is.
 
 ## Tried
 
@@ -56,8 +57,18 @@ dash 0.5.12, not a line changed, in a pseudo-terminal: Ctrl-Z, `jobs`, `bg`,
 `fg`, Ctrl-C (one program, a pipeline), a job behind that reads, `wait`
 (x86-64, 2026-12-23).
 
+The same on the text console and in a Terminal window. In the suite:
+`posix --x-shell` (tests/posix), a small shell of its own, in a
+pseudo-terminal and on the text console.
+
 ## Left out
 
+- Ctrl-C at such a shell's own prompt, when its handler jumps out
+  (`longjmp`), as dash's does: a handler runs in the signal thread
+  (signals.md), and dash ends there. mynos-84sp.
+- sshd's console: its package runs on MyNOS 2.0 too, whose runtime has no
+  call for groups. `tcsetpgrp` says ENOTTY there, and a shell goes on
+  without job control.
 - Orphaned groups (SIGHUP and SIGCONT to a stopped group whose shell ended).
 - `EACCES` for a child that has already become another program: a program
   spawned is another from its start.

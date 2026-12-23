@@ -267,8 +267,19 @@ static void client(struct pty * t, int pid)
 /* Ctrl-C, Ctrl-Z: to the program in the foreground and all it started */
 static void interrupt(struct pty * t)
 {
+  int f = t->foreground, i, k = 0;
   t->len = t->in.n = 0;
   output(t, "^C\n", 3);
+  /* a read of one in front that handles SIGINT ends: EINTR */
+  for (i = 0; i < t->nreads; i++) {
+    struct read r = t->reads[i];
+    int flags = r.caller > 0 ? mynos_processInfo(r.caller) : 0;
+    if (flags > 0 && (flags & MYNOS_PROC_SIGINT) &&
+        (f > 0 ? r.caller == f : mynos_group(MYNOS_GROUP_OF, r.caller, 0) == -f))
+      answer_error(r.ch, "interrupted");
+    else t->reads[k++] = r;
+  }
+  t->nreads = k;
   mynos_signalTree(t->foreground, SIGINT);
 }
 

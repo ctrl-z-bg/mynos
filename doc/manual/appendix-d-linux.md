@@ -123,7 +123,7 @@ The kernel answers the 49 call numbers below. Every other number gets
 | 1 | `exit` | ends the calling thread; with the process's last thread, the process (D.7) |
 | 252 | `exit_group` | ends the process, with the status for its parent; a non-zero status is written to the log |
 | 2 | `fork` | a copy of the process, its memory shared copy-on-write; the child has one thread, a copy of the caller (as POSIX says); `-ENOMEM`, with what it took freed, when memory runs out |
-| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1 or 0: any, as there are no process groups) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
+| 114 | `wait4` | waits for a child (`pid` > 0: that one; -1: any; 0: any of the caller's process group; -N: any of group N) and collects its status; options `WNOHANG` and `WUNTRACED` only; the resource usage is not filled; `-ECHILD` without children |
 | 7 | `waitpid` | the same as `wait4` |
 | 20 | `getpid` | the pid (appendix A.4) |
 | 122 | `uname` | `MyNOS`, `mynos`, the version (`1.0`, appendix A.2), `#1`, `i386` |
@@ -563,8 +563,7 @@ other calls go on. The process's mask is its main thread's. `sigwait`,
 `setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
 
 Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
-`SIGBUS`), which end the program whatever its handler; process groups
-(`kill(-pid)` is for a process and all it started); `pthread_cancel`.
+`SIGBUS`), which end the program whatever its handler; `pthread_cancel`.
 A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits
