@@ -461,6 +461,23 @@ int mynos_consoleForeground(int pid)
   return console_simple(console_cache.port, &w);
 }
 
+/* who is in front (CONSOLE_FRONT), as a group: 0 nobody; -1: a console from
+   before, or none */
+static int front_group(int port)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int f;
+  console_start(&w, CONSOLE_FRONT);
+  if (console_request(port, &w, &r, &msg) < 0) return -1;
+  f = wire_get_int(&r);
+  if (r.error) f = -1;
+  else f = f < 0 ? -f : f ? mynos_group(MYNOS_GROUP_OF, f, 0) : 0;
+  mynos_freeMsg(&msg);
+  return f;
+}
+
 /* a terminal request to the console at port, whose settings are *t; -1 with
    ENOTTY: not one of those answered here */
 static int port_ioctl(int port, struct termios * t, int req, void * arg, int keys)
@@ -473,6 +490,23 @@ static int port_ioctl(int port, struct termios * t, int req, void * arg, int key
     if (port_mode(port, arg, keys) < 0) { errno = EIO; return -1; }
     *t = *(const struct termios *)arg;
     return 0;
+  case TIOCGPGRP: {                     /* (nobody told it: who asks) */
+    int g = front_group(port);
+    if (g < 0) break;
+    *(pid_t *)arg = g ? g : mynos_group(MYNOS_GROUP_OF, 0, 0);
+    return 0;
+  }
+  case TIOCSPGRP: {
+    wire_writer w;
+    int g = *(const pid_t *)arg;
+    if (g <= 0) { errno = EINVAL; return -1; }
+    /* the system's group, a shell's that never made one its own: nobody */
+    console_start(&w, CONSOLE_FOREGROUND);
+    wire_put_int(&w, g == MYNOS_GROUP_SYSTEM ? 0 : -g);
+    if (console_simple(port, &w) < 0) { errno = EPERM; return -1; }
+    if (front_group(port) != (g == MYNOS_GROUP_SYSTEM ? 0 : g)) break;
+    return 0;
+  }
   case TIOCGWINSZ: {
     /* the console's size: a terminal window's changes */
     struct winsize * w = arg;

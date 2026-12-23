@@ -33,9 +33,15 @@ each is sent the signal (call 46, with its rules). `mynos_signalTree` takes
 ### 3. The foreground is the console's
 
 The console keeps it already. `foreground` of console/1 takes `-group`
-beside a pid: `tcsetpgrp`. No new request: a console from before refuses it,
-and `tcsetpgrp` says so. A program with a job of MyNOS's shell in front of it
-is told by `tcgetpgrp` that program's group.
+beside a pid: `tcsetpgrp`. A new request, `front`, says who it is:
+`tcgetpgrp`, which bash asks before anything else (of a program that MyNOS's
+shell put in front, its group). A console from before has no `front`, and
+both say ENOTTY.
+
+A group stays in front when its keys' signals are sent, Ctrl-Z's too: its
+shell takes the terminal back. A read by a program behind it is held, and its
+group sent SIGTTIN: brought in front (`fg`) the read goes on, nothing to ask
+again. One that ignores SIGTTIN waits, where Linux says EIO.
 
 ### 4. The system's group
 
@@ -43,6 +49,12 @@ What nobody put in a group is in the first one, 1, init's. A signal to it is
 refused by libmynos: `kill(0, ...)` in such a program would reach the whole
 system. MyNOS's shell gives each job a group of its own, for the programs
 that ask; its own job control stays as it is.
+
+## Tried
+
+dash 0.5.12, not a line changed, in a pseudo-terminal: Ctrl-Z, `jobs`, `bg`,
+`fg`, Ctrl-C (one program, a pipeline), a job behind that reads, `wait`
+(x86-64, 2026-12-23).
 
 ## Left out
 
