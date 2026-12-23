@@ -21,9 +21,11 @@ stage=$w/stage
 export CC=$t-gcc CXX=$t-g++ AR=$t-ar RANLIB=$t-ranlib STRIP=$t-strip
 # as MyNOS's programs (mynos.mk): static, at 0x40000000, libmynos's
 # stdio in place of musl's
+# (readlink: musl's realpath asks for it after libmynos has been searched,
+# and would get musl's, a call MyNOS has not)
 ldflags="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none \
  -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek \
- -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls"
+ -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls -Wl,-u,readlink"
 mkdir -p $stage $deps
 jobs=$(nproc)
 
