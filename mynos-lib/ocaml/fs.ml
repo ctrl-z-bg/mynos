@@ -20,7 +20,7 @@ type _ request =
   | Identity : int -> (int * int) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
-and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64
+and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
 let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536
@@ -74,7 +74,8 @@ module Protocol = struct
   let requests = Ipc.[
       request 0 "open"
         "Open a file: its descriptor. flags: 1 write, 2 create, 4 truncate, 8 \
-         append (0: read); tmpfs: 32 the caller knows pipes, 64 with 2, make one." open_args Wire.int;
+         append (0: read), 128 only for a moment: its close leaves the process's locks; \
+         tmpfs: 32 the caller knows pipes, 64 with 2, make one." open_args Wire.int;
       request ~safe:true 1 "close" "Close a descriptor." fd Wire.unit;
       request ~safe:true 2 "read" "Up to max bytes (16384 at most) from the position: \
                                   \"\" at the end." read_args Wire.string;

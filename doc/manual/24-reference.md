@@ -310,6 +310,7 @@ type _ request =
   | Space : (int * int) request
 val o_write : int   val o_creat : int   val o_trunc : int   val o_append : int
 val o_excl : int
+val o_look : int
 val io_max : int
 val ok : int  val not_found : int  val too_many : int  val denied : int
 val not_open : int  val invalid : int  val read_only : int  val no_space : int

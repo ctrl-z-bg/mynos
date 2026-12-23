@@ -3100,3 +3100,93 @@ first drawing is 18 times slower at 1920x1080 and its memory there twice.
 
 **Lesson.** Taking a name away frees nothing while somebody holds the file:
 look for who does, dead ones too.
+
+## 2026-12-23 — SQLite's databases were corrupted: `stat` dropped the locks
+
+**Symptom.** SQLite, ported to try the POSIX layer (mynos-sj4f), passed
+everything one process at a time. With several writing in rollback mode,
+sums were wrong within a second and the database soon malformed; "disk I/O
+error" now and then where a lock is lowered, which cannot fail. In WAL mode
+all was well.
+
+**Cause.** By POSIX a process loses all its locks on a file when it closes
+any descriptor of it. Our `stat` and `access` open the file, ask its size and
+close it. SQLite asks `stat` of its database in each rollback transaction,
+to see that it is still there: it lost its lock in the middle of writing.
+`truncate` of a path did the same.
+
+**Fix.** An open flag of fs/1, 128 (`o_look`): opened by the library for a
+moment, its close leaves the locks. Older services take no notice.
+
+**Lesson.** What a library does under a call's name must not be seen by the
+program: an open and a close are not nothing.
+
+## 2026-12-23 — A read gave what was in the file before
+
+**Symptom.** With the locks right, SQLite's databases were still corrupted,
+less often, by processes and by threads alike.
+
+**Cause.** libmynos kept bytes of each open file to save requests (the ld of
+2026-11-28), and forgot them only when the same descriptor wrote. "What
+another process writes into the bytes kept meanwhile is not seen until they
+are read again", said the comment. SQLite reads the first page again at each
+transaction to learn whether the file has changed, and was told it had not.
+
+**Fix.** Of a file open for writing nothing is kept. A file open to read
+keeps its blocks, and before one is given again the service is asked for the
+file's version (fs/1's `identity`): 8 us against 0.05, and against 36 for
+the 16 KB. ld's 10 000 reads pay a tenth of a second.
+
+**Lesson.** A shortcut whose comment says when it is wrong is a defect with
+its report already written.
+
+## 2026-12-23 — A file made longer while it was mapped
+
+**Symptom.** Programs killed for a bad access in the last page of a mapping,
+once SQLite's log grew past 4000 pages.
+
+**Cause.** pagerd kept the size a file had when it was first mapped. SQLite
+makes its `-shm` file longer and maps the new part: past the end, for pagerd.
+
+**Fix.** The size is asked again when a file already mapped is mapped once
+more, and when a page past the end is wanted. The old last page's bytes past
+the old end are read too: they were zeros here, and would have been written
+over the new ones.
+
+## 2026-12-23 — Two threads, one descriptor
+
+**Symptom.** Four opens in a minute failed, of many thousands, in a program
+with a dozen threads.
+
+**Cause.** The table of open files had no guard: two threads that opened at
+once could be given one slot. And `close` marked the slot free, then used
+it: another thread's new file could be closed in the place of the old.
+
+**Fix.** A slot is taken with one atomic exchange and given back when the
+close is whole. Also a service being looked up for the first time by one
+thread was "not there" for another.
+
+## 2026-12-23 — The eleventh in the queue got an I/O error
+
+**Symptom.** On a slow disk, with a dozen processes, `EIO` from a lock and
+from a `close`; in a test of 24 threads, from nearly all.
+
+**Cause.** Ten requests may wait at a port. The kernel tells the next one
+"busy" at once; libmynos took it for a service that has gone, looked it up,
+found the same port and gave up. The browser had met it (mynos-lqqb) and
+gone round it in its own code.
+
+**Fix.** `mynos_connectToPort` waits its turn: nothing was delivered, so
+asking again is safe. One place, for C and OCaml.
+
+**Lesson.** A workaround in one program is a report about the layer below.
+
+## 2026-12-23 — The disk was not there, for pagerd only
+
+**Symptom.** The first `mmap` of a file on the disk failed with `EINVAL`
+when a program started within two seconds of the boot.
+
+**Cause.** A service not found was looked up again only after 2 s. pagerd
+had looked for fatfs a moment before it registered.
+
+**Fix.** 50 ms.

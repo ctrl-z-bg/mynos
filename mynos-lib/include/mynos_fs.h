@@ -106,6 +106,7 @@
 #define FS_O_EXCL   16   /* with FS_O_CREAT: fail (exists) if it is there */
 #define FS_O_PIPE   32   /* tmpfs: the caller knows pipes (below) */
 #define FS_O_MKPIPE 64   /* tmpfs, with FS_O_CREAT: make a pipe, not a file */
+#define FS_O_LOOK  128   /* the library's, for a moment: its close leaves the process's locks */
 /* A pipe (tmpfs): what is written waits there until it is read, by whoever
    reads; a Read waits for some (and answers "" once nobody has it open for
    writing), a Write while it holds FS_PIPE_MAX (and fails, broken_pipe,

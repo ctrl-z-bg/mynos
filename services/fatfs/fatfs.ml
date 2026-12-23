@@ -718,6 +718,7 @@ type desc = {
   pos : int ref;            (* one for those a fork shares *)
   writable : bool;
   append : bool;
+  look : bool;              (* Fs.o_look: closed, the locks stay *)
 }
 
 (* a file's clusters, kept while the FAT does not change: not walked again
@@ -856,7 +857,8 @@ let do_open r name =
       let slot = add_entry d last 0x20 0 in
       { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; ident = None }
     | None -> raise (Status not_found) in
-  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0 } in
+  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0;
+            look = r.(3) land Fs.o_look <> 0 } in
   let fd = !next_fd in
   incr next_fd;
   Hashtbl.replace descs fd f;
@@ -1109,7 +1111,7 @@ let close me fd d =
   Hashtbl.remove descs fd;
   let f = d.file in
   if f.locks <> [] then begin
-    f.locks <- Fslock.drop f.locks (Fslock.Process me);
+    if not d.look then f.locks <- Fslock.drop f.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
   end;
   if f.fslot < 0 then drop_nameless ()

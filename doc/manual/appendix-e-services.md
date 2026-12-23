@@ -340,7 +340,8 @@ without a leading slash; `""` is its root.
 | 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
 | 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
 
-Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read). `whence`:
+Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
+(its close leaves the process's locks: `stat`'s). `whence`:
 0 from the start, 1 from the position, 2 from the end. A descriptor of
 another process gets `denied`. The error names, and the `errno`
 libmynos makes of them (`status_errno`, `mynos-lib/src/fileio.c`):

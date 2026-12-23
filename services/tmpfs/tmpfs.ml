@@ -46,6 +46,7 @@ type desc = {
   writable : bool;
   knows : bool;                    (* of pipes *)
   append : bool;
+  look : bool;                     (* Fs.o_look *)
   pos : int ref;                   (* one for those a fork shares *)
   mutable last : string;           (* a pipe's: what its last read got *)
 }
@@ -151,7 +152,8 @@ let do_open me name flags =
     let knows = flags land Fs.o_pipe <> 0 in
     let fd = match node with Pipe _ when knows -> Fs.pipe_fd + fd | _ -> fd in
     Hashtbl.replace descs fd
-      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0; pos = ref 0; last = "" };
+      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0;
+        look = flags land Fs.o_look <> 0; pos = ref 0; last = "" };
     fd
 
 (* ---- pipes ---- *)
@@ -316,7 +318,7 @@ let lock_alive = function
    open file's with its last descriptor *)
 let unlock me d = match d.node with
   | File f when f.locks <> [] ->
-    f.locks <- Fslock.drop f.locks (Fslock.Process me);
+    if not d.look then f.locks <- Fslock.drop f.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
   | _ -> ()
 

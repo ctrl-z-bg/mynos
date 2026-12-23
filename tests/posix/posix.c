@@ -343,9 +343,102 @@ static int all_free(int fd) { return lk(fd, F_SETLK, F_WRLCK, 0, 0); }
 static int ofd_taken(int fd) { return lk(fd, F_OFD_SETLK, F_WRLCK, 100, 1) == EAGAIN ? 0 : 1; }
 static int flocked(int fd) { return flock(fd, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK ? 0 : 1; }
 
+/* a directory, open: SQLite syncs it after a file is removed */
+static void directories(void)
+{
+  struct stat st;
+  struct dirent * e;
+  DIR * d;
+  char was[512], b[4];
+  int dir, fd, n = 0;
+  mkdir(F("dir"), 0755);
+  dir = open(F("dir"), O_RDONLY | O_DIRECTORY);
+  check("a directory: open, fstat, fsync", dir >= 0 && fstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && fsync(dir) == 0);
+  check("  not to write, not to read", open(F("dir"), O_RDWR) == -1 && errno == EISDIR && read(dir, b, 1) == -1 && errno == EISDIR);
+  check("  openat, fstatat, renameat in it", (fd = openat(dir, "one", O_RDWR | O_CREAT, 0600)) >= 0 && write(fd, "1", 1) == 1
+        && close(fd) == 0 && fstatat(dir, "one", &st, 0) == 0 && st.st_size == 1 && renameat(dir, "one", dir, "two") == 0
+        && faccessat(dir, "one", F_OK, 0) == -1 && errno == ENOENT);
+  getcwd(was, sizeof was);
+  check("  fchdir", fchdir(dir) == 0 && access("two", F_OK) == 0 && chdir(was) == 0);
+  check("  O_DIRECTORY on a file, a file as a directory: ENOTDIR", openat(dir, "two", O_RDONLY | O_DIRECTORY) == -1 && errno == ENOTDIR
+        && (fd = openat(dir, "two", O_RDONLY)) >= 0 && openat(fd, "x", O_RDONLY) == -1 && errno == ENOTDIR && close(fd) == 0);
+  d = fdopendir(dir);
+  while (d && (e = readdir(d))) n += !strcmp(e->d_name, "two");
+  check("  fdopendir", d && n == 1 && closedir(d) == 0);
+  dir = open(F("dir"), O_RDONLY);
+  check("  unlinkat, and it is empty", unlinkat(dir, "two", 0) == 0 && close(dir) == 0 && rmdir(F("dir")) == 0);
+  check("  one that is not there: ENOENT", open(F("dir"), O_RDONLY) == -1 && errno == ENOENT);
+}
+
+/* threads that open, write, read again and close files of their own, at once:
+   more than the requests that can wait at a service (10) */
+#define OPENERS 24
+static void * opener(void * name)
+{
+  char b[64];
+  int i, fd;
+  for (i = 0; i < 40; i++) {
+    int n = snprintf(b, sizeof b, "%s %d", (char *)name, i);
+    if ((fd = open(name, O_RDWR | O_CREAT | O_TRUNC, 0600)) < 0) return "open";
+    if (write(fd, b, n + 1) != n + 1) return "write";
+    memset(b, 0, sizeof b);
+    if (pread(fd, b, sizeof b, 0) != n + 1 || strncmp(b, name, strlen(name)) || atoi(b + strlen(name)) != i) return "read";
+    if (close(fd)) return "close";
+  }
+  return NULL;
+}
+
+static void open_at_once(void)
+{
+  static char names[OPENERS][100];
+  pthread_t t[OPENERS];
+  void * r, * bad = NULL;
+  int i;
+  for (i = 0; i < OPENERS; i++) {
+    snprintf(names[i], sizeof names[i], "%s-%d", F("th"), i);
+    pthread_create(&t[i], NULL, opener, names[i]);
+  }
+  for (i = 0; i < OPENERS; i++) { pthread_join(t[i], &r); if (r) { bad = r; printf("posix: thread %d: %s\n", i, (char *)r); } unlink(names[i]); }
+  check("open and close: 24 threads at once", !bad);
+}
+
+/* what another writes is seen by who has the file open, and has read there.
+   (The other starts first: a file open across a fork keeps nothing here) */
+static void seen(void)
+{
+  int fd = file(F("seen")), ro, rw, go[2], done[2];
+  char b[8] = "";
+  pid_t pid;
+  pwrite(fd, "old", 3, 100);
+  close(fd);
+  if (pipe(go) || pipe(done)) return check("read: pipes", 0);
+  if ((pid = fork()) == 0) {
+    if (read(go[0], b, 1) != 1) _exit(1);
+    fd = open(F("seen"), O_RDWR);
+    if (pwrite(fd, "new", 3, 100) != 3 || pwrite(fd, "end", 3, 5000) != 3) _exit(2);
+    write(done[1], "d", 1);
+    _exit(0);
+  }
+  fd = open(F("seen"), O_RDWR);
+  ro = open(F("seen"), O_RDONLY);
+  rw = open(F("seen"), O_RDWR);
+  check("read: before another writes", pread(ro, b, 3, 100) == 3 && !memcmp(b, "old", 3)
+        && lseek(rw, 100, SEEK_SET) == 100 && read(rw, b, 3) == 3 && !memcmp(b, "old", 3)
+        && pread(ro, b, 3, 5000) == 0);
+  check("  another process writes", write(go[1], "g", 1) == 1 && read(done[0], b, 1) == 1);
+  check("  seen, open to write", lseek(rw, 100, SEEK_SET) == 100 && read(rw, b, 3) == 3 && !memcmp(b, "new", 3));
+  check("  seen, open to read", pread(ro, b, 3, 100) == 3 && !memcmp(b, "new", 3));
+  check("  and the file longer", pread(ro, b, 3, 5000) == 3 && !memcmp(b, "end", 3));
+  check("  the process itself, through another open", pwrite(fd, "own", 3, 100) == 3
+        && pread(ro, b, 3, 100) == 3 && !memcmp(b, "own", 3));
+  check("  the other ended well", status_of(pid) == 0);
+  close(fd); close(ro); close(rw); close(go[0]); close(go[1]); close(done[0]); close(done[1]);
+}
+
 static void locks(void)
 {
   struct flock l = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+  struct stat st;
   int a = file(F("a")), b, c;
   pid_t pid;
   long t0;
@@ -364,6 +457,12 @@ static void locks(void)
   c = open(F("a"), O_RDONLY);
   check("  writing on a file open to read: EBADF", lk(c, F_SETLK, F_WRLCK, 0, 1) == EBADF);
   close(c);
+  /* (they are the library's opens, not the program's: SQLite's databases
+     were corrupted) */
+  check("  stat, access and truncate of its path leave them", lk(a, F_SETLK, F_WRLCK, 0, 0) == 0
+        && stat(F("a"), &st) == 0 && access(F("a"), R_OK | W_OK) == 0 && truncate(F("a"), st.st_size) == 0
+        && in_child(all_free, F("a")) == EAGAIN);
+  lk(a, F_SETLK, F_UNLCK, 0, 0);
   /* waited for */
   if ((pid = fork()) == 0) {
     b = open(F("a"), O_RDWR);
@@ -734,6 +833,27 @@ static void shared(void)
   check("  msync: in the file", msync(p, sizeof z, MS_SYNC) == 0 && pread(fd, b, 2, 0) == 2 && b[1] == 'M'
         && pread(fd, b, 1, 5000) == 1 && b[0] == 'C' && pread(fd, b, 1, 9000) == 1 && b[0] == 'P');
   munmap(p, sizeof z);
+  close(fd);
+  /* a file made longer while it is mapped, and mapped further: SQLite's */
+  fd = file(F("a"));
+  write(fd, z, 5000);
+  p = mmap(NULL, 4 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  ok = p != MAP_FAILED && p[4999] == 'f' && p[5001] == 0;
+  p[4998] = 'L';
+  pwrite(fd, "tail", 4, 6000);
+  pwrite(fd, "", 1, 4 * 4096 - 1);
+  q = mmap(NULL, 2 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 2 * 4096);
+  check("MAP_SHARED: a file made longer, its new part mapped", ok && q != MAP_FAILED && (memset(q, 'n', 2 * 4096), q[8191] == 'n'));
+  check("  seen in the first mapping, past its old end", p[3 * 4096] == 'n' && !memcmp(p + 6000, "tail", 4));
+  check("  and in the file, nothing lost", msync(p, 4 * 4096, MS_SYNC) == 0 && msync(q, 2 * 4096, MS_SYNC) == 0
+        && pread(fd, b, 4, 6000) == 4 && !memcmp(b, "tail", 4) && pread(fd, b, 1, 4998) == 1 && b[0] == 'L'
+        && pread(fd, b, 1, 4 * 4096 - 1) == 1 && b[0] == 'n');
+  munmap(p, 4 * 4096); munmap(q, 2 * 4096);
+  close(fd);
+  fd = file(F("a"));
+  memset(z, 'f', sizeof z);
+  write(fd, z, sizeof z);
+  pwrite(fd, "M", 1, 1);
   close(fd);
   /* private: a page copied at the first write, the others' as it was */
   fd = open(F("a"), O_RDWR);
@@ -1495,6 +1615,9 @@ int main(int argc, char ** argv)
   names();
   pipes();
   files();
+  seen();
+  open_at_once();
+  directories();
   locks();
   contexts();
   locals();

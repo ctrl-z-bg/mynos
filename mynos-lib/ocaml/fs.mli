@@ -61,6 +61,12 @@ val o_append : int
 val o_excl : int
 (** With [o_creat]: the open fails ([exists]) if the file is there. *)
 
+val o_look : int
+(** Opened by the library for a moment, not by its program ([stat], [access],
+    [truncate] of a path): closing it does not take away the process's locks
+    on the file, as closing any other descriptor of it does (POSIX). A service
+    built before it takes no notice. *)
+
 (** {2 Pipes (tmpfs)}
 
     What is written into one waits there until it is read, by whoever reads:

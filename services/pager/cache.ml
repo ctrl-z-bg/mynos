@@ -45,7 +45,7 @@ let give_back src =
 (* ---- the objects: what is mapped ---- *)
 
 type source =
-  | File of { path : string; size : int; mutable fd : Unix.file_descr option; mutable writable : bool }
+  | File of { path : string; mutable size : int; mutable fd : Unix.file_descr option; mutable writable : bool }
   | Memory                                  (* no file: a family's shared memory *)
 
 (* service's pid, file, version: neither number is used twice while that
@@ -94,6 +94,29 @@ let read_page (view : Pager.mapping) fd pos size =
   let got = go 0 in
   if got < 4096 then Bigarray.Array1.fill (Bigarray.Array1.sub view got (4096 - got)) 0
 
+(* the file's size as it is now: a program may write past the end of a file
+   that is mapped, and then use what it wrote there (SQLite's -shm file).
+   Longer: what the last page had after the old end is read, or its zeros
+   would go over it in the file. Shorter: zeros after the new one *)
+let look_size o =
+  match o.source with
+  | File ({ fd = Some fd; _ } as f) ->
+    let old = f.size and now = (Unix.fstat fd).Unix.st_size in
+    if now > old && old land 4095 <> 0 then
+      Option.iter (fun p ->
+          let at = old land 4095 in
+          let n = min (4096 - at) (now - old) in
+          let view = bytes_at p.src 1 in
+          ignore (Unix.lseek fd old Unix.SEEK_SET);
+          let rec go k = if k < n then match Unix.read_bigarray fd view (at + k) (n - k) with 0 -> () | m -> go (k + m) in
+          go 0) (Hashtbl.find_opt o.pages (old / 4096));
+    if now < old then
+      Hashtbl.iter (fun place p ->
+          let at = max 0 (now - place * 4096) in
+          if at < 4096 then Bigarray.Array1.fill (Bigarray.Array1.sub (bytes_at p.src 1) at (4096 - at)) 0) o.pages;
+    f.size <- now
+  | _ -> ()
+
 (* the place's page, read if it is not here, with those just after it: a
    request to a file service brings 16 KB as soon as 4 *)
 let ahead = 4
@@ -106,6 +129,9 @@ let add o place =
   p
 
 let load o place =
+  (match o.source with
+   | File { size; fd = Some _; _ } when place > (size - 1) / 4096 -> look_size o
+   | _ -> ());
   match o.source with
   | Memory ->
     let p = add o place in
@@ -200,6 +226,7 @@ let of_file path ~writable =
      | Some _ -> Unix.close fd
      | None -> f.fd <- Some fd; f.writable <- writable);
     o.users <- o.users + 1;
+    if live <> None then look_size o;
     o
   | _ ->
     let size = (Unix.fstat fd).Unix.st_size in

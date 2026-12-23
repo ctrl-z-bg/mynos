@@ -214,7 +214,8 @@ in a mapping before it hands them to the kernel: `read`, `write`, `send`,
 
 Waiting for the pager inside the kernel; swap for a page a process has
 written in a private mapping after it was shared (it stays in memory);
-coherence between `write` and a mapping.
+coherence between `write` and a mapping (mynos-pfix: SQLite's memory-mapped
+I/O needs it, and is left out of its build).
 
 ### What it costs now
 
