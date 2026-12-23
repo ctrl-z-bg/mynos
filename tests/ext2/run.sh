@@ -1,0 +1,74 @@
+#!/bin/sh
+# run.sh PART: a boot of the ext2 test and what the host says of it; the lines
+# "ext2: ... ok" or "FAIL". PART:
+#   1k, 2k, 4k     that image, served from the RAM disk: each file as in the
+#                  folder it was made from
+#   disk           the 4k image through the machine's disk driver
+#   refuse         old (revision 0: read), ext4 and journal (refused)
+#   stick          the mix image on a USB stick, in the whole system
+#   broken[N]      forty images broken at random, from the N-th hundred
+# ARCH, KVM: as tools/run-qemu.sh; OUT: where the log goes (else removed)
+set -eu
+cd "$(dirname "$0")/../.."
+part=$1 t=tests/ext2 disk=
+out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+case $part in
+    1k|2k|4k) plan="image:$part" images=$part ;;
+    disk) images=; disk=$out/disk.img; cp $t/4k.img "$disk"
+          if [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; then plan=disk:vblk0:vblkd; else plan=disk:ata0:ata; fi ;;
+    stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
+    refuse) plan="image:old image:ext4 image:journal" images="old ext4 journal" ;;
+    broken*) plan="broken:mix:${part#broken}00:40" images=mix ;;
+    *) echo "run.sh: no part $part" >&2; exit 2 ;;
+esac
+echo "$plan" > "$out/plan"
+root=$PWD
+( cd "$out" && "$root/services/fs/memrofs/tool/createDisk" init.byte="$root/$t/init.byte" ocamlrun="$root/$t/ocamlrun" \
+    vblkd="$root/$t/vblkd" ata.byte="$root/services/ata/ata.byte" ext2fs.byte="$root/services/ext2/ext2fs.byte" \
+    mountd="$root/services/mount/mountd" etc/fstab="$root/$t/fstab" plan \
+    $(for i in $images; do echo "img/$i=$root/$t/$i.img"; done) > /dev/null )
+log=$out/log; : > "$log"
+[ -n "$disk" ] && export DISK="$disk"
+if [ $part = stick ]; then
+    # the system's fatfs sees the stick, and starts ext2fs on it (the PC's
+    # keyboard is its own; AArch64's virt has a USB one)
+    if [ "${ARCH:-i386}" = aarch64 ]; then export USB=1; usb='-device usb-storage,bus=xhci.0,port=3,drive=st'; else usb='-device pci-ohci,id=oh -device usb-storage,bus=oh.0,drive=st'; fi
+    MEM=${MEM:-288} timeout "${LIMIT:-240}" tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+        services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$log" -monitor "unix:$out/mon,server,nowait" \
+           -drive "if=none,id=st,file=$out/stick.img,format=raw" $usb > "$out/qemu" 2>&1 & q=$!
+    i=0
+    while [ $i -lt 200 ] && kill -0 $q 2>/dev/null &&
+          ! { grep -aq 'ext2-usb0 mounted at /mnt/usb0' "$log" && grep -aq 'mynos:/' "$log"; }; do sleep 1; i=$((i + 1)); done
+    sleep 2
+    tools/type-keys.py "$out/mon" 'cat /mnt/usb0/sub/deeper/h9; echo x > /mnt/usb0/y; ls /mnt/usb0/sub; echo ext2: ended\n'
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq '^ext2: ended' "$log"; do sleep 1; i=$((i + 1)); done
+else
+MEM=${MEM:-256} timeout "${LIMIT:-240}" tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+    services/registry/registry services/fs/memrofs/memrofsd "$out/ramdisk.dsk" \
+    -- -display none -serial null -serial "file:$log" > "$out/qemu" 2>&1 & q=$!
+while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
+fi
+kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
+[ -n "${OUT:-}" ] && cp "$log" "$OUT"
+say() { echo "ext2: $1 $2"; }
+grep -aq '^ext2: ended' "$log" || say "$part: the boot came to its end" FAIL
+case $part in
+    1k|2k|4k|disk)
+        name=$part k=$part; [ $part = disk ] && { name=$(echo $plan | cut -d: -f2); k=4k; }
+        tr -d '\r' < "$log" | sed -n "s/^ext2 $name: //p" | LC_ALL=C sort > "$out/found"
+        if cmp -s "$out/found" $t/tree-$k.list; then say "$part: $(grep -c . "$out/found") files and folders as they were made," ok
+        else say "$part: files and folders as they were made" FAIL; diff "$out/found" $t/tree-$k.list | head -8; fi
+        grep -a "^ext2: $name: read in" "$log" || true ;;
+    stick)
+        tr -d '\r' < "$log" > "$out/said"
+        grep -aqx 'words on a stick' "$out/said" && grep -aqx 'f9' "$out/said" && say "a USB stick at /mnt/usb0 by itself, a file read:" ok || say "a USB stick at /mnt/usb0 by itself, a file read:" FAIL
+        grep -aiq 'read.only' "$out/said" && say "written: refused, read only:" ok || say "written: refused, read only:" FAIL ;;
+    refuse)
+        grep -aq '^ext2 old: F a.txt 6 ' "$log" && say "a disk of revision 0 read:" ok || say "a disk of revision 0 read:" FAIL
+        for i in ext4 journal; do
+            grep -aq "^ext2: $i: not mounted" "$log" && grep -a "^ext2fs: $i: it has what" "$log" && say "$i refused:" ok || say "$i refused:" FAIL
+        done ;;
+    broken*) grep -a '^ext2: broken\|FAIL' "$log" ;;
+esac

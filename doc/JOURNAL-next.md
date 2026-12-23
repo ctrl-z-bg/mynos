@@ -3344,3 +3344,27 @@ started, or takes its place, does not find it set.
 **Lesson.** A call that succeeds without doing its work is worse than one
 that fails: the port was patched and the gap stayed unseen. What libmynos
 takes and ignores should be said where it does so, and on a list.
+
+## 2026-12-24 — ext2, read only: what there was to find
+
+A reader written from the format's documentation (mynos-8byl.1) read its
+first three images whole, each of its 760 files and folders as `mke2fs -d`
+had put them there, but one: a name of 255 characters. Not ext2's: libmynos
+kept a path inside a service in 256 bytes, folders included. FAT had the
+same limit. Now 1024.
+
+**A build that did not see a header.** The limit raised in `mynos_fs.h`, the
+name still failed: `mynos-lib/src`'s objects did not depend on the headers,
+and `make` left them as they were. They do now. Whoever changed a header
+there before got half of the change.
+
+**Broken disks.** Images with bytes changed at random in the superblock, the
+groups, the inodes and the directories, served to ext2fs by the test itself
+(a block service is a few lines): 240 of them in all, on the three
+architectures. It refused some, answered others with errors, and never
+ended nor stopped. What it needed: each number from the disk looked at
+before use, in one place (`read_blocks`), and an entry's length in a
+directory, which could be 0 and go on for ever.
+
+**Lesson.** A file system is a parser of what strangers wrote: a USB stick
+is data from outside.

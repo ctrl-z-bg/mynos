@@ -197,6 +197,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
+| `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1, read only |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -468,6 +469,28 @@ code 0, and there is no `/home/user`.
 > in either ends a process, which `init` starts again, not the system.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
+
+### ext2 drives, read only
+
+`ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
+file system of a block service as `ext2-DEVICE` and mounts it at
+`/mnt/DEVICE`, read only. The disk's `fatfs` starts one for a USB drive or a
+second card with such a volume (the whole drive, or its first Linux
+partition), as it does for FAT.
+
+It reads disks of revision 0 and 1, blocks of 1, 2 and 4 KB, files with
+holes, directories with an index. A disk with a feature it does not know of
+those a reader must know (ext4's extents, a journal to replay) is refused,
+and the log says which. A number that makes no sense fails the request that
+met it (`invalid`, and a line in the log), not the service. Symbolic links
+are listed and not followed yet; dates, owners and permissions are not told
+(mynos-8byl.3). On i386 a file of 1 GB or more cannot be opened: an OCaml
+integer has 31 bits there.
+
+It shares `fatfs`'s cache of sectors (`mynos-lib/ocaml/sectors.ml`), one
+each. In a directory of 700 files it opens and reads a small one in 0.9 ms the first
+time and 0.2 after, where `fatfs` takes 8 (KVM, 2026-12-24); a large file
+goes as fast as the disk in both.
 
 ## E.10 How a program reaches files
 

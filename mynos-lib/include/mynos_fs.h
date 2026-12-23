@@ -42,9 +42,9 @@
 #define FATFS_SERVICE    "fatfs"
 /* (where each is mounted: the mount table, mountd's: mynos_mount.h) */
 
-#define FS_NAMEMAX  256      /* a path inside a service, including the final
-                                0: 255 characters, as Linux's names (63
-                                until 2026-12, the RAM disk's entries) */
+#define FS_NAMEMAX  1024     /* a path inside a service, including the final
+                                0. (256 until 2026-12-24: a name may have 255
+                                characters, and its folders come before it) */
 #define FS_IOMAX    16384    /* the largest Read or Write */
 
 /* the requests (case numbers), their arguments and replies (shapes in the

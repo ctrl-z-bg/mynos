@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ---
 
@@ -5233,3 +5233,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   until each check had passed; after merging the console's `O_NONBLOCK`,
   the three builds and lanes a and b. Found on `next` and still open: a USB
   keyboard behind OHCI stops now and then (mynos-qapq).
+- **2026-12-24** — ext2, step 1 (mynos-8byl.1): `services/ext2/ext2fs.ml`
+  reads ext2 drives, at `/mnt/DEVICE`, a USB stick by itself. Checked on
+  images of 1, 2 and 4 KB blocks against the folders they were made from,
+  on the three architectures (lane k, `tests/ext2`; the test container has
+  e2fsprogs now). `fatfs`'s cache of sectors is a module of its own,
+  `Sectors`. A path inside a service may have 1023 characters. FAT stays the
+  system's disk; writing is step 2.

@@ -24,6 +24,9 @@ OFILES	=	$(SRC:%.c=%.o)
 
 all: $(OFILES)
 
+# (a limit or a request changed in a header: every object made again)
+$(OFILES): $(wildcard ../include/*.h) $(wildcard *.h)
+
 clean:
 	rm -f *.o *~
 

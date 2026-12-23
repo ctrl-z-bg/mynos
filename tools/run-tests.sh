@@ -16,6 +16,7 @@
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
+#   k  ext2 disks, WireGuard, pkg over SSH, two Game Boys
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
@@ -222,6 +223,23 @@ if [ -f tests/fat/ramdisk.dsk ]; then
         fi
         rm -f tests/fat/run-$img.img
     done
+fi
+}
+
+sec_ext2() {
+# ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
+# MyNOS and compared with the folder; disks to refuse, a USB stick, images
+# broken at random. Each a boot (tests/ext2/run.sh), three at once
+if [ -f tests/ext2/init.byte ]; then
+    if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
+        echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
+    else
+        for p in "1k disk" "2k refuse stick" "4k broken0"; do
+            ( for i in $p; do LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
+        done
+        wait
+        for i in 1k 2k 4k disk refuse stick broken0; do cat "$tmp/ext2-$i" >> "$part"; done
+    fi
 fi
 }
 
@@ -3200,7 +3218,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3308,6 +3326,16 @@ if [ -f tests/domains/domains.byte ]; then
     expect "domains: all checks passed"
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
+    expect "ext2: 1k: 760 files and folders as they were made, ok"   # (mynos-8byl)
+    expect "ext2: 2k: 760 files and folders as they were made, ok"
+    expect "ext2: 4k: 759 files and folders as they were made, ok"
+    expect "ext2: disk: 759 files and folders as they were made, ok"   # by ata, or vblkd
+    expect "ext2: a disk of revision 0 read: ok"
+    expect "ext2: ext4 refused: ok"
+    expect "ext2: journal refused: ok"
+    expect "ext2: a USB stick at /mnt/usb0 by itself, a file read: ok"
+    expect "ext2: written: refused, read only: ok"
+    expect "0 ended, 0 without an answer: ok"                        # images broken at random
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
