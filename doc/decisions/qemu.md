@@ -19,13 +19,27 @@
    the sockets beside it every 1 to 8 ms.
 4. **MyNOS's own display and sound** (`ports/qemu/src`), on display/1 and
    soundd's shared ring, rather than SDL: QEMU wants SDL 2, MyNOS has 1.2.
-5. **The patch to QEMU** only leaves out what MyNOS lacks: signalfd, epoll,
-   memfd, inotify, file locks; and starts coroutines without
-   sigaltstack or ucontext.
+5. **The patch to QEMU** only leaves out what MyNOS lacks: inotify, and a
+   memfd for the screen, which nobody shares: ordinary memory instead. (Not
+   for want of a memfd, since 2026-12-23: measured in an emulated x86-64,
+   the first drawing of 1920x1080 took 379 ms through pagerd and 21 ms in
+   ordinary memory, the next ones 2.1 and 2.0; and its 8 MB would be there
+   twice, in tmpfs and in pagerd, whose budget for all is 8 MB.) Since 2026-12-23 ucontext, signalfd, epoll, file
+   locks (two guests on one disk are refused) and truncation are
+   libmynos's (posix.md, mynos-og8d): on a MyNOS whose file
+   services do not know fs/1's lock (index 2.1 serves those too, and pkg
+   cannot tell them apart) the patch lets QEMU go on without locks; without
+   its truncate, making an image shorter is refused.
 6. **The network is libslirp**, with netd's DNS server: TCP and UDP through
    MyNOS's sockets, no privileges, nothing to configure.
 
+7. **A real USB device** is borrowed from usbd (`host-mynos.c`, QEMU's
+   `usb-host`), a person asked each time: `usb.md`, choice 10. Control,
+   bulk and interrupt IN endpoints; not isochronous ones (sound, cameras),
+   nor interrupt OUT.
+8. **The microphone** is a recording of soundd's, begun when the guest
+   records and ended with it: what MyNOS says of who listens is true.
+
 ## Left out
 
-Shrinking files (mynos-b6ij: fs/1 has no request for it), the microphone,
 UEFI, a guest's pointer without MyNOS's arrow over it.

@@ -16,6 +16,7 @@
 static char const zeta_keywords[] = {
     "|if|elif|else|when|for|in|while|loop|repeat|until|break|continue"
     "|return|and|or|not|has|true|false"
+    "|unless"                        /* controls: a source unless NAME (SPEC B4) */
     "|"
 };
 
@@ -44,6 +45,7 @@ static char const zeta_commands[] = {
     "|walker|place|hide|refresh|turns|steps|stride|slide|fall|bound|blocked|face_at" /* isometric worlds (SPEC C14) */
     "|backdrop|turn"                 /* the large sprites' background, a sheet turned (SPEC B2) */
     "|loading|title"                 /* game … loading "f.png" [title "t.png"]: the Spectrum's loading screen, the screen it ends on (SPEC A1) */
+    "|latch"                         /* controls: latch NAME = key K (SPEC B4) */
     "|"
 };
 

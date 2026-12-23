@@ -2,8 +2,10 @@
 
 - **Issue:** mynos-uqn
 - **Date:** 2026-11-28
-- **Status:** proposed (an evaluation, as the owner asked: which
-  signals, how delivered, at what cost; nothing implemented)
+- **Status:** phase 1 (asynchronous signals as messages) accepted by the
+  owner on 2026-12-22 and implemented the same day on the branch `posix`
+  (posix.md), with the changes at the end; phase 2 (synchronous signals, in
+  the kernel) still proposed
 
 ## The question
 
@@ -160,3 +162,31 @@ would add machinery for programs MyNOS does not run.
 Phase 1 now (it fixes 1, 3, 4, 5, 6 above, with little kernel code),
 phase 2 when OCaml native programs' stack overflows matter (2). The
 owner decides.
+
+## As implemented (2026-12-22)
+
+What differs from the proposal above:
+
+- **A semaphore, not a port.** The kernel tells the signal thread as it
+  tells a driver of its IRQ and the pager of a fault (pager.md, 3): a bit in
+  the process's pending set, a V on a semaphore; the thread asks which
+  (native call 48). No message to allocate while a process is ending. One
+  signal of each kind waits at most, as POSIX's.
+- **All 31 signals**, not five: the kernel's call 46 does each one's default
+  action for a program that does not handle it.
+- **No thread for a mask alone.** A program that blocks signals and
+  unblocks them (the OCaml runtime does, around each thread it makes) only
+  tells the kernel to keep them; whoever unblocks takes them. The thread
+  comes with the first handler, or the first wait.
+- **The mask is the main thread's.** Another thread's `pthread_sigmask` is
+  remembered for that thread and has no effect: with one signal thread there
+  is no choosing which of the program's threads a signal interrupts.
+- **EINTR** also in `poll`, `select`, `epoll_wait` and `nanosleep`: they
+  wait in steps of 50 ms at most (20 for nanosleep) in a program that has a
+  handler, and look whether one has run.
+- **The console** knows a program that handles SIGINT by a bit of
+  `processInfo` (`MYNOS_PROC_SIGINT`): it stays in the foreground, its read
+  answered `interrupted`. The second Ctrl-C within a second is SIGKILL.
+- `sigwait`, `signalfd`, `timer_create` (also `SIGEV_THREAD`) came along.
+
+The kernel's part is about 90 lines, on the three architectures.

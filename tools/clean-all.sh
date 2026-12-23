@@ -17,6 +17,9 @@ make -C third_party/num clean
 make -C tests/abi clean
 make -C tests/fpu clean
 make -C tests/stdio clean
+make -C tests/posix clean
+make -C loader clean
+make -C tests/dyn clean
 make -C tests/stress clean
 make -C mynos-lib/ocaml clean
 rm -f tests/*/*.byte tests/*/*.cm[io] tests/*/ramdisk.dsk tests/files/AUTOEXEC.BAT \

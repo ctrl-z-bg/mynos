@@ -8,8 +8,8 @@ MYNOS = ../../mynos-lib/ocaml/mynos.cmi ../../mynos-lib/ocaml/mynos.cma \
 
 all: pagerd.byte mapcat.byte
 
-pagerd.byte: pagerd.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ pagerd.ml
+pagerd.byte: cache.ml pagerd.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ cache.ml pagerd.ml
 
 mapcat.byte: mapcat.ml $(MYNOS)
 	$(OCAMLC) mynos.cma unix.cma -o $@ mapcat.ml

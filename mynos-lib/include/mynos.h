@@ -47,6 +47,7 @@
 #define MYNOS_PROC_ALIVE 0x100
 #define MYNOS_PROC_BYTECODE 0x200   /* processes(): an OCaml program, on ocamlrun */
 #define MYNOS_PROC_STOPPED 0x400    /* stopped (mynos_signal) */
+#define MYNOS_PROC_SIGINT 0x800     /* handles SIGINT, or ignores it (signals.c) */
 
 // under this size (byte) the message is copied if not shared
 // (copied twice, to be honest)
@@ -174,9 +175,11 @@ int mynos_isSibling(int pid);
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */
 int mynos_kill(int pid);
-/* what a signal does to a process that does not handle it (native 46):
-   SIGINT, SIGTERM, SIGKILL (2, 15, 9) end it, SIGSTOP and SIGTSTP (19, 20)
-   stop it until SIGCONT (18); kill's rules; 0 or an error */
+/* a signal, 1 to 31, to a process (native 46): it handles it, if it has a
+   handler (sigaction: signals.c), or ignores it; else what it does by
+   default: SIGCHLD, SIGURG, SIGWINCH nothing, SIGSTOP and SIGTSTP (19, 20)
+   stop it until SIGCONT (18), the others end it. SIGKILL and SIGSTOP are
+   never handled. kill's rules; 0 or an error */
 int mynos_signal(int pid, int sig);
 /* namespaces (native 47; mynos-ewyy.1, doc/decisions/filesystem.md): a
    process's namespace is a number, its parent's at spawn and fork, and
@@ -238,6 +241,14 @@ int mynos_setTime(unsigned int sec, unsigned int nsec);
 #define MYNOS_PAGER_QUERY    4
 #define MYNOS_PAGER_EVICT    5
 #define MYNOS_PAGER_COPY     6
+#define MYNOS_PAGER_SHARE    7
+/* region's how: writable, executable, at a page (all free) */
+#define MYNOS_PAGER_WRITE    1
+#define MYNOS_PAGER_EXEC     2
+#define MYNOS_PAGER_AT(page) ((unsigned long)(page) << 3)
+#define MYNOS_PAGER_SEEN     8
+#define MYNOS_PAGER_REVOKE   9
+#define MYNOS_PAGER_REFS     10
 /* a page a process waits for */
 typedef struct {
   int pid;
@@ -251,6 +262,9 @@ int mynos_pagerRegister(void);
 /* npages of pid's memory, waiting for us, tokens from token on, writable
    or not: the first page's address, or 0 (no room, or an error) */
 void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int writable);
+/* the same, how: MYNOS_PAGER_WRITE, _EXEC, _AT(page): the page's number, or
+   an error (BUSY: not all free there) */
+long mynos_pagerRegionAt(int pid, unsigned int npages, unsigned int token, unsigned long how);
 /* the next page waited for: 1, or 0 for none */
 int mynos_pagerNext(mynos_pager_fault_t * f);
 /* our page at src (page-aligned) moves to pid at addr; src NULL: none,
@@ -265,6 +279,25 @@ int mynos_pagerQuery(int pid, void * addr);
 int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int writable);
 /* that page copied into ours at dst, its writes forgotten; 0 or an error */
 int mynos_pagerCopy(int pid, void * addr, void * dst);
+
+/* pages that stay ours and that others map too (a cache of files' pages):
+   ours at src[i] (page numbers) mapped in pid at page + i, for each of n
+   whose entry waits for us with token + i (else another mapping is there
+   by now); shared: writable by all as their region is,
+   else copied at a process's first write. How many, or an error */
+#define MYNOS_PAGER_SHARE_MAX 32
+typedef struct {
+  int pid;
+  unsigned int page, token, n, shared;
+  unsigned int src[MYNOS_PAGER_SHARE_MAX];
+} mynos_pager_share_t;
+int mynos_pagerShare(const mynos_pager_share_t * s);
+/* whether pid maps at addr our page at src, used it, wrote it since we
+   last asked (1, 2, 4), or 0; revoke: the same, and its entry waits for us
+   again, with token; refs: how many map our page, we among them */
+int mynos_pagerSeen(int pid, void * addr, void * src);
+int mynos_pagerRevoke(int pid, void * addr, void * src, unsigned int token);
+int mynos_pagerRefs(void * src);
 
 /* REGIONS: the process's memory, a range of pages at a time (native 43;
    doc/manual/appendix-b-memory.md, B.5). A range reserved has its
@@ -337,6 +370,19 @@ int mynos_spawn(const char * path, char ** argv, char ** envp);
 /* the same, giving the child privileges (MYNOS_PRIV_*): at most ours */
 int mynos_spawnPriv(const char * path, char ** argv, char ** envp,
 		    int privileges);
+/* exec (native 49; doc/decisions/exec.md): the caller becomes another
+   program, an ELF image's, its pid and its place in the system kept: made
+   ready first (an error leaves the caller as it was; what a program had is
+   closed then, not before), then become, which does not return; or none of
+   it. Programs use execve */
+#define MYNOS_EXEC_PREPARE 0   /* elf len argv envp */
+#define MYNOS_EXEC_BECOME  1
+#define MYNOS_EXEC_DROP    2
+#define MYNOS_EXEC_COUNT   3   /* pid: mynos_execs */
+/* how many times a process has become another program (execve), its pid
+   kept: for a service that remembers something of a pid's program. An error
+   if there is no such process */
+int mynos_execs(int pid);
 /* a process's privileges, | MYNOS_PROC_ALIVE while it runs; an error if
    there is no such pid (pids are not reused: a slot's next process gets
    another one) */

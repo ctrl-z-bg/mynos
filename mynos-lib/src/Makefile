@@ -11,7 +11,9 @@
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)
-CFLAGS = -DMYNOS -Wall -O2 -I../include
+# (a section for each function and variable: a program's link, --gc-sections
+# in mynos.mk, keeps only those it reaches, mynos-otuj.1)
+CFLAGS = -DMYNOS -Wall -O2 -I../include -ffunction-sections -fdata-sections
 LD = ld
 MAKE	= make
 

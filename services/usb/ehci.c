@@ -21,7 +21,7 @@
  * its ports routed to it (CONFIGFLAG) and powered. A high-speed device on
  * a root port or behind a high-speed hub is driven; a full- or low-speed
  * one on a root port is left to the companion controller (OHCI or UHCI,
- * PORT_OWNER), which MyNOS does not drive, and one behind a hub needs
+ * PORT_OWNER: OHCI's driven by ohci.c, UHCI's not), and one behind a hub needs
  * split transactions (not yet: as dwc2.c).
  *
  * The asynchronous schedule: a queue head for each endpoint used (control
@@ -321,6 +321,10 @@ static int run(struct ehc * e, struct eqh * h, int n, int limit, int short_ends)
     mynos_sleep(1000);
   }
   async_stop(e);
+  if ((st = state(e, n, short_ends)) != 1) {         /* it ended as the list stopped: not lost */
+    async_go(e);
+    goto over;
+  }
   for (i = 0; i < n; i++) e->qtds[i].token &= ~TOK_ACTIVE;
   h->q->o.next = LINK_T;
   h->q->o.token &= TOK_DT;
@@ -559,7 +563,7 @@ static void port_attach(struct ehc * e, int p)
   int ms;
   if ((v & PS_LS) == 1u << 10) {                             /* K: low speed */
     OP(e, PORTSC(p)) = (v & ~PS_W1C) | PS_OWNER;
-    mynos_log("usbd: port %d.%d: a low-speed device, the companion's (not driven)\n", e->hc.number, p + 1);
+    mynos_log("usbd: port %d.%d: a low-speed device, handed to the companion\n", e->hc.number, p + 1);
     return;
   }
   OP(e, PORTSC(p)) = ((v & ~PS_W1C) & ~PS_PE) | PS_PR;
@@ -571,7 +575,7 @@ static void port_attach(struct ehc * e, int p)
   if (!(v & PS_PE)) {
     if (v & PS_CCS) {
       OP(e, PORTSC(p)) = (v & ~PS_W1C) | PS_OWNER;
-      mynos_log("usbd: port %d.%d: a full-speed device, the companion's (not driven)\n", e->hc.number, p + 1);
+      mynos_log("usbd: port %d.%d: a full-speed device, handed to the companion\n", e->hc.number, p + 1);
     }
     return;
   }

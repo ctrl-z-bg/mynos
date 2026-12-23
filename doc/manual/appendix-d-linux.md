@@ -52,6 +52,20 @@ runtime and the programs of MyNOS have asked for.
 > interface is kept for what only a kernel can do: memory, threads,
 > time, the end of a process.
 
+**Dynamic programs.** Since December 2026 a program may also be linked to
+shared libraries, and load others while it runs (`dlopen`). The kernel does
+not know it: when a program asks for an interpreter (`PT_INTERP`),
+libmynos's `mynos_spawn` starts `/lib/ld-mynos` in its place, a small static
+program that maps it and the C library, `/lib/libc.mynos.2.so` (musl with
+libmynos in it), and passes the control to musl's loader. Their code is in
+memory once, however many programs run, kept by `pagerd`. Such a program is
+position-independent and needs `/lib` and `pagerd` to start, so the services
+that come before them, and what is needed to repair a system, stay static;
+so are all of MyNOS's own programs today. `mynos-dynamic.mk` gives the flags,
+`tests/dyn/Makefile` is an example, `doc/decisions/loader.md` says why.
+Libraries are looked for in `/lib` and where the program says (`-rpath`,
+`$ORIGIN`: its own folder); `LD_LIBRARY_PATH` and `LD_PRELOAD` are ignored.
+
 ## D.2 How a call is dispatched
 
 A program loads the call's number into EAX and its arguments into EBX,
@@ -119,9 +133,11 @@ The kernel answers the 49 call numbers below. Every other number gets
 | 77 | `getrusage` | the same CPU time, as user time; `RUSAGE_CHILDREN` and the other fields (memory, faults, switches) get 0 |
 | 24, 47, 49, 50, 199-202 | `getuid`, `getgid`, `geteuid`, `getegid` and their 32-bit forms | 0: MyNOS has no users (`doc/decisions/identity-and-permissions.md`) |
 
-There is no `execve`: a program starts another with the native `spawn`
+There is no `execve` among them: `libmynos`'s is made on the native `exec`
+(call 49, `doc/decisions/exec.md`), as the file must be read through the
+services. A program starts another with the native `spawn`
 (call 30, appendix A.9), which `libmynos` wraps as `mynos_spawn`.
-`libmynos` also has `system(3)` (musl's needs `execve`): the command is
+`libmynos` also has `system(3)`, without a `fork`: the command is
 run by MyNOS's shell, `sh -c`, and waited for; OCaml's `Sys.command`
 goes through it.
 
@@ -521,40 +537,50 @@ under the round robin of appendix A.5. On x86-64 they run in parallel on
 up to four processors (appendix A.4); the kernel stays one call at a
 time (a big lock).
 
-## D.8 Signals without delivery
+## D.8 Signals
 
-MyNOS does not deliver signals. No handler set with `sigaction` ever
-runs, and the process mask means nothing. But runtimes set them up as
-they start (the OCaml 5 runtime calls all three), so `rt_sigaction`,
-`rt_sigprocmask` and `sigaltstack` succeed and change nothing.
+The kernel has no signals for Linux's calls: `rt_sigaction`,
+`rt_sigprocmask` and `sigaltstack` succeed and change nothing (runtimes
+make them as they start), and `kill` and `tkill` work only on oneself: the
+process ends as the signal's default action would.
 
-The one signal that works is the one a process sends itself to die.
-`abort()` and `raise()` in musl send a signal to the calling thread with
-`tkill`; the kernel then ends the process as the signal's default action
-would, writes `process N killed by signal S` to the log, and gives the
-parent the status of a process ended by that signal. A signal to another
-process gets `-EPERM`.
+Signals are `libmynos`'s (`mynos-lib/src/signals.c`, since December 2026),
+over two native calls. `signal` (46) sends one, 1 to 31. `signals` (48) is
+for who handles them: a process says which it handles and which it ignores,
+gets a semaphore, and a thread of its own waits there, as a driver waits
+for its IRQ; the kernel sets a bit and does a `V`, and the thread asks which
+signal came and from whom. For the others the kernel does what the signal
+does by default (15.3).
 
-What Unix does with signals, MyNOS does with messages. Ctrl-C is the
-console service killing the foreground program with the native `kill`
-(call 34, appendix A.9), as `sh` names that program to the console; a
-service learns that a client went away when its channel breaks
-(appendix C).
+A handler set with `sigaction` or `signal` runs in that thread, while the
+program's others go on: not in the middle of one of them, as on Linux. It
+may call any function, shares data with the program as threads do, and must
+not `longjmp` out. `raise`, and `kill` of oneself, run it in the caller.
+What waits in `poll`, `select`, `epoll_wait` or `nanosleep` gets `EINTR`
+once a handler has run, and so does a read of the console that Ctrl-C ends;
+other calls go on. The process's mask is its main thread's. `sigwait`,
+`sigtimedwait` and `signalfd` take the signals that are blocked; `alarm`,
+`setitimer(ITIMER_REAL)` and `timer_create` send theirs from a thread.
+
+Not there: signals the processor raises (`SIGSEGV`, `SIGFPE`, `SIGILL`,
+`SIGBUS`), which end the program whatever its handler; process groups
+(`kill(-pid)` is for a process and all it started); `pthread_cancel`.
+A program linked with an older `libmynos` handles none, as before.
 
 ## D.9 Known limits
 
 - The calls are a subset, and some are partial: `mmap` gives anonymous
   memory only (libmynos maps a file through the external pager, B.14;
-  a static binary of another libc cannot), the i386 runs any readable page, the signal calls are accepted
-  without effect, `kill` reaches only oneself. The CPU time is
+  a static binary of another libc cannot), the i386 runs any readable page. The CPU time is
   sampled at each tick, not measured, and is all user time.
   The gaps are collected in mynos-51c.
-- There is no `execve`, `brk`, `readv`, `pipe`, `dup`, `select` or socket
-  call: `-ENOSYS`. OCaml's `Unix` functions built on `execve`, `pipe` or
-  `dup` fail with `ENOSYS` (appendix F). Sockets, `select`, `poll` and a socket's
-  `fcntl` are `libmynos`'s (14.2), before the kernel is asked.
-- `freopen` and `tmpfile` still open with musl's raw `open`; `libmynos`
-  replaces `fopen` only (D.4).
+- `execve`, pipes, `dup2`,
+  sockets, `select`, `poll`, `epoll`, file locks and signals between
+  programs are `libmynos`'s (14.2), before the kernel is asked: the kernel
+  itself answers `-ENOSYS` to a program of another libc.
+- No symbolic links; a file's times cannot be set (`utimes` answers well and
+  does nothing); `readdir` does not give `.` and `..`.
+- `pthread_cancel` fails (`ESRCH`).
 - The kernel's own file calls ignore their path: on a system without
   file services every `open` and `stat` finds module 1.
 - The arguments and the environment take 256 KB at most, together.

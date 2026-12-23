@@ -24,9 +24,9 @@ type state = {
   mutable index : entry list;
   mutable installed : (string * (string * string)) list;
     (* name, (version, how): read at the start and after each job only.
-       fatfs does not remove a file that is open, so reading the
-       packages' files at every frame made pkg remove fail when the
-       window had one open at that moment *)
+       reading the packages' files at every frame made pkg remove fail
+       where fatfs does not remove a file that is open (before
+       doc/decisions/loader.md), and is work for nothing anywhere *)
   mutable runs : (string * string list) list;
     (* an installed package's window (package.json's run): read with
        [installed], for the same reason *)

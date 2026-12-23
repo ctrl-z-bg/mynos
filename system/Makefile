@@ -101,7 +101,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
-	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte \
+	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte \
 	../services/approvals/approve.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
@@ -134,7 +134,10 @@ SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/
 FONTS = ../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold.psf \
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf
 
-FILES = $(SBIN) $(BIN) $(LIB) $(SHARE) $(FONTS)
+# the dynamic loader and the shared libc (doc/decisions/loader.md), in /lib
+LOADER = ../loader/ld-mynos ../loader/out/libc.mynos.2.so
+
+FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
@@ -143,6 +146,7 @@ ramdisk.dsk: $(FILES) fstab profiles/task
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(LIB),lib/ocaml/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
 	  etc/fstab=fstab etc/profiles/task=profiles/task >/dev/null

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-22
+Last updated: 2026-12-23
 
 ---
 
@@ -5107,3 +5107,106 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   schemas sent, thinking blocks sent back unchanged, agents' histories
   append-only); Opus 5.6 needs 30-day data retention. Each llm.env
   changes LLM_CLAUDE_MODEL itself.
+- **2026-12-22** — Kernel, 64 bits: the numbers it prints have room for
+  64 bits (video.c's MAX_INT_LEN 11 -> 24): a program touching a
+  16-digit address made it overrun its stack while saying so, a PANIC
+  on AArch64. Found on branch posix (mynos-otuj), checked by tests/abi
+  (lane a). i386, and so v1.x, never had it.
+- **2026-12-22** — Branch `posix` (mynos-otuj, `doc/decisions/posix.md`),
+  phase 0 and part of phase 1. A C program takes from libmynos only the
+  functions it reaches (`--gc-sections`: an empty one's code 91 to 62 KB on
+  x86-64). `tools/posix-gaps.py` lists what of musl MyNOS cannot answer.
+  libmynos gained dup2 and dup3 on any number, pipe and pipe2 (with poll
+  and O_NONBLOCK), files and pipes that a fork's child keeps (one
+  position for both), ftruncate that cuts, file locks (F_SETLK,
+  F_OFD_SETLK, flock), getcontext and its kin, remove, tmpfile; fs/1
+  requests 11 to 15. fatfs: a hole past the end of a file is zeros. The
+  kernel's 64-bit numbers no longer overrun their buffer (a wild address
+  in a program was a PANIC). `tests/posix`, on tmpfs and a FAT disk, all
+  checks passed on the three architectures. Not merged into `next`.
+- **2026-12-22** — Branch `posix`, more of phase 1 (mynos-otuj.2):
+  sockets kept by a fork's child (net/1 requests 22 and 23: a socket may
+  be several processes'), `socketpair` and `AF_UNIX`, `mkfifo`,
+  `posix_spawn`, `popen`, `system` on it, `epoll`, `timerfd`, `vfork`.
+  `tests/posix`: 116 checks on tmpfs and as many on a FAT disk, all passed
+  on the three architectures; `tests/net/forksock.c` for the sockets (lane
+  e). To do in phase 1: signals (mynos-uqn), `/dev/null` and the like,
+  `freopen`, `statvfs`.
+- **2026-12-22** — Branch `posix`: signals, phase 1 (mynos-uqn,
+  `doc/decisions/signals.md`, "As implemented"): `sigaction` and `signal`,
+  masks, `kill` between programs, `sigwait`, `signalfd`, `alarm`,
+  `setitimer`, `timer_create`; handlers run in a thread of the program's
+  (libmynos's `signals.c`), the kernel tells it by a semaphore (native call
+  48). Ctrl-C is SIGINT: a program that handles it goes on, a second one
+  within a second ends it; a terminal window sends SIGWINCH. `tests/posix`:
+  137 checks, on tmpfs and a FAT disk, all passed on the three
+  architectures.
+- **2026-12-22** — Branch `posix`: the library's part of phase 1 is
+  complete (mynos-otuj.2): `/dev/null` and its kin, `freopen`, `statvfs`,
+  `truncate`, the `*at` functions, `readlink` (so musl's `realpath`
+  works), `chmod`, `chown` and `utime` that do nothing. `tests/posix`: 145
+  checks, on tmpfs and a FAT disk, on the three architectures.
+- **2026-12-22** — Branch `posix`, phase 2 (mynos-otuj.3,
+  `doc/decisions/pager.md`): files' pages kept once in pagerd and mapped by
+  all who map the file; `MAP_SHARED` seen by every process, `MAP_SHARED |
+  MAP_ANONYMOUS` across a fork, `shm_open`, `memfd_create`; fs/1's request
+  16, a file's identity and version. The kernel's pager has four operations
+  more. `tests/posix`: 154 checks, on tmpfs and a FAT disk, on the three
+  architectures. The suites have not run on it yet.
+- **2026-12-22** — Whole suites on next with `posix`'s phases 0 to 2
+  (db9e47cb): i386 passes but for Ariadne's two rotations (mynos-iury);
+  x86-64 had five failures in sec_ipc and sec_ipc_pair, all passed when the
+  two lanes ran again: the tests' waits (JOURNAL-next), corrected.
+- **2026-12-23** — The same, with the corrected tests: AArch64 passes whole
+  (491 checks; a first run beside other emulators had four failures, a key
+  typed before the prompt lost, mynos-8nx6, and three in the graphical
+  session); x86-64 passes whole but for one check of the graphical session,
+  the test's own (one pixel, JOURNAL-next), corrected and passed on that
+  run's screens; i386's lanes b and h pass.
+- **2026-12-23** — Branch `posix`, phase 3 (mynos-otuj.4,
+  `doc/decisions/loader.md`, "As implemented"): dynamic programs, shared
+  libraries and `dlopen`, by `/lib/ld-mynos` and `/lib/libc.mynos.2.so`,
+  the kernel unaware of them; pager/1's request 8 (`map_at`). fatfs removes
+  and replaces a file that is open. `stat` gives a file's number.
+  `tests/dyn` and `tests/posix` pass on the three architectures. A start: 2
+  to 4 ms, a static program's 1 to 2 (KVM). No program of the system or
+  package is dynamic yet. The whole suites: x86-64 461 checks passed and 3
+  failed, i386 461 and 3 (Ariadne's rotations, mynos-iury, counted twice,
+  and rfbtest), AArch64 475 and 18, on a loaded machine; run again on a
+  quiet one, the lanes with the others pass (keys typed ahead and lost,
+  mynos-8nx6, were most of them). One was the test's own, corrected: it
+  asked for the day after the one on which the suite ended, not began.
+  Tried with a program not ours, QuickJS-ng's `qjs` as released, its
+  library shared and its C modules loaded with `dlopen`: it runs on the
+  three architectures, and found two defects, corrected (`__getauxval`
+  hidden on AArch64; a library with thread-local data loaded while threads
+  run). What it still misses is `execve`, symbolic links, files' times.
+- **2026-12-23** — Phase 3 into `next`, by the owner's decision
+  (mynos-otuj.4 closed): the dynamic loader, the shared libc, `dlopen`.
+  With next's own commits merged (the lock on `/dev/null`, QEMU without its
+  workarounds): the three builds, and every lane on the three
+  architectures, in two halves; every check passes but i386's rfbtest in a
+  first run beside x86-64's (mynos-qyz8), which passed when lane c ran
+  again alone. Phase 4 (`execve`, synchronous signals, process groups) is
+  Alessandro's: mynos-tlvd.
+- **2026-12-23** — `next` into `main` at 4d39ce3f, by the owner's decision.
+  Keys typed ahead reach the shell (mynos-8nx6): a line begun while a program
+  runs was kept by the console and cleared at the next prompt; now consoled,
+  the Terminal window and sshd hand it on when raw mode begins
+  (doc/decisions/console.md). Three checks of it: the shell's section, the
+  Terminal window's, `tools/pkg-ssh-test.sh`. nettools (sshd) to be published
+  again. The three builds, and every lane on the three architectures, in
+  halves: what failed (the i386 and x86-64 ran beside 19 emulators left
+  behind by another project) passed when its lane ran again. Not explained:
+  one Pi 3 session that did not end, once (mynos-6rmr). A check of
+  the graphical section was wrong and is corrected (a closed window). The
+  test container on the owner's PC was older than its recipe, without ssh:
+  the pkg-over-SSH check was passed over there without a word; built again.
+- **2026-12-23** — `execve` (mynos-tlvd, first part; `doc/decisions/exec.md`):
+  a process becomes another program, its pid, children and descriptors kept,
+  close-on-exec honoured, on the three architectures; the native call `exec`
+  (49). Not kept: eventfds and epolls, the mask of blocked signals.
+- **2026-12-23** — POSIX pseudo-terminals (mynos-67e9;
+  `doc/decisions/pty.md`): `openpty`, `forkpty`, `posix_openpt`, `ptsname`,
+  `login_tty`, `ttyname`; `/dev/pts/N` is a console service, `ptsN`, that the
+  program with the master serves. libmynos only.

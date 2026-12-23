@@ -34,6 +34,11 @@ type _ request =
   | Wg_up : string -> unit request
   | Wg_show : string request
   | Wg_down : unit request
+  | Take : int -> unit request
+      (* a socket of the caller's parent is the caller's too (a fork): closed
+          when each has closed it *)
+  | Has : int * int -> bool request
+      (* whether a process has this socket of ours too *)
 
 let config_codec =
   Wire.(conv
@@ -141,7 +146,13 @@ module Protocol = struct
         Wire.unit Wire.string;
       request 21 "wg_down"
         "Take wg0 down: its keys and sessions are forgotten."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request 22 "take"
+        "A socket of the caller's parent is the caller's too (a fork): it is \
+         closed when each has closed it."
+        socket Wire.unit;
+      request ~safe:true 23 "has" "Whether a process has this socket of ours too."
+        Wire.(pair socket (field "pid" int)) Wire.bool ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -172,6 +183,8 @@ module Protocol = struct
     | Wg_up c -> case 19; str c
     | Wg_show -> case 20
     | Wg_down -> case 21
+    | Take s -> case 22; int s
+    | Has (s, p) -> case 23; int s; int p
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -200,6 +213,8 @@ module Protocol = struct
     | 19 -> Request (Wg_up (str ()))
     | 20 -> Request Wg_show
     | 21 -> Request Wg_down
+    | 22 -> Request (Take (int ()))
+    | 23 -> let s = int () in Request (Has (s, int ()))
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -225,6 +240,8 @@ module Protocol = struct
     | Wg_up _ -> Wire.unit
     | Wg_show -> Wire.string
     | Wg_down -> Wire.unit
+    | Take _ -> Wire.unit
+    | Has _ -> Wire.bool
 end
 
 module I = Ipc.Make (Protocol)

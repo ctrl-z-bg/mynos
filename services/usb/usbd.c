@@ -56,10 +56,11 @@
 struct usb_hc * xhci_find(void);
 struct usb_hc * dwc2_find(void);
 int ehci_find(struct usb_hc ** out, int max);   /* (USB 2's: an old PC's, ehci.c) */
+int ohci_find(struct usb_hc ** out, int max);   /* (USB 1.1's: EHCI's companions on AMD's, ohci.c) */
 
 /* ---- the controllers ---- */
 
-#define MAXHC 4
+#define MAXHC 8                          /* (the ASUS X501U: an xHCI, two EHCIs, two OHCIs) */
 static struct usb_hc * hcs[MAXHC];
 static int nhcs;
 
@@ -997,6 +998,12 @@ static const wire_request_doc requests[] = {
   { 0, "off", "U", "U",
     "The controllers stopped, their ports given back to the firmware: init's, at the machine's "
     "power-off, after the disks wrote what they had." },
+  { 0, "borrow", "id:I", "I",
+    "A whole device for the caller, any program (an emulator's guest), if a person says yes: "
+    "usbd asks, through approvals/1, and answers then. To everybody else the device goes, as if "
+    "unplugged, and comes back once the caller ends or releases any interface of it. The "
+    "caller's: its number from now on; all its interfaces are held, and requests to the device "
+    "itself are let through (not its address)." },
 };
 
 static void reply(int ch, wire_writer * w)
@@ -1063,6 +1070,7 @@ static int has_endpoint(struct dev * d, int n, int addr)
 static int holder(struct dev * d, int n)
 {
   if (n == d->own_iface || n == d->own_iface2) return -1;
+  if (d->lent) return d->lent;                     /* (its end: main's lent_ends) */
   if (d->holder[n] && !alive(d->holder[n])) {
     d->holder[n] = 0;
     iface_quiet(d, n);
@@ -1173,6 +1181,142 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
   return d->hc->bulk(d, addr, e, burst, bulk_buf, len, limit, why);
 }
 
+/* ---- a device lent to a program (choice 10) ---- */
+
+/* the device as if unplugged and plugged in again: whatever read it
+   ended, its configuration set anew, another number; held whole by [pid],
+   or free (0): 0, or -1 if it refused its configuration */
+static int replug(struct dev * d, int pid)
+{
+  int i, ret = 0;
+  d->lent = 0;
+  for (i = 0; i < 32; i++) iface_quiet(d, i);
+  for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i])
+    if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && (d->cfg[i + 3] & 3) == 2) d->hc->close(d, d->cfg[i + 2]);
+  if (d->configured) control(d, 0x00, 9, 0, 0, 0);               /* SET_CONFIGURATION: none */
+  d->configured = 0;
+  memset(d->alt, 0, sizeof d->alt);
+  memset(d->holder, 0, sizeof d->holder);
+  if (pid) {
+    if (control(d, 0x00, 9, d->config, 0, 0) < 0) { pid = 0; ret = -1; }
+    else d->configured = 1;
+  }
+  d->lent = pid;
+  d->id = next_id++;
+  changes++;
+  return ret;
+}
+
+/* a program's name, for a person to read */
+static void process_name(int pid, char * out, int size)
+{
+  mynos_process_t * ps = malloc(1000 * sizeof *ps);
+  int i, n = ps ? mynos_processes(ps, 1000) : 0;
+  snprintf(out, size, "process %d", pid);
+  for (i = 0; i < n; i++)
+    if (ps[i].pid == pid) snprintf(out, size, "%.16s (process %d)", ps[i].name, pid);
+  free(ps);
+}
+
+/* a request to approvalsd, answered within a few seconds: the reader past
+   its ok, *m to be freed; 0, or -1 */
+static int approvals(wire_writer * w, wire_reader * r, mynos_msg_t ** m)
+{
+  int port = mynos_registryLookUp("approvals"), ch = port < 0 || w->error ? -1 : mynos_connectToPort(port), ret = -1;
+  *m = NULL;
+  if (ch >= 0) {
+    if (mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, m, 0, 5000) >= 0) {
+      wire_reader_init(r, (*m)->start, (*m)->size);
+      if (wire_get_int(r) == 0) ret = 0;
+    }
+    mynos_freeChannel(ch);
+  }
+  wire_writer_free(w);
+  if (ret < 0 && *m) mynos_freeMsg(m);
+  return ret;
+}
+
+/* a person asked, for as long as [pid] waits (two minutes at most): 1 yes,
+   0 no or no answer, -1 nobody to ask */
+static int ask_person(int pid, const char * who, const char * action)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m;
+  int id, turns, yes = 0, answered = 0;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "approvals/1");
+  wire_put_int(&w, 4);                             /* post */
+  wire_put_cstring(&w, "usbd");
+  wire_put_cstring(&w, who);
+  wire_put_cstring(&w, action);
+  if (approvals(&w, &r, &m) < 0) return -1;
+  id = (int)wire_get_int(&r);
+  mynos_freeMsg(&m);
+  for (turns = 0; turns < 120 && !answered && alive(pid); turns++) {
+    wire_writer_init(&w);
+    wire_put_cstring(&w, "approvals/1");
+    wire_put_int(&w, 5);                           /* result */
+    wire_put_int(&w, id);
+    wire_put_float(&w, 1.0);
+    if (approvals(&w, &r, &m) < 0) return 0;
+    if (wire_get_bool(&r)) {
+      int a = (int)wire_get_int(&r);               /* yes, no, all */
+      answered = 1;
+      yes = !r.error && (a == 0 || a == 2);
+    }
+    mynos_freeMsg(&m);
+  }
+  if (!answered) {
+    wire_writer_init(&w);
+    wire_put_cstring(&w, "approvals/1");
+    wire_put_int(&w, 6);                           /* withdraw */
+    wire_put_int(&w, id);
+    if (approvals(&w, &r, &m) == 0) mynos_freeMsg(&m);
+  }
+  return yes;
+}
+
+struct borrow { int ch, pid, id; char who[48], action[256]; };
+
+static struct dev * device(int id);
+static void reply_error(int ch, const char * m);
+static void reply_int(int ch, int v);
+
+/* the question, away from the other requests; then the device lent */
+static void * borrow_thread(void * arg)
+{
+  struct borrow * b = arg;
+  int yes = ask_person(b->pid, b->who, b->action);
+  struct dev * d;
+  pthread_mutex_lock(&lock);
+  d = device(b->id);
+  if (d) d->asked = 0;
+  if (yes < 0) reply_error(b->ch, "nobody to ask: approvalsd does not answer");
+  else if (!yes) reply_error(b->ch, "not allowed (approve, or the Approvals window, answers)");
+  else if (!d || d->lent) reply_error(b->ch, "the device went meanwhile");
+  else if (!alive(b->pid)) mynos_freeChannel(b->ch);
+  else if (replug(d, b->pid) < 0) reply_error(b->ch, "the device refused its configuration");
+  else {
+    mynos_log("usbd: port %s: lent to %s\n", d->loc, b->who);
+    reply_int(b->ch, d->id);
+  }
+  pthread_mutex_unlock(&lock);
+  free(b);
+  return NULL;
+}
+
+/* the devices whose borrower has ended: everybody's again */
+static void lent_ends(void)
+{
+  int i;
+  for (i = 0; i < ndevs; i++)
+    if (!devs[i].gone && devs[i].lent && !alive(devs[i].lent)) {
+      mynos_log("usbd: port %s: given back\n", devs[i].loc);
+      replug(&devs[i], 0);
+    }
+}
+
 static struct dev * device(int id)
 {
   int i;
@@ -1270,9 +1414,43 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     reply(ch, &w);
     return;
   }
-  if (kind < 0 || kind > 13) { reply_error(ch, "unknown request"); return; }
+  if (kind < 0 || kind > 15) { reply_error(ch, "unknown request"); return; }
   id = (int)wire_get_int(&r);
   d = device(id);
+  if (kind == 15) {                                /* borrow */
+    struct borrow * b;
+    pthread_t t;
+    char held[128] = "";
+    int drive = 0;
+    END();
+    if (!d) { reply_error(ch, "no such device"); return; }
+    if (d->own_iface >= 0 || d->own_iface2 >= 0 || d->class == 9) {
+      reply_error(ch, "a hub, or a keyboard or mouse that MyNOS uses");
+      return;
+    }
+    if (d->lent) { reply_error(ch, "lent already"); return; }
+    if (d->asked) { reply_error(ch, "somebody is being asked about it already"); return; }
+    for (i = 0; i < 32; i++) {
+      unsigned char * f = interface(d, i);
+      if (f && f[5] == 8) drive = 1;
+      if (f && !held[0] && holder(d, i) > 0) {
+        char name[40];
+        process_name(holder(d, i), name, sizeof name);
+        snprintf(held, sizeof held, ", which %s uses now%s", name,
+                 drive ? ": its folder goes, as if unplugged (say no if MyNOS started from it)" : "");
+      }
+    }
+    b = calloc(1, sizeof *b);
+    if (!b) { reply_error(ch, "out of memory"); return; }
+    b->ch = ch; b->pid = caller; b->id = id;
+    process_name(caller, b->who, sizeof b->who);
+    snprintf(b->action, sizeof b->action, "take the USB device %04x:%04x%s%s%s, port %s%s, until it ends",
+             d->vendor, d->product, d->name[0] ? " \"" : "", d->name, d->name[0] ? "\"" : "", d->loc, held);
+    if (pthread_create(&t, NULL, borrow_thread, b) != 0) { free(b); reply_error(ch, "no thread"); return; }
+    pthread_detach(t);
+    d->asked = 1;
+    return;
+  }
   if (kind == 11 || kind == 12 || kind == 13) {
     int arg = (int)wire_get_int(&r), len, k;
     wire_writer w;
@@ -1305,8 +1483,9 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     /* configure: the configuration whose value is arg, the device's from
        now on (its interfaces anew), if no interface is held */
     for (k = 0; k < 32; k++)
-      if (d->holder[k]) { reply_error(ch, "an interface is held"); return; }
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may configure"); return; }
+      if (d->holder[k] || (d->lent && d->lent != caller)) { reply_error(ch, "an interface is held"); return; }
+    if (d->lent) for (k = 0; k < 32; k++) iface_quiet(d, k);
+    else if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may configure"); return; }
     for (k = 0; k < d->nconfigs; k++) {
       if (control(d, 0x80, 6, 0x200 | k, 0, 9) < 9) continue;
       if (ctl_buf[5] != arg) continue;
@@ -1349,8 +1528,9 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
   if (kind == 3) {                                 /* claim */
     int h = holder(d, n);
     if (h == -1) { reply_error(ch, "usbd uses it itself"); return; }
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may claim"); return; }
+    if (!d->lent && !mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may claim (a program borrows)"); return; }
     if (h && h != caller) { reply_error(ch, "another process holds it"); return; }
+    if (d->lent) { reply_unit(ch); return; }       /* (its already) */
     if (!d->configured) {
       if (control(d, 0x00, 9, d->config, 0, 0) < 0) {           /* SET_CONFIGURATION */
         reply_error(ch, "the device refused its configuration");
@@ -1363,6 +1543,12 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     return;
   }
   if (holder(d, n) != caller) { reply_error(ch, "not your interface"); return; }
+  if (kind == 4 && d->lent) {                      /* a borrowed device given back, whole */
+    mynos_log("usbd: port %s: given back\n", d->loc);
+    replug(d, 0);
+    reply_unit(ch);
+    return;
+  }
   if (kind == 4) {                                 /* release */
     iface_quiet(d, n);
     d->holder[n] = 0;
@@ -1392,7 +1578,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     for (i = 0; d && i < MAXSTREAM; i++)
       if (streams[i].used && streams[i].d == d && streams[i].iface == n && !streams[i].fb_of) st = &streams[i];
     if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !st || st->shm ||
-        d->holder[n] != caller || packet < -1 || packet > st->max || (st->out && packet != -1)) {
+        holder(d, n) != caller || packet < -1 || packet > st->max || (st->out && packet != -1)) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or no endpoint ready for it");
       return;
@@ -1454,7 +1640,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     got = mynos_recv(ch, &m, 0, 2000);
     pthread_mutex_lock(&lock);
     d = device(id);
-    if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !d || d->holder[n] != caller || rp->used) {
+    if (got < 0 || !m || m->size < MYNOS_USB_RING_HEADER + (unsigned int)size || !d || holder(d, n) != caller || rp->used) {
       if (m) mynos_freeMsg(&m);
       reply_error(ch, "no ring of that size, or the device went");
       return;
@@ -1495,7 +1681,9 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     /* to the interface itself, or an endpoint of its; never SET_INTERFACE
        (its endpoints are usbd's to configure) */
     to = type & 0x1F;
-    if (!((to == 1 && (index & 0xFF) == n) || (to == 2 && has_endpoint(d, n, index & 0xFF))) ||
+    if (d->lent && to <= 2 && !((type & 0x60) == 0 && (req == 5 || req == 9 || req == 11)))
+      ;                                            /* (a borrower's: but SET_ADDRESS, and those configure and setting do) */
+    else if (!((to == 1 && (index & 0xFF) == n) || (to == 2 && has_endpoint(d, n, index & 0xFF))) ||
         ((type & 0x60) == 0 && req == 11)) {
       reply_error(ch, "not a request to that interface");
       return;
@@ -1538,6 +1726,7 @@ int main(void)
   while (nhcs < MAXHC && (h = xhci_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 5's: two) */
   if (!nhcs && (h = dwc2_find()) != NULL) hcs[nhcs++] = h;   /* (a Pi 3's, a Zero 2 W's) */
   nhcs += ehci_find(hcs + nhcs, MAXHC - nhcs);              /* (a PC's USB 2: the N510's) */
+  nhcs += ohci_find(hcs + nhcs, MAXHC - nhcs);              /* (its USB 1.1 companions: the X501U's) */
   if (!nhcs) {
     mynos_log("usbd: no USB controller (xHCI, DWC2, EHCI)\n");
     return 0;                         /* by choice: init does not start it again */
@@ -1568,6 +1757,7 @@ int main(void)
     repeat_keys();
     tell_changes();
     if (++turns % 200 == 0) {         /* (every second: a stream's process ended?) */
+      lent_ends();
       for (n = 0; n < MAXSTREAM; n++)
         if (streams[n].used) holder(streams[n].d, streams[n].iface);
       for (n = 0; n < MAXREPORTS; n++)

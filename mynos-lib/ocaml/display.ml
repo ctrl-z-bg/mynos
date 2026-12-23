@@ -74,6 +74,7 @@ type _ request =
   | How_all : int -> ((int * string) * (string * string * string) list) list request
   | Backend : ((string * string list) * string list) request
   | Output : ((int * int) * (string * (int * int) * int)) request
+  | Set_size : int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -364,7 +365,10 @@ module Protocol = struct
         Wire.unit backend_r;
       request ~safe:true 52 "output"
         "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, perhaps distorted, picture."
-        Wire.unit output_r ]
+        Wire.unit output_r;
+      request 53 "set_size"
+        "The screen's size changed while the session runs, its windows kept (moved inside it; a maximized or fullscreen window resized to it, its program told). From 800x600, a width multiple of 8, within the video memory; refused where the firmware or the output's mode fixes the size."
+        Wire.(pair (field "width" int) (field "height" int)) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -425,6 +429,7 @@ module Protocol = struct
     | How_all v -> case 50; Wire.write w viewer_f v
     | Backend -> case 51
     | Output -> case 52
+    | Set_size (x, y) -> case 53; Wire.write w Wire.(pair (field "width" int) (field "height" int)) (x, y)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -483,6 +488,7 @@ module Protocol = struct
     | 50 -> Request (How_all (Wire.read r viewer_f))
     | 51 -> Request Backend
     | 52 -> Request Output
+    | 53 -> let x, y = Wire.read r Wire.(pair (field "width" int) (field "height" int)) in Request (Set_size (x, y))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -539,6 +545,7 @@ module Protocol = struct
     | How_all _ -> how_all_r
     | Backend -> backend_r
     | Output -> output_r
+    | Set_size _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -846,4 +853,8 @@ let output ?display () =
   let known (w, h) = if w > 0 && h > 0 then Some (w, h) else None in
   let driven, (name, own, hz) = call d Output in
   { driven = known driven; name; own = known own; hz }
+
+let set_size ?display w h =
+  let d = match display with Some d -> d | None -> connect () in
+  call d (Set_size (w, h))
 let own_pointer v = snd (call v.vdisplay (Own_pointer v.vid))

@@ -63,6 +63,40 @@
                           name is replaced          -> U                */
 #define FS_SPACE  10   /* () -> (size_kb:I,free_kb:I): the file system's
                           size and the space free in it, in KB          */
+#define FS_TRUNCATE 11 /* (fd:I,size:I): the file that long, cut or
+                          longer (zeros); the position stays -> U        */
+#define FS_READY  12   /* (fd:I) -> I: what would be answered at once:
+                          FS_CAN_READ, FS_CAN_WRITE, FS_HUNG_UP (poll)   */
+#define FS_SHARE  13   /* (fd:I,own:B) -> I: another descriptor of the same
+                          open file, with the same position (for a child
+                          to take), or with one of its own (pread)       */
+#define FS_TAKE   14   /* (fd:I,pid:I): pid 0: a descriptor of the
+                          caller's parent is the caller's from now on
+                          (fork); else the caller's is its child pid's
+                          (posix_spawn)                         -> U     */
+#define FS_LOCK   15   /* (fd:I,how:I,bytes:(first:F,last:F)) -> the same
+                          but fd, a process: (pid:I,how:I,bytes:...). A
+                          lock put, removed or asked about, at once: pid 0,
+                          done; else what is in the way (pid -1: an open
+                          file's, not a process's). last: infinity, to the
+                          end. tmpfs, fatfs                              */
+#define FS_IDENTITY 16 /* (fd:I) -> (file:I,version:I): which file it is,
+                          and a number that is another after each write,
+                          truncation or emptying. Neither is used again
+                          while the service runs (one started again counts
+                          anew). A service that does not answer it: its
+                          files are not to be kept once closed            */
+
+/* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
+#define FS_LK_SHARED    1
+#define FS_LK_EXCLUSIVE 2
+#define FS_LK_TEST      4  /* only asked: nothing is put */
+#define FS_LK_PROCESS   8  /* the process's (F_SETLK), not the open file's */
+#define FS_LK_FLOCK    16  /* flock's: a world of its own */
+
+#define FS_CAN_READ  1
+#define FS_CAN_WRITE 2
+#define FS_HUNG_UP   4 /* a pipe: nobody at its other end */
 
 /* Open flags */
 #define FS_O_WRITE   1   /* open for writing (and reading) */

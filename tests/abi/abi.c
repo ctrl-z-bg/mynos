@@ -1105,6 +1105,17 @@ static void simd_exception_checks(void) {
 }
 #endif
 
+#if __SIZEOF_POINTER__ == 8
+/* an address of 16 hexadecimal digits: the kernel's line that says it had
+   room for 10, and the kernel went on with a broken stack */
+static void wild_address_checks(void) {
+  check("memory: a kernel's address: SIGSEGV",
+        access_ends((volatile char *)0xFFFFFFFF12345678UL, 0));
+  check("memory: an address no table has: SIGSEGV",
+        access_ends((volatile char *)0x40E86A3000000150UL, 0));
+}
+#endif
+
 int main(int argc, char ** argv) {
   long r;
   int sem;
@@ -1380,6 +1391,9 @@ int main(int argc, char ** argv) {
   protection_checks();
   misc_linux_checks();
   raw_memory_checks();
+#if __SIZEOF_POINTER__ == 8
+  wild_address_checks();
+#endif
   older_generation_check();
 #if defined(__i386__) || defined(__x86_64__)
   direction_flag_checks();             /* x86's direction flag */

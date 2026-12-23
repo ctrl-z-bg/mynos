@@ -104,6 +104,7 @@ type _ request =
   | How_all : int -> ((int * string) * (string * string * string) list) list request
   | Backend : ((string * string list) * string list) request
   | Output : ((int * int) * (string * (int * int) * int)) request
+  | Set_size : int * int -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
@@ -355,6 +356,12 @@ val output : ?display:t -> unit -> output
     its name, size and refresh rate in Hz); None where not known. A
     screen driven at another mode than its own shows a scaled picture
     (mynos-1fj6). *)
+
+val set_size : ?display:t -> int -> int -> unit
+(** [set_size w h]: the screen's size changed while the session runs, its
+    windows kept (mynos-scmz.1). [Ipc.Remote_error] with the reason where
+    it cannot be: a size the display refuses (the size before kept), a
+    screen whose size its firmware or output fixes. *)
 
 val own_pointer : viewer -> string list
 (** The viewer draws the pointer itself (a VNC client's cursor): its

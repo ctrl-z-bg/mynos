@@ -35,6 +35,7 @@
  * directly.
  */
 
+#define _GNU_SOURCE
 #include <dirent.h>
 #include <poll.h>
 #include <signal.h>
@@ -51,13 +52,17 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/uio.h>
+#include <sys/file.h>
+#include <math.h>
 #include <termios.h>
 #include <mynos.h>
 #include <mynos_console.h>
 #include <mynos_fs.h>
 #include <mynos_mount.h>
 #include <mynos_wire.h>
+#include <stdint.h>
 #include "fdhooks.h"
 
 #define FD_BASE 20
@@ -93,6 +98,7 @@ const struct mynos_event_ops * __mynos_event_ops;
 #define NR_ioctl 29
 #define NR_fcntl 25
 #define NR_clock_gettime 113
+#define NR_exit_group 94
 static long sys4(long n, long a, long b, long c, long d)
 {
   register long x8 __asm__("x8") = n;
@@ -120,6 +126,7 @@ static long sys3(long n, long a, long b, long c)
 #define NR_ioctl 16
 #define NR_fcntl 72
 #define NR_clock_gettime 228
+#define NR_exit_group 231
 static long sys3(long n, long a, long b, long c)
 {
   long ret;
@@ -137,6 +144,7 @@ static long sys3(long n, long a, long b, long c)
 #define NR_ioctl 54
 #define NR_fcntl 221                    /* fcntl64 */
 #define NR_clock_gettime 265
+#define NR_exit_group 252
 static long sys3(long n, long a, long b, long c)
 {
   long ret = n;
@@ -213,6 +221,7 @@ static struct svc svcout_cache = { -2, 0 };
 __attribute__((constructor)) static void take_svcout(void)
 {
   const char * v = getenv("MYNOS_SVCOUT");
+  if (getenv("MYNOS_EXEC")) return;     /* (ld-mynos: the program's to take) */
   if (v && v[0] && strlen(v) < sizeof svcout) strcpy(svcout, v);
   if (v) unsetenv("MYNOS_SVCOUT");
 }
@@ -276,7 +285,13 @@ static int console_request(int port, wire_writer * w, wire_reader * r, mynos_msg
   wire_writer_free(w);
   if (ret < 0) return -1;
   wire_reader_init(r, (*msg)->start, (*msg)->size);
-  if (wire_get_int(r) != 0 || r->error) { mynos_freeMsg(msg); return -1; }
+  if (wire_get_int(r) != 0 || r->error) {
+    unsigned int n;
+    const char * m = wire_get_string(r, &n);
+    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR : EIO;
+    mynos_freeMsg(msg);
+    return -1;
+  }
   return 0;
 }
 
@@ -314,13 +329,22 @@ static ssize_t console_read(int port, void * buf, size_t count)
   wire_reader r;
   mynos_msg_t * msg;
   const char * data;
-  unsigned int n;
+  unsigned int n, run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
 
   console_start(&w, CONSOLE_READ);
   wire_put_int(&w, count);
   /* a console that has gone (its terminal closed): the end of the input,
      as a hang-up is in Unix, so that programs reading it end */
-  if (console_request(port, &w, &r, &msg) < 0) return 0;
+  if (console_request(port, &w, &r, &msg) < 0) {
+    int i;
+    if (errno != EINTR) return 0;
+    /* Ctrl-C, which we handle: the handler first (its thread's, a moment
+       after), as a signal that ends a read has it run */
+    for (i = 0; i < 200 && __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) == run; i++)
+      mynos_sleep(1000);
+    errno = EINTR;
+    return -1;
+  }
   data = wire_get_string(&r, &n);
   if (r.error) n = 0;
   if (n > count) n = count;
@@ -334,50 +358,63 @@ static ssize_t console_read(int port, void * buf, size_t count)
 static struct termios tio;
 static int tio_ready = 0;
 
+void __mynos_console_termios(struct termios * t)
+{
+  memset(t, 0, sizeof *t);
+  t->c_iflag = ICRNL;
+  t->c_oflag = OPOST | ONLCR;
+  t->c_cflag = CS8 | CREAD;
+  t->c_lflag = ICANON | ECHO | ECHOE | ISIG | IEXTEN;
+  t->c_cc[VMIN] = 1;
+  t->c_cc[VTIME] = 0;
+  t->c_cc[VEOF] = 4;
+  t->c_cc[VERASE] = 127;
+  t->c_cc[VINTR] = 3;
+}
+
 static void tio_init(void)
 {
   if (tio_ready) return;
   tio_ready = 1;
-  memset(&tio, 0, sizeof(tio));
-  tio.c_iflag = ICRNL;
-  tio.c_oflag = OPOST | ONLCR;
-  tio.c_cflag = CS8 | CREAD;
-  tio.c_lflag = ICANON | ECHO | ECHOE | ISIG | IEXTEN;
-  tio.c_cc[VMIN] = 1;
-  tio.c_cc[VTIME] = 0;
-  tio.c_cc[VEOF] = 4;
-  tio.c_cc[VERASE] = 127;
-  tio.c_cc[VINTR] = 3;
+  __mynos_console_termios(&tio);
 }
 
 /* key releases asked for (mynos_consoleKeyReleases), scan codes
    (mynos_consoleKeyScancodes): raw mode only */
 static int key_releases = 0, key_scancodes = 0;
 
-/* set the console's mode: line editing and echo, Ctrl-C an interrupt or a
-   character, and for raw reads VMIN and VTIME; -1 without a console */
-/* output as written (termios without OPOST or ONLCR): CONSOLE_RAWOUT */
-static int raw_output = 0;
+/* set a console's mode: line editing and echo, Ctrl-C an interrupt or a
+   character, for raw reads VMIN and VTIME, and output as written (termios
+   without OPOST or ONLCR: Emacs, curses); -1 without a console. keys: ours,
+   with the keys asked for above */
+static int port_mode(int port, const struct termios * t, int keys)
+{
+  wire_writer w;
+  int canon = (t->c_lflag & ICANON) != 0;
+  console_start(&w, CONSOLE_MODE);
+  wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (t->c_lflag & ECHO ? CONSOLE_ECHO : 0)
+               | (t->c_lflag & ISIG ? 0 : CONSOLE_NOSIG)
+               | (!canon && keys && key_releases ? CONSOLE_RELEASES : 0)
+               | (!canon && keys && key_scancodes ? CONSOLE_SCANCODES : 0)
+               | (!(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR) ? CONSOLE_RAWOUT : 0));
+  wire_put_int(&w, t->c_cc[VMIN]);
+  wire_put_int(&w, t->c_cc[VTIME]);
+  return console_simple(port, &w);
+}
 
 static int console_mode(int canon, int echo, int isig, int vmin, int vtime)
 {
-  wire_writer w;
+  struct termios t;
   if (service_port(console_name(), &console_cache) < 0) return -1;
-  console_start(&w, CONSOLE_MODE);
-  wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (echo ? CONSOLE_ECHO : 0)
-               | (isig ? 0 : CONSOLE_NOSIG)
-               | (!canon && key_releases ? CONSOLE_RELEASES : 0)
-               | (!canon && key_scancodes ? CONSOLE_SCANCODES : 0)
-               | (raw_output ? CONSOLE_RAWOUT : 0));
-  wire_put_int(&w, vmin);
-  wire_put_int(&w, vtime);
-  if (console_simple(console_cache.port, &w) < 0) return -1;
   tio_init();
-  if (canon) tio.c_lflag |= ICANON; else tio.c_lflag &= ~ICANON;
-  if (echo) tio.c_lflag |= ECHO; else tio.c_lflag &= ~ECHO;
-  if (isig) tio.c_lflag |= ISIG; else tio.c_lflag &= ~ISIG;
-  tio.c_cc[VMIN] = vmin;
-  tio.c_cc[VTIME] = vtime;
+  t = tio;
+  if (canon) t.c_lflag |= ICANON; else t.c_lflag &= ~ICANON;
+  if (echo) t.c_lflag |= ECHO; else t.c_lflag &= ~ECHO;
+  if (isig) t.c_lflag |= ISIG; else t.c_lflag &= ~ISIG;
+  t.c_cc[VMIN] = vmin;
+  t.c_cc[VTIME] = vtime;
+  if (port_mode(console_cache.port, &t, 1) < 0) return -1;
+  tio = t;
   return 0;
 }
 
@@ -424,11 +461,61 @@ int mynos_consoleForeground(int pid)
   return console_simple(console_cache.port, &w);
 }
 
+/* a terminal request to the console at port, whose settings are *t; -1 with
+   ENOTTY: not one of those answered here */
+static int port_ioctl(int port, struct termios * t, int req, void * arg, int keys)
+{
+  switch (req) {
+  case TCGETS:
+    memcpy(arg, t, sizeof *t);
+    return 0;
+  case TCSETS: case TCSETSW: case TCSETSF:
+    if (port_mode(port, arg, keys) < 0) { errno = EIO; return -1; }
+    *t = *(const struct termios *)arg;
+    return 0;
+  case TIOCGWINSZ: {
+    /* the console's size: a terminal window's changes */
+    struct winsize * w = arg;
+    wire_writer ww;
+    wire_reader rr;
+    mynos_msg_t * msg;
+    memset(w, 0, sizeof(*w));
+    w->ws_row = CONSOLE_ROWS;
+    w->ws_col = CONSOLE_COLS;
+    console_start(&ww, CONSOLE_SIZE);
+    if (console_request(port, &ww, &rr, &msg) == 0) {
+      int c = wire_get_int(&rr), rw = wire_get_int(&rr);
+      if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
+      mynos_freeMsg(&msg);
+    }
+    return 0;
+  }
+  }
+  errno = ENOTTY;
+  return -1;
+}
+
+int __mynos_console_ioctl(int port, struct termios * t, int req, void * arg)
+{
+  return port_ioctl(port, t, req, arg, 0);
+}
+
+void __mynos_console_is(const char * name, const struct termios * t)
+{
+  setenv("MYNOS_CONSOLE", name, 1);
+  console_cache.port = -2;
+  tio_init();
+  tio = *t;
+}
+
+ssize_t __mynos_console_read(int port, void * buf, size_t n) { return console_read(port, buf, n); }
+ssize_t __mynos_console_write(int port, const void * buf, size_t n) { return console_write(port, buf, n); }
+
 /* ioctl: the terminal requests on fds 0-2 (tcgetattr, tcsetattr, the
-   window size), the rest to the kernel */
+   window size) and on a pseudo-terminal, the rest to the kernel */
 #define IOCTL_REQ int             /* as musl declares ioctl */
 
-static int std_fd(int fd);
+static int std_of(int of);
 
 int ioctl(int fd, IOCTL_REQ req, ...)
 {
@@ -447,48 +534,17 @@ int ioctl(int fd, IOCTL_REQ req, ...)
                                                      : fl & ~O_NONBLOCK);
     }
   }
-  if (fd >= 0 && fd <= 2 && std_fd(fd) != fd) {   /* redirected to a file */
+  if (EVENT(fd)) return __mynos_event_ops->ioctl(fd, req, arg);
+  if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {   /* redirected to a file */
     errno = ENOTTY;
     return -1;
   }
   if (fd >= 0 && fd <= 2 && service_port(console_name(), &console_cache) >= 0) {
-    switch (req) {
-    case TCGETS:
-      tio_init();
-      memcpy(arg, &tio, sizeof(tio));
-      return 0;
-    case TCSETS: case TCSETSW: case TCSETSF: {
-      const struct termios * t = arg;
-      /* a program that writes LF as a move down only (Emacs, curses): the
-         terminal told (CONSOLE_RAWOUT), as a tty's ONLCR would be off */
-      raw_output = !(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR);
-      if (console_mode((t->c_lflag & ICANON) != 0, (t->c_lflag & ECHO) != 0,
-		       (t->c_lflag & ISIG) != 0, t->c_cc[VMIN], t->c_cc[VTIME]) < 0) {
-	errno = EIO;
-	return -1;
-      }
-      tio_init();
-      tio = *t;
-      return 0;
-    }
-    case TIOCGWINSZ: {
-      /* the console's size: a terminal window's changes */
-      struct winsize * w = arg;
-      wire_writer ww;
-      wire_reader rr;
-      mynos_msg_t * msg;
-      memset(w, 0, sizeof(*w));
-      w->ws_row = CONSOLE_ROWS;
-      w->ws_col = CONSOLE_COLS;
-      console_start(&ww, CONSOLE_SIZE);
-      if (console_request(console_cache.port, &ww, &rr, &msg) == 0) {
-        int c = wire_get_int(&rr), rw = wire_get_int(&rr);
-        if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
-        mynos_freeMsg(&msg);
-      }
-      return 0;
-    }
-    }
+    int r;
+    tio_init();
+    r = port_ioctl(console_cache.port, &tio, req, arg, 1);
+    if (r == 0 || errno != ENOTTY) return r;
+    if (req == TIOCSCTTY) return 0;               /* (it is) */
   }
   return result(sys3(NR_ioctl, fd, req, (long)arg));
 }
@@ -827,7 +883,17 @@ static struct {
   int oflags;                   /* open's: the access, O_APPEND (fcntl) */
   int mro;                      /* on a mount read only (stat's modes) */
   int pipe;                     /* tmpfs's: no position, nothing kept */
+  int dev;                      /* one of /dev's, answered here: DEV_... */
+  int nonblock;                 /* a pipe's O_NONBLOCK */
+  int temporary;                /* memfd_create's, no other program's: its name goes at its close */
+  int serial;                   /* mapped (mmap): which open file this is */
+  int given;                    /* before a fork: the child's descriptor (below) */
+  int shared;                   /* since a fork: the position is the service's,
+                                   one for both; nothing kept here */
+  int apart;                    /* shared: another descriptor, its position
+                                   its own (pread, the size), or -1 */
   long long pos, spos, coff;
+  unsigned long long dev_no, ino;   /* stat's (file_number) */
   int clen;
   char * cache;
 } files[FD_MAX];
@@ -1010,6 +1076,7 @@ static void redir_init(void)
   for (i = 0; i < 3; i++) {
     const char * v = getenv(vars[i]);
     int append;
+    if (redirected[i] >= 0) { any = 1; continue; }     /* (given: posix_spawn's) */
     if (!v || !v[0]) continue;
     append = v[0] == '>' && v[1] == '>';
     if (append) v += 2;
@@ -1034,81 +1101,147 @@ static void redir_init(void)
   if (any) atexit(redir_close);
 }
 
-/* dup, F_DUPFD: a descriptor that stands for another, its position and
-   flags the same. What it stands for stays open until the last of them is
-   closed */
-static struct { int used, fd, last; } dups[DUP_FD_MAX];   /* last: fd itself was closed */
-static int ndups;                        /* how many in use */
+/* dup, dup2, F_DUPFD. A number and what it opened are two things: a number
+   stands for itself, until dup2 gives it another's file (1 for a log's), or
+   it is one of dup's. What was opened stays open until no number stands for
+   it: after s = dup(1), dup2(f, 1), the 1 of before is s's, and dup2(s, 1)
+   brings it back. stands[fd]: 0 itself, n + 1 what n opened, -1 closed (what
+   it opened still another number's) */
+static short stands[FDS];
+unsigned char __mynos_drained[FDS];
+unsigned char __mynos_cloexec[FDS];
+int __mynos_signals_on;
+unsigned int __mynos_signals_run;
+void (*__mynos_on_close)(int fd);
+
+/* what a read or a write of count did (epoll's edges) */
+static ssize_t went(int of, ssize_t n, size_t count, int way)
+{
+  if (of >= 0 && of < FDS && __mynos_on_close && (n < 0 ? errno == EAGAIN : (size_t)n < count))
+    __atomic_fetch_or(&__mynos_drained[of], way, __ATOMIC_RELEASE);
+  return n;
+}
 static pthread_mutex_t dups_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int __mynos_dup_of(int fd)
 {
-  if (fd < DUP_FD_BASE || fd >= DUP_FD_BASE + DUP_FD_MAX || !dups[fd - DUP_FD_BASE].used)
-    return fd;
-  return dups[fd - DUP_FD_BASE].fd;
+  int s;
+  if (fd < 0 || fd >= FDS || !(s = stands[fd])) return fd;
+  return s > 0 ? s - 1 : FDS;
+}
+
+int __mynos_fd_named(int fd)
+{
+  return stands[fd] != 0;
+}
+
+/* a number other than fd that stands for what of opened */
+static int stood_for(int of, int fd)
+{
+  int i;
+  for (i = 0; i < FDS; i++)
+    if (i != fd && (stands[i] == of + 1 || (i == of && !stands[i]))) return 1;
+  return 0;
+}
+
+/* fd stands for nothing any more: what to close now, or -1 (others stand
+   for it) */
+static int unname(int fd)
+{
+  int of = __mynos_dup_of(fd), others;
+  if (fd >= FDS || of >= FDS) return FDS;
+  others = stood_for(of, fd);
+  stands[fd] = stood_for(fd, fd) ? -1 : 0;
+  if (!others && stands[of] < 0) stands[of] = 0;    /* (its number free again) */
+  return others ? -1 : of;
+}
+
+static int dup_close(int fd)
+{
+  int of;
+  pthread_mutex_lock(&dups_lock);
+  of = unname(fd);
+  pthread_mutex_unlock(&dups_lock);
+  return of;
 }
 
 int dup(int fd)
 {
-  int i;
+  int i, of;
   if (fcntl(fd, F_GETFL) < 0) return -1;      /* not open: EBADF */
   pthread_mutex_lock(&dups_lock);
-  for (i = 0; i < DUP_FD_MAX && dups[i].used; i++) ;
-  if (i < DUP_FD_MAX) {
-    int k, last = 0;
-    fd = __mynos_dup_of(fd);
-    for (k = 0; k < DUP_FD_MAX; k++) if (dups[k].used && dups[k].fd == fd) last = dups[k].last;
-    dups[i].fd = fd;
-    dups[i].last = last;
-    dups[i].used = 1;
-    ndups++;
-  }
+  of = __mynos_dup_of(fd);
+  for (i = DUP_FD_BASE; i < FDS && stands[i]; i++) ;
+  if (i < FDS) { stands[i] = of + 1; __mynos_cloexec[i] = 0; }
   pthread_mutex_unlock(&dups_lock);
-  if (i == DUP_FD_MAX) { errno = EMFILE; return -1; }
-  return DUP_FD_BASE + i;
+  if (i == FDS) { errno = EMFILE; return -1; }
+  return i;
 }
 
-/* close's part: the descriptor to close now, or -1 (others stand for it) */
-static int dup_close(int fd)
+static int close_opened(int fd);
+
+int dup2(int fd, int to)
 {
-  int i, of, others = 0;
-  if (ndups == 0) return fd;
+  int of, was = -1;
+  if (to < 0 || to >= FDS) { errno = EBADF; return -1; }
+  if (fcntl(fd, F_GETFL) < 0) return -1;
+  if (fd == to) return to;
   pthread_mutex_lock(&dups_lock);
   of = __mynos_dup_of(fd);
-  if (of != fd) {
-    int last = dups[fd - DUP_FD_BASE].last;
-    dups[fd - DUP_FD_BASE].used = 0;
-    ndups--;
-    for (i = 0; i < DUP_FD_MAX; i++) others |= dups[i].used && dups[i].fd == of;
-    if (!last) others = 1;                    /* (it is open itself) */
-  } else
-    for (i = 0; i < DUP_FD_MAX; i++)
-      if (dups[i].used && dups[i].fd == fd) dups[i].last = others = 1;
+  if (of != __mynos_dup_of(to)) {
+    was = unname(to);
+    stands[to] = of == to ? 0 : of + 1;
+  }
+  __mynos_cloexec[to] = 0;
   pthread_mutex_unlock(&dups_lock);
-  return others ? -1 : of;
+  /* what it was, closed: a file, a redirection of 0-2; nothing for the
+     console, nor for a number that was not open */
+  if (was >= 0 && was < FDS && (was > 2 ? was >= FD_BASE : redirected[was] >= 0)) {
+    int e = errno;
+    close_opened(was);
+    errno = e;
+  }
+  return to;
 }
 
-/* fd, or the file standing for it when it is a redirected 0, 1 or 2 */
+int dup3(int fd, int to, int flags)
+{
+  if (fd == to || (flags & ~O_CLOEXEC)) { errno = EINVAL; return -1; }
+  if (dup2(fd, to) < 0) return -1;
+  __mynos_cloexec[to] = (flags & O_CLOEXEC) != 0;
+  return to;
+}
+
+/* what a number opened, or the file standing for it when it is a
+   redirected 0, 1 or 2 */
+static int std_of(int of)
+{
+  if (of < 0 || of > 2) return of;
+  redir_init();
+  return redirected[of] >= 0 ? redirected[of] : of;
+}
+
 static int std_fd(int fd)
 {
-  fd = __mynos_dup_of(fd);
-  if (fd < 0 || fd > 2) return fd;
-  redir_init();
-  return redirected[fd] >= 0 ? redirected[fd] : fd;
+  return std_of(__mynos_dup_of(fd));
 }
 
 /* ---- waiting on several descriptors: poll, select (mynos-x8i) ---- */
 
+static int pipe_ready(int slot);
+static long long file_size(int slot);
+static long long fs_seek(int slot, int fd, long long off, int whence);
+
 /* whether a Read of the console would answer at once; a console that
    cannot say (an older one) is taken as ready: the read waits then */
-static int console_ready(void)
+int __mynos_console_ready(int port)
 {
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
   int ready;
   console_start(&w, CONSOLE_READY);
-  if (console_request(console_cache.port, &w, &r, &msg) < 0) return 1;
+  if (console_request(port, &w, &r, &msg) < 0) return 1;
   ready = wire_get_bool(&r);
   if (r.error) ready = 1;
   mynos_freeMsg(&msg);
@@ -1124,17 +1257,20 @@ static int console_ready(void)
    to wait at most POLL_SLICE_MS, then the console again. With eventfds
    (event.c) the wait is theirs, so that another thread's write ends it at
    once; the sockets with them are then asked in turn, 1 ms after the
-   first look, then 2, 4... up to EVENT_SLICE_MS. */
+   first look, then 2, 4... up to EVENT_SLICE_MS; tmpfs's pipes too. */
 #define EVENT_SLICE_MS 8
+#define SIGNAL_SLICE_MS 50                /* with handlers: whether one has run */
 int poll(struct pollfd * fds, nfds_t nfds, int timeout)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
   int sfd[POLL_MAX], sidx[POLL_MAX];
   short sev[POLL_MAX], srev[POLL_MAX];
   long slice = 1;
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
   if (nfds > POLL_MAX) { errno = EINVAL; return -1; }
   for (;;) {
-    int count = 0, nsock = 0, console = 0, event = 0, i;
+    int count = 0, nsock = 0, console = 0, event = 0, pipes = 0, i;
+    long due = -1;                      /* a timerfd's */
     unsigned int gen = __mynos_event_ops ? __mynos_event_ops->generation() : 0;
     long left = timeout < 0 ? -1 : timeout == 0 ? 0 : deadline - now_ms();
     if (left < -1) left = 0;
@@ -1145,28 +1281,51 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
       if (fd < 0) continue;
       f = std_fd(fd);
       if (SOCKET(f)) {
+        int in, out;
+        if (__mynos_sock_ops->local(f, &in, &out)) {      /* AF_UNIX: pipes */
+          int r = in < 0 ? 0 : __mynos_pipe_ready(in), w = out < 0 ? 0 : __mynos_pipe_ready(out);
+          pipes = 1;
+          if (r & (FS_CAN_READ | FS_HUNG_UP) || in < 0) ev |= POLLIN | POLLRDNORM;
+          if (w & (FS_CAN_WRITE | FS_HUNG_UP) || out < 0) ev |= POLLOUT | POLLWRNORM;
+          if (r & FS_HUNG_UP && (w & FS_HUNG_UP || out < 0)) ev |= POLLHUP;
+          fds[i].revents = ev & (fds[i].events | POLLHUP | POLLERR | POLLNVAL);
+          if (fds[i].revents) count++;
+          continue;
+        }
         sfd[nsock] = f;
         sev[nsock] = fds[i].events;
         sidx[nsock++] = i;
         continue;
       }
       if (EVENT(f)) {
+        long d = __mynos_event_ops->due(f);
         event = 1;
         ev = __mynos_event_ops->ready(f);
+        if (d >= 0 && (due < 0 || d < due)) due = d;
+        if (__mynos_pts_name(f)) console = 1;
       } else if (f == 0 && service_port(console_name(), &console_cache) >= 0) {
         console = 1;
-        if ((fds[i].events & (POLLIN | POLLRDNORM)) && console_ready())
+        if ((fds[i].events & (POLLIN | POLLRDNORM)) && __mynos_console_ready(console_cache.port))
           ev = POLLIN | POLLRDNORM;
       } else if (f >= FD_BASE && file_slot(f) < 0)
         ev = POLLNVAL;
+      else if (f >= FD_BASE && files[file_slot(f)].pipe) {
+        int can = pipe_ready(file_slot(f)), wr = !files[file_slot(f)].ro;
+        pipes = 1;
+        if (can & FS_CAN_READ) ev |= POLLIN | POLLRDNORM;
+        if (can & FS_CAN_WRITE) ev |= POLLOUT | POLLWRNORM;
+        if (can & FS_HUNG_UP) ev |= wr ? POLLERR : POLLHUP;
+      }
       else
         ev = POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM;
       fds[i].revents = ev & (fds[i].events | POLLHUP | POLLERR | POLLNVAL);
       if (fds[i].revents) count++;
     }
     if (nsock) {
-      long wait = count || event ? 0 : console ? (left < 0 || left > POLL_SLICE_MS
-                                         ? POLL_SLICE_MS : left) : left;
+      long most = pipes ? slice : POLL_SLICE_MS;
+      long wait = count || event ? 0 : console || pipes ? (left < 0 || left > most
+                                         ? most : left) : left;
+      if (__mynos_signals_on && (wait < 0 || wait > SIGNAL_SLICE_MS)) wait = SIGNAL_SLICE_MS;
       if (__mynos_sock_ops->poll(sfd, sev, nsock, (int)wait, srev) < 0) return -1;
       for (i = 0; i < nsock; i++) {
         fds[sidx[i]].revents = srev[i];
@@ -1175,18 +1334,23 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
     }
     if (count || timeout == 0 || (timeout > 0 && now_ms() >= deadline))
       return count;
+    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
     if (event) {
       long nap = timeout < 0 ? -1 : deadline - now_ms();
-      if (nsock && (nap < 0 || nap > slice)) nap = slice;
+      if ((nsock || pipes) && (nap < 0 || nap > slice)) nap = slice;
       if (console && (nap < 0 || nap > POLL_SLICE_MS)) nap = POLL_SLICE_MS;
+      if (due >= 0 && (nap < 0 || nap > due)) nap = due;
+      if (__mynos_signals_on && (nap < 0 || nap > SIGNAL_SLICE_MS)) nap = SIGNAL_SLICE_MS;
       if (slice < EVENT_SLICE_MS) slice *= 2;
       __mynos_event_ops->wait(gen, timeout > 0 && nap < 0 ? 0 : nap);
     } else if (!nsock) {                /* the console, or nothing: wait */
-      long nap = POLL_SLICE_MS;
+      long nap = pipes ? slice : POLL_SLICE_MS;
       if (timeout > 0 && deadline - now_ms() < nap) nap = deadline - now_ms();
-      if (!console && timeout > 0) nap = deadline - now_ms();
+      if (!console && !pipes && timeout > 0) nap = deadline - now_ms();
+      if (__mynos_signals_on && nap > SIGNAL_SLICE_MS) nap = SIGNAL_SLICE_MS;
       if (nap > 0) mynos_sleep(nap * 1000);
     }
+    if (pipes && !event && slice < EVENT_SLICE_MS) slice *= 2;
   }
 }
 
@@ -1246,11 +1410,108 @@ int pselect(int n, fd_set * rd, fd_set * wr, fd_set * ex,
                    ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1);
 }
 
+/* ---- locks: the file's service keeps them (fs/1's lock: tmpfs and fatfs;
+   the others' files have none: EINVAL). A lock waited for is asked for
+   again and again, 1 ms after, then 2, 4... up to 50 ms: who waits longest
+   does not come first, and a deadlock is not seen (no EDEADLK) ---- */
+
+/* 0, or -1 with errno; *who: whose lock is in the way (0: none) */
+static int fs_lock(int slot, int how, double * first, double * last, int * who, int * whose)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  fs_start(&w, FS_LOCK);
+  wire_put_int(&w, files[slot].fd);
+  wire_put_int(&w, how);
+  wire_put_float(&w, *first);
+  wire_put_float(&w, *last);
+  if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
+  *who = (int)wire_get_int(&r);
+  *whose = (int)wire_get_int(&r);
+  *first = wire_get_float(&r);
+  *last = wire_get_float(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  return 0;
+}
+
+static int lock_waiting(int slot, int how, double first, double last, int wait)
+{
+  long nap = 1;
+  for (;;) {
+    double a = first, b = last;
+    int who, whose;
+    if (fs_lock(slot, how, &a, &b, &who, &whose) < 0) return -1;
+    if (!who) return 0;
+    if (!wait) { errno = EAGAIN; return -1; }
+    mynos_sleep(nap * 1000);
+    if ((nap *= 2) > 50) nap = 50;
+  }
+}
+
+static int record_lock(int slot, int cmd, struct flock * l)
+{
+  int own = cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW, how, who, whose;
+  int mode = files[slot].oflags & O_ACCMODE;
+  long long from = l->l_start;
+  double first, last;
+  if (!own && l->l_pid) { errno = EINVAL; return -1; }
+  switch (l->l_type) {
+  case F_RDLCK: how = FS_LK_SHARED; break;
+  case F_WRLCK: how = FS_LK_EXCLUSIVE; break;
+  case F_UNLCK: how = 0; break;
+  default: errno = EINVAL; return -1;
+  }
+  switch (l->l_whence) {
+  case SEEK_SET: break;
+  case SEEK_CUR: from += files[slot].track ? files[slot].pos : fs_seek(slot, files[slot].fd, 0, SEEK_CUR); break;
+  case SEEK_END: from += file_size(slot); break;
+  default: errno = EINVAL; return -1;
+  }
+  first = (double)from;
+  last = l->l_len == 0 ? INFINITY : first + (double)l->l_len - 1;
+  if (l->l_len < 0) { first = (double)(from + l->l_len); last = (double)from - 1; }
+  if (first < 0) { errno = EINVAL; return -1; }
+  if (own) how |= FS_LK_PROCESS;
+  if (cmd == F_GETLK || cmd == F_OFD_GETLK) {
+    if (!(how & (FS_LK_SHARED | FS_LK_EXCLUSIVE))) { errno = EINVAL; return -1; }
+    if (fs_lock(slot, how | FS_LK_TEST, &first, &last, &who, &whose) < 0) return -1;
+    if (!who) { l->l_type = F_UNLCK; return 0; }
+    l->l_type = whose & FS_LK_EXCLUSIVE ? F_WRLCK : F_RDLCK;
+    l->l_whence = SEEK_SET;
+    l->l_start = (off_t)first;
+    l->l_len = isinf(last) ? 0 : (off_t)(last - first + 1);
+    l->l_pid = who;
+    return 0;
+  }
+  if ((how & FS_LK_SHARED && mode == O_WRONLY) || (how & FS_LK_EXCLUSIVE && mode == O_RDONLY)) {
+    errno = EBADF;
+    return -1;
+  }
+  return lock_waiting(slot, how, first, last, cmd == F_SETLKW || cmd == F_OFD_SETLKW);
+}
+
+int flock(int fd, int op)
+{
+  int slot = file_slot(std_fd(fd)), how;
+  if (slot < 0) { errno = fcntl(fd, F_GETFL) < 0 ? EBADF : EINVAL; return -1; }
+  switch (op & ~LOCK_NB) {
+  case LOCK_SH: how = FS_LK_SHARED; break;
+  case LOCK_EX: how = FS_LK_EXCLUSIVE; break;
+  case LOCK_UN: how = 0; break;
+  default: errno = EINVAL; return -1;
+  }
+  if (files[slot].pipe || files[slot].dev) { errno = EINVAL; return -1; }
+  if (lock_waiting(slot, how | FS_LK_FLOCK, 0, INFINITY, !(op & LOCK_NB)) == 0) return 0;
+  return -1;                              /* (EWOULDBLOCK is EAGAIN) */
+}
+
 /* fcntl: a socket's or an eventfd's flags here (O_NONBLOCK). A file's and
    the console's: the access they were opened with; what is set, taken and
    without effect (a file never waits; poll says when the console has
-   something; no descriptor goes to another program). Locks: EINVAL, as a
-   file that has none gives. The rest to the kernel, which has no fcntl:
+   something). Close-on-exec: each number's own. A file's locks: its
+   service's (below). The rest to the kernel, which has no fcntl:
    -ENOSYS */
 int fcntl(int fd, int cmd, ...)
 {
@@ -1259,20 +1520,39 @@ int fcntl(int fd, int cmd, ...)
   va_start(ap, cmd);
   arg = va_arg(ap, long);
   va_end(ap);
-  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) return dup(fd);
+  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+    if ((fd = dup(fd)) >= 0) __mynos_cloexec[fd] = cmd == F_DUPFD_CLOEXEC;
+    return fd;
+  }
+  if ((cmd == F_GETFD || cmd == F_SETFD) && fd >= 0 && fd < FDS &&
+      (!EVENT(__mynos_dup_of(fd)) || __mynos_pts_name(__mynos_dup_of(fd)))) {
+    if (fcntl(fd, F_GETFL) < 0) return -1;
+    if (cmd == F_SETFD) __mynos_cloexec[fd] = (arg & FD_CLOEXEC) != 0;
+    return cmd == F_GETFD && __mynos_cloexec[fd] ? FD_CLOEXEC : 0;
+  }
   fd = __mynos_dup_of(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->fcntl(fd, cmd, arg);
   if (EVENT(fd)) return __mynos_event_ops->fcntl(fd, cmd, arg);
   {
-    int slot = file_slot(std_fd(fd));
+    int slot = file_slot(fd = std_of(fd));
     if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
+    if (slot >= 0 && files[slot].pipe && cmd == F_SETFL) {
+      files[slot].nonblock = (arg & O_NONBLOCK) != 0;
+      return 0;
+    }
     if (slot >= 0 || (fd >= 0 && fd <= 2))
       switch (cmd) {
-      case F_GETFL: return slot < 0 ? O_RDWR : files[slot].oflags;
-      case F_GETFD: case F_SETFD: case F_SETFL: return 0;
-      case F_GETLK: case F_SETLK: case F_SETLKW:       /* no locks on these */
+      case F_GETFL: return slot < 0 ? O_RDWR
+          : files[slot].oflags | (files[slot].pipe && files[slot].nonblock ? O_NONBLOCK : 0);
+      case F_SETFL: return 0;
+      case F_GETLK: case F_SETLK: case F_SETLKW:
       case F_OFD_GETLK: case F_OFD_SETLK: case F_OFD_SETLKW:
-        errno = EINVAL;
+        if (slot >= 0 && !files[slot].pipe && !files[slot].dev) return record_lock(slot, cmd, (struct flock *)arg);
+        if (slot >= 0 && files[slot].dev) {            /* given, and in nobody's way: QEMU asks */
+          if (cmd == F_GETLK || cmd == F_OFD_GETLK) ((struct flock *)arg)->l_type = F_UNLCK;
+          return 0;                                    /* /dev/null whether there are locks */
+        }
+        errno = EINVAL;                                /* no locks on these */
         return -1;
       }
   }
@@ -1280,21 +1560,133 @@ int fcntl(int fd, int cmd, ...)
   return result(sys3(NR_fcntl, fd, cmd, arg));
 }
 
+static void (*exit_hook)(void);
+static void close_pipes(void);
+static void mappings_forked(void);
+static int fs_share(int slot, int fd, int own);
+static int sync_pos(int slot);
+
 /* ---- the replaced functions ---- */
+
+static int open_file(const char * path, int flags, int mode, int f);
+
+/* a file's number (stat's st_ino), which the services do not have: made of
+   its service's name and its own there, so one for each path, and the same
+   for all; st_dev of its service's. (Programs tell by them two files from
+   one with two names: musl's loader its libraries, cp and mv theirs) */
+static unsigned long long mixed(unsigned long long h, const char * a)
+{
+  for (; *a; a++) h = (h ^ (unsigned char)*a) * 0x100000001B3ULL;     /* FNV-1a */
+  return h;
+}
+static void file_number(struct stat * st, int s, const char * name)
+{
+  unsigned long long h = mixed(0xCBF29CE484222325ULL, fservices[s].name);
+  st->st_dev = (h & 0xFFFFFF) | 1;
+  st->st_ino = (mixed(h * 31, name) >> 1) | 1;
+}
+
+/* ---- /dev: null, zero, full, random and urandom answered here; tty,
+   stdin, stdout, stderr and fd/N another number for what is open. No
+   directory shows them ---- */
+enum { DEV_NONE, DEV_NULL, DEV_ZERO, DEV_FULL, DEV_RANDOM, DEV_NUMBER };
+
+/* what a path of /dev is; *n: the number it stands for */
+static int device(const char * path, int * n)
+{
+  static const struct { const char * name; int dev, n; } names[] = {
+    { "null", DEV_NULL, 0 }, { "zero", DEV_ZERO, 0 }, { "full", DEV_FULL, 0 },
+    { "random", DEV_RANDOM, 0 }, { "urandom", DEV_RANDOM, 0 }, { "tty", DEV_NUMBER, 0 },
+    { "stdin", DEV_NUMBER, 0 }, { "stdout", DEV_NUMBER, 1 }, { "stderr", DEV_NUMBER, 2 },
+  };
+  unsigned int i;
+  if (strncmp(path, "/dev/", 5)) return DEV_NONE;
+  for (i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (!strcmp(path + 5, names[i].name)) { *n = names[i].n; return names[i].dev; }
+  if (!strncmp(path + 5, "fd/", 3) && path[8] >= '0' && path[8] <= '9') { *n = atoi(path + 8); return DEV_NUMBER; }
+  return DEV_NONE;
+}
+
+static int free_slot(void);
+
+static int open_device(int dev, int n, const char * path, int flags)
+{
+  int slot;
+  if (dev == DEV_NUMBER) return dup(n);
+  if ((slot = free_slot()) < 0) { errno = EMFILE; return -1; }
+  memset(&files[slot], 0, sizeof files[slot]);
+  files[slot].dev = dev;
+  files[slot].oflags = flags & (O_ACCMODE | O_APPEND);
+  files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+  files[slot].given = files[slot].apart = -1;
+  files[slot].path = strdup(path);
+  files[slot].serial = 0;
+  files[slot].used = 1;
+  return FD_BASE + slot;
+}
+
+static ssize_t device_read(int slot, void * buf, size_t count)
+{
+  size_t done = 0;
+  switch (files[slot].dev) {
+  case DEV_NULL: return 0;
+  case DEV_RANDOM:
+    while (done < count) {
+      ssize_t n = getrandom((char *)buf + done, count - done > 256 ? 256 : count - done, 0);
+      if (n <= 0) return done ? (ssize_t)done : -1;
+      done += n;
+    }
+    return done;
+  default: memset(buf, 0, count); return count;
+  }
+}
 
 int open(const char * path, int flags, ...)
 {
-  char name[FS_NAMEMAX];
-  wire_writer w;
-  long long fd;
-  int slot, mode = 0, s, f = 0, limit, ro;
-
+  int mode = 0;
   if (flags & O_CREAT) {
     va_list ap;
     va_start(ap, flags);
     mode = va_arg(ap, int);
     va_end(ap);
   }
+  {
+    int fd, n, dev = device(path, &n);
+    if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
+    if (dev) {
+      if ((fd = open_device(dev, n, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
+      return fd;
+    }
+    fd = open_file(path, flags, mode, 0);
+    /* a pipe with a name (mkfifo): until its other end is open too, as on
+       Linux. Not a redirection's: who made it may have finished already */
+    if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
+      long nap = 1;
+      int can;
+      while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
+        mynos_sleep(nap * 1000);
+        if (nap < 16) nap *= 2;
+      }
+    }
+    return fd;
+  }
+}
+
+static int free_slot(void)
+{
+  int slot, limit = redir_opening ? FD_MAX : FD_MAX - 3;
+  for (slot = 0; slot < limit && (files[slot].used || __mynos_fd_named(FD_BASE + slot)); slot++)
+    ;
+  return slot == limit ? -1 : slot;
+}
+
+/* f: fs/1's flags besides those of flags (pipe's) */
+static int open_file(const char * path, int flags, int mode, int f)
+{
+  char name[FS_NAMEMAX];
+  wire_writer w;
+  long long fd;
+  int slot, s, ro;
 
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   trace_resolve(path, s, name);
@@ -1330,10 +1722,7 @@ int open(const char * path, int flags, ...)
       return result(sys3(NR_open, (long)path, flags, 0));
     return -1;
   }
-  limit = redir_opening ? FD_MAX : FD_MAX - 3;
-  for (slot = 0; slot < limit && files[slot].used; slot++)
-    ;
-  if (slot == limit) {
+  if ((slot = free_slot()) < 0) {
     fs_start(&w, FS_CLOSE);
     wire_put_int(&w, fd);
     fs_simple(s, &w, 0);
@@ -1344,7 +1733,18 @@ int open(const char * path, int flags, ...)
   files[slot].service = s;
   files[slot].fd = (int)fd;
   files[slot].path = NULL;
+  files[slot].dev = DEV_NONE;
   files[slot].pipe = fd >= FS_PIPE_FD;
+  if (files[slot].pipe) exit_hook = close_pipes;
+  files[slot].nonblock = (flags & O_NONBLOCK) != 0;
+  files[slot].given = files[slot].apart = -1;
+  {
+    struct stat st;
+    file_number(&st, s, name);
+    files[slot].dev_no = st.st_dev;
+    files[slot].ino = st.st_ino;
+  }
+  files[slot].shared = 0;
   files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
   files[slot].oflags = flags & (O_ACCMODE | O_APPEND);
@@ -1358,17 +1758,548 @@ int open(const char * path, int flags, ...)
     if (getcwd(cwd, sizeof cwd) != NULL && (files[slot].path = malloc(strlen(cwd) + strlen(path) + 2)))
       sprintf(files[slot].path, "%s%s%s", cwd, cwd[strlen(cwd) - 1] == '/' ? "" : "/", path);
   }
+  __mynos_fork_ready();
+  __mynos_cloexec[FD_BASE + slot] = (flags & O_CLOEXEC) != 0;
   return FD_BASE + slot;
+}
+
+/* what a pipe's descriptor would be answered at once (FS_CAN_READ...);
+   a service that cannot say (an older one): anything */
+static int pipe_ready(int slot)
+{
+  wire_writer w;
+  long long v;
+  int e = errno;
+  fs_start(&w, FS_READY);
+  wire_put_int(&w, files[slot].fd);
+  if ((v = fs_simple(files[slot].service, &w, 1)) < 0) {
+    errno = e;
+    return FS_CAN_READ | FS_CAN_WRITE;
+  }
+  return (int)v;
+}
+
+/* A program's end closes its pipes: whoever waits at their other end is
+   answered at once, not when tmpfs next looks whether we are alive. The
+   files' services find that out by themselves. _Exit is what exit and
+   _exit end with. (hook: set by the first pipe, so that a program without
+   one does not take close along) */
+static void (*exit_hook)(void);
+
+static void close_pipes(void)
+{
+  int i;
+  for (i = 0; i < FD_MAX; i++)
+    if (files[i].used && (files[i].pipe || files[i].temporary)) {
+      wire_writer w;
+      if (files[i].temporary && files[i].path) unlink(files[i].path);
+      fs_start(&w, FS_CLOSE);
+      wire_put_int(&w, files[i].fd);
+      fs_simple(files[i].service, &w, 0);
+    }
+}
+
+_Noreturn void _Exit(int status)
+{
+  void (*f)(void) = __atomic_exchange_n(&exit_hook, NULL, __ATOMIC_ACQ_REL);
+  if (f) f();
+  for (;;) sys3(NR_exit_group, status, 0, 0);
+}
+
+/* pipe: one of tmpfs's. Its name (.pipe-...) goes with its last descriptor:
+   till then a program started can open it, and those it starts */
+int pipe2(int p[2], int flags)
+{
+  static unsigned int made;
+  char name[64];
+  int i, r, w, more = flags & (O_NONBLOCK | O_CLOEXEC), e;
+  if (flags & ~(O_NONBLOCK | O_CLOEXEC)) { errno = EINVAL; return -1; }
+  for (i = 0; i < 100; i++) {
+    snprintf(name, sizeof name, "/tmp/.pipe-%d-%u", (int)getpid(),
+             __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
+    r = open_file(name, O_RDONLY | O_CREAT | O_EXCL | more, 0600, FS_O_MKPIPE);
+    if (r < 0 && errno == EEXIST) continue;
+    if (r < 0) return -1;
+    w = open_file(name, O_WRONLY | more, 0, 0);
+    e = errno;
+    if (w < 0) { close(r); errno = e; return -1; }
+    p[0] = r;
+    p[1] = w;
+    return 0;
+  }
+  return -1;
+}
+
+int __mynos_pipe(const char * name, int flags, int make)
+{
+  return open_file(name, flags, 0600, make ? FS_O_MKPIPE : 0);
+}
+
+int __mynos_pipe_ready(int fd)
+{
+  int slot = file_slot(std_fd(fd));
+  return slot < 0 ? FS_HUNG_UP : pipe_ready(slot);
+}
+
+/* a pipe with a name: of /tmp (tmpfs), there as long as its maker lives or
+   somebody has it open */
+int mkfifo(const char * path, mode_t mode)
+{
+  int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE);
+  if (fd < 0) return -1;
+  if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
+  return close(fd);
+}
+
+int pipe(int p[2])
+{
+  return pipe2(p, 0);
+}
+
+/* ---- fork ----
+   A service's descriptor is its process's: the child's would be refused.
+   Before a fork the parent asks the service for another descriptor of each
+   open file (fs/1's share), and the child takes it as its own: a pipe never
+   lacks its writer in between. As on Linux the two have one position, the
+   service's from then on: neither process keeps one, nor the file's bytes,
+   and what one writes the other goes on after. A service without share
+   (secrets, an ssh server's files): the child opens the file again by its
+   name, its position its own. Sockets go the same way (socket.c, net/1's
+   take). The parent goes on once the child has them: one that ended at once
+   (a daemon's) would leave the child nobody's, with nothing to take. */
+
+/* another descriptor of an open file, with its position or one of its own */
+static int fs_share(int slot, int fd, int own)
+{
+  wire_writer w;
+  fs_start(&w, FS_SHARE);
+  wire_put_int(&w, fd);
+  wire_put_bool(&w, own);
+  return (int)fs_simple(files[slot].service, &w, 1);
+}
+
+static int fs_take(int slot, int fd)
+{
+  wire_writer w;
+  fs_start(&w, FS_TAKE);
+  wire_put_int(&w, fd);
+  wire_put_int(&w, 0);                  /* (from our parent) */
+  return (int)fs_simple(files[slot].service, &w, 0);
+}
+
+/* ---- a program started (posix_spawn.c): the descriptors it is given ----
+   The parent makes one for it of each (share) and names them in the child's
+   environment, MYNOS_FDS=NUMBER=SERVICE:FD:FLAGS,...; once it knows its pid
+   they are the child's (take). The child has them before main: from then
+   on a pipe has its reader or its writer, whatever the parent closes.
+   execve (exec.c) names there all that the program it becomes is to have:
+   the pid is the same, so they are its already. It says also, in a way a
+   program from before execve passes over (no ":"),
+     NUMBER=@N       NUMBER stands for what N opened: the console's (0, 1, 2),
+                     a socket's (socket.c)
+     NUMBER=@-       a number closed (0, 1, 2; a socket's others stand for)
+     NUMBER=@DEV.FLAGS.d  one of /dev's, answered here */
+
+int __mynos_share_fd(int fd, char * s, int size, char * path, int plen)
+{
+  int of = std_of(__mynos_dup_of(fd)), slot = file_slot(of), n;
+  if (of >= 0 && of <= 2) return 1;
+  if (slot < 0) { errno = EBADF; return -1; }
+  pthread_mutex_lock(FILE_LOCK(slot));
+  n = files[slot].dev || (files[slot].track && sync_pos(slot) < 0) ? -1 : fs_share(slot, files[slot].fd, 0);
+  files[slot].temporary = 0;            /* (another's too: tmpfs takes its name away) */
+  if (n >= 0 && !files[slot].pipe) {
+    files[slot].shared = 1;
+    files[slot].track = 0;
+    files[slot].clen = 0;
+  }
+  pthread_mutex_unlock(files[slot].ro ? &blocks_lock : &rw_lock[slot]);
+  s[0] = path[0] = 0;
+  if (n >= 0) snprintf(s, size, "%s:%d:%d%s", fservices[files[slot].service].name, n,
+                       files[slot].oflags, files[slot].pipe ? "p" : "");
+  if (files[slot].path) snprintf(path, plen, "%s", files[slot].path);
+  return 0;
+}
+
+/* pid's from now on; pid -1: no child to have it, closed */
+void __mynos_give_fd(const char * s, int pid)
+{
+  char name[64];
+  const char * c = strchr(s, ':');
+  wire_writer w;
+  int sv;
+  if (!c || c - s >= (int)sizeof name) return;
+  memcpy(name, s, c - s);
+  name[c - s] = 0;
+  if ((sv = service_named(name)) < 0) return;
+  fs_start(&w, pid < 0 ? FS_CLOSE : FS_TAKE);
+  wire_put_int(&w, atoi(c + 1));
+  if (pid >= 0) wire_put_int(&w, pid);
+  fs_simple(sv, &w, 0);
+}
+
+/* a place for what number stands for: its own, if it is a file's and free;
+   else the last free one, out of the way of the others' */
+static int given_slot(int number)
+{
+  int slot = number - FD_BASE;
+  if (slot < 0 || slot >= FD_MAX || files[slot].used)
+    for (slot = FD_MAX - 1; slot >= 0 && files[slot].used; slot--) ;
+  if (slot >= 0) memset(&files[slot], 0, sizeof files[slot]);
+  return slot;
+}
+
+static void given_number(int number, int slot)
+{
+  int fd = FD_BASE + slot;
+  if (number <= 2) redirected[number] = fd;
+  else if (number == fd) stands[fd] = 0;
+  else {
+    stands[number] = fd + 1;
+    if (!stands[fd]) stands[fd] = -1;    /* (not a number of the program's) */
+  }
+  __mynos_fork_ready();
+}
+
+__attribute__((constructor)) static void take_given(void)
+{
+  const char * v = getenv("MYNOS_FDS");
+  char * list, * p;
+  if (!v || getenv("MYNOS_EXEC")) return;            /* (ld-mynos: the program's) */
+  list = strdup(v);
+  unsetenv("MYNOS_FDS");                /* (not our children's) */
+  for (p = list; p && *p; ) {
+    char * next = strchr(p, ','), * name, * end;
+    int number, fd, flags, sv, slot, tries;
+    if (next) *next++ = 0;
+    number = strtol(p, &end, 10);
+    p = next;
+    if (*end != '=' || number < 0 || number >= FDS) continue;
+    name = end + 1;
+    if (*name == '@') {
+      if (name[1] == '-') { stands[number] = -1; continue; }
+      fd = strtol(name + 1, &end, 10);
+      if (*end != '.') {
+        if (fd >= 0 && fd < FDS) stands[number] = fd == number ? 0 : fd + 1;
+        continue;
+      }
+      flags = strtol(end + 1, &end, 10);
+      if ((slot = given_slot(number)) < 0) break;
+      files[slot].dev = fd;
+      files[slot].oflags = flags;
+      files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+      files[slot].given = files[slot].apart = -1;
+      files[slot].used = 1;
+      given_number(number, slot);
+      continue;
+    }
+    if ((end = strchr(name, ':')) == NULL) continue;
+    *end = 0;
+    fd = strtol(end + 1, &end, 10);
+    if (*end != ':' || (sv = service_named(name)) < 0) continue;
+    flags = strtol(end + 1, &end, 10);
+    if ((slot = given_slot(number)) < 0) break;
+    files[slot].service = sv;
+    files[slot].fd = fd;
+    files[slot].oflags = flags & ~O_NONBLOCK;
+    files[slot].nonblock = (flags & O_NONBLOCK) != 0;
+    files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+    files[slot].pipe = *end == 'p';
+    files[slot].shared = !files[slot].pipe;
+    files[slot].given = files[slot].apart = -1;
+    {
+      struct stat st;
+      char it[24];
+      snprintf(it, sizeof it, "\001%d", fd);          /* (its name is not told) */
+      file_number(&st, sv, it);
+      files[slot].dev_no = st.st_dev;
+      files[slot].ino = st.st_ino;
+    }
+    /* ours as soon as our parent knows our pid: 2 s at most */
+    for (tries = 0; tries < 2000; tries++) {
+      wire_writer w;
+      fs_start(&w, FS_READY);
+      wire_put_int(&w, fd);
+      if (fs_simple(sv, &w, 1) >= 0 || errno != EACCES) break;
+      mynos_sleep(1000);
+    }
+    files[slot].used = 1;
+    if (files[slot].pipe) exit_hook = close_pipes;
+    given_number(number, slot);
+  }
+  free(list);
+}
+
+/* ---- the program becomes another (execve, exec.c) ----
+   Every service knows a descriptor's owner by its pid, which stays: what
+   the new program is to have is named to it, nothing is asked of it. A
+   position kept here is told to the service first. A file with more
+   numbers than one gets a descriptor for each (share), so that closing one
+   leaves the others, whoever the new program is. */
+
+static void std_path(struct mynos_exec * x, int n, const char * path)
+{
+  static const char * const vars[3] = { "MYNOS_STDIN=", "MYNOS_STDOUT=>>", "MYNOS_STDERR=>>" };
+  if ((x->std[n] = malloc(strlen(vars[n]) + strlen(path) + 1)))
+    strcat(strcpy(x->std[n], vars[n]), path);
+}
+
+int __mynos_exec_fds(struct mynos_exec * x)
+{
+  static const char var[] = "MYNOS_FDS=";
+  unsigned char keep[FDS] = { 0 }, seen[FD_MAX] = { 0 };
+  char * p;
+  int n, i;
+  memset(x, 0, sizeof *x);
+  redir_init();
+  if ((x->fds = malloc(sizeof var + FDS * 80)) == NULL ||
+      (x->more = malloc(FDS * sizeof *x->more)) == NULL) { errno = ENOMEM; return -1; }
+  p = strcpy(x->fds, var) + strlen(var);
+#define LIVE(n) (stands[n] >= 0 && !__mynos_cloexec[n])
+  /* the sockets some number keeps; theirs are told first (the pipes an
+     AF_UNIX one is made of go or stay with it) */
+  for (n = 0; n < FDS; n++) if (LIVE(n)) keep[__mynos_dup_of(n)] = 1;
+  if (__mynos_sock_ops && __mynos_sock_ops->exec(keep + SOCK_FD_BASE, &x->socks) < 0) return -1;
+  for (n = 0; n < FDS; n++) {
+    int of, slot;
+    if (!LIVE(n)) {
+      if (n <= 2) std_path(x, n, "/tmp/.null");
+      if (n <= 2 || (SOCKET(n) && keep[n])) p += sprintf(p, "%d=@-,", n);
+      continue;
+    }
+    of = __mynos_dup_of(n);
+    if (SOCKET(of)) {
+      if (of != n) p += sprintf(p, "%d=@%d,", n, of);
+      if (n <= 2) std_path(x, n, "/tmp/.null");       /* (one from before) */
+      continue;
+    }
+    if (__mynos_pts_name(of)) {         /* its console; other numbers: that one */
+      if (n <= 2) x->console = __mynos_pts_name(of);
+      else for (i = 0; i <= 2; i++)
+        if (LIVE(i) && __mynos_dup_of(i) == of) { p += sprintf(p, "%d=@%d,", n, i); break; }
+      continue;
+    }
+    if (EVENT(of)) {                    /* (in this program's memory) */
+      if (n <= 2) { std_path(x, n, "/tmp/.null"); p += sprintf(p, "%d=@-,", n); }
+      continue;
+    }
+    /* (the file a redirected 0, 1 or 2 has: theirs, not the program's) */
+    if (n > 2 && (n == redirected[0] || n == redirected[1] || n == redirected[2])) continue;
+    of = std_of(of);
+    if ((slot = file_slot(of)) < 0) {
+      if (of >= 0 && of <= 2 && of != n) p += sprintf(p, "%d=@%d,", n, of);
+      continue;
+    }
+    if (n <= 2 && files[slot].path) std_path(x, n, files[slot].path);
+    if (files[slot].dev) {
+      if (n > 2 || !files[slot].path) p += sprintf(p, "%d=@%d.%d.d,", n, files[slot].dev, files[slot].oflags);
+      continue;
+    }
+    pthread_mutex_lock(FILE_LOCK(slot));
+    if (files[slot].track) sync_pos(slot);
+    pthread_mutex_unlock(FILE_LOCK(slot));
+    i = files[slot].fd;
+    if (seen[slot]) {
+      int another = fs_share(slot, i, 0);
+      if (another >= 0) {
+        x->more[x->nmore].service = files[slot].service;
+        x->more[x->nmore++].fd = i = another;
+      }
+    }
+    seen[slot] = 1;
+    p += sprintf(p, "%d=%s:%d:%d%s,", n, fservices[files[slot].service].name, i,
+                 files[slot].oflags | (files[slot].nonblock ? O_NONBLOCK : 0), files[slot].pipe ? "p" : "");
+  }
+  if (p[-1] == ',') p[-1] = 0;
+  else { free(x->fds); x->fds = NULL; }
+  return 0;
+}
+
+static void fs_close(int s, int fd)
+{
+  wire_writer w;
+  fs_start(&w, FS_CLOSE);
+  wire_put_int(&w, fd);
+  fs_simple(s, &w, 0);
+}
+
+/* no: the program goes on */
+void __mynos_exec_undo(struct mynos_exec * x)
+{
+  int i;
+  for (i = 0; i < x->nmore; i++) fs_close(x->more[i].service, x->more[i].fd);
+  for (i = 0; i < 3; i++) free(x->std[i]);
+  free(x->fds);
+  free(x->socks);
+  free(x->more);
+}
+
+/* yes, and nothing can go wrong any more: closed, what is not to be the new
+   program's */
+void __mynos_exec_close(void)
+{
+  int n;
+  for (n = 0; n < FDS; n++) {
+    int of;
+    if (!__mynos_cloexec[n] || stands[n] < 0) continue;
+    of = std_of(__mynos_dup_of(n));
+    if (SOCKET(of) || file_slot(of) >= 0) close(n);
+    __mynos_cloexec[n] = 0;
+  }
+  for (n = 0; n < FD_MAX; n++)
+    if (files[n].used && !files[n].dev && files[n].apart >= 0)
+      fs_close(files[n].service, files[n].apart);
+}
+
+const char * __mynos_fd_path(int fd)
+{
+  int slot = file_slot(std_fd(fd));
+  return slot < 0 ? NULL : files[slot].path;
+}
+
+#define CHILDREN 256
+static int * children;                  /* the parent's, before the fork */
+static int nchildren;
+
+/* our children that live, at most CHILDREN: how many */
+static int list_children(int * pids)
+{
+  int max = 1000, me = getpid(), n, i, k = 0;
+  mynos_process_t * ps = malloc(max * sizeof *ps);
+  if (ps == NULL) return 0;
+  n = mynos_processes(ps, max);
+  for (i = 0; i < n && k < CHILDREN; i++) if (ps[i].ppid == me) pids[k++] = ps[i].pid;
+  free(ps);
+  return k;
+}
+
+/* the child just made, or -1: the fork failed, or it has ended already */
+static int new_child(void)
+{
+  int now[CHILDREN], n = list_children(now), i, j;
+  for (i = 0; i < n; i++) {
+    for (j = 0; j < nchildren && children[j] != now[i]; j++) ;
+    if (j == nchildren) return now[i];
+  }
+  return -1;
+}
+
+static void before_fork(void)
+{
+  int i, e = errno;
+  if (children || (children = malloc(CHILDREN * sizeof *children))) nchildren = list_children(children);
+  if (__mynos_sock_ops) __mynos_sock_ops->fork(FORK_BEFORE, 0);
+  for (i = 0; i < FD_MAX; i++) {
+    if (!files[i].used || files[i].dev) continue;
+    pthread_mutex_lock(FILE_LOCK(i));
+    /* the service told where we are, then the position is its own */
+    files[i].given = files[i].track && sync_pos(i) < 0 ? -1
+      : fs_share(i, files[i].fd, 0);
+    if (files[i].given >= 0 && !files[i].pipe) {
+      files[i].shared = 1;
+      files[i].track = 0;
+      files[i].clen = 0;
+    }
+    pthread_mutex_unlock(FILE_LOCK(i));
+  }
+  errno = e;
+}
+
+/* whether the child has taken the descriptor made for it from slot */
+static int taken(int slot)
+{
+  wire_writer w;
+  fs_start(&w, FS_READY);
+  wire_put_int(&w, files[slot].given);
+  return fs_simple(files[slot].service, &w, 1) < 0;      /* (not ours: denied) */
+}
+
+static void parent_forked(void)
+{
+  int i, last = -1, e = errno, pid, tries;
+  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
+  if (last < 0 && !__mynos_sock_ops) return;
+  pid = children ? new_child() : -1;
+  /* the child takes them in order, the files then the sockets: 10 s at
+     most, on a machine that has much else to do */
+  for (tries = 0; pid >= 0 && tries < 10000; tries++) {
+    int info;
+    if ((last < 0 || taken(last)) &&
+        (!__mynos_sock_ops || __mynos_sock_ops->fork(FORK_TAKEN, pid))) break;
+    info = mynos_processInfo(pid);
+    if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { pid = -1; break; }
+    mynos_sleep(1000);
+  }
+  for (i = 0; i < FD_MAX; i++) {
+    if (!files[i].used || files[i].given < 0) continue;
+    if (pid < 0) {                      /* what no child took, closed */
+      wire_writer w;
+      fs_start(&w, FS_CLOSE);
+      wire_put_int(&w, files[i].given);
+      fs_simple(files[i].service, &w, 0);
+    } else files[i].temporary = 0;            /* (the child may map it yet) */
+    files[i].given = -1;
+  }
+  errno = e;
+}
+
+static void child_forked(void)
+{
+  static const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+  int i, e = errno;
+  /* (locks another thread of the parent held: nobody here gives them back) */
+  blocks_lock = dups_lock = mtab_lock = fresh;
+  for (i = 0; i < FD_MAX; i++) rw_lock[i] = fresh;
+  mappings_forked();
+  for (i = 0; i < FD_MAX; i++) {
+    if (!files[i].used || files[i].dev) continue;
+    files[i].temporary = 0;                   /* (two have it: tmpfs takes its name away) */
+    files[i].apart = -1;                      /* the parent's */
+    if (files[i].given >= 0) {
+      if (fs_take(i, files[i].given) >= 0) files[i].fd = files[i].given;
+      files[i].given = -1;
+    } else if (files[i].path) {
+      char name[FS_NAMEMAX];
+      wire_writer w;
+      long long fd;
+      int s, ro;
+      if ((s = resolve_ro(files[i].path, name, &ro)) < 0) continue;
+      fs_start(&w, FS_OPEN);
+      wire_put_cstring(&w, name);
+      wire_put_int(&w, ((files[i].oflags & O_ACCMODE) != O_RDONLY ? FS_O_WRITE : 0) |
+                       (files[i].oflags & O_APPEND ? FS_O_APPEND : 0));
+      if ((fd = fs_simple(s, &w, 1)) < 0) continue;
+      files[i].service = s;
+      files[i].fd = (int)fd;
+    }
+    if (files[i].track) files[i].spos = -1;   /* told the position before it is used */
+  }
+  if (__mynos_sock_ops) __mynos_sock_ops->fork(FORK_CHILD, 0);
+  errno = e;
+}
+
+void __mynos_fork_ready(void)
+{
+  static int done;
+  if (!__atomic_exchange_n(&done, 1, __ATOMIC_RELAXED))
+    pthread_atfork(before_fork, parent_forked, child_forked);
 }
 
 int close(int fd)
 {
+  if (fd < 0) { errno = EBADF; return -1; }
+  if (fd < FDS) __mynos_cloexec[fd] = 0;
+  if (__mynos_on_close) __mynos_on_close(fd);
+  if ((fd = dup_close(fd)) < 0) return 0;     /* others stand for it */
+  return close_opened(fd);
+}
+
+/* what a number opened, closed: no number stands for it */
+static int close_opened(int fd)
+{
   int slot;
 
-  if (fd < 0) { errno = EBADF; return -1; }
-  if ((fd = dup_close(fd)) < 0) return 0;     /* others stand for it */
-
-  if (fd >= 0 && fd <= 2 && std_fd(fd) != fd) {
+  if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {
     int f = redirected[fd];
     redirected[fd] = -1;
     return close(f);
@@ -1379,6 +2310,20 @@ int close(int fd)
 
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_close, fd, 0, 0));
+  if (files[slot].apart >= 0) {
+    wire_writer w;
+    fs_start(&w, FS_CLOSE);
+    wire_put_int(&w, files[slot].apart);
+    fs_simple(files[slot].service, &w, 0);
+    files[slot].apart = -1;
+  }
+  if (files[slot].dev) {
+    free(files[slot].path);
+    memset(&files[slot], 0, sizeof files[slot]);
+    return 0;
+  }
+  if (files[slot].temporary && files[slot].path) unlink(files[slot].path);
+  files[slot].temporary = 0;
   files[slot].used = 0;
   free(files[slot].path);
   files[slot].path = NULL;
@@ -1400,7 +2345,7 @@ int close(int fd)
 }
 
 /* one Read request: up to FS_IOMAX bytes */
-static ssize_t fs_read(int slot, char * buf, size_t count)
+static ssize_t fs_read_from(int slot, int fd, char * buf, size_t count)
 {
   wire_writer w;
   wire_reader r;
@@ -1409,7 +2354,7 @@ static ssize_t fs_read(int slot, char * buf, size_t count)
   unsigned int n;
 
   fs_start(&w, FS_READ);
-  wire_put_int(&w, files[slot].fd);
+  wire_put_int(&w, fd);
   wire_put_int(&w, count > FS_IOMAX ? FS_IOMAX : count);
   if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
   data = wire_get_string(&r, &n);
@@ -1418,6 +2363,11 @@ static ssize_t fs_read(int slot, char * buf, size_t count)
   memcpy(buf, data, n);
   mynos_freeMsg(&msg);
   return n;
+}
+
+static ssize_t fs_read(int slot, char * buf, size_t count)
+{
+  return fs_read_from(slot, files[slot].fd, buf, count);
 }
 
 /* the service told the position we have, if it has another */
@@ -1520,12 +2470,27 @@ static ssize_t tracked_read(int slot, char * buf, size_t count)
   return done;
 }
 
+static ssize_t read_of(int fd, void * buf, size_t count);
+static ssize_t write_of(int fd, const void * buf, size_t count, int std);
+
 ssize_t read(int fd, void * buf, size_t count)
+{
+  int of = __mynos_dup_of(fd);
+  return went(of, read_of(std_of(of), buf, count), count, POLLIN);
+}
+
+ssize_t write(int fd, const void * buf, size_t count)
+{
+  int of = __mynos_dup_of(fd);
+  return went(of, write_of(std_of(of), buf, count, fd >= 0 && fd <= 2), count, POLLOUT);
+}
+
+/* fd: what a number opened, a redirection's file for 0-2 */
+static ssize_t read_of(int fd, void * buf, size_t count)
 {
   size_t done = 0;
   int slot;
 
-  fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->read(fd, buf, count);
   if (EVENT(fd)) return __mynos_event_ops->read(fd, buf, count);
   if (fd == 0 && service_port(console_name(), &console_cache) >= 0)
@@ -1533,6 +2498,8 @@ ssize_t read(int fd, void * buf, size_t count)
   slot = file_slot(fd);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_read, fd, (long)buf, count));
+  if ((files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EBADF; return -1; }
+  if (files[slot].dev) return device_read(slot, buf, count);
 
   if (files[slot].track && files[slot].ro) {
     ssize_t r;
@@ -1548,7 +2515,10 @@ ssize_t read(int fd, void * buf, size_t count)
     pthread_mutex_unlock(&rw_lock[slot]);
     return r;
   }
-  if (files[slot].pipe) return count ? fs_read(slot, buf, count) : 0;   /* what there is */
+  if (files[slot].pipe) {                               /* what there is */
+    if (count && files[slot].nonblock && !pipe_ready(slot)) { errno = EAGAIN; return -1; }
+    return count ? fs_read(slot, buf, count) : 0;
+  }
   /* like a Linux regular file: all that was asked, unless the file ends */
   while (done < count) {
     ssize_t n = fs_read(slot, (char *)buf + done, count - done);
@@ -1560,13 +2530,36 @@ ssize_t read(int fd, void * buf, size_t count)
 }
 
 /* one Write request: the data in the request */
-static ssize_t fs_write(int slot, const char * buf, size_t count)
+static ssize_t fs_write_to(int slot, int fd, const char * buf, size_t count)
 {
   wire_writer w;
   fs_start(&w, FS_WRITE);
-  wire_put_int(&w, files[slot].fd);
+  wire_put_int(&w, fd);
   wire_put_string(&w, buf, count > FS_IOMAX ? FS_IOMAX : count);
   return fs_simple(files[slot].service, &w, 1);
+}
+
+static ssize_t fs_write(int slot, const char * buf, size_t count)
+{
+  return fs_write_to(slot, files[slot].fd, buf, count);
+}
+
+static long long fs_seek(int slot, int fd, long long off, int whence)
+{
+  wire_writer w;
+  fs_start(&w, FS_SEEK);
+  wire_put_int(&w, fd);
+  wire_put_int(&w, off);
+  wire_put_int(&w, whence);
+  return fs_simple(files[slot].service, &w, 1);
+}
+
+/* a shared file's descriptor with a position of its own (the file's lock
+   held) */
+static int apart(int slot)
+{
+  if (files[slot].apart < 0) files[slot].apart = fs_share(slot, files[slot].fd, 1);
+  return files[slot].apart;
 }
 
 /* count bytes at the file's position; std: it stands for fd 0-2 */
@@ -1578,7 +2571,9 @@ static ssize_t file_write(int slot, const char * buf, size_t count, int std)
     if (sync_pos(slot) < 0) return -1;
   }
   while (done < count) {
-    ssize_t n = fs_write(slot, buf + done, count - done);
+    ssize_t n;
+    if (files[slot].pipe && files[slot].nonblock && !pipe_ready(slot)) { errno = EAGAIN; break; }
+    n = fs_write(slot, buf + done, count - done);
     /* its output goes to a pipe nobody reads (yes | head -1): the program
        ends, as SIGPIPE ends it elsewhere */
     if (n < 0 && errno == EPIPE && std) _exit(128 + 13);
@@ -1591,11 +2586,10 @@ static ssize_t file_write(int slot, const char * buf, size_t count, int std)
   return done;
 }
 
-ssize_t write(int fd, const void * buf, size_t count)
+static ssize_t write_of(int fd, const void * buf, size_t count, int std)
 {
-  int slot, std = fd >= 0 && fd <= 2;
+  int slot;
 
-  fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->write(fd, buf, count);
   if (EVENT(fd)) return __mynos_event_ops->write(fd, buf, count);
   slot = file_slot(fd);
@@ -1610,8 +2604,12 @@ ssize_t write(int fd, const void * buf, size_t count)
     ssize_t n = console_write(svcout_cache.port, buf, count);
     if (n >= 0) return n;
   }
-  if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
+  /* (3 to 19 are nobody's: the kernel would put it on the screen) */
+  if (CLOSED(fd, slot) || (slot < 0 && fd > 2)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
+  if (files[slot].ro) { errno = EBADF; return -1; }
+  if (files[slot].dev == DEV_FULL && count) { errno = ENOSPC; return -1; }
+  if (files[slot].dev) return count;
   if (files[slot].track) {
     ssize_t r;
     pthread_mutex_lock(FILE_LOCK(slot));
@@ -1625,6 +2623,22 @@ ssize_t write(int fd, const void * buf, size_t count)
 /* ---- at a place of the file, its position unmoved: threads may read and
    write one file at once ---- */
 
+static ssize_t shared_at(int slot, char * buf, size_t count, off_t off, int writing)
+{
+  size_t done = 0;
+  int fd, bad;
+  pthread_mutex_lock(&rw_lock[slot]);
+  bad = (fd = apart(slot)) < 0 || fs_seek(slot, fd, off, SEEK_SET) < 0;
+  while (!bad && done < count) {
+    ssize_t n = writing ? fs_write_to(slot, fd, buf + done, count - done)
+                        : fs_read_from(slot, fd, buf + done, count - done);
+    if (n <= 0) { bad = n < 0; break; }
+    done += n;
+  }
+  pthread_mutex_unlock(&rw_lock[slot]);
+  return bad && !done ? -1 : (ssize_t)done;
+}
+
 /* one buffer at off: count, less at the file's end, or -1 */
 static ssize_t file_at(int fd, char * buf, size_t count, off_t off, int writing)
 {
@@ -1634,7 +2648,10 @@ static ssize_t file_at(int fd, char * buf, size_t count, off_t off, int writing)
   if (slot < 0) { errno = SOCKET(fd) || EVENT(fd) || (fd >= 0 && fd <= 2) ? ESPIPE : EBADF; return -1; }
   if (off < 0) { errno = EINVAL; return -1; }
   if (files[slot].pipe) { errno = ESPIPE; return -1; }
+  if (files[slot].dev) return writing ? write(fd, buf, count) : device_read(slot, buf, count);
   if (writing ? files[slot].ro : (files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EBADF; return -1; }
+  if (files[slot].shared && !(files[slot].oflags & O_APPEND))
+    return shared_at(slot, buf, count, off, writing);
   if (!files[slot].track) {               /* appending: its position is the service's */
     if (writing) return file_write(slot, buf, count, 0);      /* (at the end, as Linux) */
     errno = EINVAL;
@@ -1732,7 +2749,7 @@ int fsync(int fd)
   mynos_msg_t * msg;
   int slot = file_slot(fd = std_fd(fd));
   if (slot < 0) { errno = fd >= 0 && fd <= 2 ? EINVAL : EBADF; return -1; }
-  if (files[slot].ro || files[slot].pipe) return 0;
+  if (files[slot].ro || files[slot].pipe || files[slot].dev) return 0;
   fs_start(&w, FS_LIST);
   wire_put_cstring(&w, "");
   if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
@@ -1748,29 +2765,39 @@ int fdatasync(int fd)
 /* a file's size, its position here unmoved (another thread may read it) */
 static long long file_size(int slot)
 {
-  wire_writer w;
   long long end;
+  int fd;
   pthread_mutex_lock(FILE_LOCK(slot));
-  fs_start(&w, FS_SEEK);
-  wire_put_int(&w, files[slot].fd);
-  wire_put_int(&w, 0);
-  wire_put_int(&w, SEEK_END);
-  if ((end = fs_simple(files[slot].service, &w, 1)) >= 0) files[slot].spos = end;
+  fd = files[slot].shared ? apart(slot) : files[slot].fd;
+  end = fd < 0 ? -1 : fs_seek(slot, fd, 0, SEEK_END);
+  if (end >= 0 && files[slot].track) files[slot].spos = end;
   pthread_mutex_unlock(FILE_LOCK(slot));
   return end;
 }
 
 /* ftruncate: a file made longer (its last byte written: the service fills
-   what is before it with zeros). fs/1 cannot make one shorter: EINVAL */
+   what is before it with zeros) or cut (fs/1's truncate) */
 int ftruncate(int fd, off_t size)
 {
-  int slot = file_slot(fd = std_fd(fd));
+  int slot = file_slot(std_fd(fd));
   long long end;
   if (slot < 0) { errno = EBADF; return -1; }
-  if (size < 0 || files[slot].ro || !files[slot].track) { errno = EINVAL; return -1; }
+  if (size < 0 || files[slot].ro || files[slot].pipe ||
+      (!files[slot].track && !files[slot].shared)) { errno = EINVAL; return -1; }
   if ((end = file_size(slot)) < 0) return -1;
   if (end == size) return 0;
-  if (end > size) { errno = EINVAL; return -1; }
+  if (end > size) {
+    wire_writer w;
+    long long r;
+    pthread_mutex_lock(FILE_LOCK(slot));
+    files[slot].clen = 0;                 /* the cached block forgotten */
+    fs_start(&w, FS_TRUNCATE);
+    wire_put_int(&w, files[slot].fd);
+    wire_put_int(&w, size);
+    r = fs_simple(files[slot].service, &w, 0);
+    pthread_mutex_unlock(FILE_LOCK(slot));
+    return r < 0 ? -1 : 0;
+  }
   return pwrite(fd, "", 1, size - 1) == 1 ? 0 : -1;
 }
 
@@ -1786,6 +2813,7 @@ off_t lseek(int fd, off_t offset, int whence)
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
   if (slot < 0) return result(sys3(NR_lseek, fd, (long)offset, whence));
   if (files[slot].pipe) { errno = ESPIPE; return -1; }
+  if (files[slot].dev) return 0;
   if (files[slot].track && (whence == SEEK_SET || whence == SEEK_CUR)) {
     long long p;
     pthread_mutex_lock(FILE_LOCK(slot));
@@ -1875,6 +2903,16 @@ struct kstat64 {
   unsigned long long st_ino;
 } __attribute__((packed));
 
+static int device_stat(int dev, struct stat * st)
+{
+  memset(st, 0, sizeof *st);
+  st->st_mode = S_IFCHR | 0666;
+  st->st_nlink = 1;
+  st->st_blksize = 4096;
+  st->st_rdev = 0x0100 | (dev == DEV_NULL ? 3 : dev == DEV_ZERO ? 5 : dev == DEV_FULL ? 7 : 9);
+  return 0;
+}
+
 int fstat(int fd, struct stat * st)
 {
   int slot;
@@ -1882,7 +2920,7 @@ int fstat(int fd, struct stat * st)
   if (SOCKET(fd)) return __mynos_sock_ops->fstat(fd, st);
   slot = file_slot(fd);
   memset(st, 0, sizeof(*st));
-  if (slot < 0 && fd >= 0 && fd <= 2) {
+  if ((slot < 0 && fd >= 0 && fd <= 2) || __mynos_pts_name(fd)) {
     /* the console: a terminal, a character device (the kernel's fstat64
        knows only its bytecode file's descriptor) */
     st->st_mode = S_IFCHR | 0620;
@@ -1908,13 +2946,14 @@ int fstat(int fd, struct stat * st)
     return 0;
   } else {
     off_t cur, size;
+    if (files[slot].dev) return device_stat(files[slot].dev, st);
     if (files[slot].pipe) {
       st->st_mode = S_IFIFO | 0600;
       st->st_nlink = 1;
       st->st_blksize = 4096;
       return 0;
     }
-    if (files[slot].track) {
+    if (files[slot].track || files[slot].shared) {
       if ((size = file_size(slot)) < 0) return -1;
     } else {
       cur = lseek(fd, 0, SEEK_CUR);
@@ -1923,6 +2962,8 @@ int fstat(int fd, struct stat * st)
       lseek(fd, cur, SEEK_SET);
     }
     st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
+    st->st_dev = files[slot].dev_no;
+    st->st_ino = files[slot].ino;
     st->st_nlink = 1;
     st->st_size = size;
     st->st_blksize = 4096;
@@ -1938,20 +2979,70 @@ static void dir_stat(struct stat * st, int writable)
   st->st_nlink = 2;
 }
 
+/* the file system of a path, or of an open file (fd), its size and free
+   space: 0 or -1 */
+int __mynos_space(const char * path, int fd, long long kb[2], int * ro)
+{
+  char name[FS_NAMEMAX];
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int s, slot;
+  if (path) { if ((s = resolve_ro(path, name, ro)) < 0) return -1; }
+  else {
+    if ((slot = file_slot(std_fd(fd))) < 0 || files[slot].dev) { errno = EBADF; return -1; }
+    s = files[slot].service;
+    *ro = files[slot].mro;
+  }
+  fs_start(&w, FS_SPACE);
+  if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  kb[0] = wire_get_int(&r);
+  kb[1] = wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  return 0;
+}
+
+/* which file an open one is (fs/1's identity), for who keeps its contents:
+   its service's name, the file, its version; -1 if the service does not say */
+int __mynos_identity(int fd, char * service, int size, long long id[2])
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int slot = file_slot(std_fd(fd));
+  if (slot < 0 || files[slot].dev || files[slot].pipe) { errno = EINVAL; return -1; }
+  fs_start(&w, FS_IDENTITY);
+  wire_put_int(&w, files[slot].fd);
+  if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
+  id[0] = wire_get_int(&r);
+  id[1] = wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  snprintf(service, size, "%s", fservices[files[slot].service].name);
+  return 0;
+}
+
 int stat(const char * path, struct stat * st)
 {
+  {
+    int n, dev = device(path, &n);
+    if (dev) return dev == DEV_NUMBER ? fstat(n, st) : device_stat(dev, st);
+  }
   char name[FS_NAMEMAX], clean[CWD_MAX];
   int fd, ret, s, ro;
 
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (!name[0] && service(s) >= 0) {   /* a service's root */
     dir_stat(st, !ro);
+    file_number(st, s, name);
     return 0;
   }
   fd = open(path, O_RDONLY);
   if (fd < 0) {
     if (errno == EISDIR) {             /* a directory inside a service */
       dir_stat(st, !ro);
+      file_number(st, s, name);
       return 0;
     }
     /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
@@ -2163,11 +3254,51 @@ int closedir(DIR * d)
 
 extern void * __mmap(void *, size_t, int, int, int, off_t);
 extern int __munmap(void *, size_t);
+extern int __mprotect(void *, size_t, int);
 
 #define PAGER_PROTOCOL "pager/1"
-#define PAGER_MAPS 64
+#define PAGER_MAPS 256
 static struct svc pager_cache = { -2, 0 };
-static struct { char * at; size_t len; long page; } pmaps[PAGER_MAPS];
+static struct {
+  char * at;
+  size_t len;
+  long page;
+  int serial;                   /* the open file it is of, if private (else 0) */
+  long long off;
+  const char * from, * to;      /* its part that may not be the file's any more:
+                                   written, or something else mapped there */
+} pmaps[PAGER_MAPS];
+
+#define PAGES_UP(n) (((n) + 4095) & ~(size_t)4095)
+
+/* of the mappings that have some of it: not the file's any more, there */
+void __mynos_mapping_changed(const void * addr, size_t len)
+{
+  const char * from = addr, * to = from + PAGES_UP(len);
+  int i;
+  for (i = 0; i < PAGER_MAPS; i++) {
+    if (pmaps[i].at == NULL || to <= pmaps[i].at || from >= pmaps[i].at + PAGES_UP(pmaps[i].len)) continue;
+    if (pmaps[i].from == NULL || from < pmaps[i].from) pmaps[i].from = from;
+    if (pmaps[i].to == NULL || to > pmaps[i].to) pmaps[i].to = to;
+  }
+}
+
+/* whether [addr, addr + len) is the file's from off on already: a piece of a
+   private mapping of the same open file, as it was mapped. (A loader maps a
+   library whole, then each segment over it: a protection to change, not a
+   request to pagerd for each) */
+static int mapped_already(const char * addr, size_t len, int serial, long long off)
+{
+  int i;
+  for (i = 0; i < PAGER_MAPS; i++) {
+    const char * at = pmaps[i].at;
+    if (at == NULL || pmaps[i].serial != serial || addr < at ||
+        addr + PAGES_UP(len) > at + PAGES_UP(pmaps[i].len)) continue;
+    if (pmaps[i].off + (addr - at) == off &&
+        (pmaps[i].from == NULL || addr >= pmaps[i].to || addr + PAGES_UP(len) <= pmaps[i].from)) return 1;
+  }
+  return 0;
+}
 
 /* a pager/1 request: on Ok, r reads its value (the caller frees *msg) */
 static int pager_request(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
@@ -2205,48 +3336,172 @@ static int pager_map_of(const void * a)
   return -1;
 }
 
-void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
+/* MAP_SHARED | MAP_ANONYMOUS: memory a fork leaves to both, pagerd's */
+static void * shared_memory(size_t len)
 {
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  int slot, i, mode;
-  long page, length;
-  if ((flags & MAP_ANONYMOUS) || fd < 0) return __mmap(addr, len, prot, flags, fd, off);
-  if (fd < FD_BASE || fd >= FD_BASE + FD_MAX || !files[fd - FD_BASE].used) { errno = EBADF; return MAP_FAILED; }
-  slot = fd - FD_BASE;
-  if (files[slot].path == NULL || len == 0 || (off & 4095)) { errno = EINVAL; return MAP_FAILED; }
+  int i;
+  long page;
   for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
   if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
-  mode = !(prot & PROT_WRITE) ? 0 : (flags & MAP_SHARED) ? 1 : 2;
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
-  wire_put_int(&w, 0);                               /* map */
-  wire_put_cstring(&w, files[slot].path);
-  wire_put_int(&w, off);
-  wire_put_int(&w, len);
-  wire_put_int(&w, mode);
+  wire_put_int(&w, 6);                               /* shared_memory */
+  wire_put_int(&w, (len + 4095) / 4096);
   if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
   page = wire_get_int(&r);
-  length = wire_get_int(&r);
   mynos_freeMsg(&msg);
   if (r.error) { errno = EIO; return MAP_FAILED; }
-  (void)length;          /* the file may be shorter: the pages past it fault */
   pmaps[i].at = (char *)((unsigned long)page << 12);
   pmaps[i].len = len;
   pmaps[i].page = page;
+  __mynos_fork_ready();
   return pmaps[i].at;
+}
+
+/* a fork's child: pagerd told that its parent's mappings are its too (what
+   is there already it has from the fork; the rest is asked for) */
+static void mappings_forked(void)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int i;
+  for (i = 0; i < PAGER_MAPS && pmaps[i].at == NULL; i++) ;
+  if (i == PAGER_MAPS) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 7);                               /* forked */
+  if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
+}
+
+/* memory with a descriptor, without a name for others: a file of tmpfs,
+   which takes it away by its name (.memfd-...) with its last descriptor,
+   pagerd's too while it is mapped, however its programs ended. While it is
+   this program's alone the name goes at its close or at our end already (a
+   tmpfs from before 2026-12-23 does not take it away) */
+int memfd_create(const char * name, unsigned flags)
+{
+  static unsigned int made;
+  char path[80];
+  int fd;
+  (void)name;
+  if (flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING)) { errno = EINVAL; return -1; }
+  snprintf(path, sizeof path, "/tmp/.memfd-%d-%u", (int)getpid(),
+           __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
+  if ((fd = open(path, O_RDWR | O_CREAT | O_EXCL | (flags & MFD_CLOEXEC ? O_CLOEXEC : 0), 0600)) >= 0) {
+    files[fd - FD_BASE].temporary = 1;
+    exit_hook = close_pipes;
+  }
+  return fd;
+}
+
+/* POSIX's shared memory: a file of tmpfs, /tmp/.shm-NAME. (musl's name for
+   the function that says which, its sem_open's too: buf has NAME_MAX + 10
+   bytes, and the file's name no more than NAME_MAX) */
+char * __shm_mapname(const char * name, char * buf)
+{
+  size_t n;
+  while (*name == '/') name++;
+  n = strlen(name);
+  if (n == 0 || strchr(name, '/')) { errno = EINVAL; return NULL; }
+  if (n > 255 - 5) { errno = ENAMETOOLONG; return NULL; }
+  memcpy(buf, "/tmp/.shm-", 10);
+  memcpy(buf + 10, name, n + 1);
+  return buf;
+}
+
+int shm_open(const char * name, int flags, mode_t mode)
+{
+  char path[265];
+  return __shm_mapname(name, path) ? open(path, flags, mode) : -1;
+}
+
+int shm_unlink(const char * name)
+{
+  char path[265];
+  return __shm_mapname(name, path) ? unlink(path) : -1;
+}
+
+/* a file's pages through pagerd (map_at): len bytes, past the file's end too
+   (touched there, the program ends, as Linux's SIGBUS). MAP_FIXED: what was
+   there goes first, a piece of another mapping as well. Shared and read
+   only, it stays so (mprotect); private, it may be made writable, as Linux's:
+   asked as such, its protection given after */
+void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+  const int fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE);
+  const int shared = (flags & MAP_TYPE) != MAP_PRIVATE;
+  static int serials;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int slot, i;
+  long page;
+  if ((flags & MAP_ANONYMOUS) && (flags & MAP_TYPE) == MAP_SHARED && len && !fixed) {
+    void * p = shared_memory(len);
+    /* (no pagerd: a process's alone, as it was) */
+    if (p != MAP_FAILED) return p;
+  }
+  if ((flags & MAP_ANONYMOUS) || fd < 0) {
+    if (flags & MAP_FIXED) __mynos_mapping_changed(addr, len);
+    return __mmap(addr, len, prot, flags, fd, off);
+  }
+  if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
+  if (files[slot].dev == DEV_ZERO) return mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
+  if (files[slot].dev) { errno = ENODEV; return MAP_FAILED; }
+  if (files[slot].path == NULL || len == 0 || (off & 4095) ||
+      (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
+  if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
+  if ((flags & MAP_FIXED) && !shared && mapped_already(addr, len, files[slot].serial, off))
+    return mprotect(addr, len, prot) < 0 ? MAP_FAILED : addr;
+  for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
+  if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
+  if (flags & MAP_FIXED) {
+    __mynos_mapping_changed(addr, len);
+    if (__munmap(addr, len) < 0) return MAP_FAILED;
+  }
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 8);                               /* map_at */
+  wire_put_cstring(&w, files[slot].path);
+  wire_put_int(&w, off);
+  wire_put_int(&w, len);
+  wire_put_int(&w, !shared ? 2 : (prot & PROT_WRITE) ? 1 : 0);
+  wire_put_bool(&w, (prot & PROT_EXEC) != 0);
+  wire_put_int(&w, fixed ? (long)((uintptr_t)addr >> 12) : 0);
+  if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
+  page = wire_get_int(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return MAP_FAILED; }
+  addr = (void *)((unsigned long)page << 12);
+  memset(&pmaps[i], 0, sizeof pmaps[i]);
+  pmaps[i].len = len;
+  pmaps[i].page = page;
+  pmaps[i].serial = shared ? 0 : files[slot].serial;
+  pmaps[i].off = off;
+  pmaps[i].at = addr;
+  __mynos_fork_ready();
+  if (!shared && (prot & PROT_WRITE)) __mynos_mapping_changed(addr, len);
+  else if (!shared && __mprotect(addr, len, prot) < 0) { munmap(addr, len); return MAP_FAILED; }
+  return addr;
 }
 
 int munmap(void * addr, size_t len)
 {
-  int i = pager_map_of(addr);
-  if (i >= 0) {
-    pager_page_call(1, pmaps[i].page);               /* unmap: written back first */
-    addr = pmaps[i].at;
-    len = pmaps[i].len;
-    pmaps[i].at = NULL;
-  }
+  const char * from = addr, * to = from + PAGES_UP(len);
+  int i;
+  /* the mappings all inside go, for pagerd too (a shared one's changes
+     written first); of one that is there in part, that part only, and pagerd
+     keeps the rest until the program ends */
+  for (i = 0; i < PAGER_MAPS; i++)
+    if (pmaps[i].at != NULL && pmaps[i].at >= from && pmaps[i].at + pmaps[i].len <= to) {
+      pager_page_call(1, pmaps[i].page);
+      pmaps[i].at = NULL;
+    }
+  __mynos_mapping_changed(addr, len);
   return __munmap(addr, len);
 }
 

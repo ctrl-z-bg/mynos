@@ -47,19 +47,31 @@ The OCaml runtime gets the same functions, so the standard library's
 |---|---|---|
 | The C library | strings, `malloc` (on `mmap`), `printf`, maths, `time`, `getenv` | musl, unchanged |
 | stdio | `fopen`, `fprintf`, `fgets`, `fseek`, `fclose`, `stdin`, `stdout` | musl, with its five I/O functions and `fopen` taken from `libmynos` (`mynos-lib/src/stdio.c`) |
-| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`) | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
+| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`); `ftruncate`, `remove`, `tmpfile` | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
+| Descriptors | `dup`, `dup2`, `dup3`, `pipe`, `pipe2`, `eventfd`, `poll`, `select`; locks: `fcntl` (`F_SETLK`, `F_OFD_SETLK`), `flock` | `libmynos`; pipes are tmpfs's, locks the file's service's (E.7) |
+| Signals | `sigaction`, `signal`, `sigprocmask`, `kill`, `raise`, `sigwait`, `signalfd`, `pause`, `alarm`, `setitimer`, `timer_create` | `libmynos` (`signals.c`; D.8) |
+| Waiting | `epoll` (over `poll`: no faster), `timerfd` | `libmynos` (`event.c`) |
+| Local sockets | `socketpair`, `AF_UNIX` (`SOCK_STREAM`, `SOCK_SEQPACKET`), `mkfifo` | `libmynos` (`socket.c`), over tmpfs's pipes |
+| Contexts | `getcontext`, `setcontext`, `makecontext`, `swapcontext` | `libmynos` (`ucontext.c`) |
 | The terminal | `tcgetattr`, `tcsetattr`, the window size (`ioctl`) | `libmynos`'s `ioctl`, over the console service |
 | The network | BSD sockets: `socket`, `connect`, `bind`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `getaddrinfo` (IPv4, TCP and UDP) | `libmynos` (`socket.c`), over the network service (below) |
 | Threads | `pthread_create`, mutexes, condition variables | musl, on the kernel's `clone` and `futex` (chapter 15) |
-| Processes | `mynos_spawn`, `waitpid`, `mynos_kill`, `fork`, `getpid` | `mynos.h` and the kernel (chapter 15) |
+| Processes | `mynos_spawn`, `posix_spawn`, `popen`, `system`, `waitpid`, `mynos_kill`, `fork`, `getpid` | `mynos.h`, `libmynos` (`posix_spawn.c`) and the kernel (chapter 15) |
 | IPC | ports, channels, messages, the registry, semaphores | `mynos.h`, `mynos_registry.h` (chapter 16) |
 | Typed IPC | the wire format: writer, reader, replies | `mynos_wire.h` |
 | Time | `mynos_sleep`, `nanosleep`, `clock_gettime`: 1 ms ticks | the kernel |
 | The log | `mynos_log(fmt, ...)`: a line on the log port (COM2) | `libmynos` |
 
-What is not there: `execve` (a program starts another with
-`mynos_spawn`), `pipe`, `dup`, signal handlers (none is ever called),
-and `freopen` and `tmpfile`, which still open with musl's own raw call.
+`execve` and its kin are there (15.1), though `posix_spawn` costs less.
+What is not there: handlers for `SIGSEGV` and the other
+signals of the processor (never called), a directory as a descriptor
+(`openat` and its kin know `AT_FDCWD` and whole paths). MyNOS's files have
+no links, owners, permissions nor dates to set: `chmod`, `chown` and
+`utime` do nothing. `/dev` has `null`, `zero`, `full`, `random`,
+`urandom`, `tty`, `stdin`, `stdout`, `stderr` and `fd/N`, for programs
+that open them: no directory shows them. `tools/posix-gaps.py` lists
+musl's functions whose Linux calls MyNOS does not have
+(`doc/decisions/posix.md`).
 Appendix D.3 lists every Linux call the kernel answers.
 
 **Sockets** are `libmynos`'s too (`mynos-lib/src/socket.c`): each call
@@ -73,8 +85,9 @@ ready), the console (console/1's `Ready`) and files (always ready);
 `O_NONBLOCK` makes a call that would wait fail with `EAGAIN`, but
 `connect` still waits. `shutdown(SHUT_WR)` is a half close: the peer
 gets the end after the data sent, and reads go on until its own end. No
-TLS (`Connect_tls` is not a socket call). After `fork` a child cannot
-use its parent's sockets: they belong to the process that made them.
+TLS (`Connect_tls` is not a socket call). After `fork` the child has its
+parent's sockets too (net/1's `Take`): one is closed when each has closed
+it. A connection still being made stays the parent's.
 
 The headers are in `mynos-lib/include`:
 

@@ -322,9 +322,17 @@ static int next_event(struct event * out)
    root port's change kept for the main loop (port_pending), never lost:
    a drive unplugged while usbd waits on it must still be seen gone */
 static unsigned int port_pending;
+/* a bulk transfer given up, its endpoint being stopped: its event, which
+   comes before the command's, kept (its packet had come after all) */
+static unsigned long stopped_at;                   /* its TRB, 0: none */
+static struct event stopped;
 static void other_event(struct event * e)
 {
-  if (TRB_GET_TYPE(e->control) == T_EV_TRANSFER) handle_transfer(e);
+  if (stopped_at && TRB_GET_TYPE(e->control) == T_EV_TRANSFER && e->param == stopped_at) {
+    stopped = *e;
+    stopped_at = 0;
+  }
+  else if (TRB_GET_TYPE(e->control) == T_EV_TRANSFER) handle_transfer(e);
   else if (TRB_GET_TYPE(e->control) == T_EV_PORT) {
     int p = (int)(e->param >> 24 & 0xFF);
     if (p >= 1 && p <= 31) port_pending |= 1u << p;
@@ -384,8 +392,12 @@ static int wait_endpoint(struct dev * d, int dci, unsigned long at, int * residu
 {
   int ms;
   struct event e;
-  for (ms = 0; ms < limit; ) {
-    if (!next_event(&e)) { mynos_sleep(1000); ms++; continue; }
+  for (ms = 0; ; ) {
+    if (!next_event(&e)) {
+      if (ms++ >= limit) break;                    /* (a last look after the last sleep) */
+      mynos_sleep(1000);
+      continue;
+    }
     if (TRB_GET_TYPE(e.control) == T_EV_TRANSFER && (int)(e.control >> 24) == X(d)->slot &&
         (int)((e.control >> 16) & 0x1F) == dci) {
       if (residue && e.param != at) *residue = e.status & 0xFFFFFF;
@@ -892,10 +904,14 @@ static int bulk(struct dev * d, int addr, const unsigned char * e, int burst,
      frame came, mynos-gx3x.3): the endpoint stopped and its ring's
      dequeue moved past the transfer, the device left as it is (its
      toggle kept: a clear would lose its frames), nothing said; what came
-     as it stopped, returned */
+     as it stopped, returned: all of it (1, 13), or the packets of a
+     longer read (26, Stopped: the residue says how many bytes did not) */
   if (cc < 0 && in && (R32(op, PORTSC(d->port)) & PS_CCS)) {   /* (still connected) */
+    stopped_at = at;
     ep_command(x, T_STOP_EP, dci, 0);
-    cc = wait_endpoint(d, dci, at, &residue, 5);
+    if (!stopped_at) { cc = (int)(stopped.status >> 24); residue = (int)(stopped.status & 0xFFFFFF); }
+    else { stopped_at = 0; cc = wait_endpoint(d, dci, at, &residue, 5); }
+    if (cc != 1 && cc != 13 && cc != 26) residue = len;
     if (cc == 1 || cc == 13) {
       cache_drop(bulk_dma, len);
       memcpy(buf, bulk_dma, len - residue);
@@ -903,6 +919,11 @@ static int bulk(struct dev * d, int addr, const unsigned char * e, int burst,
     }
     command(ring_deq(&x->ring[dci]), 0, TRB_TYPE(T_SET_TR_DEQ) | (unsigned int)dci << 16 |
             (unsigned int)x->slot << 24, NULL);
+    if (residue >= 0 && residue < len) {
+      cache_drop(bulk_dma, len);
+      memcpy(buf, bulk_dma, len - residue);
+      return len - residue;
+    }
     *why = "timed out";
     return -1;
   }

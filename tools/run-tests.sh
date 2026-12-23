@@ -41,6 +41,7 @@ case ${ARCH:-i386} in
 esac
 
 ocamlrun=$(tools/ocamlrun-path.sh)
+tomorrow=$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d')
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
 # Sound Blaster, VGA's text screen), or AArch64's virt (virtio only, one
 # UART, vblkd): the checks of what the other has not are left out
@@ -304,6 +305,50 @@ if [ -f tests/mynos-ocaml/mynos_test.byte ]; then
 fi
 }
 
+sec_posix() {
+# POSIX in libmynos (mynos-otuj.2): init.byte from the RAM disk starts
+# mountd, tmpfs and fatfs, then runs tests/posix/posix on /tmp and on a
+# FAT disk, which fsck.fat must then find consistent
+if [ -f tests/posix/ramdisk.dsk ]; then
+    : > "$tmp/logpx"
+    cp tests/fat/fat16.img tests/posix/run-disk.img
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/posix/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logpx" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aq '^posix: ended with' "$tmp/logpx" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logpx" >> "$part"
+    fsck.fat -n tests/posix/run-disk.img >/dev/null 2>&1 && echo "posix: fsck ok" >> "$part"
+    rm -f tests/posix/run-disk.img
+fi
+}
+
+sec_dyn() {
+# dynamic programs (doc/decisions/loader.md, mynos-otuj.4): init.byte from
+# the RAM disk starts mountd, tmpfs and pagerd, then tests/dyn/dyn
+if [ -f tests/dyn/ramdisk.dsk ]; then
+    : > "$tmp/logdyn"
+    MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/dyn/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logdyn" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aq '^dyn: ended with' "$tmp/logdyn" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logdyn" >> "$part"
+fi
+}
+
 sec_files() {
 # fifth boot: no bytecode module; ocamlrun loads init.byte from the RAM disk
 # and it reads files through the standard library
@@ -333,9 +378,10 @@ sec_ariadne() {
 # RAM disk is the program make -C ariadne test runs on the host. Its own
 # limit, 40 s, waited for until its last line: on x86_64 its checks took
 # 13.9 s on an idle machine (2026-12-10), more under the lanes, past
-# WAIT's 15
+# WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
+# boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=64 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
@@ -375,8 +421,10 @@ sec_spawn() {
 # sixth boot: init.byte starts other programs from the RAM disk (about a
 # hundred and thirty, one after the other; some with thousands of arguments,
 # mynos-h71q), until it says how it went
+# (x86-64: 102 s by itself, 2026-12-22; 120 were not enough beside the
+# other lanes)
 if [ -f tests/spawn/ramdisk.dsk ]; then
-    timeout $((120 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    timeout $((200 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/spawn/ramdisk.dsk \
         -- -display none -serial null -serial "file:$log6" \
@@ -704,6 +752,46 @@ PY
 fi
 }
 
+sec_ohci() {
+# OHCI (mynos-gnfg): EHCI's companion on AMD's chipsets and older PCs (the
+# ASUS X501U's). QEMU's ICH9 EHCI with a pci-ohci as its companion: a USB
+# 1.1 keyboard and mouse on EHCI's ports, handed by EHCI to OHCI, which
+# drives them (a line typed on that keyboard); a USB stick on another OHCI
+# of its own (bulk transfers): mounted at /mnt/usb0, a file read
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
+    : > "$tmp/logohci"
+    cp tests/fat/fat16.img "$tmp/ohcidisk.img"
+    cp tests/fat/fat16.img "$tmp/ohcistick.img"
+    DISK=$tmp/ohcidisk.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logohci" \
+           -monitor "unix:$tmp/mon-ohci,server,nowait" \
+           -device ich9-usb-ehci1,id=ehci \
+           -device pci-ohci,id=ohci,masterbus=ehci.0,firstport=0,num-ports=6 \
+           -device usb-kbd,usb_version=1,bus=ehci.0,port=1 \
+           -device usb-mouse,usb_version=1,bus=ehci.0,port=2 \
+           -device pci-ohci,id=ohci2 \
+           -drive "if=none,id=ostick,file=$tmp/ohcistick.img,format=raw" \
+           -device usb-storage,bus=ohci2.0,port=1,drive=ostick &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'fatfs: fatfs-usb0 mounted' "$tmp/logohci" &&
+                               grep -aq 'mynos:/' "$tmp/logohci"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep 3
+    tools/type-keys.py "$tmp/mon-ohci" 'X=ok; echo ohcikeys-$X\n'; sleep 3
+    tools/type-keys.py "$tmp/mon-ohci" 'cat /mnt/usb0/home/user/hello.txt; echo ohci-stick-read-$?\n'
+    # (typed key by key: on a loaded machine 4 s were not enough)
+    i=0
+    while [ $i -lt 30 ] && ! grep -aq '^ohci-stick-read-' "$tmp/logohci"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ohci" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/logohci" >> "$part"
+fi
+}
+
 sec_usb() {
 # the USB (usbd, mynos-btq.8.2-3; AArch64's virt, as a Pi 4's VL805 is
 # one more xHCI): QEMU's qemu-xhci with a USB keyboard behind a USB hub
@@ -1023,7 +1111,11 @@ if [ -f system/ramdisk.dsk ]; then
     jk 'bg\n'; sleep $((2 * slow)); mark behind
     jk 'fg\n'; sleep $slow; jk '{ctrl-c}'; sleep $slow; jk 'echo st-$?\n'; mark ended
     jk 'ocaml\n'; upto_j 'Enter #help'; sleep $((2 * slow)); jk '{ctrl-z}'; mark top
-    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'; jk '#quit;;\n'; mark quit
+    jk 'fg\n'; sleep $slow; jk '6 * 7;;\n'; upto_j 'int = 42'
+    # Ctrl-C there: the phrase that runs ends, the toplevel stays (SIGINT,
+    # which it handles, mynos-uqn)
+    jk 'while true do () done;;\n'; sleep $((2 * slow)); jk '{ctrl-c}'; upto_j '^Interrupted'
+    jk '7 * 8;;\n'; upto_j 'int = 56'; jk '#quit;;\n'; mark quit
     jk 'echo /tmp/t > /tmp/s\n'; jk 'echo echo script-went-on >> /tmp/s\n'
     jk 'sh /tmp/s\n'; sleep $((3 * slow)); jk '{ctrl-z}'; mark script; sleep 1; mark script2
     jk 'fg\n'; sleep $((2 * slow)); jk '{ctrl-c}'; mark end
@@ -1043,6 +1135,7 @@ assert ticks(between("again", "behind")), "bg"
 assert "\nst-130\n" in between("behind", "ended"), "Ctrl-C's status"
 assert ticks(between("ended", "top")) == [], "Ctrl-C"
 assert "int = 42" in between("top", "quit"), "the toplevel, continued"
+assert "\nInterrupted." in between("top", "quit") and "int = 56" in between("top", "quit"), "Ctrl-C in the toplevel"
 assert ticks(between("quit", "script")) and ticks(between("script", "script2")) == [], "a script stopped"
 assert ticks(between("script2", "end")) and "\nscript-went-on" not in s, "a script ended"
 PY
@@ -1302,7 +1395,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    # (320 MB: with 256 the i386's session came down to 4 MB free, and now
+    # and then the kernel ended the largest program, 2026-12-22)
+    NET=1 DISK=$gdisk MEM=320 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg" \
@@ -1375,6 +1470,10 @@ PY
     tools/type-keys.py "$tmp/mon-g" '/home/user/greeter.byte\n'; sleep 5
     mon "sendkey ctrl-c"; sleep 2
     tools/type-keys.py "$tmp/mon-g" 'echo ctrlc-$? > /tmp/ctrlc.txt\n'; sleep 3
+    # a line begun while a program runs, ended at sh's next prompt (mynos-8nx6)
+    tools/type-keys.py "$tmp/mon-g" 'sleep 4\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-g" 'echo ahead-$X >> /tmp/term.txt'; sleep 5
+    tools/type-keys.py "$tmp/mon-g" '\n'; sleep 1
     # selecting with the mouse (mynos-b3k): a double click on a word of
     # the cleared screen's first row copies it, a right click pastes it
     tools/type-keys.py "$tmp/mon-g" 'clear; echo pick-ok\n'; sleep 3
@@ -1492,9 +1591,11 @@ PY
     # the Agents window (the menu's sixteenth item, mynos-hhmr.13): no
     # agentd in this session, it says so, its measures and buttons drawn
     click 20 10; sleep 1; click 40 369
-    waitpx 20 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57'; sleep 2
+    # (its button too: the lesson's System window, under it, has a title and
+    # a header at the same places, and was taken for it, mynos-otuj.2)
+    waitpx 30 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57 and px(850, 104) == 0x2D6CA2'; sleep 2
     mon "screendump $tmp/gui22.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /home/user/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /home/user\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -1605,7 +1706,9 @@ m8, m10 = marks(g8), marks(g10)
 assert m10 != m8, "a mark clicked: the timeline as it was"
 assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
-assert px(g9, 300, 233) == 0x2D6CA2, "a call selected in the list"
+# (the row's blue, not one pixel of it: a letter may be there, the call's
+# text is indented by its depth)
+assert sum(1 for x in range(90, 990) if px(g9, x, 233) == 0x2D6CA2) > 600, "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
@@ -1626,7 +1729,10 @@ assert count(g12, 0xF1F2F3, 132, 140, 1010, 400) > 300, "a process that ended, a
 assert count(g13, 0xF29B38, 128, 136, 1014, 240, 1) > 100, "a new process, outlined"
 # the close box acts on release, on it
 assert count(g14, 0xFFFFFF, 274, 276, 474, 506) > 4000, "a slip off the close box: still open"
-assert count(g15, 0xFFFFFF, 274, 276, 474, 506) < 1000, "a click on it: closed"
+# (its title bar gone; not its white, which the label of the replayed call
+# may have there)
+assert count(g14, 0x2D6CA2, 270, 246, 470, 263) > 300, "the clock's title bar"
+assert count(g15, 0x2D6CA2, 270, 246, 470, 263) == 0, "a click on it: closed"
 # the top bar's tabs: the agent window's, focused, and its window in front
 assert px(g16, 518, 19) == 0x2D6CA2, "the agent window's tab, focused"
 assert px(g16, 500, 172) == 0x2D6CA2, "the agent window, in front again"
@@ -1769,26 +1875,36 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # profile): its project read and written, /etc/secrets not there; and
     # fs/1 spoken to fatfs directly, past the mount table (fsdirect):
     # fatfs's own check refuses the same (Fsguard); unconfined, allowed
-    ck() { tools/type-keys.py "$tmp/mon-ipc" "$1"; sleep $((2 * slow)); }
-    ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt\n'
+    # (each command waited for, by a line of its own after it, and each
+    # approval typed once approvalsd says that it is asked: with fixed
+    # sleeps a loaded machine lost lines, x86-64's whole suite, 2026-12-22)
+    ipcsays() { i=0; while [ $i -lt $(($1 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqE "$2"; do sleep 1; i=$((i + 1)); done; }
+    ckn=0
+    ck() { ckn=$((ckn + 1)); tools/type-keys.py "$tmp/mon-ipc" "$1; echo ck-$ckn\\n"; ipcsays 30 "(^|[$] )ck-$ckn\$"; }
+    # N YES|NO DONE COMMAND: the command in the background, its request N
+    # answered, then DONE waited for
+    asked() {
+        tools/type-keys.py "$tmp/mon-ipc" "{ $4; } &\\n"
+        ipcsays 30 "approvalsd: $1: .* asks: "
+        tools/type-keys.py "$tmp/mon-ipc" "approve $1 $2\\n"
+        ipcsays 30 "(^|[$] )$3\$"; sleep $((2 * slow))
+    }
+    ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt'
     # a confined read of a secret asks a person (secretsd, mynos-ewyy.7):
     # yes, then no
-    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
-    ck 'approve 1 y\n'; sleep $((2 * slow))
-    ck '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
-    ck 'approve 2 n\n'; sleep $((2 * slow))
+    asked 1 y sec-0 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
+    asked 2 n sec-1 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
     # a folder asked for from the fence, given on a yes (the guide
     # agent-fence.md, step 2)
-    ck '{ ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh; } &\n'
-    ck 'approve 3 y\n'; sleep $((3 * slow))
-    ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w\n'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte\n'
-    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done\n'
+    asked 3 y 'fence-[0-9]+' 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh'
+    ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
@@ -1816,12 +1932,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh; } &\n'
-    sleep $((3 * slow)); tools/type-keys.py "$tmp/mon-ipc" 'approve 4 y\n'
-    i=0
-    while [ $i -lt $((30 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'fencenet-done'; do
-        sleep 1; i=$((i + 1))
-    done
+    asked 4 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -2163,7 +2274,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /home/user/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /etc/ipc/name}\\n"
         upto b 240 "^recording: /home/user/$1\\.trace"
-        tk b "trace measure /home/user/$1.trace\\n"; upto b 60 "^balance: .*|^between the machines: .*"
+        # (its end by a line of its own: an earlier bench's "balance:"
+        # was enough for upto, and the next command was typed into this one)
+        tk b "trace measure /home/user/$1.trace; echo measured-$1\\n"; upto b 60 "^measured-$1\$"
         sleep $((2 * slow))
     }
     bench d delegate; bench c contract; bench n model @/home/user/plan.txt
@@ -2181,14 +2294,14 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     tk b "trace -m a -o /home/user/f.trace agentbench.byte board [read_file] /etc/ipc/name\\n"
     new_task 'agentd: task [0-9]+, for board #'; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/f\.trace'
-    tk b 'trace measure /home/user/f.trace\n'; upto b 60 '^balance: '; sleep $((2 * slow))
+    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; sleep $((2 * slow))
     # and while it runs a part delegated
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
     tk b "trace -m a -o /home/user/g.trace agentbench.byte -m here,a delegate [read_file] /etc/ipc/name\\n"
     new_task 'agentd: task [0-9]+, for b '; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/g\.trace'
-    tk b 'trace measure /home/user/g.trace\n'; upto b 60 '^balance: |^between the machines: '; sleep $((2 * slow))
+    tk b 'trace measure /home/user/g.trace; echo measured-g\n'; upto b 60 '^measured-g$'; sleep $((2 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
     # an export for another machine refused
     tk a '/home/user/whotest.byte serve &\n'; sleep 2
@@ -2385,7 +2498,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio1.ppm"   # SHOTS=DIR keeps them
     click 265 91; sleep 20
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio2.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /home/user/untitled.txt; ls /home/user/studio\n'; sleep 3
     # (one line: keys typed while the index is printed may be lost)
     tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /usr/local/pkg/index.json\n'; sleep 4
@@ -2664,6 +2777,11 @@ s7_shell() {
     tools/type-keys.py "$mon7" 'echo restarted\n'
     sleep 2
     step 7.2-console-keys
+    # a line begun while a program runs, ended at the next prompt: the
+    # shell has it whole (mynos-8nx6)
+    tools/type-keys.py "$mon7" 'sleep 4\n'; sleep 1
+    tools/type-keys.py "$mon7" 'echo typed ahead'; sleep 5
+    tools/type-keys.py "$mon7" '\n'; sleep 1
     # the Italian layout (and AltGr), typed characters as UTF-8
     tools/type-keys.py "$mon7" 'keymap it\n'; sleep 1
     tools/type-keys.py "$mon7" 'echo caff{bracket_left} perch{shift-bracket_left} a{alt_r-semicolon}b{ctrl-alt-semicolon}\n'
@@ -2963,6 +3081,9 @@ s7_misc() {
     # the time from the network (timed): the clock set a day ahead by the
     # host's NTP server, its forged answers not taken; at boot on AArch64 (a
     # Pi has no clock), elsewhere now, as asked
+    # (init starts it late: on AArch64, all the lanes at once, sh was asked
+    # before it was there)
+    waitfor "init: started timed.byte" 60; sleep 1
     shcmd 'date; date sync; date; date status' 30
     # Ctrl-C on a program waiting for a line: the next line is sh's, not
     # swallowed by the program it ended (mynos-5dd)
@@ -3030,9 +3151,9 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_mounts; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -3110,6 +3231,15 @@ if [ -f tests/smp/heap ]; then
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
 fi
 expect "abi: all checks passed"
+if [ -f tests/posix/ramdisk.dsk ]; then
+    expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
+    expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "posix: fsck ok"
+    expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
+fi
+if [ -f tests/dyn/ramdisk.dsk ]; then
+    expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
+fi
 if [ -f tests/mounts/ramdisk.dsk ]; then
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
 fi
@@ -3235,7 +3365,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "wifi-2"                                    # ... its status
     expect "timed: the clock set by 10.0.2.2:47196: it was 8640"   # the network's time...
     expect "by 10.0.2.2:47196, "                       # date status
-    expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "    # ... a day ahead
+    # ... a day ahead (of when the suite began, if midnight came meanwhile)
+    if grep -aqF -- "$tomorrow " "$log"; then echo "ok    $tomorrow"
+    else expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "; fi
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
@@ -3461,6 +3593,7 @@ if [ -f system/ramdisk.dsk ]; then
     fi
     if pkgssh_ok; then                                # pkg over SSH (lane k)
         expect "pkgssh: ok   sshd answers"
+        expect "pkgssh: ok   a line begun while a program runs reaches sh"
         expect "pkgssh: ok   pkg install nettools through ssh: its files written before the restarts"
         expect "pkgssh: ok   sshd answers after it (restarted at the end)"
         expect "pkgssh: ok   nettools whole: installed, its program and sshd's .rc"
@@ -3793,6 +3926,7 @@ PY
     expect "gui: the graphical session ended"
     expect "text-ok"
     expect "term-ok"
+    expect "ahead-ok"           # typed in the Terminal window while a program ran
     expect "sel-pick-ok"                              # a word selected, pasted
     expect "agentwin-ok"        # the agent window: the command allowed by its button ran
     expect "dal-seriale"
@@ -3811,6 +3945,11 @@ PY
         echo "ok    init restarts sh after exit"
     else
         echo "FAIL  init restarts sh after exit"; fail=1
+    fi
+    if grep -aqx -- 'typed ahead' "$log7"; then
+        echo "ok    console: a line begun while a program runs reaches sh"
+    else
+        echo "FAIL  console: a line begun while a program runs reaches sh"; fail=1
     fi
 fi
 if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
@@ -3871,6 +4010,14 @@ if [ -n "$raspi" ]; then
     expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
     else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
+fi
+if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-gnfg)
+    expect "usbd: port 1.1: a full-speed device, handed to the companion"
+    expect "usbd: port 2-1: a keyboard"
+    expect "usbd: port 2-2: a mouse"
+    expect "ohcikeys-ok"
+    expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
+    expect "ohci-stick-read-0"
 fi
 if [ -f tests/emu/emu.img ]; then
     expect "zxspectrum: zx"

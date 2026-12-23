@@ -647,8 +647,8 @@ panel or outline is open, a window has the whole screen, a video plays
 Skylake-class PCs (mynos-7aji), layers and buffers on planes
 (mynos-tpsh), the Pi 3 (mynos-0j5b).
 
-**A Radeon's panel at its own mode (2026-12-22, mynos-6hp8; not yet
-seen on the machine).** The ASUS X501U's UEFI firmware gives 1024x768
+**A Radeon's panel at its own mode (2026-12-22, mynos-6hp8; seen on
+the ASUS from its round 13, the scaler in its automatic mode).** The ASUS X501U's UEFI firmware gives 1024x768
 on its 1366x768 panel: its display controller (AMD's DCE 4.1, Palm)
 drives the panel at the panel's timing and its scaler stretches the
 picture. No mode set is needed for the panel's own mode: at a session's
@@ -677,11 +677,42 @@ register is saved and given back at the session's end. The engine is in
 radeon.c, displayd's back end, for now: displayd's own copy to its own
 screen. When gpud comes (the GPU's engines for programs: mynos-rawl),
 the engines move to the GPU's owner and displayd asks it, with the same
-split decided for Intel (one PCI device, two protocols).
+split decided for Intel (one PCI device, two protocols). Parked: on the
+ASUS (round 15) the engine's first write was never done, and the
+session after it could not set the panel's mode.
+
+## Settings (2026-12-23, the owner's choices)
+
+A Settings window in the MyNOS menu, where what is now typed in a
+terminal or put in `/home/user` by hand is set:
+
+- **The resolution, changed live**: the screen's size changed while the
+  session runs, its windows kept (moved inside the new size, told of it;
+  maximized ones resized). displayd re-makes its screen on each backend
+  (the firmware's framebuffer and a Radeon's panel, a Pi 4's and 5's,
+  Intel's planes and flip buffers, virtio-gpu, the PC's Bochs VGA); a
+  request in `display/1`, hardware-neutral. The sizes offered: `sizes`'
+  list with the screen's own (its EDID's) first. Not a monitor's mode:
+  where the firmware sets the output's (a Pi 4's `config.txt`), that is
+  the next item.
+- **The screen's own mode**: the mode the output is driven at and the
+  screen's own, as `displayinfo` says; where they differ, the button that
+  `displayinfo mode` is (a Pi's `config.txt`, used from the next start).
+- **The screensaver's times**: when the Labyrinth starts and the screen
+  goes dark (`screensaver M N`).
+- **The display backend's switches**: the `/home/user` switch files
+  (`igfxwindows`, `igfxvideo`, `hvs5noscale`, `radeoncursor`...) as
+  toggles, each said what it does, as `displayinfo` lists them.
+- **The others, linked**: Wi-Fi, Services and the sound, their existing
+  windows opened from it.
+
+The owner asked for it on 2026-12-23, after a new monitor on the Pi 400
+kept the old panel's forced mode and saved size: with the screen's own
+mode shown and the size changed live, a new monitor is a click.
 
 ## Not now
 
-- Several screens, other resolutions chosen by the user, other cards
+- Several screens, other cards
   (virtio-gpu, real hardware).
 - Transparency, animations, window decorations drawn by programs.
 - Copy and paste between windows (the host's: `SERIAL=1`, see

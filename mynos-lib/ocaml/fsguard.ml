@@ -60,3 +60,11 @@ let guard (type a) caller ~service (r : a Fs.request) =
   | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name -> check caller ~service name ~write:true
   | Fs.Rename (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
   | _ -> ()
+
+let child_of pid parent =
+  List.exists (fun (p : Mynos.process) -> p.p_pid = pid && p.parent = parent) (Mynos.processes ())
+
+let heir ~caller ~owner pid =
+  let who = if pid = 0 then caller else pid in
+  if (pid <> 0 && owner <> caller) || not (child_of who owner) then Fs.fail Fs.denied;
+  who

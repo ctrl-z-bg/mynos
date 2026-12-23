@@ -117,7 +117,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
                           if readable r then Some (r.name, 0) else None) d.requests
           | None -> [])
        | _ -> Fs.fail Fs.not_dir)
-    | Fs.Write _ | Fs.Remove _ | Fs.Mkdir _ | Fs.Rmdir _ | Fs.Rename _ -> Fs.fail Fs.read_only
+    | Fs.Write _ | Fs.Remove _ | Fs.Mkdir _ | Fs.Rmdir _ | Fs.Rename _ | Fs.Truncate _ ->
+      Fs.fail Fs.read_only
+    | Fs.Ready fd -> ignore (file caller fd); Fs.can_read
+    | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> Fs.fail Fs.invalid
     | Fs.Space -> (0, 0) }
 
 let () =

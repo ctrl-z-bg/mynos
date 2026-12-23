@@ -358,6 +358,20 @@ let () =
                    (match o.own with Some (w, h) -> Printf.sprintf "%dx%d" w h | None -> "?") o.hz)
             (ok o.driven && ok o.own && (o.own = None || o.hz >= 0))
         | exception e -> check ("output: answered: " ^ Printexc.to_string e) false);
+       (* set_size (mynos-scmz.1): the screen 800x600 while the session
+          runs, its window kept, then its size before again; refused, with
+          the reason, where the firmware fixes the size (a Pi 5's) *)
+       (let w0, h0 = Display.screen_size d in
+        match Display.set_size ~display:d 800 600 with
+        | () ->
+          let w1, h1 = Display.screen_size d in
+          let kept = (try Display.how lw <> [] with _ -> false) in
+          let back = (try Display.set_size ~display:d w0 h0; Display.screen_size d = (w0, h0) with _ -> false) in
+          check (Printf.sprintf "set_size: %dx%d to 800x600 (%dx%d), the window kept, back (%b)" w0 h0 w1 h1 back)
+            ((w1, h1) = (800, 600) && kept && back)
+        | exception Ipc.Remote_error (_, m) ->
+          check (Printf.sprintf "set_size: refused where the size is fixed (%s)" m)
+            (Display.screen_size d = (w0, h0) && (String.length m > 0)));
        (match Display.how lw with
         | (h : Display.how) :: ls ->
           check "how: the window first, how it is shown" (h.what = "window" && h.how <> "");

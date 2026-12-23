@@ -93,6 +93,10 @@ void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int w
   return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
 }
 
+long mynos_pagerRegionAt(int pid, unsigned int npages, unsigned int token, unsigned long how) {
+  return __mynos_syscall(37, MYNOS_PAGER_REGION, pid, (long)npages, (long)token, (long)how);
+}
+
 /* (the kernel tells the page's number, 32 bits as the rest: its address
    may be above 4 GB, mynos-ydxe) */
 int mynos_pagerNext(mynos_pager_fault_t * f) {
@@ -173,5 +177,21 @@ int mynos_pagerEvict(int pid, void * addr, void * dst, unsigned int token, int w
 
 int mynos_pagerCopy(int pid, void * addr, void * dst) {
   return __mynos_syscall(37, MYNOS_PAGER_COPY, pid, (long)addr, (long)dst, 0);
+}
+
+int mynos_pagerShare(const mynos_pager_share_t * s) {
+  return __mynos_syscall(37, MYNOS_PAGER_SHARE, (long)s, 0, 0, 0);
+}
+
+int mynos_pagerSeen(int pid, void * addr, void * src) {
+  return __mynos_syscall(37, MYNOS_PAGER_SEEN, pid, (long)addr, (long)src, 0);
+}
+
+int mynos_pagerRevoke(int pid, void * addr, void * src, unsigned int token) {
+  return __mynos_syscall(37, MYNOS_PAGER_REVOKE, pid, (long)addr, (long)src, (long)token);
+}
+
+int mynos_pagerRefs(void * src) {
+  return __mynos_syscall(37, MYNOS_PAGER_REFS, (long)src, 0, 0, 0);
 }
 

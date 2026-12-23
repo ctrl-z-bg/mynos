@@ -12,9 +12,17 @@ type _ request =
   | Rmdir : string -> unit request
   | Rename : string * string -> unit request
   | Space : (int * int) request
+  | Truncate : int * int -> unit request
+  | Ready : int -> int request
+  | Share : int * bool -> int request
+  | Take : int * int -> unit request
+  | Lock : int * int * (float * float) -> (int * int * (float * float)) request
+  | Identity : int -> (int * int) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64
+let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
+let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536
 let io_max = 16384
 
@@ -45,6 +53,13 @@ let open_args = Wire.(pair path (field "flags" int))
 let read_args = Wire.(pair fd (field "max" int))
 let write_args = Wire.(pair fd (field "data" string))
 let seek_args = Wire.(triple fd (field "offset" int) (field "whence" int))
+let truncate_args = Wire.(pair fd (field "size" int))
+let share_args = Wire.(pair fd (field "own" bool))
+let take_args = Wire.(pair fd (field "pid" int))
+let identity = Wire.(pair (field "file" int) (field "version" int))
+let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" float)))
+let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
+let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
 let rename_args = Wire.(pair (field "from" string) (field "to" string))
 let entries = Wire.(list (pair (field "name" string) (field "size" int)))
 
@@ -76,7 +91,24 @@ module Protocol = struct
         Wire.unit;
       request ~safe:true 10 "space"
         "The file system's size and the space free in it, in KB (a read-only one: none free)."
-        Wire.unit Wire.(pair (field "size_kb" int) (field "free_kb" int)) ]
+        Wire.unit Wire.(pair (field "size_kb" int) (field "free_kb" int));
+      request 11 "truncate" "Make an open file this long: cut, or longer with zeros."
+        truncate_args Wire.unit;
+      request ~safe:true 12 "ready"
+        "What would be answered at once: 1 a read, 2 a write; 4: nobody at a \
+         pipe's other end." fd Wire.int;
+      request 13 "share" "Another descriptor of the same open file: its position the \
+                          same (for a child to take), or its own." share_args Wire.int;
+      request 14 "take" "A descriptor of the caller's parent becomes the caller's (pid 0), or \
+                         the caller's its child's." take_args Wire.unit;
+      request 15 "lock" "Put a lock on an open file's bytes (how: 1 shared, 2 exclusive, \
+                         0 remove it; with 4 only ask; 8 the process's, not the open \
+                         file's; 16 flock's). At once: pid 0, done; else what is in the \
+                         way (tmpfs, fatfs)." lock_args lock_reply;
+      request ~safe:true 16 "identity"
+        "Which file an open one is, and its version, another after each write: \
+         neither number is used again while the service runs. For who keeps a \
+         file's contents (pagerd)." fd identity ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -95,6 +127,12 @@ module Protocol = struct
     | Rmdir p -> case 8; Wire.write w path p
     | Rename (a, b) -> case 9; Wire.write w rename_args (a, b)
     | Space -> case 10
+    | Truncate (d, n) -> case 11; Wire.write w truncate_args (d, n)
+    | Ready d -> case 12; Wire.write w fd d
+    | Share (d, o) -> case 13; Wire.write w share_args (d, o)
+    | Take (d, p) -> case 14; Wire.write w take_args (d, p)
+    | Lock (d, h, b) -> case 15; Wire.write w lock_args (d, h, b)
+    | Identity d -> case 16; Wire.write w fd d
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -109,6 +147,12 @@ module Protocol = struct
     | 8 -> Request (Rmdir (Wire.read r path))
     | 9 -> let a, b = Wire.read r rename_args in Request (Rename (a, b))
     | 10 -> Request Space
+    | 11 -> let d, n = Wire.read r truncate_args in Request (Truncate (d, n))
+    | 12 -> Request (Ready (Wire.read r fd))
+    | 13 -> let d, o = Wire.read r share_args in Request (Share (d, o))
+    | 14 -> let d, p = Wire.read r take_args in Request (Take (d, p))
+    | 15 -> let d, h, b = Wire.read r lock_args in Request (Lock (d, h, b))
+    | 16 -> Request (Identity (Wire.read r fd))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -123,6 +167,12 @@ module Protocol = struct
     | Rmdir _ -> Wire.unit
     | Rename _ -> Wire.unit
     | Space -> Wire.(pair (field "size_kb" int) (field "free_kb" int))
+    | Truncate _ -> Wire.unit
+    | Ready _ -> Wire.int
+    | Share _ -> Wire.int
+    | Take _ -> Wire.unit
+    | Lock _ -> lock_reply
+    | Identity _ -> identity
 end
 
 module I = Ipc.Make (Protocol)

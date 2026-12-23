@@ -276,6 +276,12 @@ CAMLprim value caml_mynos_process_info(value pid)
   return Val_int(mynos_processInfo(Int_val(pid)));
 }
 
+/* the times a process became another program (execve), or an error code */
+CAMLprim value caml_mynos_execs(value pid)
+{
+  return Val_int(mynos_execs(Int_val(pid)));
+}
+
 /* env: None, the child gets ours; Some array, exactly that one (even
    empty). privs: MYNOS_PRIV_* (a bool until mynos-ewyy.1: true was 1,
    MYNOS_PRIV_IO, as it is now) */
@@ -807,6 +813,97 @@ CAMLprim value caml_mynos_pager_copy(value pid, value page)
   r = mynos_pagerCopy(Int_val(pid), (void *)((unsigned long)Long_val(page) << 12), pager_page);
   if (r < 0) mynos_error("pager_copy", r);
   return caml_alloc_initialized_string(4096, pager_page);
+}
+
+/* ---- pages that stay the pager's and others map too (pagerd's cache of
+   files' pages: services/pager/cache.ml) ---- */
+
+/* npages of memory of ours for them: the first page's number */
+CAMLprim value caml_mynos_cache_alloc(value npages)
+{
+  void * p = mmap(NULL, Long_val(npages) * 4096, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED) mynos_error("cache_alloc", MYNOS_ERR_FULL);
+  return Val_long((unsigned long)p >> 12);
+}
+
+/* a region of pid's memory waiting for us, at a page of its (0: anywhere):
+   its first page */
+CAMLprim value caml_mynos_cache_region(value pid, value npages, value token, value how, value at)
+{
+  long r = mynos_pagerRegionAt(Int_val(pid), Long_val(npages), Long_val(token),
+                               Long_val(how) | MYNOS_PAGER_AT(Long_val(at)));
+  if (r < 0) mynos_error("cache_region", r);
+  return Val_long(r);
+}
+
+/* our page at src, its frame given up (others may go on with it): another,
+   of zeros */
+CAMLprim value caml_mynos_cache_fresh(value src)
+{
+  if (madvise((void *)((unsigned long)Long_val(src) << 12), 4096, MADV_DONTNEED) != 0)
+    mynos_error("cache_fresh", MYNOS_ERR_INVALID);
+  return Val_unit;
+}
+
+/* ours at srcs mapped in pid from page on: how many */
+CAMLprim value caml_mynos_cache_share(value pid, value page, value token, value srcs, value shared)
+{
+  mynos_pager_share_t s;
+  unsigned int i;
+  int r;
+  s.pid = Int_val(pid);
+  s.page = Long_val(page);
+  s.token = Long_val(token);
+  s.shared = Bool_val(shared);
+  s.n = Wosize_val(srcs) < MYNOS_PAGER_SHARE_MAX ? Wosize_val(srcs) : MYNOS_PAGER_SHARE_MAX;
+  for (i = 0; i < s.n; i++) s.src[i] = Long_val(Field(srcs, i));
+  if ((r = mynos_pagerShare(&s)) < 0) mynos_error("cache_share", r);
+  return Val_int(r);
+}
+
+#define AT(p) ((void *)((unsigned long)Long_val(p) << 12))
+
+/* a page of ours, copied */
+CAMLprim value caml_mynos_cache_copy(value src)
+{
+  return caml_alloc_initialized_string(4096, AT(src));
+}
+
+CAMLprim value caml_mynos_cache_seen(value pid, value page, value src)
+{
+  int r = mynos_pagerSeen(Int_val(pid), AT(page), AT(src));
+  return Val_int(r < 0 ? 0 : r);
+}
+
+CAMLprim value caml_mynos_cache_revoke(value pid, value page, value src, value token)
+{
+  int r = mynos_pagerRevoke(Int_val(pid), AT(page), AT(src), Long_val(token));
+  return Val_int(r < 0 ? 0 : r);
+}
+
+CAMLprim value caml_mynos_cache_refs(value src)
+{
+  int r = mynos_pagerRefs(AT(src));
+  if (r < 0) mynos_error("cache_refs", r);
+  return Val_int(r);
+}
+
+/* an open file's service, which file, its version: None if it does not say */
+int __mynos_identity(int fd, char * service, int size, long long id[2]);
+CAMLprim value caml_mynos_cache_identity(value fd)
+{
+  CAMLparam0();
+  CAMLlocal2(t, r);
+  char service[64];
+  long long id[2];
+  if (__mynos_identity(Int_val(fd), service, sizeof service, id) < 0) CAMLreturn(Val_none);
+  t = caml_alloc_tuple(3);
+  Store_field(t, 0, caml_copy_string(service));
+  Store_field(t, 1, Val_long(id[0]));
+  Store_field(t, 2, Val_long(id[1]));
+  r = caml_alloc_some(t);
+  CAMLreturn(r);
 }
 
 /* npages of our memory from page on, as bytes (a region the pager gives) */

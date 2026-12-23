@@ -57,6 +57,8 @@ typedef struct {
 static pager_wait_t waits[PAGER_WAITS];
 static pid_t pagerPid = 0;         /* 0: no pager */
 static int pagerSem = -1;          /* V once for each page waited for */
+#define TOKEN_OF(e) ((uint32_t)((e) >> 12) & (PAGER_TOKENS - 1))
+
 static int slotsSem = -1;          /* the free entries of waits */
 
 static int pagerAlive(void) {
@@ -108,7 +110,7 @@ void __pager_fault(pte_t entry, vaddr_t addr, uint32_t errcode) {
       w->used = 1;
       w->pid = pid;
       w->page = page;
-      w->token = (entry >> 12) & (PAGER_TOKENS - 1);
+      w->token = TOKEN_OF(entry);
       w->write = (errcode & 2) != 0;
       w->delivered = w->done = w->failed = 0;
       w->waiters = 0;
@@ -156,16 +158,25 @@ static int pagerRegister(void) {
   return pagerSem;
 }
 
-/* npages of pid's linear space, from token on: the first page's number */
-static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, uint32_t writable) {
+/* npages of pid's linear space, from token on: the first page's number. how:
+   MYNOS_PAGER_WRITE, MYNOS_PAGER_EXEC, and the page it must begin at, all of
+   it free (MYNOS_PAGER_AT: a library's segments), or anywhere */
+static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, unsigned long how) {
+  const int writable = (how & MYNOS_PAGER_WRITE) != 0;
+  const int prot = RG_READ | (writable ? RG_WRITE : 0) | ((how & MYNOS_PAGER_EXEC) ? RG_EXEC : 0);
+  const uint32_t flags = RG_MAPPED | (writable ? 0 : RG_NOWRITE), at = (uint32_t)(how >> 3);
   process_descriptor_t * p = proc(pid);
   uint32_t first, i;
   if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
   if (!p || !p->isAlive || p->pid != pid || npages == 0 ||
       token >= PAGER_TOKENS || npages > PAGER_TOKENS - token)
     return MYNOS_ERR_INVALID;
-  first = rg_alloc(&p->regions, npages, RG_COMMITTED, RG_READ | (writable ? RG_WRITE : 0),
-                   RG_MAPPED | (writable ? 0 : RG_NOWRITE));
+  if (at) {
+    if (at < (USER_AREA_START >> 12) || at >= (USER_AREA_END >> 12) ||
+        npages > (USER_AREA_END >> 12) - at) return MYNOS_ERR_INVALID;
+    if (rg_insert(&p->regions, at, npages, RG_COMMITTED, prot, flags) < 0) return MYNOS_ERR_BUSY;
+    first = at;
+  } else first = rg_alloc(&p->regions, npages, RG_COMMITTED, prot, flags);
   if (first < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
     __mem_setExternalPTE(pid, (vaddr_t)(first + i) << 12,
@@ -203,7 +214,9 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
 
   if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
   w = findWait(pid, addr >> 12);
-  if (w == NULL) return MYNOS_ERR_INVALID;
+  /* (not one it was told of: that one's process has become another program
+     meanwhile, exec, and this is the new one's own) */
+  if (w == NULL || !w->delivered) return MYNOS_ERR_INVALID;
   if (!p || !p->isAlive || p->pid != pid) { release(w); return MYNOS_ERR_INVALID; }
   if (src == 0) { wake(w, 1); return 0; }
 
@@ -219,8 +232,8 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
   frame = PTE_FRAME(*pte) >> 12;
 
   target = __mem_externalPTE(pid, addr);
-  if (target == NULL || !IS_PAGER_ENTRY(*target)) {
-    /* not a page of the pager's any more (unmapped meanwhile): the thread
+  if (target == NULL || !IS_PAGER_ENTRY(*target) || TOKEN_OF(*target) != w->token) {
+    /* not that page of the pager's any more (unmapped meanwhile): the thread
        tries again, and finds what is there now */
     wake(w, 0);
     return MYNOS_ERR_INVALID;
@@ -250,8 +263,12 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
    not copy-on-write, not PF_SHARED, one reference) */
 static pte_t * givenPage(pid_t pid, vaddr_t addr) {
   process_descriptor_t * p = proc(pid);
+  region_t * r;
   pte_t * e;
   if (!p || !p->isAlive || p->pid != pid || pid == CURRPID) return NULL;
+  /* (another program by now, exec: the page there is not the pager's) */
+  r = rg_find(&p->regions, (uint32_t)(addr >> 12));
+  if (r == NULL || !(r->flags & RG_MAPPED)) return NULL;
   e = __mem_externalPTE(pid, addr);
   if (e == NULL) return NULL;
   if ((*e & (PF_PRESENT | PF_USER)) != (PF_PRESENT | PF_USER)) return NULL;
@@ -344,6 +361,111 @@ static int pagerCopy(pid_t pid, vaddr_t addr, vaddr_t dst) {
   return 0;
 }
 
+/* ---- pages that stay the pager's, and are mapped by many (pager.md,
+   "Pages shared between processes"): its cache of files' pages ---- */
+
+/* the pager's frame at src, to be mapped by others too: its page number, or
+   0 */
+static uint32_t cacheFrame(vaddr_t src) {
+  pte_t * mine = pagerOwnPage(src);
+  return mine ? (uint32_t)(PTE_FRAME(*mine) >> 12) : 0;
+}
+
+/* pid's pages from page on, those the pager's still (waited for or not),
+   mapped to the pager's own at src[0..n): with their region's protection,
+   writable for all (shared) or copied at the first write; how many. A
+   thread that waited for one of them goes on */
+static int pagerShare(vaddr_t buf) {
+  mynos_pager_share_t s;
+  process_descriptor_t * p;
+  uint32_t i, done = 0;
+  if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
+  if (copy_from_user(&s, (void *)buf, sizeof s)) return MYNOS_ERR_INVALID;
+  p = proc(s.pid);
+  if (!p || !p->isAlive || s.pid == CURRPID || s.n > MYNOS_PAGER_SHARE_MAX) return MYNOS_ERR_INVALID;
+  for (i = 0; i < s.n; i++) {
+    vaddr_t addr = (vaddr_t)(s.page + i) << 12;
+    region_t * r = rg_find(&p->regions, s.page + i);
+    pager_wait_t * w = findWait(s.pid, s.page + i);
+    uint32_t frame = cacheFrame((vaddr_t)s.src[i] << 12);
+    pte_t * e, n;
+    int prot;
+    if (frame == 0) return done ? (int)done : MYNOS_ERR_INVALID;
+    e = r ? __mem_externalPTE(s.pid, addr) : NULL;
+    if (e != NULL && IS_PAGER_ENTRY(*e) && TOKEN_OF(*e) == s.token + i) {
+      prot = r->prot;
+      n = ((paddr_t)frame << 12) | (s.shared ? PF_SHARED : 0);
+      if (!prot) n |= PF_USER | PF_NOACCESS;
+      else {
+        n |= PF_PRESENT | mem_protFlags(prot & ~RG_WRITE);
+        if (prot & RG_WRITE) n |= s.shared ? PF_READWRITE : PF_COW;
+        if (prot & RG_EXEC) arch_sync_icache_frame((paddr_t)frame << 12);
+      }
+      pmem_set(frame);
+      pte_set(e, n);
+      done++;
+      TRACE(TRACE_PAGE, CURRPID, s.pid, -1, PAGE_SIZE, s.page + i, NULL, 0);
+    }
+    if (w != NULL) wake(w, 0);         /* (or it tries again, and finds what is there) */
+  }
+  return (int)done;
+}
+
+/* pid's entry at addr, if it maps the pager's frame at src */
+static pte_t * sharedPage(pid_t pid, vaddr_t addr, vaddr_t src) {
+  process_descriptor_t * p = proc(pid);
+  uint32_t frame = cacheFrame(src);
+  pte_t * e;
+  if (!p || !p->isAlive || pid == CURRPID || frame == 0) return NULL;
+  e = __mem_externalPTE(pid, addr);
+  if (e == NULL || !HAS_FRAME(*e) || PTE_FRAME(*e) >> 12 != frame) return NULL;
+  return e;
+}
+
+static int seenBits(pte_t e) {
+  return 1 | ((e & PF_ACCESSED) ? 2 : 0) | ((e & PF_DIRTY) ? 4 : 0);
+}
+
+/* as pagerQuery, of a page shared: also whether it was written, forgotten */
+static int pagerSeen(pid_t pid, vaddr_t addr, vaddr_t src) {
+  pte_t * e;
+  int r;
+  if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
+  if ((e = sharedPage(pid, addr, src)) == NULL) return 0;
+  r = seenBits(*e);
+  pte_mark_old(e);
+  if (r & 4) pte_mark_clean(e);
+  flushIn(pid, addr);
+  return r;
+}
+
+/* pid's page at addr the pager's again, with token: bits as pagerSeen's, 0
+   if it does not map that frame (unmapped, or its own copy by now) */
+static int pagerRevoke(pid_t pid, vaddr_t addr, vaddr_t src, uint32_t token) {
+  region_t * r;
+  pte_t * e;
+  int bits;
+  if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
+  if (token >= PAGER_TOKENS) return MYNOS_ERR_INVALID;
+  if ((e = sharedPage(pid, addr, src)) == NULL) return 0;
+  bits = seenBits(*e);
+  {
+    uint32_t frame = (uint32_t)(PTE_FRAME(*e) >> 12);
+    r = rg_find(&proc(pid)->regions, (uint32_t)(addr >> 12));
+    pte_set(e, (token << 12) | PF_PAGER | PF_USER | (r && (r->prot & RG_WRITE) ? PF_READWRITE : 0));
+    flushIn(pid, addr);
+    pmem_unset(frame);
+  }
+  return bits;
+}
+
+/* how many map the pager's frame at src, the pager among them */
+static int pagerRefs(vaddr_t src) {
+  uint32_t frame;
+  if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
+  return (frame = cacheFrame(src)) == 0 ? MYNOS_ERR_INVALID : pmem_countref(frame);
+}
+
 int _mynos_syscall_pager(uint32_t op, unsigned long a, unsigned long b, unsigned long c, unsigned long d) {
   switch (op) {
   case MYNOS_PAGER_REGISTER: return pagerRegister();
@@ -353,6 +475,10 @@ int _mynos_syscall_pager(uint32_t op, unsigned long a, unsigned long b, unsigned
   case MYNOS_PAGER_QUERY:    return pagerQuery((pid_t)a, b);
   case MYNOS_PAGER_EVICT:    return pagerEvict((pid_t)a, b, c, d);
   case MYNOS_PAGER_COPY:     return pagerCopy((pid_t)a, b, c);
+  case MYNOS_PAGER_SHARE:    return pagerShare(a);
+  case MYNOS_PAGER_SEEN:     return pagerSeen((pid_t)a, b, c);
+  case MYNOS_PAGER_REVOKE:   return pagerRevoke((pid_t)a, b, c, d);
+  case MYNOS_PAGER_REFS:     return pagerRefs(a);
   }
   return MYNOS_ERR_INVALID;
 }

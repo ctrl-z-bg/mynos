@@ -388,8 +388,8 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 29 requests of 2 services, as tools"
-    (List.length tools = 29
+  ok &&& check "tools: 31 requests of 2 services, as tools"
+    (List.length tools = 31
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
@@ -436,6 +436,10 @@ let () =
   Mynos.sleep 0.5;
   ok &&& check "C descriptors: eventfd, pread, pwrite (tests/net/fdio.c)"
     (match Mynos.spawn "fdio" [| "fdio"; "/tmp/fdio.tmp" |] with
+     | pid -> Mynos.wait pid = Mynos.Exited 0
+     | exception e -> print_endline (error e); false);
+  ok &&& check "C sockets after a fork (tests/net/forksock.c)"
+    (match Mynos.spawn "forksock" [| "forksock" |] with
      | pid -> Mynos.wait pid = Mynos.Exited 0
      | exception e -> print_endline (error e); false);
   let agent args answers =

@@ -104,6 +104,10 @@ __asm__ (".pushsection .text\n" \
 	 "   je .mynos_signal\n"\
 	 "   cmpl $47, %eax\n"\
 	 "   je .mynos_namespace\n"\
+	 "   cmpl $48, %eax\n"\
+	 "   je .mynos_signals\n"\
+	 "   cmpl $49, %eax\n"\
+	 "   je .mynos_exec\n"\
 	 "   cmpl $31, %eax\n"\
 	 "   je .mynos_log\n"\
 	 "   cmpl $100, %eax\n"\
@@ -262,6 +266,15 @@ __asm__ (".pushsection .text\n" \
 	 "   call _mynos_syscall_spawn\n"\
 	 "   addl $20, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_exec:\n"\
+	 "   pushl %edi\n"\
+	 "   pushl %esi\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_exec\n"\
+	 "   addl $20, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_kill:\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_kill\n"\
@@ -343,6 +356,13 @@ __asm__ (".pushsection .text\n" \
 	 "   pushl %ecx\n"\
 	 "   pushl %ebx\n"\
 	 "   call _mynos_syscall_namespace\n"\
+	 "   addl $12, %esp\n"\
+	 "   jmp .exit_mynos_syscall\n"\
+	 ".mynos_signals:\n"\
+	 "   pushl %edx\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %ebx\n"\
+	 "   call _mynos_syscall_signals\n"\
 	 "   addl $12, %esp\n"\
 	 "   jmp .exit_mynos_syscall\n"\
 	 ".mynos_signal:\n"\

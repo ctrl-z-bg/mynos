@@ -359,6 +359,12 @@ let sources () =
            Dom.iter (fun n -> match Style.get s1 n, Style.get full n with
                | Some a, Some b -> if not (Style.equal a b) then same := false
                | None, None -> () | _ -> same := false) doc;
+           (* (and the pseudo-elements') *)
+           let pseudos_in (a : Style.styles) (b : Style.styles) = Hashtbl.iter (fun k ((x : Style.t), xt) ->
+               match Hashtbl.find_opt b.Style.pseudos k with
+               | Some (y, yt) when xt = yt && Style.equal x y -> ()
+               | _ -> same := false) a.Style.pseudos in
+           pseudos_in s1 full; pseudos_in full s1;
            check (Printf.sprintf "style: a style attribute changed, %s: as a whole restyle (%d made, at most %d)"
                     name computed most) (!same && computed <= most);
            st := s1
@@ -373,7 +379,47 @@ let sources () =
      [ ([ ("style", "margin-top:5px") ], 20); ([ ("style", "margin-bottom:5px") ], 20) ];
    run "a rule reads it, any element below" ("[style*=top] > *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ];
    run "a rule reads it, its own" ("[style*=top]{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 2) ];
-   run "a rule reads it, a sibling" ("[style*=top] + *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ]);
+   run "a rule reads it, a sibling" ("[style*=top] + *{padding:3px} " ^ sheet) [ ([ ("style", "margin-top:5px") ], 20) ];
+   (* (a custom property in it, read below: each element below changed,
+      the recheck's style its own, the maps compared once; one with a
+      transition made again, mynos-x90v) *)
+   run "a custom property read below" ("p{padding:var(--x,1px)} b{margin:var(--zz,2px)} " ^ sheet)
+     [ ([ ("style", "--x:3px") ], 20); ([ ("style", "--x:4px") ], 20); ([ ("style", "--x:4px;--zz:5px") ], 20);
+       ([ ("style", "--x:4px;--zz:6px") ], 20); ([ ("style", "--x:4px;--zz:6px") ], 20); ([ ("style", "") ], 20) ];
+   run "a custom property read below, a transition there" ("i{transition:padding 1s;padding:var(--x)} p{padding:var(--x,1px)} " ^ sheet)
+     [ ([ ("style", "--x:3px") ], 20); ([ ("style", "--x:4px") ], 20) ];
+   (* (a class, its rules' subjects below changed: below each, an element
+      whose style comes out the same keeps its subtree's; an inherited
+      value, one taken by "inherit", shown and hidden, a ::before, a
+      deeper subject, an id, an attribute; mynos-x90v) *)
+   let on what = [ ([ ("class", what) ], 20); ([ ("class", "") ], 20) ] in
+   run "a class, its subjects' own values" (".on p{padding:5px} " ^ sheet) [ ([ ("class", "on") ], 3); ([ ("class", "") ], 3) ];
+   run "a class, its subjects' inherited value" (".on p{color:red} " ^ sheet) (on "on");
+   run "a class, its subjects' value taken by inherit" (".on p{margin-left:7px} " ^ sheet) (on "on");
+   run "a class, its subjects hidden" (".on p{display:none} " ^ sheet) (on "on");
+   run "a class, its subjects' ::before" (".on p::before{content:'x'} .on p{padding:5px} " ^ sheet) (on "on");
+   run "a class, subjects in subjects" (".on p{padding:5px} .on p i{color:blue} .on section{margin:1px} " ^ sheet) (on "on");
+   (* (its subjects found first, the walk entering them and their
+      ancestors alone: a deep one, one in a later subtree, a ::before's) *)
+   run "a class, deep subjects alone" (".deep i{padding:5px} " ^ sheet) [ ([ ("class", "deep") ], 2); ([ ("class", "") ], 2) ];
+   run "a class, a deep subject's ::before" (".deep b::before{content:'y'} " ^ sheet) [ ([ ("class", "deep") ], 1); ([ ("class", "") ], 1) ];
+   run "a class, its own ::before" (".deep::before{content:'z'} " ^ sheet) [ ([ ("class", "deep") ], 1); ([ ("class", "") ], 1) ];
+   run "an attribute, a subject's ::after" ("[data-k] ul::after{content:'w'} " ^ sheet)
+     [ ([ ("data-k", "a") ], 20); ([ ("data-k", "") ], 20) ];
+   (* (a :has()'s anchor above, rechecked and changed: below it, those of
+      the same style kept, its rules' subjects below targeted) *)
+   run "a class, a :has() anchor above changed" ("body:has(.on){border-top:1px solid} body:has(.on) i{padding:4px} " ^ sheet)
+     [ ([ ("class", "on") ], 7); ([ ("class", "") ], 7) ];
+   run "a class, a :has() anchor above, an inherited value" ("body:has(.deep){color:red} " ^ sheet)
+     [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20) ];
+   run "an attribute, its own value, one below inherits" ("[data-k]{margin-left:3px} " ^ sheet)
+     [ ([ ("data-k", "a") ], 4); ([ ("data-k", "") ], 4) ];
+   run "a class shows a hidden subtree, subjects in it" ("section{display:none} .deep section{display:block} .deep section i{padding:3px} " ^ sheet)
+     [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20); ([ ("class", "deep") ], 20) ];
+   run "a class, subjects by type and class" (".on li{padding:5px} .on .k{margin-top:2px} " ^ sheet) (on "on");
+   run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
+   run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)
+     [ ([ ("data-k", "a") ], 20); ([ ("data-k", "b") ], 20); ([ ("data-k", "") ], 20) ]);
   (* children appended one by one to a parent whose children are rechecked
      already (from the second on, each itself alone: 10000 appended to one
      parent walked all its children each time, mynos-t0dw), one moved within

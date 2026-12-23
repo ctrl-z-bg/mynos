@@ -82,6 +82,8 @@ struct dev {
   int holder[32];                     /* an interface's process, by its number; 0 none */
   int alt[32];                        /* an interface's alternate setting now */
   int nconfigs;                       /* its configurations (the device descriptor's) */
+  int lent;                           /* the program the whole device is lent to, or 0 */
+  int asked;                          /* a person is being asked whether to lend it */
 };
 
 /* an isochronous endpoint's packets, into a class driver's ring (IN),

@@ -15,6 +15,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
+#include <stdlib.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -72,7 +74,18 @@ static void * server(void * unused)
   return NULL;
 }
 
-int main(void)
+/* after execve (below): 0 a connection to the host, n[0] a socket that
+   listens, with a connection coming */
+static int became(int l)
+{
+  char b[64];
+  int c;
+  if (write(0, "after exec\n", 11) != 11 || read_all(0, b, sizeof b) != 11 || strcmp(b, "AFTER EXEC\n")) return 2;
+  if ((c = accept(l, NULL, NULL)) < 0) return 3;
+  return write(c, "mine", 4) == 4 ? 7 : 4;
+}
+
+int main(int argc, char ** argv)
 {
   struct addrinfo hints, * res = NULL;
   struct sockaddr_in a;
@@ -80,6 +93,7 @@ int main(void)
   struct timeval tv;
   char buf[256];
   int s, r, e;
+  if (argc == 3 && !strcmp(argv[1], "--exec")) return became(atoi(argv[2]));
 
   /* getaddrinfo: a dotted address, a service by number and by name */
   memset(&hints, 0, sizeof hints);
@@ -123,6 +137,33 @@ int main(void)
   e = errno;
   check("a write after it: EPIPE", r < 0 && e == EPIPE);
   close(s);
+
+  /* the sockets of a program that becomes another (doc/decisions/exec.md) */
+  {
+    int l = socket(AF_INET, SOCK_STREAM, 0), pid, st = 0;
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    a = addr("10.0.2.2", 47001);
+    r = connect(s, (struct sockaddr *)&a, sizeof a);
+    a = addr("127.0.0.1", 7078);
+    if (r == 0) r = bind(l, (struct sockaddr *)&a, sizeof a);
+    if (r == 0) r = listen(l, 4);
+    if ((pid = r == 0 ? fork() : -1) == 0) {
+      char n[12];
+      snprintf(n, sizeof n, "%d", l);
+      dup2(s, 0);
+      close(s);
+      execl("/sockets", "sockets", "--exec", n, (char *)NULL);
+      _exit(errno);
+    }
+    close(s); close(l);
+    s = socket(AF_INET, SOCK_STREAM, 0);
+    r = pid > 0 ? connect(s, (struct sockaddr *)&a, sizeof a) : -1;
+    r = r == 0 ? read_all(s, buf, sizeof buf) : -1;
+    check("execve: a connection as its 0, one that listens",
+          r == 4 && !strcmp(buf, "mine") && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+    if (WEXITSTATUS(st) != 7) printf("sockets: (its status: %x, %d)\n", st, r);
+    close(s);
+  }
 
   /* a receive timeout: the host waits for a whole line */
   s = socket(AF_INET, SOCK_STREAM, 0);

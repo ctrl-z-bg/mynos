@@ -148,6 +148,10 @@ let varint c =
 
 let get_int c = Option.map (fun z -> (z lsr 1) lxor (- (z land 1))) (varint c)
 
+let get_bool c =
+  if c.p >= String.length c.s then None
+  else (c.p <- c.p + 1; Some (if c.s.[c.p - 1] = '\000' then "false" else "true"))
+
 let printable s =
   String.for_all (fun ch -> ch >= ' ' && ch < '\127' || ch = '\n' || ch = '\t') s
 
@@ -170,7 +174,7 @@ let get_string c =
     c.p <- c.p + avail;
     Some (show_bytes s n)
 
-type arg = I | S
+type arg = I | S | B
 
 (* the typed protocols the player knows: request names and arguments, and
    the replies' types (mynos-lib/ocaml/block.ml, net.ml, llm.ml) *)
@@ -183,14 +187,21 @@ let protocols = [
               "Recv", [ I; I ], [ S ]; "Close", [ I ], []; "Set_timeout", [ I; I ], [];
               "Connect_tls", [ S; I ], [ I ]; "Udp_bind", [ I ], [ I ];
               "Send_to", [ I; S; I; S ], [ I ]; "Recv_from", [ I; I ], [ S; I; S ];
-              "Poll", [], [] |];
+              "Poll", [], []; "Interface", [], [ S; I ]; "Shutdown", [ I ], [];
+              "Connect_h2", [ S; I ], [ I ]; "Alpn", [ I ], [ S ];
+              (* (its argument: the keys, not shown) *)
+              "Wg_up", [], []; "Wg_show", [], []; "Wg_down", [], [];
+              "Take", [ I ], []; "Has", [ I; I ], [ B ] |];
   (* Chat, Billed_chat: the profile; Chat_for, Billed_chat_for: the machine *)
   "llm/1", [| "Profiles", [], []; "Chat", [ S ], []; "Models", [], []; "Usage", [], [];
               "Chat_for", [ S ], []; "Billed_chat", [ S ], []; "Billed_chat_for", [ S ], [] |];
   "fs/1", [| "Open", [ S; I ], [ I ]; "Close", [ I ], []; "Read", [ I; I ], [ S ];
              "Write", [ I; S ], [ I ]; "Seek", [ I; I; I ], [ I ]; "List", [ S ], [];
              "Remove", [ S ], []; "Mkdir", [ S ], []; "Rmdir", [ S ], [];
-             "Rename", [ S; S ], []; "Space", [], [ I; I ] |];
+             "Rename", [ S; S ], []; "Space", [], [ I; I ];
+             "Truncate", [ I; I ], []; "Ready", [ I ], [ I ]; "Share", [ I; B ], [ I ];
+             "Take", [ I; I ], []; "Lock", [ I; I ], [ I; I ];
+             "Identity", [ I ], [ I; I ] |];
   "registry/1", [| "Register", [ S ], [ I ]; "Lookup", [ S ], [ I ]; "List", [], [];
                    "Keep", [ S ], [] |];
   (* by case number, as console.ml: 3 Write, 4 Foreground, 5 Size, 6 Ready *)
@@ -202,6 +213,7 @@ let protocols = [
 let get_args c args =
   let one = function
     | I -> Option.map string_of_int (get_int c)
+    | B -> get_bool c
     | S -> get_string c in
   let parts = List.map (fun a -> Option.value (one a) ~default:"…") args in
   match parts with

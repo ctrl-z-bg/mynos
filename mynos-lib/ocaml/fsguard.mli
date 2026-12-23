@@ -30,3 +30,8 @@ val confined : int -> service:string -> bool
 
 val clean : string -> string
 (** {!Mount.clean}. *)
+
+val heir : caller:int -> owner:int -> int -> int
+(** fs/1's [Take] on a descriptor of [owner]'s: whose it becomes. With 0 the
+    caller's, if it is the owner's child; with a pid that child's, if the
+    caller is the owner. Else the request fails, [denied]. *)

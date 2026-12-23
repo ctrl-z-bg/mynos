@@ -39,19 +39,25 @@
  * process that made them: a child after fork cannot use its parent's.
  */
 
+#define _GNU_SOURCE                     /* (struct ucred) */
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <mynos.h>
+#include <mynos_fs.h>
 #include <mynos_wire.h>
 #include "fdhooks.h"
 
@@ -59,7 +65,7 @@
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
        N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
-       N_SHUTDOWN = 16 };
+       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -87,6 +93,8 @@ struct msock {
   int nonblock;                 /* O_NONBLOCK */
   int connecting;               /* a non-blocking connect under way */
   int error;                    /* how it ended (SO_ERROR) */
+  int shared;                   /* since a fork: another process has it too */
+  struct local * local;         /* AF_UNIX's (below), or NULL */
 };
 
 static struct msock socks[SOCK_FD_MAX];
@@ -115,6 +123,8 @@ static int net_errno(const char * m, unsigned int n)
     { "out of memory", ENOMEM }, { "too many sockets", EMFILE },
     { "bad port", EINVAL }, { "not an address", EINVAL },
     { "datagram too large", EMSGSIZE }, { "host not found", EHOSTUNREACH },
+    { "an Accept is already waiting", EBUSY }, { "a Recv is already waiting", EBUSY },
+    { "a Send is already waiting", EBUSY },
     { "not your socket", EBADF }, { "not a socket", EBADF },
   };
   unsigned int i;
@@ -155,6 +165,34 @@ static int net_call(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
     return -1;
   }
   return 0;
+}
+
+static int net_poll(const int * ids, const int * events, int n,
+                    int timeout_ms, int * flags);
+
+/* net_call on a socket that a fork shares: netd keeps one Accept, one Recv
+   and one Send waiting on each. While another process's waits (EBUSY), this
+   one waits for something to come, and asks again */
+static int shared_call(struct msock * s, int want, wire_writer * w, wire_reader * r,
+                       mynos_msg_t ** msg)
+{
+  long ms = 0;
+  if (!s->shared) return net_call(w, r, msg);
+  for (;;) {
+    wire_writer again;
+    int f;
+    again = *w;                         /* (net_call frees what it sends) */
+    if (!w->error && (again.buf = malloc(w->len)) == NULL) again.error = 1;
+    if (!again.error) { memcpy(again.buf, w->buf, w->len); again.cap = w->len; }
+    if (net_call(&again, r, msg) == 0) { wire_writer_free(w); return 0; }
+    if (errno != EBUSY) break;
+    if (s->timeout_ms && want == P_IN && ms >= s->timeout_ms) { errno = ETIMEDOUT; break; }
+    net_poll(&s->id, &want, 1, 20, &f);
+    if (f & want) mynos_sleep(1000);      /* (who waits there is being served) */
+    ms += 20;
+  }
+  wire_writer_free(w);
+  return -1;
 }
 
 /* a request whose reply is an int, or -1 */
@@ -265,15 +303,30 @@ static int s_owns(int fd)
          socks[fd - SOCK_FD_BASE].used == 1;
 }
 
-/* the socket of a descriptor, or NULL with errno set */
-static struct msock * sock_of(int fd)
+/* the socket a descriptor opened, or NULL with errno set: fileio.c gives
+   the ops this, what a number stands for already found */
+static struct msock * opened_sock(int fd)
 {
-  fd = __mynos_dup_of(fd);
   if (fd >= 0 && fd < SOCK_FD_BASE + SOCK_FD_MAX && fd >= SOCK_FD_BASE &&
       socks[fd - SOCK_FD_BASE].used == 1)
     return &socks[fd - SOCK_FD_BASE];
   errno = (fd >= 0 && fd < SOCK_FD_BASE) ? ENOTSOCK : EBADF;
   return NULL;
+}
+
+/* what a call on a program's number did (epoll's edges: fdhooks.h) */
+static ssize_t went(int fd, ssize_t n, size_t count, int way)
+{
+  int of = __mynos_dup_of(fd);
+  if (of >= 0 && of < FDS && __mynos_on_close && (n < 0 ? errno == EAGAIN : (size_t)n < count))
+    __atomic_fetch_or(&__mynos_drained[of], way, __ATOMIC_RELEASE);
+  return n;
+}
+
+/* the socket a program's number stands for */
+static struct msock * sock_of(int fd)
+{
+  return opened_sock(__mynos_dup_of(fd));
 }
 
 static ssize_t s_read(int fd, void * buf, size_t count);
@@ -283,9 +336,13 @@ static int s_fstat(int fd, struct stat * st);
 static int s_poll(const int * fds, const short * events, int n,
                   int timeout_ms, short * revents);
 static int s_fcntl(int fd, int cmd, long arg);
+static int s_fork(int when, int pid);
+static int s_local(int fd, int * in, int * out);
+static int s_exec(const unsigned char * keep, char ** var);
 
 static const struct mynos_sock_ops ops = {
-  s_owns, s_read, s_write, s_close, s_fstat, s_poll, s_fcntl
+  s_owns, s_read, s_write, s_close, s_fstat, s_poll, s_fcntl, s_fork,
+  s_local, s_exec
 };
 
 /* a free descriptor with its socket, or -1 */
@@ -293,7 +350,7 @@ static int new_sock(int type, int id)
 {
   int i;
   pthread_mutex_lock(&lock);
-  for (i = 0; i < SOCK_FD_MAX && socks[i].used; i++) ;
+  for (i = 0; i < SOCK_FD_MAX && (socks[i].used || __mynos_fd_named(SOCK_FD_BASE + i)); i++) ;
   if (i < SOCK_FD_MAX) {
     memset(&socks[i], 0, sizeof socks[i]);
     socks[i].used = 1;
@@ -302,13 +359,341 @@ static int new_sock(int type, int id)
   }
   pthread_mutex_unlock(&lock);
   if (i == SOCK_FD_MAX) { errno = EMFILE; return -1; }
+  __mynos_cloexec[SOCK_FD_BASE + i] = 0;
   __mynos_sock_ops = &ops;
+  __mynos_fork_ready();
   return SOCK_FD_BASE + i;
+}
+
+/* ---- AF_UNIX ----
+   A socket of this machine is two of tmpfs's pipes, one each way, in the
+   program's own file descriptors: poll, a fork and a program's end are
+   theirs. One that listens is a pipe with the socket's name (a path of
+   /tmp as it is, another's in /tmp/.socket...), where who connects writes
+   a record of LOCAL_RECORD bytes: the name of its two pipes. accept reads
+   it, opens them, and greets with its pid. connect returns before that, as
+   on Linux: until the greeting comes it keeps the server's ends open too
+   (kept), so that the pipes do not look closed. Not a file: stat does not
+   see the name. Descriptors are not passed (SCM_RIGHTS). Datagrams
+   (socketpair's only): each with its length before it, FS_IOMAX at most */
+
+#define LOCAL_RECORD 64
+#define LOCAL_MAX (16384 - 4)
+
+struct local {
+  int in, out;                  /* the pipes' descriptors, or -1; a
+                                   listener's own: read, and kept open */
+  int bound;
+  int waiting;                  /* connected, not greeted yet */
+  int kept[2], door;            /* till then: the server's ends, its name */
+  int pid;                      /* the other's */
+  char path[108], peer[108];
+};
+
+static struct local * new_local(void)
+{
+  struct local * l = calloc(1, sizeof *l);
+  if (l) l->in = l->out = l->kept[0] = l->kept[1] = l->door = -1;
+  else errno = ENOMEM;
+  return l;
+}
+
+static void shut(int * fd)
+{
+  int e = errno;
+  if (*fd >= 0) close(*fd);
+  *fd = -1;
+  errno = e;
+}
+
+static void free_local(struct local * l)
+{
+  shut(&l->in); shut(&l->out);
+  shut(&l->kept[0]); shut(&l->kept[1]); shut(&l->door);
+  free(l);
+}
+
+static void local_nonblock(struct msock * s, int on)
+{
+  s->nonblock = on;
+  if (s->local->in >= 0) fcntl(s->local->in, F_SETFL, on ? O_NONBLOCK : 0);
+  if (s->local->out >= 0 && !s->listening) fcntl(s->local->out, F_SETFL, on ? O_NONBLOCK : 0);
+}
+
+/* the pipe of a socket's address, its path as given; -1 with errno */
+static int local_name(const struct sockaddr * a, socklen_t len, char * name, char * path)
+{
+  const struct sockaddr_un * u = (const void *)a;
+  int n = (int)len - (int)offsetof(struct sockaddr_un, sun_path), i, k;
+  char full[512];
+  if (a == NULL || n <= 0 || n > 108 || u->sun_family != AF_UNIX) { errno = EINVAL; return -1; }
+  memset(path, 0, 108);
+  memcpy(path, u->sun_path, n);
+  if (path[0] == 0) {                     /* Linux's abstract names */
+    if (n < 2) { errno = EINVAL; return -1; }
+    snprintf(full, sizeof full, "@%.*s", n - 1, path + 1);
+  } else if (path[0] == '/') snprintf(full, sizeof full, "%.108s", path);
+  else {
+    if (getcwd(full, 256) == NULL) return -1;
+    k = strlen(full);
+    snprintf(full + k, sizeof full - k, "/%.108s", path);
+  }
+  if (!strncmp(full, "/tmp/", 5)) { strcpy(name, full); return 0; }
+  k = snprintf(name, 256, "/tmp/.socket");
+  for (i = 0; full[i] && k < 255; i++) name[k++] = full[i] == '/' ? '%' : full[i];
+  name[k] = 0;
+  return 0;
+}
+
+static int local_bind(struct msock * s, const struct sockaddr * a, socklen_t len)
+{
+  struct local * l = s->local;
+  char name[600];
+  int tries;
+  if (l->bound || l->in >= 0) { errno = EINVAL; return -1; }
+  if (local_name(a, len, name, l->path) < 0) return -1;
+  for (tries = 0; tries < 2; tries++) {
+    int w;
+    l->in = __mynos_pipe(name, O_RDONLY | O_CREAT | O_EXCL, 1);
+    if (l->in >= 0) {
+      /* (a writer of our own: without one the pipe is over) */
+      if ((l->out = __mynos_pipe(name, O_WRONLY, 0)) < 0) { shut(&l->in); return -1; }
+      l->bound = 1;
+      return 0;
+    }
+    if (errno != EEXIST) return -1;
+    /* there already: a server's, or one nobody listens on any more */
+    if ((w = __mynos_pipe(name, O_WRONLY, 0)) < 0) continue;
+    tries += !(__mynos_pipe_ready(w) & FS_HUNG_UP) * 2;
+    close(w);
+    if (tries < 2) unlink(name);
+  }
+  errno = EADDRINUSE;
+  return -1;
+}
+
+static int local_connect(struct msock * s, const struct sockaddr * a, socklen_t len)
+{
+  static unsigned int made;
+  struct local * l = s->local;
+  char name[600], one[80], two[80], record[LOCAL_RECORD] = "";
+  if (l->in >= 0) { errno = l->bound ? EINVAL : EISCONN; return -1; }
+  if (local_name(a, len, name, l->peer) < 0) return -1;
+  if ((l->door = __mynos_pipe(name, O_WRONLY, 0)) < 0) return -1;
+  if (__mynos_pipe_ready(l->door) & FS_HUNG_UP) { shut(&l->door); errno = ECONNREFUSED; return -1; }
+  snprintf(record, sizeof record, "/tmp/.unix-%d-%u", (int)getpid(),
+           __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
+  snprintf(one, sizeof one, "%s-c", record);            /* the client's, to the server */
+  snprintf(two, sizeof two, "%s-s", record);
+  if ((l->kept[0] = __mynos_pipe(one, O_RDONLY | O_CREAT | O_EXCL, 1)) >= 0 &&
+      (l->out = __mynos_pipe(one, O_WRONLY, 0)) >= 0 &&
+      (l->in = __mynos_pipe(two, O_RDONLY | O_CREAT | O_EXCL, 1)) >= 0 &&
+      (l->kept[1] = __mynos_pipe(two, O_WRONLY, 0)) >= 0 &&
+      write(l->door, record, sizeof record) == sizeof record) {
+    l->waiting = 1;
+    local_nonblock(s, s->nonblock);
+    return 0;
+  }
+  shut(&l->in); shut(&l->out); shut(&l->kept[0]); shut(&l->kept[1]); shut(&l->door);
+  return -1;
+}
+
+/* the greeting, if it has come: 0; -1 not yet (EAGAIN), or never: the
+   server closed without accepting (ECONNRESET) */
+static int greeted(struct msock * s)
+{
+  static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+  struct local * l = s->local;
+  int r = 0, can;
+  if (!__atomic_load_n(&l->waiting, __ATOMIC_ACQUIRE)) return 0;
+  pthread_mutex_lock(&one);
+  if (l->waiting) {
+    can = __mynos_pipe_ready(l->in);
+    if (can & FS_CAN_READ) {
+      if (read(l->in, &l->pid, sizeof l->pid) != sizeof l->pid) l->pid = 0;
+    } else if (__mynos_pipe_ready(l->door) & FS_HUNG_UP) { r = -1; errno = ECONNRESET; }
+    else { r = -1; errno = EAGAIN; }
+    if (r == 0 || errno == ECONNRESET) {
+      shut(&l->kept[0]); shut(&l->kept[1]); shut(&l->door);
+      __atomic_store_n(&l->waiting, 0, __ATOMIC_RELEASE);
+    }
+  }
+  pthread_mutex_unlock(&one);
+  return r;
+}
+
+static int local_accept(struct msock * s, struct sockaddr * a, socklen_t * len, int flags)
+{
+  struct local * l = s->local, * n;
+  for (;;) {
+    char record[LOCAL_RECORD + 1], name[80];
+    int me = getpid(), fd;
+    ssize_t k = read(l->in, record, LOCAL_RECORD);
+    if (k < 0) return -1;
+    if (k != LOCAL_RECORD) { errno = EINVAL; return -1; }
+    record[LOCAL_RECORD] = 0;
+    if ((n = new_local()) == NULL) return -1;
+    snprintf(name, sizeof name, "%s-c", record);
+    n->in = __mynos_pipe(name, O_RDONLY, 0);
+    unlink(name);
+    snprintf(name, sizeof name, "%s-s", record);
+    n->out = __mynos_pipe(name, O_WRONLY, 0);
+    unlink(name);
+    /* (who connected has gone: the next) */
+    if (n->in < 0 || n->out < 0 || write(n->out, &me, sizeof me) != sizeof me) { free_local(n); continue; }
+    n->pid = atoi(record + strlen("/tmp/.unix-"));
+    strcpy(n->path, l->path);
+    if ((fd = new_sock(s->type, -1)) < 0) { free_local(n); return -1; }
+    socks[fd - SOCK_FD_BASE].local = n;
+    if (flags & SOCK_NONBLOCK) local_nonblock(&socks[fd - SOCK_FD_BASE], 1);
+    __mynos_cloexec[fd] = (flags & SOCK_CLOEXEC) != 0;
+    if (a && len && *len >= sizeof(sa_family_t)) {
+      a->sa_family = AF_UNIX;
+      *len = sizeof(sa_family_t);
+    }
+    return fd;
+  }
+}
+
+static ssize_t local_send(struct msock * s, const char * buf, size_t len, int flags)
+{
+  struct local * l = s->local;
+  ssize_t r;
+  if (l->out < 0 || s->listening) { errno = l->bound || l->in < 0 ? ENOTCONN : EPIPE; return -1; }
+  if ((flags & MSG_DONTWAIT) && !(__mynos_pipe_ready(l->out) & (FS_CAN_WRITE | FS_HUNG_UP))) {
+    errno = EAGAIN;
+    return -1;
+  }
+  if (s->type == SOCK_STREAM) return write(l->out, buf, len);
+  {
+    char * b;
+    unsigned int n = len;
+    if (len > LOCAL_MAX) { errno = EMSGSIZE; return -1; }
+    if ((b = malloc(len + 4)) == NULL) { errno = ENOMEM; return -1; }
+    memcpy(b, &n, 4);
+    memcpy(b + 4, buf, len);
+    r = write(l->out, b, len + 4);
+    free(b);
+    return r < 0 ? -1 : (ssize_t)len;
+  }
+}
+
+static ssize_t local_recv(struct msock * s, char * buf, size_t len, int flags)
+{
+  struct local * l = s->local;
+  long nap = 1;
+  if (l->in < 0 || s->listening) { if (s->rd_shut) return 0; errno = ENOTCONN; return -1; }
+  if (s->rd_shut) return 0;
+  while (greeted(s) < 0) {
+    if (errno != EAGAIN || s->nonblock || (flags & MSG_DONTWAIT)) return -1;
+    mynos_sleep(nap * 1000);
+    if (nap < 16) nap *= 2;
+  }
+  if (s->npeeked) {
+    size_t n = len < s->npeeked ? len : s->npeeked;
+    memcpy(buf, s->peeked, n);
+    if (flags & MSG_PEEK) return n;
+    memmove(s->peeked, s->peeked + n, s->npeeked - n);
+    s->npeeked = s->type == SOCK_STREAM ? s->npeeked - n : 0;
+    return n;
+  }
+  if (s->nonblock || (flags & MSG_DONTWAIT) || s->timeout_ms) {
+    struct pollfd p = { l->in, POLLIN, 0 };
+    if (poll(&p, 1, s->nonblock || (flags & MSG_DONTWAIT) ? 0 : s->timeout_ms) == 0) {
+      errno = EAGAIN;
+      return -1;
+    }
+  }
+  if (flags & MSG_PEEK) {
+    ssize_t n;
+    if (s->peeked == NULL && (s->peeked = malloc(LOCAL_MAX)) == NULL) { errno = ENOMEM; return -1; }
+    n = local_recv(s, s->peeked, LOCAL_MAX, flags & ~MSG_PEEK);
+    if (n <= 0) return n;
+    s->npeeked = n;
+    return local_recv(s, buf, len, flags);
+  }
+  if (s->type == SOCK_STREAM) return len ? read(l->in, buf, len) : 0;
+  {
+    /* (written at once: all there once its length is) */
+    unsigned int n, done = 0;
+    char * b;
+    ssize_t k = read(l->in, &n, 4);
+    if (k <= 0) return k;
+    if (k != 4 || n > LOCAL_MAX || (b = malloc(n ? n : 1)) == NULL) { errno = EIO; return -1; }
+    while (done < n && (k = read(l->in, b + done, n - done)) > 0) done += k;
+    if (n > len) n = len;
+    memcpy(buf, b, n);
+    free(b);
+    return n;
+  }
+}
+
+static int s_local(int fd, int * in, int * out)
+{
+  struct msock * s = &socks[fd - SOCK_FD_BASE];
+  if (!s->local) return 0;
+  greeted(s);
+  *in = s->rd_shut ? -1 : s->local->in;
+  *out = s->listening || s->local->out < 0 ? -1 : s->local->out;
+  /* (a listener, or one not connected: never ready to write) */
+  if (s->listening) *out = s->local->in;
+  return 1;
+}
+
+static void put_un(struct sockaddr * a, socklen_t * len, const char * path)
+{
+  struct sockaddr_un u = { .sun_family = AF_UNIX };
+  socklen_t n = offsetof(struct sockaddr_un, sun_path);
+  if (a == NULL || len == NULL) return;
+  memcpy(u.sun_path, path, sizeof u.sun_path);
+  if (path[0]) n += strnlen(path, 107) + 1;
+  memcpy(a, &u, *len < n ? *len : n);
+  *len = n;
+}
+
+int socketpair(int domain, int type, int protocol, int fd[2])
+{
+  int t = type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK), p[2], q[2], i;
+  struct local * a, * b;
+  if (domain != AF_UNIX) { errno = EOPNOTSUPP; return -1; }
+  if (t != SOCK_STREAM && t != SOCK_DGRAM && t != SOCK_SEQPACKET) { errno = ESOCKTNOSUPPORT; return -1; }
+  if (protocol) { errno = EPROTONOSUPPORT; return -1; }
+  if ((a = new_local()) == NULL) return -1;
+  if ((b = new_local()) == NULL) { free(a); return -1; }
+  if (pipe(p) == 0) {
+    a->in = p[0]; b->out = p[1];
+    if (pipe(q) == 0) { b->in = q[0]; a->out = q[1]; }
+  }
+  a->pid = b->pid = getpid();
+  fd[0] = fd[1] = -1;
+  if (a->out < 0 || (fd[0] = new_sock(t, -1)) < 0 || (fd[1] = new_sock(t, -1)) < 0) {
+    free_local(a); free_local(b);
+    if (fd[0] >= 0) close(fd[0]);
+    return -1;
+  }
+  socks[fd[0] - SOCK_FD_BASE].local = a;
+  socks[fd[1] - SOCK_FD_BASE].local = b;
+  for (i = 0; i < 2; i++) {
+    if (type & SOCK_NONBLOCK) local_nonblock(&socks[fd[i] - SOCK_FD_BASE], 1);
+    __mynos_cloexec[fd[i]] = (type & SOCK_CLOEXEC) != 0;
+  }
+  return 0;
 }
 
 int socket(int domain, int type, int protocol)
 {
   int t = type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK), fd;
+  if (domain == AF_UNIX) {
+    struct local * l;
+    if (t != SOCK_STREAM && t != SOCK_SEQPACKET) { errno = ESOCKTNOSUPPORT; return -1; }
+    if (protocol) { errno = EPROTONOSUPPORT; return -1; }
+    if ((l = new_local()) == NULL) return -1;
+    if ((fd = new_sock(t, -1)) < 0) { free(l); return -1; }
+    socks[fd - SOCK_FD_BASE].local = l;
+    socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+    __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
+    return fd;
+  }
   if (domain != AF_INET) { errno = EAFNOSUPPORT; return -1; }
   if (t != SOCK_STREAM && t != SOCK_DGRAM) { errno = ESOCKTNOSUPPORT; return -1; }
   if (protocol != 0 &&
@@ -316,8 +701,10 @@ int socket(int domain, int type, int protocol)
     errno = EPROTONOSUPPORT;
     return -1;
   }
-  if ((fd = new_sock(t, -1)) >= 0 && (type & SOCK_NONBLOCK))
-    socks[fd - SOCK_FD_BASE].nonblock = 1;
+  if ((fd = new_sock(t, -1)) >= 0) {
+    socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+    __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
+  }
   return fd;
 }
 
@@ -344,6 +731,7 @@ int bind(int fd, const struct sockaddr * a, socklen_t len)
 {
   struct msock * s = sock_of(fd);
   struct sockaddr_in sin;
+  if (s && s->local) return local_bind(s, a, len);
   if (s == NULL || to_sin(a, len, &sin) < 0) return -1;
   if (s->port || s->id >= 0) { errno = EINVAL; return -1; }
   s->port = ntohs(sin.sin_port);
@@ -357,6 +745,12 @@ int listen(int fd, int backlog)
   wire_writer w;
   (void)backlog;                          /* netd keeps its own */
   if (s == NULL) return -1;
+  if (s->local) {
+    if (!s->local->bound) { errno = EINVAL; return -1; }
+    s->listening = 1;
+    local_nonblock(s, s->nonblock);
+    return 0;
+  }
   if (s->type != SOCK_STREAM) { errno = EOPNOTSUPP; return -1; }
   if (s->listening) return 0;
   if (s->id >= 0 || s->port == 0) { errno = EINVAL; return -1; }
@@ -381,10 +775,11 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   int nfd;
   if (s == NULL) return -1;
   if (!s->listening) { errno = EINVAL; return -1; }
-  if (s->nonblock && would_wait(s->id, P_IN)) return -1;
+  if (s->local) return (int)went(fd, local_accept(s, a, len, flags), 0, POLLIN);
+  if (s->nonblock && would_wait(s->id, P_IN)) return (int)went(fd, -1, 0, POLLIN);
   net_start(&w, N_ACCEPT);
   wire_put_int(&w, s->id);
-  if (net_call(&w, &r, &msg) < 0) {
+  if (shared_call(s, P_IN, &w, &r, &msg) < 0) {
     if (errno == ETIMEDOUT) errno = EAGAIN;      /* SO_RCVTIMEO */
     return -1;
   }
@@ -396,6 +791,7 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   if ((nfd = new_sock(SOCK_STREAM, (int)id)) < 0) { net_close((int)id); return -1; }
   s = &socks[nfd - SOCK_FD_BASE];
   s->nonblock = (flags & SOCK_NONBLOCK) != 0;
+  __mynos_cloexec[nfd] = (flags & SOCK_CLOEXEC) != 0;
   s->has_peer = make_sin(addr, (int)port, &s->peer) == 0;
   if (s->has_peer) put_sin(a, len, &s->peer);
   return nfd;
@@ -465,6 +861,7 @@ int connect(int fd, const struct sockaddr * a, socklen_t len)
 {
   struct msock * s = sock_of(fd);
   struct sockaddr_in sin;
+  if (s && s->local) return local_connect(s, a, len);
   if (s == NULL) return -1;
   if (s->type == SOCK_DGRAM && a && len >= sizeof(sa_family_t) &&
       a->sa_family == AF_UNSPEC) {
@@ -502,7 +899,10 @@ static ssize_t tcp_send(struct msock * s, const char * buf, size_t len)
     net_start(&w, N_SEND);
     wire_put_int(&w, s->id);
     wire_put_string(&w, buf + done, n);
-    if ((sent = net_int(&w)) < 0) return done ? (ssize_t)done : -1;
+    if ((sent = net_int(&w)) < 0) {
+      if (s->shared && errno == EBUSY) { mynos_sleep(1000); continue; }
+      return done ? (ssize_t)done : -1;
+    }
     done += sent;
   }
   return done;
@@ -523,12 +923,12 @@ static ssize_t udp_send(struct msock * s, const char * buf, size_t len,
   return net_int(&w);
 }
 
-ssize_t sendto(int fd, const void * buf, size_t len, int flags,
-               const struct sockaddr * a, socklen_t alen)
+static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags,
+                       const struct sockaddr * a, socklen_t alen)
 {
-  struct msock * s = sock_of(fd);
   struct sockaddr_in to;
   if (s == NULL) return -1;
+  if (s->local) return local_send(s, buf, len, flags);
   if (s->type == SOCK_STREAM) {
     if ((s->nonblock || (flags & MSG_DONTWAIT)) && s->id >= 0 && !s->listening &&
         len > 0 && would_wait(s->id, P_OUT))
@@ -544,6 +944,12 @@ ssize_t sendto(int fd, const void * buf, size_t len, int flags,
     return -1;
   }
   return udp_send(s, buf, len, &to);
+}
+
+ssize_t sendto(int fd, const void * buf, size_t len, int flags,
+               const struct sockaddr * a, socklen_t alen)
+{
+  return went(fd, to_sock(sock_of(fd), buf, len, flags, a, alen), len, POLLOUT);
 }
 
 ssize_t send(int fd, const void * buf, size_t len, int flags)
@@ -569,7 +975,7 @@ static ssize_t tcp_recv(struct msock * s, char * buf, size_t len)
   net_start(&w, N_RECV);
   wire_put_int(&w, s->id);
   wire_put_int(&w, len > MAXRECV ? MAXRECV : len);
-  if (net_call(&w, &r, &msg) < 0) {
+  if (shared_call(s, P_IN, &w, &r, &msg) < 0) {
     if (errno == ETIMEDOUT) errno = EAGAIN;      /* SO_RCVTIMEO */
     if (errno == EPIPE) return 0;                /* closed: the end */
     return -1;
@@ -601,12 +1007,15 @@ static ssize_t tcp_peek(struct msock * s, char * buf, size_t len)
   return len;
 }
 
-ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
-                 struct sockaddr * a, socklen_t * alen)
+static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
+                         struct sockaddr * a, socklen_t * alen)
 {
-  struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
   if (flags & MSG_ERRQUEUE) { errno = EAGAIN; return -1; }   /* none kept: not the data */
+  if (s->local) {
+    if (a && alen) *alen = 0;
+    return local_recv(s, buf, len, flags);
+  }
   if (s->type == SOCK_STREAM) {
     size_t done = 0;
     ssize_t n;
@@ -655,6 +1064,12 @@ ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
   }
 }
 
+ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
+                 struct sockaddr * a, socklen_t * alen)
+{
+  return went(fd, from_sock(sock_of(fd), buf, len, flags, a, alen), len, POLLIN);
+}
+
 ssize_t recv(int fd, void * buf, size_t len, int flags)
 {
   return recvfrom(fd, buf, len, flags, NULL, NULL);
@@ -677,6 +1092,12 @@ ssize_t sendmsg(int fd, const struct msghdr * m, int flags)
   free(buf);
   return n;
 }
+
+#ifdef __i386__
+/* musl's recvmmsg calls it, and has it beside its own recvmsg: messages
+   with the time they came at, which here have none */
+void __convert_scm_timestamps(struct msghdr * m, socklen_t had) { (void)m; (void)had; }
+#endif
 
 ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 {
@@ -704,17 +1125,17 @@ ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 /* read, write and close on a socket (fileio.c) */
 static ssize_t s_read(int fd, void * buf, size_t count)
 {
-  return recvfrom(fd, buf, count, 0, NULL, NULL);
+  return from_sock(opened_sock(fd), buf, count, 0, NULL, NULL);
 }
 
 static ssize_t s_write(int fd, const void * buf, size_t count)
 {
-  return sendto(fd, buf, count, 0, NULL, 0);
+  return to_sock(opened_sock(fd), buf, count, 0, NULL, 0);
 }
 
 static int s_close(int fd)
 {
-  struct msock * s = sock_of(fd);
+  struct msock * s = opened_sock(fd);
   if (s == NULL) return -1;
   pthread_mutex_lock(&lock);
   if (s->connecting) {                    /* the connector's to free */
@@ -723,6 +1144,8 @@ static int s_close(int fd)
     return 0;
   }
   pthread_mutex_unlock(&lock);
+  if (s->local) free_local(s->local);
+  s->local = NULL;
   if (s->id >= 0) net_close(s->id);
   free(s->peeked);
   pthread_mutex_lock(&lock);
@@ -733,7 +1156,7 @@ static int s_close(int fd)
 
 static int s_fstat(int fd, struct stat * st)
 {
-  if (sock_of(fd) == NULL) return -1;
+  if (opened_sock(fd) == NULL) return -1;
   memset(st, 0, sizeof *st);
   st->st_mode = S_IFSOCK | 0777;
   st->st_nlink = 1;
@@ -791,14 +1214,132 @@ static int s_poll(const int * fds, const short * events, int n,
 
 static int s_fcntl(int fd, int cmd, long arg)
 {
-  struct msock * s = sock_of(fd);
+  struct msock * s = opened_sock(fd);
   if (s == NULL) return -1;
   switch (cmd) {
   case F_GETFL: return O_RDWR | (s->nonblock ? O_NONBLOCK : 0);
-  case F_SETFL: s->nonblock = (arg & O_NONBLOCK) != 0; return 0;
-  case F_GETFD: case F_SETFD: return 0;
+  case F_SETFL:
+    if (s->local) local_nonblock(s, (arg & O_NONBLOCK) != 0);
+    else s->nonblock = (arg & O_NONBLOCK) != 0;
+    return 0;
   default: errno = EINVAL; return -1;
   }
+}
+
+/* execve (fileio.c, exec.c): netd knows a socket's owner by its pid, which
+   stays; the new program is told of each, in MYNOS_SOCKS=PID;SOCKET;... (the
+   pid: a program that does not know the variable leaves it to its
+   children, which have none of these). A socket: its place, its type, netd's
+   number, port, bits, the peer's address and port, the timeout; of an
+   AF_UNIX one also its two pipes, numbers of the program's that go with it,
+   and the other's pid. Not kept: a connect under way, and what MSG_PEEK
+   had read */
+#define FIELDS 11
+enum { B_LISTENING = 1, B_RD_SHUT = 2, B_WR_SHUT = 4, B_PEER = 8, B_NONBLOCK = 16, B_SHARED = 32, B_LOCAL = 64 };
+
+static int s_exec(const unsigned char * keep, char ** var)
+{
+  char * p;
+  int i, k, any = 0;
+  if ((*var = malloc(32 + SOCK_FD_MAX * FIELDS * 12)) == NULL) { errno = ENOMEM; return -1; }
+  p = *var + sprintf(*var, "MYNOS_SOCKS=%d", (int)getpid());
+  for (i = 0; i < SOCK_FD_MAX; i++) {
+    struct msock * s = &socks[i];
+    struct local * l = s->local;
+    int kept = s->used == 1 && keep[i] && !s->connecting;
+    if (s->used != 1) continue;
+    if (l) {
+      int * own[5] = { &l->in, &l->out, &l->kept[0], &l->kept[1], &l->door };
+      if (kept) greeted(s);
+      for (k = 0; k < 5; k++) if (*own[k] >= 0) __mynos_cloexec[*own[k]] = !(kept && k < 2);
+    }
+    if (!kept) continue;
+    any = 1;
+    p += sprintf(p, ";%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", i, s->type, s->id, s->port,
+                 (s->listening ? B_LISTENING : 0) | (s->rd_shut ? B_RD_SHUT : 0) | (s->wr_shut ? B_WR_SHUT : 0) |
+                 (s->has_peer ? B_PEER : 0) | (s->nonblock ? B_NONBLOCK : 0) | (s->shared ? B_SHARED : 0) |
+                 (l ? B_LOCAL : 0),
+                 (int)s->peer.sin_addr.s_addr, s->peer.sin_port, s->timeout_ms,
+                 l ? l->in : -1, l ? l->out : -1, l ? l->pid : 0);
+  }
+  if (!any) { free(*var); *var = NULL; }
+  return 0;
+}
+
+__attribute__((constructor)) static void take_socks(void)
+{
+  char * p = getenv("MYNOS_SOCKS");
+  if (!p) return;
+  if (strtol(p, &p, 10) == getpid())
+    while (*p == ';') {
+      int f[FIELDS], k;
+      struct msock * s;
+      for (k = 0; k < FIELDS && (*p == ';' || *p == ','); k++) f[k] = (int)strtol(p + 1, &p, 10);
+      if (k < FIELDS || f[0] < 0 || f[0] >= SOCK_FD_MAX) break;
+      s = &socks[f[0]];
+      memset(s, 0, sizeof *s);
+      s->type = f[1]; s->id = f[2]; s->port = f[3];
+      s->listening = (f[4] & B_LISTENING) != 0;
+      s->rd_shut = (f[4] & B_RD_SHUT) != 0;
+      s->wr_shut = (f[4] & B_WR_SHUT) != 0;
+      s->has_peer = (f[4] & B_PEER) != 0;
+      s->nonblock = (f[4] & B_NONBLOCK) != 0;
+      s->shared = (f[4] & B_SHARED) != 0;
+      s->peer.sin_family = AF_INET;
+      s->peer.sin_addr.s_addr = (in_addr_t)f[5];
+      s->peer.sin_port = (in_port_t)f[6];
+      s->timeout_ms = f[7];
+      if (f[4] & B_LOCAL) {
+        if ((s->local = new_local()) == NULL) break;
+        s->local->in = f[8]; s->local->out = f[9]; s->local->pid = f[10];
+      }
+      s->used = 1;
+      __mynos_sock_ops = &ops;
+      __mynos_fork_ready();
+    }
+  unsetenv("MYNOS_SOCKS");
+}
+
+/* a fork (fileio.c): the child takes each of its parent's sockets, which is
+   then of both (net/1's take); a connect under way stays the parent's */
+static int s_fork(int when, int pid)
+{
+  int i, last = -1, e = errno, r = 0;
+  if (when == FORK_CHILD) {
+    static const pthread_mutex_t fresh = PTHREAD_MUTEX_INITIALIZER;
+    lock = fresh;
+  }
+  for (i = 0; i < SOCK_FD_MAX; i++) {
+    struct msock * s = &socks[i];
+    wire_writer w;
+    if (s->used != 1) { if (when == FORK_CHILD) s->used = 0; continue; }
+    if (s->connecting) {
+      if (when == FORK_CHILD) { s->connecting = 0; s->error = ECONNABORTED; }
+      continue;
+    }
+    if (s->id < 0) continue;
+    if (when == FORK_BEFORE) s->shared = 1;
+    else if (when == FORK_TAKEN) last = s->id;
+    else {
+      net_start(&w, N_TAKE);
+      wire_put_int(&w, s->id);
+      if (net_unit(&w) < 0) s->id = -1;
+    }
+  }
+  if (when == FORK_TAKEN) {
+    wire_writer w;
+    wire_reader rd;
+    mynos_msg_t * msg;
+    if (last < 0) return 1;
+    net_start(&w, N_HAS);
+    wire_put_int(&w, last);
+    wire_put_int(&w, pid);
+    /* (a netd without it, or the socket closed meanwhile: no more to wait for) */
+    if (net_call(&w, &rd, &msg) < 0) r = 1;
+    else { r = wire_get_bool(&rd); mynos_freeMsg(&msg); }
+  }
+  errno = e;
+  return r;
 }
 
 /* SHUT_RD stops the reads here; SHUT_WR is netd's Shutdown (the peer
@@ -808,6 +1349,13 @@ int shutdown(int fd, int how)
   wire_writer w;
   struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
+  if (s->local) {
+    if (how != SHUT_RD && how != SHUT_WR && how != SHUT_RDWR) { errno = EINVAL; return -1; }
+    if (s->local->in < 0 || s->listening) { errno = ENOTCONN; return -1; }
+    if (how != SHUT_RD) shut(&s->local->out);
+    if (how != SHUT_WR) s->rd_shut = 1;
+    return 0;
+  }
   if (s->type == SOCK_STREAM && (s->id < 0 || s->listening)) {
     errno = ENOTCONN;
     return -1;
@@ -870,6 +1418,14 @@ int getsockopt(int fd, int level, int name, void * v, socklen_t * len)
     *len = sizeof tv;
     return 0;
   }
+  if (s->local && level == SOL_SOCKET && name == SO_PEERCRED && *len >= sizeof(struct ucred)) {
+    struct ucred c = { s->local->pid, 0, 0 };
+    greeted(s);
+    c.pid = s->local->pid;
+    memcpy(v, &c, sizeof c);
+    *len = sizeof c;
+    return 0;
+  }
   if (level != SOL_SOCKET || (name != SO_ERROR && name != SO_TYPE) ||
       *len < sizeof(int)) {
     errno = ENOPROTOOPT;
@@ -886,6 +1442,11 @@ int getpeername(int fd, struct sockaddr * a, socklen_t * len)
 {
   struct msock * s = sock_of(fd);
   if (s == NULL) return -1;
+  if (s->local) {
+    if (s->local->in < 0 || s->local->bound) { errno = ENOTCONN; return -1; }
+    put_un(a, len, s->local->peer);
+    return 0;
+  }
   if (!s->has_peer || (s->type == SOCK_STREAM && s->id < 0)) {
     errno = ENOTCONN;
     return -1;
@@ -904,6 +1465,7 @@ int getsockname(int fd, struct sockaddr * a, socklen_t * len)
   mynos_msg_t * msg;
   char mac[64], addr[64];
   if (s == NULL) return -1;
+  if (s->local) { put_un(a, len, s->local->path); return 0; }
   make_sin("0.0.0.0", s->port, &sin);
   if (s->id >= 0 && !s->listening && s->type == SOCK_STREAM) {
     net_start(&w, N_CONFIG);

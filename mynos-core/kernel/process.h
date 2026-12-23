@@ -111,6 +111,18 @@ typedef struct {
      child). Beyond CHILD_WAITERS, on childSem, one at a time. */
 #define CHILD_WAITERS 16
   void * childWaiting[CHILD_WAITERS];
+  /* the signals it handles itself, or ignores (native 48: bit n, signal n),
+     those that wait to be taken and who sent them, and the semaphore its
+     signal thread waits on (libmynos's signals.c; -1: none) */
+#define NSIGNALS 32
+  uint32_t sigHandled, sigIgnored, sigPending;
+  pid_t sigFrom[NSIGNALS];
+  int sigSem;
+  /* exec (native 49): the process made ready, whose program this one is
+     about to become (0: none); and how many times it has become another
+     (never 0 again: MYNOS_EXEC_COUNT) */
+  pid_t execPid;
+  uint32_t execs;
 } process_descriptor_t;
 
 extern process_descriptor_t * processTable[];
@@ -181,7 +193,11 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
 void killProcess(int status);
 int _mynos_syscall_kill(pid_t pid);
 int _mynos_syscall_signal(pid_t pid, int sig);
+int _mynos_syscall_signals(uint32_t op, long a, long b);
+void initSignals(process_descriptor_t * p);
 int _mynos_syscall_namespace(int op, int a, int b);
+int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
+			char ** argv, char ** envp);
 int allocPid(void);
 /* frees the frames of an address space given its page directory's and
    its mirror's frames (an ended process's, or a fork's that failed) */
@@ -201,9 +217,14 @@ void freeProcessDescriptor(pid_t pid);
 #define SIGKILL 9
 #define SIGINT 2
 #define SIGTERM 15
+#define SIGCHLD 17
 #define SIGCONT 18
 #define SIGSTOP 19
 #define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
+#define SIGURG 23
+#define SIGWINCH 28
 /* ... and of one stopped (wait4 with WUNTRACED) */
 #define STOP_STATUS(sig) (((sig) << 8) | 0x7F)
 #define SIGSEGV 11

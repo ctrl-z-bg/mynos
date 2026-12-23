@@ -2667,3 +2667,436 @@ and a short effect whole).
 **Lesson.** A sound client is tried on a system silent since its start,
 and with sounds shorter than its buffer; the recording's length is
 measured, not only its pitch.
+
+---
+
+## 2026-12-22 — A USB stick away for 15 s, and no stick mounted ever again
+
+**Symptom.** Trying usbd's loans (QEMU's guest given a real stick): the
+first time the stick's folder came back after the loan, the second time
+never, though umsd served the drive again.
+
+**Cause.** The system's fatfs looks every two seconds for drives to mount,
+in a domain of its own. `Block.connect` on a drive that is away fails with
+umsd's own error (`Ipc.Remote_error`, "the drive was removed"), and the
+loop caught only `Mynos.Error`: the domain ended, silently (nobody joins
+it), and with it the mounting of any stick until a restart. Any stick
+pulled at the wrong moment did the same. On the way: a stick was mounted
+only 30 s after it came, since the fatfs started for it by name still
+waited for a volume labelled MYNOS.
+
+**Fix.** Every exception there is "not now"; a drive asked for by name is
+taken at once.
+
+**Lesson.** A loop in a domain nobody joins must catch everything, or say
+that it ends.
+
+---
+
+## 2026-12-22 — usbd lost packets that came as a read was given up
+
+**Symptom.** A serial adapter lent to QEMU's guest: of 20000 lines sent
+to it, some were missing, on xHCI, the more the shorter the reads' time.
+
+**Cause.** A bulk read whose time is over is taken back: the endpoint
+stopped, the read's TRB skipped. A packet that came just then has its
+event before the stop command's; `wait_command` handed it to
+`other_event`, which knows streams and reports only and dropped it. The
+wait for it afterwards, meant for this very case, found nothing. The
+wait itself slept a last millisecond without a look after it. OHCI and
+EHCI did not look at all once their lists had stopped.
+
+**Fix.** The event of the transfer being given up is kept; a last look
+after the last sleep, and after the lists stop. A longer read's first
+packets, whole, are returned too (xHCI's "Stopped" event says how many
+bytes did not come).
+
+**Lesson.** Drives always answer: only a device that is silent and then
+speaks tries the time-out's path. A test that sends one line says little;
+20000 numbered lines, with pauses, say which are missing.
+
+---
+
+## 2026-12-22 — A program's wild address was a kernel PANIC (64 bits)
+
+**Symptom.** A test program with a bug, on AArch64: "process 10 killed: invalid memory
+access at 0x40E86A3000000150", then at once "kernel page fault at
+0x4136384530349DB8" and a PANIC.
+
+**Diagnosis.** The kernel's own address, read as bytes, is text: `A68E04`,
+hexadecimal digits. Printing had written over the kernel's stack.
+
+**Cause.** `print_ulong` and `print_ulong_hex` (video.c) build the number
+in `char s[MAX_INT_LEN]`, 11 characters: right for 32 bits, where they come
+from; 64 bits need 20 digits, 16 in hexadecimal. Any address above 40 bits
+overran it, by a little most times, unnoticed.
+
+**Fix.** `MAX_INT_LEN` 24. tests/abi: a child touches two such addresses and
+ends with SIGSEGV. With the kernel of before, AArch64 is a PANIC; x86-64
+overran it too, with nothing to be seen in that build.
+
+**Lesson.** A port to 64 bits looks for buffers sized for 32-bit numbers
+too, not only for pointers kept in ints. An address in a crash that reads
+as text says who wrote it.
+
+## 2026-12-22 — A pipe's reader waited for ever, on the slowest machine only
+
+**Symptom.** tests/posix: a child that writes into a pipe and calls
+`_exit`; its parent reads until the end. Right on x86-64, stuck on AArch64.
+
+**Diagnosis.** tmpfs says a pipe is over when no living process has it open
+for writing, and it looks at that when a request comes. On x86-64 the child
+had ended before the parent's last read came; on AArch64 (emulated) the
+read was waiting already, and nothing came after it.
+
+**Fix.** `_Exit` (libmynos) closes the program's pipes; for a program
+killed, tmpfs sends itself a request ten times a second while somebody
+waits at a pipe.
+
+**Lesson.** A state that changes without a message (a process's end) needs
+someone to look. The slowest architecture finds the races the others win.
+
+## 2026-12-22 — AArch64: a context's function returned into getcontext
+
+**Symptom.** `makecontext`'s function ran well and, at its end, went to
+`getcontext` instead of the code that follows `uc_link`.
+
+**Cause.** That code's label was `.hidden` but not `.global`. For a local
+symbol the assembler names the section and an offset (`.text+0xc0`) in the
+GOT relocation, and the linker's GOT entry was `.text`'s, the offset lost:
+the first function of the section.
+
+**Fix.** The label global, and hidden.
+
+**Lesson.** In assembly used from C, a label C takes the address of is
+global (and hidden if private).
+
+## 2026-12-22 — fatfs: a hole in a file could show the disk's old bytes
+
+**Symptom.** None seen: found reading `write_file` while writing
+`truncate`.
+
+**Cause.** A write past the end of a file put zeros in the new clusters and
+in the cluster written, but not from the old end to the end of the file's
+last cluster, which kept what the disk had there.
+
+**Fix.** That piece is written with zeros first. tests/posix fills a file,
+removes it, and looks at a hole made where it was.
+
+**Lesson.** "Zeros up to here" has three pieces: the old last cluster, the
+whole ones, the new last one.
+
+## 2026-12-22 — A write on a descriptor never opened went to the screen
+
+**Symptom.** tests/posix: a program started by `posix_spawn` writes on its
+descriptor 6, which nobody gave it, and gets 1, not an error; an `x` on the
+console.
+
+**Cause.** libmynos's numbers begin at 20. For 3 to 19 `write` went on to the
+kernel's own `write`, which puts on the screen whatever number it is given.
+
+**Fix.** 3 to 19 are EBADF in `write`, unless `dup2` gave them a file.
+`read` still reaches the kernel: its bytecode file is number 5.
+
+**Lesson.** The kernel's stand-ins of the first days answer more than they
+should; the library in front of them is where the numbers are known.
+
+## 2026-12-22 — A test's wait was over before it began
+
+**Symptom.** x86-64's whole suite, after phases 0 to 2 of `posix` came in:
+five checks failed (sec_ipc's `fence-0`, "Long names work." and the refusal
+of `home/user/proj/../../../etc/secrets/x`; sec_ipc_pair's two on the bench
+where A's agent falls). The two lanes run again passed all five.
+
+**Cause.** In sec_ipc_pair, `upto` looks for a line anywhere in the console's
+log. The benches waited for `trace measure`'s last lines ("balance:"), which
+the first bench had already left there: from the second on nothing was waited
+for but 2 s, and the next command was typed into the one still running. In
+the failed run the fifth bench never started, and the test waited 320 s for
+it. In sec_ipc the commands and the answers to approvals were typed after
+fixed sleeps: probably an answer came before its question (not proved: that
+console's log was not kept).
+
+**Fix.** `trace measure` is followed by a line of its own for each bench
+(`measured-d`...); in sec_ipc each command is waited for in the same way, and
+`approve N` is typed when approvalsd's log says that N is asked.
+
+**Lesson.** A wait for a pattern needs a pattern that cannot be there yet: a
+line used once, or a count taken before.
+
+## 2026-12-23 — A selected call, and a letter on the pixel
+
+**Symptom.** x86-64's whole suite, on a quiet machine: "gui: a session,
+windows of programs..." failed. The check run again on the kept screens
+(`KEEP=1`): "a call selected in the list".
+
+**Cause.** The call was selected. The check looked at one pixel of its row,
+and a letter was there: the call's text is indented by its depth, one step
+more in that recording.
+
+**Fix.** The row's blue pixels are counted. The failed run's 22 screens pass,
+AArch64's too; with the screen before the click in its place, it fails.
+
+**Lesson.** The screens a failed check looked at answer in a minute what
+another run of the suite would only have hidden.
+
+## 2026-12-23 — The first open of every program took 5 to 8 ms, and did not
+
+**Symptom.** A dynamic program's start took 26 to 35 ms, a static one's 5 to
+7. In both, the first file opened cost 5 to 8 ms and the next ones 0.3 ms: a
+wait, it seemed, in every program's start.
+
+**Diagnosis.** A stamp of the processor's clock at each step of the open
+(x86-64). No step stood out: all were slow, those that do next to nothing
+too (a free slot looked for: 0.5 ms). The same program with `KVM=1`: the
+first open 0.11 ms whole, a dynamic start 2 to 4 ms, a static one 1 to 2.
+
+**Cause.** The tests run in QEMU without KVM, which translates the guest's
+code the first time it runs. A program's pages are its own copy, so each
+process is translated again: what was measured was mostly the translator, at
+work on code never run before. The second open found it done.
+
+**Fix.** None: there was nothing to correct. loader.md has both figures.
+
+**Lesson.** Emulation is for whether it works. How long something short
+takes is measured with `KVM=1`, or on a real machine; "the first time is
+slow" above all.
+
+## 2026-12-23 — dlopen found the wrong library
+
+**Symptom.** `dlsym`: "Symbol not found: more", in a library that has it.
+
+**Cause.** musl knows a library already loaded by its `st_dev` and `st_ino`,
+and our `stat` gave 0 for both, for every file: the second library was taken
+for the first.
+
+**Fix.** `stat` and `fstat` give a number made of the service's name and the
+file's there, the same by name and by descriptor (tests/posix checks it).
+
+**Lesson.** A field left at 0 is an answer: "the same file", here.
+
+## 2026-12-23 — A plugin loaded, and the program killed by signal 34
+
+**Symptom.** None: "Linux syscall 324 (membarrier) not implemented", once at
+each dynamic program's start, everything working. A test written because of
+it (`dlopen` of a library with thread-local data while another thread runs)
+ended the program with signal 34, on the three architectures.
+
+**Cause.** musl wants every processor to see the threads' new tables before
+it hands them out. Without `membarrier` it sends each thread a signal of its
+own, by Linux's `tkill`, which here ends the process.
+
+**Fix.** `__membarrier` in libmynos, for the shared libc: a barrier of who
+writes, enough where a thread reaches the table only through an address
+written after it.
+
+**Lesson.** "Not implemented", and all goes well, is worth reading in the
+caller's source: what it does instead may be waiting for a second thread.
+
+## 2026-12-23 — pagerd's next pages, in somebody else's place
+
+**Symptom.** With a file mapped over a part of another mapping (what a
+dynamic loader does with a library's segments), a page of the first file
+appeared in the second's.
+
+**Cause.** pagerd hands the page asked for and some that follow, and the
+kernel put them at the following addresses without looking whose they were
+by then.
+
+**Fix.** Each page's entry has a token, its region's and its place in it;
+the kernel maps only where the token is the expected one
+(`mem/pager.c`, `TOKEN_OF`).
+
+**Lesson.** Work done ahead must be checked against what is there when it
+arrives, not when it was asked for.
+
+## 2026-12-23 — QEMU did not lock its disks, and said nothing
+
+**Symptom.** QEMU without its workarounds for missing calls (mynos-og8d),
+on a libmynos whose file locks pass their tests: two guests still started
+on one disk image, and qemu-img resized it under a running guest.
+
+**Cause.** QEMU asks whether there are locks (`F_OFD_GETLK`) of a
+descriptor of /dev/null. libmynos answered EINVAL, as for a pipe; QEMU
+then leaves its images unlocked, silently.
+
+**Fix.** A lock on a file of /dev is given and stands in nobody's way
+(Linux gives them too). Now the second guest and qemu-img are refused, and
+the lock is free after an end in order and after a kill -9.
+
+**Also found.** memfd_create leaves its file in /tmp, in memory, when the
+program ends without closing it (mynos-wqxt: QEMU's screen keeps its own
+memory until then). sshd kills a program right after SIGINT (mynos-mirw).
+GitLab now serves libslirp's archive packed with bzip2, the same files:
+the build knows both hashes. The new QEMU makes no images on a MyNOS whose
+file services do not know fs/1's lock.
+
+**Lesson.** A program asks what the system can do in its own way: a layer
+that passes its own tests is proved only by the program it is for, and by
+looking at what the feature is for (is the second guest refused?), not at
+whether it starts.
+
+## 2026-12-23 — The new QEMU opened no disk on the MyNOS of the day before
+
+**Symptom.** Before the publication of the package's revision 2, tried on
+a MyNOS from before fs/1's lock (483a5d10): `qemu-img create`, and every
+start with a disk or a CD, ended with "Failed to lock byte 100: Invalid
+argument". The published revision 1 ran there.
+
+**Cause.** QEMU asks `/dev/null` whether there are file locks, and that is
+answered by libmynos, which is inside the program; the locks are the file
+service's, which is the system's, and an older one refuses the request.
+`min_mynos` does not help: pkg takes every build of generation 2.1 for 2.1.
+
+**Fix.** In QEMU's patch: a lock refused with EINVAL (the file's service
+has none) is passed over, as in revision 1.
+
+**Lesson.** A static program brings its libmynos, not its services: what
+the library says it can do is not yet what the system can. Try a package
+on the oldest MyNOS its index serves, with what it is for (here a guest
+from a CD), not only one command.
+
+## 2026-12-23 — vncd closed the connection in the middle of a full screen (mynos-qyz8)
+
+**Symptom.** On the i386, now and then, `tests/vnc/rfbtest.py` read the
+connection's end in the middle of a raw full screen. Alone it passed.
+
+**Cause.** The guest's 256 MB ended and the system closed vncd (Cesare's
+session found it). A full screen, 3 MB raw, was asked of displayd whole,
+then put whole in a `Buffer`, which doubles as it grows, and copied out of
+it; several such strings wait for the collector at once. Measured: 56 MB
+for vncd, under 4 MB free in all.
+
+**Fix.** The screen is asked for and sent in bands of 128 rows, a raw one
+under one rectangle's header, in Tight a rectangle each band; changes
+leave in pieces too. 17 to 20 MB. In Tight a full screen takes 0.22 s
+against 0.20 (bands of 64 rows: 0.23, 14 MB; of 256: 0.21, 27 MB).
+
+**Lesson.** A message sent in pieces is open while it goes: what it was
+begun with must hold until its end. The client may change its pixel format
+halfway (now read once a message; rfbtest asks it), another thread's
+message must wait (the lock held throughout), and the screen may change
+size (a band it no longer has is black, not an exception).
+
+## 2026-12-23 — Keys typed while a program ran never reached the shell
+
+**Symptom.** In the suites, now and then, `sh: kg: command not found` for a
+typed `pkg`, `ocml` for `ocaml`, a whole command gone: three runs in two days,
+on loaded machines, one of them with 17 checks failed after it. The missing
+letters were on the screen, in the output of the program before.
+
+**Cause.** While a program runs the console is in line mode: consoled keeps
+the line being typed in a buffer of its own and hands it on at Enter. sh's
+prompt then turns raw mode on, to edit the line itself. A line ended by then
+was in the input queue and reached sh; one not ended stayed in the buffer, and
+the next change to line mode cleared it. The load only made it likelier that
+the program was still running when the next command was typed. The Terminal
+window and sshd, which serve the same protocol, had copied the same omission.
+
+**Fix.** A change to raw mode hands the unended line on as input, as a Unix
+terminal does; not one typed with the echo off. The mode is changed under the
+lock the keyboard's thread holds for each key. The shell's section types a line
+in two halves, the first while `sleep` runs.
+
+**Lesson.** A key that is echoed has been taken by somebody: ask who has it.
+Two modes with a buffer each need a rule for what is left in one when the other
+begins.
+
+## 2026-12-23 — A closed clock, and a label where it had been
+
+**Symptom.** "gui: a session, windows of programs..." failed on x86-64:
+"a click on it: closed", the clock's window. On the screen kept (`SHOTS`) the
+clock was closed.
+
+**Cause.** The check counted the white pixels where the clock had been. The
+System window under it replays a recording made in the same run: this time the
+step shown had a call with a long label, white, just there.
+
+**Fix.** The clock's title bar is looked for, blue before and gone after. The
+corrected check passes on both architectures' screens, and fails with the
+screen before the click in the place of the one after.
+
+**Lesson.** As with the letter on the pixel (above): a check of a window looks
+for what only that window draws.
+
+## 2026-12-23 — execve, and three things it could have broken
+
+`fork` and `execve` run programs written for Unix (mynos-tlvd, first part;
+`doc/decisions/exec.md`). The kernel makes the new process whole beside the
+old one, with `spawn`'s code, and the two exchange threads and memory. The
+descriptors are the services', by pid, and the pid stays: they are only named
+to the new program. What was looked for before the code was written, because a
+pid now outlives its program:
+
+- **pagerd** remembers its pages by pid and address. Asked to take back a page
+  of the old program, the kernel would have taken the new one's page at that
+  address. It now refuses a page outside the regions the pager gave, and
+  pagerd asks how many times a pid became another program (`mynos_execs`).
+- **secretsd** knows a program by its name and its parent. The name is the
+  program's to choose, the parent stayed: any child of init's could have
+  become `llmd@init`. A process that did has no known parent there.
+- **Another processor** may be in the old program when it goes. x86-64's page
+  fault did not ask, as AArch64's does, whether the thread's process was still
+  there: a fault would have ended the wrong one. It was so for `kill` too.
+
+QuickJS-ng 0.18.0's `test_os_exec`, which asked for all this, passes. The
+count of a pid's programs was at first in spare bits of `processes`; it is a
+question of its own (`exec`, count) at the owner's word.
+
+**Symptom, in the tests.** A static program's `execv` said "Function not
+implemented", its `execve` worked.
+
+**Cause.** The linker reads libmynos before the libc. `execv` was found in
+the libc, after libmynos had been read, and its `execve` in the libc as well.
+
+**Fix.** libmynos has the whole family, in one file.
+
+**Lesson.** To replace a libc's function is to replace those that call it.
+
+## 2026-12-23 — Pseudo-terminals, and a terminal closed that was still there
+
+`openpty`, `forkpty` and the rest (mynos-67e9; `doc/decisions/pty.md`): a
+thread of the program serves the console protocol that a Terminal window
+serves, so nothing was added outside libmynos.
+
+Looking at it found a fault of `execve`'s, and of `posix_spawn`'s from
+before: a program given an environment of its own lost `MYNOS_CONSOLE`, and
+wrote to the system's console from inside a window. The console is passed on
+as a descriptor is, whatever the environment says.
+
+**Symptom.** A program after `forkpty` and `execv` had no terminal, though
+the same program through `posix_spawn` had it. Its 0, 1 and 2 were
+`/tmp/.null`.
+
+**Cause.** `forkpty`'s child puts the slave on 0, 1 and 2 and closes the
+number it had. What a number opened is looked for by that first number
+(`__mynos_dup_of`), and the function that answers "whose descriptor is it"
+asked again what the number stood for: closed.
+
+**Lesson.** A number and what it opened are two things (posix.md): a function
+takes the one or the other, and its name says which
+(`__mynos_source_of`, `__mynos_source_opened`).
+
+## 2026-12-23 — A memfd's memory, kept when its program ended
+
+**Symptom.** Each run of a program that ended with a `memfd_create`
+descriptor open left its file in `/tmp`, 3 to 4 MB for QEMU's screen, until
+MyNOS restarted (mynos-wqxt).
+
+**Cause.** Three, one behind the other. Only `close` in libmynos took the name
+away. tmpfs kept a dead program's descriptors, and with them the file's
+bytes, until its table was nearly full: `tmpfile`'s, without a name at once,
+stayed too. And pagerd left a dead program's regions, and its descriptor of
+the file, until somebody next mapped something.
+
+**Fix.** tmpfs drops such a file with its last descriptor and looks once a
+second, only while there are any, for programs that are gone; pagerd the same
+while files are mapped shared. A memfd that a child or a program started has
+too keeps its name until the last one closes it: the parent's `close` took it
+from them before.
+
+**Not done.** QEMU's screen stays in ordinary memory: measured, a memfd's
+first drawing is 18 times slower at 1920x1080 and its memory there twice.
+
+**Lesson.** Taking a name away frees nothing while somebody holds the file:
+look for who does, dead ones too.

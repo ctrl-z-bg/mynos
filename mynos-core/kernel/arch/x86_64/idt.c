@@ -98,6 +98,9 @@ void x86_trap(struct frame * f)
     smp_interrupt(f->vector);
     return;
   }
+  /* (its process ended by another processor, or another program's by now,
+     while it came in: this thread goes no further, as AArch64's arm_trap) */
+  if ((f->cs & 3) == 3) smp_leave_if_dead();
   if (f->vector == 14) {
     __asm__ volatile ("movq %%cr2, %0" : "=r"(cr2));
     _page_fault_handler(cr2, f->error, (unsigned long *)f);

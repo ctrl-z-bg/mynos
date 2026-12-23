@@ -1,0 +1,19 @@
+QEmacs keeps its descriptors' callbacks in a table of 256 and silently
+refuses a descriptor past it: on MyNOS a pseudo-terminal's master is
+numbered past 256 (libmynos numbers descriptors by kind: files below 256,
+sockets from 276, event-backed ones such as a master from 340, all below
+FD_SETSIZE), so M-x shell got no output. The table as large as select's
+sets. On MyNOS since revision 8.
+
+--- a/unix.c
++++ b/unix.c
+@@ -67,7 +67,8 @@
+ struct URLState {
+     fd_set rfds, wfds;
+     int nfds;
+-    IOHandler handlers[256];
++    IOHandler handlers[FD_SETSIZE];     /* (all select's: MyNOS numbers a
++                                         * terminal's master past 256) */
+     int exit_request;
+     void (*tail_cb)(void *opaque);
+     void *tail_opaque;

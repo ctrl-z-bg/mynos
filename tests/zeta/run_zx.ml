@@ -356,6 +356,9 @@ let () =
   (* RZXOUT: recorded from frame RZXFROM on (1 by default; after the
      POKES, which a replay cannot make) *)
   let rzx_from = match env "RZXOUT", env "RZXFROM" with "", _ -> 0 | _, "" -> 1 | _, n -> int_of_string n in
+  (* SHOTS=N (with PNG): the screen every N frames too, as PNG.FFFFF.png
+     (two builds' screens compared: maps, close-ups, cards) *)
+  let shots = match env "SHOTS" with "" -> 0 | n -> int_of_string n in
   for f = 1 to frames do
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
@@ -363,6 +366,9 @@ let () =
     if f = rzx_from then Spectrum.rzx_record m;
     run_frame ();
     watch f;
+    if shots > 0 && f mod shots = 0 && env "PNG" <> "" then
+      Out_channel.with_open_bin (Printf.sprintf "%s.%05d.png" (env "PNG") f) (fun oc ->
+        output_string oc (Png.to_string ~width:320 ~height:240 (Spectrum.screen m)));
     if bot && f > 40 then bot_step f;
     if tearing && Spectrum.torn m > 0 then begin
       torn := !torn + Spectrum.torn m; incr torn_frames; if !torn_first = 0 then torn_first := f end;

@@ -62,16 +62,18 @@ let u8 c = Char.code (need c 1).[0]
 let u16 c = String.get_uint16_be (need c 2) 0
 let s32 c = Int32.to_int (String.get_int32_be (need c 4) 0)
 
-let send c s =
-  Mutex.protect c.wlock (fun () ->
-      let n = String.length s in
-      let rec go o =
-        if o < n then begin
-          let k = min 16384 (n - o) in
-          ignore (Net.call c.w (Net.Send (c.sock, String.sub s o k)));
-          go (o + k)
-        end in
-      go 0)
+(* (wlock held) *)
+let put c s =
+  let n = String.length s in
+  let rec go o =
+    if o < n then begin
+      let k = min 16384 (n - o) in
+      ignore (Net.call c.w (Net.Send (c.sock, String.sub s o k)));
+      go (o + k)
+    end in
+  go 0
+
+let send c s = Mutex.protect c.wlock (fun () -> put c s)
 
 let b_u8 b v = Buffer.add_char b (Char.chr (v land 0xFF))
 let b_u16 b v = b_u8 b (v lsr 8); b_u8 b v
@@ -190,8 +192,12 @@ let key_press m ks =
   | 0xff57 ->
     if m.ctrl && m.alt then Some 0xE04F, Some ("\027[1;7F", "\027[1;7:3F")   (* the session ends *)
     else arrow 'F' (Some 0xE04F)
-  | k when k >= 0xffbe && k <= 0xffc7 -> Some (0x3B + k - 0xffbe), None     (* F1-F10 *)
-  | 0xffc8 -> Some 0x57, None | 0xffc9 -> Some 0x58, None                   (* F11, F12 *)
+  (* (F1-F12: their text too, the console's (consoled: ESC [ 11..24 ~,
+     xterm's numbers, 16 and 22 skipped): a window reading the keys as
+     text had none of them, Ariadne's F11) *)
+  | k when k >= 0xffbe && k <= 0xffc7 ->
+    Some (0x3B + k - 0xffbe), seq '~' [| 11; 12; 13; 14; 15; 17; 18; 19; 20; 21 |].(k - 0xffbe) '~'   (* F1-F10 *)
+  | 0xffc8 -> Some 0x57, seq '~' 23 '~' | 0xffc9 -> Some 0x58, seq '~' 24 '~'   (* F11, F12 *)
   | 0xffe1 -> Some 0x2A, None | 0xffe2 -> Some 0x36, None                   (* Shift *)
   | 0xffe3 -> Some 0x1D, None | 0xffe4 -> Some 0xE01D, None                 (* Control *)
   | 0xffe9 | 0xffe7 -> Some 0x38, None                                      (* Alt, Meta *)
@@ -366,27 +372,68 @@ let compact_len b n =
     if n > 0x3FFF then b_u8 b ((n lsr 14) land 0xFF)
   end
 
-(* one message, sent at once: the clipboard's (another thread's) never
-   comes in the middle of it. The moves first (from the client's pixels
-   as they were), then the rectangles *)
+(* one message, the lock held until its end: the clipboard's (another
+   thread's) never comes in the middle of it. It leaves in pieces, as [f]
+   adds to the buffer: whole in memory, a screen's raw pixels took several
+   times their size (a Buffer grows by doubling), and the i386's 256 MB
+   ended (mynos-qyz8) *)
+let piece = 65536
+let message c f =
+  Mutex.protect c.wlock (fun () ->
+      let b = Buffer.create piece in
+      let sent () = put c (Buffer.contents b); Buffer.clear b in
+      f b (fun () -> if Buffer.length b >= piece then sent ());
+      sent ())
+
+let update_header b n = b_u8 b 0; b_u8 b 0; b_u16 b n
+let rect_header b x y w h encoding = b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b encoding
+
+(* the client's format and whether Tight goes: asked once a message: the
+   thread that reads may change them halfway *)
+let form st comp = Mutex.protect st.m (fun () ->
+    st.pf, if st.tight && tight_ok st.pf then comp else None)
+
+let tight_for comp w h = if w * h * 3 >= 2048 && w <= 2048 then comp else None
+
+let add_rect pf comp b (x, y, w, h, px) =
+  match tight_for comp w h with
+  | Some comp ->
+    let z = Comp.encode ~comp ~level:1 ~coding:"zlib" (tpixels px) in
+    rect_header b x y w h 7;
+    b_u8 b 0x01;                     (* basic, stream 0, reset *)
+    compact_len b (String.length z);
+    Buffer.add_string b z
+  | None ->
+    rect_header b x y w h 0;
+    Buffer.add_string b (convert pf px)
+
+(* what changed: the moves first (from the client's pixels as they were),
+   then the rectangles *)
 let send_update ?(moves = []) ?comp c st cursor rects =
-  let b = Buffer.create 65536 in
-  b_u8 b 0; b_u8 b 0; b_u16 b (List.length moves + List.length rects + (if cursor = None then 0 else 1));
-  Option.iter (fun rows -> Buffer.add_string b (cursor_rect st.pf rows)) cursor;
-  List.iter (fun (x, y, w, h, sx, sy) ->
-      b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 1; b_u16 b sx; b_u16 b sy) moves;
-  List.iter (fun (x, y, w, h, px) ->
-      match comp with
-      | Some comp when st.tight && tight_ok st.pf && w * h * 3 >= 2048 && w <= 2048 ->
-        let z = Comp.encode ~comp ~level:1 ~coding:"zlib" (tpixels px) in
-        b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 7;
-        b_u8 b 0x01;                     (* basic, stream 0, reset *)
-        compact_len b (String.length z);
-        Buffer.add_string b z
-      | _ ->
-        b_u16 b x; b_u16 b y; b_u16 b w; b_u16 b h; b_s32 b 0;
-        Buffer.add_string b (convert st.pf px)) rects;
-  send c (Buffer.contents b)
+  let pf, comp = form st comp in
+  message c (fun b sent ->
+      update_header b (List.length moves + List.length rects + (if cursor = None then 0 else 1));
+      Option.iter (fun rows -> Buffer.add_string b (cursor_rect pf rows)) cursor;
+      List.iter (fun (x, y, w, h, sx, sy) -> rect_header b x y w h 1; b_u16 b sx; b_u16 b sy) moves;
+      List.iter (fun r -> add_rect pf comp b r; sent ()) rects)
+
+(* the whole screen, [rows y n] the pixels of n rows from y: a band at a
+   time, never all of it here. In Tight a rectangle each band, raw one
+   rectangle in all *)
+let band = 128
+let send_screen ?comp c st cursor w h rows =
+  let bands = List.init ((h + band - 1) / band) (fun i -> i * band, min band (h - i * band)) in
+  let pf, comp = form st comp in
+  let tight = tight_for comp w (min band h) <> None in
+  message c (fun b sent ->
+      update_header b ((if tight then List.length bands else 1) + (if cursor = None then 0 else 1));
+      Option.iter (fun rows -> Buffer.add_string b (cursor_rect pf rows)) cursor;
+      if not tight then rect_header b 0 0 w h 0;
+      List.iter (fun (y, n) ->
+          let px = rows y n in
+          if tight then add_rect pf comp b (0, y, w, n, px)
+          else Buffer.add_string b (convert pf px);
+          sent ()) bands)
 
 (* {1 The clipboard (mynos-c1xi)}
 
@@ -467,12 +514,18 @@ let updater c st viewer size =
         let w, h = !size in
         let copyrect = Mutex.protect st.m (fun () -> st.copyrect) in
         let mv = ref [] in
-        let rects =
-          if full then begin
-            let px = Display.frame viewer 0 0 w h in
-            Bytes.blit_string px 0 !shadow 0 (String.length px);
-            [ (0, 0, w, h, px) ]
-          end else begin
+        if full then begin
+          Mutex.protect st.m (fun () -> st.requested <- false);
+          (* (what changes between two bands, displayd's next changes say;
+             the screen's size too: a band it no longer has is black, for
+             the client waits for its pixels) *)
+          send_screen ?comp c st cursor w h (fun y n ->
+              let px = try Display.frame viewer 0 y w n
+                with Ipc.Remote_error _ -> String.make (w * n * 4) '\000' in
+              Bytes.blit_string px 0 !shadow (y * w * 4) (String.length px);
+              px)
+        end else begin
+          let rects =
             (* all framed, the moves found against the client's copy as
                it is, then the tiles that still differ *)
             let framed = List.map (fun (x, y, rw, rh) -> ((x, y, rw, rh), Display.frame viewer x y rw rh))
@@ -484,11 +537,11 @@ let updater c st viewer size =
                        let x1 = min w (x + rw) and y1 = min h (y + rh) in
                        if x1 > x0 && y1 > y0 then Some (x0, y0, x1 - x0, y1 - y0) else None) ch.rects) in
             if copyrect then mv := List.concat_map (fun (r, px) -> moves !shadow w r px) framed;
-            List.concat_map (fun (r, px) -> changed !shadow w r px) framed
-          end in
-        if rects <> [] || !mv <> [] || cursor <> None then begin
-          Mutex.protect st.m (fun () -> st.requested <- false);
-          send_update ~moves:!mv ?comp c st cursor rects
+            List.concat_map (fun (r, px) -> changed !shadow w r px) framed in
+          if rects <> [] || !mv <> [] || cursor <> None then begin
+            Mutex.protect st.m (fun () -> st.requested <- false);
+            send_update ~moves:!mv ?comp c st cursor rects
+          end
         end;
         loop ()
       end

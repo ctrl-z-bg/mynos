@@ -68,6 +68,15 @@ type _ request =
   | Alloc : int -> int request                 (** pages: the first page's number *)
   | Sync : int -> unit request                 (** a mapping's first page *)
   | Budget : int -> unit request
+  | Shared_memory : int -> int request
+      (** pages: memory of zeros that a fork leaves to both processes, one
+          for the two (C's MAP_SHARED | MAP_ANONYMOUS) *)
+  | Forked : unit request
+      (** the caller is a fork's child: its parent's mappings are its too *)
+  | Map_at : (string * int * int) * (mode * bool * int) -> int request
+      (** (path, offset, length), (mode, executable, page): as [Map], but as
+          long as asked whatever the file has, from this page of the caller's
+          memory on, which must be free (0: anywhere): C's mmap *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

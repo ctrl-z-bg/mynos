@@ -145,7 +145,7 @@ program it makes runs.
   run unchanged: a C program and an OCaml one assembled and linked in
   MyNOS. A few calls answer ENOSYS harmlessly (getrlimit, prlimit64,
   fcntl, umask, fchmodat).
-- **Starting them**: `system(3)` in libmynos (MyNOS has no `execve`):
+- **Starting them**: `system(3)` in libmynos (MyNOS had no `execve` then):
   `sh -c`, spawned and waited for; OCaml's `Sys.command` goes through it.
 - **The compiler**: the cross tree's `utils/config.generated.ml` edited
   for MyNOS (`asm` /disk/bu/as; `mkexe` `ld` itself with the start files;

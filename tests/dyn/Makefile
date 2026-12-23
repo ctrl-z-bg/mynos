@@ -1,0 +1,47 @@
+# Dynamic programs (doc/decisions/loader.md): dyn, on a library of its own
+# (libgreet.so, beside it) and one it loads itself (libmore.so); plain, the
+# same source static. Their RAM disk: init.byte starts mountd, tmpfs and
+# pagerd, then dyn. (make -C loader first)
+TOP = ../..
+include $(TOP)/mynos.mk
+include $(TOP)/mynos-dynamic.mk
+CC = $(MYNOS_CC)
+STRIP ?= strip
+DRIVERS = ../../services/tmpfs/tmpfs.byte ../../services/pager/pagerd.byte
+OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml
+
+all: ramdisk.dsk
+
+libgreet.so: greet.c $(DYN)/libc.mynos.2.so
+	$(DYN_CC) $(DYN_CFLAGS) -c greet.c -o greet.o
+	$(DYN_CC) $(DYN_SOFLAGS) -Wl,-soname,$@ -o $@ greet.o $(DYN_LIBS)
+
+libmore.so: more.c $(DYN)/libc.mynos.2.so
+	$(DYN_CC) $(DYN_CFLAGS) -c more.c -o more.o
+	$(DYN_CC) $(DYN_SOFLAGS) -Wl,-soname,$@ -o $@ more.o $(DYN_LIBS)
+
+# (-rpath: where its libraries are, and not in the root: musl takes / for
+# no place at all; --export-dynamic: a library sees its data)
+dyn: dyn.c libgreet.so libmore.so
+	$(DYN_CC) $(DYN_CFLAGS) -Wall -c dyn.c -o dyn.o
+	$(DYN_CC) $(DYN_LDFLAGS) -Wl,-rpath,'$$ORIGIN' -Wl,--export-dynamic -o $@ $(DYN_START) dyn.o libgreet.so $(DYN_END)
+
+plain: dyn.c ../../mynos-lib/lib/libmynos.a
+	$(CC) -Wall -O2 -DPLAIN -I../../mynos-lib/include -c dyn.c -o plain.o
+	$(CC) plain.o -o $@ -L../../mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
+	$(STRIP) $@
+
+init.byte: init.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	$(OCAMLC) mynos.cma -o $@ init.ml
+
+ocamlrun: ../../mynos-runtime/ocamlrun
+	$(STRIP) -o $@ $<
+
+ramdisk.dsk: init.byte ocamlrun dyn plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun plain \
+	  dyn/dyn=dyn dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
+	  lib/ld-mynos=../../loader/ld-mynos lib/libc.mynos.2.so=$(DYN)/libc.mynos.2.so \
+	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
+
+clean:
+	rm -f *~ *.o *.so *.cm[io] *.byte dyn plain ocamlrun ramdisk.dsk

@@ -47,7 +47,7 @@ typedef struct {
 typedef struct {
   int      pid;
   int      fileidx;
-  uint32_t pos;
+  int place;                    /* its position: positions[place] */
 } filedescriptor_t;
 
 #endif /* _MEMROFS_H_ */

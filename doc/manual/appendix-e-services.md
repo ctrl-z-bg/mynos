@@ -333,6 +333,12 @@ without a leading slash; `""` is its root.
 | 8 | `rmdir` | `path:S` (empty) | `U` | |
 | 9 | `rename` | `(from:S,to:S)`; a file of the new name is replaced | `U` | |
 | 10 | `space` | `U` | `(size_kb:I,free_kb:I)`: what `df` shows | yes |
+| 11 | `truncate` | `(fd:I,size:I)`: the file that long, cut or longer (zeros) | `U` | |
+| 12 | `ready` | `fd:I` | `I`: 1 a read, 2 a write would be answered at once; 4: nobody at a pipe's other end | yes |
+| 13 | `share` | `(fd:I,own:B)` | `I`: another descriptor of the same open file, its position the same, or its own | |
+| 14 | `take` | `(fd:I,pid:I)`: a descriptor of the caller's parent (pid 0), or the caller's | `U`: it is the caller's, or its child's (pid) | |
+| 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
+| 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read). `whence`:
 0 from the start, 1 from the position, 2 from the end. A descriptor of
@@ -368,6 +374,21 @@ reads wait for all they ask, or the end. The shell holds both ends open
 while its programs start, and closes each when the program that uses it
 has ended: that, and not inherited descriptors, is how the end of a pipe
 is known. The name `.null` is `sh`'s `/dev/null`.
+
+**After a fork.** A descriptor is its process's: a child's request on its
+parent's would get `denied`. Before a `fork`, `libmynos` asks for another
+descriptor of each open file (`share`), and the child takes it (`take`,
+which only a child may). The two have one position, as on Linux: what one
+writes, the other goes on after. A service without them (secrets, an ssh
+server's files) answers `invalid`, and the child opens the file again by
+its name.
+
+**Locks.** `lock` puts a lock on some of a file's bytes, shared or
+exclusive (`mynos-lib/ocaml/fslock.ml`, in tmpfs and fatfs): a process's
+(`F_SETLK`), an open file's (`F_OFD_SETLK`), or `flock`'s, which the others
+do not see. A lock stops other locks, not reads and writes. The service
+answers at once: a program that waits (`F_SETLKW`) asks again, up to every
+50 ms. A process's locks go when it ends or closes the file.
 
 ## E.8 ata: the disk driver
 
@@ -428,7 +449,10 @@ code 0, and there is no `/home/user`.
   set to "unknown" at start, since fatfs does not keep them.
 - *A sector cache* of 4,096 sectors (2 MB), oldest out first,
   write-through; missing sectors are read in runs of up to 64.
-- *Open files are protected*: removing or renaming one answers `denied`.
+- *A file that is open can be removed*, or another put in its place: its
+  name goes at once, and who has it open goes on with it, as on Unix. Its
+  clusters are free on the disk from then on, and taken in memory until the
+  last who has it closes it: a machine that stops meanwhile loses nothing.
   `rename` moves between directories, and rewrites a moved directory's
   `..`. Descriptors start at 3 and only grow.
 
@@ -753,6 +777,10 @@ drivers of their own kind, ordinary processes without privilege, which
 ask usbd for them through its service `usb` (protocol usb/1:
 `doc/decisions/usb.md`); the command `usb` lists the devices and who
 drives each.
+A program that is no driver may borrow a whole device (QEMU, for its
+guest): usbd asks the user each time, through approvals/1; to the rest of
+the system the device is then unplugged, and plugged in again when the
+program ends.
 
 **devd** (the USB devices' drivers) starts each of those drivers when a
 device it drives is plugged in, and stops it 30 s after the last one

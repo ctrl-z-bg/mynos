@@ -1,0 +1,4 @@
+musl 1.2.5, https://musl.libc.org/releases/musl-1.2.5.tar.gz, as released
+(sha256 a9a118bb...; checked by loader/build-libc.sh). MIT licence: its
+COPYRIGHT, inside. For the shared libc, doc/decisions/loader.md.
+The build changes two lines of its copy (build-libc.sh says which and why).

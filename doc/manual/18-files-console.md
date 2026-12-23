@@ -329,8 +329,9 @@ buffer.
 
 ## 18.7 Ctrl-C and the foreground program
 
-MyNOS delivers no signals. Ctrl-C is the console **ending** a program, and
-all it started: the one that the shell said it waits for. `sh` names each command it
+Ctrl-C is the console sending `SIGINT` to a program, and to all it started:
+the one that the shell said it waits for. It ends them, but for a program
+that handles the signal (D.8). `sh` names each command it
 runs in the foreground with `Foreground pid` (`Mynos.console_foreground`,
 `mynos_consoleForeground`), and names none (0) when it ends. The console
 accepts only a child of the caller. When Ctrl-C is typed and the mode
@@ -338,7 +339,10 @@ has interrupts on, the console ends that program, shows `^C` and drops
 what was typed for it; its parent's `wait` sees `Signaled 2`, and `sh`
 sets `$?` to 130. Ctrl-Z stops it instead: the console keeps its input
 mode and the reads it waits in, and gives them back when the shell names
-it again (`fg`), which also continues it:
+it again (`fg`), which also continues it. A program that handles `SIGINT`
+stays in the foreground after Ctrl-C, and a read it was waiting in ends
+with `EINTR`; a second Ctrl-C within a second ends it, whatever it does with
+the first. A terminal window also sends `SIGWINCH` when its size changes:
 
 ```
 mynos:/home/user$ /home/user/worker.byte forever
@@ -375,10 +379,10 @@ must undo on the screen is undone by its parent: `sh` resets colours,
 the cursor and the alternate screen after a program that was killed.
 
 > **THE MyNOS FACTOR — Ctrl-C is a request, not a signal.**
-> Unix's terminal driver sends SIGINT to a process group, and every
-> program inherits the machinery of signal handlers. MyNOS's console is
-> an ordinary service that was told, by the shell, which child it may
-> end; it ends it with the same `kill` any program can call. Who may be
+> Unix's terminal driver sends SIGINT to a process group, from inside the
+> kernel. MyNOS's console is an ordinary service that was told, by the
+> shell, which child it may interrupt; it does so with the same call any
+> program can make, and a handler is a thread of the program's. Who may be
 > interrupted, and by whom, is decided in a few lines of a service.
 
 ## 18.8 A terminal window is a console
@@ -390,6 +394,12 @@ that program's reads, modes and foreground to that service instead of
 `console`, and its output on descriptors 1 and 2 as `Write` requests.
 Children inherit the variable, so everything started from that shell
 reads and writes the window. A program needs to do nothing for this.
+
+A C program does it with POSIX's functions: `openpty`, `forkpty`, or
+`posix_openpt` and `ptsname` (`doc/decisions/pty.md`). libmynos then serves
+the console, `ptsN`, in a thread of the program, and any program opens it as
+`/dev/pts/N`. What the terminal's programs write is read from the master;
+once they have all ended, the read fails with `EIO`.
 
 Any program can be a console in the same way, for a child of its own: a
 test harness, a window, a log. It serves console/1 under a name, keeps
