@@ -4373,9 +4373,18 @@ static void start_session(int w, int h)
       back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
       W = w; H = h;
     } else if (w != W || h != H || !back || back == dback) {
-      b = realloc(mback, need);
+      /* (on a page's start, as DMA memory is: from malloc, 160 bytes into
+         a page, composing a dragged window took 5 times longer, on the
+         ASUS X501U and under KVM: rows unaligned, and 4 KB aliasing with
+         the windows' buffers, which start on pages; /home/user/backmalloc
+         keeps malloc's, to compare) */
+      struct stat bst;
+      free(mback);
+      if (stat("/home/user/backmalloc", &bst) == 0) b = malloc(need);
+      else { void * a = NULL; b = posix_memalign(&a, 4096, need) == 0 ? a : NULL; }
+      mback = b;
       if (!b) { if (radeon_native()) pifb_off(); return; }
-      back = mback = b; back_bus = 0;
+      back = b; back_bus = 0;
       W = w; H = h;
     }
   }
