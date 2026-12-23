@@ -575,6 +575,34 @@ let athd_each () =
     speed ~what:"athlegacy" ()
   end
 
+(* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
+   block ack sessions declined 10 times slower than legacy (the access
+   point asked again every second). Legacy is the driver's default; its
+   switches, read at each join: rtht (HT, block acks declined) and rtba
+   (HT, block acks accepted: the chip's block acks, sta.c's reordering).
+   Each measured within 60 s, then none again (legacy, which stays) *)
+let rt_switches = [ "rtht"; "rtba"; "rtlegacy" ]
+let set_rt on =
+  List.iter (fun s ->
+      let f = "/home/user/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) rt_switches
+
+let rt2860_each () =
+  if (try List.exists (fun p -> p.Mynos.name = "rt2860d") (Mynos.processes ()) with _ -> false) then begin
+    List.iter (fun (what, on) ->
+        log "rt2860d: %s, the network joined again" what;
+        set_rt on;
+        rejoin ();
+        speed ~what ~secs:60. ())
+      [ "rtba (HT, block acks accepted)", [ "rtba" ];
+        "rtht (HT, block acks declined)", [ "rtht" ] ];
+    log "rt2860d: legacy again (the default, it stays), the network joined again";
+    set_rt [];
+    rejoin ();
+    speed ~what:"legacy" ()
+  end
+
 (* a way in for the stick master (the owner's wish, round 6): vncd, and
    sshd (package nettools), which lets in the keys of the stick's
    /etc/secrets/ssh/authorized_keys (secretsd shows them to nettools, not
@@ -613,6 +641,7 @@ let () =
   step "remote access" remote;
   step "the network's speed" (fun () -> speed (); speed ());
   step "athd: each refinement" athd_each;
+  step "rt2860d: HT" rt2860_each;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the whole video" video_whole;
