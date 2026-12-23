@@ -293,6 +293,7 @@ int hvs5_init(unsigned long fb_phys, int w, int h)
      not under the layers' slots */
   if (!(fw[screen_at] & CTL0_UNITY)) {
     unsigned int fl = fw[screen_at + 9];
+    mynos_log("displayd: the firmware's screen scaled (%dx%d as %dx%d): its line buffer from %u\n", w, h, el_w, el_h, fl);
     if (fl < (unsigned)(VL_LAYERS * LBM_SLOT)) {
       mynos_log("displayd: the firmware's screen uses the HVS's line buffer at %u: no layers\n", fl);
       return -1;
@@ -602,7 +603,9 @@ static int hvs5_windows(const struct vl_window * ws, int n)
   for (k = 0; k < (unsigned)n; k++)
     if (!scale_on && ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h)) return -1;
   scaled = !(fw[screen_at] & CTL0_UNITY);
-  if (scaled) { fl = fw[screen_at + 9]; fend = fl + win_lbm_need(FW); }
+  /* (the firmware's scaled screen: its line buffer from fl, as wide as
+     the wider of the picture and the display, kept clear) */
+  if (scaled) { fl = fw[screen_at + 9]; fend = fl + win_lbm_need(FW > el_w ? FW : el_w); }
   for (k = 0; k < (unsigned)n; k++) {
     int own = ws[k].sw && (ws[k].sw != ws[k].w || ws[k].sh != ws[k].h);
     lbm[k] = 0;
@@ -616,7 +619,12 @@ static int hvs5_windows(const struct vl_window * ws, int n)
          picture's width, ran out, and windows' contents were composed) */
       int dwid = (el_w < FW) ? ws[k].w * el_w / FW : ws[k].w;
       unsigned int need = win_lbm_need(own ? (3 * ws[k].w >= 2 * ws[k].sw ? ws[k].sw : dwid) : (el_w < FW ? dwid : ws[k].w));
-      if (lo < fl && lo + need > fl) lo = fend;      /* (past the firmware's) */
+      /* (past the firmware's when they overlap at all: only one starting
+         below it was moved, and with the firmware's from the windows' very
+         first word (the Pi 400, a 1280x720 screen scaled to 1920x1080 on
+         a 1920x1280 monitor, 2026-12-23) the windows' lines went into the
+         screen's: a striped ghost of a window over the picture) */
+      if (scaled && lo < fend && lo + need > fl) lo = fend;
       if (lo + need > LBM_WORDS) return -1;
       lbm[k] = lo;
       lo += need;

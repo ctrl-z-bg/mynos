@@ -1417,8 +1417,11 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
         printf 'http://10.0.2.2:47102/\n' > tests/fat/run-gui.url
-        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url"
-        rm -f tests/fat/run-gui.env tests/fat/run-gui.url
+        # (one workspace: no numbers in the bar, the tabs where the clicks
+        # below expect them; the workspaces are the viewer's, mynos-3ko8)
+        printf '1\n' > tests/fat/run-gui.ws
+        tools/in-container.sh dev sh -c "mcopy -i $gdisk tests/fat/run-gui.env ::/etc/secrets/llm.env && mcopy -i $gdisk tests/greeter/old-boot.trc ::/home/user/old-boot.trc && mcopy -i $gdisk tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui.url ::/local/pkg/url && mcopy -o -i $gdisk tests/fat/run-gui.ws ::/home/user/.workspaces"
+        rm -f tests/fat/run-gui.env tests/fat/run-gui.url tests/fat/run-gui.ws
     fi
     tools/net-peer.py llm 47091 & llmg_pid=$!
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
@@ -1624,7 +1627,7 @@ PY
     # a header at the same places, and was taken for it, mynos-otuj.2)
     waitpx 30 'px(500, 52) == 0x2D6CA2 and px(500, 80) == 0x1B3A57 and px(850, 104) == 0x2D6CA2'; sleep 2
     mon "screendump $tmp/gui22.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g" 'X=ok; echo text-$X; cat /tmp/term.txt /tmp/aw.txt /home/user/aw.txt /tmp/ctrlc.txt /tmp/sel.txt /tmp/hist.txt; ls /home/user\n'; sleep 3
     mon "screendump $tmp/gui3.ppm"; sleep 1
     # the terminal closed with its sh running: a hang-up, sh ended too
@@ -2527,7 +2530,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio1.ppm"   # SHOTS=DIR keeps them
     click 265 91; sleep 20
     [ -n "${SHOTS:-}" ] && mon "screendump $SHOTS/studio2.ppm"
-    click 20 10; sleep 1; click 30 435; sleep 4    # the MyNOS menu, Exit
+    click 20 10; sleep 1; click 30 457; sleep 4    # the MyNOS menu, Exit
     tools/type-keys.py "$tmp/mon-g2" 'X=ok; echo text2-$X; cat /home/user/untitled.txt; ls /home/user/studio\n'; sleep 3
     # (one line: keys typed while the index is printed may be lost)
     tools/type-keys.py "$tmp/mon-g2" 'pkg list -i; cat /usr/local/pkg/index.json\n'; sleep 4

@@ -538,6 +538,19 @@ let rec next_element (n : Dom.node) =
 let anchor_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
 (* the scoping root of a query (:scope), while it runs *)
 let scope_key : Dom.node option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+(* :has()'s results while a cascade runs (with_has_memo): each anchor's,
+   by its relative selectors (physically), the scope and the visited mode;
+   dropped when the trees change (Dom.mutations). Gmail's and YouTube's
+   rules with a :has() before a combinator (.a:has(.b) .c): each element
+   the rule may match tried each ancestor's :has(), its subtree walked
+   again for each *)
+type has_memo = { mutable hm_stamp : int; hm_tbl : (int, ((combinator * complex) list * int * bool * bool) list) Hashtbl.t }
+let has_memo_key : has_memo option ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref None)
+let with_has_memo f =
+  let r = Domain.DLS.get has_memo_key in
+  let saved = !r in
+  r := Some { hm_stamp = Atomic.get Dom.mutations; hm_tbl = Hashtbl.create 256 };
+  Fun.protect ~finally:(fun () -> r := saved) f
 let with_scope (root : Dom.node) f =
   let r = Domain.DLS.get scope_key in
   let saved = !r in
@@ -688,6 +701,24 @@ and any l n = List.exists (fun c -> matches c n) l
 
 (* :has: an element related to [n] as each relative selector says *)
 and has rels n =
+  match !(Domain.DLS.get has_memo_key) with
+  | None -> has_now rels n
+  | Some m ->
+    let stamp = Atomic.get Dom.mutations in
+    if m.hm_stamp <> stamp then (Hashtbl.reset m.hm_tbl; m.hm_stamp <- stamp);
+    let scope = match !(Domain.DLS.get scope_key) with Some x -> x.id | None -> -1 in
+    let visited = Domain.DLS.get Nodes.visited_mode in
+    let known = match Hashtbl.find_opt m.hm_tbl n.id with
+      | Some l -> List.find_map (fun (r, sc, v, res) -> if r == rels && sc = scope && v = visited then Some res else None) l
+      | None -> None in
+    match known with
+    | Some res -> res
+    | None ->
+      let res = has_now rels n in
+      let l = Option.value (Hashtbl.find_opt m.hm_tbl n.id) ~default:[] in
+      Hashtbl.replace m.hm_tbl n.id ((rels, scope, visited, res) :: l);
+      res
+and has_now rels n =
   let anchor = Domain.DLS.get anchor_key in
   let saved = !anchor in
   anchor := Some n;
