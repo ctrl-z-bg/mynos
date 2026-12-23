@@ -96,14 +96,19 @@ struct sta_radio {
   /* each turn of the main loop while on a network's channel (its
      calibrations, its watchdog); NULL: none */
   void (*tick)(void);
-  /* 802.11n: our HT Capabilities element (its id and length first)
-     into e, what the chip receives (its MCS, short GI, A-MSDU length):
-     its length, or 0 to stay a legacy station (no HT, or the driver's
-     switch says so). With it, an HT access point's data comes at HT
-     rates (QoS data, A-MSDUs taken apart here); block ack sessions are
-     declined (no A-MPDU, no reordering); what we send stays at legacy
-     rates. NULL: none */
-  int (*ht_cap)(uint8_t * e);
+  /* 802.11n, asked at each join: our HT Capabilities element (its id
+     and length first) into e, what the chip receives (its MCS, short GI,
+     A-MSDU length): its length, or 0 to stay a legacy station (the
+     driver's default, or its switch). With it, an HT access point's data
+     comes at HT rates (QoS data, A-MSDUs taken apart here); *ba 1: its
+     block ack sessions accepted (A-MPDUs, the chip's block acks through
+     ba below, sta.c's reordering window), 0: declined. What we send
+     stays at legacy rates. NULL: none */
+  int (*ht_cap)(uint8_t * e, int * ba);
+  /* a block ack session for TID tid from the access point ta (our AID
+     aid) begun (on 1) or ended (0): the chip answers its A-MPDUs and
+     BARs with block acks. NULL: sessions declined */
+  void (*ba)(const uint8_t * ta, int aid, int tid, int on);
 };
 
 /* the log: each line "NAME: ..." to the system log and into the record

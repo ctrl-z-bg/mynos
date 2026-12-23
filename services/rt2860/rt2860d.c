@@ -77,7 +77,15 @@
  *      that the access point sends at HT rates; A-MSDUs taken apart,
  *      block ack sessions declined (no A-MPDU, no reordering: sta.c);
  *      what is sent stays legacy; the data received counted by PHY and
- *      MCS in the link's lines. /home/user/rtlegacy takes it back.
+ *      MCS in the link's lines;
+ *   6. (the third round's: HT without block acks ten times slower, the
+ *      access point asking for a session each second) legacy again by
+ *      default; HT a switch's: rtht with block acks declined, rtba with
+ *      them accepted (the chip's block acks, as Linux's rt2800 leaves
+ *      them to the hardware; sta.c's reordering window, as mac80211's);
+ *      read at each join. The data's drops by why, the access point's
+ *      retries and sequence gaps, the link's pauses (and those after a
+ *      block ack request) in the link's lines.
  * Each step logged ("rt2860d: "), and into /var/hwinfo/<processor>/
  * rt2860.txt with the EEPROM's words, the BBP's and RF's registers after
  * the reset. Neither other people's networks' names and addresses nor
@@ -203,9 +211,14 @@ static struct rt2860_softc * const sc = &softc;
    values where Linux's PCI ones are taken (the RT5390's RF defaults,
    R55/R59, the frequency offset by the MCU, WIV 0, no AUX_CTRL) */
 static int opt_obsd;
-/* rtlegacy: a legacy station as in the first round (no HT element: the
-   access point sends at 1 to 54 Mb/s) */
-static int opt_legacy;
+/* 802.11n, read at each join (wifi off and on: another try in the same
+   boot): legacy by default, as the first round (no HT element: the
+   access point sends at 1 to 54 Mb/s; the second round's HT without
+   block acks was ten times slower); rtht, HT received with block ack
+   sessions declined (the second round's); rtba, HT received with them
+   accepted (A-MPDUs, the chip's block acks, sta.c's reordering window);
+   rtlegacy, legacy whatever the others say */
+static int opt_legacy, opt_ht, opt_ba;
 
 static int switch_on(const char * name)
 {
@@ -1999,7 +2012,7 @@ static unsigned rx_ok, rx_crc, rx_icv, rx_mic, rx_long, rx_dec, rx_noddone, ch_r
 /* the data frames received by their PHY (RXWI's): CCK, OFDM, HT (mixed
    or greenfield) and its MCS, the short GI, 40 MHz; whether the access
    point sends at HT rates */
-static unsigned rx_cck, rx_ofdm, rx_ht, rx_mcs[8], rx_sgi, rx_bw40, rx_mcs_hi;
+static unsigned rx_cck, rx_ofdm, rx_ht, rx_mcs[8], rx_sgi, rx_bw40, rx_mcs_hi, rx_ampdu;
 static int rx_most;
 
 /* an 802.11 header's length (for the chip's padding after it) */
@@ -2056,6 +2069,7 @@ static void rx_poll(int discard)
           if (phy & RT2860_PHY_SGI) rx_sgi++;
           if (phy & RT2860_PHY_BW40) rx_bw40++;
         }
+        if (flags & RT2860_RX_AMPDU) rx_ampdu++;
       }
       sta_rx(f, len, rssi);
     }
@@ -2176,10 +2190,10 @@ static void say_health(void)
       rx_ok, rx_most, rx_crc + rx_icv + rx_mic + rx_long, rx_crc, rx_icv, rx_mic, rx_long, rx_dec, rx_noddone,
       cnt[0] & 0xffff, cnt[0] >> 16, cnt[1] & 0xffff, cnt[1] >> 16, cnt[2] & 0xffff, cnt[2] >> 16, st_coherent);
   if (rx_cck + rx_ofdm + rx_ht)
-    say("link: chip: RX data by PHY: CCK %u, OFDM %u, HT %u (MCS 0-7: %u %u %u %u %u %u %u %u; above %u), short GI %u, 40 MHz %u",
+    say("link: chip: RX data by PHY: CCK %u, OFDM %u, HT %u (MCS 0-7: %u %u %u %u %u %u %u %u; above %u), short GI %u, 40 MHz %u, in A-MPDUs %u",
         rx_cck, rx_ofdm, rx_ht, rx_mcs[0], rx_mcs[1], rx_mcs[2], rx_mcs[3], rx_mcs[4], rx_mcs[5], rx_mcs[6], rx_mcs[7],
-        rx_mcs_hi, rx_sgi, rx_bw40);
-  rx_cck = rx_ofdm = rx_ht = rx_sgi = rx_bw40 = rx_mcs_hi = 0;
+        rx_mcs_hi, rx_sgi, rx_bw40, rx_ampdu);
+  rx_cck = rx_ofdm = rx_ht = rx_sgi = rx_bw40 = rx_mcs_hi = rx_ampdu = 0;
   memset(rx_mcs, 0, sizeof rx_mcs);
   st_dma_done = st_status = st_nostatus = st_fallback = st_ring_full = st_fifo_unknown = 0;
   rx_ok = rx_crc = rx_icv = rx_mic = rx_long = rx_dec = rx_noddone = 0;
@@ -2192,10 +2206,16 @@ static void say_health(void)
    A-MPDUs up to 64 KB, 4 us apart (said, though block acks are
    declined); RX MCS 0-7 (one stream; MCS 0-15 for a 2R RT5392), the TX
    set the same */
-static int ht_cap(uint8_t * e)
+static int ht_cap(uint8_t * e, int * ba)
 {
   uint16_t cap = 0x000c | 0x0020;              /* (SM power save disabled, SGI 20) */
-  if (opt_legacy) return 0;
+  opt_legacy = switch_on("rtlegacy");
+  opt_ht = switch_on("rtht");
+  opt_ba = switch_on("rtba");
+  say("switches in /home/user at this join:%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
+      opt_legacy ? " (legacy)" : opt_ba ? " (HT, block acks accepted)" : opt_ht ? " (HT, block acks declined)" : " none (legacy: the default)");
+  *ba = opt_ba;
+  if (opt_legacy || !(opt_ht || opt_ba)) return 0;
   memset(e, 0, 28);
   e[0] = 45;
   e[1] = 26;
@@ -2206,6 +2226,34 @@ static int ht_cap(uint8_t * e)
   if (sc->nrxchains > 1) e[6] = 0xff;          /* (MCS 8-15) */
   e[5 + 12] = 0x01;                            /* (the TX MCS set defined: the RX one) */
   return 28;
+}
+
+/* a block ack session (rt2860_ampdu_rx_start and _stop): the access
+   point in the RX WCID table (rt2860_newassoc's entry, its WCID our AID
+   as OpenBSD has it), the session's TID in its BA mask: the chip answers
+   its A-MPDUs and BARs with block acks */
+static uint32_t ba_mask;
+static int ba_wcid;
+
+static void ba(const uint8_t * ta, int aid, int tid, int on)
+{
+  int w = aid & 0xff;
+  if (w == 0 || w == 0xff) w = 1;
+  if (ba_wcid && ba_wcid != w) {
+    RAL_SET_REGION_4(sc, RT2860_WCID_ENTRY(ba_wcid), 0, 2);
+    ba_mask = 0;
+  }
+  if (on) ba_mask |= 1u << tid;
+  else ba_mask &= ~(1u << tid);
+  if (!ba_mask) {
+    RAL_SET_REGION_4(sc, RT2860_WCID_ENTRY(w), 0, 2);
+    ba_wcid = 0;
+  } else {
+    RAL_WRITE(sc, RT2860_WCID_ENTRY(w), (uint32_t)ta[0] | (uint32_t)ta[1] << 8 | (uint32_t)ta[2] << 16 | (uint32_t)ta[3] << 24);
+    RAL_WRITE(sc, RT2860_WCID_ENTRY(w) + 4, (uint32_t)ta[4] | (uint32_t)ta[5] << 8 | ba_mask << 16);
+    ba_wcid = w;
+  }
+  note("block ack: TID %d %s, WCID %d's BA mask %04x", tid, on ? "on" : "off", w, ba_mask);
 }
 
 static const struct sta_radio radio = {
@@ -2221,6 +2269,7 @@ static const struct sta_radio radio = {
   .say_health = say_health,
   .tick = NULL,
   .ht_cap = ht_cap,
+  .ba = ba,
 };
 
 /* ---- main ---- */
@@ -2245,10 +2294,7 @@ int main(void)
   say("Ralink %04x (1814:%04x, subsystem %04x:%04x, revision %02x) at %02x:%02x.%x, interrupt line %u", pc.device,
       pc.device, pc.subvendor, pc.subdevice, pc.revision, pc.bus, pc.dev, pc.fn, pc.irq);
   opt_obsd = switch_on("rtobsd");
-  opt_legacy = switch_on("rtlegacy");
-  if (opt_obsd || opt_legacy)
-    say("switches in /home/user:%s%s", opt_obsd ? " rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)" : "",
-        opt_legacy ? " rtlegacy (no HT: legacy rates both ways, as the first round)" : "");
+  if (opt_obsd) say("switches in /home/user: rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)");
   if (wpci_setup(&pc, 0x10000) < 0) { say("stopped at PCI"); sta_log_close(); return 1; }
   wpci_diag(&pc, "after the setup");
 

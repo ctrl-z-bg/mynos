@@ -246,6 +246,34 @@ static unsigned rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined;
    join without) */
 static uint8_t ht_elem[40];
 static int ht_len, ht_on, ht_refused;
+
+/* block ack sessions (the driver's ht_cap's *ba): accepted on this link,
+   one reordering window per TID (0 to 7) the access point began one
+   for, its frames held until those before them came (or 100 ms, or a
+   BAR) */
+#define BA_WIN 64
+#define BA_FRAME 1700
+struct reord {
+  int on, head, size, held;
+  uint8_t * buf;                                /* BA_WIN frames of BA_FRAME */
+  int len[BA_WIN];
+  long long since[BA_WIN];
+  uint8_t have[BA_WIN], amsdu[BA_WIN], da[BA_WIN][6], sa[BA_WIN][6];
+};
+static struct reord ro[8];
+static int ba_ok;
+static unsigned ba_accepted, ba_ended, ba_inorder, ba_held, ba_old, ba_dup, ba_holes, ba_late, ba_bars;
+
+/* the data's diagnostics, said each 10 s: why frames were dropped, the
+   access point's retries, its sequence numbers' gaps (frames it sent
+   that never came), the pauses of a flowing link (over 100 ms after
+   frames 20 ms apart or less) and those that began within 50 ms of its
+   block ack request */
+static unsigned d_short, d_nokey, d_clear, d_llc, d_long, d_retrybit, d_copies, d_gaps;
+static unsigned stalls, stalls_addba;
+static long long stall_us, last_data_t, last_gap, last_addba_t;
+static int last_seq_tid[17] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static void rx_bar(const uint8_t * f, int len);
 static unsigned tx_retries, tx_retried;
 
 void sta_rx(const uint8_t * f, int len, int rssi)
@@ -257,6 +285,7 @@ void sta_rx(const uint8_t * f, int len, int rssi)
   type = f[0] & 0x0c;
   sub = f[0] & 0xf0;
   if (type == 0x08) rx_data(f, len, rssi);
+  else if (type == 0x04) { if (f[0] == 0x84) rx_bar(f, len); return; }   /* (a block ack request) */
   else if (type != 0) return;
   else if (sub == 0x80 || sub == 0x50) {
     if (scan_ch >= 1 && scan_ch <= STA_NCHAN) ch_beacons[scan_ch]++;
@@ -533,6 +562,57 @@ static void send_deauth(int reason)
   tx_frame(h, 24, b, 2, STA_TX_LOGGED, mgmt_rate());
 }
 
+static void ro_off(int tid, int deliver_held);
+
+/* an ADDBA request: accepted if this link takes block acks (the chip
+   told first: its block acks), its window from its starting sequence
+   number, our buffer 64 frames at most; else declined, status 37 (the
+   access point sends single frames). The answer: its dialog token, the
+   parameters (immediate, its TID, our buffer), its timeout */
+static void addba_request(const uint8_t * f)
+{
+  uint8_t h[24], b[9];
+  int params = f[27] | f[28] << 8, tid = (params >> 2) & 15, size = params >> 6, ssn = (f[31] | f[32] << 8) >> 4;
+  int accept = ba_ok && tid < 8 && R->ba;
+  last_addba_t = now_us();
+  if (!size || size > BA_WIN) size = BA_WIN;
+  hdr80211(h, 0xd0, 0, lk.b.bssid, lk.b.bssid);
+  b[0] = 3; b[1] = 1; b[2] = f[26];
+  if (accept && !ro[tid].buf && !(ro[tid].buf = malloc(BA_WIN * BA_FRAME))) accept = 0;
+  if (accept) {
+    struct reord * r = &ro[tid];
+    int rp = (params & 0x3c) | 0x02 | size << 6;          /* (immediate, its TID, our buffer; no A-MSDU in an A-MPDU) */
+    if (r->on) ro_off(tid, 1);
+    memset(r->have, 0, sizeof r->have);
+    r->held = 0;
+    r->head = ssn;
+    r->size = size;
+    r->on = 1;
+    R->ba(lk.b.bssid, lk.aid, tid, 1);
+    b[3] = 0; b[4] = 0;
+    b[5] = (uint8_t)rp; b[6] = (uint8_t)(rp >> 8);
+    if (ba_accepted++ < 3)
+      say("HT: a block ack session for TID %d accepted (its buffer %d, ours %d, from sequence %d, timeout %u TU)", tid, params >> 6, size, ssn,
+          f[29] | f[30] << 8);
+  } else {
+    b[3] = 37; b[4] = 0;
+    b[5] = f[27]; b[6] = f[28];
+    if (ba_declined++ < 3)
+      say("HT: the access point asked for a block ack session (TID %d): declined (no A-MPDU here)", tid);
+  }
+  b[7] = f[29]; b[8] = f[30];
+  tx_frame(h, 24, b, 9, ba_accepted + ba_declined <= 3 ? STA_TX_LOGGED : STA_TX_PROBE, mgmt_rate());
+}
+
+/* a DELBA: the session of its TID ended, what its window held given */
+static void delba(const uint8_t * f)
+{
+  int tid = f[27] >> 4;
+  if (tid >= 8 || !ro[tid].on) return;
+  if (ba_ended++ < 3) say("HT: the access point ended the block ack session of TID %d (reason %d)", tid, f[28] | f[29] << 8);
+  ro_off(tid, 1);
+}
+
 /* the AP's answers while joining; its deauthentication or disassociation */
 static void rx_join_mgmt(const uint8_t * f, int len)
 {
@@ -544,19 +624,9 @@ static void rx_join_mgmt(const uint8_t * f, int len)
     lk.assoc_status = f[26] | f[27] << 8;
     lk.aid = (uint16_t)((f[28] | f[29] << 8) & 0x3fff);
     lk.got_assoc = 1;
-  } else if (sub == 0xd0 && len >= 33 && !(f[1] & 0x40) && f[24] == 3 && f[25] == 0 && lk.state >= L_ASSOC) {
-    /* an ADDBA request (block ack, category 3, action 0): declined,
-       status 37, its dialog token, parameters and timeout said back (no
-       A-MPDU here: the access point sends single frames) */
-    uint8_t h[24], b[9];
-    hdr80211(h, 0xd0, 0, lk.b.bssid, lk.b.bssid);
-    b[0] = 3; b[1] = 1; b[2] = f[26];
-    b[3] = 37; b[4] = 0;
-    b[5] = f[27]; b[6] = f[28];
-    b[7] = f[29]; b[8] = f[30];
-    if (ba_declined++ < 3)
-      say("HT: the access point asked for a block ack session (TID %d): declined (no A-MPDU here)", (f[27] >> 2) & 15);
-    tx_frame(h, 24, b, 9, ba_declined <= 3 ? STA_TX_LOGGED : STA_TX_PROBE, mgmt_rate());
+  } else if (sub == 0xd0 && len >= 26 && !(f[1] & 0x40) && f[24] == 3 && lk.state >= L_ASSOC) {
+    if (f[25] == 0 && len >= 33) addba_request(f);          /* (block ack, category 3: ADDBA request) */
+    else if (f[25] == 2 && len >= 30) delba(f);              /* (DELBA) */
   } else if ((sub == 0xc0 || sub == 0xa0) && len >= 26) {    /* deauthentication, disassociation */
     int why = f[24] | f[25] << 8;
     say("%s by the access point (reason %d)", sub == 0xc0 ? "deauthenticated" : "disassociated", why);
@@ -644,9 +714,9 @@ static void deliver(const uint8_t * da, const uint8_t * sa, const uint8_t * body
 {
   static uint8_t eth[QFRAME + 32];
   int type;
-  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) { rx_dropped++; return; }
+  if (bl < 8 || body[0] != 0xaa || body[1] != 0xaa || body[2] != 0x03) { d_llc++; rx_dropped++; return; }
   type = body[6] << 8 | body[7];
-  if (bl - 8 + 14 > (int)sizeof eth) { rx_dropped++; return; }
+  if (bl - 8 + 14 > (int)sizeof eth) { d_long++; rx_dropped++; return; }
   memcpy(eth, da, 6);
   memcpy(eth + 6, sa, 6);
   eth[12] = (uint8_t)(type >> 8); eth[13] = (uint8_t)type;
@@ -663,34 +733,174 @@ static void deliver(const uint8_t * da, const uint8_t * sa, const uint8_t * body
   pthread_mutex_unlock(&qlock);
 }
 
-/* a data frame from the AP: decrypted, to Ethernet, to netd; an A-MSDU
-   (a QoS frame whose QoS control says so: an HT station must take
-   them) taken apart, each subframe its own DA, SA and length, padded to
-   4 bytes */
+/* an MSDU, or an A-MSDU taken apart (each subframe its own DA, SA and
+   length, padded to 4 bytes: an HT station must take them) */
+static void msdu_out(const uint8_t * da, const uint8_t * sa, const uint8_t * body, int bl, int amsdu)
+{
+  int at = 0, n = 0;
+  if (!amsdu) { deliver(da, sa, body, bl); return; }
+  rx_amsdu++;
+  while (at + 14 <= bl) {
+    int l = body[at + 12] << 8 | body[at + 13];
+    if (at + 14 + l > bl) { rx_amsdu_bad++; break; }
+    deliver(body + at, body + at + 6, body + at + 14, l);
+    n++;
+    at += 14 + l;
+    at = (at + 3) & ~3;
+  }
+  rx_amsdu_subs += (unsigned)n;
+}
+
+/* ---- the reordering windows (mac80211's ieee80211_sta_manage_reorder_buf,
+   in short) ---- */
+
+static void ro_release(struct reord * r, int s)
+{
+  msdu_out(r->da[s], r->sa[s], r->buf + (size_t)s * BA_FRAME, r->len[s], r->amsdu[s]);
+  r->have[s] = 0;
+  r->held--;
+}
+
+/* the frames from the window's head on that came, given in order */
+static void ro_inorder(struct reord * r)
+{
+  while (r->have[r->head % BA_WIN]) {
+    ro_release(r, r->head % BA_WIN);
+    r->head = (r->head + 1) & 0xfff;
+  }
+}
+
+/* the window's head moved on to sequence number to: what it held before
+   given in order, the holes given up */
+static void ro_advance(struct reord * r, int to)
+{
+  int d = (to - r->head) & 0xfff, k;
+  if (d >= 2048) return;                        /* (behind: nothing to do) */
+  if (d > BA_WIN) d = BA_WIN;                   /* (past all it may hold: each slot looked at once) */
+  for (k = 0; k < d; k++) {
+    int s = (r->head + k) % BA_WIN;
+    if (r->have[s]) ro_release(r, s);
+    else if (r->held) ba_holes++;
+  }
+  r->head = to & 0xfff;
+  ro_inorder(r);
+}
+
+static void ro_off(int tid, int give)
+{
+  struct reord * r = &ro[tid];
+  int k;
+  if (!r->on) return;
+  for (k = 0; k < BA_WIN && r->held; k++) {
+    int s = (r->head + k) % BA_WIN;
+    if (r->have[s]) { if (give) ro_release(r, s); else { r->have[s] = 0; r->held--; } }
+  }
+  r->held = 0;
+  r->on = 0;
+  if (R->ba) R->ba(lk.b.bssid, lk.aid, tid, 0);
+}
+
+/* a frame of a session's TID: given if it is the window's next, held
+   if it is ahead within it (the window moved if it is past its end),
+   dropped if it is behind it (its copy already given) or held already */
+static void ro_put(int tid, int seq, const uint8_t * da, const uint8_t * sa, const uint8_t * body, int bl, int amsdu)
+{
+  struct reord * r = &ro[tid];
+  int d = (seq - r->head) & 0xfff, s;
+  if (d >= 2048) { ba_old++; return; }
+  if (d >= r->size) ro_advance(r, (seq - r->size + 1) & 0xfff);
+  s = seq % BA_WIN;
+  if (r->have[s]) { ba_dup++; return; }
+  if (bl > BA_FRAME) { d_long++; rx_dropped++; return; }
+  if (seq == r->head) {                         /* (the next: given at once) */
+    ba_inorder++;
+    msdu_out(da, sa, body, bl, amsdu);
+    r->head = (r->head + 1) & 0xfff;
+    ro_inorder(r);
+    return;
+  }
+  ba_held++;
+  memcpy(r->buf + (size_t)s * BA_FRAME, body, (size_t)bl);
+  memcpy(r->da[s], da, 6);
+  memcpy(r->sa[s], sa, 6);
+  r->len[s] = bl;
+  r->amsdu[s] = (uint8_t)amsdu;
+  r->since[s] = now_us();
+  r->have[s] = 1;
+  r->held++;
+}
+
+/* a frame held 100 ms: the holes before it given up */
+static void ro_tick(void)
+{
+  int t, k;
+  long long now = now_us();
+  for (t = 0; t < 8; t++) {
+    struct reord * r = &ro[t];
+    if (!r->on || !r->held) continue;
+    for (k = 1; k < BA_WIN; k++) {
+      int s = (r->head + k) % BA_WIN;
+      if (!r->have[s]) continue;
+      if (now - r->since[s] > 100000) { ba_late++; ro_advance(r, (r->head + k) & 0xfff); }
+      break;
+    }
+  }
+}
+
+/* a BAR from the access point: its window's head to its starting
+   sequence number (the chip answered it with a block ack) */
+static void rx_bar(const uint8_t * f, int len)
+{
+  int ctl, tid;
+  if (len < 20 || lk.state < L_ASSOC || memcmp(f + 4, sta_mac, 6) || memcmp(f + 10, lk.b.bssid, 6)) return;
+  ctl = f[16] | f[17] << 8;
+  tid = ctl >> 12;
+  if (tid >= 8 || !ro[tid].on) return;
+  ba_bars++;
+  ro_advance(&ro[tid], (f[18] | f[19] << 8) >> 4);
+}
+
+/* a data frame from the AP: decrypted, to Ethernet, to netd; a session's
+   TID through its window */
 static void rx_data(const uint8_t * f, int len, int rssi)
 {
   static uint8_t plain[4096];
   int qos = (f[0] & 0x80) != 0, hl = 24 + (qos ? 2 : 0), bl, amsdu = qos && (f[24] & 0x80);
+  int tid = qos ? f[24] & 15 : 16, unicast = !(f[4] & 1), seq = (f[22] | f[23] << 8) >> 4, ba = 0;
   const uint8_t * body;
-  static int last_seq = -1;
-  int seq = f[22] | f[23] << 8;
+  long long t;
   if (lk.state < L_ASSOC || !lk.got_assoc || (f[1] & 3) != 2 || memcmp(f + 10, lk.b.bssid, 6)) return;
   if (f[0] & 0x40) return;                     /* (no data: a null frame) */
-  if ((f[4] & 1) && !memcmp(f + 16, sta_mac, 6)) return;   /* (our own broadcast, sent back) */
-  if (!(f[4] & 1)) {                           /* a retry of the last one: dropped */
+  if (!unicast && !memcmp(f + 16, sta_mac, 6)) return;   /* (our own broadcast, sent back) */
+  if (unicast) {
     if (memcmp(f + 4, sta_mac, 6)) return;
-    if ((f[1] & 0x08) && seq == last_seq) return;
-    last_seq = seq;
+    ba = tid < 8 && ro[tid].on;
+    t = now_us();                               /* (the link's pauses) */
+    if (last_data_t && t - last_data_t > 100000 && t - last_data_t < 3000000 && last_gap <= 20000) {
+      stalls++;
+      stall_us += t - last_data_t;
+      if (last_addba_t >= last_data_t - 50000 && last_addba_t <= t) stalls_addba++;
+    }
+    if (last_data_t) last_gap = t - last_data_t;
+    last_data_t = t;
+    if (f[1] & 0x08) d_retrybit++;
+    if (last_seq_tid[tid] >= 0) {
+      int d = (seq - last_seq_tid[tid]) & 0xfff;
+      if (d == 0 && !ba) { d_copies++; return; }       /* a retry of the last one: dropped (a session's window drops its own) */
+      if (d > 1 && d < 256) d_gaps += (unsigned)(d - 1);
+      if (d < 2048) last_seq_tid[tid] = seq;
+    } else
+      last_seq_tid[tid] = seq;
   }
   if (qos && (f[1] & 0x80)) hl += 4;           /* (an HT control field) */
-  if (len < hl + 8) { rx_dropped++; return; }
+  if (len < hl + 8) { d_short++; rx_dropped++; return; }
   if (rssi > -256) lk.rssi = rssi;
   body = f + hl;
   bl = len - hl;
   if (f[1] & 0x40) {                           /* protected: the pairwise key, or the group's */
-    int group = f[4] & 1;
+    int group = !unicast;
     const uint8_t * key = group ? lk.gtk : lk.tk;
-    if (group ? !lk.have_gtk : !lk.have_ptk) { rx_dropped++; return; }
+    if (group ? !lk.have_gtk : !lk.have_ptk) { d_nokey++; rx_dropped++; return; }
     bl = ccmp_decrypt(key, f, hl, body, bl, plain, NULL, NULL);
     if (bl < 0) {
       rx_undecrypted++;
@@ -699,26 +909,12 @@ static void rx_data(const uint8_t * f, int len, int rssi)
     }
     body = plain;
   } else if (lk.rsn && !(!amsdu && bl >= 8 && body[6] == 0x88 && body[7] == 0x8e)) {
+    d_clear++;
     rx_dropped++;                              /* (unprotected on a WPA2 network: only EAPOL) */
     return;
   }
-  if (!amsdu) {
-    deliver(f + 4, f + 16, body, bl);          /* DA: A1, SA: A3 */
-    return;
-  }
-  {
-    int at = 0, n = 0;
-    rx_amsdu++;
-    while (at + 14 <= bl) {
-      int l = body[at + 12] << 8 | body[at + 13];
-      if (at + 14 + l > bl) { rx_amsdu_bad++; break; }
-      deliver(body + at, body + at + 6, body + at + 14, l);
-      n++;
-      at += 14 + l;
-      at = (at + 3) & ~3;
-    }
-    rx_amsdu_subs += (unsigned)n;
-  }
+  if (ba) ro_put(tid, seq, f + 4, f + 16, body, bl, amsdu);
+  else msdu_out(f + 4, f + 16, body, bl, amsdu);   /* DA: A1, SA: A3 */
 }
 
 /* ---- joining and leaving ---- */
@@ -732,6 +928,10 @@ static void leave(int deauth)
     send_deauth(3);
     R->drain();
     say("left the network (a deauthentication sent)");
+  }
+  {
+    int t;
+    for (t = 0; t < 8; t++) ro_off(t, 0);       /* (the sessions ended with the link) */
   }
   R->bssid(NULL, 0);
   R->stop();
@@ -790,14 +990,21 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
       lk.b.ht ? ", HT" : "", lk.b.bintval, lk.b.dtim_period, lk.b.nrates, rate_name(mgmt_rate()));
   /* 802.11n: our HT element if the driver gives one and the access
      point is HT (not after it refused an association with it) */
-  ht_len = R->ht_cap ? R->ht_cap(ht_elem) : 0;
-  ht_on = lk.b.ht && ht_len > 0 && !ht_refused;
+  {
+    int ba = 0;
+    ht_len = R->ht_cap ? R->ht_cap(ht_elem, &ba) : 0;
+    ht_on = lk.b.ht && ht_len > 0 && !ht_refused;
+    ba_ok = ht_on && ba && R->ba;
+  }
+  last_data_t = last_gap = last_addba_t = 0;
+  memset(last_seq_tid, 0xff, sizeof last_seq_tid);
   if (ht_on)
     say("join: HT: ours in the probe and association requests (MCS 0-7 received, 20 MHz, short GI); "
-        "block acks declined, A-MSDUs taken; sent at legacy rates");
+        "block ack sessions %s, A-MSDUs taken; sent at legacy rates",
+        ba_ok ? "accepted (A-MPDUs: the chip's block acks, our reordering window)" : "declined (single frames)");
   else
     say("join: HT not used (%s): legacy rates both ways", !lk.b.ht ? "the access point is not HT" :
-        ht_refused ? "the last association with HT failed: this one without" : "the driver gives no HT element");
+        ht_refused ? "the last association with HT failed: this one without" : "the driver's default, or its switch");
   if (lk.rsn) wpa_start(ssid, pass, sta_mac, lk.b.group);
   lk.rssi = lk.b.rssi;
   lk.aid = 0;
@@ -1164,12 +1371,21 @@ static void say_link(void)
         "RX %u frames: %u data to netd, %u management, %u undecrypted, %u dropped",
         lk.rssi, lk.b.channel, (now_us() - lk.up) / 1000000, rate_name(data_rate), tx_ok, tx_fail, tx_retried, tx_retries,
         tx_unqueued, rx_frames, rx_tonetd, rx_mgmt, rx_undecrypted, rx_dropped);
-    if (rx_amsdu || ba_declined || rx_qfull)
-      say("link: RX %u A-MSDUs (%u subframes, %u cut short), %u block ack requests declined so far, %u frames lost: netd's queue full",
-          rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined, rx_qfull);
+    say("link: RX data: %u dropped (short %u, no key %u, clear %u, not LLC %u, long %u), %u with the retry bit (%u copies dropped), "
+        "%u missing by their sequence numbers; %u pauses over 100 ms (%lld ms in all), %u of them within 50 ms of a block ack request",
+        rx_dropped, d_short, d_nokey, d_clear, d_llc, d_long, d_retrybit, d_copies, d_gaps, stalls, stall_us / 1000, stalls_addba);
+    if (rx_amsdu || ba_declined || ba_accepted || rx_qfull)
+      say("link: RX %u A-MSDUs (%u subframes, %u cut short); block ack requests so far: %u declined, %u accepted, %u ended; %u frames lost: netd's queue full",
+          rx_amsdu, rx_amsdu_subs, rx_amsdu_bad, ba_declined, ba_accepted, ba_ended, rx_qfull);
+    if (ba_ok)
+      say("link: reordering: %u in order, %u held, %u behind the window, %u copies, %u holes given up (%u after 100 ms), %u BARs",
+          ba_inorder, ba_held, ba_old, ba_dup, ba_holes, ba_late, ba_bars);
     if (R->say_health) R->say_health();
   }
   rx_amsdu = rx_amsdu_subs = rx_amsdu_bad = rx_qfull = 0;
+  d_short = d_nokey = d_clear = d_llc = d_long = d_retrybit = d_copies = d_gaps = stalls = stalls_addba = 0;
+  stall_us = 0;
+  ba_inorder = ba_held = ba_old = ba_dup = ba_holes = ba_late = ba_bars = 0;
   tx_ok = tx_fail = tx_retried = tx_retries = tx_unqueued = 0;
   rx_frames = rx_tonetd = rx_mgmt = rx_undecrypted = rx_dropped = 0;
   next = now_us() + 10000000LL;
@@ -1209,6 +1425,7 @@ int sta_run(const struct sta_radio * radio)
       R->poll();
       send_queued();
       watch_link();
+      ro_tick();
       if (R->tick) R->tick();
     }
     do_asked();
