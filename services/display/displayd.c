@@ -2959,16 +2959,28 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
         if (!l->alpha)
           for (i = 0; i < nx; i++) d[i] = (s[i] & 0xFFFFFFu) | tgt_a;
         else
-          for (i = 0; i < nx; i++) {
-            unsigned int p = s[i], a = p >> 24;
+          /* (runs of transparent pixels skipped eight at a time; x / 255
+             as (x + 1 + (x >> 8)) >> 8, the same for every x up to 255 x
+             255: a layer mostly clear, Ariadne's pins over its page,
+             cost most of a frame's composing) */
+#define DIV255(x) (((x) + 1 + ((x) >> 8)) >> 8)
+          for (i = 0; i < nx; ) {
+            unsigned int p, a;
+            if (i + 8 <= nx && !((s[i] | s[i + 1] | s[i + 2] | s[i + 3] | s[i + 4] | s[i + 5] | s[i + 6] | s[i + 7]) >> 24)) {
+              i += 8;
+              continue;
+            }
+            p = s[i]; a = p >> 24;
             if (a == 255) d[i] = (p & 0xFFFFFFu) | tgt_a;
             else if (a && d[i] != HOLE && d[i] != WHOLE) {
-              unsigned int q = d[i], r = ((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)) / 255,
-                           g = ((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)) / 255,
-                           b = ((p & 255) * a + (q & 255) * (255 - a)) / 255;
+              unsigned int q = d[i], r = DIV255((p >> 16 & 255) * a + (q >> 16 & 255) * (255 - a)),
+                           g = DIV255((p >> 8 & 255) * a + (q >> 8 & 255) * (255 - a)),
+                           b = DIV255((p & 255) * a + (q & 255) * (255 - a));
               d[i] = r << 16 | g << 8 | b | tgt_a;
             }
+            i++;
           }
+#undef DIV255
         continue;
       }
       for (x = x0; x < x1; x++, d++) {
