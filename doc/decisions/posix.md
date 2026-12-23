@@ -5,8 +5,8 @@
 - **Date:** 2026-12-22
 - **Status:** the plan accepted by the owner (2026-12-22: "if this solves
   everything, and the kernel needs few changes, let's do it"); work on the
-  branch `posix`; phases 0 to 2 merged into `next` on 2026-12-22, by the
-  owner's word. The choices below are proposed where they say so.
+  branch `posix`; phases 0 to 2 merged into `next` on 2026-12-22, phase 3
+  on 2026-12-23, by the owner's word. The choices below are proposed where they say so.
 
 ## The question
 
@@ -151,5 +151,6 @@ it has gone short, which programs written for it go on until.
    native generation.
 
 **Not decided here:** `execve`, synchronous signals, process groups. That
-is where the kernel's part stops being small: to the owner, when a
-program needs it.
+is where the kernel's part stops being small. By the owner's decision
+(2026-12-23) it is Alessandro's: mynos-tlvd. A real program asked for
+`execve` (loader.md, "A program not ours"); none yet for the other two.

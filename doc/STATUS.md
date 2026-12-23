@@ -5181,3 +5181,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   three architectures, and found two defects, corrected (`__getauxval`
   hidden on AArch64; a library with thread-local data loaded while threads
   run). What it still misses is `execve`, symbolic links, files' times.
+- **2026-12-23** — Phase 3 into `next`, by the owner's decision
+  (mynos-otuj.4 closed): the dynamic loader, the shared libc, `dlopen`.
+  With next's own commits merged (the lock on `/dev/null`, QEMU without its
+  workarounds): the three builds, and every lane on the three
+  architectures, in two halves; every check passes but i386's rfbtest in a
+  first run beside x86-64's (mynos-qyz8), which passed when lane c ran
+  again alone. Phase 4 (`execve`, synchronous signals, process groups) is
+  Alessandro's: mynos-tlvd.

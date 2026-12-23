@@ -4,8 +4,9 @@
   a process is: open, not decided here)
 - **Date:** 2026-12-22
 - **Status:** accepted by the owner on 2026-12-22 (the loader outside the
-  kernel, 1 to 3; a file in use replaced in fatfs, 4a); written on branch `posix`
-  ("As implemented", at the end), no program of the system uses it yet
+  kernel, 1 to 3; a file in use replaced in fatfs, 4a); written on branch `posix`,
+  into `next` on 2026-12-23 by the owner's decision ("As implemented", at
+  the end); no program of the system uses it yet
 
 ## The question
 
