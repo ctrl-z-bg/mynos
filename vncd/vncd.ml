@@ -168,7 +168,10 @@ let key_press m ks =
   let text cp = Some (utf8 cp, Printf.sprintf "\027[%d;1:3u" cp) in
   let ctl c = Some (String.make 1 (Char.chr c), Printf.sprintf "\027[%d;1:3u" c) in
   let arrow final sc =
-    sc, (if m.shift && String.contains "ABCDHF" final then seq ~shifted:true final 1 final
+    sc, (if m.ctrl && m.alt && String.contains "ABCD" final then   (* Ctrl+Alt (+Shift): 7 (8), displayd's workspaces *)
+           let k = if m.shift then 8 else 7 in
+           Some (Printf.sprintf "\027[1;%d%c" k final, Printf.sprintf "\027[1;%d:3%c" k final)
+         else if m.shift && String.contains "ABCDHF" final then seq ~shifted:true final 1 final
          else if m.ctrl && not m.alt then        (* Ctrl-Left...: as xterm, the modifier 5 *)
            Some (Printf.sprintf "\027[1;5%c" final, Printf.sprintf "\027[1;5:3%c" final)
          else seq final 1 final) in
