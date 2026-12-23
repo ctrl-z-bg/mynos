@@ -891,6 +891,7 @@ static const struct menu_item menu[] = {
   { "Approvals", "/bin/approvals.byte" },
   { "Agents", "/bin/agents.byte" },
   { "Clipboard", "/bin/copied.byte" },
+  { "Settings", "/bin/settings.byte" },
   { NULL, NULL },
   { "Exit", NULL },
   { "Reboot", "/bin/shutdown.byte", "-r" },
