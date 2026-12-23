@@ -1,0 +1,16 @@
+QEmacs's shell mode reads TERM without asking whether it is set (tty.c
+does): M-!, M-x shell and the other process commands crash when the
+environment names no terminal, as MyNOS's console does. Upstream bug; on
+MyNOS since revision 8.
+
+--- a/modes/shell.c
++++ b/modes/shell.c
+@@ -404,6 +404,8 @@
+     s->lastc = ' ';
+ 
+     term = getenv("TERM");
++    if (!term)                  /* (MyNOS's console names none) */
++        term = "";
+     /* vt100 terminfo definitions */
+     s->kbs = "\010";
+     s->ka1 = "\033Oq";

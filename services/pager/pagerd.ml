@@ -208,6 +208,19 @@ let forget_dead () =
       List.iter (fun r -> if List.mem pid r.owners then leave_region r pid) !regions;
       Hashtbl.remove programs pid) gone
 
+(* a killed program's files, mapped shared: what it wrote goes to them, and
+   they are closed, within a second, not when somebody next maps something
+   (a memfd's memory goes only then) *)
+let look_for_dead () =
+  let shared r = match r.kind with
+    | Kept { o = { Cache.source = Cache.File _; _ }; mode = Pager.Shared; _ } -> true
+    | _ -> false in
+  while true do
+    Mynos.sleep 1.;
+    if List.exists shared !regions then
+      Mutex.protect lock (fun () -> try forget_dead () with _ -> ())
+  done
+
 let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
   forget_dead ();
   owner caller.pid;
@@ -341,6 +354,7 @@ let serve_pages sem =
 let () =
   let sem = Pager.register () in
   ignore (Thread.create serve_pages sem);
+  ignore (Thread.create look_for_dead ());
   Pager.serve "pager"
     { Pager.handle = fun (type a) caller (r : a Pager.request) : a ->
           match r with

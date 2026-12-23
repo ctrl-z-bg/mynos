@@ -196,6 +196,14 @@ file, whose pages are supplied as any other's.
 Files of tmpfs, mapped shared: `shm_open` one of `/tmp/.shm-NAME`,
 `memfd_create` one without a name.
 
+A memfd's file (`/tmp/.memfd-...`) goes with its last descriptor, however
+its programs ended (mynos-wqxt, 2026-12-23). tmpfs does it, as for a
+`pipe`'s: pagerd has a descriptor while the file is mapped, so it stays till
+then, and pagerd keeps none of its pages after. Nobody tells a service that
+a program was killed: tmpfs looks once a second while there are such files
+(`tmpfile`'s too), pagerd while files are mapped shared, whose last writes
+so reach them within a second as well.
+
 ### F. A system call on a page not there yet
 
 It fails today (5, above). libmynos touches the pages of a buffer that lies

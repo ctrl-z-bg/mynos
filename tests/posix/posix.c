@@ -29,6 +29,7 @@
 #include <utime.h>
 #include <limits.h>
 #include <fenv.h>
+#include <dirent.h>
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
@@ -634,6 +635,79 @@ static void others(void)
 }
 
 /* memory shared between processes, through pagerd */
+/* the files of memfd_create in /tmp: n within three seconds */
+static int memfds(int n)
+{
+  int i, k = -1;
+  for (i = 0; i < 60 && k != n; i++) {
+    DIR * d = opendir("/tmp");
+    struct dirent * e;
+    if (i) usleep(50000);
+    for (k = 0; d && (e = readdir(d)); ) k += !strncmp(e->d_name, ".memfd-", 7);
+    if (d) closedir(d);
+  }
+  return k == n;
+}
+
+/* 1 MB of it, mapped or not */
+static volatile int * memfd(int * fd, int map)
+{
+  volatile int * v;
+  *fd = memfd_create("px", 0);
+  if (*fd < 0 || ftruncate(*fd, 1 << 20) < 0) return NULL;
+  if (!map) return (volatile int *)fd;
+  v = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, *fd, 0);
+  if (v == MAP_FAILED) return NULL;
+  v[1000] = 1;
+  return v;
+}
+
+/* however a program ends, its memfds' memory is free again (mynos-wqxt) */
+static void memfds_left(void)
+{
+  int fd, p[2], how;
+  static const char * const what[] = {
+    "memfd: ended with it open", "memfd: ended with it mapped",
+    "memfd: killed with it open", "memfd: killed with it mapped" };
+  volatile int * v;
+  pid_t pid;
+  check("memfd: none left so far", memfds(0));
+  for (how = 0; how < 4; how++) {
+    pipe(p);
+    if ((pid = fork()) == 0) {
+      char c = memfd(&fd, how & 1) ? 'y' : 'n';
+      write(p[1], &c, 1);
+      if (how >= 2) for (;;) sleep(10);
+      _exit(0);
+    }
+    {
+      char c = 0;
+      int st, there;
+      close(p[1]);
+      read(p[0], &c, 1);
+      close(p[0]);
+      there = how < 2 || memfds(1);
+      if (how >= 2) kill(pid, SIGKILL);
+      check(what[how], waitpid(pid, &st, 0) == pid && c == 'y' && there && memfds(0));
+    }
+  }
+  v = memfd(&fd, 1);
+  pipe(p);
+  if ((pid = fork()) == 0) {
+    char c;
+    close(p[1]);
+    read(p[0], &c, 1);                  /* (closed by our parent) */
+    munmap((void *)v, 1 << 20);
+    v = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    _exit(v != MAP_FAILED && v[1000] == 1 ? 6 : 1);
+  }
+  close(p[0]);
+  close(fd);
+  munmap((void *)v, 1 << 20);
+  close(p[1]);
+  check("memfd: closed by the parent, mapped by the child", status_of(pid) == 6 && memfds(0));
+}
+
 static void shared(void)
 {
   static char z[3 * 4096];
@@ -1431,6 +1505,7 @@ int main(int argc, char ** argv)
   others();
   signals();
   shared();
+  memfds_left();
   nameless();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);

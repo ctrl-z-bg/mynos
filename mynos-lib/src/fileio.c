@@ -885,7 +885,7 @@ static struct {
   int pipe;                     /* tmpfs's: no position, nothing kept */
   int dev;                      /* one of /dev's, answered here: DEV_... */
   int nonblock;                 /* a pipe's O_NONBLOCK */
-  int temporary;                /* memfd_create's: its name goes at its close */
+  int temporary;                /* memfd_create's, no other program's: its name goes at its close */
   int serial;                   /* mapped (mmap): which open file this is */
   int given;                    /* before a fork: the child's descriptor (below) */
   int shared;                   /* since a fork: the position is the service's,
@@ -1790,8 +1790,9 @@ static void close_pipes(void)
 {
   int i;
   for (i = 0; i < FD_MAX; i++)
-    if (files[i].used && files[i].pipe) {
+    if (files[i].used && (files[i].pipe || files[i].temporary)) {
       wire_writer w;
+      if (files[i].temporary && files[i].path) unlink(files[i].path);
       fs_start(&w, FS_CLOSE);
       wire_put_int(&w, files[i].fd);
       fs_simple(files[i].service, &w, 0);
@@ -1906,6 +1907,7 @@ int __mynos_share_fd(int fd, char * s, int size, char * path, int plen)
   if (slot < 0) { errno = EBADF; return -1; }
   pthread_mutex_lock(FILE_LOCK(slot));
   n = files[slot].dev || (files[slot].track && sync_pos(slot) < 0) ? -1 : fs_share(slot, files[slot].fd, 0);
+  files[slot].temporary = 0;            /* (another's too: tmpfs takes its name away) */
   if (n >= 0 && !files[slot].pipe) {
     files[slot].shared = 1;
     files[slot].track = 0;
@@ -2145,10 +2147,8 @@ void __mynos_exec_close(void)
     __mynos_cloexec[n] = 0;
   }
   for (n = 0; n < FD_MAX; n++)
-    if (files[n].used && !files[n].dev) {
-      if (files[n].apart >= 0) fs_close(files[n].service, files[n].apart);
-      if (files[n].temporary && files[n].path) unlink(files[n].path);
-    }
+    if (files[n].used && !files[n].dev && files[n].apart >= 0)
+      fs_close(files[n].service, files[n].apart);
 }
 
 const char * __mynos_fd_path(int fd)
@@ -2237,7 +2237,7 @@ static void parent_forked(void)
       fs_start(&w, FS_CLOSE);
       wire_put_int(&w, files[i].given);
       fs_simple(files[i].service, &w, 0);
-    }
+    } else files[i].temporary = 0;            /* (the child may map it yet) */
     files[i].given = -1;
   }
   errno = e;
@@ -2253,7 +2253,7 @@ static void child_forked(void)
   mappings_forked();
   for (i = 0; i < FD_MAX; i++) {
     if (!files[i].used || files[i].dev) continue;
-    files[i].temporary = 0;                   /* (the parent takes its name away) */
+    files[i].temporary = 0;                   /* (two have it: tmpfs takes its name away) */
     files[i].apart = -1;                      /* the parent's */
     if (files[i].given >= 0) {
       if (fs_take(i, files[i].given) >= 0) files[i].fd = files[i].given;
@@ -3377,8 +3377,11 @@ static void mappings_forked(void)
   if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
 }
 
-/* memory with a descriptor, without a name for others: a file of tmpfs, its
-   name gone when it is closed here (who has mapped it keeps it) */
+/* memory with a descriptor, without a name for others: a file of tmpfs,
+   which takes it away by its name (.memfd-...) with its last descriptor,
+   pagerd's too while it is mapped, however its programs ended. While it is
+   this program's alone the name goes at its close or at our end already (a
+   tmpfs from before 2026-12-23 does not take it away) */
 int memfd_create(const char * name, unsigned flags)
 {
   static unsigned int made;
@@ -3388,8 +3391,10 @@ int memfd_create(const char * name, unsigned flags)
   if (flags & ~(MFD_CLOEXEC | MFD_ALLOW_SEALING)) { errno = EINVAL; return -1; }
   snprintf(path, sizeof path, "/tmp/.memfd-%d-%u", (int)getpid(),
            __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
-  if ((fd = open(path, O_RDWR | O_CREAT | O_EXCL | (flags & MFD_CLOEXEC ? O_CLOEXEC : 0), 0600)) >= 0)
+  if ((fd = open(path, O_RDWR | O_CREAT | O_EXCL | (flags & MFD_CLOEXEC ? O_CLOEXEC : 0), 0600)) >= 0) {
     files[fd - FD_BASE].temporary = 1;
+    exit_hook = close_pipes;
+  }
   return fd;
 }
 
