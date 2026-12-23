@@ -1324,40 +1324,28 @@ proc menu_show() bank 0:
         call zt_color
         ld hl,mn
         call txt_lines
+        ld hl,mn2
+        call txt_lines
         ld b,1                              ; (color light_yellow on black: the chosen line, as KNOSSOS)
         ld a,11
         call zt_color
-        ld a,({&sinclair})                  ; the chosen line, found in mn, printed again
-        ld hl,mn
+        ld hl,mn                            ; the chosen line printed again (each line its own table: 12 bytes less than finding it)
+        ld a,({&sinclair})
         or a
         jr z,.p
-        ld b,a
-        .s:
-        inc hl
-        inc hl
-        .z:
-        ld a,(hl)
-        inc hl
-        or a
-        jr nz,.z
-        djnz .s
+        ld hl,mn2
         .p:
-        di
-        ld a,(hl)
-        inc hl
-        ld (rv_txtx),a
-        ld a,(hl)
-        inc hl
-        ld (rv_txty),a
-        call rt_txt_puts
-        ei
+        call txt_lines
         ret
         mn:
         db 4,18,"1 KEYS, KEMPSTON, CURSOR",0
+        db 255
+        mn2:
         db 4,19,"2 SINCLAIR",0
         db 255
-        ttk:                                ; (the title's line, cyan; the owner's, 2026-12-23: the old first of four)
-        db 1,16,"FIND THE MINOTAUR AT ITS HEART",0
+        ttk:                                ; (the title's lines, cyan; the owner's, 2026-12-23)
+        db 1,15,"EXPLORE AND FIND HOW TO FIGHT",0
+        db 3,16,"THE MINOTAUR AT ITS HEART",0
         db 255
 
 # the menu's keys, each frame of the title: 1 or 2 (the half-row 1 2 3
