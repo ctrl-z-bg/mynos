@@ -59,6 +59,19 @@ int mynos_namespace(int op, int a, int b) {
 int mynos_signalTree(int pid, int sig) {
   mynos_process_t ps[256];
   int tree[256], n = 1, k, i, r, np = mynos_processes(ps, 256);
+  if (pid < 0) {
+    int self = 0, me = getpid();
+    if (pid == -MYNOS_GROUP_SYSTEM) return MYNOS_ERR_DENY;
+    r = MYNOS_ERR_INVALID;
+    for (i = 0; i < np; i++) {
+      if (mynos_group(MYNOS_GROUP_OF, ps[i].pid, 0) != -pid) continue;
+      if (ps[i].pid == me) { self = 1; continue; }
+      k = mynos_signal(ps[i].pid, sig);
+      if (r != 0) r = k;
+    }
+    if (self) r = mynos_signal(me, sig);         /* (it may end us) */
+    return r;
+  }
   tree[0] = pid;
   for (k = 0; k < n; k++)
     for (i = 0; i < np && n < 256; i++)

@@ -14,12 +14,15 @@ type _ request =
   | Write : string -> unit request
   | Foreground : int -> unit request
       (** the program the caller waits for (0: none): Ctrl-C ends it and all
-          it started, Ctrl-Z stops them; a stopped one goes on *)
+          it started, Ctrl-Z stops them; a stopped one goes on. [-N]: process
+          group N, of the caller's session ([tcsetpgrp]) *)
   | Size : (int * int) request
       (** the screen's columns and rows (a terminal window's change) *)
   | Ready : bool request
       (** whether a [Read] would answer at once: input, or its end, is
           waiting (libmynos's [poll] and [select] on fd 0) *)
+  | Front : int request
+      (** who is in front, as [Foreground] was told: a pid, [-N], 0 *)
 
 val canon : int
 val echo : int

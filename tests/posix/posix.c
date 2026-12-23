@@ -39,6 +39,8 @@
 #include <utmp.h>
 #include <mynos.h>
 
+static int job_shell(void);
+
 static int failures;
 static const char * dir = "/tmp";
 
@@ -635,6 +637,62 @@ static void others(void)
 }
 
 /* memory shared between processes, through pagerd */
+/* process groups and sessions (doc/decisions/groups.md) */
+static int wait_byte(int fd) { char c = 0; return read(fd, &c, 1) == 1 ? c : -1; }
+
+static void groups(void)
+{
+  int p[2], q[2], st, i;
+  pid_t a, b, pid, old = getpgrp();
+  check("groups: ours is our parent's", old > 0 && old == getpgid(0) && getsid(0) > 0 && getpgid(getpid()) == old);
+  check("groups: the system's takes no signal", old != 1 || (killpg(1, SIGTERM) == -1 && errno == EPERM));
+  check("groups: of nobody: ESRCH", getpgid(999999) == -1 && errno == ESRCH && kill(-999999, 0) == -1 && errno == ESRCH);
+  /* a job of two, a child of the first's too, which outlives its parent */
+  pipe(p); pipe(q);
+  if ((a = fork()) == 0) {
+    setpgid(0, 0);
+    if ((pid = fork()) == 0) {
+      if (fork() == 0) { write(p[1], getpgrp() == getppid() ? "x" : "o", 1); for (;;) sleep(10); }
+      _exit(0);
+    }
+    waitpid(pid, NULL, 0);
+    write(p[1], "a", 1);
+    for (;;) sleep(10);
+  }
+  check("groups: a child's set by its parent", setpgid(a, a) == 0 && getpgid(a) == a && getpgrp() == old);
+  wait_byte(p[0]); wait_byte(p[0]);
+  if ((b = fork()) == 0) { for (;;) sleep(10); }
+  check("groups: a second one in it", setpgid(b, a) == 0 && getpgid(b) == a && kill(-a, 0) == 0);
+  check("groups: into one that is not there: EPERM", setpgid(b, 999999) == -1 && errno == EPERM);
+  check("groups: waitpid of one with none ended", waitpid(-a, &st, WNOHANG) == 0 && waitpid(-999999, &st, WNOHANG) == -1 && errno == ECHILD);
+  check("groups: stopped together", kill(-a, SIGSTOP) == 0 && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st)
+        && waitpid(-a, &st, WUNTRACED) > 0 && WIFSTOPPED(st));
+  kill(-a, SIGCONT);
+  check("groups: ended together, whose parent had ended too", killpg(a, SIGTERM) == 0
+        && waitpid(-a, &st, 0) > 0 && WTERMSIG(st) == SIGTERM && waitpid(-a, &st, 0) > 0
+        && waitpid(-a, &st, 0) == -1 && errno == ECHILD);
+  for (i = 0; i < 100 && kill(-a, 0) == 0; i++) usleep(20000);
+  check("groups:   none left", kill(-a, 0) == -1 && errno == ESRCH);
+  close(p[0]); close(p[1]); close(q[0]); close(q[1]);
+  if ((pid = fork()) == 0) {
+    int ok = setsid() == getpid() && getsid(0) == getpid() && getpgrp() == getpid();
+    ok = ok && setsid() == -1 && errno == EPERM && setpgid(0, 0) == -1 && errno == EPERM;
+    if (fork() == 0) _exit(getsid(0) == getppid() ? 0 : 1);
+    wait(&st);
+    _exit(ok && st == 0 ? 7 : 1);
+  }
+  check("groups: a session of its own, its child's too", status_of(pid) == 7);
+  {
+    posix_spawnattr_t at;
+    char * av[] = { "posix", "--group", NULL };
+    posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&at, 0);
+    check("groups: posix_spawn's", posix_spawn(&pid, "/posix", NULL, &at, av, environ) == 0
+          && getpgid(pid) == pid && status_of(pid) == 0);
+  }
+}
+
 /* the files of memfd_create in /tmp: n within three seconds */
 static int memfds(int n)
 {
@@ -1026,7 +1084,12 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+  if (!strcmp(argv[1], "--x-shell")) return job_shell();   /* (at the end) */
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
+  if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
+    for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
+    return getpgrp() != getpid();
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1352,6 +1415,26 @@ static void ptys(void)
   check("  Ctrl-D: the end of its input", st == 3);
   close(m);
 
+  {
+    static const char * const typed[] = { "hello\r", "\032", "\003", "\003" };
+    char q[8];
+    av[1] = "--x-shell";
+    if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+    for (n = 0; n < 4; n++) {
+      snprintf(q, sizeof q, "key %d?", n + 1);
+      hear(m, b, sizeof b, q, 8000);
+      fputs(b, stderr);
+      usleep(200000);
+      write(m, typed[n], strlen(typed[n]));
+    }
+    hear(m, b, sizeof b, "shell: ended", 8000);
+    fputs(b, stderr);
+    fputs("\n", stderr);
+    if (!strstr(b, "shell: ended")) kill(pid, SIGKILL);
+    check("  a shell's job control in one", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    close(m);
+  }
+
   if ((pid = forkpty(&m, NULL, NULL, &w)) == 0) { execl("/bin/sh", "sh", (char *)NULL); _exit(1); }
   usleep(500000);
   write(m, "echo $((40 + 2))-tty\r", 21);
@@ -1487,6 +1570,59 @@ static void nameless(void)
   check("  held by a child when the machine stops", pid > 0 && (tmpfs() || v1.f_bfree < v0.f_bfree));
 }
 
+/* --x-shell: what a Unix shell does with its terminal, whichever it is: the
+   keys are typed by who started it, each after its question (in ptys here,
+   on the text console in tools/run-tests.sh) */
+static void caught(int sig) { (void)sig; }
+
+static int job(int kids, int reads)     /* in a group of its own, behind */
+{
+  int pid = fork();
+  char b[64];
+  if (pid) { setpgid(pid, pid); return pid; }
+  setpgid(0, 0);
+  if (reads) { int n = read(0, b, sizeof b); _exit(n == 6 && !memcmp(b, "hello\n", 6) ? 7 : 1); }
+  if (kids) fork();
+  for (;;) sleep(10);
+}
+
+static int job_shell(void)
+{
+  int me, a, st, bad = 0;
+  char b[64];
+  struct sigaction sa;
+#define STEP(WHAT, OK) do { int ok_ = (OK); if (!ok_) bad = 1; printf("shell: %-36s %s\n", WHAT, ok_ ? "ok" : "FAIL"); fflush(stdout); } while (0)
+#define ASK(N) do { printf("key %d?\n", N); fflush(stdout); } while (0)
+#define FRONT(G) (tcsetpgrp(0, G) == 0 && tcgetpgrp(0) == (G))
+  setpgid(0, 0);
+  me = getpgrp();
+  STEP("itself in front", me == getpid() && FRONT(me));
+  STEP("a group that is not there", tcsetpgrp(0, 9999) == -1 && errno == EPERM && tcgetpgrp(0) == me);
+  a = job(0, 1);
+  STEP("one behind reads: SIGTTIN", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTTIN);
+  STEP("  in front", FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(1);                               /* hello */
+  STEP("  its read has the line", waitpid(a, &st, 0) == a && WIFEXITED(st) && WEXITSTATUS(st) == 7);
+  a = job(1, 0);
+  STEP("two in a group, in front", FRONT(a));
+  usleep(200000);
+  ASK(2);                               /* Ctrl-Z */
+  STEP("  Ctrl-Z stops them", waitpid(a, &st, WUNTRACED) == a && WIFSTOPPED(st) && WSTOPSIG(st) == SIGTSTP);
+  STEP("  itself again, and they once more", FRONT(me) && FRONT(a) && killpg(a, SIGCONT) == 0);
+  ASK(3);                               /* Ctrl-C */
+  STEP("  Ctrl-C ends them", waitpid(a, &st, 0) == a && WIFSIGNALED(st) && WTERMSIG(st) == SIGINT);
+  for (st = 0; st < 40 && killpg(a, 0) == 0; st++) usleep(50000);
+  STEP("  both", killpg(a, 0) == -1 && errno == ESRCH && FRONT(me));
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = caught;
+  sigaction(SIGINT, &sa, NULL);
+  ASK(4);                               /* Ctrl-C */
+  st = read(0, b, sizeof b);
+  STEP("Ctrl-C at its own prompt: EINTR", st == -1 && errno == EINTR);
+  printf("shell: ended %s\n", bad ? "badly" : "well");
+  return bad;
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -1504,6 +1640,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  groups();
   shared();
   memfds_left();
   nameless();

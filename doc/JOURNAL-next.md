@@ -3100,3 +3100,20 @@ first drawing is 18 times slower at 1920x1080 and its memory there twice.
 
 **Lesson.** Taking a name away frees nothing while somebody holds the file:
 look for who does, dead ones too.
+
+## 2026-12-23 — Process groups: two numbers in the kernel
+
+**What.** `setpgid`, `setsid`, `killpg`, `tcsetpgrp` and `waitpid` of a group
+(mynos-tlvd, part 3; doc/decisions/groups.md). The kernel keeps a group and
+a session per process and has no policy: libmynos signals a group, the
+console knows which one is in front. dash 0.5.12, not a line changed, has its
+job control.
+
+**Symptom, on the way.** On the text console a job brought in front (`fg`)
+never had its line, though in a pseudo-terminal it had. **Cause.** The shell
+puts it in front, then continues it; the console looked at its held reads
+only when it was put in front, and it was still stopped. **Fix.** They are
+looked at until it goes on.
+
+**Lesson.** The same protocol served in four places is four things to test:
+the check now runs in a pseudo-terminal and on the text console.

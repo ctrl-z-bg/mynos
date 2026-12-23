@@ -154,5 +154,5 @@ it has gone short, which programs written for it go on until.
 **Not decided here:** `execve`, synchronous signals, process groups. That
 is where the kernel's part stops being small. By the owner's decision
 (2026-12-23) it is Alessandro's: mynos-tlvd. A real program asked for
-`execve` (loader.md, "A program not ours"), done since: exec.md. None has
-yet for the other two.
+`execve` (loader.md, "A program not ours"), done since: exec.md; process
+groups too: groups.md. None has yet for synchronous signals.

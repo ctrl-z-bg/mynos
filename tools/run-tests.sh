@@ -312,7 +312,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((100 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -475,6 +475,35 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     wait $qemu || true
     kill $peer 2>/dev/null || true
     cat "$log4" >> "$part"
+fi
+# a Unix shell's job control there (tests/posix/posix --x-shell): each key
+# typed when it asks, from the serial port
+if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
+    : > "$tmp/com2j.in"; : > "$tmp/logjobs"
+    tools/run-qemu.sh "$ocamlrun" services/registry/registry services/console/consoled \
+        services/fs/memrofs/memrofsd tests/posix/jobs.dsk \
+        -- -display none -serial null \
+           -chardev "socket,id=com2,path=$tmp/com2j,server=on,wait=on" \
+           -serial chardev:com2 \
+           -monitor "unix:$tmp/mon-jobs,server,nowait" &
+    qemu=$!
+    tools/serial-peer.py "$tmp/com2j" "$tmp/logjobs" "$tmp/com2j.in" & peer=$!
+    said_jobs() {
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq -- "$1" "$tmp/logjobs"; do
+            sleep 0.25; i=$((i + 1))
+        done
+    }
+    n=1
+    for k in 'hello\r' '\032' '\003' '\003'; do
+        said_jobs "key $n?"; sleep 0.5
+        printf "$k" >> "$tmp/com2j.in"; n=$((n + 1))
+    done
+    said_jobs "console jobs: ended"
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-jobs" >/dev/null || true
+    wait $qemu || true
+    kill $peer 2>/dev/null || true
+    cat "$tmp/logjobs" >> "$part"
 fi
 }
 
@@ -3239,6 +3268,9 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
     expect "posix: fsck ok"
     expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
+fi
+if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
+    expect "console jobs: ended with 0"    # a Unix shell's, on the text console (groups.md)
 fi
 if [ -f tests/dyn/ramdisk.dsk ]; then
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen

@@ -64,6 +64,15 @@ void initProcessTable() {
 static uint32_t generation[MAXPROCESSES];
 
 /* a new pid: a free slot (taken in a cycle), with its generation */
+/* a pid that a group or a session still has as its name is not free: its
+   slot gets the next one */
+static int namesGroup(int pid) {
+  uint32_t i;
+  for (i = 1; i < numProcess; i++)
+    if (processTable[i] && (processTable[i]->group == pid || processTable[i]->session == pid)) return 1;
+  return 0;
+}
+
 int allocPid(void) {
   static uint32_t last = 0;
   uint32_t i, p;
@@ -72,6 +81,8 @@ int allocPid(void) {
     if (processTable[p] == NULL) {
       last = p;
       if (p >= numProcess) numProcess = p + 1;
+      while (namesGroup(p + MAXPROCESSES * generation[p]))
+	generation[p] = (generation[p] + 1) % PID_GENERATIONS;
       return p + MAXPROCESSES * generation[p];
     }
   }
@@ -115,6 +126,8 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   {                                    /* the parent's namespace */
     process_descriptor_t * parent = proc(ppid);
     desc->ns = parent ? parent->ns : 0;
+    desc->group = parent && parent->group ? parent->group : 1;
+    desc->session = parent && parent->session ? parent->session : 1;
   }
   trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
@@ -579,6 +592,44 @@ void reapZombies(void) {
 	!proc(z->ppid)->isAlive)
       freeProcessDescriptor(z->pid);
   }
+}
+
+/* group (50, doc/decisions/groups.md): a process's group and its session
+   are numbers, its parent's at spawn and fork, kept by exec. Whom a group's
+   signal reaches, and which one a terminal has in front, is not for here.
+     MYNOS_GROUP_OF pid (0: the caller)    its group
+     MYNOS_SESSION_OF pid                  its session
+     MYNOS_GROUP_SET pid group (0: pid)    ours or a child's, to one of our
+                                           session, or to a new one, its own
+     MYNOS_SESSION_NEW                     the caller leads a new session,
+                                           and a group in it */
+int _mynos_syscall_group(int op, int pid, int group) {
+  process_descriptor_t * self = processTable[currProcess];
+  process_descriptor_t * p = pid == 0 ? self : proc(pid);
+  uint32_t i;
+  if (p == NULL || (!p->isAlive && op != MYNOS_GROUP_OF)) return MYNOS_ERR_INVALID;
+  switch (op) {
+  case MYNOS_GROUP_OF: return p->group;
+  case MYNOS_SESSION_OF: return p->session;
+  case MYNOS_GROUP_SET:
+    if (group < 0 || (p != self && p->ppid != self->pid)) return MYNOS_ERR_INVALID;
+    if (p->session != self->session || p->session == p->pid) return MYNOS_ERR_DENY;
+    if (group == 0) group = p->pid;
+    if (group != p->pid) {
+      for (i = 1; i < numProcess; i++) {
+	process_descriptor_t * q = processTable[i];
+	if (q && q->group == group && q->session == self->session) break;
+      }
+      if (i == numProcess) return MYNOS_ERR_DENY;
+    }
+    p->group = group;
+    return 0;
+  case MYNOS_SESSION_NEW:
+    for (i = 1; i < numProcess; i++)       /* (not a group's leader) */
+      if (processTable[i] && processTable[i]->group == self->pid) return MYNOS_ERR_DENY;
+    return self->group = self->session = self->pid;
+  }
+  return MYNOS_ERR_INVALID;
 }
 
 /* namespace (47, mynos-ewyy.1, doc/decisions/filesystem.md): a process's

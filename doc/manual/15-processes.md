@@ -477,8 +477,8 @@ effect handlers over a small scheduler of its own:
 
 ## 15.11 Known limits
 
-- No process groups, no sessions; `waitpid`'s only option is
-  `WNOHANG`.
+- Process groups and sessions are for the programs that ask
+  (`setpgid`, `setsid`, `killpg`: 18.7); MyNOS's shell makes none.
 - `kill` is the only way to end another process; there are no signals to
   catch, and no cleanup on the victim's side.
 - One processor: domains and threads take turns (mynos-awn).

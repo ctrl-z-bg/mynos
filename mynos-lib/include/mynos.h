@@ -195,8 +195,20 @@ int mynos_signal(int pid, int sig);
 #define MYNOS_NS_GENERATION 2
 #define MYNOS_NS_CHANGED    3
 int mynos_namespace(int op, int a, int b);
-/* the same to a process and all it started (a shell's job: a script and the
-   program it runs), it first; 0, or the error for pid itself */
+/* a process's group and session (native 50, doc/decisions/groups.md):
+   numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
+   MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:
+   a group of its own); MYNOS_SESSION_NEW: the caller leads one. A number, 0
+   or an error. MYNOS_GROUP_SYSTEM: that of who was never put in another */
+#define MYNOS_GROUP_OF     0
+#define MYNOS_SESSION_OF   1
+#define MYNOS_GROUP_SET    2
+#define MYNOS_SESSION_NEW  3
+#define MYNOS_GROUP_SYSTEM 1
+int mynos_group(int op, int pid, int group);
+/* a signal to a process and all it started (a shell's job: a script and the
+   program it runs), it first: 0, or the error for pid itself. To -N: to
+   group N's processes: 0 if one took it (the system's group: refused) */
 int mynos_signalTree(int pid, int sig);
 int mynos_trace(int op, void * arg1, unsigned int arg2);
 /* the kernel's log (native 35): its messages since boot, the last 64 KB of

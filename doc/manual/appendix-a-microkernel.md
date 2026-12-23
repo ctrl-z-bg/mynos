@@ -340,6 +340,7 @@ The native calls:
 | 47 | `namespace`: a process's namespace, its table's generation | E |
 | 48 | `signals`: those the caller handles, ignores, has waiting | D |
 | 49 | `exec`: the caller becomes another program: prepare, become, drop; how many times a process has, count (`doc/decisions/exec.md`) | A.9 |
+| 50 | `group`: a process's group and session, two numbers, read or set; the kernel sends them nothing (`doc/decisions/groups.md`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |
