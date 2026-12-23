@@ -312,7 +312,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((100 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &

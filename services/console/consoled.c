@@ -1804,10 +1804,13 @@ int main()
         goto reply;
       }
       if (a1 <= 0) {
+        int groups = foreground < 0 || a1 < 0;
         foreground = a1;
-        release_reads();
-        mynos_V(reads_waiting);  /* (one still stopped: next_read) */
-        mynos_V(available);      /* a read being served: is it in front still? */
+        if (groups) {
+          release_reads();
+          mynos_V(reads_waiting);  /* (one still stopped: next_read) */
+          mynos_V(available);    /* a read being served: is it in front still? */
+        }
       } else if (child_of(a1, caller)) {
         mynos_P(input_lock);
         give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
