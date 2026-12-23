@@ -5231,5 +5231,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-sj4f, mynos-pfix). The whole suite: AArch64 491 checks, none
   failed; i386 and x86-64 whole, then the lanes of the corrections again
   until each check had passed; after merging the console's `O_NONBLOCK`,
-  the three builds and lanes a and b. Found on `next` and still open: a USB
-  keyboard behind OHCI stops now and then (mynos-qapq).
+  the three builds and lanes a and b. Found on `next`: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq, corrected
+  below).
+- **2026-12-23** — A USB keyboard behind OHCI no longer stops (mynos-qapq):
+  usbd's `ohci.c` queues a transfer by moving the queue's tail, not its head,
+  which the controller writes back.
