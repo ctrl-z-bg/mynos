@@ -8,6 +8,10 @@ const CADU: rom u8[] = [244, 245, 246, 247, 248, 249, 250, 251, 252, 0, 253, 0, 
 # Ariadne's crown given (mynos-4zav.69): its sign in the HUD, top right
 # under the lives (knossos/art/crown.py: 24 x 16, the Corona Borealis's
 # stars white over the gold crown; its 6 cells at 232, the duel's vase's
-# there, unused in the labyrinth)
+# there, unused in the labyrinth). Minos's ring carried (the owner's,
+# 2026-12-23): a small gold ring beside it, a cell left of its lower row
+# (column 27, row 4; a 7th
+# cell, 238: its gem on the band, as the drowned hall's ring); set on the
+# altar, a blank there (the slot's, 168)
 tiles crown = txt "knossos/crown.txt" palette {'W': white, 'Y': light_yellow} at 232
-const CROWN: rom u8[] = [232, 233, 234, 235, 236, 237] bank 4
+const CROWN: rom u8[] = [232, 233, 234, 235, 236, 237, 238, 0, 0, 168, 0, 0] bank 4

@@ -1,8 +1,8 @@
-........ ....W... ........ ..Y....Y ...YY... Y....Y..
-........ W..WWW.W ........ .YYY..YY Y..YY..Y YY..YYY.
-.......W WW..W.WW W....... .YYY..YY Y.YYYY.Y YY..YYY.
-.....W.. W......W ..W..... .YYYYYYY YYYYYYYY YYYYYYY.
-....WWW. ........ .WWW.... .YYYYYYY YYYYYYYY YYYYYYY.
-.W...W.. ........ ..W...W. .YY.YYYY .YY..YY. YYYY.YY.
-WWW..... ........ .....WWW .YYYYYYY YYYYYYYY YYYYYYY.
-.W...... ........ ......W. ..YYYYYY YYYYYYYY YYYYYY..
+........ ....W... ........ ..Y....Y ...YY... Y....Y.. ...YY...
+........ W..WWW.W ........ .YYY..YY Y..YY..Y YY..YYY. ..YYYY..
+.......W WW..W.WW W....... .YYY..YY Y.YYYY.Y YY..YYY. ...YY...
+.....W.. W......W ..W..... .YYYYYYY YYYYYYYY YYYYYYY. ..YYYY..
+....WWW. ........ .WWW.... .YYYYYYY YYYYYYYY YYYYYYY. .YY..YY.
+.W...W.. ........ ..W...W. .YY.YYYY .YY..YY. YYYY.YY. .Y....Y.
+WWW..... ........ .....WWW .YYYYYYY YYYYYYYY YYYYYYY. .YY..YY.
+.W...... ........ ......W. ..YYYYYY YYYYYYYY YYYYYY.. ..YYYY..

@@ -282,6 +282,22 @@ for (x, y, rw, rh, data) in r or []:
         o = (2 * w + 2) * 2
         ok = struct.unpack("<H", data[o:o + 2])[0] == want
 check("16 bits, 5-6-5: the top bar's colour, converted", ok)
+# the format changed while a screen is on its way (vncd sends it in bands,
+# mynos-qyz8): that screen whole in the format it began in, the next in
+# the new one
+s.sendall(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+s.settimeout(30 * slow)
+head = need(16)
+s.sendall(struct.pack(">BBBB", 0, 0, 0, 0) + struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0))
+need(w * h * 2)
+bpp = 32
+fb = bytearray(w * h * 4)
+try:
+    r = update(0, 30 * slow)
+except (AssertionError, EOFError):
+    r = None
+check("the format changed halfway through a screen: the next one in it",
+      struct.unpack(">BBHHHHHi", head) == (0, 0, 1, 0, 0, w, h, 0) and r is not None and px(2, 2) == bar)
 s.close()
 # Tight and CopyRect (mynos-ja48), on a connection of their own: the
 # screen in Tight; the Terminal's lines scrolled (a listing typed), sent as
