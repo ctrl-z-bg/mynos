@@ -9,7 +9,7 @@ PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordin
 	tour.byte log_window.byte \
 	system.byte \
 	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte agents.byte \
-	screensaver.byte copied.byte
+	screensaver.byte copied.byte settings.byte
 
 all: $(PROGRAMS)
 
