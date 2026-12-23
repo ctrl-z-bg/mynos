@@ -204,6 +204,17 @@ static void forked(void)
 
 /* ---- dispositions ---- */
 
+/* a program that execve started: what its process ignored it ignores (the
+   kernel's word: 0 for one spawned) */
+__attribute__((constructor)) static void inherited(void)
+{
+  long m = __mynos_syscall(48, 3, 0, 0, 0, 0);
+  int sig;
+  if (m <= 0) return;                   /* (a kernel from before: an error) */
+  for (sig = 1; sig < NSIG_; sig++) if (m & BIT(sig)) acts[sig].sa_handler = SIG_IGN;
+  ignored = told_ignored = (uint32_t)m;
+}
+
 int sigaction(int sig, const struct sigaction * restrict a, struct sigaction * restrict old)
 {
   if (sig < 1 || sig >= _NSIG || (sig >= 32 && sig <= 34)) { errno = EINVAL; return -1; }

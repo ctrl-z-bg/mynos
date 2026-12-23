@@ -3018,3 +3018,37 @@ screen before the click in the place of the one after.
 
 **Lesson.** As with the letter on the pixel (above): a check of a window looks
 for what only that window draws.
+
+## 2026-12-23 — execve, and three things it could have broken
+
+`fork` and `execve` run programs written for Unix (mynos-tlvd, first part;
+`doc/decisions/exec.md`). The kernel makes the new process whole beside the
+old one, with `spawn`'s code, and the two exchange threads and memory. The
+descriptors are the services', by pid, and the pid stays: they are only named
+to the new program. What was looked for before the code was written, because a
+pid now outlives its program:
+
+- **pagerd** remembers its pages by pid and address. Asked to take back a page
+  of the old program, the kernel would have taken the new one's page at that
+  address. It now refuses a page outside the regions the pager gave, and
+  pagerd asks how many times a pid became another program (`mynos_execs`).
+- **secretsd** knows a program by its name and its parent. The name is the
+  program's to choose, the parent stayed: any child of init's could have
+  become `llmd@init`. A process that did has no known parent there.
+- **Another processor** may be in the old program when it goes. x86-64's page
+  fault did not ask, as AArch64's does, whether the thread's process was still
+  there: a fault would have ended the wrong one. It was so for `kill` too.
+
+QuickJS-ng 0.18.0's `test_os_exec`, which asked for all this, passes. The
+count of a pid's programs was at first in spare bits of `processes`; it is a
+question of its own (`exec`, count) at the owner's word.
+
+**Symptom, in the tests.** A static program's `execv` said "Function not
+implemented", its `execve` worked.
+
+**Cause.** The linker reads libmynos before the libc. `execv` was found in
+the libc, after libmynos had been read, and its `execve` in the libc as well.
+
+**Fix.** libmynos has the whole family, in one file.
+
+**Lesson.** To replace a libc's function is to replace those that call it.

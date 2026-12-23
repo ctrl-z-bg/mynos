@@ -133,9 +133,11 @@ The kernel answers the 49 call numbers below. Every other number gets
 | 77 | `getrusage` | the same CPU time, as user time; `RUSAGE_CHILDREN` and the other fields (memory, faults, switches) get 0 |
 | 24, 47, 49, 50, 199-202 | `getuid`, `getgid`, `geteuid`, `getegid` and their 32-bit forms | 0: MyNOS has no users (`doc/decisions/identity-and-permissions.md`) |
 
-There is no `execve`: a program starts another with the native `spawn`
+There is no `execve` among them: `libmynos`'s is made on the native `exec`
+(call 49, `doc/decisions/exec.md`), as the file must be read through the
+services. A program starts another with the native `spawn`
 (call 30, appendix A.9), which `libmynos` wraps as `mynos_spawn`.
-`libmynos` also has `system(3)` (musl's needs `execve`): the command is
+`libmynos` also has `system(3)`, without a `fork`: the command is
 run by MyNOS's shell, `sh -c`, and waited for; OCaml's `Sys.command`
 goes through it.
 
@@ -572,8 +574,7 @@ A program linked with an older `libmynos` handles none, as before.
   a static binary of another libc cannot), the i386 runs any readable page. The CPU time is
   sampled at each tick, not measured, and is all user time.
   The gaps are collected in mynos-51c.
-- There is no `execve`, by any road: a program that forks and executes
-  fails there; `posix_spawn`, `popen` and `system` work. Pipes, `dup2`,
+- `execve`, pipes, `dup2`,
   sockets, `select`, `poll`, `epoll`, file locks and signals between
   programs are `libmynos`'s (14.2), before the kernel is asked: the kernel
   itself answers `-ENOSYS` to a program of another libc.

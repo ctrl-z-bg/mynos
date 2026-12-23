@@ -144,6 +144,7 @@ static const struct call natives[NCALLS] = {
   [43] = { C(_mynos_syscall_region) }, [44] = { C(_mynos_syscall_answers) },
   [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
   [47] = { C(_mynos_syscall_namespace) }, [48] = { C(_mynos_syscall_signals) },
+  [49] = { C(_mynos_syscall_exec) },
   [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
   [102] = { C(native_portio) }, [104] = { C(native_fb), 1 }, [105] = { C(native_firmware) }, [106] = { C(native_devices) },
   [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },

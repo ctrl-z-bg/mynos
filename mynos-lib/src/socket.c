@@ -338,10 +338,11 @@ static int s_poll(const int * fds, const short * events, int n,
 static int s_fcntl(int fd, int cmd, long arg);
 static int s_fork(int when, int pid);
 static int s_local(int fd, int * in, int * out);
+static int s_exec(const unsigned char * keep, char ** var);
 
 static const struct mynos_sock_ops ops = {
   s_owns, s_read, s_write, s_close, s_fstat, s_poll, s_fcntl, s_fork,
-  s_local
+  s_local, s_exec
 };
 
 /* a free descriptor with its socket, or -1 */
@@ -358,6 +359,7 @@ static int new_sock(int type, int id)
   }
   pthread_mutex_unlock(&lock);
   if (i == SOCK_FD_MAX) { errno = EMFILE; return -1; }
+  __mynos_cloexec[SOCK_FD_BASE + i] = 0;
   __mynos_sock_ops = &ops;
   __mynos_fork_ready();
   return SOCK_FD_BASE + i;
@@ -544,6 +546,7 @@ static int local_accept(struct msock * s, struct sockaddr * a, socklen_t * len, 
     if ((fd = new_sock(s->type, -1)) < 0) { free_local(n); return -1; }
     socks[fd - SOCK_FD_BASE].local = n;
     if (flags & SOCK_NONBLOCK) local_nonblock(&socks[fd - SOCK_FD_BASE], 1);
+    __mynos_cloexec[fd] = (flags & SOCK_CLOEXEC) != 0;
     if (a && len && *len >= sizeof(sa_family_t)) {
       a->sa_family = AF_UNIX;
       *len = sizeof(sa_family_t);
@@ -670,8 +673,10 @@ int socketpair(int domain, int type, int protocol, int fd[2])
   }
   socks[fd[0] - SOCK_FD_BASE].local = a;
   socks[fd[1] - SOCK_FD_BASE].local = b;
-  for (i = 0; i < 2; i++)
+  for (i = 0; i < 2; i++) {
     if (type & SOCK_NONBLOCK) local_nonblock(&socks[fd[i] - SOCK_FD_BASE], 1);
+    __mynos_cloexec[fd[i]] = (type & SOCK_CLOEXEC) != 0;
+  }
   return 0;
 }
 
@@ -686,6 +691,7 @@ int socket(int domain, int type, int protocol)
     if ((fd = new_sock(t, -1)) < 0) { free(l); return -1; }
     socks[fd - SOCK_FD_BASE].local = l;
     socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+    __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
     return fd;
   }
   if (domain != AF_INET) { errno = EAFNOSUPPORT; return -1; }
@@ -695,8 +701,10 @@ int socket(int domain, int type, int protocol)
     errno = EPROTONOSUPPORT;
     return -1;
   }
-  if ((fd = new_sock(t, -1)) >= 0 && (type & SOCK_NONBLOCK))
-    socks[fd - SOCK_FD_BASE].nonblock = 1;
+  if ((fd = new_sock(t, -1)) >= 0) {
+    socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+    __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
+  }
   return fd;
 }
 
@@ -783,6 +791,7 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   if ((nfd = new_sock(SOCK_STREAM, (int)id)) < 0) { net_close((int)id); return -1; }
   s = &socks[nfd - SOCK_FD_BASE];
   s->nonblock = (flags & SOCK_NONBLOCK) != 0;
+  __mynos_cloexec[nfd] = (flags & SOCK_CLOEXEC) != 0;
   s->has_peer = make_sin(addr, (int)port, &s->peer) == 0;
   if (s->has_peer) put_sin(a, len, &s->peer);
   return nfd;
@@ -1213,9 +1222,82 @@ static int s_fcntl(int fd, int cmd, long arg)
     if (s->local) local_nonblock(s, (arg & O_NONBLOCK) != 0);
     else s->nonblock = (arg & O_NONBLOCK) != 0;
     return 0;
-  case F_GETFD: case F_SETFD: return 0;
   default: errno = EINVAL; return -1;
   }
+}
+
+/* execve (fileio.c, exec.c): netd knows a socket's owner by its pid, which
+   stays; the new program is told of each, in MYNOS_SOCKS=PID;SOCKET;... (the
+   pid: a program that does not know the variable leaves it to its
+   children, which have none of these). A socket: its place, its type, netd's
+   number, port, bits, the peer's address and port, the timeout; of an
+   AF_UNIX one also its two pipes, numbers of the program's that go with it,
+   and the other's pid. Not kept: a connect under way, and what MSG_PEEK
+   had read */
+#define FIELDS 11
+enum { B_LISTENING = 1, B_RD_SHUT = 2, B_WR_SHUT = 4, B_PEER = 8, B_NONBLOCK = 16, B_SHARED = 32, B_LOCAL = 64 };
+
+static int s_exec(const unsigned char * keep, char ** var)
+{
+  char * p;
+  int i, k, any = 0;
+  if ((*var = malloc(32 + SOCK_FD_MAX * FIELDS * 12)) == NULL) { errno = ENOMEM; return -1; }
+  p = *var + sprintf(*var, "MYNOS_SOCKS=%d", (int)getpid());
+  for (i = 0; i < SOCK_FD_MAX; i++) {
+    struct msock * s = &socks[i];
+    struct local * l = s->local;
+    int kept = s->used == 1 && keep[i] && !s->connecting;
+    if (s->used != 1) continue;
+    if (l) {
+      int * own[5] = { &l->in, &l->out, &l->kept[0], &l->kept[1], &l->door };
+      if (kept) greeted(s);
+      for (k = 0; k < 5; k++) if (*own[k] >= 0) __mynos_cloexec[*own[k]] = !(kept && k < 2);
+    }
+    if (!kept) continue;
+    any = 1;
+    p += sprintf(p, ";%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", i, s->type, s->id, s->port,
+                 (s->listening ? B_LISTENING : 0) | (s->rd_shut ? B_RD_SHUT : 0) | (s->wr_shut ? B_WR_SHUT : 0) |
+                 (s->has_peer ? B_PEER : 0) | (s->nonblock ? B_NONBLOCK : 0) | (s->shared ? B_SHARED : 0) |
+                 (l ? B_LOCAL : 0),
+                 (int)s->peer.sin_addr.s_addr, s->peer.sin_port, s->timeout_ms,
+                 l ? l->in : -1, l ? l->out : -1, l ? l->pid : 0);
+  }
+  if (!any) { free(*var); *var = NULL; }
+  return 0;
+}
+
+__attribute__((constructor)) static void take_socks(void)
+{
+  char * p = getenv("MYNOS_SOCKS");
+  if (!p) return;
+  if (strtol(p, &p, 10) == getpid())
+    while (*p == ';') {
+      int f[FIELDS], k;
+      struct msock * s;
+      for (k = 0; k < FIELDS && (*p == ';' || *p == ','); k++) f[k] = (int)strtol(p + 1, &p, 10);
+      if (k < FIELDS || f[0] < 0 || f[0] >= SOCK_FD_MAX) break;
+      s = &socks[f[0]];
+      memset(s, 0, sizeof *s);
+      s->type = f[1]; s->id = f[2]; s->port = f[3];
+      s->listening = (f[4] & B_LISTENING) != 0;
+      s->rd_shut = (f[4] & B_RD_SHUT) != 0;
+      s->wr_shut = (f[4] & B_WR_SHUT) != 0;
+      s->has_peer = (f[4] & B_PEER) != 0;
+      s->nonblock = (f[4] & B_NONBLOCK) != 0;
+      s->shared = (f[4] & B_SHARED) != 0;
+      s->peer.sin_family = AF_INET;
+      s->peer.sin_addr.s_addr = (in_addr_t)f[5];
+      s->peer.sin_port = (in_port_t)f[6];
+      s->timeout_ms = f[7];
+      if (f[4] & B_LOCAL) {
+        if ((s->local = new_local()) == NULL) break;
+        s->local->in = f[8]; s->local->out = f[9]; s->local->pid = f[10];
+      }
+      s->used = 1;
+      __mynos_sock_ops = &ops;
+      __mynos_fork_ready();
+    }
+  unsetenv("MYNOS_SOCKS");
 }
 
 /* a fork (fileio.c): the child takes each of its parent's sockets, which is

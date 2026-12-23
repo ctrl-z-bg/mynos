@@ -126,7 +126,7 @@ programs. 0, 1, 2 and those its actions name are shared for the child, and
 given to it as soon as its pid is known; it has them before `main`. 0, 1
 and 2 go by name too, as `sh` does it: a program built before this, or one
 the child starts, opens them. No other descriptor goes to the child, as if
-all were `O_CLOEXEC`.
+all were `O_CLOEXEC` (`execve` keeps those that are not: exec.md).
 
 ### 11. epoll is poll
 
@@ -153,4 +153,5 @@ it has gone short, which programs written for it go on until.
 **Not decided here:** `execve`, synchronous signals, process groups. That
 is where the kernel's part stops being small. By the owner's decision
 (2026-12-23) it is Alessandro's: mynos-tlvd. A real program asked for
-`execve` (loader.md, "A program not ours"); none yet for the other two.
+`execve` (loader.md, "A program not ours"), done since: exec.md. None has
+yet for the other two.

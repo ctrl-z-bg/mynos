@@ -1188,7 +1188,7 @@ address, or `NULL`.
 ## 24.23 process(2)
 
 **NAME** — `mynos_spawn`, `mynos_spawnPriv`, `mynos_spawnImage`,
-`mynos_processInfo`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
+`mynos_processInfo`, `mynos_execs`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
 `mynos_signalTree`, `mynos_stats`:
 processes.
 
@@ -1199,6 +1199,7 @@ int mynos_spawn(const char * path, char ** argv, char ** envp);
 int mynos_spawnPriv(const char * path, char ** argv, char ** envp, int privileges);
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp);
 int mynos_processInfo(int pid);
+int mynos_execs(int pid);
 typedef struct { int pid, ppid; unsigned int privileges; unsigned int threads;
                  char name[16]; } mynos_process_t;
 int mynos_processes(mynos_process_t * buf, int max);
@@ -1217,6 +1218,8 @@ memory. `processInfo` returns a process's privileges, with
 `MYNOS_PROC_ALIVE` while it runs, and `MYNOS_PROC_STOPPED` if it is
 stopped. `processes` fills `buf` with the live
 processes (`MYNOS_PROC_BYTECODE` in `privileges` for OCaml programs).
+`execs` says how many times a process has become another program with
+`execve`: a service that remembers something by pid asks it.
 `kill` ends a process as killed, not `init` and not one with privileges
 the caller lacks. `signal` does, with the same rules, what a signal does
 to a program that does not handle it: `SIGINT`, `SIGTERM`, `SIGKILL` end

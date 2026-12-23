@@ -118,6 +118,11 @@ typedef struct {
   uint32_t sigHandled, sigIgnored, sigPending;
   pid_t sigFrom[NSIGNALS];
   int sigSem;
+  /* exec (native 49): the process made ready, whose program this one is
+     about to become (0: none); and how many times it has become another
+     (never 0 again: MYNOS_EXEC_COUNT) */
+  pid_t execPid;
+  uint32_t execs;
 } process_descriptor_t;
 
 extern process_descriptor_t * processTable[];
@@ -191,6 +196,8 @@ int _mynos_syscall_signal(pid_t pid, int sig);
 int _mynos_syscall_signals(uint32_t op, long a, long b);
 void initSignals(process_descriptor_t * p);
 int _mynos_syscall_namespace(int op, int a, int b);
+int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
+			char ** argv, char ** envp);
 int allocPid(void);
 /* frees the frames of an address space given its page directory's and
    its mirror's frames (an ended process's, or a fork's that failed) */

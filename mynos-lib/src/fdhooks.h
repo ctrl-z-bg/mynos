@@ -47,6 +47,9 @@ struct mynos_sock_ops {
   int (*fork)(int when, int pid);
   /* an AF_UNIX socket: 1, and the pipes it is made of (-1: none); else 0 */
   int (*local)(int fd, int * in, int * out);
+  /* execve: the sockets of keep (by their place) told to the new program,
+     in *var ("MYNOS_SOCKS=...", malloc's; NULL: none); -1 with errno */
+  int (*exec)(const unsigned char * keep, char ** var);
 };
 #define FORK_BEFORE 0
 #define FORK_CHILD  1
@@ -86,6 +89,33 @@ struct mynos_source {
 int __mynos_source_fd(const struct mynos_source * s, void * of, int nonblock);
 void * __mynos_source_of(int fd, const struct mynos_source * s);
 void __mynos_events_moved(void);
+
+/* the numbers to close when the program becomes another (FD_CLOEXEC) */
+extern unsigned char __mynos_cloexec[];
+
+/* execve (exec.c), of the descriptors: the variables that tell the new
+   program those it has (0, or -1 with errno: undo it then too); undone, the
+   program not found or refused; and the others closed, at the last moment */
+struct mynos_exec {
+  char * fds, * socks, * std[3];        /* MYNOS_FDS=..., or NULL */
+  struct { int service, fd; } * more;   /* descriptors made for it */
+  int nmore;
+};
+int __mynos_exec_fds(struct mynos_exec * x);
+void __mynos_exec_undo(struct mynos_exec * x);
+void __mynos_exec_close(void);
+/* the path a file was opened by, or NULL */
+const char * __mynos_fd_path(int fd);
+/* the variable that names this program's console, for one given an
+   environment of its own that names none: its 0, 1 and 2 are there too
+   (posix_spawn.c); NULL: nothing to add */
+char * __mynos_console_for(char * const envp[]);
+/* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
+   has room for four more */
+int __mynos_command(char * path, int size, char ** argv, int depth);
+/* become path's program (spawn.c), last called when nothing can fail: an
+   errno value if it cannot be */
+int __mynos_become(const char * path, char ** argv, char ** envp, void (*last)(void));
 
 int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char * cwd);
 

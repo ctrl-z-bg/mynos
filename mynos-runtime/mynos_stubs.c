@@ -276,6 +276,12 @@ CAMLprim value caml_mynos_process_info(value pid)
   return Val_int(mynos_processInfo(Int_val(pid)));
 }
 
+/* the times a process became another program (execve), or an error code */
+CAMLprim value caml_mynos_execs(value pid)
+{
+  return Val_int(mynos_execs(Int_val(pid)));
+}
+
 /* env: None, the child gets ours; Some array, exactly that one (even
    empty). privs: MYNOS_PRIV_* (a bool until mynos-ewyy.1: true was 1,
    MYNOS_PRIV_IO, as it is now) */

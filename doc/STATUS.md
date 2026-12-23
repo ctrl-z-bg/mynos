@@ -5202,3 +5202,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the graphical section was wrong and is corrected (a closed window). The
   test container on the owner's PC was older than its recipe, without ssh:
   the pkg-over-SSH check was passed over there without a word; built again.
+- **2026-12-23** — `execve` (mynos-tlvd, first part; `doc/decisions/exec.md`):
+  a process becomes another program, its pid, children and descriptors kept,
+  close-on-exec honoured, on the three architectures; the native call `exec`
+  (49). Not kept: eventfds and epolls, the mask of blocked signals.

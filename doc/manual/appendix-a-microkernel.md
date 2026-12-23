@@ -337,6 +337,9 @@ The native calls:
 | 44 | `answers`: the kernel console's answers to a program's questions (`ESC [ 6n`, `ESC [ c`), owed to its input, taken (`consoled` only; chapter 18) | — |
 | 45 | `setTime`: the wall clock (`io` only: timed) | A.5 |
 | 46 | `signal`: a signal's default action on a process: ended, stopped, continued (Ctrl-C, Ctrl-Z, `fg`) | A.9 |
+| 47 | `namespace`: a process's namespace, its table's generation | E |
+| 48 | `signals`: those the caller handles, ignores, has waiting | D |
+| 49 | `exec`: the caller becomes another program: prepare, become, drop; how many times a process has, count (`doc/decisions/exec.md`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |
@@ -363,6 +366,13 @@ Linux does (`argc`, `argv`, `envp`, the auxiliary vector, so that musl
 starts unchanged), and puts the first thread in the ready queue. A
 process whose program is `ocamlrun` is marked as an OCaml program (for
 `ps` and the System window).
+
+**A process becomes another program** with `exec` (call 49, `execve`'s): a
+process is born as above, but not made ready; then the caller and it
+exchange threads and memory. The caller, its pid, parent and children the
+same, starts as the new program; the old one, under the other pid, ends as
+below. Who remembers something by pid asks `exec` how many times that
+process has become another (`doc/decisions/exec.md`).
 
 **A process ends** when its last thread exits, when it calls `exit`, when
 it faults, or when another process kills it (`kill`, call 34: any
