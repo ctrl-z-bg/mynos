@@ -117,6 +117,7 @@ typedef struct {
      signal thread waits on (libmynos's signals.c; -1: none) */
 #define NSIGNALS 32
   uint32_t sigHandled, sigIgnored, sigPending;
+  vaddr_t faultEntry;         /* where its threads' faults go (fault.c; 0: they end it) */
   pid_t sigFrom[NSIGNALS];
   int sigSem;
   /* exec (native 49): the process made ready, whose program this one is

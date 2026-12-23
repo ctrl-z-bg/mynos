@@ -3172,3 +3172,18 @@ refused by pagerd: it is another file there.
 **Lesson.** A service that opens something for others is asked with its own
 rights: it must check its caller's (the confused deputy). Each new one that
 takes a path is to be looked at for this.
+
+## 2026-12-23 — The mask that siglongjmp never put back
+
+**Symptom.** None yet: found while writing the handlers for `SIGSEGV`
+(mynos-tlvd). A handler that jumped out would have left its signal blocked,
+and the second fault would have ended the program.
+
+**Cause.** musl's `siglongjmp` restores the mask with Linux's call, which
+MyNOS accepts and ignores; the mask is libmynos's.
+
+**Fix.** libmynos has `__sigsetjmp_tail`, musl's own hook for it.
+
+**Lesson.** Telling "the handler jumped out" from the stack pointer was my
+first way: a guess, wrong for a deeper fault. The mask is the standard's
+answer, and looking for how it comes back showed that it did not.

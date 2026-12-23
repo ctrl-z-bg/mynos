@@ -1,0 +1,29 @@
+#ifndef __FAULT_H__
+#define __FAULT_H__
+
+/* faults handed to the program (fault.c) */
+
+#include "global.h"
+#include "idt.h"
+
+/* what happened (mynos.h's MYNOS_FAULT_...) */
+#define FAULT_NOTHING_THERE 1
+#define FAULT_NOT_ALLOWED   2
+#define FAULT_PROTECTION    3
+#define FAULT_INSTRUCTION   4
+#define FAULT_ARITHMETIC    5
+#define FAULT_TRAP          6
+#define FAULT_ALIGNMENT     7
+
+/* the program's side of it: mynos.h's struct mynos_fault */
+struct fault_record {
+  uint32_t what, number, error, pad;
+  vaddr_t addr;
+  vaddr_t pad2;
+  struct frame regs;
+};
+
+int fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr);
+long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b);
+
+#endif

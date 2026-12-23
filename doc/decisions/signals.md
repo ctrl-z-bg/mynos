@@ -211,3 +211,85 @@ shell written like it.
 - **Not there:** the jump out of a program that computes, or waits in
   another call (`waitpid`, a pipe): there the handler is the signal
   thread's. That would take the kernel's frame of phase 2.
+
+## Synchronous signals: the design (2026-12-23, approved by the owner)
+
+It takes the place of phase 2 above, where the kernel built Linux's frame,
+three layouts of it. Who waits for it: jsd-v8 (V8's WebAssembly trap
+handler, mynos-86ws), and OCaml native code's Stack_overflow.
+
+**The kernel: a fault handed to the program.** Where a process ends today
+for a fault of its own (an invalid access, an illegal instruction, a
+division by zero), and it asked for them:
+
+- the thread's registers go, as they are, in a record of MyNOS's own on the
+  thread's stack, with what happened (the processor's reason, the address);
+- the thread goes on at the address the process gave, the record's address
+  in its first argument.
+
+Native call 51: *set* the address (0: none, today's end); *stack*, another
+stack for the calling thread's records (a stack that overflowed has no room
+for one); *resume*, the registers of a record put back, all of them, only
+what a program may set in the flags. No signal number, no handler, no
+Linux in it.
+
+- The floating point registers are not the kernel's business: the program's
+  entry saves them, and puts them back before *resume*.
+- A record that cannot be written ends the process, as today; so does a
+  fault with no address given. The kernel's message is the same.
+- An access refused within a call stays EFAULT.
+- The address and the stacks are copied by fork, forgotten by exec.
+
+**libmynos: the signals.** `sigaction` for SIGSEGV, SIGBUS, SIGILL, SIGFPE
+and SIGTRAP gives the kernel its entry; the entry makes of the record
+Linux's `siginfo_t` and `ucontext_t` (the architecture's `mcontext`), runs
+the handler on the stack it asked for (`sigaltstack`, SA_ONSTACK), on the
+thread that faulted, and carries what it changed back into the record. A
+second fault of the same signal within its handler ends the process (unless
+SA_NODEFER). A handler may jump out: nothing of the kernel's is held.
+
+**Checks, on the three architectures:** a handler that gives access to the
+page and goes on; one that moves the program counter; one that jumps out;
+every register the same after a fault, the floating point ones too; the
+stack's overflow, on another stack; two threads at once; a fault in the
+handler; no handler: 139 as today.
+
+**Then:** OCaml native's Stack_overflow; V8's trap handler, measured on a
+WebAssembly-heavy page with and without.
+
+### As implemented
+
+- The kernel's: `kernel/fault.c`, the same for the three architectures;
+  each gives in its `idt.h` where the frame has the stack pointer, how a
+  thread enters the program's address and which flags a program may set. The
+  i386's exceptions leave a frame now, as its page faults did.
+- *resume* refuses a program counter outside the programs' addresses.
+  libmynos then takes the address away and faults: the program ends.
+- `int3` can be used by a program (SIGTRAP).
+- libmynos's: `mynos-lib/src/faults.c`. **With a `sigaltstack` the five
+  handlers run there, SA_ONSTACK or not**: the kernel has one place for a
+  thread's records, and does not know which signal a fault will be.
+- The signal, and `sa_mask`, are blocked in the thread while its handler
+  runs, as Linux has it: that is what ends a program whose handler faults.
+  `siglongjmp` puts the mask back, through libmynos (musl's made Linux's
+  call, which MyNOS ignores: no mask ever came back before).
+- The floating point registers: XSAVE's area on x86 (AVX's too) where the
+  system has it, FXSAVE's elsewhere; on AArch64 the 32 Q registers in Linux's
+  `fpsimd_context`. On the i386 `uc_mcontext.fpregs` is NULL: they are kept,
+  not told.
+- `kill` and `raise` of the five work as before: they are not faults.
+- Still the program's end: a page its pager could not read (Linux's SIGBUS
+  for a file's error).
+
+### Who used it first (2026-12-23, x86-64)
+
+- **OCaml native** (5.5.2): `Stack_overflow` caught, three times in a row in
+  the main program, in a fiber, in a domain; a wild access still ends the
+  program.
+- **V8 13.6's trap handler**, unchanged, in its shell `d8` linked with this
+  libmynos: accesses out of bounds are WebAssembly traps. Five rounds with it
+  and five without, in turns, in one boot (QEMU with KVM, the best of 9 runs
+  each): a sieve of 10 million bytes 19-20 ms against 24-25, a product of two
+  400 x 400 matrices 53 against 69-71. A trap costs more, 4.5-5 us against
+  2.5-3 (the kernel is in it), and is rare. These are loops made of memory
+  accesses: what a page gains is to be measured in jsd-v8 (mynos-86ws).

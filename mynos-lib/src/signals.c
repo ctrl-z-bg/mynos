@@ -29,8 +29,8 @@
  * process's, the others keep theirs for themselves only. sigwait and
  * signalfd take what is held.
  *
- * What the processor finds (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) ends
- * the program whatever its handler: phase 2. Process groups there are not:
+ * What the processor finds (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) is
+ * handled by the thread that did it, there and then: faults.c. Process groups there are not:
  * kill(-pid) is for pid and all it started.
  */
 
@@ -38,6 +38,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -331,6 +332,7 @@ int sigaction(int sig, const struct sigaction * restrict a, struct sigaction * r
     if (a->sa_handler == SIG_IGN) { ignored |= BIT(sig); held &= ~BIT(sig); }
     else if (a->sa_handler != SIG_DFL) handlers |= BIT(sig);
     tell();
+    if (BIT(sig) & SYNC) __mynos_faults_handled((handlers & SYNC) != 0);
   }
   pthread_mutex_unlock(&lock);
   return 0;
@@ -377,6 +379,38 @@ int pthread_sigmask(int how, const sigset_t * restrict set, sigset_t * restrict 
   if (old) to_set(was, old);
   if (main && (was & ~m)) release();
   return 0;
+}
+
+/* sigsetjmp's second half (musl's makes Linux's call): the mask kept, ret 0,
+   or put back, after siglongjmp */
+__attribute__((visibility("hidden"))) int __sigsetjmp_tail(sigjmp_buf jb, int ret)
+{
+  sigset_t * p = (void *)jb->__ss;
+  pthread_sigmask(SIG_SETMASK, ret ? p : NULL, ret ? NULL : p);
+  return ret;
+}
+
+/* for faults.c, in the thread that faulted: the handler of sig in *a, the
+   thread's mask in *mask, what the handler is to have blocked blocked, 1;
+   or 0: none, ignored, or blocked in this thread, which ends the program */
+int __mynos_fault_action(int sig, struct sigaction * a, sigset_t * mask)
+{
+  sigset_t more;
+  int ok;
+  pthread_sigmask(SIG_SETMASK, NULL, mask);
+  pthread_mutex_lock(&lock);
+  *a = acts[sig];
+  ok = (handlers & BIT(sig)) && !(of_set(mask) & BIT(sig));
+  if (ok && (a->sa_flags & SA_RESETHAND)) {
+    memset(&acts[sig], 0, sizeof acts[sig]);
+    handlers &= ~BIT(sig);
+  }
+  pthread_mutex_unlock(&lock);
+  if (!ok) return 0;
+  more = a->sa_mask;
+  if (!(a->sa_flags & SA_NODEFER)) sigaddset(&more, sig);
+  pthread_sigmask(SIG_BLOCK, &more, NULL);
+  return 1;
 }
 
 int sigprocmask(int how, const sigset_t * restrict set, sigset_t * restrict old)

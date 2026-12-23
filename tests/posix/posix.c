@@ -987,6 +987,241 @@ static void jumps(void)
   sigaction(SIGALRM, &old, NULL);
 }
 
+/* ---- what a thread does wrong, handled ---- */
+
+static char * page;
+static volatile int faults, fault_code;
+static void * volatile fault_at;
+static sigjmp_buf out;
+
+static void give(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  mprotect(page, 4096, PROT_READ | PROT_WRITE);
+}
+static void leave_it(int sig, siginfo_t * si, void * u)
+{
+  faults++;
+  fault_code = si->si_code;
+  fault_at = si->si_addr;
+  siglongjmp(out, sig);
+}
+/* the instruction passed over: its length is known (below) */
+#if defined(__x86_64__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_RIP] += (n)
+#elif defined(__i386__)
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.gregs[REG_EIP] += (n)
+#else
+#define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.pc += (n)
+#endif
+static volatile int pass_by;
+static void pass(int sig, siginfo_t * si, void * u) { faults++; fault_code = si->si_code; PASS(u, pass_by); }
+
+static void on_fault(int sig, void (*f)(int, siginfo_t *, void *), int flags)
+{
+  struct sigaction a;
+  memset(&a, 0, sizeof a);
+  if (f) { a.sa_sigaction = f; a.sa_flags = SA_SIGINFO | flags; }
+  sigaction(sig, &a, NULL);
+}
+
+/* every register the same after a fault: r[] written, a fault, read back */
+static int registers(void)
+{
+#if defined(__x86_64__)
+  uint64_t in[14], got[14], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 14; i++) in[i] = 0x0123456789ABCDEFull * (i + 3);
+  mprotect(page, 4096, PROT_NONE);
+  {
+  void * a = in, * c = got, * d = x, * S = y, * D = page;
+  __asm__ volatile (
+    "pushq %%rbp\n pushq %1\n pushq %3\n"
+    "movups (%2), %%xmm3\n movups 16(%2), %%xmm14\n"
+    "movq %4, %%rbp\n movq %0, %%rax\n"
+    "movq 0(%%rax), %%rbx\n movq 8(%%rax), %%rcx\n movq 16(%%rax), %%rdx\n movq 24(%%rax), %%rsi\n"
+    "movq 40(%%rax), %%r8\n movq 48(%%rax), %%r9\n movq 56(%%rax), %%r10\n movq 64(%%rax), %%r11\n"
+    "movq 72(%%rax), %%r12\n movq 80(%%rax), %%r13\n movq 88(%%rax), %%r14\n movq 96(%%rax), %%r15\n"
+    "movq 32(%%rax), %%rdi\n movq 104(%%rax), %%rax\n"
+    "stc\n movb $7, (%%rbp)\n jnc 1f\n"       /* the fault; the flags too */
+    "pushq %%rax\n movq 16(%%rsp), %%rax\n"
+    "movq %%rbx, 0(%%rax)\n movq %%rcx, 8(%%rax)\n movq %%rdx, 16(%%rax)\n movq %%rsi, 24(%%rax)\n"
+    "movq %%rdi, 32(%%rax)\n movq %%r8, 40(%%rax)\n movq %%r9, 48(%%rax)\n movq %%r10, 56(%%rax)\n"
+    "movq %%r11, 64(%%rax)\n movq %%r12, 72(%%rax)\n movq %%r13, 80(%%rax)\n movq %%r14, 88(%%rax)\n"
+    "movq %%r15, 96(%%rax)\n popq %%rbx\n movq %%rbx, 104(%%rax)\n"
+    "1: popq %%rax\n movups %%xmm3, (%%rax)\n movups %%xmm14, 16(%%rax)\n popq %%rax\n popq %%rbp\n"
+    : "+a"(a), "+c"(c), "+d"(d), "+S"(S), "+D"(D) :
+    : "rbx", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "xmm3", "xmm14", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#elif defined(__aarch64__)
+  uint64_t in[26], got[26], x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
+  int i;
+  for (i = 0; i < 26; i++) in[i] = 0x0123456789ABCDEFull * (i + 3), got[i] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  {
+    register uint64_t * a __asm__("x0") = in, * b __asm__("x1") = got, * c __asm__("x2") = x, * d __asm__("x3") = y;
+    register char * p __asm__("x4") = page;
+    __asm__ volatile (
+      "stp x29, x30, [sp, #-32]!\n str x18, [sp, #16]\n"
+      "ldp q3, q17, [x2]\n"
+      "ldp x5, x6, [x0]\n ldp x7, x8, [x0, #16]\n ldp x9, x10, [x0, #32]\n ldp x11, x12, [x0, #48]\n"
+      "ldp x13, x14, [x0, #64]\n ldp x15, x16, [x0, #80]\n ldp x17, x18, [x0, #96]\n ldp x19, x20, [x0, #112]\n"
+      "ldp x21, x22, [x0, #128]\n ldp x23, x24, [x0, #144]\n ldp x25, x26, [x0, #160]\n ldp x27, x28, [x0, #176]\n"
+      "ldp x29, x30, [x0, #192]\n"
+      "cmp x0, x0\n strb w0, [x4]\n b.ne 1f\n"
+      "stp x5, x6, [x1]\n stp x7, x8, [x1, #16]\n stp x9, x10, [x1, #32]\n stp x11, x12, [x1, #48]\n"
+      "stp x13, x14, [x1, #64]\n stp x15, x16, [x1, #80]\n stp x17, x18, [x1, #96]\n stp x19, x20, [x1, #112]\n"
+      "stp x21, x22, [x1, #128]\n stp x23, x24, [x1, #144]\n stp x25, x26, [x1, #160]\n stp x27, x28, [x1, #176]\n"
+      "stp x29, x30, [x1, #192]\n"
+      "1: stp q3, q17, [x3]\n ldr x18, [sp, #16]\n ldp x29, x30, [sp], #32\n"
+      : "+r"(a), "+r"(b), "+r"(c), "+r"(d), "+r"(p) :
+      : "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x19", "x20",
+        "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "v3", "v17", "memory", "cc");
+  }
+  return !memcmp(in, got, sizeof in) && !memcmp(x, y, sizeof x);
+#else
+  static uint32_t in[7], got[7];
+  static double half[2] = { 0.5, 0 };         /* there, and back */
+  int i;
+  for (i = 0; i < 7; i++) in[i] = 0x01234567u * (i + 3), got[i] = 0;
+  in[6] = (uint32_t)page;
+  half[1] = 0;
+  mprotect(page, 4096, PROT_NONE);
+  __asm__ volatile (
+    "pushal\n pushl %%ecx\n fldl (%%edx)\n"
+    "movl 0(%%eax), %%ebx\n movl 4(%%eax), %%ecx\n movl 8(%%eax), %%edx\n movl 12(%%eax), %%esi\n"
+    "movl 16(%%eax), %%edi\n movl 24(%%eax), %%ebp\n movl 20(%%eax), %%eax\n"
+    "stc\n movb $7, (%%ebp)\n jnc 1f\n"
+    "pushl %%eax\n movl 4(%%esp), %%eax\n"
+    "movl %%ebx, 0(%%eax)\n movl %%ecx, 4(%%eax)\n movl %%edx, 8(%%eax)\n movl %%esi, 12(%%eax)\n"
+    "movl %%edi, 16(%%eax)\n movl %%ebp, 24(%%eax)\n popl %%ebx\n movl %%ebx, 20(%%eax)\n"
+    "1: popl %%eax\n popal\n fstpl 8(%%edx)\n"
+    : : "a"(in), "c"(got), "d"(half) : "memory", "cc");
+  return !memcmp(in, got, sizeof in) && half[1] == 0.5;
+#endif
+}
+
+static volatile int depth;
+static char * volatile nowhere = (char *)8;
+static __attribute__((noinline)) int deeper(int n)
+{
+  volatile char room[1024];
+  room[n & 1023] = (char)n;
+  depth = n;
+  return deeper(n + 1) + room[n & 511];
+}
+
+static __thread sigjmp_buf * own_out;
+static void * thread_faults(void * arg)
+{
+  sigjmp_buf j;
+  long * ok = arg;
+  volatile int i;
+  own_out = &j;
+  for (i = 0; i < 200; i++) if (sigsetjmp(j, 1) == 0) *(volatile char *)(nowhere + 8 * i) = 1; else ++*ok;
+  return NULL;
+}
+static void own(int sig, siginfo_t * si, void * u) { siglongjmp(*own_out, 1); }
+
+static void again_wrong(int sig, siginfo_t * si, void * u) { *(volatile char *)nowhere = 1; }
+static void unhandled(int sig) { _exit(9); }
+
+static int child_ends(int kind)
+{
+  int st;
+  pid_t pid;
+  fflush(stdout);
+  if ((pid = fork()) == 0) {
+    if (kind == 0) on_fault(SIGSEGV, NULL, 0);
+    if (kind == 1) on_fault(SIGSEGV, again_wrong, 0);
+    if (kind == 2) signal(SIGSEGV, SIG_IGN);
+    if (kind == 3) {
+      sigset_t s;
+      sigemptyset(&s); sigaddset(&s, SIGSEGV);
+      signal(SIGSEGV, unhandled);
+      sigprocmask(SIG_BLOCK, &s, NULL);
+    }
+    if (kind == 4) signal(SIGSEGV, unhandled);
+    *(volatile char *)nowhere = 1;
+    _exit(1);
+  }
+  waitpid(pid, &st, 0);
+  return WIFSIGNALED(st) ? 100 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+static void wrong(void)
+{
+  static char other[65536];
+  stack_t s, was;
+  pthread_t t[4];
+  long ok[4] = { 0 };
+  volatile int i;
+  page = mmap(NULL, 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  on_fault(SIGSEGV, give, 0);
+  *(volatile char *)(page + 5) = 'x';
+  if (fault_code != SEGV_ACCERR || fault_at != page + 5)
+    printf("posix: faults: code %d at %p, not at %p\n", fault_code, fault_at, page + 5);
+  check("faults: a page given at its use, the write goes on", faults == 1 && page[5] == 'x'
+        && fault_at == page + 5 && fault_code == SEGV_ACCERR);
+  check("  every register as it was", registers() && faults == 2);
+  for (i = 0; i < 1000; i++) { mprotect(page, 4096, PROT_READ); *(volatile char *)(page + i) = 1; }
+  check("  a thousand, on a page read only", faults == 1002);
+  on_fault(SIGSEGV, leave_it, 0);
+  for (faults = i = 0; i < 100; i++) if (sigsetjmp(out, 1) == 0) *(volatile char *)64 = 1;
+  check("  a handler that jumps out, 100 times", faults == 100 && fault_at == (void *)64 && fault_code == SEGV_MAPERR);
+  {
+    sigset_t m;
+    sigprocmask(SIG_BLOCK, NULL, &m);
+    check("  and the mask is back", !sigismember(&m, SIGSEGV));
+  }
+  if (sigsetjmp(out, 1) == 0) ((void (*)(void))16)();
+  check("  a jump to nothing", faults == 101 && fault_at == (void *)16);
+  faults = 0;
+#if defined(__x86_64__) || defined(__i386__)
+  pass_by = 2;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile ("ud2");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  pass_by = 0;
+  __asm__ volatile ("int3");
+  check("  SIGTRAP: int3", faults == 2);
+  on_fault(SIGFPE, pass, 0);
+  pass_by = 2;
+  __asm__ volatile ("xorl %%ecx, %%ecx\n movl $1, %%eax\n cltd\n .byte 0xF7, 0xF9" : : : "eax", "ecx", "edx");
+  check("  SIGFPE: a division by zero", faults == 3 && fault_code == FPE_INTDIV);
+#else
+  pass_by = 4;
+  on_fault(SIGILL, pass, 0);
+  __asm__ volatile (".inst 0");
+  check("  SIGILL, the instruction passed over", faults == 1);
+  on_fault(SIGTRAP, pass, 0);
+  __asm__ volatile ("brk #1");
+  check("  SIGTRAP: brk", faults == 2);
+#endif
+  s.ss_sp = other; s.ss_size = sizeof other; s.ss_flags = 0;
+  check("  sigaltstack", sigaltstack(&s, &was) == 0 && (was.ss_flags & SS_DISABLE)
+        && sigaltstack(NULL, &was) == 0 && was.ss_sp == other && was.ss_flags == 0);
+  on_fault(SIGSEGV, leave_it, SA_ONSTACK);
+  for (faults = i = 0; i < 3; i++) if (sigsetjmp(out, 1) == 0) deeper(0);
+  check("  the stack's overflow, handled on another, 3 times", faults == 3 && depth > 1000);
+  s.ss_flags = SS_DISABLE;
+  sigaltstack(&s, NULL);
+  on_fault(SIGSEGV, own, 0);
+  for (i = 0; i < 4; i++) pthread_create(&t[i], NULL, thread_faults, &ok[i]);
+  for (i = 0; i < 4; i++) pthread_join(t[i], NULL);
+  check("  four threads at once, 200 each", ok[0] == 200 && ok[1] == 200 && ok[2] == 200 && ok[3] == 200);
+  check("  no handler: the program ends", child_ends(0) == 100 + SIGSEGV);
+  check("  a fault in the handler: it ends", child_ends(1) == 100 + SIGSEGV);
+  check("  ignored, blocked: it ends", child_ends(2) == 100 + SIGSEGV && child_ends(3) == 100 + SIGSEGV);
+  check("  a fork's child has the handler", child_ends(4) == 9);
+  on_fault(SIGSEGV, NULL, 0); on_fault(SIGILL, NULL, 0); on_fault(SIGTRAP, NULL, 0); on_fault(SIGFPE, NULL, 0);
+  munmap(page, 8192);
+}
+
 static void signals(void)
 {
   struct sigaction a, old;
@@ -1764,6 +1999,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  wrong();
   groups();
   shared();
   memfds_left();
