@@ -9,7 +9,8 @@
      gui WxH       start it with the screen at this size (1280x800,
                    1920x1080...), and keep it for the next times
      gui WxH once  this time only
-     gui sizes     the sizes this machine's video memory holds
+     gui sizes     the sizes this machine's video memory holds (on a
+                   Pi 4, up to the output driven)
      gui stop      end it (from another program)
      gui check     compare displayd's description of its protocol with
                    display.ml's (the tests) *)
