@@ -430,25 +430,45 @@ let display_times ?(label = "") () =
       | [] -> log "[times: %s] %.0f s: no \"displayd: times\" lines" name secs
       | ls -> List.iter (fun l -> log "[times: %s] %s" name (String.trim l)) ls in
     log "displaytimes: displayd's frame times, three stages of 30 s%s" (if label = "" then "" else " (" ^ label ^ ")");
-    measured "a window dragged" (fun () ->
-        let win = Display.window ~display:(disp ()) ~title:"Round times" 400 260 in
-        Gfx.fill win.Display.pixels 0 0 400 260 0x7A2EA0;
-        ignore (Gfx.text win.Display.pixels 10 10 "dragged about" 0xFFFFFF);
-        Display.damage win;
-        Display.move win 80 120;
-        Mynos.sleep 1.;
-        let t0 = Mynos.uptime () in
-        let k = ref 0 in
-        while Mynos.uptime () -. t0 < 30. do
-          (match find 0x7A2EA0 with
-           | Some (x, y, _, _) ->
-             let tx = x + 150 and ty = y - 11 in
-             let dx = if !k land 1 = 0 then 1 else -1 in
-             drag (tx, ty) (max 20 (min (w - 260) (tx + dx * (w / 3))), max 20 (min (h - 280) (ty + dx * (h / 4))))
-           | None -> Mynos.sleep 1.);
-          incr k
-        done;
-        Display.destroy win);
+    (* the drag's cost depends on what is under it (round 15 and the
+       QEMU checks: over Ariadne's alpha layers 5x what it is over the
+       desktop): measured both ways, the same in every session *)
+    let is_ariadne t = contains t "Ariadne" || contains t "long" in
+    let open_ariadne () =
+      if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" && not (titled is_ariadne) then begin
+        ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
+        if wait_for "Ariadne's window" (fun () -> titled is_ariadne) then Mynos.sleep 6.
+      end in
+    let close_ariadne () =
+      (try List.iter (fun p -> if p.Mynos.name = "ariadne" then (try Mynos.kill p.Mynos.p_pid with _ -> ()))
+             (Mynos.processes ()) with _ -> ());
+      ariadne_pid := None;
+      ignore (wait_for "Ariadne's window gone" ~secs:10. (fun () -> not (titled is_ariadne))) in
+    let drag_about () =
+      let win = Display.window ~display:(disp ()) ~title:"Round times" 400 260 in
+      Gfx.fill win.Display.pixels 0 0 400 260 0x7A2EA0;
+      ignore (Gfx.text win.Display.pixels 10 10 "dragged about" 0xFFFFFF);
+      Display.damage win;
+      Display.move win 80 120;
+      Mynos.sleep 1.;
+      let t0 = Mynos.uptime () in
+      let k = ref 0 in
+      while Mynos.uptime () -. t0 < 30. do
+        (match find 0x7A2EA0 with
+         | Some (x, y, _, _) ->
+           let tx = x + 150 and ty = y - 11 in
+           let dx = if !k land 1 = 0 then 1 else -1 in
+           drag (tx, ty) (max 20 (min (w - 260) (tx + dx * (w / 3))), max 20 (min (h - 280) (ty + dx * (h / 4))))
+         | None -> Mynos.sleep 1.);
+        incr k
+      done;
+      Display.destroy win in
+    close_ariadne ();
+    measured "a window dragged over the desktop" drag_about;
+    if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then begin
+      open_ariadne ();
+      measured "a window dragged over Ariadne" drag_about
+    end;
     let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
     if exists o && exists v then
       measured "the video" (fun () ->
@@ -458,11 +478,7 @@ let display_times ?(label = "") () =
           ignore (Mynos.wait p));
     if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then
       measured "a page scrolled" (fun () ->
-          let is_ariadne t = contains t "Ariadne" || contains t "long" in
-          if not (titled is_ariadne) then begin
-            ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
-            if wait_for "Ariadne's window" (fun () -> titled is_ariadne) then Mynos.sleep 6.
-          end;
+          open_ariadne ();
           let t0 = Mynos.uptime () in
           while Mynos.uptime () -. t0 < 30. do
             for _ = 1 to 20 do pointer ~wheel:(-1) (w / 2) (h / 2) 0; Mynos.sleep 0.05 done;
