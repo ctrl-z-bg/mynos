@@ -77,6 +77,12 @@ void __mynos_give_fd(const char * s, int pid);
    ends its wait with EINTR */
 extern int __mynos_signals_on;
 extern unsigned int __mynos_signals_run;
+/* the main thread waits (how: 1, 2 in a read of the console), looks whether
+   a handler is offered to it (it runs here, and may not return), waits no
+   more. Only with __mynos_signals_on: signals.c is not in every program */
+void __mynos_wait_begin(int how) __attribute__((weak));
+void __mynos_wait_look(void) __attribute__((weak));
+void __mynos_wait_end(void) __attribute__((weak));
 
 /* a descriptor of another file's (signalfd), kept with the eventfds:
    poll's events now; a read, -1 with EAGAIN if it would wait; moved: poll

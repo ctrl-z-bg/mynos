@@ -330,18 +330,24 @@ static ssize_t console_read(int port, void * buf, size_t count)
   mynos_msg_t * msg;
   const char * data;
   unsigned int n, run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  int i;
 
   console_start(&w, CONSOLE_READ);
   wire_put_int(&w, count);
   /* a console that has gone (its terminal closed): the end of the input,
      as a hang-up is in Unix, so that programs reading it end */
-  if (console_request(port, &w, &r, &msg) < 0) {
-    int i;
-    if (errno != EINTR) return 0;
-    /* Ctrl-C, which we handle: the handler first (its thread's, a moment
-       after), as a signal that ends a read has it run */
-    for (i = 0; i < 200 && __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) == run; i++)
+  if (__mynos_signals_on) __mynos_wait_begin(2);
+  i = console_request(port, &w, &r, &msg);
+  if (i < 0) {
+    if (errno != EINTR) { if (__mynos_signals_on) __mynos_wait_end(); return 0; }
+    /* Ctrl-C, which we handle: the handler first, here (signals.c): it
+       comes a moment after */
+    for (i = 0; i < 200; i++) {
+      if (__mynos_signals_on) __mynos_wait_look();
+      if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) break;
       mynos_sleep(1000);
+    }
+    if (__mynos_signals_on) __mynos_wait_end();
     errno = EINTR;
     return -1;
   }
@@ -350,6 +356,7 @@ static ssize_t console_read(int port, void * buf, size_t count)
   if (n > count) n = count;
   memcpy(buf, data, n);
   mynos_freeMsg(&msg);
+  if (__mynos_signals_on) __mynos_wait_end();
   return n;
 }
 
@@ -1294,7 +1301,7 @@ int __mynos_console_ready(int port)
    first look, then 2, 4... up to EVENT_SLICE_MS; tmpfs's pipes too. */
 #define EVENT_SLICE_MS 8
 #define SIGNAL_SLICE_MS 50                /* with handlers: whether one has run */
-int poll(struct pollfd * fds, nfds_t nfds, int timeout)
+static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
   int sfd[POLL_MAX], sidx[POLL_MAX];
@@ -1368,6 +1375,7 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
     }
     if (count || timeout == 0 || (timeout > 0 && now_ms() >= deadline))
       return count;
+    if (__mynos_signals_on) __mynos_wait_look();
     if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
     if (event) {
       long nap = timeout < 0 ? -1 : deadline - now_ms();
@@ -1386,6 +1394,17 @@ int poll(struct pollfd * fds, nfds_t nfds, int timeout)
     }
     if (pipes && !event && slice < EVENT_SLICE_MS) slice *= 2;
   }
+}
+
+/* (a handler that comes meanwhile is run here: signals.c) */
+int poll(struct pollfd * fds, nfds_t nfds, int timeout)
+{
+  int r;
+  if (timeout == 0 || !__mynos_signals_on) return poll_wait(fds, nfds, timeout);
+  __mynos_wait_begin(1);
+  r = poll_wait(fds, nfds, timeout);
+  __mynos_wait_end();
+  return r;
 }
 
 int ppoll(struct pollfd * fds, nfds_t nfds, const struct timespec * ts,

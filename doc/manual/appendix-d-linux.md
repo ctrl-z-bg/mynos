@@ -555,7 +555,10 @@ does by default (15.3).
 A handler set with `sigaction` or `signal` runs in that thread, while the
 program's others go on: not in the middle of one of them, as on Linux. It
 may call any function, shares data with the program as threads do, and must
-not `longjmp` out. `raise`, and `kill` of oneself, run it in the caller.
+not `longjmp` out. But while the main thread waits (in `poll`, `select`,
+`epoll_wait`, `nanosleep`, `pause`, or in a read of the console that Ctrl-C
+ends) it runs the handler itself, and there the handler may jump out, as a
+shell's does at its prompt. `raise`, and `kill` of oneself, run it in the caller.
 What waits in `poll`, `select`, `epoll_wait` or `nanosleep` gets `EINTR`
 once a handler has run, and so does a read of the console that Ctrl-C ends;
 other calls go on. The process's mask is its main thread's. `sigwait`,

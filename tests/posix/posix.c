@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <fenv.h>
 #include <dirent.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
@@ -874,6 +875,53 @@ static int arrived(int sig)               /* within a second */
   return i;
 }
 
+/* a handler that sets its timer again */
+static volatile int again_n;
+static void again(int sig)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 5000 } };
+  if (++again_n < 20) setitimer(ITIMER_REAL, &it, NULL);
+}
+
+/* a handler that jumps out of a wait, as a shell's at its prompt */
+static sigjmp_buf out_of;
+static void jump(int sig) { siglongjmp(out_of, sig); }
+
+static void jumps(void)
+{
+  struct itimerval it = { { 0, 0 }, { 0, 20000 } };
+  struct timespec ts = { 5, 0 };
+  struct sigaction a, old;
+  static volatile int i, how, n;
+  static int p[2];
+  static struct pollfd f;
+  long long t0 = ms_now();
+  memset(&a, 0, sizeof a);
+  a.sa_handler = jump;
+  sigaction(SIGALRM, &a, &old);
+  pipe(p);
+  f.fd = p[0]; f.events = POLLIN;
+  n = 0;
+  for (how = 0; how < 3; how++)
+    for (i = 0; i < 10; i++)
+      if (sigsetjmp(out_of, 1) == 0) {
+        setitimer(ITIMER_REAL, &it, NULL);
+        if (how == 0) nanosleep(&ts, NULL);
+        else if (how == 1) poll(&f, 1, 5000);
+        else pause();
+      } else n++;
+  check("  a handler that jumps out of nanosleep, poll, pause", n == 30);
+  if (n != 30) fprintf(stderr, "posix: (%d of 30)\n", n);
+  check("    each soon", ms_now() - t0 < 6000);
+  close(p[0]); close(p[1]);
+  a.sa_handler = again;
+  sigaction(SIGALRM, &a, NULL);
+  setitimer(ITIMER_REAL, &it, NULL);
+  for (i = 0; i < 100 && again_n < 20; i++) { ts.tv_sec = 0; ts.tv_nsec = 30000000; nanosleep(&ts, NULL); }
+  check("  a handler that sets its timer again, 20 times", again_n == 20);
+  sigaction(SIGALRM, &old, NULL);
+}
+
 static void signals(void)
 {
   struct sigaction a, old;
@@ -976,6 +1024,7 @@ static void signals(void)
   f.fd = p[0];
   check("  poll: EINTR", poll(&f, 1, 5000) == -1 && errno == EINTR);
   close(p[0]); close(p[1]);
+  jumps();
   check("  alarm: what was left", alarm(10) == 0 && alarm(0) == 10);
   memset(&ev, 0, sizeof ev);
   ev.sigev_notify = SIGEV_THREAD; ev.sigev_notify_function = on_timer; ev.sigev_value.sival_int = 77;
@@ -1416,11 +1465,11 @@ static void ptys(void)
   close(m);
 
   {
-    static const char * const typed[] = { "hello\r", "\032", "\003", "\003" };
+    static const char * const typed[] = { "hello\r", "\032", "\003", "\003", "\003", "ab\003", "\003" };
     char q[8];
     av[1] = "--x-shell";
     if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
-    for (n = 0; n < 4; n++) {
+    for (n = 0; n < 7; n++) {
       snprintf(q, sizeof q, "key %d?", n + 1);
       hear(m, b, sizeof b, q, 8000);
       fputs(b, stderr);
@@ -1619,6 +1668,15 @@ static int job_shell(void)
   ASK(4);                               /* Ctrl-C */
   st = read(0, b, sizeof b);
   STEP("Ctrl-C at its own prompt: EINTR", st == -1 && errno == EINTR);
+  {
+    static volatile int k;
+    for (k = 5; k <= 7; k++) {          /* as dash does: back to its loop */
+      sa.sa_handler = jump;
+      sigaction(SIGINT, &sa, NULL);
+      if (sigsetjmp(out_of, 1) == 0) { ASK(k); st = read(0, b, sizeof b); STEP("  its handler jumps out", 0); }
+    }
+    STEP("  its handler jumps out, three times", k == 8);
+  }
   printf("shell: ended %s\n", bad ? "badly" : "well");
   return bad;
 }

@@ -495,7 +495,7 @@ if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
         done
     }
     n=1
-    for k in 'hello\r' '\032' '\003' '\003'; do
+    for k in 'hello\r' '\032' '\003' '\003' '\003' 'ab\003' '\003'; do
         said_jobs "key $n?"; sleep 0.5
         printf "$k" >> "$tmp/com2j.in"; n=$((n + 1))
     done

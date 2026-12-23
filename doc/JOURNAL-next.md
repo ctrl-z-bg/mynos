@@ -3117,3 +3117,21 @@ looked at until it goes on.
 
 **Lesson.** The same protocol served in four places is four things to test:
 the check now runs in a pseudo-terminal and on the text console.
+
+## 2026-12-23 — Ctrl-C at a Unix shell's prompt; an alarm that never came
+
+**Symptom.** dash died at Ctrl-C at its own prompt (mynos-84sp). With that
+mended, a program that set its timer again soon after an alarm waited
+forever.
+
+**Cause.** A handler ran in the signal thread, and dash's jumps out of it
+(`longjmp`), into another thread's stack. The second is older: the timers'
+thread, having delivered an alarm, went on to the timers after it, and slept
+without seeing that the one just delivered was set again.
+
+**Fix.** The main thread runs the handler itself while it waits
+(signals.md, the last section). The timers' thread looks at all of them
+again after each delivery.
+
+**Lesson.** What a lock was let go for must be looked at again when it is
+taken: the window was small, and a slower delivery made it plain.

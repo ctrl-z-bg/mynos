@@ -61,11 +61,12 @@ The same on the text console and in a Terminal window. In the suite:
 `posix --x-shell` (tests/posix), a small shell of its own, in a
 pseudo-terminal and on the text console.
 
+Ctrl-C at such a shell's own prompt too: its handler jumps out (`longjmp`),
+which the main thread now runs itself while it waits (signals.md, the last
+section; mynos-84sp).
+
 ## Left out
 
-- Ctrl-C at such a shell's own prompt, when its handler jumps out
-  (`longjmp`), as dash's does: a handler runs in the signal thread
-  (signals.md), and dash ends there. mynos-84sp.
 - sshd's console: its package runs on MyNOS 2.0 too, whose runtime has no
   call for groups. `tcsetpgrp` says ENOTTY there, and a shell goes on
   without job control.

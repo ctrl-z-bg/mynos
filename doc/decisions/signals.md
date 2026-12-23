@@ -190,3 +190,24 @@ What differs from the proposal above:
 - `sigwait`, `signalfd`, `timer_create` (also `SIGEV_THREAD`) came along.
 
 The kernel's part is about 90 lines, on the three architectures.
+
+## A handler run by who waits (2026-12-23, mynos-84sp)
+
+dash's handler of SIGINT jumps out (`longjmp`) to its prompt. In the signal
+thread there is nothing to jump from, and dash ended there; so would any
+shell written like it.
+
+- **The main thread, while it waits, runs the handler itself**: it says that
+  it waits (`poll`, `select`, `epoll_wait`, `nanosleep`, `pause`,
+  `sigsuspend`, a read of the console), the signal thread offers it the
+  signal, and the wait ends with EINTR, or with the jump. It is what POSIX
+  has in that case, all of it in libmynos.
+- **The offer is taken back** after 100 ms, and the signal thread runs the
+  handler as before: a read of the console is ended by Ctrl-C only, and
+  another signal must not wait for a key.
+- **One handler at a time** still: while the main thread runs one, the
+  signal thread waits for its end (a second at most: it may have jumped out
+  and never wait again).
+- **Not there:** the jump out of a program that computes, or waits in
+  another call (`waitpid`, a pipe): there the handler is the signal
+  thread's. That would take the kernel's frame of phase 2.
