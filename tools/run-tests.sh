@@ -3235,6 +3235,7 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
     expect "posix: fsck ok"
+    expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
 fi
 if [ -f tests/dyn/ramdisk.dsk ]; then
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen

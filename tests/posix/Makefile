@@ -7,7 +7,7 @@ CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 STRIP ?= strip
 DRIVERS = ../../services/ata/ata.byte ../../services/fatfs/fatfs.byte ../../services/tmpfs/tmpfs.byte \
-	../../services/pager/pagerd.byte
+	../../services/pager/pagerd.byte ../../services/secrets/secretsd.byte
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml
 
 all: posix ramdisk.dsk

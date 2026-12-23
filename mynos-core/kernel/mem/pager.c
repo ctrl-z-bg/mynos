@@ -214,7 +214,9 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
 
   if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
   w = findWait(pid, addr >> 12);
-  if (w == NULL) return MYNOS_ERR_INVALID;
+  /* (not one it was told of: that one's process has become another program
+     meanwhile, exec, and this is the new one's own) */
+  if (w == NULL || !w->delivered) return MYNOS_ERR_INVALID;
   if (!p || !p->isAlive || p->pid != pid) { release(w); return MYNOS_ERR_INVALID; }
   if (src == 0) { wake(w, 1); return 0; }
 
@@ -261,8 +263,12 @@ static int pagerSupply(pid_t pid, vaddr_t addr, vaddr_t src) {
    not copy-on-write, not PF_SHARED, one reference) */
 static pte_t * givenPage(pid_t pid, vaddr_t addr) {
   process_descriptor_t * p = proc(pid);
+  region_t * r;
   pte_t * e;
   if (!p || !p->isAlive || p->pid != pid || pid == CURRPID) return NULL;
+  /* (another program by now, exec: the page there is not the pager's) */
+  r = rg_find(&p->regions, (uint32_t)(addr >> 12));
+  if (r == NULL || !(r->flags & RG_MAPPED)) return NULL;
   e = __mem_externalPTE(pid, addr);
   if (e == NULL) return NULL;
   if ((*e & (PF_PRESENT | PF_USER)) != (PF_PRESENT | PF_USER)) return NULL;

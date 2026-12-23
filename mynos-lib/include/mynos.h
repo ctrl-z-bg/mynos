@@ -370,6 +370,19 @@ int mynos_spawn(const char * path, char ** argv, char ** envp);
 /* the same, giving the child privileges (MYNOS_PRIV_*): at most ours */
 int mynos_spawnPriv(const char * path, char ** argv, char ** envp,
 		    int privileges);
+/* exec (native 49; doc/decisions/exec.md): the caller becomes another
+   program, an ELF image's, its pid and its place in the system kept: made
+   ready first (an error leaves the caller as it was; what a program had is
+   closed then, not before), then become, which does not return; or none of
+   it. Programs use execve */
+#define MYNOS_EXEC_PREPARE 0   /* elf len argv envp */
+#define MYNOS_EXEC_BECOME  1
+#define MYNOS_EXEC_DROP    2
+#define MYNOS_EXEC_COUNT   3   /* pid: mynos_execs */
+/* how many times a process has become another program (execve), its pid
+   kept: for a service that remembers something of a pid's program. An error
+   if there is no such process */
+int mynos_execs(int pid);
 /* a process's privileges, | MYNOS_PROC_ALIVE while it runs; an error if
    there is no such pid (pids are not reused: a slot's next process gets
    another one) */

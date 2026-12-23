@@ -32,6 +32,10 @@
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
+#include <pty.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <utmp.h>
 #include <mynos.h>
 
 static int failures;
@@ -851,6 +855,91 @@ static void signals(void)
 }
 
 /* this program started again, as a small one of another's: argv[1] says */
+/* what execve (execs, below) made of a child: 7, all as it was to be */
+static void * spin(void * arg) { for (;;) ; return arg; }
+static void * nap(void * arg) { for (;;) sleep(1); return arg; }
+static void * reader(void * arg) { char c; read(*(int *)arg, &c, 1); return arg; }
+
+/* a program on a pseudo-terminal (ptys, below) */
+static int on_a_tty(const char * what, char ** argv)
+{
+  struct winsize w;
+  char b[128];
+  ssize_t n;
+  int i;
+  if (!strcmp(what, "")) {              /* what it sees, then a line read */
+    if (ioctl(0, TIOCGWINSZ, &w) < 0) return 2;
+    printf("%d%d%d %s %dx%d\n", isatty(0), isatty(1), isatty(2), ttyname(0), w.ws_col, w.ws_row);
+    if (!fgets(b, sizeof b, stdin)) return 3;
+    printf("read %s", b);
+    return 7;
+  }
+  if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
+  if (!strcmp(what, "much")) { memset(b, 'y', 100); for (i = 0; i < 3000; i++) if (write(1, b, 100) != 100) return 5; return 7; }
+  if (!strcmp(what, "opens")) {         /* another's, by its path */
+    i = open(argv[2], O_RDWR);
+    return i >= 0 && isatty(i) && write(i, "by its path", 11) == 11 ? 7 : 6;
+  }
+  return 1;
+}
+
+static int became(char ** argv)
+{
+  const char * what = argv[1] + 4;
+  char b[64], * av[5] = { "posix", argv[1], b, argv[2], NULL };
+  int n[5], i, st, fd[2];
+  struct sigaction sa;
+  pthread_t t;
+  for (i = 0; i < 5; i++) n[i] = -1;
+  for (i = 0; i < 5 && argv[i + 2]; i++) n[i] = atoi(argv[i + 2]);
+  if (!strcmp(what, "is"))
+    return getpid() == n[0] && getenv("HERE") && !strcmp(getenv("HERE"), "yes") && !getenv("PATH") && !argv[3] &&
+      mynos_execs(getpid()) == 1 && mynos_execs(1) == 0 && mynos_execs(0x3ffffff0) < 0 ? 7 : 1;
+  if (!strcmp(what, "console"))         /* the console its parent's, unsaid by who started it */
+    return getenv("HERE") && getenv("MYNOS_CONSOLE") && !strcmp(getenv("MYNOS_CONSOLE"), "console") ? 7 : 1;
+  if (!strcmp(what, "has")) {           /* a file and a dup of it; not one; a pipe's end */
+    if (write(n[0], "two ", 4) != 4 || close(n[0]) < 0) return 2;
+    if (write(n[1], "three", 5) != 5) return 3;
+    if (fcntl(n[2], F_GETFD) != -1 || errno != EBADF) return 4;
+    if (fcntl(n[3], F_GETFD) != 0 || write(n[3], "hi", 2) != 2) return 5;
+    return (fcntl(n[4], F_GETFL) & O_NONBLOCK) && read(n[4], b, 1) == -1 && errno == EAGAIN ? 7 : 6;
+  }
+  /* a secret of llmd's, as whoever we are (init.ml): there is none, or not for us */
+  if (!strcmp(what, "secret")) return open("/etc/secrets/llm.env", O_RDONLY) >= 0 ? 6 : errno == ENOENT ? 7 : errno == EACCES ? 8 : 9;
+  if (!strcmp(what, "steal")) { execl("/posix", "llmd", "--x-secret", (char *)NULL); return 5; }
+  if (!strncmp(what, "tty", 3)) return on_a_tty(what + 3, argv);
+  if (!strcmp(what, "stays")) { usleep(1000 * n[0]); return 7; }
+  if (!strcmp(what, "waits")) return waitpid(n[0], &st, 0) == n[0] && WIFEXITED(st) && WEXITSTATUS(st) == 9
+    && waitpid(-1, &st, 0) == -1 && errno == ECHILD ? 7 : 1;
+  if (!strcmp(what, "signals")) {
+    if (sigaction(SIGTERM, NULL, &sa) < 0 || sa.sa_handler != SIG_IGN) return 2;
+    if (sigaction(SIGUSR1, NULL, &sa) < 0 || sa.sa_handler != SIG_DFL) return 3;
+    kill(getpid(), SIGTERM);
+    return 7;
+  }
+  if (!strcmp(what, "script")) return argv[2] && argv[3] && !argv[4] && strstr(argv[2], "px-s") && !strcmp(argv[3], "arg") ? 7 : 1;
+  if (!strcmp(what, "pair")) return write(n[0], "over", 4) == 4 && read(n[0], b, 9) == 4 && !memcmp(b, "back", 4) ? 7 : 1;
+  if (!strcmp(what, "again")) {         /* itself, n times, with threads at work */
+    if (n[1] >= 0 && getpid() != n[1]) return 2;
+    if (n[0] == 0) return 7;
+    snprintf(b, sizeof b, "%d", n[0] - 1);
+    if (n[1] < 0) { static char me[16]; snprintf(me, sizeof me, "%d", (int)getpid()); av[3] = me; }
+    else av[3] = argv[3];
+    if (pipe(fd) < 0) return 3;
+    /* (one that spins, now and then: on one processor each message takes a
+       turn of its) */
+    if (n[0] % 10 == 5) pthread_create(&t, NULL, spin, NULL);
+    else pthread_create(&t, NULL, nap, NULL);
+    pthread_create(&t, NULL, nap, NULL);
+    pthread_create(&t, NULL, reader, &fd[0]);
+    if (n[0] % 2) usleep(2000);         /* (started, or not yet) */
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC); fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+    execv("/posix", av);
+    return 4;
+  }
+  return 98;
+}
+
 static int as_child(char ** argv)
 {
   char b[256];
@@ -863,6 +952,7 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+  if (!strncmp(argv[1], "--x-", 4)) return became(argv);
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -939,6 +1029,265 @@ static void spawns(void)
   dup2(saved, 1);
   close(saved);
   check("system: its output where ours goes, in order", st == 0 && holds(F("b"), "first second\nthird"));
+}
+
+static int free_pages(void)
+{
+  struct statvfs v;                     /* (/tmp's: the system's memory) */
+  return statvfs("/tmp", &v) < 0 ? 0 : (int)(v.f_bfree * (v.f_frsize / 1024) / 4);
+}
+
+static void on_usr1(int sig) { (void)sig; }
+
+/* execve: the program another, the process the same */
+static void execs(void)
+{
+  char b[64], n[5][12], * const none[] = { NULL }, * av[8] = { "posix", NULL };
+  char * const here[] = { "HERE=yes", NULL };
+  int p[2], q[2], a, d, c, i, k, st, before, e = 0;
+  pid_t pid, kid;
+  struct timespec t0, t1;
+  for (i = 0; i < 5; i++) av[i + 2] = n[i];
+
+#define BECOME(HOW, N) (av[1] = "--x-" HOW, av[2 + (N)] = NULL, execve("/posix", av, environ), _exit(50 + errno % 50))
+#define SEVEN(PID) ((st = status_of(PID)) == 7 || (fprintf(stderr, "posix: (its status: %d)\n", st), 0))
+  if ((pid = fork()) == 0) {
+    snprintf(n[0], sizeof n[0], "%d", (int)getpid());
+    av[1] = "--x-is"; av[3] = NULL;
+    execve("/posix", av, here);
+    _exit(1);
+  }
+  check("execve: its pid, arguments, variables, status", SEVEN(pid));
+  /* (consoled's own name: the output goes where it went) */
+  av[1] = "--x-console"; av[2] = NULL;
+  setenv("MYNOS_CONSOLE", "console", 1);
+  if ((pid = fork()) == 0) { execve("/posix", av, here); _exit(1); }
+  check("  its console kept, an environment of its own", SEVEN(pid));
+  if (posix_spawn(&pid, "/posix", NULL, NULL, av, here)) pid = -1;
+  check("  posix_spawn's too", pid > 0 && SEVEN(pid));
+  unsetenv("MYNOS_CONSOLE");
+  av[2] = n[0];
+
+  a = file(F("x")); d = dup(a); c = open(F("x"), O_RDONLY | O_CLOEXEC);
+  pipe(p); pipe2(q, O_NONBLOCK);
+  write(a, "one ", 4);
+  if ((pid = fork()) == 0) {
+    int f[5] = { a, d, c, p[1], q[0] };
+    for (i = 0; i < 5; i++) snprintf(n[i], sizeof n[i], "%d", f[i]);
+    BECOME("has", 5);
+  }
+  close(p[1]);
+  check("  its descriptors; not one closed on exec", SEVEN(pid) && read(p[0], b, 9) == 2 && read(p[0], b, 9) == 0
+        && holds(F("x"), "one two three"));
+  close(a); close(d); close(c); close(p[0]); close(q[0]); close(q[1]);
+
+  pipe2(p, O_CLOEXEC);
+  check("  FD_CLOEXEC said, set, not a dup's", fcntl(p[1], F_GETFD) == FD_CLOEXEC && (d = dup(p[1])) >= 0
+        && fcntl(d, F_GETFD) == 0 && fcntl(d, F_SETFD, FD_CLOEXEC) == 0 && fcntl(d, F_GETFD) == FD_CLOEXEC
+        && close(d) == 0 && (d = fcntl(p[1], F_DUPFD_CLOEXEC, 0)) >= 0 && fcntl(d, F_GETFD) == FD_CLOEXEC && close(d) == 0);
+  if ((pid = fork()) == 0) { strcpy(n[0], "1500"); BECOME("stays", 1); }
+  close(p[1]);
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  i = (int)read(p[0], b, 1);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  check("  a pipe closed by it tells who waits", i == 0
+        && (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 < 1200 && SEVEN(pid));
+  close(p[0]);
+  pipe2(p, O_CLOEXEC);
+  if ((pid = fork()) == 0) {
+    execve("/none", none, none);
+    e = errno;
+    write(p[1], &e, sizeof e);
+    _exit(3);
+  }
+  close(p[1]);
+  check("  no such program: it goes on, and says so", read(p[0], &e, sizeof e) == sizeof e && e == ENOENT
+        && read(p[0], &e, 1) == 0 && status_of(pid) == 3);
+  close(p[0]);
+
+  pipe(p);
+  if ((pid = fork()) == 0) {
+    dup2(p[1], 1); close(p[0]); close(p[1]);
+    chdir("/tmp");
+    execl("/posix", "posix", "--where", "there", (char *)NULL);
+    _exit(1);
+  }
+  close(p[1]);
+  for (i = 0; (k = (int)read(p[0], b + i, sizeof b - i)) > 0; i += k) ;
+  check("  a pipe on its 1, its directory", i == 10 && !memcmp(b, "/tmp there", 10) && status_of(pid) == 0);
+  close(p[0]);
+
+  if ((pid = fork()) == 0) {
+    if ((kid = fork()) == 0) { usleep(200000); _exit(9); }
+    snprintf(n[0], sizeof n[0], "%d", (int)kid);
+    BECOME("waits", 1);
+  }
+  check("  its children still its own", SEVEN(pid));
+  if ((pid = fork()) == 0) {
+    signal(SIGTERM, SIG_IGN); signal(SIGUSR1, on_usr1);
+    BECOME("signals", 0);
+  }
+  check("  signals ignored stay so, those handled do not", SEVEN(pid));
+  if ((pid = fork()) == 0) {
+    int s[2];
+    socketpair(AF_UNIX, SOCK_STREAM, 0, s);
+    if (fork() == 0) {
+      close(s[0]);
+      _exit(read(s[1], b, 9) == 4 && !memcmp(b, "over", 4) && write(s[1], "back", 4) == 4 ? 0 : 1);
+    }
+    close(s[1]);
+    snprintf(n[0], sizeof n[0], "%d", s[0]);
+    BECOME("pair", 1);
+  }
+  check("  an AF_UNIX socket", SEVEN(pid));
+
+  a = file(F("s")); write(a, "#!/posix --x-script\n", 20); close(a);
+  if ((pid = fork()) == 0) { execl(F("s"), "s", "arg", (char *)NULL); _exit(1); }
+  check("  a script, by its interpreter", SEVEN(pid));
+  a = file(F("s")); write(a, "no program", 10); close(a);
+  check("  not a program: ENOEXEC", execve(F("s"), none, none) == -1 && errno == ENOEXEC);
+  {
+    static char big[300 * 1024];
+    char * many[] = { big, NULL };
+    memset(big, 'x', sizeof big - 1);
+    check("  too many arguments: E2BIG", execve("/posix", many, none) == -1 && errno == E2BIG);
+  }
+  unlink(F("s")); unlink(F("x"));
+  if ((pid = fork()) == 0) {
+    setenv("PATH", "/nowhere:/", 1);
+    snprintf(n[0], sizeof n[0], "0");
+    execlp("posix", "posix", "--x-stays", n[0], (char *)NULL);
+    _exit(1);
+  }
+  check("  execlp: found in PATH", SEVEN(pid));
+
+  for (i = 0; i < 2; i++) {             /* (the first: what is allocated once) */
+    before = free_pages();
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if ((pid = fork()) == 0) { strcpy(n[0], "40"); BECOME("again", 1); }
+    st = status_of(pid);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    usleep(300000);
+  }
+  if (st != 7) fprintf(stderr, "posix: (its status: %d)\n", st);
+  check("  40 times over, three threads at work in each", st == 7);
+  i = before - free_pages();
+  fprintf(stderr, "posix: (%d pages fewer after 40; %ld us each)\n", i,
+          (long)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000) / 40);
+  check("  the memory of each given back", i < 60);
+}
+
+/* what the master says until want has come, or its end, at most ms: into b */
+static int hear(int m, char * b, int size, const char * want, int ms)
+{
+  struct pollfd p = { m, POLLIN, 0 };
+  int n = 0, r, t;
+  b[0] = 0;
+  for (t = 0; t < ms && n < size - 1; ) {
+    p.revents = 0;
+    if (poll(&p, 1, 100) == 0) { t += 100; continue; }
+    if ((r = read(m, b + n, size - 1 - n)) <= 0) break;
+    b[n += r] = 0;
+    if (want && strstr(b, want)) break;
+  }
+  return n;
+}
+
+/* pseudo-terminals (libmynos's pty.c, pts.c) */
+static void ptys(void)
+{
+  char b[4096], name[64], want[128], * av[5] = { "posix", "--x-tty", NULL };
+  char * const old[] = { "MYNOS_CONSOLE=console", "PATH=/bin", NULL };
+  struct winsize w = { 30, 100, 0, 0 }, v;
+  struct termios t;
+  posix_spawn_file_actions_t fa;
+  int m, s, n, st, total;
+  pid_t pid;
+
+  check("openpty", openpty(&m, &s, name, NULL, &w) == 0 && !strncmp(name, "/dev/pts/", 9));
+  check("  its names, terminals both", isatty(m) && isatty(s) && !strcmp(ttyname(s), name) && !strcmp(ptsname(m), name));
+  check("  its size", ioctl(s, TIOCGWINSZ, &v) == 0 && v.ws_col == 100 && v.ws_row == 30);
+  write(s, "a\nb", 3);
+  check("  out: a line's end is CR LF", hear(m, b, sizeof b, "b", 2000) == 4 && !strcmp(b, "a\r\nb"));
+  fcntl(s, F_SETFL, O_NONBLOCK);
+  write(m, "hx\177i", 4);
+  n = read(s, b, sizeof b);
+  check("  in: nothing before the line's end", n == -1 && errno == EAGAIN);
+  write(m, "\r", 1);
+  n = read(s, b, sizeof b);
+  check("  the line, edited", n == 3 && !memcmp(b, "hi\n", 3));
+  hear(m, b, sizeof b, "\n", 2000);
+  check("  its echo", !strcmp(b, "hx\b \bi\r\n"));
+  tcgetattr(s, &t); cfmakeraw(&t); tcsetattr(s, TCSANOW, &t);
+  write(m, "\003z", 2);
+  n = read(s, b, sizeof b);
+  check("  raw: each key, Ctrl-C too, no echo", n == 2 && b[0] == 3 && b[1] == 'z' && hear(m, b, sizeof b, NULL, 200) == 0);
+  write(s, "\n", 1);
+  check("  raw: a line's end as it is", hear(m, b, sizeof b, "\n", 2000) == 1);
+  if ((pid = fork()) == 0) { execl("/posix", "posix", "--x-ttyopens", name, (char *)NULL); _exit(1); }
+  hear(m, b, sizeof b, "path", 5000);
+  check("  opened by its path, by another program", SEVEN(pid) && !strcmp(b, "by its path"));
+  close(s); close(m);
+
+  if ((pid = forkpty(&m, name, NULL, &w)) == 0) { execv("/posix", av); _exit(1); }
+  snprintf(want, sizeof want, "111 %s 100x30\r\n", name);
+  hear(m, b, sizeof b, "\n", 5000);
+  check("forkpty, execv: its terminal", pid > 0 && !strcmp(b, want));
+  if (strcmp(b, want)) fprintf(stderr, "posix: (it said: %s)\n", b);
+  write(m, "word\n", 5);
+  hear(m, b, sizeof b, NULL, 5000);
+  check("  a line, its echo, its answer, then the end", !strcmp(b, "word\r\nread word\r\n") && read(m, b, 1) == -1 && errno == EIO);
+  check("  its status", SEVEN(pid));
+  close(m);
+
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execve("/posix", av, old); _exit(1); }
+  hear(m, b, sizeof b, "\n", 5000);
+  check("  another console named in its environment: this one", !strncmp(b, "111 /dev/pts/", 13));
+  write(m, "\n", 1); hear(m, b, sizeof b, NULL, 5000); waitpid(pid, &st, 0); close(m);
+
+  av[1] = "--x-ttywait";
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+  hear(m, b, sizeof b, "ready", 5000);
+  write(m, "\003", 1);
+  waitpid(pid, &st, 0);
+  check("  Ctrl-C ends it", WIFSIGNALED(st) && WTERMSIG(st) == SIGINT);
+  close(m);
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { signal(SIGHUP, SIG_IGN); execv("/posix", av); _exit(1); }
+  hear(m, b, sizeof b, "ready", 5000);
+  close(m);
+  check("  the master closed: its read ends", SEVEN(pid));
+
+  av[1] = "--x-ttymuch";
+  if ((pid = forkpty(&m, NULL, NULL, NULL)) == 0) { execv("/posix", av); _exit(1); }
+  for (total = 0; (n = read(m, b, sizeof b)) > 0; total += n) if (total < 8192) usleep(20000);
+  check("  300000 bytes, slower read than written", total == 300000 && SEVEN(pid));
+  close(m);
+
+  av[1] = "--x-tty";
+  openpty(&m, &s, name, NULL, &w);
+  posix_spawn_file_actions_init(&fa);
+  for (n = 0; n <= 2; n++) posix_spawn_file_actions_adddup2(&fa, s, n);
+  if (posix_spawn(&pid, "/posix", &fa, NULL, av, environ)) pid = -1;
+  posix_spawn_file_actions_destroy(&fa);
+  close(s);
+  snprintf(want, sizeof want, "111 %s 100x30\r\n", name);
+  hear(m, b, sizeof b, "\n", 5000);
+  check("  posix_spawn on a slave", pid > 0 && !strcmp(b, want));
+  write(m, "\004", 1);
+  st = status_of(pid);
+  check("  Ctrl-D: the end of its input", st == 3);
+  close(m);
+
+  if ((pid = forkpty(&m, NULL, NULL, &w)) == 0) { execl("/bin/sh", "sh", (char *)NULL); _exit(1); }
+  usleep(500000);
+  write(m, "echo $((40 + 2))-tty\r", 21);
+  hear(m, b, sizeof b, "42-tty", 15000);
+  check("  the shell in one", strstr(b, "42-tty") != NULL);
+  if (!strstr(b, "42-tty")) fprintf(stderr, "posix: (it said: %s)\n", b);
+  write(m, "exit\r", 5);
+  hear(m, b, sizeof b, NULL, 5000);
+  check("  and its end", waitpid(pid, &st, 0) == pid && read(m, b, 1) == -1);
+  close(m);
 }
 
 /* two contexts that take turns, their registers and rounding each its own */
@@ -1076,6 +1425,8 @@ int main(int argc, char ** argv)
   contexts();
   locals();
   spawns();
+  execs();
+  ptys();
   waits();
   others();
   signals();

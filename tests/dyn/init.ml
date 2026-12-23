@@ -16,4 +16,8 @@ let () =
   Printf.printf "dyn: ended with %s\n%!"
     (match Mynos.wait (Mynos.spawn "/dyn/dyn" [| "/dyn/dyn" |]) with
      | Mynos.Exited n -> string_of_int n
-     | _ -> "a signal")
+     | _ -> "a signal");
+  (* (what pagerd still has of theirs: none) *)
+  match Pager.stats () with
+  | s -> Printf.printf "dyn: pagerd's regions at the end: %d\n%!" s.Pager.regions
+  | exception _ -> print_endline "dyn: pagerd does not answer"

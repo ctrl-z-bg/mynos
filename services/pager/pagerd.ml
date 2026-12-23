@@ -171,32 +171,46 @@ let forget_maps r pid =
     done
 
 (* a region one of its owners less; with the last, its pages out of the
-   clock, its swap slots free *)
+   clock, its swap slots free (this one's out of the clock at once: another
+   region may be at the same pages of it next) *)
 let leave_region r pid =
   forget_maps r pid;
   r.owners <- List.filter (( <> ) pid) r.owners;
   (match r.kind with
    | Kept { o; mode = Pager.Shared; _ } -> (try Cache.sync o with _ -> ())
    | _ -> ());
-  if r.owners = [] then begin
+  let last = r.owners = [] in
+  let keep = Queue.create () in
+  Queue.iter (fun ((p, _, t) as e) ->
+      if t < r.token || t >= r.token + r.pages || not (last || p = pid) then Queue.add e keep) ring;
+  Queue.clear ring;
+  Queue.transfer keep ring;
+  if last then begin
     regions := List.filter (fun x -> x != r) !regions;
     (match r.kind with Kept { o; _ } -> Cache.leave o | Own -> ());
-    let keep = Queue.create () in
-    Queue.iter (fun ((_, _, t) as e) -> if t < r.token || t >= r.token + r.pages then Queue.add e keep) ring;
-    Queue.clear ring;
-    Queue.transfer keep ring;
     for t = r.token to r.token + r.pages - 1 do forget_swap t done;
     give_back r.token r.pages
   end
 
-(* the regions of processes that have ended *)
+(* the times a process has become another program (execve); < 0: no more *)
+external times : int -> int = "caml_mynos_execs"
+
+(* the regions' owners, each with that number when its first was made *)
+let programs : (int, int) Hashtbl.t = Hashtbl.create 16
+let owner pid = if not (Hashtbl.mem programs pid) then Hashtbl.replace programs pid (times pid)
+
+(* the regions of processes that have ended, or whose program has: another
+   has the pid now (doc/decisions/exec.md), and none of them. Before any new
+   region: a program's old ones are gone before it has one of its own *)
 let forget_dead () =
-  let alive = List.map (fun p -> p.Mynos.p_pid) (Mynos.processes ()) in
-  List.iter (fun r ->
-      List.iter (fun pid -> if not (List.mem pid alive) then leave_region r pid) r.owners) !regions
+  let gone = Hashtbl.fold (fun pid n l -> if n >= 0 && times pid = n then l else pid :: l) programs [] in
+  List.iter (fun pid ->
+      List.iter (fun r -> if List.mem pid r.owners then leave_region r pid) !regions;
+      Hashtbl.remove programs pid) gone
 
 let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
   forget_dead ();
+  owner caller.pid;
   match take pages with
   | None -> failwith "too many pages mapped"
   | Some token ->
@@ -242,6 +256,8 @@ let forked (caller : Ipc.caller) =
   | None -> ()
   | Some { Mynos.parent; _ } ->
     Mutex.protect lock (fun () ->
+        forget_dead ();
+        owner caller.pid;
         List.iter (fun r ->
             if List.mem parent r.owners && not (List.mem caller.pid r.owners) then begin
               r.owners <- caller.pid :: r.owners;

@@ -17,6 +17,7 @@
  * exit status with the usual waitpid.
  */
 
+#include <errno.h>
 #include <elf.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -183,6 +184,11 @@ void * mynos_dmaAlloc(int npages, unsigned long * phys) {
 }
 
 /* processInfo (27): MYNOS_PROC_ALIVE | privileges, or an error */
+int mynos_execs(int pid)
+{
+  return (int)__mynos_syscall(49, MYNOS_EXEC_COUNT, pid, 0, 0, 0);
+}
+
 int mynos_processInfo(int pid)
 {
   return __mynos_syscall(27, pid, 0, 0, 0, 0);
@@ -282,17 +288,17 @@ int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char *
   return spawn_file(path, argv, envp, 0, cwd);
 }
 
-static int spawn_file(const char * path, char ** argv, char ** envp,
-		      int privileges, const char * cwd)
+/* the image of path's program, or of ld-mynos if it is dynamic (*exec_var
+   says then of what program, malloc's); NULL: *error */
+static char * load(const char * path, unsigned int * len, char ** exec_var, int * error)
 {
   union { Ehdr align; char bytes[1024]; } head;
   char * image;
-  char ** env;
-  char pwd_var[256], sys[256];
-  char * exec_var = NULL;
-  int fd, pid, n, error = MYNOS_ERR_INVALID;
-  unsigned int len = 0;
+  char sys[256];
+  int fd, n;
 
+  *error = MYNOS_ERR_INVALID;
+  *exec_var = NULL;
   /* a bare name is a system program: the RAM disk's /sbin, /bin (Unix's
      folders, mynos-ewyy.9), its root (a test's RAM disk), else a file of
      the current directory */
@@ -306,25 +312,40 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
       if ((fd = open(sys, O_RDONLY)) >= 0) path = sys;
     }
   }
-  if (fd < 0 && (fd = open(path, O_RDONLY)) < 0) return MYNOS_ERR_INVALID;
+  if (fd < 0 && (fd = open(path, O_RDONLY)) < 0) return NULL;
   n = read(fd, head.bytes, sizeof head.bytes);
   if (n > 0 && is_dynamic(head.bytes, n)) {
     const char * from = path[0] == '/' ? "" : mynos_cwd();
     close(fd);
-    if ((exec_var = malloc(strlen(EXEC) + strlen(from) + 1 + strlen(path) + 1)) == NULL)
-      return MYNOS_ERR_FULL;
-    strcpy(exec_var, EXEC);
-    strcat(exec_var, from);
-    if (*from) strcat(exec_var, "/");
-    strcat(exec_var, path);
-    if ((fd = open(LOADER, O_RDONLY)) < 0) { free(exec_var); return MYNOS_ERR_INVALID; }
+    if ((*exec_var = malloc(strlen(EXEC) + strlen(from) + 1 + strlen(path) + 1)) == NULL) {
+      *error = MYNOS_ERR_FULL;
+      return NULL;
+    }
+    strcpy(*exec_var, EXEC);
+    strcat(*exec_var, from);
+    if (*from) strcat(*exec_var, "/");
+    strcat(*exec_var, path);
+    if ((fd = open(LOADER, O_RDONLY)) < 0) { free(*exec_var); return NULL; }
   } else if (n < 0 || lseek(fd, 0, SEEK_SET) < 0) {
     close(fd);
-    return MYNOS_ERR_INVALID;
+    return NULL;
   }
-  image = read_file(fd, &len, &error);
+  image = read_file(fd, len, error);
   close(fd);
-  if (!image) { free(exec_var); return error; }
+  if (!image) free(*exec_var);
+  return image;
+}
+
+static int spawn_file(const char * path, char ** argv, char ** envp,
+		      int privileges, const char * cwd)
+{
+  char * image, * exec_var;
+  char ** env;
+  char pwd_var[256];
+  int pid, error;
+  unsigned int len = 0;
+
+  if ((image = load(path, &len, &exec_var, &error)) == NULL) return error;
   if (!envp) envp = environ;      /* by default, our own environment */
   env = child_env(envp, pwd_var, cwd, exec_var);
   /* (without memory for it: a static program goes with the caller's) */
@@ -334,4 +355,43 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
   free(exec_var);
   free(image);
   return pid;
+}
+
+/* what the kernel takes of arguments and variables (its initstack.h) */
+#define ARGS_BYTES (256 * 1024)
+
+static unsigned long bytes_of(char ** v)
+{
+  unsigned long n = sizeof *v;
+  for (; v && *v; v++) n += strlen(*v) + 1 + sizeof *v;
+  return n;
+}
+
+/* this program becomes path's (execve's, exec.c) */
+int __mynos_become(const char * path, char ** argv, char ** envp, void (*last)(void))
+{
+  char * image, * exec_var, ** env;
+  char pwd_var[256];
+  int r, error;
+  unsigned int len = 0;
+
+  if ((image = load(path, &len, &exec_var, &error)) == NULL)
+    return error == MYNOS_ERR_FULL ? ENOMEM : errno == EISDIR ? EACCES : errno ? errno : ENOEXEC;
+  if ((env = child_env(envp, pwd_var, NULL, exec_var)) == NULL) error = ENOMEM;
+  else if (len < SELFMAG || memcmp(image, ELFMAG, SELFMAG)) error = ENOEXEC;
+  else if (bytes_of(argv) + bytes_of(env) > ARGS_BYTES - 1024) error = E2BIG;
+  else {
+    r = (int)__mynos_syscall(49, MYNOS_EXEC_PREPARE, (long)image, (long)len, (long)argv, (long)env);
+    if (r == 0) {
+      last();
+      __mynos_syscall(49, MYNOS_EXEC_BECOME, 0, 0, 0, 0);
+    }
+    /* (an image the kernel refuses, or no memory for it: it says one for
+       both; no process free; another thread at it) */
+    error = r == MYNOS_ERR_INVALID ? ENOEXEC : r == MYNOS_ERR_FULL ? ENOMEM : EAGAIN;
+  }
+  free(env);
+  free(exec_var);
+  free(image);
+  return error;
 }

@@ -28,5 +28,16 @@ let () =
   ignore (try Mynos.lookup "pager" with Mynos.Error _ -> Mynos.sleep 1.; 0);
   let a = run "/tmp" in
   let b = if wait_for "/home/user" 100 then run "/home/user" else 98 in
+  (* a program of init's that becomes "llmd" is not init's llmd (secretsd) *)
+  ocamlrun "secretsd.byte";
+  let rec there n = match Mynos.lookup "secrets" with
+    | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.05; there (n - 1)
+    | exception Mynos.Error _ -> () in
+  there 100;
+  let who name how = match Mynos.wait (Mynos.spawn "posix" [| name; how |]) with Mynos.Exited n -> n | _ -> 99 in
+  let llmd = who "llmd" "--x-secret" in
+  let thief = who "posix" "--x-steal" in
+  Printf.printf "posix: secrets: init's llmd %d, one that became llmd %d: %s\n%!" llmd thief
+    (if llmd = 7 && thief = 8 then "ok" else "FAIL");
   Mynos.sleep 1.5;                              (* the disk written *)
   Printf.printf "posix: ended with %d %d\n%!" a b

@@ -116,17 +116,17 @@ static ssize_t e_read(int fd, void * buf, size_t n)
   struct event * e;
   uint64_t v;
   int err = 0;
-  if (n < sizeof v) { errno = EINVAL; return -1; }
   if (events[fd - EVENT_FD_BASE].kind == SOURCE) {
     const struct mynos_source * s = events[fd - EVENT_FD_BASE].source;
     void * of = events[fd - EVENT_FD_BASE].of;
     for (;;) {
       unsigned int g = __mynos_event_ops->generation();
-      ssize_t r = s->read(of, buf, n);
+      ssize_t r = s->read(of, buf, n, events[fd - EVENT_FD_BASE].nonblock);
       if (r >= 0 || errno != EAGAIN || events[fd - EVENT_FD_BASE].nonblock) return r;
       __mynos_event_ops->wait(g, -1);
     }
   }
+  if (n < sizeof v) { errno = EINVAL; return -1; }
   pthread_mutex_lock(&lock);
   while ((e = event_of(fd)) != NULL && (timer_look(e), e->count == 0) && !e->nonblock) {
     long ms = timer_ms(e);
@@ -160,6 +160,8 @@ static ssize_t e_write(int fd, const void * buf, size_t n)
   struct event * e;
   uint64_t v;
   int err = 0;
+  e = &events[fd - EVENT_FD_BASE];
+  if (e->kind == SOURCE && e->source->write) return e->source->write(e->of, buf, n, e->nonblock);
   if (n < sizeof v) { errno = EINVAL; return -1; }
   memcpy(&v, buf, sizeof v);
   if (v == UINT64_MAX) { errno = EINVAL; return -1; }
@@ -205,6 +207,14 @@ static int e_fcntl(int fd, int cmd, long arg)
   case F_SETFD: return 0;
   default: errno = EINVAL; return -1;
   }
+}
+
+static int e_ioctl(int fd, int req, void * arg)
+{
+  struct event * e = &events[fd - EVENT_FD_BASE];
+  if (e->kind == SOURCE && e->source->ioctl) return e->source->ioctl(e->of, req, arg);
+  errno = ENOTTY;
+  return -1;
 }
 
 static short e_ready(int fd)
@@ -260,10 +270,24 @@ static long e_due(int fd)
 }
 
 static const struct mynos_event_ops ops = {
-  e_owns, e_read, e_write, e_close, e_fcntl, e_ready, e_generation, e_wait, e_due
+  e_owns, e_read, e_write, e_close, e_fcntl, e_ready, e_generation, e_wait, e_due, e_ioctl
 };
 
 static struct event * of_kind(int fd, int kind);
+
+/* a fork while another thread (a pty's) holds the lock: the child has it
+   free, and nobody waiting */
+static void changed_init(void)
+{
+  pthread_condattr_t a;
+  pthread_condattr_init(&a);
+  pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+  pthread_cond_init(&changed, &a);
+  pthread_condattr_destroy(&a);
+}
+static void before_fork(void) { pthread_mutex_lock(&lock); }
+static void parent_forked(void) { pthread_mutex_unlock(&lock); }
+static void child_forked(void) { pthread_mutex_unlock(&lock); changed_init(); }
 
 static int new_event(int kind, unsigned int count, int nonblock, int semaphore, int clock,
                      struct epoll * ep)
@@ -271,11 +295,8 @@ static int new_event(int kind, unsigned int count, int nonblock, int semaphore, 
   int i;
   pthread_mutex_lock(&lock);
   if (__mynos_event_ops == NULL) {
-    pthread_condattr_t a;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_cond_init(&changed, &a);
-    pthread_condattr_destroy(&a);
+    changed_init();
+    pthread_atfork(before_fork, parent_forked, child_forked);
     __mynos_event_ops = &ops;
   }
   for (i = 0; i < EVENT_FD_MAX && (events[i].used || __mynos_fd_named(EVENT_FD_BASE + i)); i++) ;
@@ -313,6 +334,12 @@ void * __mynos_source_of(int fd, const struct mynos_source * s)
   pthread_mutex_unlock(&lock);
   if (!of) errno = EINVAL;
   return of;
+}
+
+void * __mynos_source_opened(int of, const struct mynos_source * s)
+{
+  struct event * e = &events[of - EVENT_FD_BASE];
+  return e_owns(of) && e->kind == SOURCE && e->source == s ? e->of : NULL;
 }
 
 void __mynos_events_moved(void)

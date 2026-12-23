@@ -10,7 +10,7 @@ and A.9 (processes and threads) and appendix D.7 (Linux threads).
 
 ## 15.1 Starting a program
 
-MyNOS has no `execve`. A process starts another with **spawn**: it names
+A process starts another with **spawn**: it names
 a program file, the arguments, the environment and the privileges, and
 gets the pid of a new child process. `libmynos` reads the file through
 the file services (the kernel cannot open files) and hands the bytes to
@@ -35,12 +35,15 @@ the kernel, which loads them as a new process (appendix A.9).
   (`error_name` says `"invalid"`).
 
 `fork` exists (appendix D.3), copying the caller copy-on-write (only its
-calling thread), but with
-no `execve` after it a forked child can only go on running the parent's
-program. The child has its parent's open files, pipes and sockets, the
-files' positions one for both (E.7). It is useful for that and little
-else; `spawn` is the way to
-start a program.
+calling thread). The child has its parent's open files, pipes and sockets,
+the files' positions one for both (E.7).
+
+`execve` makes the caller another program: its pid, parent and children
+stay, and its descriptors but those marked close-on-exec. The kernel makes
+the new process ready beside the old one (native `exec`, 49), and the two
+exchange their threads and memory; if the program cannot be loaded, the
+caller goes on (`doc/decisions/exec.md`). `fork` and `execve` run programs
+written for Unix; `spawn` is the cheaper way to start one.
 
 ## 15.2 Waiting for a program
 
@@ -474,7 +477,7 @@ effect handlers over a small scheduler of its own:
 
 ## 15.11 Known limits
 
-- No `execve`, no process groups, no sessions; `waitpid`'s only option is
+- No process groups, no sessions; `waitpid`'s only option is
   `WNOHANG`.
 - `kill` is the only way to end another process; there are no signals to
   catch, and no cleanup on the victim's side.
