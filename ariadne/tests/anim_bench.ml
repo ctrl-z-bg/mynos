@@ -122,4 +122,6 @@ let () =
     (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.1f" n (mean (Hashtbl.find phase_tot n))) !phase_names));
   Printf.printf "cascade's phases: %s; per frame %d kept, %d computed\n"
     (String.concat ", " (List.rev_map (fun n -> Printf.sprintf "%s %.2f" n (mean (Hashtbl.find sphase_tot n))) !sphase_names))
-    (!kept_tot / frames) (!computed_tot / frames)
+    (!kept_tot / frames) (!computed_tot / frames);
+  let (a, b, c, d) = !Style.has_counts in
+  Printf.printf "the last :has()s: %d changes looked at, %d uses, %d anchors, %d tried\n" a b c d

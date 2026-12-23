@@ -3110,6 +3110,9 @@ let faces_of scope = Mutex.protect faces_lock (fun () -> Option.value (Hashtbl.f
 
 (* the last cascade's: styles kept, styles computed (the trace's) *)
 let last_counts = ref (0, 0)
+(* a restyle's :has()s: the changes looked at, the uses, the anchors
+   looked at (ancestors, earlier siblings), the uses tried on them *)
+let has_counts = ref (0, 0, 0, 0)
 (* the last cascade's costs, by part (ARIADNE_SLOW_CALLS' log: mynos-ea9s) *)
 let last_profile = ref ""
 (* its clock (the core has no Unix: Scripts gives it the wall clock) *)
@@ -3542,7 +3545,10 @@ let tsplit_of (t : (string, unit) Hashtbl.t) =
   { ts_table = t; ts_keys = keys; ts_remake = remake; ts_other = !other }
 (* an element of one of [tb]'s keys (by its own names) *)
 (* (a name lower case already, an HTML element's: itself, not a copy) *)
-let lower_name s = if String.exists (fun c -> c >= 'A' && c <= 'Z') s then String.lowercase_ascii s else s
+let lower_name s =
+  let n = String.length s in
+  let rec up i = i < n && (let c = String.unsafe_get s i in (c >= 'A' && c <= 'Z') || up (i + 1)) in
+  if up 0 then String.lowercase_ascii s else s
 let ts_hit (tb : (string, unit) Hashtbl.t array) (n : Dom.node) =
   (Hashtbl.length tb.(0) > 0 && Hashtbl.mem tb.(0) (lower_name (Dom.name n)))
   || (Hashtbl.length tb.(1) > 0 && (match Dom.attr n "id" with Some i -> Hashtbl.mem tb.(1) i | None -> false))
@@ -3966,6 +3972,14 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
      made again, their pseudo-elements with them; below, as below an own
      root, those of the same style keep their subtrees') *)
   let remake_own : (int, unit) Hashtbl.t = Hashtbl.create 4 in
+  (* (rechecked for their own keys (an attribute's change, a :has()'s
+     anchor): below one found changed, as below a changed target, those of
+     the same style keep their subtrees', the rules reading those keys
+     below having their subjects targeted. Not those of the tree's changes
+     (a child in or out: li:first-child a has no targets below) nor the
+     visited links': their subtrees all made. A test page's .k5:has(.on)
+     {border-top}: its anchor high up, 988 elements made at each toggle) *)
+  let own_check : (int, unit) Hashtbl.t = Hashtbl.create 16 and hard_check : (int, unit) Hashtbl.t = Hashtbl.create 16 in
   (* subtrees where elements of some keys (class, id, type) are rechecked *)
   let targeted : (int, (string, unit) Hashtbl.t list) Hashtbl.t = Hashtbl.create 16 in
   (* (each table split once, at the first element it targets: the walk's
@@ -3977,7 +3991,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       | None -> let ts = tsplit_of t in splits := ts :: !splits; ts) in
   let targeted_nodes : (int, Dom.node) Hashtbl.t = Hashtbl.create 16 in
   (match prev with
-   | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n) checks
+   | Some (_, _, (checks : (int, Dom.node) Hashtbl.t), _) -> Hashtbl.iter (fun id n -> Hashtbl.replace recheck id n; Hashtbl.replace hard_check id ()) checks
    | None -> ());
   (* the history changed since (a page visited the first time): the links
      rechecked, a visited one's colours *)
@@ -3985,7 +3999,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   (match prev with
    | Some ((ps : styles), _, _, _) when ps.vgen <> vgen ->
      let rec links (n : Dom.node) =
-       if Selector.is_link n then Hashtbl.replace recheck n.id n;
+       if Selector.is_link n then (Hashtbl.replace recheck n.id n; Hashtbl.replace hard_check n.id ());
        List.iter links (Dom.children n) in
      links doc
    | _ -> ());
@@ -4076,7 +4090,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                   match Hashtbl.find_opt feats k with
                   | None -> ()
                   | Some f ->
-                    if f.where land 1 <> 0 then Hashtbl.replace recheck e.id e;
+                    if f.where land 1 <> 0 then (Hashtbl.replace recheck e.id e; Hashtbl.replace own_check e.id ());
                     if f.where land 16 <> 0 then (Hashtbl.replace recheck e.id e; Hashtbl.replace remake_own e.id ());
                     (* its subtree, later siblings': those the rules' subjects
                        may be (all, if a subject may be any element) *)
@@ -4090,6 +4104,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                     end) keys) l) changes;
       Some (ps, roots, checks)
     | None -> None in
+  ph "attrs";
+  has_counts := (0, 0, 0, 0);
   (match prev with
    | Some (_, (roots : (int, Dom.node) Hashtbl.t), _) when has ->
      (* (only the :has()s a change may flip: those whose argument's subject
@@ -4158,6 +4174,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         looks up its changed keys alone), and those that may read anything *)
      let by_read = hx.hu_by_read and read_any = hx.hu_read_any in
      let applied : (int * int, unit) Hashtbl.t = Hashtbl.create 64 in
+     let n_added = ref 0 and n_tries = ref 0 in
      (* (the anchors a flipped :has() may have: the change's ancestors, and
         their earlier siblings (and its own) for one whose argument begins
         with + or ~ or which is not in its rule's subject; only those with
@@ -4189,12 +4206,13 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
             :has() in its rule's subject, its subtree or later siblings
             (and their subtrees) targeted for one before a combinator *)
          let try_use ~ancestor (x : Dom.node) d i =
+           incr n_tries;
            let u = uses_a.(i) in
            if flipped.(i) && (ancestor || u.h_sib) && not (Hashtbl.mem applied (x.id, i))
               && List.for_all (fun k -> match Hashtbl.find_opt ctx k with Some j -> j < d | None -> false) u.h_ctx
            then begin
              Hashtbl.replace applied (x.id, i) ();
-             if u.h_where land 1 <> 0 then Hashtbl.replace recheck x.id x;
+             if u.h_where land 1 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace own_check x.id ());
              if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
              if u.h_where land 4 <> 0 then begin
                let rec after (y : Dom.node option) = match y with
@@ -4206,6 +4224,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                (match x.parent with Some p -> target_in roots u.h_targets p | None -> own_out x; Hashtbl.replace roots x.id x)
            end in
          let add ~ancestor (x : Dom.node) d =
+           incr n_added;
            match x.kind with
            | Dom.Element _ ->
              List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
@@ -4219,6 +4238,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
        end in
      let animated_node (n : Dom.node) = match animated with Some a -> Hashtbl.mem a n.id | None -> false in
      let sources = Hashtbl.fold (fun _ n acc -> if animated_node n then acc else (n, flipped_for n) :: acc) roots [] in
+     ph "flips";
      (* (an element whose attributes alone changed: the :has()s that read
         one of the keys changed, or that may read anything) *)
      let sources = Hashtbl.fold (fun _ ((n : Dom.node), changed) acc ->
@@ -4228,7 +4248,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
            List.iter (fun k -> List.iter (fun i -> f.(i) <- true) (Hashtbl.find_all by_read k)) changed;
            (n, f) :: acc
          end) has_src sources in
-     List.iter (fun (n, flipped) -> anchors n flipped) sources
+     List.iter (fun (n, flipped) -> anchors n flipped) sources;
+     has_counts := (List.length sources, Array.length uses_a, !n_added, !n_tries)
    | _ -> ());
   match prev with
   | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
@@ -4279,15 +4300,32 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
        entered, each looked up, for the few its rules' subjects; a
        Compose's forced restyles 5-8 ms each on a Pi 400, 1-3 elements
        changed) *)
-    Hashtbl.iter (fun id tg -> match Hashtbl.find_opt targeted_nodes id with
-        | Some x ->
-          List.iter (fun t ->
-              let ts = tsplit_for t in
-              if not ts.ts_other then
-                Dom.iter (fun (e : Dom.node) -> match e.kind with
-                    | Element _ when not (Hashtbl.mem hot e.id) && (ts_hit ts.ts_keys e || ts_hit ts.ts_remake e) -> mark e
-                    | _ -> ()) x) tg
-        | None -> ()) targeted
+    (* (once, from the topmost targeted elements down, the tables of
+       those above in hand: a :has()'s anchors on a change's ancestors,
+       nested, their subtrees each looked at again otherwise) *)
+    let rec under_targeted (x : Dom.node) = match x.parent with
+      | Some p -> Hashtbl.mem targeted p.id || under_targeted p
+      | None -> false in
+    let scan_tables (e : Dom.node) = match Hashtbl.find_opt targeted e.id with
+      | Some tg -> List.filter (fun ts -> not ts.ts_other) (List.map tsplit_for tg)
+      | None -> [] in
+    Hashtbl.iter (fun id (x : Dom.node) ->
+        if Hashtbl.mem targeted id && not (under_targeted x) then begin
+          let tables = ref [ (-1, []) ] in
+          Dom.walk x
+            ~enter:(fun (e : Dom.node) -> match e.kind with
+                | Element _ ->
+                  let above = snd (List.hd !tables) in
+                  let here = match scan_tables e with [] -> above | l -> l @ above in
+                  if here != above then tables := (e.id, here) :: !tables;
+                  if (match here with [] -> false | _ -> true) && not (Hashtbl.mem hot e.id)
+                     && List.exists (fun ts -> ts_hit ts.ts_keys e || ts_hit ts.ts_remake e) here then mark e;
+                  true
+                | _ -> true)
+            ~leave:(fun (e : Dom.node) -> match !tables with
+                | (i, _) :: rest when i = e.id -> tables := rest
+                | _ -> ())
+        end) targeted_nodes
   end;
   ph "scan";
   let table, pseudos = match prev with
@@ -5161,7 +5199,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                      (* (shown or hidden now: its subtree's animations to
                         start or end, all of it made again) *)
                      if (old.display = None_) <> (fresh.display = None_) then shown := true;
-                     if r && not soft && is_target && not (Hashtbl.mem recheck n.id) then target_changed := true;
+                     if r && not soft && not (Hashtbl.mem hard_check n.id)
+                        && ((is_target && not (Hashtbl.mem recheck n.id)) || Hashtbl.mem own_check n.id) then target_changed := true;
                      (* (ARIADNE_DEBUG: those found changed, and where: a few) *)
                      if r && List.length !last_recheck_diffs < 6 then begin
                        let ra = Obj.repr old and rb = Obj.repr fresh in
