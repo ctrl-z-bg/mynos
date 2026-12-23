@@ -211,3 +211,48 @@ shell written like it.
 - **Not there:** the jump out of a program that computes, or waits in
   another call (`waitpid`, a pipe): there the handler is the signal
   thread's. That would take the kernel's frame of phase 2.
+
+## Synchronous signals: the design (2026-12-23, approved by the owner)
+
+It takes the place of phase 2 above, where the kernel built Linux's frame,
+three layouts of it. Who waits for it: jsd-v8 (V8's WebAssembly trap
+handler, mynos-86ws), and OCaml native code's Stack_overflow.
+
+**The kernel: a fault handed to the program.** Where a process ends today
+for a fault of its own (an invalid access, an illegal instruction, a
+division by zero), and it asked for them:
+
+- the thread's registers go, as they are, in a record of MyNOS's own on the
+  thread's stack, with what happened (the processor's reason, the address);
+- the thread goes on at the address the process gave, the record's address
+  in its first argument.
+
+Native call 51: *set* the address (0: none, today's end); *stack*, another
+stack for the calling thread's records (a stack that overflowed has no room
+for one); *resume*, the registers of a record put back, all of them, only
+what a program may set in the flags. No signal number, no handler, no
+Linux in it.
+
+- The floating point registers are not the kernel's business: the program's
+  entry saves them, and puts them back before *resume*.
+- A record that cannot be written ends the process, as today; so does a
+  fault with no address given. The kernel's message is the same.
+- An access refused within a call stays EFAULT.
+- The address and the stacks are copied by fork, forgotten by exec.
+
+**libmynos: the signals.** `sigaction` for SIGSEGV, SIGBUS, SIGILL, SIGFPE
+and SIGTRAP gives the kernel its entry; the entry makes of the record
+Linux's `siginfo_t` and `ucontext_t` (the architecture's `mcontext`), runs
+the handler on the stack it asked for (`sigaltstack`, SA_ONSTACK), on the
+thread that faulted, and carries what it changed back into the record. A
+second fault of the same signal within its handler ends the process (unless
+SA_NODEFER). A handler may jump out: nothing of the kernel's is held.
+
+**Checks, on the three architectures:** a handler that gives access to the
+page and goes on; one that moves the program counter; one that jumps out;
+every register the same after a fault, the floating point ones too; the
+stack's overflow, on another stack; two threads at once; a fault in the
+handler; no handler: 139 as today.
+
+**Then:** OCaml native's Stack_overflow; V8's trap handler, measured on a
+WebAssembly-heavy page with and without.
