@@ -610,11 +610,14 @@ let athd_each () =
 
 (* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
    block ack sessions declined 10 times slower than legacy (the access
-   point asked again every second). Legacy is the driver's default; its
-   switches, read at each join: rtht (HT, block acks declined) and rtba
-   (HT, block acks accepted: the chip's block acks, sta.c's reordering).
-   Each measured within 60 s, then none again (legacy, which stays) *)
-let rt_switches = [ "rtht"; "rtba"; "rtlegacy" ]
+   point asked again every second); round 18 found rtba working (WMM) but
+   no faster than legacy, and rtht stalling (the access point's losses: it
+   answers nothing more, left out). Legacy is the driver's default; its
+   switches, read at each join: rtba (HT, block acks accepted: the chip's
+   block acks, sta.c's reordering) and rtnotune (the receiver's gain of
+   rounds 12-18, not Linux's link tuner). rtba and legacy alternate, the
+   old gain once on legacy, then none again (legacy, which stays) *)
+let rt_switches = [ "rtht"; "rtba"; "rtlegacy"; "rtnotune" ]
 let set_rt on =
   List.iter (fun s ->
       let f = "/home/user/" ^ s in
@@ -629,7 +632,9 @@ let rt2860_each () =
         rejoin ();
         speed ~what ~secs:60. ())
       [ "rtba (HT, block acks accepted)", [ "rtba" ];
-        "rtht (HT, block acks declined)", [ "rtht" ] ];
+        "rtnotune (legacy, the old receiver's gain)", [ "rtnotune" ];
+        "rtba again", [ "rtba" ];
+        "rtba, the old receiver's gain", [ "rtba"; "rtnotune" ] ];
     log "rt2860d: legacy again (the default, it stays), the network joined again";
     set_rt [];
     rejoin ();
