@@ -16181,7 +16181,9 @@ let source = {js|
     sendBeacon(url, data) {
       const u = new URL(String(url), (g.document && g.document.baseURI) || g.location.href).href;
       const b = extractBody(data);
-      g.setTimeout(() => { try { request("POST", u, withType(null, b), b ? b.bytes : null, "no-cors"); } catch (e) {} }, 0);
+      // (queued, not waited for: the Beacon spec's keepalive fetch; the
+      // page's script goes on at once)
+      try { requestAsync("POST", u, withType(null, b), b ? b.bytes : null, "no-cors", () => {}); } catch (e) {}
       return true;
     }
   }

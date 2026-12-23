@@ -2073,10 +2073,13 @@ let rec call_ t op (args : string list) : string list =
   | "fetch", args ->
     let cell = ref None in
     t.spawn (fun () -> cell := Some (try Ok (t.fetch args) with e -> Error e));
+    (* (looked at after 1, 2, 4 ... ms, then each 20: an answer that is
+       quick, one from the cache, waited for no more than it took) *)
+    let slice = ref 0.001 in
     let rec wait () = match !cell with
       | Some (Ok r) -> r
       | Some (Error e) -> raise e
-      | None -> if t.gone then failwith "no such page" else (t.sleep 0.02; wait ()) in
+      | None -> if t.gone then failwith "no such page" else (t.sleep !slice; slice := Float.min 0.02 (!slice *. 2.); wait ()) in
     wait ()
   (* a request in a thread of its own (the page's scripts go on): its
      number; then its answer, once in ([] until then; "!" and the error) *)
