@@ -1133,10 +1133,29 @@ proc draw_scrolls() bank 4:
 # them): the axes left, the thread and the lives right; each icon its 2 x
 # 2 tiles, its number beside it
 proc icon(c: u8, t: u8) bank 4:
-    tile c, 0, t
-    tile c + 1, 0, t + 1
-    tile c, 1, t + 2
-    tile c + 1, 1, t + 3
+    asm:                                    # (in assembly: 94 bytes as four tiles, 35 here: room in bank 4 for the ring)
+        ld a,(a_icon_t)
+        ld b,a
+        ld c,0
+        .r:
+        ld a,(a_icon_c)
+        ld e,a
+        di
+        call rt_txt_at
+        push bc
+        ld a,b
+        call rt_txt_putc
+        pop bc
+        inc b
+        push bc
+        ld a,b
+        call rt_txt_putc
+        ei
+        pop bc
+        inc b
+        inc c
+        bit 1,c
+        jr z,.r
 
 proc hud() bank 4:
     if escaping:
@@ -1161,7 +1180,8 @@ proc hud() bank 4:
             color light_red on black
             number 24, 1, spool digits 2
     # Hermes's caduceus (the idol held), 3 x 6 from row 3 left; Ariadne's
-    # crown, 3 x 2 at column 29; a tile 0: none (in assembly: bank 4 full)
+    # crown, 3 x 2 at column 29; Minos's ring, left of it; a tile 0: none
+    # (in assembly: bank 4 full)
     asm:
         ld a,({&has_idol})
         or a
@@ -1173,10 +1193,23 @@ proc hud() bank 4:
         .h1:
         ld a,({&has_crown})
         or a
-        jr z,.h3
+        jr z,.h2
         ld hl,{&CROWN}
         ld bc,0x0203
         ld e,29
+        call .bk
+        .h2:
+        ld a,({&has_ring})                  ; Minos's ring carried: its cell, column 27, row 4 (a cell from the crown, the owner's); set on the altar, the blank
+        or a
+        jr z,.h3
+        ld hl,{&CROWN}+6
+        ld a,({&ring_set})
+        or a
+        jr z,.h4
+        ld hl,{&CROWN}+9
+        .h4:
+        ld bc,0x0104
+        ld e,27
         call .bk
         jr .h3
         ; table HL, B rows of 3 from column E, row C
@@ -1222,7 +1255,6 @@ proc tablet_on() bank 0:
     if not has_tablet and hero.wz < 8 and on(SCX, SCX, 8):
         has_tablet = true
         palace.hide(3)
-        hud()
         found()
         say(M_TABLET)
 
@@ -1737,7 +1769,9 @@ const GOLD = 0x46                           # the ring's cells while it lies the
 
 # the cells the ring (object 0) is drawn over (its columns and lines as
 # the engine placed it) coloured a (the owner's: colour); straight to the
-# screen's attributes, as light's
+# screen's attributes, as light's. Four columns: the middle two only (the
+# owner's, 2026-12-23: fewer cells gold, the floor's lines in them less
+# yellow; the outer two hold the band's tips, 4 of its 20 pixels)
 proc glint(a: u8) bank 0:
     asm:
         ld a,(zi_objs+11)
@@ -1750,13 +1784,23 @@ proc glint(a: u8) bank 0:
         ld a,(zi_objs+12)
         cp c
         ret nc
+        ld a,(zi_objs+10)
+        ld e,a                  ; E: the first column
+        ld a,(zi_objs+11)
+        sub e                   ; the columns
+        cp 4
+        jr c,.w
+        inc e
+        sub 2
+        .w:
+        ld d,a                  ; D: the columns coloured
         ld a,(zi_objs+12)
         and 0xF8
         ld l,a
         ld h,0
         add hl,hl
         add hl,hl
-        ld a,(zi_objs+10)
+        ld a,e
         add a,l
         ld l,a
         ld a,h
@@ -1779,20 +1823,15 @@ proc glint(a: u8) bank 0:
         .row:
         push bc
         push hl
-        ld a,(zi_objs+11)
-        ld c,a
-        ld a,(zi_objs+10)
-        sub c
-        neg
-        ld b,a
+        ld b,d
         ld a,{a}
         .col:
         ld (hl),a
         inc hl
         djnz .col
         pop hl
-        ld de,32
-        add hl,de
+        ld bc,32
+        add hl,bc
         pop bc
         djnz .row
 const POOLS: rom u8[] = [13, 12, 20, 14, 10, 22, 15, 12, 20] bank 0
@@ -2269,9 +2308,12 @@ scene Play music keep bank 4:              # (its mix set again by the room, nea
         # out again, the room's nearness sets the next)
         if ticks - next_call < 1000 and not diving: call()
 
-# something found: its chime (in the main page: a call from banks 4 and 0)
+# something found: its chime, the HUD drawn again (the things carried
+# there: one call here, not one beside each find in bank 0) (in the main
+# page: a call from banks 4 and 0)
 proc found():
     sound chime priority 2
+    hud()
     taken()
 
 # the room's thing dealt with (found's: taken, used; mynos-4zav.73): no
@@ -2762,7 +2804,6 @@ proc step() -> bool bank 4:
             lab = 255
             axes += 1
             palace.hide(1)
-            hud()
             found()
             if axes == LABS: say(M_AXES)
             else: say(M_AXE)
@@ -3057,7 +3098,7 @@ var ch_free: bool = false
 # the last life lost: the owner's picture (Theseus fallen, the Minotaur
 # over him), kept in bank 0 (bank 1 holds the songs and sounds)
 screen Over picture "knossos/death.png" music death_m bank 0:
-    color light_red on black
+    color light_yellow on black            # (yellow, not red: readable, the owner's, 2026-12-23)
     text center 15, "THE BEAST STILL REIGNS"
     color white on black
     after 1500 or fire after 50: go Title   # (the cue: 30 s)
@@ -3161,7 +3202,6 @@ proc seek() -> bool bank 0:
                     dying = DYING
                 elif not has_honey:
                     has_honey = true
-                    hud()
                     found()
                     say(M_HONEY)
                 else: say(M_EMPTY)
@@ -3180,7 +3220,6 @@ proc seek() -> bool bank 0:
     if room == shell_room and by(2, 2):
         if has_honey and not threaded:
             threaded = true                 # (his answer: his plan of the house, SPACE held: plan_key; the owner's, no thread)
-            hud()
             found()
             say(M_THREADED)
         else: say(M_SHELL)
@@ -3198,7 +3237,6 @@ proc seek() -> bool bank 0:
     if by(jar_x, jar_y):
         if room == idol_room and not has_idol:
             has_idol = true
-            hud()
             found()
             say(M_IDOL)
         else: say(M_EMPTY + rand(M_EMPTY_N))
@@ -4029,7 +4067,7 @@ screen Bones picture "knossos/skeleton.png" cells data 3 music lament_m bank 4:
 # a quarter of the screen, kept in bank 1 (the room's pictures' and the
 # songs': room there; bank 0's for the labyrinth)
 screen Lost picture "knossos/lost.png" cells data 1 music death_m bank 4:
-    color light_red on black
+    color light_yellow on black            # (yellow, not red: readable, the owner's, 2026-12-23)
     text center 14, "MANY ENTERED..."
     text center 16, "STILL NO ONE MADE IT OUT"
     color white on black
@@ -4252,7 +4290,7 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
 # screen, kept in bank 4 (bank 1 has the songs)
 screen Collapse picture "knossos/collapse.png" cells data 1 music death_m bank 4:
-    color light_red on black
+    color light_yellow on black            # (yellow, not red: readable, the owner's, 2026-12-23)
     text center 14, "THE BEAST IS SLAIN,"
     text center 16, "BUT NO ONE WINS"
     color white on black
