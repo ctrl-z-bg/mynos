@@ -4,6 +4,7 @@
 # C...) and Zeta's (ports/qemacs/files/zeta.c). MIT licence. Built with
 # MyNOS's own compilers (the dev containers' musl-gcc), linked as MyNOS's
 # programs; the terminal version only (no X11, HTML, PNG, plugins).
+# patches/: two upstream bugs (TERM unset, descriptors past 256), README.
 #
 # Usage: ports/qemacs/build.sh [ARCH]     (x86_64, the default; i386; aarch64)
 # Needs that architecture's MyNOS built first. What goes on MyNOS:
