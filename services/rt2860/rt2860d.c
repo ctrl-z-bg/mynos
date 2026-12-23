@@ -95,7 +95,12 @@
  *   8. (round 18: rtba at 12.6 Mb/s, the access point's MCS spread over
  *      1 to 7 at -45 dBm) the receiver's gain as Linux's rt2800 sets it:
  *      the EEPROM's LNA gain, BBP66 raised by 0x10 above -80 dBm each
- *      second (rt2800_link_tuner); rtnotune restores rounds 12-18's.
+ *      second (rt2800_link_tuner); rtnotune restores rounds 12-18's;
+ *   9. (rounds 19 and 20: HT with block acks never slower than legacy in
+ *      five runs, the access point at MCS 7 for 86-97% of its frames, all
+ *      modes held at 15-17 Mb/s past the radio: mynos-thk3) HT with
+ *      block acks the default; rtlegacy for a legacy station, rtht for
+ *      HT with the sessions declined.
  * Each step logged ("rt2860d: "), and into /var/hwinfo/<processor>/
  * rt2860.txt with the EEPROM's words, the BBP's and RF's registers after
  * the reset. Neither other people's networks' names and addresses nor
@@ -223,12 +228,13 @@ static struct rt2860_softc * const sc = &softc;
    ack session's WCID entry at the AID with one TID's bit) */
 static int opt_obsd;
 /* 802.11n, read at each join (wifi off and on: another try in the same
-   boot): legacy by default, as the first round (no HT element: the
-   access point sends at 1 to 54 Mb/s; the second round's HT without
-   block acks was ten times slower); rtht, HT received with block ack
-   sessions declined (the second round's); rtba, HT received with them
-   accepted (A-MPDUs, the chip's block acks, sta.c's reordering window);
-   rtlegacy, legacy whatever the others say */
+   boot): by default HT received with the access point's block ack
+   sessions accepted (A-MPDUs, the chip's block acks, sta.c's reordering
+   window: rounds 19 and 20, five runs never slower than legacy, the
+   access point at MCS 7 nearly always); rtlegacy, a legacy station as
+   the first rounds (no HT element: 1 to 54 Mb/s both ways); rtht, HT
+   with the sessions declined (round 13's: the access point loses frames
+   and pauses, ten times slower); rtba, the default's, still taken */
 static int opt_legacy, opt_ht, opt_ba;
 /* rtnotune: the receiver's gain as rounds 12 to 18 had it (OpenBSD's: the
    LNA gain taken as 10, BBP66 fixed); without it, Linux's rt2800 way:
@@ -2269,8 +2275,7 @@ static void say_health(void)
 /* our HT Capabilities element (802.11n's, as Linux's rt2800lib gives a
    1T1R RT5390 to mac80211, less greenfield and RX STBC): SM power save
    off, the short GI at 20 MHz, 20 MHz only, A-MSDUs up to 3839 bytes;
-   A-MPDUs up to 64 KB, 4 us apart (said, though block acks are
-   declined); RX MCS 0-7 (one stream; MCS 0-15 for a 2R RT5392), the TX
+   A-MPDUs up to 64 KB, 4 us apart; RX MCS 0-7 (one stream; MCS 0-15 for a 2R RT5392), the TX
    set the same */
 static int ht_cap(uint8_t * e, int * ba)
 {
@@ -2282,11 +2287,11 @@ static int ht_cap(uint8_t * e, int * ba)
      channel set (rt2860_select_chan_group), after this */
   opt_notune = switch_on("rtnotune");
   sc->lna[0] = !opt_notune && sc->lna_eeprom != 0 && sc->lna_eeprom != 0xff ? (uint8_t)sc->lna_eeprom : lna_obsd;
-  say("switches in /home/user at this join:%s%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
-      opt_notune ? " rtnotune" : "",
-      opt_legacy ? " (legacy)" : opt_ba ? " (HT, block acks accepted)" : opt_ht ? " (HT, block acks declined)" : opt_notune ? " (legacy: the default)" : " none (legacy: the default)");
-  *ba = opt_ba;
-  if (opt_legacy || !(opt_ht || opt_ba)) return 0;
+  say("switches in /home/user at this join:%s%s%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
+      opt_notune ? " rtnotune" : "", !(opt_legacy || opt_ht || opt_ba || opt_notune) ? " none" : "",
+      opt_legacy ? " (legacy)" : opt_ht ? " (HT, block acks declined)" : opt_ba ? " (HT, block acks accepted)" : " (HT, block acks accepted: the default)");
+  *ba = !opt_ht;
+  if (opt_legacy) return 0;
   memset(e, 0, 28);
   e[0] = 45;
   e[1] = 26;
