@@ -5327,7 +5327,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
     walker ~forking:(limit > 0) ~copied:skip ~stack0:[ root_style ] ~filter:(new_filter ()) ~marks0:[] ~depth0:0 ~hard0:0 ~active0:[]
       ~table ~pseudos in
   ph "sizes";
-  Nodes.flat_walk ~enter ~leave doc;
+  Selector.with_has_memo (fun () -> Nodes.flat_walk ~enter ~leave doc);
   ph "walk";
   (* the parts left, in the worker domains *)
   let parts = Par.map (fun g ->
@@ -5335,7 +5335,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       let enter, leave, kept, computed, _, tl =
         walker ~forking:false ~copied:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth ~hard0:g.g_hard
           ~active0:g.g_active ~table:t ~pseudos:p in
-      List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes);
+      Selector.with_has_memo (fun () -> List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes));
       (t, p, !kept, !computed, !tl)) (List.rev !groups) in
   List.iter (fun (t, p, k, c, tl) ->
       Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
