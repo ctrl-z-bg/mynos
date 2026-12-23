@@ -4108,10 +4108,34 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                     let target = target_in roots f.targets in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
-                      let rec after (x : Dom.node option) = match x with
-                        | Some x -> target x; Hashtbl.replace recheck x.id x; after x.next
-                        | None -> () in
-                      after e.next
+                      (* (the later siblings the rules reach, any or the
+                         k-th next elements (Selector.sibling_where); with
+                         their subtrees, or alone: then those the rules'
+                         subjects may be rechecked, without a walk below,
+                         made again if a ::before's rule may be theirs) *)
+                      let any = f.where land 64 <> 0 and sub = f.where land 32 <> 0 in
+                      let far = if any then max_int
+                        else (let d = ref 0 in for k = 1 to 8 do if f.where land (1 lsl (7 + k)) <> 0 then d := k done; !d) in
+                      let ts = lazy (Option.map tsplit_for f.targets) in
+                      let self (x : Dom.node) = match Lazy.force ts with
+                        | None -> Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ()
+                        | Some ts ->
+                          if ts.ts_other then (target x; Hashtbl.replace recheck x.id x)
+                          else begin
+                            if ts_hit ts.ts_keys x then Hashtbl.replace recheck x.id x;
+                            if ts_hit ts.ts_remake x then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ())
+                          end in
+                      let rec after (x : Dom.node option) d = match x with
+                        | Some x when d < far ->
+                          (match x.kind with
+                           | Dom.Element _ ->
+                             let d = d + 1 in
+                             if any || f.where land (1 lsl (7 + d)) <> 0 then
+                               (if sub then (target x; Hashtbl.replace recheck x.id x) else self x);
+                             after x.next d
+                           | _ -> after x.next d)
+                        | _ -> () in
+                      after e.next 0
                     end) keys) l) changes;
       Some (ps, roots, checks)
     | None -> None in
