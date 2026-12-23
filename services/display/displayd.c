@@ -4383,8 +4383,8 @@ static int screen_make(int w, int h)
     /* (with a Radeon's DMA engine copying the screen, /home/user/radeondma:
        back in one physical piece, the GART maps it; kept for the next
        sessions, as the process's DMA memory is never freed; else
-       ordinary memory, mback) */
-    static unsigned int * mback, * dback;
+       ordinary memory, back's own, grown or shrunk in place) */
+    static unsigned int * dback;
     static unsigned long dback_bus;
     static size_t dback_bytes;
     size_t need = (size_t)w * h * 4;
@@ -4392,19 +4392,11 @@ static int screen_make(int w, int h)
     int dmaback = stat("/home/user/dmaback", &dst) == 0;   /* (a test: back in DMA memory on any machine) */
     if (((radeon_native() && radeon_dma_wanted()) || dmaback) && (dback_bytes >= need ||
         ((dback = mynos_dmaAlloc((int)((need + 4095) / 4096), &dback_bus)) && (dback_bytes = need)))) {
+      if (back && back != dback) free(back);
       back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
       W = w; H = h;
     } else if (w != W || h != H || !back || back == dback) {
-      /* (on a page's start, as DMA memory is: from malloc, 160 bytes into
-         a page, composing a dragged window took 5 times longer, on the
-         ASUS X501U and under KVM: rows unaligned, and 4 KB aliasing with
-         the windows' buffers, which start on pages; /home/user/backmalloc
-         keeps malloc's, to compare) */
-      struct stat bst;
-      free(mback);
-      if (stat("/home/user/backmalloc", &bst) == 0) b = malloc(need);
-      else { void * a = NULL; b = posix_memalign(&a, 4096, need) == 0 ? a : NULL; }
-      mback = b;
+      b = realloc(back == dback ? NULL : back, need);
       if (!b) { if (radeon_native()) pifb_off(); return -1; }
       back = b; back_bus = 0;
       W = w; H = h;

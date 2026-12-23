@@ -715,10 +715,7 @@ let () =
   if exists "/home/user/displaytimes" then begin
     (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
        only with /home/user/roundbacks) *)
-    if exists "/home/user/roundbacks" then begin
-      again_with "backmalloc";
-      again_with "dmaback"
-    end;
+    if exists "/home/user/roundbacks" then again_with "dmaback";
     if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
   end;
   step "the dark" (fun () -> dark (); describe "after the dark");
