@@ -692,6 +692,7 @@ let () =
   let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
       List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
   if exists "/home/user/displaytimes" then begin
+    again_with "backmalloc";       (* (malloc's back, unaligned: the media session's 17c6be7d aligns it) *)
     again_with "dmaback";
     if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
   end;
