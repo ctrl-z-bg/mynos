@@ -1084,6 +1084,12 @@ ssize_t sendmsg(int fd, const struct msghdr * m, int flags)
   return n;
 }
 
+#ifdef __i386__
+/* musl's recvmmsg calls it, and has it beside its own recvmsg: messages
+   with the time they came at, which here have none */
+void __convert_scm_timestamps(struct msghdr * m, socklen_t had) { (void)m; (void)had; }
+#endif
+
 ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 {
   size_t total = 0, off = 0;

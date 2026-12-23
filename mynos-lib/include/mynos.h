@@ -242,6 +242,10 @@ int mynos_setTime(unsigned int sec, unsigned int nsec);
 #define MYNOS_PAGER_EVICT    5
 #define MYNOS_PAGER_COPY     6
 #define MYNOS_PAGER_SHARE    7
+/* region's how: writable, executable, at a page (all free) */
+#define MYNOS_PAGER_WRITE    1
+#define MYNOS_PAGER_EXEC     2
+#define MYNOS_PAGER_AT(page) ((unsigned long)(page) << 3)
 #define MYNOS_PAGER_SEEN     8
 #define MYNOS_PAGER_REVOKE   9
 #define MYNOS_PAGER_REFS     10
@@ -258,6 +262,9 @@ int mynos_pagerRegister(void);
 /* npages of pid's memory, waiting for us, tokens from token on, writable
    or not: the first page's address, or 0 (no room, or an error) */
 void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int writable);
+/* the same, how: MYNOS_PAGER_WRITE, _EXEC, _AT(page): the page's number, or
+   an error (BUSY: not all free there) */
+long mynos_pagerRegionAt(int pid, unsigned int npages, unsigned int token, unsigned long how);
 /* the next page waited for: 1, or 0 for none */
 int mynos_pagerNext(mynos_pager_fault_t * f);
 /* our page at src (page-aligned) moves to pid at addr; src NULL: none,
@@ -275,12 +282,13 @@ int mynos_pagerCopy(int pid, void * addr, void * dst);
 
 /* pages that stay ours and that others map too (a cache of files' pages):
    ours at src[i] (page numbers) mapped in pid at page + i, for each of n
-   whose entry waits for us; shared: writable by all as their region is,
+   whose entry waits for us with token + i (else another mapping is there
+   by now); shared: writable by all as their region is,
    else copied at a process's first write. How many, or an error */
 #define MYNOS_PAGER_SHARE_MAX 32
 typedef struct {
   int pid;
-  unsigned int page, n, shared;
+  unsigned int page, token, n, shared;
   unsigned int src[MYNOS_PAGER_SHARE_MAX];
 } mynos_pager_share_t;
 int mynos_pagerShare(const mynos_pager_share_t * s);

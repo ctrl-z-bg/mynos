@@ -232,8 +232,9 @@ pagerd stays as it is, in OCaml's bytecode: a trip to it, some 14 us, brings
 - **A file open is not a file kept.** fatfs neither removes nor replaces a
   file that is open. pagerd closes a file with its last mapping and keeps
   its pages; mapped again, the file says by its identity whether they are
-  still its own. While it is mapped, it cannot be replaced: a library in use
-  would hold up a package's upgrade (to settle with the loader, phase 3).
+  still its own. While it was mapped, it could not be replaced: settled with
+  the loader (loader.md, 4), fatfs now keeps a file whose name goes until
+  who has it open closes it.
 - **A private mapping's page first used by a write** is given away at once,
   as before, and may go to the swap; one read first and written later is
   copied by the kernel, and stays in memory.

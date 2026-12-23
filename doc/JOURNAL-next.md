@@ -2839,3 +2839,55 @@ AArch64's too; with the screen before the click in its place, it fails.
 
 **Lesson.** The screens a failed check looked at answer in a minute what
 another run of the suite would only have hidden.
+
+## 2026-12-23 — The first open of every program took 5 to 8 ms, and did not
+
+**Symptom.** A dynamic program's start took 26 to 35 ms, a static one's 5 to
+7. In both, the first file opened cost 5 to 8 ms and the next ones 0.3 ms: a
+wait, it seemed, in every program's start.
+
+**Diagnosis.** A stamp of the processor's clock at each step of the open
+(x86-64). No step stood out: all were slow, those that do next to nothing
+too (a free slot looked for: 0.5 ms). The same program with `KVM=1`: the
+first open 0.11 ms whole, a dynamic start 2 to 4 ms, a static one 1 to 2.
+
+**Cause.** The tests run in QEMU without KVM, which translates the guest's
+code the first time it runs. A program's pages are its own copy, so each
+process is translated again: what was measured was mostly the translator, at
+work on code never run before. The second open found it done.
+
+**Fix.** None: there was nothing to correct. loader.md has both figures.
+
+**Lesson.** Emulation is for whether it works. How long something short
+takes is measured with `KVM=1`, or on a real machine; "the first time is
+slow" above all.
+
+## 2026-12-23 — dlopen found the wrong library
+
+**Symptom.** `dlsym`: "Symbol not found: more", in a library that has it.
+
+**Cause.** musl knows a library already loaded by its `st_dev` and `st_ino`,
+and our `stat` gave 0 for both, for every file: the second library was taken
+for the first.
+
+**Fix.** `stat` and `fstat` give a number made of the service's name and the
+file's there, the same by name and by descriptor (tests/posix checks it).
+
+**Lesson.** A field left at 0 is an answer: "the same file", here.
+
+## 2026-12-23 — pagerd's next pages, in somebody else's place
+
+**Symptom.** With a file mapped over a part of another mapping (what a
+dynamic loader does with a library's segments), a page of the first file
+appeared in the second's.
+
+**Cause.** pagerd hands the page asked for and some that follow, and the
+kernel put them at the following addresses without looking whose they were
+by then.
+
+**Fix.** Each page's entry has a token, its region's and its place in it;
+the kernel maps only where the token is the expected one
+(`mem/pager.c`, `TOKEN_OF`).
+
+**Lesson.** Work done ahead must be checked against what is there when it
+arrives, not when it was asked for.

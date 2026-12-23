@@ -72,9 +72,10 @@ let rec mkdir_p d =
     Sys.mkdir d 0o755
   end
 
-(* fatfs does not remove a file that is open: one another program reads
-   at that moment (the Applications window, its package.json) is tried
-   again, for a second *)
+(* a file another program has open is removed all the same (fatfs, tmpfs:
+   it goes on nameless until the last close, doc/decisions/loader.md). A
+   system before that refuses, and packages are for both: tried again,
+   for a second *)
 let remove_file f =
   let rec go n =
     try Sys.remove f with Sys_error _ when n > 0 -> Mynos.sleep 0.1; go (n - 1) in

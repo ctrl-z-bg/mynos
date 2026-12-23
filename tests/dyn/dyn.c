@@ -1,0 +1,155 @@
+/* A dynamic program's checks (doc/decisions/loader.md): dyn checks; the
+   same file, static, is "plain". With an argument it is a child:
+     quit           ends at once (the start's cost)
+     child ...      says what it was given */
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <mynos.h>
+
+extern char ** environ;
+int program_value = 42;
+static int failed;
+static __thread int mine = 7;
+
+static void check(const char * what, int ok)
+{
+  printf("dyn: %-52s %s\n", what, ok ? "ok" : "FAIL");
+  if (!ok) failed++;
+}
+
+static int child(int argc, char ** argv)
+{
+  char b[16] = "";
+  int ok = argc == 4 && !strcmp(argv[2], "a b") && !strcmp(argv[3], "") && !getenv("MYNOS_EXEC") &&
+    !getenv("LD_PRELOAD") && !getenv("LD_LIBRARY_PATH") && getenv("DYN") && !strcmp(getenv("DYN"), "yes");
+  if (read(0, b, 5) != 5 || strcmp(b, "given")) ok = 0;
+  return ok ? 33 : 34;
+}
+
+static double now(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+/* the middle of 15 starts, in ms */
+static double start_cost(const char * path)
+{
+  double t[15];
+  int i, j, st;
+  for (i = 0; i < 15; i++) {
+    char * argv[] = { (char *)path, "quit", NULL };
+    double from = now();
+    int pid = mynos_spawn(path, argv, NULL);
+    if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 3) return -1;
+    t[i] = now() - from;
+    for (j = i; j > 0 && t[j] < t[j - 1]; j--) { double x = t[j]; t[j] = t[j - 1]; t[j - 1] = x; }
+  }
+  return t[7];
+}
+
+#ifndef PLAIN
+extern int greet_ready;
+extern __thread int greet_count;
+int greet(const char *, char *, int);
+
+static void * thread(void * a)
+{
+  char b[40];
+  (void)a;
+  mine++;
+  greet("t", b, sizeof b);
+  return (void *)(long)(mine == 8 && greet_count == 6);
+}
+
+int main(int argc, char ** argv)
+{
+  char b[64];
+  void * r = NULL, * h;
+  pthread_t t;
+  int fd, st, p[2], pid;
+  if (argc > 1 && !strcmp(argv[1], "quit")) return 3;
+  if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
+
+  check("it runs, by its own name", argc == 1 && strstr(argv[0], "dyn") != NULL);
+  check("a library's constructor ran", greet_ready == 1);
+  check("a call into it, and its view of our data", greet("you", b, sizeof b) == 12 && !strcmp(b, "hello you 42"));
+  check("thread-local data, ours and its", mine == 7 && greet_count == 6);
+  check("a thread, with its own", pthread_create(&t, NULL, thread, NULL) == 0 && pthread_join(t, &r) == 0 && r != NULL && mine == 7);
+  { char * m = malloc(3 << 20); check("malloc", m != NULL); if (m) { memset(m, 1, 3 << 20); free(m); } }
+
+  h = dlopen("libmore.so", RTLD_NOW);
+  if (!h) printf("dyn: %s\n", dlerror());
+  { int (*f)(int) = h ? (int (*)(int))dlsym(h, "more") : NULL; if (f && f(20) != 41) printf("dyn: more(20) is %d\n", f(20)); check("dlopen, dlsym", f && f(20) == 41); }
+  check("dlclose", h && dlclose(h) == 0);
+  check("dlopen of what is not there", dlopen("libnothing.so", RTLD_NOW) == NULL && dlerror() != NULL);
+
+  { /* mmap at an address: a piece of a mapping replaced */
+    int i, ok = 0; char * m;
+    fd = open("/tmp/dyn-map", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    for (i = 0; i < 3; i++) { char page[4096]; memset(page, 'a' + i, sizeof page); if (write(fd, page, sizeof page) != sizeof page) break; }
+    m = mmap(NULL, 3 * 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m != MAP_FAILED && m[4096] == 'b' &&
+        mmap(m + 4096, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 2 * 4096) == m + 4096) {
+      m[4097] = 'z';
+      ok = m[0] == 'a' && m[4096] == 'c' && m[4097] == 'z' && m[8192] == 'c' && m[8193] == 'c';
+    }
+    if (!ok && m != MAP_FAILED) printf("dyn: %d: %c %c %c %c %c\n", errno, m[0], m[4096], m[4097], m[8192], m[8193]);
+    check("mmap of a file over a piece of a mapping", ok);
+    check("munmap", m != MAP_FAILED && munmap(m, 3 * 4096) == 0);
+    close(fd); unlink("/tmp/dyn-map");
+  }
+
+  pid = fork();
+  if (pid == 0) _exit(greet("x", b, sizeof b) == 10 && greet_count == 7 ? 21 : 22);
+  check("fork", pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 21);
+
+  if (pipe(p) == 0) {
+    posix_spawn_file_actions_t fa;
+    char * av[] = { argv[0], "child", "a b", "", NULL };
+    char * ev[] = { "DYN=yes", "LD_PRELOAD=/tmp/evil.so", "LD_LIBRARY_PATH=/tmp", NULL };
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, p[0], 0);
+    st = posix_spawn(&pid, argv[0], &fa, NULL, av, ev);
+    if (write(p[1], "given", 5) != 5) st = -1;
+    check("a dynamic child: arguments, variables, its input", st == 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 33);
+    close(p[0]); close(p[1]);
+  }
+  {
+    /* (where the time goes: the parts of a start, each alone) */
+    double t0 = now(), t1, t2; int i; char * m;
+    for (i = 0; i < 20; i++) close(open("/lib/libc.mynos.2.so", O_RDONLY));
+    t1 = now();
+    fd = open("/lib/libc.mynos.2.so", O_RDONLY);
+    for (i = 0; i < 20; i++) { m = mmap(NULL, 64 * 4096, PROT_READ, MAP_PRIVATE, fd, 0); munmap(m, 64 * 4096); }
+    t2 = now();
+    printf("dyn: open and close %.2f ms, mmap and munmap %.2f ms\n", (t1 - t0) / 20, (t2 - t1) / 20);
+    m = mmap(NULL, 64 * 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    t0 = now(); for (i = 0; i < 64; i++) st += m[i * 4096]; t1 = now();
+    printf("dyn: 64 pages read, one after the other %.2f ms\n", t1 - t0);
+    munmap(m, 64 * 4096);
+    m = mmap(NULL, 64 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    t0 = now(); for (i = 0; i < 64; i += 4) m[i * 4096] = 1; t1 = now();
+    printf("dyn: 16 pages written %.2f ms\n", t1 - t0);
+    munmap(m, 64 * 4096); close(fd);
+    double plain = start_cost("/plain"), dyn = start_cost(argv[0]);
+    printf("dyn: a start, with its end: static %.2f ms, dynamic %.2f ms\n", plain, dyn);
+    check("started 15 times", plain > 0 && dyn > 0);
+  }
+  printf(failed ? "dyn: %d checks FAILED\n" : "dyn: all checks passed\n", failed);
+  return failed != 0;
+}
+#else
+int main(int argc, char ** argv) { (void)start_cost; (void)check; return argc > 1 && !strcmp(argv[1], "quit") ? 3 : child(argc, argv); }
+#endif

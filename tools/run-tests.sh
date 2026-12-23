@@ -41,6 +41,7 @@ case ${ARCH:-i386} in
 esac
 
 ocamlrun=$(tools/ocamlrun-path.sh)
+tomorrow=$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d')
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
 # Sound Blaster, VGA's text screen), or AArch64's virt (virtio only, one
 # UART, vblkd): the checks of what the other has not are left out
@@ -325,6 +326,26 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     cat "$tmp/logpx" >> "$part"
     fsck.fat -n tests/posix/run-disk.img >/dev/null 2>&1 && echo "posix: fsck ok" >> "$part"
     rm -f tests/posix/run-disk.img
+fi
+}
+
+sec_dyn() {
+# dynamic programs (doc/decisions/loader.md, mynos-otuj.4): init.byte from
+# the RAM disk starts mountd, tmpfs and pagerd, then tests/dyn/dyn
+if [ -f tests/dyn/ramdisk.dsk ]; then
+    : > "$tmp/logdyn"
+    MEM=128 timeout $((60 * slow)) tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/dyn/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logdyn" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aq '^dyn: ended with' "$tmp/logdyn" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logdyn" >> "$part"
 fi
 }
 
@@ -3118,7 +3139,7 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci ;;
             d) timed sec_gui ;;
@@ -3202,6 +3223,9 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
     expect "posix: fsck ok"
+fi
+if [ -f tests/dyn/ramdisk.dsk ]; then
+    expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
 fi
 if [ -f tests/mounts/ramdisk.dsk ]; then
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
@@ -3328,7 +3352,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "wifi-2"                                    # ... its status
     expect "timed: the clock set by 10.0.2.2:47196: it was 8640"   # the network's time...
     expect "by 10.0.2.2:47196, "                       # date status
-    expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "    # ... a day ahead
+    # ... a day ahead (of when the suite began, if midnight came meanwhile)
+    if grep -aqF -- "$tomorrow " "$log"; then echo "ok    $tomorrow"
+    else expect "$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d') "; fi
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing

@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/auxv.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -142,6 +143,15 @@ int utime(const char * path, const struct utimbuf * t) { (void)t; return there(p
 
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
+  /* the program's own file, if ld-mynos started it (it says which: AT_EXECFN) */
+  if (!strcmp(path, "/proc/self/exe")) {
+    const char * exe = (const char *)getauxval(AT_EXECFN);
+    size_t len = exe && exe[0] == '/' ? strlen(exe) : 0;
+    if (len == 0) { errno = ENOENT; return -1; }
+    if (len > n) len = n;
+    memcpy(buf, exe, len);
+    return len;
+  }
   (void)buf; (void)n;
   if (there(path) < 0) return -1;
   errno = EINVAL;                         /* (not a link: realpath goes on) */

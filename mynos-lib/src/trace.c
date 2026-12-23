@@ -93,6 +93,10 @@ void * mynos_pagerRegion(int pid, unsigned int npages, unsigned int token, int w
   return page <= 0 ? (void *)0 : (void *)((unsigned long)page << 12);
 }
 
+long mynos_pagerRegionAt(int pid, unsigned int npages, unsigned int token, unsigned long how) {
+  return __mynos_syscall(37, MYNOS_PAGER_REGION, pid, (long)npages, (long)token, (long)how);
+}
+
 /* (the kernel tells the page's number, 32 bits as the rest: its address
    may be above 4 GB, mynos-ydxe) */
 int mynos_pagerNext(mynos_pager_fault_t * f) {

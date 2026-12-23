@@ -46,6 +46,8 @@
 #   tests/smp/smp                    threads on several processors at once
 #   tests/stdio/stdio                C stdio over libmynos
 #   tests/posix/posix                POSIX in libmynos (dup2, pipes...)
+#   loader/ld-mynos, out/libc.mynos.2.so  the dynamic loader, the shared libc
+#   tests/dyn/ramdisk.dsk            dynamic programs, dlopen, their start's cost
 #   tests/vlayer/vlayer              a video layer's path (display/1, mynos-lm9z.11)
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/camera/testcam             a test camera (camera/1), a package's service
@@ -84,6 +86,7 @@ exec "$root/tools/in-container.sh" dev sh -euc '
 mkdir -p mynos-lib/lib
 make -C mynos-core/kernel
 make -C mynos-lib
+make -C loader
 make -C services
 make -C mynos-runtime
 make -C third_party/num
@@ -210,6 +213,7 @@ make -C gui
 make -C graphics
 make -C tests/net
 make -C tests/posix
+make -C tests/dyn
 make -C shell
 # (Ariadne on every processor: its 32-bit colours and words in the
 # representation of the word size of the compiler, ariadne/argb.mli;

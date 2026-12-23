@@ -600,6 +600,12 @@ static void others(void)
   close(file(F("a")));
   check("truncate; statvfs", truncate(F("a"), 1000) == 0 && stat(F("a"), &st) == 0 && st.st_size == 1000
         && statvfs(F("a"), &v) == 0 && v.f_blocks > 0 && v.f_bfree > 0 && v.f_bfree <= v.f_blocks);
+  close(file(F("c")));
+  { struct stat s1, s2, s3, d;
+    check("a file's number: its own, one by name and open", stat(F("a"), &s1) == 0 && stat(F("c"), &s2) == 0
+          && (a = open(F("a"), O_RDONLY)) >= 0 && fstat(a, &s3) == 0 && close(a) == 0 && stat(dir, &d) == 0
+          && s1.st_ino && s1.st_ino != s2.st_ino && s1.st_ino == s3.st_ino && s1.st_dev == s3.st_dev
+          && s1.st_dev == d.st_dev && d.st_ino && d.st_ino != s1.st_ino); }
   check("realpath", chdir(dir) == 0 && realpath("./px-a", b) && !strcmp(b, F("a"))
         && realpath("px-none", b) == NULL && errno == ENOENT);
   check("openat, fstatat, unlinkat here", (a = openat(AT_FDCWD, "px-c", O_RDWR | O_CREAT, 0644)) >= 0
@@ -993,6 +999,66 @@ static void contexts(void)
   }
 }
 
+/* a file whose name goes while it is open: who has it goes on with it, the
+   name is free, and its room comes back at the last close. The last child
+   holds one open while the machine is turned off: the disk's check, after
+   (tools/run-tests.sh), must find nothing lost */
+static int has(int fd, char first, int size)
+{
+  char c = 0;
+  struct stat st;
+  return pread(fd, &c, 1, 0) == 1 && c == first && fstat(fd, &st) == 0 && st.st_size == size;
+}
+static int filled(const char * path, char with, int pages)
+{
+  static char block[4096];
+  int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600), i, ok = fd >= 0;
+  memset(block, with, sizeof block);
+  for (i = 0; ok && i < pages; i++) ok = write(fd, block, sizeof block) == sizeof block;
+  return ok ? fd : -1;
+}
+static int tmpfs(void) { return !strcmp(dir, "/tmp"); }
+static void nameless(void)
+{
+  struct statvfs v0, v1, v2;
+  struct stat st, s2;
+  int a, b, c = -1, pid, status;
+  char block[4096];
+  close(filled(F("n1"), 'x', 1)); remove(F("n1"));     /* (the folder's own room taken) */
+  statvfs(dir, &v0);
+  a = filled(F("n1"), 'o', 32);
+  check("a file removed while open: gone by name", a >= 0 && unlink(F("n1")) == 0
+        && stat(F("n1"), &st) == -1 && errno == ENOENT);
+  check("  and there for who has it", has(a, 'o', 32 * 4096));
+  b = filled(F("n1"), 'n', 32);
+  check("  another of its name is another", b >= 0 && has(b, 'n', 32 * 4096) && has(a, 'o', 32 * 4096)
+        && fstat(a, &st) == 0 && fstat(b, &s2) == 0);
+  memset(block, 'O', sizeof block);
+  check("  written, longer, without a name", pwrite(a, block, 4096, 40 * 4096) == 4096
+        && has(a, 'o', 41 * 4096) && pread(a, block, 1, 36 * 4096) == 1 && block[0] == 0
+        && has(b, 'n', 32 * 4096));
+  check("  truncated", ftruncate(a, 5000) == 0 && has(a, 'o', 5000));
+  close(filled(F("n2"), 'r', 8));
+  check("rename onto an open file", rename(F("n2"), F("n1")) == 0 && has(b, 'n', 32 * 4096)
+        && (c = open(F("n1"), O_RDONLY)) >= 0 && has(c, 'r', 8 * 4096));
+  check("rename of an open file", rename(F("n1"), F("n3")) == 0 && has(c, 'r', 8 * 4096)
+        && stat(F("n3"), &st) == 0 && st.st_size == 8 * 4096);
+  close(c);
+  if ((pid = fork()) == 0) _exit(has(b, 'n', 32 * 4096) ? 5 : 6);
+  check("  a child has it too", waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 5
+        && has(b, 'n', 32 * 4096));
+  close(a); close(b); unlink(F("n3"));
+  statvfs(dir, &v2);
+  /* (a disk's: /tmp's is the whole system's free memory, never still) */
+  check("  closed, their room is back", tmpfs() || v2.f_bfree == v0.f_bfree);
+  a = filled(F("n4"), 'k', 32);
+  unlink(F("n4"));
+  statvfs(dir, &v1);
+  if ((pid = fork()) == 0) { sleep(30); _exit(has(a, 'k', 32 * 4096) ? 0 : 1); }
+  close(a);
+  check("  held by a child when the machine stops", pid > 0 && (tmpfs() || v1.f_bfree < v0.f_bfree));
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -1009,6 +1075,7 @@ int main(int argc, char ** argv)
   others();
   signals();
   shared();
+  nameless();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

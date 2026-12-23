@@ -449,7 +449,10 @@ code 0, and there is no `/home/user`.
   set to "unknown" at start, since fatfs does not keep them.
 - *A sector cache* of 4,096 sectors (2 MB), oldest out first,
   write-through; missing sectors are read in runs of up to 64.
-- *Open files are protected*: removing or renaming one answers `denied`.
+- *A file that is open can be removed*, or another put in its place: its
+  name goes at once, and who has it open goes on with it, as on Unix. Its
+  clusters are free on the disk from then on, and taken in memory until the
+  last who has it closes it: a machine that stops meanwhile loses nothing.
   `rename` moves between directories, and rewrites a moved directory's
   `..`. Descriptors start at 3 and only grow.
 

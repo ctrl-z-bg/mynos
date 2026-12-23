@@ -73,6 +73,10 @@ type _ request =
           for the two (C's MAP_SHARED | MAP_ANONYMOUS) *)
   | Forked : unit request
       (** the caller is a fork's child: its parent's mappings are its too *)
+  | Map_at : (string * int * int) * (mode * bool * int) -> int request
+      (** (path, offset, length), (mode, executable, page): as [Map], but as
+          long as asked whatever the file has, from this page of the caller's
+          memory on, which must be free (0: anywhere): C's mmap *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

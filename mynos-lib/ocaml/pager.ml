@@ -20,6 +20,7 @@ type _ request =
   | Budget : int -> unit request
   | Shared_memory : int -> int request
   | Forked : unit request
+  | Map_at : (string * int * int) * (mode * bool * int) -> int request
 
 let mode_wire =
   Wire.conv (function Read_only -> 0 | Shared -> 1 | Private -> 2)
@@ -36,6 +37,9 @@ let stats_wire =
             (triple (field "resident" int) (field "budget" int) (field "swapped_out" int))
             (pair (field "swapped_in" int) (field "written" int)))
 
+let map_at_args =
+  Wire.(pair (triple (field "path" string) (field "offset" int) (field "length" int))
+          (triple (field "mode" mode_wire) (field "exec" bool) (field "page" int)))
 let map_reply = Wire.(pair (field "page" int) (field "length" int))
 
 module Protocol = struct
@@ -68,7 +72,12 @@ module Protocol = struct
          the first page's number." Wire.(field "pages" int) Wire.int;
       request 7 "forked"
         "The caller is a fork's child: its parent's mappings are its too."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request 8 "map_at"
+        "As map, but length bytes whatever the file has (a page past its end ends the \
+         program that touches it), executable or not, from this page of the caller's \
+         memory on, which must be free (0: anywhere): the first page's number."
+        map_at_args Wire.(field "page" int) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -83,6 +92,7 @@ module Protocol = struct
     | Budget n -> Wire.write w Wire.int 5; Wire.write w Wire.int n
     | Shared_memory n -> Wire.write w Wire.int 6; Wire.write w Wire.int n
     | Forked -> Wire.write w Wire.int 7
+    | Map_at (f, h) -> Wire.write w Wire.int 8; Wire.write w map_at_args (f, h)
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let p = Wire.read r Wire.string in let o = Wire.read r Wire.int in
@@ -94,6 +104,7 @@ module Protocol = struct
     | 5 -> Request (Budget (Wire.read r Wire.int))
     | 6 -> Request (Shared_memory (Wire.read r Wire.int))
     | 7 -> Request Forked
+    | 8 -> let f, h = Wire.read r map_at_args in Request (Map_at (f, h))
     | n -> raise (Wire.Error (Printf.sprintf "pager: unknown request %d" n))
   let reply : type a. a request -> a Wire.t = function
     | Map _ -> map_reply
@@ -104,6 +115,7 @@ module Protocol = struct
     | Budget _ -> Wire.unit
     | Shared_memory _ -> Wire.int
     | Forked -> Wire.unit
+    | Map_at _ -> Wire.(field "page" int)
 end
 
 module I = Ipc.Make (Protocol)

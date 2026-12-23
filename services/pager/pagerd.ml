@@ -195,13 +195,14 @@ let forget_dead () =
   List.iter (fun r ->
       List.iter (fun pid -> if not (List.mem pid alive) then leave_region r pid) r.owners) !regions
 
-let new_region (caller : Ipc.caller) pages kind =
+let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
   forget_dead ();
   match take pages with
   | None -> failwith "too many pages mapped"
   | Some token ->
     let r = { owners = [ caller.pid ]; page = 0; token; pages; kind } in
-    match Pager.region ~pid:caller.pid ~pages ~token ~writable:(writable r) with
+    let how = (if writable r then 1 else 0) lor (if exec then 2 else 0) in
+    match Cache.region caller.pid pages token how at with
     | page -> regions := { r with page } :: !regions; page
     | exception e -> give_back token pages; raise e
 
@@ -217,6 +218,17 @@ let map caller path offset length mode =
       if length <= 0 then (Cache.leave o; failwith "nothing to map there");
       match new_region caller ((length + 4095) / 4096) (Kept { o; first = offset / 4096; mode }) with
       | page -> (page, length)
+      | exception e -> Cache.leave o; raise e)
+
+let map_at caller (path, offset, length) (mode, exec, at) =
+  if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
+  if length <= 0 || at < 0 then failwith "nothing to map there";
+  Mutex.protect lock (fun () ->
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+        with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      match new_region ~exec ~at caller ((length + 4095) / 4096)
+              (Kept { o; first = offset / 4096; mode }) with
+      | page -> page
       | exception e -> Cache.leave o; raise e)
 
 let shared_memory caller pages =
@@ -277,7 +289,7 @@ let lend (f : Pager.fault) r (o : Cache.obj) place mode =
       | Some p -> run (i + 1) (p :: acc)
       | None -> List.rev acc in
   let ps = run 0 [] in
-  match Cache.share f.pid f.page (Array.of_list (List.map (fun p -> p.Cache.src) ps)) (mode = Pager.Shared) with
+  match Cache.share f.pid f.page f.token (Array.of_list (List.map (fun p -> p.Cache.src) ps)) (mode = Pager.Shared) with
   | n ->
     given := !given + n;
     List.iteri (fun i (p : Cache.page) ->
@@ -305,8 +317,7 @@ let serve_pages sem =
                if mode = Pager.Private && f.write then begin
                  (* its first use a write: a page of its own at once *)
                  if not (Hashtbl.mem o.Cache.pages place) then Cache.load o place;
-                 let v = Cache.bytes_at (Hashtbl.find o.Cache.pages place).Cache.src 1 in
-                 give f (String.init 4096 (fun i -> Char.unsafe_chr (Bigarray.Array1.unsafe_get v i)))
+                 give f (Cache.copy (Hashtbl.find o.Cache.pages place).Cache.src)
                end else lend f r o place mode
              with _ -> refuse f))
   done
@@ -323,6 +334,7 @@ let () =
             Mutex.protect lock (fun () -> new_region caller pages Own)
           | Pager.Shared_memory pages -> shared_memory caller pages
           | Pager.Forked -> forked caller
+          | Pager.Map_at (f, how) -> map_at caller f how
           | Pager.Sync page -> Mutex.protect lock (fun () -> sync_region (find_region caller page))
           | Pager.Unmap page -> unmap caller page
           | Pager.Budget n -> Mutex.protect lock (fun () -> budget := max 4 n; make_room ())

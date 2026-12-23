@@ -821,6 +821,16 @@ CAMLprim value caml_mynos_cache_alloc(value npages)
   return Val_long((unsigned long)p >> 12);
 }
 
+/* a region of pid's memory waiting for us, at a page of its (0: anywhere):
+   its first page */
+CAMLprim value caml_mynos_cache_region(value pid, value npages, value token, value how, value at)
+{
+  long r = mynos_pagerRegionAt(Int_val(pid), Long_val(npages), Long_val(token),
+                               Long_val(how) | MYNOS_PAGER_AT(Long_val(at)));
+  if (r < 0) mynos_error("cache_region", r);
+  return Val_long(r);
+}
+
 /* our page at src, its frame given up (others may go on with it): another,
    of zeros */
 CAMLprim value caml_mynos_cache_fresh(value src)
@@ -831,13 +841,14 @@ CAMLprim value caml_mynos_cache_fresh(value src)
 }
 
 /* ours at srcs mapped in pid from page on: how many */
-CAMLprim value caml_mynos_cache_share(value pid, value page, value srcs, value shared)
+CAMLprim value caml_mynos_cache_share(value pid, value page, value token, value srcs, value shared)
 {
   mynos_pager_share_t s;
   unsigned int i;
   int r;
   s.pid = Int_val(pid);
   s.page = Long_val(page);
+  s.token = Long_val(token);
   s.shared = Bool_val(shared);
   s.n = Wosize_val(srcs) < MYNOS_PAGER_SHARE_MAX ? Wosize_val(srcs) : MYNOS_PAGER_SHARE_MAX;
   for (i = 0; i < s.n; i++) s.src[i] = Long_val(Field(srcs, i));
@@ -846,6 +857,12 @@ CAMLprim value caml_mynos_cache_share(value pid, value page, value srcs, value s
 }
 
 #define AT(p) ((void *)((unsigned long)Long_val(p) << 12))
+
+/* a page of ours, copied */
+CAMLprim value caml_mynos_cache_copy(value src)
+{
+  return caml_alloc_initialized_string(4096, AT(src));
+}
 
 CAMLprim value caml_mynos_cache_seen(value pid, value page, value src)
 {

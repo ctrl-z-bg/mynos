@@ -4,7 +4,8 @@
   a process is: open, not decided here)
 - **Date:** 2026-12-22
 - **Status:** accepted by the owner on 2026-12-22 (the loader outside the
-  kernel, 1 to 3; a file in use replaced in fatfs, 4a); nothing written yet
+  kernel, 1 to 3; a file in use replaced in fatfs, 4a); written on branch `posix`
+  ("As implemented", at the end), no program of the system uses it yet
 
 ## The question
 
@@ -61,8 +62,10 @@ Three ways:
 
 - **a. fatfs lets go of the name and keeps the file** until who has it open
   closes it, as tmpfs does, and as Unix. Programs running go on with the old
-  library, new ones get the new. If the machine stops meanwhile, clusters
-  are lost until `fsck`. *(chosen)*
+  library, new ones get the new. *(chosen)* As written, nothing is lost if
+  the machine stops meanwhile, which with a library always in use would
+  have been at every upgrade: the clusters are marked free on the disk as
+  soon as the name goes, and only in fatfs's memory are still the file's.
 - b. pagerd reads a library whole when it is first mapped, and closes it: no
   change to fatfs, more memory, and only for libraries.
 - c. Each version of a library has its own name: the upgrade never replaces,
@@ -140,3 +143,37 @@ have not touched. init starts pagerd again, but its regions are gone. So
    architectures; what a start costs beside a static one's.
 2. The shared libc in the build (posix.md, 5, tried on x86-64 already).
 3. `dlopen`, tests, one package moved as a trial.
+
+## As implemented
+
+- `loader/ld-mynos.c`: maps the program and `libc.mynos.2.so`, builds the
+  stack again with the auxiliary vector musl wants (`AT_UID` and its kin
+  too: without them it takes the program for a set-uid one and ignores
+  `$ORIGIN`), takes `MYNOS_EXEC`, `LD_PRELOAD` and `LD_LIBRARY_PATH` out of
+  the environment, and jumps.
+- `loader/build-libc.sh`: the shared libc is musl's own objects, but those
+  that define what libmynos defines (some 150 of 1350), with libmynos
+  built position-independent. musl's sources are `third_party/musl`; one
+  line of them is changed (`dynlink.c` calls `mprotect`, not the system
+  call).
+- `mynos-dynamic.mk`: the flags for a dynamic program and for a library.
+- Both files are in the RAM disk's `/lib` (0.9 MB).
+- pager/1's request 8, `map_at`: a mapping at an address, writable,
+  executable or neither.
+- `stat` gives each file a number (`st_dev`, `st_ino`), made of the
+  service's name and the file's there: musl knows by it a library it has
+  already loaded, and with 0 for all it took the second one for the first.
+- `tests/dyn` (lane a, `sec_dyn`): a program with a library of its own,
+  `dlopen`, `dlsym`, constructors, thread-local data, what a start costs.
+
+**What a start costs**, spawn to end, the same program static and dynamic:
+
+| | static | dynamic |
+|---|---|---|
+| x86-64, i386, the PC's processor (KVM) | 1 to 2 ms | 2 to 4 ms |
+| the three architectures, emulated | 5 to 12 ms | 26 to 68 ms |
+
+(KVM's in whole milliseconds, on a machine that was doing something else
+too.) Not measured on a Raspberry Pi. The emulated figures are QEMU's more
+than MyNOS's: it translates code the first time it runs, page by page, and
+each process has its own copy (JOURNAL-next, 2026-12-23).

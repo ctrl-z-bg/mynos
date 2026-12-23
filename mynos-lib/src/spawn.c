@@ -17,6 +17,7 @@
  * exit status with the usual waitpid.
  */
 
+#include <elf.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -190,19 +191,73 @@ int mynos_processInfo(int pid)
 const char * mynos_cwd(void);   /* fileio.c */
 extern char ** environ;
 
+/* a dynamic program (its ELF names an interpreter) is started by ld-mynos,
+   a static one, whose image the kernel gets in its place; which file to load
+   is in this variable, which ld-mynos takes away. The arguments, and so the
+   name the kernel gives the process, stay the program's
+   (doc/decisions/loader.md) */
+#define EXEC "MYNOS_EXEC="
+#define LOADER "/lib/ld-mynos"
+
+#if __SIZEOF_POINTER__ == 8
+typedef Elf64_Ehdr Ehdr;
+typedef Elf64_Phdr Phdr;
+#else
+typedef Elf32_Ehdr Ehdr;
+typedef Elf32_Phdr Phdr;
+#endif
+
+/* n bytes from the file's beginning: does it name an interpreter? */
+static int is_dynamic(const char * head, size_t n)
+{
+  const Ehdr * h = (const Ehdr *)head;
+  const Phdr * p;
+  int i;
+  if (n < sizeof *h || memcmp(head, ELFMAG, SELFMAG) || h->e_phentsize != sizeof *p ||
+      h->e_phoff > n || h->e_phnum * sizeof *p > n - h->e_phoff) return 0;
+  p = (const Phdr *)(head + h->e_phoff);
+  for (i = 0; i < h->e_phnum; i++) if (p[i].p_type == PT_INTERP) return 1;
+  return 0;
+}
+
+/* a whole file in memory (malloc), its length in *len; NULL: *error */
+static char * read_file(int fd, unsigned int * len, int * error)
+{
+  struct stat st;
+  char * image;
+  unsigned int done = 0;
+  if (fstat(fd, &st) < 0 || st.st_size <= 0 || (image = malloc(st.st_size)) == NULL) {
+    *error = MYNOS_ERR_FULL;
+    return NULL;
+  }
+  while (done < (unsigned int)st.st_size) {
+    int n = read(fd, image + done, st.st_size - done);
+    if (n <= 0) break;
+    done += n;
+  }
+  if (done != (unsigned int)st.st_size) {
+    free(image);
+    *error = MYNOS_ERR_INVALID;
+    return NULL;
+  }
+  *len = done;
+  return image;
+}
+
 /* the environment of a child: the caller's, with PWD set to our current
    directory (the child starts there) */
-static char ** child_env(char ** envp, char * pwd_var, const char * cwd)
+static char ** child_env(char ** envp, char * pwd_var, const char * cwd, char * exec_var)
 {
   int n = 0, i, k = 0;
   char ** env;
   for (i = 0; envp && envp[i]; i++) n++;
-  if ((env = malloc((n + 2) * sizeof(char *))) == NULL) return NULL;
+  if ((env = malloc((n + 3) * sizeof(char *))) == NULL) return NULL;
   for (i = 0; envp && envp[i]; i++)
-    if (strncmp(envp[i], "PWD=", 4)) env[k++] = envp[i];
+    if (strncmp(envp[i], "PWD=", 4) && strncmp(envp[i], EXEC, strlen(EXEC))) env[k++] = envp[i];
   strcpy(pwd_var, "PWD=");
   strncat(pwd_var, cwd ? cwd : mynos_cwd(), 250);
   env[k++] = pwd_var;
+  if (exec_var) env[k++] = exec_var;
   env[k] = NULL;
   return env;
 }
@@ -230,12 +285,13 @@ int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char *
 static int spawn_file(const char * path, char ** argv, char ** envp,
 		      int privileges, const char * cwd)
 {
-  struct stat st;
+  union { Ehdr align; char bytes[1024]; } head;
   char * image;
   char ** env;
-  char pwd_var[256];
-  int fd, pid;
-  unsigned int done = 0;
+  char pwd_var[256], sys[256];
+  char * exec_var = NULL;
+  int fd, pid, n, error = MYNOS_ERR_INVALID;
+  unsigned int len = 0;
 
   /* a bare name is a system program: the RAM disk's /sbin, /bin (Unix's
      folders, mynos-ewyy.9), its root (a test's RAM disk), else a file of
@@ -245,33 +301,37 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
     static const char * const dirs[] = { "/sbin/", "/bin/", "/" };
     unsigned int d;
     for (d = 0; fd < 0 && d < sizeof dirs / sizeof dirs[0]; d++) {
-      char sys[256];
       strcpy(sys, dirs[d]);
       strncat(sys, path, sizeof(sys) - strlen(sys) - 1);
-      fd = open(sys, O_RDONLY);
+      if ((fd = open(sys, O_RDONLY)) >= 0) path = sys;
     }
   }
   if (fd < 0 && (fd = open(path, O_RDONLY)) < 0) return MYNOS_ERR_INVALID;
-  if (fstat(fd, &st) < 0 || st.st_size <= 0 ||
-      (image = malloc(st.st_size)) == NULL) {
+  n = read(fd, head.bytes, sizeof head.bytes);
+  if (n > 0 && is_dynamic(head.bytes, n)) {
+    const char * from = path[0] == '/' ? "" : mynos_cwd();
     close(fd);
-    return MYNOS_ERR_FULL;
-  }
-  while (done < (unsigned int)st.st_size) {
-    int n = read(fd, image + done, st.st_size - done);
-    if (n <= 0) break;
-    done += n;
-  }
-  close(fd);
-  if (done != (unsigned int)st.st_size) {
-    free(image);
+    if ((exec_var = malloc(strlen(EXEC) + strlen(from) + 1 + strlen(path) + 1)) == NULL)
+      return MYNOS_ERR_FULL;
+    strcpy(exec_var, EXEC);
+    strcat(exec_var, from);
+    if (*from) strcat(exec_var, "/");
+    strcat(exec_var, path);
+    if ((fd = open(LOADER, O_RDONLY)) < 0) { free(exec_var); return MYNOS_ERR_INVALID; }
+  } else if (n < 0 || lseek(fd, 0, SEEK_SET) < 0) {
+    close(fd);
     return MYNOS_ERR_INVALID;
   }
+  image = read_file(fd, &len, &error);
+  close(fd);
+  if (!image) { free(exec_var); return error; }
   if (!envp) envp = environ;      /* by default, our own environment */
-  env = child_env(envp, pwd_var, cwd);
-  pid = __mynos_syscall(30, (long)image, (long)done, (long)argv,
-                        (long)(env ? env : envp), privileges);
+  env = child_env(envp, pwd_var, cwd, exec_var);
+  /* (without memory for it: a static program goes with the caller's) */
+  pid = !env && exec_var ? MYNOS_ERR_FULL :
+    __mynos_syscall(30, (long)image, (long)len, (long)argv, (long)(env ? env : envp), privileges);
   free(env);
+  free(exec_var);
   free(image);
   return pid;
 }

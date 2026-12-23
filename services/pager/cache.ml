@@ -4,8 +4,10 @@
    want it. *)
 
 external alloc : int -> int = "caml_mynos_cache_alloc"
+external region : int -> int -> int -> int -> int -> int = "caml_mynos_cache_region"
 external fresh : int -> unit = "caml_mynos_cache_fresh"
-external share : int -> int -> int array -> bool -> int = "caml_mynos_cache_share"
+external share : int -> int -> int -> int array -> bool -> int = "caml_mynos_cache_share"
+external copy : int -> string = "caml_mynos_cache_copy"
 external seen : int -> int -> int -> int = "caml_mynos_cache_seen"
 external revoke : int -> int -> int -> int -> int = "caml_mynos_cache_revoke"
 external refs : int -> int = "caml_mynos_cache_refs"

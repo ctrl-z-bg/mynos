@@ -5163,3 +5163,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   session); x86-64 passes whole but for one check of the graphical session,
   the test's own (one pixel, JOURNAL-next), corrected and passed on that
   run's screens; i386's lanes b and h pass.
+- **2026-12-23** — Branch `posix`, phase 3 (mynos-otuj.4,
+  `doc/decisions/loader.md`, "As implemented"): dynamic programs, shared
+  libraries and `dlopen`, by `/lib/ld-mynos` and `/lib/libc.mynos.2.so`,
+  the kernel unaware of them; pager/1's request 8 (`map_at`). fatfs removes
+  and replaces a file that is open. `stat` gives a file's number.
+  `tests/dyn` and `tests/posix` pass on the three architectures. A start: 2
+  to 4 ms, a static program's 1 to 2 (KVM). No program of the system or
+  package is dynamic yet. The whole suites: x86-64 461 checks passed and 3
+  failed, i386 461 and 3 (Ariadne's rotations, mynos-iury, counted twice,
+  and rfbtest), AArch64 475 and 18, on a loaded machine; run again on a
+  quiet one, the lanes with the others pass (keys typed ahead and lost,
+  mynos-8nx6, were most of them). One was the test's own, corrected: it
+  asked for the day after the one on which the suite ended, not began.

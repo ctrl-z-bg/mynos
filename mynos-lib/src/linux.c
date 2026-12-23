@@ -227,7 +227,13 @@ int __mprotect(void * addr, size_t len, int prot)
   if (r < 0) { errno = region_errno(r); return -1; }
   return 0;
 }
-int mprotect(void * addr, size_t len, int prot) { return __mprotect(addr, len, prot); }
+/* (a file's mapping: fileio.c's to know) */
+extern void __mynos_mapping_changed(const void *, size_t) __attribute__((weak));
+int mprotect(void * addr, size_t len, int prot)
+{
+  if ((prot & PROT_WRITE) && __mynos_mapping_changed) __mynos_mapping_changed(addr, len);
+  return __mprotect(addr, len, prot);
+}
 
 /* madvise: DONTNEED and FREE drop the pages' contents (zeros at the next
    touch, their frames freed now), DONTFORK and DOFORK say whether a child
@@ -385,6 +391,7 @@ typedef Elf32_Phdr Phdr;
 typedef Elf64_Phdr Phdr;
 #endif
 
+#ifndef MYNOS_SHARED                    /* (in the shared libc, musl's loader's) */
 static struct mynos_tls_module main_tls;
 static unsigned char tls_buffer[2048] __attribute__((aligned(64)));
 
@@ -432,3 +439,4 @@ void __init_tls(size_t * aux)
   /* (the thread pointer: always fatal if not set) */
   if (__init_tp(__copy_tls(mem)) < 0) __builtin_trap();
 }
+#endif

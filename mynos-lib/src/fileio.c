@@ -62,6 +62,7 @@
 #include <mynos_fs.h>
 #include <mynos_mount.h>
 #include <mynos_wire.h>
+#include <stdint.h>
 #include "fdhooks.h"
 
 #define FD_BASE 20
@@ -220,6 +221,7 @@ static struct svc svcout_cache = { -2, 0 };
 __attribute__((constructor)) static void take_svcout(void)
 {
   const char * v = getenv("MYNOS_SVCOUT");
+  if (getenv("MYNOS_EXEC")) return;     /* (ld-mynos: the program's to take) */
   if (v && v[0] && strlen(v) < sizeof svcout) strcpy(svcout, v);
   if (v) unsetenv("MYNOS_SVCOUT");
 }
@@ -852,12 +854,14 @@ static struct {
   int dev;                      /* one of /dev's, answered here: DEV_... */
   int nonblock;                 /* a pipe's O_NONBLOCK */
   int temporary;                /* memfd_create's: its name goes at its close */
+  int serial;                   /* mapped (mmap): which open file this is */
   int given;                    /* before a fork: the child's descriptor (below) */
   int shared;                   /* since a fork: the position is the service's,
                                    one for both; nothing kept here */
   int apart;                    /* shared: another descriptor, its position
                                    its own (pread, the size), or -1 */
   long long pos, spos, coff;
+  unsigned long long dev_no, ino;   /* stat's (file_number) */
   int clen;
   char * cache;
 } files[FD_MAX];
@@ -1516,6 +1520,22 @@ static int sync_pos(int slot);
 
 static int open_file(const char * path, int flags, int mode, int f);
 
+/* a file's number (stat's st_ino), which the services do not have: made of
+   its service's name and its own there, so one for each path, and the same
+   for all; st_dev of its service's. (Programs tell by them two files from
+   one with two names: musl's loader its libraries, cp and mv theirs) */
+static unsigned long long mixed(unsigned long long h, const char * a)
+{
+  for (; *a; a++) h = (h ^ (unsigned char)*a) * 0x100000001B3ULL;     /* FNV-1a */
+  return h;
+}
+static void file_number(struct stat * st, int s, const char * name)
+{
+  unsigned long long h = mixed(0xCBF29CE484222325ULL, fservices[s].name);
+  st->st_dev = (h & 0xFFFFFF) | 1;
+  st->st_ino = (mixed(h * 31, name) >> 1) | 1;
+}
+
 /* ---- /dev: null, zero, full, random and urandom answered here; tty,
    stdin, stdout, stderr and fd/N another number for what is open. No
    directory shows them ---- */
@@ -1550,6 +1570,7 @@ static int open_device(int dev, int n, const char * path, int flags)
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
   files[slot].given = files[slot].apart = -1;
   files[slot].path = strdup(path);
+  files[slot].serial = 0;
   files[slot].used = 1;
   return FD_BASE + slot;
 }
@@ -1663,6 +1684,12 @@ static int open_file(const char * path, int flags, int mode, int f)
   if (files[slot].pipe) exit_hook = close_pipes;
   files[slot].nonblock = (flags & O_NONBLOCK) != 0;
   files[slot].given = files[slot].apart = -1;
+  {
+    struct stat st;
+    file_number(&st, s, name);
+    files[slot].dev_no = st.st_dev;
+    files[slot].ino = st.st_ino;
+  }
   files[slot].shared = 0;
   files[slot].track = !(flags & O_APPEND) && !files[slot].pipe;
   files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
@@ -1851,7 +1878,7 @@ __attribute__((constructor)) static void take_given(void)
 {
   const char * v = getenv("MYNOS_FDS");
   char * list, * p;
-  if (!v) return;
+  if (!v || getenv("MYNOS_EXEC")) return;            /* (ld-mynos: the program's) */
   list = strdup(v);
   unsetenv("MYNOS_FDS");                /* (not our children's) */
   for (p = list; p && *p; ) {
@@ -1877,6 +1904,14 @@ __attribute__((constructor)) static void take_given(void)
     files[slot].pipe = *end == 'p';
     files[slot].shared = !files[slot].pipe;
     files[slot].given = files[slot].apart = -1;
+    {
+      struct stat st;
+      char it[24];
+      snprintf(it, sizeof it, "\001%d", fd);          /* (its name is not told) */
+      file_number(&st, sv, it);
+      files[slot].dev_no = st.st_dev;
+      files[slot].ino = st.st_ino;
+    }
     /* ours as soon as our parent knows our pid: 2 s at most */
     for (tries = 0; tries < 2000; tries++) {
       wire_writer w;
@@ -2698,6 +2733,8 @@ int fstat(int fd, struct stat * st)
       lseek(fd, cur, SEEK_SET);
     }
     st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
+    st->st_dev = files[slot].dev_no;
+    st->st_ino = files[slot].ino;
     st->st_nlink = 1;
     st->st_size = size;
     st->st_blksize = 4096;
@@ -2769,12 +2806,14 @@ int stat(const char * path, struct stat * st)
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   if (!name[0] && service(s) >= 0) {   /* a service's root */
     dir_stat(st, !ro);
+    file_number(st, s, name);
     return 0;
   }
   fd = open(path, O_RDONLY);
   if (fd < 0) {
     if (errno == EISDIR) {             /* a directory inside a service */
       dir_stat(st, !ro);
+      file_number(st, s, name);
       return 0;
     }
     /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
@@ -2986,11 +3025,51 @@ int closedir(DIR * d)
 
 extern void * __mmap(void *, size_t, int, int, int, off_t);
 extern int __munmap(void *, size_t);
+extern int __mprotect(void *, size_t, int);
 
 #define PAGER_PROTOCOL "pager/1"
-#define PAGER_MAPS 64
+#define PAGER_MAPS 256
 static struct svc pager_cache = { -2, 0 };
-static struct { char * at; size_t len; long page; } pmaps[PAGER_MAPS];
+static struct {
+  char * at;
+  size_t len;
+  long page;
+  int serial;                   /* the open file it is of, if private (else 0) */
+  long long off;
+  const char * from, * to;      /* its part that may not be the file's any more:
+                                   written, or something else mapped there */
+} pmaps[PAGER_MAPS];
+
+#define PAGES_UP(n) (((n) + 4095) & ~(size_t)4095)
+
+/* of the mappings that have some of it: not the file's any more, there */
+void __mynos_mapping_changed(const void * addr, size_t len)
+{
+  const char * from = addr, * to = from + PAGES_UP(len);
+  int i;
+  for (i = 0; i < PAGER_MAPS; i++) {
+    if (pmaps[i].at == NULL || to <= pmaps[i].at || from >= pmaps[i].at + PAGES_UP(pmaps[i].len)) continue;
+    if (pmaps[i].from == NULL || from < pmaps[i].from) pmaps[i].from = from;
+    if (pmaps[i].to == NULL || to > pmaps[i].to) pmaps[i].to = to;
+  }
+}
+
+/* whether [addr, addr + len) is the file's from off on already: a piece of a
+   private mapping of the same open file, as it was mapped. (A loader maps a
+   library whole, then each segment over it: a protection to change, not a
+   request to pagerd for each) */
+static int mapped_already(const char * addr, size_t len, int serial, long long off)
+{
+  int i;
+  for (i = 0; i < PAGER_MAPS; i++) {
+    const char * at = pmaps[i].at;
+    if (at == NULL || pmaps[i].serial != serial || addr < at ||
+        addr + PAGES_UP(len) > at + PAGES_UP(pmaps[i].len)) continue;
+    if (pmaps[i].off + (addr - at) == off &&
+        (pmaps[i].from == NULL || addr >= pmaps[i].to || addr + PAGES_UP(len) <= pmaps[i].from)) return 1;
+  }
+  return 0;
+}
 
 /* a pager/1 request: on Ok, r reads its value (the caller frees *msg) */
 static int pager_request(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
@@ -3084,78 +3163,110 @@ int memfd_create(const char * name, unsigned flags)
   return fd;
 }
 
-/* POSIX's shared memory: a file of tmpfs, /tmp/.shm-NAME */
-static int shm_name(const char * name, char * path, int size)
+/* POSIX's shared memory: a file of tmpfs, /tmp/.shm-NAME. (musl's name for
+   the function that says which, its sem_open's too: buf has NAME_MAX + 10
+   bytes, and the file's name no more than NAME_MAX) */
+char * __shm_mapname(const char * name, char * buf)
 {
+  size_t n;
   while (*name == '/') name++;
-  if (!*name || strchr(name, '/') || snprintf(path, size, "/tmp/.shm-%s", name) >= size) {
-    errno = EINVAL;
-    return -1;
-  }
-  return 0;
+  n = strlen(name);
+  if (n == 0 || strchr(name, '/')) { errno = EINVAL; return NULL; }
+  if (n > 255 - 5) { errno = ENAMETOOLONG; return NULL; }
+  memcpy(buf, "/tmp/.shm-", 10);
+  memcpy(buf + 10, name, n + 1);
+  return buf;
 }
 
 int shm_open(const char * name, int flags, mode_t mode)
 {
-  char path[256];
-  return shm_name(name, path, sizeof path) < 0 ? -1 : open(path, flags, mode);
+  char path[265];
+  return __shm_mapname(name, path) ? open(path, flags, mode) : -1;
 }
 
 int shm_unlink(const char * name)
 {
-  char path[256];
-  return shm_name(name, path, sizeof path) < 0 ? -1 : unlink(path);
+  char path[265];
+  return __shm_mapname(name, path) ? unlink(path) : -1;
 }
 
+/* a file's pages through pagerd (map_at): len bytes, past the file's end too
+   (touched there, the program ends, as Linux's SIGBUS). MAP_FIXED: what was
+   there goes first, a piece of another mapping as well. Shared and read
+   only, it stays so (mprotect); private, it may be made writable, as Linux's:
+   asked as such, its protection given after */
 void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
 {
+  const int fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE);
+  const int shared = (flags & MAP_TYPE) != MAP_PRIVATE;
+  static int serials;
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  int slot, i, mode;
-  long page, length;
-  if ((flags & MAP_ANONYMOUS) && (flags & MAP_SHARED) && (flags & MAP_TYPE) != MAP_PRIVATE && len) {
+  int slot, i;
+  long page;
+  if ((flags & MAP_ANONYMOUS) && (flags & MAP_TYPE) == MAP_SHARED && len && !fixed) {
     void * p = shared_memory(len);
     /* (no pagerd: a process's alone, as it was) */
     if (p != MAP_FAILED) return p;
   }
-  if ((flags & MAP_ANONYMOUS) || fd < 0) return __mmap(addr, len, prot, flags, fd, off);
+  if ((flags & MAP_ANONYMOUS) || fd < 0) {
+    if (flags & MAP_FIXED) __mynos_mapping_changed(addr, len);
+    return __mmap(addr, len, prot, flags, fd, off);
+  }
   if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
-  if (files[slot].dev == DEV_ZERO) return __mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
+  if (files[slot].dev == DEV_ZERO) return mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
   if (files[slot].dev) { errno = ENODEV; return MAP_FAILED; }
-  if (files[slot].path == NULL || len == 0 || (off & 4095)) { errno = EINVAL; return MAP_FAILED; }
+  if (files[slot].path == NULL || len == 0 || (off & 4095) ||
+      (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
+  if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
+  if ((flags & MAP_FIXED) && !shared && mapped_already(addr, len, files[slot].serial, off))
+    return mprotect(addr, len, prot) < 0 ? MAP_FAILED : addr;
   for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
   if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
-  mode = !(prot & PROT_WRITE) ? 0 : (flags & MAP_SHARED) ? 1 : 2;
+  if (flags & MAP_FIXED) {
+    __mynos_mapping_changed(addr, len);
+    if (__munmap(addr, len) < 0) return MAP_FAILED;
+  }
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
-  wire_put_int(&w, 0);                               /* map */
+  wire_put_int(&w, 8);                               /* map_at */
   wire_put_cstring(&w, files[slot].path);
   wire_put_int(&w, off);
   wire_put_int(&w, len);
-  wire_put_int(&w, mode);
+  wire_put_int(&w, !shared ? 2 : (prot & PROT_WRITE) ? 1 : 0);
+  wire_put_bool(&w, (prot & PROT_EXEC) != 0);
+  wire_put_int(&w, fixed ? (long)((uintptr_t)addr >> 12) : 0);
   if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
   page = wire_get_int(&r);
-  length = wire_get_int(&r);
   mynos_freeMsg(&msg);
   if (r.error) { errno = EIO; return MAP_FAILED; }
-  (void)length;          /* the file may be shorter: the pages past it fault */
-  pmaps[i].at = (char *)((unsigned long)page << 12);
+  addr = (void *)((unsigned long)page << 12);
+  memset(&pmaps[i], 0, sizeof pmaps[i]);
   pmaps[i].len = len;
   pmaps[i].page = page;
+  pmaps[i].serial = shared ? 0 : files[slot].serial;
+  pmaps[i].off = off;
+  pmaps[i].at = addr;
   __mynos_fork_ready();
-  return pmaps[i].at;
+  if (!shared && (prot & PROT_WRITE)) __mynos_mapping_changed(addr, len);
+  else if (!shared && __mprotect(addr, len, prot) < 0) { munmap(addr, len); return MAP_FAILED; }
+  return addr;
 }
 
 int munmap(void * addr, size_t len)
 {
-  int i = pager_map_of(addr);
-  if (i >= 0) {
-    pager_page_call(1, pmaps[i].page);               /* unmap: written back first */
-    addr = pmaps[i].at;
-    len = pmaps[i].len;
-    pmaps[i].at = NULL;
-  }
+  const char * from = addr, * to = from + PAGES_UP(len);
+  int i;
+  /* the mappings all inside go, for pagerd too (a shared one's changes
+     written first); of one that is there in part, that part only, and pagerd
+     keeps the rest until the program ends */
+  for (i = 0; i < PAGER_MAPS; i++)
+    if (pmaps[i].at != NULL && pmaps[i].at >= from && pmaps[i].at + pmaps[i].len <= to) {
+      pager_page_call(1, pmaps[i].page);
+      pmaps[i].at = NULL;
+    }
+  __mynos_mapping_changed(addr, len);
   return __munmap(addr, len);
 }
 
