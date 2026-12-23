@@ -52,11 +52,77 @@ static int is_ram(paddr_t a)
   return 0;
 }
 
+/* the memory types the firmware set, said at boot (mynos-6hp8): the MTRRs
+   (their default, the variable ranges), AMD's top of memory and SYSCFG,
+   the PAT. On the ASUS X501U (2026-12-23) writing displayd's ordinary
+   memory was 5 times slower than writing its DMA memory, reading it fast:
+   a range of RAM not write-back? Read only, each register only where
+   CPUID says it is there */
+static uint64_t mtrr_rdmsr(uint32_t msr)
+{
+  uint32_t lo, hi;
+  __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
+  return lo | ((uint64_t)hi << 32);
+}
+static void hex64(uint64_t v)
+{
+  int i, started = 0;
+  printk("0x");
+  for (i = 15; i >= 0; i--) {
+    unsigned d = (unsigned)(v >> (4 * i)) & 0xF;
+    if (d || started || i == 0) { print_char((char)(d < 10 ? '0' + d : 'a' + d - 10)); started = 1; }
+  }
+}
+static void x86_mtrr_say(void)
+{
+  uint32_t a, b, c, d, vendor[3], fam;
+  int i, n;
+  __asm__ volatile ("cpuid" : "=a"(a), "=b"(vendor[0]), "=c"(vendor[2]), "=d"(vendor[1]) : "a"(0));
+  __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
+  fam = (a >> 8) & 0xF;
+  if (fam == 0xF) fam += (a >> 20) & 0xFF;
+  if (d & (1u << 12)) {                       /* MTRR */
+    uint64_t cap = mtrr_rdmsr(0xFE), def = mtrr_rdmsr(0x2FF);
+    printk("Memory types: MTRRs: default ");
+    hex64(def);
+    printk(", fixed ");
+    printk((cap & (1u << 8)) ? "there" : "none");
+    n = (int)(cap & 0xFF);
+    for (i = 0; i < n && i < 16; i++) {
+      uint64_t base = mtrr_rdmsr(0x200 + 2 * i), mask = mtrr_rdmsr(0x201 + 2 * i);
+      if (!(mask & (1u << 11))) continue;     /* (not valid) */
+      printk("; ");
+      hex64(base);
+      printk("/");
+      hex64(mask);
+    }
+    printk("\n");
+  }
+  /* ("Auth": AMD's TOP_MEM, TOP_MEM2, SYSCFG; not under a hypervisor
+     (CPUID's bit 31): KVM has no TOP_MEM, its #GP restarted the machine
+     in a loop) */
+  if (vendor[0] == 0x68747541u && fam >= 0xF && !(c & (1u << 31))) {
+    printk("Memory types: AMD TOP_MEM ");
+    hex64(mtrr_rdmsr(0xC001001A));
+    printk(", TOP_MEM2 ");
+    hex64(mtrr_rdmsr(0xC001001D));
+    printk(", SYSCFG ");
+    hex64(mtrr_rdmsr(0xC0010010));
+    printk("\n");
+  }
+  if (d & (1u << 16)) {                       /* PAT */
+    printk("Memory types: PAT ");
+    hex64(mtrr_rdmsr(0x277));
+    printk("\n");
+  }
+}
+
 /* the pages below the RAM's end that the map does not give (init_memory:
    ARCH_RESERVE_HOLES): the firmware's, ACPI's, the devices' */
 void x86_64_reserve_holes(void)
 {
   uint32_t page, n = 0;
+  x86_mtrr_say();                           /* (every boot, Multiboot 1's too) */
   if (!map_n) return;                       /* Multiboot 1: mem_upper's */
   for (page = 0; page < __total_phy_pages; page++)
     if (!is_ram((paddr_t)page << 12) && !(__memory_bitmap[page / 8] & (1 << (page % 8)))) {
