@@ -1,10 +1,11 @@
-/* killtest DATABASE MODE ROUNDS: writers killed (SIGKILL) in the middle of
+/* killtest DATABASE MODE ROUNDS [MAPPED]: writers killed (SIGKILL) in the middle of
    their transactions, as others write and read (mynos-sj4f).
 
    Each transaction moves an amount between two accounts and writes a line
    in a log: whoever looks, at any time, finds the same total, and as many
    lines as the accounts' counters say. MODE is a journal mode: wal, delete,
-   truncate, persist. */
+   truncate, persist. MAPPED: so many bytes of the database read through a
+   mapping (PRAGMA mmap_size), while the others write it with write. */
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -17,7 +18,7 @@
 #define ACCOUNTS 200
 #define WRITERS 3
 
-static const char * path, * mode;
+static const char * path, * mode, * mapped = "0";
 
 static void die(sqlite3 * db, const char * what)
 {
@@ -34,11 +35,14 @@ static void run(sqlite3 * db, const char * sql)
 static sqlite3 * open_db(void)
 {
   sqlite3 * db;
+  char sql[100];
 
   if (sqlite3_open(path, &db) != SQLITE_OK) die(db, "open");
   sqlite3_busy_timeout(db, 60000);
   /* (a small cache: pages reach the file before the commit) */
   run(db, "PRAGMA cache_size=10; PRAGMA synchronous=NORMAL;");
+  snprintf(sql, sizeof sql, "PRAGMA mmap_size=%s", mapped);
+  run(db, sql);
   return db;
 }
 
@@ -90,7 +94,8 @@ int main(int argc, char ** argv)
   int round, rounds, i, status, bad = 0;
   long long log = 0;
 
-  if (argc != 4) { fprintf(stderr, "usage: killtest DATABASE MODE ROUNDS\n"); return 2; }
+  if (argc != 4 && argc != 5) { fprintf(stderr, "usage: killtest DATABASE MODE ROUNDS [MAPPED]\n"); return 2; }
+  if (argc == 5) mapped = argv[4];
   path = argv[1]; mode = argv[2]; rounds = atoi(argv[3]);
   setvbuf(stdout, 0, _IOLBF, 0);
   for (i = 0; i < 4; i++) {

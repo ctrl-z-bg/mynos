@@ -69,3 +69,19 @@ let heir ~caller ~owner pid =
   let who = if pid = 0 then caller else pid in
   if (pid <> 0 && owner <> caller) || not (child_of who owner) then Fs.fail Fs.denied;
   who
+
+let the_pager = ref (-1)
+let lives pid = match Mynos.process_info pid with
+  | Some { Mynos.alive; _ } -> alive | None -> false | exception Mynos.Error _ -> false
+
+let pager () =
+  if !the_pager < 0 || not (lives !the_pager) then
+    the_pager := (match List.find_opt (fun (n, _, _) -> n = "pager") (Mynos.registered ()) with
+        | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1);
+  !the_pager
+
+type held = { mutable times : int; mutable by : int }
+let not_held () = { times = 0; by = -1 }
+let hold h pid = if h.by <> pid then (h.by <- pid; h.times <- 0); h.times <- h.times + 1
+let let_go h pid = if h.by = pid && h.times > 0 then h.times <- h.times - 1
+let held h = h.times > 0 && (lives h.by || (h.times <- 0; false))

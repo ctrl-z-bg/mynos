@@ -339,9 +339,13 @@ without a leading slash; `""` is its root.
 | 14 | `take` | `(fd:I,pid:I)`: a descriptor of the caller's parent (pid 0), or the caller's | `U`: it is the caller's, or its child's (pid) | |
 | 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
 | 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
+| 17 | `lend` | `fd:I` | `I`: another descriptor of the open file, the pager's (E.16) | |
+| 18 | `lent` | `(fd:I,hold:B)` | the pager's only: `(pid:I,writable:B)`, who lent it; with `hold` the file is mapped while it is open | |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
-(its close leaves the process's locks: `stat`'s). `whence`:
+(its close leaves the process's locks: `stat`'s), 256 the caller
+understands `mapped`: processes share the file in their memory, and the
+pager reads and writes it (E.16). `whence`:
 0 from the start, 1 from the position, 2 from the end. A descriptor of
 another process gets `denied`. The error names, and the `errno`
 libmynos makes of them (`status_errno`, `mynos-lib/src/fileio.c`):
@@ -979,6 +983,14 @@ A region's place is a page number (OCaml's integers have 31 bits, an
 address 32). `stats` gives the regions open, the pages given and
 refused, those in memory and the budget, the pages swapped out and in,
 and those written back to their files.
+
+**A file that processes share in their memory** is read and written by
+`pagerd` for all, so that `write`, `read` and the mappings show one thing:
+its service answers `mapped`, and `libmynos` asks `pagerd` instead
+(requests 9 to 13: `map_lent`, `read_at`, `write_at`, `cut`, `give_back`), of
+a descriptor the service has lent it, with the program's rights and no
+more. Programs linked before December 2026 do not take part
+(`doc/decisions/pager.md`, "One file, written and mapped").
 
 Two threads: one serves pager/1; the other waits for faults
 (`Pager.wait`), makes room if the budget is reached (the clock of B.14:

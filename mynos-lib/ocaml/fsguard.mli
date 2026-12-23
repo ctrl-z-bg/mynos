@@ -35,3 +35,19 @@ val heir : caller:int -> owner:int -> int -> int
 (** fs/1's [Take] on a descriptor of [owner]'s: whose it becomes. With 0 the
     caller's, if it is the owner's child; with a pid that child's, if the
     caller is the owner. Else the request fails, [denied]. *)
+
+(** {2 The pager, and the files it holds} ({!Fs.Lend}, {!Fs.Lent}) *)
+
+val pager : unit -> int
+(** The process registered as ["pager"], or -1. *)
+
+type held
+(** Of a file: whether the pager has it shared in processes' memory. *)
+
+val not_held : unit -> held
+val hold : held -> int -> unit
+(** The pager, by its pid, holds the file with one descriptor more. *)
+
+val let_go : held -> int -> unit
+val held : held -> bool
+(** False again if that pager has ended. *)

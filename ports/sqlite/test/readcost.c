@@ -1,6 +1,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,6 +21,22 @@ int main(int argc, char ** argv)
     t = now(); for (i = 0; i < 2000; i++) { lseek(fd, (i % 14) * 16384 + 16384, SEEK_SET); if (k) { read(fd, b, 16384); } else read(fd, b, 16384); }
     printf(", 16 KB %.2f us\n", (now() - t) / 2000);
     close(fd);
+  }
+  /* while it is mapped by who shares it: by the pager */
+  {
+    fd = open(argv[1], O_RDWR);
+    volatile char * m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) { perror("mmap"); return 1; }
+    for (i = 0; i < 65536; i += 4096) k += m[i];
+    t = now(); for (i = 0; i < 1000; i++) { lseek(fd, (i * 40) % 16000, SEEK_SET); read(fd, c, 64); }
+    printf("cost: %s mapped: read of 64 %.1f us", argv[1], (now() - t) / 1000);
+    t = now(); for (i = 0; i < 1000; i++) { lseek(fd, (i * 40) % 16000, SEEK_SET); write(fd, c, 64); }
+    printf(", write %.1f us", (now() - t) / 1000);
+    t = now(); for (i = 0; i < 1000; i++) { lseek(fd, (i % 3) * 16384, SEEK_SET); read(fd, b, 16384); }
+    printf(", 16 KB %.1f us", (now() - t) / 1000);
+    munmap((void *)m, 65536);
+    t = now(); for (i = 0; i < 1000; i++) { lseek(fd, (i * 40) % 16000, SEEK_SET); write(fd, c, 64); }
+    printf("; not mapped: write %.1f us\n", (now() - t) / 1000);
   }
   return 0;
 }

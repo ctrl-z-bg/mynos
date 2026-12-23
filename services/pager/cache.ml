@@ -12,6 +12,9 @@ external seen : int -> int -> int -> int = "caml_mynos_cache_seen"
 external revoke : int -> int -> int -> int -> int = "caml_mynos_cache_revoke"
 external refs : int -> int = "caml_mynos_cache_refs"
 external identity : Unix.file_descr -> (string * int * int) option = "caml_mynos_cache_identity"
+external blit : string -> int -> int -> int -> int -> unit = "caml_mynos_cache_blit"
+external adopt : string -> int -> bool -> Unix.file_descr = "caml_mynos_cache_adopt"
+external lent : Unix.file_descr -> bool -> int * bool = "caml_mynos_cache_lent"
 external bytes_at : int -> int -> Pager.mapping = "caml_mynos_pager_bytes"
 
 (* a page of the cache: where it is, who maps it (process, page there, its
@@ -58,6 +61,10 @@ type obj = {
   source : source;
   pages : (int, page) Hashtbl.t;            (* by their place in the file *)
   mutable users : int;                      (* regions that map it *)
+  mutable held : bool;                      (* by somebody who shares it: its
+                                               service sends to us who reads and
+                                               writes it ("One file, written and
+                                               mapped", pager.md) *)
 }
 
 let objects : (int * int * int, obj) Hashtbl.t = Hashtbl.create 16
@@ -208,33 +215,128 @@ let evict_one () =
 
 (* ---- objects opened and left ---- *)
 
-let of_file path ~writable =
-  let fd = Unix.openfile path (if writable then [ Unix.O_RDWR ] else [ Unix.O_RDONLY ]) 0 in
+(* somebody wrote the file and did not come to us (a program built before
+   that): its pages here that nobody has written, read again *)
+let refresh o =
+  match o.source with
+  | File { fd = Some fd; _ } ->
+    look_size o;
+    let size = match o.source with File f -> f.size | Memory -> 0 in
+    Hashtbl.iter (fun place p ->
+        ignore (look o p);
+        if not p.dirty then begin
+          ignore (Unix.lseek fd (place * 4096) Unix.SEEK_SET);
+          read_page (bytes_at p.src 1) fd (place * 4096) size
+        end) o.pages
+  | _ -> ()
+
+let live key =
+  match key with
+  | Some (pid, file, _) ->
+    Hashtbl.fold (fun (q, f, _) o found -> match o.source with
+        | File _ when o.held && q = pid && f = file && o.users > 0 -> Some o
+        | _ -> found) objects None
+  | None -> None
+
+(* its service told that the file is shared in memory, or not a service that
+   understands *)
+let hold o = match o.source with
+  | File { fd = Some fd; _ } when o.key <> None ->
+    (match lent fd true with
+     | _ -> o.held <- true
+     | exception _ -> ())
+  | _ -> ()
+
+(* fd: the file open, ours to close. shared: mapped by who sees the others'
+   changes *)
+let of_fd path fd ~writable ~shared =
   let key = try key_of fd with _ -> None in
   (* memory shared through a file (shm_open): one that is mapped so already is
      the same whatever its version, or two who share it would not *)
-  let live = match key with
-    | Some (pid, file, _) when writable ->
-      Hashtbl.fold (fun (q, f, _) o found -> match o.source with
-          | File { writable = true; _ } when q = pid && f = file && o.users > 0 -> Some o
-          | _ -> found) objects None
-    | _ -> None in
+  let live = if shared then live key else None in
   match (if live <> None then live else Option.bind key (Hashtbl.find_opt objects)) with
   | Some ({ source = File f; _ } as o) ->
     (match f.fd with
-     | Some old when writable && not f.writable -> Unix.close old; f.fd <- Some fd; f.writable <- true
+     | Some old when writable && not f.writable ->
+       (* (held by the new one before the old goes) *)
+       f.fd <- Some fd; f.writable <- true;
+       if o.held then hold o;
+       Unix.close old
      | Some _ -> Unix.close fd
      | None -> f.fd <- Some fd; f.writable <- writable);
     o.users <- o.users + 1;
-    if live <> None then look_size o;
+    if live <> None then (if o.key <> key then (refresh o; rename o key) else look_size o)
+    else if shared && not o.held then hold o;
     o
   | _ ->
     let size = (Unix.fstat fd).Unix.st_size in
-    let o = { key; source = File { path; size; fd = Some fd; writable }; pages = Hashtbl.create 64; users = 1 } in
+    let o = { key; source = File { path; size; fd = Some fd; writable }; pages = Hashtbl.create 64; users = 1; held = false } in
     Option.iter (fun k -> Hashtbl.replace objects k o) key;
+    if shared then hold o;
     o
 
-let memory () = { key = None; source = Memory; pages = Hashtbl.create 16; users = 1 }
+let of_file path ~writable ~shared =
+  of_fd path (Unix.openfile path (if writable then [ Unix.O_RDWR ] else [ Unix.O_RDONLY ]) 0) ~writable ~shared
+
+(* ---- a file that is mapped, read and written by who has it open: fd, a
+   descriptor of theirs ---- *)
+
+let size_now o = match o.source with File f -> f.size | Memory -> 0
+
+let read_at o fd pos most =
+  if pos + most > size_now o then look_size o;
+  let last = min (pos + most) (size_now o) in
+  let b = Buffer.create (max 0 (last - pos)) in
+  let rec go at =
+    if at < last then begin
+      let place = at / 4096 and off = at land 4095 in
+      match Hashtbl.find_opt o.pages place with
+      | Some p ->
+        let n = min (4096 - off) (last - at) in
+        Buffer.add_substring b (copy p.src) off n;
+        go (at + n)
+      | None ->
+        (* (what is not here, as far as it goes: the file's) *)
+        let rec span e = if e < last && not (Hashtbl.mem o.pages (e / 4096)) then span ((e / 4096 + 1) * 4096) else min e last in
+        let n = span at - at in
+        let bytes = Bytes.make n '\000' in
+        ignore (Unix.lseek fd at Unix.SEEK_SET);
+        let rec fill k = if k < n then match Unix.read fd bytes k (n - k) with 0 -> () | m -> fill (k + m) in
+        fill 0;
+        Buffer.add_bytes b bytes;
+        go (at + n)
+    end in
+  go pos;
+  Buffer.contents b
+
+(* the file first, then the pages: a page given up in between is read from
+   there. (Under pagerd's lock: nobody's page goes to the file meanwhile) *)
+let write_at o fd pos data =
+  let pos = if pos < 0 then (Unix.fstat fd).Unix.st_size else pos in
+  let n = String.length data in
+  ignore (Unix.lseek fd pos Unix.SEEK_SET);
+  let rec go k = if k < n then go (k + Unix.write_substring fd data k (n - k)) in
+  go 0;
+  if pos + n > size_now o then look_size o;
+  let rec pages at =
+    if at < pos + n then begin
+      let place = at / 4096 and off = at land 4095 in
+      let m = min (4096 - off) (pos + n - at) in
+      (match Hashtbl.find_opt o.pages place with
+       | Some p -> blit data (at - pos) p.src off m
+       | None -> ());
+      pages (at + m)
+    end in
+  pages pos;
+  rename o (key_of fd);
+  pos + n
+
+let cut o fd size =
+  Unix.ftruncate fd size;
+  look_size o;
+  rename o (key_of fd)
+
+let memory () = { key = None; source = Memory; pages = Hashtbl.create 16; users = 1; held = false }
 
 let size o = match o.source with File f -> f.size | Memory -> max_int
 
@@ -254,6 +356,7 @@ let unnamed o = match o.source with
 let leave o =
   o.users <- o.users - 1;
   if o.users = 0 then begin
+    o.held <- false;                       (* (its descriptor closed, below) *)
     if unnamed o then (forget_key o; o.key <- None);
     (match o.source with
      | File f -> Option.iter (fun fd -> try Unix.close fd with _ -> ()) f.fd; f.fd <- None; f.writable <- false

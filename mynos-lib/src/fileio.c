@@ -941,6 +941,7 @@ static struct {
   int apart;                    /* shared: another descriptor, its position
                                    its own (pread, the size), or -1 */
   long long pos, spos;
+  int lent;                     /* 1 + its descriptor lent to the pager, or 0 */
   long long version;            /* the file's (fs/1's identity) when its blocks
                                    were kept; -1: the service does not say */
   int asked;                    /* (it was asked) */
@@ -1001,6 +1002,7 @@ static int status_errno(int status)
   case FS_EXISTS:    return EEXIST;
   case FS_NOT_DIR:   return ENOTDIR;
   case FS_BROKEN_PIPE: return EPIPE;
+  case FS_MAPPED:    return ESTALE;       /* (between us: by_pager answers it) */
   default:           return EINVAL;
   }
 }
@@ -1695,6 +1697,8 @@ static int device(const char * path, int * n)
 }
 
 static int free_slot(void);
+static void give_back(int slot);
+extern int __mynos_is_pager;          /* trace.c */
 
 static int open_device(int dev, const char * path, int flags)
 {
@@ -1830,7 +1834,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   char name[FS_NAMEMAX];
   wire_writer w;
   long long fd;
-  int slot, s, ro;
+  int slot, s, ro, given = f;
 
   if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
   trace_resolve(path, s, name);
@@ -1858,12 +1862,19 @@ static int open_file(const char * path, int flags, int mode, int f)
   /* we know pipes: tmpfs makes them (told only to it: the others' opens
      stay as they were, as the recorder shows them) */
   if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
+  if (!is_memrofs(s) && !__mynos_is_pager) f |= FS_O_MAPPED;
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
   if ((fd = fs_simple(s, &w, 1)) < 0) {
     if (is_memrofs(s) && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, 0));
+    if (errno == ESTALE && (flags & O_TRUNC)) {
+      /* emptied by the pager, which has its pages */
+      int o = open_file(path, flags & ~O_TRUNC, mode, given);
+      if (o >= 0 && ftruncate(o, 0) < 0) { int e = errno; close(o); errno = e; return -1; }
+      return o;
+    }
     return -1;
   }
   if ((slot = free_slot()) < 0) {
@@ -1894,7 +1905,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   files[slot].mro = ro;
   files[slot].pos = files[slot].spos = 0;
   files[slot].version = -1;
-  files[slot].asked = 0;
+  files[slot].asked = files[slot].lent = 0;
   if (path[0] == '/') files[slot].path = strdup(path);
   else {
     char cwd[CWD_MAX];
@@ -2411,6 +2422,7 @@ static void child_forked(void)
     if (!files[i].used || files[i].dev) continue;
     files[i].temporary = 0;                   /* (two have it: tmpfs takes its name away) */
     files[i].apart = -1;                      /* the parent's */
+    files[i].lent = 0;                        /* (so is that) */
     if (files[i].given >= 0) {
       if (fs_take(i, files[i].given) >= 0) files[i].fd = files[i].given;
       files[i].given = -1;
@@ -2423,7 +2435,7 @@ static void child_forked(void)
       fs_start(&w, FS_OPEN);
       wire_put_cstring(&w, name);
       wire_put_int(&w, ((files[i].oflags & O_ACCMODE) != O_RDONLY ? FS_O_WRITE : 0) |
-                       (files[i].oflags & O_APPEND ? FS_O_APPEND : 0));
+                       (files[i].oflags & O_APPEND ? FS_O_APPEND : 0) | FS_O_MAPPED);
       if ((fd = fs_simple(s, &w, 1)) < 0) continue;
       files[i].service = s;
       files[i].fd = (int)fd;
@@ -2480,6 +2492,7 @@ static int close_opened(int fd)
     slot_free(slot);
     return 0;
   }
+  if (files[slot].lent) give_back(slot);
   if (files[slot].temporary && files[slot].path) unlink(files[slot].path);
   files[slot].temporary = 0;
   files[slot].used = 0;
@@ -2501,8 +2514,22 @@ static int close_opened(int fd)
   }
 }
 
+static ssize_t fs_read_direct(int slot, int fd, char * buf, size_t count);
+static ssize_t fs_write_direct(int slot, int fd, const char * buf, size_t count);
+static ssize_t by_pager(int slot, int fd, char * buf, size_t count, int writing);
+static int cut_by_pager(int slot, long long size);
+
 /* one Read request: up to FS_IOMAX bytes */
 static ssize_t fs_read_from(int slot, int fd, char * buf, size_t count)
+{
+  ssize_t n;
+  int tries = 0;
+  while ((n = fs_read_direct(slot, fd, buf, count)) < 0 && errno == ESTALE)
+    if ((n = by_pager(slot, fd, buf, count, 0)) >= 0 || errno != EAGAIN || ++tries == 100) break;
+  return n;
+}
+
+static ssize_t fs_read_direct(int slot, int fd, char * buf, size_t count)
 {
   wire_writer w;
   wire_reader r;
@@ -2582,8 +2609,10 @@ static void blocks_checked(int slot)
 {
   long long id[2];
   if (is_memrofs(files[slot].service)) return;
-  if (file_identity(slot, id) < 0) id[1] = -1;
-  if (files[slot].asked && id[1] != files[slot].version) forget_blocks(slot);
+  /* (mapped by who shares it: written there without the service's knowing) */
+  int said = file_identity(slot, id) == 0, elsewhere = !said && errno == ESTALE;
+  if (!said) id[1] = -1;
+  if (files[slot].asked && (elsewhere || id[1] != files[slot].version)) forget_blocks(slot);
   files[slot].version = id[1];
   files[slot].asked = 1;
 }
@@ -2694,6 +2723,15 @@ static ssize_t read_of(int fd, void * buf, size_t count)
 
 /* one Write request: the data in the request */
 static ssize_t fs_write_to(int slot, int fd, const char * buf, size_t count)
+{
+  ssize_t n;
+  int tries = 0;
+  while ((n = fs_write_direct(slot, fd, buf, count)) < 0 && errno == ESTALE)
+    if ((n = by_pager(slot, fd, (char *)buf, count, 1)) >= 0 || errno != EAGAIN || ++tries == 100) break;
+  return n;
+}
+
+static ssize_t fs_write_direct(int slot, int fd, const char * buf, size_t count)
 {
   wire_writer w;
   fs_start(&w, FS_WRITE);
@@ -2957,6 +2995,7 @@ int ftruncate(int fd, off_t size)
     wire_put_int(&w, files[slot].fd);
     wire_put_int(&w, size);
     r = fs_simple(files[slot].service, &w, 0);
+    if (r < 0 && errno == ESTALE) r = cut_by_pager(slot, size);
     pthread_mutex_unlock(FILE_LOCK(slot));
     return r < 0 ? -1 : 0;
   }
@@ -3497,8 +3536,166 @@ static int pager_request(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
   wire_writer_free(w);
   if (ret < 0) { errno = EIO; return -1; }
   wire_reader_init(r, (*msg)->start, (*msg)->size);
-  if (wire_get_int(r) != 0) { mynos_freeMsg(msg); errno = EINVAL; return -1; }
+  if (wire_get_int(r) != 0) {
+    unsigned int len;
+    const char * m = wire_get_string(r, &len);
+    errno = r->error ? EINVAL : status_errno(error_status(m, len));
+    mynos_freeMsg(msg);
+    return -1;
+  }
   return 0;
+}
+
+/* ---- a file that processes share in their memory (doc/decisions/pager.md,
+   "One file, written and mapped") ----
+
+   pagerd has its pages: what a program writes with write must be seen in
+   them, and what is written in them by a read. The file's service knows
+   that it is mapped, and answers our reads and writes "mapped"; we ask
+   pagerd instead, of a descriptor of ours that the service has lent it (it
+   does for us what we may do, no more). When nobody shares the file any
+   more pagerd says so, and we go back to the service. Nothing of this is
+   asked of a file that is not mapped. */
+
+static int lend(int slot)
+{
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  wire_writer w;
+  long long n;
+  int ret;
+  pthread_mutex_lock(&lock);
+  if (!files[slot].lent) {
+    fs_start(&w, FS_LEND);
+    wire_put_int(&w, files[slot].fd);
+    if ((n = fs_simple(files[slot].service, &w, 1)) >= 0) files[slot].lent = (int)n + 1;
+  }
+  ret = files[slot].lent - 1;
+  pthread_mutex_unlock(&lock);
+  return ret;
+}
+
+static void pager_start(wire_writer * w, int kind)
+{
+  wire_writer_init(w);
+  wire_put_cstring(w, PAGER_PROTOCOL);
+  wire_put_int(w, kind);
+}
+
+static void lent_start(wire_writer * w, int kind, int slot, int n)
+{
+  pager_start(w, kind);
+  wire_put_cstring(w, fservices[files[slot].service].name);
+  wire_put_int(w, n);
+}
+
+static void give_back(int slot)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int e = errno;
+  lent_start(&w, 13, slot, files[slot].lent - 1);
+  files[slot].lent = 0;
+  if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
+  errno = e;
+}
+
+/* pagerd's answer was an error: EAGAIN if the service is to be asked again
+   (not mapped any more; another pagerd, that has been lent nothing) */
+static int not_by_pager(int slot)
+{
+  if (errno == EINVAL || errno == EBADF || errno == EIO || errno == ENODEV) { files[slot].lent = 0; mynos_sleep(1000); errno = EAGAIN; }
+  else if (errno == ENOENT) errno = EAGAIN;
+  return -1;
+}
+
+static ssize_t by_pager(int slot, int fd, char * buf, size_t count, int writing)
+{
+  const int append = writing && (files[slot].oflags & O_APPEND);
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  long long off = append ? -1 : fs_seek(slot, fd, 0, SEEK_CUR);
+  int n = lend(slot);
+  if (n < 0 || (!append && off < 0)) return not_by_pager(slot);
+  if (count > FS_IOMAX) count = FS_IOMAX;
+  lent_start(&w, writing ? 11 : 10, slot, n);
+  wire_put_int(&w, off);
+  if (writing) wire_put_string(&w, buf, count);
+  else wire_put_int(&w, count);
+  if (pager_request(&w, &r, &msg) < 0) return not_by_pager(slot);
+  if (!writing) {
+    unsigned int len;
+    const char * data = wire_get_string(&r, &len);
+    if (!r.error && len <= count) memcpy(buf, data, len);
+    count = len;
+  }
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  if (!append && count && fs_seek(slot, fd, off + count, SEEK_SET) < 0) return -1;
+  return count;
+}
+
+static int cut_by_pager(int slot, long long size)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int tries, n;
+  for (tries = 0; tries < 100; tries++) {
+    if ((n = lend(slot)) >= 0) {
+      lent_start(&w, 12, slot, n);
+      wire_put_int(&w, size);
+      if (pager_request(&w, &r, &msg) == 0) { mynos_freeMsg(&msg); return 0; }
+    }
+    not_by_pager(slot);
+    if (errno != EAGAIN) return -1;
+    fs_start(&w, FS_TRUNCATE);
+    wire_put_int(&w, files[slot].fd);
+    wire_put_int(&w, size);
+    if (fs_simple(files[slot].service, &w, 0) >= 0) return 0;
+    if (errno != ESTALE) return -1;
+  }
+  return -1;
+}
+
+/* the pager's: a descriptor lent to us, as a file of ours; who lent it, and
+   whether it may write (hold: see FS_LENT) */
+int __mynos_adopt(const char * service, int fd)
+{
+  int slot, s = service_named(service);
+  if (s < 0 || (slot = free_slot()) < 0) { errno = EMFILE; return -1; }
+  files[slot].service = s;
+  files[slot].fd = fd;
+  files[slot].path = NULL;
+  files[slot].dev = DEV_NONE;
+  files[slot].pipe = files[slot].nonblock = files[slot].shared = files[slot].ro = files[slot].mro = 0;
+  files[slot].temporary = files[slot].serial = files[slot].lent = files[slot].asked = 0;
+  files[slot].given = files[slot].apart = -1;
+  files[slot].oflags = O_RDWR;
+  files[slot].track = 1;
+  files[slot].pos = files[slot].spos = 0;
+  files[slot].version = -1;
+  files[slot].used = 1;
+  return __mynos_number(FD_BASE + slot);
+}
+
+int __mynos_lent(int fd, int hold, int * writable)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int slot = file_slot(std_fd(fd)), pid;
+  if (slot < 0 || files[slot].dev || files[slot].pipe) { errno = EINVAL; return -1; }
+  fs_start(&w, FS_LENT);
+  wire_put_int(&w, files[slot].fd);
+  wire_put_bool(&w, hold);
+  if (fs_request(files[slot].service, &w, &r, &msg) < 0) return -1;
+  pid = (int)wire_get_int(&r);
+  *writable = wire_get_bool(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  return pid;
 }
 
 static int pager_page_call(int kind, long page)
@@ -3651,9 +3848,20 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
     __mynos_mapping_changed(addr, len);
     if (__munmap(addr, len) < 0) return MAP_FAILED;
   }
-  wire_writer_init(&w);
-  wire_put_cstring(&w, PAGER_PROTOCOL);
-  wire_put_int(&w, 8);                               /* map_at */
+  {
+    /* lent, a descriptor for this mapping alone (pagerd's then): what we may
+       do with the file, in whatever namespace. A service that lends nothing
+       (the RAM disk, an older one): by its path */
+    wire_writer l;
+    long long n = -1;
+    if (!is_memrofs(files[slot].service)) {
+      fs_start(&l, FS_LEND);
+      wire_put_int(&l, files[slot].fd);
+      n = fs_simple(files[slot].service, &l, 1);
+    }
+    if (n >= 0) lent_start(&w, 9, slot, (int)n);      /* map_lent */
+    else pager_start(&w, 8);                          /* map_at */
+  }
   wire_put_cstring(&w, files[slot].path);
   wire_put_int(&w, off);
   wire_put_int(&w, len);

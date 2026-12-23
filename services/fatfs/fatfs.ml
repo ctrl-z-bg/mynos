@@ -24,7 +24,7 @@ and o_excl = 16
 
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3
 and not_open = 4 and invalid = 5 and no_space = 7 and is_dir = 8
-and not_empty = 9 and exists = 10 and not_dir = 11
+and not_empty = 9 and exists = 10 and not_dir = 11 and mapped = 13
 
 let io_max = 16384
 
@@ -708,6 +708,7 @@ type file = {
   mutable first : int;
   mutable size : int;
   mutable clusters : int * int * int array;   (* first, FAT version, its clusters *)
+  held : Fsguard.held;                        (* (the same) *)
   mutable locks : Fslock.t;                   (* (while it is open: with the record) *)
   mutable ident : ident option;               (* (a nameless file's) *)
 }
@@ -719,6 +720,9 @@ type desc = {
   writable : bool;
   append : bool;
   look : bool;              (* Fs.o_look: closed, the locks stay *)
+  mapped : bool;            (* Fs.o_mapped *)
+  lender : int;             (* the pager's: who lent it *)
+  mutable holds : bool;     (* the pager's: the file mapped *)
 }
 
 (* a file's clusters, kept while the FAT does not change: not walked again
@@ -843,7 +847,8 @@ let do_open r name =
     | Some e ->
       let f = match opened d e.slot with
         | Some f -> f
-        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = []; ident = None } in
+        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None } in
+      if writable && r.(3) land o_trunc <> 0 && r.(3) land Fs.o_mapped <> 0 && Fsguard.held f.held then raise (Status mapped);
       if writable && r.(3) land o_trunc <> 0 && (f.size > 0 || f.first <> 0) then begin
         free_chain f.first;
         flush_fat ();
@@ -855,10 +860,10 @@ let do_open r name =
       f
     | None when r.(3) land o_creat <> 0 ->
       let slot = add_entry d last 0x20 0 in
-      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; ident = None }
+      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None }
     | None -> raise (Status not_found) in
   let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0;
-            look = r.(3) land Fs.o_look <> 0 } in
+            look = r.(3) land Fs.o_look <> 0; mapped = r.(3) land Fs.o_mapped <> 0; lender = 0; holds = false } in
   let fd = !next_fd in
   incr next_fd;
   Hashtbl.replace descs fd f;
@@ -1110,11 +1115,15 @@ let lock_alive = function
 let close me fd d =
   Hashtbl.remove descs fd;
   let f = d.file in
+  if d.holds then Fsguard.let_go f.held d.client;
   if f.locks <> [] then begin
     if not d.look then f.locks <- Fslock.drop f.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
   end;
   if f.fslot < 0 then drop_nameless ()
+
+(* as tmpfs's *)
+let elsewhere d = if d.mapped && Fsguard.held d.file.held then raise (Status mapped)
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
@@ -1128,17 +1137,19 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     try
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
-       | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> ()
+       | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+       | Fs.Lend _ | Fs.Lent _ -> ()
        | _ ->
          if !pending <> [] || !dirty_list <> [] then sync ();
          if !nameless_files <> [] && ((match q with Fs.Space -> true | _ -> false) || Mynos.uptime () -. !last_drop > 2.) then drop_nameless ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
       | Fs.Close fd -> close me fd (owned (r ~fd ()))
-      | Fs.Read (fd, n) -> read_file (owned (r ~fd ())) (min n io_max)
+      | Fs.Read (fd, n) -> let f = owned (r ~fd ()) in elsewhere f; read_file f (min n io_max)
       | Fs.Write (fd, data) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
+        elsewhere f;
         write_file f data
       | Fs.Seek (fd, offset, whence) ->
         let f = owned (r ~fd ()) in
@@ -1162,13 +1173,14 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Truncate (fd, size) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
+        elsewhere f;
         truncate f size
       | Fs.Ready fd -> ignore (owned (r ~fd ())); Fs.can_read + Fs.can_write
       | Fs.Share (fd, own) ->
         let f = owned (r ~fd ()) in
         let n = !next_fd in
         incr next_fd;
-        Hashtbl.replace descs n { f with pos = if own then ref !(f.pos) else f.pos };
+        Hashtbl.replace descs n { f with holds = false; pos = if own then ref !(f.pos) else f.pos };
         n
       | Fs.Take (fd, pid) ->
         (match Hashtbl.find_opt descs fd with
@@ -1177,8 +1189,24 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
            let client = Fsguard.heir ~caller:me ~owner:f.client pid in
            Hashtbl.replace descs fd { f with client })
       | Fs.Identity fd ->
-        let i = ident_of (owned (r ~fd ())).file in
+        let f = owned (r ~fd ()) in
+        elsewhere f;
+        let i = ident_of f.file in
         (i.id, i.version)
+      | Fs.Lend fd ->
+        let f = owned (r ~fd ()) in
+        let client = Fsguard.pager () in
+        if client < 0 then raise (Status invalid);
+        let n = !next_fd in
+        incr next_fd;
+        Hashtbl.replace descs n { f with client; lender = me; mapped = false; append = false; look = true;
+                                         holds = false; pos = ref 0 };
+        n
+      | Fs.Lent (fd, hold) ->
+        let f = owned (r ~fd ()) in
+        if me <> Fsguard.pager () then raise (Status denied);
+        if hold && not f.holds then (f.holds <- true; Fsguard.hold f.file.held me);
+        (f.lender, f.writable)
       | Fs.Lock (fd, how, bytes) ->
         let d = owned (r ~fd ()) in
         let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in

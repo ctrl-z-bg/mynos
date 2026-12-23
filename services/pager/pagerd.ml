@@ -199,6 +199,48 @@ external times : int -> int = "caml_mynos_execs"
 let programs : (int, int) Hashtbl.t = Hashtbl.create 16
 let owner pid = if not (Hashtbl.mem programs pid) then Hashtbl.replace programs pid (times pid)
 
+(* ---- files lent (fs/1's lend): what a program has open, given to us to
+   map, and to read and write while processes share it in their memory ---- *)
+
+type loan = { fd : Unix.file_descr; borrower_of : int; may_write : bool; mutable obj : Cache.obj option }
+
+let loans : (Pager.lent, loan) Hashtbl.t = Hashtbl.create 16
+
+(* ours by the service's word, and lent by this caller: a number another
+   program was given is not this one's *)
+let adopt (caller : Ipc.caller) (service, n) =
+  let fd = Cache.adopt service n true in
+  match Cache.lent fd false with
+  | who, may_write when who = caller.pid -> fd, may_write
+  | _ -> Unix.close fd; Fs.fail Fs.denied
+  | exception e -> (try Unix.close fd with _ -> ()); raise e
+
+let forget_loan l =
+  match Hashtbl.find_opt loans l with
+  | Some loan -> Hashtbl.remove loans l; (try Unix.close loan.fd with _ -> ())
+  | None -> ()
+
+let loan (caller : Ipc.caller) l =
+  match Hashtbl.find_opt loans l with
+  | Some loan when loan.borrower_of = caller.pid -> loan
+  | Some _ -> Fs.fail Fs.denied
+  | None ->
+    let fd, may_write = adopt caller l in
+    let loan = { fd; borrower_of = caller.pid; may_write; obj = None } in
+    Hashtbl.replace loans l loan;
+    owner caller.pid;
+    loan
+
+(* the mapped file a loan is of; not_found: nobody shares it any more *)
+let mapped loan =
+  match loan.obj with
+  | Some o when o.Cache.held && o.users > 0 -> o
+  | _ ->
+    loan.obj <- Cache.live (Cache.key_of loan.fd);
+    match loan.obj with Some o -> o | None -> Fs.fail Fs.not_found
+
+let on_loan caller l f = Mutex.protect lock (fun () -> let loan = loan caller l in f loan (mapped loan))
+
 (* the regions of processes that have ended, or whose program has: another
    has the pid now (doc/decisions/exec.md), and none of them. Before any new
    region: a program's old ones are gone before it has one of its own *)
@@ -206,6 +248,7 @@ let forget_dead () =
   let gone = Hashtbl.fold (fun pid n l -> if n >= 0 && times pid = n then l else pid :: l) programs [] in
   List.iter (fun pid ->
       List.iter (fun r -> if List.mem pid r.owners then leave_region r pid) !regions;
+      List.iter forget_loan (Hashtbl.fold (fun l x acc -> if x.borrower_of = pid then l :: acc else acc) loans []);
       Hashtbl.remove programs pid) gone
 
 (* a killed program's files, mapped shared: what it wrote goes to them, and
@@ -250,7 +293,7 @@ let map caller path offset length mode =
   permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
         with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
       let size = Cache.size o in
       let length = if length <= 0 then size - offset else min length (size - offset) in
@@ -264,8 +307,20 @@ let map_at caller (path, offset, length) (mode, exec, at) =
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared)
+      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
         with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      match new_region ~exec ~at caller ((length + 4095) / 4096)
+              (Kept { o; first = offset / 4096; mode }) with
+      | page -> page
+      | exception e -> Cache.leave o; raise e)
+
+let map_lent caller (l, path) (offset, length) (mode, exec, at) =
+  if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
+  if length <= 0 || at < 0 then failwith "nothing to map there";
+  Mutex.protect lock (fun () ->
+      let fd, may_write = adopt caller l in
+      if mode = Pager.Shared && not may_write then (Unix.close fd; Fs.fail Fs.denied);
+      let o = Cache.of_fd path fd ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private) in
       match new_region ~exec ~at caller ((length + 4095) / 4096)
               (Kept { o; first = offset / 4096; mode }) with
       | page -> page
@@ -378,6 +433,22 @@ let () =
           | Pager.Shared_memory pages -> shared_memory caller pages
           | Pager.Forked -> forked caller
           | Pager.Map_at (f, how) -> map_at caller f how
+          | Pager.Map_lent (f, part, how) -> map_lent caller f part how
+          | Pager.Read_at (l, pos, most) ->
+            if pos < 0 || most < 0 then Fs.fail Fs.invalid;
+            on_loan caller l (fun loan o -> Cache.read_at o loan.fd pos (min most Fs.io_max))
+          | Pager.Write_at (l, pos, data) ->
+            on_loan caller l (fun loan o ->
+                if not loan.may_write then Fs.fail Fs.denied;
+                Cache.write_at o loan.fd pos data)
+          | Pager.Cut (l, size) ->
+            on_loan caller l (fun loan o ->
+                if not loan.may_write then Fs.fail Fs.denied;
+                Cache.cut o loan.fd size)
+          | Pager.Give_back l ->
+            Mutex.protect lock (fun () -> match Hashtbl.find_opt loans l with
+                | Some loan when loan.borrower_of = caller.pid -> forget_loan l
+                | _ -> ())
           | Pager.Sync page -> Mutex.protect lock (fun () -> sync_region (find_region caller page))
           | Pager.Unmap page -> unmap caller page
           | Pager.Budget n -> Mutex.protect lock (fun () -> budget := max 4 n; make_room ())

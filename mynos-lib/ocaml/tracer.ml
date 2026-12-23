@@ -201,7 +201,8 @@ let protocols = [
              "Rename", [ S; S ], []; "Space", [], [ I; I ];
              "Truncate", [ I; I ], []; "Ready", [ I ], [ I ]; "Share", [ I; B ], [ I ];
              "Take", [ I; I ], []; "Lock", [ I; I ], [ I; I ];
-             "Identity", [ I ], [ I; I ] |];
+             "Identity", [ I ], [ I; I ]; "Lend", [ I ], [ I ];
+             "Lent", [ I; B ], [ I; B ] |];
   "registry/1", [| "Register", [ S ], [ I ]; "Lookup", [ S ], [ I ]; "List", [], [];
                    "Keep", [ S ], [] |];
   (* by case number, as console.ml: 3 Write, 4 Foreground, 5 Size, 6 Ready *)

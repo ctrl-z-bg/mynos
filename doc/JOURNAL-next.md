@@ -3275,3 +3275,23 @@ MyNOS accepts and ignores; the mask is libmynos's.
 **Lesson.** Telling "the handler jumped out" from the stack pointer was my
 first way: a guess, wrong for a deeper fault. The mask is the standard's
 answer, and looking for how it comes back showed that it did not.
+
+## 2026-12-23 — A file written and mapped was two files
+
+**Symptom.** With `PRAGMA mmap_size` SQLite's databases were corrupted as
+soon as two processes used them (its `config01`, `config02` scripts).
+
+**Cause.** Known and written down: `write` went to the file's service, the
+mapped pages were pagerd's, and neither told the other (pager.md, "Left
+out").
+
+**Fix.** While processes share a file in their memory pagerd reads and
+writes it for all; its service sends them there (pager.md, "One file,
+written and mapped"). A file not mapped pays nothing.
+
+**Found on the way.** pagerd opened files with its own rights (above): the
+descriptor lent instead of a path came from that. And a file open only to
+read could be mapped to write.
+
+**Lesson.** "Left out" was right while nothing needed it. The first real
+database did.

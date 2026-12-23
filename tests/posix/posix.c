@@ -438,6 +438,68 @@ static void directories(void)
   check("  one that is not there: ENOENT", open(F("dir"), O_RDONLY) == -1 && errno == ENOENT);
 }
 
+/* a file mapped and written at once: one thing (mynos-pfix). Another process
+   writes with write and in a mapping of its own, told by a pipe when */
+static void one_file(void)
+{
+  char b[16] = "", c;
+  int fd = file(F("one")), ro, ap, go[2], done[2], i;
+  volatile char * p, * q;
+  struct stat st;
+  pid_t pid;
+  for (i = 0; i < 3; i++) { char z[4096]; memset(z, 'a' + i, sizeof z); write(fd, z, sizeof z); }
+  if (pipe(go) || pipe(done)) return check("one file: pipes", 0);
+  if ((pid = fork()) == 0) {
+    int f = open(F("one"), O_RDWR);
+    volatile char * m;
+    read(go[0], &c, 1);
+    pwrite(f, "child", 5, 100);                   /* seen in the parent's mapping */
+    write(done[1], "1", 1); read(go[0], &c, 1);
+    m = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    if (m == MAP_FAILED || m[4096 + 7] != 'P') _exit(1);
+    m[8192 + 9] = 'M';                            /* seen by the parent's read */
+    if (pread(f, b, 1, 4096 + 7) != 1 || b[0] != 'P') _exit(2);
+    write(done[1], "2", 1); read(go[0], &c, 1);
+    _exit(0);
+  }
+  close(fd);
+  fd = open(F("one"), O_RDWR);
+  ro = open(F("one"), O_RDONLY);
+  ap = open(F("one"), O_WRONLY | O_APPEND);
+  pread(ro, b, 5, 100);                           /* (a block kept) */
+  p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  q = mmap(NULL, 3 * 4096, PROT_READ, MAP_SHARED, ro, 0);
+  check("one file: mapped to write, and to read", p != MAP_FAILED && q != MAP_FAILED && p[100] == 'a' && q[100] == 'a' && q[8192] == 'c');
+  pwrite(fd, "own", 3, 50);
+  check("  written with write, seen in both", p[50] == 'o' && q[52] == 'n');
+  p[60] = 'Z';
+  check("  written in the mapping, seen by a read at once", pread(ro, b, 2, 60) == 2 && b[0] == 'Z' && b[1] == 'a'
+        && lseek(fd, 59, SEEK_SET) == 59 && read(fd, b, 3) == 3 && !memcmp(b, "aZa", 3) && lseek(fd, 0, SEEK_CUR) == 62);
+  write(go[1], "g", 1); read(done[0], &c, 1);
+  check("  another process writes: seen", !memcmp((char *)p + 100, "child", 5) && pread(ro, b, 5, 100) == 5 && !memcmp(b, "child", 5));
+  p[4096 + 7] = 'P';
+  write(go[1], "g", 1); read(done[0], &c, 1);
+  check("  another process's mapping: seen, both ways", p[8192 + 9] == 'M' && pread(ro, b, 1, 8192 + 9) == 1 && b[0] == 'M');
+  write(go[1], "g", 1);
+  check("  the other ended well", status_of(pid) == 0);
+  check("  across two pages", pwrite(fd, "0123456789", 10, 4091) == 10 && !memcmp((char *)p + 4091, "0123456789", 10)
+        && pread(ro, b, 10, 4091) == 10 && !memcmp(b, "0123456789", 10));
+  check("  at its end, O_APPEND", write(ap, "tail", 4) == 4 && fstat(fd, &st) == 0 && st.st_size == 3 * 4096 + 4
+        && pread(ro, b, 8, 3 * 4096) == 4 && !memcmp(b, "tail", 4));
+  check("  cut", ftruncate(fd, 5000) == 0 && fstat(ro, &st) == 0 && st.st_size == 5000 && pread(ro, b, 8, 4996) == 4
+        && ftruncate(fd, 3 * 4096) == 0 && pread(ro, b, 1, 8192 + 9) == 1 && b[0] == 0 && p[8192 + 9] == 0 && p[4096] == '5');
+  i = open(F("one"), O_RDWR | O_TRUNC);
+  check("  emptied by an open", i >= 0 && fstat(fd, &st) == 0 && st.st_size == 0 && pwrite(i, "new", 3, 0) == 3 && p[0] == 'n' && p[50] == 0);
+  close(i);
+  check("  a file open to read is not mapped to write: EACCES", mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, ro, 0) == MAP_FAILED
+        && errno == EACCES);
+  p[1] = 'E';
+  munmap((void *)p, 3 * 4096); munmap((void *)q, 3 * 4096);
+  check("  mapped no more: the file has all", pread(ro, b, 3, 0) == 3 && !memcmp(b, "nEw", 3) && pwrite(fd, "X", 1, 0) == 1
+        && pread(ro, b, 3, 0) == 3 && !memcmp(b, "XEw", 3));
+  close(fd); close(ro); close(ap); close(go[0]); close(go[1]); close(done[0]); close(done[1]);
+}
+
 /* threads that open, write, read again and close files of their own, at once:
    more than the requests that can wait at a service (10) */
 #define OPENERS 24
@@ -979,6 +1041,7 @@ static void shared(void)
   write(fd, z, sizeof z);
   pwrite(fd, "M", 1, 1);
   close(fd);
+  one_file();
   /* private: a page copied at the first write, the others' as it was */
   fd = open(F("a"), O_RDWR);
   p = mmap(NULL, sizeof z, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);

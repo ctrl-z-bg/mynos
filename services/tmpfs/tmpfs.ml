@@ -13,7 +13,7 @@
 let max_open = 1000
 
 (* a file: its contents are data[0 .. size) *)
-type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t;
+type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t; held : Fsguard.held;
               mutable id : int; mutable version : int;    (* identity's; 0: not asked yet *)
               unnamed : bool }    (* memfd_create's, tmpfile's: it goes with its last descriptor *)
 
@@ -47,6 +47,9 @@ type desc = {
   knows : bool;                    (* of pipes *)
   append : bool;
   look : bool;                     (* Fs.o_look *)
+  mapped : bool;                   (* Fs.o_mapped *)
+  lender : int;                    (* the pager's: who lent it *)
+  mutable holds : bool;            (* the pager's: the file mapped *)
   pos : int ref;                   (* one for those a fork shares *)
   mutable last : string;           (* a pipe's: what its last read got *)
 }
@@ -126,6 +129,8 @@ let do_open me name flags =
     | Some _ when flags land Fs.o_creat <> 0 && flags land Fs.o_excl <> 0 ->
       Fs.fail Fs.exists
     | Some (File f as n) ->
+      if writable && flags land Fs.o_trunc <> 0 && flags land Fs.o_mapped <> 0 && Fsguard.held f.held
+      then Fs.fail Fs.mapped;
       if writable && flags land Fs.o_trunc <> 0 then (f.size <- 0; touched f);
       Some n
     | Some p -> Some p
@@ -139,7 +144,7 @@ let do_open me name flags =
                  held = []; more = []; size = 0; reads = []; writes = [] }
         end else begin
           if is_unnamed name then unnamed := true;
-          File { data = Bytes.create 256; size = 0; locks = []; id = 0; version = 0;
+          File { data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
                  unnamed = is_unnamed name }
         end in
       Hashtbl.replace files name f;
@@ -153,7 +158,7 @@ let do_open me name flags =
     let fd = match node with Pipe _ when knows -> Fs.pipe_fd + fd | _ -> fd in
     Hashtbl.replace descs fd
       { client = me; node; writable; knows; append = flags land Fs.o_append <> 0;
-        look = flags land Fs.o_look <> 0; pos = ref 0; last = "" };
+        look = flags land Fs.o_look <> 0; mapped = flags land Fs.o_mapped <> 0; lender = 0; holds = false; pos = ref 0; last = "" };
     fd
 
 (* ---- pipes ---- *)
@@ -243,7 +248,7 @@ let share me fd own =
   | None -> Fs.fail Fs.too_many
   | Some n ->
     let n = if fd >= Fs.pipe_fd then Fs.pipe_fd + n else n in
-    Hashtbl.replace descs n { d with last = ""; pos = if own then ref !(d.pos) else d.pos };
+    Hashtbl.replace descs n { d with last = ""; holds = false; pos = if own then ref !(d.pos) else d.pos };
     n
 
 let take me fd pid =
@@ -316,11 +321,37 @@ let lock_alive = function
 
 (* a descriptor closed: the process's locks on the file go (POSIX), and the
    open file's with its last descriptor *)
-let unlock me d = match d.node with
+let unlock me d =
+  (match d.node with File f when d.holds -> Fsguard.let_go f.held d.client | _ -> ());
+  match d.node with
   | File f when f.locks <> [] ->
     if not d.look then f.locks <- Fslock.drop f.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
   | _ -> ()
+
+(* a file that processes share in their memory: the pager has its pages, and
+   reads and writes it for who knows (doc/decisions/pager.md) *)
+let elsewhere d (f : file) = if d.mapped && Fsguard.held f.held then Fs.fail Fs.mapped
+
+let lend me fd =
+  let d = owned me fd in
+  match d.node, Fsguard.pager () with
+  | (Pipe _ | Nowhere | Dir), _ | _, -1 -> Fs.fail Fs.invalid
+  | File _, client ->
+    match new_fd () with
+    | None -> Fs.fail Fs.too_many
+    | Some n ->
+      Hashtbl.replace descs n { d with client; lender = me; mapped = false; append = false; look = true;
+                                       holds = false; pos = ref 0; last = "" };
+      n
+
+let lent me fd hold =
+  let d = owned me fd in
+  if me <> Fsguard.pager () then Fs.fail Fs.denied;
+  (match d.node with
+   | File f -> if hold && not d.holds then (d.holds <- true; Fsguard.hold f.held me)
+   | Pipe _ | Nowhere | Dir -> Fs.fail Fs.invalid);
+  (d.lender, d.writable)
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
@@ -343,11 +374,11 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Read (fd, max) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> do_read d f max | Nowhere -> "" | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | File f -> elsewhere d f; do_read d f max | Nowhere -> "" | Pipe _ | Dir -> Fs.fail Fs.invalid)
     | Fs.Write (fd, data) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> do_write d f data | Nowhere -> String.length data
+       | File f -> elsewhere d f; do_write d f data | Nowhere -> String.length data
        | Pipe _ | Dir -> Fs.fail Fs.read_only)
     | Fs.Seek (fd, offset, whence) ->
       let d = owned me fd in
@@ -411,13 +442,17 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Truncate (fd, size) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> do_truncate d f size | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | File f -> elsewhere d f; do_truncate d f size | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
+    | Fs.Lend fd -> lend me fd
+    | Fs.Lent (fd, hold) -> lent me fd hold
     | Fs.Identity fd ->
-      (match (owned me fd).node with
+      let d = owned me fd in
+      (match d.node with
        | File f ->
+         elsewhere d f;
          if f.id = 0 then (f.id <- new_number (); f.version <- new_number ());
          (f.id, f.version)
        | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)

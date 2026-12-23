@@ -18,9 +18,12 @@ type _ request =
   | Take : int * int -> unit request
   | Lock : int * int * (float * float) -> (int * int * (float * float)) request
   | Identity : int -> (int * int) request
+  | Lend : int -> int request
+  | Lent : int * bool -> (int * bool) request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
+and o_mapped = 256
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
 let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536
@@ -28,11 +31,11 @@ let io_max = 16384
 
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3 and not_open = 4
 and invalid = 5 and read_only = 6 and no_space = 7 and is_dir = 8
-and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12
+and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12 and mapped = 13
 
 let error_names = [| "ok"; "not_found"; "too_many"; "denied"; "not_open"; "invalid";
                      "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir";
-                     "broken_pipe" |]
+                     "broken_pipe"; "mapped" |]
 
 let error_name code =
   if code >= 0 && code < Array.length error_names then error_names.(code) else "invalid"
@@ -57,6 +60,8 @@ let truncate_args = Wire.(pair fd (field "size" int))
 let share_args = Wire.(pair fd (field "own" bool))
 let take_args = Wire.(pair fd (field "pid" int))
 let identity = Wire.(pair (field "file" int) (field "version" int))
+let lent_args = Wire.(pair fd (field "hold" bool))
+let lent = Wire.(pair (field "pid" int) (field "writable" bool))
 let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" float)))
 let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
@@ -109,7 +114,15 @@ module Protocol = struct
       request ~safe:true 16 "identity"
         "Which file an open one is, and its version, another after each write: \
          neither number is used again while the service runs. For who keeps a \
-         file's contents (pagerd)." fd identity ]
+         file's contents (pagerd)." fd identity;
+      request 17 "lend"
+        "Another descriptor of the open file, the pager's (pagerd): for it to map the \
+         file, or read and write it, as the caller may." fd Wire.int;
+      request 18 "lent"
+        "The pager's: who lent it this descriptor (0: nobody, it opened it), and whether \
+         it may write. With hold, while it is open the file is mapped by who shares it: \
+         who opened it with flag 256 gets the error mapped from a read, a write or a \
+         truncation, and asks the pager for it." lent_args lent ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -134,6 +147,8 @@ module Protocol = struct
     | Take (d, p) -> case 14; Wire.write w take_args (d, p)
     | Lock (d, h, b) -> case 15; Wire.write w lock_args (d, h, b)
     | Identity d -> case 16; Wire.write w fd d
+    | Lend d -> case 17; Wire.write w fd d
+    | Lent (d, h) -> case 18; Wire.write w lent_args (d, h)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -154,6 +169,8 @@ module Protocol = struct
     | 14 -> let d, p = Wire.read r take_args in Request (Take (d, p))
     | 15 -> let d, h, b = Wire.read r lock_args in Request (Lock (d, h, b))
     | 16 -> Request (Identity (Wire.read r fd))
+    | 17 -> Request (Lend (Wire.read r fd))
+    | 18 -> let d, h = Wire.read r lent_args in Request (Lent (d, h))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -174,6 +191,8 @@ module Protocol = struct
     | Take _ -> Wire.unit
     | Lock _ -> lock_reply
     | Identity _ -> identity
+    | Lend _ -> Wire.int
+    | Lent _ -> lent
 end
 
 module I = Ipc.Make (Protocol)

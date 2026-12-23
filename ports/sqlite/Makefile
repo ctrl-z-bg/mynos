@@ -5,10 +5,9 @@ include $(TOP)/mynos.mk
 include $(TOP)/mynos-dynamic.mk
 CC = $(MYNOS_CC)
 STRIP ?= strip
-# (no memory-mapped I/O: it wants write() seen at once by who has the file
-# mapped, which MyNOS does not do (doc/decisions/pager.md); off by default
-# anyway. WAL's shared memory is another thing, and works)
-OPTS = -DSQLITE_THREADSAFE=1 -DSQLITE_MAX_MMAP_SIZE=0 -DHAVE_USLEEP=1 -DHAVE_FDATASYNC=1 -DHAVE_LOCALTIME_R=1 -DHAVE_GMTIME_R=1 \
+# (HAVE_MREMAP: Linux's call to make a mapping longer in its place; without
+# it SQLite maps again)
+OPTS = -DSQLITE_THREADSAFE=1 -DHAVE_MREMAP=0 -DHAVE_USLEEP=1 -DHAVE_FDATASYNC=1 -DHAVE_LOCALTIME_R=1 -DHAVE_GMTIME_R=1 \
 	-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_DBSTAT_VTAB
 CFLAGS = -O2 -I$(A) -I$(TOP)/mynos-lib/include $(OPTS)
 LIBS = -L$(TOP)/mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
