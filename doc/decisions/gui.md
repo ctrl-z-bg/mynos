@@ -661,6 +661,24 @@ register written logged and checked a frame on, else undone. Programs
 see a screen of another size, nothing more: `display/1` unchanged. A
 real mode set (another timing: PLLs, encoders, AtomBIOS) is left out.
 
+**A Radeon's copy engine (2026-12-23, mynos-6hp8; with
+`/home/user/radeondma`).** DCE 4.1 has no overlay plane and no YUV
+formats (Linux's evergreen_reg.h): the display controller cannot take a
+window or a video off the processor, as the Pis' and Intel's planes do.
+The GPU's engines can. The first one used is the async DMA engine (no
+microcode): displayd's composed rows copied into the screen by it, a
+packet a row (Palm's engine copies linearly only), instead of the
+processor's `memcpy` through the aperture. It needs the GART (the GPU's
+VM context 0: a page table in video memory mapping system pages after the
+video memory's window); displayd's back buffer is then one physical piece
+of DMA memory, and the next frame waits for the last copies' fence. The
+memory controller is kept as the firmware set it; every GART and engine
+register is saved and given back at the session's end. The engine is in
+radeon.c, displayd's back end, for now: displayd's own copy to its own
+screen. When gpud comes (the GPU's engines for programs: mynos-rawl),
+the engines move to the GPU's owner and displayd asks it, with the same
+split decided for Intel (one PCI device, two protocols).
+
 ## Not now
 
 - Several screens, other resolutions chosen by the user, other cards

@@ -3452,6 +3452,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (x0 >= x1 || y0 >= y1) return;
   if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; }
   if (dtimes) t0 = now_us();
+  radeon_dma_wait();                     /* (back read by a Radeon's DMA engine: its last copies done first) */
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
   if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
@@ -3593,8 +3594,9 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         for (x = cx0; x < cx1; x++) *d++ = *p++ | 0xFF000000u;
     }
   } else if (!screen_dark) {
-    for (y = cy0; y < cy1; y++)
-      memcpy(dst + y * FBW + cx0, back + y * W + cx0, (cx1 - cx0) * 4);
+    if (!(radeon_dma_live() && dst == fb && radeon_dma_copy(cx0, cy0, cx1, cy1) == 0))   /* (a Radeon's DMA engine) */
+      for (y = cy0; y < cy1; y++)
+        memcpy(dst + y * FBW + cx0, back + y * W + cx0, (cx1 - cx0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
   }
   if (ft) {                              /* (written back from the caches, then flipped) */
@@ -4278,6 +4280,7 @@ static const char * size_refused(int w, int h)
   return NULL;
 }
 
+static unsigned long back_bus, back_dma_bytes;   /* (back's physical address, when DMA memory: a Radeon's copies) */
 static void start_session(int w, int h)
 {
   pthread_t t;
@@ -4323,11 +4326,25 @@ static void start_session(int w, int h)
       vram = (unsigned long)w * h * 4;
     }
   }
-  if (w != W || h != H || !back) {
-    b = realloc(back, (size_t)w * h * 4);
-    if (!b) { if (radeon_native()) pifb_off(); return; }
-    back = b;
-    W = w; H = h;
+  {
+    /* (with a Radeon's DMA engine copying the screen, /home/user/radeondma:
+       back in one physical piece, the GART maps it; kept for the next
+       sessions, as the process's DMA memory is never freed; else
+       ordinary memory, mback) */
+    static unsigned int * mback, * dback;
+    static unsigned long dback_bus;
+    static size_t dback_bytes;
+    size_t need = (size_t)w * h * 4;
+    if (radeon_native() && radeon_dma_wanted() && (dback_bytes >= need ||
+        ((dback = mynos_dmaAlloc((int)((need + 4095) / 4096), &dback_bus)) && (dback_bytes = need)))) {
+      back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
+      W = w; H = h;
+    } else if (w != W || h != H || !back || back == dback) {
+      b = realloc(mback, need);
+      if (!b) { if (radeon_native()) pifb_off(); return; }
+      back = mback = b; back_bus = 0;
+      W = w; H = h;
+    }
   }
   if (vgpu) {
     if (vgpu_mode() < 0) {
@@ -4359,6 +4376,7 @@ static void start_session(int w, int h)
     fb = pifb_map;
     FBW = pifb_stride;
     if (FBW != W) mynos_log("displayd: the firmware's framebuffer: rows of %d pixels for %d\n", FBW, W);
+    if (back_bus && radeon_native()) radeon_dma_up(back_bus, back_dma_bytes, W, H, FBW);   /* (mynos-6hp8) */
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
     else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
