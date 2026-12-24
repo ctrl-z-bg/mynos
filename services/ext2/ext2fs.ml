@@ -122,12 +122,17 @@ let () =
 let sectors = Sectors.make dev ~base
 
 (* THE DISK THAT FAILS. A request in the middle of its writes cannot go on,
-   nor go back: what is in memory is no more what is on the disk. Nothing is
-   written from then on: the disk stays as a machine that stopped there would
-   leave it, not clean, and the check puts it right at the next start. Files
-   are still read. (It went on writing, and broke what a cut would not have:
-   mynos-mii0) *)
+   nor go back. So the file system's own (bitmaps, inodes, directories,
+   numbers) are never refused: what the disk does not take is owed to it, in
+   order (sectors.mli), and nothing more is changed till it takes it: a disk
+   that was busy, or that is back, has it all; if the machine stops first,
+   the check finds what a cut leaves. A file's data that are refused are told
+   to who writes them, and the file is as long as it was (Refused).
+   A read that fails while something changes leaves memory and disk apart:
+   then nothing is written until the next start, and its check. (It went on
+   writing, and broke what a cut would not have: mynos-mii0) *)
 exception Io of string
+exception Refused of string
 let stopped = ref false
 let stop why =
   if not !stopped then begin
@@ -135,20 +140,18 @@ let stop why =
     say "%s: %s: nothing more is written to it; it is checked at the next start" device why
   end
 module Sectors = struct
-  let failed = function
-    | Failure m -> m
-    | Mynos.Error (f, c) -> f ^ ": " ^ Mynos.error_name c
-    | e -> raise e
-  let kb = Sectors.kb
-  let read c lba n = try Sectors.read c lba n with (Failure _ | Mynos.Error _) as e -> raise (Io (failed e))
-  let write c lba b =
-    if not !stopped then
-      try Sectors.write c lba b with (Failure _ | Mynos.Error _) as e -> let m = failed e in stop m; raise (Io m)
+  include Sectors
+  let failed f = try f () with
+    | Failure m -> raise (Io m)
+    | Mynos.Error (f, c) -> raise (Io (f ^ ": " ^ Mynos.error_name c))
+  let read c lba n = failed (fun () -> read c lba n)
+  let write c lba b = if not !stopped then failed (fun () -> write c lba b)
+  let write_owing c lba b = if not !stopped then write_owing c lba b
 end
 
 (* data at a block, only the sectors that are others than the disk's: a bit of
    a bitmap, an entry of a directory are one of a block's eight *)
-let write_changed b data =
+let write_changed ?(write = Sectors.write_owing) b data =
   let lba = b * sectors_per_block and n = Bytes.length data / Block.sector in
   let old = Sectors.read sectors lba n in
   let same k = let at = k * Block.sector in
@@ -159,7 +162,7 @@ let write_changed b data =
       else begin
         let rec upto e = if e < n && not (same e) then upto (e + 1) else e in
         let e = upto (k + 1) in
-        Sectors.write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
+        write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
         go e
       end in
   go 0
@@ -174,7 +177,7 @@ let clean =
   else begin
     let start = Mynos.uptime () in
     let read b n = Sectors.read sectors (b * sectors_per_block) (n * sectors_per_block) in
-    match Ext2check.run sb ~now:(Unix.time ()) ~read ~write:write_changed ~write_super:(Sectors.write sectors 2) with
+    match Ext2check.run sb ~now:(Unix.time ()) ~read ~write:(write_changed ~write:Sectors.write) ~write_super:(Sectors.write sectors 2) with
     | Repaired what ->
       say "%s: it was not left clean: checked in %.1f s%s" device (Mynos.uptime () -. start) (if what = "" then ", nothing wrong" else ": " ^ what);
       true
@@ -227,7 +230,26 @@ let write_super () =
   set_u32 sb 16 !free_inodes;
   set_time sb 48 (now ());
   set_u16 sb 58 (if !in_use then u16 sb 58 land lnot 1 else u16 sb 58 lor 1);
-  Sectors.write sectors 2 sb
+  Sectors.write_owing sectors 2 sb
+
+(* something is owed to the disk: tried again, every two seconds at most (one
+   that is gone takes its time to say so) *)
+let last_try = ref 0. and said = ref false
+let owing () =
+  let n = Sectors.owes sectors in
+  if n > 0 && not !said then begin
+    said := true;
+    say "%s: the disk does not take what is written (%s): nothing is changed till it does" device (Sectors.why sectors)
+  end;
+  if n > 0 && not !stopped && Mynos.uptime () -. !last_try > 2. then begin
+    ignore (Sectors.settle sectors);
+    last_try := Mynos.uptime ()
+  end;
+  if !said && Sectors.owes sectors = 0 then begin
+    said := false;
+    say "%s: the disk takes what is written again: all of it is there" device
+  end;
+  Sectors.owes sectors > 0
 
 (* a request that has begun to change something (its end: the handler) *)
 let began = ref false
@@ -235,6 +257,7 @@ let began = ref false
 (* before the first change, and any after a quiet while *)
 let changing () =
   if not writable || !stopped then Fs.fail Fs.read_only;
+  if owing () then Fs.fail Fs.io;
   began := true;
   last_change := Mynos.uptime ();
   if not !in_use then (in_use := true; write_super ())
@@ -371,7 +394,7 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
   let t = now () in
   if fresh then begin
     let n = max 1 (inode_size / Block.sector) in
-    if n > 1 then Sectors.write sectors lba (Bytes.make (n * Block.sector) '\000');
+    if n > 1 then Sectors.write_owing sectors lba (Bytes.make (n * Block.sector) '\000');
     Bytes.fill b at (min inode_size Block.sector) '\000';
     set_u16 b at f.mode;
     List.iter (fun i -> set_time b (at + i) t) [ 8; 12; 16 ]
@@ -386,7 +409,7 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
   set_time b (at + 12) t;
   Option.iter (set_time b (at + 16)) f.mtime;
   if deleted then set_time b (at + 20) t;
-  Sectors.write sectors lba b
+  Sectors.write_owing sectors lba b
 
 (* what the disk has of it, and what we have not written yet *)
 let info f =
@@ -408,7 +431,7 @@ let set f (c : Fs.change) =
   if c.to_mtime <> -1. then f.mtime <- None;      (* (this one, not that of its last write) *)
   date 16 c.to_mtime;
   set_time b (at + 12) (now ());
-  Sectors.write sectors lba b
+  Sectors.write_owing sectors lba b
 
 (* those read, a few hundred. One that is open, or to be written, stays: there
    is one record of each *)
@@ -553,6 +576,19 @@ let block_for f n =
     down b true rest
   | b -> down b false rest
 
+(* the file's n-th block, a hole again *)
+let unplace f n =
+  let first, rest = way f n in
+  let rec down b = function
+    | [] -> ()
+    | i :: rest ->
+      let t = table b in
+      if rest = [] then (set_u32 t.numbers (4 * i) 0; t.to_write <- true; Hashtbl.replace tables b t)
+      else down (number t.numbers i) rest in
+  if rest = [] then set_u32 f.blocks (4 * first) 0 else down (number f.blocks first) rest;
+  f.used <- max 0 (f.used - sectors_per_block);
+  f.last <- 0
+
 (* n bytes from pos (within the file): blocks that follow each other on the
    disk in one read *)
 let read_at f pos n =
@@ -587,6 +623,7 @@ let write_at f pos data =
   let places = Array.of_list (List.rev !places) in
   let n = if full then min n (Array.length places * block_size - pos mod block_size) else n in
   let count = Array.length places in
+  let run_at = ref (0, 0) in
   let rec go i =
     if i < count then begin
       let b, _ = places.(i) in
@@ -605,10 +642,21 @@ let write_at f pos data =
       if not fresh_tail && hi <> upto then old (upto - sector);
       Bytes.blit_string data (start + lo - pos) out (lo - from) (hi - lo);
       if b <= first_data_block || b > blocks_count - k || system_block b then broken "inode %d: block %d is not a file's" f.ino b;
+      run_at := (i, k);
       Sectors.write sectors (b * sectors_per_block + from / sector) out;
       go (i + k)
     end in
-  go 0;
+  (try go 0 with Io why ->
+     (* the blocks it was given for this are not its own any more; free, but
+        for those of the write that was refused: marked and nobody's, for one
+        of them may be one that the disk does not take *)
+     let at, k = !run_at in
+     Array.iteri (fun i (b, fresh) -> if fresh then begin
+         unplace f (first + i);
+         if i < at || i >= at + k then give_block b
+       end) places;
+     Hashtbl.replace changed f.ino f;
+     raise (Refused why));
   if pos + n > f.size then f.size <- pos + n;
   touch f;
   new_version f;
@@ -1119,7 +1167,7 @@ let open_ me name flags =
 let tick () =
   if !nameless <> [] then sweep ();
   sync ();
-  if !in_use && not !stopped && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
+  if !in_use && not !stopped && not (owing ()) && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
     in_use := false;
     write_super ()
   end
@@ -1132,7 +1180,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     let on_disk () = Fs.fail Fs.read_only in
     let writable = writable && not !stopped in
     began := false;
-    try
+    let answer : a = try
       (match r with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
        | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Readlink _ -> ()
@@ -1242,7 +1290,13 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Io what ->
       (* (a read that fails while something changes leaves it half done too) *)
       if !began then stop what else say "%s: %s" device what;
-      Fs.fail Fs.io }
+      Fs.fail Fs.io
+    | Refused what -> say "%s: a file's data not taken (%s)" device what; Fs.fail Fs.io in
+    (* (who changes something, closes it, or asks that it is on the disk
+       (libmynos's fsync: the root listed as "/") is told) *)
+    if Sectors.owes sectors > 0
+    && (ignore (owing ()); match r with Fs.Open _ -> false | Fs.Close _ | Fs.List "/" -> true | _ -> !began) then Fs.fail Fs.io;
+    answer }
 
 let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
 
@@ -1252,7 +1306,7 @@ let ticker () =
   let client = ref None in
   while true do
     Mynos.sleep 1.;
-    if pending () || !in_use || !nameless <> [] then
+    if pending () || !in_use || !nameless <> [] || Sectors.owes sectors > 0 then
       try
         let c = match !client with Some c -> c | None -> let c = Fs.connect service_name in client := Some c; c in
         ignore (Fs.call c (Fs.List "/"))

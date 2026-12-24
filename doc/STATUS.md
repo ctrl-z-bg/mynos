@@ -5365,3 +5365,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   write's outcome (a refused one was taken for done); ext2fs writes nothing
   more after a failed write; a folder that cannot be read is an error, not an
   empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.
+- **2026-12-24** — `fatfs` and `ext2fs` on a disk that refuses writes
+  (mynos-tvzi): their tables are owed to it and tried again, in order, and no
+  change begins meanwhile; a file's data are refused with `EIO`. `fatfs`
+  truncates in an order that a cut does not break. Lane k: `shaky`.

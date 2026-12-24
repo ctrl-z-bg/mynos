@@ -3869,3 +3869,33 @@ took 35 and 38 s in place of 13.
 **Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
 And an error that is dropped at one level is a wrong disk two levels up: try
 each driver with a drive that says no.
+
+## 2026-12-24 — A file system in debt: what the disk refuses is owed to it (mynos-tvzi)
+
+**Symptom.** After mynos-mii0: what does `fatfs` do when a write fails in the
+middle of a change? Tried with a disk that refuses nine writes from a chosen
+one on: mostly nothing bad, since its FAT is whole in memory and goes to the
+disk again; at 4 points of 23 a wrong disk, once a file of 155 KB that had
+become empty.
+**Choice.** ext2fs, that morning, had been made to stop at the first refusal
+until the next start. For the system's disk that is a machine that cannot save
+because a host was busy; and FAT has no check at the start. So neither stops:
+tables and folders are never refused, but *owed*, in order, and tried again
+every two seconds; while something is owed no change begins, and `fsync` and
+`close` say `EIO`. A file's data are refused at once, their clusters given
+back. It is in `Sectors`, for both.
+**Also.** Truncating, `fatfs` freed the clusters before the entry stopped
+naming them: a cut between the two left them to two files. The entry goes
+first now.
+**Checks.** Lane k, `shaky`: random operations on ext2, FAT16, FAT32, with
+nine writes refused, all from one on, or one sector for ever; what is on the
+disk must be what MyNOS says is there, and `e2fsck` or `fsck.fat` agree. By
+hand, some 130 points more.
+**Found by the test.** OCaml's `Out_channel.with_open_*` drops the error of its
+last write (`close_out_noerr`): a program that saves so does not know that the
+disk was full. 99 uses in MyNOS: its own issue.
+**Not solved.** FAT after a power cut in a `rename`: two names of one file,
+"share clusters" for `fsck.fat`. There is no order of FAT's writes that avoids
+it; a check at the start would.
+**Lesson.** A failure that may pass wants patience, not a verdict; one just has
+to keep what is owed, in order, and promise nothing new.

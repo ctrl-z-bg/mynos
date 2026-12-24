@@ -523,10 +523,15 @@ says which. It is mounted read only if the feature matters to a writer
 only. A number on the disk that makes no sense fails the request that met it
 (`invalid`, and a line in the log), not the service.
 
-**A disk that fails** a write, or a read in the middle of a change: the
-request is answered `io` (`EIO`), and from then on nothing is written, `EROFS`;
-files are still read. The disk is as a machine that stopped there would leave
-it, and is checked at the next start.
+**A disk that refuses a write** (`fatfs` does the same). A file's data: who
+writes is told (`io`, `EIO`), and the file is as long as it was. The file
+system's own tables and folders: they are kept, in order, and tried again
+every two seconds; meanwhile files are read, and whoever changes something, or
+asks with `fsync` that it is on the disk, has `EIO`. The log says when it
+begins (`the disk does not take what is written`) and when all of it is there.
+If the machine stops first, the disk is as after a power cut. (`Sectors`:
+`write_owing`, `settle`.) A read that fails in the middle of a change stops
+`ext2fs` from writing until the next start, and its check.
 
 **A disk that was not left clean** (the power went while it was written) is
 checked by `ext2fs` before it is mounted, and put right if what is wrong is
