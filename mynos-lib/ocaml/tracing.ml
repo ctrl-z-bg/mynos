@@ -304,7 +304,7 @@ let save file t =
       flt p.info.Tracer.khz;
       Buffer.add_int32_le b (Int32.of_int p.info.Tracer.dropped_now);
       str p.raw) t.parts;
-  Out_channel.with_open_bin file (fun oc -> Buffer.output_buffer oc b)
+  Save.with_open_bin file (fun oc -> Buffer.output_buffer oc b)
 
 let is_joined file =
   match In_channel.with_open_bin file (fun ic -> really_input_string ic 8) with

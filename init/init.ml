@@ -384,7 +384,7 @@ let read_choices_file () =
         | _ -> log "%s: cannot read %S" choices_file l; None) lines
 
 let write_choices_file l =
-  Out_channel.with_open_text choices_file (fun oc ->
+  Save.file choices_file (fun oc ->
       output_string oc
         "# What starts at boot, the user's choices (service on|off|default NAME, the Services\n\
          # window's Manage tab): on NAME, off NAME; a name not here starts as its default\n\

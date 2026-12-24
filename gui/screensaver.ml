@@ -118,7 +118,7 @@ let connect () =
   | exception Mynos.Error _ -> prerr_endline "screensaver: no display service"; exit 1
 
 let save set text =
-  (try Out_channel.with_open_bin file (fun oc -> output_string oc (text ^ "\n"))
+  (try Save.text file (text ^ "\n")
    with Sys_error m -> Printf.eprintf "screensaver: not kept: %s\n" m; exit 1);
   say set;
   (* it takes the place of the one that waits (none outside the session) *)

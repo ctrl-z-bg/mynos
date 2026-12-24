@@ -202,7 +202,7 @@ let append name text =
   let size = try Int64.to_int (In_channel.with_open_bin file In_channel.length) with Sys_error _ -> 0 in
   if size + String.length text > max_file then
     (try Sys.rename file (file ^ ".1") with Sys_error _ -> ());
-  Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_append; Open_binary ] 0o644 file
+  Save.with_open_gen [ Open_wronly; Open_creat; Open_append; Open_binary ] 0o644 file
     (fun oc -> output_string oc text)
 
 let files () =

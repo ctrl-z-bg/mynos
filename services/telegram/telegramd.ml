@@ -109,7 +109,7 @@ let code_path = Filename.concat (Filename.dirname config_path) "telegram.code"
 let code =
   lazy (Random.self_init ();
         let c = Printf.sprintf "%06d" (Random.int 1000000) in
-        (try Out_channel.with_open_bin code_path (fun oc -> output_string oc (c ^ "\n"))
+        (try Save.with_open_bin code_path (fun oc -> output_string oc (c ^ "\n"))
          with Sys_error _ -> ());
         log "not paired: write /start %s to the bot" c;
         c)
@@ -117,7 +117,7 @@ let code =
 let pair chat_id =
   chat := chat_id;
   (try
-     Out_channel.with_open_gen [ Open_append; Open_creat ] 0o600 config_path (fun oc ->
+     Save.with_open_gen [ Open_append; Open_creat ] 0o600 config_path (fun oc ->
          Printf.fprintf oc "\nTELEGRAM_CHAT=%s\n" chat_id)
    with Sys_error m -> log "%s: %s (paired until telegramd ends)" config_path m);
   (try Sys.remove code_path with Sys_error _ -> ());

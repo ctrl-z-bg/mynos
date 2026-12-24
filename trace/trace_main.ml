@@ -119,7 +119,7 @@ let () =
   | [ "json"; f; out ] ->
     let json = if Tracing.is_joined f then Tracing.to_json (load f)
       else Tracer.to_json (Tracer.load f) in
-    Out_channel.with_open_bin out (fun oc -> output_string oc json);
+    Save.with_open_bin out (fun oc -> output_string oc json);
     Printf.printf "%s: open it in ui.perfetto.dev\n" out
   | _ ->
     (* the options, in any order, then the command *)

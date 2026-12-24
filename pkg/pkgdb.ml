@@ -30,7 +30,7 @@ let base () =
     | _ | exception Sys_error _ -> default_url
 
 let read path = In_channel.with_open_bin path In_channel.input_all
-let write path s = Out_channel.with_open_bin path (fun oc -> output_string oc s)
+let write path s = Save.with_open_bin path (fun oc -> output_string oc s)
 
 (* {1 A download's progress} (mynos-iltn)
 
