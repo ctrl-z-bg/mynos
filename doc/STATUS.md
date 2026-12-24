@@ -5260,7 +5260,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fatfs too; libmynos follows links in the caller's own namespace, pagerd
   checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
   through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
-  `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+  `stat`, `ln`, `chmod` in the package utils (1.7, published the same day).
 - **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
   b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
   each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
@@ -5280,3 +5280,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   two suites at once (JOURNAL-next). The whole-system boots of the tests have
   512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
   system as a second image, starts on branch `mynox` (mynos-7wqy).
+- **2026-12-24** — utils 1.7 published (mynos-packages 77d556a, index-2.1
+  only, nothing else changed), on the owner's go. On a 2.1 system older than
+  2026-12-23 `pkg` finds primitives its runtime lacks and tries the sources
+  (JOURNAL-apps).

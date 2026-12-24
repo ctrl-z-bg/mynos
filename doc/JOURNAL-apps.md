@@ -4627,3 +4627,22 @@ again; tests/zeta's adventure and archipelago: all ok.
 **Lesson.** Keep the tools that made a test's data with the test: a
 recorded run is output, the search is the source. A guide's waypoints
 are a place and a state of the quest, not a place alone.
+
+## 2026-12-24 — Publishing utils 1.7: three things to look at first
+
+**The stamp.** The archive the checks had left was built from a tree with
+changes not committed, and named a commit without utils 1.7;
+`pkg-build.sh` keeps an archive whose content is the same, stamp and all.
+Moved aside, and built again at a clean commit (5dc28ef4).
+**The primitives.** utils is linked with this tree's (`PRIMITIVES=tree`):
+1.7 names 20 that 1.6 did not, the newest of 2026-12-23. `MIN_MYNOS`
+cannot say so: every 2.1 counts as 2.1, whatever its commit. On an older
+one `pkg` finds them missing and compiles the sources, and where they do
+not compile either it says that the package needs a newer MyNOS (read in
+pkg.ml, not tried on such a system).
+**The old archives.** `pkg-publish.sh` would have deleted 40 archives of
+other packages, which the last publications had left there on purpose:
+only the new index-2.1.json and utils's archive were taken from its dry
+run.
+**Lesson.** Run `DRY_RUN=1` and read all it would do, not only the entry
+one came for.
