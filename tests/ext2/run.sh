@@ -11,6 +11,7 @@
 #                  or 4 KB by N), judged by e2fsck and debugfs (judge.py)
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
+#   fence          a confined program does not get out by links
 #   cuts[N]        the disk as it was after any of its writes: a machine that
 #                  stops there (judge.py)
 #   broken[N]      forty images broken at random, from the N-th hundred
@@ -24,14 +25,17 @@ case $part in
     disk) images=; disk=$out/disk.img; cp $t/4k.img "$disk"
           if [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; then plan=disk:vblk0:vblkd; else plan=disk:ata0:ata; fi ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|write*|cuts*)
-        n=${part#write}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    posix|links|fence|write*|cuts*)
+        n=${part#write}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
             write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M; plan="write $n ${OPS:-1200} $drv $dev" ;;
             posix) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="posix $drv $dev"
                    work="posix=$root/tests/posix/posix pagerd.byte=$root/services/pager/pagerd.byte bin/sh.byte=$root/sh/sh.byte" ;;
+            fence) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="fence $drv $dev"
+                   printf 'memrofs / ro\nbind /mnt/%s/in /p\nbind /mnt/%s/ro /r ro\nbind /tmp/in /q\nbind /tmp/ro /s ro\n' $dev $dev > "$out/profile"
+                   work="etc/profiles/fence=$out/profile pagerd.byte=$root/services/pager/pagerd.byte" ;;
             links) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="links $drv $dev"
                    work="links=$root/tests/ext2/links" ;;
             cuts*) mke2fs -q -F -t ext2 -b $bs "$out/work.img" 12M; truncate -s 400M "$disk"; plan="cuts $n ${OPS:-300} $drv $dev"
@@ -88,6 +92,8 @@ case $part in
             ! grep -q 'not cleanly' "$out/fsck" && say "the stick written, and left clean:" ok || say "the stick written, and left clean:" FAIL ;;
     posix) tr -d '\r' < "$log" | grep -a '^posix: .*FAIL\|^posix: .*checks passed' | sed 's/^posix: /ext2: posix: /'
         $t/judge.py left "$disk" ;;
+    fence) tr -d '\r' < "$log" | grep -a '^ops: fence: .*FAIL' | sed 's/^ops: /ext2: /' || true
+        n=$(tr -d '\r' < "$log" | grep -ac '^ops: fence: .*: ok$'); [ "$n" = 64 ] && ! grep -aq '^ops: fence: .*FAIL' "$log" && say "fence: $n checks:" ok || say "fence: $n checks:" FAIL ;;
     links) tr -d '\r' < "$log" | grep -a '^links: .*FAIL\|^links: .*checks passed' | sed 's/^links: /ext2: links: /'
         e2fsck -fn "$disk" > "$out/fsck" 2>&1 && ! grep -q 'not cleanly' "$out/fsck" && say "links: e2fsck finds nothing wrong:" ok ||
             { say "links: e2fsck finds nothing wrong:" FAIL; head -n 20 "$out/fsck"; } ;;

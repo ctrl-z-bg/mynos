@@ -1773,7 +1773,6 @@ static int device(const char * path, int * n)
 
 static int free_slot(void);
 static void give_back(int slot);
-extern int __mynos_is_pager;          /* trace.c */
 
 static int open_device(int dev, const char * path, int flags)
 {
@@ -1871,13 +1870,26 @@ int open(const char * path, int flags, ...)
 
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
+extern int __mynos_is_pager;          /* trace.c */
 struct opening { int flags, mode, look; };
 static int open_here(const char * path, void * arg);
+
+/* pagerd opens files for others, and looks at the path they give (permit):
+   to it a link is an error (ELOOP), so that what it opens is what it looked
+   at (mynos-ih0t) */
+static int open_followed(const char * path, struct opening * o)
+{
+  int r;
+  if (!__mynos_is_pager) return followed(path, open_here, o);
+  r = open_here(path, o);
+  if (r < 0 && errno == ELNRNG) errno = ELOOP;
+  return r;
+}
 
 static int open_named(const char * path, int flags, int mode)
 {
   struct opening o = { flags, mode, 0 };
-  return followed(path, open_here, &o);
+  return open_followed(path, &o);
 }
 
 static int open_here(const char * path, void * arg)
@@ -3486,7 +3498,7 @@ int __mynos_open_look(const char * path, int flags)
 {
   int n;
   struct opening o = { flags, 0, 1 };
-  return device(path, &n) ? open(path, flags) : followed(path, open_here, &o);
+  return device(path, &n) ? open(path, flags) : open_followed(path, &o);
 }
 
 /* what a service that knows FS_STAT says of a file: 0, or -1 */
@@ -3594,6 +3606,7 @@ int __mynos_set(int fd, const char * path, int follow, long mode, long uid, long
   int slot;
   if (path) return followed(path, set_here, &a);
   slot = file_slot(std_fd(fd));
+  if (slot >= 0 && files[slot].mro) { errno = EROFS; return -1; }
   if (slot >= 0 && files[slot].dev == DEV_DIR) return followed(files[slot].path, set_here, &a);
   if (slot < 0 || files[slot].dev || files[slot].pipe || is_memrofs(files[slot].service) || fservices[files[slot].service].plain) {
     if (slot >= 0 || fcntl(fd, F_GETFL) >= 0) errno = ENOSYS;

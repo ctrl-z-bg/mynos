@@ -514,7 +514,11 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Fstat fd -> info "" (owned me fd).node
     | Fs.Set ((fd, name, follow), c) ->
       let a = about_of (
-          if fd >= 0 then (owned me fd).node
+          if fd >= 0 then begin
+            let d = owned me fd in
+            Fsguard.may_set caller ~service:"tmpfs" ~writable:d.writable;
+            d.node
+          end
           else begin
             walk name ~follow;
             if name = "" then Dir top

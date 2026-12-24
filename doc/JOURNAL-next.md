@@ -3424,3 +3424,26 @@ close its descriptor still counted. Only those of programs that live count.
 
 **Lesson.** A test that has never failed has not been tested: break the thing
 it guards and look.
+
+## 2026-12-24 — A symbolic link took a confined program out of its folders, through pagerd (never on next)
+
+**Symptom.** None: found by reading, before any test, while the symbolic
+links of ext2 and tmpfs were being written (mynos-8byl.3).
+**Diagnosis.** A service does not follow a link: it answers what the link
+says, and the caller's libmynos asks again, so that Fsguard sees the second
+path as it saw the first. pagerd opens files for others: it looks at the path
+it is given (`permit`, mynos-ih0t), then opens it, and *its* libmynos followed
+the link. A confined program could make `l -> /home/user/secret` in its own
+folder and map `l`.
+**Cause.** A check on a name and an open of the same name are two walks; with
+links they can end in two places.
+**Fix.** In pagerd libmynos follows no link when it opens (`ELOOP`); pagerd
+then asks where the path leads (`realpath`), checks that one, and opens it,
+again without following. The second hole of the same day: `set` on an open
+file has no path for Fsguard to look at, so a confined program could change
+the dates and the mode of what it sees read only; it must now have the file
+open to write (`Fsguard.may_set`).
+**Lesson.** Each new way to name a file is a question to ask of every program
+that opens files for others. `tests/ext2/run.sh fence` has 64 checks of a
+confined program on ext2 and on tmpfs; with either defence taken out on
+purpose it fails, ten checks and four.

@@ -12,6 +12,11 @@
     of that namespace moves on. The system's namespace, and one of
     [ns new]'s (not confined), reach everything. *)
 
+val may_set : Ipc.caller -> service:string -> writable:bool -> unit
+(** [Fs.Set] of an open file: a confined caller must have it open to write
+    (it may see its folder read only, and the descriptor does not say);
+    fails with [denied]. *)
+
 val guard : Ipc.caller -> service:string -> 'a Fs.request -> unit
 (** Returns if the request may go on.
     @raise the reply [denied] (a name the namespace does not show, or

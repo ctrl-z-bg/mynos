@@ -1178,7 +1178,12 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       | Fs.Stat (name, follow) -> info (lookup name ~follow)
       | Fs.Fstat fd -> info (owned me fd).file
       | Fs.Set ((fd, name, follow), change) ->
-        let f = if fd >= 0 then (owned me fd).file else lookup name ~follow in
+        let f =
+          if fd >= 0 then begin
+            let d = owned me fd in
+            Fsguard.may_set caller ~service:service_name ~writable:d.writes;
+            d.file
+          end else lookup name ~follow in
         if not writable then on_disk ();
         changing ();
         set f change

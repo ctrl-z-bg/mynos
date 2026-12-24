@@ -179,6 +179,58 @@ let driver d dev =
   (match d with "ata" -> ignore (ocamlrun ~io:true [ "ata.byte" ]) | d -> ignore (Mynos.spawn ~io:true d [| d |]));
   ignore (wait_for (service dev) 200)
 
+(* the confined program: top's folder in is at p, ro at r, read only
+   (etc/profiles/fence); all else of the service is out of its reach, by any
+   name and any road, links it finds or makes among them *)
+let fenced top p r service =
+  ignore (Mount.call (Mount.Confine ("fence", [])));
+  let check what ok = say "ops: fence: %s: %s: %s" top what (if ok then "ok" else "FAIL") in
+  let no f = match f () with _ -> false | exception (Unix.Unix_error _ | Sys_error _ | Failure _ | Ipc.Remote_error _) -> true in
+  let refused f = match f () with
+    | _ -> false
+    | exception Ipc.Remote_error (_, m) -> List.mem (Fs.error_of m) [ Fs.denied; Fs.read_only; Fs.link ] in
+  let read f = In_channel.with_open_bin f In_channel.input_all in
+  let write f = Unix.close (Unix.openfile f [ Unix.O_WRONLY; Unix.O_CREAT ] 0o644) in
+  check "its own file, by a link" (read (p ^ "/good") = "mine");
+  List.iter (fun l -> check ("not read by the link " ^ l) (no (fun () -> read (p ^ l)))) [ "/l"; "/abs"; "/ld/secret" ];
+  List.iter (fun l -> check ("nothing made by the link " ^ l) (no (fun () -> write (p ^ l)))) [ "/ld/new"; "/abs"; "/ld/secret" ];
+  Unix.symlink (top ^ "/out/secret") (p ^ "/own");
+  check "a link it made" (no (fun () -> read (p ^ "/own")) && no (fun () -> read (top ^ "/out/secret")));
+  let c = Fs.connect service in
+  let ask what r = check ("asked of the service: " ^ what) (refused (fun () -> ignore (Fs.call c r))) in
+  ask "open by a link" (Fs.Open ("in/l", 0));
+  ask "open by a folder's" (Fs.Open ("in/ld/secret", 0));
+  ask "open" (Fs.Open ("out/secret", 0));
+  ask "open by .." (Fs.Open ("in/../out/secret", 0));
+  ask "create by a folder's" (Fs.Open ("in/ld/new", Fs.(o_write lor o_creat)));
+  ask "stat" (Fs.Stat ("out/secret", true));
+  ask "stat by a link" (Fs.Stat ("in/l", true));
+  ask "readlink" (Fs.Readlink "out/secret");
+  ask "a second name of it" (Fs.Link ("out/secret", "in/stolen"));
+  ask "a second name of what it only reads" (Fs.Link ("ro/shown", "in/stolen"));
+  ask "a name there" (Fs.Link ("in/mine", "out/mine"));
+  ask "a link there" (Fs.Symlink ("x", "out/x"));
+  ask "set" (Fs.Set ((-1, "out/secret", true), { Fs.no_change with Fs.to_mode = 0 }));
+  ask "set of what it only reads" (Fs.Set ((-1, "ro/shown", true), { Fs.no_change with Fs.to_mode = 0 }));
+  let fd = Fs.call c (Fs.Open ("ro/shown", 0)) in
+  ask "set of what it only reads, open" (Fs.Set ((fd, "", true), { Fs.no_change with Fs.to_mode = 0; to_mtime = 5. }));
+  check "chmod, utimes of what it only reads" (no (fun () -> Unix.chmod (r ^ "/shown") 0) && no (fun () -> Unix.utimes (r ^ "/shown") 5. 5.));
+  let pc = let module P = Ipc.Make (Pager.Protocol) in
+    let c = P.connect "pager" in fun mode path -> ignore (P.call c (Pager.Map_at ((path, 0, 4096), (mode, false, 0)))) in
+  check "mapped: its own file, by a link" (match pc Pager.Read_only (top ^ "/in/good") with () -> true | exception _ -> false);
+  List.iter (fun l ->
+      check ("not mapped: " ^ l) (no (fun () -> pc Pager.Read_only (top ^ l)) && no (fun () -> pc Pager.Shared (top ^ l))))
+    [ "/out/secret"; "/in/l"; "/in/abs"; "/in/ld/secret"; "/in/own" ];
+  check "mapped to read, not to write, by a link" (match pc Pager.Read_only (top ^ "/in/shown") with
+      | () -> no (fun () -> pc Pager.Shared (top ^ "/in/shown")) | exception _ -> false)
+
+let () =
+  match Array.to_list Sys.argv with
+  | [ _; "fenced"; top; p; r; service ] ->
+    (try fenced top p r service with e -> say "ops: fence: %s: FAIL %s" top (Printexc.to_string e));
+    exit 0
+  | _ -> ()
+
 let () =
   ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
   ignore (wait_for (service "mount") 100);
@@ -264,5 +316,30 @@ let () =
     let how = Mynos.wait (Mynos.spawn "links" [| "links"; !top; "/tmp" |]) in
     Mynos.sleep 4.;
     say "ops: links there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
+  | [ "fence"; d; dev ] ->                       (* a confined program, and links *)
+    driver d dev;
+    ignore (ocamlrun ~io:true [ "pagerd.byte" ]);
+    ignore (wait_for (service "pager") 200);
+    ignore (start dev);
+    let disk = !top in
+    let make f s = Out_channel.with_open_bin f (fun oc -> output_string oc s) in
+    List.iter (fun top ->                        (* the disk, and /tmp *)
+        List.iter (fun d -> Unix.mkdir (top ^ d) 0o755) [ "/in"; "/out"; "/ro" ];
+        make (top ^ "/out/secret") "secret"; make (top ^ "/in/mine") "mine"; make (top ^ "/ro/shown") "shown";
+        Unix.symlink "mine" (top ^ "/in/good");
+        Unix.symlink "../out/secret" (top ^ "/in/l");
+        Unix.symlink "../out" (top ^ "/in/ld");
+        Unix.symlink (top ^ "/out/secret") (top ^ "/in/abs");
+        Unix.symlink "../ro/shown" (top ^ "/in/shown")) [ disk; "/tmp" ];
+    ignore (Mynos.wait (ocamlrun [ "init.byte"; "fenced"; disk; "/p"; "/r"; "ext2-" ^ dev ]));
+    ignore (Mynos.wait (ocamlrun [ "init.byte"; "fenced"; "/tmp"; "/q"; "/s"; "tmpfs" ]));
+    List.iter (fun top ->
+        let read f = In_channel.with_open_bin (top ^ f) In_channel.input_all in
+        let dir f = List.sort compare (Array.to_list (Sys.readdir (top ^ f))) in
+        let st = Unix.stat (top ^ "/ro/shown") in
+        say "ops: fence: %s: nothing outside changed: %s" top
+          (if read "/out/secret" = "secret" && dir "/out" = [ "secret" ] && dir "/ro" = [ "shown" ] && read "/ro/shown" = "shown"
+              && st.Unix.st_perm = 0o644 && st.Unix.st_mtime > 1e9 && (Unix.stat (top ^ "/out/secret")).Unix.st_nlink = 1 then "ok" else "FAIL"))
+      [ disk; "/tmp" ]
   | _ -> say "ops: FAIL no such plan");
   say "ops: ended"

@@ -47,6 +47,9 @@ let confined pid ~service =
   let ns = ns_of pid in
   ns > 0 && fst (seen pid service ns)
 
+let may_set caller ~service ~writable =
+  if not writable && confined caller.Ipc.pid ~service then Fs.fail Fs.denied
+
 let reaches pid ~service =
   let ns = ns_of pid in
   ns <= 0 || (let confined, folders = seen pid service ns in

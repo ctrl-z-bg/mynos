@@ -1160,7 +1160,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         (match entry_of name with None -> folder_info | Some (d, slot) -> info d slot None)
       | Fs.Fstat fd -> let f = (owned (r ~fd ())).file in info f.fdir f.fslot (Some f)
       | Fs.Set ((-1, name, _), c) -> Option.iter (fun (d, slot) -> set d slot c) (entry_of name)
-      | Fs.Set ((fd, _, _), c) -> let f = (owned (r ~fd ())).file in set f.fdir f.fslot c
+      | Fs.Set ((fd, _, _), c) -> 
+        let d = owned (r ~fd ()) in
+        Fsguard.may_set caller ~service:service_name ~writable:d.writable;
+        set d.file.fdir d.file.fslot c
       | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in
