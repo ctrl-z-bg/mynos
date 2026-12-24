@@ -54,7 +54,7 @@ trap cleanup EXIT
 cp tests/fat/fat16.img "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
 tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/disk.img $w/wg0.conf ::/etc/wg0.conf"
-NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+NET=1 DISK=$w/disk.img MEM=512 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
        -monitor "unix:$w/mon,server,nowait" > "$w/qemu.out" 2>&1 &

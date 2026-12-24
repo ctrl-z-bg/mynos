@@ -3537,3 +3537,32 @@ before the commit and 26.6 after, and level off in both.
 **Fix.** Of the test only: 160 MB (128 are enough), and 120 s in place of 70:
 the i386 had passed at 67 under the lanes.
 **Lesson.** Read the console's last line before measuring times.
+
+## 2026-12-24 — next's whole suite: 29 failures, none of them the system's
+
+**Symptom.** The whole suite on next with ext2's step 3: AArch64 clean, one
+failure on x86-64 (`dyn` stopped after its `malloc` line, no error), 28 on
+i386: ext2's 25, Ariadne's, one of the `js` providers', the graphical
+session's.
+**Causes.** Four, each to itself:
+- ext2 on i386: `createDisk: not found`, of a file that was there. It was the
+  one built on 12 December, dynamic, whose loader the test container lacks;
+  it is linked statically since 4b8faa55, but the Makefile's own change was
+  no reason for `make` to link again. A fresh tree never showed it.
+- `dyn`: the test wrote `up = pthread_create(...) != 0` while the new thread
+  sets `up = 1`. When the thread is quicker the 1 is written over with a 0,
+  and the test waits for ever. Seen once.
+- the other three on i386: the load. i386 and x86-64 ran at once, ten lanes
+  each on 16 processors; Ariadne's checks were at 268 lines when their 120 s
+  ended. Alone, all three pass.
+- `vncd` out of memory in 256 MB (mynos-g4hl, seen by agent1, not in this
+  run): not a leak. 32 clients one after another, half of them changing the
+  pixel format, leave 36 to 45 MB free from the third to the last, and 292 to
+  299 MB in a machine of 512. 256 MB had become too few for the session.
+**Fix.** `createDisk` depends on its Makefile; the test sets `up` only when
+the thread was not made; every boot of the whole system has 512 MB (the
+owner's decision; a Pi Zero 2 has as much).
+**Check.** The whole suite again, one architecture at a time: 499, 501 and
+527 checks, none failed.
+**Lesson.** "Not found" of a file that exists is its loader. And two suites
+at once save ten minutes and cost the trust in what they say.

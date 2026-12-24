@@ -5273,3 +5273,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for that test, then lane b again on i386 and x86-64, clean. The
   memory is that commit's new check's own (it keeps 60 tables of styles),
   not the browser's: measured before and after, JOURNAL-next.
+- **2026-12-24** — next's whole suite on the three architectures, one at a
+  time, with ext2's steps 1 to 3 and Alessandro's hardware work of the days
+  before: 499 checks on i386, 501 on x86-64, 527 on AArch64, none failed. The
+  first round's 29 failures were an old `createDisk`, a race in tests/dyn and
+  two suites at once (JOURNAL-next). The whole-system boots of the tests have
+  512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
+  system as a second image, starts on branch `mynox` (mynos-7wqy).

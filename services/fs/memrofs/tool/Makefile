@@ -32,7 +32,8 @@ DEPEND = Makefile.depend
 
 all: createDisk
 
-createDisk: $(OFILES)
+# (Makefile: linked again when how it is linked changes)
+createDisk: $(OFILES) Makefile
 	$(CC) $(OFILES) -o createDisk $(LDFLAGS)
 
 
