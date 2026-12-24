@@ -3637,5 +3637,7 @@ twice at most, if the best offer comes from one with more of this program's
 tasks; agentd leaves out of the load it says to a program the tasks that
 program gave it against an offer, and every way of accepting one counts
 them (`accept`, the model's `accept_offer`), not `announce` only.
+**Check.** 256 rounds on 16 pairs of machines at once, none uneven (some 18
+were to be expected); a round takes 6.92 s on average, 6.86 before.
 **Lesson.** A cause read in the code is a guess until a count changes. And a
 fix that changes nothing may still be half of the right one.

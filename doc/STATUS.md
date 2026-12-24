@@ -5288,3 +5288,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes (an hour here, one at a time); the machines are listed outside the
   repository's files. The first rounds there passed the very same checks as
   here: 499, 501, 527.
+- **2026-12-24** — a contract net's parts spread evenly every time
+  (mynos-0ffz): a machine that declined as busy is asked again before one
+  that has more of the asker's tasks gets another, and a task is counted once
+  in a machine's load. None uneven in 256 rounds, 11 in 160 before.
