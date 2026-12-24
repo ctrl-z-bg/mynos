@@ -142,6 +142,7 @@ type st = {
   ex : export;
   mutable fx_plugins : string list;  (* the plugins in the + FX menu when it opened, their keys *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
+  mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -729,6 +730,16 @@ let draw_fx_panel ui st x0 x1 =
             [ 1; 2; 3 ]
         done
       end else begin
+        (* a convolution: its response a space made, or a file's *)
+        (match e.kind with
+         | Fx.Convolution f ->
+           if button ui (x1 - 420) (y + 4) 150 20 "Response file..." then begin
+             st.ir_for <- Some eid;
+             Gui.open_file_picker ~title:"An impulse response (WAV)" ~dir:"/home/user"
+               ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 7
+           end;
+           if f <> "" && button ui (x1 - 560) (y + 4) 130 20 "A space made" then edit st (fun p -> set_kind p eid (Fx.Convolution ""))
+         | _ -> ());
         (* a knob a setting: its name over it, its value under it; in a row,
            or for a plugin with many, rows and pages *)
         let n = Array.length params in
@@ -763,7 +774,11 @@ let draw_fx_panel ui st x0 x1 =
               let v' = knob ui cx ky 24 q v in
               let v' = if q.Fx.stepped then Float.round v' else v' in
               if v' <> v then set i v';
-              centred g cx (ky + 28) (if q.Fx.stepped then Printf.sprintf "%.0f" v else knob_text q v)
+              let label = match e.kind with
+                | Fx.Convolution f when i = 0 ->
+                  if f = "" then Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round v)))) else "(the file)"
+                | _ -> if q.Fx.stepped then Printf.sprintf "%.0f" v else knob_text q v in
+              centred g cx (ky + 28) label
             end
           done
         end;
@@ -1666,6 +1681,35 @@ let open_export ?(mp3 = false) st =
     ex.shown <- true
   end
 
+(* ---- a convolution's response from a WAV file: at the project's rate
+   (Catmull-Rom between its samples when its rate is another), 12 s at
+   most; mono: the same both sides ---- *)
+let read_ir path rate =
+  try
+    let s = In_channel.with_open_bin path In_channel.input_all in
+    let read o n = if o >= String.length s then "" else String.sub s o (min n (String.length s - o)) in
+    match Wav.parse ~read ~size:(String.length s) with
+    | Error _ -> None
+    | Ok i ->
+      let frames = min i.Wav.frames (i.Wav.rate * 12) in
+      let raw = Array.make (frames * i.Wav.channels) 0. in
+      Wav.decode i s i.Wav.data_offset frames raw 0;
+      let chan c = Array.init frames (fun f -> raw.(f * i.Wav.channels + min c (i.Wav.channels - 1))) in
+      let resample x =
+        if i.Wav.rate = rate then x
+        else begin
+          let n = int_of_float (float frames *. float rate /. float i.Wav.rate) in
+          let at q = if q < 0 || q >= frames then 0. else x.(q) in
+          Array.init n (fun j ->
+              let t = float j *. float i.Wav.rate /. float rate in
+              let k = int_of_float t in
+              let u = t -. float k in
+              let p0 = at (k - 1) and p1 = at k and p2 = at (k + 1) and p3 = at (k + 2) in
+              p1 +. 0.5 *. u *. (p2 -. p0 +. u *. (2. *. p0 -. 5. *. p1 +. 4. *. p2 -. p3 +. u *. (3. *. (p1 -. p2) +. p3 -. p0))))
+        end in
+      Some (resample (chan 0), resample (chan 1))
+  with _ -> None
+
 (* ---- projects: saved, opened, saved by themselves ---- *)
 let sources_of st =
   let p = project st in
@@ -1797,7 +1841,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; fx_page = 0; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; fx_page = 0; ir_for = None; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -1805,6 +1849,8 @@ let () =
   (* CLAP plugins: each run in claphost; those installed found in a thread *)
   Random.self_init ();
   Fx.plugin_open := Clap.open_handle;
+  Fx.ir_file := read_ir;
+  Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
   ignore (Thread.create (fun () -> try Clap.scan () with e -> Clap.failed (Printexc.to_string e)) ());
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     1360 840 st (fun ui st ->
@@ -1884,6 +1930,10 @@ let () =
       (match Gui.file_picker ui 5 with
        | Some (Gui.Picked path) -> open_project st path
        | _ -> ());
+      (match Gui.file_picker ui 7, st.ir_for with
+       | Some (Gui.Picked path), Some eid -> edit st (fun p -> set_kind p eid (Fx.Convolution path)); st.ir_for <- None
+       | Some _, _ -> st.ir_for <- None
+       | None, _ -> ());
       take_reopened st;
       autosave st;
       draw_save_as ui st;
