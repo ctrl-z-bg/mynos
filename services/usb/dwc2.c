@@ -449,8 +449,8 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop)
   if (p->interval < 1) p->interval = 1;
   p->toggle = PID_DATA0;
   p->open = 1;
-  if (type != T_INTR) return 0;
-  if (!(e[2] & 0x80) || p->mps < 1 || p->mps > PAGE) return -1;
+  if (usb_waited(e)) return 0;        /* (interrupt OUT: channel 0, as bulk) */
+  if (p->mps < 1 || p->mps > PAGE) return -1;
   for (i = 1; i < nchans; i++)        /* (already its own: kept) */
     if (chans[i].d == d && chans[i].addr == e[2]) return 0;
   for (i = 1; i < nchans && chans[i].d; i++) ;

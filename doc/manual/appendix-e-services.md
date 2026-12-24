@@ -761,7 +761,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 21 | `screen_close` | `viewer:I` | `U` |
 | 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 | 23 | `fullscreen` | `(window:I,on:B)` | `U`: the window has the whole screen (no desktop, top bar or frame; keys and mouse to it), then a `resize` event; one at a time. A window zoomed (10.4) keeps its size instead: no `resize`, shown by the largest whole factor that fits, in the middle |
-| 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam |
+| 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam, 3 none (the window shows one of its own) |
 | 25 | `remote_calls` | `on:B` | `U`: this machine's services are called from another (ipcd): IPC in the top bar while on and the caller runs |
 | 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
 | 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |

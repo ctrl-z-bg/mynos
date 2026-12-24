@@ -264,7 +264,7 @@ module Protocol = struct
         fullscreen_args Wire.unit;
       request 24 "pointer"
         "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a \
-         text I-beam."
+         text I-beam, 3 none (the window shows one of its own)."
         Wire.(pair (field "window" int) (field "shape" int)) Wire.unit;
       request 25 "remote_calls"
         "This machine's services are being called from another machine (on), or no longer: \
@@ -831,10 +831,10 @@ let video_layer win ~x ~y ~w ~h =
   | t -> if w > 0 then Some t else None
   | exception Ipc.Remote_error _ -> None
 
-type pointer = Arrow | Hand | Text
+type pointer = Arrow | Hand | Text | Hidden
 
 let set_pointer win p =
-  call win.display (Pointer (win.id, match p with Arrow -> 0 | Hand -> 1 | Text -> 2))
+  call win.display (Pointer (win.id, match p with Arrow -> 0 | Hand -> 1 | Text -> 2 | Hidden -> 3))
 let destroy win =
   set_shadow win.id None;
   try call win.display (Destroy win.id) with Ipc.Remote_error _ -> ()

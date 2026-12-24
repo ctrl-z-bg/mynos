@@ -211,3 +211,4 @@ tests/dyn/dyn
 tests/dyn/plain
 tests/dyn/ocamlrun
 *.so
+tests/usb/usbdev

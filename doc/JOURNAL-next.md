@@ -3424,3 +3424,39 @@ close its descriptor still counted. Only those of programs that live count.
 
 **Lesson.** A test that has never failed has not been tested: break the thing
 it guards and look.
+
+## 2026-12-24 — QEMU's guests: a USB microphone, and a speaker that went quiet
+
+**What was missing.** A USB device lent to a guest worked if its transfers
+were control, bulk or interrupt IN. Interrupt OUT (a HID that is written to)
+and isochronous (sound) were refused. usbd had the streams already, for
+uaudiod: QEMU uses the same requests. Interrupt OUT goes through usb/1's
+`bulk`, which carried nothing that such an endpoint has not. No request was
+added to the protocol.
+
+**The device.** No machine here has a USB microphone whose samples can be
+checked. `tests/usb/fakedev.py` is one: a script that QEMU's usb-redir plugs
+in, whose microphone counts, whose speaker checks that what comes counts, and
+whose HID sends back each report with one added to every byte. A lost
+packet is a number missing, not a sound somebody has to hear.
+
+**What it found.** In usbd, and in uaudiod's own sound, not only a guest's.
+When xHCI's ring ran dry (a package being installed held the machine for
+more than 24 ms), usbd took the queue for empty and filled it again. But the
+event that says "dry" comes behind the last packet's, which had filled it
+already. The packets thrown away were still in the controller's ring, and
+their events were taken for others': half of the sound was silence from then
+on. The first fix, "leave out an old dry event", passed three runs with
+almost no empty packets, and was wrong: the script had received 390 packets
+a second in place of 1,000, and later none. Now nothing queued is thrown
+away; a dry ring gets a few packets more, and their events tell of any that
+were skipped. 1,000 a second, with the machine at a load of 111.
+
+The i386 had never run an xHCI at all: the controller's tables were laid out
+with `unsigned long`, 4 bytes there, and no lane had tried. Fixed the same
+day (mynos-c8rf): what the controller reads is `u64` everywhere, and the
+suite's scripted device is on an xHCI there too. The compiler had warned of
+it at each build (a shift by 32 in 32 bits).
+
+**Lesson.** A count of errors falls also when less is done. Beside "how many
+went wrong", ask how many there were, and how many there should have been.
