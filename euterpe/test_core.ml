@@ -119,6 +119,29 @@ let () =
   Mix.render (set_volume (set_send ~pre:true q t1 bus 0.5) t1 0.) read 0 1 out;
   check "pre-fader: sent with its fader down" (near out.(0) 0.25);
   check "a bus removed: the sends to it too" (match find_track (remove_track q bus) t1 with Some t -> t.sends = [] | None -> false);
+  (* automation: the volume from silent to 0 dB over 128 frames, read
+     every 64 frames on the timeline; any blocks, the same samples *)
+  let a0, ta = add_track (empty 1000) in
+  let a0, _ = add_clip a0 ta ~source:1 ~src_start:0 ~len:1000 ~at:0 in
+  let q = set_point (set_point a0 ta Volume 0 (-60.)) ta Volume 128 0. in
+  check "automation: the value between points" (near (value_at [ (0, -60.); (128, 0.) ] 64) (-30.));
+  check "automation: before and after the points" (value_at [ (10, 1.); (20, 2.) ] 0 = 1. && value_at [ (10, 1.); (20, 2.) ] 99 = 2.);
+  let whole = Array.make 600 0. in
+  Mix.render q read 0 300 whole;
+  check "automation: silent at first" (whole.(0) = 0. && whole.(2 * 63) = 0.);
+  check (Printf.sprintf "automation: -30 dB from 64 (%.4f)" whole.(2 * 64)) (near whole.(2 * 64) (0.5 *. 10. ** (-1.5)));
+  check "automation: 0 dB from 128" (near whole.(2 * 200) 0.5);
+  let pieces = Array.make 600 0. in
+  List.iter (fun (a, n) -> let o = Array.make (2 * n) 0. in Mix.render ~st:(Mix.state 1000) q read a n o; Array.blit o 0 pieces (2 * a) (2 * n))
+    [ (0, 37); (37, 50); (87, 1); (88, 100); (188, 112) ];
+  let first_diff = let r = ref (-1) in Array.iteri (fun i v -> if !r < 0 && v <> whole.(i) then r := i) pieces; !r in
+  check (Printf.sprintf "automation: rendered in other blocks, the same (%d: %g %g)" first_diff
+           (if first_diff >= 0 then pieces.(first_diff) else 0.) (if first_diff >= 0 then whole.(first_diff) else 0.)) (first_diff < 0);
+  check "automation: an effect removed, its lanes too"
+    (let q, e = add_effect q (Some t1) Fx.Eq in
+     let q = set_point q t1 (Param (e, 2)) 0 3. in
+     match find_track (remove_effect q e) t1 with Some t -> List.for_all (fun a -> a.target = Volume) t.auto | None -> false);
+  check "automation: a lane emptied, gone" (match find_track (remove_point (set_point p t1 Pan 5 0.3) t1 Pan 5) t1 with Some t -> t.auto = [] | None -> false);
   let total = ref 0 in
   Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
   check "render_range: every frame" (!total = 10)
@@ -199,6 +222,8 @@ let () =
   let p, _ = add_region p ~name:"Song 1" 0 4000 in
   let p, _ = add_marker p ~name:"drop" 1234 in
   let p = toggle_mute p bus in
+  let p = set_point (set_point p t1 Volume 0 (-6.)) t1 Volume 4410 0.5 in
+  let p = set_point p t1 (Param (e, 2)) 100 (-3.) in
   let sources = [ (3, "/home/user/my gig.wav") ] in
   let text = Project.to_string ~master:0.8 p sources in
   (match Project.of_string text with

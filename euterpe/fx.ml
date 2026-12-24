@@ -124,7 +124,10 @@ let spread = 23
 type state =
   | S_eq of bq array * bq array                    (* L, R: a biquad a band *)
   | S_comp of { mutable env : float; mutable gain_db : float }
-  | S_lim of { la : line * line; peaks : float array; mutable pw : int; mutable g : float }
+  | S_lim of { la : line * line; mutable g : float;
+               (* the look-ahead's loudest, kept as a queue of falling peaks:
+                  their values and frames, its head and length; the frame now *)
+               qv : float array; qi : int array; mutable qh : int; mutable qn : int; mutable t : int }
   | S_rev of { combs : comb array * comb array; aps : line array * line array }
   | S_delay of { dl : line * line; mutable lp_l : float; mutable lp_r : float }
   | S_mod of { ml : line * line; mutable phase : float; mutable fb_l : float; mutable fb_r : float }
@@ -136,7 +139,8 @@ let make rate k =
   match k with
   | Eq -> S_eq (Array.init eq_bands (fun _ -> bq ()), Array.init eq_bands (fun _ -> bq ()))
   | Compressor -> S_comp { env = 0.; gain_db = 0. }
-  | Limiter -> let n = int_of_float (0.011 *. r) + 2 in S_lim { la = (line n, line n); peaks = Array.make n 0.; pw = 0; g = 1. }
+  | Limiter -> let n = int_of_float (0.011 *. r) + 2 in
+    S_lim { la = (line n, line n); g = 1.; qv = Array.make n 0.; qi = Array.make n 0; qh = 0; qn = 0; t = 0 }
   | Reverb ->
     let sc = r /. 44100. in
     let comb_of t = { cl = line (int_of_float (float t *. sc)); store = 0. } in
@@ -194,17 +198,23 @@ let process rate k (v : float array) s (a : float array) n =
     let ceiling = db_to v.(0) and pre = db_to v.(1) and rel = coef rate v.(2) in
     let la = max 1 (int_of_float (v.(3) *. 0.001 *. r)) in
     let ll, lr = lm.la in
-    let np = Array.length lm.peaks in
+    let np = Array.length lm.qv in
+    let la = min la (np - 2) in
     for f = 0 to n - 1 do
       let l = a.(2 * f) *. pre and rr = a.(2 * f + 1) *. pre in
       push ll l; push lr rr;
-      lm.peaks.(lm.pw) <- Float.max (Float.abs l) (Float.abs rr);
-      lm.pw <- (lm.pw + 1) mod np;
-      (* the loudest of the look-ahead's window: the gain it needs, at
-         once; then back up slowly *)
-      let m = ref 0. in
-      for j = 0 to la do let v = lm.peaks.(((lm.pw - 1 - j) mod np + np) mod np) in if v > !m then m := v done;
-      let need = if !m > ceiling then ceiling /. !m else 1. in
+      (* the loudest of the last la+1 frames (the look-ahead's window): a
+         queue of peaks each louder than those after it; the new one
+         drops the quieter at the back, the old leave at the front *)
+      let x = Float.max (Float.abs l) (Float.abs rr) in
+      while lm.qn > 0 && lm.qv.((lm.qh + lm.qn - 1) mod np) <= x do lm.qn <- lm.qn - 1 done;
+      let back = (lm.qh + lm.qn) mod np in
+      lm.qv.(back) <- x; lm.qi.(back) <- lm.t; lm.qn <- lm.qn + 1;
+      while lm.qi.(lm.qh) < lm.t - la do lm.qh <- (lm.qh + 1) mod np; lm.qn <- lm.qn - 1 done;
+      lm.t <- lm.t + 1;
+      let m = lm.qv.(lm.qh) in
+      (* the gain it needs, at once; then back up slowly *)
+      let need = if m > ceiling then ceiling /. m else 1. in
       lm.g <- (if need < lm.g then need else rel *. lm.g +. (1. -. rel) *. need);
       let g = Float.min lm.g need in
       let dl = tap ll (float la) and dr = tap lr (float la) in
@@ -286,3 +296,10 @@ let process rate k (v : float array) s (a : float array) n =
       a.(2 * f) <- mid +. side; a.(2 * f + 1) <- mid -. side
     done
   | _ -> ()
+
+(* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
+let reduction = function
+  | S_comp c -> Some (Float.max 0. (-. c.gain_db))
+  | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
+  | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
+  | _ -> None

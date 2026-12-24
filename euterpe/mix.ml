@@ -30,6 +30,14 @@ let audible p =
 let levels : (int, float * float) Hashtbl.t = Hashtbl.create 16
 let levels_lock = Mutex.create ()
 
+(* the effects' gain reductions (dB) since the window last took them, as played *)
+let reductions : (int, float) Hashtbl.t = Hashtbl.create 8
+
+let take_reductions () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) reductions [] in
+      Hashtbl.reset reductions; l)
+
 let take_levels () =
   Mutex.protect levels_lock (fun () ->
       let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) levels [] in
@@ -37,9 +45,32 @@ let take_levels () =
 
 (* the effects' states, by their number: the mixing's own (playing and a
    render each theirs), made as they are first met *)
-type state = { rate : int; fx : (int, Fx.state) Hashtbl.t }
+type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool }   (* live: played (an analyser may listen) *)
 
-let state rate = { rate; fx = Hashtbl.create 16 }
+let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live }
+
+(* the analyser's tap: one insert's input and output (mono), as played,
+   the last [tap_n] frames; the window reads them *)
+let tap_eid = Atomic.make (-1)
+let tap_n = 8192
+let tap_pre = Array.make tap_n 0.
+let tap_post = Array.make tap_n 0.
+let tap_w = ref 0                          (* frames written, ever *)
+let tap_lock = Mutex.create ()
+
+let tap_into buf w a n =
+  for f = 0 to n - 1 do buf.((w + f) land (tap_n - 1)) <- 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) done
+
+(* the last [k] frames of the tap's input and output, oldest first; and
+   how many frames it has had *)
+let tap_read k pre post =
+  Mutex.protect tap_lock (fun () ->
+      let w = !tap_w in
+      for i = 0 to k - 1 do
+        let j = (w - k + i) land (tap_n - 1) in
+        pre.(i) <- tap_pre.(j); post.(i) <- tap_post.(j)
+      done;
+      w)
 
 let chain st (l : insert list) (a : float array) n =
   List.iter (fun e ->
@@ -47,7 +78,15 @@ let chain st (l : insert list) (a : float array) n =
         let s = match Hashtbl.find_opt st.fx e.eid with
           | Some s -> s
           | None -> let s = Fx.make st.rate e.kind in Hashtbl.replace st.fx e.eid s; s in
-        Fx.process st.rate e.kind e.values s a n
+        let tapped = st.live && e.eid = Atomic.get tap_eid in
+        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
+        Fx.process st.rate e.kind e.values s a n;
+        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
+        if st.live then
+          match Fx.reduction s with
+          | Some r -> Mutex.protect levels_lock (fun () ->
+              Hashtbl.replace reductions e.eid (Float.max r (Option.value (Hashtbl.find_opt reductions e.eid) ~default:0.)))
+          | None -> ()
       end) l
 
 (* [n] frames of the timeline from [t] into [out] (2n floats, L R),
@@ -55,8 +94,7 @@ let chain st (l : insert list) (a : float array) n =
    through its effects, then its fader and pan; its level measured (when
    [measure]); then the master's effects and gain. [st]: the effects'
    states (a fresh one: they start silent) *)
-let render ?(master = 1.) ?(measure = false) ?st (p : Edit.project) (read : reader) t n (out : float array) =
-  let st = match st with Some s -> s | None -> state p.Edit.rate in
+let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out : float array) =
   Array.fill out 0 (2 * n) 0.;
   let tb = Array.make (2 * n) 0. in              (* (each call its own: playing and a render at once) *)
   let aud = audible p in
@@ -127,6 +165,25 @@ let render ?(master = 1.) ?(measure = false) ?st (p : Edit.project) (read : read
     aud;
   chain st p.master_fx out n;
   if master <> 1. then for i = 0 to 2 * n - 1 do out.(i) <- out.(i) *. master done
+
+(* automation read every [auto_step] frames, on the timeline's multiples
+   of it: played or rendered in any blocks, the same samples *)
+let auto_step = 64
+
+let render ?(master = 1.) ?(measure = false) ?st (p : Edit.project) (read : reader) t n (out : float array) =
+  let st = match st with Some s -> s | None -> state p.Edit.rate in
+  if not (Edit.automated p) then render_plain ~master ~measure st p read t n out
+  else begin
+    let tmp = Array.make (2 * auto_step) 0. in
+    let k = ref 0 in
+    while !k < n do
+      let t' = t + !k in
+      let m = min (n - !k) (auto_step - t' mod auto_step) in
+      render_plain ~master ~measure st (Edit.at_time p (t' - t' mod auto_step)) read t' m tmp;
+      Array.blit tmp 0 out (2 * !k) (2 * m);
+      k := !k + m
+    done
+  end
 
 (* the timeline's [a, b) rendered in blocks, each given to [emit buf n] *)
 let render_range ?master ?(block = 4096) (p : Edit.project) read a b emit =
