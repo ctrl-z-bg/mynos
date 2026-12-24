@@ -286,7 +286,11 @@ to fatfs by name); the services check their callers.
   `Fsguard.guard` at each request that names a file: the caller's
   namespace from the kernel, what it sees of the service from mountd
   (`view`), cached by that namespace's generation; names are cleaned
-  first (`a/../etc` is `etc`). `ns -p PROFILE NAME=VALUE... [COMMAND]`
+  first (`a/../etc` is `etc`; on FAT capitals do not count, mynos-5nvd).
+  Under them, the disks' drivers (block/1: `Block.serve`, and in C
+  `mynos_fromSystem`) answer only the system's namespace: a disk's
+  sectors are all its files (mynos-bn4n, 2026-12-24; till then a confined
+  program could read them). `ns -p PROFILE NAME=VALUE... [COMMAND]`
   runs a command confined. agentd's tasks are confined, each in
   `/home/user/agents/task-N`: what their tools run goes through `ns -p`,
   and the files the agent's own tools read and write are checked against

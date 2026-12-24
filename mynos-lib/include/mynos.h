@@ -204,6 +204,11 @@ int mynos_signal(int pid, int sig);
 #define MYNOS_NS_GENERATION 2
 #define MYNOS_NS_CHANGED    3
 int mynos_namespace(int op, int a, int b);
+/* whether who called on this channel is of the system's namespace (and has
+   not ended): not an agent's task, nor any other confined program. For the
+   services that are under the ones with the checks: a disk's sectors
+   (block/1) are every file, whatever fatfs refuses (mynos-bn4n) */
+int mynos_fromSystem(int channel);
 /* a process's group and session (native 50, doc/decisions/groups.md):
    numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
    MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:

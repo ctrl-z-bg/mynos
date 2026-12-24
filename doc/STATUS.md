@@ -5302,3 +5302,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
   the fix); and an ext2 disk not left clean is checked and put right by
   ext2fs itself at its start.
+- **2026-12-24** — the disks' drivers answer only the system's namespace: a
+  confined program could read the raw disk, past every check on files
+  (mynos-bn4n). On branch `ext2`, being checked.

@@ -3691,3 +3691,23 @@ by 300 operations. A judge that never says no is no judge: given a check that
 lies, it failed as it should.
 **Lesson.** Code that repairs wants inputs nobody designed: the cuts, all
 ours, passed at the first try; random damage found the bug in a minute.
+
+## 2026-12-24 — The fence had no back wall: a disk's sectors (mynos-bn4n)
+
+**Symptom.** Asked while closing `/etc/SECRETS`: what else leads to the same
+bytes? Tried in a machine: under `ns -p task` a program connected to `ata0`
+by name and got sector 0.
+**Cause.** The file services check who calls; the disks' drivers under them
+did not look. From the sectors one reads any file, the secrets too, and the
+same handler writes them.
+**Fix.** The five that serve block/1 (`ata`, `ahcid`, `vblkd`, `sdhcid`,
+`umsd`) refuse whoever is not of the system's namespace, one system call a
+request: in OCaml in `Block.serve`, so that a new driver has it; in C one
+line each (`mynos_fromSystem`). Stricter than the file services, which let an
+`ns new`, not confined, reach everything: nobody but them reads sectors, and
+a driver starts before `mountd`, whom it cannot ask.
+**Still open.** Any other service a confined program can call by name, and
+that has no check: each must remember to have one. The other way round, a
+profile that says which services are there, is to be proposed.
+**Lesson.** A check on the front door is worth as much as the other doors:
+list all that lead to the same thing.

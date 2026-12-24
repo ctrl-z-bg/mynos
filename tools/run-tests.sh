@@ -2035,6 +2035,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
+    # nor is what is under the files: the disk's sectors (mynos-bn4n)
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
+    ck '/home/user/proj/fsdirect.byte sectors'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -3973,6 +3976,8 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
+    expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
+    expect "fsdirect: the disk's sectors: 512 bytes"   # and not
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined
