@@ -26,6 +26,10 @@ type _ request =
   | Rtc_attach : int * int -> unit request
   | Camera_attach : int -> unit request
   | Vlayer : int * int -> unit request
+  | Encode_open : (string * string) * (int * int) * (int * int) * (string * string) list -> (int * string) request
+  | Encode : int * string -> string request
+  | Encode_end : int -> (string * (int * string)) request
+  | Encode_close : int -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -45,11 +49,21 @@ let rtc_args = Wire.(pair session_f (field "token" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
 
+let encoding_f = Wire.(field "encoding" int)
+let encode_open_args =
+  Wire.(pair (pair (pair (field "format" string) (field "sample" string))
+                (pair (field "rate" int) (field "channels" int)))
+          (pair (pair (field "bitrate" int) (field "quality" int))
+             (field "tags" (list (pair (field "name" string) (field "value" string))))))
+let encode_args = Wire.(pair encoding_f (field "samples" string))
+let encode_end_codec =
+  Wire.(pair (field "bytes" string) (pair (field "offset" int) (field "again" string)))
+
 module Protocol = struct
   let id = "media/1"
   let summary =
     "Media (mediad, in C): MP3, Vorbis, Opus, FLAC, AAC and WAV, in Ogg, WebM, MP4 or their \
-     own files, decoded and played through soundd, for Ariadne and any program."
+     own files, decoded and played through soundd, for Ariadne and any program; MP3 encoded."
   let requests = Ipc.[
       request ~safe:true 0 "can_play"
         "Whether a MIME type plays, with its codecs parameter: \"probably\", \"maybe\" or \"\" \
@@ -138,7 +152,23 @@ module Protocol = struct
          shown, its word 9 where: 1 the layer (its pixels not drawn), 0 the ring (a picture the \
          layer cannot take, or the layer failed: said in the log; the owner draws it). Token 0: \
          the ring's pictures again."
-        Wire.(pair session_f (field "token" int)) Wire.unit ]
+        Wire.(pair session_f (field "token" int)) Wire.unit;
+      request 24 "encode_open"
+        "Sound to encode for a file: format mp3; samples s16 or f32 (little-endian, the channels' \
+         one after the other), 1 or 2 channels, a rate of the format's (never converted here); \
+         bitrate in kbit/s, or 0: variable, of a quality from 0 (the best) to 9. Tags in UTF-8: \
+         title, artist, album, album_artist, track, date, genre, composer, comment, cover (a JPEG, \
+         PNG or GIF file's bytes). The encoding's number, and the file's first bytes."
+        encode_open_args Wire.(pair encoding_f (field "bytes" string));
+      request 25 "encode"
+        "The next samples (whole frames, 1 MB at most): the file's next bytes, \"\" when none came \
+         out yet."
+        encode_args Wire.string;
+      request 26 "encode_end"
+        "No more samples: the file's last bytes, and those to write again at an offset of it, once \
+         it is written (its length, for players: \"\" none). The encoding is over."
+        encoding_f encode_end_codec;
+      request 27 "encode_close" "The encoding given up." encoding_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -170,6 +200,10 @@ module Protocol = struct
     | Rtc_attach (s, t) -> case 21; Wire.write w rtc_args (s, t)
     | Camera_attach s -> case 22; Wire.write w session_f s
     | Vlayer (s, t) -> case 23; Wire.write w Wire.(pair session_f (field "token" int)) (s, t)
+    | Encode_open (a, b, c, d) -> case 24; Wire.write w encode_open_args ((a, b), (c, d))
+    | Encode (e, b) -> case 25; Wire.write w encode_args (e, b)
+    | Encode_end e -> case 26; Wire.write w encoding_f e
+    | Encode_close e -> case 27; Wire.write w encoding_f e
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -197,6 +231,10 @@ module Protocol = struct
     | 21 -> let s, t = Wire.read r rtc_args in Request (Rtc_attach (s, t))
     | 22 -> Request (Camera_attach (Wire.read r session_f))
     | 23 -> let s, t = Wire.read r Wire.(pair session_f (field "token" int)) in Request (Vlayer (s, t))
+    | 24 -> let (a, b), (c, d) = Wire.read r encode_open_args in Request (Encode_open (a, b, c, d))
+    | 25 -> let e, b = Wire.read r encode_args in Request (Encode (e, b))
+    | 26 -> Request (Encode_end (Wire.read r encoding_f))
+    | 27 -> Request (Encode_close (Wire.read r encoding_f))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -224,6 +262,10 @@ module Protocol = struct
     | Rtc_attach _ -> Wire.unit
     | Camera_attach _ -> Wire.unit
     | Vlayer _ -> Wire.unit
+    | Encode_open _ -> Wire.(pair encoding_f (field "bytes" string))
+    | Encode _ -> Wire.string
+    | Encode_end _ -> encode_end_codec
+    | Encode_close _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -374,3 +416,44 @@ let play_file ?media ?(start = 0.) path =
       | Ended, _ -> close s
       | Failed m, _ -> fail m
       | _ -> fail "the media stopped")
+
+(* ---- encoding ---- *)
+
+type sample = S16 | F32
+type quality = Variable of int | Constant of int
+
+type encoder = { service : t; encoding : int; oc : out_channel; start : int; frame : int }
+
+let encoder ?media ?(format = "mp3") ?(tags = []) ?(quality = Variable 2) ~sample ~rate ~channels oc =
+  let m = get media in
+  let name, bytes = match sample with S16 -> "s16", 2 | F32 -> "f32", 4 in
+  let q = match quality with Variable q -> 0, q | Constant kbits -> kbits, 0 in
+  let encoding, head = call m (Encode_open ((format, name), (rate, channels), q, tags)) in
+  let start = pos_out oc in
+  output_string oc head;
+  { service = m; encoding; oc; start; frame = bytes * channels }
+
+let encode e samples =
+  let n = String.length samples in
+  if n mod e.frame <> 0 then invalid_arg "Media.encode: not whole frames";
+  let most = 262144 / e.frame * e.frame in
+  let rec go i =
+    if i < n then begin
+      let k = min most (n - i) in
+      output_string e.oc (call e.service (Encode (e.encoding, String.sub samples i k)));
+      go (i + k)
+    end in
+  go 0
+
+let encoder_end e =
+  let last, (offset, again) = call e.service (Encode_end e.encoding) in
+  output_string e.oc last;
+  if again <> "" then begin
+    let end_ = pos_out e.oc in
+    seek_out e.oc (e.start + offset);
+    output_string e.oc again;
+    seek_out e.oc end_
+  end;
+  flush e.oc
+
+let encoder_close e = call e.service (Encode_close e.encoding)

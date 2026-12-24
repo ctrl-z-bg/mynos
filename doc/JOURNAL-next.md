@@ -3798,6 +3798,35 @@ stamp named an uncommitted tree; moved aside, built again, and only
 2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
 or says that a newer MyNOS is needed (not tried on such a system).
 
+## 2026-12-24 — mediad encodes MP3 (mynos-103v)
+
+The owner's: an MP3 encoder is needed, for Euterpe first. media/1 has
+`encode_open`, `encode`, `encode_end`, `encode_close` (media.md, choice 14):
+LAME 4.1 in `third_party/lame`, each encoding a thread of mediad's outside
+its lock; `Media.encoder` writes a file, the command `encode` makes an MP3 of
+a WAV.
+**Measured** (15 s of sound, the best quality): in QEMU with KVM 42 times
+as fast as it plays on x86-64, 43 on the i386 with the files in /tmp, 14 on
+AArch64 (a Raspberry Pi's KVM). On the i386's IDE disk 6: the time was the
+file's writing, not the encoding's; LAME alone takes 0.25 of the 2.7 s. A
+tone played while two files were encoded: whole, no period of it out of
+step, on the three. ffmpeg decodes each file to the frames it had.
+**Two races**, seen reading it over: a request that comes as soon as the one
+before is answered found it "not answered yet"; one that comes as the
+encoding ends would have waited for ever.
+
+## 2026-12-24 — run-tests.sh: the lanes not run are skipped, not failed (mynos-pj5q)
+
+`LANES=g` printed 376 FAIL, those of the other lanes, and mynos-5t3c was
+opened for checks that had not been run. Each check has its lane now (`of g`
+before the first of a group, placed from the lanes' own logs): not found
+and its lane not run, `skip ... (lane g)`, which does not count. A new check
+goes under the `of` of the lane that prints it; when that is wrong the
+suite says so (`note  found, but not in lane g's log`).
+**Lesson.** The first version said "skip" also of a check without a lane,
+and a full suite with 38 failures looked like one with 1. A check whose lane
+is not said counts as failed.
+
 ## 2026-12-24 — A fence that names what is inside, not what is out (mynos-belk)
 
 **Symptom.** After the raw disk (mynos-bn4n), the question was which other
@@ -3869,3 +3898,48 @@ took 35 and 38 s in place of 13.
 **Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
 And an error that is dropped at one level is a wrong disk two levels up: try
 each driver with a drive that says no.
+
+## 2026-12-24 — What a small write to a pipe costs (mynos-fv2x)
+
+**Symptom.** BusyBox's test "bc printing of numbers" (`bc | bc | md5sum`,
+3.8 million writes of a few bytes, bc flushes at each) takes 8 seconds on
+Linux. In MyNOS under KVM it was thought to take 14 minutes: that was the time
+of bc's 69 tests together, never taken test by test. Alone it takes 87 s on
+one processor, 115 on four.
+
+**Diagnosis.** The same pipeline in a machine with only mountd and tmpfs
+(x86-64, KVM): 87 s on one processor, none of it idle, and tmpfs took 70% of
+it. Its requests, one byte each: 6 to 7 µs to a file, whatever they
+ask.
+
+**Cause.** Three things done at each request, needed at few. With a pipe
+anywhere in the system, every request was decoded twice (once to see whether
+it was a pipe's, once to answer it), a file's too. Whether a pipe still has a
+reader, or a writer, was asked of all the descriptors of all the programs, up
+to four times a request. And after each request all of them again, to see
+whether somebody waits.
+
+**Fix.** One decoding (`Ipc.answer_request`, for a request decoded already);
+a pipe has the list of its descriptors; who waits is noted where it starts to
+wait, and the ticker finds when nobody does.
+
+**Measured** (seven times each, the median; the same output, Linux's):
+
+| | one processor | four |
+|---|---|---|
+| `bc \| bc \| md5sum`, shortened | 2.26 to 1.88 s | 3.06 to 3.02 |
+| `seq \| dd bs=1 \| wc` | 1.05 to 0.87 s | 1.48 to 1.18 |
+
+The whole test on one processor: 87 to 69 s. What stays is the design's: a
+write is a connection, a message and its answer, some 6 µs where Linux's call
+takes two; and on four processors a pipe costs up to 1.6 times one
+processor's: tmpfs answers the writer and the reader together, the second on
+an idle processor that an IPI wakes from `hlt`.
+
+**Lesson.** Time the thing complained of by itself before looking for its
+cause. And two of my own measures were wrong first. The benchmark's reader
+printed a line at its end, and a first word to a console that is not there
+waits a second: 50 µs an operation that did not exist. And one run each on
+four processors said "45% faster": the same program differs by as much from
+one run to the next. Repeat, and compare a program with itself before with
+another. `tools/bench-pipes.sh` has the measure.

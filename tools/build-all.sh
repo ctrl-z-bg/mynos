@@ -68,6 +68,7 @@
 #   log/log.byte                     the kernel's log
 #   play/play.byte                   sound: media files, tones (mediad, soundd)
 #   record/record.byte               the microphone into a WAV file (soundd)
+#   encode/encode.byte               a WAV file into an MP3 file (mediad)
 #   usb/usb.byte                     the USB devices connected (usbd)
 #   mounts/mount.byte                mount, umount, bind, ns, df: the mount tables
 #   services/media/mediad            media: MP3, Vorbis, Opus, FLAC, AAC, WAV
@@ -177,6 +178,7 @@ make -C fetch
 make -C log
 make -C play
 make -C record
+make -C encode
 make -C usb
 make -C mounts
 make -C screenshot

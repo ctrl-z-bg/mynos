@@ -1,0 +1,8 @@
+LAME 4.1 (https://lame.sourceforge.io, lame-4.1.tar.gz of 2026-12-09):
+libmp3lame's sources and headers (its vector/ too) and include/lame.h,
+unchanged; not mpglib_interface.c (its decoder), the programs, the DLLs,
+the build files, documentation and tests. The LAME Project's, under the
+LGPL, version 2 or later (COPYING, LICENSE). MyNOS's media service, mediad
+(services/media/encode.c), encodes MP3 with it (doc/decisions/media.md,
+"Encoding"); services/media/config/lame/config.h is its configuration, by
+hand, the vector routines each architecture has named by the Makefile.
