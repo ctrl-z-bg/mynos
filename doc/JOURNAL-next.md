@@ -3931,8 +3931,10 @@ wait, and the ticker finds when nobody does.
 | `seq \| dd bs=1 \| wc` | 1.05 to 0.87 s | 1.48 to 1.18 |
 
 The whole test on one processor: 87 to 69 s. What stays is the design's: a
-write is a connection, a message and its answer, some 6 µs where Linux's call
-takes two; and on four processors a pipe costs up to 1.6 times one
+write is a connection, a message and its answer, some 7 µs where Linux's call
+takes about 0.3 (measured later on the same machine, Linux not in a VM: the
+same BusyBox writes bc's lines to a file 24 times faster; it computes, and
+compresses files, 1.1 times faster); and on four processors a pipe costs up to 1.6 times one
 processor's: tmpfs answers the writer and the reader together, the second on
 an idle processor that an IPI wakes from `hlt`.
 
