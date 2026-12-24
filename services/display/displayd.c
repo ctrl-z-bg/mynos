@@ -913,7 +913,7 @@ static const struct menu_item menu[] = {
 #define MENU_ITEM 22
 
 /* the pointer's shapes, which a window asks for over itself (the request
-   pointer): an arrow, a hand (links), a text I-beam. Each is PW x PH, its
+   pointer): an arrow, a hand (links), a text I-beam, none. Each is PW x PH, its
    hot spot (where the pointer is) at column PHX of row 0 */
 static const char * pointer_shapes[][18] = {
   { "    X           ", "    XX          ", "    X.X         ", "    X..X        ",
@@ -931,6 +931,12 @@ static const char * pointer_shapes[][18] = {
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "   .X.          ", "   .X.          ", "   .X.          ",
     "   .X.          ", "  XX.XX         " },
+  /* none: a window that shows a pointer of its own (an emulator's guest) */
+  { "                ", "                ", "                ", "                ",
+    "                ", "                ", "                ", "                ",
+    "                ", "                ", "                ", "                ",
+    "                ", "                ", "                ", "                ",
+    "                ", "                " },
   /* (displayd's own, not asked for by a window: over a resizable
      window's grip, and while one is resized; its tip the hot spot) */
   { "    XXXXXXX     ", "    X....X      ", "    X...X       ", "    X...X       ",
@@ -939,8 +945,8 @@ static const char * pointer_shapes[][18] = {
     "                ", "                ", "                ", "                ",
     "                ", "                " },
 };
-#define NPOINTERS 3                      /* those a window may ask for */
-#define POINTER_RESIZE 3
+#define NPOINTERS 4                      /* those a window may ask for */
+#define POINTER_RESIZE 4
 #define PW 16
 #define PH 18
 #define PHX 4
@@ -5553,7 +5559,8 @@ static const wire_request_doc requests[] = {
     "frame; the keys and the mouse go to it. It gets a resize event to the screen's "
     "size (or its old one), to answer with resize. One window at a time." },
   { 0, "pointer", "(window:I,shape:I)", "U",
-    "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam." },
+    "The pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam, "
+    "3 none (the window shows one of its own)." },
   { 0, "remote_calls", "on:B", "U",
     "This machine's services are being called from another machine (on), or no longer: "
     "the top bar says IPC while it is on and the caller (ipcd) runs." },
