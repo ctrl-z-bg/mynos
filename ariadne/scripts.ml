@@ -121,7 +121,10 @@ let service = lazy (
         (match Mutex.protect lock (fun () -> Hashtbl.find_opt sessions (int_of_string sid)) with
          (* (the trees: each call takes them, the script that makes it
             does not hold them while it runs) *)
-         | Some t -> with_dom (fun () -> Dom_api.call t op args)
+         (* (what it changes is the script's own: Dom.script_call) *)
+         | Some t -> with_dom (fun () ->
+             Atomic.set Dom.script_call true;
+             Fun.protect ~finally:(fun () -> Atomic.set Dom.script_call false) (fun () -> Dom_api.call t op args))
          | None -> failwith "no such page"
          | exception Failure _ -> failwith "no such page")
       | Call (_, []) -> failwith "no page" } in
@@ -1207,16 +1210,18 @@ let eval ?entry s ~name code =
   if Dom_api.profiling then ignore (Dom_api.take_op_times ());
   (* (the trees let go while it runs, if this thread holds them: its calls
      to the DOM take them, and other tabs' scripts' calls meanwhile) *)
-  let ep = if s.rc_on && not s.closed then Some (with_dom run_epoch) else None in
+  (* (and the attributes' changes not made by scripts so far: the
+     prelude's kept attributes forgotten when they moved, Dom.attr_outside) *)
+  let ep = if s.rc_on && not s.closed then Some (with_dom (fun () -> (run_epoch (), Atomic.get Dom.attr_outside))) else None in
   let run () = match entry, ep with
-    | Some e, Some ep ->
+    | Some e, Some (ep, ao) ->
       (* (through __run: the epoch, then the entry with its arguments) *)
       let inner = String.trim code in
       let inner = if String.length inner >= 2 then String.trim (String.sub inner 1 (String.length inner - 2)) else "" in
-      Js.run s.cx "__run" (Printf.sprintf "[%d, %S%s]" ep e (if inner = "" then "" else ", " ^ inner))
+      Js.run s.cx "__run" (Printf.sprintf "[%d, %d, %S%s]" ep ao e (if inner = "" then "" else ", " ^ inner))
     | Some e, None -> Js.run s.cx e code
     | None, ep ->
-      Option.iter (fun ep -> ignore (Js.run s.cx "__epoch" (Printf.sprintf "[%d]" ep))) ep;
+      Option.iter (fun (ep, ao) -> ignore (Js.run s.cx "__epoch" (Printf.sprintf "[%d, %d]" ep ao))) ep;
       Js.eval ~name s.cx code in
   let run () = if holds_dom () then (unlock_dom (); Fun.protect run ~finally:lock_dom) else run () in
   match run () with

@@ -287,7 +287,7 @@ let source = {js|
   // the tree's clock: one more at each change a script makes (a same-origin
   // frame's realm shares its parent's): live collections' caches are kept
   // against it
-  let clock = { n: 0 };
+  let clock = { n: 0, ak: undefined, akn: 0, ao: -1 };
   // ... and the tree's structure's: one more at each change of a node's
   // parent, children or siblings (not an attribute's, a text's data, a
   // form control's state). A node's parent, siblings and children, and the
@@ -330,6 +330,51 @@ let source = {js|
     if (!c || c.at !== clock.n) { c = { at: clock.n }; Object.defineProperty(n, $c, { value: c, writable: true, configurable: true }); }
     return key in c ? c[key] : (c[key] = f());
   };
+  // an element's attributes as its scripts read them (getAttribute,
+  // hasAttribute), kept across the tree's other changes: an element's
+  // forgotten at a write of its own attributes (D's: setAttr, setAttrNS,
+  // removeAttr, removeAttrNS, setValue; a declaration block's change of its
+  // style), all of them when attributes may have changed elsewhere
+  // (attrsAll: a document written or opened, the parser's checkpoints, a run
+  // after a change no script made, Ariadne's Dom.attr_outside). Nothing else
+  // changes an element's attributes (the parser of a fragment makes new
+  // ones). Kept on the clock, every value was forgotten at the next write
+  // anywhere: Gmail's Compose, ~3,000 getAttribute a Compose asked Ariadne,
+  // ~1,000 of them now kept (mynos-y66b). In one table, not on the
+  // elements (whose objects live as long as their page): all of it let go
+  // at once when forgotten, and at most attrMax values (then forgotten
+  // too); not a long value (a data: URL's src)
+  const attrMax = 20000;
+  const attrsAll = () => { clock.ak = undefined; clock.akn = 0; };
+  const attrRead = (n, q) => {
+    let w = clock.ak;
+    const m0 = w === undefined ? undefined : w.get(n);
+    const v0 = m0 === undefined ? undefined : m0.get(q);
+    if (v0 !== undefined) {
+      if (clock.rc !== undefined && clock.rc.check) {
+        const r = D("getAttr", n[$h], q);
+        if ((r.length ? r[0] : null) !== v0) { try { rawDom("xRcBad", g[$sid], "getAttribute"); } catch (e) {} }
+      }
+      return v0;
+    }
+    const r = D("getAttr", n[$h], q);
+    const v = r.length ? r[0] : null;
+    // (not if the call forgot them: a declaration block's write before it)
+    if (v !== null && v.length > 2048) return v;
+    if (clock.ak !== w) return v;
+    if (w === undefined) { w = clock.ak = new WeakMap(); clock.akn = 0; }
+    if (clock.akn >= attrMax) { attrsAll(); return v; }
+    let m = w.get(n);
+    if (m === undefined) w.set(n, m = new Map());
+    m.set(q, v); clock.akn++;
+    return v;
+  };
+  const attrsChanged = n => {
+    const w = clock.ak;
+    if (w === undefined || n === undefined || n === null) return;
+    const m = w.get(n);
+    if (m !== undefined) { clock.akn -= m.size; w.delete(n); }
+  };
   // a node's tree as the DOM has it: the platform's own accessors read
   // it so, never through the node's public properties, which a page or a
   // polyfill may override (ShadyDOM's shady roots: a fragment whose
@@ -356,6 +401,9 @@ let source = {js|
   const elPrev = n => { for (n = prevOf(n); n && n.nodeType !== 1; n = prevOf(n)); return n; };
   let treeRoot;   // getRootNode's (below)
   const attrOps = new Set(["setAttr", "setAttrNS", "removeAttr", "removeAttrNS"]);
+  // (a document's parser run by a script: a <body>'s or <html>'s start tag
+  // adds its attributes to the document's, attrRead's)
+  const docOps = new Set(["docWrite", "docResume", "docOpen", "docClose", "docUnblock"]);
   // imgs that were loading=lazy before a script changed it (the load
   // event does not wait for them: their request started lazily)
   const lazyOnce = new Set();
@@ -464,7 +512,7 @@ let source = {js|
     }
     b[$kept] = true;
     // (the attribute as read before is not kept)
-    clock.n++;
+    clock.n++; attrsChanged(e);
     if (clock.styleWatched || (e[$ceState] === "custom" && e[$ceDef].observed.has("style"))) flushStyle();
   };
   const D = (op, ...a) => {
@@ -492,6 +540,9 @@ let source = {js|
     // (and after it: what was read meanwhile, before the change, is not kept)
     finally {
       clock.n++; if (structural) treeClock.n++;
+      // (the attributes read before: the element's, or all, attrRead's)
+      if (attrOps.has(op) || op === "setValue") attrsChanged(objects.get(a[0]));
+      else if (docOps.has(op)) attrsAll();
       // (its declaration block's, parsed again if its style may have changed)
       const b = typed && typed[$style];
       if (b && /style$/i.test(String(op.endsWith("NS") ? a[2] : a[1]))) { b[$kept] = false; b[$styleGen] = (b[$styleGen] || 0) + 1; }
@@ -525,9 +576,14 @@ let source = {js|
   const g = globalThis;
   // a run's epoch (Ariadne's, at its start), then its entry; a script's
   // run gets it before (__epoch)
-  const rcEpoch = ep => { const st = rcState(); if (st.ep !== ep) { st.m.clear(); st.ep = ep; } };
-  g[privateName("__run")] = function (ep, name, ...args) { rcEpoch(ep); return g[privateName(name)](...args); };
-  g[privateName("__epoch")] = function (ep) { rcEpoch(ep); };
+  // (and the count of attributes' changes not made by scripts: moved, the
+  // attributes kept are forgotten, attrRead's)
+  const rcEpoch = (ep, ao) => {
+    const st = rcState(); if (st.ep !== ep) { st.m.clear(); st.ep = ep; }
+    if (clock.ao !== ao) { clock.ao = ao; attrsAll(); }
+  };
+  g[privateName("__run")] = function (ep, ao, name, ...args) { rcEpoch(ep, ao); return g[privateName(name)](...args); };
+  g[privateName("__epoch")] = function (ep, ao) { rcEpoch(ep, ao); };
   g[privateName("__rcCheck")] = function () { rcState().check = true; };
   // (another realm's Map: not an instance of this realm's)
   const objects = Object.prototype.toString.call(g[$sharedObjects]) === "[object Map]" ? g[$sharedObjects] : new Map();
@@ -2016,7 +2072,7 @@ let source = {js|
     if (url) s.dispatchEvent(new Event("load"));
   }
   g[$runModuleScript] = function (h, url) {
-    clock.n++; treeClock.n++;
+    clock.n++; treeClock.n++; attrsAll();
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     runModuleScript(one(D("node", h)), url);
@@ -2043,7 +2099,7 @@ let source = {js|
   g[$parseEnded] = function () {
     // (the parser changed the tree since its last script: the reads kept
     // and the window's names made again, observers told)
-    clock.n++; treeClock.n++;
+    clock.n++; treeClock.n++; attrsAll();
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     g[$refreshNames]();
@@ -2053,7 +2109,7 @@ let source = {js|
   g[$beginScript] = function (h) {
     // the parser changed the tree meanwhile; then the microtask checkpoint
     // before a parser's script: observers told of its insertions
-    clock.n++; treeClock.n++;
+    clock.n++; treeClock.n++; attrsAll();
     if (mutationObservers.length) notifyObservers();
     ceAfterMutation();
     // (media elements the parser put in: their resource selection, whose
@@ -14643,7 +14699,7 @@ let source = {js|
   });
   // attributes, by qualified name or by namespace and local name (ns: "" null)
   assignAll(Element.prototype, {
-    getAttribute(q) { q = String(q); return cached(this, "a:" + q, () => { const r = D("getAttr", this[$h], q); return r.length ? r[0] : null; }); },
+    getAttribute(q) { return attrRead(this, String(q)); },
     getAttributeNS(ns, local) { const r = D("getAttrNS", this[$h], nullable(ns) ?? "", String(local)); return r.length ? r[0] : null; },
     setAttribute(q, v) { D("setAttr", this[$h], String(q), String(v)); },
     setAttributeNS(ns, q, v) { D("setAttrNS", this[$h], nullable(ns) ?? "", String(q), String(v)); },
@@ -14652,7 +14708,7 @@ let source = {js|
       const a = this[$attrObjNS](nullable(ns), String(local));
       D("removeAttrNS", this[$h], nullable(ns) ?? "", String(local)); if (a) a[$detach]();
     },
-    hasAttribute(q) { return D("getAttr", this[$h], String(q)).length > 0; },
+    hasAttribute(q) { return attrRead(this, String(q)) !== null; },
     hasAttributeNS(ns, local) { return D("getAttrNS", this[$h], nullable(ns) ?? "", String(local)).length > 0; },
     hasAttributes() { return attrNamesOf(this).length > 0; },
     getAttributeNames() { return attrNamesOf(this).slice(); },

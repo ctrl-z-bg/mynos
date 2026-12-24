@@ -117,6 +117,14 @@ val ids_logged : unit -> int
 val ids_since : int -> (node list * int) option
 val attr_changes : int Atomic.t
 (** One more at each change of an element's attributes ([set_attrs]) *)
+val script_call : bool Atomic.t
+(** Set while a script's call to the DOM runs (Scripts' service, holding
+    the trees' lock): the changes made then are the script's own *)
+val attr_outside : int Atomic.t
+(** One more at each change of an element's attributes not made by a
+    script's call ({!script_call} unset: the parser's): the prelude keeps
+    the attributes its scripts read across their own writes, and forgets
+    them all at a run that starts after one of these *)
 (** [set_shadow host root]: a shadow root (a fragment) attached *)
 
 val set_content_target : node -> node -> unit
