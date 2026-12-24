@@ -17,9 +17,20 @@ let cache_dir = "/home/user/.euterpe"
 let file_size path = try (Unix.stat path).Unix.st_size with Unix.Unix_error _ -> -1
 let mtime path = try int_of_float (Unix.stat path).Unix.st_mtime with Unix.Unix_error _ -> 0
 
-(* the waveform's file: by the source's name, size and time *)
-let peaks_path path =
-  Printf.sprintf "%s/%s.%d.%d.peaks" cache_dir (Filename.basename path) (file_size path) (mtime path)
+(* a file's mark for the cache: its size, its time, and a digest of its
+   first and last 64 KB (MyNOS's FAT says no times: 0; an edited file of
+   the same size is told apart by its ends) *)
+let mark path =
+  let size = file_size path in
+  let ends = try
+      In_channel.with_open_bin path (fun ic ->
+          let get off = In_channel.seek ic (Int64.of_int off); Option.value (In_channel.really_input_string ic (min 65536 (size - off))) ~default:"" in
+          get 0 ^ get (max 0 (size - 65536)))
+    with Sys_error _ -> "" in
+  Printf.sprintf "%d.%d.%s" size (mtime path) (String.sub (Digest.to_hex (Digest.string ends)) 0 12)
+
+(* the waveform's file: by the source's name and mark *)
+let peaks_path path = Printf.sprintf "%s/%s.%s.peaks" cache_dir (Filename.basename path) (mark path)
 
 let read_at ic off len =
   In_channel.seek ic (Int64.of_int off);
@@ -92,7 +103,7 @@ let open_wav ?(progress = fun _ -> ()) path =
 (* a FLAC file: decoded once into a WAV in the cache (16 or 24 bits, as
    its stream; 32: floats), then opened as one; [progress] told the
    fraction decoded, then the waveform's *)
-let flac_cache path = Printf.sprintf "%s/%s.%d.%d.wav" cache_dir (Filename.basename path) (file_size path) (mtime path)
+let flac_cache path = Printf.sprintf "%s/%s.%s.wav" cache_dir (Filename.basename path) (mark path)
 
 let open_flac ?(progress = fun _ -> ()) path =
   let cached = flac_cache path in
@@ -172,7 +183,7 @@ let compressed = [ ".mp3"; ".ogg"; ".oga"; ".opus"; ".m4a"; ".aac" ]
 let is_compressed path = List.exists (Filename.check_suffix (String.lowercase_ascii path)) compressed
 
 let open_decoded ?(progress = fun _ -> ()) ~rate path =
-  let cached = Printf.sprintf "%s/%s.%d.%d.%d.wav" cache_dir (Filename.basename path) (file_size path) (mtime path) rate in
+  let cached = Printf.sprintf "%s/%s.%s.%d.wav" cache_dir (Filename.basename path) (mark path) rate in
   let decode () =
     (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
     let data = In_channel.with_open_bin path In_channel.input_all in
