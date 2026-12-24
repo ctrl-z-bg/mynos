@@ -426,6 +426,11 @@ The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 | 2 | `write` | `(lba:I,bytes:S)`, whole sectors, up to 32 | `U` | |
 | 3 | `flush` | `U`: the drive's cache to the disk | `U` | |
 
+Whoever serves block/1 answers only programs of the system's namespace: the
+sectors are all the files, also those that the file services do not show to a
+confined program (7.10), which is answered `denied`. In OCaml `Block.serve`
+sees to it, in C `mynos_fromSystem(channel)`.
+
 The disk is the master of the primary channel (ports `0x1F0`–`0x1F7`,
 `0x3F6`), addressed with 28-bit LBA, in PIO mode. The driver turns the
 controller's interrupts off and polls the status register: in PIO it
