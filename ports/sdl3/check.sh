@@ -4,9 +4,12 @@
 # build/sdl3-ARCH/stage in /home/user/sdl3, MyNOS headless in QEMU driven
 # through its monitor (keys, the pointer, screen dumps), the sound card
 # recorded. In the graphical session's terminal: sdl3test with a tone,
-# typed at, clicked, scrolled, put on the whole screen and back, ended with
-# Esc; then SDL's testsprite. Its log (/home/user/sdl3/log.txt) is read back
-# from the disk. The screens go to build/sdl3-ARCH/shots (PNG), the sound
+# typed at, clicked, scrolled, put on the whole screen and back, its text
+# copied, the window moved, the whole screen at 640 x 480 (enlarged by the
+# display) clicked in its middle, ended with Esc; sdl3test --surface (no
+# renderer: only a square redrawn, the rest kept); then SDL's testsprite.
+# Their logs (/home/user/sdl3/log.txt, surface.txt) are read back from the
+# disk. The screens go to build/sdl3-ARCH/shots (PNG), the sound
 # to build/sdl3-ARCH/shots/sound.wav.
 # Usage: ports/sdl3/check.sh [ARCH]   (x86_64, the default; aarch64: QEMU's
 # virt, emulated, every wait SLOW times longer, 3 by default; i386)
@@ -77,14 +80,35 @@ mon "sendkey f"; z 3
 shot fullscreen
 mon "sendkey f"; z 3
 shot back
+mon "sendkey c"; z 1
+mon "sendkey p"; z 2
+shot moved
+# 640 x 480 on the whole screen, enlarged by the display: a click in the
+# middle of the screen is the middle of the mode
+mon "sendkey m"; z 3
+shot mode
+click 512 384; z 1
+mon "sendkey m"; z 3
 mon "sendkey esc"; z 3
 shot ended
+# on the surface, no renderer: the bars drawn once, then only the square
+keys '/home/user/sdl3/sdl3test --surface --log /home/user/sdl3/surface.txt\n'; z 5
+xy=$(closebox)
+if [ -n "$xy" ]; then
+    set -- $xy
+    to $(($1 - 300)) $(($2 + 100)); z 1
+    to $(($1 - 120)) $(($2 + 200)); z 1
+    click $(($1 - 240)) $(($2 + 150)); z 1
+fi
+shot surface
+mon "sendkey esc"; z 3
 # (SDL's tests find their pictures in the folder they are started from)
 keys 'cd /home/user/sdl3; ./testsprite --renderer software\n'; z 8
 shot testsprite
 close; z 3; close; z 2
 mon quit; qemu=; sleep 2
 cd "$root"
-tools/in-container.sh dev sh -c "mcopy -o -i $rel/disk.img ::/home/user/sdl3/log.txt build/sdl3-$arch/shots/log.txt" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $rel/disk.img ::/home/user/sdl3/log.txt build/sdl3-$arch/shots/log.txt; mcopy -o -i $rel/disk.img ::/home/user/sdl3/surface.txt build/sdl3-$arch/shots/surface.txt" || true
 echo "---- sdl3test's log"; cat "$out/log.txt" 2>/dev/null || echo "(none)"
+echo "---- sdl3test --surface's log"; cat "$out/surface.txt" 2>/dev/null || echo "(none)"
 ls -l "$out"

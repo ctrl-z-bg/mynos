@@ -5316,3 +5316,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
   testsprite. No kernel or service change. Wine was looked at first and set
   aside (doc/decisions/wine.md, proposed only).
+- **2026-12-24** — SDL 3 uses all of display/1 (mynos-cf9q, the owner's
+  word): frames in displayd's two buffers, shown where they are (no copy,
+  paced by the display); a mode smaller than the screen as a layer enlarged
+  by the display, the mouse mapped back; windows placed by the program; the
+  clipboard service as SDL's clipboard; attach and damage only for an older
+  displayd. `check.sh` passes on the three architectures with the new steps
+  (640x480 on the whole screen, clicked in its middle: 320,240), and
+  `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
+  with the copy, x86-64 under KVM. A Pi's figures still to take.
