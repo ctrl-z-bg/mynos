@@ -117,6 +117,7 @@ type st = {
   mutable rta_seen : int;
   mutable rta_at : float;                                  (* when it last looked *)
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
+  gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -308,6 +309,12 @@ let draw_inserts ui st x y w rows where (l : insert list) =
         let on = st.sel_fx = Some e.eid in
         Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
         text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind);
+        (* what it takes away, a bar at the row's right (12 dB the most) *)
+        (match Hashtbl.find_opt st.gr e.eid with
+         | Some d when d > 0.1 && not e.bypass ->
+           let bw = max 1 (int_of_float (Float.min 1. (d /. 12.) *. 30.)) in
+           Gfx.fill g (x + w - 2 - bw) (yy + 4) bw 7 c_auto
+         | _ -> ());
         if ui.clicked && Gui.hovered ui x yy w 15 then (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
       end)
     l;
@@ -315,7 +322,7 @@ let draw_inserts ui st x y w rows where (l : insert list) =
   if List.length l < rows || where = None then
     if button ui x yy w 16 "+ FX" then begin
       st.fx_menu_for <- Some where;
-      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds)
+      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds); ui.clicked <- false
     end
 
 (* a setting's slider: log or linear over its range *)
@@ -615,7 +622,19 @@ let draw_fx_panel ui st x0 x1 =
             let v' = param_slider ui (cx + 96) (cy + 3) sw q v in
             if v' <> v then set i v';
             text g (cx + 104 + sw) cy (value_text q v))
-          params
+          params;
+        (* a compressor's, a limiter's, a gate's gain reduction: a meter, 0 to 24 dB *)
+        if e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate then begin
+          let d = Option.value (Hashtbl.find_opt st.gr eid) ~default:0. in
+          let my = y + h - 30 and mx = x0 + 10 + 140 and mw = w - 20 - 140 - 110 in
+          text ~c:c_dim g (x0 + 10) (my - 3) "Gain reduction";
+          Gfx.fill g mx my mw 12 c_bg;
+          let bw = int_of_float (Float.min 1. (d /. 24.) *. float mw) in
+          Gfx.fill g (mx + mw - bw) my bw 12 c_auto;
+          List.iter (fun db -> let xx = mx + mw - int_of_float (db /. 24. *. float mw) in Gfx.fill g xx (my + 12) 1 4 c_dim) [ 3.; 6.; 12.; 18.; 24. ];
+          Gfx.rect g mx my mw 12 c_line;
+          text g (mx + mw + 10) (my - 3) (if d < 0.05 then "0.0 dB" else Printf.sprintf "-%.1f dB" d)
+        end
       end
 
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
@@ -628,6 +647,10 @@ let draw_mixer ui st =
       let l0, r0 = Option.value (Hashtbl.find_opt st.strip_levels tid) ~default:(0., 0.) in
       Hashtbl.replace st.strip_levels tid (Float.max l l0, Float.max r r0))
     (Mix.take_levels ());
+  (* the gain reductions: the most since the last frame, falling back *)
+  Hashtbl.filter_map_inplace (fun _ d -> if d < 0.05 then None else Some (d *. 0.8)) st.gr;
+  List.iter (fun (eid, d) -> Hashtbl.replace st.gr eid (Float.max d (Option.value (Hashtbl.find_opt st.gr eid) ~default:0.)))
+    (Mix.take_reductions ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
@@ -689,12 +712,12 @@ let draw_mixer ui st =
   let fmt v = if v = neg_infinity then "  --" else Printf.sprintf "%5.1f" v in
   let lx = x + 84 and ly = y + 40 in
   text ~c:c_dim g lx ly "Loudness (LUFS)";
-  let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 84) (ly + 24 + 22 * k) (fmt v) in
+  let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 94) (ly + 24 + 22 * k) (fmt v) in
   row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
   text ~c:c_dim g lx (ly + 96) "Peak (dB)";
-  text ~bold:true g (lx + 84) (ly + 96) (fmt pk);
+  text ~bold:true g (lx + 94) (ly + 96) (fmt pk);
   text ~c:c_dim g lx (ly + 118) "True peak";
-  text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (lx + 84) (ly + 118) (fmt tp);
+  text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (lx + 94) (ly + 118) (fmt tp);
   text ~c:c_dim g lx (ly + 146) "Effects";
   draw_inserts ui st lx (ly + 166) 136 4 None p.master_fx;
   draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
@@ -750,7 +773,7 @@ let draw_ruler ui st =
               click renames it, the right button opens its menu *)
            if Gui.right_clicked ui x0 ry (x1 - x0) regions_h then begin
              st.region_menu <- Some r.rid;
-             Gui.open_menu ui 3 [ "Rename"; "Play"; "Export this region"; "-"; "Delete" ]
+             Gui.open_menu ui 3 [ "Rename"; "Play"; "Export this region"; "-"; "Delete" ]; ui.clicked <- false
            end else if ui.clicked && Gui.hovered ui x0 ry (x1 - x0) regions_h && st.renaming = None then begin
              if ui.clicks >= 2 then (st.renaming <- Some (r.rid, r.rname); ui.field <- 50)   (* (the keys its field's) *)
              else begin
@@ -974,7 +997,10 @@ let draw_tracks ui st =
              st.auto_menu <- Some (tr.tid, ts);
              Gui.open_menu ui 6 (List.map (fun t ->
                  let n = target_name tr t in
-                 if lane_of tr t <> None then n ^ "  *" else n) ts)
+                 if lane_of tr t <> None then n ^ "  *" else n) ts);
+             (* (a menu moved to stay in the window may open under the
+                pointer: the click that opened it chooses nothing) *)
+             ui.clicked <- false
            end
          | _ -> ());
         (* its clips *)
@@ -1512,7 +1538,7 @@ let () =
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
-             rta_at = 0.; rta_map = [||] } in
+             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8 } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
