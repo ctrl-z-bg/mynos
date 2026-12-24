@@ -30,6 +30,13 @@ mkdir -p $src
     mv $src/busybox-$v.tar.bz2.part $src/busybox-$v.tar.bz2; }
 echo "34f9ea6ff8636f2c9241153b9114eefa9e65674a45318ae1ef95bb5f31c53bb2  $src/busybox-$v.tar.bz2" | sha256sum -c --quiet
 [ -d $src/busybox-$v ] || tar -xjf $src/busybox-$v.tar.bz2 -C $src
+# (bzip2's, for the build alone: BSD-like licence)
+bv=1.0.8
+[ -f $src/bzip2-$bv.tar.gz ] || {
+    curl -fsSL -o $src/bzip2-$bv.tar.gz.part https://sourceware.org/pub/bzip2/bzip2-$bv.tar.gz
+    mv $src/bzip2-$bv.tar.gz.part $src/bzip2-$bv.tar.gz; }
+echo "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269  $src/bzip2-$bv.tar.gz" | sha256sum -c --quiet
+[ -d $src/bzip2-$bv ] || tar -xzf $src/bzip2-$bv.tar.gz -C $src
 mkdir -p $w
 # (MyNOS's side, ports/target.sh: the compiler and its flags. BusyBox's:
 # out of its sources' tree, O=; the configuration, defconfig, then ours over
@@ -38,10 +45,12 @@ tools/in-container.sh $image sh -euc "
   T=/mynos/$tree; S=/mynos/$src/busybox-$v; W=/mynos/$w; K=\$W/.kh
   . /mynos/ports/target.sh
   # (bzip2, which BusyBox's build asks for always, to pack its usage
-  # texts and its configuration: Python's, the container has no other)
+  # texts and its configuration, and the containers have not: built here,
+  # for the container, from its sources)
   mkdir -p \$W/.tools
-  printf '%s\\n' '#!/bin/sh' 'exec python3 -c \"import bz2, sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))\"' > \$W/.tools/bzip2
-  chmod +x \$W/.tools/bzip2; PATH=\$W/.tools:\$PATH
+  B=/mynos/$src/bzip2-$bv
+  [ -x \$W/.tools/bzip2 ] || (cd \$B && cc -O2 -o \$W/.tools/bzip2 bzip2.c blocksort.c huffman.c crctable.c randtable.c compress.c decompress.c bzlib.c)
+  PATH=\$W/.tools:\$PATH
   # (BusyBox's own tools, built for the container: in the i386's, with
   # large files, else a disk of large inode numbers stops them, EOVERFLOW)
   H=-D_FILE_OFFSET_BITS=64

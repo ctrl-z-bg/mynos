@@ -8,7 +8,9 @@ BusyBox 1.38.0 for MyNOS, its sources as released: no patch.
 release's signature (`busybox-1.38.0.tar.bz2.sig`, key
 C9E9 416F 76E6 10DB D09D 040F 47B7 0C55 ACC9 965B, Denys Vlasenko) was
 checked once, by hand, on 2026-12-24. A package of it names its licence
-and where its sources are.
+and where its sources are. The build also fetches bzip2 1.0.8's sources
+(sourceware.org, hash checked), for a `bzip2` of the build's own: BusyBox's
+build asks for one, and the containers have none.
 
 **What it builds:** `build/busybox-ARCH/busybox`, static, linked with
 libmynos, and `busybox.links`, its applets. The configuration is BusyBox's
