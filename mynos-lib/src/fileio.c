@@ -3099,7 +3099,13 @@ int fsync(int fd)
   else s = files[slot].service;
   fs_start(&w, FS_LIST);
   wire_put_cstring(&w, "/");
-  if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  if (fs_request(s, &w, &r, &msg) < 0) {
+    if (errno != ENOENT) return -1;
+    /* (a tmpfs of before 2026-12-24, another machine's: "" only) */
+    fs_start(&w, FS_LIST);
+    wire_put_cstring(&w, "");
+    if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  }
   mynos_freeMsg(&msg);
   return 0;
 }
