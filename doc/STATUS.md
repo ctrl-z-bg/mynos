@@ -5292,9 +5292,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes (an hour here, one at a time); the machines are listed outside the
   repository's files. The first rounds there passed the very same checks as
   here: 499, 501, 527.
+- **2026-12-24** — a contract net's parts spread evenly every time
+  (mynos-0ffz): a machine that declined as busy is asked again before one
+  that has more of the asker's tasks gets another, and a task is counted once
+  in a machine's load. None uneven in 256 rounds, 11 in 160 before.
 - **2026-12-24** — ext2 as the system's disk, by choice (mynos-8byl.4): the
   owner took the five proposals of `ext2-system-disk.md`. Steps 1 and 2 are
-  written on branch `ext2`: the guard of `etc/secrets` no longer passed by
+  on `next`: the guard of `etc/secrets` no longer passed by
   capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
   the fix); and an ext2 disk not left clean is checked and put right by
   ext2fs itself at its start.
