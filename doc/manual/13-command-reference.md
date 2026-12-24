@@ -630,6 +630,35 @@ them are passed to the programs the shell starts.
 
 ---
 
+### ENCODE
+
+**Purpose** Makes an MP3 file of a WAV file.
+
+**Syntax** `encode [-q 0..9 | -b KBIT/S] [-t NAME=VALUE]... [-c PICTURE] IN.wav OUT.mp3`
+
+**Type** Program (`/bin/encode.byte`).
+
+**Description** Encodes the sound of `IN.wav` (16, 24 or 32-bit integers
+or 32-bit floats, 1 or 2 channels) through `mediad`, with LAME. `-q`: a
+variable bit rate, from the best quality, 0, to the smallest file, 9; 2 if
+nothing is said, about 190 kbit/s. `-b`: a constant one (128, 192, 320...).
+`-t`, as many as wanted: `title`, `artist`, `album`, `album_artist`,
+`track`, `date`, `genre`, `composer`, `comment`; `-c`: the cover, a JPEG,
+PNG or GIF file. The rate stays the file's: one MP3 has not (96000 Hz) is
+refused. `OUT.mp3` appears once it is whole.
+
+**Example**
+
+```
+mynos:/home/user$ record voice.wav 5
+mynos:/home/user$ encode -t title=Notes -t artist=Me voice.wav voice.mp3
+mynos:/home/user$ play voice.mp3
+```
+
+**See also** PLAY, RECORD; appendix E, E.15; `doc/decisions/media.md`.
+
+---
+
 ### EXIT
 
 **Purpose** Leaves the shell.
@@ -1474,7 +1503,7 @@ record: 5.0 s in /home/user/voice.wav
 mynos:/home/user$ play /home/user/voice.wav
 ```
 
-**See also** PLAY; appendix E, E.15; `doc/decisions/sound.md`.
+**See also** ENCODE, PLAY; appendix E, E.15; `doc/decisions/sound.md`.
 
 ---
 

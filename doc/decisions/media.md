@@ -856,6 +856,31 @@ back to 0:30 (held: no request). Bytes past what is fed count as on
 their way only if the room reaches them (else a seek's search waited
 for bytes the full window would never take).
 
+### 14. Encoding (the owner's, 2026-12-24; mynos-103v)
+
+Programs that write media files (Euterpe's exports, `record`, a page's
+`MediaRecorder` one day) have one encoder, mediad's, not one each:
+
+- **In media/1**, four requests: `encode_open` (format, samples, rate,
+  channels, quality, tags), `encode` (samples, answered with the bytes
+  that came out), `encode_end`, `encode_close`. The program writes its
+  file itself: mediad opens no file. The end's answer says also which
+  bytes to write again, and where: a format's length, known only then
+  (MP3's Info frame; FLAC's STREAMINFO, when there is FLAC).
+- **What plays does not wait for it.** Each encoding is a thread of
+  mediad's (`services/media/encode.c`) and takes nothing of the player's,
+  its lock neither. So several files are encoded at once, one a processor.
+- **MP3 by LAME 4.1**, LGPL, vendored unchanged as the decoders are, with
+  its SSE2, AVX2, AVX-512 and NEON routines. Not Shine: smaller, simpler,
+  and well behind it in quality.
+- **The samples are encoded as they are given.** Another rate, or the
+  dither from more bits to 16, is a choice of who masters: the program's.
+  A rate the format has not is refused, not converted.
+- Next: Opus (its encoder's source is in `third_party/opus`), FLAC
+  (`dr_flac` only decodes).
+
+The command `encode` makes an MP3 file of a WAV file.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and

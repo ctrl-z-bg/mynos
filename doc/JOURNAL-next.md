@@ -3797,3 +3797,20 @@ stamp named an uncommitted tree; moved aside, built again, and only
 `package.json` differs. As utils 1.7, it names primitives newer than
 2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
 or says that a newer MyNOS is needed (not tried on such a system).
+
+## 2026-12-24 — mediad encodes MP3 (mynos-103v)
+
+The owner's: an MP3 encoder is needed, for Euterpe first. media/1 has
+`encode_open`, `encode`, `encode_end`, `encode_close` (media.md, choice 14):
+LAME 4.1 in `third_party/lame`, each encoding a thread of mediad's outside
+its lock; `Media.encoder` writes a file, the command `encode` makes an MP3 of
+a WAV.
+**Measured** (15 s of sound, the best quality): in QEMU with KVM 42 times
+as fast as it plays on x86-64, 43 on the i386 with the files in /tmp, 14 on
+AArch64 (a Raspberry Pi's KVM). On the i386's IDE disk 6: the time was the
+file's writing, not the encoding's; LAME alone takes 0.25 of the 2.7 s. A
+tone played while two files were encoded: whole, no period of it out of
+step, on the three. ffmpeg decodes each file to the frames it had.
+**Two races**, seen reading it over: a request that comes as soon as the one
+before is answered found it "not answered yet"; one that comes as the
+encoding ends would have waited for ever.

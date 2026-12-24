@@ -24,7 +24,8 @@
  * its session and nothing else.
  *
  * Two threads: requests (main), and the player, which every 20 ms tops
- * up the rings of the sessions that play, under one lock.
+ * up the rings of the sessions that play, under one lock. And one for each
+ * video, and for each encoding (encode.c), which does not take the lock.
  */
 
 #include <math.h>
@@ -43,6 +44,7 @@
 #include "vcodec.h"
 #include "../rtc/rtc_vring.h"
 #include "camera.h"
+#include "encode.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
@@ -1488,6 +1490,22 @@ static const wire_request_doc requests[] = {
     "shown, its word 9 where: 1 the layer (its pixels not drawn), 0 the ring (a picture the "
     "layer cannot take, or the layer failed: said in the log; the owner draws it). Token 0: "
     "the ring's pictures again." },
+  /* (24 to 27: encode.c) */
+  { 0, "encode_open",
+    "(((format:S,sample:S),(rate:I,channels:I)),((bitrate:I,quality:I),tags:L<(name:S,value:S)>))",
+    "(encoding:I,bytes:S)",
+    "Sound to encode for a file: format mp3; samples s16 or f32 (little-endian, the channels' "
+    "one after the other), 1 or 2 channels, a rate of the format's (never converted here); "
+    "bitrate in kbit/s, or 0: variable, of a quality from 0 (the best) to 9. Tags in UTF-8: "
+    "title, artist, album, album_artist, track, date, genre, composer, comment, cover (a JPEG, "
+    "PNG or GIF file's bytes). The encoding's number, and the file's first bytes." },
+  { 0, "encode", "(encoding:I,samples:S)", "S",
+    "The next samples (whole frames, 1 MB at most): the file's next bytes, \"\" when none came "
+    "out yet." },
+  { 0, "encode_end", "encoding:I", "(bytes:S,(offset:I,again:S))",
+    "No more samples: the file's last bytes, and those to write again at an offset of it, once "
+    "it is written (its length, for players: \"\" none). The encoding is over." },
+  { 0, "encode_close", "encoding:I", "U", "The encoding given up." },
 };
 
 static void describe(int ch)
@@ -1496,7 +1514,7 @@ static void describe(int ch)
   wire_writer_init(&w);
   wire_reply_description(&w, PROTOCOL,
     "Media (mediad, in C): MP3, Vorbis, Opus, FLAC, AAC and WAV, in Ogg, WebM, MP4 or their "
-    "own files, decoded and played through soundd, for Ariadne and any program.",
+    "own files, decoded and played through soundd, for Ariadne and any program; MP3 encoded.",
     requests, sizeof requests / sizeof requests[0]);
   send_reply(ch, &w);
 }
@@ -2110,6 +2128,21 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
   }
 }
 
+/* media/1's encode_open, encode, encode_end or encode_close: its number;
+   -1 another request */
+static int encoding_kind(const char * msg, unsigned int len)
+{
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  long long k;
+  wire_reader_init(&r, msg, len);
+  id = wire_get_string(&r, &n);
+  if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) return -1;
+  k = wire_get_int(&r);
+  return !r.error && k >= ENCODE_FIRST && k <= ENCODE_LAST ? (int)k : -1;
+}
+
 int main(void)
 {
   pthread_attr_t attr;
@@ -2129,14 +2162,19 @@ int main(void)
     mynos_log("mediad: no player thread\n");
     return 1;
   }
-  mynos_log("mediad: MP3, Vorbis, Opus, FLAC, %sWAV; Ogg, WebM, MP4; service %s\n",
+  mynos_log("mediad: MP3, Vorbis, Opus, FLAC, %sWAV; Ogg, WebM, MP4; MP3 encoded; service %s\n",
             MEDIA_PATENTED ? "AAC, " : "", SERVICE);
   for (;;) {
     mynos_msg_t * m;
-    int ch = mynos_listenPort(port), caller;
+    int ch = mynos_listenPort(port), caller, kind;
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
+    kind = encoding_kind(m->start, m->size);
+    if (kind >= 0) {                     /* (not under the lock: encode.c answers) */
+      encode_request(kind, ch, m, caller);
+      continue;
+    }
     pthread_mutex_lock(&lock);
     handle(ch, m->start, m->size, caller);
     pthread_mutex_unlock(&lock);
