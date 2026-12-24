@@ -375,10 +375,34 @@ let declines offers =
   String.concat "; " (List.filter_map (fun (m, b) -> match b with
       | Decline why -> Some (m ^ ": " ^ why) | Offer _ -> None) offers)
 
+(* a machine that declined as busy, asked again if the best offer comes
+   from one with more of this program's tasks. A machine holds no more
+   offers than the tasks it may run: of parts called for together the
+   last finds it full of offers for the others, most of them dropped a
+   moment later, and was left with the machine that had the most
+   (mynos-0ffz). Twice at most: it may be busy with others' work *)
+let ask_again c offers =
+  let rec go n offers =
+    let fewer = Mutex.protect pending_lock (fun () ->
+        match choose offers with
+        | None -> []
+        | Some (m, o) ->
+          List.filter_map (fun (x, b) -> match b with
+              | Decline why when String.starts_with ~prefix:"busy" why
+                              && given x < o.load + given m -> Some x
+              | _ -> None) offers) in
+    if n = 0 || fewer = [] then offers
+    else begin
+      Mynos.sleep 0.2;
+      let news = call_for_offers ~among:fewer c in
+      go (n - 1) (List.map (fun (m, b) -> (m, Option.value (List.assoc_opt m news) ~default:b)) offers)
+    end in
+  go 2 offers
+
 let announce ?among ?(sees = false) ?(max_tokens = 20000) ?(max_cost = 0.) ?lease ?depth
     ?(on_event = fun _ -> ()) goal =
   let c = { need = goal; sees; budget_tokens = max_tokens; budget_cost = max_cost } in
-  let offers = call_for_offers ?among c in
+  let offers = ask_again c (call_for_offers ?among c) in
   match take_best offers with
   | None -> failwith ("no offer: " ^ declines offers)
   | Some (m, o) ->

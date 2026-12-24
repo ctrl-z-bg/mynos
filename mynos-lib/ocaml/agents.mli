@@ -172,8 +172,10 @@ val announce :
   ?among:string list -> ?sees:bool -> ?max_tokens:int -> ?max_cost:float -> ?lease:float ->
   ?depth:int -> ?on_event:(event -> unit) -> string -> string * state * string
 (** A contract net in one call: offers called for, the {!best} accepted,
-    the others rejected, the task followed to its end: the machine that
-    took it, its last state, its last words. [max_tokens]: 20000.
+    the others rejected, the task followed to its end. A machine that
+    declined as busy is asked again if the best offer comes from one that
+    has more of this program's tasks. The result: the machine that took
+    it, its last state, its last words. [max_tokens]: 20000.
     @raise Failure if no one offers (why each declined). *)
 
 val stop : ?service:string -> unit -> int
