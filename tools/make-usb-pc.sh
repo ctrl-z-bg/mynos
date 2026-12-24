@@ -291,6 +291,8 @@ PY
   if [ -n '$round' ]; then
     mcopy -i \$img $w/round/autostart ::/etc/autostart
     mcopy -i \$img tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte ::/home/user/
+    # (the camera's check: camwatch, the x86-64's, if built)
+    [ -f $t/tests/camera/camwatch ] && mcopy -i \$img $t/tests/camera/camwatch ::/home/user/camwatch
     for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
   fi
   if [ -n '$iwlfw$ralfw' ]; then

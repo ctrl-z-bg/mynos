@@ -717,6 +717,43 @@ let cap_fetch what n =
                            |> List.map (fun (nm, t) -> Printf.sprintf "%s %.0f%%" nm (pct t))))
   end
 
+(* the built-in camera (mynos-3a9g.116.3.1.1): every laptop of the
+   rounds has one, four of them on EHCI, whose isochronous transfers are
+   new. camwatch shows it through mediad for 30 s (no picture kept);
+   uvcd's, mediad's and usbd's new log lines say what came: pictures,
+   packets, lost ones, a stream run dry *)
+let camera () =
+  let logs = [ "uvcd"; "mediad"; "usbd" ] in
+  let file s = "/var/log/services/" ^ s ^ ".log" in
+  let size f = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> 0 in
+  let uvcd = try List.exists (fun p -> p.Mynos.name = "uvcd") (Mynos.processes ()) with _ -> false in
+  if not uvcd then log "camera: no uvcd (no USB camera found)"
+  else if Sys.word_size <> 64 || not (exists "/home/user/camwatch") then log "camera: no camwatch here: left out"
+  else begin
+    let before = List.map (fun s -> s, size (file s)) logs in
+    log "camera: camwatch 30";
+    let pid = Mynos.spawn "/home/user/camwatch" [| "camwatch"; "30" |] in
+    let alive p = match Mynos.process_info p with Some i -> i.Mynos.alive | None -> false in
+    let until = Mynos.uptime () +. 60. in
+    while alive pid && Mynos.uptime () < until do Mynos.sleep 0.5 done;
+    if alive pid then (log "camera: camwatch not done in 60 s, ended"; kill_tree pid);
+    (match Mynos.wait pid with Mynos.Exited c -> log "camera: camwatch ended (%d)" c | _ -> log "camera: camwatch killed");
+    Mynos.sleep 4.;                     (* (mediad closes the camera 2 s after) *)
+    List.iter (fun (s, from) ->
+        let f = file s in
+        let now = size f in
+        if now > from then begin
+          let text = try In_channel.with_open_bin f (fun ic ->
+              In_channel.seek ic (Int64.of_int from); In_channel.input_all ic) with _ -> "" in
+          let wanted l = s <> "usbd" || List.exists (contains l)
+                           [ "isochronous"; "ran dry"; "FRINDEX"; "bandwidth"; "iTD"; "stream" ] in
+          String.split_on_char '\n' text
+          |> List.filter (fun l -> String.trim l <> "" && wanted l)
+          |> List.filteri (fun i _ -> i < 40)
+          |> List.iter (fun l -> log "camera: %s" (String.trim l))
+        end) before
+  end
+
 let net_cap () =
   match Net.call (Net.connect ()) Net.Config with
   | exception _ -> log "cap: no network: left out"
@@ -771,6 +808,7 @@ let () =
   step "athd: each refinement" athd_each;
   step "rt2860d: HT" rt2860_each;
   step "the network's cap" net_cap;
+  step "the camera" camera;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the whole video" video_whole;
