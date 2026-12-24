@@ -216,3 +216,4 @@ tests/dyn/ocamlrun
 /tests/ext2/links
 /tests/ext2/utils.d
 tests/usb/usbdev
+/tests/mounts/fencetry

@@ -14,6 +14,9 @@ type _ request =
   | Unregister : string -> unit request
       (** the name given back, by the process that registered it (ipc
           unimport, mynos-txii); its port stays the caller's, to free *)
+  | Allow : int * string list -> unit request
+      (** the services a confined namespace may look up (mountd's: the
+          profile's; doc/decisions/fence-services.md) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

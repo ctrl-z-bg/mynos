@@ -3,7 +3,9 @@
 # headless in QEMU driven through its monitor as tools/screenshots.sh
 # does (keys, the pointer, screen dumps), the Sound Blaster recorded.
 # In the graphical session's terminal: the games added (--add), then
-# Lure of the Temptress started (-p), clicked through; ScummVM's log
+# Lure of the Temptress started (-p), clicked through, put on the whole
+# screen (Alt+Enter: its picture enlarged by the display, a layer, which
+# SDL's video log says in the terminal) and back; ScummVM's log
 # (/var/cache/scummvm/logs) and scummvm.ini read back from the disk.
 # The screens go to build/scummvm-ARCH/shots (PNG), the sound to
 # build/scummvm-ARCH/shots/sound.wav.
@@ -76,13 +78,20 @@ shot launcher
 close; z 5; close; z 2
 # Lure of the Temptress at once: its intro, a click, Esc to the game
 terminal
+keys 'export SDL_LOGGING=video=debug\n'; z 1
 keys '/home/user/scummvm/scummvm -p /home/user/games/lure lure\n'; z ${GAME_WAIT:-25}
 shot lure1
 click 400 300; z 8
 shot lure2
 mon "sendkey esc"; z 8
 shot lure3
-close; z 5; close; z 2
+mon "sendkey alt-ret"; z 5
+shot lurefull
+mon "sendkey alt-ret"; z 5
+shot lureback
+close; z 5
+shot lurelog
+close; z 2
 # Beneath a Steel Sky (sky.cpt from the data folder) and Flight of the
 # Amazon Queen (queen.tbl), by their targets in scummvm.ini
 for g in sky queen; do
@@ -96,5 +105,5 @@ done
 mon quit; qemu=; sleep 2
 cd "$root"
 # what ScummVM wrote on the disk
-tools/in-container.sh dev sh -c "mcopy -o -i $(echo $w | sed "s|^$root/||")/home/user.img ::/var/cache/scummvm/logs/scummvm.log build/scummvm-$arch/shots/scummvm.log; mcopy -o -i $(echo $w | sed "s|^$root/||")/home/user.img ::/home/user/.config/scummvm/scummvm.ini build/scummvm-$arch/shots/scummvm.ini" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $(echo $w | sed "s|^$root/||")/disk.img ::/var/cache/scummvm/logs/scummvm.log build/scummvm-$arch/shots/scummvm.log; mcopy -o -i $(echo $w | sed "s|^$root/||")/disk.img ::/home/user/.config/scummvm/scummvm.ini build/scummvm-$arch/shots/scummvm.ini" || true
 ls -l "$out"

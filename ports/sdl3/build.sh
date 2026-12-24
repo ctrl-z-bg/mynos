@@ -40,10 +40,11 @@ mkdir -p build/sdl3-src $w
       mv build/sdl3-src/$sdl.tar.gz.part build/sdl3-src/$sdl.tar.gz; }
 echo "$sdl_sha  build/sdl3-src/$sdl.tar.gz" | sha256sum -c --quiet
 
-if [ ! -d $w/$sdl ]; then
-    tar xzf build/sdl3-src/$sdl.tar.gz -C $w
-    for p in ports/sdl3/patches/*.patch; do patch -s -p1 -d $w/$sdl < "$p"; done
-fi
+[ -d $w/$sdl ] || tar xzf build/sdl3-src/$sdl.tar.gz -C $w
+# the patches not yet in the tree (a tree made before one was added too)
+for p in ports/sdl3/patches/*.patch; do
+    patch -s -p1 -R --dry-run -f -d $w/$sdl < "$p" >/dev/null 2>&1 || patch -s -p1 -d $w/$sdl < "$p"
+done
 # MyNOS's drivers, new or changed since the tree was made
 copy() { mkdir -p "$(dirname "$2")"; cmp -s "$1" "$2" || cp "$1" "$2"; }
 copy ports/sdl3/SDL_mynosvideo.c $w/$sdl/src/video/mynos/SDL_mynosvideo.c

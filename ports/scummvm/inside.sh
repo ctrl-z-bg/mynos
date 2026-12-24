@@ -1,7 +1,7 @@
 #!/bin/sh
 # ports/scummvm/build.sh's part in the mynos-dosbox container: zlib,
-# libogg and libvorbis, then ScummVM on ports/sdl's SDL 1.2.15 (MyNOS's
-# drivers, built first), all with musl-cross-make's compilers for ARCH,
+# libogg and libvorbis, then ScummVM on ports/sdl2's SDL 2 (sdl2-compat on
+# SDL 3, MyNOS's drivers; built first), all with musl-cross-make's compilers for ARCH,
 # linked with libmynos.
 # Usage: inside.sh ARCH TREE (TREE: where that architecture's MyNOS was
 # built, relative to /mynos)
@@ -14,7 +14,7 @@ case $arch in
     i386)    t=i686-linux-musl ;;
 esac
 w=/mynos/build/scummvm-$arch
-inst=/mynos/build/sdl-$arch/inst          # ports/sdl's
+inst=/mynos/build/sdl2-$arch/inst         # ports/sdl2's
 deps=$w/deps
 sv=$w/scummvm-2026.4.0
 stage=$w/stage
@@ -54,8 +54,9 @@ fi
 # Its data (the engines' files) is read from /home/user/scummvm/data, which
 # try.sh fills; saved games and scummvm.ini go under $HOME (sh: /home/user).
 engines=scumm,scumm_7_8,sky,queen,lure,drascula,dreamweb,cge,cge2
-# (configured on another SDL, the one this script built before ports/sdl:
-# again)
+# (configured on another SDL, ports/sdl's 1.2 before 2026-12-24, or with
+# OpenGL output: again)
+[ -f $sv/config.mk ] && ! grep -q "opengl-mode=none" $sv/config.mk && rm -f $sv/.mynos-configured
 [ -f $sv/config.mk ] && ! grep -q "$inst" $sv/config.mk && rm -f $sv/.mynos-configured
 if [ ! -f $sv/config.mk ] || [ ! -f $sv/.mynos-configured ]; then
   (cd $sv && LDFLAGS="$ldflags" CXXFLAGS="-O2" ./configure --host=$t --backend=sdl \
@@ -71,14 +72,14 @@ if [ ! -f $sv/config.mk ] || [ ! -f $sv/.mynos-configured ]; then
      --disable-seq-midi --disable-alsa --disable-sndio --disable-cloud --disable-libcurl \
      --disable-sdlnet --disable-enet --disable-discord --disable-tts --disable-taskbar \
      --disable-system-dialogs --disable-gtk --disable-libunity --disable-sparkle \
-     --disable-readline --disable-opengl-game --disable-tinygl --disable-lua \
+     --disable-readline --opengl-mode=none --disable-opengl-game --disable-tinygl --disable-lua \
      --disable-translation --disable-eventrecorder --disable-updates \
      >/tmp/scummvm-configure.log 2>&1) || { tail -40 /tmp/scummvm-configure.log; exit 1; }
   touch $sv/.mynos-configured
   sed -n '/^Engines (builtin)/,/^$/p' /tmp/scummvm-configure.log
   grep -E '^(Backend|Building|Checking).*(sdl|SDL|zlib|vorbis|Ogg|static)' /tmp/scummvm-configure.log | head
 fi
-# linked again every time: libSDL.a and libmynos may have changed, which
+# linked again every time: SDL's libraries and libmynos may have changed, which
 # its make does not know
 rm -f $sv/scummvm
 make -C $sv -j$jobs >/tmp/scummvm-make.log 2>&1 ||

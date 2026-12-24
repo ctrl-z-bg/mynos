@@ -191,6 +191,14 @@ must never be in it.
    generation 2.0`), and `tools/pkg-build-native.sh` refuses a program
    without its generation's.
 
+6. **A new kernel call is not a new generation** (mynos-8v7f): a program
+   built now must still start on the older kernels of its generation. So
+   libmynos, where it makes a call that not all of them have, takes the
+   refusal (`MYNOS_ERR_INVALID`) for "not here" and does what it did before
+   the call; what only the call can give fails when a program asks for it,
+   not at its start. (`sigaltstack` did not: native call 51, 2026-12-23,
+   and every native OCaml program ended at once on the kernels before it.)
+
 What it does not do: keep an older version of a *bytecode* package for the
 older systems (`index.json` has one version of each).
 

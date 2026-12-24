@@ -188,6 +188,14 @@ with open(sys.argv[1], "wb") as f:
 import sys
 d = open(sys.argv[1], "rb").read()
 print(d[1000 * 512:1000 * 512 + 16].decode("latin-1"))' "$tmp/disk.img")
+    # and on a disk whose sector 1000 cannot be written: the program is told
+    # (ata took a refused write for done, mynos-mii0; AArch64: vblkd)
+    printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "off"\nsector = "1000"\n' > "$tmp/bad-sector"
+    BLKDEBUG=$tmp/bad-sector DISK=$tmp/disk.img MEM=64 timeout "${WAIT:-10}" tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/storage/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/log9b" || true
+    if grep -aq 'exception.*Block: [a-z0-9]*: ' "$tmp/log9b"; then echo "storage: a write refused: told" >> "$part"; fi
 fi
 }
 
@@ -237,11 +245,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence" "2k refuse stick cuts2 links check0" "4k broken0 write1 programs"; do
+        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 refused1 unread" "4k broken0 write1 programs refused2"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 refused1 refused2 unread; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -849,16 +857,18 @@ sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
-# speaker's streams, sample by sample. The PCs: another on OHCI
+# speaker's streams, sample by sample. The PCs: another on OHCI, and a
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uhc= uds= udn=
-    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci" ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
     cp tests/fat/fat16.img tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
     for c in $uhcs; do
         n=$((n + 1)); rm -f "$tmp/udev$n"
-        python3 tests/usb/fakedev.py "$tmp/udev$n" 200 > "$tmp/udev$n.out" 2>&1 & uds="$uds $!"
+        ufast=; [ "$c" = usb-ehci ] && ufast=high
+        python3 tests/usb/fakedev.py "$tmp/udev$n" 200 $ufast > "$tmp/udev$n.out" 2>&1 & uds="$uds $!"
         udn="$udn $n"
         uhc="$uhc -device $c,id=uhc$n -chardev socket,id=ur$n,path=$tmp/udev$n -device usb-redir,bus=uhc$n.0,chardev=ur$n"
         i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/udev$n" ]; do sleep 0.5; i=$((i + 1)); done
@@ -874,7 +884,8 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
     sleep 3
     for n in $udn; do
-        tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n &\n"; sleep 3
+        uprod=; [ $n = 3 ] && uprod=" 2"                 # (EHCI's: fakedev.py's high-speed one)
+        tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n$uprod &\n"; sleep 3
         tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
         i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
     done
@@ -883,6 +894,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     kill $uds 2>/dev/null || true
     wait $uds 2>/dev/null || true
     sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
+    [ -f "$tmp/udev3.out" ] && sed 's/^/fakedev3 /' "$tmp/udev3.out" >> "$tmp/logudev"
     cat "$tmp/logudev" >> "$part"
 fi
 }
@@ -1921,7 +1933,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fencetry tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -2035,8 +2047,22 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
+    # (not there at all; and named in /etc/fences, its driver still refuses)
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
+    ck 'echo "task ata0 vblk0" > /etc/fences; ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors; rm /etc/fences'
     ck '/home/user/proj/fsdirect.byte sectors'
+    # which services are there, by their names and by their ports' numbers
+    # (fence-services.md, mynos-belk)
+    ck '/home/user/proj/fencetry list /home/user/proj/services'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry try /home/user/proj/services'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry offline /home/user/proj/services'
+    # one more, that the owner adds
+    ck 'echo "task-offline clipboard # mine" > /etc/fences'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry added /home/user/proj/services; rm /etc/fences'
+    # and a fence in a fence is no wider: the whole /tmp, the network
+    ck 'echo out > /tmp/outside; mkdir /tmp/t1; ns -p task-offline PROJECT=/home/user/proj TASK=t1 ns -p task PROJECT=/home/user/proj cat /tmp/outside; echo wider-$?'
+    ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
+    ck 'log | grep "clipboard: not for namespace" | head -n 1'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -2089,7 +2115,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|wider-[0-9]+|fence: .*|registry: .*|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3469,6 +3495,14 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: a disk not left clean checked, and written: ok"      # ext2fs's own check (mynos-8byl.4)
     expect "ext2: one with a block of two files read, and not written: ok"
     expect "ext2: written on a disk put right at the start: ok"
+    # a host slow to write, a sector that cannot be written (mynos-mii0)
+    expect "ext2: held: a write was: ok"
+    expect "ext2: held, e2fsck finds nothing wrong: ok"
+    if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else echo "FAIL  ext2: held: the driver waited"; fail=1; fi
+    expect "ext2: a folder that cannot be read is an error, not empty: ok"
+    for i in "the program is told" "nothing more written" "put right by our check"; do
+        if [ "$(grep -ac "^ext2: refused: $i: ok" "$log")" = 2 ]; then echo "ok    ext2: refused: $i, twice"; else echo "FAIL  ext2: refused: $i, twice"; fail=1; fi
+    done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
     else echo "FAIL  ext2: check: 1600 disks broken at random refused untouched, or repaired"; fail=1; fi
@@ -3501,6 +3535,7 @@ if [ -f tests/storage/ramdisk.dsk ]; then
     if [ -n "$pc" ]; then expect "ata: disk of 2048 sectors"
     else expect "vblkd: virtio disk, 2048 sectors"; fi
     expect "storage: all checks passed"
+    expect "storage: a write refused: told"               # a sector that cannot be written (mynos-mii0)
     if [ "$disk_written" = "WRITTEN BY MYNOS" ]; then
         echo "ok    the disk image holds what MyNOS wrote"
     else
@@ -3816,6 +3851,10 @@ if [ -f system/ramdisk.dsk ]; then
     if pkgssh_ok; then                                # pkg over SSH (lane k)
         expect "pkgssh: ok   sshd answers"
         expect "pkgssh: ok   a line begun while a program runs reaches sh"
+        expect "pkgssh: ok   Ctrl-C through ssh: a handler of SIGINT ends its work"      # mynos-mirw
+        expect "pkgssh: ok   Ctrl-C through ssh: one that ignores it goes on, a second at once ends it"
+        expect "pkgssh: ok   Ctrl-C through ssh: the toplevel's phrase ends, then its read, and it stays"
+        expect "pkgssh: ok   Ctrl-C through ssh: a program without a handler ends"
         expect "pkgssh: ok   pkg install nettools through ssh: its files written before the restarts"
         expect "pkgssh: ok   sshd answers after it (restarted at the end)"
         expect "pkgssh: ok   nettools whole: installed, its program and sshd's .rc"
@@ -3980,8 +4019,22 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
-    expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
+    expect "fsdirect: no disk"                         # confined (mynos-belk)
+    expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
+    # what a fence has, and what it has not (mynos-belk)
+    for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
+    for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
+    expect "fence: try: a signal outside: no"
+    expect "fence: try: a signal to itself: yes"
+    expect "fence: try: the kernel's recorder: no"
+    expect "fence: offline: net: name no, port no"
+    expect "fence: offline: tmpfs: name yes, port yes"
+    expect "fence: added: clipboard: name yes, port yes"        # /etc/fences
+    expect "fence: added: supervisor: name no, port no"
+    expect "fence: nested: net: name no, port no"
+    expect "wider-1"
+    expect "registry: clipboard: not for namespace "        # said in the log
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined
@@ -4266,11 +4319,19 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "ohci-stick-read-0"
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    for n in 1 ${pc:+2}; do
+    for n in 1 ${pc:+2 3}; do
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
-    if [ -n "$pc" ]; then expect "usbdev 2: no streams: not yet on OHCI"; fi
+    if [ -n "$pc" ]; then
+        expect "usbdev 2: no streams: not yet on OHCI"
+        # EHCI's isochronous IN and OUT (iTDs), at high speed
+        expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
+        if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"
+        else echo "FAIL  usbdev 3: EHCI: the microphone's samples in a row"; fail=1; fi
+        if grep -aqE "^fakedev3 .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 3: EHCI: the speaker's samples in a row"
+        else echo "FAIL  usbdev 3: EHCI: the speaker's samples in a row"; fail=1; fi
+    fi
     expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
     if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
     else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi

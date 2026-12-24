@@ -5309,6 +5309,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
   and then (the client gave up an attempt that MyNOS then served,
   JOURNAL-next); not netd's.
+- **2026-12-24** — `ata` looks at the outcome of every write (a refused one
+  was taken for done), waits for a slow drive 30 s by the clock, resets it and
+  asks again (mynos-mii0). Lane a: a disk with a sector that cannot be
+  written. (Merged from v1.x.)
 - **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
   `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
   MyNOS's own (displayd windows, soundd's ring and the microphone), with
@@ -5325,3 +5329,39 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (640x480 on the whole screen, clicked in its middle: 320,240), and
   `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
   with the copy, x86-64 under KVM. A Pi's figures still to take.
+- **2026-12-24** — SDL 2 programs on MyNOS (mynos-cc9i, doc/decisions/sdl3.md
+  "SDL 2"): `ports/sdl2` builds sdl2-compat 2.32.76 static, over SDL 3
+  linked in under renamed names (no `dlopen`), with `sdl2-config`,
+  pkg-config's `sdl2` and CMake's `SDL2` for ports. `check.sh` passes on
+  x86-64: keys, text, mouse, wheel, the whole screen, 640x480 enlarged, the
+  clipboard, a tone by SDL 2's callback, testsprite2. i386 and AArch64
+  built.
+- **2026-12-24** — ScummVM on SDL 2 (doc/decisions/scummvm.md, "On SDL 2"):
+  built on `ports/sdl2` (sdl2-compat over SDL 3) in place of SDL 1.2,
+  without its OpenGL output; `check.sh` passes on x86-64 (the three free
+  games started, drawn and heard), i386 and AArch64 built. Package revision
+  2, not published. DOSBox stays on SDL 1.2 (the owner's choice).
+- **2026-12-24** — SDL 3's renderer gives a frame that is one texture
+  enlarged to the display (doc/decisions/sdl3.md, "A texture enlarged"; the
+  owner caught ScummVM's whole screen stretched in software on SDL 2): a
+  layer of the window, enlarged by displayd, in place of SDL's software
+  stretch. sdl3test --stretch and ScummVM's Lure on the whole screen
+  (640x480 to 1024x768 as a layer) checked on x86-64, with the rest of both
+  checks.
+- **2026-12-24** — ScummVM 2026.4.0-2 published for MyNOS 2.1 (mynos-packages
+  1d00d5e, from next d0ca5f52, the three architectures): on SDL 2, its whole
+  screen a layer enlarged by the display. Checked once more at that commit
+  (x86-64), then installed by pkg from the live repository in a VM. 2.0
+  keeps its ScummVM.
+- **2026-12-24** — the fence of a confined program holds the services too
+  (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
+  the profile names them, the kernel refuses the ports of the others, a
+  signal outside and the recorder. `/etc/fences` adds services to a profile;
+  `task-offline` is `task` without the network. Before it all 30 services of
+  a running system were reached from inside. The whole suite on the three
+  architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-24** — a disk that is slow or refuses a request (mynos-mii0): `ata`
+  waits 30 s by the clock, resets the drive and asks again, and looks at every
+  write's outcome (a refused one was taken for done); ext2fs writes nothing
+  more after a failed write; a folder that cannot be read is an error, not an
+  empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.

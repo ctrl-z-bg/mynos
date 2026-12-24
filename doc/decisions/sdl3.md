@@ -65,7 +65,7 @@ and no new service.
 
 sdl2-compat, so that SDL 2 programs run. It normally loads SDL 3 with
 `dlopen`, which MyNOS has (loader.md); a static build is tried first.
-After that, the first programs built on it.
+After that, the first programs built on it. (Done: "SDL 2", below.)
 
 ## As checked (2026-12-24)
 
@@ -122,9 +122,79 @@ That is QEMU, where displayd composes every frame; what it shows is the
 copy saved, about 18% here. On a Pi, where a buffer can be a plane of the
 display controller, and at 1920x1080, it is to be measured (mynos-cf9q).
 
+## A texture enlarged (2026-12-24, the owner: "I thought we had put into SDL all that displayd could do")
+
+The video driver alone did not reach the commonest way of scaling: a
+program on SDL's renderer (SDL 2's RenderCopy, SDL 3's RenderTexture)
+stretching its picture, one texture, to the window or the whole desktop:
+emulators, ScummVM, games with a logical size. SDL's software renderer
+stretched it before the driver saw a pixel. ScummVM on SDL 2 showed it:
+SDL 1.2's driver had its small modes enlarged by the display, SDL 2's
+whole screen was stretched in software.
+
+Now SDL's software renderer asks the driver first (a patch of 21 lines,
+`patches/sdl3-mynos-render.patch`: `MYNOS_RenderBatch` before it runs a
+batch of commands for the window, `MYNOS_RenderPresent` at a present). A
+frame of one batch made of viewports, clip rectangles, colours, a clear,
+then a single copy of a texture, opaque (no blending, or a format without
+alpha), unmodulated, enlarged or shrunk, wholly inside the window and its
+clip, is the driver's: the texture's rectangle converted into a
+double-buffered layer of the window (`layer`, `layer_show`), placed where
+the frame put it and enlarged by the display (`layer_view`: the nearest
+pixel for a texture whose scale mode is nearest, else smooth). The first
+such frame, and one whose place, size or clear changes, is also drawn by
+the renderer, so that the window behind the layer has the clear around
+the picture; the frames after it are only the conversion (640 x 480 for
+ScummVM) and a `layer_show`, paced by the display. Any other frame drops
+the layer after the window is shown again. A target texture's batches
+are not looked at. Where displayd has no layers, software as before.
+`SDL_MYNOS_NO_STRETCH=1` turns it off, to compare.
+
+Checked on x86-64: `sdl3test --stretch` (320 x 200 enlarged to its window,
+480 x 300, then to 1024 x 640 on the whole screen, black above and below;
+the pointer's square where the pointer is) and ScummVM's Lure on the whole
+screen (`frames as a layer, 640x480 enlarged to 1024x768 at 0,0
+(nearest)`); the rest of both checks as before.
+
 Not yet: SDL's YUV textures (video players) as a `video_layer`, which the
 Pi 5's controller converts and scales. They live in SDL's renderer, not
 in the video driver, so they need a renderer of MyNOS's own (mynos-cf9q's
 follow-up).
 
 OpenGL and Vulkan wait for the GPU's own service (mynos-rawl).
+
+## SDL 2 (2026-12-24, mynos-cc9i)
+
+`ports/sdl2`: sdl2-compat 2.32.76, SDL 2's interface over SDL 3, static as
+the rest. sdl2-compat finds SDL 3 with `dlopen` and every function by
+`dlsym`, into a table of pointers; the two libraries cannot simply be linked
+together, since both define `SDL_Init`, `SDL_CreateWindow` and the rest.
+So the build makes one object of `libSDL3.a` (`ld -r`), renames its names
+`SDL_x` to `SDL3R_x`, makes local what SDL 3 keeps hidden, and archives it
+again (`libSDL3-for-sdl2.a`); it then checks that no name is defined in
+both. A patch of some 20 lines has sdl2-compat fill its table from `SDL3R_x`
+when built with `SDL2COMPAT_STATIC_SDL3`: no `dlopen`, no lookup at start,
+and the compiler checks each function's type against sdl2-compat's list.
+
+Why not the dynamic way: it works (loader.md), but each SDL 2 program
+would then be the only dynamic one among MyNOS's programs, with
+`libSDL3.so` to ship beside it, for nothing a static program lacks.
+
+`ports/sdl2/check.sh` on x86-64 under KVM (the owner's rule of the day:
+tests on x86-64 only; i386 and AArch64 built):
+
+- `sdl2test` reports SDL 2.32.76, `video mynos, audio mynos`, the software
+  renderer, 8 modes up to 1024x768.
+- A click, the wheel both ways, "Hi!" typed (keys and text), the whole
+  screen (`SDL_WINDOW_FULLSCREEN_DESKTOP`, 1024x768) and back, the clipboard
+  ("copied by sdl2test" read back), the window moved, 640x480 by
+  `SDL_SetWindowDisplayMode` on the whole screen with a click in its middle
+  at 320,240, Esc.
+- The tone through SDL 2's audio callback, recorded from the sound card:
+  1.00 s at 439 Hz.
+- `sdl2test --surface` (`SDL_GetWindowSurface`) and sdl2-compat's
+  `testsprite2` drawn in MyNOS windows.
+
+`libSDL2.a` is 0.9 MB on x86-64; a program with SDL 2 and SDL 3 is about
+3 MB. Nothing in MyNOS or SDL 3's drivers changed.
+

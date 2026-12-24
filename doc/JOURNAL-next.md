@@ -3754,3 +3754,118 @@ attempts found no server.
 280 boots, none failed, each at the first attempt.
 **Lesson.** The change that came last is the first suspect, not the culprit:
 the same count before and after acquits it.
+
+## 2026-12-24 — Native OCaml programs that did not start on last week's kernel (mynos-8v7f)
+
+**Symptom.** Native Ariadne built from next, on a Pi 400 of some days before:
+`Fatal error: Failed to allocate signal stack for domain 0`, exit 134.
+**Cause.** The signals for a thread's own faults (mynos-tlvd) gave
+`sigaltstack` a kernel call, 51, and its error to the program. OCaml 5 asks
+for a stack for each domain as it starts, and a kernel without the call
+refuses. Such programs run without fault signals as they always had.
+**Fix.** Refused, `sigaltstack` asks for "no stack", which every kernel with
+the call grants: refused too, the kernel is an older one, and the stack is
+only remembered. Where the call is there, a stack that is not the program's
+is still EFAULT, and now the one before is kept.
+**Not reached.** 2.0.1 as released: it is of generation 2.0 and is not
+offered these packages. And no OCaml package published had the fault: all
+were built before the call.
+**Lesson.** A library linked into the programs meets older kernels than its
+own: a new call needs its answer for "not here" on the day it is added.
+
+## 2026-12-24 — Ctrl-C over ssh gives a program its time (mynos-mirw)
+
+**Symptom.** QEMU, which on Ctrl-C ends in order with 0 at the console,
+ended with 137 in a session of sshd's.
+**Cause.** sshd sent SIGINT and then killed at once whatever was still
+alive: right when no program handled the signal, before mynos-uqn.
+**Fix.** What consoled and the terminal window do: a program that handles
+SIGINT stays in front, its read ends (EINTR), and a second Ctrl-C within a
+second ends it. sshd counts that second from when the signal has been sent:
+it sends it by a `sh` of its own, which takes a while on a slow machine.
+tests/ssh/ctrlc.py, in the packages' test over ssh. nettools is 1.14.
+**Lesson.** The first "after" was the old sshd: the package's version in the
+log said so, and the index MyNOS reads is made by a later step of the build.
+And a test over ssh waits for what it is shown, as one at the keyboard does.
+
+## 2026-12-24 — nettools 1.14 published
+
+mynos-packages af9d75b, index-2.1 only, nothing else changed, on the
+owner's go: Ctrl-C over ssh (mynos-mirw), a line typed ahead (mynos-8nx6).
+Built at 3ee7e25f: `pkg-build.sh` had kept the archive of the tests, whose
+stamp named an uncommitted tree; moved aside, built again, and only
+`package.json` differs. As utils 1.7, it names primitives newer than
+2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
+or says that a newer MyNOS is needed (not tried on such a system).
+
+## 2026-12-24 — A fence that names what is inside, not what is out (mynos-belk)
+
+**Symptom.** After the raw disk (mynos-bn4n), the question was which other
+services an agent's task reaches. Nearly all: each had to remember to look at
+who calls, and `power/1`, `supervisor/1`, `clipboard/1` did not. The
+recorder, a kernel's call, was open too: everybody's messages.
+**Fix.** The profile names the services (`service NAME`); the registry
+answers only for those, and the kernel refuses the ports of the others. A
+service written tomorrow is outside until a profile names it.
+**Found on the way.**
+- A program that confines itself has the ports of its services in its memory
+  and never asks the registry again: tests/ext2's fence got `EIO` from its
+  own disk. The services that are there are granted when the fence is made.
+- mountd answered "not confined" for a process that had ended. `Fsguard`
+  keeps the answer by namespace: a child of a task that asked for a file and
+  was killed at the right moment would have opened the file services to the
+  whole task. Read, not reproduced.
+- mountd started again gave its confined processes the system's table, and
+  the old namespaces' numbers to new ones.
+- `ns -p task` inside a fence had the whole `/tmp`, where the task had a
+  folder of it: a profile's lines that mount a whole service were not held
+  to what the asker had.
+- A test's child reported to its parent through a port with no name, and
+  the fence stopped it: right, and the test names its service now.
+**Lesson.** "Whoever is not forbidden may" needs every author to remember;
+"whoever is named may" needs one. And an unknown caller is a stranger, not
+the system.
+
+## 2026-12-24 — A disk the host held for ten seconds, and a broken file system (mynos-mii0)
+
+**Symptom.** Beside other work the ext2 test "written" failed twice: on i386
+the program found an empty disk that was right; on x86-64 a rename was refused
+with `EINVAL`, half done, and `e2fsck` found errors. Alone, it passed.
+**What it was not.** A machine starved of processor (eight on one: slow, and
+right), a service's one second for a caller to speak (no such line in the log
+after 800 pauses), a clock measured badly at boot. And not the new check of
+ext2fs, suspected for being new.
+**Cause.** `EINVAL` was ext2fs's own answer: something under it had failed.
+`ata` waited for the drive by counting, 10 million reads of its status, some
+8 seconds. Under QEMU the drive is a file: a host whose disk is busy holds a
+write longer. Holding one for 12 s gave the x86-64 failure at the first try.
+**Four faults, one under the other.**
+- `ata` gave up by a count, not by the clock, and left the drive in the
+  middle of a command. Now 30 s, a reset, and the same request twice more.
+- `ata` did not look at the outcome of a write's last block: a write of up to
+  16 sectors that the drive *refused* was taken for done. Found with a bad
+  sector (QEMU's blkdebug) that nobody complained about.
+- ext2fs went on writing after a write that failed, with a memory that was no
+  more the disk's. Now it stops there: the disk is what a cut leaves, and the
+  check of the next start is for that.
+- `opendir` did not read the folder; `readdir` did, and gave its error as an
+  end. OCaml's `Sys.readdir` does not look: a folder that cannot be read was
+  an empty one. That was i386's.
+And a disk's error had no name in fs/1, so programs were told `EINVAL`: `io`,
+`EIO`.
+**Checks.** Lane k: `held` (a write held 12 s by QEMU's monitor; the old
+driver fails it), `refused` (a sector that cannot be written: the program is
+told, nothing more is written, our check puts the disk right), `unread` (a
+folder that cannot be read; the old library showed it empty). By hand, a hold
+of 45 s: reset, asked again, all there.
+**Who waits.** No client of block/1 gives up: typed calls and libmynos wait
+for the answer, and init does not judge a driver that is silent (looked at in
+the code). So a drive that is gone would cost each request minutes: after one
+that failed three times the wait is 1 s, until the drive answers again; and
+init waits for the disk's cache 40 s at most before the power goes.
+**Not known.** Whether that host held its disk that long: the logs of the two
+failures were not kept. Both symptoms come from such a hold, and their runs
+took 35 and 38 s in place of 13.
+**Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
+And an error that is dropped at one level is a wrong disk two levels up: try
+each driver with a drive that says no.

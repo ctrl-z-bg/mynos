@@ -2,9 +2,10 @@
  * usbdev: usb/1 with a device made for it, tests/usb/fakedev.py, borrowed
  * whole (doc/decisions/usb.md, choice 10): its HID's interrupt OUT
  * endpoint (mynos-z9hq), the reports that come back, and, on a controller
- * that has streams (xHCI), its microphone's framed stream, whose samples
+ * that has streams (xHCI, EHCI), its microphone's framed stream, whose samples
  * count, and its speaker's. A line for each: "usbdev 1: ... ok" or what
- * went wrong. Given a number: which of several such devices (1).
+ * went wrong. Given a number: which of several such devices (1); and a
+ * product: the first with it (fakedev.py's high-speed one is 2: EHCI's).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -16,7 +17,7 @@
 #include <mynos_registry.h>
 #include <mynos_usb.h>
 
-static int port, id, which = 1;
+static int port, id, which = 1, product = 1;
 static char why[96];
 
 static void begin(wire_writer * w, int kind)
@@ -67,7 +68,7 @@ static int find(int nth)
     v = wire_get_int(&r); p = wire_get_int(&r); wire_get_int(&r);
     wire_get_cstring(&r, s, sizeof s); wire_get_cstring(&r, s, sizeof s);
     for (k = 5 * wire_get_int(&r); k > 0; k--) wire_get_int(&r);
-    if (v == 0x1209 && p == 1 && --nth == 0) found = i;
+    if (v == 0x1209 && p == product && --nth == 0) found = i;
   }
   mynos_freeMsg(&m);
   return found;
@@ -186,8 +187,9 @@ int main(int argc, char ** argv)
   wire_reader r;
   mynos_msg_t * m;
   if (argc > 1) which = atoi(argv[1]);
+  if (argc > 2) product = atoi(argv[2]);
   port = mynos_registryLookUp("usb");
-  id = port < 0 ? 0 : find(which);
+  id = port < 0 ? 0 : find(argc > 2 ? 1 : which);
   if (!id) { printf("usbdev %d: no such device\n", which); return 1; }
   begin(&w, 15); wire_put_int(&w, id);
   if (!(m = call(&w, &r, NULL, 0))) { printf("usbdev %d: %s\n", which, why); return 1; }

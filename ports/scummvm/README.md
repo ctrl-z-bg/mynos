@@ -22,7 +22,7 @@ Its settings and saved games: `/home/user/.config/scummvm/scummvm.ini` and
 
 ## Where it comes from
 
-ScummVM (GPL 3 or later) with zlib, libogg and libvorbis, on SDL 1.2.15
-(LGPL 2.1) with MyNOS's drivers: `ports/scummvm` and `ports/sdl` in
-MyNOS's sources; `SOURCES.txt` in this package lists where the sources
-are.
+ScummVM (GPL 3 or later) with zlib, libogg and libvorbis, on SDL 2
+(sdl2-compat 2.32.76 over SDL 3.4.22, both zlib licence) with MyNOS's
+drivers: `ports/scummvm`, `ports/sdl2` and `ports/sdl3` in MyNOS's
+sources; `SOURCES.txt` in this package lists where the sources are.

@@ -91,6 +91,19 @@ of 1024 bytes a microframe (xHCI's burst count and last burst's packets
 set for them); 96 ms of them stay queued, 768 packets, the ring of
 1024 four pages.
 
+On EHCI (mynos-3a9g.116.3.1.1: four of the owner's laptops have their
+camera there) the same streams are iTDs, a frame's packets each (up to
+eight, wMaxPacketSize times its multiplier), put at the head of their
+frame's entry in the frame list, before the interrupt endpoints' queue
+heads, 96 ms of them (a speaker's 24) at least four frames ahead of the
+controller. No interrupt: usbd's look every 5 ms reads FRINDEX, takes
+back the iTDs two frames behind it (a transaction with an error bit, or
+still active because its frame went by first, is a lost packet), and
+queues more. EHCI keeps no account of bandwidth: ehci.c refuses a stream
+past 6000 bytes a microframe for all of them (USB 2's 80%). A full-speed
+device's (siTDs, through a hub's transaction translator) are not done:
+such a device is not addressed on EHCI yet.
+
 ### 4b. Cameras are their own process, `uvcd`
 
 uvcd claims a USB Video Class camera's interfaces, reads its YUY2 and
@@ -358,6 +371,12 @@ a count, a HID with an interrupt OUT endpoint: what QEMU's own devices lack.
    QEMU, whose device is adaptive). Still to do: a real speaker or
    headset, and an asynchronous one's feedback seen in uaudiod's log
    ("the device's clock").
+3b. EHCI's isochronous IN and OUT (iTDs). QEMU's `usb-audio` is full
+   speed only, refused on an EHCI port (which hands such a device to a
+   companion), so `fakedev.py high`: the same device at high speed, its
+   microphone and speaker counted as on xHCI (lane c). Then the PC's
+   EasyCamera passed through to QEMU's `usb-ehci`, its pictures counted
+   (`tests/camera/camwatch`), then a laptop's own camera.
 
 A crash of uaudiod must leave the keyboard working and let init start it
 again: checked in each step by ending it.

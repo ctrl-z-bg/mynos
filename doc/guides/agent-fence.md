@@ -50,6 +50,30 @@ It is a fence, not a view: a program that asks `fatfs` for
 `home/user/notes.txt` directly, past the mount table, is refused too
 (the file services check who asks).
 
+The same holds for the other services. A task has its console, the
+network, the clock and the questions it asks you; it does not have what
+you copied (the clipboard), the machine's power, the services' start and
+stop, the display, the sound, the USB devices, the disk's sectors. For it
+they do not exist: the kernel refuses their ports, also to a program that
+guesses the number. It cannot end your programs either, nor record what
+the others say. When it tries, `log` says so, once a service:
+
+```
+registry: clipboard: not for namespace 3 (pid 41): its profile does not name it
+```
+
+**Without the network.** What a task reads in its folder, it can send
+out. For one that must not, the profile `task-offline`:
+`ns -p task-offline PROJECT=/home/user/proj`. (agentd's tasks use `task`.)
+
+**One service more.** If a task needs one, write it in `/etc/fences`: a
+line for each profile, its name and the services. It is read when a fence
+is made:
+
+```
+mynos:/home/user$ echo 'task clipboard' >> /etc/fences
+```
+
 ## 2. Give it a folder
 
 From inside, ask:
@@ -106,6 +130,9 @@ bound in the fence goes with it.
 - `log` says `mountd: pid ... confined, profile task` for each task, and
   `secretsd: refused: ...` for each key not given.
 
+- `log` says `registry: NAME: not for namespace N` for each service a
+  task looked for and does not have.
+
 `tools/run-tests.sh` runs these steps in lane b (`sec_ipc`): a confined
 command reads its folder and not a key, a key given by `approve 1 y`
 and refused by `approve 2 n`, a folder bound after `approve 3 y`, and a
@@ -119,6 +146,7 @@ this guide stops working, the suite says so.
 | `bind` waits for ever | nobody answered: `approve` lists what waits; without approvalsd running, it is refused at once |
 | `denied: not allowed (approvals)` | the answer was no |
 | `denied: only a person answers` | `approve` was run by a program, inside the fence too: run it in a shell of yours, the Approvals window |
+| a program in the fence says that a service is not there | `log`: `registry: NAME: not for namespace ...`; if it is right that it has it, `/etc/fences` |
 | `not_found: no such profile` | the profile is not in `/etc/profiles` (the RAM disk's) |
 | `umount /etc/...` refused inside: `hidden by the namespace's profile` | a fence's hiding stays |
 | a program outside the fence gets `denied` on `/etc/secrets/...` | `secretsd`'s rules do not name it: `/etc/secrets/rules`, or run it from your shell |
