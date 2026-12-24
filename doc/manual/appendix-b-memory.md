@@ -41,7 +41,7 @@ works because the first gigabyte is the same in every process.
              │ free: mmap, IPC messages,       │ the process's regions
              │ other threads' kernel stacks    │ (B.5); in memrofsd
              │                                 │ alone, the RAM disk at
-             │                                 │ 0xB0000000 (up to 64 MB)
+             │                                 │ 0xB0000000 (up to 128 MB)
              │                                 │
              ├─────────────────────────────────┤
              │ the program (text, data, bss)   │ as large as it is: a page
@@ -96,8 +96,8 @@ one page table, 4 MB, and the RAM disk followed it at `0x40400000`
 **The RAM disk** (the GRUB module that starts with `.RAMDISK`) is mapped
 read-only in memrofsd alone, the process that serves its files, when it
 asks (`mynos_ramdisk`, native call 40, drivers only): at `0xB0000000`, by
-page tables built once (`buildRamdiskPTs`), at most 16 of them
-(`RAMDISK_MAXPTS`), so 64 MB, its range marked as taken in memrofsd's
+page tables built once (`buildRamdiskPTs`), at most 32 of them
+(`RAMDISK_MAXPTS`), so 128 MB, its range marked as taken in memrofsd's
 free list (when it was not, JOURNAL 2026-11-16, `mmap` handed out
 addresses that overlapped it). Until 30 November 2026 it was mapped at
 `0x40400000` in every process, right after the program, which is why a

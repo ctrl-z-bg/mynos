@@ -3965,3 +3965,16 @@ old file still there, the new one not; `/tmp` too. The test also shows that
 `Out_channel`'s says nothing.
 **Lesson.** The most used way to write a file may be the one that cannot say
 no.
+
+## 2026-12-24 — The i386 did not start: a RAM disk of 64 MB and 90 KB
+
+**Symptom.** The whole suite on i386 stood still for half an hour, three lanes
+waiting for a shell; the other two architectures were clean. In the boots' log:
+"RAM disk too large, not mapped".
+**Cause.** The i386 kernel maps the RAM disk by at most 16 page tables, 64 MB.
+On `next` the system's was 65.9 million bytes; a small module in every program
+(`Save`) took it to 67.2, past 67.1.
+**Fix.** 32 page tables, 128 MB: it is in memrofsd's address space alone, with
+2 GB free above it.
+**Lesson.** A limit that the tree walks towards wants a check in the build, not
+a boot that says so and goes on without a disk.
